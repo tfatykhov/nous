@@ -20,6 +20,8 @@ _FAMILY_FIRST = re.compile(r"claude-haiku-(\d+)")
 _VERSION_FIRST = re.compile(r"claude-(\d+)(?:-\d+)?-haiku")
 # Effort levels Haiku 5.5 refuses with thinking disabled ("Use effort 'high' or below, or enable thinking").
 _EFFORT_ABOVE_HIGH = frozenset({"xhigh", "max"})
+# Models whose API default effort is medium (Anthropic's effort page, read 2026-11-29), dated ids included.
+_MEDIUM_EFFORT_DEFAULT = re.compile(r"claude-(?:opus|haiku)-5-5(?!\d)")
 
 
 def _haiku_major(model: str) -> int | None:
@@ -55,6 +57,11 @@ def disables_thinking_by_default(model: str) -> bool:
         return False
     major = _haiku_major(model)
     return major is not None and major >= 5
+
+
+def default_effort(model: str) -> str:
+    """The effort the API uses when a request names none: ``medium`` on Opus 5.5 and Haiku 5.5, else ``high``."""
+    return "medium" if _MEDIUM_EFFORT_DEFAULT.search(model.lower()) else "high"
 
 
 def with_default_thinking(payload: dict[str, Any]) -> dict[str, Any]:

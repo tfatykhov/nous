@@ -846,6 +846,26 @@ def test_payload_effort_default():
     assert "output_config" not in payload
 
 
+@pytest.mark.parametrize("effort", ["low", "medium", "high", "xhigh", "max"])
+@pytest.mark.parametrize("model", ["claude-opus-5-5", "claude-haiku-5-5"])
+def test_payload_effort_always_sent_where_the_api_default_is_medium(model, effort):
+    """A model whose API default is medium gets every level by name, high included."""
+    s = Settings(ANTHROPIC_API_KEY="test-key", effort=effort, model=model)
+    r = AgentRunner(MockCognitiveLayer(), MockBrain(), MockHeart(), s)
+    payload = r._build_api_payload("system", [{"role": "user", "content": "hi"}])
+    assert payload["output_config"] == {"effort": effort}
+
+
+def test_payload_effort_follows_the_model_of_the_call():
+    """The model of the call decides, not the model of the settings."""
+    s = Settings(ANTHROPIC_API_KEY="test-key", effort="high", model="claude-sonnet-5-5")
+    r = AgentRunner(MockCognitiveLayer(), MockBrain(), MockHeart(), s)
+    messages = [{"role": "user", "content": "hi"}]
+    assert "output_config" not in r._build_api_payload("system", messages)
+    opus = r._build_api_payload("system", messages, model_override="claude-opus-5-5")
+    assert opus["output_config"] == {"effort": "high"}
+
+
 def test_payload_effort_medium():
     """effort=medium: output_config with effort in payload."""
     s = Settings(ANTHROPIC_API_KEY="test-key", effort="medium", model="claude-sonnet-4-6")
