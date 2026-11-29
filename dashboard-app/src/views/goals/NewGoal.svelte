@@ -13,7 +13,7 @@
   // "Customise" starts from the chosen preset. The rules of a custom limit are checked before anything is sent, and
   // the server's own sentence is shown when it refuses. What was typed stays until the draft is made. With per-goal
   // tools on, the tools the goal may use without asking can be chosen here too; Create then asks once for the lot.
-  // With goals that may run any command on, the owner may choose that here, and only here: the hours from approval,
+  // With goals that may run any command on, the owner may choose that here too: the hours from approval,
   // the server's description, and the server's sentence typed (spaces around it aside); Create stays off until then.
   // With goal pacing on, "How often should it work?" follows the sizes: as often as the size allows, or once a day from
   // a time of the server's zone; the time is sent only for once a day.
@@ -80,7 +80,7 @@
   const most = $derived(cmd ? commandsMostHours(cmd, Number.isNaN(deadlineDays) ? 0 : deadlineDays) : 0);
   const sentence = $derived(cmd && Number.isInteger(hours) && hours >= 1 ? commandsSentence(cmd, hours) : null);
   const commandsWrong = $derived(
-    cmd && commandsOn ? commandsProblem(cmd, hours, commandsTyped, Number.isNaN(deadlineDays) ? 0 : deadlineDays) : null,
+    cmd && commandsOn ? commandsProblem(cmd, hours, commandsTyped, most) : null,
   );
 
   function body(): CreateBody {

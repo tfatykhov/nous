@@ -1,8 +1,9 @@
-"""A goal that may run any command, in the goal store and the driver: it is chosen only when the owner creates the
-goal (each refusal in its own words, the row and its journal row in one transaction), its end is set at approval to
-the least of its hours, its deadline and the host's ceiling, one goal at a time (two approvals at once leave one),
-the owner returns it to contained, and a driver pause, Stop now, a cancel and the owner's confirmation end it in the
-same transaction, while the owner's own pause keeps it. No other method writes the mode."""
+"""A goal that may run any command, in the goal store and the driver: the owner chooses it when creating the goal (for a
+goal that exists, see test_goal_commands_allow.py; each refusal in its own words, the row and its journal row in one
+transaction), its end is set at approval to the least of its hours, its deadline and the host's ceiling, one goal at a
+time (two approvals at once leave one), the owner returns it to contained, and a driver pause, Stop now, a cancel and
+the owner's confirmation end it in the same transaction, while the owner's own pause keeps it. No other method writes
+the mode."""
 
 from __future__ import annotations
 
@@ -330,7 +331,7 @@ async def test_an_armed_draft_approved_after_the_flag_went_off_is_approved_conta
     assert (off.actor, off.evidence, off.text) == ("harness", ["mode:off", "why:flag_off"], C.ENDED["flag_off"])
 
 
-# ---- the one later change ---------------------------------------------------------------------------------------
+# ---- the return to contained ---------------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("state", ["draft", "active", "paused"])
@@ -507,7 +508,7 @@ async def test_the_owners_cancel_of_a_contained_goals_chain_writes_no_mode_row(d
 
 # Every public method of the store, and whether it may write a goal's mode. A new method fails the test below until
 # it is listed here.
-WRITES_MODE = {"create", "approve", "return_to_contained", "stop", "cancel", "confirm_done"}
+WRITES_MODE = {"create", "allow_commands", "approve", "return_to_contained", "stop", "cancel", "confirm_done"}
 NO_MODE = {
     "get",
     "list",

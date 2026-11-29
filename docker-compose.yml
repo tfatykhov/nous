@@ -124,10 +124,11 @@ services:
       # F115 per-goal tools: the owner allows one goal's background sessions to use an outward tool without asking.
       # Lands dark. Needs NOUS_GOALS_ENABLED, NOUS_AUTONOMY_SETTINGS_ENABLED and NOUS_TOOL_GUARD_ENABLED.
       - NOUS_GOAL_TOOL_GRANTS_ENABLED=${NOUS_GOAL_TOOL_GRANTS_ENABLED:-false}
-      # A goal whose tasks may run any command until an end time, chosen when it is created. Lands dark. Needs
+      # A goal whose tasks may run any command until an end time, chosen when it is created or later. Lands dark. Needs
       # the per-goal tools and their flags, NOUS_OWNER_ENTRY_MODE=enforce and both owner digests.
       - NOUS_GOAL_COMMANDS_ENABLED=${NOUS_GOAL_COMMANDS_ENABLED:-false}
       - NOUS_GOAL_COMMANDS_MAX_HOURS=${NOUS_GOAL_COMMANDS_MAX_HOURS:-24}
+      - NOUS_GOAL_COMMANDS_MAX_GOALS=${NOUS_GOAL_COMMANDS_MAX_GOALS:-1}
       - NOUS_GOALS_PACING_ENABLED=${NOUS_GOALS_PACING_ENABLED:-false}
       - NOUS_GOALS_TIMEZONE=${NOUS_GOALS_TIMEZONE:-}
       - NOUS_GOAL_ACTIVITY_ENABLED=${NOUS_GOAL_ACTIVITY_ENABLED:-false}

@@ -96,11 +96,11 @@ NEVER_NAMED: Mapping[str, tuple[str, ...]] = MappingProxyType(
         "changing settings": ("create_censor", "store_identity", "learn_skill", "heartbeat_check_manage"),
     }
 )
-# With NOUS_GOAL_COMMANDS_ENABLED on: the shell is not a tool a goal is given, it is a goal's mode, chosen when the goal
-# is created (nous/goals/commands.py).
+# With NOUS_GOAL_COMMANDS_ENABLED on: the shell is not a tool a goal is given, it is a goal's mode
+# (nous/goals/commands.py).
 NEVER_SENTENCE_WITH_COMMANDS = (
     "Python cannot be allowed here. Neither can scheduling, starting other work, or changing settings. Running "
-    "commands is set when the goal is created, not as a tool."
+    "commands is a goal's mode, not a tool."
 )
 NEVER_NAMED_WITH_COMMANDS: Mapping[str, tuple[str, ...]] = MappingProxyType(
     {words: tools for words, tools in NEVER_NAMED.items() if words != "The shell"}

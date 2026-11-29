@@ -30,7 +30,7 @@ def mcp_registry(monkeypatch):
 
 def test_the_clause_says_what_the_mode_gives():
     assert CHAIN_TOOLS_COMMANDS_CLAUSE == (
-        " A goal created to run any command gets the shell without the command list while that holds."
+        " A goal that may run any command gets the shell without the command list while that holds."
     )
 
 

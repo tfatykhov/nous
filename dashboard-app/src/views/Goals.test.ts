@@ -1251,7 +1251,7 @@ describe('Goals: the page with the activity panel on', () => {
     expect(activity.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(line.compareDocumentPosition(fold('journal')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     cleanup();
-    details['G-0001'] = { ...A, commands: { state: 'ended', says: 'Ended: Its end time passed.', usable: false, not_usable_why: null, approve: null } };
+    details['G-0001'] = { ...A, commands: { state: 'ended', says: 'Ended: Its end time passed.', usable: false, not_usable_why: null, approve: null, allow_blocked: null } };
     render(Goals);
     const ended = await pane('Tidy the notes');
     expect(await within(ended).findByText('May run any command: Ended: Its end time passed.')).toBeTruthy();
@@ -1262,11 +1262,11 @@ describe('Goals: the page with the activity panel on', () => {
     handlers['GET /goals/options'] = () => [200, OPTIONS({ activity: true, commands: COMMANDS() })];
     details['G-0001'] = {
       ...A, state: 'draft', mode: 'commands', actions: ['approve', 'note', 'cancel', 'contained'],
-      commands: { state: 'set', says: 'Set: 5 hours from approval.', usable: false, not_usable_why: null, approve: null },
+      commands: { state: 'set', says: 'Set: 5 hours from approval.', usable: false, not_usable_why: null, approve: null, allow_blocked: null },
     };
     handlers['POST /goals/G-0001/contained'] = () => {
       details['G-0001'] = { ...details['G-0001'], mode: 'contained', actions: ['approve', 'note', 'cancel'],
-        commands: { state: 'ended', says: 'Ended: Returned to contained.', usable: false, not_usable_why: null, approve: null } };
+        commands: { state: 'ended', says: 'Ended: Returned to contained.', usable: false, not_usable_why: null, approve: null, allow_blocked: null } };
       return [200, details['G-0001']];
     };
     go('#/goals/g/G-0001');

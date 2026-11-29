@@ -62,7 +62,7 @@ describe('state words', () => {
 
 describe('actions', () => {
   it('the list of actions is the server order', () => {
-    expect([...ACTIONS]).toEqual(['approve', 'run-now', 'resume', 'confirm-done', 'pause', 'stop', 'budget', 'sessions', 'deadline', 'note', 'cancel', 'contained']);
+    expect([...ACTIONS]).toEqual(['approve', 'run-now', 'resume', 'confirm-done', 'pause', 'stop', 'budget', 'sessions', 'deadline', 'note', 'cancel', 'contained', 'commands']);
   });
 
   it('spending and ending actions say so before they act; pause and note ask nothing', () => {
@@ -76,7 +76,7 @@ describe('actions', () => {
       expect(ACTION_TEXT[action].ends, action).toBe(true);
       expect(confirmText(action, goal, { driverRunning: true }), action).toMatch(/ends|cancels|closes/);
     }
-    for (const action of ['pause', 'note', 'contained'] as Action[]) expect(asksFirst(action), action).toBe(false);
+    for (const action of ['pause', 'note', 'contained', 'commands'] as Action[]) expect(asksFirst(action), action).toBe(false);
   });
 
   it('the confirm sentences use the goal\'s numbers', () => {
@@ -342,6 +342,10 @@ describe('a lost answer is replaced only on evidence of that change', () => {
     expect(changeLanded(lostOf('approve', draft), { ...draft, state: 'active' })).toBe(true);
     expect(changeLanded(lostOf('approve', draft), { ...draft, state: 'cancelled' })).toBe(false);
     expect(changeLanded(lostOf('cancel', draft), { ...draft, state: 'cancelled' })).toBe(true);
+    expect(changeLanded(lostOf('commands', active), { ...active, mode: 'commands' })).toBe(true);
+    expect(changeLanded(lostOf('commands', active), { ...active, state: 'paused' })).toBe(false);
+    const inMode = { ...active, mode: 'commands' } as GoalDetail;
+    expect(changeLanded(lostOf('commands', inMode), inMode)).toBe(false); // it was in the mode before
     const waiting = goalDetail({ state: 'paused', pause_reason: 'waiting_for_owner' });
     expect(changeLanded(lostOf('confirm-done', waiting), { ...waiting, state: 'done', pause_reason: null })).toBe(true);
     expect(changeLanded(lostOf('confirm-done', waiting), { ...waiting, state: 'active', pause_reason: null })).toBe(false);

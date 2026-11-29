@@ -1663,13 +1663,16 @@ class Settings(BaseSettings):
     # its sections fold, the viewer's choice kept in the browser. Off: the options carry no `activity` key, the route
     # answers activity_enabled false and reads no table, and the page is as before. Default off.
     goal_activity_enabled: bool = False
-    # The owner may let one goal's tasks run any command with bash until an end time, chosen only when the goal is
-    # created (nous/goals/commands.py). Needs goals_enabled, autonomy_settings_enabled, tool_guard_enabled,
+    # The owner may let a goal's tasks run any command with bash until an end time, chosen when the goal is created or
+    # later, from its page (nous/goals/commands.py). Needs goals_enabled, autonomy_settings_enabled, tool_guard_enabled,
     # goal_tool_grants_enabled, owner_entry_mode=enforce and both owner digests (owner_route_secret_sha256,
     # mcp_client_ui_secret_sha256); without them a WARNING and it stays off. Default off.
     goal_commands_enabled: bool = False
-    # The most hours such a goal may run any command from its approval (also never past its deadline).
+    # The most hours such a goal may run any command, from its approval or from when the owner allows an approved goal
+    # (also never past its deadline).
     goal_commands_max_hours: int = Field(default=24, ge=1, le=2160)
+    # How many goals may run any command at a time. Lowering it ends none of them; it refuses the next one.
+    goal_commands_max_goals: int = Field(default=1, ge=1, le=20)
     # Goal pacing (nous/goals/pacing.py): the owner may set a goal to work once a day, from a time of day in
     # goals_timezone, and may change an existing goal's session settings from its page. Needs goals_enabled and a
     # goals_timezone that is a known zone; without them a WARNING and it stays off. Default off.
@@ -4671,10 +4674,10 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _validate_goal_commands_dependency(self) -> "Settings":
-        """A goal that may run any command is set when the goal is created, through the owner's routes: it needs
-        what per-goal tool grants need, the grants themselves, the chat routes refusing a call that carries no proof
-        (``enforce``), and both owner digests. Runs after the goal tool grants validator, so a flag it forced off
-        forces this off too. One warning names everything missing."""
+        """The owner lets a goal run any command through the owner's routes: it needs what per-goal tool grants need,
+        the grants themselves, the chat routes refusing a call that carries no proof (``enforce``), and both owner
+        digests. Runs after the goal tool grants validator, so a flag it forced off forces this off too. One warning
+        names everything missing."""
         if not self.goal_commands_enabled:
             return self
         from nous.api.owner_guard import secret_digest

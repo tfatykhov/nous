@@ -1,9 +1,11 @@
 """A goal whose tasks may run any command until an end time (``brain.goals.mode = 'commands'``, migration 118).
 
-The owner chooses it only when creating the goal, with a number of hours and a typed sentence (``confirm_sentence``);
-the end time is set when the goal is approved (``GoalStore.approve``), at most ``NOUS_GOAL_COMMANDS_MAX_HOURS`` hours
-and at most the goal's deadline. The only later change is ``GoalStore.return_to_contained``. A driver pause, Stop now,
-a cancel and the owner's confirmation that the goal is done end it; the owner's own pause does not.
+The owner chooses it when creating the goal or later, from the goal's page (``GoalStore.allow_commands``), each time
+with a number of hours and a typed sentence (``confirm_sentence``). The end time of a draft's choice is set when the
+goal is approved (``GoalStore.approve``); an active or paused goal's is set at once. It is at most
+``NOUS_GOAL_COMMANDS_MAX_HOURS`` hours away and at most the goal's deadline, and at most
+``NOUS_GOAL_COMMANDS_MAX_GOALS`` goals are in the mode at a time. ``GoalStore.return_to_contained``, a driver pause,
+Stop now, a cancel and the owner's confirmation that the goal is done end it; the owner's own pause does not.
 
 While it holds, a bash call in a turn of ``tool_policy.COMMANDS_KINDS`` of the goal's open session's lineage is not
 held to the lineage allowlist (``tool_policy`` takes ``commands``). ``decide_commands`` says which turn; the first
@@ -31,6 +33,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import timedelta
 from types import MappingProxyType
 from typing import Any, Protocol
 from uuid import UUID
@@ -44,8 +47,6 @@ logger = logging.getLogger(__name__)
 
 MODE_CONTAINED = "contained"
 MODE_COMMANDS = "commands"
-# At most this many goals may run any command at a time: an approval that would make one more is refused.
-COMMANDS_MAX_GOALS = 1
 # The longest a goal may run any command, whatever the host allows: the 90 days of a goal's longest deadline.
 HOURS_LIMIT = 2160
 # Evidence refs of the journal rows of a change of mode (``mode:<state>``, ``why:<reason>``, ``via:<proof>``).
@@ -82,13 +83,26 @@ WORDS: Mapping[str, str] = MappingProxyType(
         "stops": "A lock or Not allowed on bash under Limits and tools stops its commands.",
         "approve": "Approving starts its time: this goal's tasks may then run any command for {hours}.",
         "banner": "{ref} may run any command until {until} UTC.",
+        # The form on the page of a goal that exists: "hours" names a draft's field.
+        "allow": "Allow commands",
+        "hours_now": "Hours from now",
+        "allow_draft": "Its time starts when you approve the goal.",
+        "allow_live": "Its time starts when you confirm, and runs while the goal is paused.",
+        # After allow_live, for an active goal (a paused goal's session runs none until the goal is resumed).
+        "allow_session": "A session that is running may run any command from its next command.",
     }
 )
 NOT_ALLOWED = "Running any command is not allowed on this server."
 CONFIRM = "Type this sentence to allow it."
 HOURS_RANGE = "Hours must be a whole number from 1 to {n}."
 ONE_AT_A_TIME = "Another goal may run any command already. Only one can at a time."
+# The same, where the limit is above one.
+AT_MOST = "Other goals may run any command already. At most {n} can at a time."
 PROPOSER = "Only you can allow a goal to run any command."
+NOT_LIVE = "Only a draft, active or paused goal can be allowed to run any command."
+ALREADY_ON = "This goal may run any command already."
+AGENT_GOAL = "A goal the agent proposed cannot be allowed to run any command."
+NO_TIME = "Less than an hour is left until this goal's deadline."
 # Why a goal's tasks do not run any command now, though its mode is on (``not_usable``).
 NOT_USABLE: Mapping[str, str] = MappingProxyType(
     {
@@ -131,17 +145,17 @@ def hours_words(hours: int) -> str:
 
 
 def confirm_sentence(hours: int) -> str:
-    """The sentence the owner types to create a goal that may run any command for ``hours`` hours."""
+    """The sentence the owner types to allow a goal to run any command for ``hours`` hours."""
     return CONFIRM_TEMPLATE.format(hours=hours_words(hours))
 
 
 def armed_text(hours: int) -> str:
-    """The creation's journal row."""
+    """The journal row of a draft's choice, made at its creation or later."""
     return f"This goal may run any command for {hours_words(hours)}, starting when it is approved."
 
 
 def on_text(until: Any) -> str:
-    """The approval's journal row."""
+    """The journal row of a goal's time starting: at its approval, or at once when an approved goal is allowed."""
     return f"May run any command until {until:%Y-%m-%d %H:%M} UTC."
 
 
@@ -164,6 +178,17 @@ def max_hours(settings: Any) -> int:
     return max(1, min(int(getattr(settings, "goal_commands_max_hours", 24)), HOURS_LIMIT))
 
 
+def max_goals(settings: Any) -> int:
+    """How many goals may run any command at a time (``NOUS_GOAL_COMMANDS_MAX_GOALS``)."""
+    return max(1, int(getattr(settings, "goal_commands_max_goals", 1)))
+
+
+def at_limit_text(settings: Any) -> str:
+    """The refusal while that many other goals may run any command."""
+    most = max_goals(settings)
+    return ONE_AT_A_TIME if most == 1 else AT_MOST.format(n=most)
+
+
 def enabled(settings: Any) -> bool:
     """Whether a goal may be allowed to run any command on this server (``NOUS_GOAL_COMMANDS_ENABLED``, which its
     validator forces off unless everything it needs is on)."""
@@ -172,10 +197,39 @@ def enabled(settings: Any) -> bool:
 
 @dataclass(frozen=True)
 class CommandsRequest:
-    """What the owner chose on the create form: the hours from approval, and the sentence typed."""
+    """What the owner chose, on the create form or on a goal's page: the hours (from approval for a draft, else from
+    now), and the sentence typed."""
 
     hours: int
     confirm: str
+
+
+def request_problem(request: CommandsRequest, longest: int) -> str | None:
+    """Why ``request`` is refused, or None: its hours are a whole number from 1 to ``longest``, and its sentence is the
+    one for those hours (surrounding spaces aside)."""
+    hours = request.hours
+    if isinstance(hours, bool) or not isinstance(hours, int) or not 1 <= hours <= longest:
+        return HOURS_RANGE.format(n=longest)
+    if not isinstance(request.confirm, str) or request.confirm.strip() != confirm_sentence(hours):
+        return CONFIRM
+    return None
+
+
+def hours_left(goal: Any, *, now: Any, settings: Any) -> int:
+    """The most whole hours a live ``goal`` may be allowed now: the host's ceiling, and a draft's length or the whole
+    hours to an approved goal's deadline. 0 when no whole hour is left."""
+    left = goal.deadline_days * 24 if goal.state == "draft" else (goal.deadline_at - now) // timedelta(hours=1)
+    return max(0, min(max_hours(settings), left))
+
+
+def cannot_allow(goal: Any, *, now: Any, settings: Any) -> str | None:
+    """Why a live, contained ``goal`` cannot be allowed to run any command now, whatever the hours and the sentence,
+    or None. The limit on other goals aside: that one is counted."""
+    if goal.proposed_by == "agent":
+        return AGENT_GOAL
+    if hours_left(goal, now=now, settings=settings) < 1:
+        return NO_TIME
+    return None
 
 
 # ---- the decision -----------------------------------------------------------------------------------------------

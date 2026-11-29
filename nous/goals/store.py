@@ -6,9 +6,10 @@ one ``state`` journal row naming the actor is appended. A refusal raises ``GoalR
 changes nothing. The journal is append-only: the store can add to it and read it, never change or remove a row.
 Every query is scoped to the store's agent.
 
-A goal's ``mode`` (``nous.goals.commands``): ``create`` may set ``commands`` with its hours, on the owner's word only;
-``approve`` sets its end; ``return_to_contained`` clears it, and so do ``stop``, ``cancel`` and ``confirm_done`` in the
-same transaction as their change. No method sets it on a goal that exists.
+A goal's ``mode`` (``nous.goals.commands``): ``create`` and ``allow_commands`` may set ``commands`` with its hours, on
+the owner's word only; ``approve`` sets its end, and for an approved goal ``allow_commands`` does;
+``return_to_contained`` clears it, and so do ``stop``, ``cancel`` and ``confirm_done`` in the same transaction as their
+change.
 
 A session's ``spent`` is the uncached input plus output tokens of its chain. Cache reads and writes, jobs launched
 from the chain, embeddings and helper calls are not counted.
@@ -179,6 +180,18 @@ def _session_words(name: str, old: Any, new: Any, tz: Any) -> str:
 def _owner_only(actor: str, what: str) -> None:
     if actor not in OWNER_ACTORS:
         raise GoalRefused(f"only the owner can {what}")
+
+
+def in_mode(agent_id: str, now: datetime) -> tuple[ColumnElement[bool], ...]:
+    """The agent's goals that count to the limit of goals that may run any command: active or paused, in the mode,
+    with an end after ``now``."""
+    return (
+        Goal.agent_id == agent_id,
+        Goal.state.in_(("active", "paused")),
+        Goal.mode == MODE_COMMANDS,
+        Goal.mode_until.is_not(None),
+        Goal.mode_until > now,
+    )
 
 
 def grant_identity(grant: GoalToolGrant) -> McpIdentity | None:
@@ -372,14 +385,10 @@ class GoalStore:
         mode: dict[str, Any] = {}
         if commands is not None:
             longest = min(goal_commands.max_hours(self._settings), limits.deadline_days * 24)
-            hours = commands.hours
-            if isinstance(hours, bool) or not isinstance(hours, int) or not 1 <= hours <= longest:
-                raise GoalRefused(goal_commands.HOURS_RANGE.format(n=longest))
-            if not isinstance(commands.confirm, str) or commands.confirm.strip() != goal_commands.confirm_sentence(
-                hours
-            ):
-                raise GoalRefused(goal_commands.CONFIRM)
-            mode = {"mode": MODE_COMMANDS, "mode_hours": hours, "mode_until": None}
+            problem = goal_commands.request_problem(commands, longest)
+            if problem is not None:
+                raise GoalRefused(problem)
+            mode = {"mode": MODE_COMMANDS, "mode_hours": commands.hours, "mode_until": None}
         channel = origin_channel.strip() if origin_channel and origin_channel.strip() else None
         if channel is not None:
             kind, colon, chat = channel.partition(":")
@@ -427,11 +436,11 @@ class GoalStore:
         the goal has nowhere to ask the owner (no origin channel and no default chat): its questions and reports
         would be dropped.
 
-        A goal created to run any command gets its end in the same UPDATE: the least of its hours, its deadline and
+        A draft that may run any command gets its end in the same UPDATE: the least of its hours, its deadline and
         the host's ceiling from now, with a second owner row (``proof`` as its ``via``, else the actor). Refused
-        while another goal of the agent, active or paused, may run any command until a later time
-        (``commands.COMMANDS_MAX_GOALS``), counted under a transaction lock of the agent's, so two approvals at once
-        cannot both pass. With ``NOUS_GOAL_COMMANDS_ENABLED`` off by now, it is approved contained, with a harness row
+        while as many other goals of the agent as ``commands.max_goals`` allows, active or paused, may run any command
+        until a later time, counted under a transaction lock of the agent's, so two approvals at once cannot both
+        pass. With ``NOUS_GOAL_COMMANDS_ENABLED`` off by now, it is approved contained, with a harness row
         saying so."""
         _owner_only(actor, "approve a goal")
         async with self._locked(ref) as (s, goal, now):
@@ -464,24 +473,69 @@ class GoalStore:
             return await self._apply(s, goal, ("draft",), {**values, **_NO_REQUEST}, actor=actor, note=note, then=then)
 
     async def _one_at_a_time(self, s: AsyncSession, goal: Goal, now: datetime) -> None:
-        """Refused while ``COMMANDS_MAX_GOALS`` other goals of the agent, active or paused, may run any command until
-        after ``now``: counted after a transaction lock of the agent's (held until the caller's commit)."""
+        """Refused while ``commands.max_goals`` other goals of the agent may run any command (``in_mode``): counted
+        after a transaction lock of the agent's (held until the caller's commit)."""
         key = func.hashtextextended(f"nous-goal-commands:{self.agent_id}", 0)
         await s.execute(select(func.pg_advisory_xact_lock(key)))
         others = await s.scalar(
-            select(func.count())
-            .select_from(Goal)
-            .where(
-                Goal.agent_id == self.agent_id,
-                Goal.id != goal.id,
-                Goal.state.in_(("active", "paused")),
-                Goal.mode == MODE_COMMANDS,
-                Goal.mode_until.is_not(None),
-                Goal.mode_until > now,
-            )
+            select(func.count()).select_from(Goal).where(*in_mode(self.agent_id, now), Goal.id != goal.id)
         )
-        if int(others or 0) >= goal_commands.COMMANDS_MAX_GOALS:
-            raise GoalRefused(goal_commands.ONE_AT_A_TIME)
+        if int(others or 0) >= goal_commands.max_goals(self._settings):
+            raise GoalRefused(goal_commands.at_limit_text(self._settings))
+
+    async def allow_commands(self, ref: GoalRef, request: CommandsRequest, *, actor: str, proof: str | None) -> Goal:
+        """A draft, active or paused goal that is contained may run any command for ``request.hours`` hours, 1 to the
+        host's ceiling and to the goal's deadline, when ``request.confirm`` is the sentence for those hours. Only the
+        owner (never the host command), with ``NOUS_GOAL_COMMANDS_ENABLED`` on, and never for a goal the agent proposed.
+
+        A draft is armed as ``create`` arms one: its hours and no end yet, set by ``approve``. An active or paused goal
+        gets its end in the same UPDATE, counted from now (it runs while the goal is paused), refused at the limit as
+        ``approve`` is, under the same lock. One owner ``state`` row names ``proof``. A goal whose end has passed is
+        still in the mode until the sweep or ``return_to_contained`` returns it (a tick of the goal driver, or longer
+        while the driver does not run or its sweep fails): until then it is refused as allowed already."""
+        if actor != "owner":
+            raise GoalRefused(goal_commands.PROPOSER)
+        if not goal_commands.enabled(self._settings):
+            raise GoalRefused(goal_commands.NOT_ALLOWED)
+        if proof is None:
+            raise ValueError("running any command needs the proof the owner's route accepted")
+        async with self._locked(ref) as (s, goal, now):
+            if goal.state not in LIVE_STATES:
+                raise GoalRefused(goal_commands.NOT_LIVE)
+            if goal.mode != MODE_CONTAINED:
+                raise GoalRefused(goal_commands.ALREADY_ON)
+            refusal = goal_commands.cannot_allow(goal, now=now, settings=self._settings)
+            if refusal is None:
+                longest = goal_commands.hours_left(goal, now=now, settings=self._settings)
+                refusal = goal_commands.request_problem(request, longest)
+            if refusal is not None:
+                raise GoalRefused(refusal)
+            until: datetime | None = None
+            change, note = "armed", goal_commands.armed_text(request.hours)
+            if goal.state != "draft":
+                await self._one_at_a_time(s, goal, now)
+                until = now + timedelta(hours=request.hours)
+                change, note = "on", goal_commands.on_text(until)
+            self.add_journal_row(s, goal.id, "state", note, actor=actor, evidence=mode_refs(change, via=proof))
+            result = await s.execute(
+                update(Goal)
+                .where(
+                    Goal.id == goal.id,
+                    Goal.agent_id == self.agent_id,
+                    Goal.mode == MODE_CONTAINED,
+                    Goal.state.in_(LIVE_STATES),
+                )
+                .values(
+                    mode=MODE_COMMANDS,
+                    mode_hours=request.hours,
+                    mode_until=until,
+                    updated_at=func.clock_timestamp(),
+                )
+                .execution_options(synchronize_session=False)
+            )
+            if result.rowcount != 1:
+                raise GoalRefused(f"{describe(goal)} changed meanwhile; nothing was done")
+            return await self._commit_read(s, goal)
 
     async def return_to_contained(self, ref: GoalRef, *, actor: str, proof: str | None = None) -> Goal:
         """The goal's tasks no longer run any command: ``mode``, its hours and its end cleared, with an owner ``state``

@@ -10,6 +10,7 @@
     FOLD_DEFAULTS, sessionsSummary,
     ACTION_TEXT, DRIVER_OFF_TEXT, MODE_WORDS, beforeChange, changeLanded, type LostChange, HELD_TEXT, NO_CHANNEL_TEXT, PENDING_TEXT, PILL, RESUME_BLOCKED_TEXT, budgetProblem,
     deadlineProblem, typedNumber,
+    commandsMostHoursLeft, commandsProblem, commandsSentence,
     actorWord, asksFirst, confirmText, deadlineText, formatNumber, formatTokens, fromOwner, goalAction, intervalText,
     journalKindWord, nextSessionText, proposerWord, refusalText, resumeLabel, sessionOutcomeWord, spanText, spentPercent,
     stateWord, type Action, type GoalDetail, type GoalOptions, type PlanStep,
@@ -23,7 +24,9 @@
   // (GoalTools, shown only while the server has per-goal tools on), spend, plan, sessions and journal, and the note
   // box. The buttons are exactly the server's `actions`; an action that spends tokens or ends something says so
   // in a sentence and waits for a Yes. Whether the goal may run any command has a card of its own, with the server's
-  // words and its one later change, Return to contained, which asks nothing first (it narrows what the goal can do).
+  // words, Return to contained, which asks nothing first (it narrows what the goal can do), and for a contained goal
+  // Allow commands, whose form takes the hours and the server's sentence typed; where the goal cannot be allowed now,
+  // the server's reason.
   // With the server's goal pacing on, Change how it works opens the goal's session settings here, as the budget form
   // does, and sends only what changed.
   // With the server's goal activity panel on (`options.activity`), what the goal is doing now comes under the header
@@ -73,19 +76,32 @@
 
   let driverRunning = $derived(options.driver_running === true);
   let word = $derived(stateWord(goal, driverRunning));
-  let buttons = $derived(goal.actions.filter((a) => a !== 'note' && a !== 'contained'));
+  let buttons = $derived(goal.actions.filter((a) => a !== 'note' && a !== 'contained' && a !== 'commands'));
   let modeWords = $derived(options.commands?.words ?? null);
   let modeShown = $derived(modeWords !== null || goal.commands.state !== 'off');
   /** With the folding page, a goal in the mode (on, or set on a draft) or that can return to contained keeps the full
-   * card under the header; any other goal says what the card would say in one line after what it is doing. */
+   * card under the header; any other goal says what the card would say in one line after what it is doing, with Allow
+   * commands under it. */
   let modeCard = $derived(
     !folding || goal.commands.state === 'on' || goal.commands.state === 'set' || goal.actions.includes('contained'),
   );
   // The note's last sentence names Stop now: only where Stop now is offered (not on a draft, nor on a paused goal
   // with no open session).
   let stopNamed = $derived(goal.actions.includes('stop'));
-  /** The action whose result line is shown: Return to contained's is shown in its own card. */
+  /** The action whose result line is shown: Return to contained's and Allow commands' are shown with the mode. */
   let resultOf = $state<Action | null>(null);
+  let resultOfMode = $derived(resultOf === 'contained' || resultOf === 'commands');
+
+  // Allow commands: the hours and the sentence as typed, checked as the server checks them.
+  let cmd = $derived(options.commands ?? null);
+  let allowing = $state(false);
+  let allowHours = $state('');
+  let allowTyped = $state('');
+  let allowMost = $derived(cmd ? commandsMostHoursLeft(cmd, goal, now) : 0);
+  let allowN = $derived(typedNumber(allowHours));
+  let allowSentence = $derived(cmd && Number.isInteger(allowN) && allowN >= 1 ? commandsSentence(cmd, allowN) : null);
+  let allowWrong = $derived(cmd ? commandsProblem(cmd, allowN, allowTyped, allowMost) : null);
+  const allowId = (part: string) => `goal-i.${goal.ref}.${part}`;
   let openSteps = $derived(goal.plan.filter((s) => !closed(s)));
   let closedSteps = $derived(goal.plan.filter(closed));
 
@@ -195,6 +211,26 @@
     (byId(opener) ?? byId(`goal-h.${ref}`))?.focus();
   }
 
+  async function openAllow() {
+    if (busy) return;
+    allowHours = String(Math.min(24, allowMost));
+    allowTyped = '';
+    allowing = true;
+    await tick();
+    byId(allowId('hours'))?.focus();
+  }
+
+  async function closeAllow() {
+    allowing = false;
+    await tick();
+    byId(buttonId('commands'))?.focus();
+  }
+
+  function allow() {
+    allowing = false;
+    return run('commands', { hours: allowN, confirm: allowTyped });
+  }
+
   function yes(action: Action) {
     if (action === 'budget') {
       const body: { total?: number; day?: number } = {};
@@ -246,6 +282,7 @@
     note: 'Yes, add the note',
     cancel: 'Yes, cancel the goal',
     contained: 'Yes, return to contained',
+    commands: 'Yes, allow it',
   };
 
   /** The action that moves a goal forward is drawn filled, the rest outlined. Waiting for the owner, that is Confirm
@@ -258,7 +295,11 @@
 </script>
 
 <!-- Escape closes an open confirmation, as No does. -->
-<svelte:window onkeydown={(e) => { if (e.key === 'Escape' && confirming && busy === null) void no(); }} />
+<svelte:window onkeydown={(e) => {
+  if (e.key !== 'Escape' || busy !== null) return;
+  if (confirming) void no();
+  else if (allowing) void closeAllow();
+}} />
 
 {#snippet line(n: Note | null)}
   {#if n}<p class="result" class:result-err={!n.ok} role={n.ok ? 'status' : 'alert'}>{n.text}</p>{/if}
@@ -267,6 +308,48 @@
 {#snippet refs(evidence: string[] | undefined)}
   {#if evidence?.length}
     <ul class="refs" aria-label="Evidence">{#each evidence as ref, i (i)}<li><code>{ref}</code></li>{/each}</ul>
+  {/if}
+{/snippet}
+
+<!-- A contained goal's Allow commands: the button, its form (the hours, the sentence typed) when pressed, or why the
+     goal cannot be allowed now. Nothing while the server does not offer it. -->
+{#snippet allowPart()}
+  {#if cmd && goal.actions.includes('commands')}
+    <div class="actions">
+      <Button id={buttonId('commands')} data-action="commands" size="sm" variant="outline" class="max-md:min-h-11 max-md:px-4"
+        disabled={busy !== null} aria-expanded={allowing} onclick={() => void openAllow()}>
+        {busy === 'commands' ? 'Working…' : cmd.words.allow}
+      </Button>
+    </div>
+    {#if allowing}
+      <div class="confirm allow" role="group" aria-label="Confirm: {cmd.words.allow}" aria-describedby={allowId('desc')}>
+        <p class="description" id={allowId('desc')}>{cmd.words.description}</p>
+        <div class="field narrow">
+          <label for={allowId('hours')}>{goal.state === 'draft' ? cmd.words.hours : cmd.words.hours_now}</label>
+          <input id={allowId('hours')} inputmode="numeric" autocomplete="off" bind:value={allowHours} disabled={busy !== null}
+            aria-describedby={allowId('hint')} />
+          <span class="hint" id={allowId('hint')}>1 to {allowMost}</span>
+        </div>
+        <p class="hint">
+          {goal.state === 'draft' ? cmd.words.allow_draft
+            : goal.state === 'active' ? `${cmd.words.allow_live} ${cmd.words.allow_session}` : cmd.words.allow_live}
+        </p>
+        <div class="field">
+          <label for={allowId('typed')}>Type this sentence to allow it</label>
+          {#if allowSentence}<p class="sentence" id={allowId('text')}>{allowSentence}</p>{/if}
+          <input id={allowId('typed')} bind:value={allowTyped} autocomplete="off" spellcheck="false" disabled={busy !== null}
+            aria-describedby="{allowId('text')} {allowId('desc')}" />
+        </div>
+        {#if allowWrong}<p class="hint" role="status">{allowWrong}</p>{/if}
+        <div class="actions">
+          <Button size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null || allowWrong !== null}
+            onclick={() => void allow()}>{YES.commands}</Button>
+          <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" onclick={() => void closeAllow()}>No</Button>
+        </div>
+      </div>
+    {/if}
+  {:else if cmd && goal.commands.allow_blocked}
+    <p class="hint">{goal.commands.allow_blocked}</p>
   {/if}
 {/snippet}
 
@@ -495,7 +578,7 @@
         </div>
       </div>
     {/if}
-    {#if resultOf !== 'contained'}{@render line(result)}{/if}
+    {#if !resultOfMode}{@render line(result)}{/if}
   </div>
 
   {#if modeShown && modeCard}
@@ -516,7 +599,8 @@
         </div>
         {#if modeWords}<p class="hint" id="goal-n.{goal.ref}">{stopNamed ? `${modeWords.return_note} ${modeWords.return_stop}` : modeWords.return_note}</p>{/if}
       {/if}
-      {#if resultOf === 'contained'}{@render line(result)}{/if}
+      {@render allowPart()}
+      {#if resultOfMode}{@render line(result)}{/if}
     </div>
   {/if}
 
@@ -525,7 +609,8 @@
     {#if modeShown && !modeCard}
       <div class="mode-line">
         <p class="mode-text">{modeWords?.heading ?? MODE_WORDS.commands}: {goal.commands.says}</p>
-        {#if resultOf === 'contained'}{@render line(result)}{/if}
+        {@render allowPart()}
+        {#if resultOfMode}{@render line(result)}{/if}
       </div>
     {/if}
     <Fold id="journal" refOf={goal.ref} title="Journal" defaultOpen={FOLD_DEFAULTS.journal}>{@render journalPart()}</Fold>
@@ -615,6 +700,12 @@
   .confirm p:focus { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-radius: var(--radius-sm); }
   .confirm p.wrong { color: var(--warn-text); }
   .confirm .actions { margin-top: 0.5rem; }
+  .allow { display: flex; flex-direction: column; gap: 0.625rem; max-width: 36rem; color: var(--text); }
+  .allow p { margin: 0; overflow-wrap: anywhere; }
+  .allow .field { flex: none; }
+  .allow .narrow { max-width: 12rem; }
+  .allow .description { font-size: 0.8125rem; line-height: 1.5; color: var(--warn-text); }
+  .allow .sentence { font-family: var(--font-mono); font-size: 0.8125rem; }
   .fields { display: flex; gap: 0.5rem 0.75rem; flex-wrap: wrap; }
   .check { display: inline-flex; align-items: center; gap: 0.5rem; margin-top: 0.5rem; font-size: 0.875rem; cursor: pointer; }
   .check input { width: 1rem; height: 1rem; }

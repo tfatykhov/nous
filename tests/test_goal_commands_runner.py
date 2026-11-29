@@ -835,9 +835,10 @@ ALL_ON = {
 }
 
 
-def test_the_flag_is_off_by_default_and_the_ceiling_is_a_day():
+def test_the_flag_is_off_by_default_the_ceiling_is_a_day_and_one_goal_at_a_time():
     settings = Settings(_env_file=None)
     assert settings.goal_commands_enabled is False and settings.goal_commands_max_hours == 24
+    assert settings.goal_commands_max_goals == 1
 
 
 def test_the_flag_stays_on_with_everything_it_needs():

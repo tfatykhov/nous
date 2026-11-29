@@ -33,7 +33,7 @@ CHAIN_TOOLS_GRANT_CLAUSE = " You can allow it for one goal on the Goals screen."
 # Added for bash in a place a goal that may run any command reaches (tool_policy.COMMANDS_KINDS), with that mode
 # on the server.
 CHAIN_TOOLS_COMMANDS_CLAUSE = (
-    " A goal created to run any command gets the shell without the command list while that holds."
+    " A goal that may run any command gets the shell without the command list while that holds."
 )
 
 
