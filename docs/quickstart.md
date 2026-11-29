@@ -237,7 +237,7 @@ These variables are **unprefixed** to share a single `.env` file with docker-com
 |----------|---------|----------|-------------|
 | `NOUS_THINKING_MODE` | `off` | Optional | Extended thinking control. `off` = disabled, `adaptive` = model decides, `manual` = fixed budget. |
 | `NOUS_THINKING_BUDGET` | `10000` | Optional | Token budget for extended thinking in `manual` mode. Must be >= 1024 and < `NOUS_MAX_TOKENS`. |
-| `NOUS_EFFORT` | `high` | Optional | How much the model thinks and writes, sent on chat and task requests. One of: `low`, `medium`, `high`, `xhigh`, `max`. `high` is left out only for models whose API default is already `high` (Opus 5.5 and Haiku 5.5 default to `medium`). |
+| `NOUS_EFFORT` | `high` | Optional | How much the model thinks and writes, on every request the agent runner builds. One of: `low`, `medium`, `high`, `xhigh`, `max`. `high` is left out only for models whose API default is already `high` (Opus 5.5 and Haiku 5.5 default to `medium`). |
 
 ---
 

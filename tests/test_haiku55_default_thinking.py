@@ -131,3 +131,13 @@ async def test_a_request_to_any_other_model_is_byte_identical_to_before(backend,
 
     assert after == before
     assert "thinking" not in json.loads(after)
+
+
+@pytest.mark.parametrize("effort", ["high", "xhigh"])
+@pytest.mark.parametrize("model", ["claude-opus-5-5", "claude-haiku-5-5"])
+@pytest.mark.parametrize("method", _METHODS)
+@pytest.mark.parametrize("backend", _BACKENDS)
+async def test_effort_reaches_the_wire(backend, method, model, effort, monkeypatch):
+    payload = {"model": model, "max_tokens": 64, "system": _PREAMBLE, "messages": [{"role": "user", "content": "hi"}]}
+    body = json.loads(await _send(backend, method, payload | {"output_config": {"effort": effort}}, monkeypatch))
+    assert body["output_config"] == {"effort": effort}
