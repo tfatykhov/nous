@@ -47,7 +47,7 @@ from nous.api.compaction import ConversationCompactor
 from nous.api.compensation import release_write_path_lock_after, write_path_lock, write_path_lock_is
 from nous.api.execution_context import FOREGROUND_KINDS, ExecutionContext, is_background_session, resolve_context
 from nous.api.idempotency import idempotency_key
-from nous.api.model_caps import is_legacy_haiku
+from nous.api.model_caps import default_effort, is_legacy_haiku
 from nous.api.models import (  # noqa: F401 — re-exported for backward compat
     ApiResponse,
     Attachment,
@@ -2968,9 +2968,11 @@ class AgentRunner:
                     if cached_messages[index].get("content"):  # an empty content was not marked: nothing to follow
                         cached_messages[index] = with_tail_note(cached_messages[index], note)
 
-        # Effort parameter ("high" is API default, so only send if different)
+        # Effort parameter: sent unless the setting and the model's API default are both "high".
         # Supported by Sonnet 4.6, Opus 4.6 and Haiku 5+. Legacy Haiku (e.g. Haiku 4.5) does NOT support it.
-        if self._settings.effort != "high" and not is_legacy_haiku(effective_model):
+        if not is_legacy_haiku(effective_model) and not (
+            self._settings.effort == "high" and default_effort(effective_model) == "high"
+        ):
             payload["output_config"] = {"effort": self._settings.effort}
 
         # F108: system block 0 (the Claude Code preamble) is sent too, so the estimate counts it. Any other block 0

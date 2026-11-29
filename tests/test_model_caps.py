@@ -10,7 +10,12 @@ from __future__ import annotations
 
 import pytest
 
-from nous.api.model_caps import disables_thinking_by_default, is_legacy_haiku, with_default_thinking
+from nous.api.model_caps import (
+    default_effort,
+    disables_thinking_by_default,
+    is_legacy_haiku,
+    with_default_thinking,
+)
 
 _LEGACY = ["claude-haiku-4-5", "claude-haiku-4-5-20251001", "claude-3-5-haiku-20241022", "claude-3-haiku-20240307"]
 _HAIKU_5 = ["claude-haiku-5-5", "claude-haiku-5-5-20261001", "CLAUDE-HAIKU-5-5", "claude-haiku-6-0"]
@@ -86,3 +91,22 @@ def test_effort_up_to_high_still_gets_thinking_disabled(effort):
     payload = {"model": "claude-haiku-5-5", "max_tokens": 512, "output_config": {"effort": effort}}
 
     assert with_default_thinking(payload)["thinking"] == {"type": "disabled"}
+
+
+@pytest.mark.parametrize(
+    ("model", "effort"),
+    [
+        ("claude-opus-5-5", "medium"),
+        ("claude-opus-5-5-20261001", "medium"),
+        ("CLAUDE-OPUS-5-5", "medium"),
+        ("claude-haiku-5-5", "medium"),
+        ("claude-opus-5-50", "high"),
+        ("claude-sonnet-5-5", "high"),
+        ("claude-fable-5-2", "high"),
+        ("claude-opus-4-6", "high"),
+        ("claude-haiku-4-5", "high"),
+        ("", "high"),
+    ],
+)
+def test_the_effort_the_api_uses_when_none_is_named(model, effort):
+    assert default_effort(model) == effort
