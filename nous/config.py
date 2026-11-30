@@ -98,6 +98,12 @@ def owner_sends_on(settings: object) -> bool:
     return getattr(settings, "owner_sends_mode", "off") == "on"
 
 
+def request_checks_on(settings: object) -> bool:
+    """Whether the owner's switch has a proposed call checked that it can run before the owner is asked, as it is now.
+    Anything but the word ``on`` is off."""
+    return getattr(settings, "request_checks_mode", "off") == "on"
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="NOUS_",
@@ -1700,10 +1706,11 @@ class Settings(BaseSettings):
     autonomy_ceilings: str = ""
     # Tools background work may never use, whatever the owner sets: comma list of tool names. Needs the tool guard.
     autonomy_locked_tools: str = ""
-    # Owner-only sends (the entries of nous/autonomy/registry.py): private, so no environment variable sets them. Only
-    # the settings store does, from the owner's saved values; readers use the two properties of the same name.
+    # The entries of nous/autonomy/registry.py: private, so no environment variable sets them. Only the settings store
+    # does, from the owner's saved values; readers use the properties of the same name.
     _owner_sends_mode: str = PrivateAttr(default="off")
     _owner_addresses: tuple[str, ...] = PrivateAttr(default=())
+    _request_checks_mode: str = PrivateAttr(default="off")
 
     # F098 Phase C: result memory — a finished background subtask result
     # becomes an episode (+ document chunks), so recall_deep can find it.
@@ -4977,6 +4984,11 @@ class Settings(BaseSettings):
     def owner_addresses(self) -> tuple[str, ...]:
         """The owner's own addresses, lowercase, as the owner saved them."""
         return self._owner_addresses
+
+    @property
+    def request_checks_mode(self) -> str:
+        """``on``: a proposed call is checked that it can run before the owner is asked; else ``off``."""
+        return self._request_checks_mode
 
     @property
     def effective_compaction_threshold(self) -> int:

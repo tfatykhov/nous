@@ -32,11 +32,11 @@ from test_autonomy_store import (
 from nous.autonomy import store as store_module
 from nous.autonomy.registry import ENTRIES, LIMITS, MAX_ADDRESSES, entry_by_key
 from nous.autonomy.store import NOT_LOADED_WRITE, AutonomyRefused, AutonomyStore, NeedsConfirm
-from nous.config import owner_sends_on
+from nous.config import owner_sends_on, request_checks_on
 from nous.storage.models import AutonomySetting
 
 ROOT = Path(__file__).resolve().parents[1]
-MODE, ADDRESSES = "owner_sends_mode", "owner_addresses"
+MODE, ADDRESSES, CHECKS = "owner_sends_mode", "owner_addresses", "request_checks_mode"
 DANA, WORK = "dana@example.com", "dana.work@example.org"
 SWITCH_SENTENCE = (
     "Background work may then send files to your chat and mail to your own addresses without asking you first."
@@ -47,11 +47,13 @@ pg = pytest.mark.postgres_only
 # ---- the registry (no database) ----------------------------------------------------------------------------------
 
 
-def test_the_two_entries_and_their_safe_defaults():
+def test_the_three_entries_and_their_safe_defaults():
     assert [(entry.key, entry.kind, entry.default) for entry in ENTRIES] == [
         (MODE, "switch", "off"),
         (ADDRESSES, "list", ()),
+        (CHECKS, "switch", "off"),
     ]
+    assert entry_by_key(CHECKS).label == "Check that a request can run before asking me"
     assert entry_by_key(MODE).label == "Send files and mail to me without asking"
     assert entry_by_key(ADDRESSES).label == "My addresses"
     assert not {entry.key for entry in ENTRIES} & {limit.key for limit in LIMITS}
@@ -61,8 +63,10 @@ def test_the_two_entries_and_their_safe_defaults():
 
 
 @pytest.mark.parametrize("value", ["ON", "true", True, 1, None, [], {}, ""])
-def test_the_switch_takes_two_words_only(value):
-    assert entry_by_key(MODE).check(value) is not None
+@pytest.mark.parametrize("key", ["owner_sends_mode", "request_checks_mode"])
+def test_a_switch_takes_two_words_only(key, value):
+    assert entry_by_key(key).check(value) == f"{entry_by_key(key).label} must be on or off."
+    assert entry_by_key(key).check("on") is entry_by_key(key).check("off") is None
 
 
 @pytest.mark.parametrize("value", [[], [DANA], [DANA, WORK], [f"a{n}@example.com" for n in range(MAX_ADDRESSES)]])
@@ -103,6 +107,8 @@ def test_what_loosens_is_turning_on_and_adding_never_the_reverse():
     mode, addresses = entry_by_key(MODE), entry_by_key(ADDRESSES)
     assert mode.loosens("off", "on") == SWITCH_SENTENCE
     assert mode.loosens("on", "off") is mode.loosens("on", "on") is mode.loosens("off", "off") is None
+    checks = entry_by_key(CHECKS)  # the owner is asked either way: neither direction needs a confirmation
+    assert checks.loosens("off", "on") is checks.loosens("on", "off") is None
     sentence = addresses.loosens((DANA,), [DANA, WORK])
     assert WORK in sentence and DANA not in sentence
     assert addresses.loosens((DANA, WORK), [DANA]) is None
@@ -125,11 +131,15 @@ def test_every_reader_of_an_entry_reads_it_from_settings_when_it_uses_it():
                 assert not re.match(rf"\s*self\._\w+\s*[:=].*\b{entry.key}\b", line), where
 
 
-def test_only_the_store_sets_the_two_settings():
+def test_only_the_store_sets_the_settings():
     setters = [
         f"{path.relative_to(ROOT).as_posix()}"
         for path in (ROOT / "nous").rglob("*.py")
-        if re.search(r"_owner_(?:sends_mode|addresses)\b\s*=(?!=)|[\"']_owner_(?:sends|addr)", path.read_text("utf-8"))
+        if re.search(
+            r"_(?:owner_sends_mode|owner_addresses|request_checks_mode)\b\s*=(?!=)"
+            r"|[\"']_(?:owner_(?:sends|addr)|request_checks)",
+            path.read_text("utf-8"),
+        )
     ]
     assert setters == []  # the store sets them by an entry's key
     assert 'setattr(self._settings, f"_{entry.key}"' in (ROOT / "nous/autonomy/store.py").read_text(encoding="utf-8")
@@ -171,6 +181,25 @@ async def test_a_confirmed_change_is_written_recorded_and_applied(db, agent_id, 
     assert await store.set_entry(MODE, "off", "owner") is True
     assert not owner_sends_on(settings) and settings.owner_addresses == (WORK,)
     assert (await _log(db, agent_id))[-1] == (MODE, "on", "off", "owner")
+
+
+@pg
+@pytest.mark.parametrize("sends", [False, True])
+@pytest.mark.parametrize("checks", [False, True])
+async def test_the_two_switches_are_saved_and_applied_apart(db, agent_id, cleanup, sends, checks):  # noqa: F811
+    store, settings = await _store(db, agent_id)
+    if sends:
+        await store.set_entry(MODE, "on", "owner", confirm=True)
+    if checks:
+        assert await store.set_entry(CHECKS, "on", "owner") is True  # no confirmation asked
+    _, again = await _store(db, agent_id)
+    for now in (settings, again):
+        assert (owner_sends_on(now), request_checks_on(now)) == (sends, checks)
+    assert await _rows(db, agent_id) == ({MODE: "on"} if sends else {}) | ({CHECKS: "on"} if checks else {})
+    if checks:
+        assert await store.set_entry(CHECKS, "off", "owner") is True
+        assert (owner_sends_on(settings), request_checks_on(settings)) == (sends, False)
+        assert (await _log(db, agent_id))[-1] == (CHECKS, "on", "off", "owner")
 
 
 @pg
@@ -240,11 +269,12 @@ async def test_while_the_saved_settings_cannot_be_read_the_entries_are_their_def
 
     settings = _settings("entries-down")
     settings._owner_sends_mode, settings._owner_addresses = "on", (DANA,)
+    settings._request_checks_mode = "on"
     store = AutonomyStore(Down(), settings)
     await store.load()
     try:
         assert store.loaded is False
-        assert not owner_sends_on(settings) and settings.owner_addresses == ()
+        assert not owner_sends_on(settings) and settings.owner_addresses == () and not request_checks_on(settings)
         for call in (store.set_entry(MODE, "on", "owner", confirm=True), store.clear_entry(MODE, "owner")):
             with pytest.raises(AutonomyRefused, match=NOT_LOADED_WRITE) as refused:
                 await call
@@ -341,7 +371,11 @@ async def test_the_routes_ask_for_the_confirmation_and_then_change(rig, db, agen
     assert added.json()["entry"]["value"] == [DANA] and r.settings.owner_addresses == (DANA,)
     listed = (await _send(r.app, "GET", "/autonomy/entries", headers=OWNER)).json()
     assert listed["enabled"] is listed["loaded"] is True
-    assert [(row["key"], row["value"]) for row in listed["entries"]] == [(MODE, "on"), (ADDRESSES, [DANA])]
+    assert [(row["key"], row["value"]) for row in listed["entries"]] == [
+        (MODE, "on"),
+        (ADDRESSES, [DANA]),
+        (CHECKS, "off"),
+    ]
     back = await _send(r.app, "DELETE", path, headers=OWNER)
     assert back.json()["changed"] is True and back.json()["entry"]["value"] == "off"
     assert back.json()["entry"]["source"] == "default" and not owner_sends_on(r.settings)

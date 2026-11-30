@@ -3,13 +3,13 @@
   import { Button } from '../../lib/ui/button';
   import {
     ADD_ADDRESS_LABEL, ADD_IT_LABEL, ADD_LABEL, ALREADY_SETTING_TEXT, CANCEL_LABEL, ENTRIES_TITLE, NO_ADDRESS_TEXT,
-    REMOVE_LABEL, SENDS_OFF_TEXT, SENDS_ON_TEXT, SWITCH_WORDS, TURN_ON_LABEL,
-    changedText, confirmSentence, problemText, saveEntry, typedAddress,
+    REMOVE_LABEL, SWITCH_WORDS, TURN_ON_LABEL,
+    changedText, confirmSentence, problemText, saveEntry, switchText, typedAddress,
     type EntriesAnswer, type EntryRow,
   } from '../../lib/autonomy_settings';
 
-  // The owner's two entries (GET /autonomy/entries): the switch for sending to the owner without asking, and the
-  // owner's addresses. A change that loosens a protection is refused with a sentence; the sentence is shown under its
+  // The owner's entries (GET /autonomy/entries): the switch for sending to the owner without asking, the owner's
+  // addresses, and the switch for checking a request before the owner is asked. A change that loosens a protection is refused with a sentence; the sentence is shown under its
   // row with Turn on or Add it, and only that sends the change again as confirmed. Turning off and removing an address
   // need none. Nothing is shown while the settings are off or could not be read: the tab below says why. Labels,
   // sentences and addresses the server sends are text nodes.
@@ -119,7 +119,7 @@
 {/snippet}
 
 {#if error}
-  <p class="read-error" role="alert">Could not read the settings for sending to you: {problemText(error, 'see')}</p>
+  <p class="read-error" role="alert">Could not read the settings for asking you: {problemText(error, 'see')}</p>
 {:else if rows.length}
   <section class="card" aria-labelledby="ent-title">
     <h2 id="ent-title">{ENTRIES_TITLE}</h2>
@@ -134,7 +134,7 @@
                 <label class="opt opt-{word}" class:on={row.value === word}>
                   <input type="radio" id="ent-{row.key}-{word}" name="ent-{row.key}" value={word} checked={row.value === word}
                     disabled={busy !== null} aria-describedby="ent-d.{row.key}"
-                    onchange={() => void send(row.key, word, word === 'on' ? SENDS_ON_TEXT : SENDS_OFF_TEXT)} />
+                    onchange={() => void send(row.key, word, switchText(row.key, word))} />
                   <span>{SWITCH_WORDS[word] ?? word}</span>
                 </label>
               {/each}

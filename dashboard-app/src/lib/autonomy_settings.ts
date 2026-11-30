@@ -200,7 +200,7 @@ export const LOCKED_TEXT = 'Locked by the server';
 export const NOT_REGISTERED_TEXT = 'Not registered now.';
 export const NOT_RECORDED_TEXT = 'Background calls are not recorded on this server.';
 export const LOG_TITLE = 'The last 20 changes';
-export const ENTRIES_TITLE = 'Sending to me';
+export const ENTRIES_TITLE = 'Asking me';
 export const ADD_ADDRESS_LABEL = 'Add an address';
 export const ADD_LABEL = 'Add';
 export const REMOVE_LABEL = 'Remove';
@@ -209,12 +209,25 @@ export const ADD_IT_LABEL = 'Add it';
 export const CANCEL_LABEL = 'Cancel';
 export const NO_ADDRESS_TEXT = 'No address yet.';
 export const NOT_CHANGED_TEXT = 'Not changed yet.';
-export const SENDS_ON_TEXT = 'On. Background work sends to you without asking.';
-export const SENDS_OFF_TEXT = 'Off. Sending to you asks first.';
+/** The sentence after a switch was set, by entry and word. A switch the screen does not know gets the plain one. */
+const SWITCH_TEXTS: Record<string, Record<string, string>> = {
+  owner_sends_mode: {
+    on: 'On. Background work sends to you without asking.',
+    off: 'Off. Sending to you asks first.',
+  },
+  request_checks_mode: {
+    on: 'On. A request that cannot run goes back to Nous.',
+    off: 'Off. Requests reach you unchecked.',
+  },
+};
 /** A switch's two words. */
 export const SWITCH_WORDS: Record<string, string> = { off: 'Off', on: 'On' };
 /** What an entry's default is, in the list of changes. */
-export const ENTRY_DEFAULTS: Record<string, string> = { owner_sends_mode: 'Off', owner_addresses: 'none' };
+export const ENTRY_DEFAULTS: Record<string, string> = {
+  owner_sends_mode: 'Off', owner_addresses: 'none', request_checks_mode: 'Off',
+};
+export const switchText = (key: string, word: string) =>
+  SWITCH_TEXTS[key]?.[word] ?? `${SWITCH_WORDS[word] ?? word}.`;
 export const READING_TEXT = 'Reading…';
 export const RETRY_LABEL = 'Retry';
 export const REFRESH_LABEL = 'Refresh';

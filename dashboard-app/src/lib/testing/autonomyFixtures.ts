@@ -90,7 +90,18 @@ export function addressesRow(over: Partial<EntryRow> = {}): EntryRow {
   };
 }
 
-export function entriesAnswer(rows: EntryRow[] = [switchRow(), addressesRow()], over: Partial<EntriesAnswer> = {}): EntriesAnswer {
+export function checksRow(over: Partial<EntryRow> = {}): EntryRow {
+  return switchRow({
+    key: 'request_checks_mode',
+    label: 'Check that a request can run before asking me',
+    description:
+      'A proposed call that could not run goes back to Nous instead of to you: an argument the tool does not take, a time it cannot read, a file that is not there. A proposed schedule also says what its runs may do.',
+    applies: 'At once, for the next proposal.',
+    ...over,
+  });
+}
+
+export function entriesAnswer(rows: EntryRow[] = [switchRow(), addressesRow(), checksRow()], over: Partial<EntriesAnswer> = {}): EntriesAnswer {
   return { enabled: true, loaded: true, entries: rows, ...over };
 }
 

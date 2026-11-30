@@ -31,7 +31,7 @@ from sqlalchemy.orm import aliased
 
 from nous.brain import intentions
 from nous.brain.schemas import ReasonInput, RecordInput
-from nous.config import owner_sends_on
+from nous.config import request_checks_on
 from nous.storage.models import (
     ChannelSession,
     Decision,
@@ -3005,8 +3005,8 @@ SCHEDULE_PROPOSAL_LINE = "Its runs get the same limits and tools as this backgro
 
 def proposal_line(tool: str, settings: Any) -> str | None:
     """The line code writes about what an approved call of ``tool`` may do; None for a call that needs none, and while
-    the owner's switch for sends to the owner is off."""
-    return SCHEDULE_PROPOSAL_LINE if tool == "schedule_task" and owner_sends_on(settings) else None
+    the owner's switch for checked requests is off."""
+    return SCHEDULE_PROPOSAL_LINE if tool == "schedule_task" and request_checks_on(settings) else None
 
 
 def proposal_text(proposal: IntentionProposal, note: str | None, line: str | None = None) -> str:

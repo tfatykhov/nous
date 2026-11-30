@@ -222,11 +222,23 @@ _ADDRESS = re.compile(
 _OWNER_SENDS_LABEL = "Send files and mail to me without asking"
 
 
-def _switch_problem(value: Any) -> str | None:
-    return None if value in ("off", "on") else f"{_OWNER_SENDS_LABEL} must be on or off."
+_REQUEST_CHECKS_LABEL = "Check that a request can run before asking me"
+_SWITCH = ("off", "on")
 
 
-def _switch_loosens(old: Any, new: Any) -> str | None:
+def _sends_problem(value: Any) -> str | None:
+    return None if value in _SWITCH else f"{_OWNER_SENDS_LABEL} must be on or off."
+
+
+def _checks_problem(value: Any) -> str | None:
+    return None if value in _SWITCH else f"{_REQUEST_CHECKS_LABEL} must be on or off."
+
+
+def _checks_loosens(old: Any, new: Any) -> str | None:
+    return None  # the owner is asked the same things either way: nothing runs that they did not approve
+
+
+def _sends_loosens(old: Any, new: Any) -> str | None:
     if old == new or new != "on":
         return None
     return "Background work may then send files to your chat and mail to your own addresses without asking you first."
@@ -264,9 +276,9 @@ ENTRIES: tuple[Entry, ...] = (
         "switch",
         "off",
         "At once, for the next call.",
-        _switch_problem,
-        _switch_loosens,
-        values=("off", "on"),
+        _sends_problem,
+        _sends_loosens,
+        values=_SWITCH,
     ),
     Entry(
         "owner_addresses",
@@ -277,6 +289,18 @@ ENTRIES: tuple[Entry, ...] = (
         "At once, for the next call.",
         _addresses_problem,
         _addresses_loosens,
+    ),
+    Entry(
+        "request_checks_mode",
+        _REQUEST_CHECKS_LABEL,
+        "A proposed call that could not run goes back to Nous instead of to you: an argument the tool does not take, a "
+        "time it cannot read, a file that is not there. A proposed schedule also says what its runs may do.",
+        "switch",
+        "off",
+        "At once, for the next proposal.",
+        _checks_problem,
+        _checks_loosens,
+        values=_SWITCH,
     ),
 )
 

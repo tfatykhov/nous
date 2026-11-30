@@ -92,11 +92,14 @@ def _refusal(w, ctx, tool, call, offered=None):
 # ---- off ---------------------------------------------------------------------------------------------------------
 
 
-def test_with_the_switch_off_the_runner_offers_and_refuses_as_recorded():
-    """The record is of the runner before the switch existed. Saved addresses alone change nothing."""
+@pytest.mark.parametrize("checks", ["off", "on"])
+def test_with_the_switch_off_the_runner_offers_and_refuses_as_recorded(checks):
+    """The record is of the runner before the switch existed. Saved addresses alone change nothing, and neither does
+    the owner's other switch (checked requests)."""
 
     def prepare(runner: AgentRunner) -> None:
         runner._settings._owner_addresses = (OWN,)
+        runner._settings._request_checks_mode = checks
 
     _commit, baseline = load()
     assert stated_difference(collect(prepare), baseline) == baseline
@@ -114,9 +117,14 @@ def test_with_the_switch_off_a_send_to_the_owner_is_refused_as_before(world):
 # ---- on: what changes, and what does not -------------------------------------------------------------------------
 
 
-def test_the_switch_changes_only_the_two_tools_and_only_in_internal_turns():
+@pytest.mark.parametrize("checks", ["off", "on"])
+def test_the_switch_changes_only_the_two_tools_and_only_in_internal_turns(checks):
+    def prepare(runner: AgentRunner) -> None:
+        _turn_on(runner._settings)
+        runner._settings._request_checks_mode = checks
+
     _commit, baseline = load()
-    on = collect(lambda runner: _turn_on(runner._settings))
+    on = collect(prepare)
     for key, names in on["offered"].items():
         before = set(baseline["offered"][key])
         added = SEND_TOOLS if key.split("|")[1] == "internal_only" else set()

@@ -1,10 +1,11 @@
-"""Owner-only sends, the proposal side: with the owner's switch on, a decision turn is told to make a send to the owner
-itself, a proposed call that could not run goes back to the model (an unknown argument, a time that cannot be read, a
-file that is not there), and a proposed schedule says what its runs may do, on the owner's card and in the reply. With
-the switch off a proposal is staged and shown exactly as before."""
+"""The owner's two switches on the proposal side. Owner-only sends: a decision turn is told to make a send to the owner
+itself. Checked requests: a proposed call that could not run goes back to the model (an unknown argument, a time that
+cannot be read, a file that is not there), and a proposed schedule says what its runs may do, on the owner's card and in
+the reply. Each works with the other off, and with one off its part is exactly as before."""
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -83,9 +84,16 @@ def world(tmp_path):
     )
 
 
-def _on(world, on: bool = True) -> None:
-    world.settings._owner_sends_mode = "on" if on else "off"
-    world.settings._owner_addresses = (OWN,)
+def _switch(settings, *, sends: bool = False, checks: bool = False) -> None:
+    settings._owner_sends_mode = "on" if sends else "off"
+    settings._owner_addresses = (OWN,)
+    settings._request_checks_mode = "on" if checks else "off"
+
+
+COMBINATIONS = [(sends, checks) for sends in (False, True) for checks in (False, True)]
+combinations = pytest.mark.parametrize(
+    ("sends", "checks"), COMBINATIONS, ids=[f"sends={s}-checks={c}" for s, c in COMBINATIONS]
+)
 
 
 def _executor(world):
@@ -123,8 +131,9 @@ def _executor(world):
 # ---- a send to the owner is not a proposal ---------------------------------------------------------------------
 
 
-async def test_a_send_to_the_owner_is_the_turns_own_to_make_and_another_is_staged(world):
-    _on(world)
+@pytest.mark.parametrize("checks", [False, True])
+async def test_a_send_to_the_owner_is_the_turns_own_to_make_and_another_is_staged(world, checks):
+    _switch(world.settings, sends=True, checks=checks)
     call, staged = _executor(world)
     for tool, arguments in (
         ("send_email", EMAIL),
@@ -147,7 +156,7 @@ async def test_a_send_to_the_owner_is_the_turns_own_to_make_and_another_is_stage
 
 async def test_a_send_to_the_owner_that_the_guard_holds_may_still_be_proposed(world):
     """The turn may not make the call itself, and an approved action is the owner's own act."""
-    _on(world)
+    _switch(world.settings, sends=True)
     tool_guard.install(ToolGuard(denied=frozenset({"send_email"})))
     call, staged = _executor(world)
     assert (await call("send_email", EMAIL))[1] is False
@@ -156,9 +165,9 @@ async def test_a_send_to_the_owner_that_the_guard_holds_may_still_be_proposed(wo
 
 async def test_the_switch_is_read_at_each_proposal(world):
     call, staged = _executor(world)
-    _on(world, False)
+    _switch(world.settings)
     assert (await call("send_email", EMAIL))[1] is False
-    _on(world)
+    _switch(world.settings, sends=True)
     assert (await call("send_email", EMAIL))[1] is True
     world.settings._owner_addresses = ()
     assert (await call("send_email", EMAIL))[1] is False
@@ -176,15 +185,78 @@ BAD_SCHEDULES = [
 ]
 
 
+@pytest.mark.parametrize("sends", [False, True])
 @pytest.mark.parametrize(("arguments", "needle"), BAD_SCHEDULES)
-async def test_a_schedule_that_cannot_run_goes_back_to_the_model(world, arguments, needle):
-    _on(world)
+async def test_a_schedule_that_cannot_run_goes_back_to_the_model(world, arguments, needle, sends):
+    _switch(world.settings, sends=sends, checks=True)
     call, staged = _executor(world)
     text, is_error = await call("schedule_task", arguments)
     assert is_error and needle in text and staged == []
-    _on(world, False)
+    _switch(world.settings, sends=sends)
     assert (await call("schedule_task", arguments))[1] is False  # off: staged as before
     assert staged == [("schedule_task", arguments)]
+
+
+@combinations
+async def test_each_switch_decides_its_own_part_and_nothing_of_the_other(world, sends, checks):
+    _switch(world.settings, sends=sends, checks=checks)
+    call, staged = _executor(world)
+    missing = str(world.workspace / "nothing.txt")
+    own, _ = await call("send_email", EMAIL)
+    assert ("call it yourself" in own) is sends
+    unknown, _ = await call("send_email", {**OTHER, "x": 1})
+    assert ("unknown argument 'x'" in unknown) is checks
+    gone, _ = await call("send_file", {"file_path": missing})
+    assert (f"File not found: {missing}" in gone) is checks
+    schedule, _ = await call("schedule_task", SCHEDULE)
+    assert (LINE in schedule) is checks
+    expected = [] if sends else [("send_email", EMAIL)]
+    if not checks:
+        expected += [("send_email", {**OTHER, "x": 1}), ("send_file", {"file_path": missing})]
+    assert staged == [*expected, ("schedule_task", SCHEDULE)]
+
+
+@combinations
+async def test_with_both_off_every_reply_is_as_it_was_and_a_part_that_is_off_replies_as_with_both_off(
+    world, sends, checks
+):
+    """Byte for byte, the short id aside: the reply to a call that neither switch that is on concerns."""
+
+    async def replies():
+        call, _staged = _executor(world)
+        out = {}
+        for name, (tool, arguments) in {
+            "own": ("send_email", EMAIL),
+            "other": ("send_email", OTHER),
+            "unknown": ("send_email", {**OTHER, "x": 1}),
+            "missing": ("send_email", {"to": "kim@example.com"}),
+            "schedule": ("schedule_task", SCHEDULE),
+            "bash": ("bash", {"command": "git push"}),
+        }.items():
+            text, is_error = await call(tool, arguments)
+            out[name] = (re.sub(r"proposal [0-9a-f]{8}", "proposal <id>", text), is_error)
+        return out
+
+    _switch(world.settings)
+    both_off = await replies()
+    reply = "It reaches the owner only when you end this turn with resolve_intention(decision='ask'), and it runs only "
+    reply += "if the owner approves it."
+    assert both_off["schedule"] == (f"Staged proposal <id> (schedule_task). {reply}", False)
+    assert both_off["own"] == (f"Staged proposal <id> (send_email). {reply}", False)
+    _switch(world.settings, sends=sends, checks=checks)
+    changed = {name for name, value in (await replies()).items() if value != both_off[name]}
+    assert changed == ({"own"} if sends else set()) | ({"unknown", "schedule"} if checks else set())
+
+
+@pytest.mark.parametrize("key", ["reasons", "Reason", "REASON", " reason", "reason ", "rationale", "why", "note"])
+def test_the_exemption_is_for_the_one_key_reason(world, key):
+    validate = world.dispatcher.validate_call
+    for tool, arguments in (("bash", {"command": "ls"}), ("send_email", OTHER), ("schedule_task", SCHEDULE)):
+        assert validate(tool, {**arguments, "reason": "why"}, proven=True) == []
+        [problem] = validate(tool, {**arguments, key: "why"}, proven=True)
+        assert problem.startswith(f"unknown argument '{key}'")
+        [problem] = validate(tool, {**arguments, "reason": "why", key: "why"}, proven=True)
+        assert problem.startswith(f"unknown argument '{key}'")
 
 
 @pytest.mark.parametrize(
@@ -318,9 +390,10 @@ def test_a_dry_check_is_asked_only_for_a_call_that_is_otherwise_well_formed_and_
 
 async def test_the_reply_to_a_staged_schedule_says_what_its_runs_may_do(world):
     call, _staged = _executor(world)
+    _switch(world.settings, sends=True)
     off, _ = await call("schedule_task", SCHEDULE)
     assert LINE not in off
-    _on(world)
+    _switch(world.settings, checks=True)
     on, is_error = await call("schedule_task", SCHEDULE)
     assert not is_error and on.endswith(f"only if the owner approves it. {LINE}")
     other, _ = await call("send_email", OTHER)
@@ -328,8 +401,9 @@ async def test_the_reply_to_a_staged_schedule_says_what_its_runs_may_do(world):
 
 
 def test_the_line_is_a_schedules_and_only_with_the_switch(world):
+    _switch(world.settings, sends=True)
     assert continuation.proposal_line("schedule_task", world.settings) is None
-    _on(world)
+    _switch(world.settings, checks=True)
     assert continuation.proposal_line("schedule_task", world.settings) == LINE
     assert continuation.proposal_line("send_email", world.settings) is None
     assert continuation.proposal_line("schedule_task", None) is None
@@ -367,8 +441,7 @@ def test_the_line_stands_under_the_call_on_every_surface():
 async def test_a_published_schedule_carries_the_line_and_with_the_switch_off_does_not(env_factory):  # noqa: F811
     for on in (True, False):
         env = await _env(env_factory)
-        if on:
-            env.settings._owner_sends_mode = "on"
+        _switch(env.settings, sends=not on, checks=on)
         _root, got = await claimed(env)
         await stage(env, got, tool="schedule_task", arguments={**SCHEDULE, "task": "z" * 1800}, rationale="r" * 1000)
         await commit_ask(env, got, note="n" * 4000)
@@ -388,8 +461,12 @@ async def test_a_published_schedule_carries_the_line_and_with_the_switch_off_doe
 
 
 @pytest.mark.postgres_only
-@pytest.mark.parametrize("on", [True, False])
-async def test_a_real_decision_turn_is_told_mails_the_owner_itself_and_proposes_the_rest(runner_env, on):  # noqa: F811
+@combinations
+async def test_a_real_decision_turn_is_told_mails_the_owner_itself_and_proposes_the_rest(
+    runner_env,  # noqa: F811
+    sends,
+    checks,
+):
     def propose(tool, arguments):
         return use("propose_action", tool=tool, arguments=arguments, rationale="The owner wants it.")
 
@@ -406,23 +483,21 @@ async def test_a_real_decision_turn_is_told_mails_the_owner_itself_and_proposes_
         return {"content": [{"type": "text", "text": "sent"}]}
 
     env.dispatcher.register("send_email", send_email, SEND_EMAIL_SCHEMA)
-    if on:
-        env.settings._owner_sends_mode, env.settings._owner_addresses = "on", (OWN,)
+    _switch(env.settings, sends=sends, checks=checks)
     root = await make_root(env)
     await record(env, root)
-    # With the switch on nothing is staged, so the ask is the question itself; off, the two proposals are.
     await _cont(env).run_arrival(root.id)
     first = env.model.calls[0]
-    assert ("send_email" in {tool["name"] for tool in first["tools"]}) is on
-    assert ("One exception: you may send to the owner alone with send_email" in str(first["messages"])) is on
-    assert sent == ([EMAIL] if on else [])
+    assert ("send_email" in {tool["name"] for tool in first["tools"]}) is sends
+    assert ("One exception: you may send to the owner alone with send_email" in str(first["messages"])) is sends
+    assert sent == ([EMAIL] if sends else [])
     async with env.db.session() as s:
-        rows = (
-            (await s.execute(select(IntentionProposal).where(IntentionProposal.agent_id == env.agent))).scalars().all()
-        )
-    assert [row.arguments for row in rows] == ([] if on else [EMAIL, {**OTHER, "x": 1}])
+        mine = select(IntentionProposal).where(IntentionProposal.agent_id == env.agent)
+        rows = (await s.execute(mine.order_by(IntentionProposal.created_at))).scalars().all()
+    staged = ([] if sends else [EMAIL]) + ([] if checks else [{**OTHER, "x": 1}])
+    assert [row.arguments for row in rows] == staged
     told = str(env.model.calls[-1]["messages"])
-    assert ("goes only to the owner" in told) is on and ("unknown argument 'x'" in told) is on
+    assert ("goes only to the owner" in told) is sends and ("unknown argument 'x'" in told) is checks
 
 
 # ---- the approved call -------------------------------------------------------------------------------------------
@@ -435,8 +510,7 @@ async def test_an_approved_call_is_checked_again_before_it_runs(env_factory, on)
     from nous.handlers.continuation_runner import ContinuationRunner
 
     env = await env_factory(**CONT)
-    if on:
-        env.settings._owner_sends_mode = "on"
+    _switch(env.settings, sends=not on, checks=on)
     _root, got = await claimed(env)
     proposal_id = await stage(env, got, tool="touch", arguments={"path": "a", "mode": "x"})
     await commit_ask(env, got)

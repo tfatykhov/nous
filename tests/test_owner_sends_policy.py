@@ -19,7 +19,7 @@ from nous.api import tool_policy
 from nous.api.email_tools import _SEND_EMAIL_SCHEMA, create_send_email_tool
 from nous.api.execution_context import ExecutionContext
 from nous.api.telegram_tools import _SEND_FILE_SCHEMA, create_send_file_tool
-from nous.config import Settings, owner_sends_on
+from nous.config import Settings, owner_sends_on, request_checks_on
 
 ROOT = uuid.uuid4()
 OWN = ("dana@example.com", "dana.work@example.org")
@@ -285,25 +285,39 @@ def test_the_hints_say_what_would_be_allowed(ws):
 # ---- the two settings --------------------------------------------------------------------------------------------
 
 
-def test_no_environment_variable_sets_the_two_settings(monkeypatch):
-    for name in ("OWNER_SENDS_MODE", "_OWNER_SENDS_MODE"):
+def test_no_environment_variable_sets_the_three_settings(monkeypatch):
+    for name in ("OWNER_SENDS_MODE", "_OWNER_SENDS_MODE", "REQUEST_CHECKS_MODE", "_REQUEST_CHECKS_MODE"):
         for prefix in ("", "NOUS_", "NOUS__"):
             monkeypatch.setenv(prefix + name, "on")
     for prefix in ("", "NOUS_", "NOUS__"):
         monkeypatch.setenv(prefix + "OWNER_ADDRESSES", '["kim@example.com"]')
     settings = Settings(_env_file=None)
     assert (settings.owner_sends_mode, settings.owner_addresses) == ("off", ())
-    assert not owner_sends_on(settings)
-    assert not {"owner_sends_mode", "owner_addresses"} & set(Settings.model_fields)
-    assert Settings(_env_file=None, owner_sends_mode="on", _owner_sends_mode="on").owner_sends_mode == "off"
+    assert settings.request_checks_mode == "off"
+    assert not owner_sends_on(settings) and not request_checks_on(settings)
+    assert not {"owner_sends_mode", "owner_addresses", "request_checks_mode"} & set(Settings.model_fields)
+    given = Settings(
+        _env_file=None,
+        owner_sends_mode="on",
+        _owner_sends_mode="on",
+        request_checks_mode="on",
+        _request_checks_mode="on",
+    )
+    assert (given.owner_sends_mode, given.request_checks_mode) == ("off", "off")
+
+
+SWITCHES = [(owner_sends_on, "owner_sends_mode"), (request_checks_on, "request_checks_mode")]
 
 
 @pytest.mark.parametrize("value", ["off", "ON", "yes", True, 1, None, MagicMock()])
-def test_anything_but_the_word_on_is_off(value):
-    assert owner_sends_on(SimpleNamespace(owner_sends_mode=value)) is False
+@pytest.mark.parametrize(("is_on", "field"), SWITCHES)
+def test_anything_but_the_word_on_is_off(is_on, field, value):
+    assert is_on(SimpleNamespace(**{field: value})) is False
 
 
-def test_a_settings_stand_in_without_the_field_is_off():
-    assert owner_sends_on(SimpleNamespace()) is False and owner_sends_on(None) is False
-    assert owner_sends_on(MagicMock()) is False
-    assert owner_sends_on(SimpleNamespace(owner_sends_mode="on")) is True
+@pytest.mark.parametrize(("is_on", "field"), SWITCHES)
+def test_a_settings_stand_in_without_the_field_is_off_and_each_switch_reads_its_own(is_on, field):
+    assert is_on(SimpleNamespace()) is False and is_on(None) is False and is_on(MagicMock()) is False
+    assert is_on(SimpleNamespace(**{field: "on"})) is True
+    others = {name: "on" for _is_on, name in SWITCHES if name != field}
+    assert is_on(SimpleNamespace(**others)) is False

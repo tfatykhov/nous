@@ -20,7 +20,7 @@
   // Not allowed, and the last 20 changes of them (GET /autonomy/log?kind=tools). Not allowed sends PUT
   // {"setting": "denied"}; Allowed returns the tool to the default (DELETE), which is Allowed. A tool the host locked
   // cannot be changed here. Read when the tab opens, on Refresh or Retry and after every change. While the saved
-  // settings could not be read the tab shows the server's sentence and no tool. Sending to the owner without asking
+  // settings could not be read the tab shows the server's sentence and no tool. What Nous asks the owner first
   // (GET /autonomy/entries) stands first, read with the tools; a failed read of it alone says so in its place. Names, summaries and reasons the server
   // sends are text nodes.
 

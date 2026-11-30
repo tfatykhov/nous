@@ -3,11 +3,11 @@ import { render, screen, fireEvent, waitFor, cleanup, within } from '@testing-li
 import Limits from '../Limits.svelte';
 import { initRouter } from '../../lib/router';
 import {
-  NOT_LOADED_MESSAGE, SWITCH_SENTENCE, addressesRow, change, entriesAnswer, switchRow, toolRow, toolsAnswer,
+  NOT_LOADED_MESSAGE, SWITCH_SENTENCE, addressesRow, change, checksRow, entriesAnswer, switchRow, toolRow, toolsAnswer,
 } from '../../lib/testing/autonomyFixtures';
 import { changeLine, type EntryRow } from '../../lib/autonomy_settings';
 
-// Sending to the owner without asking, on the Tools tab, over the /autonomy/entries routes: the fixtures have the shapes
+// What Nous asks the owner first, on the Tools tab, over the /autonomy/entries routes: the fixtures have the shapes
 // nous/api/autonomy_routes.py answers with, and the stand-in server asks for a confirmation as the store does.
 
 type Answer = [number, unknown];
@@ -16,6 +16,7 @@ let handlers: Record<string, (body: unknown) => Answer> = {};
 let rows: EntryRow[] = [];
 
 const SWITCH = 'Send files and mail to me without asking';
+const CHECKS = 'Check that a request can run before asking me';
 const DANA = 'dana@example.com';
 
 function put(key: string) {
@@ -23,7 +24,9 @@ function put(key: string) {
     const { value, confirm } = body as { value: string | string[]; confirm: boolean };
     const row = rows.find((r) => r.key === key) as EntryRow;
     const before = row.value;
-    const loosens = Array.isArray(value) ? value.some((item) => !before.includes(item)) : value === 'on' && before !== 'on';
+    const loosens = Array.isArray(value)
+      ? value.some((item) => !before.includes(item))
+      : key === 'owner_sends_mode' && value === 'on' && before !== 'on';
     if (Array.isArray(value) && value.some((item) => !item.includes('@'))) {
       return [400, { error: 'Each entry of My addresses must be one email address, such as name@example.com.' }];
     }
@@ -41,13 +44,14 @@ function put(key: string) {
 
 beforeEach(() => {
   calls = [];
-  rows = [switchRow(), addressesRow()];
+  rows = [switchRow(), addressesRow(), checksRow()];
   handlers = {
     'GET /autonomy/tools': () => [200, toolsAnswer([toolRow()])],
     'GET /autonomy/log?kind=tools': () => [200, { enabled: true, changes: [] }],
     'GET /autonomy/entries': () => [200, entriesAnswer(rows)],
     'PUT /autonomy/entries/owner_sends_mode': put('owner_sends_mode'),
     'PUT /autonomy/entries/owner_addresses': put('owner_addresses'),
+    'PUT /autonomy/entries/request_checks_mode': put('request_checks_mode'),
   };
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
     const method = init.method ?? 'GET';
@@ -65,12 +69,12 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 const puts = () => calls.filter((c) => c.method === 'PUT').map((c) => c.body);
 async function card() {
   render(Limits);
-  return (await screen.findByRole('heading', { name: 'Sending to me' })).closest('section') as HTMLElement;
+  return (await screen.findByRole('heading', { name: 'Asking me' })).closest('section') as HTMLElement;
 }
 const off = () => document.getElementById('ent-owner_sends_mode-off') as HTMLInputElement;
 const on = () => document.getElementById('ent-owner_sends_mode-on') as HTMLInputElement;
 
-describe('Sending to me: what the card shows', () => {
+describe('Asking me: what the card shows', () => {
   it('stands before the tools, with the switch off, no address, and who changed each last', async () => {
     const section = await card();
     expect(within(section).getAllByText(SWITCH).length).toBeGreaterThan(0);
@@ -80,11 +84,14 @@ describe('Sending to me: what the card shows', () => {
     expect(within(section).getByText('My addresses')).toBeTruthy();
     expect(within(section).getByText(/With none, mail still asks\./)).toBeTruthy();
     expect(within(section).getByText('No address yet.')).toBeTruthy();
-    expect(within(section).getAllByText('Not changed yet.').length).toBe(1);
+    expect(within(section).getAllByText('Not changed yet.').length).toBe(2);
+    // The addresses stay under the switch they belong to, and the second switch is last.
+    const labels = [...section.querySelectorAll('.label')].map((el) => el.textContent);
+    expect(labels).toEqual([SWITCH, 'My addresses', CHECKS]);
     const tools = screen.getByRole('heading', { name: 'Reading' });
     expect(section.compareDocumentPosition(tools) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(within(section).getByRole('group', { name: SWITCH })).toBeTruthy();
-    expect(within(section).getByRole('radio', { name: 'On' })).toBe(on());
+    expect(within(section).getAllByRole('radio', { name: 'On' })[0]).toBe(on());
   });
 
   it('lists the saved addresses, one per line, and who saved them', async () => {
@@ -108,7 +115,7 @@ describe('Sending to me: what the card shows', () => {
       handlers['GET /autonomy/entries'] = () => [200, answer];
       render(Limits);
       await screen.findByText('The tool guard is off on this server.');
-      expect(screen.queryByRole('heading', { name: 'Sending to me' })).toBeNull();
+      expect(screen.queryByRole('heading', { name: 'Asking me' })).toBeNull();
       cleanup();
     }
   });
@@ -117,7 +124,7 @@ describe('Sending to me: what the card shows', () => {
     handlers['GET /autonomy/entries'] = () => [500, { error: 'The request could not be processed.' }];
     render(Limits);
     expect((await screen.findByRole('alert')).textContent).toBe(
-      'Could not read the settings for sending to you: The request could not be processed.');
+      'Could not read the settings for asking you: The request could not be processed.');
     expect(screen.getByText('web_search')).toBeTruthy();
   });
 
@@ -129,7 +136,7 @@ describe('Sending to me: what the card shows', () => {
   });
 });
 
-describe('Sending to me: the switch', () => {
+describe('Asking me: the switch', () => {
   it('asks the sentence first, and Cancel leaves it off', async () => {
     await card();
     await fireEvent.click(on());
@@ -184,7 +191,37 @@ describe('Sending to me: the switch', () => {
   });
 });
 
-describe('Sending to me: my addresses', () => {
+describe('Asking me: the check of a request', () => {
+  const word = (w: string) => document.getElementById(`ent-request_checks_mode-${w}`) as HTMLInputElement;
+  it.each([false, true])('turns on and off at once, with no question, and leaves the other switch (on: %s) alone', async (sends) => {
+    rows = [switchRow({ value: sends ? 'on' : 'off' }), addressesRow(), checksRow()];
+    await card();
+    expect(screen.getByRole('group', { name: CHECKS })).toBeTruthy();
+    await fireEvent.click(word('on'));
+    await screen.findByText('On. A request that cannot run goes back to Nous.');
+    expect(screen.queryByRole('button', { name: 'Turn on' })).toBeNull();
+    expect([word('on').checked, on().checked]).toEqual([true, sends]);
+    await fireEvent.click(word('off'));
+    await screen.findByText('Off. Requests reach you unchecked.');
+    expect([word('off').checked, on().checked]).toEqual([true, sends]);
+    expect(calls.filter((c) => c.method === 'PUT').map((c) => [c.url, c.body])).toEqual([
+      ['/autonomy/entries/request_checks_mode', { value: 'on', confirm: false }],
+      ['/autonomy/entries/request_checks_mode', { value: 'off', confirm: false }],
+    ]);
+  });
+
+  it('is not changed by the other switch', async () => {
+    rows = [switchRow(), addressesRow(), checksRow({ value: 'on', source: 'owner' })];
+    await card();
+    await fireEvent.click(on());
+    await screen.findByText(SWITCH_SENTENCE);
+    await fireEvent.click(screen.getByRole('button', { name: 'Turn on' }));
+    await screen.findByText('On. Background work sends to you without asking.');
+    expect([on().checked, word('on').checked]).toEqual([true, true]);
+  });
+});
+
+describe('Asking me: my addresses', () => {
   const input = () => screen.getByLabelText('Add an address') as HTMLInputElement;
   async function type(text: string) {
     await fireEvent.input(input(), { target: { value: text } });
@@ -231,7 +268,7 @@ describe('Sending to me: my addresses', () => {
   });
 });
 
-describe('Sending to me: the list of changes', () => {
+describe('Asking me: the list of changes', () => {
   it('says a change of an entry in words', () => {
     const line = (over: object) => changeLine(change({ tool: null, at: '2026-11-29T14:31:00+00:00', ...over }));
     expect(line({ key: 'owner_sends_mode', label: SWITCH, old: null, new: 'on' })).toBe(

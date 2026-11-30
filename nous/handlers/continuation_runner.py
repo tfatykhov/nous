@@ -35,7 +35,7 @@ from nous.brain.intentions import AUTHORITY_INTERNAL, ORIGIN_GOAL, SOURCE_DAG
 from nous.cancellation import cancel_requested
 from nous.cognitive.claim_verifier import ClaimVerifier, ClaimViolation, Evidence, runner_path, unverified_note
 from nous.cognitive.execution_ledger import RUNNER_STATUSES, bash_exit_code, bash_masked_failure
-from nous.config import owner_sends_on
+from nous.config import request_checks_on
 from nous.events import Event
 from nous.heart.result_inbox import format_inbox_messages, neutralize_delimiters
 from nous.storage.models import (
@@ -285,8 +285,9 @@ def make_propose_action_executor(
     turn with ``ask``. An old tool name (nous/tool_names.py) is staged as the call it becomes, and ``on_alias(old,
     target)`` records the use, as the runner does for a call. ``sends_to_owner(tool, arguments)``, asked for the two
     send tools, says whether the turn may make that send itself now (``AgentRunner.sends_to_owner``). While the owner's
-    switch is on in ``settings`` (read at each call), a call that could not run is refused (``validate_call`` with
-    ``proven``) and the reply to a staged schedule says what its runs may do (``continuation.proposal_line``)."""
+    switch for checked requests is on in ``settings`` (``config.request_checks_on``, read at each call), a call that
+    could not run is refused (``validate_call`` with ``proven``) and the reply to a staged schedule says what its runs
+    may do (``continuation.proposal_line``)."""
     probe = dataclasses.replace(ctx, spawn_blocked=False)
 
     async def propose_action(**kwargs: Any) -> tuple[str, bool]:
@@ -334,7 +335,8 @@ def make_propose_action_executor(
                 "not a proposal.",
                 True,
             )
-        problems = dispatcher.validate_call(tool, arguments, **({"proven": True} if owner_sends_on(settings) else {}))
+        proven = {"proven": True} if request_checks_on(settings) else {}
+        problems = dispatcher.validate_call(tool, arguments, **proven)
         if problems:
             return "Error: this call is not well-formed: " + "; ".join(problems) + ".", True
         try:
@@ -2057,7 +2059,7 @@ class ContinuationRunner:
                 logger.warning("F099: no tool dispatcher to run proposal %s", proposal.id.hex[:8])
                 error = NO_DISPATCHER_TEXT
             elif problems := self._dispatcher.validate_call(
-                proposal.tool, proposal.arguments, **({"proven": True} if owner_sends_on(self._settings) else {})
+                proposal.tool, proposal.arguments, **({"proven": True} if request_checks_on(self._settings) else {})
             ):
                 logger.warning("F099: the stored call of proposal %s no longer validates", proposal.id.hex[:8])
                 error = f"the stored call no longer validates: {'; '.join(problems)}; it was NOT run"

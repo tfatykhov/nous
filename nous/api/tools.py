@@ -570,7 +570,7 @@ class ToolDispatcher:
         handler's required parameters without running it; empty when it is well-formed. Stricter than
         ``dispatch`` on one point: an argument named with a leading underscore is the dispatcher's own and
         ``dispatch`` drops it silently, so the owner would approve a call that runs differently from the one
-        shown. It is refused here instead. With ``proven`` (the owner's switch, ``config.owner_sends_on``) a call
+        shown. It is refused here instead. With ``proven`` (the owner's switch, ``config.request_checks_on``) a call
         that could not run is refused too: an argument that is neither in the schema nor a parameter of the handler
         (``reason`` aside, which ``dispatch`` takes out of every call, and a ``**kwargs`` handler, which takes any
         name), and, for an otherwise well-formed call, what the tool's own dry check says."""
