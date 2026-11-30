@@ -24,7 +24,7 @@ from nous.api.owner_guard import OwnerGuard
 from nous.api.tools import ToolDispatcher
 from nous.autonomy import store as store_module
 from nous.autonomy import tool_guard
-from nous.autonomy.registry import by_key
+from nous.autonomy.registry import LIMITS, by_key
 from nous.autonomy.store import (
     ASK_NOT_AVAILABLE,
     GUARD_NOT_AVAILABLE,
@@ -209,7 +209,7 @@ async def test_the_limits_list_each_limit_with_its_host_value_and_source(rig):
     body = (await _send(r.app, "GET", "/autonomy/limits", headers=OWNER)).json()
     assert body["enabled"] is True and body["loaded"] is True
     assert body["tool_guard"] is True and body["ceilings_set"] is True
-    assert len(body["limits"]) == 13
+    assert len(body["limits"]) == len(LIMITS)
     row = next(row for row in body["limits"] if row["key"] == "subtask_tool_call_limit")
     assert row == {
         "key": "subtask_tool_call_limit",
