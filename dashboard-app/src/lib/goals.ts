@@ -123,8 +123,8 @@ export interface GoalCommands {
   allow_blocked: string | null;
 }
 
-/** The part of the create form, and of the form on a goal's page, for a goal that may run any command (GET /goals/options `commands`, with that flag on):
- * the host's ceiling, the sentence to type with `{hours}` in it (filled with `hour_one` or `hours_many`, each with
+/** The part of the create form, and of the form on a goal's page, for a goal that may run any command (GET
+ * /goals/options `commands`, with that flag on): the longest time (a limit of Limits and tools), the sentence to type with `{hours}` in it (filled with `hour_one` or `hours_many`, each with
  * `{n}`), the words of the forms and of the goal's page, and the store's refusals of the hours (with `{n}`) and of
  * the sentence. */
 export interface CommandsOptions {
@@ -261,12 +261,12 @@ export function commandsSentence(words: CommandsOptions, hours: number): string 
   return words.sentence.replace('{hours}', unit);
 }
 
-/** The most hours a new goal may run any command: the host's ceiling, and its deadline. */
+/** The most hours a new goal may run any command: the longest time, and its deadline. */
 export const commandsMostHours = (words: CommandsOptions, deadlineDays: number) =>
   Math.max(0, Math.min(words.max_hours, deadlineDays * 24));
 
 /** The most hours a goal that exists may be allowed now: a draft's as a new goal's, else the whole hours to its
- * deadline, at most the host's ceiling. */
+ * deadline, at most the longest time. */
 export function commandsMostHoursLeft(
   words: CommandsOptions, goal: Pick<GoalDetail, 'state' | 'deadline_at' | 'deadline_days'>, now: number,
 ): number {

@@ -372,6 +372,21 @@ async def test_the_page_says_why_a_goal_cannot_be_allowed_and_nothing_with_the_f
     assert await blocked(env) is None  # a finished goal: nothing to say
 
 
+async def test_with_the_flag_off_no_route_counts_the_goals_in_the_mode(db, monkeypatch):
+    from nous.api import goal_routes
+
+    def counted(*_args):
+        raise AssertionError("the goals in the mode were counted")
+
+    monkeypatch.setattr(goal_routes, "in_mode", counted)
+    off, on = _env(db, goal_commands_enabled=False), _env(db)
+    goal = await _plain(off)
+    for path in (f"/goals/{goal['ref']}", "/goals"):
+        assert (await off.call("GET", path)).status_code == 200, path
+    with_flag = (await on.call("POST", "/goals", json=NEW)).json()  # made; reading it back counts them, and fails here
+    assert with_flag["reload"] is True
+
+
 async def test_a_goals_commands_have_exactly_the_fields_the_screen_reads_and_its_words_are_the_servers(db):
     env = _env(db)
     contained, armed = await _plain(env), (await _create(env)).json()

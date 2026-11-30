@@ -168,6 +168,17 @@ async def test_the_longest_time_is_what_the_forms_and_the_store_use_next(rig):
 async def test_a_drafts_hours_are_cut_to_the_longest_time_at_its_approval(rig):
     env, limits = await rig()
     goal = await draft(env.store, commands=_request(20), proof="owner")
+
+    async def says() -> tuple[str, str]:
+        commands = (await _page(env, goal))["commands"]
+        return commands["says"], commands["approve"]
+
+    approving = "Approving starts its time: this goal's tasks may then run any command for {}."
+    assert await says() == ("Set: 20 hours from approval.", approving.format("20 hours"))
+    await limits.set_limit(HOURS, 2, "owner")
+    assert await says() == ("Set: 2 hours from approval.", approving.format("2 hours"))  # what approval will give
+    await limits.set_limit(HOURS, 48, "owner")
+    assert await says() == ("Set: 20 hours from approval.", approving.format("20 hours"))  # never more than was chosen
     await limits.set_limit(HOURS, 2, "owner")
     approved = await env.store.approve(goal.id, actor="owner")
     assert approved.mode_until == approved.approved_at + timedelta(hours=2)

@@ -269,7 +269,7 @@ describe('Allow commands on a goal that exists', () => {
   };
   const open = async () => {
     await fireEvent.click(await screen.findByRole('button', { name: 'Allow commands' }));
-    return screen.findByRole('group', { name: 'Confirm: Allow commands' });
+    return screen.findByRole('form', { name: 'Confirm: Allow commands' });
   };
   const type = (form: HTMLElement, label: string, value: string) =>
     fireEvent.input(within(form).getByLabelText(label), { target: { value } });
@@ -317,7 +317,7 @@ describe('Allow commands on a goal that exists', () => {
     expect(await screen.findByText('On until 2026-11-15 20:00 UTC.')).toBeTruthy();
     const card = screen.getByRole('heading', { name: 'May run any command' }).closest('.card') as HTMLElement;
     expect(await within(card).findByText('Allowed.')).toBeTruthy();
-    expect(screen.queryByRole('group', { name: 'Confirm: Allow commands' })).toBeNull();
+    expect(screen.queryByRole('form', { name: 'Confirm: Allow commands' })).toBeNull();
   });
 
   it('says when its time starts: a draft from approval, an active goal now and its session too, a paused goal now', async () => {
@@ -344,11 +344,11 @@ describe('Allow commands on a goal that exists', () => {
     await show(plain());
     const form = await open();
     await fireEvent.click(within(form).getByRole('button', { name: 'No' }));
-    expect(screen.queryByRole('group', { name: 'Confirm: Allow commands' })).toBeNull();
+    expect(screen.queryByRole('form', { name: 'Confirm: Allow commands' })).toBeNull();
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Allow commands' }));
     await open();
     await fireEvent.keyDown(window, { key: 'Escape' });
-    await waitFor(() => expect(screen.queryByRole('group', { name: 'Confirm: Allow commands' })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('form', { name: 'Confirm: Allow commands' })).toBeNull());
     expect(posts()).toHaveLength(0);
   });
 
@@ -362,6 +362,78 @@ describe('Allow commands on a goal that exists', () => {
     const refusal = await screen.findByText('Another goal may run any command already. Only one can at a time.');
     const card = screen.getByRole('heading', { name: 'May run any command' }).closest('.card') as HTMLElement;
     expect(card.contains(refusal)).toBe(true);
+  });
+
+  const refused = async (after: GoalDetail) => {
+    await show(plain());
+    const form = await open();
+    await type(form, 'Hours from now', '5');
+    await type(form, 'Type this sentence to allow it', SENTENCE);
+    details['G-0003'] = after;
+    await fireEvent.click(within(form).getByRole('button', { name: 'Yes, allow it' }));
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    await waitFor(() => expect((within(form).getByLabelText('Hours from now') as HTMLInputElement).disabled).toBe(false));
+    expect((within(form).getByLabelText('Hours from now') as HTMLInputElement).value).toBe('5');
+    expect((within(form).getByLabelText('Type this sentence to allow it') as HTMLInputElement).value).toBe(SENTENCE);
+    return form;
+  };
+  const yesOf = (form: HTMLElement) => within(form).getByRole('button', { name: 'Yes, allow it' }) as HTMLButtonElement;
+
+  it('keeps the form open after a refusal, with what was typed and the refusal in it, ready to send again', async () => {
+    allowed = [409, { error: 'The goal changed meanwhile; nothing was done.' }];
+    const form = await refused(plain());
+    expect(within(form).getByText('The goal changed meanwhile; nothing was done.')).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(within(form).getByLabelText('Type this sentence to allow it')));
+    expect(yesOf(form).disabled).toBe(false);
+    allowed = [200, {}];
+    details['G-0003'] = plain({ mode: 'commands', mode_hours: 5, commands: COMMANDS_ON, actions: ['stop', 'contained'] });
+    await fireEvent.click(yesOf(form));
+    await waitFor(() => expect(posts()).toHaveLength(2));
+    expect(await screen.findByText('Allowed.')).toBeTruthy();
+    expect(screen.queryByRole('form', { name: 'Confirm: Allow commands' })).toBeNull();
+  });
+
+  it('keeps it open where the refusal means the goal cannot be allowed now: the reason once, the button off', async () => {
+    const why = 'Another goal may run any command already. Only one can at a time.';
+    allowed = [409, { error: why }];
+    const form = await refused(plain({ actions: ['stop'], commands: { ...OFF, allow_blocked: why } }));
+    expect(screen.getAllByText(why)).toHaveLength(1);
+    expect(yesOf(form).disabled).toBe(true);
+    await fireEvent.submit(form); // Enter in a field
+    expect(posts()).toHaveLength(1);
+    // The other goal has ended: what was typed can be sent.
+    details['G-0003'] = plain();
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(yesOf(form).disabled).toBe(false));
+  });
+
+  it('closes for good once the goal is in the mode: it does not open again when the goal returns to contained', async () => {
+    await show(plain());
+    await open();
+    details['G-0003'] = plain({ mode: 'commands', mode_hours: 5, commands: COMMANDS_ON, actions: ['stop', 'contained'] });
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(screen.queryByRole('form', { name: 'Confirm: Allow commands' })).toBeNull());
+    details['G-0003'] = plain();
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await screen.findByRole('button', { name: 'Allow commands' });
+    expect(screen.queryByRole('form', { name: 'Confirm: Allow commands' })).toBeNull();
+  });
+
+  it('sends on Enter only what the button would, and says what is wrong with the hours beside them', async () => {
+    await show(plain());
+    const form = await open();
+    await fireEvent.submit(form);
+    expect(posts()).toHaveLength(0);
+    await type(form, 'Hours from now', '48');
+    const hours = within(form).getByLabelText('Hours from now');
+    expect(within(form).getByText('Hours must be a whole number from 1 to 24.')).toBeTruthy();
+    expect(hours.getAttribute('aria-invalid')).toBe('true');
+    expect(within(form).queryByText(/^allow this goal/)).toBeNull(); // no sentence for hours that cannot be sent
+    await type(form, 'Hours from now', '5');
+    await type(form, 'Type this sentence to allow it', SENTENCE);
+    await fireEvent.submit(form);
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(posts()[0].body).toEqual({ hours: 5, confirm: SENTENCE });
   });
 
   it('says why a goal cannot be allowed now, in place of the button', async () => {

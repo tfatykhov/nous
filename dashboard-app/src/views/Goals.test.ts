@@ -1278,7 +1278,7 @@ describe('Goals: the page with the activity panel on', () => {
     const line = await within(region).findByText('May run any command: Ended: Returned to contained.');
     expect(await within(region).findByText('Returned to contained.')).toBeTruthy();
     expect(within(region).queryByRole('heading', { name: 'May run any command' })).toBeNull();
-    expect(line.parentElement!.contains(within(region).getByText('Returned to contained.'))).toBe(true);
+    expect(line.closest('.mode-line')!.contains(within(region).getByText('Returned to contained.'))).toBe(true);
   });
 
   it('the journal, plan and spend start open; sessions, charter, limits and tools closed; the summaries say how many', async () => {

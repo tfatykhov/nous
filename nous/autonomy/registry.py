@@ -181,8 +181,8 @@ LIMITS: tuple[Limit, ...] = (
         "The most hours you can allow a goal to run any command, from its approval or from when you allow it, and "
         f"never past its deadline. {_COMMANDS_ON}",
         "At once, for the next goal you create, allow or approve: a draft's hours are cut to it when you approve the "
-        "draft. Lowering it ends no goal: one already allowed keeps its end until Nous next restarts, when an end "
-        "later than the new value counted from then is moved to it.",
+        "draft. Lowering it ends no goal: one already allowed keeps its end until Nous next restarts. An end that is "
+        "then further away than the new value is moved to it.",
     ),
 )
 

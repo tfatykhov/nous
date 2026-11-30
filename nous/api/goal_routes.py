@@ -557,7 +557,8 @@ def commands_state(goal: Goal, *, tally: Tally, now: datetime, settings: Any, en
             "approve": None,
             "allow_blocked": blocked,
         }
-    hours = goal_commands.hours_words(int(goal.mode_hours or 0))
+    # A draft's hours are cut to the longest time at its approval (``GoalStore.approve``).
+    hours = goal_commands.hours_words(min(int(goal.mode_hours or 0), goal_commands.max_hours(settings)))
     if goal.mode_until is None:
         state, says = "set", words["set"].format(hours=hours)
     else:
