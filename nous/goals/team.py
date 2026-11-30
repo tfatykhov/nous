@@ -12,7 +12,7 @@ from collections.abc import Iterable
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import exists, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from nous import worker_options
@@ -48,22 +48,15 @@ def off(settings: Any) -> str | None:
     return None
 
 
-async def was_online(session: AsyncSession, agent_id: str, goal_id: UUID) -> bool:
-    """Whether a task of ``goal_id`` whose tools send things out has a run, begun or not, in any of its sessions: from
-    then on what its coordinator reads (a report, a file, a note, the journal) can come from outside."""
-    query = select(
-        exists().where(
-            TeamTask.agent_id == agent_id,
-            TeamTask.goal_id == goal_id,
-            TeamTask.side == "out",
-            TeamTask.run_id.is_not(None),
-        )
-    )
-    return bool((await session.execute(query)).scalar_one())
+def held(settings: Any) -> str | None:
+    """Why a start of a goal with a team is held now, as a key of the driver's ``HELD_WORDS``, or None."""
+    why = off(settings)
+    return None if why is None else "team_off" if why == OFF else "team_roles_off"
 
 
 async def online_runs(session: AsyncSession, agent_id: str, goal_id: UUID) -> frozenset[UUID]:
-    """The runs of the goal's tasks whose tools send things out, in any of its sessions."""
+    """The runs, begun or not, of the goal's tasks whose tools send things out, in any of its sessions. From the first
+    on, what the goal's coordinator reads (a report, a file, a note, the journal) can come from outside."""
     rows = await session.execute(
         select(TeamTask.run_id).where(
             TeamTask.agent_id == agent_id,

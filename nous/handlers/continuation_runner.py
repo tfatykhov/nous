@@ -605,7 +605,7 @@ def build_arrival_prompt(
 
     if team and limits.own is not None:
         budget = [
-            f"Planning rounds used {limits.turns} of {limits.own.turns}; tokens {limits.tokens} of "
+            f"This is planning round {limits.turns + 1} of {limits.own.turns}; tokens {limits.tokens} of "
             f"{limits.own.tokens}.",
             "You give work to members with task_assign if the result calls for a next step.",
         ]

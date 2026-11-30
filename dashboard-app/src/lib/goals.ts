@@ -31,6 +31,9 @@ export interface GoalRow {
   /** How many approval requests and questions its sessions wait on you for; null when the server could not read it. */
   awaiting_count: number | null;
   mode: string;
+  /** Only of a goal with a team: why no session of it starts now, in words; null when nothing holds it. */
+  team?: boolean;
+  team_held?: string | null;
   updated_at: string | null;
 }
 
@@ -730,7 +733,7 @@ export function intervalText(seconds: number): string {
 /** When the next session is, in words; '' when the state word already says it, and for an approved goal while no
  * session is started on the server. */
 export function nextSessionText(
-  goal: Pick<GoalRow, 'state' | 'pause_reason' | 'open_session' | 'next_wake_at' | 'pending_request'>,
+  goal: Pick<GoalRow, 'state' | 'pause_reason' | 'open_session' | 'next_wake_at' | 'pending_request' | 'team_held'>,
   now: number = Date.now(),
   driverRunning = true,
 ): string {
@@ -738,6 +741,7 @@ export function nextSessionText(
   if (goal.open_session !== null) return `Session ${goal.open_session} running`;
   if (goal.state === 'draft') return 'Not approved yet';
   if (goal.state !== 'active') return '';
+  if (goal.team_held) return `Held: ${goal.team_held}`;
   if (goal.pending_request === 'run_now') return 'A session was asked for';
   if (!goal.next_wake_at) return 'No session planned';
   const wait = new Date(goal.next_wake_at).getTime() - now;
