@@ -46,6 +46,8 @@ class Limit:
 # A chain: a background task, what Nous decides when it finishes, and the follow-up tasks that decision starts.
 _CHAIN = "A chain is a background task, what Nous decides when it finishes, and the follow-up tasks it starts."
 _CHAIN_NOW = "At once. A chain that is already running and is above the new value stops at its next step."
+# Of the two limits of goals that may run any command: the switch is the server's (NOUS_GOAL_COMMANDS_ENABLED).
+_COMMANDS_ON = "It matters only while the server allows running any command."
 _STOPS = "Nous then stops the chain and reports to you."
 
 LIMITS: tuple[Limit, ...] = (
@@ -159,6 +161,28 @@ LIMITS: tuple[Limit, ...] = (
         "When a task starts: a spawned task or the first task of a goal session that is still waiting runs no longer "
         "than the new value. A running task keeps the time limit it started with, and a raised value never lengthens "
         "a task already made. A workflow step, a scheduled task and a companion action keep their own time limit.",
+    ),
+    Limit(
+        "goal_commands_max_goals",
+        "Goals that may run any command at a time",
+        "goals",
+        1,
+        20,
+        f"How many goals may be allowed to run any command at the same time, paused ones included. {_COMMANDS_ON}",
+        "At once, for the next goal you approve or allow. Lowering it ends no goal: one already allowed runs on to its "
+        "end, and no other is allowed until enough have ended.",
+    ),
+    Limit(
+        "goal_commands_max_hours",
+        "Longest time a goal may run any command",
+        "hours",
+        1,
+        2160,
+        "The most hours you can allow a goal to run any command, from its approval or from when you allow it, and "
+        f"never past its deadline. {_COMMANDS_ON}",
+        "At once, for the next goal you create, allow or approve: a draft's hours are cut to it when you approve the "
+        "draft. Lowering it ends no goal: one already allowed keeps its end until Nous next restarts, when an end "
+        "later than the new value counted from then is moved to it.",
     ),
 )
 

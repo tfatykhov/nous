@@ -340,7 +340,7 @@ class GoalStore:
         the creation's; nothing is written when one cannot be (a tool a goal may never be given among them).
 
         ``commands`` (the owner's only, with ``NOUS_GOAL_COMMANDS_ENABLED`` on): the goal's tasks may run any command
-        for ``hours`` hours from its approval, 1 to the host's ceiling and to the goal's deadline, when ``confirm`` is
+        for ``hours`` hours from its approval, 1 to ``max_hours`` and to the goal's deadline, when ``confirm`` is
         ``commands.confirm_sentence(hours)`` (surrounding spaces aside). Written as ``mode = 'commands'`` with its
         hours and no end yet, with an owner ``state`` row whose evidence names ``proof``, in the same transaction.
 
@@ -437,7 +437,7 @@ class GoalStore:
         would be dropped.
 
         A draft that may run any command gets its end in the same UPDATE: the least of its hours, its deadline and
-        the host's ceiling from now, with a second owner row (``proof`` as its ``via``, else the actor). Refused
+        ``max_hours`` from now, with a second owner row (``proof`` as its ``via``, else the actor). Refused
         while as many other goals of the agent as ``commands.max_goals`` allows, active or paused, may run any command
         until a later time, counted under a transaction lock of the agent's, so two approvals at once cannot both
         pass. With ``NOUS_GOAL_COMMANDS_ENABLED`` off by now, it is approved contained, with a harness row
@@ -484,8 +484,8 @@ class GoalStore:
             raise GoalRefused(goal_commands.at_limit_text(self._settings))
 
     async def allow_commands(self, ref: GoalRef, request: CommandsRequest, *, actor: str, proof: str | None) -> Goal:
-        """A draft, active or paused goal that is contained may run any command for ``request.hours`` hours, 1 to the
-        host's ceiling and to the goal's deadline, when ``request.confirm`` is the sentence for those hours. Only the
+        """A draft, active or paused goal that is contained may run any command for ``request.hours`` hours, 1 to
+        ``max_hours`` and to the goal's deadline, when ``request.confirm`` is the sentence for those hours. Only the
         owner (never the host command), with ``NOUS_GOAL_COMMANDS_ENABLED`` on, and never for a goal the agent proposed.
 
         A draft is armed as ``create`` arms one: its hours and no end yet, set by ``approve``. An active or paused goal

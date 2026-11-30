@@ -404,8 +404,11 @@ class GoalDriver:
         """The start's reconciliation of the goals' modes with the host's settings (``ModeSweeper.at_start``). With
         NOUS_GOAL_COMMANDS_ENABLED on, once it succeeds the view's commands are released (main.py holds them when it
         builds the view), and one that fails stays pending: no goal's tasks run any command, and each tick
-        tries it again first, until it succeeds. One warning when it fails, one line when it succeeds after that."""
-        if await self._sweep_modes(at_start=True):
+        tries it again first, until it succeeds. It waits the same way while the owner's saved settings could not be
+        read (``commands.settings_unread``), so no goal's end is moved to the host's longest time where the owner's is
+        longer. One warning when it fails, one line when it succeeds after that."""
+        unread = goal_commands.enabled(self._settings) and goal_commands.settings_unread()
+        if not unread and await self._sweep_modes(at_start=True):
             if self._reconcile_pending:
                 logger.info("The goals' modes were reconciled with the host's settings: their commands run again")
             self._reconcile_pending = False

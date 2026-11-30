@@ -6,8 +6,9 @@ finished (``finished``), or which is past its draft with no end (``cleared``): e
 condition read again, with one harness ``state`` row. A draft's choice (no end yet) is left as it is. Cancels nothing.
 
 ``at_start`` (once, when the driver starts): with the flag off, every goal of the agent that is not contained returns
-to contained (``flag_off``); with it on, an end later than the host's ceiling from now is moved to it (``clamped``),
-the ceiling having been lowered since the end was set. Both are idempotent: a second sweeper finds nothing to do.
+to contained (``flag_off``); with it on, an end later than the longest time (``commands.max_hours``) from now is moved
+to it (``clamped``), the limit having been lowered since the end was set. Both are idempotent: a second sweeper finds
+nothing to do. A limit lowered while the server runs changes no end before the next start.
 """
 
 from __future__ import annotations
@@ -67,7 +68,7 @@ class ModeSweeper:
 
     async def at_start(self) -> int:
         """Once, at the driver's start: with the flag off every goal returns to contained; with it on an end past the
-        host's ceiling from now moves to it. Returns how many goals changed."""
+        longest time from now moves to it. Returns how many goals changed."""
         changed = 0
         if not goal_commands.enabled(self._settings):
             for goal_id in await self._candidates(None):

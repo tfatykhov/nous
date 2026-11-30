@@ -209,7 +209,7 @@ async def test_the_limits_list_each_limit_with_its_host_value_and_source(rig):
     body = (await _send(r.app, "GET", "/autonomy/limits", headers=OWNER)).json()
     assert body["enabled"] is True and body["loaded"] is True
     assert body["tool_guard"] is True and body["ceilings_set"] is True
-    assert len(body["limits"]) == 11
+    assert len(body["limits"]) == 13
     row = next(row for row in body["limits"] if row["key"] == "subtask_tool_call_limit")
     assert row == {
         "key": "subtask_tool_call_limit",

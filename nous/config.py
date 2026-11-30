@@ -1669,7 +1669,8 @@ class Settings(BaseSettings):
     # mcp_client_ui_secret_sha256); without them a WARNING and it stays off. Default off.
     goal_commands_enabled: bool = False
     # The most hours such a goal may run any command, from its approval or from when the owner allows an approved goal
-    # (also never past its deadline).
+    # (also never past its deadline). This and the next are starting values: the owner changes them on the dashboard's
+    # Limits and tools screen (nous/autonomy/registry.py).
     goal_commands_max_hours: int = Field(default=24, ge=1, le=2160)
     # How many goals may run any command at a time. Lowering it ends none of them; it refuses the next one.
     goal_commands_max_goals: int = Field(default=1, ge=1, le=20)

@@ -2,10 +2,11 @@
 
 The owner chooses it when creating the goal or later, from the goal's page (``GoalStore.allow_commands``), each time
 with a number of hours and a typed sentence (``confirm_sentence``). The end time of a draft's choice is set when the
-goal is approved (``GoalStore.approve``); an active or paused goal's is set at once. It is at most
-``NOUS_GOAL_COMMANDS_MAX_HOURS`` hours away and at most the goal's deadline, and at most
-``NOUS_GOAL_COMMANDS_MAX_GOALS`` goals are in the mode at a time. ``GoalStore.return_to_contained``, a driver pause,
-Stop now, a cancel and the owner's confirmation that the goal is done end it; the owner's own pause does not.
+goal is approved (``GoalStore.approve``); an active or paused goal's is set at once. It is at most ``max_hours`` hours
+away and at most the goal's deadline, and at most ``max_goals`` goals are in the mode at a time: both are limits the
+owner changes on the Limits and tools screen (``nous.autonomy.registry``), read at each use.
+``GoalStore.return_to_contained``, a driver pause, Stop now, a cancel and the owner's confirmation that the goal is
+done end it; the owner's own pause does not.
 
 While it holds, a bash call in a turn of ``tool_policy.COMMANDS_KINDS`` of the goal's open session's lineage is not
 held to the lineage allowlist (``tool_policy`` takes ``commands``). ``decide_commands`` says which turn; the first
@@ -174,12 +175,14 @@ CONTAINED_VALUES: Mapping[str, Any] = MappingProxyType({"mode": MODE_CONTAINED, 
 
 
 def max_hours(settings: Any) -> int:
-    """The host's ceiling (``NOUS_GOAL_COMMANDS_MAX_HOURS``), within ``HOURS_LIMIT``."""
+    """The longest time now, in hours, within ``HOURS_LIMIT``: the owner's value (Limits and tools), else the host's
+    (``NOUS_GOAL_COMMANDS_MAX_HOURS``)."""
     return max(1, min(int(getattr(settings, "goal_commands_max_hours", 24)), HOURS_LIMIT))
 
 
 def max_goals(settings: Any) -> int:
-    """How many goals may run any command at a time (``NOUS_GOAL_COMMANDS_MAX_GOALS``)."""
+    """How many goals may run any command at a time now: the owner's value (Limits and tools), else the host's
+    (``NOUS_GOAL_COMMANDS_MAX_GOALS``)."""
     return max(1, int(getattr(settings, "goal_commands_max_goals", 1)))
 
 
@@ -187,6 +190,13 @@ def at_limit_text(settings: Any) -> str:
     """The refusal while that many other goals may run any command."""
     most = max_goals(settings)
     return ONE_AT_A_TIME if most == 1 else AT_MOST.format(n=most)
+
+
+def settings_unread() -> bool:
+    """Whether the owner's saved settings could not be read yet: every limit is then the host's, and the tool guard
+    holds every tool from background work (``ToolGuard.hold_all``)."""
+    guard = tool_guard.current()
+    return guard is not None and guard.hold_all
 
 
 def enabled(settings: Any) -> bool:
@@ -216,7 +226,7 @@ def request_problem(request: CommandsRequest, longest: int) -> str | None:
 
 
 def hours_left(goal: Any, *, now: Any, settings: Any) -> int:
-    """The most whole hours a live ``goal`` may be allowed now: the host's ceiling, and a draft's length or the whole
+    """The most whole hours a live ``goal`` may be allowed now: ``max_hours``, and a draft's length or the whole
     hours to an approved goal's deadline. 0 when no whole hour is left."""
     left = goal.deadline_days * 24 if goal.state == "draft" else (goal.deadline_at - now) // timedelta(hours=1)
     return max(0, min(max_hours(settings), left))

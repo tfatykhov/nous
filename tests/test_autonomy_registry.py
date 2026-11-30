@@ -24,6 +24,8 @@ KEYS = (
     "intention_proposal_ttl_hours",
     "subtask_default_timeout",
     "subtask_max_timeout",
+    "goal_commands_max_goals",
+    "goal_commands_max_hours",
 )
 RANGES = {
     "max_turns": (5, 1000),
@@ -37,10 +39,12 @@ RANGES = {
     "intention_proposal_ttl_hours": (1, 72),
     "subtask_default_timeout": (60, 6000),
     "subtask_max_timeout": (60, 10_000),
+    "goal_commands_max_goals": (1, 20),
+    "goal_commands_max_hours": (1, 2160),
 }
 
 
-def test_the_registry_lists_exactly_the_eleven_live_limits_in_order():
+def test_the_registry_lists_exactly_the_thirteen_live_limits_in_order():
     assert tuple(limit.key for limit in LIMITS) == KEYS
     assert {limit.key: (limit.low, limit.high) for limit in LIMITS} == RANGES
 
