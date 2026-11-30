@@ -4,10 +4,10 @@ import Limits from '../Limits.svelte';
 import { initRouter } from '../../lib/router';
 import { change } from '../../lib/testing/autonomyFixtures';
 import {
-  CRITIC, MODELS, READER, STARTING_SETS, TOOLS, modeRow, modelsRow, role, roleText, rolesRow, setsRow, teamAnswer,
+  CRITIC, MODELS, READER, STARTING_SETS, TOOLS, checkModelRow, checkRow, coordinatorRow, modeRow, modelsRow, role, roleText, rolesRow, setsRow, teamAnswer,
 } from '../../lib/testing/teamFixtures';
 import {
-  clashText, diffLines, modelsInUse, roleText as roleWords, rolesSorted, setNameProblem, teamChangeLine,
+  checksText, clashText, diffLines, modelsInUse, roleText as roleWords, rolesSorted, setNameProblem, teamChangeLine,
   type Roles, type TeamAnswer, type TeamRow,
 } from '../../lib/team_settings';
 
@@ -20,6 +20,8 @@ let calls: { method: string; url: string; body: unknown }[] = [];
 let handlers: Record<string, (body: unknown) => Answer> = {};
 let team: TeamAnswer;
 const ASK = 'A task may then be given this skill as its role.';
+const TEAM_ASK = 'A goal may then be worked on by several members at the same time, within its budget, without asking you.';
+const SKIP_ASK = 'What the coordinator writes in a brief may then go online unchecked.';
 const MOVED = 'This setting has changed since the page was read.';
 
 function save(key: string) {
@@ -27,6 +29,8 @@ function save(key: string) {
     const { value, confirm, expected } = body as { value: TeamRow['value']; confirm: boolean; expected: number | null };
     const row = team.entries!.find((r) => r.key === key) as TeamRow;
     if (expected !== (row.last_change?.id ?? null)) return [409, { error: MOVED }];
+    if (key === 'coordinator_mode' && value === 'on' && !confirm) return [409, { error: TEAM_ASK, needs_confirm: true }];
+    if (key === 'brief_check_mode' && value === 'skip' && !confirm) return [409, { error: SKIP_ASK, needs_confirm: true }];
     if (key === 'worker_personas') {
       const was = row.value as Roles;
       if (Object.entries(value as Roles).some(([k, v]) => was[k] !== v) && !confirm) return [409, { error: ASK, needs_confirm: true }];
@@ -45,7 +49,7 @@ beforeEach(() => {
     'GET /autonomy/team': () => [200, team],
     'GET /autonomy/log?kind=team': () => [200, { enabled: true, changes: [] }],
     [`GET /autonomy/team/roles/${READER}`]: () => [200, roleText()],
-    ...Object.fromEntries(['worker_options_mode', 'worker_models', 'worker_tool_sets', 'worker_personas'].map((k) => [`PUT /autonomy/entries/${k}`, save(k)])),
+    ...Object.fromEntries(['worker_options_mode', 'worker_models', 'worker_tool_sets', 'worker_personas', 'coordinator_mode', 'brief_check_mode', 'brief_check_model'].map((k) => [`PUT /autonomy/entries/${k}`, save(k)])),
   };
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
     const method = init.method ?? 'GET';
@@ -769,5 +773,113 @@ describe('the words', () => {
     expect(teamChangeLine(change({ key: 'worker_personas', label: 'Roles', old: {}, new: { [READER]: 1 } }), [role()])).toMatch(/^Roles: snow-reader added,/);
     expect(teamChangeLine(change({ key: 'worker_options_mode', label: 'Mode', old: null, new: 'on' }), [])).toMatch(/^Mode: Off to On,/);
     expect(teamChangeLine(change({ key: 'worker_models', label: 'Models', old: ['a'], new: null }), [])).toMatch(/^Models: a to the server's two,/);
+  });
+});
+
+describe('goals with a team', () => {
+  const puts = () => calls.filter((c) => c.method === 'PUT');
+  const entries = (...rows: TeamRow[]) => {
+    team.entries = [modeRow({ value: 'on' }), modelsRow(), setsRow(), rolesRow(), ...rows];
+  };
+  async function show() {
+    render(Limits);
+    return within((await screen.findByRole('heading', { name: 'Goals with a team' })).closest('section') as HTMLElement);
+  }
+
+  it('asks before a team is turned on, and Cancel sends nothing more', async () => {
+    const card = await show();
+    const on = card.getByRole('radio', { name: 'On' });
+    expect((card.getByRole('radio', { name: 'Off' }) as HTMLInputElement).checked).toBe(true);
+    await fireEvent.click(on);
+    expect(await card.findByText(TEAM_ASK)).toBeTruthy();
+    await fireEvent.click(card.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect((card.getByRole('radio', { name: 'Off' }) as HTMLInputElement).checked).toBe(true));
+    expect(puts()).toEqual([{ method: 'PUT', url: '/autonomy/entries/coordinator_mode', body: { value: 'on', confirm: false, expected: null } }]);
+  });
+
+  it('turns it on once confirmed', async () => {
+    const card = await show();
+    await fireEvent.click(card.getByRole('radio', { name: 'On' }));
+    await fireEvent.click(await card.findByRole('button', { name: 'Turn on' }));
+    expect(await card.findByText('On. A new goal may be made with a team.')).toBeTruthy();
+    expect(puts()[1].body).toEqual({ value: 'on', confirm: true, expected: null });
+    expect((card.getByRole('radio', { name: 'On' }) as HTMLInputElement).checked).toBe(true);
+  });
+
+  it('says when the roles and tool lists it needs are off', async () => {
+    entries(coordinatorRow({ value: 'on' }), checkRow(), checkModelRow());
+    team.entries![0] = modeRow({ value: 'off' });
+    const card = await show();
+    expect(card.getByText(/A team also needs/)).toBeTruthy();
+    cleanup();
+    team.entries![0] = modeRow({ value: 'on' });
+    expect((await show()).queryByText(/A team also needs/)).toBeNull();
+  });
+
+  it('offers the three answers in words and starts at the first', async () => {
+    const card = await show();
+    const group = within(card.getByRole('group', { name: 'Before a member that can go online gets its task' }));
+    expect(group.getAllByRole('radio').map((r) => (r as HTMLInputElement).value)).toEqual(['refuse', 'check', 'skip']);
+    expect((group.getByRole('radio', { name: 'Do not start it' }) as HTMLInputElement).checked).toBe(true);
+    expect(card.getByText(/Try the check on 40 made-up briefs/)).toBeTruthy();
+  });
+
+  it('takes the check without a question and asks before starting without one', async () => {
+    const card = await show();
+    await fireEvent.click(card.getByRole('radio', { name: 'Check its brief' }));
+    expect(await card.findByText('Check its brief.')).toBeTruthy();
+    await fireEvent.click(card.getByRole('radio', { name: 'Start it without a check' }));
+    expect(await card.findByText(SKIP_ASK)).toBeTruthy();
+    await fireEvent.click(card.getByRole('button', { name: 'Start it without a check' }));
+    await waitFor(() => expect(puts()).toHaveLength(3));
+    expect(puts().map((c) => (c.body as { value: string; confirm: boolean }))).toEqual([
+      { value: 'check', confirm: false, expected: null },
+      { value: 'skip', confirm: false, expected: 41 },
+      { value: 'skip', confirm: true, expected: 41 },
+    ]);
+  });
+
+  it('puts the answer back when a change is refused', async () => {
+    handlers['PUT /autonomy/entries/brief_check_mode'] = () => [409, { error: MOVED }];
+    const card = await show();
+    await fireEvent.click(card.getByRole('radio', { name: 'Check its brief' }));
+    expect(await card.findByRole('alert')).toBeTruthy();
+    expect((card.getByRole('radio', { name: 'Do not start it' }) as HTMLInputElement).checked).toBe(true);
+  });
+
+  it('saves the model, keeps one that is not offered any more in the list, and puts it back when refused', async () => {
+    entries(coordinatorRow(), checkRow(), checkModelRow({ value: 'claude-old' }));
+    const card = await show();
+    const select = card.getByLabelText('Model of the check') as HTMLSelectElement;
+    expect([...select.options].map((o) => o.value)).toEqual(['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5', 'claude-old']);
+    handlers['PUT /autonomy/entries/brief_check_model'] = () => [409, { error: MOVED }];
+    await fireEvent.change(select, { target: { value: 'claude-opus-5-5' } });
+    expect(await card.findByRole('alert')).toBeTruthy();
+    expect(select.value).toBe('claude-old');
+    handlers['PUT /autonomy/entries/brief_check_model'] = save('brief_check_model');
+    await fireEvent.change(select, { target: { value: 'claude-opus-5-5' } });
+    await waitFor(() => expect(puts()[1].body).toEqual({ value: 'claude-opus-5-5', confirm: false, expected: null }));
+  });
+
+  it('shows what the check did today', async () => {
+    team.checks = { clean: 4, found: 2, unavailable: 1, requests: 9, not_started: 1 };
+    const card = await show();
+    expect(card.getByText('Today (UTC): 7 checks, 4 clean, 2 with something found, 1 without an answer. 1 task not started.')).toBeTruthy();
+  });
+
+  it('is not shown by a server that does not know it', async () => {
+    team.entries = [modeRow(), modelsRow(), setsRow(), rolesRow()];
+    render(Limits);
+    await screen.findByRole('heading', { name: 'Roles' });
+    expect(screen.queryByRole('heading', { name: 'Goals with a team' })).toBeNull();
+  });
+
+  it('words', () => {
+    expect(checksText(undefined)).toBeNull();
+    expect(checksText({ clean: 0, found: 0, unavailable: 0, requests: 0, not_started: 0 })).toBe('No check today (UTC).');
+    const line = (key: string, old: unknown, now: unknown) => teamChangeLine(change({ id: 1, key, label: 'L', old, new: now }), []);
+    expect(line('coordinator_mode', null, 'on')).toContain('L: Off to On');
+    expect(line('brief_check_mode', null, 'check')).toContain('L: Do not start it to Check its brief');
+    expect(line('brief_check_model', null, 'claude-opus-5-5')).toContain('L: claude-haiku-5-5 to claude-opus-5-5');
   });
 });

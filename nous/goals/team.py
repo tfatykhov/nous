@@ -19,18 +19,24 @@ from nous import worker_options
 from nous.brain.continuation import ChainLimits
 from nous.storage.models import Goal, GoalSession, TeamTask
 
-# What a new goal with a team starts with: the columns of brain.goals (migration 127 holds their ranges).
-STARTING: dict[str, int] = {
-    "team_size": 3,
-    "tasks_per_session": 8,
-    "planning_rounds": 12,
-    "session_budget": 1_000_000,
-    "task_token_cap": 150_000,
+# What a new goal with a team starts with: the columns of brain.goals (migration 127 holds their ranges), and the
+# owner's setting of each.
+_STARTING: dict[str, str] = {
+    "team_size": "team_size_default",
+    "tasks_per_session": "team_tasks_default",
+    "planning_rounds": "team_rounds_default",
+    "session_budget": "team_session_budget_default",
+    "task_token_cap": "team_task_cap_default",
 }
 
 OFF = "Teams are off."
 ROLES_OFF = "Roles and tool lists for tasks are off, and a team needs them."
 NO_COMMANDS = "A goal with a team cannot be allowed to run any command."
+
+
+def starting(settings: Any) -> dict[str, int]:
+    """The team's numbers of a goal made now."""
+    return {column: int(getattr(settings, key)) for column, key in _STARTING.items()}
 
 
 def off(settings: Any) -> str | None:
