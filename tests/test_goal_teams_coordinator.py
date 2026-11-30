@@ -25,7 +25,7 @@ from team_support import team_session, team_task, team_world
 from nous.api import tool_classes, tool_policy
 from nous.api.execution_context import ExecutionContext
 from nous.api.runner import AgentRunner
-from nous.api.tool_classes import TOOL_CLASSES
+from nous.api.tool_classes import TOOL_CLASSES, ToolClass
 from nous.api.tools import ToolDispatcher
 from nous.autonomy import tool_guard
 from nous.autonomy.tool_guard import ToolGuard
@@ -131,6 +131,21 @@ def test_a_coordinator_is_offered_and_may_call_exactly_one_set(runner, offered_m
     out_or_starts = {name for name in REGISTERED if not tool_policy.coordinator_allows(name)}
     assert {"web_search", "web_fetch", "bash", "run_python", "spawn_task", "schedule_task", MCP} <= out_or_starts
     assert not allowed(frozenset(REGISTERED)) & out_or_starts
+
+
+@pytest.mark.parametrize(
+    ("cls", "allowed"),
+    [
+        (ToolClass("none", reads_private=True, sends_out=False), True),
+        (ToolClass("none", reads_private=True, sends_out=True), False),
+        (ToolClass("none", reads_private=True), False),  # it does not say whether it sends out
+        (ToolClass("write", spawns=True, reads_private=False, sends_out=False), False),
+        (None, False),
+    ],
+)
+def test_the_rule_reads_what_a_tools_class_says(monkeypatch, cls, allowed):
+    monkeypatch.setattr(tool_policy, "tool_class", lambda name: cls)
+    assert tool_policy.coordinator_allows("a_new_tool") is allowed
 
 
 def test_another_decision_turn_is_offered_what_it_was(runner):

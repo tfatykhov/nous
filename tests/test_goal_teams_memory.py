@@ -458,7 +458,7 @@ async def test_the_same_fact_again_leaves_the_known_one_as_it_is(db):
 
 @pytest.mark.postgres_only
 async def test_a_near_fact_is_stored_beside_the_known_one_and_supersedes_nothing(db):
-    heart = await _heart(db, 0.35)
+    heart = await _heart(db, 0.25)  # a similarity of 0.90
     heart.facts._llm = SimpleNamespace(call=AsyncMock(side_effect=AssertionError("asked a model")))
     await heart.learn(OWNERS)
     stored_fact = await heart.learn(
@@ -470,8 +470,22 @@ async def test_a_near_fact_is_stored_beside_the_known_one_and_supersedes_nothing
 
 
 @pytest.mark.postgres_only
-async def test_ten_research_facts_are_admitted_with_no_admission_row_of_their_own(db):
-    """The admission settings' defaults, enforcing: the facts a coordinator would learn are stored and found."""
+@pytest.mark.parametrize("source", [OUTSIDE_REPORT_SOURCE, "user_direct"])
+async def test_a_fact_of_the_same_subject_is_not_judged_against_the_known_one(db, source):
+    """Below what counts as the same fact, above what may supersede by its subject: another source asks, as before."""
+    heart = await _heart(db, 0.25)  # a similarity of 0.90
+    heart.facts._settings.fact_native_cosine_threshold = 0.95
+    heart.facts._llm = SimpleNamespace()
+    judged = heart.facts._classify_fact_pair = AsyncMock(return_value=None)
+    await heart.learn(OWNERS)
+    await heart.learn(OWNERS.model_copy(update={"source": source, "content": "Tool A costs: 15 units per seat now"}))
+    assert bool(judged.await_count) is (source == "user_direct")
+    assert [row[2:] for row in await _rows(heart)] == [(True, 0, None)] * 2
+
+
+@pytest.mark.postgres_only
+async def test_research_facts_are_admitted_with_no_admission_row_of_their_own(db):
+    """The admission settings' defaults, enforcing: facts a coordinator would learn are stored and found."""
     heart = await _heart(db, 1.0, admission_threshold=0.55)
     heart.settings.admission_shadow_mode = False
     heart = Heart(database=db, settings=heart.settings, embedding_provider=MockEmbeddingProvider())
