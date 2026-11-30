@@ -4260,7 +4260,14 @@ async def _open_fires(session: AsyncSession, agent_id: str, container_ids: list[
 
 
 async def cancel_root(
-    session: AsyncSession, agent_id: str, root_id: UUID, *, reason: str, actor: str, now: datetime | None = None
+    session: AsyncSession,
+    agent_id: str,
+    root_id: UUID,
+    *,
+    reason: str,
+    actor: str,
+    now: datetime | None = None,
+    also: Sequence[tuple[datetime, UUID]] = (),
 ) -> CancelOutcome:
     """T13: cancel a root and everything under it, in the caller's transaction (spec 4.6). Does not commit.
 
@@ -4273,6 +4280,9 @@ async def cancel_root(
     cancel", not "delivered"), and, for every container in the lineage, deactivates its schedule and then
     cancels the open roots of the container's fires. The lineage's running DAGs are reported in ``dag_ids``: the
     orchestrator cancels them (the runner calls it after this commits).
+
+    ``also``: more roots, each as ``(created_at, id)`` and younger than ``root_id``, cancelled in the same walk, so that
+    all of them and their fires are locked in the one order. One that ended meanwhile gets no marker.
 
     Repeating a cancel is allowed: it cancels whatever is still running and says ``already_cancelled``. A root with
     nothing running that was not cancelled before is refused (``CancelRefused``, nothing written): a marker on a
@@ -4299,17 +4309,20 @@ async def cancel_root(
         # A heap on (created_at, id), the one cross-root lock order: a fire is always younger than the root whose
         # container it fires, so the roots come out in that order however deep the containers are nested (a walk
         # level by level would take a younger fire before an older one inside a sibling's lineage, 2e-1 review I1).
-        queue: list[tuple[datetime, UUID]] = [(root.created_at, root_id)]
+        queue: list[tuple[datetime, UUID]] = [(root.created_at, root_id), *also]
+        heapq.heapify(queue)
+        named = {next_root for _created, next_root in queue}
         visited: set[UUID] = set()
         truncated = False
         while queue:
             _created, next_root = heapq.heappop(queue)
             if next_root in visited:
                 continue
-            if len(visited) >= CANCEL_ROOTS_MAX:
-                logger.warning("F099: a cancel of root %s stopped at %d roots", root_id, CANCEL_ROOTS_MAX)
+            if next_root not in named and len(visited) >= CANCEL_ROOTS_MAX + len(also):
+                if not truncated:
+                    logger.warning("F099: a cancel of root %s stopped at %d roots", root_id, len(visited))
                 truncated = True
-                break
+                continue  # the roots named in ``also`` are cancelled all the same
             visited.add(next_root)
             found = await _cancel_lineage(session, agent_id, next_root, now=now, tally=tally, fire=next_root != root_id)
             for entry in found:

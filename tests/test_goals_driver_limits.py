@@ -26,16 +26,19 @@ from f099_support import (
     set_intention,
 )
 from sqlalchemy import event, func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 from test_goals_driver import (
     FakeRunner,
     _active,
     _arrival,
     _db_now,
     _finish,
+    _goal_report,
     _journal,
     _pending,
     _refuse,
     _running,
+    _schedule_under,
     _session,
     _sessions,
     _set_goal,
@@ -46,6 +49,7 @@ from test_goals_driver import (
 
 from nous import cancel_provenance
 from nous.brain import continuation
+from nous.brain.intentions import IntentionSpec
 from nous.cognitive.ledger_store import detail_text
 from nous.dag.orchestrator import DAGOrchestrator
 from nous.goals import driver as driver_module
@@ -53,7 +57,18 @@ from nous.goals import pacing, roots, spend
 from nous.goals.driver import GoalDriver
 from nous.goals.store import GoalRefused
 from nous.handlers.continuation_runner import ContinuationRunner
-from nous.storage.models import DAGNode, ExecutionDAG, Goal, GoalJournal, GoalSession, Intention, Subtask, ToolCallLog
+from nous.handlers.task_scheduler import TaskScheduler, create_fire
+from nous.storage.models import (
+    DAGNode,
+    ExecutionDAG,
+    Goal,
+    GoalJournal,
+    GoalSession,
+    Intention,
+    Schedule,
+    Subtask,
+    ToolCallLog,
+)
 
 pytestmark = pytest.mark.postgres_only
 
@@ -191,6 +206,203 @@ async def test_cancel_request_cancels_the_goal_and_the_root(env_factory):  # noq
     after = await _goal(w, goal)
     assert (after.state, after.pending_request) == ("cancelled", None)
     assert "the owner cancelled the goal" in [r for r in await _harness(w, goal)][0].text
+
+
+async def _closed_with_schedule(w: SimpleNamespace, goal: Goal) -> tuple[Intention, GoalSession, Schedule]:
+    """A closed session of ``goal`` whose root holds the container of an active schedule."""
+    await _set_goal(w, goal, next_wake_at=func.clock_timestamp(), sessions_per_day=24)  # due, however often
+    root, session = await _started(w, goal)
+    schedule, _container = await _schedule_under(w, root)
+    await _finish(w, root)
+    assert (await w.driver.tick()).closed == 1
+    return root, await _session(w, session.id), schedule
+
+
+async def _fired(w: SimpleNamespace) -> set[uuid.UUID]:
+    """Every schedule of the agent is due and the scheduler checks once: the schedules that fired, by what was made."""
+    async with w.db.session() as s:
+        await s.execute(
+            update(Schedule).where(Schedule.agent_id == w.agent).values(next_fire_at=func.clock_timestamp())
+        )
+        await s.commit()
+    await TaskScheduler(w.env.heart, w.env.settings)._fire_due_tasks()
+    async with w.db.session() as s:
+        rows = (await s.execute(select(Subtask.metadata_).where(Subtask.agent_id == w.agent))).scalars()
+        return {uuid.UUID(meta["schedule_id"]) for meta in rows if meta and "schedule_id" in meta}
+
+
+async def test_cancelling_a_goal_stops_the_schedules_of_its_closed_sessions_and_no_other(env_factory):  # noqa: F811
+    w = await _cont_world(env_factory)
+    goal = await _active(w)
+    root, closed, mine = await _closed_with_schedule(w, goal)
+    root2, closed2, mine2 = await _closed_with_schedule(w, goal)
+    other = await _active(w, title="Sort the photos")
+    _other_root, _other_session, others = await _closed_with_schedule(w, other)
+    chat = await w.env.heart.schedules.create(
+        task="look at the weather",
+        schedule_type="recurring",
+        interval_seconds=1800,
+        intention=IntentionSpec(intent="Look at the weather", origin_kind="interactive", container=True),
+    )
+    await w.store.cancel(goal.id, actor="host")
+    # With the change, not at the next tick: the marker, the schedule and the container.
+    for r, schedule in ((root, mine), (root2, mine2)):
+        assert (await _intention(w, r.id)).root_cancelled_at is not None
+        assert (await w.env.heart.schedules.get(schedule.id)).active is False
+        assert (await intention_of(w.env, "schedule", schedule.id)).state == "cancelled"
+    await w.driver.tick()
+    assert await _fired(w) == {others.id, chat.id}
+    rows = [r for r in await _harness(w, goal) if "is being stopped" in r.text]
+    assert [(r.text, r.session_n) for r in rows] == [
+        ("Session 1 is being stopped: the owner cancelled the goal.", 1),
+        ("Session 2 is being stopped: the owner cancelled the goal.", 2),
+    ]
+    assert f"ending:{closed.id}" in rows[0].evidence and f"ending:{closed2.id}" in rows[1].evidence
+    assert all(any(ref.startswith("request:cancel@") for ref in r.evidence) for r in rows)
+    again = await _session(w, closed.id)  # what its close wrote stands
+    assert (again.outcome, again.ended_at, again.summary) == (closed.outcome, closed.ended_at, closed.summary)
+    after = await _goal(w, goal)
+    assert (after.state, after.pending_request) == ("cancelled", None)
+    assert (await _goal(w, other)).state == "active"
+
+
+async def test_cancelling_a_goal_ends_a_fire_under_way_of_a_closed_sessions_schedule(env_factory):  # noqa: F811
+    w = await _cont_world(env_factory)
+    goal = await _active(w)
+    _root, _closed, schedule = await _closed_with_schedule(w, goal)
+    fire = await create_fire(w.env.heart, w.env.settings, await w.env.heart.schedules.get(schedule.id))
+    await w.store.cancel(goal.id, actor="host")
+    assert (await w.env.heart.subtasks.get(fire.id)).status == "cancelled"
+    assert (await intention_of(w.env, "subtask", fire.id)).root_cancelled_at is not None
+
+
+async def test_cancelling_a_goal_with_an_open_session_that_made_a_schedule_journals_its_end_once(env_factory):  # noqa: F811
+    w = await _cont_world(env_factory)
+    goal = await _active(w)
+    root, session = await _started(w, goal)
+    schedule, _container = await _schedule_under(w, root)
+    await w.store.cancel(goal.id, actor="host")
+    assert (await _goal(w, goal)).pending_request == "cancel"  # the driver still ends the session
+    assert (await w.env.heart.schedules.get(schedule.id)).active is False
+    assert (await w.driver.tick()).stopped == 1
+    assert (await _session(w, session.id)).outcome == "interrupted"
+    assert len([r for r in await _harness(w, goal) if f"ending:{session.id}" in r.evidence]) == 1
+    after = await _goal(w, goal)
+    assert (after.state, after.pending_request) == ("cancelled", None)
+
+
+async def test_a_session_that_closes_before_the_cancel_is_acted_on_leaves_no_schedule(env_factory):  # noqa: F811
+    """The session's work has ended and the tick's close comes before its requests: the schedule is stopped all the
+    same, by the cancel itself."""
+    w = await _cont_world(env_factory)
+    goal = await _active(w)
+    root, session = await _started(w, goal)
+    schedule, _container = await _schedule_under(w, root)
+    await _finish(w, root)
+    await w.store.cancel(goal.id, actor="host")
+    await w.driver.close_finished()
+    assert (await _session(w, session.id)).ended_at is not None
+    await w.driver.tick()
+    assert (await w.env.heart.schedules.get(schedule.id)).active is False
+    assert (await _goal(w, goal)).state == "cancelled"
+
+
+@pytest.mark.parametrize("how", ["pause", "stop", "done"])
+async def test_pause_stop_and_done_leave_a_closed_sessions_schedule_running(env_factory, how):  # noqa: F811
+    w = await _cont_world(env_factory)
+    goal = await _active(w)
+    root, _closed, schedule = await _closed_with_schedule(w, goal)
+    if how == "done":
+        await _set_goal(w, goal, state="paused", pause_reason="waiting_for_owner", next_wake_at=None)
+        await w.store.confirm_done(goal.id, actor="owner")
+    else:
+        await getattr(w.store, how)(goal.id, actor="owner")
+    await w.driver.tick()
+    assert (await _intention(w, root.id)).root_cancelled_at is None
+    assert await _fired(w) == {schedule.id}
+
+
+async def test_a_closed_session_without_a_live_schedule_keeps_its_root_when_the_goal_is_cancelled(env_factory):  # noqa: F811
+    w = await _cont_world(env_factory)
+    goal = await _active(w)
+    root, _closed, schedule = await _closed_with_schedule(w, goal)
+    await w.env.heart.schedules.deactivate(schedule.id)
+    assert (await intention_of(w.env, "schedule", schedule.id)).state == "closed"
+    child = await _resumed_child(w, root)  # its chain works again: a cancel ends an open session's chain only
+    await w.store.cancel(goal.id, actor="host")
+    assert (await _intention(w, root.id)).root_cancelled_at is None
+    assert (await _intention(w, child.id)).state == "pending"
+    assert not [r for r in await _harness(w, goal) if "is being stopped" in r.text]
+
+
+async def test_a_schedule_that_ends_while_the_goal_is_cancelled_is_not_an_error(env_factory, monkeypatch):  # noqa: F811
+    """The schedule finishes between the cancel's read and its locks: the goal is cancelled and nothing is marked."""
+    w = await _cont_world(env_factory)
+    goal = await _active(w)
+    root, _closed, schedule = await _closed_with_schedule(w, goal)
+    real = continuation.cancel_root
+
+    async def ended_first(*args, **kwargs):
+        await w.env.heart.schedules.deactivate(schedule.id)
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(continuation, "cancel_root", ended_first)
+    assert (await w.store.cancel(goal.id, actor="host")).state == "cancelled"
+    assert (await _intention(w, root.id)).root_cancelled_at is None
+
+
+async def test_a_cancel_stops_every_schedule_however_many_there_are(env_factory, monkeypatch):  # noqa: F811
+    """The cap on the roots of one cancel is for the fires: every session's own root is cancelled."""
+    monkeypatch.setattr(continuation, "CANCEL_ROOTS_MAX", 1)
+    w = await _cont_world(env_factory)
+    goal = await _active(w)
+    schedules = []
+    for _ in range(3):
+        _root, _closed, schedule = await _closed_with_schedule(w, goal)
+        await create_fire(w.env.heart, w.env.settings, await w.env.heart.schedules.get(schedule.id))
+        schedules.append(schedule)
+    await w.store.cancel(goal.id, actor="host")
+    assert [(await w.env.heart.schedules.get(x.id)).active for x in schedules] == [False] * 3
+    assert len([r for r in await _harness(w, goal) if "is being stopped" in r.text]) == 3
+
+
+async def test_the_roots_of_one_cancel_and_their_fires_are_taken_in_one_order(env_factory):  # noqa: F811
+    """(created_at, id) across all of them: a fire of the first root, made after the second root, comes after it."""
+    w = await _cont_world(env_factory)
+    goal = await _active(w)
+    root, _closed, schedule = await _closed_with_schedule(w, goal)
+    root2, _closed2, _schedule2 = await _closed_with_schedule(w, goal)
+    fire = await create_fire(w.env.heart, w.env.settings, await w.env.heart.schedules.get(schedule.id))
+    own = await intention_of(w.env, "subtask", fire.id)
+    async with w.db.session() as s:
+        outcome = await continuation.cancel_root(
+            s, w.agent, root.id, reason="t", actor="t", also=[(root2.created_at, root2.id)]
+        )
+        await s.rollback()
+    assert outcome.root_ids == (root.id, root2.id, own.id)
+
+
+async def test_a_cancel_that_meets_the_claim_of_the_goals_channel_waits_for_it(env_factory, monkeypatch):  # noqa: F811
+    """The claim has taken a report of the chain and is about to journal it; the cancel stamps the same report. One
+    waits for the other: both are done."""
+    w = await _cont_world(env_factory)
+    goal = await _active(w)
+    root, _closed, schedule = await _closed_with_schedule(w, goal)
+    await _goal_report(w, goal, body="Two notes merged.", intention_id=root.id)
+    real, cancels = AsyncSession.execute, []
+
+    async def execute(self, statement, *args, **kwargs):
+        result = await real(self, statement, *args, **kwargs)
+        if statement is driver_module._CLAIM_SQL and not cancels:
+            cancels.append(asyncio.create_task(w.store.cancel(goal.id, actor="host")))
+            await _until_waiters(w, "")
+        return result
+
+    monkeypatch.setattr(AsyncSession, "execute", execute)
+    assert (await w.driver.tick()).claimed == 1
+    assert (await cancels[0]).state == "cancelled"
+    assert [r.text for r in await _journal(w, goal, "report")] == ["Two notes merged."]
+    assert (await w.env.heart.schedules.get(schedule.id)).active is False
 
 
 async def test_a_crash_between_the_ending_row_and_the_cancel_writes_the_row_once(env_factory, monkeypatch):  # noqa: F811
