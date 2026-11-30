@@ -1,0 +1,10 @@
+[Unit]
+Description=Work sandbox guard: every minute
+
+[Timer]
+OnCalendar=minutely
+AccuracySec=1s
+Unit=nous-sbx-guard-check.service
+
+[Install]
+WantedBy=timers.target
