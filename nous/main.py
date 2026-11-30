@@ -626,6 +626,7 @@ def _build_goals(
     continuation_runner: Any | None,
     runner: Any = None,
     dispatcher: Any = None,
+    api_client: Any = None,
 ) -> Any | None:
     """F114: with ``NOUS_GOALS_ENABLED`` on (its validator turns it off unless continuation, intentions, the result
     inbox and subtasks are on) and a continuation runner, build the one goal driver and bind the three goal hooks: a
@@ -673,7 +674,7 @@ def _build_goals(
     continuation.set_chain_limits(chain_limits)
     team_task.set_task_loader(task_loader(database, settings.agent_id))
     continuation_runner.set_goal_turns(
-        GoalChain(database, settings, store, tool_grants=tool_grants, heart=heart).turn_context
+        GoalChain(database, settings, store, tool_grants=tool_grants, heart=heart, api_client=api_client).turn_context
     )
     goal_driver = GoalDriver(
         database,
@@ -1832,6 +1833,7 @@ async def create_components(settings: Settings) -> dict:
         continuation_runner=continuation_runner,
         runner=runner,
         dispatcher=dispatcher,
+        api_client=api_client,
     )
     # F115 per-goal tools: the view is read before any loop or worker runs; a read that fails leaves it empty (no
     # tool is lifted) until the driver's start or its first tick reads it again.

@@ -168,6 +168,7 @@ RUNS_OR_STARTS = {
     "resolve_intention",
     "goal_note",
     "goal_plan",
+    "task_assign",  # a task of a team
 }
 NEITHER = {
     "browser_task",
@@ -187,6 +188,7 @@ NEITHER = {
     "send_email",
     "send_file",
     "submit_final_report",
+    "team_status",
     "web_fetch",
     "web_search",
     "write_file",

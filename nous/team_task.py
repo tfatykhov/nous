@@ -9,7 +9,8 @@ under the key is ``UNREADABLE``, and such a turn may only send its final report 
   its task's folder without ``inputs/``; ``session_folder`` is the rule of the turns that hand out tasks. The policy
   asks ``may_write``; the tool asks ``file_in_folder`` again and reaches the file by the path as spelled, no link
   followed.
-- ``read_inputs`` reads the files a task is given, once: the caller checks, hashes and copies those very bytes.
+- ``read_inputs`` reads the files a task is given, once: the caller checks, hashes and copies those very bytes
+  (``write_copies``).
 - ``run_block`` is the prompt block of a run. It reads the task's record through the loader (``set_task_loader``) and
   the copies in ``inputs/``, and raises TeamTaskError, so that no attempt runs, unless all of it is what was checked.
 
@@ -26,12 +27,13 @@ import hashlib
 import logging
 import os
 import re
+import shutil
 import unicodedata
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from nous import worker_options
 
@@ -342,6 +344,40 @@ def _read_copies(task: TeamTask, count: int, workspace_dir: str) -> list[InputFi
     ]
     _check_size(files)
     return files
+
+
+def write_copies(root_id: UUID, n: int, files: Sequence[InputFile], workspace_dir: str) -> None:
+    """Put the copies of a task's input files in its folder, whole or not at all: what an earlier try left is replaced.
+    Raises PathRefused when a link is on the way to the folder."""
+    workspace = Path(workspace_dir).resolve()
+    parts = task_folder(root_id, n).parts
+    folder = _unlinked(workspace, parts)
+    folder.mkdir(parents=True, exist_ok=True)
+    made = folder / f".{INPUTS_DIR}-{uuid4().hex}"
+    made.mkdir()
+    try:
+        for number, file in enumerate(files, start=1):
+            (made / input_name(number)).write_bytes(file.data)
+        target = _unlinked(workspace, (*parts, INPUTS_DIR))
+        if target.exists():
+            shutil.rmtree(target)
+        made.replace(target)
+    except BaseException:
+        shutil.rmtree(made, ignore_errors=True)
+        raise
+
+
+def task_of_path(path: object, workspace_dir: str) -> tuple[UUID | None, int | None] | None:
+    """The root and the number of the task whose folder ``path`` is in, None for a path in no task's folder. A part
+    that cannot be read is None. Raises PathRefused for a path that is none here."""
+    _workspace, parts = _workspace_path(path, workspace_dir)
+    if len(parts) < 4 or _fold(parts[0]) != ROOTS_DIR or _fold(parts[2]) != TASKS_DIR:
+        return None
+    try:
+        root_id = UUID(parts[1])
+    except ValueError:
+        root_id = None
+    return root_id, int(parts[3]) if parts[3].isascii() and parts[3].isdecimal() else None
 
 
 # ---- the check of a run -----------------------------------------------------------------------------------------

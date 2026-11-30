@@ -62,6 +62,7 @@ def test_only_main_tools_and_rest_refer_to_the_judge():
         "nous/api/tools.py",
         "nous/api/rest.py",
         "nous/handlers/subtask_executor.py",
+        "nous/goals/team_tools.py",  # brief_judge, when a team task that goes online is given out
         "nous/team_task.py",  # brief_judge.text_hash only, when a team task's run is checked
     }
 
