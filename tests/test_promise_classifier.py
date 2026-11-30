@@ -173,10 +173,10 @@ async def test_a_second_attempt_counts_two():
 
 async def test_the_model_setting_and_the_purpose_reach_the_call():
     client = StubClient()
-    sched, _ = _sched(client, promise_gate_classifier_model="claude-sonnet-5-5")
+    sched, _ = _sched(client, promise_gate_classifier_model="claude-haiku-5-5")
     await sched.classify_now(_row())
     [payload] = client.payloads
-    assert payload["model"] == "claude-sonnet-5-5"
+    assert payload["model"] == "claude-haiku-5-5"
     assert payload["tools"][0]["name"] == "classify_promise"
     assert payload["tool_choice"] == {"type": "tool", "name": "classify_promise"}
     assert payload["max_tokens"] == 300 and "temperature" not in payload
