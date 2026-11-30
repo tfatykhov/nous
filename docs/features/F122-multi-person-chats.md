@@ -91,7 +91,7 @@ Rules for writes:
 Maya's own health or private details, told by her in her DM, stay `member:<maya>` (private to her) unless she shares them.
 - **Household items** that are not specifically about Maya (Home Assistant rooms and speakers, the shared sailing contact) go on a list Nous proposes and Tim approves. Nothing in this group is promoted silently.
 
-Going forward, new owner-DM memories about Maya are **not** auto-shared: Tim talking about her in his DM stays private unless he says "share this". The Q3 rule covers the backfill and anything created in Maya's DM, the group, or her email thread.
+Going forward (confirmed by Tim 2026-11-30), new owner-DM memories about Maya are **not** auto-shared: Tim talking about her in his DM stays private unless he says "share this". The Q3 rule covers the backfill and anything created in Maya's DM, the group, or her email thread.
 
 ### 3.4 What each chat sees
 
@@ -191,7 +191,7 @@ Everything sits behind the flag `nous.multi_principal`, default off. Maya is **n
 
 - **Q1.** Tim's DM does **not** recall Maya's DM. Agreed with the default.
 - **Q2.** The member tool gate is enforced (hard) as a separate control; global tool policy stays `warn`. Agreed.
-- **Q3.** Maya sees everything related to her, including her full email history with Nous. Implemented as the rule-based promotion in 3.3. Amended 2026-11-30: Tim's private, medical and sensitive information is never shared, even when Maya-related (3.3a); fail closed, no review queue.
+- **Q3.** Maya sees everything related to her, including her full email history with Nous. Implemented as the rule-based promotion in 3.3. Amended 2026-11-30: Tim's private, medical and sensitive information is never shared, even when Maya-related (3.3a); fail closed, no review queue. Tim confirmed 2026-11-30 the other Q3 choices: owner-DM mentions of Maya stay private unless he says "share this"; mixed records stay private.
 - **Q4.** Maya gets her own one-off and recurring reminders and briefings (3.9).
 
 Status: **accepted, not scheduled.** Build is on hold while the current Claude Code work lands. P0 and P1 must ship and pass the leak suite before Maya is added to `NOUS_ALLOWED_USERS`.
