@@ -67,6 +67,19 @@ STATE_PENDING, STATE_RESULT_READY, STATE_CLOSED = "pending", "result_ready", "cl
 STATE_CANCELLED, STATE_EXPIRED = "cancelled", "expired"
 STATE_DECIDING, STATE_AWAITING_OWNER = "deciding", "awaiting_owner"
 
+
+def root_has_open_work(agent_id: str, root_id: Any) -> ColumnElement[bool]:
+    """Whether a root has open work: an intention of it in an open state that is not a schedule's container. A
+    container waits for its schedule, not for a result, and each fire of it is a root of its own."""
+    member = aliased(Intention)
+    return exists().where(
+        member.agent_id == agent_id,
+        member.root_id == root_id,
+        member.state.in_(OPEN_STATES),
+        member.wake_policy != intentions.WAKE_CONTAINER,
+    )
+
+
 # heart.result_inbox.title is VARCHAR(200); tests pin it equal to result_inbox._TITLE_MAX.
 INBOX_TITLE_MAX = 200
 # The UNIQUE key of heart.result_inbox, in column order (migration 084): the one
@@ -4060,7 +4073,8 @@ async def _cancel_lineage(
 ) -> list[tuple[datetime, UUID]]:
     """Cancel one root's lineage in the caller's transaction (T13) and return the open roots of its containers'
     fires as ``(created_at, id)``, which the caller cancels next, in that order. ``fire`` is true for a root the
-    cascade reached through a container: one that ended before this took its lock gets no marker.
+    cascade reached through a container, and for each root of a cancel of several: one that ended before this took
+    its lock gets no marker.
 
     One order everywhere (contract 4.7 Locks): the root first, then every container of the lineage, then their
     schedules, and only then the writes. A fire that is in flight holds its container and its schedule FOR SHARE
@@ -4247,7 +4261,14 @@ async def _open_fires(session: AsyncSession, agent_id: str, container_ids: list[
 
 
 async def cancel_root(
-    session: AsyncSession, agent_id: str, root_id: UUID, *, reason: str, actor: str, now: datetime | None = None
+    session: AsyncSession,
+    agent_id: str,
+    root_id: UUID,
+    *,
+    reason: str,
+    actor: str,
+    now: datetime | None = None,
+    also: Sequence[tuple[datetime, UUID]] = (),
 ) -> CancelOutcome:
     """T13: cancel a root and everything under it, in the caller's transaction (spec 4.6). Does not commit.
 
@@ -4261,6 +4282,10 @@ async def cancel_root(
     cancels the open roots of the container's fires. The lineage's running DAGs are reported in ``dag_ids``: the
     orchestrator cancels them (the runner calls it after this commits).
 
+    ``also``: more roots, each as ``(created_at, id)`` and younger than ``root_id``, cancelled in the same walk, so that
+    all of them and their fires are locked in the one order. With it, a root that ended meanwhile gets no marker,
+    ``root_id`` included; the cancel is refused only when nothing was running under any of them.
+
     Repeating a cancel is allowed: it cancels whatever is still running and says ``already_cancelled``. A root with
     nothing running that was not cancelled before is refused (``CancelRefused``, nothing written): a marker on a
     finished root would only silence a later result. Raises ``RootNotFound`` for an id that is not a root.
@@ -4268,7 +4293,7 @@ async def cancel_root(
     What a cancel cannot take back: a call the owner approved that has already ``executing`` state is left alone (the
     call has started). It is refused if it has not passed ``_authorize_tool_call`` yet; a send already in flight
     completes, and its outcome is written to nobody (``_settle_proposal`` writes nothing for an ended root)."""
-    now = now or datetime.now(UTC)
+    given, now = now, now or datetime.now(UTC)
     root = (
         await session.execute(
             select(Intention)
@@ -4286,23 +4311,37 @@ async def cancel_root(
         # A heap on (created_at, id), the one cross-root lock order: a fire is always younger than the root whose
         # container it fires, so the roots come out in that order however deep the containers are nested (a walk
         # level by level would take a younger fire before an older one inside a sibling's lineage, 2e-1 review I1).
-        queue: list[tuple[datetime, UUID]] = [(root.created_at, root_id)]
+        queue: list[tuple[datetime, UUID]] = [(root.created_at, root_id), *also]
+        heapq.heapify(queue)
+        named = {next_root for _created, next_root in queue}
         visited: set[UUID] = set()
         truncated = False
         while queue:
             _created, next_root = heapq.heappop(queue)
             if next_root in visited:
                 continue
-            if len(visited) >= CANCEL_ROOTS_MAX:
-                logger.warning("F099: a cancel of root %s stopped at %d roots", root_id, CANCEL_ROOTS_MAX)
+            if next_root not in named and len(visited) >= CANCEL_ROOTS_MAX + len(also):
+                if not truncated:
+                    logger.warning("F099: a cancel of root %s stopped at %d roots", root_id, len(visited))
                 truncated = True
-                break
+                continue  # the roots named in ``also`` are cancelled all the same
             visited.add(next_root)
-            found = await _cancel_lineage(session, agent_id, next_root, now=now, tally=tally, fire=next_root != root_id)
+            # One named root that has ended refuses the cancel (below). Of several, each is checked on its own.
+            checked = next_root != root_id or bool(also)
+            found = await _cancel_lineage(session, agent_id, next_root, now=now, tally=tally, fire=checked)
             for entry in found:
                 heapq.heappush(queue, entry)
         if not already and tally.nothing_was_running():
             raise CancelRefused(REFUSE_FINISHED, state=root.state)
+    if given is None:
+        # The markers written above say when they were written, not when the first lock was asked for: a runner that
+        # looks for new markers by their time (``cancelled_root_ids``) must not be past one that waited for a lock.
+        await session.execute(
+            update(Intention)
+            .where(Intention.agent_id == agent_id, Intention.id.in_(tally.root_ids), Intention.root_cancelled_at == now)
+            .values(root_cancelled_at=datetime.now(UTC))
+            .execution_options(synchronize_session=False)
+        )
     logger.info(
         "F099: root %s cancelled by %s (%s): %d intention(s), %d subtask(s), %d DAG(s) to stop, %d proposal(s), "
         "%d schedule(s)",

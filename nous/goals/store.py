@@ -25,11 +25,13 @@ from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, and_, func, select, update
+from sqlalchemy import ColumnElement, and_, exists, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from nous.api import tool_policy
 from nous.api.tool_classes import McpIdentity
+from nous.brain import continuation, intentions
 from nous.brain.continuation import owner_channel
 from nous.goals import commands as goal_commands
 from nous.goals import pacing
@@ -45,7 +47,7 @@ from nous.goals.envelope import (
     validate,
 )
 from nous.storage.database import Database
-from nous.storage.models import Goal, GoalJournal, GoalSession, GoalToolGrant
+from nous.storage.models import Goal, GoalJournal, GoalSession, GoalToolGrant, Intention
 
 JOURNAL_MAX_CHARS = 4000
 EVIDENCE_MAX_REFS = 10
@@ -62,6 +64,15 @@ STOP_REF = "stop:"
 # The evidence ref (+ the session's number) of the harness row written when a session's done claim made the goal wait
 # for the owner: the goal driver leaves that session out of a run of sessions without a step.
 WAITING_REF = "waiting:"
+# Evidence refs of the harness row that says a session's chain is being ended (the driver's, and the store's own for a
+# cancelled goal's schedules), and the cancel's (reason, actor) by why it is ended.
+ENDING_REF = "ending:"  # + session id: this session's chain is being ended (a stop, a cancel, a stuck task)
+REQUEST_REF = "request:"  # + kind@time: the owner's stop or cancel an ending row was written for
+ENDINGS = {
+    "stop": ("goal stopped by the owner", "goal:owner"),
+    "cancel": ("goal cancelled by the owner", "goal:owner"),
+    "stuck": ("goal session stuck", "goal:harness"),
+}
 # How the owner's ``state`` row of a resume begins (``resume``): goal pacing reads when a goal was last resumed from it.
 RESUMED_TEXT = "Resumed (it was paused: "
 MAX_DEADLINE_DAYS = 90
@@ -105,6 +116,23 @@ GoalRef = UUID | int | str
 # copy (``MOVED_TEXT`` only begins what a reader sees).
 MOVED_TEXT = "Moved out of the plan"
 MOVED_REF = "moved:"
+
+
+def request_ref(kind: str, at: datetime) -> str:
+    """The evidence ref of an ending row written for the owner's request ``kind`` made at ``at``."""
+    return f"{REQUEST_REF}{kind}@{at.isoformat()}"
+
+
+def ending_text(why: str, n: int, *, resumed: bool = False) -> str:
+    """The harness's row saying it is ending a session's chain, and why."""
+    if resumed:
+        return f"Session {n}'s chain, resumed after the session closed, is being stopped: a task ran past its limit."
+    because = {
+        "stop": "the owner asked to stop it",
+        "cancel": "the owner cancelled the goal",
+        "stuck": "a task of its chain ran past its time limit",
+    }[why]
+    return f"Session {n} is being stopped: {because}."
 
 
 class GoalRefused(ValueError):
@@ -610,7 +638,8 @@ class GoalStore:
 
     async def cancel(self, ref: GoalRef, *, actor: str) -> Goal:
         """A draft, active or paused goal to ``cancelled``. With a session open, the driver is also asked to stop
-        that session (``pending_request = 'cancel'``)."""
+        that session (``pending_request = 'cancel'``). The schedules its sessions made are stopped with the change,
+        whether or not the session that made them is still open (``_stop_schedules``)."""
         async with self._locked(ref) as (s, goal, now):
             if goal.state not in LIVE_STATES:
                 raise GoalRefused(f"{describe(goal)}: only a draft, active or paused goal can be cancelled")
@@ -627,9 +656,58 @@ class GoalStore:
             }
             note = "Cancelled." + (f" Session {session.n} is open: it is to be stopped." if session else "")
             session_n = session.n if session else None
+            await self._stop_schedules(s, goal.id, now)
             return await self._apply(
                 s, goal, LIVE_STATES, values, actor=actor, note=note, session_n=session_n, then=then
             )
+
+    async def stop_schedules(self, goal_id: UUID, *, at: datetime) -> None:
+        """The driver's, for a cancel request (made at ``at``) that finds no open session: what the cancelled session
+        made between the cancel and its close is stopped too. Nothing for a goal that is not cancelled."""
+        async with self._locked(goal_id) as (s, goal, _now):
+            if goal.state == "cancelled":
+                await self._stop_schedules(s, goal.id, at)
+                await s.commit()
+
+    async def _stop_schedules(self, s: AsyncSession, goal_id: UUID, at: datetime) -> None:
+        """In the cancel's transaction: cancel the root of every session of the goal that has an open schedule
+        container, as the driver cancels an open session's (``continuation.cancel_root``: the schedule is deactivated
+        and the open work of the root and of the schedule's fires ends), with the driver's row for each. An open
+        session's row names the request (made at ``at``), so the driver, which then ends that session, does not write
+        it again."""
+        root, container = aliased(Intention), aliased(Intention)
+        sessions = (
+            await s.execute(
+                select(GoalSession.id, GoalSession.n, GoalSession.root_id, root.created_at)
+                .join(root, and_(root.agent_id == self.agent_id, root.id == GoalSession.root_id))
+                .where(
+                    GoalSession.agent_id == self.agent_id,
+                    GoalSession.goal_id == goal_id,
+                    exists().where(
+                        container.agent_id == self.agent_id,
+                        container.root_id == root.id,
+                        container.wake_policy == intentions.WAKE_CONTAINER,
+                        container.state.in_(continuation.OPEN_STATES),
+                    ),
+                )
+                .order_by(root.created_at, root.id)
+            )
+        ).all()
+        if not sessions:
+            return
+        reason, actor = ENDINGS["cancel"]
+        also = [(row.created_at, row.root_id) for row in sessions[1:]]
+        try:
+            outcome = await continuation.cancel_root(
+                s, self.agent_id, sessions[0].root_id, reason=reason, actor=actor, also=also
+            )
+        except continuation.CancelRefused:
+            return  # every schedule ended between the read and the locks
+        for row in sessions:
+            if row.root_id in outcome.root_ids:
+                refs = [f"{ENDING_REF}{row.id}", request_ref("cancel", at)]
+                text = ending_text("cancel", row.n)
+                self.add_journal_row(s, goal_id, "state", text, actor="harness", session_n=row.n, evidence=refs)
 
     async def stop(self, ref: GoalRef, *, actor: str) -> Goal:
         """Stop now. An active goal is paused (``owner``), as by ``pause``; a paused goal keeps its pause. With a

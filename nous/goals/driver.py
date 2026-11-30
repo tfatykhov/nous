@@ -45,14 +45,19 @@ from nous.dag.store import TERMINAL_NODE_STATUSES
 from nous.goals import charter, default_prompt, owner_message, pacing, roots, spend
 from nous.goals import commands as goal_commands
 from nous.goals.store import (
+    ENDING_REF,
+    ENDINGS,
     OWNER_ACTORS,
+    REQUEST_REF,
     RESUMED_TEXT,
     SESSION_NOTE_LABEL,
     STOP_REF,
     WAITING_REF,
     GoalStore,
     clip,
+    ending_text,
     moved_steps,
+    request_ref,
 )
 from nous.heart.censor_actions import gate_subtask_task
 from nous.heart.subtasks import MAX_PENDING, SubtaskQueueFull
@@ -108,9 +113,8 @@ PAUSES_TOLD_PER_TICK = 20
 # from the publish of its first task, which comes after the session's start; the scan is bounded by the start, with
 # this much room for the publish's delay and for a difference between this process's clock and the database's.
 DEADLINE_SCAN_SLACK = timedelta(hours=1)
-# Evidence refs of the driver's own journal rows (``state``, actor ``harness``), read back by the driver:
-ENDING_REF = "ending:"  # + session id: the driver is ending this session's chain (a stop, a cancel, a stuck task)
-REQUEST_REF = "request:"  # + kind@time: the owner's stop or cancel an ending row was written for
+# Evidence refs of the driver's own journal rows (``state``, actor ``harness``), read back by the driver (with the
+# store's ENDING_REF and REQUEST_REF):
 ARRIVALS_REF = "arrivals:"  # + n: a session's end row records its root's newest arrival number at the close
 RESUMED_REF = "resumed:"  # + arrival id: a closed session's chain resumed and ended again, up to that arrival
 # STOP_REF (the store's) + reason: the driver paused the goal (a stop condition, or failed starts); runs of outcomes
@@ -132,12 +136,6 @@ HELD_WORDS: dict[str, str] = {
     "closed": "its session was closed before its first task was published",
 }
 REQUEST_WORDS = {"run_now": "run-now", "stop": "stop", "cancel": "cancel"}
-# How the driver ends a session's chain: (the root's cancel reason, the cancel's actor).
-_ENDINGS = {
-    "stop": ("goal stopped by the owner", "goal:owner"),
-    "cancel": ("goal cancelled by the owner", "goal:owner"),
-    "stuck": ("goal session stuck", "goal:harness"),
-}
 # Who the lineage's DAGs record as having cancelled them when the driver ends a stuck chain (``cancel_provenance``).
 STUCK_CANCEL_VIA = "goal driver: a task ran past its time limit"
 # The same, for a DAG of such a chain that the continuation runner's sweep cancels later (at most 60 characters).
@@ -201,23 +199,6 @@ def _not_started(held: str) -> str:
     return f"Run now was not started: {HELD_WORDS[held]}."
 
 
-def _request_ref(kind: str, at: datetime) -> str:
-    """The evidence ref of an ending row written for the owner's request ``kind`` made at ``at``."""
-    return f"{REQUEST_REF}{kind}@{at.isoformat()}"
-
-
-def _ending_text(why: str, n: int, *, resumed: bool = False) -> str:
-    """The harness's row saying it is ending a session's chain, and why."""
-    if resumed:
-        return f"Session {n}'s chain, resumed after the session closed, is being stopped: a task ran past its limit."
-    because = {
-        "stop": "the owner asked to stop it",
-        "cancel": "the owner cancelled the goal",
-        "stuck": "a task of its chain ran past its time limit",
-    }[why]
-    return f"Session {n} is being stopped: {because}."
-
-
 def _constraint_of(exc: IntegrityError) -> str | None:
     """The name of the constraint or index an INSERT violated, as the driver (asyncpg) reports it, else None."""
     for error in (exc.orig, getattr(exc.orig, "__cause__", None)):
@@ -245,7 +226,7 @@ class TickReport:
 class _RootState:
     found: bool
     marked: bool  # the root carries a cancel or an expiry marker
-    open_work: bool  # an intention of the root is in an open state
+    open_work: bool  # continuation.root_has_open_work
     cancelled: bool = False  # the marker is a cancel
 
 
@@ -947,24 +928,19 @@ class GoalDriver:
 
     def _root_holds_goal(self, root: Any, now: Any) -> ColumnElement[bool]:
         """Whether ``root`` (an aliased intention, joined to a session) holds its goal at ``now``: no cancel or
-        expiry marker, its deadline not passed, and an intention of it in an open state. The start waits on such a
-        root of an earlier session (``_lineage_has_open_work``), and ``catch_stuck`` looks for a stuck task on the
-        same roots, so the two cannot disagree on which closed sessions still hold a goal."""
-        member = aliased(Intention)
+        expiry marker, its deadline not passed, and open work (``continuation.root_has_open_work``). The start waits
+        on such a root of an earlier session (``_lineage_has_open_work``), and ``catch_stuck`` looks for a stuck task
+        on the same roots, so the two cannot disagree on which closed sessions still hold a goal."""
         return and_(
             root.root_cancelled_at.is_(None),
             root.root_expired_at.is_(None),
             or_(root.deadline.is_(None), root.deadline > now),
-            exists().where(
-                member.agent_id == self._agent_id,
-                member.root_id == root.id,
-                member.state.in_(continuation.OPEN_STATES),
-            ),
+            continuation.root_has_open_work(self._agent_id, root.id),
         )
 
     async def _lineage_has_open_work(self, s: AsyncSession, goal_id: UUID, now: datetime) -> bool:
         """Whether a root of one of the goal's sessions, with no cancel or expiry marker and its deadline not passed,
-        has an open intention. A result reopens a closed intention of a root with no marker until that root's
+        has open work. A result reopens a closed intention of a root with no marker until that root's
         deadline, so a closed session's chain can come back to life; a new session waits while it does. A marked
         root has ended, even while an intention of it is not closed yet: it holds nothing."""
         root = aliased(Intention)
@@ -1159,6 +1135,13 @@ class GoalDriver:
     async def _claim_channel(self, goal_id: UUID) -> int:
         channel = f"goal:{goal_id}"
         async with self._db.session() as s:
+            # The goal row before its channel's rows, the order the store's cancel takes them in (the journal rows
+            # below take this lock anyway, by their foreign key).
+            await s.execute(
+                select(Goal.id)
+                .where(Goal.id == goal_id, Goal.agent_id == self._agent_id)
+                .with_for_update(read=True, key_share=True)
+            )
             params = {"agent": self._agent_id, "channel": channel, "goal": goal_id}
             rows = (await s.execute(_CLAIM_SQL, {**params, "cancelled": continuation.SILENT_SESSION_ID})).all()
             for row in rows:
@@ -1174,7 +1157,8 @@ class GoalDriver:
         """Act on the owner's stop and cancel requests, and clear the requests that have nothing to act on. A stop
         or a cancel (``GoalStore.stop`` / ``cancel`` already paused or cancelled the goal) ends the chain of the
         session that was open when it was made (``_end_chain``) and is then cleared. A request is cleared with one
-        harness row, and nothing else is done, when it has nothing to act on: no session is open, or it was made
+        harness row, and nothing else is done (but for a cancel, whose goal's schedules are stopped again:
+        ``GoalStore.stop_schedules``), when it has nothing to act on: no session is open, or it was made
         before the open session started (a stale stop never ends a later session), or a run-now finds the goal not
         active or a session open. A run-now that may start is left for the start step of the tick, which comes
         after the stop conditions. Returns the sessions ended."""
@@ -1212,6 +1196,9 @@ class GoalDriver:
                 await self._drop_request(request.id, kind, at, why=f"session {session.n} is open")
             return 0  # otherwise the start step acts on it
         if session is None:
+            if kind == "cancel":  # it closed since the cancel: the schedules it made meanwhile are stopped as well
+                await self._store.stop_schedules(request.id, at=at)
+                self._runner.wake()
             await self._drop_request(request.id, kind, at, why="no session is open")
             return 0
         if at < session.started_at:
@@ -1221,6 +1208,11 @@ class GoalDriver:
             return 0  # the request changed, or the session is still open: the next tick reads the row again
         await self._drop_request(request.id, kind, at)
         return 1
+
+    def goal_cancelled(self) -> None:
+        """The owner cancelled a goal (the route, after the store's commit): the continuation runner looks again now,
+        so it takes in the roots the cancel marked (``_cancel_sweep``) without waiting for its next sweep."""
+        self._runner.wake()
 
     async def _end_chain(self, session: GoalSession, why: str, *, request_at: datetime | None = None) -> bool:
         """End the chain of an open session (``why``: ``stop``, ``cancel`` or ``stuck``) and close the session. In
@@ -1233,12 +1225,12 @@ class GoalDriver:
         ``request_at`` (a stop or a cancel) nothing is done unless that request is still the goal's when the row is
         written. True when the session is closed."""
         request = (why, request_at) if request_at is not None else None
-        if not await self._journal_ending(session.id, _ending_text(why, session.n), request=request):
+        if not await self._journal_ending(session.id, ending_text(why, session.n), request=request):
             return False
         root_id = session.root_id or await self._root_or_close_unpublished(session.id)
         if root_id is None:
             return True
-        reason, actor = _ENDINGS[why]
+        reason, actor = ENDINGS[why]
         try:
             await self._runner.cancel_root(root_id, reason=reason, actor=actor, cancelled_by=_cancelled_by(why))
         except (continuation.CancelRefused, continuation.RootNotFound) as exc:
@@ -1272,7 +1264,7 @@ class GoalDriver:
             if request is not None and pending != request:
                 return False
             if not await self._harness_ended(s, row, pending):
-                refs = [ref] if request is None else [ref, _request_ref(*request)]
+                refs = [ref] if request is None else [ref, request_ref(*request)]
                 self._journal(s, row.goal_id, "state", note, actor="harness", session_n=row.n, evidence=refs)
             await s.commit()
             return True
@@ -1285,7 +1277,7 @@ class GoalDriver:
         owner makes later is not taken for the driver's: the close reads it as the owner's."""
         ref = f"{ENDING_REF}{row.id}"
         kind, at = pending
-        current = _request_ref(kind, at) if kind is not None and at is not None else None
+        current = request_ref(kind, at) if kind is not None and at is not None else None
         rows = await s.scalars(
             select(GoalJournal.evidence).where(
                 GoalJournal.agent_id == self._agent_id,
@@ -1412,8 +1404,8 @@ class GoalDriver:
     async def _stop_resumed(self, row: GoalSession) -> bool:
         """End the stuck chain of a closed session whose root came back to life: the harness row (once), then the
         root's cancel. The session row keeps what its close wrote; the refresh journals how the chain ended."""
-        await self._journal_ending(row.id, _ending_text("stuck", row.n, resumed=True))
-        reason, actor = _ENDINGS["stuck"]
+        await self._journal_ending(row.id, ending_text("stuck", row.n, resumed=True))
+        reason, actor = ENDINGS["stuck"]
         try:
             await self._runner.cancel_root(row.root_id, reason=reason, actor=actor, cancelled_by=_cancelled_by("stuck"))
         except (continuation.CancelRefused, continuation.RootNotFound) as exc:
@@ -1436,13 +1428,8 @@ class GoalDriver:
 
     async def _sessions_to_close(self) -> list[UUID]:
         """The first, unlocked read: open sessions with no root id yet, or whose root is marked or has no open
-        intention. ``_close`` reads all of it again under the session's lock."""
-        root, member = aliased(Intention), aliased(Intention)
-        open_work = exists().where(
-            member.agent_id == self._agent_id,
-            member.root_id == root.id,
-            member.state.in_(continuation.OPEN_STATES),
-        )
+        work. ``_close`` reads all of it again under the session's lock."""
+        root = aliased(Intention)
         query = (
             select(GoalSession.id)
             .outerjoin(root, and_(root.agent_id == self._agent_id, root.id == GoalSession.root_id))
@@ -1453,7 +1440,8 @@ class GoalDriver:
                     GoalSession.root_id.is_(None),
                     root.root_cancelled_at.is_not(None),
                     root.root_expired_at.is_not(None),
-                    ~open_work,  # also a root whose row is missing: nothing has its id as root_id
+                    # also a root whose row is missing: nothing has its id as root_id
+                    ~continuation.root_has_open_work(self._agent_id, root.id),
                 ),
             )
             .order_by(GoalSession.started_at, GoalSession.id)
@@ -1575,17 +1563,7 @@ class GoalDriver:
                 )
             )
         ).one_or_none()
-        open_work = (
-            await s.execute(
-                select(
-                    exists().where(
-                        Intention.agent_id == self._agent_id,
-                        Intention.root_id == root_id,
-                        Intention.state.in_(continuation.OPEN_STATES),
-                    )
-                )
-            )
-        ).scalar_one()
+        open_work = (await s.execute(select(continuation.root_has_open_work(self._agent_id, root_id)))).scalar_one()
         if marks is None:
             return _RootState(found=False, marked=False, open_work=bool(open_work))
         cancelled = marks.root_cancelled_at is not None
@@ -1792,7 +1770,6 @@ class GoalDriver:
             )
         ).all():
             arrivals.setdefault(item.root_id, []).append(item)
-        member = aliased(Intention)
         states = {
             item.id: item
             for item in (
@@ -1801,13 +1778,7 @@ class GoalDriver:
                         Intention.id,
                         Intention.root_cancelled_at,
                         Intention.root_expired_at,
-                        exists()
-                        .where(
-                            member.agent_id == self._agent_id,
-                            member.root_id == Intention.id,
-                            member.state.in_(continuation.OPEN_STATES),
-                        )
-                        .label("open_work"),
+                        continuation.root_has_open_work(self._agent_id, Intention.id).label("open_work"),
                     ).where(Intention.agent_id == self._agent_id, Intention.id.in_(roots))
                 )
             ).all()
@@ -2176,12 +2147,12 @@ class GoalDriver:
         """Whether the lineage of ``root_id`` (a column) can still add to its spend, source by source of
         ``continuation.root_token_parts``: a lineage subtask whose usage is still to come (``_unsettled_subtask``);
         a lineage DAG whose total can still rise (``_unsettled_dag``); and, for a root with no cancel or expiry
-        marker, an intention in an open state, since an arrival's tokens and a failed attempt's ``failed_tokens``
-        are written only under a live claim on an open intention (both fenced on the claim token, so a claim the
-        marker ended writes nothing)."""
+        marker, open work (``continuation.root_has_open_work``), since an arrival's tokens and a failed attempt's
+        ``failed_tokens`` are written only under a live claim on an open intention (both fenced on the claim token,
+        so a claim the marker ended writes nothing)."""
         member_subtask, subtask = aliased(Intention), aliased(Subtask)
         member_dag, dag = aliased(Intention), aliased(ExecutionDAG)
-        member_open, marked = aliased(Intention), aliased(Intention)
+        marked = aliased(Intention)
         subtasks = exists().where(
             member_subtask.agent_id == self._agent_id,
             member_subtask.root_id == root_id,
@@ -2199,11 +2170,7 @@ class GoalDriver:
             self._unsettled_dag(dag),
         )
         open_claimable = and_(
-            exists().where(
-                member_open.agent_id == self._agent_id,
-                member_open.root_id == root_id,
-                member_open.state.in_(continuation.OPEN_STATES),
-            ),
+            continuation.root_has_open_work(self._agent_id, root_id),
             ~exists().where(
                 marked.agent_id == self._agent_id,
                 marked.id == root_id,

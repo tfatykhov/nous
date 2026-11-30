@@ -235,6 +235,7 @@ async def test_a_repeated_cancel_is_allowed_and_says_so(env_factory):  # noqa: F
     stamp = (await _row(env, root.id)).root_cancelled_at
     await _cancel(env, root.id)
     assert (await _row(env, root.id)).root_cancelled_at == stamp  # the marker is written once
+    assert again.root_ids == (root.id,)  # named again: the runner stops a turn of it that still runs
 
 
 async def test_only_a_root_can_be_cancelled(env_factory):  # noqa: F811
