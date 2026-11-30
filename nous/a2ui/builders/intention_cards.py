@@ -74,10 +74,12 @@ def intention_proposal(
     rationale: str,
     arguments: Mapping[str, Any],
     note: str | None,
+    line: str | None = None,
     trace_id: str | None = None,
     now: datetime | None = None,
 ) -> BuiltSurface:
-    """The proposal card: what the owner is asked to approve, exactly as it will run, with Approve and Reject.
+    """The proposal card: what the owner is asked to approve, exactly as it will run, with Approve and Reject. ``line``
+    is the line code adds under the call (``continuation.proposal_line``).
     ``arguments`` are the STORED arguments (``render_arguments`` shows the stored key order). Raises ``ValueError``
     for a tool name that is not a plain identifier, a rationale or call that would not fit whole, or a deadline that
     has passed (the publisher catches it: the card is skipped, Telegram carries the proposal)."""
@@ -112,6 +114,8 @@ def intention_proposal(
         }
     )
     body = ["header", "tool", "why_h", "why", "call_h", "call"]
+    if line:
+        body.append("line")
     if shown_note:
         body += ["note_h", "note"]
     body += ["intent_h", "intent", "deadline", "status", "acts"]
@@ -124,6 +128,8 @@ def intention_proposal(
         Text("call_h", "**Call, exactly as it will run**"),
         Text("call", {"path": "/arguments_text"}),
     )
+    if line:
+        s.add(Text("line", line))
     if shown_note:
         s.add(Text("note_h", "**Nous says**"), Text("note", {"path": "/note_text"}))
     s.add(

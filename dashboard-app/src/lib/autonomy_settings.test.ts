@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
-  ACTOR_WORDS, ALREADY_SETTING_TEXT, ALREADY_TEXT, FORBIDDEN_TEXT, GROUPS, NOT_JSON_TEXT,
+  ACTOR_WORDS, ADD_IT_LABEL, ADD_LABEL, ALREADY_SETTING_TEXT, ALREADY_TEXT, CANCEL_LABEL, ENTRIES_TITLE, FORBIDDEN_TEXT,
+  GROUPS, REMOVE_LABEL, SWITCH_WORDS, TURN_ON_LABEL, confirmSentence, entryPath, switchText, typedAddress, NOT_JSON_TEXT,
   NOT_LISTED_TEXT, NOT_RECORDED_TEXT, NO_ANSWER_TEXT, OFF_TEXT, PREFERENCES_TEXT, READING_TEXT,
   SAME_TEXT, SETTING_WORDS, TOOL_FILTERS, UNREACHABLE_TEXT, UNSUPPORTED_TEXT, GUARD_OFF_TEXT,
   callsText, changeLine, changeText, classesText, factsText, heldText, limitPath, listWords, lockedHeldText, logPath,
@@ -32,6 +33,26 @@ describe('autonomy settings: the words', () => {
     );
     expect(ALREADY_TEXT).toBe('That was already the saved value.');
     expect(ALREADY_SETTING_TEXT).toBe('That was already the saved setting.');
+  });
+
+  it('pins the words for what Nous asks the owner first', () => {
+    expect([ENTRIES_TITLE, TURN_ON_LABEL, ADD_LABEL, ADD_IT_LABEL, REMOVE_LABEL, CANCEL_LABEL]).toEqual(
+      ['Asking me', 'Turn on', 'Add', 'Add it', 'Remove', 'Cancel']);
+    expect(SWITCH_WORDS).toEqual({ off: 'Off', on: 'On' });
+    expect(switchText('owner_sends_mode', 'on')).toBe('On. Background work sends to you without asking.');
+    expect(switchText('owner_sends_mode', 'off')).toBe('Off. Sending to you asks first.');
+    expect(switchText('request_checks_mode', 'on')).toBe('On. A request that cannot run goes back to Nous.');
+    expect(switchText('request_checks_mode', 'off')).toBe('Off. A request that cannot run may reach you.');
+    expect([switchText('other', 'on'), switchText('other', 'x')]).toEqual(['On.', 'x.']);
+    expect([entryPath('owner_addresses'), entryPath('a/b')]).toEqual(['/autonomy/entries/owner_addresses', '/autonomy/entries/a%2Fb']);
+    expect(typedAddress('  Dana@Example.com ')).toBe('dana@example.com');
+  });
+
+  it('a question is a 409 that says it needs a confirmation, and nothing else', () => {
+    expect(confirmSentence(refused(409, { error: 'Sure?', needs_confirm: true }))).toBe('Sure?');
+    for (const err of [refused(409, { error: 'No.' }), refused(400, { error: 'Sure?', needs_confirm: true }), refused(409), new Error('x'), null]) {
+      expect(confirmSentence(err)).toBeNull();
+    }
   });
 
   it('where a value comes from, in one statement each', () => {

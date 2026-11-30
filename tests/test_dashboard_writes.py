@@ -49,6 +49,7 @@ KNOWN_WRITES = {
     ("DELETE", "/a2ui/devices/{}"),
     ("PUT", "/autonomy/limits/{}"),
     ("DELETE", "/autonomy/limits/{}"),
+    ("PUT", "/autonomy/entries/{}"),
     ("PUT", "/autonomy/tools/{}"),
     ("DELETE", "/autonomy/tools/{}"),
     ("PUT", "/goals/{}/tools/{}"),

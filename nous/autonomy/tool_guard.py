@@ -27,9 +27,11 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from types import MappingProxyType
+from typing import Any
 
 from nous.api.execution_context import CONTEXT_KINDS, FOREGROUND_KINDS, is_background_session
-from nous.api.tool_policy import INTERNAL_ONLY_EXTRA_TOOLS
+from nous.api.tool_policy import INTERNAL_ONLY_EXTRA_TOOLS, OWNER_SEND_TOOLS
+from nous.config import owner_sends_on
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +49,7 @@ __all__ = [
     "held_sources",
     "install",
     "list_words",
+    "owner_send_tools",
     "parse_locked_tools",
     "places",
 ]
@@ -174,6 +177,27 @@ def install(guard: ToolGuard | None) -> None:
 def current() -> ToolGuard | None:
     """The installed snapshot, or None when the guard is off."""
     return _current
+
+
+# The setting without which main.py does not register a send tool.
+OWNER_SEND_NEEDS: MappingProxyType[str, str] = MappingProxyType(
+    {"send_email": "email_user", "send_file": "telegram_bot_token"}
+)
+
+
+def owner_send_tools(settings: Any, kind: str, session_id: str | None) -> list[str]:
+    """The tools an internal_only turn of ``kind`` may send to the owner with now, as its prompt names them: none while
+    the owner's switch is off, not one that is not registered (``OWNER_SEND_NEEDS``) or that the guard holds, and
+    send_email only with an address to send to."""
+    if not owner_sends_on(settings):
+        return []
+    return [
+        tool
+        for tool in sorted(OWNER_SEND_TOOLS)
+        if getattr(settings, OWNER_SEND_NEEDS[tool])
+        and not (_current is not None and _current.denies(kind, session_id, tool))
+        and (tool != "send_email" or settings.owner_addresses)
+    ]
 
 
 def parse_locked_tools(raw: str) -> frozenset[str]:

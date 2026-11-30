@@ -152,7 +152,7 @@ async def test_acquire_write_lock_takes_no_lock_for_a_path_without_a_key(tmp_pat
     runner = object.__new__(AgentRunner)
     runner._snap_store = _FakeSnapStore()
     runner._workspace_dir = str(tmp_path)
-    runner._dispatcher = SimpleNamespace()  # no repaired_args: the input is used as is
+    runner._dispatcher = SimpleNamespace()
 
     assert await runner._acquire_write_lock("write_file", {"path": path, "content": "x"}) is None
 

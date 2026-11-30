@@ -20,6 +20,7 @@ from types import MappingProxyType
 from typing import Any
 
 from nous.api.execution_context import FOREGROUND_KINDS, ExecutionContext
+from nous.api.idempotency import canonical_recipients
 from nous.api.tool_classes import MCP_TOOL_PREFIX, is_compensable_call, mcp_tool_background, tool_class
 from nous.brain.intentions import AUTHORITY_INTERNAL
 from nous.cognitive.bash_side_effect import (
@@ -107,6 +108,11 @@ GRANT_KINDS: frozenset[str] = frozenset({"continuation", "subtask", "dag_node"})
 # decides which turn.
 COMMANDS_KINDS: frozenset[str] = frozenset({"subtask", "dag_node"})
 COMMANDS_TOOL = "bash"
+# Owner-only sends (the owner's switch, nous/autonomy/registry.py): the two tools, and the fields of send_email that
+# name a recipient. The tool declares to and cc; a bcc, if one is ever sent, is a recipient too.
+OWNER_SEND_TOOLS: frozenset[str] = frozenset({"send_file", "send_email"})
+OWNER_SEND_RECIPIENTS: tuple[str, ...] = ("to", "cc", "bcc")
+OWNER_SEND_CODES: frozenset[str] = frozenset({"owner_recipient", "owner_chat", "owner_cleanup", "owner_file"})
 # Logged with their root when called from a lineage (spec section 9).
 INTERNAL_ONLY_LOGGED_TOOLS: frozenset[str] = frozenset({"web_fetch", "web_search"})
 
@@ -498,7 +504,13 @@ def _commands(name: str, ctx: ExecutionContext, commands: bool) -> bool:
 
 
 def internal_only_allowed(
-    name: str, *, ctx: ExecutionContext, lineage_shell: bool = False, lifted: bool = False, commands: bool = False
+    name: str,
+    *,
+    ctx: ExecutionContext,
+    lineage_shell: bool = False,
+    lifted: bool = False,
+    commands: bool = False,
+    owner_sends: bool = False,
 ) -> bool:
     """Whether an internal_only context may be OFFERED ``name``.
 
@@ -508,10 +520,13 @@ def internal_only_allowed(
     alone; its calls are then held to ``lineage_bash_allowed``. ``lifted`` (the owner allowed this tool for the
     turn's goal, ``nous/goals/grants.py``) skips the class rule for a tool ``grant_refusal`` accepts; the other
     rules still apply. ``commands`` (the turn's goal may run any command, ``nous/goals/commands.py``) offers bash
-    to a turn of ``COMMANDS_KINDS``, with the lineage shell on or off; it changes no other tool.
+    to a turn of ``COMMANDS_KINDS``, with the lineage shell on or off; it changes no other tool. ``owner_sends``
+    (the owner's switch) skips the class rule for the two tools of ``OWNER_SEND_TOOLS``; their calls are then held to
+    ``owner_send_violation``.
     """
     cls = tool_class(name)
-    if cls is None or (cls.side_effect not in ("none", "write") and not _lift(name, lifted)):
+    owner_send = owner_sends and name in OWNER_SEND_TOOLS
+    if cls is None or (cls.side_effect not in ("none", "write") and not _lift(name, lifted) and not owner_send):
         return False
     if name == "bash" and (lineage_shell or _commands(name, ctx, commands)):
         return True
@@ -1801,6 +1816,65 @@ def granted_call_hint(ctx: ExecutionContext, name: str, workspace_dir: str, code
     )
 
 
+def owner_send_violation(
+    name: str, tool_input: Mapping[str, Any], *, workspace_dir: str, owner_addresses: Sequence[str]
+) -> str | None:
+    """Why a call of one of ``OWNER_SEND_TOOLS`` is not a send to the owner alone, or None when it is.
+
+    ``"owner_recipient"``: a recipient of send_email (``OWNER_SEND_RECIPIENTS``, read as the tool reads them) is not
+    one of ``owner_addresses``, or it names none. ``"owner_chat"``: send_file names a chat (with none it goes to the
+    configured one). ``"owner_cleanup"``: send_file would delete the file. ``"owner_file"``: the file of send_file, or
+    an attachment, is not a regular file in the workspace named by its full path (``_root_file``) with no hidden
+    component below the workspace."""
+    if name == "send_email":
+        own = {address.lower() for address in owner_addresses}
+        to = canonical_recipients(tool_input.get("to"))
+        named = [address for field in OWNER_SEND_RECIPIENTS for address in canonical_recipients(tool_input.get(field))]
+        if not to or not own.issuperset(named):
+            return "owner_recipient"
+        paths: Sequence[object] | None = _attachment_paths(tool_input.get("attachments"))
+    else:
+        if tool_input.get("chat_id"):
+            return "owner_chat"
+        if tool_input.get("cleanup") not in (None, False):
+            return "owner_cleanup"
+        paths = (tool_input.get("file_path"),)
+    workspace = Path(workspace_dir).resolve()
+    if paths is None or not all(
+        _root_file(workspace, path)
+        and not any(part.startswith(".") for part in Path(os.path.normpath(str(path))).relative_to(workspace).parts)
+        for path in paths
+    ):
+        return "owner_file"
+    return None
+
+
+# A call authorized as a send to the owner that no longer was one right before its dispatch.
+OWNER_SEND_ENDED_REFUSAL = (
+    "Tool error: '{tool}' may no longer send this to the owner without asking; the call did not run."
+)
+
+
+def owner_send_hint(
+    ctx: ExecutionContext, name: str, workspace_dir: str, code: str, owner_addresses: Sequence[str]
+) -> str:
+    """What a send to the owner may be, appended to a refusal of ``owner_send_violation``."""
+    workspace = Path(workspace_dir).resolve()
+    allowed = {
+        "owner_recipient": "Without asking, send_email may go only to the owner's own addresses, in every recipient "
+        "field."
+        if owner_addresses
+        else "Without asking, send_email may send to nobody now: the owner has saved no address of theirs.",
+        "owner_chat": "Without asking, send_file goes only to the owner's chat: leave chat_id out.",
+        "owner_cleanup": "Without asking, send_file may not delete the file it sends: leave cleanup out.",
+        "owner_file": f"Without asking, {name} sends only regular files under {workspace}/, each named by its full "
+        "path, with no symbolic link, no '..' and no hidden name in it.",
+    }[code]
+    if ctx.kind == "continuation":
+        return f"{allowed} For anything else, propose the call with propose_action."
+    return allowed
+
+
 def internal_only_call_violation(
     ctx: ExecutionContext,
     name: str,
@@ -1812,6 +1886,8 @@ def internal_only_call_violation(
     extra_write_dirs: Sequence[str] = (),
     lifted: bool = False,
     commands: bool = False,
+    owner_sends: bool = False,
+    owner_addresses: Sequence[str] = (),
 ) -> str | None:
     """The per-call rules of an internal_only turn, for a tool that WAS offered.
 
@@ -1825,7 +1901,9 @@ def internal_only_call_violation(
     ``lineage_write_dirs`` (``claude-jobs/prompts/`` only with ``lineage_shell``, i.e.
     ``NOUS_F099_LINEAGE_SHELL``; ``extra_write_dirs`` is ``NOUS_F099_LINEAGE_WRITE_DIRS``). ``"foreign_cancel"``:
     cancel_task with an id that is not a UUID. The cancel_task lineage check needs the target's row, so it lives in
-    the handler (``tools.py``); this sync function only rejects what needs no read.
+    the handler (``tools.py``); this sync function only rejects what needs no read. With ``owner_sends`` a call of one
+    of ``OWNER_SEND_TOOLS`` that ``owner_send_violation`` accepts has no other rule; one it does not accept is held to
+    the goal's grant when ``lifted`` applies, and is otherwise refused with its code.
     """
     if name == "bash":
         if _commands(name, ctx, commands):
@@ -1841,6 +1919,12 @@ def internal_only_call_violation(
             return "external"
         return None
     lift = _lift(name, lifted)
+    if owner_sends and name in OWNER_SEND_TOOLS:
+        owner_send = owner_send_violation(
+            name, tool_input, workspace_dir=workspace_dir, owner_addresses=owner_addresses
+        )
+        if owner_send is None or not lift:
+            return owner_send
     if not lift and classify_side_effect(name, dict(tool_input)) in ("external", "irreversible"):
         return "external"
     if lift and (granted := granted_call_violation(ctx, name, tool_input, workspace_dir)) is not None:
@@ -2220,6 +2304,7 @@ def evaluate(
     extra_write_dirs: Sequence[str] = (),
     lifted: bool = False,
     commands: bool = False,
+    owner_send: bool = False,
 ) -> str | None:
     """None if ``ctx`` may make this call; otherwise the violation code:
     ``unclassified``, ``undeclared``, ``level:<level>``, ``spawn``, ``reenable``.
@@ -2228,7 +2313,8 @@ def evaluate(
     ``NOUS_F099_LINEAGE_WRITE_DIRS``) is judged at ``write``: the read-only gh calls it permits are ``external``
     only to the classifier, and a continuation's row is local. ``lifted`` (the owner allowed the tool for the turn's
     goal, see ``internal_only_allowed``) skips the level rule alone for a tool ``grant_refusal`` accepts; so does
-    ``commands`` for a bash call in a turn of ``COMMANDS_KINDS``."""
+    ``commands`` for a bash call in a turn of ``COMMANDS_KINDS``, and ``owner_send`` (``owner_send_violation`` accepted
+    this call) for a tool of ``OWNER_SEND_TOOLS`` in an internal_only turn."""
     if ctx.kind in FOREGROUND_KINDS:
         return None
     policy = CONTEXT_POLICY[ctx.kind]
@@ -2249,7 +2335,12 @@ def evaluate(
         )
     ):
         level = "write"
-    if level not in policy.levels and not _lift(tool_name, lifted) and not _commands(tool_name, ctx, commands):
+    if (
+        level not in policy.levels
+        and not _lift(tool_name, lifted)
+        and not _commands(tool_name, ctx, commands)
+        and not (owner_send and tool_name in OWNER_SEND_TOOLS and ctx.authority == AUTHORITY_INTERNAL)
+    ):
         return f"level:{level}"
     # Phase 2.8: check undoability BEFORE the spawn gate so that a tool that
     # both spawns and lacks a compensator (e.g. dag_create) returns

@@ -101,6 +101,8 @@ export interface AwaitingProposal {
   arguments: string;
   why: string;
   expires_at: string | null;
+  /** What the server adds about what the call may do; sent only when there is something to add. */
+  line?: string;
 }
 /** A question a goal's session waits on you for; `id` is what POST /intentions/questions/{id}/answer takes. */
 export interface AwaitingQuestion {

@@ -10,6 +10,10 @@ lock, and reads the old value until the change has been committed. The write and
 cancelled meanwhile does not stop it (``asyncio.shield``), and once the commit has returned the apply runs whatever
 is raised after it. A change to the value already saved writes nothing.
 
+An entry (``registry.ENTRIES``: a switch or a list) is changed the same way (``set_entry``, ``clear_entry``) and set as
+its private attribute on the shared ``Settings``. A change that loosens a protection is refused (``NeedsConfirm``, with
+the sentence to confirm) until it is sent again confirmed. While the store is not loaded each entry is its default.
+
 A stored value is checked again when it is loaded (the registry's range, the host's ceiling and the cross rule): one
 that fails is skipped with a warning naming its key, and the limit stays the host's. Only scope ``background`` with
 the settings ``allowed`` and ``denied`` is read or written; an ``allowed`` row changes nothing (the guard only takes
@@ -32,12 +36,22 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from nous.api.tool_classes import MCP_TOOL_PREFIX
 from nous.autonomy import tool_guard
-from nous.autonomy.registry import LIMITS, by_key, ceiling_problem, cross_problem, parse_ceilings, range_problem
+from nous.autonomy.registry import (
+    ENTRIES,
+    LIMITS,
+    Entry,
+    by_key,
+    ceiling_problem,
+    cross_problem,
+    entry_by_key,
+    parse_ceilings,
+    range_problem,
+)
 from nous.autonomy.tool_guard import HARNESS_TOOLS, ToolGuard, parse_locked_tools
 from nous.storage.models import AutonomySetting, AutonomySettingLog, ToolGuardRow
 
@@ -57,6 +71,7 @@ __all__ = [
     "AutonomyRefused",
     "AutonomyStore",
     "Change",
+    "NeedsConfirm",
     "tool_key",
 ]
 
@@ -85,7 +100,7 @@ NOT_LOADED_WRITE = "The saved settings could not be read, so nothing can be chan
 RETRY_FIRST_SECONDS = 5.0
 RETRY_MAX_SECONDS = 300.0
 LOG_MAX = 100
-# What GET /autonomy/log may list: every change, the limits' or the tools'.
+# What GET /autonomy/log may list: every change, the limits' or the tools' (the entries' with them).
 LOG_KINDS: tuple[str, ...] = ("all", "limits", "tools")
 TOOL_KEY_PREFIX = "tool_guard:"
 # The wait between two reads of the saved settings (its own name, so a test can replace it alone).
@@ -98,6 +113,13 @@ class AutonomyRefused(Exception):
     def __init__(self, status: int, message: str) -> None:
         super().__init__(message)
         self.status = status
+
+
+class NeedsConfirm(AutonomyRefused):
+    """A change that loosens a protection, sent without the owner's confirmation (409): the text is what to confirm."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(409, message)
 
 
 @dataclass(frozen=True)
@@ -142,6 +164,8 @@ class AutonomyStore:
             )
         # The owner's values now applied, by key.
         self.owner: dict[str, int] = {}
+        # The owner's entries now applied, by key.
+        self.entries: dict[str, Any] = {}
         self.locked: frozenset[str] = (
             parse_locked_tools(settings.autonomy_locked_tools) if settings.tool_guard_enabled else frozenset()
         )
@@ -159,6 +183,21 @@ class AutonomyStore:
 
     def _set(self, key: str, value: Any) -> None:
         object.__setattr__(self._settings, key, self._coerce(key, value))
+
+    def entry_value(self, key: str) -> Any:
+        """An entry's value now, as the readers resolve it."""
+        return getattr(self._settings, key)
+
+    def _apply_entry(self, entry: Entry, value: Any, *, stored: bool) -> None:
+        """Set ``entry`` to its stored value when there is one and it passes the check, else to its default. A list is
+        set as a tuple, so no reader can change it."""
+        fits = stored and entry.check(value) is None
+        if fits:
+            self.entries[entry.key] = value
+        else:
+            self.entries.pop(entry.key, None)
+        applied = value if fits else entry.default
+        setattr(self._settings, f"_{entry.key}", tuple(applied) if entry.kind == "list" else applied)
 
     def effective(self) -> dict[str, Any]:
         """Each limit's value now, as the readers resolve it."""
@@ -283,7 +322,14 @@ class AutonomyStore:
         """Check and apply what was read in one pass (no await): the clamped host values and each stored limit that
         passes, then the tools; ``loaded`` False installs a guard that holds every tool."""
         owner: dict[str, int] = {}
+        stored_entries: dict[str, Any] = {}
         for key, value in rows:
+            entry = entry_by_key(key)
+            if entry is not None:
+                stored_entries[key] = value
+                if entry.check(value) is not None:
+                    logger.warning("F115: the stored value of %s is not one this version reads; skipped", key)
+                continue
             limit = by_key(key)
             if limit is None:
                 logger.warning("F115: a stored autonomy setting has no limit of that name (%.40s); skipped", key)
@@ -305,6 +351,8 @@ class AutonomyStore:
         for key, value in values.items():
             self._set(key, value)
         self.owner = owner
+        for entry in ENTRIES:
+            self._apply_entry(entry, stored_entries.get(entry.key), stored=entry.key in stored_entries)
         self.tools = {}
         for tool, setting in tool_rows:
             if setting not in TOOL_SETTINGS or tool in HARNESS_TOOLS:
@@ -411,12 +459,104 @@ class AutonomyStore:
                     self.owner.pop(key, None)
             return True
 
+    # ---- entries -----------------------------------------------------------------------------------------------
+
+    @staticmethod
+    def _entry(key: str) -> Entry:
+        entry = entry_by_key(key)
+        if entry is None:
+            raise AutonomyRefused(404, f"There is no setting named {key[:40]!r}.")
+        return entry
+
+    async def set_entry(self, key: str, value: Any, actor: str, *, confirm: bool = False) -> bool:
+        """The owner's value of the entry ``key``: refused (400) when its check fails, (409, ``NeedsConfirm``) when the
+        change loosens a protection and is not confirmed, (503) while the saved settings could not be read; else
+        written with its record in one transaction, then applied. False, and nothing written, when it is the value
+        already saved."""
+        entry = self._entry(key)
+        self._require_loaded()
+        problem = entry.check(value)
+        if problem is not None:
+            raise AutonomyRefused(400, problem)
+        return await asyncio.shield(self._set_entry(entry, value, actor, confirm))
+
+    async def _set_entry(self, entry: Entry, value: Any, actor: str, confirm: bool) -> bool:
+        key = entry.key
+        async with self._lock:
+            self._require_loaded()
+            # Judged under the lock, against the value now applied.
+            sentence = entry.loosens(self.entry_value(key), value)
+            if sentence is not None and not confirm:
+                raise NeedsConfirm(sentence)
+            committed = False
+            try:
+                async with self._db.session() as session:
+                    old = await self._locked_row(session, key)
+                    if old is not None and old == value and self.entries.get(key) == value:
+                        await session.rollback()
+                        return False
+                    await session.execute(
+                        pg_insert(AutonomySetting)
+                        .values(agent_id=self._agent_id, key=key, value=value, updated_by=actor)
+                        .on_conflict_do_update(
+                            index_elements=[AutonomySetting.agent_id, AutonomySetting.key],
+                            set_={"value": value, "updated_by": actor, "updated_at": func.now()},
+                        )
+                    )
+                    session.add(self._record(key, old, value, actor))
+                    try:
+                        await session.commit()
+                    except BaseException as exc:
+                        await self._after_failed_commit(exc, key=key)
+                        raise
+                    committed = True
+            finally:
+                if committed:
+                    self._apply_entry(entry, value, stored=True)
+            return True
+
+    async def clear_entry(self, key: str, actor: str) -> bool:
+        """Back to the default, which protects the most: the row deleted with its record in one transaction, then the
+        default applied. False (and no record) when the owner had set nothing; 503 while the saved settings could not
+        be read."""
+        entry = self._entry(key)
+        self._require_loaded()
+        return await asyncio.shield(self._clear_entry(entry, actor))
+
+    async def _clear_entry(self, entry: Entry, actor: str) -> bool:
+        key = entry.key
+        async with self._lock:
+            self._require_loaded()
+            committed = False
+            try:
+                async with self._db.session() as session:
+                    old = await self._locked_row(session, key)
+                    if old is None:
+                        await session.rollback()
+                        return False
+                    await session.execute(
+                        delete(AutonomySetting).where(
+                            AutonomySetting.agent_id == self._agent_id, AutonomySetting.key == key
+                        )
+                    )
+                    session.add(self._record(key, old, None, actor))
+                    try:
+                        await session.commit()
+                    except BaseException as exc:
+                        await self._after_failed_commit(exc, key=key)
+                        raise
+                    committed = True
+            finally:
+                if committed:
+                    self._apply_entry(entry, None, stored=False)
+            return True
+
     async def _after_failed_commit(
         self, exc: BaseException, *, key: str | None = None, tool: str | None = None
     ) -> None:
-        """A commit that raised may or may not have been saved: apply what the database holds for ``key`` (a limit)
-        or ``tool``, checked as ``load`` checks it. When that read fails too, the store is not loaded until the
-        background read succeeds. One log line either way."""
+        """A commit that raised may or may not have been saved: apply what the database holds for ``key`` (a limit or
+        an entry) or ``tool``, checked as ``load`` checks it. When that read fails too, the store is not loaded until
+        the background read succeeds. One log line either way."""
         what = key if key is not None else f"the tool {tool}"
         try:
             async with self._db.session() as session:
@@ -451,7 +591,10 @@ class AutonomyStore:
             if self._retry is None or self._retry.done():
                 self._retry = asyncio.create_task(self._read_again(), name="autonomy-settings-read")
             return
-        if key is not None:
+        entry = entry_by_key(key) if key is not None else None
+        if entry is not None:
+            self._apply_entry(entry, stored, stored=stored is not None)
+        elif key is not None:
             limit = by_key(key)
             fits = (
                 stored is not None
@@ -608,12 +751,18 @@ class AutonomyStore:
 
     async def changes(self, limit: int = LOG_SHOWN, kind: str = "all") -> list[Change]:
         """The newest ``limit`` changes of this agent (at most ``LOG_MAX``), newest first: every change, the limits'
-        (``kind="limits"``) or the tools' (``kind="tools"``)."""
+        (``kind="limits"``) or the tools' and the entries' (``kind="tools"``)."""
         where = [AutonomySettingLog.agent_id == self._agent_id]
+        entry_keys = [entry.key for entry in ENTRIES]
         if kind == "limits":
-            where.append(AutonomySettingLog.key.not_like(f"{TOOL_KEY_PREFIX}%"))
+            where += [
+                AutonomySettingLog.key.not_like(f"{TOOL_KEY_PREFIX}%"),
+                AutonomySettingLog.key.not_in(entry_keys),
+            ]
         elif kind == "tools":
-            where.append(AutonomySettingLog.key.like(f"{TOOL_KEY_PREFIX}%"))
+            where.append(
+                or_(AutonomySettingLog.key.like(f"{TOOL_KEY_PREFIX}%"), AutonomySettingLog.key.in_(entry_keys))
+            )
         async with self._db.session() as session:
             rows = (
                 await session.execute(

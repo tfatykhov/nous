@@ -55,6 +55,19 @@ class CallOutcome:
     write_worker: Any = None
 
 
+@dataclass(frozen=True)
+class ReceivedCall:
+    """A call as its tool receives it (``ToolDispatcher.receive``): the arguments, which of the tool's required ones are
+    still ``missing``, which were ``recovered`` from another argument, whether the arguments differ from what the model
+    sent (``changed``), and, when what the model sent cannot be made into one call, what it is told (``refusal``)."""
+
+    args: Any
+    missing: tuple[str, ...] = ()
+    recovered: tuple[str, ...] = ()
+    changed: bool = False
+    refusal: str | None = None
+
+
 _current: ContextVar[CallOutcome | None] = ContextVar("tool_call_outcome", default=None)
 
 

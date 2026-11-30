@@ -174,6 +174,28 @@ async def test_a_session_with_two_grants_is_told_both_in_its_first_task_and_its_
 
 
 @pytest.mark.postgres_only
+async def test_a_session_is_told_what_it_may_send_to_the_owner_only_with_the_owners_switch(env_factory, mcp_registry):  # noqa: F811
+    w = await _world(env_factory, **GRANTS)
+    goal = await _active(w)
+    tool_guard.install(ToolGuard(denied=frozenset({"send_file"})))
+    view = GoalToolGrants(w.db, w.env.settings)
+    assert await view.refresh()
+    w.driver.tool_grants = view
+    w.env.settings._owner_sends_mode, w.env.settings._owner_addresses = "on", ("dana@example.com",)
+    for field in ("email_user", "telegram_bot_token"):
+        object.__setattr__(w.env.settings, field, "set")
+    root, session = await _started(w, goal)
+    chain = GoalChain(w.db, w.env.settings, w.store, tool_grants=view)
+    async with w.db.session() as s:
+        subtask = (await s.execute(select(Subtask).where(Subtask.id == session.first_subtask_id))).scalar_one()
+    line = "Sending to the owner alone needs no such grant: send_email may send to the owner without asking.\n"
+    for text in (subtask.task, (await chain.turn_context(root.id)).block):
+        assert f"{TOOLS_HEADING} none.\n{line}{TOOLS_RULE}" in text  # send_file is held by the guard
+    w.env.settings._owner_sends_mode = "off"
+    assert f"{TOOLS_HEADING} none.\n{TOOLS_RULE}" in (await chain.turn_context(root.id)).block
+
+
+@pytest.mark.postgres_only
 async def test_a_paused_goal_or_an_ended_session_is_told_none_is_available(env_factory, mcp_registry):  # noqa: F811
     w, goal, root, session, chain, view = await _granted_session(env_factory)
     await w.store.pause(goal.id, actor="owner")

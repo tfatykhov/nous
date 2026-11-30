@@ -62,6 +62,15 @@ def _validate_file_size(file_path: str) -> tuple[bool, str]:
     return True, ""
 
 
+def _file_problem(args: dict[str, Any]) -> str | None:
+    """Why send_file could not send the file these arguments name, read without sending; None when it could."""
+    file_path = args.get("file_path")
+    if not isinstance(file_path, str) or not os.path.isfile(file_path):
+        return f"File not found: {file_path}"
+    ok, message = _validate_file_size(file_path)
+    return None if ok else message
+
+
 def create_send_file_tool(settings: Settings, http_client: httpx.AsyncClient):
     """Create the send_file tool closure.
 
@@ -260,4 +269,4 @@ def register_telegram_tools(
 ) -> None:
     """Register Telegram tools with the dispatcher."""
     handler = create_send_file_tool(settings, http_client)
-    dispatcher.register("send_file", handler, _SEND_FILE_SCHEMA)
+    dispatcher.register("send_file", handler, _SEND_FILE_SCHEMA, dry_check=_file_problem)

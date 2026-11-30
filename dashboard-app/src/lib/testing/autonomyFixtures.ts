@@ -1,5 +1,5 @@
 // Test-only: answers of the /autonomy routes (nous/api/autonomy_routes.py) in their real shape, with made-up values.
-import type { Change, LimitRow, LimitsAnswer, Place, ToolRow, ToolsAnswer } from '../autonomy_settings';
+import type { Change, EntriesAnswer, EntryRow, LimitRow, LimitsAnswer, Place, ToolRow, ToolsAnswer } from '../autonomy_settings';
 
 export function limitRow(over: Partial<LimitRow> = {}): LimitRow {
   return {
@@ -56,6 +56,59 @@ export function change(over: Partial<Change> = {}): Change {
     ...over,
   };
 }
+
+export function switchRow(over: Partial<EntryRow> = {}): EntryRow {
+  return {
+    key: 'owner_sends_mode',
+    label: 'Send files and mail to me without asking',
+    description:
+      'Background work sends a file from its workspace to your chat, or mail to your own addresses, without a proposal to approve. Anything to anyone else still asks.',
+    kind: 'switch',
+    values: ['off', 'on'],
+    value: 'off',
+    default: 'off',
+    source: 'default',
+    applies: 'At once, for the next call.',
+    refused_now: [],
+    last_change: null,
+    ...over,
+  };
+}
+
+export function addressesRow(over: Partial<EntryRow> = {}): EntryRow {
+  return {
+    key: 'owner_addresses',
+    label: 'My addresses',
+    description: 'The only addresses background work may mail without asking. With none, mail still asks.',
+    kind: 'list',
+    values: [],
+    value: [],
+    default: [],
+    source: 'default',
+    applies: 'At once, for the next call.',
+    refused_now: [],
+    last_change: null,
+    ...over,
+  };
+}
+
+export function checksRow(over: Partial<EntryRow> = {}): EntryRow {
+  return switchRow({
+    key: 'request_checks_mode',
+    label: 'Check that a request can run before asking me',
+    description:
+      'A proposed call that could not run goes back to Nous instead of to you: an argument the tool does not take, a time it cannot read, a file that is not there. A proposed schedule also says what its runs may do.',
+    applies: 'At once, for the next proposal.',
+    ...over,
+  });
+}
+
+export function entriesAnswer(rows: EntryRow[] = [switchRow(), addressesRow(), checksRow()], over: Partial<EntriesAnswer> = {}): EntriesAnswer {
+  return { enabled: true, loaded: true, entries: rows, ...over };
+}
+
+export const SWITCH_SENTENCE =
+  'Background work may then send files to your chat and mail to your own addresses without asking you first.';
 
 export const PLACES: Place[] = [
   { key: 'chain_decisions', words: 'Chain decisions' },

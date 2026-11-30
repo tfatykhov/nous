@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import Limits from './Limits.svelte';
 import { initRouter } from '../lib/router';
 import { markupOf, scriptBlocks } from '../lib/testing/css';
-import { NOT_LOADED_MESSAGE, TURNS, change, limitRow, limitsAnswer, toolRow, toolsAnswer } from '../lib/testing/autonomyFixtures';
+import { NOT_LOADED_MESSAGE, TURNS, change, entriesAnswer, limitRow, limitsAnswer, toolRow, toolsAnswer } from '../lib/testing/autonomyFixtures';
 import type { LimitRow, ToolRow } from '../lib/autonomy_settings';
 
 // F115: the Limits and tools screen over the /autonomy routes. The fixtures have the shapes
@@ -51,6 +51,7 @@ function serve(over: { limits?: LimitRow[]; tools?: ToolRow[] } = {}) {
   handlers['GET /autonomy/log?kind=tools'] = () =>
     [200, { enabled: true, changes: [change({ key: 'tool_guard:background:web_search', label: null, tool: 'web_search', new: 'denied', actor: 'owner' })] }];
   handlers['GET /autonomy/tools'] = () => [200, toolsAnswer(tools)];
+  handlers['GET /autonomy/entries'] = () => [200, entriesAnswer()];
 }
 
 const go = (hash: string) => { location.hash = hash; initRouter(); };
@@ -395,6 +396,7 @@ describe('Limits and tools: the tools', () => {
       reads += 1;
       return reads === 1 ? [200, { enabled: true, loaded: false, message: NOT_LOADED_MESSAGE }] : [200, toolsAnswer(tools)];
     };
+    handlers['GET /autonomy/entries'] = () => [200, { enabled: true, loaded: false, message: NOT_LOADED_MESSAGE }];
     render(Limits);
     expect(await screen.findByText(NOT_LOADED_MESSAGE)).toBeTruthy();
     expect(screen.queryByRole('radio')).toBeNull();
@@ -407,6 +409,7 @@ describe('Limits and tools: the tools', () => {
 
   it('the tool guard off shows a card naming both host settings', async () => {
     handlers['GET /autonomy/tools'] = () => [200, { enabled: false }];
+    handlers['GET /autonomy/entries'] = () => [200, { enabled: false }];
     render(Limits);
     expect(await screen.findByRole('heading', { name: 'The tool guard is off on this server.' })).toBeTruthy();
     expect(screen.getByText(/NOUS_TOOL_GUARD_ENABLED=true, with NOUS_AUTONOMY_SETTINGS_ENABLED=true/)).toBeTruthy();
@@ -425,7 +428,7 @@ describe('Limits and tools: the tools', () => {
 });
 
 describe('Limits and tools: the source', () => {
-  const FILES = ['Limits.svelte', 'limits/LimitsTab.svelte', 'limits/Tools.svelte'];
+  const FILES = ['Limits.svelte', 'limits/LimitsTab.svelte', 'limits/Tools.svelte', 'limits/OwnerSends.svelte'];
   it.each(FILES)('%s: no raw HTML, no hand-written link, no colour literal, no raw fetch', (file) => {
     const src = readFileSync(join(__dirname, file), 'utf-8');
     expect(src).not.toMatch(/\{@html/);
@@ -447,6 +450,6 @@ describe('Limits and tools: the source', () => {
   it('the requests go through apiRequest only', () => {
     const lib = readFileSync(join(__dirname, '../lib/autonomy_settings.ts'), 'utf-8');
     expect(lib).not.toMatch(/\bfetch\(/);
-    expect(lib.match(/apiRequest</g)?.length).toBe(7);
+    expect(lib.match(/apiRequest</g)?.length).toBe(9);
   });
 });

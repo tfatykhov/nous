@@ -316,11 +316,11 @@ def test_repaired_args_drop_reason_like_dispatch():
     ctx = ExecutionContext(kind="subtask", session_id="s1", subtask_id=uuid.uuid4())
     key = idempotency_key(ctx, "send_email", first)
     assert key is not None and key == idempotency_key(ctx, "send_email", second)
-    # The runner reads the handler's arguments through repaired_args too; a schema that declares reason keeps it.
+    # The runner reads the call as the handler receives it; a schema that declares reason keeps it.
     r, _ = _real()
-    assert r._handler_args("recall_deep", {"query": "q", "reason": "why"}) == {"query": "q"}
+    assert r._receive("recall_deep", {"query": "q", "reason": "why"}).args == {"query": "q"}
     censor = {"trigger_pattern": "x", "reason": "Blocks x"}
-    assert r._handler_args("create_censor", censor) == censor
+    assert r._receive("create_censor", censor).args is censor
 
 
 @pytest.mark.asyncio
