@@ -28,6 +28,7 @@ from nous.brain import intentions
 from nous.goals import charter, default_prompt, evidence, spend
 from nous.goals import commands as goal_commands
 from nous.goals.store import GoalStore, moved_steps
+from nous.goals.team import was_online
 from nous.goals.tools import Executor, GoalSessionRef, make_goal_tools
 from nous.storage.database import Database
 from nous.storage.models import Goal, GoalSession, Intention
@@ -47,6 +48,7 @@ class GoalTurn:
     block: str
     tools: dict[str, tuple[dict[str, Any], Executor]]
     team: bool = False  # the session was started with a team (its row says so, open or closed)
+    outside: bool = False  # a member of the goal's has been online (``team.was_online``)
 
 
 def _session_of_root(agent_id: str, root_id: UUID) -> Any:
@@ -122,6 +124,7 @@ class GoalChain:
             )
             refs = await evidence.citeable(s, scope, limit=charter.REFS_SHOWN)
             ended = row.ended_at is not None
+            outside = row.team and await was_online(s, self._agent_id, goal.id)
             now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
         tools = None
         if self._tool_grants is not None:
@@ -153,7 +156,7 @@ class GoalChain:
 
         block = await self._goal_block(goal.id, render)
         tools_of_turn = make_goal_tools(self._db, self._settings, self._store, ref, tool_grants=self._tool_grants)
-        return GoalTurn(block=block, tools=tools_of_turn, team=row.team)
+        return GoalTurn(block=block, tools=tools_of_turn, team=row.team, outside=outside)
 
     async def _goal_block(self, goal_id: UUID, render: Callable[[str | None], charter.Rendered]) -> str:
         """This turn's goal block, from ``render`` with the first of ``default_prompt.rungs`` (the loaded text, the

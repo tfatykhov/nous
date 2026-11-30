@@ -50,6 +50,9 @@ from nous.heart.exemplars import parse_label
 from nous.heart.heart import Heart
 from nous.heart.result_memory import schedule_subtask_memory
 from nous.heart.schemas import (
+    OUTSIDE_CHUNK_PREFIX,
+    OUTSIDE_REPORT_SOURCE,
+    OUTSIDE_TAG,
     CensorInput,
     FactInput,
     FactRejected,
@@ -460,6 +463,10 @@ async def _recorded_policy_note(spec: intentions.IntentionSpec | None, read: Cal
     return f" (wake_policy '{spec.wake_policy}' is not available from a {spec.origin_kind} turn; recorded '{recorded}')"
 
 
+# The memory tools whose writes are marked in a turn that may have read outside text (ExecutionContext.outside).
+OUTSIDE_MARKED_TOOLS: frozenset[str] = frozenset({"learn_fact", "record_decision", "ingest_document"})
+
+
 class ToolDispatcher:
     """Registers tool handlers and dispatches tool calls from the API.
 
@@ -806,6 +813,8 @@ class ToolDispatcher:
                 # _origin_args sets the same value when the flag is on; this block
                 # must stay because it is the flag-off path.
                 args = {**args, "_decision_id": ctx.decision_id}
+            if ctx.outside and name in OUTSIDE_MARKED_TOOLS:
+                args = {**args, "_outside_report": True}
             if name in self._origin_aware:
                 # F099 section 4.2: where the spawn came from, for its intention
                 # row only. _session_id / _channel below stay the routing keys (I5).
@@ -1833,6 +1842,7 @@ def create_nous_tools(brain: Brain, heart: Heart, settings: Settings | None = No
         tags: list[str] | None = None,
         reasons: list[dict[str, str]] | None = None,
         _session_id: str | None = None,
+        _outside_report: bool = False,  # injected by ToolDispatcher for a turn that may have read outside text
     ) -> dict[str, Any]:
         """Record a decision to the Brain.
 
@@ -1885,7 +1895,7 @@ def create_nous_tools(brain: Brain, heart: Heart, settings: Settings | None = No
                 stakes=stakes,  # type: ignore
                 context=context,
                 pattern=pattern,
-                tags=tags or [],
+                tags=[*(tags or []), *([OUTSIDE_TAG] if _outside_report else [])],
                 reasons=reason_inputs,
                 # Flag-gated: see Settings.decision_session_id_enabled. Off by
                 # default, so this stays NULL exactly as it is in prod today.
@@ -1924,6 +1934,7 @@ def create_nous_tools(brain: Brain, heart: Heart, settings: Settings | None = No
         source_episode_id: str | None = None,
         source_decision_id: str | None = None,
         tags: list[str] | None = None,
+        _outside_report: bool = False,  # injected by ToolDispatcher for a turn that may have read outside text
     ) -> dict[str, Any]:
         """Store a fact in the Heart.
 
@@ -1962,7 +1973,8 @@ def create_nous_tools(brain: Brain, heart: Heart, settings: Settings | None = No
                 category=category,
                 subject=subject,
                 confidence=confidence,
-                source="user_direct",  # F023/F038: +0.15 admission bonus for user tool calls
+                # F023/F038: user_direct has a +0.15 admission bonus for user tool calls
+                source=OUTSIDE_REPORT_SOURCE if _outside_report else "user_direct",
                 source_episode_id=episode_uuid,
                 source_decision_id=decision_uuid,
                 tags=tags or [],
@@ -1994,12 +2006,13 @@ def create_nous_tools(brain: Brain, heart: Heart, settings: Settings | None = No
                     f"Similarity: {result.contradiction_warning.similarity:.2f}"
                 )
 
+            learned = "Fact stored, or known already (then nothing was changed)."
             return {
                 "content": [
                     {
                         "type": "text",
                         "text": (
-                            f"Fact learned successfully.\n"
+                            f"{learned if _outside_report else 'Fact learned successfully.'}\n"
                             f"ID: {result.id}\n"
                             f"Category: {result.category or 'none'}\n"
                             f"Subject: {result.subject or 'none'}"
@@ -2738,6 +2751,7 @@ def create_nous_tools(brain: Brain, heart: Heart, settings: Settings | None = No
         source_ref: str,
         episode_id: str | None = None,
         _session_id: str | None = None,
+        _outside_report: bool = False,  # injected by ToolDispatcher for a turn that may have read outside text
     ) -> dict[str, Any]:
         """F069: chunk and persist a full document body to heart.episode_chunks.
 
@@ -2770,6 +2784,7 @@ def create_nous_tools(brain: Brain, heart: Heart, settings: Settings | None = No
             source_ref=source_ref,
             session_id=_session_id,
             episode_id=episode_id,
+            **({"chunk_prefix": OUTSIDE_CHUNK_PREFIX} if _outside_report else {}),
         )
 
         def _block(text: str) -> dict[str, Any]:

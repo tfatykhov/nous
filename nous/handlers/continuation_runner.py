@@ -38,6 +38,7 @@ from nous.cognitive.execution_ledger import RUNNER_STATUSES, bash_exit_code, bas
 from nous.config import request_checks_on
 from nous.events import Event
 from nous.heart.result_inbox import format_inbox_messages, neutralize_delimiters
+from nous.heart.schemas import OUTSIDE_TAG
 from nous.storage.models import (
     ExecutionDAG,
     ExecutionLedgerEntry,
@@ -1445,6 +1446,7 @@ class ContinuationRunner:
             # R4: the children this turn spawns inherit the root's Plan decision (the turn makes none of its own).
             decision_id=str(root_decision) if root_decision is not None else None,
             coordinator=team,
+            outside=team and goal_turn.outside,
         )
         extra_tools: dict[str, tuple[dict, Any]] = {
             "resolve_intention": (
@@ -1527,6 +1529,7 @@ class ContinuationRunner:
                 unverified_claims=unbacked and mode == "enforce",
                 model_decision=True,
                 arrival_id=arrival_id,
+                outside=context.outside,
             )
         # Spec 4.5.5: no decision after the follow-up. A report of what there is, so nothing is lost.
         raw = continuation.raw_results_text(claim.inbox_rows)
@@ -1900,6 +1903,7 @@ class ContinuationRunner:
         unverified_claims: bool = False,
         arrival_id: UUID | None = None,
         model_decision: bool = False,
+        outside: bool = False,
     ) -> continuation.ArrivalCommit | None:
         """The fenced commit. None when the fence rejected it: the claim was released or the root was
         cancelled or expired under the turn, so nothing is written and no attempt is charged. A commit that
@@ -1922,6 +1926,7 @@ class ContinuationRunner:
                     wrote_memory=wrote_memory,
                     unverified_claims=unverified_claims,
                     arrival_id=arrival_id,
+                    **({"brain_tags": (OUTSIDE_TAG,)} if outside else {}),
                 )
                 if done is None:
                     return None

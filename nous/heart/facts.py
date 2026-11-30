@@ -21,7 +21,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from nous.brain.embeddings import _REEMBED_MAX_PER_CYCLE, EmbeddingProvider, reembed_rows
 from nous.heart.admission import AdmissionController, AdmissionResult
 from nous.heart.keys import is_keyable_entity, normalize_key
-from nous.heart.schemas import ContradictionWarning, FactDetail, FactInput, FactRejected, FactSummary
+from nous.heart.schemas import (
+    OUTSIDE_REPORT_SOURCE,
+    ContradictionWarning,
+    FactDetail,
+    FactInput,
+    FactRejected,
+    FactSummary,
+)
 from nous.heart.search import (
     VECTOR_LEG_EF_SEARCH,
     VECTOR_LEG_MAX_SCAN_TUPLES,
@@ -818,6 +825,9 @@ class FactManager:
         # the legacy subject-supersession, band classifier, contradiction scan, and
         # F047 classifier would otherwise destroy pairs or fire per-fact LLM calls.
         is_exemplar = input.source == "exemplar_extractor"
+        if input.source == OUTSIDE_REPORT_SOURCE:
+            # Stored beside what is known, never instead of it: it supersedes and contradicts nothing.
+            check_contradictions = False
         # F038-1.2: Reject facts with content < fact_min_content_chars characters.
         # 0 disables the gate entirely (useful for testing / low-noise corpora).
         min_chars = self._settings.fact_min_content_chars if self._settings else 30
@@ -1851,6 +1861,8 @@ class FactManager:
         The caller confirms on "duplicate" and None, but hands the new fact's
         metadata to the dupe only on "duplicate" or similarity >= 0.95.
         """
+        if input.source == OUTSIDE_REPORT_SOURCE:  # near a known fact: stored beside it, with no verdict on either
+            return "unrelated" if similarity < self.CONTRADICTION_SIMILARITY_MAX else None
         # 1a (2026-06-13 audit): the caller (_find_duplicate) only returns hits
         # >= fact_native_cosine_threshold, so the lower bound is already
         # guaranteed — gating on CONTRADICTION_SIMILARITY_MIN (0.85) excluded the
@@ -2005,6 +2017,8 @@ class FactManager:
         only increments ``confirmation_count``: the candidate's date, keys,
         entity rows, ordinal and override flag may describe a different fact.
         """
+        if input.source == OUTSIDE_REPORT_SOURCE:
+            return self._to_detail(dupe)  # known already: the fact there is left exactly as it is
         if not copy_metadata:
             return await self._confirm(dupe.id, session)
         # 097: the date and its interval move together, and only onto a dupe

@@ -20,7 +20,7 @@ from f099_support import (  # noqa: F401
 )
 from goals_support import active, first_result, reset_goal_report_channel, started  # noqa: F401
 from sqlalchemy import update
-from team_support import team_session, team_world
+from team_support import team_session, team_task, team_world
 
 from nous.api import tool_classes, tool_policy
 from nous.api.execution_context import ExecutionContext
@@ -32,7 +32,7 @@ from nous.autonomy.tool_guard import ToolGuard
 from nous.brain.intentions import AUTHORITY_INTERNAL
 from nous.config import Settings
 from nous.handlers.continuation_runner import ArrivalState, make_propose_action_executor
-from nous.storage.models import IntentionProposal, TeamTask
+from nous.storage.models import IntentionProposal
 
 ROOT = uuid.UUID(int=7)
 MCP = "mcp__notes__search"
@@ -200,27 +200,6 @@ def test_a_coordinator_writes_into_its_sessions_folder_and_not_below_its_tasks(t
 # ---- what it may cancel ------------------------------------------------------------------------------------------
 
 
-def _team_task(w, goal, row, run_id, n, root_id=None) -> TeamTask:
-    return TeamTask(
-        agent_id=w.agent,
-        goal_id=goal.id,
-        session_id=row.id,
-        root_id=root_id or row.root_id,
-        n=n,
-        assign_key=f"1:{n}",
-        member="Researcher 1",
-        side="out",
-        title="t",
-        brief="b",
-        done_when="d",
-        model="claude-x",
-        tools=["web_search"],
-        token_cap=1000,
-        text_hash="h",
-        run_id=run_id,
-    )
-
-
 @pytest.mark.postgres_only
 async def test_a_coordinator_cancels_the_run_of_its_own_sessions_task_and_nothing_else(runner_env):  # noqa: F811
     w = await team_world(runner_env)
@@ -228,7 +207,7 @@ async def test_a_coordinator_cancels_the_run_of_its_own_sessions_task_and_nothin
     mine, lineage = await make_child(w.env, root), await make_child(w.env, root)
     foreign = await make_root(w.env)
     async with w.db.session() as s:
-        s.add(_team_task(w, goal, row, uuid.UUID(mine.source_id), 1))
+        s.add(team_task(w, goal, row, uuid.UUID(mine.source_id), 1))
         await s.commit()
     context = ctx(intention_id=root.id, root_intention_id=root.id)
 
@@ -252,7 +231,7 @@ async def test_a_run_of_another_session_is_not_the_coordinators(runner_env):  # 
     goal, root, row = await team_session(w)
     run = await make_child(w.env, root)
     async with w.db.session() as s:
-        s.add(_team_task(w, goal, row, uuid.UUID(run.source_id), 1, root_id=uuid.uuid4()))
+        s.add(team_task(w, goal, row, uuid.UUID(run.source_id), 1, root_id=uuid.uuid4()))
         await s.commit()
     text, is_error = await w.env.dispatcher.dispatch(
         "cancel_task",

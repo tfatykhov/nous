@@ -60,6 +60,7 @@ from nous.api.session_referent import ChannelLastReply
 from nous.api.smart_compress import add_cache_key, smart_compress
 from nous.api.status_line import STATUS_LINE_KINDS, render_status_line, with_tail_note
 from nous.api.tool_classes import refuse_denylist
+from nous.api.tool_data import as_tool_data
 from nous.autonomy import tool_guard
 from nous.brain.brain import Brain
 from nous.brain.continuation import INTENT_SESSION_PREFIX
@@ -2384,6 +2385,8 @@ class AgentRunner:
                 **self._entity_profile_kwargs(_ctx, session_id),  # F119 PR 3
                 # F123: a task whose tool list holds a tool that sends things out; passed only then.
                 **({"without_memory": True} if worker_options.sends_out(_ctx.worker_tools) else {}),
+                # A turn of a team: nothing is stored from it by itself; passed only then.
+                **({"writes_no_memory": True} if _ctx.writes_no_memory else {}),
                 # F091: same conversation-derived number context_log records,
                 # computed here BEFORE the user message is appended below —
                 # matching how _current_turn_number is derived after the
@@ -2791,7 +2794,14 @@ class AgentRunner:
 
         reflection: str | None = None
         # F099: an intent-<root> session is a continuation's thread, rebuilt from rows every arrival: no reflection.
-        if conversation and len(conversation.messages) >= 6 and not session_id.startswith(INTENT_SESSION_PREFIX):
+        # Nor for a team's session, from which nothing is stored by itself.
+        no_memory = getattr(self._cognitive, "session_writes_no_memory", None)
+        if (
+            conversation
+            and len(conversation.messages) >= 6
+            and not session_id.startswith(INTENT_SESSION_PREFIX)
+            and not (no_memory is not None and no_memory(session_id) is True)
+        ):
             try:
                 # Build a reflection prompt with conversation history
                 history_text = self._format_history_text(conversation)
@@ -5604,6 +5614,8 @@ class AgentRunner:
                             tool_text = add_cache_key(compress_result.text, hash_key)
                         except Exception:
                             logger.warning("Failed to cache %s result", tool_name, exc_info=True)
+                    if ctx.coordinator and not (extra_tools and tool_name in extra_tools):
+                        tool_text = as_tool_data(tool_text)
 
                     # The call's images go with its text (none with an error: the API takes only text there).
                     result_content, carried = _result_content(
@@ -5712,7 +5724,7 @@ class AgentRunner:
             # Prune old tool results before next API call (Spec 008.1 Layer 1)
             if self._compactor:
                 extracted_facts = self._compactor.prune_tool_results(messages)
-                if extracted_facts:
+                if extracted_facts and not ctx.writes_no_memory:
                     for fact_text in extracted_facts:
                         try:
                             await self._heart.learn(

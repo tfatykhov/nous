@@ -1182,6 +1182,7 @@ async def _record_brain(
     resolution: Resolution,
     ids: list[UUID],
     n: int,
+    tags: Sequence[str] = (),
 ) -> UUID | None:
     """One Brain decision per arrival (G5), category process, stakes low (spec 4.5.6). Runs in its own
     SAVEPOINT: whatever the Brain does (it rejects a description that reads as noise, its store can be
@@ -1206,7 +1207,7 @@ async def _record_brain(
                     context=json.dumps(
                         {"root_id": str(root_id), "intention_ids": [str(i) for i in ids], "arrival_n": n}
                     ),
-                    tags=["f099", resolution.decision],
+                    tags=["f099", resolution.decision, *tags],
                     reasons=[ReasonInput(type="analysis", text=note[:2000])] if note else [],
                     session_id=f"{INTENT_SESSION_PREFIX}{root_id}",
                 ),
@@ -1237,6 +1238,7 @@ async def commit_arrival(
     unverified_claims: bool = False,
     arrival_id: UUID | None = None,
     now: datetime | None = None,
+    brain_tags: Sequence[str] = (),
 ) -> ArrivalCommit | None:
     """T9, T10, T11: the one fenced commit of an arrival (spec 4.5.6, contract 4.14), in the caller's
     transaction. None when the fence rejected it (the claim was released, or the root was cancelled
@@ -1283,6 +1285,7 @@ async def commit_arrival(
                 unverified_claims=unverified_claims,
                 arrival_id=arrival_id or uuid.uuid4(),
                 now=now or datetime.now(UTC),
+                brain_tags=brain_tags,
             )
     except _FenceLost:
         logger.warning(
@@ -1309,6 +1312,7 @@ async def _commit_arrival(
     arrival_id: UUID,
     now: datetime,
     unverified_claims: bool = False,
+    brain_tags: Sequence[str] = (),
 ) -> ArrivalCommit:
     ids = sorted(i.id for i in claim.intentions)
     root_id, deepest = claim.root_id, claim.deepest
@@ -1429,7 +1433,9 @@ async def _commit_arrival(
         wrote_memory=wrote_memory,
         unverified_claims=unverified_claims,
     )
-    decision_record_id = await _record_brain(session, brain, claim=claim, resolution=resolution, ids=ids, n=n)
+    decision_record_id = await _record_brain(
+        session, brain, claim=claim, resolution=resolution, ids=ids, n=n, tags=brain_tags
+    )
 
     report_ids: list[UUID] = []
     if kind is not None:

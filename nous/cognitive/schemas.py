@@ -80,6 +80,8 @@ class SessionMetadata:
     # Tools that brought in outside content, in first-dispatch order, each once. Filled at dispatch
     # time (CognitiveLayer.note_tool_dispatch), only with NOUS_OUTSIDE_CONTENT_TAGGING_MODE not off.
     outside_tools: list[str] = field(default_factory=list)
+    # A team's session (ExecutionContext.writes_no_memory): nothing is stored from it by itself.
+    writes_no_memory: bool = False
 
 
 class FrameType(StrEnum):

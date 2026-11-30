@@ -148,6 +148,11 @@ class ExecutionContext:
     # A decision turn of a goal session that was started with a team: its tools and calls are held to
     # tool_policy.coordinator_allows. Set by the continuation runner from the session's row.
     coordinator: bool = False
+    # A coordinator's turn whose goal has had a member online: what it reads can come from outside, and so can what it
+    # stores (tools.py marks its memory writes).
+    outside: bool = False
+    # The run of a team's task (metadata.team on the subtask's row).
+    team_member: bool = False
 
     def __post_init__(self) -> None:
         if self.kind not in CONTEXT_KINDS:
@@ -172,6 +177,12 @@ class ExecutionContext:
     @property
     def is_background(self) -> bool:
         return self.kind not in FOREGROUND_KINDS
+
+    @property
+    def writes_no_memory(self) -> bool:
+        """A turn of a team: nothing is stored from it by itself (facts, episodes, chunks, procedures, decisions,
+        censors). A coordinator's own memory tools still write."""
+        return self.coordinator or self.team_member
 
     @property
     def is_short_turn(self) -> bool:
@@ -233,6 +244,7 @@ class ExecutionContext:
             turn_timeout=getattr(subtask, "timeout_seconds", None) or None,
             worker_tools=worker_tools,
             team_task=team,
+            team_member=worker_options.TEAM_KEY in meta,
         )
 
 

@@ -30,6 +30,7 @@ from uuid import UUID
 
 FINAL_REPORT = "submit_final_report"
 STAMP_KEY = "worker"
+TEAM_KEY = "team"  # the metadata key that marks the run of a team's task
 NODE_TYPE = "subtask"  # the one node type that takes options
 SET_PREFIX = "set:"
 PERSONA_TAG = "skill"
