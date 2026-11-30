@@ -28,12 +28,15 @@
     answer,
     options,
     now,
+    reading = null,
     onChanged,
   }: {
     goal: GoalDetail;
     answer: TeamAnswer;
     options: GoalOptions;
     now: number;
+    /** Said beside the picker while another session than the one shown is read, or could not be. */
+    reading?: string | null;
     onChanged: () => Promise<void>;
   } = $props();
 
@@ -61,6 +64,15 @@
   /** The line that is selected in the picture and in the log, by its id; and how many of the lines are shown. */
   let selected = $state<number | null>(null);
   let step = $state<number | null>(null);
+  // Another session: nothing of it is chosen yet.
+  let lastSession: number | null = null;
+  $effect(() => {
+    const n = answer.session?.n ?? null;
+    if (n === lastSession) return;
+    lastSession = n;
+    selected = null;
+    step = null;
+  });
 
   const label = (action: Action) =>
     action === 'budget' ? ADD_BUDGET_LABEL : action === 'resume' ? resumeLabel(goal) : ACTION_TEXT[action].label;
@@ -149,14 +161,14 @@
           {/each}
         </select>
       {/if}
-      {#if session?.ended_at}<span class="hint">{endedText(session.ended_at)}</span>{/if}
+      {#if reading}<span class="hint" role="status">{reading}</span>{:else if session?.ended_at}<span class="hint">{endedText(session.ended_at)}</span>{/if}
     </div>
   {/if}
 
   {#if answer.off && live}
     <p class="reason">{offText(answer.off)}</p>
   {:else if answer.held}
-    <p class="reason">{heldText(answer.held)}. <a href={routeHref('limits', answer.off ? 'team' : '')}>{answer.off ? TEAM_SETTINGS_LABEL : 'Limits and tools'}</a></p>
+    <p class="reason">{heldText(answer.held)}.{#if answer.off}{' '}<a href={routeHref('limits', 'team')}>{TEAM_SETTINGS_LABEL}</a>{/if}</p>
   {/if}
   {#if answer.check === 'refuse' && goal.state === 'active' && !answer.off}
     <p class="reason">{CHECK_REFUSES_TEXT} See <a href={routeHref('limits', 'team')}>{TEAM_SETTINGS_LABEL}</a>.</p>
@@ -250,7 +262,7 @@
   <section class="card" aria-labelledby="team-t.{goal.ref}">
     <h3 id="team-t.{goal.ref}">Tasks</h3>
     {#if answer.tasks.length}
-      <TeamTasks tasks={answer.tasks} messages={answer.messages} />
+      <TeamTasks tasks={answer.tasks} messages={answer.messages} ended={session.ended_at !== null} />
     {:else}
       <p class="empty">{session.ended_at ? NO_TASKS_ENDED_TEXT : NO_TASKS_TEXT}</p>
     {/if}

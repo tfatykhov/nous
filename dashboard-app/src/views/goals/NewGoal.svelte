@@ -7,10 +7,11 @@
     commandsMostHours, commandsProblem, commandsSentence, createRefusalText, newGoalTools, presetLine, typedNumber,
     HOW_OFTEN_TEXT, ONCE_A_DAY_SESSIONS_NOTE, dailyHint, formRange, zoneWords, type CreateBody, type CreateForm, type GoalOptions,
     STARTING_POINTS, TEAM_CHECKS_LABEL, TEAM_HINT, TEAM_LABEL, TEAM_NO_COMMANDS, TEAM_NUMBERS_NOTE, TEAM_NUMBERS_TITLE,
-    TEAM_REFUSES_NOTE, TEAM_START_LABEL, TEAM_START_TITLE, doneAfter, goalAction, refusalText, teamDraftText, teamNumbers, teamStartText,
+    TEAM_REFUSES_NOTE, TEAM_START_LABEL, TEAM_START_TITLE, doneAfter, goalAction, noTeamText, refusalText, teamDraftText, teamUnknownText, teamNumbers, teamStartText,
     type NumberLimit,
   } from '../../lib/goals';
   import { routeHref } from '../../lib/router';
+  import type { ApiAnswerError } from '../../lib/api';
 
   // The form that makes a draft (POST /goals). A preset's numbers come from GET /goals/options, never from here;
   // "Customise" starts from the chosen preset. The rules of a custom limit are checked before anything is sent, and
@@ -158,7 +159,10 @@
       onCreated(ref, true);
     } catch (err) {
       madeDraft = ref;
-      refused = teamDraftText(ref, refusalText(err));
+      const answered = (err as ApiAnswerError | null)?.status !== undefined;
+      refused = answered ? teamDraftText(ref, refusalText(err)) : teamUnknownText(ref);
+      await tick();
+      document.getElementById('goal-new-refused')?.focus();
     }
   }
 </script>
@@ -183,7 +187,7 @@
     {#if teams}
       <div class="team" role="group" aria-labelledby="goal-new-team-l">
         <label class="check" id="goal-new-team-l">
-          <input id="goal-new-team" type="checkbox" bind:checked={teamTicked} disabled={sending || teams.off !== null} aria-describedby="goal-new-team-d" />
+          <input id="goal-new-team" type="checkbox" checked={withTeam} onchange={(e) => { teamTicked = e.currentTarget.checked; }} disabled={sending || teams.off !== null} aria-describedby="goal-new-team-d" />
           {TEAM_LABEL}
         </label>
         <span class="hint" id="goal-new-team-d">{teams.off ?? TEAM_HINT}</span>
@@ -331,6 +335,7 @@
       </div>
     {:else}
       {#if withTeam && limitsNow && !madeDraft && Object.values(limitsNow).every((n) => !Number.isNaN(n))}<p class="start">{teamStartText(limitsNow)}</p>{/if}
+      {#if teamTicked && !withTeam}<p class="reason" role="status">{noTeamText(teams?.off ?? null)} <a href={routeHref('limits', 'team')}>Limits and tools, Team</a></p>{/if}
       <div class="actions">
         <Button type="submit" id="goal-new-submit" size="sm" class="max-md:min-h-11 max-md:px-4"
           disabled={sending || commandsWrong !== null || madeDraft !== null}>
@@ -338,7 +343,7 @@
         </Button>
       </div>
     {/if}
-    {#if refused}<p class="result-err" role="alert">{refused}{#if madeDraft}{' '}<a href={routeHref('goals', ['g', madeDraft])}>Open {madeDraft}</a>{/if}</p>{/if}
+    {#if refused}<p class="result-err" id="goal-new-refused" tabindex="-1" role="alert">{refused}{#if madeDraft}{' '}<a href={routeHref('goals', ['g', madeDraft])}>Open {madeDraft}</a>{/if}</p>{/if}
   </form>
 </section>
 
@@ -398,7 +403,8 @@
   .numbers dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.375rem 1rem; margin: 0.25rem 0; font-size: 0.8125rem; }
   .numbers dt { font-size: 0.75rem; color: var(--muted); }
   .numbers dd { margin: 0; font-weight: 600; }
-  .numbers a, .result-err a { color: var(--accent-text); }
+  .numbers a, .result-err a, .reason a { color: var(--accent-text); }
+  .result-err:focus { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-radius: var(--radius-sm); }
   .reason { margin: 0; font-size: 0.8125rem; color: var(--warn-text); }
   .start { margin: 0; font-size: 0.875rem; max-width: 72ch; }
   .description { margin: 0; font-size: 0.8125rem; line-height: 1.5; color: var(--warn-text); overflow-wrap: anywhere; }

@@ -13,7 +13,7 @@
     type GoalDetail, type GoalOptions,
   } from '../lib/goals';
   import {
-    NO_TEAMS_MORE, NO_TEAMS_TEXT, START_LABEL, TEAMS_SUBTITLE, TEAM_SETTINGS_LABEL, WAIT_PILL, listLine, readTeam,
+    GOAL_OF_TEAM_LABEL, NO_TEAMS_MORE, NO_TEAMS_TEXT, NO_TEAM_TEXT, START_LABEL, TEAMS_SUBTITLE, TEAM_SETTINGS_LABEL, WAIT_PILL, listLine, readTeam,
     readTeams, teamWord,
     type TeamAnswer, type TeamList, type TeamMessage, type TeamRow,
   } from '../lib/teams';
@@ -27,7 +27,11 @@
 
   type Shown = { ref: string; detail: GoalDetail | null; error: unknown };
   type Page = { list: TeamList; options: GoalOptions; shown: Shown | null };
-  type Team = { ref: string; asked: number | null; answer: TeamAnswer | null; missing: boolean };
+  type Team = { ref: string; asked: number | null; answer: TeamAnswer | null; missing: boolean; at: number };
+  const ENDED_MS = 15_000;
+  /** The next read of the team is made whatever is at hand: something changed, or the owner asked. */
+  let again = false;
+  let last = $state.raw<{ ref: string; asked: number | null; answer: TeamAnswer; at: number } | null>(null);
 
   /** The team shown and the session picked of it: read by each fetch. */
   let want: string | null = null;
@@ -53,14 +57,19 @@
     const ref = want;
     const asked = picked;
     if (!ref) return Promise.resolve(null);
+    // A session that has ended changes seldom: it is read as often as the list.
+    const at = last;
+    const still = !again && at !== null && at.ref === ref && at.asked === asked && at.answer.session?.ended_at;
+    again = false;
+    if (still && Date.now() - at.at < ENDED_MS) return Promise.resolve({ ref, asked, answer: at.answer, missing: false, at: at.at });
     return timed(async (sig) => {
       const had = known.ref === ref ? known : { n: null, lines: [] };
       try {
         const answer = await readTeam(ref, asked, had, sig);
         if (ref === want && asked === picked) known = { ref, n: answer.session?.n ?? null, lines: answer.messages };
-        return { ref, asked, answer: answer.enabled ? answer : null, missing: false };
+        return { ref, asked, answer: answer.enabled ? answer : null, missing: false, at: Date.now() };
       } catch (err) {
-        if ((err as ApiAnswerError | null)?.status === 404) return { ref, asked, answer: null, missing: true };
+        if ((err as ApiAnswerError | null)?.status === 404) return { ref, asked, answer: null, missing: true, at: Date.now() };
         throw err;
       }
     }, signal);
@@ -69,6 +78,7 @@
   /** The page Refresh: everything this screen shows, the whole log included. */
   const refreshAll = () => {
     known = { ref: null, n: null, lines: [] };
+    again = true;
     void page.refresh();
     void team.refresh();
   };
@@ -78,6 +88,7 @@
     const seen = () => {
       for (const store of [page, team]) document.hidden ? store.stop() : store.start();
     };
+    if (document.hidden) seen(); // opened in a hidden tab
     document.addEventListener('visibilitychange', seen);
     return () => document.removeEventListener('visibilitychange', seen);
   });
@@ -152,13 +163,17 @@
   });
 
   // ── What is shown of it: the last good read of this team, of this session ──
-  let last = $state<{ ref: string; asked: number | null; answer: TeamAnswer; at: number } | null>(null);
   $effect(() => {
     const read = $team.data;
-    const at = $team.lastUpdated;
-    if (read?.answer && at !== null) untrack(() => (last = { ref: read.ref, asked: read.asked, answer: read.answer!, at }));
+    if (read?.answer) untrack(() => (last = { ref: read.ref, asked: read.asked, answer: read.answer!, at: read.at }));
   });
-  let answer = $derived(last && last.ref === ref && last.asked === asked ? last.answer : null);
+  /** The team as last read: while another session of it is read, the one shown stays (and so does the focus). */
+  let answer = $derived(last && last.ref === ref ? last.answer : null);
+  let reading = $derived.by((): string | null => {
+    if (!last || last.ref !== ref || last.asked === asked) return null;
+    const which = asked === null ? 'the newest session' : `session ${asked}`;
+    return $team.error ? `Could not read ${which}. ${refusalText($team.error, 'see')}` : `Reading ${which}…`;
+  });
   let missing = $derived($team.data !== null && $team.data.ref === ref && $team.data.asked === asked && $team.data.missing);
   let goodGoal = $state<GoalDetail | null>(null);
   $effect(() => {
@@ -175,6 +190,7 @@
   });
 
   async function changed() {
+    again = true;
     await Promise.all([page.refresh(), team.refresh()]);
   }
 </script>
@@ -237,9 +253,13 @@
           <section class="card" role="status">
             <p class="empty">{asked === null ? `There is no goal ${ref} here.` : `${ref} has no session ${asked} with a team.`} Choose a team from the list.</p>
           </section>
+        {:else if answer && !answer.team && answer.sessions.length === 0}
+          <section class="card" role="status">
+            <p class="empty">{NO_TEAM_TEXT} <a class="to-goal" href={routeHref('goals', ['g', ref])}>{GOAL_OF_TEAM_LABEL}</a></p>
+          </section>
         {:else if goal && answer}
-          {#key `${goal.id}:${asked ?? ''}`}
-            <TeamPane {goal} {answer} {options} now={clock} onChanged={changed} />
+          {#key goal.id}
+            <TeamPane {goal} {answer} {options} now={clock} {reading} onChanged={changed} />
           {/key}
         {:else if $team.error && !answer}
           <section class="card" role="alert"><p class="empty">Could not load {ref}: {refusalText($team.error, 'see')}</p></section>
@@ -293,6 +313,7 @@
     color: var(--accent-text); text-decoration: none; border-radius: var(--radius-sm); }
   .back:hover { text-decoration: underline; }
   .empty { color: var(--muted); font-size: 0.875rem; text-align: center; padding: 1rem 0; margin: 0; overflow-wrap: anywhere; }
+  .to-goal { color: var(--accent-text); }
   .list:focus, .detail:focus, .page-h1:focus { outline: none; }
   @media (max-width: 1040px) {
     .split { grid-template-columns: minmax(0, 1fr); }

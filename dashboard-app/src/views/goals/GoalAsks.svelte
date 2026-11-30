@@ -184,10 +184,10 @@
           <li class="item" class:settled={phase === 'done' || phase === 'gone' || phase === 'lost'}>
             {#if s.kind === 'proposal'}
               {@const p = s.item}
-              <p class="lead" title={p.tool}>{proposalLead(p)}</p>
+              <p class="lead">{proposalLead(p)}</p>
               <p class="label">Why</p>
               <p class="text">{p.why}</p>
-              <p class="label">Call, exactly as it will run</p>
+              <p class="label">Call, exactly as it will run: <code class="tool">{p.tool}</code></p>
               <pre class="call">{p.arguments}</pre>
               {#if p.line}<p class="text">{p.line}</p>{/if}
               {#if p.expires_at}<p class="hint">{proposalExpiryText(p.expires_at)}</p>{/if}
@@ -263,6 +263,7 @@
   .text { font-size: 0.8125rem; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0.25rem 0 0; }
   .call { font-family: var(--font-mono); font-size: 0.75rem; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0.25rem 0 0;
     padding: 0.5rem 0.625rem; border-radius: var(--radius-sm); background: var(--wash); }
+  .tool { font-family: var(--font-mono); font-weight: 500; color: var(--text); overflow-wrap: anywhere; }
   .hint { font-size: 0.75rem; color: var(--muted); margin: 0.375rem 0 0; }
   .line { font-size: 0.8125rem; margin: 0 0 0.5rem; }
   .warn { color: var(--warn-text); }

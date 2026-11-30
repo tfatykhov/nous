@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CLEARED, COORDINATOR, FILTERS, MESSAGES_PAGE, RESTARTED_TEXT, TASK_WORDS, barsOf, cursorOf, factsOf, lineText, lineTime, listLine,
-  memberRows, mergeMessages, modelText, notStartedText, readTeam, rowNames, shownMessages, spanOf, statusSentence, teamPath, teamWord,
+  memberRows, mergeMessages, modelText, notStartedText, readTeam, rowNames, rowOf, shownMessages, spanOf, statusSentence, teamPath, teamWord,
   ticksOf, tokensText, waitsFor, type TeamAnswer, type TeamMessage,
 } from './teams';
 import { heldText, nextSessionText } from './goals';
@@ -60,7 +60,7 @@ describe('reading a session', () => {
     const urls = answering(() => ({ messages: pages.shift() ?? [] }));
     const got = await readTeam('G-0012', null, { n: null, lines: [] });
     expect(got.messages).toHaveLength(MESSAGES_PAGE + 1);
-    expect(urls[1]).toBe(`/goals/G-0012/team?session=4&after=${MESSAGES_PAGE}`);
+    expect(urls[1]).toBe(`/goals/G-0012/team?session=4&after=${MESSAGES_PAGE}&only=messages`);
   });
 
   it('sorts by the time, then by the id', () => {
@@ -101,14 +101,26 @@ describe('words', () => {
     expect(statusSentence(teamAnswer({ tasks: [teamTask()] }), goal).rest).toContain('1 of 1 task done');
     const held = { ...goal, open_session: null };
     expect(statusSentence(notStartedAnswer({ held: 'it is quiet hours' }), held).lead).toBe('Held');
-    expect(statusSentence(endedAnswer(), { ...goal, open_session: null }).lead).toBe('Waiting for its next session');
+    const ended = statusSentence(endedAnswer(), { ...goal, open_session: null });
+    expect(ended.lead).toBe('Waiting for its next session');
+    expect(ended.rest).toMatch(/^Session 4 ended Nov 30, 3 of 3 tasks done/);
+    // An earlier session, while a later one works or after a later one: its own words, not the goal's state now.
+    const earlier = { ...endedAnswer().session!, n: 3 };
+    expect(statusSentence(endedAnswer({ session: earlier, open_session: 4 }), goal).lead).toBe('Session 3, ended Nov 30');
+    expect(statusSentence(endedAnswer({ session: earlier }), { ...goal, open_session: null }).lead).toBe('Session 3, ended Nov 30');
+    const asks = teamAnswer({ coordinator: { ...teamAnswer().coordinator!, phase: 'owner' } });
+    expect(statusSentence(asks, { ...goal, awaiting_count: 1 }).lead).toBe('Waiting for you');
   });
 
   it('tokens of a task', () => {
     expect(tokensText(teamTask())).toBe('96,000 of 150,000');
     expect(tokensText(teamTask({ tokens: null, state: 'working' }))).toBe('not known yet');
     expect(tokensText(teamTask({ tokens: null, state: 'failed', lost_runs: 2 }))).toBe('not known');
-    for (const state of ['queued', 'not started']) expect(tokensText(teamTask({ tokens: null, state }))).toBe('0 of 150,000');
+    for (const state of ['queued', 'not started', 'cancelled']) {
+      expect(tokensText(teamTask({ tokens: null, state, started_at: null })), state).toBe('0 of 150,000');
+    }
+    expect(tokensText(teamTask({ tokens: null, state: 'queued', started_at: null, lost_runs: 1 }))).toBe('not known'); // cut off, queued again
+    expect(tokensText(teamTask({ tokens: null, state: 'cancelled' }))).toBe('not known'); // it had begun
   });
 
   it('a model by its name, and any other id as it is', () => {
@@ -119,14 +131,16 @@ describe('words', () => {
   });
 
   it('what a task waits for, and why one was not started', () => {
-    expect(waitsFor(teamTask())).toBe('');
-    expect(waitsFor(teamTask({ state: 'queued' }))).toBe('a free place in the queue');
+    expect(waitsFor(teamTask(), false)).toBe('');
+    expect(waitsFor(teamTask({ state: 'queued' }), false)).toBe('a free worker');
     const found = teamTask({ state: 'not started', not_started: 'found' });
-    expect(waitsFor(found)).toBe('a brief without what the check found');
-    expect(notStartedText(found)).toContain('once more');
-    expect(notStartedText({ ...found, not_started: 'found_twice' })).toContain('will not be started');
-    expect(waitsFor({ ...found, not_started: 'found_twice' })).toBe('');
-    expect(notStartedText(teamTask())).toBeNull();
+    expect(waitsFor(found, false)).toBe('a brief without what the check found');
+    expect(notStartedText(found, false)).toContain('once more');
+    expect(waitsFor(found, true)).toBe('');
+    expect(notStartedText(found, true)).toBe('The check found details it does not need. It was not tried again.');
+    expect(notStartedText({ ...found, not_started: 'found_twice' }, false)).toContain('will not be started');
+    expect(waitsFor({ ...found, not_started: 'found_twice' }, false)).toBe('');
+    expect(notStartedText(teamTask(), false)).toBeNull();
   });
 
   it('a text that was removed says when', () => {
@@ -146,6 +160,9 @@ describe('members and filters', () => {
   it('counts the members that were given a task, and the ones at work', () => {
     expect(factsOf(TASKS)).toEqual({ done: 3, given: 6, members: ['Researcher 1', 'Researcher 2', 'Writer'], working: 1 });
     expect(factsOf([teamTask({ run_id: null, state: 'not started' })]).members).toEqual([]);
+    const twice = [teamTask({ member: 'Researcher 1', state: 'working' }), teamTask({ n: 2, member: 'researcher  1', state: 'working' })];
+    expect(factsOf(twice)).toMatchObject({ members: ['Researcher 1'], working: 1 });
+    expect(memberRows(twice, false)).toHaveLength(1);
   });
 
   it('shows each member by its newest task', () => {
@@ -174,6 +191,12 @@ describe('the picture', () => {
   it('has a row for the owner, the coordinator, each member, and the check once it spoke', () => {
     expect(rowNames(TASKS, MESSAGES)).toEqual(['You', 'Coordinator', 'Researcher 1', 'Researcher 2', 'Writer', 'Check']);
     expect(rowNames([], [])).toEqual(['You', 'Coordinator']);
+    for (const member of ['Check', 'check', 'You', 'COORDINATOR']) {
+      const rows = rowNames([teamTask({ member })], MESSAGES);
+      expect(new Set(rows.map((r) => r.toLowerCase())).size, member).toBe(rows.length);
+      expect(rowOf(rows, member)).toBeGreaterThanOrEqual(0);
+    }
+    expect(rowOf(['You'], 'Nous')).toBe(-1);
   });
 
   it('covers an open session to now with room after it, and an ended one to its end', () => {

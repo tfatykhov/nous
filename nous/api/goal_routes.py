@@ -1465,7 +1465,13 @@ def build_goal_routes(
                 return _no_goal(ref)
             async with database.session() as session:
                 found = await team_view.read_team(
-                    session, agent_id, goal, settings=settings, session_n=number or None, after=after
+                    session,
+                    agent_id,
+                    goal,
+                    settings=settings,
+                    session_n=number or None,
+                    after=after,
+                    only=request.query_params.get("only") == "messages",
                 )
             if found is None:
                 return _error(404, f"That goal has no session {number} with a team.")
@@ -1481,7 +1487,13 @@ def build_goal_routes(
             return None
         if found["off"] is not None:
             return found["off"]
-        return await driver.held_now(goal.id) if driver else None
+        if not driver:
+            return None
+        try:
+            return await driver.held_now(goal.id)
+        except Exception as exc:  # the team is shown without it
+            logger.warning("F124: what holds a goal's next session was not read (%s)", type(exc).__name__)
+            return None
 
     async def allow_tool(request: Request) -> Response:
         """PUT /goals/{ref}/tools/{tool}"""

@@ -32,6 +32,7 @@ function install() {
       if (created[0] === 201) listed = [created[1]];
     } else if (method === 'GET' && url.startsWith('/goals/G-0002')) answer = [200, created[1]];
     else if (method === 'POST' && url === '/goals/G-0002/approve') answer = approve;
+    if (answer[0] === 0) throw new TypeError('Failed to fetch');
     if (answer[0] === -1) {
       // never answers: it ends only when its signal aborts
       return new Promise<Response>((_resolve, reject) => {
@@ -84,6 +85,8 @@ describe('Goals: a goal with a team', () => {
     go('#/goals/new?team=1');
     const form = await openForm();
     expect(box(form).disabled).toBe(true);
+    expect(box(form).checked).toBe(false);
+    expect(form.querySelector('.reason')!.textContent).toContain('a team needs them. So this makes a goal without a team.');
     expect(within(form).getByText('Roles and tool lists for tasks are off, and a team needs them.')).toBeTruthy();
     expect(within(form).getByRole('button', { name: 'Create draft' })).toBeTruthy();
   });
@@ -151,6 +154,28 @@ describe('Goals: a goal with a team', () => {
     expect((await within(form).findByRole('button', { name: 'Start' }) as HTMLButtonElement).disabled).toBe(true);
     expect(location.hash).toBe('#/goals/new?team=1');
     expect(posts()).toHaveLength(2);
+  });
+
+  it('asked for while teams are off: says that this makes a goal without a team, and nothing otherwise', async () => {
+    go('#/goals/new?team=1');
+    const form = await openForm();
+    expect(form.querySelector('.reason')!.textContent).toContain('Teams are off, so this makes a goal without a team.');
+    cleanup();
+    go('#/goals/new');
+    expect((await openForm()).querySelector('.reason')).toBeNull();
+  });
+
+  it('an approval whose answer was lost does not say that nothing was started, and takes the focus', async () => {
+    options = withTeams();
+    approve = [0, null];
+    go('#/goals/new?team=1');
+    const form = await openForm();
+    await fillTexts(form);
+    await fireEvent.click(within(form).getByRole('button', { name: 'Start' }));
+    const said = await within(form).findByText(/G-0002 was made\. Whether it was started is not known\./);
+    expect(form.textContent).not.toContain('not started');
+    await waitFor(() => expect(document.activeElement).toBe(said));
+    expect(within(form).getByRole('link', { name: 'Open G-0002' })).toBeTruthy();
   });
 
   it('a refused create starts nothing', async () => {

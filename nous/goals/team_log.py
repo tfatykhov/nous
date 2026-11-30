@@ -18,7 +18,7 @@ import asyncio
 import logging
 import re
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -31,7 +31,7 @@ from sqlalchemy.orm import aliased
 
 from nous.autonomy.tool_labels import TOOL_LABELS, tool_label
 from nous.brain import continuation
-from nous.cognitive.ledger_store import redact_output
+from nous.cognitive.ledger_store import redact_output, redact_structure
 from nous.goals.team_work import RESTART_ERROR, TaskView, task_files, tasks_of
 from nous.heart.result_inbox import subtask_envelope
 from nous.storage.database import Database
@@ -136,7 +136,8 @@ def refusal_text(error: str) -> str:
 
 def _proposal_lines(p: IntentionProposal) -> list[Line]:
     """What the owner was asked to allow, and what came of it."""
-    call = continuation.render_arguments(p.arguments)
+    # Each text of the call is redacted before it is JSON, where its quotes are escaped (``redact_structure`` says why).
+    call = continuation.render_arguments(redact_structure(p.arguments))
     asks = f"Asks to use: {tool_label(p.tool)}\n{p.rationale}\n{call}"
     lines = [Line(f"ask:{p.id}", p.created_at, "ask_owner", COORDINATOR, YOU, asks)]
 
@@ -144,12 +145,14 @@ def _proposal_lines(p: IntentionProposal) -> list[Line]:
         lines.append(Line(f"answer:{p.id}:{state}", at or p.updated_at, "answer", sender, COORDINATOR, body))
 
     asked = f"{tool_label(p.tool)}: "
-    if p.state in ("approved", "executing", "executed", "failed"):
+    allowed = p.state in ("cancelled", "expired") and p.decided_by not in (None, "system")  # allowed, then not run
+    if allowed or p.state in ("approved", "executing", "executed", "failed"):
         answer("approved", p.decided_at, YOU, f"{asked}Yes, once.")
     if p.state == "rejected":
         answer("rejected", p.decided_at, YOU, f"{asked}No.")
     if p.state == "expired":
-        answer("expired", None, NOUS, f"{asked}No answer came in time, so it was not done.")
+        why = "It was not run in time." if allowed else "No answer came in time, so it was not done."
+        answer("expired", None, NOUS, f"{asked}{why}")
     if p.state == "cancelled":
         answer("cancelled", None, NOUS, f"{asked}Cancelled with the work it belonged to.")
     if p.state == "executed":
@@ -159,8 +162,8 @@ def _proposal_lines(p: IntentionProposal) -> list[Line]:
     return lines
 
 
-async def _asks(s: AsyncSession, agent_id: str, root_id: UUID) -> list[Line]:
-    proposals = await s.execute(
+async def _proposals(s: AsyncSession, agent_id: str, root_id: UUID) -> list[IntentionProposal]:
+    rows = await s.execute(
         select(IntentionProposal).where(
             IntentionProposal.agent_id == agent_id,
             IntentionProposal.root_id == root_id,
@@ -169,7 +172,11 @@ async def _asks(s: AsyncSession, agent_id: str, root_id: UUID) -> list[Line]:
             IntentionProposal.arrival_id.is_not(None),
         )
     )
-    lines = [line for p in proposals.scalars() for line in _proposal_lines(p)]
+    return list(rows.scalars())
+
+
+async def _questions(s: AsyncSession, agent_id: str, root_id: UUID) -> list[ResultInbox]:
+    """The questions of the session's chain and the owner's answers to them."""
     member = aliased(Intention)
     answered = ResultInbox.correlation_id.like(f"{continuation.ANSWER_CORRELATION_PREFIX}%")
     rows = await s.execute(
@@ -186,15 +193,17 @@ async def _asks(s: AsyncSession, agent_id: str, root_id: UUID) -> list[Line]:
         )
         .order_by(ResultInbox.created_at, ResultInbox.id)
     )
-    for row in rows.scalars():
-        if row.msg_type == continuation.MSG_QUESTION:
-            lines.append(Line(f"ask:{row.source_id}", row.created_at, "ask_owner", COORDINATOR, YOU, row.body))
-        else:  # written once for each intention it wakes: one answer
-            lines.append(Line(f"answer:{row.arrival_id}", row.created_at, "answer", YOU, COORDINATOR, row.body))
-    return lines
+    return list(rows.scalars())
 
 
-async def _notes(s: AsyncSession, agent_id: str, row: GoalSession) -> list[Line]:
+def _question_line(row: ResultInbox) -> Line:
+    if row.msg_type == continuation.MSG_QUESTION:
+        return Line(f"ask:{row.source_id}", row.created_at, "ask_owner", COORDINATOR, YOU, row.body)
+    # An answer is written once for each intention it wakes: one line.
+    return Line(f"answer:{row.arrival_id}", row.created_at, "answer", YOU, COORDINATOR, row.body)
+
+
+async def _notes(s: AsyncSession, agent_id: str, row: GoalSession) -> list[GoalJournal]:
     """The owner's notes written while the session was open."""
     query = select(GoalJournal).where(
         GoalJournal.agent_id == agent_id,
@@ -204,11 +213,10 @@ async def _notes(s: AsyncSession, agent_id: str, row: GoalSession) -> list[Line]
     )
     if row.ended_at is not None:
         query = query.where(GoalJournal.created_at <= row.ended_at)
-    notes = (await s.execute(query)).scalars()
-    return [Line(f"note:{note.id}", note.created_at, "note", YOU, COORDINATOR, note.text) for note in notes]
+    return list((await s.execute(query)).scalars())
 
 
-async def _refusals(s: AsyncSession, agent_id: str, root_id: UUID) -> list[Line]:
+async def _refusals(s: AsyncSession, agent_id: str, root_id: UUID) -> list[Any]:
     """The assignments that were refused, by the first line the record of calls keeps: none where that record is off,
     or past its retention."""
     rows = await s.execute(
@@ -222,24 +230,43 @@ async def _refusals(s: AsyncSession, agent_id: str, root_id: UUID) -> list[Line]
         .order_by(ToolCallLog.started_at)
         .limit(LIMITS_MAX)
     )
-    return [Line(f"limit:{r.id}", r.started_at, "limit", NOUS, COORDINATOR, refusal_text(r.error_text)) for r in rows]
+    return list(rows)
+
+
+def _refusal_line(call: Any) -> Line:
+    return Line(f"limit:{call.id}", call.started_at, "limit", NOUS, COORDINATOR, refusal_text(call.error_text))
 
 
 async def lines_of(
     s: AsyncSession, agent_id: str, goal: Goal, row: GoalSession, views: Sequence[TaskView], body_max: int
 ) -> list[Line]:
-    """Every line of one session, oldest first."""
-    lines: list[Line | None] = [_goal_line(goal, row)]
+    """Every line of one session, oldest first. What one row's lines cannot be made from is logged and left out: the
+    others are copied."""
+    lines: list[Line] = []
+
+    def add(what: str, made: Callable[[], list[Line | None]]) -> None:
+        try:
+            lines.extend(line for line in made() if line is not None)
+        except Exception as exc:  # the class only: the error's text can repeat a row's
+            logger.warning("The lines of %s of team session %s were not made (%s)", what, row.id, type(exc).__name__)
+
+    add("the start", lambda: [_goal_line(goal, row)])
     for view in views:
-        lines += task_lines(view.task)
-        lines.append(_report_line(view.run, view.task.member, body_max, view.task))
-    first = await s.execute(select(Subtask).where(Subtask.agent_id == agent_id, Subtask.id == row.first_subtask_id))
-    lines.append(_report_line(first.scalar_one_or_none(), FIRST_TASK, body_max, None))
-    lines += await _notes(s, agent_id, row)
+        add(f"task {view.task.n}", lambda v=view: task_lines(v.task))
+        add(f"task {view.task.n}'s run", lambda v=view: [_report_line(v.run, v.task.member, body_max, v.task)])
+    query = select(Subtask).where(Subtask.agent_id == agent_id, Subtask.id == row.first_subtask_id)
+    first = (await s.execute(query)).scalar_one_or_none()
+    add("the first task", lambda: [_report_line(first, FIRST_TASK, body_max, None)])
+    for note in await _notes(s, agent_id, row):
+        add("a note", lambda n=note: [Line(f"note:{n.id}", n.created_at, "note", YOU, COORDINATOR, n.text)])
     if row.root_id is not None:
-        lines += await _asks(s, agent_id, row.root_id)
-        lines += await _refusals(s, agent_id, row.root_id)
-    return sorted((line for line in lines if line is not None), key=lambda line: line.at)
+        for proposal in await _proposals(s, agent_id, row.root_id):
+            add("a request", lambda p=proposal: _proposal_lines(p))
+        for said in await _questions(s, agent_id, row.root_id):
+            add("a question", lambda q=said: [_question_line(q)])
+        for call in await _refusals(s, agent_id, row.root_id):
+            add("a refusal", lambda c=call: [_refusal_line(c)])
+    return sorted(lines, key=lambda line: line.at)
 
 
 # ---- the copy ------------------------------------------------------------------------------------------------------
@@ -275,7 +302,9 @@ async def copy_session(database: Database, agent_id: str, settings: Any, session
             (
                 await s.execute(
                     select(TeamMessage.source_key).where(
-                        TeamMessage.agent_id == agent_id, TeamMessage.session_id == row.id
+                        TeamMessage.agent_id == agent_id,
+                        TeamMessage.goal_id == row.goal_id,
+                        TeamMessage.session_id == row.id,
                     )
                 )
             ).scalars()
@@ -303,6 +332,9 @@ async def copy_session(database: Database, agent_id: str, settings: Any, session
                     "source_key": line.key,
                 }
             )
+        # The session's key, then the goal's (the insert's own): the order the driver's close takes the rows.
+        held = select(GoalSession.id).where(GoalSession.id == row.id).with_for_update(read=True, key_share=True)
+        await s.execute(held)
         done = await s.execute(
             insert(TeamMessage).values(values).on_conflict_do_nothing(constraint="uq_team_messages_source")
         )
@@ -357,15 +389,15 @@ class TeamLog:
         try:
             for session_id in await self._sessions():
                 written += await self._copy(session_id)
-        except Exception:
-            logger.exception("The team sessions to copy could not be read; tried again next tick")
+        except Exception as exc:
+            logger.warning("The team sessions to copy could not be read (%s); tried again", type(exc).__name__)
         now = time.monotonic()
         if self._cleared_at is None or now - self._cleared_at >= CLEAR_SECONDS:
             try:
                 await clear_old(self._db, self._agent_id)
                 self._cleared_at = now
-            except Exception:
-                logger.exception("The old texts of teams were not cleared; tried again next tick")
+            except Exception as exc:
+                logger.warning("The old texts of teams were not cleared (%s); tried again", type(exc).__name__)
         return written
 
     async def on_arrival(self, event: Any) -> None:
@@ -380,8 +412,8 @@ class TeamLog:
                         GoalSession.team.is_(True),
                     )
                 )
-        except Exception:
-            logger.warning("A team's log was not copied after an arrival", exc_info=True)
+        except Exception as exc:
+            logger.warning("A team's log was not copied after an arrival (%s)", type(exc).__name__)
             return
         if session_id is not None:
             await self._copy(session_id)
@@ -389,8 +421,9 @@ class TeamLog:
     async def _copy(self, session_id: UUID) -> int:
         try:
             return await copy_session(self._db, self._agent_id, self._settings, session_id)
-        except Exception:
-            logger.exception("The log of team session %s was not copied; tried again next tick", session_id)
+        except Exception as exc:  # the class only: the error's text holds the texts of the lines
+            name = type(exc).__name__
+            logger.warning("The log of team session %s was not copied (%s); tried again", session_id, name)
             return 0
 
     async def _sessions(self) -> list[UUID]:

@@ -18,7 +18,7 @@
         <p class="more">{modelText(answer.coordinator.model)}. Plans, gives out tasks, reads what comes back.</p>
       </li>
     {/if}
-    {#each members as m (m.name)}
+    {#each members as m, i (i)}
       <li>
         <span class="name"><b>{m.name}</b><span class="status-pill {WAIT_PILL[m.tone]}">{m.word}</span></span>
         <p>{m.says}</p>

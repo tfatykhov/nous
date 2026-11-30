@@ -371,9 +371,9 @@ class GoalDriver:
         closed one asked the owner and how it ended), pause the goals a stop condition holds, then
         start: the run-now requests first, then the sessions that are due. Stop conditions run before any start, so a
         goal that should pause never gets one more session.
-        Then what the teams' sessions said is copied to their log (``team_log``, when set; it never raises).
         Last, the view of the goals' tool grants is read again (``tool_grants``, when set), so this tick's pauses and
-        closes reach it. With goals off it does nothing. A second call waits for this one to end (``_tick_lock``)."""
+        closes reach it. After the lock, what the teams' sessions said is copied to their log (``team_log``, when set;
+        it never raises). With goals off it does nothing. A second call waits for this one to end (``_tick_lock``)."""
         if not self._enabled():
             return TickReport()
         async with self._tick_lock:
@@ -390,12 +390,13 @@ class GoalDriver:
             paused = await self.apply_stop_conditions()
             started, held = await self._start_due()
             await self.tell_owner_of_pauses()  # after every pause of this tick has committed
-            if self.team_log is not None:
-                await self.team_log.tick()
             await self._read_grants()  # F115: after this tick's pauses, closes and starts
-            return TickReport(
+            report = TickReport(
                 claimed=claimed, closed=closed, stopped=stopped, paused=paused, started=started, held=held
             )
+        if self.team_log is not None:  # after the lock: a start does not wait for it
+            await self.team_log.tick()
+        return report
 
     async def _reconcile_modes(self) -> None:
         """The start's reconciliation of the goals' modes with the host's settings (``ModeSweeper.at_start``). With
@@ -698,9 +699,9 @@ class GoalDriver:
         stopped, only the next start held), and the sessions open across all goals. The comparisons are the store's:
         a deadline at ``now`` has passed, a budget spent to the token is spent. Spend can rise after this read (a
         refresh writes it): a chain can overshoot its goal by at most its own token limit. A goal with a team is also
-        held while no team may start (``goal_team.off``): it is never started as a session without one. A team's session
-        that only waits for the owner holds no place among the open ones (``_only_waits``); when they answer, one more
-        than the limit may run."""
+        held while no team may start (``goal_team.off``): it is never started as a session without one. One team's
+        session that only waits for the owner (``_only_waits``) is left out of the count of the open ones, so one more
+        than the limit may run once they answer, and never more."""
         if goal.team and (why := goal_team.held(self._settings)) is not None:
             return why
         if _deadline_passed(goal, now):
@@ -744,12 +745,12 @@ class GoalDriver:
         jobs = await spend.jobs_launched_today(s, self._agent_id, goal.id, self._settings, now=now)
         if jobs is not None and jobs >= max(int(goal.jobs_per_day), 1):
             return "jobs"
-        open_sessions = await s.scalar(
-            select(func.count()).where(
-                GoalSession.agent_id == self._agent_id, GoalSession.ended_at.is_(None), ~self._only_waits()
-            )
+        waits = self._only_waits()
+        counted = select(func.count(), func.count().filter(waits)).where(
+            GoalSession.agent_id == self._agent_id, GoalSession.ended_at.is_(None)
         )
-        if int(open_sessions or 0) >= int(self._settings.goals_max_active_sessions):
+        open_sessions, waiting = (await s.execute(counted)).one()
+        if open_sessions - min(waiting, 1) >= int(self._settings.goals_max_active_sessions):
             return "sessions"
         return None
 

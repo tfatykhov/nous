@@ -128,10 +128,12 @@ const OVERLAP = 20;
 
 export const readTeams = (signal?: AbortSignal) => apiRequest<TeamList>('/teams', 'GET', undefined, signal);
 
-export const teamPath = (ref: string, session: number | null, after: number) => {
+/** `only`: the log's lines alone, for the pages of a long log after the first. */
+export const teamPath = (ref: string, session: number | null, after: number, only = false) => {
   const query = new URLSearchParams();
   if (session !== null) query.set('session', String(session));
   if (after > 0) query.set('after', String(after));
+  if (only) query.set('only', 'messages');
   const text = query.toString();
   return `${goalPath(ref)}/team${text ? `?${text}` : ''}`;
 };
@@ -141,7 +143,8 @@ export const teamPath = (ref: string, session: number | null, after: number) => 
 export async function readTeam(
   ref: string, session: number | null, known: { n: number | null; lines: TeamMessage[] }, signal?: AbortSignal,
 ): Promise<TeamAnswer> {
-  const read = (n: number | null, after: number) => apiRequest<TeamAnswer>(teamPath(ref, n, after), 'GET', undefined, signal);
+  const read = (n: number | null, after: number, only = false) =>
+    apiRequest<TeamAnswer>(teamPath(ref, n, after, only), 'GET', undefined, signal);
   let lines = known.lines;
   let answer = await read(session, cursorOf(lines));
   if ((answer.session?.n ?? null) !== known.n && lines.length) {
@@ -151,7 +154,7 @@ export async function readTeam(
   lines = mergeMessages(lines, answer.messages);
   let page = answer.messages;
   while (page.length >= MESSAGES_PAGE) {
-    page = (await read(answer.session!.n, page[page.length - 1].id)).messages;
+    page = (await read(answer.session!.n, page[page.length - 1].id, true)).messages;
     lines = mergeMessages(lines, page);
   }
   return { ...answer, messages: lines };
@@ -179,6 +182,7 @@ export const START_LABEL = 'Start a team';
 export const GOAL_OF_TEAM_LABEL = 'Open the goal';
 export const TEAM_SETTINGS_LABEL = 'Limits and tools, Team';
 export const NOT_STARTED_TEXT = 'The first session has not started.';
+export const NO_TEAM_TEXT = 'This goal has no team.';
 export const NO_TASKS_TEXT = 'No task has been given out yet.';
 export const NO_TASKS_ENDED_TEXT = 'No task was given out in this session.';
 export const NO_MESSAGES_TEXT = 'Nothing has been said yet.';
@@ -261,6 +265,9 @@ export const membersText = (n: number) => (n === 1 ? '1 member' : `${n} members`
 export const sessionLabel = (n: number, started: string | null) => (started ? `Session ${n}, ${fmtDay(started)}` : `Session ${n}`);
 export const endedText = (at: string) => `Ended ${fmtDay(at)}`;
 
+/** A member's seat: the server takes two names that differ by case or spaces for one member. */
+export const seat = (name: string) => name.trim().replace(/\s+/g, ' ').toLowerCase();
+
 export interface Facts {
   done: number;
   given: number;
@@ -268,22 +275,37 @@ export interface Facts {
   working: number;
 }
 
+/** Each name once, by its seat, as it was first written. */
+export function distinct(names: string[]): string[] {
+  const first = new Map<string, string>();
+  for (const name of names) if (!first.has(seat(name))) first.set(seat(name), name);
+  return [...first.values()];
+}
+
 /** The numbers of the tasks shown. A task that was not started has no member at work. */
 export function factsOf(tasks: TeamTask[]): Facts {
-  const members = [...new Set(tasks.filter((t) => t.run_id !== null).map((t) => t.member))];
+  const members = distinct(tasks.filter((t) => t.run_id !== null).map((t) => t.member));
   return {
     done: tasks.filter((t) => t.state === 'done').length,
     given: tasks.length,
     members,
-    working: new Set(tasks.filter((t) => t.state === 'working').map((t) => t.member)).size,
+    working: distinct(tasks.filter((t) => t.state === 'working').map((t) => t.member)).length,
   };
 }
 
 /** The status sentence: what it does, the numbers, and what waits for the owner. */
 export function statusSentence(answer: TeamAnswer, goal: GoalDetail): { lead: string; rest: string; waiting: string } {
-  const lead = answer.held && goal.state === 'active' ? 'Held' : stateWord(goal).text;
   const facts = factsOf(answer.tasks);
   const parts: string[] = [];
+  const shown = answer.session;
+  let lead = answer.held && goal.state === 'active' ? 'Held' : stateWord(goal).text;
+  if (shown?.ended_at && shown.n !== (answer.open_session ?? answer.sessions[answer.sessions.length - 1])) {
+    lead = `Session ${shown.n}, ended ${fmtDay(shown.ended_at)}`; // an earlier one: the goal's state now is not its
+  } else if (shown?.ended_at) {
+    parts.push(`Session ${shown.n} ended ${fmtDay(shown.ended_at)}`);
+  } else if (answer.coordinator?.phase === 'owner') {
+    lead = 'Waiting for you';
+  }
   if (facts.given) parts.push(`${facts.done} of ${facts.given} ${facts.given === 1 ? 'task' : 'tasks'} done`);
   if (answer.session) parts.push(`${spentPercent(answer.session.tokens, answer.limits.session_tokens)}% of the session's tokens used`);
   const n = goal.awaiting_count ?? 0;
@@ -293,7 +315,8 @@ export function statusSentence(answer: TeamAnswer, goal: GoalDetail): { lead: st
 /** "96,000 of 150,000"; a run that has not reported, or was cut off, says so. */
 export function tokensText(task: TeamTask): string {
   const cap = formatNumber(task.token_cap);
-  if (task.state === 'not started' || task.state === 'queued') return `0 of ${cap}`;
+  const began = task.started_at !== null || task.lost_runs > 0;
+  if (task.tokens === null && !began && ['not started', 'queued', 'cancelled'].includes(task.state)) return `0 of ${cap}`;
   if (task.tokens === null) return task.state === 'working' ? 'not known yet' : 'not known';
   return `${formatNumber(task.tokens)} of ${cap}`;
 }
@@ -306,17 +329,19 @@ export function modelText(id: string): string {
   return `${name.charAt(0).toUpperCase()}${name.slice(1)} ${major}${minor ? `.${minor}` : ''}`;
 }
 
-/** What a task waits for, from code only. */
-export function waitsFor(task: TeamTask): string {
+/** What a task waits for, from code only; a task of a session that has ended waits for nothing. */
+export function waitsFor(task: TeamTask, ended: boolean): string {
+  if (ended) return '';
   if (task.not_started === 'found') return 'a brief without what the check found';
-  return task.state === 'queued' ? 'a free place in the queue' : '';
+  return task.state === 'queued' ? 'a free worker' : '';
 }
 
 /** Why a task was not started. */
-export const notStartedText = (task: TeamTask): string | null =>
-  task.not_started === null ? null
-    : task.not_started === 'found' ? 'The check found details it does not need. It may be tried once more.'
-      : 'The check found details it does not need, twice. It will not be started.';
+export function notStartedText(task: TeamTask, ended: boolean): string | null {
+  if (task.not_started === null) return null;
+  if (task.not_started === 'found_twice') return 'The check found details it does not need, twice. It will not be started.';
+  return `The check found details it does not need. ${ended ? 'It was not tried again.' : 'It may be tried once more.'}`;
+}
 
 /** The last part of a path: "given: tool-a.md". */
 export const fileName = (path: string) => path.split('/').filter(Boolean).pop() ?? path;
@@ -334,7 +359,7 @@ export interface MemberRow {
 /** The members in the order they first got a task, each by its newest one. */
 export function memberRows(tasks: TeamTask[], ended: boolean): MemberRow[] {
   const newest = new Map<string, TeamTask>();
-  for (const task of [...tasks].filter((t) => t.run_id !== null).sort((a, b) => a.n - b.n)) newest.set(task.member, task);
+  for (const task of [...tasks].filter((t) => t.run_id !== null).sort((a, b) => a.n - b.n)) newest.set(seat(task.member), task);
   return [...newest.values()].map((task) => {
     const busy = task.state === 'working' || task.state === 'queued';
     const state = taskWord(task.state);
@@ -377,12 +402,15 @@ export const lineTime = (at: string, started: string) =>
 export const YOU = 'You';
 export const COORDINATOR = 'Coordinator';
 
-/** The rows of the picture, top to bottom: the owner, the coordinator, the members, and the check once it spoke. */
+/** The rows of the picture, top to bottom: the owner, the coordinator, the members, and the check once it spoke. Each
+ * name is one row, whatever a member is called. */
 export function rowNames(tasks: TeamTask[], lines: TeamMessage[]): string[] {
   const rows = [YOU, COORDINATOR, ...factsOf(tasks).members];
   if (lines.some((m) => m.sender === 'Check' || m.recipient === 'Check')) rows.push('Check');
-  return rows;
+  return distinct(rows);
 }
+/** The row of a name, -1 for one that has none. */
+export const rowOf = (rows: string[], name: string) => rows.findIndex((row) => seat(row) === seat(name));
 
 export interface Span { from: number; now: number; to: number }
 

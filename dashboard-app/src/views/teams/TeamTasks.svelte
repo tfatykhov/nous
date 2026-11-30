@@ -4,14 +4,16 @@
     type TeamMessage, type TeamTask,
   } from '../../lib/teams';
 
-  // The tasks of a session, one row each, stacked on a phone. A row opens what the member was asked, what it may use,
+  // The tasks of a session, one row each. A row opens what the member was asked, what it may use,
   // what it was given and the files it made.
-  let { tasks, messages }: { tasks: TeamTask[]; messages: TeamMessage[] } = $props();
+  // The rows stack where the card itself is narrow, whatever the window is. `ended`: its session has.
+  let { tasks, messages, ended }: { tasks: TeamTask[]; messages: TeamMessage[]; ended: boolean } = $props();
 
   let open = $state<number | null>(null);
   const about = (n: number) => messages.filter((m) => m.task === n).length;
 </script>
 
+<div class="tasks">
 <table>
   <thead>
     <tr>
@@ -22,7 +24,7 @@
   <tbody>
     {#each tasks as task (task.n)}
       {@const word = taskWord(task.state)}
-      {@const waits = waitsFor(task)}
+      {@const waits = waitsFor(task, ended)}
       <tr class="task">
         <td><button type="button" class="open" aria-expanded={open === task.n} aria-controls="team-task-{task.n}"
           onclick={() => (open = open === task.n ? null : task.n)}>{task.n}. {task.title}</button></td>
@@ -42,10 +44,10 @@
               {#if task.inputs.length}<div><dt>Given</dt><dd class="files">{task.inputs.map(fileName).join(', ')}</dd></div>{/if}
               {#if task.run_id !== null}
                 <div><dt>Files</dt>
-                  {#if task.files.length}<dd class="files">{#each task.files as file (file)}<span>{file}</span>{/each}</dd>
+                  {#if task.files.length}<dd class="files">{#each task.files as file, i (i)}<span>{file}</span>{/each}</dd>
                   {:else}<dd>{task.files_gone ? FILES_GONE_TEXT : 'none yet'}</dd>{/if}</div>
               {/if}
-              {#if notStartedText(task)}<div><dt>Why not started</dt><dd>{notStartedText(task)}</dd></div>{/if}
+              {#if notStartedText(task, ended)}<div><dt>Why not started</dt><dd>{notStartedText(task, ended)}</dd></div>{/if}
               {#if task.continues !== null}<div><dt>Redoes</dt><dd>Task {task.continues}</dd></div>{/if}
               {#if task.lost_runs > 0}<div><dt>Restart</dt><dd>{RESTARTED_TEXT}</dd></div>{/if}
               <div><dt>Messages</dt><dd>{about(task.n)} about this task</dd></div>
@@ -56,8 +58,10 @@
     {/each}
   </tbody>
 </table>
+</div>
 
 <style>
+  .tasks { container-type: inline-size; }
   table { width: 100%; border-collapse: collapse; font-size: 0.8125rem; line-height: 1.35; }
   th { text-align: left; font-size: 0.75rem; font-weight: 600; color: var(--muted); padding: 0.4375rem 0.75rem; border-bottom: 1px solid var(--border); }
   td { padding: 0.4375rem 0.75rem; border-bottom: 1px solid var(--border); vertical-align: top; overflow-wrap: anywhere; }
@@ -65,7 +69,9 @@
   td:last-child, th:last-child { padding-right: 0.25rem; }
   .task:hover td { background: var(--wash); }
   .num { text-align: right; white-space: nowrap; }
-  td:is(:nth-child(2), :nth-child(3)) { white-space: nowrap; }
+  /* A name or a model wraps between its words; the title keeps room for its own. */
+  .task td:first-child { min-width: 11rem; }
+  .task td:is(:nth-child(2), :nth-child(3)) { overflow-wrap: break-word; min-width: 5.5rem; }
   .open { border: 0; background: none; padding: 0; font: inherit; font-weight: 500; color: var(--text); text-align: left; cursor: pointer;
     border-radius: var(--radius-sm); overflow-wrap: anywhere; }
   .open:hover { text-decoration: underline; }
@@ -76,11 +82,12 @@
   dd { margin: 0.0625rem 0 0; max-width: 60ch; }
   .text { white-space: pre-line; }
   .files { display: flex; flex-direction: column; font-family: var(--font-mono); font-size: 0.78125rem; }
-  @media (max-width: 640px) {
+  @container (max-width: 46rem) {
     table, tbody, tr, td { display: block; }
     thead { display: none; }
     .task { border: 1px solid var(--border); border-radius: var(--card-radius-sm); padding: 0.375rem 0.75rem; margin-top: 0.5rem; }
-    .task td { display: flex; justify-content: space-between; gap: 0.75rem; border: 0; padding: 0.125rem 0; text-align: right; white-space: normal; }
+    .task td { display: flex; justify-content: space-between; gap: 0.75rem; border: 0; padding: 0.125rem 0; text-align: right; white-space: normal;
+      min-width: 0; overflow-wrap: anywhere; }
     .task td:first-child { text-align: left; }
     .task td[data-label]::before { content: attr(data-label); color: var(--muted); font-size: 0.75rem; flex: none; text-align: left; }
     .task:hover td { background: none; }

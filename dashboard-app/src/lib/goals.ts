@@ -355,6 +355,11 @@ export function teamStartText(limits: Pick<Limits, 'deadline_days' | 'total_budg
   return `Start makes the goal and approves it. It can work in the background for up to ${limits.deadline_days} days and spend up to ${formatTokens(limits.total_budget)} (${formatNumber(limits.day_budget)} a day). You can pause or stop it at any time.`;
 }
 
+/** Beside the button of a form that a team was asked for and none can be started: what it makes instead. */
+export const noTeamText = (off: string | null) =>
+  off === null || off === 'Teams are off.' ? 'Teams are off, so this makes a goal without a team.' : `${off} So this makes a goal without a team.`;
+/** A goal that was made, and whose approval got no answer: it may be active. */
+export const teamUnknownText = (ref: string) => `${ref} was made. Whether it was started is not known.`;
 /** A goal that was made and could not be approved: the draft stands. */
 export const teamDraftText = (ref: string, why: string) => `${ref} was made as a draft and not started. ${why}`;
 

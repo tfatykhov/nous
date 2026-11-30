@@ -13,7 +13,7 @@ import pytest
 from f099_support import claim, commit_ask, env_factory, make_child, runner_env, set_intention, stage  # noqa: F401
 from goal_routes_support import OWNER, make_env, send
 from goals_support import active, first_result, reset_goal_report_channel, set_goal, started  # noqa: F401
-from sqlalchemy import update
+from sqlalchemy import delete, update
 from starlette.applications import Starlette
 from team_support import team_task
 from test_goal_teams_log import copy, end_run
@@ -146,11 +146,13 @@ async def test_the_list_holds_the_goals_with_a_team_the_newest_first(runner_env)
     await run_row(w, w.root, n=1)
     async with w.db.session() as s:  # a second member, and a task that never started: its member is none yet
         s.add(team_task(w, w.goal, w.row, uuid.uuid4(), 2, member="Writer"))
+        s.add(team_task(w, w.goal, w.row, uuid.uuid4(), 5, member="writer"))  # the same seat
         s.add(team_task(w, w.goal, w.row, None, 3, member="Checker", not_started="found", check_rounds=1))
         s.add(team_task(w, w.goal, w.row, uuid.uuid4(), 4, member="Writer", agent_id="other"))
         old = datetime.now(UTC) - timedelta(days=2)
         base = {"agent_id": w.agent, "goal_id": w.goal.id, "trigger": "timer", "started_at": old, "ended_at": old}
         s.add(GoalSession(**base, n=90, first_subtask_id=uuid.uuid4(), outcome="no_step", team=False))
+        s.add(GoalSession(**base, n=w.row.n + 40, first_subtask_id=uuid.uuid4(), outcome="no_step", team=True))
         await s.commit()
     newer = await active(w, team=True, title="Newer")
     await active(w, title="No team")
@@ -158,6 +160,11 @@ async def test_the_list_holds_the_goals_with_a_team_the_newest_first(runner_env)
     assert listed["total"] == 2 and listed["off"] is None
     first, second = listed["teams"]
     assert (first["id"], first["latest"]) == (str(newer.id), None)
+    assert (second["latest"]["n"], second["latest"]["members"]) == (w.row.n + 40, 0)
+    async with w.db.session() as s:
+        await s.execute(delete(GoalSession).where(GoalSession.goal_id == w.goal.id, GoalSession.n == w.row.n + 40))
+        await s.commit()
+    second = (await get(w, "/teams"))["teams"][1]
     assert (second["latest"]["n"], second["latest"]["members"], second["latest"]["ended_at"]) == (w.row.n, 2, None)
     assert second["open_session"] == w.row.n and second["team"] is True
 
@@ -266,6 +273,41 @@ async def test_when_the_first_task_planned(runner_env):  # noqa: F811
     assert coordinator["planning_started_at"] == at.isoformat()
     assert coordinator["planning_completed_at"] == (at + timedelta(minutes=3)).isoformat()
     assert coordinator["decisions"] == []
+
+
+async def test_the_lines_alone_and_never_another_sessions(runner_env):  # noqa: F811
+    w = await world(runner_env)
+    _run, task = await run_row(w, w.root)
+    ended = datetime.now(UTC)
+    base = {"agent_id": w.agent, "goal_id": w.goal.id, "trigger": "timer", "started_at": ended, "ended_at": ended}
+    other = GoalSession(**base, n=8, first_subtask_id=uuid.uuid4(), outcome="no_step", team=True)
+    async with w.db.session() as s:
+        s.add(other)
+        await s.flush()
+        line = message(w, "mine")
+        line.task_id = task.id
+        s.add_all([line, message(w, "theirs", body="another session's", row=other)])
+        await s.commit()
+    got = await get(w, f"/goals/{w.goal.id}/team")
+    assert [m["body"] for m in got["messages"]] == ["text"] and got["tasks"]
+    only = await get(w, f"/goals/{w.goal.id}/team?only=messages")
+    assert (only["messages"], only["tasks"], only["session"]) == (got["messages"], [], None)
+    assert only["messages"][0]["task"] == 1
+    assert [m["body"] for m in (await get(w, f"/goals/{w.goal.id}/team?session=8"))["messages"]] == [
+        "another session's"
+    ]
+
+
+async def test_a_hold_that_cannot_be_read_leaves_the_rest_of_the_answer(runner_env):  # noqa: F811
+    w = await world(runner_env)
+    goal = await active(w, team=True, title="Due")
+
+    class Broken:
+        async def held_now(self, _goal_id):
+            raise RuntimeError("no")
+
+    got = await get(w, f"/goals/{goal.id}/team", driver=Broken())
+    assert got["held"] is None and got["team"] is True
 
 
 # ---- why a session does not start ----------------------------------------------------------------------------------
@@ -381,15 +423,17 @@ async def test_a_teams_session_that_has_just_started_holds_its_place(runner_env)
     assert await start_another(w) == "sessions"
 
 
-async def test_two_goals_with_a_team_may_run_after_the_answer(runner_env):  # noqa: F811
-    """The limit is asked at a start only: a session whose owner answered goes on beside the one that took its
-    place."""
+async def test_one_more_than_the_limit_may_run_after_the_answers_and_never_more(runner_env):  # noqa: F811
+    """Three goals with a team under a limit of one: however many wait, one of them is left out of the count."""
     w = await world(runner_env)
     await end_first(w)
     w.env.settings.goals_max_active_sessions = 1
-    root, row = await waiting_session(w, {"team": True, "title": "Asks"})
-    assert await start_another(w) is None
-    await set_intention(w.env, root.id, state="result_ready")
+    roots = [(await waiting_session(w, {"team": True, "title": f"Asks {k}"}))[0] for k in (1, 2)]
+    assert await start_another(w) == "sessions"  # two wait: one place is taken
+    third = await active(w, team=True, title="Third")
+    assert (await w.driver._start_session(third.id, trigger="timer")).held == "sessions"
+    for root in roots:
+        await set_intention(w.env, root.id, state="result_ready")
     assert await start_another(w) == "sessions"
     listed = (await get(w, "/teams"))["teams"]
-    assert [r["open_session"] for r in listed if r["title"] == "Asks"] == [row.n]
+    assert sorted(r["title"] for r in listed if r["open_session"] is not None) == ["Asks 1", "Asks 2"]

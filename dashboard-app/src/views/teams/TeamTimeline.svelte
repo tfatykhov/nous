@@ -2,7 +2,7 @@
   import { untrack } from 'svelte';
   import { fmtClockUtc, fmtUtc } from '../../lib/harness';
   import {
-    barsOf, rowNames, spanOf, ticksOf, type Bar, type TeamAnswer, type TeamMessage,
+    barsOf, factsOf, rowNames, rowOf, spanOf, ticksOf, type Bar, type TeamAnswer, type TeamMessage,
   } from '../../lib/teams';
 
   // How the team is working: a row for the owner, the coordinator and each member; a bar is a task being worked on, a
@@ -53,14 +53,14 @@
   type Drawn = { m: TeamMessage; i: number; from: number; to: number };
   let drawn = $derived.by((): Drawn[] =>
     lines.flatMap((m, i) => {
-      const a = rows.indexOf(m.sender);
-      const b = rows.indexOf(m.recipient);
+      const a = rowOf(rows, m.sender);
+      const b = rowOf(rows, m.recipient);
       if (a < 0 || b < 0 || a === b) return [];
       const down = b > a ? 1 : -1;
       return [{ m, i, from: y(a) + down * HALF, to: y(b) - down * HALF }];
     }));
   let summary = $derived(
-    `${rows.length - 2 - (rows.includes('Check') ? 1 : 0)} members, ${bars.filter((b) => b.task !== null).length} tasks begun, ${lines.length} messages.`);
+    `${factsOf(answer.tasks).members.length} members, ${bars.filter((b) => b.task !== null).length} tasks begun, ${lines.length} messages.`);
 
   let scroll = $state<HTMLElement | null>(null);
   // The width, watched where ResizeObserver exists (jsdom has none: the picture is at its least width there).
@@ -92,11 +92,11 @@
 
 <section class="card" aria-labelledby="team-work">
   <h3 id="team-work">How the team is working</h3>
-  <p class="hint">A bar is a task being worked on. A short mark is a decision of the coordinator. A line is a message, from the plain end to the dot.</p>
+  <p class="hint">A bar is a task being worked on. A short mark is a decision of the coordinator. A line is a message, from the plain end to the dot. Times are UTC.</p>
   {#if span}
     <div class="picture">
       <div class="names" aria-hidden="true" style:padding-top="{TOP}px">
-        {#each rows as name (name)}<span style:height="{ROW}px">{name}</span>{/each}
+        {#each rows as name, r (r)}<span style:height="{ROW}px">{name}</span>{/each}
       </div>
       <div class="scroll" bind:this={scroll}>
         <svg viewBox="0 0 {w} {height}" width={w} {height} role="img" aria-label="How the team is working: {summary}">
@@ -104,7 +104,7 @@
             <rect class="later" x={x(span.now)} y={TOP} width={x(span.to) - x(span.now)} height={rows.length * ROW} rx="8" />
             {#if x(span.to) - x(span.now) > 50}<text x={(x(span.now) + x(span.to)) / 2} y={TOP + 14} text-anchor="middle">not yet</text>{/if}
           {/if}
-          {#each rows as name, r (name)}<line class="rule" x1={EDGE} x2={w - EDGE} y1={y(r)} y2={y(r)} />{/each}
+          {#each rows as name, r (r)}<line class="rule" x1={EDGE} x2={w - EDGE} y1={y(r)} y2={y(r)} />{/each}
           {#each ticks as at (at)}
             <text x={x(at)} y={TOP + rows.length * ROW + 18} text-anchor={x(at) < 24 ? 'start' : x(at) > w - 24 ? 'end' : 'middle'}>{long
               ? fmtUtc(new Date(at).toISOString()).replace(' UTC', '') : fmtClockUtc(new Date(at).toISOString()).replace(' UTC', '')}</text>
@@ -117,7 +117,7 @@
             <rect class="bar bar--ok" class:dim={Date.parse(d.at) > cut} x={at - 9} y={y(1) - HALF} width="10" height={HALF * 2} rx="4"><title>Decided at {fmtClockUtc(d.at)}</title></rect>
           {/each}
           {#each bars as bar, i (i)}
-            {@const r = rows.indexOf(bar.row)}
+            {@const r = rowOf(rows, bar.row)}
             {#if r >= 0}
               <g class:dim={bar.from > cut}>
                 <rect class="bar bar--{bar.tone}" x={x(bar.from)} y={y(r) - HALF} width={barWidth(bar)} height={HALF * 2} rx="6"><title>{bar.says}</title></rect>

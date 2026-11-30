@@ -272,7 +272,8 @@ describe('empty and broken states', () => {
     detail = goal({ open_session: null });
     answer = endedAnswer({ held: 'the most goal sessions allowed at once are open' });
     const box = await open();
-    expect(box.querySelector('.reason')!.textContent).toContain('No session starts: the most goal sessions allowed at once are open.');
+    expect(box.querySelector('.reason')!.textContent).toBe('No session starts: the most goal sessions allowed at once are open.');
+    expect(box.querySelector('.reason a')).toBeNull(); // the number may be the goal's own
   });
 
   it('the check is not turned on', async () => {
@@ -411,7 +412,104 @@ describe('tasks, messages, members and the picture', () => {
   });
 });
 
+describe('names and files a model wrote', () => {
+  it('a member called Check, or as another one is but for its case, is shown', async () => {
+    answer = teamAnswer({
+      tasks: ['Check', 'check', 'Writer', 'writer', 'You'].map((member, i) => teamTask({ n: i + 1, member })),
+      messages: [...MESSAGES, { ...MESSAGES[0], id: 900, sender: 'Check', recipient: 'Coordinator' }],
+    });
+    const { container } = render(Teams);
+    await pane();
+    expect([...container.querySelectorAll('.names span')].map((s) => s.textContent)).toEqual(['You', 'Coordinator', 'Check', 'Writer']);
+    expect((await card('Members')).querySelectorAll('li').length).toBeGreaterThan(2);
+  });
+
+  it('files that read alike are each shown, and the row opens and stays current', async () => {
+    answer = teamAnswer({ tasks: [teamTask({ files: ['ab.md', 'ab.md', ''] })], messages: MESSAGES.map((m) => ({ ...m, files: ['x', 'x'] })) });
+    await open();
+    const tasks = await card('Tasks');
+    await fireEvent.click(within(tasks).getByRole('button', { name: '1. Read about Tool A' }));
+    expect([...tasks.querySelectorAll('.files span')].map((s) => s.textContent)).toEqual(['ab.md', 'ab.md', '']);
+    answer = teamAnswer({ tasks: [teamTask({ files: ['ab.md', 'ab.md', 'ab.md'], title: 'Changed' })] });
+    await vi.advanceTimersByTimeAsync(5_100);
+    expect(await within(tasks).findByRole('button', { name: '1. Changed' })).toBeTruthy();
+  });
+
+  it('no list on the screen is keyed by a text a model or a file system wrote', () => {
+    const keys = ['Teams.svelte', 'teams/TeamPane.svelte', 'teams/TeamTimeline.svelte', 'teams/TeamTasks.svelte', 'teams/TeamMessages.svelte', 'teams/TeamMembers.svelte']
+      .flatMap((file) => [...readFileSync(join(__dirname, file), 'utf-8').matchAll(/\{#each [^}]*\(([^()]+)\)\}/g)].map((m) => m[1]));
+    expect(new Set(keys)).toEqual(new Set(['row.id', 'n', 'action', 'r', 'at', 'd.m.id', 'i', 'task.n', 'm.id']));
+  });
+});
+
+describe('a goal with no team', () => {
+  it('says so, with a way to the goal, and offers nothing of a team', async () => {
+    go('#/teams/G-0003');
+    const none = { members: null, tasks: null, rounds: null, session_tokens: null, task_tokens: null } as unknown as TeamAnswer['limits'];
+    answer = notStartedAnswer({ team: false, limits: none });
+    detail = goalDetail({ ref: 'G-0003' });
+    render(Teams);
+    const said = await screen.findByText(/This goal has no team\./);
+    expect(within(said).getByRole('link', { name: 'Open the goal' }).getAttribute('href')).toBe('#/goals/g/G-0003');
+    expect(screen.queryByRole('button', { name: 'Add budget' })).toBeNull();
+  });
+});
+
 describe('reading again', () => {
+  it('keeps the team and its list of sessions while another session is read', async () => {
+    const box = await open();
+    const pick = within(box).getByLabelText('Session') as HTMLSelectElement;
+    pick.focus();
+    let answered = () => {};
+    const held = new Promise<void>((resolve) => { answered = resolve; });
+    const real = globalThis.fetch;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes('session=2')) await held;
+      return real(url, init);
+    }));
+    await fireEvent.change(pick, { target: { value: '2' } });
+    window.dispatchEvent(new HashChangeEvent('hashchange'));
+    expect(await within(box).findByText('Reading session 2…')).toBeTruthy();
+    expect(document.activeElement).toBe(pick);
+    answer = endedAnswer({ session: { ...endedAnswer().session!, n: 2 }, open_session: 4 });
+    answered();
+    expect(await within(box).findByText('Session 2, ended Nov 30.')).toBeTruthy();
+    expect(document.activeElement).toBe(pick);
+  });
+
+  it('an earlier session that cannot be read says so, and the one shown stays', async () => {
+    const box = await open();
+    handlers['GET /goals/G-0012/team?session=2'] = () => [0, null];
+    go('#/teams/G-0012?session=2');
+    window.dispatchEvent(new HashChangeEvent('hashchange'));
+    expect(await within(box).findByText('Could not read session 2. Could not reach the server.')).toBeTruthy();
+  });
+
+  it('reads a session that has ended as often as the list, and at once on Refresh', async () => {
+    answer = endedAnswer();
+    detail = goal({ open_session: null });
+    await open();
+    const reads = () => calls.filter((c) => c.url.startsWith('/goals/G-0012/team')).length;
+    const first = reads();
+    await vi.advanceTimersByTimeAsync(10_200);
+    expect(reads()).toBe(first);
+    await vi.advanceTimersByTimeAsync(10_200);
+    expect(reads()).toBe(first + 1);
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(reads()).toBe(first + 2));
+  });
+
+  it('reads nothing in a tab that was opened hidden, until it is shown', async () => {
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    render(Teams);
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect(calls.filter((c) => c.url === '/teams').length).toBeLessThanOrEqual(1);
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(await pane()).toBeTruthy();
+    hidden.mockRestore();
+  });
+
   it('asks for the lines after the ones at hand, every few seconds', async () => {
     answer = teamAnswer({ messages: Array.from({ length: 30 }, (_, i) => ({ ...MESSAGES[0], id: i + 1 })) });
     await open();
@@ -444,10 +542,12 @@ describe('texts are text', () => {
 });
 
 describe('the phone layout', () => {
-  it('one column below 1040px, the tasks stacked below 640px, the facts two up', () => {
+  it('one column below 1040px, the tasks stacked where their card is narrow, the facts two up', () => {
     const css = (file: string) => readFileSync(join(__dirname, file), 'utf-8').replace(/\r\n/g, '\n');
     expect(styleBlocks(css('Teams.svelte'))).toMatch(/@media \(max-width: 1040px\) \{\s*\.split \{ grid-template-columns: minmax\(0, 1fr\); \}/);
-    expect(styleBlocks(css('teams/TeamTasks.svelte'))).toMatch(/@media \(max-width: 640px\) \{\s*table, tbody, tr, td \{ display: block; \}/);
+    expect(styleBlocks(css('teams/TeamTasks.svelte'))).toMatch(/@container \(max-width: 46rem\) \{\s*table, tbody, tr, td \{ display: block; \}/);
+    expect(parseBlocks(styleBlocks(css('teams/TeamTasks.svelte'))).get('.tasks')).toEqual({ 'container-type': 'inline-size' });
+    expect(parseBlocks(styleBlocks(css('teams/TeamTasks.svelte'))).get('.task td:first-child')).toMatchObject({ 'min-width': '11rem' });
     expect(styleBlocks(css('teams/TeamPane.svelte'))).toMatch(/@media \(max-width: 640px\) \{\s*\.facts \{ grid-template-columns: repeat\(2/);
     expect(parseBlocks(styleBlocks(css('teams/TeamTimeline.svelte'))).get('.scroll')).toMatchObject({ 'overflow-x': 'auto' });
   });

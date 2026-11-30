@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -218,6 +219,7 @@ async def test_a_request_the_owner_never_saw_has_no_line(runner_env):  # noqa: F
 async def test_the_owners_notes_of_the_session_and_no_others(runner_env):  # noqa: F811
     w = await world(runner_env)
     await w.store.add_note(w.goal.id, "Leave Tool C out.", actor="owner")
+    await w.store.extend_deadline(w.goal.id, days=1, actor="owner")  # the journal's row of it is no note
     async with w.db.session() as s:
         await s.execute(
             update(GoalSession).where(GoalSession.id == w.row.id).values(ended_at=datetime.now(UTC), outcome="no_step")
@@ -259,6 +261,63 @@ async def test_a_refused_assignment_and_no_other_call(runner_env):  # noqa: F811
     [limit] = await lines(w, "limit")
     assert (limit.source_key, limit.sender, limit.at) == (f"limit:{call_id}", "Nous", AT)
     assert limit.body == "Not given: Researcher 1 is still on task 2."
+
+
+async def test_a_request_that_was_allowed_and_then_not_run_says_both(runner_env):  # noqa: F811
+    w = await world(runner_env)
+    values = {"state": "cancelled", "decided_at": AT, "decided_by": "owner"}
+    await asked(w, answer=values)
+    await copy(w)
+    said = [(m.sender, m.body.removeprefix("Send mail: ")) for m in await lines(w, "answer")]
+    assert sorted(said) == [("Nous", "Cancelled with the work it belonged to."), ("You", "Yes, once.")]
+
+
+@pytest.mark.parametrize(
+    "text", ['password="hunter2secretvalue"', 'api_key: "Zq8rT2vLw9xKp4"', "to=x password=hunter2secretvalue"]
+)
+async def test_a_text_of_a_call_is_redacted_before_it_is_made_json(runner_env, text):  # noqa: F811
+    w = await world(runner_env)
+    await first_result(w, w.root)
+    got = await claim(w.env, w.root.id)
+    body = {"to": "friend@example.com", "subject": "Snow", "body": text}
+    await stage(w.env, got, arguments=body)
+    await commit_ask(w.env, got)
+    await copy(w)
+    [request] = await lines(w, "ask_owner")
+    assert "hunter2" not in request.body and "Zq8rT2vLw9xKp4" not in request.body and "Snow" in request.body
+
+
+async def test_questions_and_notes_of_another_session_are_not_this_ones(runner_env):  # noqa: F811
+    w = await world(runner_env)
+    other = await active(w, team=True, title="Other")
+    root, row = await started(w, other)
+    await first_result(w, root)
+    await commit_ask(w.env, await claim(w.env, root.id), note="From the other session?")
+    await copy(w)
+    assert await lines(w, "ask_owner") == [] and await lines(w, "note") == []  # the journal's own rows are no notes
+    await copy(w, row)
+    assert [(m.session_id, m.body) for m in await lines(w, "ask_owner")] == [(row.id, "From the other session?")]
+
+
+async def test_at_most_so_many_refusals_of_a_session_are_copied(runner_env, monkeypatch):  # noqa: F811
+    w = await world(runner_env)
+    monkeypatch.setattr(team_log, "LIMITS_MAX", 2)
+    base = {
+        "agent_id": w.agent,
+        "session_id": f"intent-{w.root.id}",
+        "work_kind": "continuation",
+        "tool_name": "task_assign",
+        "tool_name_called": "task_assign",
+        "outcome": "error",
+        "is_error": True,
+    }
+    async with w.db.session() as s:
+        for k in range(3):
+            at = AT + timedelta(minutes=k)
+            s.add(ToolCallLog(**base, call_index=k, error_text=f"Error: refusal {k}", started_at=at))
+        await s.commit()
+    await copy(w)
+    assert [m.body for m in await lines(w, "limit")] == ["Not given: refusal 0", "Not given: refusal 1"]
 
 
 # ---- what is copied, and when --------------------------------------------------------------------------------------
@@ -372,6 +431,48 @@ async def test_another_agents_session_and_one_without_a_team_are_not_copied(runn
     assert await lines(w) == []
 
 
+async def test_copies_at_once_write_each_line_once(runner_env, monkeypatch):  # noqa: F811
+    w = await world(runner_env)
+    await run_row(w, w.root)
+    real, gate = team_log.lines_of, asyncio.Barrier(3)
+
+    async def together(*args, **kwargs):
+        found = await real(*args, **kwargs)
+        await gate.wait()  # each has read before any writes
+        return found
+
+    monkeypatch.setattr(team_log, "lines_of", together)
+    written = await asyncio.gather(copy(w), copy(w), copy(w))
+    assert sum(written) == 2 and len(await lines(w)) == 2
+
+
+async def test_a_row_its_lines_cannot_be_made_from_leaves_the_others(runner_env, caplog):  # noqa: F811
+    w = await world(runner_env)
+    run, _task = await run_row(w, w.root, n=1)
+    await end_run(w, run, result="Done.")
+    private = "the words of the brief"
+    rounds = [{"title": "t", "brief": private, "done_when": "d"}]  # no time
+    async with w.db.session() as s:
+        s.add(team_task(w, w.goal, w.row, uuid.uuid4(), 2, rounds=rounds, check_rounds=1))
+        await s.commit()
+    assert await copy(w) == 3
+    assert sorted(m.kind for m in await lines(w)) == ["goal", "report", "task"]
+    said = [r.getMessage() for r in caplog.records if "were not made" in r.getMessage()]
+    assert len(said) == 1 and "task 2" in said[0] and private not in caplog.text
+
+
+async def test_a_failed_write_says_no_text_of_the_lines(runner_env, monkeypatch, caplog):  # noqa: F811
+    w = await world(runner_env)
+    await run_row(w, w.root, brief="the words of the brief")
+    # A body the table refuses: the statement fails with its parameters in hand.
+    monkeypatch.setattr(team_log, "redact_output", lambda text: f"{text}\x00")
+    log = TeamLog(w.db, w.agent, w.env.settings)
+    assert await log.tick() == 0
+    await log.on_arrival(Event(type="intention.arrival_decided", agent_id=w.agent, data={"root_id": str(w.root.id)}))
+    assert "was not copied" in caplog.text and str(w.row.id) in caplog.text
+    assert "the words of the brief" not in caplog.text
+
+
 async def test_a_copy_that_fails_leaves_the_others_and_never_raises(runner_env, monkeypatch):  # noqa: F811
     w = await world(runner_env)
     log = TeamLog(w.db, w.agent, w.env.settings)
@@ -482,6 +583,13 @@ async def test_the_drivers_tick_copies(runner_env):  # noqa: F811
     driver = GoalDriver(
         w.db, w.env.settings, w.env.heart, w.store, w.cont, team_log=TeamLog(w.db, w.agent, w.env.settings)
     )
+    real = driver.team_log.tick
+
+    async def after_the_lock():
+        assert not driver._tick_lock.locked()
+        return await real()
+
+    driver.team_log.tick = after_the_lock
     await driver.tick()
     assert [m.kind for m in await lines(w)] == ["goal"]
 

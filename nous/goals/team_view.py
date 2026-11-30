@@ -99,6 +99,7 @@ async def _task_rows(s: AsyncSession, row: GoalSession, views: Sequence[TaskView
     named = await s.execute(
         select(TeamMessage.task_id).where(
             TeamMessage.agent_id == row.agent_id,
+            TeamMessage.goal_id == row.goal_id,
             TeamMessage.session_id == row.id,
             TeamMessage.kind == "report",
             func.jsonb_array_length(TeamMessage.files) > 0,
@@ -184,7 +185,7 @@ async def latest_sessions(
         .distinct(GoalSession.goal_id)
     )
     members = (
-        select(func.count(func.distinct(TeamTask.member)))
+        select(func.count(func.distinct(func.lower(TeamTask.member))))
         .where(
             TeamTask.agent_id == agent_id,
             TeamTask.session_id == GoalSession.id,
@@ -210,10 +211,18 @@ def session_line(found: tuple[GoalSession, int] | None) -> dict[str, Any] | None
 
 
 async def read_team(
-    s: AsyncSession, agent_id: str, goal: Goal, *, settings: Any, session_n: int | None = None, after: int = 0
+    s: AsyncSession,
+    agent_id: str,
+    goal: Goal,
+    *,
+    settings: Any,
+    session_n: int | None = None,
+    after: int = 0,
+    only: bool = False,
 ) -> dict[str, Any] | None:
     """The session ``session_n`` of ``goal`` (None: the open one, else the latest) that was started with a team. None
-    for a number that names no such session; ``session`` is None while there is none yet."""
+    for a number that names no such session; ``session`` is None while there is none yet. ``only``: the log's lines
+    alone, for the pages of a long one; the tasks and the session are not read."""
     of_goal = (GoalSession.agent_id == agent_id, GoalSession.goal_id == goal.id, GoalSession.team.is_(True))
     known = select(GoalSession.n, GoalSession.ended_at).where(*of_goal).order_by(GoalSession.n)
     sessions = (await s.execute(known)).all()
@@ -239,15 +248,23 @@ async def read_team(
     row = (await s.execute(query)).scalar_one_or_none()
     if row is None:
         return out
-    views = await tasks_of(s, agent_id, row.id)
     lines = await s.execute(
         select(TeamMessage)
-        .where(TeamMessage.agent_id == agent_id, TeamMessage.session_id == row.id, TeamMessage.id > after)
+        .where(
+            TeamMessage.agent_id == agent_id,
+            TeamMessage.goal_id == row.goal_id,
+            TeamMessage.session_id == row.id,
+            TeamMessage.id > after,
+        )
         .order_by(TeamMessage.id)
         .limit(MESSAGES_MAX)
     )
-    numbers_of = {view.task.id: view.task.n for view in views}
-    out["messages"] = [_message(line, numbers_of) for line in lines.scalars()]
+    found = list(lines.scalars())
+    numbers_of = dict((await s.execute(select(TeamTask.id, TeamTask.n).where(TeamTask.session_id == row.id))).all())
+    out["messages"] = [_message(line, numbers_of) for line in found]
+    if only:
+        return out
+    views = await tasks_of(s, agent_id, row.id)
     out["session"], out["coordinator"] = await _session(s, row, views, settings)
     out["tasks"] = await _task_rows(s, row, views, settings)
     return out

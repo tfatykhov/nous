@@ -98,6 +98,7 @@ describe('what the block shows', () => {
     expect(within(box).getByText('The owner asked me to share the snow report.')).toBeTruthy();
     const call = box.querySelector('pre')!;
     expect(call.textContent).toBe(P.arguments);
+    expect(within(box).getByText(/Call, exactly as it will run/).textContent).toBe('Call, exactly as it will run: send_email');
     expect(within(box).getByText('Expires Nov 16 09:00 UTC. If you do nothing, it is rejected.')).toBeTruthy();
     expect(button('Approve').disabled).toBe(false);
     expect(button('Reject').disabled).toBe(false);
