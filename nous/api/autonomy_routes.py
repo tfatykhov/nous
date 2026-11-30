@@ -8,6 +8,11 @@ work and where it comes from, whether the host locked it, the kinds of backgroun
 and why, and its background calls in the last 30 days when the tool-call log is on), ``PUT /autonomy/tools/{tool}``
 (body ``{"setting": "allowed" | "denied"}``) and ``DELETE /autonomy/tools/{tool}`` (back to the default).
 
+Entries: ``GET /autonomy/entries`` (each setting that is a switch or a list: its words, its value and default, whether
+the owner set it and its last change), ``PUT /autonomy/entries/{key}`` (body ``{"value": ..., "confirm": true}``: a
+change that loosens a protection is answered 409 with ``needs_confirm`` and the sentence until it is sent with
+``confirm``) and ``DELETE /autonomy/entries/{key}`` (back to the default).
+
 Every route requires the owner's or the proxy's secret (``nous/api/owner_guard.py``), checked before anything else.
 The actor of a change is the proof the guard accepted (``owner`` or ``proxy``); a body never names one (an unknown
 field is a 400). A refusal of the store is answered with its own sentence: 400 for a value or word that is not
@@ -24,7 +29,7 @@ import logging
 from datetime import datetime, timedelta
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, StrictBool, ValidationError
 from sqlalchemy import func, select
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -34,7 +39,7 @@ from nous.api.execution_context import FOREGROUND_KINDS
 from nous.api.owner_guard import OwnerGuard
 from nous.api.tool_classes import MCP_TOOL_PREFIX, tool_class
 from nous.autonomy.offered import PLACES, why_not_offered
-from nous.autonomy.registry import LIMITS, by_key
+from nous.autonomy.registry import ENTRIES, LIMITS, by_key, entry_by_key
 from nous.autonomy.store import (
     BACKGROUND,
     LOG_KINDS,
@@ -43,9 +48,11 @@ from nous.autonomy.store import (
     AutonomyRefused,
     AutonomyStore,
     Change,
+    NeedsConfirm,
     tool_key,
 )
 from nous.autonomy.tool_guard import HARNESS_TOOLS, LOCK, OWNER, also_held, places
+from nous.config import owner_sends_on
 from nous.storage.models import ToolCallLog
 
 logger = logging.getLogger(__name__)
@@ -71,6 +78,14 @@ class LimitChange(_Body):
     names the range)."""
 
     value: Any
+
+
+class EntryChange(_Body):
+    """``PUT /autonomy/entries/{key}``: the new value, whose form the store judges, and whether the owner confirmed a
+    change that loosens a protection."""
+
+    value: Any
+    confirm: StrictBool = False
 
 
 class ToolScope(_Body):
@@ -126,9 +141,9 @@ def _iso(value: datetime | None) -> str | None:
 
 
 def change_row(change: Change) -> dict[str, Any]:
-    """A change as the screen lists it: a limit's key, or the tool (``tool``) for a tool's setting."""
+    """A change as the screen lists it: a limit's or an entry's key, or the tool (``tool``) for a tool's setting."""
     tool = change.key[len(TOOL_LOG_PREFIX) :] if change.key.startswith(TOOL_LOG_PREFIX) else None
-    limit = by_key(change.key)
+    limit = by_key(change.key) or entry_by_key(change.key)
     return {
         "key": change.key,
         "label": limit.label if limit is not None else None,
@@ -157,6 +172,24 @@ def limit_row(store: AutonomyStore, key: str, last: Change | None) -> dict[str, 
         "ceiling": store.ceilings.get(key),
         "description": limit.description,
         "applies": limit.applies,
+        "last_change": change_row(last) if last is not None else None,
+    }
+
+
+def entry_row(store: AutonomyStore, key: str, last: Change | None) -> dict[str, Any]:
+    """One entry as ``GET /autonomy/entries`` lists it."""
+    entry = entry_by_key(key)
+    assert entry is not None
+    return {
+        "key": key,
+        "label": entry.label,
+        "description": entry.description,
+        "kind": entry.kind,
+        "values": list(entry.values),
+        "value": store.entry_value(key),
+        "default": entry.default,
+        "source": "owner" if key in store.entries else "default",
+        "applies": entry.applies,
         "last_change": change_row(last) if last is not None else None,
     }
 
@@ -306,6 +339,71 @@ def build_autonomy_routes(
             return failed("returning a limit to the host's value", exc)
         return await changed_limit(current, key, {"changed": changed})
 
+    async def entries(request: Request) -> Response:
+        """GET /autonomy/entries"""
+        current = store_now()
+        if current is None:
+            return JSONResponse({"enabled": False})
+        if not current.loaded:
+            return JSONResponse(not_loaded(current))
+        try:
+            last = await current.last_changes(entry.key for entry in ENTRIES)
+        except Exception as exc:
+            return failed("reading the entries", exc)
+        return JSONResponse(
+            {
+                "enabled": True,
+                "loaded": True,
+                "entries": [entry_row(current, entry.key, last.get(entry.key)) for entry in ENTRIES],
+            }
+        )
+
+    async def changed_entry(current: AutonomyStore, key: str, changed: bool) -> JSONResponse:
+        try:
+            last = (await current.last_changes([key])).get(key)
+        except Exception as exc:
+            logger.warning("F115: reading a change back failed (%s)", type(exc).__name__)
+            last = None
+        return JSONResponse({"enabled": True, "changed": changed, "entry": entry_row(current, key, last)})
+
+    async def put_entry(request: Request) -> Response:
+        """PUT /autonomy/entries/{key}"""
+        current = store_now()
+        if current is None:
+            return JSONResponse(OFF, status_code=503)
+        try:
+            body: EntryChange = await _parse(request, EntryChange)
+        except _BadRequest as exc:
+            return _error(400, str(exc))
+        key = request.path_params["key"]
+        try:
+            changed = await current.set_entry(key, body.value, actor(request), confirm=body.confirm)
+        except NeedsConfirm as exc:
+            return JSONResponse({"error": str(exc), "needs_confirm": True}, status_code=exc.status)
+        except AutonomyRefused as exc:
+            return _error(exc.status, str(exc))
+        except Exception as exc:
+            return failed("changing an entry", exc)
+        return await changed_entry(current, key, changed)
+
+    async def delete_entry(request: Request) -> Response:
+        """DELETE /autonomy/entries/{key}"""
+        current = store_now()
+        if current is None:
+            return JSONResponse(OFF, status_code=503)
+        try:
+            await _parse(request, NoBody)
+        except _BadRequest as exc:
+            return _error(400, str(exc))
+        key = request.path_params["key"]
+        try:
+            changed = await current.clear_entry(key, actor(request))
+        except AutonomyRefused as exc:
+            return _error(exc.status, str(exc))
+        except Exception as exc:
+            return failed("returning an entry to its default", exc)
+        return await changed_entry(current, key, changed)
+
     async def log(request: Request) -> Response:
         """GET /autonomy/log?kind=all&limit=20"""
         current = store_now()
@@ -363,7 +461,12 @@ def build_autonomy_routes(
             for place in PLACES
             if (
                 why := why_not_offered(
-                    place, name, lineage_shell=lineage_shell, goal_grants=goal_grants, goal_commands=goal_commands
+                    place,
+                    name,
+                    lineage_shell=lineage_shell,
+                    goal_grants=goal_grants,
+                    goal_commands=goal_commands,
+                    owner_sends=owner_sends_on(settings),
                 )
             )
             is not None
@@ -468,6 +571,9 @@ def build_autonomy_routes(
         guard.route("/autonomy/limits", limits, methods=["GET"]),
         guard.route("/autonomy/limits/{key}", put_limit, methods=["PUT"]),
         guard.route("/autonomy/limits/{key}", delete_limit, methods=["DELETE"]),
+        guard.route("/autonomy/entries", entries, methods=["GET"]),
+        guard.route("/autonomy/entries/{key}", put_entry, methods=["PUT"]),
+        guard.route("/autonomy/entries/{key}", delete_entry, methods=["DELETE"]),
         guard.route("/autonomy/log", log, methods=["GET"]),
         guard.route("/autonomy/tools", tools, methods=["GET"]),
         guard.route("/autonomy/tools/{tool}", put_tool, methods=["PUT"]),

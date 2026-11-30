@@ -1,0 +1,244 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, waitFor, cleanup, within } from '@testing-library/svelte';
+import Limits from '../Limits.svelte';
+import { initRouter } from '../../lib/router';
+import {
+  NOT_LOADED_MESSAGE, SWITCH_SENTENCE, addressesRow, change, entriesAnswer, switchRow, toolRow, toolsAnswer,
+} from '../../lib/testing/autonomyFixtures';
+import { changeLine, type EntryRow } from '../../lib/autonomy_settings';
+
+// Sending to the owner without asking, on the Tools tab, over the /autonomy/entries routes: the fixtures have the shapes
+// nous/api/autonomy_routes.py answers with, and the stand-in server asks for a confirmation as the store does.
+
+type Answer = [number, unknown];
+let calls: { method: string; url: string; body: unknown }[] = [];
+let handlers: Record<string, (body: unknown) => Answer> = {};
+let rows: EntryRow[] = [];
+
+const SWITCH = 'Send files and mail to me without asking';
+const DANA = 'dana@example.com';
+
+function put(key: string) {
+  return (body: unknown): Answer => {
+    const { value, confirm } = body as { value: string | string[]; confirm: boolean };
+    const row = rows.find((r) => r.key === key) as EntryRow;
+    const before = row.value;
+    const loosens = Array.isArray(value) ? value.some((item) => !before.includes(item)) : value === 'on' && before !== 'on';
+    if (Array.isArray(value) && value.some((item) => !item.includes('@'))) {
+      return [400, { error: 'Each entry of My addresses must be one email address, such as name@example.com.' }];
+    }
+    if (loosens && !confirm) {
+      return [409, { error: Array.isArray(value) ? `Mail to ${value.at(-1)} without asking.` : SWITCH_SENTENCE, needs_confirm: true }];
+    }
+    const entry: EntryRow = {
+      ...row, value, source: 'owner',
+      last_change: change({ key, label: row.label, tool: null, old: before, new: value, at: '2026-11-29T14:31:00+00:00' }),
+    };
+    rows = rows.map((r) => (r.key === key ? entry : r));
+    return [200, { enabled: true, changed: true, entry }];
+  };
+}
+
+beforeEach(() => {
+  calls = [];
+  rows = [switchRow(), addressesRow()];
+  handlers = {
+    'GET /autonomy/tools': () => [200, toolsAnswer([toolRow()])],
+    'GET /autonomy/log?kind=tools': () => [200, { enabled: true, changes: [] }],
+    'GET /autonomy/entries': () => [200, entriesAnswer(rows)],
+    'PUT /autonomy/entries/owner_sends_mode': put('owner_sends_mode'),
+    'PUT /autonomy/entries/owner_addresses': put('owner_addresses'),
+  };
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
+    const method = init.method ?? 'GET';
+    const body = typeof init.body === 'string' ? JSON.parse(init.body) : undefined;
+    calls.push({ method, url, body });
+    const handler = handlers[`${method} ${url}`];
+    const [status, payload] = handler ? handler(body) : [500, { error: `unexpected ${method} ${url}` }];
+    return new Response(JSON.stringify(payload), { status });
+  }));
+  location.hash = '#/limits/tools';
+  initRouter();
+});
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+const puts = () => calls.filter((c) => c.method === 'PUT').map((c) => c.body);
+async function card() {
+  render(Limits);
+  return (await screen.findByRole('heading', { name: 'Sending to me' })).closest('section') as HTMLElement;
+}
+const off = () => document.getElementById('ent-owner_sends_mode-off') as HTMLInputElement;
+const on = () => document.getElementById('ent-owner_sends_mode-on') as HTMLInputElement;
+
+describe('Sending to me: what the card shows', () => {
+  it('stands before the tools, with the switch off, no address, and who changed each last', async () => {
+    const section = await card();
+    expect(within(section).getAllByText(SWITCH).length).toBeGreaterThan(0);
+    expect(off().checked).toBe(true);
+    expect(on().checked).toBe(false);
+    expect(within(section).getByText(/Anything to anyone else still asks\./)).toBeTruthy();
+    expect(within(section).getByText('My addresses')).toBeTruthy();
+    expect(within(section).getByText(/With none, mail still asks\./)).toBeTruthy();
+    expect(within(section).getByText('No address yet.')).toBeTruthy();
+    expect(within(section).getAllByText('Not changed yet.').length).toBe(1);
+    const tools = screen.getByRole('heading', { name: 'Reading' });
+    expect(section.compareDocumentPosition(tools) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(section).getByRole('group', { name: SWITCH })).toBeTruthy();
+    expect(within(section).getByRole('radio', { name: 'On' })).toBe(on());
+  });
+
+  it('lists the saved addresses, one per line, and who saved them', async () => {
+    rows = [
+      switchRow({ value: 'on', source: 'owner' }),
+      addressesRow({ value: [DANA, 'dana.work@example.org'], last_change: change({ key: 'owner_addresses', actor: 'proxy', at: '2026-11-29T14:31:00+00:00' }) }),
+    ];
+    const section = await card();
+    expect(on().checked).toBe(true);
+    const listed = within(within(section).getByRole('list', { name: 'My addresses' })).getAllByRole('listitem');
+    expect(listed.map((li) => li.querySelector('.value')?.textContent)).toEqual([DANA, 'dana.work@example.org']);
+    expect(within(section).getByText('Changed from the dashboard, Nov 29 14:31 UTC.')).toBeTruthy();
+  });
+
+  it('is shown with the tool guard off, and not while the settings are off or could not be read', async () => {
+    handlers['GET /autonomy/tools'] = () => [200, { enabled: false }];
+    expect(await card()).toBeTruthy();
+    expect(screen.getByText('The tool guard is off on this server.')).toBeTruthy();
+    cleanup();
+    for (const answer of [{ enabled: false }, { enabled: true, loaded: false, message: NOT_LOADED_MESSAGE }]) {
+      handlers['GET /autonomy/entries'] = () => [200, answer];
+      render(Limits);
+      await screen.findByText('The tool guard is off on this server.');
+      expect(screen.queryByRole('heading', { name: 'Sending to me' })).toBeNull();
+      cleanup();
+    }
+  });
+
+  it('says a failed read in its place and keeps the tools', async () => {
+    handlers['GET /autonomy/entries'] = () => [500, { error: 'The request could not be processed.' }];
+    render(Limits);
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      'Could not read the settings for sending to you: The request could not be processed.');
+    expect(screen.getByText('web_search')).toBeTruthy();
+  });
+
+  it('shows what the server sends as text', async () => {
+    rows = [switchRow({ description: '<b>bold</b>' }), addressesRow()];
+    const section = await card();
+    expect(within(section).getByText('<b>bold</b>')).toBeTruthy();
+    expect(section.querySelector('b')).toBeNull();
+  });
+});
+
+describe('Sending to me: the switch', () => {
+  it('asks the sentence first, and Cancel leaves it off', async () => {
+    await card();
+    await fireEvent.click(on());
+    const sentence = await screen.findByText(SWITCH_SENTENCE);
+    expect(puts()).toEqual([{ value: 'on', confirm: false }]);
+    // On the question, not on its button: Enter pressed twice confirms nothing.
+    await waitFor(() => expect(document.activeElement).toBe(sentence.parentElement));
+    expect(off().checked).toBe(true);
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByText(SWITCH_SENTENCE)).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(off()));
+    expect(puts().length).toBe(1);
+  });
+
+  it('turns on only after Turn on, and says so', async () => {
+    await card();
+    await fireEvent.click(on());
+    await screen.findByText(SWITCH_SENTENCE);
+    await fireEvent.click(screen.getByRole('button', { name: 'Turn on' }));
+    const note = await screen.findByText('On. Background work sends to you without asking.');
+    expect(puts()).toEqual([{ value: 'on', confirm: false }, { value: 'on', confirm: true }]);
+    expect(on().checked).toBe(true);
+    expect(screen.queryByText(SWITCH_SENTENCE)).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(note));
+    expect(screen.getByText('Changed from the dashboard, Nov 29 14:31 UTC.')).toBeTruthy();
+  });
+
+  it('turns off at once', async () => {
+    rows = [switchRow({ value: 'on', source: 'owner' }), addressesRow()];
+    await card();
+    await fireEvent.click(off());
+    await screen.findByText('Off. Sending to you asks first.');
+    expect(puts()).toEqual([{ value: 'off', confirm: false }]);
+    expect(off().checked).toBe(true);
+  });
+
+  it('Escape cancels the question', async () => {
+    await card();
+    await fireEvent.click(on());
+    await fireEvent.keyDown(await screen.findByText(SWITCH_SENTENCE), { key: 'Escape' });
+    expect(screen.queryByText(SWITCH_SENTENCE)).toBeNull();
+    expect(puts().length).toBe(1);
+  });
+
+  it('shows a refusal as the server said it, and a 409 of another kind is not a question', async () => {
+    handlers['PUT /autonomy/entries/owner_sends_mode'] = () => [409, { error: 'Not now.' }];
+    await card();
+    await fireEvent.click(on());
+    expect((await screen.findByText('Not now.')).getAttribute('role')).toBe('alert');
+    expect(screen.queryByRole('button', { name: 'Turn on' })).toBeNull();
+    expect(off().checked).toBe(true);
+  });
+});
+
+describe('Sending to me: my addresses', () => {
+  const input = () => screen.getByLabelText('Add an address') as HTMLInputElement;
+  async function type(text: string) {
+    await fireEvent.input(input(), { target: { value: text } });
+    await fireEvent.submit(input().closest('form') as HTMLFormElement); // Enter in the field
+  }
+
+  it('adds an address after a confirmation, lowercase and without spaces', async () => {
+    await card();
+    expect((screen.getByRole('button', { name: 'Add' }) as HTMLButtonElement).disabled).toBe(true);
+    await type('  Dana@Example.com ');
+    await screen.findByText(`Mail to ${DANA} without asking.`);
+    await fireEvent.click(screen.getByRole('button', { name: 'Add it' }));
+    await screen.findByText(`${DANA} added.`);
+    expect(puts()).toEqual([{ value: [DANA], confirm: false }, { value: [DANA], confirm: true }]);
+    expect(input().value).toBe('');
+    expect(screen.getByRole('button', { name: `Remove ${DANA}` })).toBeTruthy();
+  });
+
+  it('keeps what was typed when the server refuses it, beside its sentence, and after Cancel', async () => {
+    await card();
+    await type('dana');
+    await screen.findByText(/must be one email address/);
+    expect(input().value).toBe('dana');
+    await type(DANA);
+    await screen.findByText(`Mail to ${DANA} without asking.`);
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(input().value).toBe(DANA);
+    await waitFor(() => expect(document.activeElement).toBe(input()));
+    expect(rows[1].value).toEqual([]);
+  });
+
+  it('removes an address at once and keeps the others', async () => {
+    rows = [switchRow(), addressesRow({ value: [DANA, 'dana.work@example.org'], source: 'owner' })];
+    await card();
+    await fireEvent.click(screen.getByRole('button', { name: `Remove ${DANA}` }));
+    await screen.findByText(`${DANA} removed.`);
+    expect(puts()).toEqual([{ value: ['dana.work@example.org'], confirm: false }]);
+  });
+
+  it('sends nothing for an empty field', async () => {
+    await card();
+    await type('   ');
+    expect(puts()).toEqual([]);
+  });
+});
+
+describe('Sending to me: the list of changes', () => {
+  it('says a change of an entry in words', () => {
+    const line = (over: object) => changeLine(change({ tool: null, at: '2026-11-29T14:31:00+00:00', ...over }));
+    expect(line({ key: 'owner_sends_mode', label: SWITCH, old: null, new: 'on' })).toBe(
+      `${SWITCH}: Off to On, from the dashboard, Nov 29 14:31 UTC`);
+    expect(line({ key: 'owner_addresses', label: 'My addresses', old: null, new: [DANA] })).toBe(
+      `My addresses: none to ${DANA}, from the dashboard, Nov 29 14:31 UTC`);
+    expect(line({ key: 'owner_addresses', label: 'My addresses', old: [DANA, 'a@b.co'], new: [] })).toBe(
+      `My addresses: ${DANA} and a@b.co to none, from the dashboard, Nov 29 14:31 UTC`);
+  });
+});

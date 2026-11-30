@@ -73,14 +73,21 @@ def context_for(place: Place) -> ExecutionContext:
 
 
 def why_not_offered(
-    place: Place, tool: str, *, lineage_shell: bool, goal_grants: bool = False, goal_commands: bool = False
+    place: Place,
+    tool: str,
+    *,
+    lineage_shell: bool,
+    goal_grants: bool = False,
+    goal_commands: bool = False,
+    owner_sends: bool = False,
 ) -> str | None:
     """Why the code does not offer ``tool`` to ``place``, in one sentence; None when it does. With ``goal_grants``
     (the caller's word that the owner could allow a goal this tool now: ``NOUS_GOAL_TOOL_GRANTS_ENABLED`` and the grant
     route's own checks), a chain's sentence about a tool the owner may allow one goal, in a place such a grant reaches
     and where the MCP floor would not refuse it, ends with ``CHAIN_TOOLS_GRANT_CLAUSE``. With ``goal_commands``
     (``NOUS_GOAL_COMMANDS_ENABLED``), a chain's sentence about bash in a place of ``tool_policy.COMMANDS_KINDS`` ends
-    with ``CHAIN_TOOLS_COMMANDS_CLAUSE``."""
+    with ``CHAIN_TOOLS_COMMANDS_CLAUSE``. With ``owner_sends`` (the owner's switch) a chain is offered the two send
+    tools."""
     ctx = context_for(place)
     if place.is_subtask and tool in _SUBTASK_EXCLUDED_TOOLS:
         return "Work started in the background may not start more work this way."
@@ -89,7 +96,7 @@ def why_not_offered(
     ):
         return "Triage may not start work or resolve decisions."
     if place.authority == AUTHORITY_INTERNAL and not tool_policy.internal_only_allowed(
-        tool, ctx=ctx, lineage_shell=lineage_shell
+        tool, ctx=ctx, lineage_shell=lineage_shell, owner_sends=owner_sends
     ):
         if goal_commands and tool == tool_policy.COMMANDS_TOOL and place.kind in tool_policy.COMMANDS_KINDS:
             return CHAIN_TOOLS_WORDS + CHAIN_TOOLS_COMMANDS_CLAUSE

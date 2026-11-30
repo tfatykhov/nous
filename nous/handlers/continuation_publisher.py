@@ -73,11 +73,12 @@ def proposal_keyboard(proposal_id: UUID) -> dict[str, Any]:
     }
 
 
-def render_proposal_html(proposal: Any, note: str | None) -> str:
+def render_proposal_html(proposal: Any, note: str | None, line: str | None = None) -> str:
     """The Telegram text of a PROPOSAL, in HTML. Outside ``<pre>``: fixed words, the proposal's 8-hex short id, the
     tool name (a registered name, escaped anyway) and the expiry time. Inside, escaped: the rationale
     (``render_text``), the call exactly as ``continuation.render_arguments`` renders it, and the arrival's note
-    (``proposal_note``: one line, at most ``PROPOSAL_NOTE_MAX_CHARS`` UTF-16 units). Nothing else is cut: the
+    (``proposal_note``: one line, at most ``PROPOSAL_NOTE_MAX_CHARS`` UTF-16 units). ``line`` is the line code adds
+    (``continuation.proposal_line``). Nothing else is cut: the
     stage-time caps, which count UTF-16 units of what is shown as Telegram does, make the longest message fit one
     Telegram message whole."""
     context = continuation.proposal_note(note)
@@ -89,6 +90,8 @@ def render_proposal_html(proposal: Any, note: str | None) -> str:
         "<b>Call, exactly as it will run</b>",
         _pre(continuation.render_arguments(proposal.arguments)),
     ]
+    if line:
+        lines.append(_esc(line))
     if context:
         lines += ["<b>Nous says</b>", _pre(context)]
     if proposal.deadline is not None:
@@ -262,6 +265,7 @@ class OwnerPublisher:
                     rationale=proposal.rationale,
                     arguments=proposal.arguments,
                     note=note,
+                    line=continuation.proposal_line(proposal.tool, settings),
                     trace_id=await self._trace_of(session, proposal.arrival_id),
                     now=now,
                 )
@@ -326,7 +330,7 @@ class OwnerPublisher:
                 return None
             return {
                 "chat_id": chat_id,
-                "text": render_proposal_html(proposal, note),
+                "text": render_proposal_html(proposal, note, continuation.proposal_line(proposal.tool, self._settings)),
                 "parse_mode": "HTML",
                 "reply_markup": proposal_keyboard(proposal.id),
             }

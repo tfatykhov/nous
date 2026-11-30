@@ -676,6 +676,16 @@ WRITERS = {
         lambda store: not tool_guard.current().denies("scheduled", "s", "web_search"),
         {},
     ),
+    "set_entry": (
+        lambda store: store.set_entry("owner_addresses", ["dana@example.com"], "owner", confirm=True),
+        lambda store: store._settings.owner_addresses == ("dana@example.com",),
+        {"owner_addresses": ["dana@example.com"]},
+    ),
+    "clear_entry": (
+        lambda store: store.clear_entry("owner_addresses", "owner"),
+        lambda store: store._settings.owner_addresses == (),
+        {},
+    ),
 }
 
 
@@ -684,6 +694,8 @@ async def _saved_before(store: AutonomyStore, writer: str) -> None:
         assert await store.set_limit("max_turns", 66, "owner") is True
     if writer == "clear_tool":
         assert await store.set_tool("web_search", "denied", "owner") is True
+    if writer == "clear_entry":
+        assert await store.set_entry("owner_addresses", ["dana@example.com"], "owner", confirm=True) is True
 
 
 async def _tool_rows(db, agent_id: str) -> dict:

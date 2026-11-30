@@ -872,4 +872,8 @@ _SEND_EMAIL_SCHEMA = {
 def register_email_tools(dispatcher, settings: Settings) -> None:
     """Register the guarded send_email tool with the dispatcher."""
     handler = create_send_email_tool(settings)
-    dispatcher.register("send_email", handler, _SEND_EMAIL_SCHEMA)
+
+    def attachments_problem(args: dict[str, Any]) -> str | None:
+        return _validate_attachments(settings, _normalize_paths(args.get("attachments")))
+
+    dispatcher.register("send_email", handler, _SEND_EMAIL_SCHEMA, dry_check=attachments_problem)

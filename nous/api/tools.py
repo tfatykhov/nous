@@ -366,6 +366,23 @@ def _required_handler_params(handler: Callable[..., Any]) -> set[str] | None:
     return None if accepts_var_kw else named
 
 
+def _handler_params(handler: Callable[..., Any]) -> set[str] | None:
+    """The argument names a model may send the handler (none that starts with an underscore); None when it takes any
+    (``**kwargs``) or its signature cannot be read."""
+    try:
+        params = inspect.signature(handler).parameters.values()
+    except (TypeError, ValueError):
+        return None
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params):
+        return None
+    return {
+        p.name
+        for p in params
+        if p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+        and not p.name.startswith("_")
+    }
+
+
 def _origin_args(ctx: ExecutionContext) -> dict[str, Any]:
     """F099 section 4.2: the spawning turn's origin, as a spawn tool's hidden arguments."""
     # F099 2d (C12): approving one call does not widen what that call starts. A root intention's own authority is
@@ -442,6 +459,8 @@ class ToolDispatcher:
         # where the call came from. Opt-in per registration, set only while
         # NOUS_INTENTIONS_ENABLED is on: with it off no handler sees a new argument.
         self._origin_aware: set[str] = set()
+        # Per tool, what would stop a proposed call from running, read without running it (``validate_call``).
+        self._dry_checks: dict[str, Callable[[dict[str, Any]], str | None]] = {}
         # Old tool names: an alias the runner rewrites to its target before any check, or a retired name
         # that answers with its message. Never offered, never registered (see nous/tool_names.py).
         self._aliases: dict[str, ToolAlias] = {}
@@ -471,16 +490,27 @@ class ToolDispatcher:
         return self._aliases.get(name)
 
     def register(
-        self, name: str, handler: Callable[..., Any], schema: dict[str, Any], *, origin_aware: bool = False
+        self,
+        name: str,
+        handler: Callable[..., Any],
+        schema: dict[str, Any],
+        *,
+        origin_aware: bool = False,
+        dry_check: Callable[[dict[str, Any]], str | None] | None = None,
     ) -> None:
         """Register a tool handler with its JSON schema.
 
         ``origin_aware`` (F099 section 4.2): dispatch passes the handler the
         spawning turn's origin (``_origin_kind`` and the rest, see
-        ``_origin_args``), for its intention row.
+        ``_origin_args``), for its intention row. ``dry_check`` returns why a proposed call with these arguments
+        could not run, or None (``validate_call`` with ``proven``).
         """
         self._handlers[name] = handler
         self._schemas[name] = schema
+        if dry_check is not None:
+            self._dry_checks[name] = dry_check
+        else:
+            self._dry_checks.pop(name, None)
         if origin_aware:
             self._origin_aware.add(name)
         else:
@@ -497,6 +527,7 @@ class ToolDispatcher:
             return False
         del self._handlers[name]
         self._schemas.pop(name, None)
+        self._dry_checks.pop(name, None)
         self._origin_aware.discard(name)
         self._tool_schema_cache.clear()  # F036: the cached arrays still list it
         return True
@@ -534,12 +565,15 @@ class ToolDispatcher:
             return args
         return self._repair(name, args)[0]
 
-    def validate_call(self, name: str, args: Any) -> list[str]:
+    def validate_call(self, name: str, args: Any, *, proven: bool = False) -> list[str]:
         """What is wrong with a call a model PROPOSES (F099 2d), judged against the tool's schema and its
         handler's required parameters without running it; empty when it is well-formed. Stricter than
         ``dispatch`` on one point: an argument named with a leading underscore is the dispatcher's own and
         ``dispatch`` drops it silently, so the owner would approve a call that runs differently from the one
-        shown. It is refused here instead."""
+        shown. It is refused here instead. With ``proven`` (the owner's switch, ``config.owner_sends_on``) a call
+        that could not run is refused too: an argument that is neither in the schema nor a parameter of the handler
+        (``reason`` aside, which ``dispatch`` takes out of every call, and a ``**kwargs`` handler, which takes any
+        name), and, for an otherwise well-formed call, what the tool's own dry check says."""
         if not isinstance(args, dict):
             return ["arguments must be a JSON object"]
         alias = self._aliases.get(name)
@@ -568,6 +602,18 @@ class ToolDispatcher:
             if key not in args and key not in schema_required and not key.startswith("_")
         ]
         problems += _schema_type_errors(args, schema)
+        if proven:
+            accepted = _handler_params(self._handlers[name])
+            if accepted is not None:
+                known = set(schema.get("properties") or {}) | accepted
+                problems += [
+                    f"unknown argument '{key}' ({name} takes {', '.join(sorted(known))})"
+                    for key in args
+                    if key not in known and key != "reason" and not str(key).startswith("_")
+                ]
+            dry_check = self._dry_checks.get(name)
+            if not problems and dry_check is not None and (problem := dry_check(args)) is not None:
+                problems.append(problem)
         return problems
 
     async def dispatch(
@@ -4640,6 +4686,27 @@ _SCHEDULE_TASK_SCHEMA: dict[str, Any] = {
     "required": ["task"],
 }
 
+
+def schedule_problem(args: dict[str, Any]) -> str | None:
+    """Why schedule_task would refuse these arguments' time, read with its own rule and parsers; None when it would
+    not."""
+    from nous.handlers.time_parser import parse_every, parse_when
+
+    when, every = args.get("when"), args.get("every")
+    if bool(when) == bool(every):
+        return "Exactly one of 'when' or 'every' must be provided."
+    try:
+        if when:
+            parse_when(when)
+        else:
+            parse_every(every)
+    except ValueError as exc:
+        return f"Schedule error: {exc}"
+    except Exception as exc:  # the handler would fail on it too
+        return f"Schedule error: {type(exc).__name__}"
+    return None
+
+
 _LIST_TASKS_SCHEMA: dict[str, Any] = {
     "type": "object",
     "description": (
@@ -4812,7 +4879,11 @@ def register_subtask_tools(
         "spawn_task", closures["spawn_task"], _with_intent_params(spawn_task_schema, on), origin_aware=on
     )
     dispatcher.register(
-        "schedule_task", closures["schedule_task"], _with_intent_params(_SCHEDULE_TASK_SCHEMA, on), origin_aware=on
+        "schedule_task",
+        closures["schedule_task"],
+        _with_intent_params(_SCHEDULE_TASK_SCHEMA, on),
+        origin_aware=on,
+        dry_check=schedule_problem,
     )
     dispatcher.register("list_tasks", closures["list_tasks"], _LIST_TASKS_SCHEMA)
     dispatcher.register("cancel_task", closures["cancel_task"], _CANCEL_TASK_SCHEMA)

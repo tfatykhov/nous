@@ -1,0 +1,425 @@
+"""Owner-only sends, the store and its routes (real Postgres): the two entries are checked, confirmed when a change
+loosens a protection, written with their record and applied at once; a bad stored value, a store that is off or not
+loaded, and a cleared entry all read as off and empty. And the server's row is the dashboard's type, field by field."""
+
+from __future__ import annotations
+
+import asyncio
+import re
+from pathlib import Path
+
+import pytest
+from sqlalchemy import update
+from test_autonomy_routes import (
+    OWNER,
+    PROXY,
+    _app,
+    _NoDatabase,
+    _send,
+    agent_id,  # noqa: F401
+    rig,  # noqa: F401
+)
+from test_autonomy_routes import _settings as route_settings
+from test_autonomy_store import (
+    _insert,
+    _log,
+    _RaisesAtCommit,
+    _rows,
+    _settings,
+    cleanup,  # noqa: F401
+)
+
+from nous.autonomy import store as store_module
+from nous.autonomy.registry import ENTRIES, LIMITS, MAX_ADDRESSES, entry_by_key
+from nous.autonomy.store import NOT_LOADED_WRITE, AutonomyRefused, AutonomyStore, NeedsConfirm
+from nous.config import owner_sends_on
+from nous.storage.models import AutonomySetting
+
+ROOT = Path(__file__).resolve().parents[1]
+MODE, ADDRESSES = "owner_sends_mode", "owner_addresses"
+DANA, WORK = "dana@example.com", "dana.work@example.org"
+SWITCH_SENTENCE = (
+    "Background work may then send files to your chat and mail to your own addresses without asking you first."
+)
+pg = pytest.mark.postgres_only
+
+
+# ---- the registry (no database) ----------------------------------------------------------------------------------
+
+
+def test_the_two_entries_and_their_safe_defaults():
+    assert [(entry.key, entry.kind, entry.default) for entry in ENTRIES] == [
+        (MODE, "switch", "off"),
+        (ADDRESSES, "list", ()),
+    ]
+    assert entry_by_key(MODE).label == "Send files and mail to me without asking"
+    assert entry_by_key(ADDRESSES).label == "My addresses"
+    assert not {entry.key for entry in ENTRIES} & {limit.key for limit in LIMITS}
+    for entry in ENTRIES:
+        assert entry.check(entry.default) is None
+        assert entry.loosens("on", entry.default) is None and entry.loosens([DANA], entry.default) is None
+
+
+@pytest.mark.parametrize("value", ["ON", "true", True, 1, None, [], {}, ""])
+def test_the_switch_takes_two_words_only(value):
+    assert entry_by_key(MODE).check(value) is not None
+
+
+@pytest.mark.parametrize("value", [[], [DANA], [DANA, WORK], [f"a{n}@example.com" for n in range(MAX_ADDRESSES)]])
+def test_a_list_of_addresses_is_accepted(value):
+    assert entry_by_key(ADDRESSES).check(value) is None
+
+
+@pytest.mark.parametrize(
+    ("value", "words"),
+    [
+        (DANA, "must be a list"),
+        ({DANA: 1}, "must be a list"),
+        (None, "must be a list"),
+        ([7], "must be a list"),
+        ([f"a{n}@example.com" for n in range(MAX_ADDRESSES + 1)], "at most 10"),
+        ([DANA, DANA], "already in the list"),
+        ([""], "one email address"),
+        (["dana"], "one email address"),
+        (["dana@localhost"], "one email address"),
+        (["@example.com"], "one email address"),
+        (["dana@example.com, kim@example.com"], "one email address"),
+        (["dana@example.com;kim@example.com"], "one email address"),
+        (["Dana <dana@example.com>"], "one email address"),
+        (["Dana@example.com"], "one email address"),
+        ([" dana@example.com"], "one email address"),
+        (["dana@example.com\n"], "one email address"),
+        (["*@example.com."], "one email address"),
+        (["dana@exämple.com"], "one email address"),
+        (["d" * 250 + "@example.com"], "one email address"),
+    ],
+)
+def test_anything_else_is_refused_and_the_sentence_never_repeats_it(value, words):
+    problem = entry_by_key(ADDRESSES).check(value)
+    assert words in problem and DANA not in problem
+
+
+def test_what_loosens_is_turning_on_and_adding_never_the_reverse():
+    mode, addresses = entry_by_key(MODE), entry_by_key(ADDRESSES)
+    assert mode.loosens("off", "on") == SWITCH_SENTENCE
+    assert mode.loosens("on", "off") is mode.loosens("on", "on") is mode.loosens("off", "off") is None
+    sentence = addresses.loosens((DANA,), [DANA, WORK])
+    assert WORK in sentence and DANA not in sentence
+    assert addresses.loosens((DANA, WORK), [DANA]) is None
+    assert addresses.loosens((DANA, WORK), [WORK, DANA]) is None
+    assert WORK in addresses.loosens((DANA,), [WORK])  # swapped: one added
+
+
+def test_every_reader_of_an_entry_reads_it_from_settings_when_it_uses_it():
+    """No module keeps an entry's value from start: every read is inside a function and none is kept on ``self``."""
+    for entry in ENTRIES:
+        word = re.compile(rf"\b{entry.key}\b")
+        for path in (ROOT / "nous").rglob("*.py"):
+            if path.parent.name == "autonomy" or (path.name == "config.py" and path.parent.name == "nous"):
+                continue
+            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                if not word.search(line) or line.lstrip().startswith("#"):
+                    continue
+                where = f"{path.relative_to(ROOT)}:{number}"
+                assert line.startswith(" "), where
+                assert not re.match(rf"\s*self\._\w+\s*[:=].*\b{entry.key}\b", line), where
+
+
+def test_only_the_store_sets_the_two_settings():
+    setters = [
+        f"{path.relative_to(ROOT).as_posix()}"
+        for path in (ROOT / "nous").rglob("*.py")
+        if re.search(r"_owner_(?:sends_mode|addresses)\b\s*=(?!=)|[\"']_owner_(?:sends|addr)", path.read_text("utf-8"))
+    ]
+    assert setters == []  # the store sets them by an entry's key
+    assert 'setattr(self._settings, f"_{entry.key}"' in (ROOT / "nous/autonomy/store.py").read_text(encoding="utf-8")
+
+
+# ---- the store -----------------------------------------------------------------------------------------------------
+
+
+async def _store(db, agent_id, **over):  # noqa: F811
+    settings = _settings(agent_id, **over)
+    store = AutonomyStore(db, settings)
+    await store.load()
+    return store, settings
+
+
+@pg
+async def test_a_confirmed_change_is_written_recorded_and_applied(db, agent_id, cleanup):  # noqa: F811
+    store, settings = await _store(db, agent_id)
+    assert (settings.owner_sends_mode, settings.owner_addresses) == ("off", ())
+    for key, value, words in ((MODE, "on", SWITCH_SENTENCE), (ADDRESSES, [DANA], DANA)):
+        with pytest.raises(NeedsConfirm, match=re.escape(words)) as refused:
+            await store.set_entry(key, value, "owner")
+        assert refused.value.status == 409
+    assert await _rows(db, agent_id) == {} and await _log(db, agent_id) == []
+    assert not owner_sends_on(settings) and settings.owner_addresses == ()
+    assert await store.set_entry(MODE, "on", "owner", confirm=True) is True
+    assert await store.set_entry(ADDRESSES, [DANA], "proxy", confirm=True) is True
+    assert owner_sends_on(settings) and settings.owner_addresses == (DANA,)
+    assert await _rows(db, agent_id) == {MODE: "on", ADDRESSES: [DANA]}
+    assert await _log(db, agent_id) == [(MODE, None, "on", "owner"), (ADDRESSES, None, [DANA], "proxy")]
+    # The same value again writes nothing and needs no confirmation.
+    assert await store.set_entry(MODE, "on", "owner") is False
+    assert await store.set_entry(ADDRESSES, [DANA], "owner") is False
+    # Adding needs it again; taking away and turning off do not.
+    with pytest.raises(NeedsConfirm):
+        await store.set_entry(ADDRESSES, [DANA, WORK], "owner")
+    assert await store.set_entry(ADDRESSES, [DANA, WORK], "owner", confirm=True) is True
+    assert await store.set_entry(ADDRESSES, [WORK], "owner") is True
+    assert await store.set_entry(MODE, "off", "owner") is True
+    assert not owner_sends_on(settings) and settings.owner_addresses == (WORK,)
+    assert (await _log(db, agent_id))[-1] == (MODE, "on", "off", "owner")
+
+
+@pg
+async def test_a_second_store_reads_what_was_saved_and_another_agent_does_not(db, agent_id, cleanup):  # noqa: F811
+    store, _ = await _store(db, agent_id)
+    await store.set_entry(MODE, "on", "owner", confirm=True)
+    await store.set_entry(ADDRESSES, [DANA, WORK], "owner", confirm=True)
+    _, again = await _store(db, agent_id)
+    assert owner_sends_on(again) and again.owner_addresses == (DANA, WORK)
+    _, other = await _store(db, f"{agent_id}-other")
+    assert not owner_sends_on(other) and other.owner_addresses == ()
+
+
+@pg
+async def test_clearing_returns_the_default_with_a_record(db, agent_id, cleanup):  # noqa: F811
+    store, settings = await _store(db, agent_id)
+    await store.set_entry(MODE, "on", "owner", confirm=True)
+    await store.set_entry(ADDRESSES, [DANA], "owner", confirm=True)
+    assert await store.clear_entry(MODE, "proxy") is True and not owner_sends_on(settings)
+    assert await store.clear_entry(ADDRESSES, "proxy") is True and settings.owner_addresses == ()
+    assert await store.clear_entry(MODE, "proxy") is False
+    assert (await _log(db, agent_id))[2:] == [(MODE, "on", None, "proxy"), (ADDRESSES, [DANA], None, "proxy")]
+    assert await _rows(db, agent_id) == {}
+
+
+@pg
+async def test_a_bad_value_an_unknown_key_and_a_bad_stored_row(db, agent_id, cleanup, caplog):  # noqa: F811
+    store, settings = await _store(db, agent_id)
+    for key, value, status in ((MODE, "yes", 400), (ADDRESSES, ["dana"], 400), ("max_turns", 20, 404), ("no", 1, 404)):
+        with pytest.raises(AutonomyRefused) as refused:
+            await store.set_entry(key, value, "owner", confirm=True)
+        assert refused.value.status == status, key
+    for key in ("max_turns", "no"):
+        with pytest.raises(AutonomyRefused):
+            await store.clear_entry(key, "owner")
+    with pytest.raises(AutonomyRefused):
+        await store.set_limit(MODE, 5, "owner")  # nor is an entry a limit
+    assert await _log(db, agent_id) == []
+    await _insert(db, agent_id, MODE, "ON")
+    await _insert(db, agent_id, ADDRESSES, [DANA, "not an address"])
+    caplog.clear()
+    store, settings = await _store(db, agent_id)
+    assert not owner_sends_on(settings) and settings.owner_addresses == () and store.entries == {}
+    lines = [r.getMessage() for r in caplog.records if r.name == store_module.__name__]
+    assert len(lines) == 2 and all(DANA not in line for line in lines)
+    # Saving over the bad row is judged against the default that applies, and then holds.
+    with pytest.raises(NeedsConfirm):
+        await store.set_entry(MODE, "on", "owner")
+    assert await store.set_entry(MODE, "on", "owner", confirm=True) is True and owner_sends_on(settings)
+
+
+@pg
+async def test_with_the_settings_store_off_the_saved_values_do_nothing(db, agent_id, cleanup):  # noqa: F811
+    store, _ = await _store(db, agent_id)
+    await store.set_entry(MODE, "on", "owner", confirm=True)
+    await store.set_entry(ADDRESSES, [DANA], "owner", confirm=True)
+    _, off = await _store(db, agent_id, autonomy_settings_enabled=False, tool_guard_enabled=False)
+    assert not owner_sends_on(off) and off.owner_addresses == ()
+    _, unguarded = await _store(db, agent_id, tool_guard_enabled=False)
+    assert owner_sends_on(unguarded)
+
+
+async def test_while_the_saved_settings_cannot_be_read_the_entries_are_their_defaults():
+    class Down:
+        def session(self):
+            raise ConnectionError("down")
+
+    settings = _settings("entries-down")
+    settings._owner_sends_mode, settings._owner_addresses = "on", (DANA,)
+    store = AutonomyStore(Down(), settings)
+    await store.load()
+    try:
+        assert store.loaded is False
+        assert not owner_sends_on(settings) and settings.owner_addresses == ()
+        for call in (store.set_entry(MODE, "on", "owner", confirm=True), store.clear_entry(MODE, "owner")):
+            with pytest.raises(AutonomyRefused, match=NOT_LOADED_WRITE) as refused:
+                await call
+            assert refused.value.status == 503
+    finally:
+        await store.close()
+
+
+@pg
+async def test_a_lost_commit_that_cannot_be_read_back_turns_the_entries_off(
+    db,
+    agent_id,  # noqa: F811
+    cleanup,  # noqa: F811
+    monkeypatch,
+):
+    monkeypatch.setattr(store_module, "RETRY_FIRST_SECONDS", 3600.0)
+    store, settings = await _store(db, agent_id)
+    await store.set_entry(MODE, "on", "owner", confirm=True)
+    store._db = _RaisesAtCommit(db, landed=True, reads=False)
+    try:
+        with pytest.raises(ConnectionError):
+            await store.set_entry(ADDRESSES, [DANA], "owner", confirm=True)
+        assert store.loaded is False and not owner_sends_on(settings) and settings.owner_addresses == ()
+    finally:
+        await store.close()
+
+
+@pg
+async def test_two_changes_at_once_are_each_judged_against_what_applies(db, agent_id, cleanup):  # noqa: F811
+    store, settings = await _store(db, agent_id)
+    await store.set_entry(ADDRESSES, [DANA], "owner", confirm=True)
+    results = await asyncio.gather(
+        store.set_entry(ADDRESSES, [], "owner"),
+        store.set_entry(ADDRESSES, [DANA], "owner"),
+        return_exceptions=True,
+    )
+    assert results[0] is True and isinstance(results[1], NeedsConfirm)
+    assert settings.owner_addresses == ()
+
+
+@pg
+async def test_the_screens_lists_keep_an_entrys_change_with_the_tools(db, agent_id, cleanup):  # noqa: F811
+    store, _ = await _store(db, agent_id)
+    await store.set_limit("max_turns", 20, "owner")
+    await store.set_entry(MODE, "on", "owner", confirm=True)
+    await store.set_tool("web_search", "denied", "owner")
+    assert [c.key for c in await store.changes(kind="limits")] == ["max_turns"]
+    assert [c.key for c in await store.changes(kind="tools")] == ["tool_guard:background:web_search", MODE]
+    assert len(await store.changes()) == 3
+
+
+# ---- the routes ----------------------------------------------------------------------------------------------------
+
+
+async def test_with_the_settings_off_the_routes_say_so():
+    settings = route_settings("off", autonomy_settings_enabled=False, tool_guard_enabled=False)
+    app = _app(_NoDatabase(), settings, None)
+    read = await _send(app, "GET", "/autonomy/entries", headers=OWNER)
+    assert (read.status_code, read.json()) == (200, {"enabled": False})
+    for method, body in (("PUT", {"value": "on", "confirm": True}), ("DELETE", None)):
+        answer = await _send(app, method, f"/autonomy/entries/{MODE}", headers=OWNER, json=body)
+        assert answer.status_code == 503 and answer.json()["enabled"] is False
+
+
+async def test_every_route_needs_the_owners_proof():
+    app = _app(_NoDatabase(), route_settings("guarded"), None)
+    for method, path in (
+        ("GET", "/autonomy/entries"),
+        ("PUT", f"/autonomy/entries/{MODE}"),
+        ("DELETE", f"/autonomy/entries/{MODE}"),
+    ):
+        answer = await _send(app, method, path, json={"value": "on", "confirm": True} if method == "PUT" else None)
+        assert answer.status_code == 403, path
+
+
+@pg
+async def test_the_routes_ask_for_the_confirmation_and_then_change(rig, db, agent_id):  # noqa: F811
+    r = await rig()
+    path = f"/autonomy/entries/{MODE}"
+    asked = await _send(r.app, "PUT", path, headers=PROXY, json={"value": "on"})
+    assert (asked.status_code, asked.json()) == (409, {"error": SWITCH_SENTENCE, "needs_confirm": True})
+    for confirm in (False, "true", 1):
+        answer = await _send(r.app, "PUT", path, headers=PROXY, json={"value": "on", "confirm": confirm})
+        assert answer.status_code in (400, 409) and not owner_sends_on(r.settings), confirm
+    done = await _send(r.app, "PUT", path, headers=PROXY, json={"value": "on", "confirm": True})
+    body = done.json()
+    assert done.status_code == 200 and body["changed"] is True and body["entry"]["value"] == "on"
+    assert body["entry"]["source"] == "owner" and body["entry"]["last_change"]["actor"] == "proxy"
+    assert body["entry"]["last_change"]["label"] == "Send files and mail to me without asking"
+    assert owner_sends_on(r.settings)
+    added = await _send(
+        r.app, "PUT", f"/autonomy/entries/{ADDRESSES}", headers=OWNER, json={"value": [DANA], "confirm": True}
+    )
+    assert added.json()["entry"]["value"] == [DANA] and r.settings.owner_addresses == (DANA,)
+    listed = (await _send(r.app, "GET", "/autonomy/entries", headers=OWNER)).json()
+    assert listed["enabled"] is listed["loaded"] is True
+    assert [(row["key"], row["value"]) for row in listed["entries"]] == [(MODE, "on"), (ADDRESSES, [DANA])]
+    back = await _send(r.app, "DELETE", path, headers=OWNER)
+    assert back.json()["changed"] is True and back.json()["entry"]["value"] == "off"
+    assert back.json()["entry"]["source"] == "default" and not owner_sends_on(r.settings)
+    log = (await _send(r.app, "GET", "/autonomy/log?kind=tools", headers=OWNER)).json()["changes"]
+    assert [(c["label"], c["tool"], c["new"]) for c in log] == [
+        ("Send files and mail to me without asking", None, None),
+        ("My addresses", None, [DANA]),
+        ("Send files and mail to me without asking", None, "on"),
+    ]
+
+
+@pg
+@pytest.mark.parametrize(
+    ("method", "path", "body", "status"),
+    [
+        ("PUT", MODE, {"value": "yes", "confirm": True}, 400),
+        ("PUT", MODE, {"value": "on", "confirm": True, "actor": "agent"}, 400),
+        ("PUT", MODE, {"confirm": True}, 400),
+        ("PUT", ADDRESSES, {"value": DANA, "confirm": True}, 400),
+        ("PUT", "max_turns", {"value": 20}, 404),
+        ("DELETE", "max_turns", None, 404),
+        ("DELETE", MODE, {"value": "on"}, 400),
+    ],
+)
+async def test_a_refused_request_changes_nothing(rig, db, agent_id, method, path, body, status):  # noqa: F811
+    r = await rig()
+    answer = await _send(r.app, method, f"/autonomy/entries/{path}", headers=OWNER, json=body)
+    assert answer.status_code == status and isinstance(answer.json()["error"], str)
+    assert "needs_confirm" not in answer.json()
+    assert not owner_sends_on(r.settings) and await _log(db, agent_id) == []
+
+
+@pg
+async def test_a_tools_row_says_the_sends_are_offered_to_a_chain_only_with_the_switch(rig):  # noqa: F811
+    r = await rig()
+
+    async def places():
+        body = (await _send(r.app, "GET", "/autonomy/tools", headers=OWNER)).json()
+        row = next(row for row in body["tools"] if row["name"] == "send_email")
+        return {item["place"] for item in row["not_offered"]}
+
+    assert {"chain_decisions", "chain_work"} <= await places()
+    await r.store.set_entry(MODE, "on", "owner", confirm=True)
+    assert not {"chain_decisions", "chain_work"} & await places()
+
+
+@pg
+async def test_an_unread_store_sends_its_sentence_and_no_row(rig, db, agent_id):  # noqa: F811
+    r = await rig()
+    async with db.session() as session:
+        await session.execute(update(AutonomySetting).where(AutonomySetting.agent_id == agent_id).values(value=1))
+    r.store.loaded = False
+    body = (await _send(r.app, "GET", "/autonomy/entries", headers=OWNER)).json()
+    assert body["loaded"] is False and body["message"] and "entries" not in body
+
+
+# ---- one shape on both sides ---------------------------------------------------------------------------------------
+
+
+@pg
+async def test_an_entry_row_has_exactly_the_fields_the_screen_reads(rig):  # noqa: F811
+    """The server's row and the dashboard's ``EntryRow`` name the same fields, and so do the two answers and the
+    refusal that asks for a confirmation."""
+    source = (ROOT / "dashboard-app/src/lib/autonomy_settings.ts").read_text(encoding="utf-8")
+
+    def fields(name: str) -> set[str]:
+        body = re.search(rf"export interface {name} \{{(.*?)\n?\}}", source, re.S).group(1)
+        body = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
+        return set(re.findall(r"(?:^|[;\n]|\s)\s*(\w+)\??:", body))
+
+    r = await rig()
+    listed = (await _send(r.app, "GET", "/autonomy/entries", headers=OWNER)).json()
+    for row in listed["entries"]:
+        assert set(row) == fields("EntryRow")
+    assert set(listed) | {"message"} == fields("EntriesAnswer")
+    kinds = re.search(r"export type EntryKind = ([^;]*);", source).group(1)
+    assert set(re.findall(r"'(\w+)'", kinds)) == {entry.kind for entry in ENTRIES}
+    done = await _send(r.app, "PUT", f"/autonomy/entries/{MODE}", headers=OWNER, json={"value": "on", "confirm": True})
+    assert set(done.json()) == fields("EntryChanged")
+    asked = await _send(r.app, "PUT", f"/autonomy/entries/{ADDRESSES}", headers=OWNER, json={"value": [DANA]})
+    assert set(asked.json()) == fields("ConfirmAsked")

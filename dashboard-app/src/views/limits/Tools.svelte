@@ -2,6 +2,7 @@
   import { tick } from 'svelte';
   import { Button } from '../../lib/ui/button';
   import FilterBar from '../../lib/ui/FilterBar.svelte';
+  import OwnerSends from './OwnerSends.svelte';
   import { makePollStore } from '../../lib/stores/registry';
   import { usePoll } from '../../lib/poll';
   import {
@@ -10,24 +11,32 @@
     READING_TEXT, REFRESH_LABEL, RETRY_LABEL, SETTING_WORDS, TOOLS_DEFAULT_TEXT, TOOLS_SUBTITLE, TOOL_FILTERS,
     UNSUPPORTED_TEXT,
     callsText, changeLine, classesText, denyTool, heldText, lockedHeldText, notHeldText, notOfferedLines, problemText,
-    readGate, readLog,
+    readEntries, readGate, readLog,
     readStateText, readTools, resetTool, toolChangeText, toolShown,
-    type LogAnswer, type ToolFilter, type ToolRow, type ToolSetting, type ToolsAnswer,
+    type EntriesAnswer, type LogAnswer, type ToolFilter, type ToolRow, type ToolSetting, type ToolsAnswer,
   } from '../../lib/autonomy_settings';
 
   // F115: the tools background work may use (GET /autonomy/tools), grouped as the server groups them, each Allowed or
   // Not allowed, and the last 20 changes of them (GET /autonomy/log?kind=tools). Not allowed sends PUT
   // {"setting": "denied"}; Allowed returns the tool to the default (DELETE), which is Allowed. A tool the host locked
   // cannot be changed here. Read when the tab opens, on Refresh or Retry and after every change. While the saved
-  // settings could not be read the tab shows the server's sentence and no tool. Names, summaries and reasons the server
+  // settings could not be read the tab shows the server's sentence and no tool. Sending to the owner without asking
+  // (GET /autonomy/entries) stands first, read with the tools; a failed read of it alone says so in its place. Names, summaries and reasons the server
   // sends are text nodes.
 
-  type Page = { tools: ToolsAnswer; log: LogAnswer | null };
+  type Page = { tools: ToolsAnswer; log: LogAnswer | null; entries: EntriesAnswer | null; entriesError: unknown };
   const store = usePoll(
     makePollStore<Page>(async (signal) => {
       const tools = await readTools(signal);
       const log = tools.enabled && tools.loaded !== false ? await readLog('tools', signal) : null;
-      return { tools, log };
+      let entries: EntriesAnswer | null = null;
+      let entriesError: unknown = null;
+      try {
+        entries = await readEntries(signal);
+      } catch (err) {
+        entriesError = err;
+      }
+      return { tools, log, entries, entriesError };
     }, 0),
   );
 
@@ -92,6 +101,10 @@
     <Button variant="outline" size="lg" class="px-4 max-md:min-h-11" onclick={() => void store.refresh()} disabled={$store.loading}>{$store.loading ? READING_TEXT : $store.error ? RETRY_LABEL : REFRESH_LABEL}</Button>
   </div>
 </header>
+
+{#if gate === null && answer}
+  <OwnerSends answer={$store.data?.entries ?? null} error={$store.data?.entriesError ?? null} refresh={() => store.refresh()} />
+{/if}
 
 {#if gate === 'forbidden'}
   <p class="notice" role="status">{FORBIDDEN_TEXT}</p>

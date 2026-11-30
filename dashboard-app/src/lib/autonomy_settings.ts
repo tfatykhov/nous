@@ -12,8 +12,9 @@ import { timed } from './goals';
 /** Where a limit's value comes from: the owner, the host's environment, or the host's value lowered to its ceiling. */
 export type Source = 'owner' | 'host' | 'clamped';
 
-/** One change of a limit or of a tool's setting. `old` and `new` null: the host's value (a limit) or the default (a
- * tool). `tool` is set for a tool's setting, `label` for a limit's. `actor` is the proof the server accepted. */
+/** One change of a limit, of an entry or of a tool's setting. `old` and `new` null: the host's value (a limit) or the
+ * default (an entry, a tool). `tool` is set for a tool's setting, `label` for the others. `actor` is the proof the server
+ * accepted. */
 export interface Change {
   key: string;
   label: string | null;
@@ -94,6 +95,31 @@ export interface ToolsAnswer {
   tools?: ToolRow[];
 }
 
+export type EntryKind = 'switch' | 'list';
+/** A setting that is a switch or a list, in the server's words. */
+export interface EntryRow {
+  key: string;
+  label: string;
+  description: string;
+  kind: EntryKind;
+  /** The words a switch can hold; none for a list. */
+  values: string[];
+  value: string | string[];
+  default: string | string[];
+  source: 'default' | 'owner';
+  applies: string;
+  last_change: Change | null;
+}
+export interface EntriesAnswer {
+  enabled: boolean;
+  loaded?: boolean;
+  message?: string;
+  entries?: EntryRow[];
+}
+export interface EntryChanged { enabled: true; changed: boolean; entry: EntryRow }
+/** The refusal of a change that loosens a protection: the sentence to confirm before it is sent again. */
+export interface ConfirmAsked { error: string; needs_confirm: true }
+
 export interface LimitChanged { enabled: true; changed: boolean; limit: LimitRow }
 export interface ToolChanged { enabled: true; changed: boolean; tool: ToolRow }
 
@@ -104,7 +130,9 @@ const BASE = '/autonomy';
 export const limitPath = (key: string) => `${BASE}/limits/${encodeURIComponent(key)}`;
 /** A tool's route. */
 export const toolPath = (tool: string) => `${BASE}/tools/${encodeURIComponent(tool)}`;
-/** Which changes a log read lists: the limits' or the tools'. */
+/** An entry's route. */
+export const entryPath = (key: string) => `${BASE}/entries/${encodeURIComponent(key)}`;
+/** Which changes a log read lists: the limits' or the tools' (the entries' with them). */
 export type LogKind = 'limits' | 'tools';
 export const logPath = (kind: LogKind) => `${BASE}/log?kind=${kind}`;
 
@@ -120,6 +148,11 @@ export const saveLimit = (key: string, value: number | string) =>
 /** Back to the server's value. */
 export const resetLimit = (key: string) =>
   timed((signal) => apiRequest<LimitChanged>(limitPath(key), 'DELETE', undefined, signal));
+export const readEntries = (signal?: AbortSignal) =>
+  timed((sig) => apiRequest<EntriesAnswer>(`${BASE}/entries`, 'GET', undefined, sig), signal);
+/** The owner's value of an entry. `confirm` only after the owner read the sentence of the refusal (`confirmSentence`). */
+export const saveEntry = (key: string, value: string | string[], confirm: boolean) =>
+  timed((signal) => apiRequest<EntryChanged>(entryPath(key), 'PUT', { value, confirm }, signal));
 /** Not allowed for background work. */
 export const denyTool = (tool: string) =>
   timed((signal) => apiRequest<ToolChanged>(toolPath(tool), 'PUT', { setting: 'denied' }, signal));
@@ -167,6 +200,21 @@ export const LOCKED_TEXT = 'Locked by the server';
 export const NOT_REGISTERED_TEXT = 'Not registered now.';
 export const NOT_RECORDED_TEXT = 'Background calls are not recorded on this server.';
 export const LOG_TITLE = 'The last 20 changes';
+export const ENTRIES_TITLE = 'Sending to me';
+export const ADD_ADDRESS_LABEL = 'Add an address';
+export const ADD_LABEL = 'Add';
+export const REMOVE_LABEL = 'Remove';
+export const TURN_ON_LABEL = 'Turn on';
+export const ADD_IT_LABEL = 'Add it';
+export const CANCEL_LABEL = 'Cancel';
+export const NO_ADDRESS_TEXT = 'No address yet.';
+export const NOT_CHANGED_TEXT = 'Not changed yet.';
+export const SENDS_ON_TEXT = 'On. Background work sends to you without asking.';
+export const SENDS_OFF_TEXT = 'Off. Sending to you asks first.';
+/** A switch's two words. */
+export const SWITCH_WORDS: Record<string, string> = { off: 'Off', on: 'On' };
+/** What an entry's default is, in the list of changes. */
+export const ENTRY_DEFAULTS: Record<string, string> = { owner_sends_mode: 'Off', owner_addresses: 'none' };
 export const READING_TEXT = 'Reading…';
 export const RETRY_LABEL = 'Retry';
 export const REFRESH_LABEL = 'Refresh';
@@ -292,9 +340,30 @@ export const lockedHeldText = (alsoIn: string[]) =>
     ? `A tool the server locks is off in the same places, and also for ${listWords(alsoIn)}.`
     : 'A tool the server locks is off in the same places.';
 
-/** A value of a change in words: null is the host's value (a limit) or the default (a tool). */
+/** "Changed from the dashboard, Nov 16 14:31 UTC.": who changed an entry last and when. */
+export function changedText(row: EntryRow): string {
+  const last = row.last_change;
+  if (!last) return NOT_CHANGED_TEXT;
+  return `Changed ${ACTOR_WORDS[last.actor] ?? last.actor}, ${fmtUtc(last.at)}.`;
+}
+
+/** The sentence a refused change asks the owner to confirm; null for any other failure. */
+export function confirmSentence(err: unknown): string | null {
+  const e = err as ApiAnswerError | null;
+  const body = e?.body as Partial<ConfirmAsked> | undefined;
+  return e?.status === 409 && body?.needs_confirm === true && typeof body.error === 'string' ? body.error : null;
+}
+
+/** An address as it is saved and compared: no spaces around it, lowercase. */
+export const typedAddress = (text: string) => text.trim().toLowerCase();
+
+/** A value of a change in words: null is the host's value (a limit) or the default (an entry, a tool). */
 function valueWords(change: Change, value: unknown): string {
-  if (value === null || value === undefined) return change.tool !== null ? 'default' : "the server's value";
+  if (value === null || value === undefined) {
+    return change.tool !== null ? 'default' : (ENTRY_DEFAULTS[change.key] ?? "the server's value");
+  }
+  if (Array.isArray(value)) return value.length ? listWords(value.map(String)) : 'none';
+  if (value === 'on' || value === 'off') return SWITCH_WORDS[value];
   if (value === 'allowed' || value === 'denied') return SETTING_WORDS[value];
   return typeof value === 'number' ? n(value) : String(value);
 }

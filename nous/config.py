@@ -12,7 +12,7 @@ import tempfile
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, PrivateAttr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 # Slack `run_python` adds on top of `programmatic_tools_timeout` when awaiting
@@ -90,6 +90,12 @@ def lineage_write_dir_resolved(workspace_dir: str, entry: object) -> tuple[Path 
     except (OSError, ValueError, RuntimeError):  # an unresolvable name, a symlink loop
         return None, "it cannot be resolved"
     return d, None
+
+
+def owner_sends_on(settings: object) -> bool:
+    """Whether the owner's switch lets background work send to the owner without asking, as it is now. Anything but
+    the word ``on`` is off."""
+    return getattr(settings, "owner_sends_mode", "off") == "on"
 
 
 class Settings(BaseSettings):
@@ -1694,6 +1700,10 @@ class Settings(BaseSettings):
     autonomy_ceilings: str = ""
     # Tools background work may never use, whatever the owner sets: comma list of tool names. Needs the tool guard.
     autonomy_locked_tools: str = ""
+    # Owner-only sends (the entries of nous/autonomy/registry.py): private, so no environment variable sets them. Only
+    # the settings store does, from the owner's saved values; readers use the two properties of the same name.
+    _owner_sends_mode: str = PrivateAttr(default="off")
+    _owner_addresses: tuple[str, ...] = PrivateAttr(default=())
 
     # F098 Phase C: result memory — a finished background subtask result
     # becomes an episode (+ document chunks), so recall_deep can find it.
@@ -4957,6 +4967,16 @@ class Settings(BaseSettings):
             if key in model:
                 return MODEL_CONTEXT_WINDOWS[key]
         return 200_000
+
+    @property
+    def owner_sends_mode(self) -> str:
+        """``on``: background work may send files and mail to the owner without asking; else ``off``."""
+        return self._owner_sends_mode
+
+    @property
+    def owner_addresses(self) -> tuple[str, ...]:
+        """The owner's own addresses, lowercase, as the owner saved them."""
+        return self._owner_addresses
 
     @property
     def effective_compaction_threshold(self) -> int:

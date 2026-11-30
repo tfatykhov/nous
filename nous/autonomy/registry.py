@@ -5,23 +5,32 @@ the shared ``Settings`` is what the next use resolves, with no restart. The rang
 value; the host may set a lower ceiling per key in ``NOUS_AUTONOMY_CEILINGS`` (``key=value`` entries separated by
 commas). A value the host set in the environment is never range-checked here: with no stored value the setting stays
 what the host started with.
+
+``ENTRIES`` are the owner's settings of other kinds than a number (``Entry``): a ``switch`` or a ``list``. Each is set
+on the shared ``Settings`` as its private attribute ``_<key>``, so no environment variable sets one, and its default
+holds while the store is off, not loaded, or holds no valid value.
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Mapping
+import re
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
 logger = logging.getLogger(__name__)
 
 __all__ = [
+    "ENTRIES",
     "LIMITS",
+    "MAX_ADDRESSES",
+    "Entry",
     "Limit",
     "by_key",
     "ceiling_problem",
     "cross_problem",
+    "entry_by_key",
     "parse_ceilings",
     "range_problem",
     "whole_number",
@@ -186,6 +195,92 @@ LIMITS: tuple[Limit, ...] = (
     ),
 )
 
+
+@dataclass(frozen=True)
+class Entry:
+    """One setting of another kind than a number: its key, its words on the screen, its ``kind`` (``switch`` with its
+    ``values``, or ``list``), the value it has when the owner set none (``default``), when a change takes effect, why a
+    value cannot be saved (``check``, else None), and the sentence the owner confirms when a change loosens a
+    protection (``loosens(old, new)``, else None). A list is saved as a JSON list and set as a tuple."""
+
+    key: str
+    label: str
+    description: str
+    kind: str
+    default: Any
+    applies: str
+    check: Callable[[Any], str | None]
+    loosens: Callable[[Any, Any], str | None]
+    values: tuple[str, ...] = ()
+
+
+MAX_ADDRESSES = 10
+_ADDRESS = re.compile(
+    r"[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*"
+    r"@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+)
+_OWNER_SENDS_LABEL = "Send files and mail to me without asking"
+
+
+def _switch_problem(value: Any) -> str | None:
+    return None if value in ("off", "on") else f"{_OWNER_SENDS_LABEL} must be on or off."
+
+
+def _switch_loosens(old: Any, new: Any) -> str | None:
+    if old == new or new != "on":
+        return None
+    return "Background work may then send files to your chat and mail to your own addresses without asking you first."
+
+
+def _addresses_problem(value: Any) -> str | None:
+    """Each address is compared as it is stored, so only the one form is accepted: lowercase, with no spaces."""
+    if not isinstance(value, (list, tuple)) or not all(isinstance(item, str) for item in value):
+        return "My addresses must be a list of addresses."
+    if len(value) > MAX_ADDRESSES:
+        return f"My addresses can hold at most {MAX_ADDRESSES} addresses."
+    if not all(len(item) <= 254 and _ADDRESS.fullmatch(item) for item in value):
+        return "Each entry of My addresses must be one email address, such as name@example.com."
+    if len(set(value)) != len(value):
+        return "That address is already in the list."
+    return None
+
+
+def _addresses_loosens(old: Any, new: Any) -> str | None:
+    added = [item for item in new if item not in old]
+    if not added:
+        return None
+    return (
+        f"Background work may then send mail to {', '.join(added)} without asking you first, while "
+        f'"{_OWNER_SENDS_LABEL}" is on.'
+    )
+
+
+ENTRIES: tuple[Entry, ...] = (
+    Entry(
+        "owner_sends_mode",
+        _OWNER_SENDS_LABEL,
+        "Background work sends a file from its workspace to your chat, or mail to your own addresses, without a "
+        "proposal to approve. Anything to anyone else still asks.",
+        "switch",
+        "off",
+        "At once, for the next call.",
+        _switch_problem,
+        _switch_loosens,
+        values=("off", "on"),
+    ),
+    Entry(
+        "owner_addresses",
+        "My addresses",
+        "The only addresses background work may mail without asking. With none, mail still asks.",
+        "list",
+        (),
+        "At once, for the next call.",
+        _addresses_problem,
+        _addresses_loosens,
+    ),
+)
+
+_ENTRY_BY_KEY: dict[str, Entry] = {entry.key: entry for entry in ENTRIES}
 _BY_KEY: dict[str, Limit] = {limit.key: limit for limit in LIMITS}
 # The cross rule: (lower, upper) pairs that must hold as lower <= upper after any change.
 _ORDERED: tuple[tuple[str, str], ...] = (("subtask_default_timeout", "subtask_max_timeout"),)
@@ -194,6 +289,11 @@ _ORDERED: tuple[tuple[str, str], ...] = (("subtask_default_timeout", "subtask_ma
 def by_key(key: str) -> Limit | None:
     """The registry entry of ``key``, or None for a key the owner may not change."""
     return _BY_KEY.get(key)
+
+
+def entry_by_key(key: str) -> Entry | None:
+    """The entry of ``key``, or None."""
+    return _ENTRY_BY_KEY.get(key)
 
 
 def whole_number(value: Any) -> bool:

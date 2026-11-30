@@ -89,7 +89,7 @@ from nous.cognitive.ledger_store import (
 )
 from nous.cognitive.promise_gate import PromiseGate
 from nous.cognitive.schemas import ToolResult, TurnContext, TurnResult
-from nous.config import Settings
+from nous.config import Settings, owner_sends_on
 from nous.heart.entity_profile import use_mode as entity_profile_use_mode
 from nous.heart.heart import Heart
 from nous.heart.schemas import FactInput
@@ -866,7 +866,8 @@ class AgentRunner:
         narrowing keeps only tools for which ``tool_policy.internal_only_allowed``
         is true, for every kind whose ``ctx.authority`` is ``internal_only`` (a lineage
         check's ``tool_filter`` included: a tool must pass both), with ``lifted`` from the per-goal
-        tool grant hook (``set_goal_lift``); the MCP floor and the guard still drop a lifted tool after it.
+        tool grant hook (``set_goal_lift``); the MCP floor and the guard still drop a lifted tool after it. The owner's
+        switch for sends to the owner (``config.owner_sends_on``, read at each call) offers the two send tools.
         For bash alone, ``commands`` comes from the commands hook (``set_goal_commands``): when it answers, bash is
         offered whatever the lineage shell says, and its offered copy's description says it runs any command
         (``tool_policy.commands_bash_description``). Extra tools are the caller's and are not filtered.
@@ -908,6 +909,7 @@ class AgentRunner:
                     lineage_shell=lineage_shell,
                     lifted=self._goal_lift(ctx, t["name"]),
                     commands=commands and t["name"] == tool_policy.COMMANDS_TOOL,
+                    owner_sends=owner_sends_on(self._settings),
                 )
             ]
         # F112: the MCP client floor drops a tool of an external MCP server where _authorize_tool_call refuses it on
@@ -1007,6 +1009,7 @@ class AgentRunner:
         """The per-call rules of an internal_only call (``tool_policy.internal_only_call_violation``), and for a bash
         call of a task or a workflow step with the lineage shell off and no goal running any command, ``not_allowed``:
         bash reached that turn's offered set only while its goal could run any command."""
+        owner_sends = owner_sends_on(self._settings)
         strict = tool_policy.internal_only_call_violation(
             ctx,
             tool_name,
@@ -1017,6 +1020,8 @@ class AgentRunner:
             extra_write_dirs=self._settings.f099_lineage_write_dirs,
             lifted=lifted,
             commands=commands,
+            owner_sends=owner_sends,
+            owner_addresses=self._settings.owner_addresses if owner_sends else (),
         )
         if (
             strict is None
@@ -1028,23 +1033,63 @@ class AgentRunner:
             strict = "not_allowed"
         return strict
 
+    def _owner_send(self, ctx: ExecutionContext, tool_name: str, tool_input: dict) -> bool:
+        """Whether this call is a send to the owner alone that the owner's switch lets an internal_only turn make."""
+        return (
+            ctx.authority == AUTHORITY_INTERNAL
+            and tool_name in tool_policy.OWNER_SEND_TOOLS
+            and owner_sends_on(self._settings)
+            and tool_policy.owner_send_violation(
+                tool_name,
+                tool_input,
+                workspace_dir=self._settings.workspace_dir,
+                owner_addresses=self._settings.owner_addresses,
+            )
+            is None
+        )
+
+    def sends_to_owner(self, ctx: ExecutionContext, tool_name: str, tool_input: dict) -> bool:
+        """Whether a turn of ``ctx`` may make this send itself now (``_owner_send``, and the tool guard does not hold
+        the tool from it): then it is not a proposal."""
+        guard = tool_guard.current()
+        held = guard is not None and guard.denies(ctx.kind, ctx.session_id, tool_name)
+        return not held and self._owner_send(ctx, tool_name, tool_input)
+
     def _lift_at_dispatch(
-        self, ctx: ExecutionContext, tool_name: str, tool_input: dict, *, lifted: bool, commands: bool
+        self,
+        ctx: ExecutionContext,
+        tool_name: str,
+        tool_input: dict,
+        *,
+        lifted: bool,
+        commands: bool,
+        owner_send: bool = False,
     ) -> tuple[str | None, bool, bool]:
         """The two lifts a call was authorized under, asked again right before its dispatch (after the action gate,
         the ledger row, the write lock and the snapshot, with no await between this and the dispatch): (a refusal,
         the grant lift, the commands lift). When one has ended since, the call is held to the per-call rules without
         it (``_internal_call_violation``): one they refuse is refused with ``tool_policy.COMMANDS_ENDED_REFUSAL`` or
-        ``tool_policy.GRANT_ENDED_REFUSAL``; one they accept runs as a call with no lift."""
+        ``tool_policy.GRANT_ENDED_REFUSAL``; one they accept runs as a call with no lift. ``owner_send`` (the call was
+        authorized as a send to the owner, ``_owner_send``) is asked again the same way: one that is no longer such a
+        send is refused with ``tool_policy.OWNER_SEND_ENDED_REFUSAL`` unless the goal's grant still allows it."""
         still_lifted = lifted and self._goal_lift(ctx, tool_name)
         still_commands = commands and self._commands_lift(ctx, tool_name)
-        if (still_lifted, still_commands) == (lifted, commands):
+        still_owner_send = owner_send and self._owner_send(ctx, tool_name, tool_input)
+        if (still_lifted, still_commands, still_owner_send) == (lifted, commands, owner_send):
             return None, lifted, commands
         violation = self._internal_call_violation(
             ctx, tool_name, tool_input, lifted=still_lifted, commands=still_commands
         )
         if violation is None:
             return None, still_lifted, still_commands
+        if owner_send and not still_owner_send:
+            logger.warning(
+                "F115: refused %r at dispatch: it is no longer a send to the owner (%s, session=%s)",
+                tool_name,
+                violation,
+                ctx.session_id,
+            )
+            return tool_policy.OWNER_SEND_ENDED_REFUSAL.format(tool=tool_name), still_lifted, still_commands
         logger.warning(
             "F115: refused %r at dispatch: its goal's %s ended after the call was authorized (%s, session=%s)",
             tool_name,
@@ -1181,6 +1226,8 @@ class AgentRunner:
                     text += " " + tool_policy.FOREIGN_CANCEL_HINT
                 elif strict in ("grant_file", "grant_cleanup"):
                     text += " " + tool_policy.granted_call_hint(ctx, tool_name, self._settings.workspace_dir, strict)
+                elif strict in tool_policy.OWNER_SEND_CODES:
+                    text += " " + tool_policy.owner_send_hint(ctx, tool_name, self._settings.workspace_dir, strict)
                 return Refusal(text, "internal_only")
 
         # Gate criterion 1: a heartbeat triage turn may not act outward (the PR #721 merge), whatever the modes
@@ -1297,6 +1344,7 @@ class AgentRunner:
                 extra_write_dirs=self._settings.f099_lineage_write_dirs,
                 lifted=lifted,
                 commands=commands,
+                owner_send=self._owner_send(ctx, tool_name, tool_input),
             )
         if violation is None:
             return None
@@ -4446,6 +4494,7 @@ class AgentRunner:
         turn_id: UUID | None = None,
         goal_lifted: bool = False,
         goal_commands: bool = False,
+        owner_send: bool = False,
     ) -> Dispatched:
         """Everything between "this call may run" and "its text": the F064.1 ping and activity heartbeat, the
         durable ledger row (a keyed send claimed first, or suppressed), the write-path lock and compensation
@@ -4453,8 +4502,9 @@ class AgentRunner:
         other exception closes it and re-raises) and the review-card hand-off. ``goal_lifted`` and ``goal_commands``
         (whether a goal's grant lifted the call and whether its goal could run any command, as ``_authorize_lifted``
         authorized it) are asked again right before the dispatch (``_lift_at_dispatch``): a call one of them no longer
-        lifts is refused there, its row closed ``blocked``, or runs without it. The first-use hook is told right
-        before the dispatch, and the dispatcher is handed whether the bash call runs any command.
+        lifts is refused there, its row closed ``blocked``, or runs without it; so is ``owner_send`` (it was
+        authorized as a send to the owner). The first-use hook is told right before the dispatch, and the dispatcher
+        is handed whether the bash call runs any command.
 
         Lifted UNCHANGED out of ``_tool_loop`` (F099 2d) so that the approved-action path
         (``execute_single_call``) runs the very same code: one definition of the ledger invariants. The
@@ -4514,10 +4564,10 @@ class AgentRunner:
                             "blocked",
                         )
             lapsed: str | None = None
-            if _snap_blocked2 is None and suppressed is None and (goal_lifted or goal_commands):
+            if _snap_blocked2 is None and suppressed is None and (goal_lifted or goal_commands or owner_send):
                 # F115: no await from here to the dispatch below.
                 lapsed, goal_lifted, goal_commands = self._lift_at_dispatch(
-                    ctx, tool_name, tool_input, lifted=goal_lifted, commands=goal_commands
+                    ctx, tool_name, tool_input, lifted=goal_lifted, commands=goal_commands, owner_send=owner_send
                 )
             if _snap_blocked2 is not None:
                 result_text, is_error = _snap_blocked2, True
@@ -5240,6 +5290,8 @@ class AgentRunner:
                         )
                         continue
 
+                    owner_send = self._owner_send(ctx, tool_name, tool_input)  # asked again right before the dispatch
+
                     # F022: Auto-inject source_episode_id into learn_fact.
                     tool_input = self._maybe_inject_episode_id(tool_name, tool_input, session_id)
 
@@ -5320,6 +5372,8 @@ class AgentRunner:
                                 turn_id=turn_id,
                                 goal_lifted=goal_lifted,
                                 goal_commands=goal_commands,
+                                # Passed only when true, so every other call is as before.
+                                **({"owner_send": True} if owner_send else {}),
                             )
                             result_text, is_error = dispatched.text, dispatched.is_error
                             call_images = dispatched.images

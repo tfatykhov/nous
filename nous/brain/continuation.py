@@ -31,6 +31,7 @@ from sqlalchemy.orm import aliased
 
 from nous.brain import intentions
 from nous.brain.schemas import ReasonInput, RecordInput
+from nous.config import owner_sends_on
 from nous.storage.models import (
     ChannelSession,
     Decision,
@@ -1460,6 +1461,7 @@ async def _commit_arrival(
             channel=channel,
             push_after=push_after,
             note=resolution.note,
+            settings=settings,
         )
     elif staged:
         await expire_staged(session, agent_id, claim_token=claim.claim_token)
@@ -2997,7 +2999,17 @@ async def expire_staged(session: AsyncSession, agent_id: str, *, claim_token: UU
     return len(moved.scalars().all())
 
 
-def proposal_text(proposal: IntentionProposal, note: str | None) -> str:
+# The line code adds to a proposal of a schedule (``proposal_line``), on the owner's card and in the reply to the model.
+SCHEDULE_PROPOSAL_LINE = "Its runs get the same limits and tools as this background work."
+
+
+def proposal_line(tool: str, settings: Any) -> str | None:
+    """The line code writes about what an approved call of ``tool`` may do; None for a call that needs none, and while
+    the owner's switch for sends to the owner is off."""
+    return SCHEDULE_PROPOSAL_LINE if tool == "schedule_task" and owner_sends_on(settings) else None
+
+
+def proposal_text(proposal: IntentionProposal, note: str | None, line: str | None = None) -> str:
     """The plain-text body of a PROPOSAL row: what a chat turn is shown (the owner's Telegram message is
     rendered separately, escaped, by the publisher). The arguments are ``render_arguments``' text and nothing
     else, so every surface shows one rendering; the rationale and the note are ``render_text``'s."""
@@ -3007,6 +3019,8 @@ def proposal_text(proposal: IntentionProposal, note: str | None) -> str:
         "Call, exactly as it will run:",
         render_arguments(proposal.arguments),
     ]
+    if line:
+        parts.append(line)
     context = proposal_note(note)
     if context:
         parts.append(f"Nous says: {context}")
@@ -3023,6 +3037,7 @@ async def publish_staged(
     channel: str,
     push_after: datetime,
     note: str | None,
+    settings: Any = None,
 ) -> list[tuple[UUID, str]]:
     """``staged`` to ``pending`` for the proposals of ``claim_token``, and one PROPOSAL row each, in the caller's
     transaction. Called only by ``_commit_arrival`` and only after the arrival row exists (``arrival_id`` is a
@@ -3073,7 +3088,7 @@ async def publish_staged(
             agent_id,
             kind=MSG_PROPOSAL,
             title=f"Proposal {short_id(proposal.id)}: {proposal.tool}",
-            body=proposal_text(proposal, note),
+            body=proposal_text(proposal, note, proposal_line(proposal.tool, settings)),
             channel=channel,
             intention_id=proposal.intention_id,
             root_id=proposal.root_id,
