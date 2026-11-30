@@ -71,6 +71,20 @@ async function show(over: Partial<TeamAnswer> = {}) {
   return card('Tasks');
 }
 
+/** Let what is under way come through. */
+const settle = async () => { for (let n = 0; n < 3; n++) await new Promise((resolve) => setTimeout(resolve, 0)); };
+/** Counts each warning box put into the page from here on. */
+function boxes() {
+  let count = 0;
+  const seen = new MutationObserver((records) => {
+    for (const node of records.flatMap((r) => [...r.addedNodes])) {
+      if (node instanceof HTMLElement && (node.matches('.moved') || node.querySelector('.moved'))) count += 1;
+    }
+  });
+  seen.observe(document.body, { childList: true, subtree: true });
+  return async () => { await settle(); seen.disconnect(); return count; };
+}
+
 describe('Team: the switch', () => {
   it('is off, says what it does, and is set in one act', async () => {
     const section = await show();
@@ -158,6 +172,25 @@ describe('Team: models', () => {
     await within(section).findByText('claude-haiku-5-5 added.');
     expect(sent('PUT').map(([, body]) => body)).toEqual([9, 10].map((expected) => (
       { value: ['claude-opus-5-5', 'claude-haiku-5-5'], confirm: false, expected })));
+  });
+  it('a picked model that another tab added is no pick any more', async () => {
+    await show();
+    const section = await card('Models for tasks');
+    await fireEvent.change(within(section).getByLabelText('Add a model'), { target: { value: 'claude-haiku-5-5' } });
+    team.models = [...MODELS, { id: 'claude-x', note: '', configured: false }];
+    team.entries = team.entries!.map((r) => (r.key === 'worker_models'
+      ? { ...r, value: ['claude-haiku-5-5'], source: 'owner', last_change: change({ id: 10, key: r.key }) } : r));
+    const added = boxes();
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await within(section).findByText('Changed from the dashboard', { exact: false });
+    expect((within(section).getByLabelText('Add a model') as HTMLSelectElement).value).toBe('');
+    expect(within(section).getByRole('option', { name: 'Pick one', selected: true })).toBeTruthy();
+    expect(within(section).queryByText(/after you picked a model/)).toBeNull();
+    expect(await added()).toBe(0);
+    await fireEvent.change(within(section).getByLabelText('Add a model'), { target: { value: 'claude-x' } });
+    await fireEvent.click(button(section, 'Add'));
+    await within(section).findByText('claude-x added.');
+    expect(sent('PUT')[0][1]).toEqual({ value: ['claude-haiku-5-5', 'claude-x'], confirm: false, expected: 10 });
   });
   it('removes one, never the last, and returns to the two', async () => {
     await show({ entries: [modeRow(), modelsRow({ value: ['claude-opus-5-5', 'claude-haiku-5-5'], source: 'owner' }), setsRow(), rolesRow()] });
@@ -326,6 +359,43 @@ describe('Team: tool sets', () => {
     await within(section).findByText('The set reading is saved.');
     expect(bodies()[1]).toMatchObject({ expected: 77, value: { theirs: ['web_fetch'], reading: ['read_file'] } });
   });
+  it('"Keep my change" of a draft that cannot be saved goes to its first box, or to the name of a new set', async () => {
+    const section = await editCoding();
+    const keep = async () => { // as a person does: the focus is on the button when it is pressed
+      const pressed = await within(section).findByRole('button', { name: 'Keep my change' });
+      pressed.focus();
+      await fireEvent.click(pressed);
+    };
+    await fireEvent.click(within(section).getByLabelText('Search the web')); // mixes the two sides
+    otherTab({ ...STARTING_SETS, coding: ['write_file'] });
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await keep();
+    await waitFor(() => expect(document.activeElement).toBe(document.getElementById('team-set-first')));
+    await fireEvent.click(button(section, 'Cancel'));
+    await fireEvent.click(await within(section).findByRole('button', { name: 'New set' }));
+    otherTab(STARTING_SETS, 78);
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await keep();
+    await waitFor(() => expect(document.activeElement).toBe(document.getElementById('team-set-name')));
+  });
+  it('Cancel of a set that was removed in another tab goes to New set', async () => {
+    const section = await editCoding();
+    const { coding: _, ...rest } = STARTING_SETS;
+    otherTab(rest);
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await within(section).findByText(/^The set coding was removed/);
+    await fireEvent.click(button(section, 'Cancel'));
+    await waitFor(() => expect(document.activeElement).toBe(document.getElementById('team-new-set')));
+    expect(within(section).queryByText('coding')).toBeNull();
+  });
+  it('an ordinary save puts no warning into the page', async () => {
+    const section = await editCoding();
+    const added = boxes();
+    await fireEvent.click(button(section, 'Save set'));
+    await within(section).findByText('The set coding is saved.');
+    expect(await added()).toBe(0);
+    expect(within(section).queryByRole('form')).toBeNull();
+  });
   it('removes a set', async () => {
     await show();
     const section = await card('Tool sets');
@@ -433,6 +503,130 @@ describe('Team: roles', () => {
     await fireEvent.click(button(section, 'Approve version 2'));
     await within(section).findByText('snow-reader is a role at version 2.');
     expect(sent('PUT').map(([, body]) => (body as { expected: number }).expected)).toEqual([31]);
+  });
+  it('an ordinary approval puts no warning into the page', async () => {
+    await show();
+    const section = await card('Roles');
+    await fireEvent.click(button(section, 'Use as a role snow-reader'));
+    const paper = await within(section).findByRole('region');
+    const added = boxes();
+    await fireEvent.click(button(paper, 'Approve version 1'));
+    await within(section).findByText('snow-reader is a role at version 1.');
+    expect(await added()).toBe(0);
+    expect(within(section).queryByRole('region')).toBeNull();
+  });
+  describe('texts that answer late', () => {
+    type Wait = { id: string; answer: (status: number, body: unknown) => Promise<void> };
+    let waits: Wait[];
+    const old = { text: 'Earlier.' };
+    beforeEach(() => {
+      waits = [];
+      const real = globalThis.fetch;
+      vi.stubGlobal('fetch', (url: string, init?: RequestInit) => (url.includes('/team/roles/')
+        ? new Promise((resolve) => waits.push({
+          id: url.split('/').pop() as string,
+          answer: async (status, body) => { resolve(new Response(JSON.stringify(body), { status })); await settle(); },
+        }))
+        : real(url, init)));
+    });
+    const reader = (over = {}) => roleText({ version: 1, text: 'Text of the reader.', ...over });
+    const critic = (over = {}) => roleText({ id: CRITIC, name: 'snow-critic', version: 1, text: 'Text of the critic.', ...over });
+    async function both() {
+      await show({ roles: [role(), role({ id: CRITIC, name: 'snow-critic' })], entries: [modeRow(), modelsRow(), setsRow(), rolesRow()] });
+      return card('Roles');
+    }
+    const use = (section: HTMLElement, name: string) => fireEvent.click(button(section, `Use as a role ${name}`));
+    const failed = { error: 'The text could not be read.' };
+    it.each([[200, () => reader()], [500, () => failed]] as [number, () => unknown][])('of a role that is not open any more: %i', async (status, body) => {
+      const section = await both();
+      await use(section, 'snow-reader');
+      await use(section, 'snow-critic');
+      await waits[1].answer(200, critic());
+      const paper = within(section).getByRole('region', { name: 'The text of snow-critic' });
+      expect(document.activeElement).toBe(paper);
+      await waits[0].answer(status, body());
+      expect(waits.map((w) => w.id)).toEqual([READER, CRITIC]);
+      expect(within(section).getByRole('region')).toBe(paper);
+      expect(paper.textContent).toContain('Text of the critic.');
+      expect(document.activeElement).toBe(paper);
+      expect(button(paper, 'Approve version 1').hasAttribute('disabled')).toBe(false);
+      expect(within(section).queryByRole('alert')).toBeNull();
+      await fireEvent.click(button(paper, 'Approve version 1'));
+      await within(section).findByText('snow-critic is a role at version 1.');
+      expect(sent('PUT').map(([, b]) => (b as { value: Roles }).value)).toEqual([{ [CRITIC]: 1 }]);
+    });
+    it('of a role that was closed say nothing', async () => {
+      const section = await both();
+      await use(section, 'snow-reader');
+      await use(section, 'snow-reader'); // closes it
+      await waits[0].answer(500, failed);
+      expect(within(section).queryByRole('alert')).toBeNull();
+    });
+    it('do not bring back an earlier text of another role', async () => {
+      const section = await both();
+      await use(section, 'snow-critic');
+      await waits[0].answer(200, critic(old));
+      await fireEvent.click(button(section, 'Use as a role snow-critic')); // closes it
+      await use(section, 'snow-reader');
+      await use(section, 'snow-critic');
+      await waits[1].answer(200, reader());
+      expect(within(section).queryByRole('region')).toBeNull();
+      expect(section.textContent).not.toContain('Earlier.');
+      await waits[2].answer(200, critic());
+      expect(within(section).getByRole('region').textContent).toContain('Text of the critic.');
+    });
+    it.each([[200, () => reader(old)], [500, () => failed]] as [number, () => unknown][])('of a role that was closed and opened again: the later read wins, the earlier answers first with %i', async (status, body) => {
+      const section = await both();
+      await use(section, 'snow-reader');
+      await use(section, 'snow-reader'); // closes it
+      await use(section, 'snow-reader');
+      expect(waits.length).toBe(2);
+      await waits[0].answer(status, body());
+      expect(within(section).queryByRole('region')).toBeNull();
+      expect(within(section).queryByRole('alert')).toBeNull();
+      await waits[1].answer(200, reader());
+      const paper = within(section).getByRole('region');
+      expect(paper.textContent).toContain('Text of the reader.');
+      expect(document.activeElement).toBe(paper);
+    });
+    it.each([[200, () => reader(old)], [500, () => failed]] as [number, () => unknown][])('of a role that was closed and opened again: the later read wins, the earlier answers last with %i', async (status, body) => {
+      const section = await both();
+      await use(section, 'snow-reader');
+      await use(section, 'snow-reader'); // closes it
+      await use(section, 'snow-reader');
+      await waits[1].answer(200, reader());
+      const paper = within(section).getByRole('region');
+      (button(paper, 'Approve version 1') as HTMLButtonElement).focus();
+      await waits[0].answer(status, body());
+      expect(within(section).getByRole('region').textContent).toContain('Text of the reader.');
+      expect(document.activeElement).toBe(button(paper, 'Approve version 1'));
+      expect(within(section).queryByRole('alert')).toBeNull();
+    });
+    it('of "Read it again": the later read wins', async () => {
+      await show({ roles: [role({ version: 2, approved_version: 1 })], entries: inBoth() });
+      const section = await card('Roles');
+      const text = (words: string) => roleText({ version: 2, text: words, approved_version: 1, approved_text: 'Old.' });
+      await fireEvent.click(button(section, 'See what changed in snow-reader'));
+      await waits[0].answer(200, text('First.'));
+      const move = async (id: number) => {
+        team.entries = team.entries!.map((r) => (r.key === 'worker_personas' ? { ...r, last_change: change({ id, key: r.key }) } : r));
+        await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+        await settle();
+      };
+      await move(31);
+      await fireEvent.click(button(section, 'Read it again'));
+      await move(32);
+      await fireEvent.click(button(section, 'Read it again'));
+      await waits[2].answer(200, text('Third.'));
+      expect(section.textContent).toContain('Third.');
+      expect(button(section, 'Approve version 2').hasAttribute('disabled')).toBe(false);
+      await waits[1].answer(200, text('Second.'));
+      expect(section.textContent).toContain('Third.');
+      expect(section.textContent).not.toContain('Second.');
+      await fireEvent.click(button(section, 'Approve version 2'));
+      await within(section).findByText('snow-reader is a role at version 2.');
+      expect(sent('PUT').map(([, b]) => (b as { expected: number }).expected)).toEqual([32]);
+    });
   });
   it('a stop the server asks about shows the question under the role, and cancel returns to its button', async () => {
     await show({ roles: [role({ id: CRITIC, name: 'snow-critic', approved_version: 1, problem: 'is not active' }), role({ approved_version: 1 })], entries: inBoth() });

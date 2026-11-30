@@ -53,6 +53,8 @@
   let open = $state<string | null>(null);
   let texts = $state<Record<string, RoleText>>({});
   let openedAt = $state<At>(null);
+  /** The number of the last read of a role's text: an earlier one that answers later changes nothing. */
+  let reading = 0;
 
   let gate = $derived(readGate($store.error));
   let answer = $derived($store.data?.team ?? null);
@@ -80,6 +82,14 @@
   let setsMoved = $derived(editing !== null && editing.at !== newest(setsRow));
   let modelsMoved = $derived(picked.id !== '' && picked.at !== newest(modelsRow));
   let rolesMoved = $derived(open !== null && openedAt !== newest(rolesRow));
+  // The words on a newer change stay as they are while a change is on its way: the page is read again before its draft
+  // is closed. A pick that is in the list now has nothing to keep.
+  let told = $state({ sets: false, models: false, roles: false });
+  $effect.pre(() => {
+    if (busy !== null) return;
+    if (picked.id && !offered.some((m) => m.id === picked.id)) picked = { id: '', at: null };
+    told = { sets: setsMoved, models: modelsMoved, roles: rolesMoved };
+  });
 
   function note(key: string, value: Note | null) {
     const next = { ...notes };
@@ -93,11 +103,12 @@
     document.getElementById(id)?.focus();
   }
 
-  /** Send a change; a refusal that asks to confirm opens the question at `where` with `label` as its button. */
+  /** Send a change; a refusal that asks to confirm opens the question at `where` with `label` as its button. `close`
+   *  closes the draft once its change is made and the page is read again. */
   async function change(
-    where: string, send: (confirm: boolean) => Promise<{ changed: boolean }>, done: string, label: string, confirm = false,
-  ): Promise<boolean> {
-    if (busy) return false;
+    where: string, send: (confirm: boolean) => Promise<{ changed: boolean }>, done: string, label: string, confirm = false, close = () => {},
+  ): Promise<void> {
+    if (busy) return;
     busy = where;
     note(where, null);
     let outcome: Note | null = null;
@@ -116,6 +127,7 @@
       }
     }
     if (outcome) await store.refresh();
+    if (ok) close();
     busy = null;
     await tick();
     // The radio the owner clicked stays checked in the page even when the change was refused.
@@ -127,14 +139,13 @@
       note(where, outcome);
       await focus(`team-n.${where}`);
     } else await focus('team-ask');
-    return ok;
   }
 
   /** Save a value made from the page as it was at `at`: by default as it is shown, for a change made in one act. A save
    *  from an older page is refused. */
   const save = (
-    where: string, key: string, value: TeamValue, done: string, label = 'Save', at: At = newest(entries.find((e) => e.key === key)),
-  ) => change(where, (confirm) => saveTeam(key, value, confirm, at), done, label);
+    where: string, key: string, value: TeamValue, done: string, label = 'Save', at: At = newest(entries.find((e) => e.key === key)), close = () => {},
+  ) => change(where, (confirm) => saveTeam(key, value, confirm, at), done, label, false, close);
   const undo = (row: TeamRow) => {
     const id = row.last_change?.id;
     if (id !== undefined) void change(row.key, (confirm) => undoChange(id, confirm), UNDONE_TEXT, UNDO_LABEL);
@@ -148,7 +159,7 @@
   // ---- models
   async function addModel() {
     const { id, at } = picked;
-    if (id && (await save(MODELS, MODELS, [...inUse, id], `${id} added.`, 'Save', at))) picked = { id: '', at: null };
+    if (id) await save(MODELS, MODELS, [...inUse, id], `${id} added.`, 'Save', at, () => { picked = { id: '', at: null }; });
   }
 
   // ---- sets
@@ -168,24 +179,27 @@
   async function closeEdit() {
     const name = editing?.name;
     editing = null;
-    await focus(name ? `team-set.${name}` : 'team-new-set');
+    await tick();
+    await focus(name && document.getElementById(`team-set.${name}`) ? `team-set.${name}` : 'team-new-set');
   }
   async function saveSet() {
     if (!editing) return;
     const name = editing.name ?? newName.trim();
-    if (await save(SETS, SETS, { ...sets, [name]: [...editing.tools].sort() }, `The set ${name} is saved.`, 'Save', editing.at)) editing = null;
+    await save(SETS, SETS, { ...sets, [name]: [...editing.tools].sort() }, `The set ${name} is saved.`, 'Save', editing.at, () => { editing = null; });
   }
   async function removeSet(name: string) {
     const next = { ...sets };
     delete next[name];
-    if (await save(SETS, SETS, next, `The set ${name} is removed.`, 'Save', editing?.at)) editing = null;
+    await save(SETS, SETS, next, `The set ${name} is removed.`, 'Save', editing?.at, () => { editing = null; });
   }
 
   /** Take up the sets as they are now, with the draft kept: the next save sends it over them. */
   async function keepSet() {
     if (editing) editing = { ...editing, base: editing.name === null ? [] : (sets[editing.name] ?? []), at: newest(setsRow) };
     note(SETS, null);
-    await focus('team-set-save');
+    await tick();
+    const ready = document.querySelector('#team-set-save:not(:disabled)');
+    await focus(ready ? 'team-set-save' : editing?.name === null ? 'team-set-name' : 'team-set-first');
   }
   async function keepModel() {
     picked = { ...picked, at: newest(modelsRow) };
@@ -206,11 +220,16 @@
   }
   async function readText(id: string) {
     const at = newest(rolesRow);
+    const nth = ++reading;
+    const late = () => nth !== reading || open !== id;
     note(id, null);
     try {
-      texts = { ...texts, [id]: await readRole(id) };
+      const text = await readRole(id);
+      if (late()) return;
+      texts = { ...texts, [id]: text };
       openedAt = at;
     } catch (err) {
+      if (late()) return;
       open = null;
       note(id, { text: problemText(err, 'see'), ok: false });
     }
@@ -220,13 +239,13 @@
   async function approve(text: RoleText) {
     const value = { ...approved, [text.id]: text.version };
     const at = openedAt;
-    const ok = await change(text.id, () => saveTeam(ROLES, value, true, at), `${text.name} is a role at version ${text.version}.`, 'Approve');
-    if (ok) open = null;
+    const done = `${text.name} is a role at version ${text.version}.`;
+    await change(text.id, () => saveTeam(ROLES, value, true, at), done, 'Approve', false, () => { open = null; });
   }
   async function stop(role: RoleRow) {
     const value = { ...approved };
     delete value[role.id];
-    if (await save(role.id, ROLES, value, `${role.name} is not a role any more.`, 'Stop using')) open = null;
+    await save(role.id, ROLES, value, `${role.name} is not a role any more.`, 'Stop using', undefined, () => { open = null; });
   }
 </script>
 
@@ -346,7 +365,7 @@
             <Button type="submit" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null || !offered.some((m) => m.id === picked.id) || modelsMoved}>Add</Button>
           </div>
           {#if offered.find((m) => m.id === picked.id)?.note}<p class="line">{offered.find((m) => m.id === picked.id)?.note}</p>{/if}
-          {#if modelsMoved}{@render moved(modelsMovedText(inUse), KEEP_LABEL, () => void keepModel())}{/if}
+          {#if told.models}{@render moved(modelsMovedText(inUse), KEEP_LABEL, () => void keepModel())}{/if}
         </form>
       {/if}
       {#if modelsRow.source === 'default'}<p class="line">{DEFAULT_MODELS_TEXT}</p>{/if}
@@ -385,7 +404,7 @@
           {/each}
         </div>
         {#if clash}<p class="clash" role="alert">{clash}</p>{/if}
-        {#if setsMoved}{@render moved(setMovedText(name, editing.base, sets, tools), KEEP_LABEL, () => void keepSet())}{/if}
+        {#if told.sets}{@render moved(setMovedText(name, editing.base, sets, tools), KEEP_LABEL, () => void keepSet())}{/if}
         <div class="actions">
           <Button id="team-set-save" type="submit" size="sm" class="max-md:min-h-11 max-md:px-4"
             disabled={busy !== null || setsMoved || clash !== null || editing.tools.length === 0 || (name === null && (!newName || nameProblem !== null))}>{busy === SETS ? 'Saving…' : 'Save set'}</Button>
@@ -483,7 +502,7 @@
                     <p class="line">Version {text.version}. A task given this role gets this text as its instructions.</p>
                     <div class="body">{(read === 'role' ? text.approved_text : text.text) || NO_TEXT}</div>
                   {/if}
-                  {#if rolesMoved}{@render moved(ROLES_MOVED_TEXT, READ_AGAIN_LABEL, () => void readText(role.id))}{/if}
+                  {#if told.roles}{@render moved(ROLES_MOVED_TEXT, READ_AGAIN_LABEL, () => void readText(role.id))}{/if}
                   {#if read !== 'role'}
                     <div class="actions">
                       <Button size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null || rolesMoved || !text.text}
