@@ -291,6 +291,10 @@ async def execute_hardened(
         else None
     )
 
+    # A team's run: its token cap, whether it was stopped, and what its calls cost as they return.
+    team_run = _team_run(subtask, heart)
+    spent: dict[str, int] = {}
+
     cancelled = False
     try:
         for attempt in range(1, max_attempts + 1):
@@ -304,6 +308,8 @@ async def execute_hardened(
             # API exception → row would otherwise be persisted with
             # final_outcome='errored' AND payload_schema_valid=False).
             payload_schema_valid = None
+            if team_run:
+                spent = {"input_tokens": 0, "output_tokens": 0, "tool_calls": 0}
             try:
                 response_text, _ctx, usage = await runner.run_turn(
                     session_id=session_id,
@@ -324,6 +330,7 @@ async def execute_hardened(
                     # path was carrying dag_node_id previously.
                     dag_node_id=getattr(subtask, "dag_node_id", None),
                     context=ExecutionContext.for_subtask(subtask, session_id),  # harness Phase 1a
+                    **({**team_run, "usage_out": spent} if team_run else {}),
                 )
             except asyncio.CancelledError:
                 # F061 PR-3 Codex review P1: do NOT classify CancelledError
@@ -340,12 +347,18 @@ async def execute_hardened(
                 # timeout (writes "timed_out") or a real shutdown cancel
                 # (F049's reclaim_stale handles the orphaned "running" row).
                 cancelled = True
+                state.tokens_in += spent.get("input_tokens", 0)
+                state.tokens_out += spent.get("output_tokens", 0)
+                state.tool_calls_made += spent.get("tool_calls", 0)
                 raise
             except Exception as exc:
                 error_msg = f"{type(exc).__name__}: {exc}"
                 logger.exception(
                     "Subtask %s attempt %d errored", subtask.id.hex[:8], attempt,
                 )
+                total_in += spent.get("input_tokens", 0)
+                total_out += spent.get("output_tokens", 0)
+                total_calls += spent.get("tool_calls", 0)
                 last_result = ValidationResult.failed("errored", error_msg)
                 break
 
@@ -588,6 +601,26 @@ async def execute_hardened(
         final_text = (last_payload or {}).get("summary", "") or last_result.reason
 
     return final_text, last_result
+
+
+def _team_run(subtask, heart) -> dict[str, Any]:
+    """What ``run_turn`` is given for a team's run (``metadata.team``): its token cap, 0 for a stamp whose cap cannot be
+    read, and whether its row says it was ended meanwhile. ``{}`` for any other task."""
+    meta = getattr(subtask, "metadata_", None)
+    if not isinstance(meta, dict) or worker_options.TEAM_KEY not in meta:
+        return {}
+    stamp = meta[worker_options.TEAM_KEY]
+    cap = stamp.get("cap") if isinstance(stamp, dict) else None
+
+    async def stopped() -> bool:
+        try:
+            row = await heart.subtasks.get(subtask.id)
+        except Exception as exc:  # unread: the run goes on, and its result is not written over a cancelled row
+            logger.warning("Subtask %s: its row was not read (%s)", subtask.id.hex[:8], type(exc).__name__)
+            return False
+        return row is not None and row.status not in ("pending", "running")
+
+    return {"token_cap": cap if type(cap) is int and cap > 0 else 0, "stop_check": stopped}
 
 
 def _report_check_mode(settings) -> str | None:

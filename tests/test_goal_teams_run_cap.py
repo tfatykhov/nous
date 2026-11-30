@@ -1,0 +1,225 @@
+"""A team's run ends with its report: at its token cap, at its rounds and at its tool calls it makes one closing call
+with the same tools, in which only the report runs. It stops before its next model call once its row was ended, and a
+run that dies still says what it spent. Any other task's requests and ends are as before."""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+
+import pytest
+from f099_support import env_factory, make_child, runner_env, say, use  # noqa: F401
+from goals_support import reset_goal_report_channel  # noqa: F401
+from sqlalchemy import update
+from team_support import team_session, team_world
+
+from nous.api.runner import CLOSING_REPORT_NOTE
+from nous.handlers.subtask_executor import HardenedRunState, execute_hardened
+from nous.handlers.subtask_worker import SubtaskWorkerPool
+from nous.storage.models import Subtask
+
+pytestmark = pytest.mark.postgres_only
+
+SUMMARY = "The team plan costs 12 units per seat and month (https://example.com/prices), billed yearly."
+REPORT = use("submit_final_report", summary=SUMMARY, confidence=0.8)
+LOOK = use("list_tasks")
+COST = 110  # tokens of one scripted model call
+
+
+async def run_of(w, root, *, cap: int | None, **meta) -> Subtask:
+    """A pending run under ``root``: a team's with the token cap ``cap``, an ordinary task for None."""
+    child = await make_child(w.env, root)
+    run_id = uuid.UUID(child.source_id)
+    async with w.db.session() as s:
+        row = await s.get(Subtask, run_id)
+        stamp = {"task_id": str(uuid.uuid4()), "n": 1, "dir": "d", "cap": cap}
+        team = {"team": stamp, "max_attempts": 1} if cap is not None else {}
+        row.metadata_ = {**row.metadata_, **team, **meta}
+        row.status, row.worker_id = "running", "worker-0"
+        await s.commit()
+    return await w.env.heart.subtasks.get(run_id)
+
+
+async def go(w, subtask, **kw):
+    return await execute_hardened(
+        subtask, f"subtask-{subtask.id.hex[:8]}", runner=w.env.runner, heart=w.env.heart, settings=w.env.settings, **kw
+    )
+
+
+async def world(runner_env, *steps, **settings):  # noqa: F811
+    w = await team_world(runner_env, *steps, **settings)
+    _goal, root, _row = await team_session(w)
+    return w, root
+
+
+def note_in(call: dict) -> bool:
+    return any(note == CLOSING_REPORT_NOTE for _at, note in call.get("tail_notes") or [])
+
+
+def names(call: dict) -> list[str]:
+    return [tool["name"] for tool in call["tools"]]
+
+
+async def test_at_the_cap_the_run_is_asked_for_its_report_and_gives_it(runner_env):  # noqa: F811
+    w, root = await world(runner_env, [LOOK], [LOOK], [REPORT])
+    run = await run_of(w, root, cap=2 * COST)
+    text, result = await go(w, run)
+    assert result.ok and text == SUMMARY
+    calls = w.model.calls
+    assert len(calls) == 3 and [note_in(c) for c in calls] == [False, False, True]
+    assert names(calls[2]) == names(calls[0]) == names(calls[1])
+    row = await w.env.heart.subtasks.get(run.id)
+    assert (row.status, row.final_outcome, row.attempts) == ("completed", "completed", 1)
+    assert row.tokens_in + row.tokens_out == 3 * COST  # the overrun is that one call
+
+
+async def test_below_the_cap_the_run_is_asked_for_nothing(runner_env):  # noqa: F811
+    w, root = await world(runner_env, [LOOK], [REPORT])
+    run = await run_of(w, root, cap=2 * COST)
+    _text, result = await go(w, run)
+    assert result.ok and not any(note_in(c) for c in w.model.calls)
+
+
+async def test_in_the_closing_call_only_the_report_runs(runner_env, monkeypatch):  # noqa: F811
+    w, root = await world(runner_env, [LOOK], [LOOK, REPORT, LOOK])
+    ran = []
+    real = w.env.dispatcher.dispatch
+
+    async def dispatch(name, *args, **kwargs):
+        ran.append(name)
+        return await real(name, *args, **kwargs)
+
+    monkeypatch.setattr(w.env.dispatcher, "dispatch", dispatch)
+    _text, result = await go(w, await run_of(w, root, cap=COST))
+    assert result.ok and ran == ["list_tasks"]  # the one of the first call
+
+
+@pytest.mark.parametrize("limit", ["tool_calls", "rounds"])
+async def test_its_rounds_and_its_tool_calls_end_the_same_way(runner_env, limit):  # noqa: F811
+    over = {"subtask_tool_call_limit": 2} if limit == "tool_calls" else {"max_turns": 2}
+    w, root = await world(runner_env, [LOOK], [LOOK], [REPORT], **over)
+    _text, result = await go(w, await run_of(w, root, cap=1_000_000))
+    assert result.ok and [note_in(c) for c in w.model.calls] == [False, False, True]
+
+
+@pytest.mark.parametrize("limit", ["tool_calls", "rounds"])
+async def test_another_task_ends_without_tools_as_before(runner_env, limit):  # noqa: F811
+    over = {"subtask_tool_call_limit": 2} if limit == "tool_calls" else {"max_turns": 2}
+    w, root = await world(runner_env, [LOOK], [LOOK], [say("I ran out.")], subtask_max_attempts=1, **over)
+    _text, result = await go(w, await run_of(w, root, cap=None))
+    assert not result.ok and result.outcome == "incomplete_no_terminal"
+    assert w.model.calls[-1]["tools"] is None and "tail_notes" not in w.model.calls[-1]
+
+
+async def test_the_requests_of_another_task_are_as_before(runner_env):  # noqa: F811
+    """The same steps as a run that stays below its cap: the same requests, and the loop is handed nothing new."""
+    seen = []
+    for cap in (None, 1_000_000):
+        w, root = await world(runner_env, [LOOK], [REPORT])
+        kwargs = {}
+        real = w.env.runner.run_turn
+
+        async def run_turn(**kw):
+            kwargs.update(kw)
+            return await real(**kw)
+
+        w.env.runner.run_turn = run_turn
+        await go(w, await run_of(w, root, cap=cap))
+        seen.append((set(kwargs), [sorted(c) for c in w.model.calls], [names(c) for c in w.model.calls]))
+    plain, team = seen
+    assert plain[1:] == team[1:]
+    assert team[0] - plain[0] == {"token_cap", "stop_check", "usage_out"}
+
+
+async def test_a_closing_call_with_no_report_fails_once_and_is_not_tried_again(runner_env):  # noqa: F811
+    w, root = await world(runner_env, [LOOK], [say("Here is what I found.")])
+    run = await run_of(w, root, cap=COST)
+    _text, result = await go(w, run)
+    row = await w.env.heart.subtasks.get(run.id)
+    assert result.outcome == "incomplete_no_terminal" and (row.status, row.attempts) == ("failed", 1)
+    assert len(w.model.calls) == 2
+
+
+@pytest.mark.parametrize("stamp", [5, {}, {"cap": "a lot"}, {"cap": True}, {"cap": -1}])
+async def test_a_stamp_whose_cap_cannot_be_read_gets_the_closing_call_only(runner_env, stamp):  # noqa: F811
+    w, root = await world(runner_env, [REPORT])
+    run = await run_of(w, root, cap=None, team=stamp, max_attempts=1)
+    await go(w, run)
+    assert len(w.model.calls) == 1 and note_in(w.model.calls[0])
+
+
+async def _end(w, run, status: str) -> None:
+    async with w.db.session() as s:
+        await s.execute(update(Subtask).where(Subtask.id == run.id).values(status=status, final_outcome=status))
+        await s.commit()
+
+
+async def test_a_run_ended_meanwhile_makes_no_other_model_call(runner_env):  # noqa: F811
+    w, root = await world(runner_env)
+    run = await run_of(w, root, cap=1_000_000)
+
+    async def cancelled_meanwhile(kwargs):
+        assert await w.env.heart.subtasks.cancel(run.id)
+        return [LOOK]
+
+    w.model._steps = [cancelled_meanwhile]
+    await go(w, run)
+    row = await w.env.heart.subtasks.get(run.id)
+    assert len(w.model.calls) == 1 and row.status == "cancelled"
+    assert row.tokens_in + row.tokens_out == COST and row.attempts == 1  # its usage is known
+
+
+async def test_another_task_ended_meanwhile_goes_on_as_before(runner_env):  # noqa: F811
+    w, root = await world(runner_env)
+    run = await run_of(w, root, cap=None)
+
+    async def cancelled_meanwhile(kwargs):
+        await w.env.heart.subtasks.cancel(run.id)
+        return [LOOK]
+
+    w.model._steps = [cancelled_meanwhile, [REPORT]]
+    await go(w, run)
+    assert len(w.model.calls) == 2
+
+
+async def test_a_row_that_cannot_be_read_does_not_stop_the_run(runner_env, monkeypatch):  # noqa: F811
+    w, root = await world(runner_env, [LOOK], [REPORT])
+    run = await run_of(w, root, cap=1_000_000)
+
+    async def broken(_id):
+        raise RuntimeError("no database")
+
+    monkeypatch.setattr(w.env.heart.subtasks, "get", broken)
+    _text, result = await go(w, run)
+    assert result.ok
+
+
+async def test_a_run_that_raises_says_what_its_calls_cost(runner_env):  # noqa: F811
+    w, root = await world(runner_env, [LOOK], RuntimeError("the service failed"))
+    run = await run_of(w, root, cap=1_000_000)
+    await go(w, run)
+    row = await w.env.heart.subtasks.get(run.id)
+    assert row.status == "failed" and (row.tokens_in, row.tokens_out, row.tool_calls_made) == (100, 10, 1)
+
+
+async def test_a_run_that_runs_out_of_time_says_what_its_calls_cost(runner_env):  # noqa: F811
+    w, root = await world(runner_env)
+
+    async def hangs(kwargs):
+        await asyncio.sleep(30)
+
+    w.model._steps = [[LOOK], hangs]
+    run = await run_of(w, root, cap=1_000_000)
+    run.timeout_seconds = 1
+    pool = SubtaskWorkerPool(runner=w.env.runner, heart=w.env.heart, settings=w.env.settings)
+    await pool._process_subtask(run)
+    row = await w.env.heart.subtasks.get(run.id)
+    assert (row.status, row.final_outcome) == ("failed", "timed_out")
+    assert (row.tokens_in, row.tokens_out, row.tool_calls_made) == (100, 10, 1)
+
+
+async def test_a_cancelled_state_is_not_charged_for_another_task(runner_env):  # noqa: F811
+    w, root = await world(runner_env, RuntimeError("the service failed"))
+    state = HardenedRunState()
+    await go(w, await run_of(w, root, cap=None), state=state)
+    assert (state.tokens_in, state.tokens_out) == (0, 0)

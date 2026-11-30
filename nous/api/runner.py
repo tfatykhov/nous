@@ -199,6 +199,13 @@ PROMISE_GATE_MAX_CONCURRENT = 4
 # (propose_action) returns its result to the model like a registered tool.
 TERMINAL_EXTRA_TOOLS: frozenset[str] = frozenset({"submit_final_report", "resolve_intention"})
 
+# The closing call of a team's run (_tool_loop): what it is told, and what its other calls are refused by.
+CLOSING_REPORT_NOTE = (
+    "This is the last call of this task. Send your final report now with submit_final_report: what you found, each "
+    "claim with its source, and what is left. Any other call does not run."
+)
+TASK_CAP = "task_cap"
+
 
 def _close_status(is_error: bool, uncertain: bool) -> str:
     """The durable status of a dispatched call (harness Phase 2b): an error
@@ -2305,6 +2312,10 @@ class AgentRunner:
         # can read what the calls that returned cost when the turn raises, times out or is cancelled. Callers
         # pass {"input_tokens": 0, "output_tokens": 0, "tool_calls": 0}. Only the continuation runner does.
         usage_out: dict[str, int] | None = None,
+        # A team's run (the hardened executor passes both, and only for one): the tokens it may spend over the turn,
+        # and what says that it was stopped. See _tool_loop.
+        token_cap: int | None = None,
+        stop_check: Callable[[], Awaitable[bool]] | None = None,
     ) -> tuple[str, TurnContext, dict[str, int]]:
         """Execute a single conversational turn.
 
@@ -2624,6 +2635,9 @@ class AgentRunner:
                             refuse_active=getattr(turn_context, "refuse_active", False),  # F078 R6
                             context=_ctx,  # harness Phase 1a
                             usage_out=usage_out,
+                            # Passed only for a team's run, so every other call is as before.
+                            **({"token_cap": token_cap} if token_cap is not None else {}),
+                            **({"stop_check": stop_check} if stop_check is not None else {}),
                         )
                     finally:
                         CURRENT_TURN_EXCLUDE_IDS.reset(_f071_token)
@@ -4982,10 +4996,17 @@ class AgentRunner:
         turn_id: UUID | None = None,  # F108: minted by run_turn; a caller that passes none gets a fresh one
         call_indexes: Iterator[int] | None = None,  # F108: run_turn's counter (it counts a turn that raised)
         trace_id: str | None = None,  # F108: the turn's trace (TurnContext.trace_id), on its model-call rows
+        token_cap: int | None = None,  # a team's run: see below
+        stop_check: Callable[[], Awaitable[bool]] | None = None,
     ) -> tuple[str, list[ToolResult], dict[str, int], list[str]]:
         """Run the tool use loop until completion or max_turns.
 
         Returns (response_text, tool_results, usage, thinking_blocks).
+
+        ``token_cap`` (a team's run): once the turn has spent that many tokens, and where it would otherwise end for its
+        rounds or its tool calls, it makes one closing call with the same tools, in which only its final report is
+        executed, and ends. ``stop_check`` is asked before each model call; a True ends the turn there. With neither
+        the loop's requests and its ends are as before.
 
         The loop:
         1. Build messages array from conversation
@@ -5077,7 +5098,88 @@ class AgentRunner:
         # which preserves the recovery benefit without unbounded retries.
         _force_fires_remaining = 2
 
+        async def closing_report() -> str:
+            """The closing call of a team's run: the same tools, the words to send the report now, and of its calls
+            only the first accepted final report is executed. The text the turn ends with."""
+            kwargs: dict[str, Any] = {
+                "system_prompt": system_prompt,
+                "messages": messages,
+                "tools": list(offered_tools) or None,
+                "model_override": model_override,
+                "is_background": is_background,
+                "tail_notes": [*sent_notes, (len(messages) - 1, CLOSING_REPORT_NOTE)],
+            }
+            if window is None:
+                response = await self._call_api(**kwargs, call_context=loop_call_context)
+            else:
+                response = await self._call_tool_api(window, kwargs, loop_call_context)
+            if response.usage:
+                total_usage["input_tokens"] += response.usage.get("input_tokens", 0)
+                total_usage["output_tokens"] += response.usage.get("output_tokens", 0)
+            errors = response.input_errors or {}
+            for block in response.content:
+                if not isinstance(block, dict) or block.get("type") != "tool_use":
+                    continue
+                name, call_index, started_at = block["name"], next(call_indexes), datetime.now(UTC)
+                tool_input, reason = block.get("input", {}), None
+                if self._settings.tool_reason_enabled:
+                    tool_input, reason = split_reason(
+                        name, tool_input, own_reasons, self._settings.tool_reason_max_chars
+                    )
+                received = self._receive(name, tool_input)
+                runs = (
+                    name == worker_options.FINAL_REPORT
+                    and bool(extra_tools)
+                    and name in extra_tools
+                    and block["id"] not in errors
+                    and received.refusal is None
+                )
+                if runs:
+                    result_text, is_error = await extra_tools[name][1](**received.args)
+                    total_usage["tool_calls"] += 1
+                    if ledger:
+                        ledger.record(name, received.args, result_text, "error" if is_error else "success")
+                else:
+                    result_text, is_error = f"Tool error: '{name}' did not run: only the final report did.", True
+                all_tool_results.append(
+                    ToolResult(
+                        tool_name=name,
+                        arguments=received.args if isinstance(received.args, dict) else {},
+                        result=None if is_error else result_text,
+                        error=result_text if is_error else None,
+                        duration_ms=0,
+                    )
+                )
+                if self._tool_call_recorder:
+                    self._note_tool_call(
+                        ctx,
+                        turn_id=turn_id,
+                        turn_number=turn_number,
+                        call_index=call_index,
+                        name_called=name,
+                        name=name,
+                        tool_input=received.args,
+                        reason=reason,
+                        outcome=("error" if is_error else "ran") if runs else "refused",
+                        result_text=result_text,
+                        is_error=is_error,
+                        refused_by=None if runs else TASK_CAP,
+                        duration_ms=0,
+                        ledger_entry_id=None,
+                        session_id=session_id,
+                        started_at=started_at,
+                    )
+                if runs and not is_error:
+                    return "Report submitted."
+            return self._extract_text(response.content)
+
         while turns < max_turns:
+            if stop_check is not None and await stop_check():
+                logger.info("A team's run was stopped before its next model call (session=%s)", session_id)
+                return "Stopped.", all_tool_results, total_usage, all_thinking_blocks
+            if token_cap is not None and total_usage["input_tokens"] + total_usage["output_tokens"] >= token_cap:
+                logger.info("A team's run reached its token cap (session=%s)", session_id)
+                return await closing_report(), all_tool_results, total_usage, all_thinking_blocks
             # F064.1 ping site 1 — top of every iteration. Fires for both
             # tool-using and text-only turns. asyncio.shield prevents a
             # wait_for cancellation from killing an in-flight ping write.
@@ -5707,6 +5809,8 @@ class AgentRunner:
             # 012.2: Enforce subtask tool call limit
             if max_tool_calls and total_tool_calls >= max_tool_calls:
                 logger.info("Subtask tool call limit reached (%d/%d)", total_tool_calls, max_tool_calls)
+                if token_cap is not None:
+                    return await closing_report(), all_tool_results, total_usage, all_thinking_blocks
                 final = await self._call_api(
                     system_prompt=system_prompt,
                     messages=messages,
@@ -5743,6 +5847,8 @@ class AgentRunner:
 
         # Max turns reached -- extract text from last response if any
         logger.warning("Tool loop reached max_turns=%d", max_turns)
+        if token_cap is not None:
+            return await closing_report(), all_tool_results, total_usage, all_thinking_blocks
         # Make one final call without tools to get a text response
         try:
             final_response = await self._call_api(
