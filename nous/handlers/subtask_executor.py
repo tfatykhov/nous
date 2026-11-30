@@ -612,7 +612,7 @@ def _team_run(subtask, heart, task: team_task.TeamTask | None) -> dict[str, Any]
     async def stopped() -> bool:
         try:
             row = await heart.subtasks.get(subtask.id)
-        except Exception as exc:  # unread: the run goes on, and its result is not written over a cancelled row
+        except Exception as exc:  # a row that cannot be read is not an end
             logger.warning("Subtask %s: its row was not read (%s)", subtask.id.hex[:8], type(exc).__name__)
             return False
         return row is not None and row.status not in ("pending", "running")

@@ -34,7 +34,7 @@ from nous.heart.entity_profile import (
 )
 from nous.heart.heart import Heart
 from nous.heart.profile_card import ProfileCardStore
-from nous.heart.schemas import fact_source_marker, is_job_lesson, is_strategy_card
+from nous.heart.schemas import always_marked, fact_source_marker, is_job_lesson, is_strategy_card
 from nous.heart.search import (
     _wrap_with_score,
     apply_frame_boost,
@@ -2793,10 +2793,11 @@ class ContextEngine:
                 dtag = f" {span}" if span else ""
                 dates.append(start or event)
 
-            # K-13: [inferred] / [merged] for a fact the agent wrote itself.
+            # K-13: [inferred] / [merged] for a fact the agent wrote itself, [outside] always.
             stag = ""
-            if getattr(self._settings, "fact_source_marker_enabled", False) is True:
-                stag = fact_source_marker(getattr(f, "source", None))
+            source = getattr(f, "source", None)
+            if getattr(self._settings, "fact_source_marker_enabled", False) is True or always_marked(source):
+                stag = fact_source_marker(source)
 
             if subject:
                 line = f"- [{subject}] {content}{dtag}{rtag}{ltag}{stag} [confidence: {conf:.2f}]"

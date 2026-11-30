@@ -390,6 +390,11 @@ FACT_SOURCE_MARKERS: dict[str, str] = {
 }
 
 
+def always_marked(source: object) -> bool:
+    """Whether a fact of this source shows its marker whatever ``fact_source_marker_enabled`` says."""
+    return source == OUTSIDE_REPORT_SOURCE
+
+
 def fact_source_marker(source: object) -> str:
     """`` [inferred]`` or `` [merged]`` for a source in FACT_SOURCE_MARKERS, else ``""``."""
     label = FACT_SOURCE_MARKERS.get(source) if isinstance(source, str) else None

@@ -92,6 +92,8 @@ SOURCE_PENALTIES: dict[str, float] = {
     # to ground them on, so the 0.3 ungrounded floor applied and could reject
     # a plain fact the user stated. Their declared confidence stands.
     "user_direct": 0.0,
+    # A coordinator's facts of what its members found: as the model's own conclusions (sleep_reflection).
+    "outside_report": 0.15,
 }
 
 

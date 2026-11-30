@@ -217,7 +217,7 @@ def may_write(folder: WriteFolder | None, path: object, workspace_dir: str) -> b
 # ---- input files ------------------------------------------------------------------------------------------------
 
 
-_LINE_BREAK = re.compile("\r\n|[\r\v\f\x1c-\x1e\x85\u2028\u2029]")
+LINE_BREAK = re.compile("\r\n|[\r\v\f\x1c-\x1e\x85\u2028\u2029]")
 
 
 def _text_of(data: bytes) -> str:
@@ -227,7 +227,7 @@ def _text_of(data: bytes) -> str:
         raise PathRefused("it is not UTF-8 text") from e
     if "\x00" in text:
         raise PathRefused("it is not UTF-8 text")
-    text = _LINE_BREAK.sub("\n", text)
+    text = LINE_BREAK.sub("\n", text)
     return "".join(ch for ch in text if ch in "\n\t" or unicodedata.category(ch) not in ("Cc", "Cf"))
 
 

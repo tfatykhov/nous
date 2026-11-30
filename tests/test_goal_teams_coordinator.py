@@ -20,6 +20,7 @@ from f099_support import (  # noqa: F401
     register_send_email,
     runner_env,
     stage,
+    use,
 )
 from goals_support import active, first_result, reset_goal_report_channel, started  # noqa: F401
 from sqlalchemy import update
@@ -490,3 +491,66 @@ async def test_an_approved_call_of_a_team_that_starts_nothing_runs(runner_env): 
         await s.commit()
     done = await w.cont.execute_approved_proposal(proposal_id)
     assert done.state == "executed" and len(calls) == 1
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("team", [True, False])
+async def test_a_read_that_fails_takes_the_claim_back_and_the_call_runs_at_the_next_try(
+    runner_env,  # noqa: F811
+    monkeypatch,
+    team,
+):
+    """Whether the root is a team's is read in the claim's own transaction: nothing is known to be in doubt."""
+    w = await team_world(runner_env, request_checks_mode="off")
+    ran = _record(w, monkeypatch)
+    goal = await active(w, team=team)
+    root, _row = await started(w, goal)
+    await first_result(w, root)
+    proposal_id = await _approved(w, root, "schedule_task")
+
+    async def broken(*_args):
+        raise RuntimeError("no database")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(type(w.cont), "_is_team_root", broken)
+        with pytest.raises(RuntimeError):
+            await w.cont.execute_approved_proposal(proposal_id)
+    async with w.db.session() as s:
+        kept = await s.get(IntentionProposal, proposal_id)
+    assert (kept.state, kept.error, ran) == ("approved", None, [])
+    done = await w.cont.execute_approved_proposal(proposal_id)
+    assert (done.state, ran) == (("failed", []) if team else ("executed", ["schedule_task"]))
+
+
+@pytest.mark.postgres_only
+async def test_a_call_that_may_be_proposed_is_not_looked_up(runner_env, monkeypatch):  # noqa: F811
+    w = await team_world(runner_env)
+    register_send_email(w.env)
+    _goal, root, _row = await team_session(w)
+    await first_result(w, root)
+    got = await claim_root(w.env, root.id)
+    proposal_id = await stage(w.env, got)
+    async with w.db.session() as s:
+        await s.execute(update(IntentionProposal).where(IntentionProposal.id == proposal_id).values(state="approved"))
+        await s.commit()
+
+    async def refuse(*_args):
+        raise AssertionError("looked up")
+
+    monkeypatch.setattr(type(w.cont), "_is_team_root", refuse)
+    assert (await w.cont.execute_approved_proposal(proposal_id)).state == "executed"
+
+
+@pytest.mark.postgres_only
+async def test_the_turns_own_tools_are_described_as_a_coordinator_may_use_them(runner_env):  # noqa: F811
+    drop = {"decision": "drop", "note": "Done.", "progress": True, "confidence": 0.8}
+    w = await team_world(runner_env, [use("resolve_intention", **drop)], [use("resolve_intention", **drop)])
+    _goal, root, _row = await team_session(w)
+    plain, _row = await started(w, await active(w, title="No team"))
+    for r in (root, plain):
+        await first_result(w, r)
+        await w.cont.run_arrival(r.id)
+    team, other = ({tool["name"]: str(tool) for tool in call["tools"]} for call in w.model.calls)
+    assert "a shell command" in other["propose_action"] and "spawned work" in other["resolve_intention"]
+    assert "a shell command" not in team["propose_action"] and "a schedule" not in team["propose_action"]
+    assert "gave out work" in team["resolve_intention"] and "spawned work" not in team["resolve_intention"]

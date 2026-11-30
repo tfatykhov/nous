@@ -16,6 +16,11 @@
 --
 -- Writer and reader: the app only. No grant, and scripts/ops/db_roles.sql is not touched. Created by the application
 -- role through the migrator. Each constraint is dropped before it is added, so the file applies twice.
+--
+-- Rollback, after the code is rolled back, is dropping brain.team_messages, brain.team_checks and brain.team_tasks,
+-- the column team of brain.goal_sessions, the columns team, team_size, tasks_per_session, planning_rounds,
+-- session_budget, task_token_cap and mix_private_web of brain.goals (their two checks go with them), and deleting
+-- version 127 from schema_migrations.
 
 ALTER TABLE brain.goals ADD COLUMN IF NOT EXISTS team BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE brain.goals ADD COLUMN IF NOT EXISTS team_size INTEGER;

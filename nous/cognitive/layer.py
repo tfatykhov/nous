@@ -1377,6 +1377,7 @@ class CognitiveLayer:
             critic_frame=_critic_frame,
             entity_profiles=entity_profile_record,  # F119 PR 3
             trace_id=new_event_id(),  # F108: the turn's trace (post_turn's turn_completed is its root)
+            writes_no_memory=writes_no_memory,
         )
 
     async def post_turn(
@@ -1416,7 +1417,8 @@ class CognitiveLayer:
             assessment = Assessment(actual=turn_result.response_text[:200])
 
         # 2. LEARN — extract lessons (a team's session stores nothing by itself)
-        no_memory = self.session_writes_no_memory(session_id)
+        marked = getattr(turn_context, "writes_no_memory", False) is True
+        no_memory = marked or self.session_writes_no_memory(session_id)
         try:
             if not no_memory:
                 assessment = await self._monitor.learn(
@@ -2082,6 +2084,7 @@ class CognitiveLayer:
         agent_id: str,
         session_id: str,
         message_snapshot: list[dict[str, Any]],
+        writes_no_memory: bool = False,
     ) -> None:
         """Emit pre-compaction event and bump episode compaction count.
 
@@ -2103,7 +2106,7 @@ class CognitiveLayer:
                 logger.warning("Failed to bump compaction count on episode %s", episode_id, exc_info=True)
 
         # 2. Emit event — handlers get the snapshot, not live state (a team's session stores nothing by itself)
-        if self._bus and not self.session_writes_no_memory(session_id):
+        if self._bus and not writes_no_memory and not self.session_writes_no_memory(session_id):
             data: dict[str, Any] = {"message_snapshot": message_snapshot}
             if self._outside_tagging_on():
                 # The whole session's list, on purpose: what the model read earlier is still in

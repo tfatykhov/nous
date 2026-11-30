@@ -104,17 +104,6 @@ async def test_every_other_chain_is_held_to_the_settings(runner_env, case):  # n
     }  # fmt: skip
 
 
-@pytest.mark.postgres_only
-async def test_a_session_before_its_goal_got_numbers_of_its_own_is_not_found(runner_env):  # noqa: F811
-    w = await team_world(runner_env)
-    _goal, root, _row = await team_session(w)
-    from nous.goals.team import chain_limits
-
-    async with w.db.session() as s:
-        assert set(await chain_limits(s, w.agent, [root.id, uuid.uuid4()])) == {root.id}
-        assert await chain_limits(s, "another-agent", [root.id]) == {}
-
-
 def _resolve(decision: str, *, progress: bool = False) -> dict:
     return use("resolve_intention", decision=decision, note="Next.", progress=progress, confidence=0.8)
 

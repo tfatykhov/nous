@@ -48,6 +48,8 @@ from nous.config import PROGRAMMATIC_TOOLS_TIMEOUT_GRACE_SECONDS, Settings
 from nous.handlers.tool_notes import ToolNoteStore, is_tool_notes_procedure, render_notes
 from nous.heart.exemplars import parse_label
 from nous.heart.heart import Heart
+from nous.heart.profile_card import PROFILE_CORE_TAG
+from nous.heart.profile_card import TIER1_CATEGORIES as PROFILE_CATEGORIES
 from nous.heart.result_memory import schedule_subtask_memory
 from nous.heart.schemas import (
     OUTSIDE_CHUNK_PREFIX,
@@ -57,6 +59,7 @@ from nous.heart.schemas import (
     FactInput,
     FactRejected,
     FactSummary,
+    always_marked,
     fact_source_marker,
     is_job_lesson,
 )
@@ -1222,7 +1225,7 @@ def _format_pipeline_text(
     def _source_tag(r: Any) -> str:
         # K-13: " [inferred]" / " [merged]" from the fact's source, after the
         # recency tag. Empty with the marker off => byte-identical.
-        if not source_marker or r.type != "fact":
+        if r.type != "fact" or not (source_marker or always_marked(r.metadata.get("source"))):
             return ""
         return fact_source_marker(r.metadata.get("source"))
 
@@ -1969,6 +1972,14 @@ def create_nous_tools(brain: Brain, heart: Heart, settings: Settings | None = No
                 "learn_fact", [removed_content, removed_subject], unset, _LEARN_FACT_SCHEMA
             )
             category, subject = filled.get("category", category), filled.get("subject", subject)
+            if _outside_report:
+                # What a member that can go online reported is never part of the owner's standing profile.
+                if str(category or "").strip().lower() in PROFILE_CATEGORIES:
+                    return _tool_error(
+                        "Fact not stored: a rule, a preference or a person's facts are the owner's to give. Store it "
+                        "as concept, tool or technical."
+                    )
+                tags = [tag for tag in tags or [] if str(tag).strip().lower() != PROFILE_CORE_TAG]
             input_data = FactInput(
                 content=content,
                 category=category,

@@ -16,6 +16,7 @@ from sqlalchemy import update
 from team_support import team_session, team_world
 
 from nous import team_task, worker_options
+from nous.api.models import ApiResponse
 from nous.api.runner import CLOSING_REPORT_NOTE
 from nous.handlers.subtask_executor import HardenedRunState, execute_hardened
 from nous.handlers.subtask_worker import SubtaskWorkerPool
@@ -211,9 +212,29 @@ async def _end(w, run, status: str) -> None:
         await s.commit()
 
 
-async def test_a_run_ended_meanwhile_makes_no_other_model_call(runner_env):  # noqa: F811
+@pytest.mark.parametrize("status", ["cancelled", "failed", "completed"])
+async def test_a_run_ended_meanwhile_makes_no_other_model_call(runner_env, status):  # noqa: F811
     w, root = await world(runner_env)
     run = await run_of(w, root, cap=1_000_000)
+
+    async def ended_meanwhile(kwargs):
+        await _end(w, run, status)
+        return [LOOK]
+
+    w.model._steps = [ended_meanwhile]
+    await go(w, run)
+    row = await w.env.heart.subtasks.get(run.id)
+    assert len(w.model.calls) == 1 and row.status == status
+    if status == "cancelled":
+        assert row.tokens_in + row.tokens_out == COST and row.attempts == 1  # its usage is known
+
+
+@pytest.mark.parametrize(
+    ("settings", "cap"), [({}, COST), ({"subtask_tool_call_limit": 1}, 1_000_000), ({"max_turns": 1}, 1_000_000)]
+)
+async def test_a_run_ended_meanwhile_makes_no_closing_call_either(runner_env, settings, cap):  # noqa: F811
+    w, root = await world(runner_env, **settings)
+    run = await run_of(w, root, cap=cap)
 
     async def cancelled_meanwhile(kwargs):
         assert await w.env.heart.subtasks.cancel(run.id)
@@ -221,9 +242,45 @@ async def test_a_run_ended_meanwhile_makes_no_other_model_call(runner_env):  # n
 
     w.model._steps = [cancelled_meanwhile]
     await go(w, run)
-    row = await w.env.heart.subtasks.get(run.id)
-    assert len(w.model.calls) == 1 and row.status == "cancelled"
-    assert row.tokens_in + row.tokens_out == COST and row.attempts == 1  # its usage is known
+    assert len(w.model.calls) == 1 and (await w.env.heart.subtasks.get(run.id)).status == "cancelled"
+
+
+async def test_in_the_closing_call_a_report_that_cannot_be_read_does_not_run(runner_env):  # noqa: F811
+    w, root = await world(runner_env)
+
+    async def broken(kwargs):
+        return ApiResponse(
+            content=[REPORT],
+            stop_reason="tool_use",
+            usage={"input_tokens": 100, "output_tokens": 10},
+            input_errors={REPORT["id"]: "not JSON"},
+        )
+
+    run = await run_of(w, root, cap=COST)
+    w.model._steps = [[LOOK], broken]
+    _text, result = await go(w, run)
+    assert not result.ok and (await w.env.heart.subtasks.get(run.id)).status == "failed"
+
+
+async def test_in_the_closing_call_a_refused_report_does_not_run_and_only_the_first_accepted_one_does(
+    runner_env,  # noqa: F811
+    monkeypatch,
+):
+    second = use("submit_final_report", summary="Another summary, of the second call. " * 3, confidence=0.1)
+    w, root = await world(runner_env, [LOOK], [REPORT, second])
+    text, result = await go(w, await run_of(w, root, cap=COST))
+    assert result.ok and text == SUMMARY
+
+    w, root = await world(runner_env, [LOOK], [REPORT])
+    real = w.env.runner._receive
+
+    def receive(name, tool_input):
+        got = real(name, tool_input)
+        return replace(got, refusal="no") if name == "submit_final_report" else got
+
+    monkeypatch.setattr(w.env.runner, "_receive", receive)
+    _text, result = await go(w, await run_of(w, root, cap=COST))
+    assert not result.ok
 
 
 async def test_another_task_ended_meanwhile_goes_on_as_before(runner_env):  # noqa: F811

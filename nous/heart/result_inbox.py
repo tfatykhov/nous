@@ -807,12 +807,12 @@ _HEADER = (
 
 # Any case and any whitespace: the model reads `</ RESULT_MESSAGE >` as a
 # delimiter just as readily as the exact lowercase form.
-_DELIMITER = re.compile(r"<(\s*/?\s*result_message)", re.IGNORECASE)
+_DELIMITER = re.compile(r"<(?=[\s/]*result_message)", re.IGNORECASE)
 
 
 def neutralize_delimiters(text: str) -> str:
     """``text`` with every ``<result_message`` / ``</result_message`` escaped, so it cannot open or close one."""
-    return _DELIMITER.sub(r"&lt;\1", text)
+    return _DELIMITER.sub("&lt;", text)
 
 
 # F099 Phase 2: code-authored, outside the <result_message> block, so a result

@@ -6,7 +6,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-from f099_support import env_factory, make_root, record, runner_env, use  # noqa: F401
+from f099_support import env_factory, make_child, make_root, record, runner_env, use  # noqa: F401
 from goals_support import active, first_result, reset_goal_report_channel, set_goal, started  # noqa: F401
 from sqlalchemy import func, select, update
 from team_support import team_session, team_world
@@ -160,19 +160,36 @@ async def test_with_no_goal_lookup_bound_a_teams_turn_does_not_run_and_another_g
     assert [turn.context.coordinator for turn in seen] == [False]
 
 
-async def test_with_no_goal_lookup_bound_work_that_is_not_a_goals_is_not_looked_up(
+async def test_with_no_goal_lookup_bound_a_teams_result_is_judged_by_nothing(runner_env):  # noqa: F811
+    """Past the settings' limits the gate would end another chain and send its result to the chat."""
+    w = await team_world(runner_env, continuation_max_depth=1, continuation_max_turns_per_root=1)
+    _goal, root, _row = await team_session(w)
+    child = await make_child(w.env, root)
+    restart(w, bound=False)
+    await record(w.env, child, body="what the member wrote")
+    for _ in range(2):
+        assert await w.cont.run_arrival(root.id) is None
+    async with w.db.session() as s:
+        assert (await s.execute(select(IntentionArrival).where(IntentionArrival.root_id == root.id))).first() is None
+        reports = select(ResultInbox).where(ResultInbox.agent_id == w.agent, ResultInbox.msg_type == "REPORT")
+        assert (await s.execute(reports)).first() is None
+
+
+async def test_with_no_goal_lookup_bound_other_work_runs_and_a_read_that_fails_is_a_failed_attempt(
     runner_env,  # noqa: F811
     monkeypatch,
 ):
     w = await team_world(runner_env, [DROP])
     restart(w, bound=False)
-
-    async def refuse(*args):
-        raise AssertionError("looked up")
-
-    monkeypatch.setattr(ContinuationRunner, "_is_team_root", refuse)
     other = await make_root(w.env)
     await record(w.env, other)
+
+    async def broken(*_args):
+        raise RuntimeError("no database")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(ContinuationRunner, "_is_team_root", broken)
+        assert await w.cont.run_arrival(other.id) is None and w.model.calls == []
     assert await w.cont.run_arrival(other.id) is not None
 
 

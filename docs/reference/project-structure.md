@@ -248,7 +248,7 @@ nous/
 │       ├── retrieval_pipeline.py # F051: run_recall_pipeline (shared by recall_deep + eval)
 │       ├── execution_context.py # Harness 1a: who is calling (interactive, dag_node, …)
 │       ├── tool_classes.py     # Harness 2a: every tool's class, declared once
-│       ├── tool_data.py        # F124: a registered tool's result as a coordinator is shown it, between two marker lines (as_tool_data)
+│       ├── tool_data.py        # F124: a registered tool's result as a coordinator is shown it, each line behind a prefix (as_tool_data)
 │       ├── tool_policy.py      # Harness 2a: per-context policy at the choke point; F099: the internal_only allowed set, denylist and per-call rules
 │       ├── tool_loading.py     # F120 tool loading (pure): the owner's setting and its parser, the kinds of call, the pinned tools, the core/left-out split, the per-call record, and On's ToolWindow (the turn's array with the loader, its answers, the fallback); scripts/ops/tool_loading_smoke.py checks a model id before it joins DEFERRING_MODELS
 │       ├── idempotency.py      # Harness 2b: logical-send keys for external sends

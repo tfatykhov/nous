@@ -38,7 +38,7 @@ from nous.handlers.consolidation_audit import ConsolidationAuditor, preview
 from nous.heart.category_prompts import TIER1_CATEGORY_GUIDANCE
 from nous.heart.facts import latest_statement_time, mark_fact_inactive
 from nous.heart.heart import Heart
-from nous.heart.schemas import FactDetail, FactInput, FactRejected
+from nous.heart.schemas import OUTSIDE_REPORT_SOURCE, FactDetail, FactInput, FactRejected
 from nous.storage.models import Event as EventRow
 from nous.storage.models import Fact
 from nous.tool_markup import clean_model_text
@@ -1889,6 +1889,7 @@ class SleepHandler:
                         Fact.active == True,  # noqa: E712
                         Fact.subject.isnot(None),
                         Fact.source.is_distinct_from("exemplar_extractor"),
+                        Fact.source.is_distinct_from(OUTSIDE_REPORT_SOURCE),  # a merge would lose its mark
                         _NOT_TIER1,
                     )
                     .group_by(Fact.subject)
@@ -1957,6 +1958,7 @@ class SleepHandler:
                             Fact.active == True,  # noqa: E712
                             Fact.subject == subject,
                             Fact.source.is_distinct_from("exemplar_extractor"),  # codex r9: never a cluster member
+                            Fact.source.is_distinct_from(OUTSIDE_REPORT_SOURCE),
                             _NOT_TIER1,  # #592: never a cluster member
                         )
                         .order_by(Fact.created_at.desc())

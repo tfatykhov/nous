@@ -16,13 +16,14 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from sqlalchemy import Text, and_, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from nous.api.execution_context import OutsideMark
 from nous.autonomy import tool_guard
 from nous.brain import intentions
 from nous.goals import charter, default_prompt, evidence, spend
@@ -48,7 +49,8 @@ class GoalTurn:
     block: str
     tools: dict[str, tuple[dict[str, Any], Executor]]
     team: bool = False  # the session was started with a team (its row says so, open or closed)
-    outside: bool = False  # a member of the goal's has been online (``team.was_online``)
+    # A member of the goal's was given work that goes online (``team.was_online``). It can be set during the turn.
+    outside: OutsideMark = field(default_factory=OutsideMark)
 
 
 def _session_of_root(agent_id: str, root_id: UUID) -> Any:
@@ -130,7 +132,7 @@ class GoalChain:
             )
             refs = await evidence.citeable(s, scope, limit=charter.REFS_SHOWN)
             ended = row.ended_at is not None
-            outside = row.team and await was_online(s, self._agent_id, goal.id)
+            outside = OutsideMark(row.team and await was_online(s, self._agent_id, goal.id))
             now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
         tools = None
         if self._tool_grants is not None:

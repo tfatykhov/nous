@@ -87,6 +87,20 @@ def _as_uuid(value: Any) -> UUID | None:
         return None
 
 
+class OutsideMark:
+    """Whether a coordinator's turn may read text from outside. It is set, never unset: a turn that gives out such
+    a task reads what comes of it in the same turn."""
+
+    def __init__(self, on: bool = False) -> None:
+        self._on = on
+
+    def set(self) -> None:
+        self._on = True
+
+    def __bool__(self) -> bool:
+        return self._on
+
+
 @dataclass(frozen=True, slots=True)
 class ExecutionContext:
     """Immutable description of the harness path running a turn."""
@@ -148,9 +162,9 @@ class ExecutionContext:
     # A decision turn of a goal session that was started with a team: its tools and calls are held to
     # tool_policy.coordinator_allows. Set by the continuation runner from the session's row.
     coordinator: bool = False
-    # A coordinator's turn whose goal has had a member online: what it reads can come from outside, and so can what it
-    # stores (tools.py marks its memory writes).
-    outside: bool = False
+    # A coordinator's turn whose goal has given a member that can go online a task: what it reads can come from outside,
+    # and so can what it stores (tools.py marks its memory writes). A mark (OutsideMark) can be set during the turn.
+    outside: bool | OutsideMark = False
     # The first task of a team's session (team_task.PLANNING_KEY on the row): it plans, and has no stamp of a task.
     team_planning: bool = False
 

@@ -12,12 +12,12 @@ from collections.abc import Iterable
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import exists, or_, select
+from sqlalchemy import exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from nous import worker_options
 from nous.brain.continuation import ChainLimits
-from nous.storage.models import Goal, GoalSession, Subtask, TeamTask
+from nous.storage.models import Goal, GoalSession, TeamTask
 
 # What a new goal with a team starts with: the columns of brain.goals (migration 127 holds their ranges).
 STARTING: dict[str, int] = {
@@ -43,15 +43,14 @@ def off(settings: Any) -> str | None:
 
 
 async def was_online(session: AsyncSession, agent_id: str, goal_id: UUID) -> bool:
-    """Whether a task of ``goal_id`` whose tools send things out has run, in any of its sessions: from then on what its
-    coordinator reads (a report, a file, a note, the journal) can come from outside."""
+    """Whether a task of ``goal_id`` whose tools send things out has a run, begun or not, in any of its sessions: from
+    then on what its coordinator reads (a report, a file, a note, the journal) can come from outside."""
     query = select(
         exists().where(
             TeamTask.agent_id == agent_id,
             TeamTask.goal_id == goal_id,
             TeamTask.side == "out",
-            Subtask.id == TeamTask.run_id,
-            or_(Subtask.status != "pending", TeamTask.lost_runs > 0),
+            TeamTask.run_id.is_not(None),
         )
     )
     return bool((await session.execute(query)).scalar_one())

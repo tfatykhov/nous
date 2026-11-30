@@ -11,6 +11,7 @@ the arrival (claim, gate, turn, follow-up, commit), and the loop. Nothing here s
 from __future__ import annotations
 
 import asyncio
+import copy
 import dataclasses
 import logging
 import re
@@ -103,6 +104,31 @@ PROPOSE_ACTION_SCHEMA: dict[str, Any] = {
         "required": ["tool", "arguments", "rationale"],
     },
 }
+
+
+
+def _described(schema: dict[str, Any], description: str, **properties: str) -> dict[str, Any]:
+    """A copy of a turn tool's schema with other words: its description and those of the named properties."""
+    out = copy.deepcopy(schema)
+    out["description"] = description
+    for name, words in properties.items():
+        out["input_schema"]["properties"][name]["description"] = words
+    return out
+
+
+# The two as a team's coordinator is offered them.
+TEAM_RESOLVE_SCHEMA = _described(
+    RESOLVE_INTENTION_SCHEMA,
+    RESOLVE_INTENTION_SCHEMA["description"],
+    progress="Whether this arrival moved the goal forward (gave out work, changed the plan, or wrote memory).",
+)
+TEAM_PROPOSE_SCHEMA = _described(
+    PROPOSE_ACTION_SCHEMA,
+    "Stage an action you may not take yourself (a send to somebody else, a step on a website, a call of a connected "
+    "service) for the owner to approve. Nothing runs now: the owner sees this exact call, and it runs only if they "
+    "approve it. Then end the turn with resolve_intention(decision='ask'). The whole call must be short enough to read "
+    "in one message.",
+)
 
 # The second request of an arrival whose turn ended without the call (spec 4.5.5, the #692 pattern): the
 # tool is asked for in words, with no forced tool_choice (5.5-generation models reject one with a 400).
@@ -730,15 +756,6 @@ class ContinuationRunner:
             )
             return None
 
-    async def _refuse_team_root(self, session: Any, root_id: UUID, observed: ObservedState) -> None:
-        """With no goal lookup bound (goals off at the server), a root of a goal session that was started with a team
-        does not run: its turn would not be held to the coordinator's rules. Read only for a root that may be one."""
-        root = observed.root
-        if root is not None and root.origin_kind != ORIGIN_GOAL:
-            return
-        if await self._is_team_root(session, root_id):
-            raise RuntimeError(f"root {root_id} is a team's and goals are off: its turn does not run")
-
     async def _is_team_root(self, session: Any, root_id: UUID) -> bool:
         """Whether ``root_id`` is the root of a goal session that was started with a team: its source is that session's
         first task (the key the start writes before the task exists)."""
@@ -1356,6 +1373,9 @@ class ContinuationRunner:
     async def _decide(self, claim: continuation.Claim, state: ArrivalState) -> continuation.ArrivalCommit | None:
         settings, agent_id = self._settings, self._agent_id
         async with self._db.session() as session:
+            if self._goal_turns is None and await self._is_team_root(session, claim.root_id):
+                # Before the gate, which would judge it by the settings' limits and send its result to the chat.
+                raise RuntimeError(f"root {claim.root_id} is a team's and goals are off: it is not decided")
 
             async def plan_outcome_of(decision_id: UUID) -> str | None:
                 return await continuation.decision_outcome(session, agent_id, decision_id)
@@ -1404,8 +1424,6 @@ class ContinuationRunner:
         async with self._db.session() as session:
             earlier, spawned, root_intent, root_decision = await self._lineage_context(session, claim)
             observed = await self._observed_state(session, claim, spawned)
-            if self._goal_turns is None:
-                await self._refuse_team_root(session, claim.root_id, observed)
             if mode is not None:
                 try:
                     lineage = await self._lineage_calls(session, claim.root_id)
@@ -1441,11 +1459,11 @@ class ContinuationRunner:
             # R4: the children this turn spawns inherit the root's Plan decision (the turn makes none of its own).
             decision_id=str(root_decision) if root_decision is not None else None,
             coordinator=team,
-            outside=team and goal_turn.outside,
+            outside=goal_turn.outside if team else False,
         )
         extra_tools: dict[str, tuple[dict, Any]] = {
             "resolve_intention": (
-                RESOLVE_INTENTION_SCHEMA,
+                TEAM_RESOLVE_SCHEMA if team else RESOLVE_INTENTION_SCHEMA,
                 make_resolve_intention_executor(
                     state, limits_of=self._limits_of(claim.root_id), open_work_of=self._open_work_of(claim), team=team
                 ),
@@ -1453,7 +1471,7 @@ class ContinuationRunner:
         }
         if self._dispatcher is not None:  # a proposal is validated against the dispatcher's tools and schemas
             extra_tools["propose_action"] = (
-                PROPOSE_ACTION_SCHEMA,
+                TEAM_PROPOSE_SCHEMA if team else PROPOSE_ACTION_SCHEMA,
                 make_propose_action_executor(
                     state,
                     ctx=context,
@@ -1524,7 +1542,7 @@ class ContinuationRunner:
                 unverified_claims=unbacked and mode == "enforce",
                 model_decision=True,
                 arrival_id=arrival_id,
-                outside=context.outside,
+                outside=bool(context.outside),
             )
         # Spec 4.5.5: no decision after the follow-up. A report of what there is, so nothing is lost.
         raw = continuation.raw_results_text(claim.inbox_rows)
@@ -2101,7 +2119,7 @@ class ContinuationRunner:
         ``executing``: ``expire_proposals`` marks it failed in doubt after the bound."""
         async with self._db.session() as session:
             proposal = await continuation.claim_execution(session, self._agent_id, proposal_id)
-            root_decision = None
+            root_decision = team_refusal = None
             if proposal is not None:
                 root_decision = (
                     await session.execute(
@@ -2110,6 +2128,10 @@ class ContinuationRunner:
                         )
                     )
                 ).scalar_one_or_none()
+                # In the claim's transaction: a read that fails takes the claim back, and the next sweep tries again.
+                team_refusal = tool_policy.team_proposal_refusal(proposal.tool)
+                if team_refusal is not None and not await self._is_team_root(session, proposal.root_id):
+                    team_refusal = None
             await session.commit()
         if proposal is None:
             return await self._not_runnable(proposal_id)
@@ -2130,9 +2152,9 @@ class ContinuationRunner:
             if self._dispatcher is None:  # never dispatched, so not in doubt
                 logger.warning("F099: no tool dispatcher to run proposal %s", proposal.id.hex[:8])
                 error = NO_DISPATCHER_TEXT
-            elif (why := tool_policy.team_proposal_refusal(proposal.tool)) and await self._team_proposal(proposal):
+            elif team_refusal is not None:
                 logger.warning("F099: proposal %s of a goal with a team is not run", proposal.id.hex[:8])
-                error = f"{why}; it was NOT run"
+                error = f"{team_refusal}; it was NOT run"
             elif problems := self._dispatcher.validate_call(
                 proposal.tool, proposal.arguments, **({"proven": True} if request_checks_on(self._settings) else {})
             ):
@@ -2185,11 +2207,6 @@ class ContinuationRunner:
         if finished.woke_arrival:
             self.wake()
         return finished
-
-    async def _team_proposal(self, proposal: IntentionProposal) -> bool:
-        """Whether ``proposal`` is of a goal session that was started with a team."""
-        async with self._db.session() as session:
-            return await self._is_team_root(session, proposal.root_id)
 
     async def _not_runnable(self, proposal_id: UUID) -> continuation.ProposalExecution:
         """``claim_execution`` gave no claim: the work ended before the call could start (it ends here as

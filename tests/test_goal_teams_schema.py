@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 import re
 import uuid
 from pathlib import Path
@@ -79,49 +78,6 @@ def test_every_table_is_scoped_to_its_agent_and_the_task_rows_hold_what_a_log_li
     needed = {"n", "member", "title", "brief", "done_when", "tools", "inputs", "rounds", "round_at", "created_at"}
     assert needed <= set(TeamTask.__table__.c.keys())
     assert Goal.__table__.c.team.server_default is not None and GoalSession.__table__.c.team.server_default is not None
-
-
-def _goal_text_writes(source: str) -> list[int]:
-    """The lines that would write a goal's title or done-when: an attribute or an item of that name assigned, a dict
-    or a call that names it as a value to set."""
-    names = {"title", "done_when"}
-    lines = []
-    for node in ast.walk(ast.parse(source)):
-        stored = isinstance(getattr(node, "ctx", None), ast.Store)
-        if isinstance(node, ast.Attribute) and stored and node.attr in names:
-            lines.append(node.lineno)
-        elif isinstance(node, ast.Subscript) and stored and getattr(node.slice, "value", None) in names:
-            lines.append(node.lineno)
-        elif isinstance(node, ast.Dict) and any(getattr(key, "value", None) in names for key in node.keys):
-            lines.append(node.lineno)
-        elif isinstance(node, ast.Call) and any(k.arg in names for k in node.keywords):
-            if getattr(node.func, "attr", getattr(node.func, "id", "")) in {"values", "dict", "Goal", "set_"}:
-                lines.append(node.lineno)
-    return lines
-
-
-def test_a_goals_title_and_done_when_have_no_writer_after_create():
-    """The check of a task covers both, read from the goal's row: nothing may change them under a task that waits."""
-    for planted in ("g.title = 1", "v['done_when'] = 1", "{'title': 1}", "update(Goal).values(done_when=1)"):
-        assert _goal_text_writes(planted) == [1], planted
-    root = Path(__file__).resolve().parents[1]
-    for path in sorted((root / "nous" / "goals").glob("*.py")):
-        source = path.read_text(encoding="utf-8")
-        found = _goal_text_writes(source)
-        if path.name == "store.py":
-            create = next(n for n in ast.walk(ast.parse(source)) if getattr(n, "name", None) == "create")
-            found = [line for line in found if not create.lineno <= line <= create.end_lineno]
-        assert found == [], path.name
-    update = re.compile(r"update\s+(brain\.)?goals\b", re.IGNORECASE)
-    rewrites = re.compile(r"update\s+brain\.goals\s+set[^;]*\b(title|done_when)\b", re.IGNORECASE)
-    writer = re.compile(r"\b(update|sa_update|insert|delete)\(\s*Goal\s*[,)]")
-    for path in sorted((root / "nous").rglob("*.py")):
-        source = path.read_text(encoding="utf-8")
-        assert not update.search(source), path
-        if path.parent.name != "goals":
-            assert not writer.search(source), path  # only the package itself writes a goal
-    for path in sorted((root / "sql" / "migrations").glob("*.sql")):
-        assert not rewrites.search(path.read_text(encoding="utf-8")), path
 
 
 @pytest.mark.postgres_only

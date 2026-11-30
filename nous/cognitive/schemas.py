@@ -240,6 +240,8 @@ class TurnContext(BaseModel):
     # F108: the turn's F035 trace id, minted by pre_turn with the bus's id generator. post_turn makes it the root
     # turn_completed event's event_id and trace_id, and the runner puts it on each of the turn's model-call rows.
     trace_id: str | None = None
+    # A team's turn (ExecutionContext.writes_no_memory): nothing is stored from it by itself.
+    writes_no_memory: bool = False
 
 
 class ToolResult(BaseModel):

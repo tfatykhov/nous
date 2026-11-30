@@ -2580,6 +2580,7 @@ class AgentRunner:
                                         agent_id=_agent_id,
                                         session_id=session_id,
                                         message_snapshot=snapshot,
+                                        **({"writes_no_memory": True} if _ctx.writes_no_memory else {}),
                                     )
                                     await self._compactor.compact(
                                         conversation,
@@ -5100,7 +5101,11 @@ class AgentRunner:
 
         async def closing_report() -> str:
             """The closing call of a team's run: the same tools, the words to send the report now, and of its calls
-            only the first accepted final report is executed. The text the turn ends with."""
+            only the first accepted final report is executed. The text the turn ends with. Not made once the row was
+            ended."""
+            if stop_check is not None and await stop_check():
+                logger.info("A team's run was stopped before its closing call (session=%s)", session_id)
+                return "Stopped."
             kwargs: dict[str, Any] = {
                 "system_prompt": system_prompt,
                 "messages": messages,

@@ -50,6 +50,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# The sources of a fact somebody said in so many words (learn_fact and an import of the owner's).
+_OWN_WORDS = frozenset({"user_direct", "user_stated"})
+
 # R3.3 (F085) codex P2: entity-key vocabulary cache TTL, in seconds. Lives on
 # the FactManager instance (see entity_key_vocabulary below) rather than a
 # module-level cache keyed by instance, so writes from THIS process invalidate
@@ -1111,7 +1114,9 @@ class FactManager:
         # the heartbeat falls back to the legacy heuristic path for it.
         actionable_verdict: bool | None = None
         actionable_conf: float | None = None
-        if is_exemplar:
+        if input.source == OUTSIDE_REPORT_SOURCE:
+            actionable_verdict = False  # what a page asks for is not a pending action
+        elif is_exemplar:
             # F086 zero-LLM: exemplar facts are ICL utterance/label pairs, never
             # heartbeat-actionable. Hard-set False without the tier-3 Haiku call
             # (which would otherwise fire per fact, up to exemplar_max_per_episode).
@@ -2021,6 +2026,8 @@ class FactManager:
             return self._to_detail(dupe)  # known already: the fact there is left exactly as it is
         if not copy_metadata:
             return await self._confirm(dupe.id, session)
+        if dupe.source == OUTSIDE_REPORT_SOURCE and input.source in _OWN_WORDS:
+            dupe.source = input.source  # said in the owner's own work too: it is not only from outside any more
         # 097: the date and its interval move together, and only onto a dupe
         # with neither: a dupe that carries a span keeps it, never gaining a
         # one-day event_date that contradicts it. An interval-only input (a
@@ -4708,6 +4715,8 @@ class FactManager:
               -- counterpart against a normal fact. IS DISTINCT FROM keeps
               -- NULL-source normal facts in scope.
               AND f2.source IS DISTINCT FROM 'exemplar_extractor'
+              -- Nor an outside fact, on either side: it changes no other fact, and is not merged into one.
+              AND f2.source IS DISTINCT FROM 'outside_report'
               AND LOWER(f1.subject) = LOWER(f2.subject)
               -- Flag S (bound as temporal, false when off) leaves out pairs
               -- whose intervals share no day, such as a late arrival S closed
@@ -4726,6 +4735,7 @@ class FactManager:
               AND f1.embedding IS NOT NULL
               AND f1.subject IS NOT NULL
               AND f1.source IS DISTINCT FROM 'exemplar_extractor'
+              AND f1.source IS DISTINCT FROM 'outside_report'
               {cooldown_clause}
             ORDER BY similarity DESC
             LIMIT :limit
