@@ -173,6 +173,20 @@ describe('Team: models', () => {
     expect(sent('PUT').map(([, body]) => body)).toEqual([9, 10].map((expected) => (
       { value: ['claude-opus-5-5', 'claude-haiku-5-5'], confirm: false, expected })));
   });
+  it('a picked model stays picked while the page says for a moment that the settings are not loaded', async () => {
+    await show();
+    const section = await card('Models for tasks');
+    await fireEvent.change(within(section).getByLabelText('Add a model'), { target: { value: 'claude-haiku-5-5' } });
+    const loaded = handlers['GET /autonomy/team'];
+    handlers['GET /autonomy/team'] = () => [200, { enabled: true, loaded: false, message: 'The saved settings could not be read.' }];
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Models for tasks' })).toBeNull());
+    handlers['GET /autonomy/team'] = loaded;
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    const again = await card('Models for tasks');
+    expect((within(again).getByLabelText('Add a model') as HTMLSelectElement).value).toBe('claude-haiku-5-5');
+    expect(button(again, 'Add').hasAttribute('disabled')).toBe(false);
+  });
   it('a picked model that another tab added is no pick any more', async () => {
     await show();
     const section = await card('Models for tasks');
@@ -601,6 +615,25 @@ describe('Team: roles', () => {
       expect(within(section).getByRole('region').textContent).toContain('Text of the reader.');
       expect(document.activeElement).toBe(button(paper, 'Approve version 1'));
       expect(within(section).queryByRole('alert')).toBeNull();
+    });
+    it('say nothing of a newer change when they come during a save elsewhere', async () => {
+      await show({ roles: [role({ version: 2, approved_version: 1 })], entries: inBoth() });
+      const section = await card('Roles');
+      await fireEvent.click(button(section, 'See what changed in snow-reader'));
+      const real = globalThis.fetch;
+      let finish = () => {};
+      vi.stubGlobal('fetch', (url: string, init?: RequestInit) => (init?.method === 'PUT'
+        ? new Promise((resolve) => { finish = () => resolve(real(url, init)); })
+        : real(url, init)));
+      await fireEvent.click(document.getElementById('team-mode-on') as HTMLElement);
+      await waits[0].answer(200, roleText({ version: 2, text: 'New.', approved_version: 1, approved_text: 'Old.' }));
+      expect(within(section).getByRole('region').textContent).toContain('New.');
+      expect(within(section).queryByText('The roles were changed after you opened this text.')).toBeNull();
+      finish();
+      await screen.findByText('On. New tasks may be given a role, a model and a tool list.');
+      await settle();
+      expect(within(section).queryByText('The roles were changed after you opened this text.')).toBeNull();
+      expect(button(section, 'Approve version 2').hasAttribute('disabled')).toBe(false);
     });
     it('of "Read it again": the later read wins', async () => {
       await show({ roles: [role({ version: 2, approved_version: 1 })], entries: inBoth() });

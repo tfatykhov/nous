@@ -81,13 +81,13 @@
   const newest = (row: TeamRow | undefined): At => row?.last_change?.id ?? null;
   let setsMoved = $derived(editing !== null && editing.at !== newest(setsRow));
   let modelsMoved = $derived(picked.id !== '' && picked.at !== newest(modelsRow));
-  let rolesMoved = $derived(open !== null && openedAt !== newest(rolesRow));
+  let rolesMoved = $derived(open !== null && texts[open] !== undefined && openedAt !== newest(rolesRow));
   // The words on a newer change stay as they are while a change is on its way: the page is read again before its draft
   // is closed. A pick that is in the list now has nothing to keep.
   let told = $state({ sets: false, models: false, roles: false });
   $effect.pre(() => {
     if (busy !== null) return;
-    if (picked.id && !offered.some((m) => m.id === picked.id)) picked = { id: '', at: null };
+    if (modelsRow && picked.id && !offered.some((m) => m.id === picked.id)) picked = { id: '', at: null };
     told = { sets: setsMoved, models: modelsMoved, roles: rolesMoved };
   });
 
