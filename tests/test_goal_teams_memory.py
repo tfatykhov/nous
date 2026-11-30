@@ -7,6 +7,7 @@ from __future__ import annotations
 import dataclasses
 import time
 import uuid
+from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -294,6 +295,26 @@ async def test_a_turn_stores_nothing_after_its_session_was_swept(stored, marked)
     assert bool(stored.cognitive._bus.emit.await_count) is not marked
 
 
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("team", [True, False])
+async def test_the_runner_says_it_to_the_compaction_only_for_a_teams_turn(runner_env, team):  # noqa: F811
+    w = await team_world(runner_env, [DROP])
+    root, _row = await started(w, await active(w, team=team))
+    w.env.runner._compactor = SimpleNamespace(
+        estimator=SimpleNamespace(estimate=lambda text: 1, estimate_messages=lambda messages: 1),
+        should_compact=lambda *_tokens: True,
+        find_cut_point=lambda *_args: 1,
+        compact=AsyncMock(),
+        prune_tool_results=lambda *args, **kwargs: None,
+    )
+    w.env.cognitive.pre_compaction = AsyncMock()
+    await first_result(w, root)
+    await w.cont.run_arrival(root.id)
+    assert w.env.cognitive.pre_compaction.await_count >= 1
+    given = [call.kwargs.get("writes_no_memory") for call in w.env.cognitive.pre_compaction.await_args_list]
+    assert set(given) == {True if team else None}
+
+
 # ---- when what a coordinator stores says where it may come from ----------------------------------------------------
 
 
@@ -367,6 +388,36 @@ async def test_the_turn_and_its_record_say_it(runner_env, monkeypatch):  # noqa:
             )
         ).scalars()
     assert [OUTSIDE_TAG in await _tags(w.db, record_id) for record_id in records] == [False, True]
+
+
+@pytest.mark.postgres_only
+async def test_the_mark_set_during_a_turn_reaches_its_next_call(runner_env, monkeypatch):  # noqa: F811
+    learn = use("learn_fact", content="Tool A costs 12 units", category="tool")
+    w = await team_world(runner_env, [learn], [use("list_tasks")], [learn], [DROP])
+    _goal, root, _row = await team_session(w)
+    marks, seen = [], []
+    real = w.chain.turn_context
+
+    async def turn_context(root_id):
+        turn = await real(root_id)
+        marks.append(turn.outside)
+        return turn
+
+    async def learn_fact(**kwargs):
+        seen.append(kwargs.get("_outside_report", False))
+        return {"content": [{"type": "text", "text": "ok"}]}
+
+    async def list_tasks(**_kwargs):
+        marks[0].set()
+        return {"content": [{"type": "text", "text": "none"}]}
+
+    w.cont.set_goal_turns(turn_context)
+    schema = {"type": "object", "properties": {}, "description": "d"}
+    w.env.dispatcher.register("learn_fact", learn_fact, schema)
+    w.env.dispatcher.register("list_tasks", list_tasks, schema)
+    await first_result(w, root)
+    assert await w.cont.run_arrival(root.id) is not None
+    assert seen == [False, True]
 
 
 async def _tags(db, decision_id) -> set[str]:
@@ -709,7 +760,8 @@ def test_its_mark_is_shown_in_what_is_recalled_too():
 async def test_a_fact_reached_over_the_graph_is_marked_and_a_failed_lookup_says_nothing():
     row = PipelineResult(id=uuid.uuid4(), type="fact", description="c", score=0.5, source="heart", metadata={})
     sources = AsyncMock(return_value={row.id: OUTSIDE_REPORT_SOURCE})
-    heart = SimpleNamespace(facts=SimpleNamespace(get_sources=sources))
+    exists = AsyncMock(return_value=True)
+    heart = SimpleNamespace(facts=SimpleNamespace(get_sources=sources, has_outside_reports=exists))
     [found] = await _attach_fact_sources(heart, [row])
     assert found.metadata["source"] == OUTSIDE_REPORT_SOURCE
     sources.side_effect = RuntimeError("no database")
@@ -812,17 +864,112 @@ async def test_it_is_in_no_entity_profile(db):
         assert await writer._source_facts(s, only) == []
 
 
+OUTSIDE = OWNERS.model_copy(update={"content": "Tool A costs: 12 units per seat", "source": OUTSIDE_REPORT_SOURCE})
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("enforcing", [False, True])
+@pytest.mark.parametrize("noise", [0.0, 0.0778, 0.2376])  # a similarity of 1, 0.988 and 0.903
+@pytest.mark.parametrize("source", ["user_direct", "user_stated", "knowledge_extractor"])
+async def test_it_is_a_duplicate_for_no_other_source(db, source, noise, enforcing):
+    heart = await _heart(
+        db,
+        0.0,
+        admission_threshold=0.60,
+        admission_confidence_precision=True,
+    )
+    heart.settings.admission_shadow_mode = not enforcing
+    heart.facts._settings.admission_shadow_mode = not enforcing
+    await heart.learn(OUTSIDE)
+    heart.facts.embeddings.noise = noise
+    said = OWNERS.model_copy(update={"content": "Tool A costs: 99 units per seat", "source": source})
+    got = await heart.learn(said)
+    if isinstance(got, FactRejected):  # for its own numbers, never because of the row
+        assert source == "knowledge_extractor" and enforcing
+        return
+    rows = {content: (kind, active, confirmed) for content, kind, active, confirmed, _by in await _rows(heart)}
+    assert rows[said.content] == (source, True, 0)
+    assert rows[OUTSIDE.content][0] == OUTSIDE_REPORT_SOURCE and rows[OUTSIDE.content][2] == 0
+    await heart.learn(said)  # said again, it is the fact of its own source that is confirmed
+    rows = {content: (kind, active, confirmed) for content, kind, active, confirmed, _by in await _rows(heart)}
+    assert len(rows) == 2 and rows[said.content] == (source, True, 1) and rows[OUTSIDE.content][2] == 0
+
+
+@pytest.mark.postgres_only
+async def test_the_same_words_again_by_any_other_turn_leave_its_mark(memory):
+    said = {"content": "Tool A costs 12 units per seat and month", "category": "tool", "subject": "Tool A"}
+    await memory.call("learn_fact", ctx(outside=True), **said)
+    kinds = [
+        ExecutionContext(kind=kind, session_id=f"s-{kind}")
+        for kind in ("interactive", "background", "subtask", "heartbeat_check")
+    ]
+    for context in [*kinds, ctx(), ctx(outside=True)]:
+        await memory.call("learn_fact", context, **said)
+    marked = [f for f in await _stored(memory) if f.source == OUTSIDE_REPORT_SOURCE]
+    assert len(marked) == 1 and marked[0].confirmation_count == 0
+    assert {f.source for f in await _stored(memory)} == {OUTSIDE_REPORT_SOURCE, "user_direct"}
+
+
+@pytest.mark.postgres_only
+async def test_it_takes_nothing_of_another_sources_novelty(db):
+    heart = await _heart(db, 0.0)
+    await heart.learn(OUTSIDE)
+    embedding = await heart._embeddings.embed("Tool A costs: 99 units per seat")
+    async with db.session() as s:
+        assert await heart.facts._find_max_similarity(embedding, [], s) == 0.0
+        assert await heart.facts._find_max_similarity(embedding, [], s, outside=True) > 0.9
+    scored = []
+    real = heart.facts._admission_controller.score
+
+    async def score(fact, vector, max_sim, *args, **kwargs):
+        scored.append((fact.source, max_sim > 0.9))
+        return await real(fact, vector, max_sim, *args, **kwargs)
+
+    heart.facts._admission_controller.score = score
+    await heart.learn(OWNERS)
+    heart.facts.embeddings.noise = 0.7  # near, and no duplicate
+    await heart.learn(OUTSIDE.model_copy(update={"content": "Tool A costs: 14 units per seat"}))
+    assert scored[0] == ("user_direct", False) and scored[-1][0] == OUTSIDE_REPORT_SOURCE
+
+
 @pytest.mark.postgres_only
 @pytest.mark.parametrize(
-    ("source", "kept"), [("user_direct", "user_direct"), ("knowledge_extractor", OUTSIDE_REPORT_SOURCE)]
+    ("sources", "pairs"),
+    [
+        (("user_direct", "user_direct"), 1),
+        ((OUTSIDE_REPORT_SOURCE, "user_direct"), 0),
+        (("user_direct", OUTSIDE_REPORT_SOURCE), 0),
+    ],
 )
-async def test_what_the_owner_says_too_is_not_only_from_outside_any_more(db, source, kept):
+async def test_it_is_in_no_pair_of_the_key_sweep(db, sources, pairs):
     heart = await _heart(db, 0.0)
-    outside = OWNERS.model_copy(update={"source": OUTSIDE_REPORT_SOURCE})
-    await heart.learn(outside)
-    await heart.learn(OWNERS.model_copy(update={"source": source}))
-    [row] = await _rows(heart)
-    assert row[1] == kept
+    first, _second = await _two(heart, sources)
+    async with db.session() as s:
+        await s.execute(
+            update(Fact).where(Fact.agent_id == heart.agent_id).values(subject_key="tool a", attribute_key="price")
+        )
+        await s.commit()
+    assert len(await heart.facts.find_key_conflict_pairs()) == pairs
+    start = (first.learned_at - timedelta(days=1), first.id, first.learned_at, first.id)
+    assert len(await heart.facts.find_key_conflict_pairs(after=start)) == pairs
+
+
+@pytest.mark.postgres_only
+async def test_that_there_is_none_is_asked_once_until_one_is_stored(db, monkeypatch):
+    heart = await _heart(db, 1.0)
+    asked = []
+    real = db.session
+
+    def session():
+        asked.append(1)
+        return real()
+
+    monkeypatch.setattr(db, "session", session)
+    assert [await heart.facts.has_outside_reports() for _ in range(3)] == [False] * 3 and len(asked) == 1
+    await heart.learn(OWNERS)
+    assert not await heart.facts.has_outside_reports()
+    await heart.learn(OUTSIDE)
+    assert await heart.facts.has_outside_reports()
 
 
 # ---- admission under settings like the server's ----

@@ -998,7 +998,8 @@ async def run_recall_pipeline(
             stage_error_msgs=acc.stage_error_msgs,
         )
     else:
-        # With the marker off only an outside fact is marked; a lookup that fails says nothing in the answer.
+        # With the marker off only an outside fact is marked, so nothing is looked up while there is none. A lookup that
+        # fails says nothing in the answer.
         results = await _attach_fact_sources(heart, results, only_always_marked=True)
 
     # F044 v1.1: record edges among the final co-retrieved set as STC recall
@@ -2949,6 +2950,8 @@ async def _attach_fact_sources(
     if not missing:
         return results
     try:
+        if only_always_marked and not await heart.facts.has_outside_reports():
+            return results
         sources = await heart.facts.get_sources(missing)
     except Exception as exc:
         logger.warning("Fact source lookup failed; graph-reached facts render unmarked", exc_info=True)

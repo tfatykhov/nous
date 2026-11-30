@@ -6,8 +6,9 @@
 --
 -- brain.team_tasks: one row per task of a session. n is its number in the session, assign_key names the call that made
 -- it. run_id is the heart.subtasks row that does it, NULL only while not_started says why there is none. What a task
--- costs and how it ended are read from that row. The texts of a task with a run are never changed. rounds keeps the
--- texts of the earlier rounds of a task that was not started, oldest first, each with its time.
+-- costs and how it ended are read from that row. The texts of a task with a run are never changed, until they are
+-- cleared 90 days after its goal ended. rounds keeps the texts of the earlier rounds of a task that was not started,
+-- oldest first, each with its time.
 --
 -- brain.team_messages: what was said, in order. Append only: a row's body may be cleared, nothing else changes.
 -- source_key names what a row was written for, so writing it again adds nothing.
