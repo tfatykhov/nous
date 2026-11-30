@@ -79,6 +79,7 @@ from nous.storage.models import (
 if TYPE_CHECKING:
     from nous.goals.grants import GoalToolGrants
     from nous.goals.modes import ModeSweeper
+    from nous.goals.team_work import LostRuns
 
 logger = logging.getLogger(__name__)
 
@@ -286,8 +287,10 @@ class GoalDriver:
         *,
         tool_grants: GoalToolGrants | None = None,
         modes: ModeSweeper | None = None,
+        lost_runs: LostRuns | None = None,
     ) -> None:
         self._db = database
+        self.lost_runs = lost_runs
         self._settings = settings
         self._heart = heart
         self._store = store
@@ -359,10 +362,10 @@ class GoalDriver:
     async def tick(self) -> TickReport:
         """One pass, in order: claim the goal channels into the journals (first, so a session the owner stops
         has its reports journalled before its close), act on the owner's stop and cancel requests, close the
-        sessions whose chain has ended, end the chains with a task stuck past its time limit, read again what open
-        and recently closed sessions spent (and journal what a resumed chain of a closed one asked the owner and how
-        it ended), pause the goals a stop condition holds, then start: the run-now requests first, then the sessions
-        that are due. Stop conditions run before any start, so a goal that should pause never gets one more session.
+        sessions whose chain has ended, settle the team runs no worker has, end the chains with a task stuck past its
+        time limit, read again what open and recently closed sessions spent (and journal what a resumed chain of a
+        closed one asked the owner and how it ended), pause the goals a stop condition holds, then
+        start: the run-now requests first, then the sessions that are due. Stop conditions run before any start, so a goal that should pause never gets one more session.
         Last, the view of the goals' tool grants is read again (``tool_grants``, when set), so this tick's pauses and
         closes reach it. With goals off it does nothing. A second call waits for this one to end (``_tick_lock``)."""
         if not self._enabled():
@@ -375,6 +378,7 @@ class GoalDriver:
             claimed = await self.claim_reports()
             stopped = await self.handle_requests()
             closed = await self.close_finished()
+            await self._settle_lost_runs()
             stopped += await self.catch_stuck()
             await self.refresh_sessions()
             paused = await self.apply_stop_conditions()
@@ -1351,6 +1355,16 @@ class GoalDriver:
             )
             await s.commit()
             return None
+
+    async def _settle_lost_runs(self) -> None:
+        """The runs of a team's tasks no worker has any more, settled before ``catch_stuck`` would end their chain
+        (``team_work.LostRuns``)."""
+        if self.lost_runs is None:
+            return
+        try:
+            await self.lost_runs.later()
+        except Exception:
+            logger.exception("The lost team runs could not be settled; tried again next tick")
 
     async def catch_stuck(self) -> int:
         """End the chains with a lineage subtask stuck: ``running`` past its timeout and the grace
