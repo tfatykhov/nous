@@ -308,8 +308,8 @@ _PERSONA_TEXT = (
 )
 _TOOLS_TEXT = (
     "Optional. The only tools the worker gets besides its final report: tool names, and set:<name> for one of the "
-    "owner's sets (such as set:research). One list cannot both read private things (memory, a connected account) and "
-    "send things out (the web). Omitted: the usual tools."
+    "owner's sets (such as set:research). One list cannot both read private things (memory, files) and send things "
+    "out (the web), and holds no tool that does both. Omitted: the usual tools."
 )
 _OFFERED = frozenset({"spawn_task", "spawn_sync", "schedule_task", "dag_create"})
 

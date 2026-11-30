@@ -24,7 +24,7 @@ export const STARTING_SETS: ToolSets = {
 };
 export const setsRow = (over: Partial<TeamRow> = {}): TeamRow => row({
   key: 'worker_tool_sets', label: 'Tool sets',
-  description: 'Named lists of tools a task can be given. One list cannot both read private things (memory, files, a connected account) and send things out (the web, mail).',
+  description: 'Named lists of tools a task can be given. One list cannot both read private things (memory, files) and send things out (the web). A tool that does both, such as sending mail or a file, is in no list: a task\'s result reaches you as before.',
   kind: 'sets', value: STARTING_SETS, default: STARTING_SETS, ...over,
 });
 export const rolesRow = (over: Partial<TeamRow> = {}): TeamRow => row({
@@ -47,7 +47,7 @@ export const TOOLS: ToolChoice[] = [
   tool('read_file', 'Read files', true),
   tool('recall_deep', 'Read memory', true),
   tool('web_search', 'Search the web', false, true),
-  tool('send_email', 'Send mail', false, true),
+  tool('browser_task', 'Use a website in a browser', false, true),
   tool('write_file', 'Write files'),
 ];
 const id = (n: number) => `00000000-0000-0000-0000-00000000000${n}`;

@@ -490,6 +490,24 @@ async def test_a_row_without_a_stamp_runs_as_before_whatever_the_switch(env_fact
         assert (await env.heart.subtasks.get(row.id)).status == "completed"
 
 
+async def test_a_listed_task_returns_its_result_as_any_task_does(env_factory):  # noqa: F811
+    """The stored result, the notice of its end and the parent's undelivered results: none of them is a tool call."""
+    from nous.handlers.subtask_worker import SubtaskWorkerPool
+
+    seen = []
+    for tools in (None, TOOLS, ["set:memory"]):
+        env = await _on(env_factory, telegram_bot_token="t", telegram_chat_id="1")
+        args = {"notify": True, **({} if tools is None else {"only_tools": tools})}
+        row = await _spawned(env, **args)
+        pool = SubtaskWorkerPool(FakeRunner(), env.heart, env.settings, http_client=env.http)
+        await pool._execute_subtask(row)
+        done = await env.heart.subtasks.get(row.id)
+        [call] = env.http.post.call_args_list
+        seen.append((done.status, done.final_outcome, done.result, done.delivered, call.kwargs["json"]["text"]))
+        assert "forty centimetres" in done.result and "forty centimetres" in seen[-1][-1]
+    assert seen[0] == seen[1] == seen[2]
+
+
 async def test_the_worker_passes_a_stamped_row_to_the_executor(env_factory):  # noqa: F811
     env = await _on(env_factory)
     row = await _spawned(env, only_tools=TOOLS)

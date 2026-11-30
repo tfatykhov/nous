@@ -376,8 +376,9 @@ ENTRIES: tuple[Entry, ...] = (
     Entry(
         "worker_tool_sets",
         "Tool sets",
-        "Named lists of tools a task can be given. One list cannot both read private things (memory, files, a "
-        "connected account) and send things out (the web, mail).",
+        "Named lists of tools a task can be given. One list cannot both read private things (memory, files) and send "
+        "things out (the web). A tool that does both, such as sending mail or a file, is in no list: a task's result "
+        "reaches you as before.",
         "sets",
         worker_options.DEFAULT_SETS,
         _NEW_TASKS,

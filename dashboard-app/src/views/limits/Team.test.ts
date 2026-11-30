@@ -140,6 +140,25 @@ describe('Team: models', () => {
     expect(sent('PUT')).toEqual([['/autonomy/entries/worker_models', { value: MODELS.map((m) => m.id), confirm: false, expected: null }]]);
     expect(within(section).queryByLabelText('Add a model')).toBeNull();
   });
+  it('a model that was picked is added to the list it was picked from, or the owner is told', async () => {
+    const both = ['claude-sonnet-5-5', 'claude-opus-5-5'];
+    await show({ entries: [modeRow(), modelsRow({ value: both, source: 'owner', last_change: change({ id: 9, key: 'worker_models' }) }), setsRow(), rolesRow()] });
+    const section = await card('Models for tasks');
+    await fireEvent.change(within(section).getByLabelText('Add a model'), { target: { value: 'claude-haiku-5-5' } });
+    team.entries = team.entries!.map((r) => (r.key === 'worker_models' ? { ...r, value: ['claude-opus-5-5'], last_change: change({ id: 10, key: r.key }) } : r));
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await within(section).findByText('The list was changed after you picked a model. It is now claude-opus-5-5.');
+    expect((within(section).getByLabelText('Add a model') as HTMLSelectElement).value).toBe('claude-haiku-5-5');
+    expect(button(section, 'Add').hasAttribute('disabled')).toBe(true);
+    await fireEvent.submit(section.querySelector('form.add') as HTMLFormElement);
+    await within(section).findByText(MOVED);
+    await fireEvent.click(button(section, 'Keep my change'));
+    await waitFor(() => expect(document.activeElement).toBe(within(section).getByLabelText('Add a model')));
+    await fireEvent.click(button(section, 'Add'));
+    await within(section).findByText('claude-haiku-5-5 added.');
+    expect(sent('PUT').map(([, body]) => body)).toEqual([9, 10].map((expected) => (
+      { value: ['claude-opus-5-5', 'claude-haiku-5-5'], confirm: false, expected })));
+  });
   it('removes one, never the last, and returns to the two', async () => {
     await show({ entries: [modeRow(), modelsRow({ value: ['claude-opus-5-5', 'claude-haiku-5-5'], source: 'owner' }), setsRow(), rolesRow()] });
     const section = await card('Models for tasks');
@@ -227,23 +246,85 @@ describe('Team: tool sets', () => {
     await within(section).findByText('The set old is saved.');
     expect((sent('PUT')[0][1] as { value: Record<string, string[]> }).value.old).toEqual(['web_search']);
   });
-  it('a save from a page read before the sets moved is refused, and the page then shows them as they are', async () => {
+  /** Another tab saved the sets: the stand-in server has them, the page does not yet. */
+  function otherTab(value: Record<string, string[]>, id = 77) {
+    team.entries = team.entries!.map((r) => (r.key === 'worker_tool_sets'
+      ? { ...r, value, source: 'owner', last_change: change({ id, key: r.key }) } : r));
+  }
+  const bodies = () => sent('PUT').map(([, body]) => body as { value: Record<string, string[]>; expected: number | null });
+  async function editCoding() {
     await show();
     const section = await card('Tool sets');
-    // another tab saved a set since
-    team.entries = team.entries!.map((r) => (r.key === 'worker_tool_sets'
-      ? { ...r, value: { ...STARTING_SETS, theirs: ['web_fetch'] }, source: 'owner', last_change: change({ id: 77, key: r.key }) } : r));
     await fireEvent.click(button(section, 'Edit the set coding'));
     await fireEvent.click(within(section).getByLabelText('Read memory'));
+    return section;
+  }
+  it('a save from a page read before the sets moved is refused, and the draft is kept beside what is there now', async () => {
+    const section = await editCoding();
+    otherTab({ ...STARTING_SETS, theirs: ['web_fetch'] });
     await fireEvent.click(button(section, 'Save set'));
     await within(section).findByText(MOVED);
     expect(within(section).getByText('theirs')).toBeTruthy();
+    expect(within(section).getByText('Another tool set was changed after you began to edit this one. Your draft is still here.')).toBeTruthy();
+    expect((within(section).getByLabelText('Read memory') as HTMLInputElement).checked).toBe(true);
+    expect(button(section, 'Save set').hasAttribute('disabled')).toBe(true);
+    await fireEvent.click(button(section, 'Keep my change'));
+    await waitFor(() => expect(document.activeElement).toBe(button(section, 'Save set')));
     await fireEvent.click(button(section, 'Save set'));
     await within(section).findByText('The set coding is saved.');
-    const [first, second] = sent('PUT').map(([, body]) => body as { value: Record<string, string[]>; expected: number | null });
-    expect([first.expected, second.expected]).toEqual([null, 77]);
-    expect(second.value.theirs).toEqual(['web_fetch']);
-    expect(second.value.coding).toEqual(['read_file', 'recall_deep', 'write_file']);
+    expect(bodies().map((b) => b.expected)).toEqual([null, 77]);
+    expect(bodies()[1].value).toEqual({ ...STARTING_SETS, theirs: ['web_fetch'], coding: ['read_file', 'recall_deep', 'write_file'] });
+  });
+  it('a refresh that brings another version of the set in edit shows it, and a save sends the change the edit was begun at', async () => {
+    const section = await editCoding();
+    otherTab({ ...STARTING_SETS, coding: ['write_file'] });
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await within(section).findByText('The set coding was changed after you began to edit it. It now holds Write files. Your draft is still here: saving it replaces that.');
+    expect((within(section).getByLabelText('Read memory') as HTMLInputElement).checked).toBe(true);
+    expect(button(section, 'Save set').hasAttribute('disabled')).toBe(true);
+    expect(button(section, 'Remove this set').hasAttribute('disabled')).toBe(true);
+    await fireEvent.submit(within(section).getByRole('form', { name: 'Edit the set coding' }));
+    await within(section).findByText(MOVED);
+    expect(bodies().map((b) => b.expected)).toEqual([null]); // not 77, which the page has read since
+    expect((team.entries![2].value as Record<string, string[]>).coding).toEqual(['write_file']);
+    await fireEvent.click(button(section, 'Keep my change'));
+    expect(within(section).queryByText(/after you began to edit/)).toBeNull();
+    await fireEvent.click(button(section, 'Save set'));
+    await within(section).findByText('The set coding is saved.');
+    expect(bodies()[1].expected).toBe(77);
+  });
+  it('a removal of the set in edit, and a set that was removed in another tab, follow the same rule', async () => {
+    const section = await editCoding();
+    otherTab({ ...STARTING_SETS, coding: ['write_file'] });
+    await fireEvent.click(button(section, 'Remove this set'));
+    await within(section).findByText(MOVED);
+    expect(bodies().map((b) => b.expected)).toEqual([null]);
+    const { coding: _, ...rest } = STARTING_SETS;
+    otherTab(rest, 78);
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await within(section).findByText('The set coding was removed after you began to edit it. Your draft is still here: saving it makes the set again.');
+    expect(within(section).queryByRole('button', { name: 'Remove this set' })).toBeNull();
+    await fireEvent.click(button(section, 'Keep my change'));
+    await fireEvent.click(button(section, 'Save set'));
+    await within(section).findByText('The set coding is saved.');
+    expect(bodies()[1]).toMatchObject({ expected: 78, value: { ...rest, coding: ['read_file', 'recall_deep', 'write_file'] } });
+  });
+  it('a new set follows the same rule', async () => {
+    await show();
+    const section = await card('Tool sets');
+    await fireEvent.click(button(section, 'New set'));
+    await fireEvent.input(within(section).getByLabelText('Name of the set'), { target: { value: 'reading' } });
+    await fireEvent.click(within(section).getByLabelText('Read files'));
+    otherTab({ ...STARTING_SETS, theirs: ['web_fetch'] });
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await within(section).findByText(/^The tool sets were changed after you began this one/);
+    await fireEvent.submit(within(section).getByRole('form', { name: 'New set' }));
+    await within(section).findByText(MOVED);
+    expect(bodies().map((b) => b.expected)).toEqual([null]);
+    await fireEvent.click(button(section, 'Keep my change'));
+    await fireEvent.click(button(section, 'Save set'));
+    await within(section).findByText('The set reading is saved.');
+    expect(bodies()[1]).toMatchObject({ expected: 77, value: { theirs: ['web_fetch'], reading: ['read_file'] } });
   });
   it('removes a set', async () => {
     await show();
@@ -315,14 +396,43 @@ describe('Team: roles', () => {
     team.roles = team.roles!.map((r) => (r.id === CRITIC ? { ...r, approved_version: null } : r));
     await fireEvent.click(button(paper, 'Approve version 2'));
     await within(section).findByText(MOVED);
-    await waitFor(() => expect(reads).toBe(2)); // the text on the screen is read again
     expect(within(section).getByText('Not a role')).toBeTruthy();
+    expect(within(section).getByText('The roles were changed after you opened this text.')).toBeTruthy();
+    expect(button(section, 'Approve version 2').hasAttribute('disabled')).toBe(true);
+    await fireEvent.click(button(section, 'Read it again'));
+    await waitFor(() => expect(reads).toBe(2));
+    await waitFor(() => expect(button(section, 'Approve version 2').hasAttribute('disabled')).toBe(false));
     await fireEvent.click(button(section, 'Approve version 2'));
     await within(section).findByText('snow-reader is a role at version 2.');
     expect(sent('PUT').map(([, body]) => body)).toEqual([
       { value: { [READER]: 2, [CRITIC]: 1 }, confirm: true, expected: 30 },
       { value: { [READER]: 2 }, confirm: true, expected: 31 },
     ]);
+  });
+  it('an approval sends the change of the roles the text was opened at, also after the page has read a newer one', async () => {
+    await show({ roles: [role({ version: 2, approved_version: 1 })], entries: inBoth() });
+    const section = await card('Roles');
+    let wait: Promise<void> = Promise.resolve();
+    handlers[`GET /autonomy/team/roles/${READER}`] = () => [200, roleText({ version: 2, text: 'New.', approved_version: 1, approved_text: 'Old.' })];
+    const real = globalThis.fetch;
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => { if (url.includes('/team/roles/')) await wait; return real(url, init); });
+    let go = () => {};
+    wait = new Promise((resolve) => { go = resolve; });
+    await fireEvent.click(button(section, 'See what changed in snow-reader'));
+    // the page reads a newer change while the text is on its way
+    team.entries = team.entries!.map((r) => (r.key === 'worker_personas' ? { ...r, last_change: change({ id: 31, key: r.key }) } : r));
+    team.roles = team.roles!.map((r) => ({ ...r, description: 'Read again.' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await within(section).findByText('Read again.');
+    go();
+    const paper = await within(section).findByRole('region');
+    await within(paper).findByText('The roles were changed after you opened this text.');
+    expect(button(paper, 'Approve version 2').hasAttribute('disabled')).toBe(true);
+    await fireEvent.click(button(paper, 'Read it again'));
+    await waitFor(() => expect(button(section, 'Approve version 2').hasAttribute('disabled')).toBe(false));
+    await fireEvent.click(button(section, 'Approve version 2'));
+    await within(section).findByText('snow-reader is a role at version 2.');
+    expect(sent('PUT').map(([, body]) => (body as { expected: number }).expected)).toEqual([31]);
   });
   it('a stop the server asks about shows the question under the role, and cancel returns to its button', async () => {
     await show({ roles: [role({ id: CRITIC, name: 'snow-critic', approved_version: 1, problem: 'is not active' }), role({ approved_version: 1 })], entries: inBoth() });

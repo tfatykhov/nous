@@ -104,7 +104,7 @@ def test_a_class_that_states_no_reach_counts_as_both(monkeypatch):
 # What each handler returns and sends, held here so a change of one is a change of both.
 PRIVATE = {"recall_deep", "read_file", "get_procedure", "list_tasks", "list_decisions", "db_query", "learn_fact"}
 PRIVATE |= {"cancel_task", "heartbeat_check_manage", "dag_manage", "compose_surface"}
-PRIVATE |= {"run_python", "bash", "spawn_task", "spawn_sync"}
+PRIVATE |= {"run_python", "bash", "spawn_task", "spawn_sync", "send_file", "send_email"}
 OUT = {"web_search", "web_fetch", "browser_task", "learn_skill", "compose_surface", "run_python", "bash", "spawn_task"}
 OUT |= {"spawn_sync", "schedule_task", "heartbeat_check_create", "dag_create", "send_file", "send_email"}
 
@@ -112,6 +112,38 @@ OUT |= {"spawn_sync", "schedule_task", "heartbeat_check_create", "dag_create", "
 def test_the_reach_of_each_tool():
     assert {name for name in TOOL_CLASSES if worker_options.reach(name)[0]} == PRIVATE
     assert {name for name in TOOL_CLASSES if worker_options.reach(name)[1]} == OUT
+
+
+# Judged from the handlers, not from the class table: the ones given the path of a file they read.
+READS_A_FILE = {"read_file", "send_file", "send_email"}
+# The parameters of each tool a list of the sending side can hold: a new one must be judged (does it name a file or a
+# stored record?).
+SENDING_SIDE = {
+    "web_search": {"query", "count", "freshness"},
+    "web_fetch": {"url", "max_chars"},
+    "browser_task": {"goal", "allowed_domains", "start_url", "max_steps"},
+}
+
+
+def test_a_tool_that_reads_a_file_it_is_given_is_private():
+    assert READS_A_FILE <= {name for name in TOOL_CLASSES if worker_options.reach(name)[0]}
+    for name in ("send_file", "send_email"):
+        for other in ([], ["web_fetch"], ["read_file"], ["write_file"]):
+            with pytest.raises(WorkerOptionsError, match=f"{name} cannot be listed: it both reads"):
+                worker_options.resolve_tools([name, *other], DEFAULT_SETS)
+        assert "Send" in worker_options.sets_problem({"s": [name]}, tool_label)
+
+
+def test_the_parameters_of_the_tools_on_the_sending_side():
+    from nous.api.web_tools import _WEB_FETCH_SCHEMA, _WEB_SEARCH_SCHEMA
+    from nous.browser.executor import DISABLED_MEMBERS
+    from nous.browser.tools import _BROWSER_TASK_SCHEMA
+
+    listable = {name for name in TOOL_CLASSES if worker_options.unlistable(name) is None}
+    assert {name for name in listable if worker_options.reach(name)[1]} == set(SENDING_SIDE)
+    schemas = {"web_search": _WEB_SEARCH_SCHEMA, "web_fetch": _WEB_FETCH_SCHEMA, "browser_task": _BROWSER_TASK_SCHEMA}
+    assert {name: set(schema["properties"]) for name, schema in schemas.items()} == SENDING_SIDE
+    assert "file_upload" in DISABLED_MEMBERS
 
 
 # Judged from the handlers, not from the class table: one that runs code it is given, starts work, or stores work or
@@ -183,7 +215,7 @@ def _listable() -> list[str]:
 
 
 def test_what_a_list_may_name():
-    refused = RUNS_OR_STARTS | HARNESS_TOOLS | {"resolve_decisions"}
+    refused = RUNS_OR_STARTS | HARNESS_TOOLS | {"resolve_decisions", "send_file", "send_email"}
     assert set(_listable()) == set(TOOL_CLASSES) - refused
     for name in [*refused, "not_a_tool", "mcp__notes__search", ""]:
         with pytest.raises(WorkerOptionsError, match="cannot be listed"):
@@ -270,6 +302,7 @@ def test_one_set_that_may_not_stand_leaves_the_others():
 
 def test_a_list_that_can_send_things_out():
     assert worker_options.sends_out(frozenset({"web_search", "cache_retrieve"}))
+    assert worker_options.sends_out(frozenset({"send_email"}))  # recorded on a row before it could not be listed
     for tools in (None, worker_options.LOCKED, frozenset({"recall_deep", "read_file"}), frozenset({"write_file"})):
         assert not worker_options.sends_out(tools)
 

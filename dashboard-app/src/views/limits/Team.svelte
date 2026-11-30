@@ -10,12 +10,12 @@
     type EntryRow, type LogAnswer,
   } from '../../lib/autonomy_settings';
   import {
-    ADD_MODEL_LABEL, DEFAULT_MODELS_LABEL, DEFAULT_MODELS_TEXT, DEFAULT_SETS_LABEL, HARDENING_OFF_TEXT, MODE, MODELS,
-    MODELS_TITLE, NEW_SET_LABEL, NO_ROLES_TEXT, NO_TEXT, PICK_TEXT, ROLES, ROLES_TITLE, SAVED_TEXT, SEARCH_AT,
+    ADD_MODEL_LABEL, DEFAULT_MODELS_LABEL, DEFAULT_MODELS_TEXT, DEFAULT_SETS_LABEL, HARDENING_OFF_TEXT, KEEP_LABEL, MODE, MODELS,
+    MODELS_TITLE, NEW_SET_LABEL, NO_ROLES_TEXT, NO_TEXT, PICK_TEXT, READ_AGAIN_LABEL, ROLES, ROLES_MOVED_TEXT, ROLES_TITLE, SAVED_TEXT, SEARCH_AT,
     SERVER_MODEL_TEXT, SETS, SETS_TITLE, SET_NAME_HINT, SET_NAME_LABEL, TEAM_SUBTITLE, TEAM_TITLE, TOOL_SIDES,
     UNDONE_TEXT, UNDO_LABEL,
-    clashText, diffLines, modeText, modelsInUse, readRole, readTeam, resetTeam, roleState, roleText, rolesSorted,
-    saveTeam, setNameProblem, teamChangeLine, toolWords, undoChange, versionState,
+    clashText, diffLines, modeText, modelsInUse, modelsMovedText, readRole, readTeam, resetTeam, roleState, roleText, rolesSorted,
+    saveTeam, setMovedText, setNameProblem, teamChangeLine, toolWords, undoChange, versionState,
     type RoleRow, type RoleText, type Roles, type TeamAnswer, type TeamRow, type TeamValue, type ToolSets,
   } from '../../lib/team_settings';
 
@@ -42,14 +42,17 @@
   let busy = $state<string | null>(null);
   let asked = $state<Asked | null>(null);
   let notes = $state<Record<string, Note>>({});
-  let picked = $state('');
+  /** The newest change of a setting (null: none) as the page showed it when a draft was begun: what its save sends. */
+  type At = number | null;
+  let picked = $state<{ id: string; at: At }>({ id: '', at: null });
   let search = $state('');
-  /** The set in edit: its name (null: a new one), and what it would hold. */
-  let editing = $state<{ name: string | null; tools: string[] } | null>(null);
+  /** The set in edit: its name (null: a new one), what it would hold, and what it held when the edit was begun. */
+  let editing = $state<{ name: string | null; tools: string[]; base: string[]; at: At } | null>(null);
   let newName = $state('');
-  /** The role whose text is open, and its text once read. */
+  /** The role whose text is open, its text once read, and the change of the roles it was opened at. */
   let open = $state<string | null>(null);
   let texts = $state<Record<string, RoleText>>({});
+  let openedAt = $state<At>(null);
 
   let gate = $derived(readGate($store.error));
   let answer = $derived($store.data?.team ?? null);
@@ -63,6 +66,8 @@
   let inUse = $derived(modelsInUse(modelsRow, models));
   let offered = $derived(models.filter((m) => !inUse.includes(m.id)));
   let sets = $derived((setsRow?.value ?? {}) as ToolSets);
+  // A set that was removed while it is in edit keeps its row, so its draft stays on the screen.
+  let setNames = $derived([...new Set([...Object.keys(sets), ...(editing?.name ? [editing.name] : [])])].sort());
   let approved = $derived((rolesRow?.value ?? {}) as Roles);
   let skills = $derived(rolesSorted(answer?.roles ?? []));
   let skipped = $derived(answer?.skipped_sets ?? {});
@@ -71,6 +76,10 @@
   let readLine = $derived(readStateText($store, 'settings'));
   let clash = $derived(editing ? clashText(editing.tools, tools) : null);
   let nameProblem = $derived(editing?.name === null && newName ? setNameProblem(newName, sets) : null);
+  const newest = (row: TeamRow | undefined): At => row?.last_change?.id ?? null;
+  let setsMoved = $derived(editing !== null && editing.at !== newest(setsRow));
+  let modelsMoved = $derived(picked.id !== '' && picked.at !== newest(modelsRow));
+  let rolesMoved = $derived(open !== null && openedAt !== newest(rolesRow));
 
   function note(key: string, value: Note | null) {
     const next = { ...notes };
@@ -121,12 +130,11 @@
     return ok;
   }
 
-  /** The newest change of a setting as the page shows it: a save made from an older page is refused. */
-  const readAt = (key: string) => entries.find((e) => e.key === key)?.last_change?.id ?? null;
-  const save = (where: string, key: string, value: TeamValue, done: string, label = 'Save') => {
-    const at = readAt(key);
-    return change(where, (confirm) => saveTeam(key, value, confirm, at), done, label);
-  };
+  /** Save a value made from the page as it was at `at`: by default as it is shown, for a change made in one act. A save
+   *  from an older page is refused. */
+  const save = (
+    where: string, key: string, value: TeamValue, done: string, label = 'Save', at: At = newest(entries.find((e) => e.key === key)),
+  ) => change(where, (confirm) => saveTeam(key, value, confirm, at), done, label);
   const undo = (row: TeamRow) => {
     const id = row.last_change?.id;
     if (id !== undefined) void change(row.key, (confirm) => undoChange(id, confirm), UNDONE_TEXT, UNDO_LABEL);
@@ -139,13 +147,15 @@
 
   // ---- models
   async function addModel() {
-    if (picked && (await save(MODELS, MODELS, [...inUse, picked], `${picked} added.`))) picked = '';
+    const { id, at } = picked;
+    if (id && (await save(MODELS, MODELS, [...inUse, id], `${id} added.`, 'Save', at))) picked = { id: '', at: null };
   }
 
   // ---- sets
   async function edit(name: string | null) {
     // Only tools that can be picked: one the server no longer lists could not be taken out here.
-    editing = { name, tools: name === null ? [] : sets[name].filter((tool) => tools.some((t) => t.name === tool)) };
+    const base = name === null ? [] : sets[name];
+    editing = { name, tools: base.filter((tool) => tools.some((t) => t.name === tool)), base, at: newest(setsRow) };
     newName = '';
     note(SETS, null);
     await focus(name === null ? 'team-set-name' : 'team-set-first');
@@ -163,12 +173,24 @@
   async function saveSet() {
     if (!editing) return;
     const name = editing.name ?? newName.trim();
-    if (await save(SETS, SETS, { ...sets, [name]: [...editing.tools].sort() }, `The set ${name} is saved.`)) editing = null;
+    if (await save(SETS, SETS, { ...sets, [name]: [...editing.tools].sort() }, `The set ${name} is saved.`, 'Save', editing.at)) editing = null;
   }
   async function removeSet(name: string) {
     const next = { ...sets };
     delete next[name];
-    if (await save(SETS, SETS, next, `The set ${name} is removed.`)) editing = null;
+    if (await save(SETS, SETS, next, `The set ${name} is removed.`, 'Save', editing?.at)) editing = null;
+  }
+
+  /** Take up the sets as they are now, with the draft kept: the next save sends it over them. */
+  async function keepSet() {
+    if (editing) editing = { ...editing, base: editing.name === null ? [] : (sets[editing.name] ?? []), at: newest(setsRow) };
+    note(SETS, null);
+    await focus('team-set-save');
+  }
+  async function keepModel() {
+    picked = { ...picked, at: newest(modelsRow) };
+    note(MODELS, null);
+    await focus('team-model');
   }
 
   // ---- roles
@@ -178,28 +200,28 @@
       return;
     }
     open = role.id;
-    note(role.id, null);
+    const { [role.id]: _, ...others } = texts;
+    texts = others;
+    await readText(role.id);
+  }
+  async function readText(id: string) {
+    const at = newest(rolesRow);
+    note(id, null);
     try {
-      texts = { ...texts, [role.id]: await readRole(role.id) };
+      texts = { ...texts, [id]: await readRole(id) };
+      openedAt = at;
     } catch (err) {
       open = null;
-      note(role.id, { text: problemText(err, 'see'), ok: false });
+      note(id, { text: problemText(err, 'see'), ok: false });
     }
-    await focus(`team-text.${role.id}`);
+    await focus(`team-text.${id}`);
   }
   /** Approve the version whose text is on the screen: the owner has read it, so nothing more is asked. */
   async function approve(text: RoleText) {
     const value = { ...approved, [text.id]: text.version };
-    const at = readAt(ROLES);
+    const at = openedAt;
     const ok = await change(text.id, () => saveTeam(ROLES, value, true, at), `${text.name} is a role at version ${text.version}.`, 'Approve');
     if (ok) open = null;
-    else if (open === text.id) {
-      try {
-        texts = { ...texts, [text.id]: await readRole(text.id) };
-      } catch {
-        open = null; // the reason of the refusal is on the screen; the text is read again when it is opened
-      }
-    }
   }
   async function stop(role: RoleRow) {
     const value = { ...approved };
@@ -226,6 +248,15 @@
   {#if notes[where]}
     <p class="note" class:note-err={!notes[where].ok} id="team-n.{where}" tabindex="-1" role={notes[where].ok ? 'status' : 'alert'}>{notes[where].text}</p>
   {/if}
+{/snippet}
+
+{#snippet moved(words: string, label: string, act: () => void)}
+  <div class="ask moved" role="alert">
+    <p class="sentence">{words}</p>
+    <div class="actions">
+      <Button type="button" variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null} onclick={act}>{label}</Button>
+    </div>
+  </div>
 {/snippet}
 
 {#snippet changed(row: TeamRow)}
@@ -307,13 +338,15 @@
         <form class="add" onsubmit={(e) => { e.preventDefault(); void addModel(); }}>
           <label class="field-label" for="team-model">{ADD_MODEL_LABEL}</label>
           <div class="add-line">
-            <select id="team-model" bind:value={picked} disabled={busy !== null}>
+            <select id="team-model" value={picked.id} disabled={busy !== null}
+              onchange={(e) => { picked = { id: e.currentTarget.value, at: newest(modelsRow) }; }}>
               <option value="">{PICK_TEXT}</option>
               {#each offered as model (model.id)}<option value={model.id}>{model.id}</option>{/each}
             </select>
-            <Button type="submit" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null || !picked}>Add</Button>
+            <Button type="submit" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null || !offered.some((m) => m.id === picked.id) || modelsMoved}>Add</Button>
           </div>
-          {#if offered.find((m) => m.id === picked)?.note}<p class="line">{offered.find((m) => m.id === picked)?.note}</p>{/if}
+          {#if offered.find((m) => m.id === picked.id)?.note}<p class="line">{offered.find((m) => m.id === picked.id)?.note}</p>{/if}
+          {#if modelsMoved}{@render moved(modelsMovedText(inUse), KEEP_LABEL, () => void keepModel())}{/if}
         </form>
       {/if}
       {#if modelsRow.source === 'default'}<p class="line">{DEFAULT_MODELS_TEXT}</p>{/if}
@@ -352,12 +385,13 @@
           {/each}
         </div>
         {#if clash}<p class="clash" role="alert">{clash}</p>{/if}
+        {#if setsMoved}{@render moved(setMovedText(name, editing.base, sets, tools), KEEP_LABEL, () => void keepSet())}{/if}
         <div class="actions">
-          <Button type="submit" size="sm" class="max-md:min-h-11 max-md:px-4"
-            disabled={busy !== null || clash !== null || editing.tools.length === 0 || (name === null && (!newName || nameProblem !== null))}>{busy === SETS ? 'Saving…' : 'Save set'}</Button>
+          <Button id="team-set-save" type="submit" size="sm" class="max-md:min-h-11 max-md:px-4"
+            disabled={busy !== null || setsMoved || clash !== null || editing.tools.length === 0 || (name === null && (!newName || nameProblem !== null))}>{busy === SETS ? 'Saving…' : 'Save set'}</Button>
           <Button type="button" variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null} onclick={() => void closeEdit()}>{CANCEL_LABEL}</Button>
-          {#if name !== null && Object.keys(sets).length > 1}
-            <button type="button" class="link danger" disabled={busy !== null} onclick={() => void removeSet(name)}>Remove this set</button>
+          {#if name !== null && Object.hasOwn(sets, name) && Object.keys(sets).length > 1}
+            <button type="button" class="link danger" disabled={busy !== null || setsMoved} onclick={() => void removeSet(name)}>Remove this set</button>
           {/if}
         </div>
       </form>
@@ -369,7 +403,7 @@
       <h2 id="team-sets">{SETS_TITLE}</h2>
       <p class="description">{setsRow.description}</p>
       <ul class="rows" aria-labelledby="team-sets">
-        {#each Object.keys(sets).sort() as name (name)}
+        {#each setNames as name (name)}
           <li class="row set">
             {#if editing?.name === name}
               <span class="value strong">{name}</span>
@@ -449,9 +483,10 @@
                     <p class="line">Version {text.version}. A task given this role gets this text as its instructions.</p>
                     <div class="body">{(read === 'role' ? text.approved_text : text.text) || NO_TEXT}</div>
                   {/if}
+                  {#if rolesMoved}{@render moved(ROLES_MOVED_TEXT, READ_AGAIN_LABEL, () => void readText(role.id))}{/if}
                   {#if read !== 'role'}
                     <div class="actions">
-                      <Button size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null || !text.text}
+                      <Button size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null || rolesMoved || !text.text}
                         onclick={() => void approve(text)}>{busy === role.id ? 'Saving…' : `Approve version ${text.version}`}</Button>
                     </div>
                   {/if}

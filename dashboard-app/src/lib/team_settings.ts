@@ -168,6 +168,25 @@ export function roleText(role: RoleRow): string {
 export const rolesSorted = (roles: RoleRow[]) =>
   [...roles].sort((a, b) => Number(a.approved_version === null) - Number(b.approved_version === null) || a.name.localeCompare(b.name));
 
+// ── A draft and the page it was begun on ────────────────────────────────────
+// One rule for a set in edit, a model that was picked and a role's text that is open: the draft keeps the newest change
+// of its setting as it was when it was begun, and a save sends that one, never a newer one the page has read since. When
+// the page has read a newer one, the words below stand by the draft until the owner takes the newer one up.
+
+export const KEEP_LABEL = 'Keep my change';
+export const READ_AGAIN_LABEL = 'Read it again';
+export const ROLES_MOVED_TEXT = 'The roles were changed after you opened this text.';
+
+/** What happened to a set (null: a new one) since its edit was begun, when it held `base`. */
+export function setMovedText(name: string | null, base: string[], sets: ToolSets, tools: ToolChoice[]): string {
+  if (name === null) return 'The tool sets were changed after you began this one. They are shown as they are now, and your draft is still here.';
+  if (!Object.hasOwn(sets, name)) return `The set ${name} was removed after you began to edit it. Your draft is still here: saving it makes the set again.`;
+  const same = JSON.stringify([...sets[name]].sort()) === JSON.stringify([...base].sort());
+  if (same) return 'Another tool set was changed after you began to edit this one. Your draft is still here.';
+  return `The set ${name} was changed after you began to edit it. It now holds ${listWords(sets[name].map((tool) => toolWords(tool, tools)))}. Your draft is still here: saving it replaces that.`;
+}
+export const modelsMovedText = (inUse: string[]) => `The list was changed after you picked a model. It is now ${listWords(inUse)}.`;
+
 export type DiffLine = { kind: 'same' | 'added' | 'removed'; text: string };
 
 /** The lines of two texts side by side: the longest run of common lines kept, the rest removed or added. */

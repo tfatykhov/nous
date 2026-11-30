@@ -27,7 +27,7 @@ class ToolClass:
     ingress: Ingress = "none"  # "outside": its result can carry text from outside (the web, a document)
     # F123, what a tool list may not mix. Stated per tool in TOOL_CLASSES from what its handler returns and sends, with
     # no default: None is a class nobody stated it for, which counts as True (worker_options.reach).
-    reads_private: bool | None = None  # its result can hold the owner's private things: memory, a connected account
+    reads_private: bool | None = None  # it reads the owner's private things: memory, a file, a connected account
     sends_out: bool | None = None  # it can carry text to somewhere the owner does not control
 
 
@@ -100,8 +100,8 @@ TOOL_CLASSES: Mapping[str, ToolClass] = MappingProxyType({
     "heartbeat_check_create": _reach(_SPAWN, private=False, out=True),
     "dag_create": _reach(_SPAWN_OUT, private=False, out=True),
     # leave the host — NOT compensable (cannot unsend)
-    "send_file": _reach(_EXTERNAL, private=False, out=True),
-    "send_email": _reach(_EXTERNAL, private=False, out=True),
+    "send_file": _reach(_EXTERNAL, private=True, out=True),  # reads the file it sends
+    "send_email": _reach(_EXTERNAL, private=True, out=True),  # reads the files it attaches
     # F100: acts on live websites
     "browser_task": _reach(ToolClass("external", ingress="outside"), private=False, out=True),
 })
