@@ -9,7 +9,7 @@ import inspect
 import uuid
 
 import pytest
-from goal_grants_baseline import SAMPLES, TOOLS, contexts, load, workspace
+from goal_grants_baseline import SAMPLES, SINCE, TOOLS, contexts, load, workspace
 
 from nous.api import tool_classes, tool_policy
 from nous.api.builtin_tools import _BASH_SCHEMA, _DEFAULT_BASH_TIMEOUT, _MAX_BASH_TIMEOUT, bash_waits
@@ -191,4 +191,5 @@ def test_bash_waits_are_the_bash_tools_constants():
 
 
 def test_every_classified_tool_is_walked():
-    assert set(TOOL_CLASSES) <= set(TOOLS)
+    # The per-turn tools of a team's coordinator are newer than the record, and are never registered.
+    assert set(TOOL_CLASSES) <= set(TOOLS) | SINCE
