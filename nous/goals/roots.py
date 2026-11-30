@@ -7,9 +7,13 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from nous import worker_options
 from nous.brain import intentions
 from nous.brain.intentions import IntentionSpec
 from nous.storage.models import Subtask
+
+# What the first task of a goal with a team may call besides its final report: it proposes how to split the work.
+TEAM_FIRST_TOOLS = ("read_file",)
 
 
 class GoalsUnavailable(RuntimeError):
@@ -33,6 +37,7 @@ async def create_session_root(
     continuation, never to the chat. The wake policy is not passed but resolved; ``tests/test_goals_roots.py``
     pins what it resolves to. The task text is built by the caller. With ``session`` both rows are written in
     the caller's transaction and not committed (the goal driver attaches the root to its session in the same one).
+    The first task of a goal with a team runs on the main model and may only read files (``TEAM_FIRST_TOOLS``).
     """
     if not intentions.enabled(settings) or getattr(settings, "continuation_enabled", False) is not True:
         raise GoalsUnavailable("goal sessions need NOUS_INTENTIONS_ENABLED and NOUS_CONTINUATION_ENABLED")
@@ -46,12 +51,16 @@ async def create_session_root(
         settings,
     )
     timeout = min(settings.subtask_default_timeout, settings.subtask_max_timeout)
+    with_team = getattr(goal, "team", False) is True
+    team: dict[str, Any] = {}
+    if with_team:
+        team = {**worker_options.build_stamp(None, TEAM_FIRST_TOOLS), worker_options.TEAM_SESSION_KEY: True}
     return await heart.subtasks.create(
         task=task,
         timeout=timeout,
         notify=False,
-        model=settings.background_model,
-        metadata={"goal_id": str(goal.id), "goal_session": session_n},
+        model=settings.model if with_team else settings.background_model,
+        metadata={"goal_id": str(goal.id), "goal_session": session_n, **team},
         subtask_id=subtask_id,
         intention=spec,
         session=session,

@@ -152,6 +152,7 @@ class GoalChain:
                 commands_until=until,
                 goal_prompt=prompt,
                 owner_sends=owner_sends,
+                team=row.team,
             )
 
         block = await self._goal_block(goal.id, render)

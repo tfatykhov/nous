@@ -151,7 +151,7 @@ class ExecutionContext:
     # A coordinator's turn whose goal has had a member online: what it reads can come from outside, and so can what it
     # stores (tools.py marks its memory writes).
     outside: bool = False
-    # The run of a team's task (metadata.team on the subtask's row).
+    # The run of a team's task, or the first task of its session (metadata.team, metadata.team_session on the row).
     team_member: bool = False
 
     def __post_init__(self) -> None:
@@ -244,7 +244,7 @@ class ExecutionContext:
             turn_timeout=getattr(subtask, "timeout_seconds", None) or None,
             worker_tools=worker_tools,
             team_task=team,
-            team_member=worker_options.TEAM_KEY in meta,
+            team_member=worker_options.TEAM_KEY in meta or worker_options.TEAM_SESSION_KEY in meta,
         )
 
 
