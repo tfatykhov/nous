@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import re
 import time
 import traceback
@@ -24,7 +23,6 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 
 from sqlalchemy import and_, func, select, update
@@ -38,7 +36,7 @@ from nous.brain.intentions import AUTHORITY_INTERNAL, IntentionSpec
 from nous.cognitive.ledger_store import redact_output
 from nous.goals import spend
 from nous.goals.store import format_short_id
-from nous.goals.team_work import TaskView, task_text, tasks_of
+from nous.goals.team_work import TaskView, task_files, task_text, tasks_of
 from nous.goals.tools import WRITABLE_STATES, Executor, GoalSessionRef, _plain, _Refused
 from nous.heart.censor_actions import gate_subtask_task
 from nous.heart.subtasks import MAX_PENDING, SubtaskQueueFull
@@ -72,13 +70,11 @@ COORDINATOR_MIN = 60_000
 FOUND_PER_SESSION = 6  # findings in a session: after them no task that sends things out is checked
 ROUNDS = 2  # the checks one task gets
 CHECK_SECONDS = 75  # the time one check can take, its two requests and the writes around them
-FILES_SHOWN = 20
 LOG_CHARS = 4000
 
 _MEMBER = re.compile(r"[A-Za-z0-9][A-Za-z0-9 -]{0,29}")
 # The senders of the team's log and the words for the owner.
 _RESERVED = ("Coordinator", "Check", "Nous", "First task", "You", "owner", "system")
-_FILE_UNSAFE = re.compile(r"[^A-Za-z0-9 _.,()/-]")
 
 FAILED = "Error: {tool} failed and nothing was started. Try once more, or end this step and say what is missing."
 CHECK_OFF = (
@@ -896,7 +892,7 @@ class TeamTools:
                 line += f". {self._next_round(task)}"
             if view.state == "cancelled":
                 line += ". No result comes for it"
-            files = await asyncio.to_thread(self._files, task.n)
+            files = await asyncio.to_thread(task_files, self._settings.workspace_dir, self._ref.root_id, task.n)
             if files:
                 names.append(f"Task {task.n}: {', '.join(files)}")
             lines.append(line)
@@ -904,22 +900,6 @@ class TeamTools:
         if names:  # a file's name is a member's text, and a member can go online
             lines += [f"The files they wrote. {IS_DATA}", data_lines("\n".join(names))]
         return "\n".join(lines)
-
-    def _files(self, n: int) -> list[str]:
-        """The files a task wrote, relative to its folder, with what a name may hold here only."""
-        folder = team_task.task_folder(self._ref.root_id, n)
-        base = Path(self._settings.workspace_dir).joinpath(*folder.parts)
-        shown: list[str] = []
-        for current, dirs, names in os.walk(base):
-            if Path(current) == base:
-                dirs[:] = [d for d in dirs if d.casefold() != folder.closed]
-            dirs.sort()
-            for name in sorted(names):
-                relative = Path(current, name).relative_to(base).as_posix()
-                shown.append(_FILE_UNSAFE.sub("", relative)[:80])
-                if len(shown) >= FILES_SHOWN:
-                    return shown
-        return shown
 
 
 def make_team_tools(tools: TeamTools) -> dict[str, tuple[dict[str, Any], Executor]]:

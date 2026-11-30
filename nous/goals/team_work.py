@@ -9,10 +9,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import re
 import time
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
@@ -33,6 +36,8 @@ LOST_GRACE_SECONDS = 60  # a run this long past its time limit, that no worker h
 RESTART_ERROR = "stopped by a restart"
 QUOTE_DAYS = 14
 CLEAR_SECONDS = 3600.0  # between two clearings of the quotes
+FILES_SHOWN = 20
+_FILE_UNSAFE = re.compile(r"[^A-Za-z0-9 _.,()/-]")
 
 NOT_STARTED, QUEUED, WORKING, DONE = "not started", "queued", "working", "done"
 COULD_NOT, FAILED, CANCELLED = "could not finish", "failed", "cancelled"
@@ -96,6 +101,23 @@ async def tasks_of(s: AsyncSession, agent_id: str, session_id: UUID) -> list[Tas
         .execution_options(populate_existing=True)
     )
     return [TaskView(task, run) for task, run in rows]
+
+
+def task_files(workspace_dir: Any, root_id: UUID, n: int) -> list[str]:
+    """The files a task wrote, relative to its folder, with what a name may hold here only."""
+    folder = team_task.task_folder(root_id, n)
+    base = Path(workspace_dir).joinpath(*folder.parts)
+    shown: list[str] = []
+    for current, dirs, names in os.walk(base):
+        if Path(current) == base:
+            dirs[:] = [d for d in dirs if d.casefold() != folder.closed]
+        dirs.sort()
+        for name in sorted(names):
+            relative = Path(current, name).relative_to(base).as_posix()
+            shown.append(_FILE_UNSAFE.sub("", relative)[:80])
+            if len(shown) >= FILES_SHOWN:
+                return shown
+    return shown
 
 
 # ---- the record of a run ------------------------------------------------------------------------------------------

@@ -657,6 +657,7 @@ def _build_goals(
     from nous.goals.modes import ModeSweeper
     from nous.goals.store import GoalStore
     from nous.goals.team import chain_limits
+    from nous.goals.team_log import TeamLog
     from nous.goals.team_work import LostRuns, task_loader
 
     tool_grants = None
@@ -685,6 +686,7 @@ def _build_goals(
         tool_grants=tool_grants,
         modes=ModeSweeper(database, settings, store),
         lost_runs=LostRuns(database, settings.agent_id, settings, heart),
+        team_log=TeamLog(database, settings.agent_id, settings),
     )
     continuation_runner.set_goals(goal_driver)
     from nous.goals.pacing import zone
@@ -1835,6 +1837,8 @@ async def create_components(settings: Settings) -> dict:
         dispatcher=dispatcher,
         api_client=api_client,
     )
+    if goal_driver is not None and bus is not None:
+        bus.on("intention.arrival_decided", goal_driver.team_log.on_arrival)
     # F115 per-goal tools: the view is read before any loop or worker runs; a read that fails leaves it empty (no
     # tool is lifted) until the driver's start or its first tick reads it again.
     goal_tool_grants = goal_driver.tool_grants if goal_driver is not None else None
