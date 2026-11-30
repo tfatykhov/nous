@@ -533,7 +533,8 @@ async def test_a_url_in_an_error_reaches_neither_the_model_nor_the_logs(caplog):
     await manager.close()
 
 
-async def test_a_failed_connect_backs_off_without_retrying_the_call():
+async def test_a_failed_connect_backs_off_without_retrying_the_call(monkeypatch):
+    monkeypatch.setattr("nous.mcp_client.manager._BACKOFF_FIRST_SECONDS", 60.0)  # longer than a slow machine stalls
     manager, d, fake = await _manager([_alpha(_tool("alpha", "x"))])
     fake.connect_error = ConnectionRefusedError("no")
     text, is_error = await d.dispatch("mcp__alpha__x", {"q": "1"})
