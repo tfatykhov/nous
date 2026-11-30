@@ -37,6 +37,24 @@ export interface GoalRow {
   updated_at: string | null;
 }
 
+/** The numbers of a team: its members, and what one session and one task of it may use. */
+export interface TeamLimits {
+  members: number;
+  tasks: number;
+  rounds: number;
+  session_tokens: number;
+  task_tokens: number;
+}
+
+/** GET /goals/options `team`, sent while the owner's switch for teams is on. `off`: why none may start now; `limits`:
+ * what a new one starts with; `checks_per_day` and `check`: the owner's settings of the check. */
+export interface TeamOptions {
+  off: string | null;
+  limits: TeamLimits;
+  checks_per_day: number;
+  check: string;
+}
+
 export interface GoalSessionRow {
   n: number;
   trigger: 'timer' | 'run_now';
@@ -74,6 +92,8 @@ export interface GoalDetail extends GoalRow {
   stall_limit: number;
   /** Goal pacing, sent only with its flag on: "HH:MM" for a goal that works once a day, else null. */
   daily_at?: string | null;
+  /** A goal with a team: the numbers it was made with. */
+  team_limits?: TeamLimits;
   mode_until: string | null;
   /** A goal that may run any command: the hours the owner chose (null for a contained goal). */
   mode_hours: number | null;
@@ -186,6 +206,8 @@ export interface GoalOptions {
   pacing?: PacingOptions;
   /** With the goal activity panel on: a goal's page reads what it is doing now and its sections fold. */
   activity?: boolean;
+  /** While the owner's switch for teams is on: the create form's "With a team". */
+  team?: TeamOptions;
 }
 
 /** GET /goals/options `pacing`. */
@@ -221,6 +243,8 @@ export interface CreateBody {
   commands?: { hours: number; confirm: string };
   /** Goal pacing: the goal works once a day from this time ("HH:MM"). */
   daily_at?: string;
+  /** F124: the goal is worked on with a team. */
+  team?: true;
 }
 
 export interface NewGoalTool { tool: string; confirm: true; identity?: string }
@@ -730,6 +754,12 @@ export function intervalText(seconds: number): string {
   return spanText(seconds * 1000);
 }
 
+/** "No session starts: teams are off" from the server's words, as a sentence or a part of one. */
+export function heldText(held: string): string {
+  const words = held.trim().replace(/\.$/, '');
+  return `No session starts: ${words.charAt(0).toLowerCase()}${words.slice(1)}`;
+}
+
 /** When the next session is, in words; '' when the state word already says it, and for an approved goal while no
  * session is started on the server. */
 export function nextSessionText(
@@ -741,7 +771,7 @@ export function nextSessionText(
   if (goal.open_session !== null) return `Session ${goal.open_session} running`;
   if (goal.state === 'draft') return 'Not approved yet';
   if (goal.state !== 'active') return '';
-  if (goal.team_held) return `Held: ${goal.team_held}`;
+  if (goal.team_held) return heldText(goal.team_held);
   if (goal.pending_request === 'run_now') return 'A session was asked for';
   if (!goal.next_wake_at) return 'No session planned';
   const wait = new Date(goal.next_wake_at).getTime() - now;

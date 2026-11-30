@@ -312,6 +312,7 @@ GOAL_ROUTE_SET = {
     ("GET", "/goals/{ref}/tools"),
     ("GET", "/goals/{ref}/activity"),
     ("GET", "/goals/{ref}/team"),
+    ("GET", "/teams"),
     # The {tool} of a goal's tool route is not made by the G-0001 replacement below.
     ("PUT", "/goals/{ref}/tools/{tool}"),
     ("DELETE", "/goals/{ref}/tools/{tool}"),
@@ -572,7 +573,7 @@ def test_exactly_the_owner_routes_are_guarded(tmp_path) -> None:
         | JUDGE_SECOND_ROUTE_SET
         | TOOL_LOADING_ROUTE_SET
     )
-    assert len(GOAL_ROUTE_SET) == 26
+    assert len(GOAL_ROUTE_SET) == 27
     assert len(AUTONOMY_ROUTE_SET) == 13
     assert len(JUDGE_SECOND_ROUTE_SET) == 5
     assert len(TOOL_LOADING_ROUTE_SET) == 2

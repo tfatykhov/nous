@@ -57,6 +57,12 @@ tool, its call and reason as the approval message shows them, and its deadline; 
 its window. The screen answers them through ``POST /intentions/proposals/{id}/decide`` and ``POST
 /intentions/questions/{id}/answer``. When that read fails, both are null and the rest of the answer is sent.
 
+A goal with a team (``nous.goals.team``): its row says ``team`` and why no session of it starts while no team may
+(``held``), its detail the numbers it was made with, and ``GET /goals/options`` what a new one starts with (``team``,
+sent while the owner's switch is on). ``GET /teams`` lists these goals with their latest session, and ``GET
+/goals/{ref}/team`` sends one session: its tasks, what the coordinator does, its numbers and its log
+(``nous.goals.team_view``).
+
 The default goal prompt (``nous.goals.default_prompt``), which goal sessions read in their first task and their
 follow-up turns: ``GET /goals/prompt`` (the text the builders start from, whether it is the built-in one, the built-in
 one, the limit, and when and by which proof the owner's text was saved), ``PUT /goals/prompt`` (body ``{"text": ...}``:
@@ -636,6 +642,8 @@ def goal_detail(
         "stall_limit": goal.stall_limit,
         # Goal pacing, with its flag on: the time of day of a goal that works once a day, or None.
         **({"daily_at": _at(goal.daily_at_minute)} if pacing.zone(settings) is not None else {}),
+        # A goal with a team: the numbers it was made with.
+        **({"team_limits": team_view.limits_of(goal)} if goal.team else {}),
         "mode_until": _iso(goal.mode_until),
         "mode_hours": goal.mode_hours,
         "commands": commands_state(goal, tally=tally, now=now, settings=settings, ended=mode_ended),
@@ -952,10 +960,12 @@ def build_goal_routes(
         logger.warning("F114: %s failed (%s)", what, type(exc).__name__)
         return _error(500, FAILED)
 
-    async def listed_goals(states: tuple[str, ...] | None, limit: int) -> tuple[list[Goal], int]:
+    async def listed_goals(states: tuple[str, ...] | None, limit: int, *, team: bool = False) -> tuple[list[Goal], int]:
         """The newest ``limit`` goals in ``states`` (every state when None), by short id with the newest last, and how
-        many there are in all."""
+        many there are in all. ``team``: only those with a team."""
         mine = [Goal.agent_id == agent_id] + ([Goal.state.in_(states)] if states is not None else [])
+        if team:
+            mine.append(Goal.team.is_(True))
         async with database.session() as session:
             total = await session.scalar(select(func.count()).select_from(Goal).where(*mine))
             rows = await session.execute(select(Goal).where(*mine).order_by(Goal.short_id.desc()).limit(limit))
@@ -980,6 +990,28 @@ def build_goal_routes(
         counts = await waiting_counts(listed, now)
         rows = [goal_row(g, by_goal.get(g.id, Tally()), counts[g.id], settings=settings) for g in listed]
         return JSONResponse({"enabled": True, "goals": rows, "total": total})
+
+    async def list_teams(request: Request) -> Response:
+        """GET /teams: the goals with a team, the newest first, each with its latest session of a team."""
+        if not goals:
+            return JSONResponse({"enabled": False, "teams": []})
+        try:
+            listed, total = await listed_goals(None, LIST_MAX, team=True)
+            now, by_goal = await tallies([g.id for g in listed])
+            async with database.session() as session:
+                latest = await team_view.latest_sessions(session, agent_id, [g.id for g in listed])
+        except Exception as exc:
+            return failed("listing the teams", exc)
+        counts = await waiting_counts(listed, now)
+        rows = [
+            {
+                **goal_row(g, by_goal.get(g.id, Tally()), counts[g.id], settings=settings),
+                "finished_at": _iso(g.finished_at),
+                "latest": team_view.session_line(latest.get(g.id)),
+            }
+            for g in reversed(listed)
+        ]
+        return JSONResponse({"enabled": True, "off": goal_team.off(settings), "teams": rows, "total": total})
 
     async def options(request: Request) -> Response:
         """GET /goals/options"""
@@ -1013,8 +1045,18 @@ def build_goal_routes(
                 **({"pacing": pacing_options()} if pacing.zone(settings) is not None else {}),
                 # What a goal is doing now and the folding page, with that flag on.
                 **({"activity": True} if activity_on() else {}),
+                # A goal with a team, while the owner's switch is on: whether one may start, and what it starts with.
+                **({"team": team_options()} if getattr(settings, "coordinator_mode", "off") == "on" else {}),
             }
         )
+
+    def team_options() -> dict[str, Any]:
+        return {
+            "off": goal_team.off(settings),
+            "limits": team_view.limits_of(Goal(**goal_team.starting(settings))),
+            "checks_per_day": settings.brief_checks_per_day,
+            "check": settings.brief_check_mode,
+        }
 
     def activity_on() -> bool:
         return getattr(settings, "goal_activity_enabled", False) is True
@@ -1422,12 +1464,24 @@ def build_goal_routes(
             if goal is None:
                 return _no_goal(ref)
             async with database.session() as session:
-                found = await team_view.read_team(session, agent_id, goal, session_n=number or None, after=after)
+                found = await team_view.read_team(
+                    session, agent_id, goal, settings=settings, session_n=number or None, after=after
+                )
+            if found is None:
+                return _error(404, f"That goal has no session {number} with a team.")
+            held = await team_held(goal, found)
         except Exception as exc:
             return failed("reading a goal's team", exc)
-        if found is None:
-            return _error(404, f"That goal has no session {number} with a team.")
-        return JSONResponse({"enabled": True, **found})
+        return JSONResponse({"enabled": True, "held": held, **found})
+
+    async def team_held(goal: Goal, found: dict[str, Any]) -> str | None:
+        """Why the next session of an active goal with a team does not start now, in words; None when nothing holds it
+        or a session is open."""
+        if not goal.team or goal.state != "active" or found["open_session"] is not None:
+            return None
+        if found["off"] is not None:
+            return found["off"]
+        return await driver.held_now(goal.id) if driver else None
 
     async def allow_tool(request: Request) -> Response:
         """PUT /goals/{ref}/tools/{tool}"""
@@ -1494,6 +1548,7 @@ def build_goal_routes(
         guard.route("/goals", create, methods=["POST"]),
         guard.route("/goals/options", options, methods=["GET"]),
         guard.route("/goals/commands", commands_now, methods=["GET"]),
+        guard.route("/teams", list_teams, methods=["GET"]),
         guard.route("/goals/prompt", read_prompt, methods=["GET"]),
         guard.route("/goals/prompt", save_prompt, methods=["PUT"]),
         guard.route("/goals/prompt", reset_prompt, methods=["DELETE"]),

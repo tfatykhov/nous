@@ -1,0 +1,372 @@
+"""What the Teams screen and the Goals screen read of goals with a team: the list, one session, why a session does not
+start, and the place a session that only waits for the owner leaves free. Each answer names the fields of the
+dashboard's types, field by field."""
+
+from __future__ import annotations
+
+import re
+import uuid
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from f099_support import claim, commit_ask, env_factory, make_child, runner_env, set_intention, stage  # noqa: F401
+from goal_routes_support import OWNER, make_env, send
+from goals_support import active, first_result, reset_goal_report_channel, set_goal, started  # noqa: F401
+from sqlalchemy import update
+from starlette.applications import Starlette
+from team_support import team_task
+from test_goal_teams_log import copy, end_run
+from test_goal_teams_route import message, read
+from test_goal_teams_work import run_row, world
+
+from nous.api.goal_routes import build_goal_routes
+from nous.api.owner_guard import OwnerGuard
+from nous.goals import team as goal_team
+from nous.goals.driver import HELD_WORDS
+from nous.goals.team_log import CLEARED
+from nous.storage.models import GoalSession, Subtask, TeamTask
+
+pytestmark = pytest.mark.postgres_only
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def fields(source: str, name: str) -> set[str]:
+    """The field names of an interface of the dashboard, its own ones (not what it extends)."""
+    body = re.search(rf"export interface {name}(?: extends [^{{]*)? \{{\n(.*?)\n\}}", source, re.S).group(1)
+    return set(re.findall(r"^  (\w+)\??:", re.sub(r"/\*.*?\*/", "", body, flags=re.S), re.M))
+
+
+def teams_source() -> str:
+    return (ROOT / "dashboard-app/src/lib/teams.ts").read_text(encoding="utf-8").replace("\r\n", "\n")
+
+
+def goals_source() -> str:
+    return (ROOT / "dashboard-app/src/lib/goals.ts").read_text(encoding="utf-8").replace("\r\n", "\n")
+
+
+def app(w, driver=None):
+    """The goal routes over ``w``'s agent."""
+    guard = OwnerGuard(make_env(w.db).settings)
+    routes = build_goal_routes(database=w.db, settings=w.env.settings, goals=w.store, guard=guard, driver=driver)
+    return Starlette(routes=routes)
+
+
+async def get(w, path, **over):
+    answer = await send(app(w, **over), "GET", path, headers=OWNER)
+    assert answer.status_code == 200, answer.text
+    return answer.json()
+
+
+# ---- both sides of each answer -------------------------------------------------------------------------------------
+
+
+async def test_the_list_and_one_session_have_exactly_the_fields_the_screen_reads(runner_env):  # noqa: F811
+    w = await world(runner_env)
+    await run_row(w, w.root)
+    async with w.db.session() as s:
+        s.add(message(w, "one"))
+        await s.commit()
+    source, goals = teams_source(), goals_source()
+    listed = await get(w, "/teams")
+    assert set(listed) == fields(source, "TeamList")
+    [row] = listed["teams"]
+    assert set(row) == fields(source, "TeamRow") | fields(goals, "GoalRow")
+    assert set(row["latest"]) == fields(source, "LatestSession")
+    team = await get(w, f"/goals/{w.goal.id}/team")
+    assert set(team) == fields(source, "TeamAnswer")
+    assert set(team["limits"]) == fields(goals, "TeamLimits")
+    assert set(team["session"]) == fields(source, "TeamSession")
+    assert set(team["coordinator"]) == fields(source, "Coordinator")
+    assert set(team["tasks"][0]) == fields(source, "TeamTask")
+    assert set(team["messages"][0]) == fields(source, "TeamMessage")
+    await first_result(w, w.root)
+    await commit_ask(w.env, await claim(w.env, w.root.id))
+    [decision] = (await get(w, f"/goals/{w.goal.id}/team"))["coordinator"]["decisions"]
+    assert set(decision) == fields(source, "Decision") and decision["decision"] == "ask"
+
+
+async def test_a_goals_row_detail_and_options_have_the_fields_the_goals_screen_reads(runner_env):  # noqa: F811
+    w = await world(runner_env)
+    goals = goals_source()
+    detail = await get(w, f"/goals/{w.goal.id}")
+    [row] = (await get(w, "/goals"))["goals"]
+    only_teams = {"team", "held"}
+    assert set(row) == fields(goals, "GoalRow") and only_teams < set(row)
+    assert set(detail) <= fields(goals, "GoalRow") | fields(goals, "GoalDetail")
+    assert detail["team_limits"] == (await get(w, f"/goals/{w.goal.id}/team"))["limits"]
+    plain = await active(w, title="No team")
+    without = await get(w, f"/goals/{plain.id}")
+    assert set(detail) - set(without) == only_teams | {"team_limits"}
+    options = await get(w, "/goals/options")
+    assert set(options["team"]) == fields(goals, "TeamOptions")
+    assert options["team"]["limits"] == detail["team_limits"] and options["team"]["off"] is None
+    w.env.settings._worker_options_mode = "off"
+    assert (await get(w, "/goals/options"))["team"]["off"] == goal_team.ROLES_OFF
+    w.env.settings._coordinator_mode = "off"
+    assert "team" not in await get(w, "/goals/options")
+
+
+def test_the_screen_knows_every_state_phase_kind_and_check():
+    from nous.goals import team_view, team_work
+    from nous.storage.models import TeamMessage
+
+    source = teams_source()
+
+    def keys(name: str) -> set[str]:
+        body = re.search(rf"export const {name}[^=]*= \{{(.*?)\n\}};", source, re.S).group(1)
+        return {quoted or bare for quoted, bare in re.findall(r"^  (?:'([^']+)'|(\w+)):", body, re.M)}
+
+    states = {"NOT_STARTED", "QUEUED", "WORKING", "DONE", "COULD_NOT", "FAILED", "CANCELLED"}
+    assert keys("TASK_WORDS") == {getattr(team_work, name) for name in states}
+    phases = {"PLANNING", "DECIDING", "OWNER", "RESULTS", "BETWEEN", "ENDED"}
+    assert keys("PHASE_WORDS") == {getattr(team_view, name) for name in phases}
+    check = next(str(c.sqltext) for c in TeamMessage.__table__.constraints if c.name == "team_messages_kind_check")
+    kinds = re.search(r"export type Kind = ([^;]*);", source).group(1)
+    assert set(re.findall(r"'(\w+)'", kinds)) == set(re.findall(r"'(\w+)'", check))
+    assert re.search(rf"export const CLEARED = '{re.escape(CLEARED)}'", source)
+
+
+# ---- the list ------------------------------------------------------------------------------------------------------
+
+
+async def test_the_list_holds_the_goals_with_a_team_the_newest_first(runner_env):  # noqa: F811
+    w = await world(runner_env)
+    await run_row(w, w.root, n=1)
+    async with w.db.session() as s:  # a second member, and a task that never started: its member is none yet
+        s.add(team_task(w, w.goal, w.row, uuid.uuid4(), 2, member="Writer"))
+        s.add(team_task(w, w.goal, w.row, None, 3, member="Checker", not_started="found", check_rounds=1))
+        s.add(team_task(w, w.goal, w.row, uuid.uuid4(), 4, member="Writer", agent_id="other"))
+        old = datetime.now(UTC) - timedelta(days=2)
+        base = {"agent_id": w.agent, "goal_id": w.goal.id, "trigger": "timer", "started_at": old, "ended_at": old}
+        s.add(GoalSession(**base, n=90, first_subtask_id=uuid.uuid4(), outcome="no_step", team=False))
+        await s.commit()
+    newer = await active(w, team=True, title="Newer")
+    await active(w, title="No team")
+    listed = await get(w, "/teams")
+    assert listed["total"] == 2 and listed["off"] is None
+    first, second = listed["teams"]
+    assert (first["id"], first["latest"]) == (str(newer.id), None)
+    assert (second["latest"]["n"], second["latest"]["members"], second["latest"]["ended_at"]) == (w.row.n, 2, None)
+    assert second["open_session"] == w.row.n and second["team"] is True
+
+
+async def test_the_list_says_who_waits_for_the_owner_and_nothing_is_read_with_goals_off(runner_env, db):  # noqa: F811
+    w = await world(runner_env)
+    await first_result(w, w.root)
+    got = await claim(w.env, w.root.id)
+    await stage(w.env, got)
+    await commit_ask(w.env, got)
+    [row] = (await get(w, "/teams"))["teams"]
+    assert row["awaiting_count"] == 1
+    off = make_env(db, enabled=False)
+    assert (await off.call("GET", "/teams")).json() == {"enabled": False, "teams": []}
+    assert (await send(off.app, "GET", "/teams")).status_code == 403
+
+
+async def test_a_list_that_cannot_be_read_says_so(runner_env, monkeypatch):  # noqa: F811
+    from nous.goals import team_view
+
+    w = await world(runner_env)
+
+    async def broken(*_args):
+        raise RuntimeError("something private")
+
+    monkeypatch.setattr(team_view, "latest_sessions", broken)
+    failed = await send(app(w), "GET", "/teams", headers=OWNER)
+    assert failed.status_code == 500 and "private" not in failed.text
+
+
+# ---- one session ---------------------------------------------------------------------------------------------------
+
+
+async def test_the_files_a_task_wrote_and_the_ones_that_are_gone(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env)
+    w.env.settings.workspace_dir = str(tmp_path)
+    run, task = await run_row(w, w.root, n=1)
+    folder = tmp_path / "intentions" / str(w.root.id) / "tasks" / "1"
+    (folder / "inputs").mkdir(parents=True)
+    (folder / "inputs" / "input-1").write_text("x")
+    assert [(t["files"], t["files_gone"]) for t in (await read(w))["tasks"]] == [([], False)]
+    (folder / "notes.md").write_text("x")
+    await end_run(w, run, result="Done.")
+    await copy(w)
+    got = await read(w)
+    assert [(t["files"], t["files_gone"]) for t in got["tasks"]] == [(["notes.md"], False)]
+    [report] = [m for m in got["messages"] if m["kind"] == "report"]
+    assert (report["files"], report["task"]) == (["notes.md"], 1)
+    (folder / "notes.md").unlink()
+    assert [(t["files"], t["files_gone"]) for t in (await read(w))["tasks"]] == [([], True)]
+
+
+async def test_the_tools_by_their_labels_and_a_cleared_text(runner_env):  # noqa: F811
+    w = await world(runner_env)
+    _run, task = await run_row(w, w.root, tools=["web_search", "no_such_tool"])
+    [shown] = (await read(w))["tasks"]
+    assert shown["tool_labels"] == ["Search the web", "no_such_tool"] and shown["cleared"] is False
+    async with w.db.session() as s:
+        await s.execute(update(TeamTask).where(TeamTask.id == task.id).values(brief=CLEARED, done_when=CLEARED))
+        await s.commit()
+    assert (await read(w))["tasks"][0]["cleared"] is True
+
+
+async def test_what_the_coordinator_does_now(runner_env):  # noqa: F811
+    w = await world(runner_env)
+
+    async def phase():
+        return (await read(w))["coordinator"]["phase"]
+
+    assert await phase() == "planning"
+    await first_result(w, w.root)
+    assert await phase() == "between"
+    got = await claim(w.env, w.root.id)
+    assert await phase() == "deciding"
+    await commit_ask(w.env, got)
+    assert await phase() == "owner"
+    _run, _task = await run_row(w, w.root, status="pending")
+    assert await phase() == "results"
+    async with w.db.session() as s:
+        await s.execute(
+            update(GoalSession).where(GoalSession.id == w.row.id).values(ended_at=datetime.now(UTC), outcome="asked")
+        )
+        await s.commit()
+    got = await read(w)
+    assert got["coordinator"]["phase"] == "ended" and got["coordinator"]["model"] == w.env.settings.model
+    assert got["session"]["turns"] == 1 and got["open_session"] is None
+
+
+async def test_when_the_first_task_planned(runner_env):  # noqa: F811
+    w = await world(runner_env)
+    at = datetime(2026, 11, 30, 9, tzinfo=UTC)
+    async with w.db.session() as s:
+        await s.execute(
+            update(Subtask)
+            .where(Subtask.id == uuid.UUID(w.root.source_id))
+            .values(started_at=at, completed_at=at + timedelta(minutes=3))
+        )
+        await s.commit()
+    coordinator = (await read(w))["coordinator"]
+    assert coordinator["planning_started_at"] == at.isoformat()
+    assert coordinator["planning_completed_at"] == (at + timedelta(minutes=3)).isoformat()
+    assert coordinator["decisions"] == []
+
+
+# ---- why a session does not start ----------------------------------------------------------------------------------
+
+
+async def held(w, goal, **over):
+    return (await get(w, f"/goals/{goal.id}/team", **over))["held"]
+
+
+@pytest.mark.parametrize(
+    ("name", "words"), [("_coordinator_mode", goal_team.OFF), ("_worker_options_mode", goal_team.ROLES_OFF)]
+)
+async def test_a_goal_with_a_team_says_that_none_may_start(runner_env, name, words):  # noqa: F811
+    w = await world(runner_env)
+    waiting = await active(w, team=True, title="Waiting")
+    plain = await active(w, title="No team")
+    setattr(w.env.settings, name, "off")
+    rows = {row["id"]: row for row in (await get(w, "/goals"))["goals"]}
+    assert rows[str(waiting.id)]["held"] == words == await held(w, waiting)
+    assert rows[str(w.goal.id)]["held"] is None is await held(w, w.goal)  # its session is open
+    assert "held" not in rows[str(plain.id)] and await held(w, plain) is None
+    assert (await get(w, f"/goals/{w.goal.id}/team"))["off"] == words
+    await set_goal(w, waiting, state="paused", pause_reason="owner", next_wake_at=None)
+    assert await held(w, waiting) is None
+    [row] = [r for r in (await get(w, "/goals"))["goals"] if r["id"] == str(waiting.id)]
+    assert row["held"] is None
+
+
+async def test_any_other_hold_of_a_due_session_is_said_in_its_words(runner_env):  # noqa: F811
+    w = await world(runner_env)
+    goal = await active(w, team=True, title="Due")
+    assert await held(w, goal) is None  # no driver: nothing is asked
+    assert await held(w, goal, driver=w.driver) is None
+    w.env.settings.goals_max_active_sessions = 1
+    assert await held(w, goal, driver=w.driver) == HELD_WORDS["sessions"]
+    assert await held(w, w.goal, driver=w.driver) is None
+    await set_goal(w, goal, next_wake_at=datetime.now(UTC) + timedelta(hours=1))
+    assert await held(w, goal, driver=w.driver) is None  # not due: it says when it is
+    w.env.settings.goals_max_active_sessions = 5
+    await set_goal(w, goal, next_wake_at=datetime.now(UTC))
+    root, row = await started(w, goal)
+    async with w.db.session() as s:
+        ended = datetime.now(UTC)
+        await s.execute(update(GoalSession).where(GoalSession.id == row.id).values(ended_at=ended, outcome="no_step"))
+        await s.commit()
+    await set_goal(w, goal, next_wake_at=datetime.now(UTC))
+    assert await held(w, goal, driver=w.driver) == HELD_WORDS["open_work"]
+
+
+# ---- the place of a session that waits -----------------------------------------------------------------------------
+
+
+async def waiting_session(w, goal_kind: dict):
+    """A goal's started session whose decision turn asked the owner."""
+    goal = await active(w, **goal_kind)
+    root, row = await started(w, goal)
+    await first_result(w, root)
+    await commit_ask(w.env, await claim(w.env, root.id))
+    return root, row
+
+
+async def start_another(w):
+    other = await active(w, title="Another")
+    return (await w.driver._start_session(other.id, trigger="timer")).held
+
+
+async def test_a_teams_session_that_only_waits_for_the_owner_holds_no_place(runner_env):  # noqa: F811
+    w = await world(runner_env)
+    await end_first(w)
+    w.env.settings.goals_max_active_sessions = 1
+    root, _row = await waiting_session(w, {"team": True, "title": "Asks"})
+    assert await start_another(w) is None
+    assert await start_another(w) == "sessions"  # the one that started does hold one
+
+
+async def end_first(w) -> None:
+    """The session of the fixture's own goal, ended, so a test counts its own."""
+    async with w.db.session() as s:
+        ended = datetime.now(UTC)
+        await s.execute(update(GoalSession).where(GoalSession.id == w.row.id).values(ended_at=ended, outcome="no_step"))
+        await s.commit()
+
+
+async def test_a_session_without_a_team_that_waits_keeps_its_place(runner_env):  # noqa: F811
+    w = await world(runner_env)
+    await end_first(w)
+    w.env.settings.goals_max_active_sessions = 1
+    await waiting_session(w, {"title": "Asks"})
+    assert await start_another(w) == "sessions"
+
+
+async def test_a_teams_session_with_any_other_open_work_keeps_its_place(runner_env):  # noqa: F811
+    w = await world(runner_env)
+    await end_first(w)
+    w.env.settings.goals_max_active_sessions = 1
+    root, _row = await waiting_session(w, {"team": True, "title": "Asks"})
+    child = await make_child(w.env, root)
+    assert await start_another(w) == "sessions"
+    await set_intention(w.env, child.id, state="closed", close_reason="resolved")
+    assert await start_another(w) is None
+
+
+async def test_a_teams_session_that_has_just_started_holds_its_place(runner_env):  # noqa: F811
+    w = await world(runner_env)
+    w.env.settings.goals_max_active_sessions = 1
+    assert await start_another(w) == "sessions"
+
+
+async def test_two_goals_with_a_team_may_run_after_the_answer(runner_env):  # noqa: F811
+    """The limit is asked at a start only: a session whose owner answered goes on beside the one that took its
+    place."""
+    w = await world(runner_env)
+    await end_first(w)
+    w.env.settings.goals_max_active_sessions = 1
+    root, row = await waiting_session(w, {"team": True, "title": "Asks"})
+    assert await start_another(w) is None
+    await set_intention(w.env, root.id, state="result_ready")
+    assert await start_another(w) == "sessions"
+    listed = (await get(w, "/teams"))["teams"]
+    assert [r["open_session"] for r in listed if r["title"] == "Asks"] == [row.n]

@@ -49,6 +49,7 @@ GOAL_ROUTE_SET = {
     ("GET", "/goals/{ref}/tools"),
     ("GET", "/goals/{ref}/activity"),
     ("GET", "/goals/{ref}/team"),
+    ("GET", "/teams"),
     ("PUT", "/goals/{ref}/tools/{tool}"),
     ("DELETE", "/goals/{ref}/tools/{tool}"),
     *{

@@ -698,7 +698,9 @@ class GoalDriver:
         stopped, only the next start held), and the sessions open across all goals. The comparisons are the store's:
         a deadline at ``now`` has passed, a budget spent to the token is spent. Spend can rise after this read (a
         refresh writes it): a chain can overshoot its goal by at most its own token limit. A goal with a team is also
-        held while no team may start (``goal_team.off``): it is never started as a session without one."""
+        held while no team may start (``goal_team.off``): it is never started as a session without one. A team's session
+        that only waits for the owner holds no place among the open ones (``_only_waits``); when they answer, one more
+        than the limit may run."""
         if goal.team and (why := goal_team.held(self._settings)) is not None:
             return why
         if _deadline_passed(goal, now):
@@ -743,11 +745,41 @@ class GoalDriver:
         if jobs is not None and jobs >= max(int(goal.jobs_per_day), 1):
             return "jobs"
         open_sessions = await s.scalar(
-            select(func.count()).where(GoalSession.agent_id == self._agent_id, GoalSession.ended_at.is_(None))
+            select(func.count()).where(
+                GoalSession.agent_id == self._agent_id, GoalSession.ended_at.is_(None), ~self._only_waits()
+            )
         )
         if int(open_sessions or 0) >= int(self._settings.goals_max_active_sessions):
             return "sessions"
         return None
+
+    def _only_waits(self) -> ColumnElement[bool]:
+        """Whether a session (of ``GoalSession`` in the query) is a team's whose only open intentions await the
+        owner."""
+        member = aliased(Intention)
+        of_root = (
+            member.agent_id == self._agent_id,
+            member.root_id == GoalSession.root_id,
+            member.wake_policy != intentions.WAKE_CONTAINER,
+            member.state.in_(continuation.OPEN_STATES),
+        )
+        awaits = member.state == continuation.STATE_AWAITING_OWNER
+        return and_(GoalSession.team.is_(True), exists().where(*of_root, awaits), ~exists().where(*of_root, ~awaits))
+
+    async def held_now(self, goal_id: UUID) -> str | None:
+        """What would hold a start of this active goal's next session at its due time, as its page says it; None when
+        nothing would, it is not due, or a session is open. Reads only."""
+        async with self._db.session() as s:
+            goal = await s.get(Goal, goal_id)
+            now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
+            if goal is None or goal.state != "active" or goal.next_wake_at is None or goal.next_wake_at > now:
+                return None
+            if await self._has_open_session(s, goal_id):
+                return None
+            if await self._lineage_has_open_work(s, goal_id, now):
+                return HELD_WORDS["open_work"]
+            held = await self._held_by_limits(s, goal, now, trigger="timer")
+        return None if held is None else HELD_WORDS[held]
 
     async def _active_since(self, s: AsyncSession, goal: Goal) -> datetime | None:
         """When ``goal`` last became active: its approval, or its newest resume (the owner's ``state`` row that

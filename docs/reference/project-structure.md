@@ -212,7 +212,8 @@ nous/
 │   │   ├── team.py             # F124 a goal with a team: whether one may start (off), its chain's budgets (chain_limits), and the runs of its tasks that go online (online_runs)
 │   │   ├── team_work.py        # F124 the tasks of a team's session: states and reserved tokens read from each run's row (TaskView), the record a run is checked against (task_loader, bound to team_task.set_task_loader), the runs a restart cut off (LostRuns), the clearing of check quotes
 │   │   ├── team_tools.py       # F124 the coordinator's two per-turn tools, task_assign and team_status: the refusals, the check of a brief (nous/judge/brief_judge.py), the assignment key, the one transaction
-│   │   ├── team_view.py        # F124 GET /goals/{ref}/team: one session's tasks, numbers and log
+│   │   ├── team_log.py         # F124 the log of a team's sessions, copied after the fact from the rows that hold what was said (lines_of, copy_session, TeamLog in the driver's tick and on intention.arrival_decided), and the clearing 90 days after the goal ended
+│   │   ├── team_view.py        # F124 GET /goals/{ref}/team and GET /teams: one session's tasks, coordinator, numbers and log; each goal's latest session
 │   │   ├── chain.py            # GoalChain.turn_context (the runner's set_goal_turns: a goal root's turn gets the goal block and the goal tools) and report_channel (continuation.set_goal_report_channel: a goal root's REPORT goes to goal:<id>)
 │   │   ├── owner_message.py    # tell_owner: the goal's own message to the owner (a done claim, a driver pause), keyed, in fixed sentences with the goal's quoted title
 │   │   └── seed.py             # `python -m nous.goals.seed create|list|show|approve|pause|resume|run-now|stop|cancel|confirm|note|raise-budget|extend`: the owner's host command; changes refused with the flag off

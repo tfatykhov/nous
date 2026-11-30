@@ -38,7 +38,7 @@ def message(w, key, body="text", row=None, agent=None) -> TeamMessage:
 
 async def read(w, **over):
     async with w.db.session() as s:
-        return await team_view.read_team(s, w.agent, await w.store.get(w.goal.id), **over)
+        return await team_view.read_team(s, w.agent, await w.store.get(w.goal.id), settings=w.env.settings, **over)
 
 
 async def test_the_session_its_tasks_and_its_log(runner_env):  # noqa: F811

@@ -153,6 +153,7 @@ ROUTE_RULE: dict[tuple[str, str], str] = {
     # What a goal's session is doing now (with its flag off the route answers that the panel is off)
     ("GET", "/goals/{ref}/activity"): OWNER,
     ("GET", "/goals/{ref}/team"): OWNER,
+    ("GET", "/teams"): OWNER,
     # A goal that may run any command: the banner's read, the change that allows it and the return to contained
     ("GET", "/goals/commands"): OWNER,
     ("POST", "/goals/{ref}/commands"): OWNER,
