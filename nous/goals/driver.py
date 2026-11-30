@@ -245,7 +245,7 @@ class TickReport:
 class _RootState:
     found: bool
     marked: bool  # the root carries a cancel or an expiry marker
-    open_work: bool  # an intention of the root is in an open state
+    open_work: bool  # continuation.root_has_open_work
     cancelled: bool = False  # the marker is a cancel
 
 
@@ -947,24 +947,19 @@ class GoalDriver:
 
     def _root_holds_goal(self, root: Any, now: Any) -> ColumnElement[bool]:
         """Whether ``root`` (an aliased intention, joined to a session) holds its goal at ``now``: no cancel or
-        expiry marker, its deadline not passed, and an intention of it in an open state. The start waits on such a
-        root of an earlier session (``_lineage_has_open_work``), and ``catch_stuck`` looks for a stuck task on the
-        same roots, so the two cannot disagree on which closed sessions still hold a goal."""
-        member = aliased(Intention)
+        expiry marker, its deadline not passed, and open work (``continuation.root_has_open_work``). The start waits
+        on such a root of an earlier session (``_lineage_has_open_work``), and ``catch_stuck`` looks for a stuck task
+        on the same roots, so the two cannot disagree on which closed sessions still hold a goal."""
         return and_(
             root.root_cancelled_at.is_(None),
             root.root_expired_at.is_(None),
             or_(root.deadline.is_(None), root.deadline > now),
-            exists().where(
-                member.agent_id == self._agent_id,
-                member.root_id == root.id,
-                member.state.in_(continuation.OPEN_STATES),
-            ),
+            continuation.root_has_open_work(self._agent_id, root.id),
         )
 
     async def _lineage_has_open_work(self, s: AsyncSession, goal_id: UUID, now: datetime) -> bool:
         """Whether a root of one of the goal's sessions, with no cancel or expiry marker and its deadline not passed,
-        has an open intention. A result reopens a closed intention of a root with no marker until that root's
+        has open work. A result reopens a closed intention of a root with no marker until that root's
         deadline, so a closed session's chain can come back to life; a new session waits while it does. A marked
         root has ended, even while an intention of it is not closed yet: it holds nothing."""
         root = aliased(Intention)
@@ -1436,13 +1431,8 @@ class GoalDriver:
 
     async def _sessions_to_close(self) -> list[UUID]:
         """The first, unlocked read: open sessions with no root id yet, or whose root is marked or has no open
-        intention. ``_close`` reads all of it again under the session's lock."""
-        root, member = aliased(Intention), aliased(Intention)
-        open_work = exists().where(
-            member.agent_id == self._agent_id,
-            member.root_id == root.id,
-            member.state.in_(continuation.OPEN_STATES),
-        )
+        work. ``_close`` reads all of it again under the session's lock."""
+        root = aliased(Intention)
         query = (
             select(GoalSession.id)
             .outerjoin(root, and_(root.agent_id == self._agent_id, root.id == GoalSession.root_id))
@@ -1453,7 +1443,8 @@ class GoalDriver:
                     GoalSession.root_id.is_(None),
                     root.root_cancelled_at.is_not(None),
                     root.root_expired_at.is_not(None),
-                    ~open_work,  # also a root whose row is missing: nothing has its id as root_id
+                    # also a root whose row is missing: nothing has its id as root_id
+                    ~continuation.root_has_open_work(self._agent_id, root.id),
                 ),
             )
             .order_by(GoalSession.started_at, GoalSession.id)
@@ -1575,17 +1566,7 @@ class GoalDriver:
                 )
             )
         ).one_or_none()
-        open_work = (
-            await s.execute(
-                select(
-                    exists().where(
-                        Intention.agent_id == self._agent_id,
-                        Intention.root_id == root_id,
-                        Intention.state.in_(continuation.OPEN_STATES),
-                    )
-                )
-            )
-        ).scalar_one()
+        open_work = (await s.execute(select(continuation.root_has_open_work(self._agent_id, root_id)))).scalar_one()
         if marks is None:
             return _RootState(found=False, marked=False, open_work=bool(open_work))
         cancelled = marks.root_cancelled_at is not None
@@ -1792,7 +1773,6 @@ class GoalDriver:
             )
         ).all():
             arrivals.setdefault(item.root_id, []).append(item)
-        member = aliased(Intention)
         states = {
             item.id: item
             for item in (
@@ -1801,13 +1781,7 @@ class GoalDriver:
                         Intention.id,
                         Intention.root_cancelled_at,
                         Intention.root_expired_at,
-                        exists()
-                        .where(
-                            member.agent_id == self._agent_id,
-                            member.root_id == Intention.id,
-                            member.state.in_(continuation.OPEN_STATES),
-                        )
-                        .label("open_work"),
+                        continuation.root_has_open_work(self._agent_id, Intention.id).label("open_work"),
                     ).where(Intention.agent_id == self._agent_id, Intention.id.in_(roots))
                 )
             ).all()
@@ -2176,12 +2150,12 @@ class GoalDriver:
         """Whether the lineage of ``root_id`` (a column) can still add to its spend, source by source of
         ``continuation.root_token_parts``: a lineage subtask whose usage is still to come (``_unsettled_subtask``);
         a lineage DAG whose total can still rise (``_unsettled_dag``); and, for a root with no cancel or expiry
-        marker, an intention in an open state, since an arrival's tokens and a failed attempt's ``failed_tokens``
-        are written only under a live claim on an open intention (both fenced on the claim token, so a claim the
-        marker ended writes nothing)."""
+        marker, open work (``continuation.root_has_open_work``), since an arrival's tokens and a failed attempt's
+        ``failed_tokens`` are written only under a live claim on an open intention (both fenced on the claim token,
+        so a claim the marker ended writes nothing)."""
         member_subtask, subtask = aliased(Intention), aliased(Subtask)
         member_dag, dag = aliased(Intention), aliased(ExecutionDAG)
-        member_open, marked = aliased(Intention), aliased(Intention)
+        marked = aliased(Intention)
         subtasks = exists().where(
             member_subtask.agent_id == self._agent_id,
             member_subtask.root_id == root_id,
@@ -2199,11 +2173,7 @@ class GoalDriver:
             self._unsettled_dag(dag),
         )
         open_claimable = and_(
-            exists().where(
-                member_open.agent_id == self._agent_id,
-                member_open.root_id == root_id,
-                member_open.state.in_(continuation.OPEN_STATES),
-            ),
+            continuation.root_has_open_work(self._agent_id, root_id),
             ~exists().where(
                 marked.agent_id == self._agent_id,
                 marked.id == root_id,

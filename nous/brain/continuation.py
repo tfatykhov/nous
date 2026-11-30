@@ -67,6 +67,19 @@ STATE_PENDING, STATE_RESULT_READY, STATE_CLOSED = "pending", "result_ready", "cl
 STATE_CANCELLED, STATE_EXPIRED = "cancelled", "expired"
 STATE_DECIDING, STATE_AWAITING_OWNER = "deciding", "awaiting_owner"
 
+
+def root_has_open_work(agent_id: str, root_id: Any) -> ColumnElement[bool]:
+    """Whether a root has open work: an intention of it in an open state that is not a schedule's container. A
+    container waits for its schedule, not for a result, and each fire of it is a root of its own."""
+    member = aliased(Intention)
+    return exists().where(
+        member.agent_id == agent_id,
+        member.root_id == root_id,
+        member.state.in_(OPEN_STATES),
+        member.wake_policy != intentions.WAKE_CONTAINER,
+    )
+
+
 # heart.result_inbox.title is VARCHAR(200); tests pin it equal to result_inbox._TITLE_MAX.
 INBOX_TITLE_MAX = 200
 # The UNIQUE key of heart.result_inbox, in column order (migration 084): the one
