@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -28,10 +29,10 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from nous.autonomy.tool_labels import tool_label
+from nous.autonomy.tool_labels import TOOL_LABELS, tool_label
 from nous.brain import continuation
 from nous.cognitive.ledger_store import redact_output
-from nous.goals.team_work import TaskView, task_files, tasks_of
+from nous.goals.team_work import RESTART_ERROR, TaskView, task_files, tasks_of
 from nous.heart.result_inbox import subtask_envelope
 from nous.storage.database import Database
 from nous.storage.models import (
@@ -58,6 +59,16 @@ CLEARED = f"Removed after {KEEP_DAYS} days."
 
 YOU, COORDINATOR, CHECK, NOUS, FIRST_TASK = "You", "Coordinator", "Check", "Nous", "First task"
 _ASSIGN = "task_assign"
+# How a run that failed ended, in words; any other way by its error.
+_ENDINGS = {
+    "timed_out": "Ran out of time, did not finish.",
+    "incomplete_no_terminal": "Ended without a report.",
+    "validation_failed": "Its report could not be used.",
+}
+# The tools' names as they can stand in a sentence: the one-word names that are ordinary words too are left out.
+_TOOL_NAME = re.compile(
+    r"\b(" + "|".join(sorted((n for n in TOOL_LABELS if "_" in n or n == "bash"), key=len, reverse=True)) + r")\b"
+)
 
 
 @dataclass(frozen=True)
@@ -96,14 +107,31 @@ def task_lines(task: TeamTask) -> list[Line]:
     return [*lines, Line(key, task.round_at, "task", COORDINATOR, recipient, body, task)]
 
 
+def _ending(run: Subtask) -> str:
+    """How a failed run ended, as one sentence."""
+    error = " ".join((run.error or "").split()).rstrip(".")
+    if error == RESTART_ERROR:
+        return "Stopped by a restart, did not finish."
+    words = _ENDINGS.get(run.final_outcome or "")
+    return words or (f"Did not finish: {error}." if error else "Did not finish.")
+
+
 def _report_line(run: Subtask | None, sender: str, body_max: int, task: TeamTask | None) -> Line | None:
-    """What an ended run told the coordinator, as its result says it; None for one that told it nothing."""
+    """What an ended run told the coordinator, as its result says it, or in a sentence how it failed; None for one that
+    told it nothing."""
     if run is None or run.completed_at is None:
         return None
     envelope = subtask_envelope(run, body_max)
     if envelope is None:
         return None
-    return Line(f"report:{run.id}", run.completed_at, "report", sender, COORDINATOR, envelope.body, task)
+    body = _ending(run) if run.status == "failed" else envelope.body
+    return Line(f"report:{run.id}", run.completed_at, "report", sender, COORDINATOR, body, task)
+
+
+def refusal_text(error: str) -> str:
+    """A refused assignment as the owner reads it: the reason, with the tools by their labels."""
+    reason = error.removeprefix("Error: ").removeprefix("only_tools: ").removesuffix(" Nothing was started.")
+    return f"Not given: {_TOOL_NAME.sub(lambda m: f'"{TOOL_LABELS[m[0]]}"', reason)}"
 
 
 def _proposal_lines(p: IntentionProposal) -> list[Line]:
@@ -194,7 +222,7 @@ async def _refusals(s: AsyncSession, agent_id: str, root_id: UUID) -> list[Line]
         .order_by(ToolCallLog.started_at)
         .limit(LIMITS_MAX)
     )
-    return [Line(f"limit:{r.id}", r.started_at, "limit", NOUS, COORDINATOR, r.error_text) for r in rows]
+    return [Line(f"limit:{r.id}", r.started_at, "limit", NOUS, COORDINATOR, refusal_text(r.error_text)) for r in rows]
 
 
 async def lines_of(

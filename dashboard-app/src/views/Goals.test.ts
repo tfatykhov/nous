@@ -1418,7 +1418,7 @@ describe('Goals: what waits for your answer', () => {
     expect(region.querySelector('.card')).toBe(asks);
     const header = within(region).getByRole('heading', { level: 2, name: 'Tidy the notes' });
     expect(asks.compareDocumentPosition(header) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(within(asks).getByText('Nous asks to run send_email')).toBeTruthy();
+    expect(within(asks).getByText('Nous asks to send mail')).toBeTruthy();
   });
 
   it('Approve in the pane sends the decision and the page reads the goal again at once; the line stays', async () => {
@@ -1456,7 +1456,7 @@ describe('Goals: what waits for your answer', () => {
     await settle();
     await settle();
     expect(within(second).queryByRole('region', { name: 'Waiting for you' })).toBeNull();
-    expect(within(second).queryByText('Nous asks to run send_email')).toBeNull();
+    expect(within(second).queryByText('Nous asks to send mail')).toBeNull();
     expect(within(second).queryByText('Approved and executed (cfd2afea).')).toBeNull();
     expect(screen.queryByDisplayValue('Half an answer')).toBeNull();
   });
@@ -1469,7 +1469,7 @@ describe('Goals: what waits for your answer', () => {
     expect(within(region).queryByRole('region', { name: 'Waiting for you' })).toBeNull();
     details['G-0001'] = { ...details['G-0001'], ...WAITING };
     await vi.advanceTimersByTimeAsync(15_000);
-    expect(await within(region).findByText('Nous asks to run send_email')).toBeTruthy();
+    expect(await within(region).findByText('Nous asks to send mail')).toBeTruthy();
     const nav = screen.getByRole('navigation', { name: 'Goals' });
     expect(await within(nav).findByText('Waiting for your answer')).toBeTruthy();
   });

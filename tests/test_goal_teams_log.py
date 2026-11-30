@@ -22,7 +22,8 @@ from nous.brain import continuation
 from nous.events import Event
 from nous.goals import team_log
 from nous.goals.driver import GoalDriver
-from nous.goals.team_log import CLEARED, TeamLog, clear_old, copy_session, task_lines
+from nous.goals.team_log import CLEARED, TeamLog, clear_old, copy_session, refusal_text, task_lines
+from nous.goals.team_tools import FAILED
 from nous.goals.team_work import tasks_of
 from nous.observability.tool_calls import BoundedWriter, ToolCallRecorder
 from nous.storage.models import Goal, GoalSession, IntentionProposal, Subtask, TeamMessage, TeamTask, ToolCallLog
@@ -94,7 +95,37 @@ async def test_a_run_that_is_not_over_or_was_cancelled_reports_nothing(runner_en
     assert await lines(w, "report") == []
     await end_run(w, run, status="failed", final_outcome="timed_out", error="out of time")
     await copy(w)
-    assert [m.body for m in await lines(w, "report")] == ["Outcome: timed_out\nError: out of time"]
+    assert [m.body for m in await lines(w, "report")] == ["Ran out of time, did not finish."]
+
+
+@pytest.mark.parametrize(
+    ("outcome", "error", "said"),
+    [
+        ("errored", "stopped by a restart", "Stopped by a restart, did not finish."),
+        (
+            "errored",
+            "the text changed\nafter it was checked.",
+            "Did not finish: the text changed after it was checked.",
+        ),
+        ("errored", None, "Did not finish."),
+        ("incomplete_no_terminal", "no report", "Ended without a report."),
+        ("validation_failed", "bad", "Its report could not be used."),
+    ],
+)
+async def test_a_run_that_failed_says_how_in_a_sentence(runner_env, outcome, error, said):  # noqa: F811
+    w = await world(runner_env)
+    run, _task = await run_row(w, w.root)
+    await end_run(w, run, status="failed", final_outcome=outcome, error=error)
+    await copy(w)
+    assert [m.body for m in await lines(w, "report")] == [said]
+
+
+def test_a_refused_assignment_names_tools_by_their_labels_and_no_ordinary_word():
+    assert refusal_text("Error: only_tools: web_search and bash are refused. Nothing was started.") == (
+        'Not given: "Search the web" and "Run commands" are refused.'
+    )
+    assert refusal_text("Error: commit to the brief") == "Not given: commit to the brief"
+    assert "Error" not in refusal_text(FAILED.format(tool="task_assign"))
 
 
 async def test_the_first_tasks_split_is_its_report(runner_env):  # noqa: F811
@@ -227,7 +258,7 @@ async def test_a_refused_assignment_and_no_other_call(runner_env):  # noqa: F811
     await copy(w)
     [limit] = await lines(w, "limit")
     assert (limit.source_key, limit.sender, limit.at) == (f"limit:{call_id}", "Nous", AT)
-    assert limit.body == base["error_text"]
+    assert limit.body == "Not given: Researcher 1 is still on task 2."
 
 
 # ---- what is copied, and when --------------------------------------------------------------------------------------
@@ -399,7 +430,7 @@ async def test_a_refusal_the_record_of_calls_kept_is_copied(runner_env):  # noqa
     await writer.drain(5.0)
     await copy(w)
     [limit] = await lines(w, "limit")
-    assert limit.body.startswith("Error: only_tools: bash cannot be listed") and "kettle" not in limit.body
+    assert limit.body == 'Not given: "Run commands" cannot be given to a member: only after the separate box is on.'
 
 
 async def test_the_rounds_an_assignment_writes_are_the_lines_of_the_log(runner_env, tmp_path):  # noqa: F811

@@ -134,8 +134,8 @@ export const MESSAGES: TeamMessage[] = [
   line('09:35', 'Coordinator', 'Writer', 'task', 'Task 3: Write the page\nOne page, 900 words at most. Say plainly that Tool C does not describe export.\nDone when: The page holds every claim of both notes.', { task: 3 }),
   line('09:45', 'Writer', 'Coordinator', 'report', 'A draft of 900 words.', { task: 3, files: ['draft.md'] }),
   line('09:46', 'Coordinator', 'Researcher 1', 'task', 'Task 4: Check the claims\nOpen each source of the draft and say which claim does not hold.\nDone when: each claim is checked.', { task: 4 }),
-  line('09:49', 'Researcher 1', 'Coordinator', 'report', 'Outcome: errored\nError: stopped by a restart', { task: 4 }),
-  line('09:50', 'Nous', 'Coordinator', 'limit', 'Error: Researcher 1 is still on task 4. Nothing was started.'),
+  line('09:49', 'Researcher 1', 'Coordinator', 'report', 'Stopped by a restart, did not finish.', { task: 4 }),
+  line('09:50', 'Nous', 'Coordinator', 'limit', 'Not given: Researcher 1 is still on task 4.'),
   line('09:51', 'Coordinator', 'Researcher 1', 'task', "Task 5, redoing task 1: Find this year's prices\nFind this year's price for Tool A and Tool B.\nDone when: both prices have a source.", { task: 5 }),
 ];
 

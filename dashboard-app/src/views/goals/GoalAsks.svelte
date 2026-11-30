@@ -184,7 +184,7 @@
           <li class="item" class:settled={phase === 'done' || phase === 'gone' || phase === 'lost'}>
             {#if s.kind === 'proposal'}
               {@const p = s.item}
-              <p class="lead">{proposalLead(p.tool)}</p>
+              <p class="lead" title={p.tool}>{proposalLead(p)}</p>
               <p class="label">Why</p>
               <p class="text">{p.why}</p>
               <p class="label">Call, exactly as it will run</p>

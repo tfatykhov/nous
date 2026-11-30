@@ -84,6 +84,7 @@ export function awaitingProposal(over: Partial<AwaitingProposal> = {}): Awaiting
     id: 'cfd2afea-0000-4000-8000-000000000001',
     short_id: 'cfd2afea',
     tool: 'send_email',
+    label: 'Send mail',
     arguments: '{\n  "to": "friend@example.com",\n  "subject": "Snow",\n  "body": "40 cm overnight."\n}',
     why: 'The owner asked me to share the snow report.',
     expires_at: '2026-11-16T09:00:00+00:00',

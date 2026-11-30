@@ -77,6 +77,12 @@ describe('as the Teams screen shows it', () => {
 });
 
 describe('what the block shows', () => {
+  it('a tool with no label by its name', () => {
+    render(GoalAsks, props(awaiting({ proposals: [awaitingProposal({ tool: 'mcp__notes__add', label: 'mcp__notes__add' })], questions: [] })));
+    expect(screen.getByText('Nous asks to run mcp__notes__add')).toBeTruthy();
+  });
+
+
   it('nothing, with nothing waiting; the live region is there and silent', () => {
     const { container } = render(GoalAsks, props(awaiting({ proposals: [], questions: [] })));
     expect(container.querySelector('section')).toBeNull();
@@ -88,7 +94,7 @@ describe('what the block shows', () => {
     render(GoalAsks, props(awaiting({ questions: [] })));
     const box = screen.getByRole('region', { name: 'Waiting for you' });
     expect(within(box).getByText('1 approval request').classList.contains('status-pill--warn')).toBe(true);
-    expect(within(box).getByText('Nous asks to run send_email')).toBeTruthy();
+    expect(within(box).getByText('Nous asks to send mail')).toBeTruthy();
     expect(within(box).getByText('The owner asked me to share the snow report.')).toBeTruthy();
     const call = box.querySelector('pre')!;
     expect(call.textContent).toBe(P.arguments);
@@ -348,7 +354,7 @@ describe('when an item leaves the list', () => {
     const view = render(GoalAsks, props());
     await view.rerender(props(awaiting({ proposals: [] })));
     expect(screen.getByText('This is no longer waiting for you. It was answered somewhere else, expired, or its work ended.')).toBeTruthy();
-    expect(screen.getByText('Nous asks to run send_email')).toBeTruthy();
+    expect(screen.getByText('Nous asks to send mail')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
     expect(live()?.textContent).toBe('Waiting for your answer: 1 question.');
   });
@@ -404,7 +410,7 @@ describe('when an item leaves the list', () => {
     const view = render(GoalAsks, props(awaiting({ questions: [] })));
     await view.rerender(props(awaiting()));
     const items = screen.getAllByRole('listitem');
-    expect(items.map((li) => li.querySelector('.lead')?.textContent)).toEqual(['Nous asks to run send_email', 'Nous asks']);
+    expect(items.map((li) => li.querySelector('.lead')?.textContent)).toEqual(['Nous asks to send mail', 'Nous asks']);
     expect(live()?.textContent).toBe('Waiting for your answer: 1 approval request and 1 question.');
   });
 });

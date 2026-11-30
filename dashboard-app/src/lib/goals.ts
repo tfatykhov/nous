@@ -121,6 +121,8 @@ export interface AwaitingProposal {
   id: string;
   short_id: string;
   tool: string;
+  /** The tool's label, its name when it has none. */
+  label: string;
   arguments: string;
   why: string;
   expires_at: string | null;
@@ -1322,7 +1324,9 @@ export const ANSWER_LIMIT_TEXT = 'At most 8,000 characters.';
 /** A 400 for an answer the owner typed: the server could not take the text (a pasted NUL or broken character). */
 export const ANSWER_UNREADABLE_TEXT = 'The answer could not be read as text. Remove any unusual characters and send it again.';
 export const NOT_RUNNING_TEXT = 'Nous is not running its follow-up work.';
-export const proposalLead = (tool: string) => `Nous asks to run ${tool}`;
+/** The tool by its label, "Nous asks to send mail"; one with no label (another server's) by its name. */
+export const proposalLead = (p: Pick<AwaitingProposal, 'tool' | 'label'>) =>
+  p.label === p.tool ? `Nous asks to run ${p.tool}` : `Nous asks to ${p.label.charAt(0).toLowerCase()}${p.label.slice(1)}`;
 export const proposalExpiryText = (at: string) => `Expires ${fmtUtc(at)}. If you do nothing, it is rejected.`;
 export const questionExpiryText = (at: string) => `You can answer until ${fmtUtc(at)}.`;
 
