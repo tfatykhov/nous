@@ -1,6 +1,6 @@
 # The separate box (F125)
 
-A container beside Nous in which a goal's team can run shell commands. It is off: its four services run only with the compose profile `box`, nothing in the application uses it yet, and the box, the gate and the relay refuse everything while a host value that they need is empty.
+A container beside Nous in which a goal's team can run shell commands. It is off: its four services run only with the compose profile `box`, the owner's switch is on the Sandbox tab of Limits and tools, nothing runs a command yet, and the box, the gate and the relay refuse everything while a host value that they need is empty.
 
 ## The parts
 
@@ -145,7 +145,7 @@ docker compose --profile box build nous-box nous-gate nous-keeper nous-relay
 
 **5. Start.** `docker compose --profile box up -d --no-build nous-box nous-gate nous-keeper` (with `--no-build` a missing image is an error, not a second build)
 
-- Check: `docker inspect -f '{{.Config.Image}} {{.HostConfig.Memory}}' nous-box nous-gate nous-keeper` names the commit of step 4 and 1610612736, 134217728, 201326592. Within a minute `gate.json` says `"ok": true` with three checks `timeout`, and the keeper's `status.json` `"problem": null`. No version of the application writes the settings files yet: until one does, `gate.json` says `"why": "settings"`, `box.json` `"open": false` with `"why": ["gate"]` and nothing else, and that is the state to expect. Once they are written, the box opens by itself.
+- Check: `docker inspect -f '{{.Config.Image}} {{.HostConfig.Memory}}' nous-box nous-gate nous-keeper` names the commit of step 4 and 1610612736, 134217728, 201326592. Within a minute `gate.json` says `"ok": true` with three checks `timeout`, and the keeper's `status.json` `"problem": null`. The application writes the settings files within a minute of the first status of a program. Until the owner turns the sandbox on and picks a goal, `gate.json` says `"why": "off"`, `box.json` `"open": false` with `"why": ["gate"]` and nothing else, and that is the state to expect. After that the box opens by itself, and the keeper gives the folder to the goal.
 - Closed for another reason: `why` in `box.json` is `work`, `shm`, `goal`, `canary`, `public`, `name` or `activity`.
 - A command is refused (`wrong_goal`) until a goal was picked. Its files belong to that goal for good.
 - Undo, the box off: `docker compose --profile box stop nous-box nous-gate nous-keeper nous-relay`. Without the profile, `stop`, `up` and `down` leave running containers of the box alone, also `up` and `down` with `--remove-orphans`.

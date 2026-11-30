@@ -14,6 +14,7 @@ change that loosens a protection is answered 409 with ``needs_confirm`` and the 
 ``confirm``) and ``DELETE /autonomy/entries/{key}`` (back to the default). ``GET /autonomy/entries`` lists the ones
 about asking; the team's are in ``GET /autonomy/team`` (F123: them, the models and tools the owner can pick, and the
 skills that can be a role), with ``GET /autonomy/team/roles/{id}`` (the text of a skill's approved and current version).
+``GET /autonomy/sandbox`` (F125: the sandbox's entries, the goals it can be given to, and what its programs report).
 Undo: ``POST /autonomy/log/{id}/undo`` (body ``{"confirm": true}``) restores the value a change replaced.
 
 Every route requires the owner's or the proxy's secret (``nous/api/owner_guard.py``), checked before anything else.
@@ -27,8 +28,10 @@ changes 503. The tool routes answer the same way while ``NOUS_TOOL_GUARD_ENABLED
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import time
 from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
@@ -42,9 +45,9 @@ from starlette.routing import Route
 from nous.api.execution_context import FOREGROUND_KINDS
 from nous.api.owner_guard import OwnerGuard
 from nous.api.tool_classes import MCP_TOOL_PREFIX, tool_class
-from nous.autonomy import team
+from nous.autonomy import sandbox, sandbox_files, team
 from nous.autonomy.offered import PLACES, why_not_offered
-from nous.autonomy.registry import ASKING, ENTRIES, LIMITS, TEAM, by_key, entry_by_key
+from nous.autonomy.registry import ASKING, ENTRIES, LIMITS, SANDBOX, TEAM, by_key, entry_by_key
 from nous.autonomy.store import (
     ANY,
     BACKGROUND,
@@ -407,6 +410,39 @@ def build_autonomy_routes(
             }
         )
 
+    async def sandbox_settings(request: Request) -> Response:
+        """GET /autonomy/sandbox"""
+        current = store_now()
+        if current is None:
+            return JSONResponse({"enabled": False})
+        if not current.loaded:
+            return JSONResponse(not_loaded(current))
+        try:
+            rows = await card_rows(current, SANDBOX)
+            async with database.session() as session:
+                goals = await sandbox.goal_rows(session, agent_id) if settings.goals_enabled else []
+                state = await sandbox.goal_state(session, agent_id, settings.box_goal)
+            parts = await asyncio.to_thread(sandbox_files.read_parts)
+        except Exception as exc:
+            return failed("reading the sandbox's settings", exc)
+        return JSONResponse(
+            {
+                "enabled": True,
+                "loaded": True,
+                "entries": rows,
+                "goals": goals,
+                "status": sandbox_files.status(
+                    parts,
+                    mode=settings.box_mode,
+                    goal=settings.box_goal,
+                    goal_state=state,
+                    repositories=len(settings.box_repositories),
+                    files=current.sandbox,
+                    now=time.time(),
+                ),
+            }
+        )
+
     async def role(request: Request) -> Response:
         """GET /autonomy/team/roles/{id}"""
         current = store_now()
@@ -686,6 +722,7 @@ def build_autonomy_routes(
         guard.route("/autonomy/entries/{key}", delete_entry, methods=["DELETE"]),
         guard.route("/autonomy/team", team_settings, methods=["GET"]),
         guard.route("/autonomy/team/roles/{id}", role, methods=["GET"]),
+        guard.route("/autonomy/sandbox", sandbox_settings, methods=["GET"]),
         guard.route("/autonomy/log", log, methods=["GET"]),
         guard.route("/autonomy/log/{id}/undo", undo, methods=["POST"]),
         guard.route("/autonomy/tools", tools, methods=["GET"]),

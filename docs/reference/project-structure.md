@@ -221,6 +221,8 @@ nous/
 │   │   ├── registry.py         # The thirteen limits the owner may change (each a Settings field, its words, hard range and when a change applies), the cross rule, NOUS_AUTONOMY_CEILINGS; and the entries (a switch or a list: owner-only sends, checked requests), each with its check and what loosens it
 │   │   ├── tool_labels.py      # F123: a plain label for each tool, as the dashboard names it
 │   │   ├── team.py             # F123: what the Team tab lists besides its settings (models, tools, skills with their approved version) and the check of a role against its stored version
+│   │   ├── sandbox.py          # F125: the owner's settings of the separate box: what each takes, what a change asks, the goals it can be given to
+│   │   ├── sandbox_files.py    # F125: the files shared with the box's programs: settings written (SandboxFiles), status read and said in words
 │   │   ├── store.py            # AutonomyStore: nous_system.autonomy_settings, autonomy_settings_log and tool_guard (migration 116); the host's values kept, the owner's applied in place on the shared Settings at start and on each change (written with its record in one transaction first)
 │   │   ├── tool_guard.py       # ToolGuard: the process-wide snapshot of the tools switched off for background work (the owner's and NOUS_AUTONOMY_LOCKED_TOOLS); which turns it holds; read by the runner's _offered_tools and _authorize_tool_call
 │   │   └── offered.py          # The kinds of background work the screen names, and why the code does not offer a tool to one (held equal to _offered_tools by a test)

@@ -275,6 +275,7 @@ AUTONOMY_READS = {
     "/autonomy/entries": {"enabled": False},
     "/autonomy/team": {"enabled": False},
     "/autonomy/team/roles/00000000-0000-0000-0000-000000000001": {"enabled": False},
+    "/autonomy/sandbox": {"enabled": False},
     "/autonomy/log": {"enabled": False},
     "/autonomy/tools": {"enabled": False},
 }
@@ -297,6 +298,7 @@ AUTONOMY_ROUTE_SET = {
     ("DELETE", "/autonomy/entries/{key}"),
     ("GET", "/autonomy/team"),
     ("GET", "/autonomy/team/roles/{id}"),
+    ("GET", "/autonomy/sandbox"),
     ("GET", "/autonomy/log"),
     ("POST", "/autonomy/log/{id}/undo"),
     ("GET", "/autonomy/tools"),
@@ -574,7 +576,7 @@ def test_exactly_the_owner_routes_are_guarded(tmp_path) -> None:
         | TOOL_LOADING_ROUTE_SET
     )
     assert len(GOAL_ROUTE_SET) == 27
-    assert len(AUTONOMY_ROUTE_SET) == 13
+    assert len(AUTONOMY_ROUTE_SET) == 14
     assert len(JUDGE_SECOND_ROUTE_SET) == 5
     assert len(TOOL_LOADING_ROUTE_SET) == 2
 

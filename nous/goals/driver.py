@@ -38,7 +38,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from nous import cancel_provenance
-from nous.autonomy import tool_guard
+from nous.autonomy import sandbox_files, tool_guard
 from nous.brain import continuation, intentions
 from nous.cancellation import cancel_requested
 from nous.dag.store import TERMINAL_NODE_STATUSES
@@ -659,6 +659,8 @@ class GoalDriver:
                 logger.warning("Goal %s: session %d was refused by the censor gate: %s", goal_id, n, rejection)
                 failure = f"Session {n} was refused by the censor gate; the log has the reason."
             else:
+                # F125: a snapshot is asked for before the session's work can start.
+                await asyncio.to_thread(sandbox_files.session_started, self._settings, goal.short_id, n)
                 root_id = await self._publish(goal, n, session_id, subtask_id, task)
                 failure = None
         except SubtaskQueueFull:

@@ -4,18 +4,19 @@
   import LimitsTab from './limits/LimitsTab.svelte';
   import Tools from './limits/Tools.svelte';
   import Team from './limits/Team.svelte';
+  import Sandbox from './limits/Sandbox.svelte';
   import ToolLoading from './limits/ToolLoading.svelte';
   import { PREFERENCES_TEXT } from '../lib/autonomy_settings';
 
   // F115 autonomy settings: the limits of background work (`#/limits`) and the tools background work may use
-  // (`#/limits/tools`), what a task may be given (F123, `#/limits/team`), and F120 tool loading, watch only
-  // (`#/limits/loading`), chosen by the sub path. Route and sub
+  // (`#/limits/tools`), what a task may be given (F123, `#/limits/team`), the sandbox (F125, `#/limits/sandbox`), and
+  // F120 tool loading, watch only (`#/limits/loading`), chosen by the sub path. Route and sub
   // are read together and never written.
   let tab = $derived.by(() => {
     if ($currentRoute !== 'limits') return null;
     const sub = $currentSub.replace(/\/+$/, '');
     if (sub === '') return 'limits';
-    if (sub === 'tools' || sub === 'team') return sub;
+    if (sub === 'tools' || sub === 'team' || sub === 'sandbox') return sub;
     return sub === 'loading' ? 'loading' : 'notfound';
   });
 
@@ -23,6 +24,7 @@
     { id: 'limits', label: 'Limits', href: routeHref('limits') },
     { id: 'tools', label: 'Tools', href: routeHref('limits', 'tools') },
     { id: 'team', label: 'Team', href: routeHref('limits', 'team') },
+    { id: 'sandbox', label: 'Sandbox', href: routeHref('limits', 'sandbox') },
     { id: 'loading', label: 'Tool loading', href: routeHref('limits', 'loading') },
   ];
 </script>
@@ -38,6 +40,8 @@
     <Tools />
   {:else if tab === 'team'}
     <Team />
+  {:else if tab === 'sandbox'}
+    <Sandbox />
   {:else if tab === 'loading'}
     <ToolLoading />
   {:else if tab === 'notfound'}

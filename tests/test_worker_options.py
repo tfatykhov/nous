@@ -19,7 +19,7 @@ from nous import worker_options
 from nous.api.execution_context import ExecutionContext
 from nous.api.tool_classes import TOOL_CLASSES, ToolClass, tool_class
 from nous.api.tool_loading import first_sentence
-from nous.autonomy.registry import ASKING, ENTRIES, entry_by_key
+from nous.autonomy.registry import ENTRIES, TEAM, entry_by_key
 from nous.autonomy.tool_guard import HARNESS_TOOLS
 from nous.autonomy.tool_labels import TOOL_LABELS, tool_label
 from nous.cognitive.ledger_store import REFUSAL_CODES
@@ -572,7 +572,7 @@ KEYS = ("worker_options_mode", "worker_models", "worker_tool_sets", "worker_pers
 def test_no_setting_of_the_team_is_read_in_a_constructor_or_in_start_up_wiring():
     # The three of goals with a team are held to the same rule by tests/test_goal_teams_settings.py.
     teams = {"coordinator_mode", "brief_check_mode", "brief_check_model"}
-    assert {entry.key for entry in ENTRIES if entry.card != ASKING} == set(KEYS) | teams
+    assert {entry.key for entry in ENTRIES if entry.card == TEAM} == set(KEYS) | teams
     readers = {*KEYS, "usable", "model_list", "model_choices"}
     for path in (ROOT / "nous").rglob("*.py"):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
