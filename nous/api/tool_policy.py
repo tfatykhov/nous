@@ -538,9 +538,6 @@ def internal_only_allowed(
     return True
 
 
-# What a coordinator may not ask the owner for either, besides a tool that starts other work: these re-arm it, start it
-# again or store it.
-COORDINATOR_STARTS_WORK: frozenset[str] = frozenset({"compose_surface", "dag_manage", "heartbeat_check_manage"})
 COORDINATOR_REFUSAL = (
     "Tool error: '{tool}' is not available to a coordinator: it sends things out or starts other work. Give that work "
     "to a member of the team, or end this step and say what is missing."
@@ -558,9 +555,28 @@ def coordinator_allows(name: str) -> bool:
     return cls is not None and not cls.spawns and cls.sends_out is False
 
 
-def starts_work(name: str) -> bool:
-    """Whether a call of ``name`` starts or schedules other work, which a goal with a team may not have run for it."""
-    return is_spawn_tool(name) or name in COORDINATOR_STARTS_WORK
+# How a proposal a goal with a team may not make is refused (``team_proposal_refusal``), in words per kind.
+TEAM_SHELL_TOOLS: frozenset[str] = frozenset({"bash", "run_python"})
+TEAM_LATER_TOOLS: frozenset[str] = frozenset({"schedule_task", "heartbeat_check_create", "heartbeat_check_manage"})
+TEAM_SHELL_TEXT = "a goal with a team runs no commands on the server itself, only after the separate box is on"
+TEAM_LATER_TEXT = "a goal with a team cannot plan later runs yet"
+TEAM_MEMBER_TEXT = "{tool} is a member's tool in a goal with a team: give this to a member"
+TEAM_OTHER_TEXT = "in a goal with a team {tool} is not proposed: only a call that acts outside Nous is"
+
+
+def team_proposal_refusal(name: str) -> str | None:
+    """None when a goal with a team may have a call of ``name`` proposed and, once approved, run: exactly the tools a
+    goal may be given (``grant_refusal``), which act outside Nous. Else why not."""
+    refusal = grant_refusal(name)
+    if refusal is None:
+        return None
+    if name in TEAM_SHELL_TOOLS:
+        return TEAM_SHELL_TEXT
+    if name in TEAM_LATER_TOOLS:
+        return TEAM_LATER_TEXT
+    if is_spawn_tool(name) or (refusal == "not_outward" and not coordinator_allows(name)):
+        return TEAM_MEMBER_TEXT.format(tool=name)
+    return TEAM_OTHER_TEXT.format(tool=name)
 
 
 def lineage_write_dirs(

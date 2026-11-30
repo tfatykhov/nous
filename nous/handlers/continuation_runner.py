@@ -270,9 +270,6 @@ def make_resolve_intention_executor(
 # route around the depth and spawn limits, spawn_sync is an inline model run under the approving request, and
 # heartbeat_check_create is not origin-aware, so an approved check would not be internal_only.
 PROPOSABLE_SPAWN_TOOLS: frozenset[str] = frozenset({"schedule_task"})
-# What a goal with a team may not have proposed: work that starts later, and code.
-TEAM_STARTS_WORK_TEXT = "a goal with a team cannot plan later runs or start work this way yet; it was NOT run"
-TEAM_SHELL_TOOLS: frozenset[str] = frozenset({"bash", "run_python"})
 
 
 def make_propose_action_executor(
@@ -304,8 +301,8 @@ def make_propose_action_executor(
     send tools, says whether the turn may make that send itself now (``AgentRunner.sends_to_owner``). While the owner's
     switch for checked requests is on in ``settings`` (``config.request_checks_on``, read at each call), a call that
     could not run is refused (``validate_call`` with ``proven``) and the reply to a staged schedule says what its runs
-    may do (``continuation.proposal_line``). A coordinator's turn (``ctx.coordinator``) may propose neither a tool that
-    starts work (``tool_policy.starts_work``) nor one that runs code, and is told to give a member's tool to a member.
+    may do (``continuation.proposal_line``). A coordinator's turn (``ctx.coordinator``) may propose only what
+    ``tool_policy.team_proposal_refusal`` accepts, the same rule an approved call is held to.
     """
     probe = dataclasses.replace(ctx, spawn_blocked=False)
 
@@ -331,10 +328,10 @@ def make_propose_action_executor(
         if not dispatcher.is_registered(tool):
             return f"Error: {tool} is not a registered tool, so there is nothing to propose.", True
         cls = tool_class(tool)
-        if ctx.coordinator and tool_policy.starts_work(tool):
-            return f"Error: {TEAM_STARTS_WORK_TEXT}.", True
-        if ctx.coordinator and tool in TEAM_SHELL_TOOLS:
-            return f"Error: {tool} runs code, and a goal with a team has no place to run it yet.", True
+        if ctx.coordinator and (why := tool_policy.team_proposal_refusal(tool)) is not None:
+            if tool_policy.coordinator_allows(tool) and tool_policy.internal_only_allowed(tool, ctx=probe):
+                why = f"{tool} is a tool you may call yourself, so call it yourself; it is not a proposal"
+            return f"Error: {why}.", True
         if cls is not None and cls.spawns and tool not in PROPOSABLE_SPAWN_TOOLS:
             return (
                 f"Error: {tool} spawns work and cannot be proposed: spawn it yourself with spawn_task or dag_create "
@@ -351,8 +348,6 @@ def make_propose_action_executor(
                 extra_write_dirs=extra_write_dirs,
             )
         ):
-            if ctx.coordinator and not tool_policy.coordinator_allows(tool):
-                return f"Error: {tool} is a member's tool: give that work to a member; it is not a proposal.", True
             return f"Error: {tool} is a tool you may call yourself, so call it yourself; it is not a proposal.", True
         if tool in tool_policy.OWNER_SEND_TOOLS and sends_to_owner is not None and sends_to_owner(tool, arguments):
             return (
@@ -2097,7 +2092,8 @@ class ContinuationRunner:
         ``claim_execution`` is the fence (``approved`` to ``executing``, with the root-open predicate in the same
         statement); without its claim nothing runs, and a proposal whose work ended is ended here
         (``end_unrunnable``). With the claim, the stored call is checked against the tool as it is registered now
-        (``validate_call``): a call that no longer validates is failed and NOT dispatched. Otherwise it goes
+        (``validate_call``): a call that no longer validates is failed and NOT dispatched, and so is a call of a goal
+        with a team that such a goal may not have proposed (``tool_policy.team_proposal_refusal``). Otherwise it goes
         through ``AgentRunner.execute_single_call``: the strict ``approved_action`` rule, the execution ledger
         under the ``proposal:{id}`` scope, owner authority. Whatever happens is recorded on the proposal and
         returned to the intentions that asked: the result, the tool's error, or an in-doubt text for a timeout or
@@ -2134,9 +2130,9 @@ class ContinuationRunner:
             if self._dispatcher is None:  # never dispatched, so not in doubt
                 logger.warning("F099: no tool dispatcher to run proposal %s", proposal.id.hex[:8])
                 error = NO_DISPATCHER_TEXT
-            elif tool_policy.starts_work(proposal.tool) and await self._team_proposal(proposal):
-                logger.warning("F099: proposal %s of a goal with a team would start work", proposal.id.hex[:8])
-                error = TEAM_STARTS_WORK_TEXT
+            elif (why := tool_policy.team_proposal_refusal(proposal.tool)) and await self._team_proposal(proposal):
+                logger.warning("F099: proposal %s of a goal with a team is not run", proposal.id.hex[:8])
+                error = f"{why}; it was NOT run"
             elif problems := self._dispatcher.validate_call(
                 proposal.tool, proposal.arguments, **({"proven": True} if request_checks_on(self._settings) else {})
             ):

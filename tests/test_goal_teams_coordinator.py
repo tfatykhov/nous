@@ -3,13 +3,16 @@ enforcement mode, whatever its goal's grants say; where it may write; what it ma
 
 from __future__ import annotations
 
+import asyncio
 import itertools
 import uuid
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from f099_support import claim as claim_root
 from f099_support import (  # noqa: F401
+    commit_ask,
     env_factory,
     make_child,
     make_root,
@@ -29,6 +32,7 @@ from nous.api.tool_classes import TOOL_CLASSES, ToolClass
 from nous.api.tools import ToolDispatcher
 from nous.autonomy import tool_guard
 from nous.autonomy.tool_guard import ToolGuard
+from nous.brain import continuation
 from nous.brain.intentions import AUTHORITY_INTERNAL
 from nous.config import Settings
 from nous.handlers.continuation_runner import ArrivalState, make_propose_action_executor
@@ -56,6 +60,7 @@ COORDINATOR_TOOLS = {
     "write_file",
 }
 SENDS = {"send_email", "send_file"}
+PROPOSED = SENDS | {"browser_task", MCP}
 
 
 def ctx(**over) -> ExecutionContext:
@@ -279,41 +284,71 @@ async def _propose(runner, tool, context, arguments=None):
     return text, is_error, staged
 
 
+async def test_a_coordinator_proposes_exactly_the_tools_a_goal_may_be_given(runner):
+    """Every registered tool: staged iff ``grant_refusal`` accepts it, and the ones it accepts are these."""
+    staged = set()
+    for tool in REGISTERED:
+        text, is_error, one = await _propose(runner, tool, ctx(), {"command": "ls"} if tool == "bash" else {})
+        assert is_error is not bool(one), (tool, text)
+        assert bool(one) is (tool_policy.grant_refusal(tool) is None), (tool, text)
+        staged |= set(one)
+    assert staged == PROPOSED
+
+
 @pytest.mark.parametrize(
-    "tool",
-    ["schedule_task", "heartbeat_check_create", "heartbeat_check_manage", "dag_manage", "dag_create", "spawn_task"]
-    + ["spawn_sync", "compose_surface"],
+    ("tool", "words"),
+    [
+        ("bash", "only after the separate box is on"),
+        ("run_python", "only after the separate box is on"),
+        ("schedule_task", "cannot plan later runs yet"),
+        ("heartbeat_check_create", "cannot plan later runs yet"),
+        ("heartbeat_check_manage", "cannot plan later runs yet"),
+        ("spawn_task", "give this to a member"),
+        ("dag_create", "give this to a member"),
+        ("spawn_sync", "give this to a member"),
+        ("web_search", "give this to a member"),
+        ("web_fetch", "give this to a member"),
+        ("learn_fact", "call it yourself"),
+        ("read_file", "call it yourself"),
+        ("learn_skill", "learn_skill is not proposed"),
+        ("create_censor", "create_censor is not proposed"),
+        ("store_identity", "store_identity is not proposed"),
+        ("complete_initiation", "complete_initiation is not proposed"),
+        ("resolve_decisions", "resolve_decisions is not proposed"),
+        ("push_surface", "push_surface is not proposed"),
+        ("dag_manage", "dag_manage is not proposed"),
+        ("compose_surface", "compose_surface is not proposed"),
+        ("nobody_classified_this", "nobody_classified_this is not proposed"),
+    ],
 )
-async def test_a_coordinator_proposes_nothing_that_starts_work(runner, tool):
-    text, is_error, staged = await _propose(runner, tool, ctx())
-    assert is_error and not staged and "goal with a team" in text
-
-
-@pytest.mark.parametrize("tool", ["web_search", "web_fetch"])
-async def test_a_members_tool_is_given_to_a_member(runner, tool):
-    text, is_error, staged = await _propose(runner, tool, ctx())
-    assert is_error and not staged and "give that work to a member" in text
-
-
-@pytest.mark.parametrize("tool", ["bash", "run_python"])
-async def test_code_is_not_proposed(runner, tool):
+async def test_the_words_of_a_refused_proposal_say_what_to_do(runner, tool, words):
     text, is_error, staged = await _propose(runner, tool, ctx(), {"command": "ls"} if tool == "bash" else {})
-    assert is_error and not staged and "no place to run it" in text
-
-
-async def test_what_it_may_call_itself_is_not_a_proposal_and_what_the_owner_may_allow_is(runner):
-    text, is_error, staged = await _propose(runner, "learn_fact", ctx())
-    assert is_error and "call it yourself" in text
-    for tool in (MCP, "send_email", "browser_task"):
-        text, is_error, staged = await _propose(runner, tool, ctx())
-        assert not is_error and staged == [tool], text
+    assert is_error and not staged and words in text
 
 
 async def test_another_decision_turn_proposes_as_before(runner):
     plain = ctx(coordinator=False)
-    assert (await _propose(runner, "schedule_task", plain))[2] == ["schedule_task"]
+    staged = set()
+    for tool in REGISTERED:
+        text, _is_error, one = await _propose(runner, tool, plain, {"command": "ls"} if tool == "bash" else {})
+        assert "with a team" not in text and "member" not in text
+        staged |= set(one)
+    assert staged == PROPOSED | {
+        "complete_initiation",
+        "compose_surface",
+        "create_censor",
+        "dag_manage",
+        "heartbeat_check_manage",
+        "learn_skill",
+        "nobody_classified_this",
+        "push_surface",
+        "resolve_decisions",
+        "run_python",
+        "schedule_task",
+        "store_identity",
+    }
     assert "call it yourself" in (await _propose(runner, "web_search", plain))[0]
-    assert (await _propose(runner, "run_python", plain))[2] == ["run_python"]
+    assert (await _propose(runner, "bash", plain, {"command": "curl example.com"}))[2] == ["bash"]
 
 
 async def _approved(w, root, tool):
@@ -326,26 +361,94 @@ async def _approved(w, root, tool):
     return proposal_id
 
 
+def _record(w, monkeypatch) -> list[str]:
+    """Every registered tool is registered, and the names the dispatcher is asked to run are recorded."""
+    ran: list[str] = []
+
+    async def handler(**_kw):
+        return {"content": [{"type": "text", "text": "done"}]}
+
+    for name in REGISTERED:
+        w.env.dispatcher.register(name, handler, {"type": "object", "properties": {}, "description": name})
+    real = w.env.dispatcher.dispatch
+
+    async def dispatch(name, *args, **kwargs):
+        ran.append(name)
+        return await real(name, *args, **kwargs)
+
+    monkeypatch.setattr(w.env.dispatcher, "dispatch", dispatch)
+    return ran
+
+
+async def _as(w, proposal_id, tool: str, state: str = "approved") -> None:
+    """The stored proposal is one of ``tool`` in ``state``, as if it had been staged and decided so."""
+    values = {"tool": tool, "arguments": {}, "state": state, "error": None, "result": None}
+    async with w.db.session() as s:
+        await s.execute(update(IntentionProposal).where(IntentionProposal.id == proposal_id).values(**values))
+        await s.commit()
+
+
 @pytest.mark.postgres_only
 @pytest.mark.parametrize("team", [True, False])
-async def test_an_approved_call_that_starts_work_ends_for_a_team_and_runs_for_another_goal(runner_env, team):  # noqa: F811
+async def test_an_approved_call_is_held_to_the_same_rule_for_a_team_and_to_none_for_another_goal(
+    runner_env,  # noqa: F811
+    monkeypatch,
+    team,
+):
+    """Every registered tool: a team's call that could not be proposed is ended, and the dispatcher is not asked."""
     w = await team_world(runner_env, request_checks_mode="off")
-    calls = []
-
-    async def schedule_task(**kwargs):
-        calls.append(kwargs)
-        return {"content": [{"type": "text", "text": "Scheduled."}]}
-
-    w.env.dispatcher.register("schedule_task", schedule_task, {"type": "object", "properties": {}, "description": "d"})
+    ran = _record(w, monkeypatch)
+    tool_classes.note_mcp_tool(MCP, background=True)
     goal = await active(w, team=team)
     root, _row = await started(w, goal)
     await first_result(w, root)
-    done = await w.cont.execute_approved_proposal(await _approved(w, root, "schedule_task"))
-    assert done.state == ("failed" if team else "executed")
-    assert len(calls) == (0 if team else 1)
+    proposal_id = await _approved(w, root, "send_file")
+    for tool in REGISTERED:
+        await _as(w, proposal_id, tool)
+        ran.clear()
+        done = await w.cont.execute_approved_proposal(proposal_id)
+        async with w.db.session() as s:
+            kept = await s.get(IntentionProposal, proposal_id)
+        if team and tool_policy.grant_refusal(tool) is not None:
+            assert (done.state, ran) == ("failed", []), tool
+            assert kept.error == f"{tool_policy.team_proposal_refusal(tool)}; it was NOT run"
+        else:
+            assert "NOT run" not in (kept.error or ""), (tool, kept.error)
+            assert ran == [tool] or not team, (tool, kept.error)
+            if tool in {"bash", "run_python", "schedule_task", *PROPOSED}:
+                assert ran == [tool], (tool, kept.error)
+    tool_classes.forget_mcp_tool(MCP)
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("tool", ["bash", "run_python", "schedule_task"])
+@pytest.mark.parametrize("way", ["decided", "card", "sweep", "a step below the root"])
+async def test_no_way_an_approved_call_arrives_runs_it(runner_env, monkeypatch, tool, way):  # noqa: F811
+    w = await team_world(runner_env, request_checks_mode="off")
+    ran = _record(w, monkeypatch)
+    _goal, root, _row = await team_session(w)
+    await first_result(w, root)
+    got = await claim_root(w.env, root.id)
+    proposal_id = await stage(w.env, got, tool=tool, arguments={})
+    if way == "a step below the root":
+        child = await make_child(w.env, root)
+        async with w.db.session() as s:
+            await s.execute(
+                update(IntentionProposal).where(IntentionProposal.id == proposal_id).values(intention_id=child.id)
+            )
+            await s.commit()
+    await commit_ask(w.env, got)
+    await _as(w, proposal_id, tool, state="pending")
+    if way == "sweep":
+        await _as(w, proposal_id, tool)
+        monkeypatch.setattr(continuation, "stalled_approved_ids", AsyncMock(return_value=[proposal_id]))
+        assert await w.cont._resume_approved() == 1
+    else:
+        await w.cont.decide_proposal(proposal_id, approve=True, actor="owner", wait=way != "card")
+    await asyncio.gather(*list(w.cont._executing))
     async with w.db.session() as s:
-        kept = await s.get(IntentionProposal, done.proposal_id)
-    assert ("goal with a team" in (kept.error or "")) is team
+        kept = await s.get(IntentionProposal, proposal_id)
+    assert (kept.state, ran) == ("failed", []) and kept.error.endswith("it was NOT run")
 
 
 @pytest.mark.postgres_only
