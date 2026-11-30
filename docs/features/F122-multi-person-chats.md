@@ -1,6 +1,6 @@
 # F122: Multi-person chats (Maya DM + shared group)
 
-**Status:** Spec only. Do not build until Tim says go (Nov 30 2026: large Claude Code work is in flight).
+**Status:** Accepted (all open questions answered Nov 30 2026). Do not build until Tim says go: large Claude Code work is in flight.
 **Owner:** Tim. **Decision records:** `90727759` (tag rather than split), `33b42d2a` (one instance, per-person scopes).
 **Builds on:** 007.4 (user identity on chat), F098 (channel on the turn), F099 2d (owner actions), F111 (owner route secret), F119 (entity profile).
 
@@ -75,13 +75,19 @@ Rules for writes:
 
 **Global system records** stay unscoped and are never shown as content to members: procedures, censors, identity, tool notes and the config tables. They shape behaviour but are not quoted to a member. Note that procedures sometimes embed owner details (emails, tickers). A member turn gets only procedure *steps* that pass the leak filter in 3.6, or no procedure injection in phase 1.
 
-**Backfill:** every existing row becomes `owner`. A one-off, owner-reviewed promotion moves household items to `shared`: trips such as Italy and Garda, Home Assistant rooms and speakers, Maya's English practice, Maya's sailing contact. Nous proposes the list and Tim approves it. Nothing is promoted silently.
+**Backfill:** every existing row becomes `owner`, then two promotions run in P2:
+
+- **Maya-related records (decided, Q3: "she should see all stuff related to her").** Rule-based, no per-item approval. A record is Maya-related when it is linked to the Maya entity (F119 entity profile), mentions her name or `maechkina@gmail.com`, or is part of Nous's email history with her (all inbound and outbound mail with that address, its episodes and the facts extracted from it). These become `shared`, so both Tim and Maya see them. Examples: her email history with Nous, her English practice and app recommendations, her preferences, trips she is part of.
+- **Exception queue.** A Maya-related record that also trips the 3.6 leak markers (crypto, work, Tim's email address, credentials, account IDs), or that Tim tagged as private (for example a surprise or gift plan), is **not** promoted. It goes to a short list Tim reviews once. Default for the queue: stay `owner`.
+- **Household items** that are not specifically about Maya (Home Assistant rooms and speakers, the shared sailing contact) go on a list Nous proposes and Tim approves. Nothing in this group is promoted silently.
+
+Going forward, new owner-DM memories about Maya are **not** auto-shared: Tim talking about her in his DM stays private unless he says "share this". The Q3 rule covers the backfill and anything created in Maya's DM, the group, or her email thread.
 
 ### 3.4 What each chat sees
 
 The readable set of visibility values per (speaker, chat):
 
-- **Tim in his DM:** `owner` + `shared`. Maya's DM is **not** included by default (see open question Q1).
+- **Tim in his DM:** `owner` + `shared`. Maya's DM is **not** included (decided, Q1). Tim can still ask Maya to share something, and Maya can widen her own memories to `shared`.
 - **Maya in her DM:** `member:<maya>` + `shared`.
 - **Anyone in the group:** `shared` only. Tim's private memories must not surface while Maya is reading, even when Tim is the one asking. Tim can ask in his DM instead.
 
@@ -102,14 +108,14 @@ The User Profile block is built per principal. Maya's turns get a member profile
 
 ### 3.5 Member tool policy
 
-This is a hard gate for member turns, separate from the global tool-policy mode. Tim's "keep tool policy in warn mode" rule still applies to owner turns; see open question Q2.
+This is a hard gate for member turns, separate from the global tool-policy mode (decided, Q2). It is a separate control, not a change to tool-policy mode: Tim's "keep tool policy in warn mode" rule still holds for owner turns, and the global mode stays `warn`.
 
 **Allowed for members:**
 
 - `recall_deep` (scoped)
 - `web_search`, `web_fetch`
 - Home Assistant: live state, lights, media, climate, `HassBroadcast`, to-do lists, timers. The config and reload tools are owner-only.
-- `schedule_task` for reminders only. The schedule is the member's, and it is delivered to the originating chat. No arbitrary task bodies.
+- `schedule_task` for one-off and recurring reminders and briefings (decided, Q4; see 3.9). The schedule belongs to the member, runs as the member, and is delivered to the chat that created it. No arbitrary task bodies.
 - `learn_fact` (writes at the turn's visibility; categories `person`/`preference` describe the member, and `rule` is denied)
 - `send_file` to the originating chat
 - Booking/maps read tools for shared trip planning
@@ -142,13 +148,21 @@ Before a member-turn reply is sent, a cheap check scans it for owner-scoped mark
 
 A background result goes back to the chat whose turn started it (F098 channel). Maya's reminder lands in Maya's DM, and a group-started trip search reports to the group.
 
+### 3.9 Member schedules (decided, Q4)
+
+- Maya can create one-off reminders and recurring schedules (for example a daily English-practice prompt or a morning weather and calendar briefing).
+- A member schedule stores a **template plus parameters**, not a free-form task prompt. Templates in v1: `reminder`, `briefing` (weather, her to-do list, shared trips), `practice_prompt`. Tim can add templates later.
+- Each run executes as Maya: readable = `member:<maya>` + `shared`, the member tool gate applies, and output is delivered to the chat that created the schedule.
+- Limits: at most 10 active member schedules and a minimum interval of 1 hour. Owner-only `/schedules maya` lists them and lets Tim disable any of them.
+- Maya can list, change and cancel only her own schedules. She cannot see or touch Tim's.
+
 ## 4. Phases
 
 Everything sits behind the flag `nous.multi_principal`, default off. Maya is **not** added to `NOUS_ALLOWED_USERS` until P1 passes its leak suite.
 
 - **P0, safety:** the principals table, owner secret per speaker, server-side role resolution, the member tool gate, fail-closed defaults. This is a small PR.
 - **P1, scoping:** visibility columns and backfill to `owner`, write rules, the retrieval predicate on every path, the per-principal User Profile block, the cross-scope merge ban, and the leak test suite.
-- **P2, Maya DM:** add Maya as a member, scoped reminders and delivery, and the owner-reviewed shared-promotion list.
+- **P2, Maya DM:** add Maya as a member, member schedules (3.9) and scoped delivery, the rule-based Maya-related promotion with its exception queue, and the owner-reviewed household list.
 - **P3, group:** etiquette, speaker labels, the persisted session map, "share this" and narrow actions, and the output leak filter.
 
 ## 5. Acceptance tests
@@ -159,11 +173,15 @@ Everything sits behind the flag `nous.multi_principal`, default off. Maya is **n
 - **Consolidation.** A group episode yields only `shared` facts, a Maya-DM episode yields `member:<maya>`, and a cross-scope dedupe never merges.
 - **Group etiquette.** An unmentioned group message gets no reply and no turn.
 - **Fail closed.** An unknown or unresolvable principal gets no owner context.
+- **Maya-related promotion.** Seeded Maya-related records become `shared`; a Maya-related record carrying a crypto or work marker lands in the exception queue and stays `owner`; a new owner-DM fact about Maya stays `owner`.
+- **Member schedules.** A Maya briefing run assembles a prompt with no owner canary, cannot call a denied tool, delivers only to its origin chat, and the 11th schedule or a sub-hour interval is refused.
 - **Regression.** With the flag off, behaviour is bit-identical to today.
 
-## 6. Open questions for Tim
+## 6. Decisions (Tim, 2026-11-30)
 
-- **Q1.** Should Tim's DM be able to recall Maya's DM? The default is no; Maya's DM is private to her.
-- **Q2.** The member tool gate is enforced (hard), while global tool policy stays warn. That touches Tim's "keep tool policy in warn mode" rule. Confirm the member gate counts as a separate control.
-- **Q3.** Can Maya see Nous's existing email history with her (`maechkina@gmail.com`)? The default is owner-only until promoted.
-- **Q4.** Should Maya have her own reminder and briefing schedules in P2, or one-off reminders only?
+- **Q1.** Tim's DM does **not** recall Maya's DM. Agreed with the default.
+- **Q2.** The member tool gate is enforced (hard) as a separate control; global tool policy stays `warn`. Agreed.
+- **Q3.** Maya sees everything related to her, including her full email history with Nous. Implemented as the rule-based promotion in 3.3, with an exception queue for records that also contain owner-sensitive content.
+- **Q4.** Maya gets her own one-off and recurring reminders and briefings (3.9).
+
+Status: **accepted, not scheduled.** Build is on hold while the current Claude Code work lands. P0 and P1 must ship and pass the leak suite before Maya is added to `NOUS_ALLOWED_USERS`.
