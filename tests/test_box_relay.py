@@ -1,0 +1,1839 @@
+"""The relay (box/relay.py): what it forwards, what it refuses, its limits, its checks, its log and its status file.
+
+The relay runs as a plain process (tests/box_relay_runner.py) between real git and a stand-in code host: TLS with a
+throwaway certificate in front of ``git http-backend``. The key is made up. A small CONNECT proxy stands for the
+sandbox's web proxy. Every address is from a documentation range, every name under ``example``.
+"""
+
+import ast
+import base64
+import io
+import json
+import os
+import re
+import shutil
+import socket
+import ssl
+import subprocess
+import sys
+import threading
+import time
+from datetime import UTC, datetime, timedelta
+from email.message import Message
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+RELAY_PY = ROOT / "box" / "relay.py"
+sys.path.insert(0, str(ROOT / "tests"))
+try:
+    from box_relay_runner import load
+finally:
+    sys.path.pop(0)
+
+relay = load()
+
+KEY = "madeup_0123456789_abcdefghij_ABCDEFGHIJ"
+BASIC = base64.b64encode(f"x-access-token:{KEY}".encode()).decode()
+SECRETS = (KEY.encode(), BASIC.encode())
+HOST = "code.example"
+TOOLS = all(shutil.which(t) for t in ("git", "openssl"))
+linux_only = pytest.mark.skipif(
+    not sys.platform.startswith("linux") or not TOOLS, reason="runs the relay as a Linux process, with git and openssl"
+)
+
+A, B, Z = "a" * 40, "b" * 40, "0" * 40
+OURS = "refs/heads/nous-box/x"
+CAPS = "\0 report-status-v2 side-band-64k object-format=sha1 agent=git/2.47.3"
+
+
+def pkt(line: str | bytes) -> bytes:
+    line = line.encode() if isinstance(line, str) else line
+    return b"%04x" % (len(line) + 4) + line
+
+
+def change(old=Z, new=B, ref=OURS, caps=CAPS) -> bytes:
+    return pkt(f"{old} {new} {ref}{caps}")
+
+
+def body_of(raw: bytes, *, chunked=False):
+    headers = Message()
+    if chunked:
+        headers["Transfer-Encoding"] = "chunked"
+    else:
+        headers["Content-Length"] = str(len(raw))
+    return relay.Body(io.BufferedReader(io.BytesIO(raw)), headers)
+
+
+def push_code(raw: bytes) -> str | list[str]:
+    try:
+        return relay.read_push(body_of(raw))[1]
+    except relay.Refused as e:
+        return e.code
+
+
+# -- the list of changes of a push --
+
+PUSHES = {
+    "creation": (change() + b"0000PACKx", ["nous-box/x"]),
+    "creation without capabilities after the NUL": (change(caps="\0") + b"0000PACKx", ["nous-box/x"]),
+    "two creations": (
+        change() + change(ref=OURS + "2", caps="") + b"0000PACK",
+        ["nous-box/x", "nous-box/x2"],
+    ),
+    "folders in the name": (change(ref=OURS + "/y/z_1.2-3") + b"0000PACK", ["nous-box/x/y/z_1.2-3"]),
+    "shallow first": (pkt(f"shallow {A}") + pkt(f"shallow {B}\n") + change() + b"0000PACK", ["nous-box/x"]),
+    "sha256": (
+        change("0" * 64, "b" * 64, caps="\0 report-status object-format=sha256") + b"0000PACK",
+        ["nous-box/x"],
+    ),
+    "sha256 shallow": (
+        pkt("shallow " + "a" * 64) + change("0" * 64, "b" * 64, caps="\0 object-format=sha256") + b"0000PACK",
+        ["nous-box/x"],
+    ),
+    "a line end": (change(caps=CAPS + "\n") + b"0000PACK", ["nous-box/x"]),
+    "git's empty request": (b"0000", []),
+    "update": (change(old=A) + b"0000PACK", "push_update"),
+    "old id nearly zeros": (change(old="0" * 39 + "1") + b"0000PACK", "push_update"),
+    "second one updates": (change() + change(old=A, ref=OURS + "2", caps="") + b"0000PACK", "push_update"),
+    "deletion": (change(old=A, new=Z) + b"0000", "push_delete"),
+    "zeros to zeros": (change(new=Z) + b"0000PACK", "push_delete"),
+    "main": (change(ref="refs/heads/main") + b"0000PACK", "push_branch"),
+    "second one is main": (change() + change(ref="refs/heads/main", caps="") + b"0000PACK", "push_branch"),
+    "a tag": (change(ref="refs/tags/nous-box/x") + b"0000PACK", "push_branch"),
+    "another prefix": (change(ref="refs/heads/nous-boxes/x") + b"0000PACK", "push_branch"),
+    "upper case prefix": (change(ref="refs/heads/Nous-Box/x") + b"0000PACK", "push_branch"),
+    "only the prefix": (change(ref="refs/heads/nous-box/") + b"0000PACK", "push_branch"),
+    "the prefix without slash": (change(ref="refs/heads/nous-box") + b"0000PACK", "push_branch"),
+    "dots": (change(ref="refs/heads/nous-box/../main") + b"0000PACK", "push_branch"),
+    "dots inside": (change(ref=OURS + "..y") + b"0000PACK", "push_branch"),
+    "ends in a dot": (change(ref=OURS + ".") + b"0000PACK", "push_branch"),
+    "ends in .lock": (change(ref=OURS + ".lock") + b"0000PACK", "push_branch"),
+    "a folder ends in .lock": (change(ref=OURS + ".lock/y") + b"0000PACK", "push_branch"),
+    "a folder ends in a dot": (change(ref=OURS + "./y") + b"0000PACK", "push_branch"),
+    "begins with a dot": (change(ref="refs/heads/nous-box/.x") + b"0000PACK", "push_branch"),
+    "begins with a dash": (change(ref="refs/heads/nous-box/-x") + b"0000PACK", "push_branch"),
+    "a folder begins with a dot": (change(ref=OURS + "/.y") + b"0000PACK", "push_branch"),
+    "empty folder": (change(ref=OURS + "//y") + b"0000PACK", "push_branch"),
+    "ends in a slash": (change(ref=OURS + "/") + b"0000PACK", "push_branch"),
+    "at and brace": (change(ref=OURS + "@{1}") + b"0000PACK", "push_branch"),
+    "colon": (change(ref=OURS + ":refs/heads/main") + b"0000PACK", "push_branch"),
+    "longest name": (change(ref=OURS + "y" * (200 - len(OURS))) + b"0000PACK", ["nous-box/x" + "y" * 179]),
+    "name too long": (change(ref=OURS + "y" * (201 - len(OURS))) + b"0000PACK", "push_branch"),
+    "not ascii": (pkt(f"{Z} {B} {OURS}é{CAPS}".encode()) + b"0000PACK", "push_list"),
+    "a space in the name": (change(ref=OURS + " y") + b"0000PACK", "push_list"),
+    "a newline in the name": (change(ref=OURS + "\nrefs/heads/main", caps="") + b"0000PACK", "push_list"),
+    "a newline in the capabilities": (change(caps="\0 atomic\nx") + b"0000PACK", "push_list"),
+    "two line ends": (change(caps=CAPS + "\n\n") + b"0000PACK", "push_list"),
+    "push options": (
+        change(caps="\0 report-status push-options") + b"0000" + pkt("x=y") + b"0000PACK",
+        "push_capability",
+    ),
+    "push options announced alone": (change(caps="\0 push-options") + b"0000PACK", "push_capability"),
+    "unknown capability": (change(caps="\0 atomic newer-than-this") + b"0000PACK", "push_capability"),
+    "a longer capability": (change(caps="\0 atomic=push-options") + b"0000PACK", "push_capability"),
+    "certificate capability": (change(caps="\0 push-cert=1") + b"0000PACK", "push_capability"),
+    "certificate": (pkt("push-cert\0 atomic") + pkt("certificate version 0.1") + b"0000PACK", "push_list"),
+    "two formats": (change(caps="\0 object-format=sha1 object-format=sha256") + b"0000PACK", "push_capability"),
+    "list without announced options after it": (change() + b"0000" + pkt("x=y") + b"0000PACK", "push_list"),
+    "a second list": (change() + b"0000" + change(ref="refs/heads/main") + b"0000PACK", "push_list"),
+    "no pack": (change() + b"0000", "push_list"),
+    "a short pack": (change() + b"0000PAC", "push_list"),
+    "no capabilities on the first": (change(caps="") + b"0000PACK", "push_list"),
+    "capabilities on the second": (change() + change(ref=OURS + "2") + b"0000PACK", "push_list"),
+    "the same branch twice": (change() + change(caps="") + b"0000PACK", "push_list"),
+    "shallow after a change": (change() + pkt(f"shallow {A}") + b"0000PACK", "push_list"),
+    "shallow alone": (pkt(f"shallow {A}") + b"0000", "push_list"),
+    "shallow alone with a pack": (pkt(f"shallow {A}") + b"0000PACK", "push_list"),
+    "shallow of another length": (pkt(f"shallow {A}a") + change() + b"0000PACK", "push_list"),
+    "flush, then a list": (b"0000" + change(ref="refs/heads/main") + b"0000PACK", "push_list"),
+    "flush, then a pack": (b"0000PACK", "push_list"),
+    "long ids without the format": (change("0" * 64, "b" * 64) + b"0000PACK", "push_list"),
+    "short ids with the long format": (change(caps="\0 object-format=sha256") + b"0000PACK", "push_list"),
+    "mixed id lengths": (change(new="b" * 64) + b"0000PACK", "push_list"),
+    "ids of another length on the second": (
+        change() + change("0" * 64, "b" * 64, OURS + "2", "") + b"0000PACK",
+        "push_list",
+    ),
+    "41 zeros": (change(old="0" * 41) + b"0000PACK", "push_list"),
+    "upper case id": (change(new="B" * 40) + b"0000PACK", "push_list"),
+    "two spaces": (pkt(f"{Z}  {B} {OURS}{CAPS}") + b"0000PACK", "push_list"),
+    "no end": (change(), "push_list"),
+    "cut": (change()[:-5], "push_list"),
+    "cut length": (b"00", "push_list"),
+    "empty": (b"", "push_list"),
+    "length 1": (b"0001" + change() + b"0000PACK", "push_list"),
+    "length 2": (b"0002" + change() + b"0000PACK", "push_list"),
+    "length 3": (b"0003" + change() + b"0000PACK", "push_list"),
+    "empty line": (b"0004" + change() + b"0000PACK", "push_list"),
+    "plus sign": (b"+0" + change()[2:] + b"0000PACK", "push_list"),
+    "underscore": (b"0_" + change()[2:] + b"0000PACK", "push_list"),
+    "space": (b" 0" + change()[2:] + b"0000PACK", "push_list"),
+    "0x": (b"0x7f" + b"q" * 200, "push_list"),
+    "upper case length": (change(caps=CAPS + "x" * 64).replace(b"00", b"00", 1).upper()[:4] + b"q" * 300, "push_list"),
+}
+
+
+@pytest.mark.parametrize("name", PUSHES)
+def test_the_list_of_changes(name):
+    raw, expected = PUSHES[name]
+    assert push_code(raw) == expected
+
+
+@pytest.mark.parametrize("size", [1, 2, 3])
+def test_a_length_below_four_is_refused_wherever_the_pieces_end(size):
+    extra = 4 - size
+    line = change()[4:]
+    first, second = b"%04x" % size + line + b"0000"[:extra], b"0000"[extra:] + b"PACK"
+    framed = b"".join(b"%x\r\n%b\r\n" % (len(x), x) for x in (first, second)) + b"0\r\n\r\n"
+    with pytest.raises(relay.Refused, match="push_list"):
+        relay.read_push(body_of(framed, chunked=True))
+
+
+def test_a_length_is_lower_case_hex():
+    line = f"{Z} {B} {OURS}\0 agent=" + "x" * 60
+    good = pkt(line)
+    assert re.search(rb"[a-f]", good[:4])
+    assert push_code(good + b"0000PACK") == ["nous-box/x"]
+    assert push_code(good[:4].upper() + good[4:] + b"0000PACK") == "push_list"
+
+
+def test_at_most_32_changes_and_64_kb_of_them():
+    def many(n):
+        return b"".join(change(ref=f"{OURS}{i}", caps=CAPS if i == 0 else "") for i in range(n)) + b"0000PACK"
+
+    assert len(push_code(many(32))) == 32
+    assert push_code(many(33)) == "push_list"
+    shallow = pkt(f"shallow {A}")
+    assert push_code(shallow * 1200 + change() + b"0000PACK") == ["nous-box/x"]
+    assert push_code(shallow * 1300 + change() + b"0000PACK") == "push_list"
+
+
+@pytest.mark.parametrize("size", [1, 3, 7, 1000])
+def test_the_list_is_read_the_same_in_chunks_of_any_size(size):
+    raw = pkt(f"shallow {A}") + change() + change(ref=OURS + "2", caps="") + b"0000PACK" + b"p" * 3000
+    framed = b"".join(b"%x\r\n%b\r\n" % (len(raw[i : i + size]), raw[i : i + size]) for i in range(0, len(raw), size))
+    body = body_of(framed + b"0\r\n\r\n", chunked=True)
+    sent, branches = relay.read_push(body)
+    assert branches == ["nous-box/x", "nous-box/x2"]
+    assert sent + b"".join(body.rest()) == raw  # what goes on is what came in
+
+
+# -- the framing of a request body --
+
+
+def read_all(raw: bytes, *headers: tuple[str, str]):
+    h = Message()
+    for k, v in headers:
+        h[k] = v
+    try:
+        return b"".join(relay.Body(io.BufferedReader(io.BytesIO(raw)), h).rest())
+    except relay.Refused as e:
+        return e.code
+
+
+CHUNKED = ("Transfer-Encoding", "chunked")
+
+
+@pytest.mark.parametrize(
+    ("raw", "headers", "expected"),
+    [
+        (b"hello", [("Content-Length", "5")], b"hello"),
+        (b"hello+", [("Content-Length", "5")], b"hello"),
+        (b"", [], b""),
+        (b"3\r\nabc\r\nA\r\n0123456789\r\n0\r\n\r\n", [CHUNKED], b"abc0123456789"),
+        (b"hell", [("Content-Length", "5")], "bad_request"),
+        (b"hello", [("Content-Length", "+5")], "bad_request"),
+        (b"hello", [("Content-Length", "-5")], "bad_request"),
+        (b"hello", [("Content-Length", "5_0")], "bad_request"),
+        (b"hello", [("Content-Length", "")], "bad_request"),
+        (b"hello", [("Content-Length", "5"), ("Content-Length", "5")], "bad_request"),
+        (b"5\r\nhello\r\n0\r\n\r\n", [("Content-Length", "5"), CHUNKED], "bad_request"),
+        (b"5\r\nhello\r\n0\r\n\r\n", [CHUNKED, CHUNKED], "bad_request"),
+        (b"5\r\nhello\r\n0\r\n\r\n", [("Transfer-Encoding", "gzip, chunked")], "bad_request"),
+        (b"5\r\nhello\r\n0\r\n\r\n", [("Transfer-Encoding", "identity")], "bad_request"),
+        (b"-5\r\nhello\r\n0\r\n\r\n", [CHUNKED], "bad_request"),
+        (b"+5\r\nhello\r\n0\r\n\r\n", [CHUNKED], "bad_request"),
+        (b" 5\r\nhello\r\n0\r\n\r\n", [CHUNKED], "bad_request"),
+        (b"0x5\r\nhello\r\n0\r\n\r\n", [CHUNKED], "bad_request"),
+        (b"5;x=y\r\nhello\r\n0\r\n\r\n", [CHUNKED], "bad_request"),
+        (b"5\nhello\r\n0\r\n\r\n", [CHUNKED], "bad_request"),
+        (b"5\r\nhelloX\r\n0\r\n\r\n", [CHUNKED], "bad_request"),
+        (b"5\r\nhelloXX0\r\n\r\n", [CHUNKED], "bad_request"),
+        (b"5\r\nhello\r\n", [CHUNKED], "bad_request"),
+        (b"5\r\nhello\r\n0\r\n", [CHUNKED], "bad_request"),
+        (b"0\r\nX-Trailer: y\r\n\r\n", [CHUNKED], "bad_request"),
+        (b"\r\n", [CHUNKED], "bad_request"),
+        (b"", [("Content-Length", str(200 * 2**20 + 1))], "too_large"),
+        (b"%x\r\n" % (200 * 2**20 + 1), [CHUNKED], "too_large"),
+        (b"1\r\nx\r\n%x\r\n" % (200 * 2**20), [CHUNKED], "too_large"),
+    ],
+)
+def test_the_framing_of_a_body(raw, headers, expected):
+    assert read_all(raw, *headers) == expected
+
+
+# -- the list file --
+
+
+def listing(**changes) -> dict:
+    data = {"v": 1, "repositories": ["o/listed"], "written": datetime.now(UTC).isoformat()}
+    data.update(changes)
+    return {k: v for k, v in data.items() if v is not ...}
+
+
+def ago(seconds: float) -> str:
+    return (datetime.now(UTC) - timedelta(seconds=seconds)).isoformat()
+
+
+def row(**changes):
+    return lambda: json.dumps(listing(**changes))
+
+
+# Made when the test runs: they hold the time.
+LISTS = {
+    "one": (row(), "ok"),
+    "empty": (row(repositories=[]), "ok"),
+    "nearly ten minutes": (lambda: json.dumps(listing(written=ago(570))), "ok"),
+    "over ten minutes": (lambda: json.dumps(listing(written=ago(630))), "old"),
+    "slightly ahead": (lambda: json.dumps(listing(written=ago(-30))), "ok"),
+    "ahead": (lambda: json.dumps(listing(written=ago(-120))), "broken"),
+    "no zone": (row(written="2026-01-01T00:00:00"), "broken"),
+    "a number as time": (row(written=5), "broken"),
+    "a word as time": (row(written="soon"), "broken"),
+    "another version": (row(v=2), "broken"),
+    "true as version": (row(v=True), "broken"),
+    "a float as version": (row(v=1.0), "broken"),
+    "no version": (row(v=...), "broken"),
+    "no repositories": (row(repositories=...), "broken"),
+    "no time": (row(written=...), "broken"),
+    "one key more": (row(extra=1), "broken"),
+    "a string": (row(repositories="o/listed"), "broken"),
+    "an object": (row(repositories={"o/listed": 1}), "broken"),
+    "a number": (row(repositories=[1]), "broken"),
+    "one name is wrong": (row(repositories=["o/listed", "o"]), "broken"),
+    "three parts": (row(repositories=["o/a/b"]), "broken"),
+    "two dots": (row(repositories=["o/.."]), "broken"),
+    "one dot": (row(repositories=["o/."]), "broken"),
+    "dots first": (row(repositories=["../x"]), "broken"),
+    "ends in .git": (row(repositories=["o/x.git"]), "broken"),
+    "a space": (row(repositories=["o/x "]), "broken"),
+    "a line end": (row(repositories=["o/x\n"]), "broken"),
+    "a query": (row(repositories=["o/x?y"]), "broken"),
+    "encoded": (row(repositories=["o/%2e%2e"]), "broken"),
+    "200 rows": (row(repositories=[f"o/r{i}" for i in range(200)]), "ok"),
+    "201 rows": (row(repositories=[f"o/r{i}" for i in range(201)]), "broken"),
+    "an array": (lambda: json.dumps([listing()]), "broken"),
+    "null": (lambda: "null", "broken"),
+    "nothing": (lambda: "", "broken"),
+    "cut": (lambda: "{", "broken"),
+    "a key twice": (lambda: json.dumps(listing())[:-1] + ', "v": 1}', "broken"),
+    "repositories twice": (lambda: json.dumps(listing())[:-1] + ', "repositories": ["o/other"]}', "broken"),
+    "too long": (lambda: json.dumps(listing()) + " " * 65536, "broken"),
+    "deep": (lambda: "[" * 60000, "broken"),
+    "not utf-8": (lambda: "\xff\xfe", "broken"),
+}
+
+
+@pytest.mark.parametrize("name", LISTS)
+def test_the_list_file(tmp_path, name):
+    make, state = LISTS[name]
+    path = tmp_path / "list.json"
+    path.write_bytes(make().encode("latin1"))
+    got = relay.read_list(path, time.time())
+    assert got.state == state
+    assert bool(got.repositories) <= (state == "ok")
+
+
+def test_no_list_file(tmp_path):
+    assert relay.read_list(tmp_path / "none", time.time()) == relay.Listed("missing")
+    assert relay.read_list(tmp_path, time.time()) == relay.Listed("missing")  # a folder
+
+
+# -- host values, checks and the rest that needs no process --
+
+GOOD = (HOST, KEY, "22")
+
+
+def test_host_values():
+    assert relay.Config.parse(*GOOD).authorization == "Basic " + BASIC
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        ("", KEY, "22"),
+        ("code", KEY, "22"),
+        ("Code.example", KEY, "22"),
+        ("code.example:8443", KEY, "22"),
+        ("code.example/x", KEY, "22"),
+        ("a@code.example", KEY, "22"),
+        ("192.0.2.1", KEY, "22"),
+        ("code.example\n", KEY, "22"),
+        ("-code.example", KEY, "22"),
+        ("x." * 126 + "example", KEY, "22"),
+        (HOST, "", "22"),
+        (HOST, "k" * 19, "22"),
+        (HOST, "k" * 256, "22"),
+        (HOST, KEY + "\r\nX: y", "22"),
+        (HOST, KEY + "\n", "22"),
+        (HOST, KEY + " ", "22"),
+        (HOST, KEY + "é", "22"),
+        (HOST, KEY, ""),
+        (HOST, KEY, "0"),
+        (HOST, KEY, "65536"),
+        (HOST, KEY, "+22"),
+        (HOST, KEY, "٢٢"),
+    ],
+)
+def test_a_host_value_that_is_empty_or_malformed(values):
+    with pytest.raises(ValueError):
+        relay.Config.parse(*values)
+
+
+def test_the_key_is_not_in_the_text_of_the_host_values():
+    assert KEY not in repr(relay.Config.parse(*GOOD))
+
+
+def make_relay(tmp_path, config=True):
+    (tmp_path / "list.json").write_text(json.dumps(listing()))
+    made = relay.Relay(
+        HOST,
+        relay.Config.parse(*GOOD) if config else None,
+        tmp_path / "list.json",
+        tmp_path / "status.json",
+        relay.RequestLog(tmp_path / "relay.log"),
+    )
+    return made
+
+
+def test_closed_until_the_first_check_passed_and_after_a_failed_or_old_one(tmp_path, monkeypatch):
+    r = make_relay(tmp_path)
+    good = relay.read_list(r.list_path, time.time())
+    words = {"a": "timeout", "b": "timeout"}
+    monkeypatch.setattr(relay, "check_targets", lambda config: {k: (k, 1) for k in words})
+    monkeypatch.setattr(relay, "check", lambda ip, port: words[ip])
+    assert r.why_closed(good) == "starting"
+    for word in ("refused", "connected", "unreachable"):
+        words["b"] = word
+        r.run_checks()
+        assert r.why_closed(good) == "starting"
+    words["b"] = "timeout"
+    r.run_checks()
+    assert r.why_closed(good) is None
+    words["a"] = "refused"
+    r.run_checks()
+    assert r.why_closed(good) == "checks"
+    words["a"] = "timeout"
+    r.run_checks()
+    assert r.why_closed(good) is None
+    r.checked -= 601
+    assert r.why_closed(good) == "checks"
+    r.run_checks()
+    monkeypatch.setattr(relay, "check_targets", lambda config: {})
+    r.run_checks()
+    assert r.why_closed(good) == "checks"
+
+
+def test_a_list_that_is_not_ok_closes_it(tmp_path):
+    r = make_relay(tmp_path)
+    r.opened, r.ok, r.checked = True, True, time.monotonic()
+    assert r.open_list() == {"o/listed"}
+    for state in ("missing", "broken", "old"):
+        assert r.why_closed(relay.Listed(state)) == "list"
+    r.list_path.unlink()
+    with pytest.raises(relay.Refused, match="^list$"):
+        r.open_list()
+
+
+def test_without_host_values_it_is_closed_and_checks_nothing(tmp_path):
+    r = make_relay(tmp_path, config=False)
+    assert relay.check_targets(None) == {}
+    r.run_checks()
+    assert r.why_closed(relay.Listed("ok")) == "not_configured"
+
+
+ROUTES = """Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT
+eth1\t00000000\t017100CB\t0003\t0\t0\t0\t00000000\t0\t0\t0
+eth0\t006433C6\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0
+eth1\t007100CB\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0
+"""
+
+
+def test_the_checks_go_to_the_server_on_both_networks():
+    config = relay.Config.parse(HOST, KEY, "2222")
+    assert relay.check_targets(config, ROUTES) == {
+        "outward_gateway": ("203.0.113.1", 2222),
+        "inner_gateway": ("198.51.100.1", 2222),
+    }
+    one = "\n".join(line for line in ROUTES.splitlines() if "eth0" not in line)
+    none = "\n".join(line for line in ROUTES.splitlines() if "00000000\t017100CB" not in line)
+    for text in (one, none, ROUTES.replace("eth0", "eth2") + ROUTES.splitlines()[2] + "\n"):
+        with pytest.raises(ValueError):
+            relay.check_targets(config, text)
+
+
+def test_a_check_ends_in_a_word(monkeypatch):
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+        s.listen()
+        assert relay.check("127.0.0.1", port) == "connected"
+    for error, word in ((TimeoutError, "timeout"), (ConnectionRefusedError, "refused"), (OSError, "unreachable")):
+
+        def dial(ip, port, timeout, error=error):
+            assert timeout > 3  # longer than the kernel takes to say that nobody has the address
+            raise error
+
+        monkeypatch.setattr(relay, "dial_ipv4", dial)
+        assert relay.check("192.0.2.1", 1) == word
+
+
+def test_ipv4_and_public_addresses_only(monkeypatch):
+    asked = {}
+
+    def getaddrinfo(host, port, **kw):
+        asked.update(kw)
+        return [(0, 0, 0, "", ("203.0.113.7", port))]
+
+    monkeypatch.setattr(relay.socket, "getaddrinfo", getaddrinfo)
+    assert relay.resolve_ipv4(HOST) == ["203.0.113.7"]
+    assert asked["family"] == socket.AF_INET
+    with pytest.raises(ValueError):
+        relay.dial_ipv4("2001:db8::1", 443, 1)
+    with pytest.raises(ValueError):
+        relay.dial_ipv4(HOST, 443, 1)
+    for text in ("192.0.2.1", "198.51.100.1", "203.0.113.1", "127.0.0.1", "0.0.0.0"):
+        assert not relay.ordinary_public(relay.ipaddress.IPv4Address(text))
+    assert relay.ordinary_public(SimpleNamespace(is_global=True, is_multicast=False))
+    assert not relay.ordinary_public(SimpleNamespace(is_global=True, is_multicast=True))
+
+
+def test_the_scan_finds_a_secret_wherever_the_pieces_end():
+    text = b"before " + SECRETS[0] + b" after " + b"x" * 300
+    for cut in range(len(text)):
+        scan = relay.KeyScan(list(SECRETS))
+        with pytest.raises(relay.Ended, match="key"):
+            scan.feed(text[:cut])
+            scan.feed(text[cut:])
+    scan = relay.KeyScan(list(SECRETS))
+    with pytest.raises(relay.Ended, match="key"):
+        for i in range(len(text)):
+            scan.feed(text[i : i + 1])
+    clean = os.urandom(5000)
+    scan = relay.KeyScan(list(SECRETS))
+    assert b"".join(scan.feed(clean[i : i + 37]) for i in range(0, 5000, 37)) + scan.end() == clean
+
+
+def test_a_log_line_is_bounded(tmp_path):
+    log = relay.RequestLog(tmp_path / "l")
+    names = ["nous-box/" + "y" * 191] * 32
+    log.write(op="push", repo="o/x", branches=names, out=1, in_=2, seconds=1.23, verdict="ok")
+    raw = (tmp_path / "l").read_bytes()
+    assert raw.isascii() and raw.count(b"\n") == 1 and len(raw) < 8000
+    row = json.loads(raw)
+    assert row.pop("t")
+    assert row == {"op": "push", "repo": "o/x", "branches": names, "out": 1, "in": 2, "s": 1.2, "verdict": "ok"}
+
+
+def test_the_log_is_two_bounded_files(tmp_path, monkeypatch):
+    monkeypatch.setattr(relay, "LOG_FILE_BYTES", 2000)
+    log = relay.RequestLog(tmp_path / "l")
+    for _ in range(100):
+        log.write(op="read", repo="o/x", branches=[], out=0, in_=0, seconds=0, verdict="ok")
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["l", "l.1"]
+    assert all(p.stat().st_size <= 2000 for p in tmp_path.iterdir())
+
+
+def test_a_log_or_status_that_cannot_be_written_does_not_stop_the_relay(tmp_path, capsys):
+    r = make_relay(tmp_path)
+    r.status_path = tmp_path / "none" / "status.json"
+    r.write_status()
+    relay.RequestLog(tmp_path / "none" / "l").write(
+        op="", repo="", branches=[], out=0, in_=0, seconds=0, verdict="busy"
+    )
+    assert capsys.readouterr().err == "status: FileNotFoundError\nlog: FileNotFoundError\n"
+
+
+def test_the_numbers():
+    assert (relay.BODY_BYTES, relay.CONNECTIONS, relay.STALE_S) == (200 * 1024 * 1024, 32, 600)
+    assert (relay.HEAD_S, relay.CONNECT_S, relay.IDLE_S, relay.TOTAL_S) == (15, 10, 300, 3600)
+    assert (relay.PUSH_LIST_S, relay.ANSWER_HEAD_BYTES) == (60, 32 * 1024)
+
+
+def test_a_connection_over_the_limit_or_without_a_thread_holds_no_place(tmp_path, monkeypatch):
+    r = make_relay(tmp_path)
+
+    def no_thread(self):
+        raise RuntimeError
+
+    with relay.Server(("127.0.0.1", 0), r) as server:
+        monkeypatch.setattr(relay.threading.Thread, "start", no_thread)
+        for n, busy in ((0, False), (31, False), (32, True)):
+            r.connections = held = {object() for _ in range(n)}
+            before = set(held)
+            ours, theirs = socket.socketpair()
+            with ours, theirs:
+                if busy:
+                    server.process_request(theirs, ("", 0))
+                    assert b"X-Relay: busy" in ours.recv(1000)
+                else:
+                    with pytest.raises(RuntimeError):
+                        server.process_request(theirs, ("", 0))
+            assert r.connections == before
+
+
+def test_the_key_leaves_the_environment(tmp_path, monkeypatch):
+    for k, v in (("HOST", HOST), ("KEY", KEY), ("CANARY", "22"), ("STATUS", str(tmp_path / "status.json"))):
+        monkeypatch.setenv("RELAY_" + k, v)
+    started = []
+    monkeypatch.setattr(relay, "inner_address", lambda: "127.0.0.1")
+    monkeypatch.setattr(relay.Relay, "serve", lambda self, bind, port: started.append((self.config.key, bind, port)))
+    relay.main()
+    assert started == [(KEY, "127.0.0.1", 8080)]
+    assert KEY not in os.environ.values()
+
+
+def test_one_file_of_the_standard_library():
+    for node in ast.walk(ast.parse(RELAY_PY.read_text(encoding="utf-8"))):
+        names = [a.name for a in node.names] if isinstance(node, ast.Import) else []
+        names += [node.module] if isinstance(node, ast.ImportFrom) else []
+        assert all(n.partition(".")[0] in sys.stdlib_module_names for n in names)
+
+
+# -- the relay as a process, between git and a stand-in code host --
+
+
+class StandIn:
+    """The code host: TLS, ``git http-backend``, the key asked for except on ``public`` repositories."""
+
+    def __init__(self, folder: Path, cert: str | None, public=("o/other",)):
+        self.folder = folder
+        self.public = public
+        self.requests = []  # (method, path, headers)
+        self.connections = 0
+        self.say = None  # a function that answers instead
+        outer = self
+
+        class H(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args):
+                pass
+
+            def go(self):
+                outer.requests.append((self.command, self.path, dict(self.headers)))
+                self.close_connection = True
+                if outer.say:
+                    return outer.say(self)
+                outer.backend(self)
+
+            do_GET = do_POST = go
+
+        class S(ThreadingHTTPServer):
+            daemon_threads = True
+
+            def get_request(self):
+                got = super().get_request()
+                outer.connections += 1
+                return got
+
+            def finish_request(self, request, address):
+                if cert:
+                    request = context.wrap_socket(request, server_side=True)
+                super().finish_request(request, address)
+
+            def handle_error(self, request, address):
+                pass
+
+        if cert:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(cert + ".pem", cert + ".key")
+        self.server = S(("127.0.0.1", 0), H)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def body(self, h) -> bytes:
+        if h.headers.get("Transfer-Encoding") == "chunked":
+            out = []
+            while size := int(h.rfile.readline(), 16):
+                out.append(h.rfile.read(size))
+                h.rfile.readline()
+            h.rfile.readline()
+            return b"".join(out)
+        return h.rfile.read(int(h.headers.get("Content-Length") or 0))
+
+    def backend(self, h) -> None:
+        path, _, query = h.path.partition("?")
+        repo = "/".join(path.split("/")[1:3]).removesuffix(".git")
+        if repo not in self.public and h.headers.get("Authorization") != "Basic " + BASIC:
+            return plain(h, 401, b"no", {"WWW-Authenticate": 'Basic realm="x"'})
+        body = self.body(h)
+        if not path.split("/")[2].endswith(".git"):
+            path = path.replace(repo, repo + ".git", 1)
+        env = dict(
+            os.environ,
+            GIT_PROJECT_ROOT=str(self.folder),
+            GIT_HTTP_EXPORT_ALL="1",
+            GIT_CONFIG_GLOBAL="/dev/null",
+            PATH_INFO=path,
+            QUERY_STRING=query,
+            REQUEST_METHOD=h.command,
+            REMOTE_USER="agent",
+            CONTENT_TYPE=h.headers.get("Content-Type", ""),
+            CONTENT_LENGTH=str(len(body)),
+            HTTP_CONTENT_ENCODING=h.headers.get("Content-Encoding", ""),
+            GIT_PROTOCOL=h.headers.get("Git-Protocol", ""),
+        )
+        out = subprocess.run(["git", "http-backend"], input=body, env=env, capture_output=True).stdout
+        head, _, data = out.partition(b"\r\n\r\n")
+        status, headers = 200, {}
+        for line in head.decode().split("\r\n"):
+            k, _, v = line.partition(": ")
+            if k == "Status":
+                status = int(v[:3])
+            else:
+                headers[k] = v
+        plain(h, status, data, headers)
+
+
+def plain(h, status: int, data: bytes, headers: dict) -> None:
+    h.send_response(status)
+    for k, v in headers.items():
+        h.send_header(k, v)
+    h.send_header("Content-Length", str(len(data)))
+    h.end_headers()
+    h.wfile.write(data)
+
+
+class Proxy:
+    """Stands for the sandbox's web proxy: CONNECT to the code host only."""
+
+    def __init__(self, port: int):
+        self.asked = []
+        outer = self
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def go(self):
+                outer.asked.append((self.command, self.path))
+                self.send_error(403)
+
+            do_GET = do_POST = go
+
+            def do_CONNECT(self):
+                outer.asked.append((self.command, self.path))
+                if self.path != HOST + ":443":
+                    return self.send_error(403)
+                up = socket.create_connection(("127.0.0.1", port))
+                self.send_response(200)
+                self.end_headers()
+                t = threading.Thread(target=pump, args=(up, self.connection), daemon=True)
+                t.start()
+                pump(self.connection, up)
+                t.join()
+
+        def pump(a, b):
+            try:
+                while data := a.recv(65536):
+                    b.sendall(data)
+                b.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.server.daemon_threads = True
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+
+def run(*args, cwd=None, env=None, stdin=None):
+    return subprocess.run(args, cwd=cwd, env=env, input=stdin, capture_output=True, text=True, timeout=120)
+
+
+@pytest.fixture(scope="module")
+def certs(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("certs")
+
+    def make(name, subject, *extra):
+        made = run(
+            "openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+            "-days", "2", "-subj", f"/CN={subject}", "-addext", f"subjectAltName=DNS:{subject}",
+            "-keyout", str(folder / f"{name}.key"), "-out", str(folder / f"{name}.pem"), *extra,
+        )  # fmt: skip
+        assert made.returncode == 0, made.stderr
+
+    make("good", HOST)
+    make("unknown", HOST)
+    make("wrong", "other.example")
+    both = (folder / "good.pem").read_text() + (folder / "wrong.pem").read_text()
+    (folder / "trusted.pem").write_text(both)
+    return folder
+
+
+class World:
+    def __init__(self, folder: Path, certs: Path):
+        self.folder, self.certs = folder, certs
+        self.process = None
+        self.host = None
+        self.list()
+        (folder / "check").write_text("timeout")
+
+    def list(self, *repositories, **changes):
+        data = listing(repositories=list(repositories or ["o/listed"]), **changes)
+        tmp = self.folder / "list.new"
+        tmp.write_text(json.dumps(data))
+        os.replace(tmp, self.folder / "list.json")
+
+    def check(self, word):
+        tmp = self.folder / "check.new"
+        tmp.write_text(word)
+        os.replace(tmp, self.folder / "check")
+
+    def start(self, *, cert="good", wait=True, env=None, **told):
+        self.host = StandIn(self.folder / "srv", cert and str(self.certs / cert))
+        self.proxy = Proxy(self.host.port)
+        told = {"folder": str(self.folder), "host_port": self.host.port, **told}
+        full = {
+            "PATH": os.environ["PATH"],
+            "RELAY_HOST": HOST,
+            "RELAY_KEY": KEY,
+            "RELAY_CANARY": "22",
+            "RELAY_LIST": str(self.folder / "list.json"),
+            "RELAY_STATUS": str(self.folder / "status.json"),
+            "RELAY_LOG": str(self.folder / "relay.log"),
+            "SSL_CERT_FILE": str(self.certs / "trusted.pem"),
+            "PYTHONUNBUFFERED": "1",
+            **(env or {}),
+        }
+        self.err = open(self.folder / "stderr", "w+")
+        self.process = subprocess.Popen(
+            [sys.executable, str(ROOT / "tests" / "box_relay_runner.py"), json.dumps(told)],
+            env=full, stdout=subprocess.PIPE, stderr=self.err, text=True,
+        )  # fmt: skip
+        word, port = self.process.stdout.readline().split()
+        assert word == "listening"
+        self.port = int(port)
+        if wait:
+            self.until(lambda: self.status()["opened"])
+        return self
+
+    def until(self, what, seconds=10):
+        end = time.monotonic() + seconds
+        while not what():
+            if time.monotonic() > end:
+                assert what(), "timed out"
+                return
+            time.sleep(0.02)
+
+    def status(self):
+        return json.loads((self.folder / "status.json").read_text())
+
+    def log(self, n):
+        path = self.folder / "relay.log"
+        self.until(lambda: path.exists() and path.read_text().count("\n") >= n)
+        return [json.loads(line) for line in path.read_text().splitlines()]
+
+    def raw(self, data: bytes, *, seconds=30, close=False) -> bytes:
+        with socket.create_connection(("127.0.0.1", self.port), seconds) as s:
+            out = b""
+            try:
+                s.sendall(data)
+                if close:
+                    s.shutdown(socket.SHUT_WR)
+                while got := s.recv(65536):
+                    out += got
+            except ConnectionError:
+                pass
+            return out
+
+    def ask(self, method, target, headers=(), body=b"") -> tuple[int, str, bytes]:
+        lines = [f"{method} {target} HTTP/1.1", "Host: relay", *headers]
+        if body:
+            lines.append(f"Content-Length: {len(body)}")
+        out = self.raw("\r\n".join([*lines, "", ""]).encode("latin1") + body)
+        head, _, data = out.partition(b"\r\n\r\n")
+        code = re.search(rb"X-Relay: ([a-z_]+)", head)
+        return int(out[9:12] or 0), code[1].decode() if code else "", data
+
+    def refs(self, repo="o/listed"):
+        return self.ask("GET", f"/{repo}/info/refs?service=git-upload-pack")
+
+    def push(self, raw: bytes, *headers, repo="o/listed"):
+        kind = "Content-Type: application/x-git-receive-pack-request"
+        return self.ask("POST", f"/{repo}.git/git-receive-pack", [kind, *headers], raw)
+
+    def env(self):
+        pairs = [
+            ("user.name", "a"), ("user.email", "a@mail.example"), ("init.defaultBranch", "main"),
+            ("safe.directory", "*"), ("advice.detachedHead", "false"),
+        ]  # fmt: skip
+        if self.process:
+            pairs.append((f"url.http://127.0.0.1:{self.port}/.insteadOf", f"https://{HOST}/"))
+        env = {
+            "PATH": os.environ["PATH"], "HOME": str(self.folder), "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_COUNT": str(len(pairs)),
+            "GIT_SSL_CAINFO": str(self.certs / "trusted.pem"),
+        }  # fmt: skip
+        for i, (k, v) in enumerate(pairs):
+            env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"] = k, v
+        if self.process:
+            proxy = f"http://t1:x@127.0.0.1:{self.proxy.port}"
+            env |= {k: proxy for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy")}
+            env |= {"NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}
+        return env
+
+    def git(self, *args, cwd="w", ok=True, env=None):
+        done = run("git", *args, cwd=self.folder / cwd, env=env or self.env())
+        assert (done.returncode == 0) == ok, done.stdout + done.stderr
+        return done.stdout + done.stderr
+
+    def repos(self, *names, fmt="sha1"):
+        """Bare repositories with two commits on main, copied from one that is made once."""
+        (self.folder / "w").mkdir(exist_ok=True)
+        made = self.certs / f"{fmt}.git"
+        if not made.exists():
+            seed = self.certs / f"seed-{fmt}"
+            self.git("init", "-q", f"--object-format={fmt}", str(seed), cwd=".")
+            for i in (1, 2):
+                (seed / "f").write_text(f"{i}\n")
+                self.git("add", "f", cwd=seed)
+                self.git("commit", "-qm", f"c{i}", cwd=seed)
+            self.git("clone", "-q", "--bare", str(seed), str(made), cwd=".")
+            self.git("--git-dir", str(made), "config", "http.receivepack", "true", cwd=".")
+        for name in names:
+            shutil.copytree(made, self.folder / "srv" / f"{name}.git")
+        return self
+
+    def branches(self, name="o/listed") -> dict:
+        bare = str(self.folder / "srv" / f"{name}.git")
+        out = self.git("--git-dir", bare, "for-each-ref", "--format=%(refname) %(objectname)", cwd=".")
+        return dict(line.split() for line in out.splitlines())
+
+    def stop(self):
+        if self.process:
+            self.process.kill()
+            self.process.wait()
+            self.process.stdout.close()
+            self.err.close()
+        if self.host:
+            self.host.server.shutdown()
+            self.host.server.server_close()
+            self.proxy.server.shutdown()
+            self.proxy.server.server_close()
+
+    def written(self) -> bytes:
+        return b"".join(
+            (self.folder / n).read_bytes() for n in ("relay.log", "status.json", "stderr") if (self.folder / n).exists()
+        )
+
+
+@pytest.fixture
+def world(tmp_path, certs):
+    w = World(tmp_path, certs)
+    yield w
+    try:
+        assert not any(s in w.written() for s in SECRETS)  # after every test of this file
+    finally:
+        w.stop()
+
+
+@linux_only
+def test_clone_and_fetch_of_a_listed_repository(world):
+    world.repos("o/listed").start()
+    for i, spelling in enumerate(("o/listed", "o/listed.git", "o/listed/")):
+        world.git("clone", "-q", f"https://{HOST}/{spelling}", f"c{i}")
+    world.git("fetch", "origin", cwd="w/c0")
+    world.git("-c", "protocol.version=0", "fetch", "origin", cwd="w/c0")
+    assert (world.folder / "w" / "c0" / "f").read_text() == "2\n"
+    assert world.proxy.asked == []
+    for _, path, headers in world.host.requests:
+        assert path.startswith("/o/listed.git/")
+        assert headers["Authorization"] == "Basic " + BASIC
+        assert headers["Host"] == HOST
+    for path in (world.folder / "w").rglob("*"):
+        assert not path.is_file() or not any(s in path.read_bytes() for s in SECRETS)
+    rows = world.log(6)
+    assert {(r["op"], r["repo"], r["verdict"]) for r in rows} == {
+        ("refs", "o/listed", "ok"),
+        ("read", "o/listed", "ok"),
+    }
+
+
+@linux_only
+def test_an_unlisted_public_repository_is_read_at_the_code_host_through_the_proxy(world):
+    world.repos("o/listed", "o/other").start()
+    for spelling in ("o/other", "o/other.git"):
+        world.git("clone", "-q", f"https://{HOST}/{spelling}", spelling.replace("/", "-"))
+    assert (world.folder / "w" / "o-other" / "f").read_text() == "2\n"
+    assert {a for a in world.proxy.asked} == {("CONNECT", HOST + ":443")}
+    assert [p for _, p, _ in world.host.requests].count("/o/other/git-upload-pack") >= 1
+    assert not any("Authorization" in h for _, _, h in world.host.requests)
+    assert not (world.folder / "dialled").exists()  # the relay itself connected to nothing
+    assert {(r["op"], r["verdict"]) for r in world.log(2)} == {("refs", "redirect")}
+    world.git("fetch", "origin", cwd="w/o-other")  # and later, with the address git kept
+
+
+@linux_only
+def test_an_empty_list_is_a_good_list(world):
+    world.repos("o/listed", "o/other").start()
+    world.list()
+    (world.folder / "list.json").write_text(json.dumps(listing(repositories=[])))
+    world.git("clone", "-q", f"https://{HOST}/o/other", "c")
+    assert world.ask("GET", "/o/listed/info/refs?service=git-receive-pack")[:2] == (403, "not_listed")
+
+
+@linux_only
+def test_a_private_unlisted_repository_gets_no_key(world):
+    world.repos("o/listed", "o/private").start()
+    out = world.git("clone", "-q", f"https://{HOST}/o/private", "c", ok=False)
+    assert "could not read Username" in out
+    assert not any("Authorization" in h for _, _, h in world.host.requests)
+
+
+@linux_only
+def test_what_the_redirect_says(world):
+    world.start()
+    for target in (
+        "/o/other/info/refs?service=git-upload-pack",
+        "/o/other.git/info/refs?service=git-upload-pack",
+        "/o/listed2/info/refs?service=git-upload-pack",
+        "/O/listed/info/refs?service=git-upload-pack",
+    ):
+        out = world.raw(f"GET {target} HTTP/1.1\r\nHost: evil.example\r\nAuthorization: Basic abc\r\n\r\n".encode())
+        head = out.decode().split("\r\n")
+        assert head[0] == "HTTP/1.1 302 relay"
+        assert f"Location: https://{HOST}{target}" in head
+        assert "abc" not in out.decode() and "evil" not in out.decode()
+
+
+@linux_only
+def test_credentials_given_to_the_relay_do_not_go_with_the_redirect(world):
+    """Git as it comes, towards a host that asks for a login and one that does not."""
+    world.repos("o/listed", "o/other", "o/private").start()
+    url = f"http://someone:secretword@127.0.0.1:{world.port}/o/other"
+    world.git("clone", "-q", url, "c")
+    header = "http.extraHeader=Authorization: Basic c29tZW9uZTpzZWNyZXR3b3Jk"
+    world.git("-c", header, "ls-remote", f"https://{HOST}/o/listed")
+    assert [h["Authorization"] for _, p, h in world.host.requests if "/o/listed" in p] == ["Basic " + BASIC] * 2
+    world.git("clone", "-q", url.replace("o/other", "o/private"), "p", ok=False)
+    asked = [h for _, p, h in world.host.requests if "/o/other" in p or "/o/private" in p]
+    assert len(asked) >= 3 and not any("Authorization" in h for h in asked)
+
+
+@linux_only
+def test_git_asks_the_proxy_for_the_relay_when_no_proxy_is_not_set(world):
+    world.repos("o/listed", "o/other").start()
+    env = {k: v for k, v in world.env().items() if k.lower() != "no_proxy"}
+    world.git("ls-remote", f"https://{HOST}/o/listed", ok=False, env=env)
+    assert any("127.0.0.1" in path for _, path in world.proxy.asked)
+
+
+@linux_only
+def test_pushes_of_git(world):
+    world.repos("o/listed", "o/other").start()
+    world.git("clone", "-q", f"https://{HOST}/o/listed", "c")
+    c = "w/c"
+    before = world.branches()
+
+    def commit(text):
+        (world.folder / c / "f").write_text(text)
+        world.git("commit", "-qam", text, cwd=c)
+
+    commit("3")
+    world.git("push", "origin", "HEAD:refs/heads/nous-box/one", cwd=c)
+    one = world.branches()["refs/heads/nous-box/one"]
+    world.git("push", "origin", "HEAD:refs/heads/nous-box/same-commit", cwd=c)
+    world.git("push", "--atomic", "origin", "HEAD:refs/heads/nous-box/a", "HEAD:refs/heads/nous-box/b", cwd=c)
+    commit("4")
+    made = world.branches()
+    for args in (
+        ["HEAD:refs/heads/nous-box/one"],
+        ["-f", "HEAD:refs/heads/nous-box/one"],
+        ["-f", "HEAD~2:refs/heads/nous-box/one"],
+        ["HEAD:main"],
+        ["-f", "HEAD:main"],
+        ["HEAD:refs/heads/feature"],
+        ["HEAD:refs/heads/nous-box"],
+        ["HEAD:refs/tags/v1"],
+        ["HEAD:refs/heads/nous-box/new", "HEAD:main"],
+        ["--atomic", "HEAD:refs/heads/nous-box/new", "HEAD:main"],
+        ["HEAD:refs/heads/nous-box/new", "HEAD:refs/heads/nous-box/one"],
+        [":refs/heads/nous-box/one"],
+        [":main"],
+        ["HEAD:refs/heads/nous-box/new", ":refs/heads/nous-box/one"],
+    ):
+        world.git("push", "origin", *args, cwd=c, ok=False)
+    world.git("push", "--mirror", "origin", cwd=c, ok=False)
+    world.git("push", f"https://{HOST}/o/other", "HEAD:refs/heads/nous-box/one", cwd=c, ok=False)
+    assert world.branches() == made
+    assert set(made) - set(before) == {f"refs/heads/nous-box/{n}" for n in ("one", "same-commit", "a", "b")}
+    assert made["refs/heads/nous-box/one"] == one
+    assert "refs/heads/nous-box/one" not in world.branches("o/other")
+    pushed = [r["branches"] for r in world.log(1) if r["op"] == "push" and r["verdict"] == "ok"]
+    assert [["nous-box/one"], ["nous-box/same-commit"], ["nous-box/a", "nous-box/b"]] == [b for b in pushed if b]
+
+
+@linux_only
+def test_a_large_push_a_shallow_clone_and_sha256(world):
+    world.repos("o/listed")
+    world.repos("o/long", fmt="sha256").start()
+    world.list("o/listed", "o/long")
+    world.git("clone", "-q", "--depth=1", f"https://{HOST}/o/listed", "c")
+    (world.folder / "w" / "c" / "big").write_bytes(os.urandom(12_000_000))
+    world.git("add", "big", cwd="w/c")
+    world.git("commit", "-qm", "big", cwd="w/c")
+    world.git("push", "origin", "HEAD:refs/heads/nous-box/big", cwd="w/c")
+    assert any(h.get("Transfer-Encoding") == "chunked" for _, _, h in world.host.requests)
+    world.git("clone", "-q", f"https://{HOST}/o/long", "l")
+    (world.folder / "w" / "l" / "f").write_text("3")
+    world.git("commit", "-qam", "3", cwd="w/l")
+    world.git("push", "origin", "HEAD:refs/heads/nous-box/long", cwd="w/l")
+    assert len(world.branches("o/long")["refs/heads/nous-box/long"]) == 64
+    assert "refs/heads/nous-box/big" in world.branches()
+
+
+@linux_only
+def test_push_options_of_git(world):
+    world.repos("o/listed").start()
+    bare = str(world.folder / "srv" / "o/listed.git")
+    world.git("--git-dir", bare, "config", "receive.advertisePushOptions", "true", cwd=".")
+    world.git("clone", "-q", f"https://{HOST}/o/listed", "c")
+    world.git("push", "-o", "x=y", "origin", "HEAD:refs/heads/nous-box/o", cwd="w/c", ok=False)
+    assert world.log(1)[-1]["verdict"] == "push_capability"
+    world.git("push", "origin", "HEAD:refs/heads/nous-box/o", cwd="w/c")
+
+
+@linux_only
+def test_a_creation_of_a_branch_that_exists_is_refused_by_the_host(world):
+    """The relay forwards it: what it reads is a creation. The host compares the old id."""
+    world.repos("o/listed").start()
+    world.git("clone", "-q", f"https://{HOST}/o/listed", "c")
+    world.git("push", "origin", "HEAD:refs/heads/nous-box/one", cwd="w/c")
+    made = world.branches()
+    old = world.git("rev-parse", "HEAD~1", cwd="w/c").strip()
+    pack = b"PACK" + (2).to_bytes(4) + (0).to_bytes(4)
+    pack += __import__("hashlib").sha1(pack).digest()
+    for caps in ("\0 report-status", "\0 report-status atomic"):
+        raw = change(new=old, ref="refs/heads/nous-box/one", caps=caps) + b"0000" + pack
+        status, code, data = world.push(raw)
+        assert (status, code) == (200, "") and b"ng refs/heads/nous-box/one" in data
+    assert world.branches() == made
+    raw = change(new=old, ref="refs/heads/nous-box/two", caps="\0 report-status") + b"0000" + pack
+    assert b"ok refs/heads/nous-box/two" in world.push(raw)[2]
+
+
+TARGETS = {
+    ("GET", "/o/listed/pulls"): "not_git",
+    ("GET", "/o/listed.git/HEAD"): "not_git",
+    ("GET", "/o/listed.git/info/refs"): "not_git",
+    ("GET", "/o/listed.git/info/refs?service=git-upload-archive"): "not_git",
+    ("GET", "/o/listed.git/info/refs?service=git-upload-pack&x=y"): "not_git",
+    ("GET", "/o/listed.git/info/refs?x=y&service=git-upload-pack"): "not_git",
+    ("GET", "/o/listed.git/info/refs?service=git-upload-pack#x"): "not_git",
+    ("GET", "/o/listed.git/info/lfs/objects/batch"): "not_git",
+    ("POST", "/o/listed.git/info/lfs/objects/batch"): "not_git",
+    ("GET", "/o/listed.git/git-upload-pack"): "not_git",
+    ("POST", "/o/listed.git/info/refs?service=git-upload-pack"): "not_git",
+    ("POST", "/o/listed.git/git-upload-pack?x"): "not_git",
+    ("POST", "/o/listed.git/git-upload-pack?"): "not_git",
+    ("POST", "/o/listed.git/git-upload-archive"): "not_git",
+    ("GET", "/o/listed/../other/info/refs?service=git-upload-pack"): "not_git",
+    ("GET", "/o/../info/refs?service=git-upload-pack"): "not_git",
+    ("GET", "/o/./info/refs?service=git-upload-pack"): "not_git",
+    ("GET", "/o%2flisted/info/refs?service=git-upload-pack"): "not_git",
+    ("GET", "/o/%6cisted/info/refs?service=git-upload-pack"): "not_git",
+    ("GET", "/o/listed%2f..%2fother/info/refs?service=git-upload-pack"): "not_git",
+    ("GET", "//o/listed/info/refs?service=git-upload-pack"): "not_git",
+    ("GET", "/x/o/listed/info/refs?service=git-upload-pack"): "not_git",
+    ("GET", "/o/listed//info/refs?service=git-upload-pack"): "not_git",
+    ("GET", "/o/listed.git.git/info/refs?service=git-upload-pack"): "not_git",
+    ("GET", "/o/listed;x/info/refs?service=git-upload-pack"): "not_git",
+    ("GET", "/o/li@sted/info/refs?service=git-upload-pack"): "not_git",
+    ("POST", "/o/other.git/git-upload-pack"): "not_listed",
+    ("POST", "/o/other.git/git-receive-pack"): "not_listed",
+    ("GET", "/o/other/info/refs?service=git-receive-pack"): "not_listed",
+    ("GET", "/o/listed2/info/refs?service=git-receive-pack"): "not_listed",
+    ("GET", "/O/Listed/info/refs?service=git-receive-pack"): "not_listed",
+    ("GET", "/o/liste/info/refs?service=git-receive-pack"): "not_listed",
+    ("GET", "http://code.example/o/listed/info/refs?service=git-upload-pack"): "bad_request",
+    ("GET", "/o/listed/info/refs?service=git-upload-pack x"): "bad_request",
+    ("GET", "/" + "o" * 1001): "bad_request",
+    ("GET", "/o/é/info/refs?service=git-upload-pack"): "bad_request",
+    ("PUT", "/o/listed.git/git-receive-pack"): "bad_request",
+    ("HEAD", "/o/listed.git/info/refs?service=git-upload-pack"): "bad_request",
+    ("DELETE", "/o/listed.git"): "bad_request",
+    ("PATCH", "/o/listed"): "bad_request",
+    ("CONNECT", "code.example:443"): "bad_request",
+    ("OPTIONS", "*"): "bad_request",
+    ("get", "/o/listed.git/info/refs?service=git-upload-pack"): "bad_request",
+}  # fmt: skip
+
+
+@linux_only
+def test_three_paths_and_nothing_else(world):
+    world.start()
+    got = {}
+    for method, target in TARGETS:
+        status, got[method, target], _ = world.ask(method, target)
+        assert status in (400, 403)
+    assert got == TARGETS
+    assert world.host.connections == 0 and not (world.folder / "dialled").exists()
+    rows = world.log(len(TARGETS))
+    assert {(r["op"], r["repo"]) for r in rows if r["verdict"] in ("not_git", "bad_request")} == {("", "")}
+    assert {r["verdict"] for r in rows} == {"not_git", "bad_request", "not_listed"}
+
+
+@linux_only
+def test_a_request_that_is_not_plain_http_is_refused(world):
+    world.start()
+    target = "GET /o/listed/info/refs?service=git-upload-pack"
+    many = "".join(f"X-{i}: {'y' * 200}\r\n" for i in range(90))
+    lots = "".join(f"X{i}: y\r\n" for i in range(150))
+    for raw in (
+        f"{target} HTTP/1.0\r\n\r\n",
+        f"{target}\r\n\r\n",
+        f"{target} HTTP/1.1\nHost: x\n\n",
+        f"{target} HTTP/1.1\r\nX: a\nY: b\r\n\r\n",
+        f"{target} HTTP/1.1\r\nX: a\x00b\r\n\r\n",
+        f"{target} HTTP/1.1\r\nX: a\rb\r\n\r\n",
+        f"{target} HTTP/1.1\r\nX: a\r\n b\r\n\r\n",
+        f"{target} HTTP/1.1\r\n{many}\r\n",
+        f"{target} HTTP/1.1\r\n{lots}\r\n",
+        f"{target} HTTP/1.1\r\nContent-Length: 1\r\n\r\nx",
+        f"{target} HTTP/1.1\r\nContent-Length: 0\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+        "\r\n\r\n",
+        "\x16\x03\x01\x02\x00\x01\x00\x01\xfc\x03\x03\r\n\r\n",
+        "x" * 20000,
+    ):
+        out = world.raw(raw.encode("latin1"), close=True)
+        assert b"X-Relay: bad_request" in out, raw[:80]
+    assert world.host.connections == 0
+
+
+@linux_only
+def test_what_a_push_request_must_be(world):
+    world.start()
+    good = change() + b"0000PACK"
+    assert world.push(good, "Content-Encoding: gzip")[1] == "push_encoded"
+    assert world.push(good, "Content-Encoding: identity")[1] == "push_encoded"
+    assert world.push(good, "Content-Type: text/plain")[1] == "not_git"
+    assert world.ask("POST", "/o/listed.git/git-receive-pack", [], good)[1] == "not_git"
+    upload = "Content-Type: application/x-git-upload-pack-request"
+    assert world.ask("POST", "/o/listed.git/git-receive-pack", [upload], good)[1] == "not_git"
+    assert (
+        world.ask("POST", "/o/listed.git/git-upload-pack", [upload, "Content-Encoding: br"], b"x")[1] == "bad_request"
+    )
+    assert world.push(change(old=A) + b"0000PACK")[:2] == (403, "push_update")
+    status, code, data = world.push(b"0000")  # answered here
+    assert (status, code, data) == (200, "", b"")
+    assert world.host.connections == 0
+    log = world.log(8)
+    assert log[-2]["verdict"] == "push_update" and log[-2]["branches"] == []
+
+
+@linux_only
+def test_only_the_relays_own_headers_reach_the_host(world):
+    world.start()
+    world.host.say = lambda h: plain(h, 404, b"", {})
+    sent = [
+        "Authorization: Basic abc", "Cookie: a=b", "X-Forwarded-For: 192.0.2.1", "User-Agent: other",
+        "Accept: text/html", "Accept-Encoding: gzip", "Accept-Language: x", "Expect: 100-continue",
+        "Proxy-Authorization: Basic abc", "X-HTTP-Method-Override: DELETE", "Git-Protocol: version=2",
+    ]  # fmt: skip
+    world.ask("GET", "/o/listed/info/refs?service=git-upload-pack", sent)
+    headers = world.host.requests[-1][2]
+    assert headers == {
+        "Host": HOST,
+        "Authorization": "Basic " + BASIC,
+        "User-Agent": "git/2 (relay)",
+        "Accept": "*/*",
+        "Accept-Encoding": "identity",
+        "Connection": "close",
+        "Git-Protocol": "version=2",
+    }
+    for other in ("version=3", "version=2:x", "x\tversion=2"):
+        world.ask("GET", "/o/listed/info/refs?service=git-upload-pack", [f"Git-Protocol: {other}"])
+        assert "Git-Protocol" not in world.host.requests[-1][2]
+    kind = "Content-Type: application/x-git-upload-pack-request"
+    world.ask("POST", "/o/listed/git-upload-pack", [kind, "Content-Encoding: gzip", "Cookie: a"], b"xyz")
+    assert {k: v for k, v in world.host.requests[-1][2].items() if k not in headers} == {
+        "Content-Type": "application/x-git-upload-pack-request",
+        "Content-Encoding": "gzip",
+        "Content-Length": "3",
+    }
+    assert {tuple(line.split()) for line in (world.folder / "dialled").read_text().splitlines()} == {
+        ("203.0.113.7", "443")
+    }
+
+
+ADVERT = "application/x-git-upload-pack-advertisement"
+
+
+def echo(h) -> bytes:
+    return "".join(f"{k}: {v}\n" for k, v in h.headers.items()).encode()
+
+
+def echo_in_pieces(h):
+    """The headers back, one byte in each chunk."""
+    h.send_response(200)
+    h.send_header("Content-Type", ADVERT)
+    h.send_header("Transfer-Encoding", "chunked")
+    h.end_headers()
+    h.wfile.write(b"400\r\n" + b"x" * 0x400 + b"\r\n")
+    for b in echo(h):
+        h.wfile.write(b"1\r\n" + bytes([b]) + b"\r\n")
+    h.wfile.write(b"0\r\n\r\n")
+
+
+ECHOES = {
+    "good answer, headers in the body": (lambda h: plain(h, 200, echo(h), {"Content-Type": ADVERT}), None),
+    "good answer, only the encoded part": (
+        lambda h: plain(h, 200, h.headers["Authorization"][6:].encode(), {"Content-Type": ADVERT}),
+        None,
+    ),
+    "good answer, only the key": (lambda h: plain(h, 200, KEY.encode(), {"Content-Type": ADVERT}), None),
+    "good answer, late in a large body": (
+        lambda h: plain(h, 200, b"y" * 70000 + echo(h), {"Content-Type": ADVERT}),
+        None,
+    ),
+    "good answer, in pieces": (echo_in_pieces, None),
+    "another type": (lambda h: plain(h, 200, echo(h), {"Content-Type": "text/html"}), "host_answer"),
+    "no type": (lambda h: plain(h, 200, echo(h), {}), "host_answer"),
+    "compressed": (
+        lambda h: plain(h, 200, echo(h), {"Content-Type": ADVERT, "Content-Encoding": "gzip"}),
+        "host_answer",
+    ),
+    "error text": (lambda h: plain(h, 500, echo(h), {"Content-Type": ADVERT}), "host_answer"),
+    "partial": (lambda h: plain(h, 206, echo(h), {"Content-Type": ADVERT}), "host_answer"),
+    "not found": (lambda h: plain(h, 404, echo(h), {"Content-Type": "text/plain"}), "not_found"),
+    "asks for a login": (
+        lambda h: plain(h, 401, echo(h), {"WWW-Authenticate": "Basic realm=" + h.headers["Authorization"]}),
+        "host_refused",
+    ),
+    "forbidden": (lambda h: plain(h, 403, echo(h), {}), "host_refused"),
+    "redirect": (
+        lambda h: plain(h, 302, echo(h), {"Location": f"https://{HOST}/{h.headers['Authorization'][6:]}"}),
+        "moved",
+    ),
+    "in a header": (
+        lambda h: plain(h, 200, b"fine", {"Content-Type": ADVERT, "X-Echo": h.headers["Authorization"]}),
+        "",
+    ),
+    "in the reason": (
+        lambda h: h.wfile.write(
+            f"HTTP/1.1 500 {h.headers['Authorization']}\r\nContent-Length: 0\r\n\r\n".encode("ascii")
+        ),
+        "host_answer",
+    ),
+    "not http": (lambda h: h.wfile.write(h.headers["Authorization"].encode() + b"\r\n\r\n"), "host_answer"),
+    "nothing": (lambda h: None, "host_answer"),
+    "an answer without an end": (
+        lambda h: h.wfile.write(f"HTTP/1.1 200 OK\r\nContent-Type: {ADVERT}\r\n\r\n".encode() + echo(h)),
+        "host_answer",
+    ),
+}
+
+
+@linux_only
+@pytest.mark.parametrize("name", ECHOES)
+def test_a_host_that_echoes_the_request_back(world, name):
+    world.start()
+    world.host.say, code = ECHOES[name]
+    out = world.raw(b"GET /o/listed/info/refs?service=git-upload-pack HTTP/1.1\r\nHost: x\r\n\r\n")
+    assert world.host.requests and world.host.requests[0][2]["Authorization"] == "Basic " + BASIC
+    assert not any(s in out for s in SECRETS) and b"Authorization" not in out
+    row = world.log(1)[0]
+    if code is None:
+        assert row["verdict"] == "ended:key" and not out.endswith(b"0\r\n\r\n")
+    elif code:
+        assert row["verdict"] == code and f"X-Relay: {code}".encode() in out
+    else:
+        assert row["verdict"] == "ok" and b"4\r\nfine\r\n0\r\n\r\n" in out
+    assert not any(s in world.written() for s in SECRETS)
+
+
+@linux_only
+def test_a_redirect_of_the_host_is_not_followed(world):
+    world.start()
+    elsewhere = StandIn(world.folder / "srv", str(world.certs / "good"))
+    for status in (301, 302, 303, 307, 308):
+        target = f"https://localhost:{elsewhere.port}/o/listed.git/info/refs?service=git-upload-pack"
+        world.host.say = lambda h, status=status, target=target: plain(h, status, b"", {"Location": target})
+        out = world.raw(b"GET /o/listed/info/refs?service=git-upload-pack HTTP/1.1\r\n\r\n")
+        assert b"X-Relay: moved" in out and b"Location" not in out
+    assert elsewhere.connections == 0
+    assert (world.folder / "dialled").read_text().splitlines() == ["203.0.113.7 443"] * 5
+    elsewhere.server.shutdown()
+    elsewhere.server.server_close()
+
+
+@linux_only
+@pytest.mark.parametrize("cert", ["wrong", "unknown", None])
+def test_a_host_without_the_right_certificate_gets_no_request(world, cert):
+    world.repos("o/listed").start(cert=cert)
+    assert world.refs()[:2] == (502, "tls")
+    assert world.push(change() + b"0000PACK")[:2] == (502, "tls")
+    assert world.host.connections == 2 and world.host.requests == []
+
+
+@linux_only
+@pytest.mark.parametrize(
+    ("answers", "code"),
+    [
+        (["198.51.100.9"], "private"),
+        (["203.0.113.7", "198.51.100.9"], "private"),
+        (["198.51.100.9", "203.0.113.7"], "private"),
+        ([], "no_name"),
+    ],
+)
+def test_an_address_that_is_not_public_is_not_connected_to(world, answers, code):
+    world.start(answers=answers)
+    assert world.refs()[:2] == (502, code)
+    assert world.host.connections == 0
+
+
+@linux_only
+def test_a_host_that_is_not_there(world):
+    world.start()
+    world.host.server.shutdown()
+    world.host.server.server_close()
+    assert world.refs()[:2] == (502, "connect")
+
+
+@linux_only
+def test_the_status_of_an_earlier_run_is_replaced_before_the_first_check_ends(world):
+    (world.folder / "status.json").write_text(json.dumps({"opened": True, "ok": True}))
+    world.check("wait")
+    world.start(wait=False)
+    status = world.status()
+    assert (status["opened"], status["ok"], status["why"], status["checked"]) == (False, False, "starting", None)
+    assert world.refs("o/other")[0] == 302
+    assert world.refs()[:2] == (403, "starting")
+
+
+@linux_only
+def test_nothing_is_forwarded_until_the_first_check_passed(world):
+    world.repos("o/listed")
+    world.check("connected")
+    world.start(wait=False)
+    asked = {
+        "read": lambda: world.refs(),
+        "unlisted": lambda: world.ask("GET", "/o/other/info/refs?service=git-receive-pack"),
+        "push": lambda: world.push(change() + b"0000PACK"),
+        "nothing": lambda: world.ask("GET", "/o/listed/pulls"),
+    }
+    for ask in asked.values():
+        assert ask()[:2] == (403, "starting")
+    assert world.refs("o/other")[0] == 302
+    assert world.ask("PUT", "/")[:2] == (400, "bad_request")
+    status = world.status()
+    assert (status["opened"], status["ok"], status["why"]) == (False, False, "starting")
+    world.until(lambda: world.status()["checks"] == {"outward_gateway": "connected"})
+    assert world.host.connections == 0
+    world.check("timeout")
+    world.until(lambda: world.status()["opened"])
+    assert world.refs()[0] == 200 and world.refs("o/other")[0] == 302
+    connections = world.host.connections
+    world.check("refused")
+    world.until(lambda: not world.status()["ok"])
+    for ask in asked.values():
+        assert ask()[:2] == (403, "checks")
+    assert world.refs("o/other")[0] == 302
+    assert world.status()["why"] == "checks" and world.host.connections == connections
+    world.check("timeout")
+    world.until(lambda: world.status()["ok"])
+    assert world.refs()[0] == 200
+
+
+@linux_only
+@pytest.mark.parametrize(
+    "env", [{"RELAY_KEY": ""}, {"RELAY_HOST": ""}, {"RELAY_CANARY": ""}, {"RELAY_KEY": KEY + " x"}]
+)
+def test_without_a_host_value_nothing_is_forwarded(world, env):
+    world.repos("o/listed").start(wait=False, env=env)
+    assert world.refs()[:2] == (403, "not_configured")
+    assert world.push(change() + b"0000PACK")[:2] == (403, "not_configured")
+    redirected = (403, "not_configured") if "RELAY_HOST" in env else (302, "")
+    assert world.refs("o/other")[:2] == redirected
+    assert world.status()["why"] == "not_configured" and world.status()["checks"] == {}
+    assert world.host.connections == 0
+
+
+@linux_only
+def test_the_list_is_read_again_for_every_request(world):
+    world.repos("o/listed", "o/second").start()
+    path = world.folder / "list.json"
+    assert world.refs("o/second")[0] == 302
+    world.list("o/second")
+    assert world.refs("o/second")[0] == 200 and world.refs("o/listed")[0] == 302
+    connections = world.host.connections
+    for spoil in (
+        path.unlink,
+        lambda: path.write_text("{"),
+        lambda: path.write_text(json.dumps(listing(written=ago(630)))),
+    ):
+        spoil()
+        for repo in ("o/listed", "o/second", "o/other"):
+            assert world.refs(repo)[:2] == (403, "list")
+        assert world.push(change() + b"0000PACK")[:2] == (403, "list")
+    assert world.host.connections == connections
+    world.list("o/listed")
+    assert world.refs()[0] == 200
+
+
+@linux_only
+def test_a_transfer_ends_when_its_repository_leaves_the_list_or_the_relay_closes(world):
+    world.start(numbers={"CHECK_EVERY_S": 0.1})
+
+    def slow(h):
+        h.send_response(200)
+        h.send_header("Content-Type", ADVERT)
+        h.send_header("Content-Length", "100000000")
+        h.end_headers()
+        for _ in range(300):
+            h.wfile.write(b"x" * 1000)
+            time.sleep(0.05)
+
+    world.host.say = slow
+    for n, (act, undo, verdict) in enumerate(
+        (
+            (lambda: world.list("o/second"), world.list, "ended:not_listed"),
+            ((world.folder / "list.json").unlink, world.list, "ended:list"),
+            (lambda: world.check("refused"), lambda: world.check("timeout"), "ended:checks"),
+        ),
+        1,
+    ):
+        world.until(lambda: world.status()["ok"] and world.refs("o/unlisted")[0] == 302)
+        with socket.create_connection(("127.0.0.1", world.port), 10) as s:
+            s.sendall(b"GET /o/listed/info/refs?service=git-upload-pack HTTP/1.1\r\n\r\n")
+            assert s.recv(1000).startswith(b"HTTP/1.1 200")
+            act()
+            while s.recv(65536):
+                pass
+        world.until(lambda: [r["verdict"] for r in world.log(1) if r["op"] == "refs"].count(verdict) == 1, 5)
+        undo()
+
+
+@linux_only
+def test_a_transfer_that_ended_while_it_was_connecting_sends_nothing(world):
+    world.start()
+    (world.folder / "hold").touch()
+    with socket.create_connection(("127.0.0.1", world.port), 10) as s:
+        s.sendall(b"GET /o/listed/info/refs?service=git-upload-pack HTTP/1.1\r\n\r\n")
+        world.until((world.folder / "dialled").exists)
+        world.list("o/second")
+        assert s.recv(1000) == b""  # the relay has ended it
+    (world.folder / "hold").unlink()
+    assert world.log(1)[0]["verdict"] == "ended:not_listed"
+    assert world.host.connections == 1 and world.host.requests == []
+
+
+@linux_only
+def test_the_unlisted_is_read_while_the_relay_is_closed(world):
+    world.repos("o/listed", "o/other")
+    world.check("refused")
+    world.start(wait=False)
+    world.git("clone", "-q", f"https://{HOST}/o/other", "c")
+    assert world.git("clone", "-q", f"https://{HOST}/o/listed", "d", ok=False).count("relay: starting") == 1
+    assert not (world.folder / "dialled").exists()
+
+
+@linux_only
+def test_the_head_of_an_answer_is_bounded(world):
+    world.start()
+
+    def say(h, lines, size):
+        head = f"HTTP/1.1 200 OK\r\nContent-Type: {ADVERT}\r\nContent-Length: 4\r\n"
+        h.wfile.write(head.encode() + b"".join(b"X-%d: " % i + b"y" * size + b"\r\n" for i in range(lines)))
+        h.wfile.write(b"\r\nfine")
+
+    world.host.say = lambda h: say(h, 30, 1000)
+    assert world.refs()[0] == 200
+    before = peak(world.process.pid)
+    for lines, size in ((40, 1000), (90, 60000), (1, 33000)):
+        world.host.say = lambda h, lines=lines, size=size: say(h, lines, size)
+        assert world.refs()[:2] == (502, "host_answer")
+    assert peak(world.process.pid) - before < 2 << 20
+
+
+@linux_only
+def test_the_time_for_the_list_of_changes_ends_with_it(world):
+    world.start(numbers={"PUSH_LIST_S": 1})
+    world.host.say = lambda h: (world.host.body(h), plain(h, 404, b"", {}))
+    raw = change() + b"0000PACK"
+    head = (
+        "POST /o/listed.git/git-receive-pack HTTP/1.1\r\n"
+        f"Content-Type: application/x-git-receive-pack-request\r\nContent-Length: {len(raw) + 4}\r\n\r\n"
+    ).encode()
+    with socket.create_connection(("127.0.0.1", world.port), 20) as s:
+        s.sendall(head + raw)
+        time.sleep(3)
+        s.sendall(b"rest")
+        assert b"X-Relay: not_found" in s.recv(1000)
+
+
+@linux_only
+def test_a_list_of_changes_that_ends_after_the_relay_closed_is_not_forwarded(world):
+    world.start()
+    raw = change() + b"0000PACK"
+    head = (
+        "POST /o/listed.git/git-receive-pack HTTP/1.1\r\n"
+        f"Content-Type: application/x-git-receive-pack-request\r\nContent-Length: {len(raw)}\r\n\r\n"
+    ).encode()
+    for act, code in (
+        (lambda: world.list("o/second"), b"not_listed"),
+        ((world.folder / "list.json").unlink, b"list"),
+    ):
+        world.list()
+        with socket.create_connection(("127.0.0.1", world.port), 10) as s:
+            s.sendall(head + raw[:20])
+            time.sleep(0.3)
+            act()
+            s.sendall(raw[20:])
+            assert b"X-Relay: " + code in s.recv(1000)
+    assert world.host.connections == 0
+
+
+@linux_only
+def test_an_answer_that_is_cut_does_not_look_whole(world):
+    world.start()
+
+    def cut_length(h):
+        h.send_response(200)
+        h.send_header("Content-Type", ADVERT)
+        h.send_header("Content-Length", "1000")
+        h.end_headers()
+        h.wfile.write(b"x" * 500)
+
+    def cut_chunk(h):
+        h.send_response(200)
+        h.send_header("Content-Type", ADVERT)
+        h.send_header("Transfer-Encoding", "chunked")
+        h.end_headers()
+        h.wfile.write(b"200\r\n" + b"x" * 0x200 + b"\r\n")
+
+    for n, say in enumerate((cut_length, cut_chunk), 1):
+        world.host.say = say
+        out = world.raw(b"GET /o/listed/info/refs?service=git-upload-pack HTTP/1.1\r\n\r\n")
+        assert out.startswith(b"HTTP/1.1 200") and not out.endswith(b"0\r\n\r\n")
+        assert world.log(n)[-1]["verdict"] == "ended:cut"
+
+
+@linux_only
+def test_a_host_that_answers_before_it_has_read_the_push(world):
+    world.start()
+
+    def early(h):
+        plain(h, 403, b"no", {})
+        h.connection.shutdown(socket.SHUT_RDWR)
+
+    world.host.say = early
+    raw = change() + b"0000PACK" + b"p" * 30_000_000
+    assert world.push(raw)[0] in (403, 502)
+    assert world.host.requests[0][2]["Content-Length"] == str(len(raw))
+
+
+@linux_only
+def test_a_body_over_the_limit(world):
+    world.start()
+    head = b"POST /o/listed.git/git-receive-pack HTTP/1.1\r\nContent-Type: application/x-git-receive-pack-request\r\n"
+    out = world.raw(head + f"Content-Length: {200 * 2**20 + 1}\r\n\r\n".encode() + change() + b"0000PACK")
+    assert b"X-Relay: too_large" in out and world.host.connections == 0
+    seen = []
+
+    def say(h):
+        try:
+            seen.append(len(world.host.body(h)))
+        except (OSError, ValueError):
+            seen.append(None)
+
+    world.host.say = say
+    first = change() + b"0000PACK"
+    piece = b"100000\r\n" + b"p" * 0x100000 + b"\r\n"
+    with socket.create_connection(("127.0.0.1", world.port), 60) as s:
+        s.sendall(head + b"Transfer-Encoding: chunked\r\n\r\n" + b"%x\r\n%b\r\n" % (len(first), first))
+        out = b""
+        try:
+            for _ in range(201):
+                s.sendall(piece)
+            out = s.recv(1000)
+        except ConnectionError:
+            pass
+    assert b"X-Relay: too_large" in out
+    assert world.log(2)[-1]["verdict"] == "too_large"
+    world.until(lambda: seen == [None])  # the host never saw the end of it
+
+
+def peak(pid: int) -> int:
+    return int(re.search(r"VmHWM:\s+(\d+) kB", Path(f"/proc/{pid}/status").read_text())[1]) * 1024
+
+
+@linux_only
+def test_the_memory_does_not_grow_with_a_body(world):
+    """Eight pushes of 50 MB and eight answers of 50 MB at once, the readers slow: under 1 MB per connection."""
+    world.start()
+    block = os.urandom(1 << 20)
+    size = 50
+    sums = []
+
+    def say(h):
+        if h.command == "POST":
+            left = int(h.headers["Content-Length"])
+            got = 0
+            time.sleep(0.5)
+            while got < left:
+                data = h.rfile.read(min(1 << 20, left - got))
+                if not data:
+                    break
+                got += len(data)
+            sums.append(got)
+            return plain(h, 200, b"0000", {"Content-Type": "application/x-git-receive-pack-result"})
+        h.send_response(200)
+        h.send_header("Content-Type", ADVERT)
+        h.send_header("Content-Length", str(size << 20))
+        h.end_headers()
+        for _ in range(size):
+            h.wfile.write(block)
+
+    world.host.say = say
+    assert world.refs("o/unlisted")[0] == 302
+    before = peak(world.process.pid)
+    got = []
+
+    def read():
+        with socket.create_connection(("127.0.0.1", world.port), 100) as s:
+            s.sendall(b"GET /o/listed/info/refs?service=git-upload-pack HTTP/1.1\r\n\r\n")
+            time.sleep(0.5)
+            n, tail = 0, b""
+            while data := s.recv(1 << 20):
+                n, tail = n + len(data), (tail + data)[-5:]
+            got.append((n > size << 20, tail))
+
+    def push():
+        first = change() + b"0000PACK"
+        head = (
+            "POST /o/listed.git/git-receive-pack HTTP/1.1\r\n"
+            "Content-Type: application/x-git-receive-pack-request\r\n"
+            f"Content-Length: {len(first) + (size << 20)}\r\n\r\n"
+        ).encode()
+        with socket.create_connection(("127.0.0.1", world.port), 100) as s:
+            s.sendall(head + first)
+            for _ in range(size):
+                s.sendall(block)
+            assert s.recv(1000).startswith(b"HTTP/1.1 200")
+
+    threads = [threading.Thread(target=f) for f in [read, push] * 8]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(100)
+    assert got == [(True, b"0\r\n\r\n")] * 8
+    assert sums == [len(change() + b"0000PACK") + (size << 20)] * 8
+    grown = peak(world.process.pid) - before
+    print(f"memory: {before >> 10} KB before, grew by {grown >> 10} KB")
+    assert grown < 16 << 20
+
+
+@linux_only
+def test_connections_over_the_limit_are_answered_busy(world):
+    world.start(numbers={"CONNECTIONS": 3})
+    held = [socket.create_connection(("127.0.0.1", world.port), 10) for _ in range(3)]
+    world.until(lambda: b"X-Relay: busy" in world.raw(b"", close=True))
+    for s in held:
+        s.close()
+    world.until(lambda: world.refs("o/unlisted")[0] == 302)
+    assert "busy" in {r["verdict"] for r in world.log(1)}
+
+
+@linux_only
+@pytest.mark.parametrize(
+    ("numbers", "start", "verdict"),
+    [
+        ({"HEAD_S": 1}, b"GET /o/listed", "ended:time"),
+        (
+            {"TOTAL_S": 1},
+            b"POST /o/listed.git/git-receive-pack HTTP/1.1\r\nContent-Length: 9\r\n"
+            b"Content-Type: application/x-git-receive-pack-request\r\n\r\n00",
+            "ended:time",
+        ),
+        (
+            {"PUSH_LIST_S": 1},
+            b"POST /o/listed.git/git-receive-pack HTTP/1.1\r\nContent-Length: 9\r\n"
+            b"Content-Type: application/x-git-receive-pack-request\r\n\r\n00",
+            "ended:time",
+        ),
+        (
+            {"IDLE_S": 1},
+            b"POST /o/listed.git/git-receive-pack HTTP/1.1\r\nContent-Length: 9\r\n"
+            b"Content-Type: application/x-git-receive-pack-request\r\n\r\n00",
+            "bad_request",
+        ),
+    ],
+)
+def test_a_slow_client_is_ended(world, numbers, start, verdict):
+    world.start(numbers=numbers)
+    began = time.monotonic()
+    with socket.create_connection(("127.0.0.1", world.port), 20) as s:
+        s.sendall(start)
+        while s.recv(1000):
+            pass
+    assert time.monotonic() - began < 8
+    assert world.log(1)[0]["verdict"] == verdict
+
+
+@linux_only
+def test_a_client_that_drips_is_ended_too(world):
+    world.start(numbers={"HEAD_S": 1})
+    with socket.create_connection(("127.0.0.1", world.port), 20) as s:
+        began = time.monotonic()
+        try:
+            for b in b"GET /" + b"o" * 500:
+                s.sendall(bytes([b]))
+                time.sleep(0.05)
+        except OSError:
+            pass
+    assert time.monotonic() - began < 8
+    assert world.log(1)[0]["verdict"] == "ended:time"
+
+
+@linux_only
+@pytest.mark.parametrize(("numbers", "verdict"), [({"IDLE_S": 1}, "host_answer"), ({"TOTAL_S": 1}, "ended:time")])
+def test_a_host_that_does_not_answer_is_ended(world, numbers, verdict):
+    world.start(numbers=numbers)
+    world.host.say = lambda h: time.sleep(10)
+    began = time.monotonic()
+    world.refs()
+    assert time.monotonic() - began < 8
+    assert world.log(1)[0]["verdict"] == verdict
+
+
+@linux_only
+def test_the_status_file(world):
+    world.repos("o/listed").start()
+    status = world.status()
+    assert set(status) == {
+        "v", "written", "started", "checked", "ok", "opened", "why", "list", "repositories", "checks", "connections",
+    }  # fmt: skip
+    assert (status["v"], status["ok"], status["opened"], status["why"]) == (1, True, True, None)
+    assert (status["list"], status["repositories"], status["checks"]) == ("ok", 1, {"outward_gateway": "timeout"})
+    assert datetime.fromisoformat(status["checked"]).tzinfo is not None
+    assert not (world.folder / "status.json.tmp").exists() or world.status()
+
+
+@linux_only
+def test_a_part_that_fails_ends_the_program():
+    code = (
+        "import sys; sys.path.insert(0, 'tests')\n"
+        "from box_relay_runner import load\n"
+        "relay = load()\n"
+        "def broken(): raise ValueError('text that stays inside')\n"
+        "relay.or_exit(broken)\n"
+    )
+    done = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, timeout=30)
+    assert done.returncode == 1 and done.stderr == "broken: ValueError\n"
