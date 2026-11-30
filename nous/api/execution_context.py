@@ -145,6 +145,9 @@ class ExecutionContext:
     # The stamp of a team task's run on its subtask's row (team_task.task_of), team_task.UNREADABLE for one that cannot
     # be read. None: any other turn.
     team_task: team_task.TeamTask | None = None
+    # A decision turn of a goal session that was started with a team: its tools and calls are held to
+    # tool_policy.coordinator_allows. Set by the continuation runner from the session's row.
+    coordinator: bool = False
 
     def __post_init__(self) -> None:
         if self.kind not in CONTEXT_KINDS:
@@ -163,6 +166,8 @@ class ExecutionContext:
             or self.team_task.root_id != self.root_intention_id
         ):
             raise ValueError("a team task's context is an internal_only subtask of its task's root")
+        if self.coordinator and self.kind != "continuation":
+            raise ValueError("only a continuation context is a coordinator's")
 
     @property
     def is_background(self) -> bool:

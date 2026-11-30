@@ -40,10 +40,13 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class GoalTurn:
-    """What a decision turn of a goal session's root is given: the goal block for its prompt, and its extra tools."""
+    """What a decision turn of a goal session's root is given: the goal block for its prompt, and its extra tools; and
+    whether it is a team's, whose decision turns are held to the coordinator's rules (``ExecutionContext.coordinator``).
+    """
 
     block: str
     tools: dict[str, tuple[dict[str, Any], Executor]]
+    team: bool = False  # the session was started with a team (its row says so, open or closed)
 
 
 def _session_of_root(agent_id: str, root_id: UUID) -> Any:
@@ -150,7 +153,7 @@ class GoalChain:
 
         block = await self._goal_block(goal.id, render)
         tools_of_turn = make_goal_tools(self._db, self._settings, self._store, ref, tool_grants=self._tool_grants)
-        return GoalTurn(block=block, tools=tools_of_turn)
+        return GoalTurn(block=block, tools=tools_of_turn, team=row.team)
 
     async def _goal_block(self, goal_id: UUID, render: Callable[[str | None], charter.Rendered]) -> str:
         """This turn's goal block, from ``render`` with the first of ``default_prompt.rungs`` (the loaded text, the

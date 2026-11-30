@@ -17,6 +17,7 @@ def teams_on(settings) -> None:
 async def team_world(runner_env, *steps, **settings) -> SimpleNamespace:
     """``goals_support.world`` with teams on."""
     w = await world(runner_env, *steps, **{"subtask_hardening_enabled": True, **settings})
+    w.env.settings.model = "claude-main"  # not the background model
     teams_on(w.env.settings)
     return w
 

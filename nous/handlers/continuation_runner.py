@@ -21,7 +21,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import or_, select
+from sqlalchemy import Text, cast, exists, or_, select
 
 from nous import cancel_provenance
 from nous.a2ui.intention_keys import ACTIVE_KEY, INTENTION_DEDUP_PREFIX, KIND_PROPOSAL, KIND_QUESTION, parse_key
@@ -31,7 +31,7 @@ from nous.api.tool_classes import tool_class
 from nous.autonomy import tool_guard
 from nous.brain import continuation, intention_calibration
 from nous.brain.continuation import INTENT_SESSION_PREFIX, Resolution
-from nous.brain.intentions import AUTHORITY_INTERNAL, ORIGIN_GOAL, SOURCE_DAG
+from nous.brain.intentions import AUTHORITY_INTERNAL, ORIGIN_GOAL, SOURCE_DAG, SOURCE_SUBTASK
 from nous.cancellation import cancel_requested
 from nous.cognitive.claim_verifier import ClaimVerifier, ClaimViolation, Evidence, runner_path, unverified_note
 from nous.cognitive.execution_ledger import RUNNER_STATUSES, bash_exit_code, bash_masked_failure
@@ -41,6 +41,7 @@ from nous.heart.result_inbox import format_inbox_messages, neutralize_delimiters
 from nous.storage.models import (
     ExecutionDAG,
     ExecutionLedgerEntry,
+    GoalSession,
     Intention,
     IntentionArrival,
     IntentionProposal,
@@ -685,11 +686,15 @@ class ContinuationRunner:
         """F114: the goal turn of ``root_id`` from the bound lookup. A raise costs an ordinary root nothing: the root's
         row, read for this turn's ground truth already, says it is not a goal session's (only a goal session's root
         has origin ``goal``), so it is logged by its class and the turn gets no goal. A root of origin ``goal``, or
-        one whose row was not read, re-raises: a goal turn must not run without its block and tools."""
+        one whose row was not read, re-raises: a goal turn must not run without its block and tools. So does a root of
+        origin ``goal`` the lookup finds no session for."""
+        root = observed.root
         try:
-            return await self._goal_turns(root_id)
+            found = await self._goal_turns(root_id)
+            if found is None and root is not None and root.origin_kind == ORIGIN_GOAL:
+                raise LookupError(f"root {root_id} has origin goal and no goal session")
+            return found
         except Exception as exc:
-            root = observed.root
             if root is None or root.origin_kind == ORIGIN_GOAL:
                 raise
             logger.warning(
@@ -699,6 +704,30 @@ class ContinuationRunner:
                 root.origin_kind,
             )
             return None
+
+    async def _refuse_team_root(self, session: Any, root_id: UUID, observed: ObservedState) -> None:
+        """With no goal lookup bound (goals off at the server), a root of a goal session that was started with a team
+        does not run: its turn would not be held to the coordinator's rules. Read only for a root that may be one."""
+        root = observed.root
+        if root is not None and root.origin_kind != ORIGIN_GOAL:
+            return
+        if await self._is_team_root(session, root_id):
+            raise RuntimeError(f"root {root_id} is a team's and goals are off: its turn does not run")
+
+    async def _is_team_root(self, session: Any, root_id: UUID) -> bool:
+        """Whether ``root_id`` is the root of a goal session that was started with a team: its source is that session's
+        first task (the key the start writes before the task exists)."""
+        query = select(
+            exists().where(
+                Intention.agent_id == self._agent_id,
+                Intention.id == root_id,
+                Intention.source_kind == SOURCE_SUBTASK,
+                GoalSession.agent_id == self._agent_id,
+                Intention.source_id == cast(GoalSession.first_subtask_id, Text),
+                GoalSession.team.is_(True),
+            )
+        )
+        return bool((await session.execute(query)).scalar_one())
 
     def set_surface_service(self, service: Any) -> None:
         """Bind the A2UI surface service (main.py, once it exists; the runner is built before it, like the DAG
@@ -1350,6 +1379,8 @@ class ContinuationRunner:
         async with self._db.session() as session:
             earlier, spawned, root_intent, root_decision = await self._lineage_context(session, claim)
             observed = await self._observed_state(session, claim, spawned)
+            if self._goal_turns is None:
+                await self._refuse_team_root(session, claim.root_id, observed)
             if mode is not None:
                 try:
                     lineage = await self._lineage_calls(session, claim.root_id)
@@ -1382,6 +1413,7 @@ class ContinuationRunner:
             spawn_blocked=limits.spawn_blocked,
             # R4: the children this turn spawns inherit the root's Plan decision (the turn makes none of its own).
             decision_id=str(root_decision) if root_decision is not None else None,
+            coordinator=goal_turn is not None and goal_turn.team,
         )
         extra_tools: dict[str, tuple[dict, Any]] = {
             "resolve_intention": (
@@ -1521,7 +1553,8 @@ class ContinuationRunner:
                 is_subtask=False,
                 is_background=True,
                 max_tool_calls=settings.subtask_tool_call_limit,
-                model_override=settings.background_model,
+                # A team's decisions run on the main model.
+                model_override=settings.model if context.coordinator else settings.background_model,
                 extra_tools=extra_tools,
                 force_tool_on_penultimate=None,  # 5.5-generation models reject a forced tool_choice (spec 4.4)
                 context=context,
