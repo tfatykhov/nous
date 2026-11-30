@@ -149,7 +149,7 @@
     </div>
     <a class="link" href={routeHref('goals', ['g', goal.ref])}>{GOAL_OF_TEAM_LABEL}</a>
   </div>
-  <p class="say"><b>{sentence.lead}.</b>{#if sentence.rest}{' '}{sentence.rest}{sentence.waiting ? ', ' : '.'}{/if}{#if sentence.waiting}{#if !sentence.rest}{' '}{/if}<span class="waits">{sentence.waiting}.</span>{/if}</p>
+  <p class="say"><b class:waits={sentence.lead.startsWith('Waiting for you')}>{sentence.lead}.</b>{#if sentence.rest}{' '}{sentence.rest}{sentence.waiting ? ', ' : '.'}{/if}{#if sentence.waiting}{#if !sentence.rest}{' '}{/if}<span class="waits">{sentence.waiting}.</span>{/if}</p>
 
   {#if answer.sessions.length > 1 || session?.ended_at}
     <div class="which">

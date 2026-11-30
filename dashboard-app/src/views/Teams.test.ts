@@ -548,6 +548,7 @@ describe('the phone layout', () => {
     expect(styleBlocks(css('teams/TeamTasks.svelte'))).toMatch(/@container \(max-width: 46rem\) \{\s*table, tbody, tr, td \{ display: block; \}/);
     expect(parseBlocks(styleBlocks(css('teams/TeamTasks.svelte'))).get('.tasks')).toEqual({ 'container-type': 'inline-size' });
     expect(parseBlocks(styleBlocks(css('teams/TeamTasks.svelte'))).get('.task td:first-child')).toMatchObject({ 'min-width': '11rem' });
+    expect(styleBlocks(css('teams/TeamTasks.svelte'))).not.toContain('break-word'); // a long word breaks, at any width
     expect(styleBlocks(css('teams/TeamPane.svelte'))).toMatch(/@media \(max-width: 640px\) \{\s*\.facts \{ grid-template-columns: repeat\(2/);
     expect(parseBlocks(styleBlocks(css('teams/TeamTimeline.svelte'))).get('.scroll')).toMatchObject({ 'overflow-x': 'auto' });
   });

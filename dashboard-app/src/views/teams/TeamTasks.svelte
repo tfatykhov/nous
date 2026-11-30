@@ -69,9 +69,9 @@
   td:last-child, th:last-child { padding-right: 0.25rem; }
   .task:hover td { background: var(--wash); }
   .num { text-align: right; white-space: nowrap; }
-  /* A name or a model wraps between its words; the title keeps room for its own. */
+  /* The title, a name and a model keep room for a word or two; a longer word breaks. */
   .task td:first-child { min-width: 11rem; }
-  .task td:is(:nth-child(2), :nth-child(3)) { overflow-wrap: break-word; min-width: 5.5rem; }
+  .task td:is(:nth-child(2), :nth-child(3)) { min-width: 5.5rem; }
   .open { border: 0; background: none; padding: 0; font: inherit; font-weight: 500; color: var(--text); text-align: left; cursor: pointer;
     border-radius: var(--radius-sm); overflow-wrap: anywhere; }
   .open:hover { text-decoration: underline; }
@@ -86,8 +86,8 @@
     table, tbody, tr, td { display: block; }
     thead { display: none; }
     .task { border: 1px solid var(--border); border-radius: var(--card-radius-sm); padding: 0.375rem 0.75rem; margin-top: 0.5rem; }
-    .task td { display: flex; justify-content: space-between; gap: 0.75rem; border: 0; padding: 0.125rem 0; text-align: right; white-space: normal;
-      min-width: 0; overflow-wrap: anywhere; }
+    .task td { display: flex; justify-content: space-between; gap: 0.75rem; border: 0; padding: 0.125rem 0; text-align: right; white-space: normal; }
+    .task td:is(:nth-child(1), :nth-child(2), :nth-child(3)) { min-width: 0; }
     .task td:first-child { text-align: left; }
     .task td[data-label]::before { content: attr(data-label); color: var(--muted); font-size: 0.75rem; flex: none; text-align: left; }
     .task:hover td { background: none; }

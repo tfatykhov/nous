@@ -165,9 +165,13 @@ describe('Goals: a goal with a team', () => {
     expect((await openForm()).querySelector('.reason')).toBeNull();
   });
 
-  it('an approval whose answer was lost does not say that nothing was started, and takes the focus', async () => {
+  it.each([
+    ['whose answer was lost', [0, null]],
+    ["that met a gateway's timeout", [504, { error: 'Gateway' }]],
+    ['that met an error of the server', [500, { error: 'the request could not be processed' }]],
+  ] as [string, Answer][])('an approval %s does not say that nothing was started, and takes the focus', async (_name, got) => {
     options = withTeams();
-    approve = [0, null];
+    approve = got;
     go('#/goals/new?team=1');
     const form = await openForm();
     await fillTexts(form);

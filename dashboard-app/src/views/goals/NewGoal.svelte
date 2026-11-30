@@ -159,7 +159,8 @@
       onCreated(ref, true);
     } catch (err) {
       madeDraft = ref;
-      const answered = (err as ApiAnswerError | null)?.status !== undefined;
+      const status = (err as ApiAnswerError | null)?.status ?? 0;
+      const answered = status >= 400 && status < 500; // any other answer does not say that nothing was started
       refused = answered ? teamDraftText(ref, refusalText(err)) : teamUnknownText(ref);
       await tick();
       document.getElementById('goal-new-refused')?.focus();

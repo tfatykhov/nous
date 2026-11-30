@@ -191,7 +191,14 @@ async def test_a_question_and_the_owners_answer(runner_env):  # noqa: F811
 )
 async def test_what_came_of_a_request(runner_env, state, said):  # noqa: F811
     w = await world(runner_env)
-    values = {"state": state, "decided_at": AT, "executed_at": AT + timedelta(minutes=1), "error": "no such address"}
+    by = "system" if state in ("expired", "cancelled") else "owner"  # as their writers leave an unanswered one
+    values = {
+        "state": state,
+        "decided_by": by,
+        "decided_at": AT,
+        "executed_at": AT + timedelta(minutes=1),
+        "error": "no such address",
+    }
     proposal_id = await asked(w, answer=values)
     await copy(w)
     got = await lines(w, "answer")

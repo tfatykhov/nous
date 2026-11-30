@@ -109,7 +109,8 @@ describe('words', () => {
     expect(statusSentence(endedAnswer({ session: earlier, open_session: 4 }), goal).lead).toBe('Session 3, ended Nov 30');
     expect(statusSentence(endedAnswer({ session: earlier }), { ...goal, open_session: null }).lead).toBe('Session 3, ended Nov 30');
     const asks = teamAnswer({ coordinator: { ...teamAnswer().coordinator!, phase: 'owner' } });
-    expect(statusSentence(asks, { ...goal, awaiting_count: 1 }).lead).toBe('Waiting for you');
+    expect(statusSentence(asks, { ...goal, awaiting_count: 1 })).toMatchObject({ lead: 'Waiting for you on 1', waiting: '' }); // said once
+    expect(statusSentence(asks, { ...goal, awaiting_count: null }).lead).toBe('Waiting for you');
   });
 
   it('tokens of a task', () => {

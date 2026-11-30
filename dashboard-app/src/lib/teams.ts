@@ -298,18 +298,19 @@ export function statusSentence(answer: TeamAnswer, goal: GoalDetail): { lead: st
   const facts = factsOf(answer.tasks);
   const parts: string[] = [];
   const shown = answer.session;
+  const n = goal.awaiting_count ?? 0;
   let lead = answer.held && goal.state === 'active' ? 'Held' : stateWord(goal).text;
   if (shown?.ended_at && shown.n !== (answer.open_session ?? answer.sessions[answer.sessions.length - 1])) {
     lead = `Session ${shown.n}, ended ${fmtDay(shown.ended_at)}`; // an earlier one: the goal's state now is not its
   } else if (shown?.ended_at) {
     parts.push(`Session ${shown.n} ended ${fmtDay(shown.ended_at)}`);
   } else if (answer.coordinator?.phase === 'owner') {
-    lead = 'Waiting for you';
+    lead = n ? `Waiting for you on ${n}` : 'Waiting for you';
   }
   if (facts.given) parts.push(`${facts.done} of ${facts.given} ${facts.given === 1 ? 'task' : 'tasks'} done`);
   if (answer.session) parts.push(`${spentPercent(answer.session.tokens, answer.limits.session_tokens)}% of the session's tokens used`);
-  const n = goal.awaiting_count ?? 0;
-  return { lead, rest: parts.join(', '), waiting: n ? `waiting for you on ${n}` : '' };
+  const saidAlready = lead.startsWith('Waiting for you on');
+  return { lead, rest: parts.join(', '), waiting: n && !saidAlready ? `waiting for you on ${n}` : '' };
 }
 
 /** "96,000 of 150,000"; a run that has not reported, or was cut off, says so. */
