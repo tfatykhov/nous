@@ -103,7 +103,7 @@ from nous.brain.continuation import owner_channel
 from nous.goals import activity as goal_activity
 from nous.goals import awaiting as goal_awaiting
 from nous.goals import commands as goal_commands
-from nous.goals import default_prompt, pacing
+from nous.goals import default_prompt, pacing, team_view
 from nous.goals.envelope import _RANGES, PRESETS, STALL_RANGE
 from nous.goals.grants import CREATE_CONFIRM, identity_token, lead_sentence, never_sentence, not_ready, words_for
 from nous.goals.seed import SPEND_NOTE
@@ -1400,6 +1400,27 @@ def build_goal_routes(
             return failed("reading a goal's activity", exc)
         return JSONResponse({"enabled": True, "activity_enabled": True, **found})
 
+    async def team_of(request: Request) -> Response:
+        """GET /goals/{ref}/team"""
+        if not goals:
+            return JSONResponse({"enabled": False})
+        ref = request.path_params["ref"]
+        after = team_view.cursor(request.query_params.get("after"))
+        number = team_view.cursor(request.query_params.get("session"))
+        if after is None or number is None:
+            return _error(400, "after and session must be whole numbers.")
+        try:
+            goal = await goals.get(ref)
+            if goal is None:
+                return _no_goal(ref)
+            async with database.session() as session:
+                found = await team_view.read_team(session, agent_id, goal, session_n=number or None, after=after)
+        except Exception as exc:
+            return failed("reading a goal's team", exc)
+        if found is None:
+            return _error(404, f"That goal has no session {number} with a team.")
+        return JSONResponse({"enabled": True, **found})
+
     async def allow_tool(request: Request) -> Response:
         """PUT /goals/{ref}/tools/{tool}"""
         if not goals:
@@ -1471,6 +1492,7 @@ def build_goal_routes(
         guard.route("/goals/{ref}", get_goal, methods=["GET"]),
         guard.route("/goals/{ref}/tools", tools_of, methods=["GET"]),
         guard.route("/goals/{ref}/activity", activity_of, methods=["GET"]),
+        guard.route("/goals/{ref}/team", team_of, methods=["GET"]),
         guard.route("/goals/{ref}/tools/{tool}", allow_tool, methods=["PUT"]),
         guard.route("/goals/{ref}/tools/{tool}", remove_tool, methods=["DELETE"]),
         action("approve", NoBody, lambda store, gid, _b, proof: store.approve(gid, actor=ACTOR, proof=proof)),
