@@ -511,6 +511,68 @@ async def test_a_cancel_that_waited_for_a_root_is_seen_by_the_next_sweep(env_fac
     assert w.runner.root_is_cancelled(root.id) and w.runner.root_is_cancelled(root2.id)
 
 
+@pytest.mark.parametrize("ended", [(0,), (1,), (2,), (0, 1), (1, 2), (0, 2)])
+async def test_each_root_of_a_cancel_of_several_is_checked_on_its_own(env_factory, ended):  # noqa: F811
+    """Schedules end while the cancel, which has read the sessions, waits for the oldest root's lock: a root with
+    nothing left running gets no marker and no row, whichever it is, and a later result of it still counts. The
+    others are cancelled."""
+    w = await _cont_world(env_factory)
+    goal = await _active(w)
+    made = [await _closed_with_schedule(w, goal) for _ in range(3)]
+    async with w.db.session() as holder:
+        await holder.execute(select(Intention.id).where(Intention.id == made[0][0].id).with_for_update())
+        cancel = asyncio.create_task(w.store.cancel(goal.id, actor="host"))
+        await _until_waiters(w, "brain.intentions")
+        for i in ended:
+            await w.env.heart.schedules.deactivate(made[i][2].id)
+        await holder.commit()
+    assert (await cancel).state == "cancelled"
+    rows = [r for r in await _harness(w, goal) if "is being stopped" in r.text]
+    assert [r.session_n for r in rows] == [session.n for i, (_r, session, _s) in enumerate(made) if i not in ended]
+    for i, (root, _session_row, schedule) in enumerate(made):
+        assert ((await _intention(w, root.id)).root_cancelled_at is None) is (i in ended)
+        assert (await w.env.heart.schedules.get(schedule.id)).active is False
+        await record(w.env, root)
+        assert (await _intention(w, root.id)).state == ("result_ready" if i in ended else "closed")
+
+
+async def test_a_cancel_of_several_roots_that_all_ended_marks_none(env_factory):  # noqa: F811
+    w = await _cont_world(env_factory)
+    goal = await _active(w)
+    made = [await _closed_with_schedule(w, goal) for _ in range(2)]
+    async with w.db.session() as holder:
+        await holder.execute(select(Intention.id).where(Intention.id == made[0][0].id).with_for_update())
+        cancel = asyncio.create_task(w.store.cancel(goal.id, actor="host"))
+        await _until_waiters(w, "brain.intentions")
+        for _root, _session_row, schedule in made:
+            await w.env.heart.schedules.deactivate(schedule.id)
+        await holder.commit()
+    assert (await cancel).state == "cancelled"
+    assert not [r for r in await _harness(w, goal) if "is being stopped" in r.text]
+    for root, _session_row, _schedule in made:
+        assert (await _intention(w, root.id)).root_cancelled_at is None
+        await record(w.env, root)
+        assert (await _intention(w, root.id)).state == "result_ready"
+
+
+async def test_an_ended_root_of_a_cancel_of_several_still_ends_its_schedules_fire(env_factory):  # noqa: F811
+    """Its schedule has ended, a fire of it is under way: the fire is cancelled, the root keeps no marker."""
+    w = await _cont_world(env_factory)
+    goal = await _active(w)
+    made = [await _closed_with_schedule(w, goal) for _ in range(2)]
+    fire = await create_fire(w.env.heart, w.env.settings, await w.env.heart.schedules.get(made[0][2].id))
+    async with w.db.session() as holder:
+        await holder.execute(select(Intention.id).where(Intention.id == made[0][0].id).with_for_update())
+        cancel = asyncio.create_task(w.store.cancel(goal.id, actor="host"))
+        await _until_waiters(w, "brain.intentions")
+        await w.env.heart.schedules.deactivate(made[0][2].id)
+        await holder.commit()
+    await cancel
+    assert (await _intention(w, made[0][0].id)).root_cancelled_at is None
+    assert (await w.env.heart.subtasks.get(fire.id)).status == "cancelled"
+    assert (await _intention(w, made[1][0].id)).root_cancelled_at is not None
+
+
 async def test_a_crash_between_the_ending_row_and_the_cancel_writes_the_row_once(env_factory, monkeypatch):  # noqa: F811
     w = await _cont_world(env_factory)
     goal = await _active(w)

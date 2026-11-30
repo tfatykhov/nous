@@ -529,6 +529,7 @@ NO_MODE = {
     "delay_wake",
     "append_journal",
     "add_journal_row",
+    "stop_schedules",
 }
 _WRITES = re.compile(r"CONTAINED_VALUES|_ending\(|\"mode_until\"|\"mode\":|mode_hours|MODE_COMMANDS")
 

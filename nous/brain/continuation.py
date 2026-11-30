@@ -4073,7 +4073,8 @@ async def _cancel_lineage(
 ) -> list[tuple[datetime, UUID]]:
     """Cancel one root's lineage in the caller's transaction (T13) and return the open roots of its containers'
     fires as ``(created_at, id)``, which the caller cancels next, in that order. ``fire`` is true for a root the
-    cascade reached through a container: one that ended before this took its lock gets no marker.
+    cascade reached through a container, and for each root of a cancel of several: one that ended before this took
+    its lock gets no marker.
 
     One order everywhere (contract 4.7 Locks): the root first, then every container of the lineage, then their
     schedules, and only then the writes. A fire that is in flight holds its container and its schedule FOR SHARE
@@ -4282,7 +4283,8 @@ async def cancel_root(
     orchestrator cancels them (the runner calls it after this commits).
 
     ``also``: more roots, each as ``(created_at, id)`` and younger than ``root_id``, cancelled in the same walk, so that
-    all of them and their fires are locked in the one order. One that ended meanwhile gets no marker.
+    all of them and their fires are locked in the one order. With it, a root that ended meanwhile gets no marker,
+    ``root_id`` included; the cancel is refused only when nothing was running under any of them.
 
     Repeating a cancel is allowed: it cancels whatever is still running and says ``already_cancelled``. A root with
     nothing running that was not cancelled before is refused (``CancelRefused``, nothing written): a marker on a
@@ -4324,7 +4326,9 @@ async def cancel_root(
                 truncated = True
                 continue  # the roots named in ``also`` are cancelled all the same
             visited.add(next_root)
-            found = await _cancel_lineage(session, agent_id, next_root, now=now, tally=tally, fire=next_root != root_id)
+            # One named root that has ended refuses the cancel (below). Of several, each is checked on its own.
+            checked = next_root != root_id or bool(also)
+            found = await _cancel_lineage(session, agent_id, next_root, now=now, tally=tally, fire=checked)
             for entry in found:
                 heapq.heappush(queue, entry)
         if not already and tally.nothing_was_running():
