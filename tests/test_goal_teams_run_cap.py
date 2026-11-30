@@ -16,7 +16,6 @@ from sqlalchemy import update
 from team_support import team_session, team_world
 
 from nous import team_task, worker_options
-from nous.api.models import ApiResponse
 from nous.api.runner import CLOSING_REPORT_NOTE
 from nous.handlers.subtask_executor import HardenedRunState, execute_hardened
 from nous.handlers.subtask_worker import SubtaskWorkerPool
@@ -245,21 +244,23 @@ async def test_a_run_ended_meanwhile_makes_no_closing_call_either(runner_env, se
     assert len(w.model.calls) == 1 and (await w.env.heart.subtasks.get(run.id)).status == "cancelled"
 
 
-async def test_in_the_closing_call_a_report_that_cannot_be_read_does_not_run(runner_env):  # noqa: F811
+@pytest.mark.parametrize("broken", [True, False])
+async def test_in_the_closing_call_a_report_that_cannot_be_read_does_not_run(runner_env, broken):  # noqa: F811
     w, root = await world(runner_env)
+    real, n = w.env.runner._call_api, []
+    w.model._steps = [[LOOK], [REPORT]]
 
-    async def broken(kwargs):
-        return ApiResponse(
-            content=[REPORT],
-            stop_reason="tool_use",
-            usage={"input_tokens": 100, "output_tokens": 10},
-            input_errors={REPORT["id"]: "not JSON"},
-        )
+    async def call(*args, **kwargs):
+        response = await real(*args, **kwargs)
+        n.append(1)
+        if len(n) == 2 and broken:
+            response.input_errors = {REPORT["id"]: "not JSON"}
+        return response
 
+    w.env.runner._call_api = call
     run = await run_of(w, root, cap=COST)
-    w.model._steps = [[LOOK], broken]
     _text, result = await go(w, run)
-    assert not result.ok and (await w.env.heart.subtasks.get(run.id)).status == "failed"
+    assert len(n) == 2 and result.ok is not broken
 
 
 async def test_in_the_closing_call_a_refused_report_does_not_run_and_only_the_first_accepted_one_does(

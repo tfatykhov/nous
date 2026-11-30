@@ -5,7 +5,6 @@ shown to a coordinator as data. Any other turn is as before."""
 from __future__ import annotations
 
 import dataclasses
-import inspect
 import time
 import uuid
 from types import SimpleNamespace
@@ -43,7 +42,7 @@ from nous.heart.schemas import (
     FactRejected,
     fact_source_marker,
 )
-from nous.storage.models import Decision, Fact, IntentionArrival, Subtask
+from nous.storage.models import Decision, Fact, FactEntityKey, IntentionArrival, Subtask
 from nous.team_task import TeamTask
 
 TEAM_META = {"team": {"task_id": str(uuid.uuid4()), "n": 1, "dir": "intentions/x/tasks/1", "cap": 1000}}
@@ -717,31 +716,95 @@ async def test_a_fact_reached_over_the_graph_is_marked_and_a_failed_lookup_says_
     assert await _attach_fact_sources(heart, [row]) == [row]
 
 
-@pytest.mark.postgres_only
-async def test_it_is_in_no_nightly_judgement_and_in_no_entity_profile(db):
-    heart = await _heart(db, 0.35)
-    near = {"subject": "Tool A costs", "category": "tool"}
+async def _two(heart, sources) -> list[Fact]:
+    """Two facts of one subject, near enough to be judged against each other, the first with the lower id."""
+    rows = [
+        Fact(
+            id=uuid.uuid4(),
+            agent_id=heart.agent_id,
+            content=f"Tool A costs {n} units",
+            source=source,
+            subject="Tool A costs",
+            category="tool",
+            embedding=[1.0 - 0.1 * n, 0.436 * n, *[0.0] * 1534],
+            active=True,
+        )
+        for n, source in enumerate(sources)
+    ]
+    rows[1].id = uuid.UUID(int=rows[0].id.int + 1)
     async with heart.db.session() as s:
-        rows = [
-            Fact(
-                agent_id=heart.agent_id,
-                content=f"Tool A costs {n} units",
-                source=source,
-                embedding=[1.0 - 0.1 * n, 0.436 * n, *[0.0] * 1534],
-                active=True,
-                **near,
-            )
-            for n, source in enumerate((OUTSIDE_REPORT_SOURCE, "user_direct"))
-        ]
         s.add_all(rows)
         await s.commit()
-    assert await heart.find_contradiction_candidates(limit=10) == []
+    return rows
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize(
+    ("sources", "judged"),
+    [
+        ((OUTSIDE_REPORT_SOURCE, "user_direct"), 0),
+        (("user_direct", OUTSIDE_REPORT_SOURCE), 0),
+        ((OUTSIDE_REPORT_SOURCE, OUTSIDE_REPORT_SOURCE), 0),
+        (("user_direct", "user_direct"), 1),
+    ],
+)
+async def test_it_is_in_no_nightly_judgement(db, sources, judged):
+    heart = await _heart(db, 0.35)
+    await _two(heart, sources)
+    assert len(await heart.find_contradiction_candidates(limit=10)) == judged
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize(
+    ("sources", "asked"), [([OUTSIDE_REPORT_SOURCE] * 4, 0), (["user_direct"] * 3 + [OUTSIDE_REPORT_SOURCE], 1)]
+)
+async def test_it_is_in_no_nightly_merge(db, sources, asked):
+    from nous.handlers.sleep_handler import SleepHandler
+
+    heart = await _heart(db, 1.0)
     async with heart.db.session() as s:
-        await s.execute(update(Fact).where(Fact.agent_id == heart.agent_id).values(source="user_direct"))
+        for n, source in enumerate(sources):
+            s.add(
+                Fact(
+                    agent_id=heart.agent_id,
+                    content=f"Tool A observation number {n} of its price",
+                    subject="Tool A price",
+                    source=source,
+                    active=True,
+                    embedding=await heart._embeddings.embed(f"seed {n}"),
+                )
+            )
         await s.commit()
-    assert len(await heart.find_contradiction_candidates(limit=10)) == 1
-    for query in (EntityProfileWriter._source_facts, EntityProfileWriter._fact_count, EntityProfileWriter._candidates):
-        assert "_NOT_OUTSIDE" in inspect.getsource(query)
+    merged = {"should_merge": True, "merged_content": "Tool A's price, consolidated into one fact.", "confidence": 0.9}
+    answer = SimpleNamespace(content=[{"type": "tool_use", "id": "t", "name": "merge_facts", "input": merged}])
+    llm = MagicMock()
+    llm.call = AsyncMock(return_value=answer)
+    bus = MagicMock()
+    bus.emit = AsyncMock()
+    assert await SleepHandler(MagicMock(), heart, heart.settings, bus, llm)._phase_cluster_consolidation({})
+    assert llm.call.await_count == asked
+    async with heart.db.session() as s:
+        left = await s.execute(select(Fact.source).where(Fact.agent_id == heart.agent_id, Fact.active.is_(True)))
+        kept = sorted(left.scalars())
+    assert kept.count(OUTSIDE_REPORT_SOURCE) == sources.count(OUTSIDE_REPORT_SOURCE)
+    assert kept.count("user_direct") == 0
+
+
+@pytest.mark.postgres_only
+async def test_it_is_in_no_entity_profile(db):
+    heart = await _heart(db, 0.35, entity_profile_min_facts=1)
+    outside, own = await _two(heart, (OUTSIDE_REPORT_SOURCE, "user_direct"))
+    writer = EntityProfileWriter(db, heart.settings, None)
+    key = f"tool a {uuid.uuid4().hex[:8]}"
+    only = f"tool b {uuid.uuid4().hex[:8]}"
+    async with db.session() as s:
+        s.add_all(FactEntityKey(fact_id=f.id, entity_key=key, agent_id=heart.agent_id) for f in (outside, own))
+        s.add(FactEntityKey(fact_id=outside.id, entity_key=only, agent_id=heart.agent_id))
+        await s.commit()
+        assert await writer._candidates(s) == [(key, 1)]
+        assert (await writer._fact_count(s, key), await writer._fact_count(s, only)) == (1, 0)
+        assert [f.id for f in await writer._source_facts(s, key)] == [own.id]
+        assert await writer._source_facts(s, only) == []
 
 
 @pytest.mark.postgres_only

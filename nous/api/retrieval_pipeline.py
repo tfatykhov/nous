@@ -2950,8 +2950,6 @@ async def _attach_fact_sources(
         sources = await heart.facts.get_sources(missing)
     except Exception as exc:
         logger.warning("Fact source lookup failed; graph-reached facts render unmarked", exc_info=True)
-        if stage_errors is None:
-            return results
         note_stage_error(stage_errors, stage_error_msgs, "fact_sources", exc)
         return results
     return [
