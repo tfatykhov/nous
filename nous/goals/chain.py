@@ -30,7 +30,7 @@ from nous.brain import intentions
 from nous.goals import charter, default_prompt, evidence, spend
 from nous.goals import commands as goal_commands
 from nous.goals.store import GoalStore, moved_steps
-from nous.goals.team import was_online
+from nous.goals.team import online_runs, was_online
 from nous.goals.team_tools import TeamTools, make_team_tools
 from nous.goals.tools import Executor, GoalSessionRef, make_goal_tools
 from nous.storage.database import Database
@@ -53,6 +53,7 @@ class GoalTurn:
     team: bool = False  # the session was started with a team (its row says so, open or closed)
     # A member of the goal's was given work that goes online (``team.was_online``). It can be set during the turn.
     outside: OutsideMark = field(default_factory=OutsideMark)
+    outside_runs: frozenset[UUID] = frozenset()  # the runs of the goal's tasks whose tools go online
 
 
 def _session_of_root(agent_id: str, root_id: UUID) -> Any:
@@ -142,6 +143,7 @@ class GoalChain:
             if row.team:  # the number this turn's arrival gets: the same on every try of it
                 last = select(func.max(IntentionArrival.n)).where(IntentionArrival.root_id == root_id)
                 arrival_n = int(await s.scalar(last) or 0) + 1
+            outside_runs = await online_runs(s, self._agent_id, goal.id) if row.team else frozenset()
             now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
         tools = None
         if self._tool_grants is not None:
@@ -187,7 +189,7 @@ class GoalChain:
                 client=self._api_client,
             )
             tools_of_turn |= make_team_tools(team_tools)
-        return GoalTurn(block=block, tools=tools_of_turn, team=row.team, outside=outside)
+        return GoalTurn(block=block, tools=tools_of_turn, team=row.team, outside=outside, outside_runs=outside_runs)
 
     async def _goal_block(self, goal_id: UUID, render: Callable[[str | None], charter.Rendered]) -> str:
         """This turn's goal block, from ``render`` with the first of ``default_prompt.rungs`` (the loaded text, the

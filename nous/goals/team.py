@@ -56,6 +56,19 @@ async def was_online(session: AsyncSession, agent_id: str, goal_id: UUID) -> boo
     return bool((await session.execute(query)).scalar_one())
 
 
+async def online_runs(session: AsyncSession, agent_id: str, goal_id: UUID) -> frozenset[UUID]:
+    """The runs of the goal's tasks whose tools send things out, in any of its sessions."""
+    rows = await session.execute(
+        select(TeamTask.run_id).where(
+            TeamTask.agent_id == agent_id,
+            TeamTask.goal_id == goal_id,
+            TeamTask.side == "out",
+            TeamTask.run_id.is_not(None),
+        )
+    )
+    return frozenset(rows.scalars())
+
+
 async def chain_limits(session: AsyncSession, agent_id: str, root_ids: Iterable[UUID]) -> dict[UUID, ChainLimits]:
     """The planning rounds and the tokens of a session, as its goal has them, for each of ``root_ids`` that is the root
     of a session started with a team (``continuation.set_chain_limits``). One read."""
