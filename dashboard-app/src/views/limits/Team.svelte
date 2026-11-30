@@ -377,8 +377,8 @@
           <p class="description" id="team-check-d">{check.description} {CHECK_TRY_TEXT}</p>
           <p class="line">{check.applies}</p>
           {#if checked}<p class="line">{checked}</p>{/if}
-          {@render changed(check)}
           <p class="line">{CHECK_KEPT_TEXT}</p>
+          {@render changed(check)}
         </div>
       {/if}
       {#if checkModel}

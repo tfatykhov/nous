@@ -33,6 +33,7 @@ READS = {
     "/goals/G-0001": {"enabled": False},
     "/goals/G-0001/tools": {"enabled": False},
     "/goals/G-0001/activity": {"enabled": False},
+    "/goals/G-0001/team": {"enabled": False},
     "/goals/commands": {"enabled": False, "allowed": False, "active": []},
     "/goals/prompt": {"enabled": False},
 }
@@ -47,6 +48,7 @@ GOAL_ROUTE_SET = {
     ("GET", "/goals/{ref}"),
     ("GET", "/goals/{ref}/tools"),
     ("GET", "/goals/{ref}/activity"),
+    ("GET", "/goals/{ref}/team"),
     ("PUT", "/goals/{ref}/tools/{tool}"),
     ("DELETE", "/goals/{ref}/tools/{tool}"),
     *{

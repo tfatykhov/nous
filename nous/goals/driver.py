@@ -1366,6 +1366,10 @@ class GoalDriver:
             await self.lost_runs.later()
         except Exception:
             logger.exception("The lost team runs could not be settled; tried again next tick")
+        try:
+            await self.lost_runs.clear_quotes()
+        except Exception:
+            logger.exception("The old quotes of team checks were not cleared; tried again next tick")
 
     async def catch_stuck(self) -> int:
         """End the chains with a lineage subtask stuck: ``running`` past its timeout and the grace

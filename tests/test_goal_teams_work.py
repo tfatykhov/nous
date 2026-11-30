@@ -23,7 +23,7 @@ from nous.goals.team_work import LostRuns, TaskView, requeue_team_runs, task_loa
 from nous.handlers.subtask_executor import execute_hardened
 from nous.handlers.subtask_worker import SubtaskWorkerPool
 from nous.judge.brief_judge import text_hash
-from nous.storage.models import Subtask, TeamTask
+from nous.storage.models import Subtask, TeamMessage, TeamTask
 
 NOW = datetime(2026, 11, 30, 12, tzinfo=UTC)
 MODEL = "claude-x"
@@ -350,8 +350,9 @@ async def test_no_running_row_is_left_when_the_stuck_chains_are_looked_for(runne
 @pytest.mark.postgres_only
 async def test_a_failure_to_settle_does_not_end_the_tick(runner_env):  # noqa: F811
     w = await world(runner_env)
-    w.driver.lost_runs = SimpleNamespace(later=AsyncMock(side_effect=RuntimeError("no database")))
-    assert (await w.driver.tick()).stopped == 0
+    failing = AsyncMock(side_effect=RuntimeError("no database"))
+    w.driver.lost_runs = SimpleNamespace(later=failing, clear_quotes=failing)
+    assert (await w.driver.tick()).stopped == 0 and failing.await_count == 2
     w.driver.lost_runs = None
     assert (await w.driver.tick()).stopped == 0
 
@@ -362,6 +363,45 @@ async def test_nothing_is_looked_for_later_while_the_workers_are_not_known(runne
     run, _task = await run_row(w, w.root, age=10_000)
     await LostRuns(w.db, w.agent, w.env.settings, w.env.heart).later()
     assert (await row_of(w, run)).status == "running"
+
+
+# ---- the quotes of checks -------------------------------------------------------------------------------------------
+
+
+@pytest.mark.postgres_only
+async def test_what_a_check_quoted_is_cleared_after_fourteen_days_and_its_row_stays(runner_env):  # noqa: F811
+    w = await world(runner_env)
+
+    def line(key, *, days, kind="check", agent=None):
+        return TeamMessage(
+            agent_id=agent or w.agent,
+            goal_id=w.goal.id,
+            session_id=w.row.id,
+            at=datetime.now(UTC) - timedelta(days=days),
+            sender="Check",
+            recipient="Coordinator",
+            kind=kind,
+            body="quoted",
+            source_key=key,
+        )
+
+    other = f"other-{uuid.uuid4().hex[:8]}"
+    async with w.db.session() as s:
+        s.add_all(
+            [line("a", days=15), line("b", days=13), line("c", days=15, kind="note"), line("d", days=15, agent=other)]
+        )
+        await s.commit()
+    lost = LostRuns(w.db, w.agent, w.env.settings, w.env.heart)
+    await lost.clear_quotes()
+    async with w.db.session() as s:
+        rows = (await s.execute(select(TeamMessage).where(TeamMessage.goal_id == w.goal.id))).scalars()
+        left = {row.source_key: (row.body, row.body_cleared_at is not None) for row in rows}
+    assert left == {"a": ("", True), "b": ("quoted", False), "c": ("quoted", False), "d": ("quoted", False)}
+    assert await team_work.clear_quotes(w.db, w.agent) == 0  # done once
+    calls = AsyncMock()
+    lost._args = (SimpleNamespace(session=calls), w.agent, None, None)
+    await lost.clear_quotes()  # not again within the hour
+    assert calls.call_count == 0
 
 
 # ---- the workers' start --------------------------------------------------------------------------------------------

@@ -9,20 +9,21 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from nous import team_task
 from nous.api.tool_classes import tool_class
 from nous.heart.result_inbox import record_subtask_result
 from nous.storage.database import Database
-from nous.storage.models import Goal, Subtask, TeamTask
+from nous.storage.models import Goal, Subtask, TeamMessage, TeamTask
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +31,8 @@ RECORD_SECONDS = 10.0  # the read of a run's record: a run holds its worker whil
 REPORT_GRACE_SECONDS = 300  # a cancelled run's usage is waited for this long past its time limit
 LOST_GRACE_SECONDS = 60  # a run this long past its time limit, that no worker has, is lost
 RESTART_ERROR = "stopped by a restart"
+QUOTE_DAYS = 14
+CLEAR_SECONDS = 3600.0  # between two clearings of the quotes
 
 NOT_STARTED, QUEUED, WORKING, DONE = "not started", "queued", "working", "done"
 COULD_NOT, FAILED, CANCELLED = "could not finish", "failed", "cancelled"
@@ -221,13 +224,32 @@ async def requeue_team_runs(
     return settled
 
 
+async def clear_quotes(database: Database, agent_id: str) -> int:
+    """Clear the log lines of checks older than ``QUOTE_DAYS``: they quote what was found. The rows stay."""
+    async with database.session() as s:
+        done = await s.execute(
+            update(TeamMessage)
+            .where(
+                TeamMessage.agent_id == agent_id,
+                TeamMessage.kind == "check",
+                TeamMessage.body_cleared_at.is_(None),
+                TeamMessage.at < func.clock_timestamp() - func.make_interval(0, 0, 0, QUOTE_DAYS),
+            )
+            .values(body="", body_cleared_at=func.clock_timestamp())
+        )
+        await s.commit()
+        return done.rowcount
+
+
 class LostRuns:
-    """``requeue_team_runs`` for the two callers, the workers' start and the goal driver's tick. ``alive`` (main.py)
-    gives the rows the workers have; while it is None, no run is looked for after the start."""
+    """``requeue_team_runs`` for the workers' start and the goal driver's tick, and that tick's clearing
+    of old quotes. ``alive`` (main.py) gives the rows the workers have; while it is None, no run is looked for after the
+    start."""
 
     def __init__(self, database: Database, agent_id: str, settings: Any, heart: Any) -> None:
         self._args = (database, agent_id, settings, heart)
         self.alive: Callable[[], Collection[UUID]] | None = None
+        self._cleared_at: float | None = None
 
     async def at_start(self) -> None:
         await requeue_team_runs(*self._args, alive=(), at_start=True)
@@ -235,3 +257,12 @@ class LostRuns:
     async def later(self) -> None:
         if self.alive is not None:
             await requeue_team_runs(*self._args, alive=self.alive(), at_start=False)
+
+    async def clear_quotes(self) -> None:
+        """``clear_quotes``, at most once in ``CLEAR_SECONDS``."""
+        now = time.monotonic()
+        if self._cleared_at is not None and now - self._cleared_at < CLEAR_SECONDS:
+            return
+        database, agent_id, _settings, _heart = self._args
+        await clear_quotes(database, agent_id)
+        self._cleared_at = now
