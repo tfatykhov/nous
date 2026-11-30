@@ -10,8 +10,8 @@ labelled ``brief_judge``. The payload sets no ``temperature`` and no ``thinking`
   sends at most two requests in all, the one that asks a model refusing a forced tool choice included.
 - The answer is checked, never trusted. A shape other than the schema's, a reply cut off or refused, and a list whose
   every quote is in no field are ``malformed``, which is not asked again. A quote is looked for in each field on its
-  own, after folding case and collapsing whitespace. Quotes and reasons are cut to their bounds, and at most eight are
-  kept.
+  own, after folding case and collapsing whitespace, before anything is cut. Quotes and reasons are then cut to their
+  bounds, and at most eight are kept.
 
 Quotes repeat the text they come from: neither they nor the payload are logged, and no class here prints its text.
 
@@ -122,6 +122,11 @@ def folded(text: str) -> str:
     return " ".join(text.casefold().split())
 
 
+def _cut(text: str, size: int) -> str:
+    """``text`` with each run of whitespace one space, cut to ``size``."""
+    return " ".join(text.split())[:size]
+
+
 def _details(answer: Any, texts: list[str]) -> tuple[BriefDetail, ...] | None:
     """The checked details of ``answer``: those whose quote is in one of ``texts``, cut to their bounds. None when the
     answer has another shape, or holds details and none of their quotes is in a text."""
@@ -135,7 +140,7 @@ def _details(answer: Any, texts: list[str]) -> tuple[BriefDetail, ...] | None:
             return None
     searched = [folded(text) for text in texts]
     kept = tuple(
-        BriefDetail(quote=item["quote"][: instructions.QUOTE_MAX], why=item["why"][: instructions.WHY_MAX])
+        BriefDetail(_cut(item["quote"], instructions.QUOTE_MAX), _cut(item["why"], instructions.WHY_MAX))
         for item in items
         if (quote := folded(item["quote"])) and any(quote in text for text in searched)
     )

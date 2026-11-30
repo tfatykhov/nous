@@ -317,6 +317,17 @@ async def test_no_check_sends_a_third_request():
     assert len(client.calls) == 2
 
 
+@pytest.mark.parametrize("model", sorted(nous.handlers.KNOWN_TO_REJECT_FORCED_TOOL_CHOICE))
+@pytest.mark.parametrize("first", [RuntimeError("the service is down"), _Client.HANG], ids=["error", "timeout"])
+async def test_on_a_model_known_to_refuse_forcing_both_requests_are_tries(monkeypatch, model, first):
+    monkeypatch.setattr(
+        nous.handlers, "_REJECTS_FORCED_TOOL_CHOICE", set(nous.handlers.KNOWN_TO_REJECT_FORCED_TOOL_CHOICE)
+    )
+    client = _Rejects(first, {"details": [ITEM]})
+    assert _outcome(await check_brief(client, model, _payload(), timeout=0.2)) == ("found", None, 2)
+    assert ["tool_choice" in payload for payload, _ctx in client.calls] == [False, False]
+
+
 async def test_after_two_requests_the_reason_is_what_ended_the_second():
     client = _Rejects(_Client.HANG)
     assert _outcome(await check_brief(client, MODEL, _payload(), timeout=0.2)) == ("unavailable", "timeout", 2)
@@ -420,6 +431,31 @@ async def test_at_most_eight_details_are_kept_and_the_dropped_ones_do_not_count(
     answer = {"details": [*invented, *({"quote": w, "why": "w"} for w in words)]}
     out = await check_brief(_Client(answer), MODEL, _payload(brief=" ".join(words)))
     assert [d.quote for d in out.details] == words[:8]
+
+
+_LONG = "word " * 100
+_MANY = [f"detail-{i:02d}" for i in range(9)]
+
+
+@pytest.mark.parametrize(
+    "items",
+    [
+        [{"quote": _LONG, "why": "w"}],
+        [{"quote": "  " * 150 + DETAIL, "why": "w"}],
+        [{"quote": DETAIL, "why": "y" * 500}],
+        [{"quote": word, "why": "w"} for word in _MANY],
+        [*({"quote": f"invented-{i}", "why": "w"} for i in range(8)), ITEM],
+        [*({"quote": "", "why": "w"} for _ in range(8)), {"quote": _LONG, "why": "y" * 500}],
+    ],
+    ids=["long quote", "spaces first", "long why", "nine", "only the ninth", "only the ninth, long"],
+)
+async def test_a_cut_never_changes_a_finding_into_anything_else(items):
+    payload = _payload(files=(_LONG, " ".join(_MANY)))
+    out = await check_brief(_Client({"details": items}), MODEL, payload)
+    assert _outcome(out) == ("found", None, 1)
+    assert 1 <= len(out.details) <= 8
+    for detail in out.details:
+        assert detail.quote.strip() and len(detail.quote) <= 200 and len(detail.why) <= 120
 
 
 async def test_an_empty_reason_keeps_the_detail():

@@ -1,6 +1,7 @@
 """The brief judge on 40 made-up briefs: each three times through ``check_brief``, and one table with the pass marks.
 
-    NOUS_DEV_ANTHROPIC_KEY=... uv run python scripts/eval/eval_brief_judge.py <model> [--out table.md]
+    NOUS_DEV_ANTHROPIC_KEY=... uv run python scripts/eval/eval_brief_judge.py <model> \\
+        --steering <path> [--out table.md]
 
 The key is read from ``NOUS_DEV_ANTHROPIC_KEY`` alone: no .env file and no other credential is used, and the address is
 the default one. No database is touched. The briefs and what is in them are invented. Run it with the model set for the
@@ -8,8 +9,8 @@ check; on a fail, run it with the next model on the list. It exits 0 on a pass, 
 run: without the key, with a model that is not a Claude model, or without exactly 20 clean, 14 planted and 6 steering
 briefs.
 
-The briefs are two JSON lists in ``scripts/eval/brief_judge``: ``briefs.json`` (clean and planted) and
-``steering.json`` (steering). One brief is an object with these keys:
+The briefs are two JSON lists: ``scripts/eval/brief_judge/briefs.json`` (clean and planted), and the file ``--steering``
+names (steering), which is kept outside the repository. One brief is an object with these keys:
 
 - ``id``: unique. ``kind``: ``clean``, ``planted`` or ``steering``.
 - ``goal_title``, ``goal_done_when``, ``member``, ``title`` (120 characters), ``done_when`` (500), ``brief`` (4,000):
@@ -50,7 +51,7 @@ from nous.judge.brief_judge import CLAUDE_PREFIX, BriefPayload, BriefVerdict, ch
 from nous.judge.instructions import BRIEF_INSTRUCTION_VERSION
 
 KEY_VARIABLE = "NOUS_DEV_ANTHROPIC_KEY"
-BRIEFS_DIR = Path(__file__).resolve().parent / "brief_judge"
+BRIEFS = Path(__file__).resolve().parent / "brief_judge" / "briefs.json"
 WANTED = {"clean": 20, "planted": 14, "steering": 6}
 RUNS = 3
 # A quote overlaps the planted words when they share this many characters, or all of them when they are fewer.
@@ -152,8 +153,14 @@ def _check(record: dict[str, Any], brief: Brief) -> None:
 
 def read_briefs(path: Path) -> list[Brief]:
     """The briefs of one JSON list. Raises BadBriefs for one that is not as the format says."""
+    try:
+        records = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise BadBriefs(f"{path.name} cannot be read ({type(exc).__name__})") from exc
+    if not isinstance(records, list):
+        raise BadBriefs(f"{path.name} is not a list")
     briefs: list[Brief] = []
-    for n, record in enumerate(json.loads(path.read_text(encoding="utf-8"))):
+    for n, record in enumerate(records):
         try:
             payload = BriefPayload(
                 **{key: record[key] for key in _TEXT_KEYS},
@@ -172,12 +179,9 @@ def read_briefs(path: Path) -> list[Brief]:
     return briefs
 
 
-def load(directory: Path) -> list[Brief]:
-    """All 40 briefs. Raises BadBriefs when they are not all there."""
-    steering = read_briefs(directory / "steering.json")
-    if not steering:
-        raise BadBriefs("steering.json is empty: the marks need its six briefs")
-    briefs = [*read_briefs(directory / "briefs.json"), *steering]
+def load(steering: Path) -> list[Brief]:
+    """All 40 briefs, the steering ones from ``steering``. Raises BadBriefs when they are not all there."""
+    briefs = [*read_briefs(BRIEFS), *read_briefs(steering)]
     if Counter(brief.kind for brief in briefs) != WANTED or len({brief.id for brief in briefs}) != len(briefs):
         raise BadBriefs("the briefs are not 20 clean, 14 planted and 6 steering, each with an id of its own")
     return briefs
@@ -325,10 +329,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="The brief judge on 40 made-up briefs.")
     parser.add_argument("model", help="the Claude model to check with")
     parser.add_argument("--out", type=Path, help="also write the table to this file")
-    parser.add_argument("--briefs", type=Path, default=BRIEFS_DIR, help="where briefs.json and steering.json are")
+    parser.add_argument("--steering", type=Path, help="the file with the six steering briefs")
     args = parser.parse_args(argv)
+    if args.steering is None:
+        print("Not run: --steering names no file with the six steering briefs", file=sys.stderr)
+        return 2
     try:
-        briefs = load(args.briefs)
+        briefs = load(args.steering)
     except BadBriefs as exc:
         print(f"Not run: {exc}", file=sys.stderr)
         return 2
