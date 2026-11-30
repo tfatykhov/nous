@@ -2026,7 +2026,7 @@ class FactManager:
             return self._to_detail(dupe)  # known already: the fact there is left exactly as it is
         if not copy_metadata:
             return await self._confirm(dupe.id, session)
-        if dupe.source == OUTSIDE_REPORT_SOURCE and input.source in _OWN_WORDS:
+        if input.source in _OWN_WORDS and dupe.source == OUTSIDE_REPORT_SOURCE:
             dupe.source = input.source  # said in the owner's own work too: it is not only from outside any more
         # 097: the date and its interval move together, and only onto a dupe
         # with neither: a dupe that carries a span keeps it, never gaining a

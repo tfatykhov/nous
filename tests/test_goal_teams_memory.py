@@ -756,7 +756,12 @@ async def test_it_is_in_no_nightly_judgement(db, sources, judged):
 
 @pytest.mark.postgres_only
 @pytest.mark.parametrize(
-    ("sources", "asked"), [([OUTSIDE_REPORT_SOURCE] * 4, 0), (["user_direct"] * 3 + [OUTSIDE_REPORT_SOURCE], 1)]
+    ("sources", "asked"),
+    [
+        ([OUTSIDE_REPORT_SOURCE] * 4, 0),
+        (["user_direct"] * 3 + [OUTSIDE_REPORT_SOURCE], 1),
+        (["user_direct"] * 3 + [OUTSIDE_REPORT_SOURCE] * 40, 1),  # they do not count towards the size of it either
+    ],
 )
 async def test_it_is_in_no_nightly_merge(db, sources, asked):
     from nous.handlers.sleep_handler import SleepHandler

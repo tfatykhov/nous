@@ -37,6 +37,7 @@ from sqlalchemy import select
 from nous.brain.graph_constants import is_associative
 from nous.heart.exemplars import parse_label
 from nous.heart.keys import extract_entity_candidates, normalize_key
+from nous.heart.schemas import always_marked
 from nous.heart.search import (
     VECTOR_LEG_EF_SEARCH,
     VECTOR_LEG_MAX_SCAN_TUPLES,
@@ -998,7 +999,7 @@ async def run_recall_pipeline(
         )
     else:
         # With the marker off only an outside fact is marked; a lookup that fails says nothing in the answer.
-        results = await _attach_fact_sources(heart, results)
+        results = await _attach_fact_sources(heart, results, only_always_marked=True)
 
     # F044 v1.1: record edges among the final co-retrieved set as STC recall
     # reactivations. Read-only here (one query); the ltp write is deferred to
@@ -2930,6 +2931,7 @@ async def _attach_fact_sources(
     *,
     stage_errors: dict[str, int] | None = None,
     stage_error_msgs: dict[str, str] | None = None,
+    only_always_marked: bool = False,
 ) -> list[PipelineResult]:
     """K-13: set ``metadata["source"]`` on fact rows that arrived without it.
 
@@ -2952,6 +2954,8 @@ async def _attach_fact_sources(
         logger.warning("Fact source lookup failed; graph-reached facts render unmarked", exc_info=True)
         note_stage_error(stage_errors, stage_error_msgs, "fact_sources", exc)
         return results
+    if only_always_marked:
+        sources = {i: source for i, source in sources.items() if always_marked(source)}
     return [
         replace(r, metadata={**r.metadata, "source": sources[r.id]})
         if r.type == "fact" and r.id in sources and "source" not in r.metadata
