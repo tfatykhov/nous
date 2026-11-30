@@ -174,9 +174,10 @@ async def get_dashboard_stats(session: AsyncSession, agent_id: str) -> dict:
 # (or fewer: a memory is on the frontier once, so one with more new neighbours than ``GRAPH_FANOUT`` leaves the rest).
 # When the growth runs dry below ``limit`` (the newest memories can be a piece that touches nothing older), it starts
 # again from the newest links with neither end chosen yet. Then it draws every link among them. Every memory after the
-# seeds is added through a link to one already chosen, so the drawing is as connected as the memory itself (on the 2026-11 production graph: 1,500 memories, 98% in one
+# seeds is added through a link to one already chosen, so the drawing is as connected as the memory itself
+# (on the 2026-11 production graph: 1,500 memories, 98% in one
 # piece, where the newest-links-first selection before it drew 15 pieces).
-GRAPH_SEED_MEMORIES = 40  # the memories the growth starts (and starts again) from: the ends of the newest links
+GRAPH_SEED_MEMORIES = 40  # the memories the growth starts (or restarts) from: the ends of the newest links
 GRAPH_FANOUT = 8  # a frontier memory's strongest links followed per round
 GRAPH_MAX_ROUNDS = 24  # 40 seeds reach 3,000 memories in 5 rounds on production; a bound, not a tuning knob
 GRAPH_EDGES_PER_MEMORY = 8  # the drawn links are capped at limit * this, strongest first
