@@ -335,6 +335,23 @@ class TestGetGraphData:
         assert data["stats"]["largest_piece"] == data["stats"]["node_count"] == 10
 
     @pytest.mark.asyncio
+    async def test_newest_memories_that_touch_nothing_older_do_not_end_the_drawing(self, session, monkeypatch):
+        """The newest link's piece is closed: the drawing goes on from the next newest links, piece after piece."""
+        monkeypatch.setattr("nous.api.dashboard_queries.GRAPH_SEED_MEMORIES", 2)
+        web = [await _insert_fact(session) for _ in range(6)]
+        for f in web[1:]:
+            await _insert_edge(session, web[0], f, source_type="fact", days_ago=3)
+        older1, older2, new1, new2 = [await _insert_fact(session) for _ in range(4)]
+        await _insert_edge(session, older1, older2, source_type="fact", days_ago=1)
+        await _insert_edge(session, new1, new2, source_type="fact")
+
+        data = await get_graph_data(session, AGENT_ID, limit=50)
+        assert {n["id"] for n in data["nodes"]} == {str(x) for x in [*web, older1, older2, new1, new2]}
+        assert (data["stats"]["node_count"], data["stats"]["largest_piece"]) == (10, 6)
+        newest = await get_graph_data(session, AGENT_ID, limit=4)  # the newest still come first
+        assert {n["id"] for n in newest["nodes"]} == {str(x) for x in [older1, older2, new1, new2]}
+
+    @pytest.mark.asyncio
     async def test_growth_follows_the_strongest_links_first(self, session, monkeypatch):
         monkeypatch.setattr("nous.api.dashboard_queries.GRAPH_SEED_MEMORIES", 2)  # the newest link's two ends
         s1, s2, strong, middle, weak = [await _insert_fact(session) for _ in range(5)]
@@ -383,8 +400,9 @@ class TestGetGraphData:
     async def test_another_agents_links_are_never_followed_or_drawn(self, session, monkeypatch):
         """Another agent's link from one of this agent's memories to a third: growth must not cross it."""
         monkeypatch.setattr("nous.api.dashboard_queries.GRAPH_SEED_MEMORIES", 2)
-        mine, other, third, fourth = [await _insert_fact(session) for _ in range(4)]
+        mine, other, third, fourth, next1, next2 = [await _insert_fact(session) for _ in range(6)]
         await _insert_edge(session, third, fourth, source_type="fact", days_ago=3)
+        await _insert_edge(session, next1, next2, source_type="fact", days_ago=2)
         await _insert_edge(session, mine, other, source_type="fact")  # the newest of this agent's links: the seeds
         await session.execute(
             text("""
@@ -393,9 +411,11 @@ class TestGetGraphData:
             """),
             {"id": uuid.uuid4(), "src": mine, "tgt": third},
         )
-        data = await get_graph_data(session, AGENT_ID)
-        assert {n["id"] for n in data["nodes"]} == {str(mine), str(other)}
-        assert data["stats"]["total_edges"] == 2 and data["stats"]["displayed_edges"] == 1
+        # Four memories: the seeds, then (nothing to grow along) the next newest pair. Growth over the other agent's
+        # link would have taken third and fourth instead.
+        data = await get_graph_data(session, AGENT_ID, limit=4)
+        assert {n["id"] for n in data["nodes"]} == {str(mine), str(other), str(next1), str(next2)}
+        assert data["stats"]["total_edges"] == 3 and data["stats"]["displayed_edges"] == 2
 
     @pytest.mark.asyncio
     async def test_every_link_among_the_chosen_memories_is_drawn(self, session, monkeypatch):

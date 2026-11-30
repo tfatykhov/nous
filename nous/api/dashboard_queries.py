@@ -172,12 +172,13 @@ async def get_dashboard_stats(session: AsyncSession, agent_id: str) -> dict:
 # The view draws memories, not links: it starts from the memories of the newest links and grows outward, each round
 # adding the memories at the far end of every frontier memory's strongest links, until it holds ``limit`` memories
 # (or fewer: a memory is on the frontier once, so one with more new neighbours than ``GRAPH_FANOUT`` leaves the rest).
-# Then it draws every link among them. Every memory after the seeds is added through a link to one already chosen,
-# so the drawing is as connected as the memory itself (on the 2026-11 production graph: 1,500 memories, 98% in one
+# When the growth runs dry below ``limit`` (the newest memories can be a piece that touches nothing older), it starts
+# again from the newest links with neither end chosen yet. Then it draws every link among them. Every memory after the
+# seeds is added through a link to one already chosen, so the drawing is as connected as the memory itself (on the 2026-11 production graph: 1,500 memories, 98% in one
 # piece, where the newest-links-first selection before it drew 15 pieces).
-GRAPH_SEED_MEMORIES = 40  # the memories the growth starts from: the ends of the newest links
+GRAPH_SEED_MEMORIES = 40  # the memories the growth starts (and starts again) from: the ends of the newest links
 GRAPH_FANOUT = 8  # a frontier memory's strongest links followed per round
-GRAPH_MAX_ROUNDS = 12  # 40 seeds reach 3,000 memories in 5 rounds on production; a bound, not a tuning knob
+GRAPH_MAX_ROUNDS = 24  # 40 seeds reach 3,000 memories in 5 rounds on production; a bound, not a tuning knob
 GRAPH_EDGES_PER_MEMORY = 8  # the drawn links are capped at limit * this, strongest first
 
 _GRAPH_EDGE_COLUMNS = (
@@ -205,7 +206,7 @@ def _graph_sql(include_chunks: bool) -> dict[str, str]:
         "seeds": f"""
             SELECT e.source_id, e.target_id
             FROM brain.graph_edges e
-            WHERE {scope}
+            WHERE {scope} AND NOT (e.source_id = ANY(:held)) AND NOT (e.target_id = ANY(:held))
             ORDER BY e.created_at DESC, e.id DESC
             LIMIT :seed_n
         """,
@@ -280,24 +281,26 @@ async def get_graph_data(
     total_nodes = totals.nodes or 0
 
     chosen: list = []
-    held: set = set()
-    if limit:
-        seeds = await session.execute(text(sql["seeds"]), {"agent_id": agent_id, "seed_n": GRAPH_SEED_MEMORIES})
-        for row in seeds:
-            for node_id in (row.source_id, row.target_id):
-                if node_id not in held and len(chosen) < min(limit, GRAPH_SEED_MEMORIES):
-                    held.add(node_id)
-                    chosen.append(node_id)
-    frontier = list(chosen)
+    frontier: list = []
     for _ in range(GRAPH_MAX_ROUNDS):
-        if not frontier or len(chosen) >= limit:
+        if len(chosen) >= limit:
             break
-        grown = await session.execute(
-            text(sql["grow"]),
-            {"agent_id": agent_id, "frontier": frontier, "held": chosen, "fanout": GRAPH_FANOUT},
-        )
-        frontier = [r.other_id for r in grown][: limit - len(chosen)]
-        held.update(frontier)
+        found: list = []
+        if frontier:
+            grown = await session.execute(
+                text(sql["grow"]),
+                {"agent_id": agent_id, "frontier": frontier, "held": chosen, "fanout": GRAPH_FANOUT},
+            )
+            found = [r.other_id for r in grown]
+        if not found:
+            seeds = await session.execute(
+                text(sql["seeds"]), {"agent_id": agent_id, "held": chosen, "seed_n": GRAPH_SEED_MEMORIES}
+            )
+            ends = dict.fromkeys(node_id for row in seeds for node_id in (row.source_id, row.target_id))
+            found = list(ends)[:GRAPH_SEED_MEMORIES]
+        if not found:
+            break
+        frontier = found[: limit - len(chosen)]
         chosen.extend(frontier)
 
     max_edges = limit * GRAPH_EDGES_PER_MEMORY
