@@ -262,6 +262,9 @@ async def test_a_run_cut_off_is_queued_again_once_as_the_same_row_and_then_faile
     row = await row_of(w, run)
     assert (row.status, row.final_outcome, row.error) == ("failed", "errored", "stopped by a restart")
     assert row.completed_at is not None and await lost_of(w, task) == 2
+    async with w.db.session() as s:
+        [shown] = await tasks_of(s, w.agent, w.row.id)
+    assert (shown.spent, shown.reserved(datetime.now(UTC))) == (None, 2 * task.token_cap)
     [told] = await inbox_rows(w.env, run.id)  # the coordinator hears of it
     assert "stopped by a restart" in told.body
     assert await settle(w, at_start=True) == 0
@@ -284,6 +287,31 @@ async def test_a_stamped_run_with_no_task_is_failed(runner_env):  # noqa: F811
         await s.delete(await s.get(TeamTask, task.id))
         await s.commit()
     assert await settle(w, at_start=True) == 1 and (await row_of(w, run)).status == "failed"
+
+
+@pytest.mark.postgres_only
+async def test_a_run_that_ended_meanwhile_is_left_as_it_ended(runner_env):  # noqa: F811
+    w = await world(runner_env)
+    run, task = await run_row(w, w.root)
+    await w.env.heart.subtasks.complete(run.id, "found it", final_outcome="completed")
+    assert await team_work._settle(w.db, w.agent, run.id) is None
+    assert (await row_of(w, run)).status == "completed" and await lost_of(w, task) == 0
+
+
+@pytest.mark.postgres_only
+async def test_a_teams_run_is_not_among_the_stale_ones(runner_env):  # noqa: F811
+    """Whatever its settling came to: queued again by anything else it could act outside a second time."""
+    w = await world(runner_env)
+    run, _task = await run_row(w, w.root, tools=("browser_task",), age=10_000)
+    plain = uuid.UUID((await make_child(w.env, w.root)).source_id)
+    no_metadata = (await w.env.heart.subtasks.create("other work")).id
+    async with w.db.session() as s:
+        old = {"status": "running", "started_at": datetime(2026, 1, 1, tzinfo=UTC)}
+        await s.execute(update(Subtask).where(Subtask.id.in_([plain, no_metadata])).values(**old))
+        await s.execute(update(Subtask).where(Subtask.id == no_metadata).values(metadata_=None))
+        await s.commit()
+    assert await w.env.heart.subtasks.reclaim_stale() == 2
+    assert (await row_of(w, run)).status == "running"
 
 
 @pytest.mark.postgres_only

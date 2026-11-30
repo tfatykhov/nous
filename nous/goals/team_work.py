@@ -181,7 +181,8 @@ async def _settle(database: Database, agent_id: str, run_id: UUID) -> bool | Non
         if again:
             run.status, run.worker_id, run.started_at = "pending", None, None
         else:
-            run.status, run.error, run.final_outcome, run.attempts = "failed", RESTART_ERROR, "errored", 1
+            # No attempt is counted: nothing is known of what it spent.
+            run.status, run.error, run.final_outcome = "failed", RESTART_ERROR, "errored"
             run.completed_at = (await s.execute(select(func.clock_timestamp()))).scalar_one()
         await s.commit()
         return again

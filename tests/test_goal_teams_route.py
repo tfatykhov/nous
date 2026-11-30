@@ -65,6 +65,15 @@ async def test_the_session_its_tasks_and_its_log(runner_env):  # noqa: F811
     assert (shown["n"], shown["state"], shown["tokens"], shown["run_id"]) == (1, "done", 100, str(run.id))
     assert shown["brief"] == task.brief and shown["inputs"] == ["a.md"] and shown["not_started"] is None
     assert [m["body"] for m in got["messages"]] == ["text", "text"] and got["session"]["reserved"] == 0
+    async with w.db.session() as s:  # another session's line is not in it
+        ended = datetime.now(UTC) - timedelta(days=1)
+        base = {"agent_id": w.agent, "goal_id": w.goal.id, "trigger": "timer", "first_subtask_id": uuid.uuid4()}
+        row = GoalSession(**base, id=uuid.uuid4(), n=7, team=True, started_at=ended, ended_at=ended, outcome="no_step")
+        s.add(row)
+        await s.flush()
+        s.add(message(w, "four", row=row))
+        await s.commit()
+    assert len((await read(w))["messages"]) == 2
     first = got["messages"][0]["id"]
     assert [m["id"] for m in (await read(w, after=first))["messages"]] == [got["messages"][1]["id"]]
 
@@ -152,3 +161,24 @@ async def test_what_cannot_be_read_is_said(runner_env, monkeypatch):  # noqa: F8
     monkeypatch.setattr(team_view, "read_team", broken)
     failed = await send(app, "GET", path, headers=OWNER)
     assert failed.status_code == 500 and "private" not in failed.text
+
+
+async def test_a_goal_says_whether_it_has_a_team_and_what_holds_its_start(runner_env):  # noqa: F811
+    w = await world(runner_env)
+    plain = await active(w, title="No team")
+    app = app_of(w)
+
+    async def shown() -> tuple:
+        listed = (await send(app, "GET", "/goals", headers=OWNER)).json()["goals"]
+        row = {g["id"]: (g["team"], g["team_held"]) if "team" in g else None for g in listed}
+        detail = (await send(app, "GET", f"/goals/{w.goal.id}", headers=OWNER)).json()
+        assert (detail["team"], detail["team_held"]) == row[str(w.goal.id)] and row[str(plain.id)] is None
+        return row[str(w.goal.id)]
+
+    assert await shown() == (True, None)
+    w.env.settings._worker_options_mode = "off"
+    app = app_of(w)
+    assert await shown() == (True, "roles and tool lists for tasks are off")
+    w.env.settings._coordinator_mode = "off"
+    app = app_of(w)
+    assert await shown() == (True, "teams are off")

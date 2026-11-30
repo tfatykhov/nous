@@ -111,7 +111,7 @@ export const CHECK_WORDS: Record<string, string> = {
 };
 export const CHECK_TRY_TEXT = 'Try the check on 40 made-up briefs before you use it.';
 export const CHECK_KEPT_TEXT =
-  "What a check finds is quoted to the coordinator and kept for 14 days. A brief stays with its task, as every task's text does. Your censors' text can be part of a member's instructions.";
+  "What a check finds is quoted to the coordinator and kept for 14 days. A brief stays with its task, as every task's text does, and Nous can look it up. Your censors' text can be part of a member's instructions.";
 export const ROLES_NEEDED_TEXT = 'A team also needs "Give each task a role, a model and its own tools" to be on.';
 export const HARDENING_OFF_TEXT =
   'This server does not check the reports of tasks (NOUS_SUBTASK_HARDENING_ENABLED is off), so a role and a tool list cannot be given until it does.';

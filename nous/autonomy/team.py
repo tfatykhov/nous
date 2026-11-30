@@ -109,11 +109,12 @@ async def roles_stored_problem(
 
 async def check_counts(session: Any, agent_id: str) -> dict[str, int]:
     """The checks of team briefs since the start of the UTC day, by their outcome, the requests they made, and the tasks
-    of today that were not started because of one."""
+    of today that were not started because of one. A check the day's limit stopped was never made and is in none."""
     day = func.date_trunc("day", func.timezone("UTC", func.clock_timestamp()))
     rows = await session.execute(
         select(TeamCheck.result, func.count(), func.coalesce(func.sum(TeamCheck.calls), 0))
         .where(TeamCheck.agent_id == agent_id, func.timezone("UTC", TeamCheck.at) >= day)
+        .where(TeamCheck.reason.is_distinct_from("day_limit"))
         .group_by(TeamCheck.result)
     )
     counts = {result: (int(n), int(calls)) for result, n, calls in rows}

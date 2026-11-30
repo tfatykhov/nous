@@ -104,6 +104,8 @@ from nous.goals import activity as goal_activity
 from nous.goals import awaiting as goal_awaiting
 from nous.goals import commands as goal_commands
 from nous.goals import default_prompt, pacing, team_view
+from nous.goals import team as goal_team
+from nous.goals.driver import HELD_WORDS
 from nous.goals.envelope import _RANGES, PRESETS, STALL_RANGE
 from nous.goals.grants import CREATE_CONFIRM, identity_token, lead_sentence, never_sentence, not_ready, words_for
 from nous.goals.seed import SPEND_NOTE
@@ -513,9 +515,14 @@ def _plan_steps(plan: Any) -> list[dict[str, Any]]:
     return steps
 
 
-def goal_row(goal: Goal, tally: Tally, awaiting_count: int | None = 0) -> dict[str, Any]:
+def goal_row(goal: Goal, tally: Tally, awaiting_count: int | None = 0, *, settings: Any) -> dict[str, Any]:
     """A goal as the list shows it. ``awaiting_count``: how many approval requests and questions its sessions wait
-    on the owner for (``nous.goals.awaiting``), None when that could not be read."""
+    on the owner for (``nous.goals.awaiting``), None when that could not be read. A goal with a team has two
+    more keys: ``team`` and, in words, why no session of it starts now (``team_held``, None when nothing holds it)."""
+    team: dict[str, Any] = {}
+    if goal.team:
+        held = goal_team.held(settings)
+        team = {"team": True, "team_held": None if held is None else HELD_WORDS[held]}
     return {
         "id": str(goal.id),
         "ref": format_short_id(goal.short_id),
@@ -534,6 +541,7 @@ def goal_row(goal: Goal, tally: Tally, awaiting_count: int | None = 0) -> dict[s
         "pending_request": goal.pending_request,
         "awaiting_count": awaiting_count,
         "mode": goal.mode,
+        **team,
         "updated_at": _iso(goal.updated_at),
     }
 
@@ -616,7 +624,7 @@ def goal_detail(
     count = None if awaiting is None else len(awaiting["proposals"]) + len(awaiting["questions"])
     return {
         "enabled": True,
-        **goal_row(goal, tally, count),
+        **goal_row(goal, tally, count, settings=settings),
         "objective": goal.objective,
         "done_when": goal.done_when,
         "origin_channel": masked_channel(goal.origin_channel),
@@ -970,7 +978,7 @@ def build_goal_routes(
         except Exception as exc:
             return failed("listing goals", exc)
         counts = await waiting_counts(listed, now)
-        rows = [goal_row(g, by_goal.get(g.id, Tally()), counts[g.id]) for g in listed]
+        rows = [goal_row(g, by_goal.get(g.id, Tally()), counts[g.id], settings=settings) for g in listed]
         return JSONResponse({"enabled": True, "goals": rows, "total": total})
 
     async def options(request: Request) -> Response:

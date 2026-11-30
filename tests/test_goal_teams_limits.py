@@ -180,7 +180,7 @@ def test_the_prompt_of_a_coordinators_turn_names_its_own_budgets_and_its_members
 
     monkeypatch.setattr(test_goals_prompt, "LIMITS", OWN)
     prompt = _fixed_prompt(team=True)
-    assert "Planning rounds used 2 of 12; tokens 9000 of 1000000." in prompt
+    assert "This is planning round 3 of 12; tokens 9000 of 1000000." in prompt
     assert "task_assign" in prompt
     for word in ("spawn_task", "dag_create", "Depth 5", "spawn the work", "then spawn"):
         assert word not in prompt

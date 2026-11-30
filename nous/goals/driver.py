@@ -692,8 +692,8 @@ class GoalDriver:
         a deadline at ``now`` has passed, a budget spent to the token is spent. Spend can rise after this read (a
         refresh writes it): a chain can overshoot its goal by at most its own token limit. A goal with a team is also
         held while no team may start (``goal_team.off``): it is never started as a session without one."""
-        if goal.team and (why := goal_team.off(self._settings)) is not None:
-            return "team_off" if why == goal_team.OFF else "team_roles_off"
+        if goal.team and (why := goal_team.held(self._settings)) is not None:
+            return why
         if _deadline_passed(goal, now):
             return "deadline"
         total, today = await spend.goal_spent(s, self._agent_id, goal.id, now=now)
