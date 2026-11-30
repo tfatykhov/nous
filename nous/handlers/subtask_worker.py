@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from nous.handlers.subtask_executor import HardenedRunState
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from uuid import UUID
 
@@ -113,6 +114,12 @@ class SubtaskWorkerPool:
         # them whose Telegram push was sent; both read and cleared by _record_shadow after the turn.
         self._shadow: dict[UUID, tuple[schedule_guard.GuardSpec, bool]] = {}  # spec, would_skip
         self._pushed: set[UUID] = set()
+        # Goals with a team (main.py): settles the team runs a restart cut off, before anything else of the start.
+        self.before_start: Callable[[], Awaitable[None]] | None = None
+
+    def in_flight(self) -> set[UUID]:
+        """The rows whose turn a worker is running."""
+        return set(self._inflight_state)
 
     async def start(self) -> None:
         """Spawn worker tasks, after closing what a prior crash left behind.
@@ -121,6 +128,11 @@ class SubtaskWorkerPool:
         would re-queue one past its timeout, and no worker may run an inline
         subtask.
         """
+        if self.before_start is not None:
+            try:
+                await self.before_start()
+            except Exception:
+                logger.exception("The team runs a restart cut off were not settled; the goal driver tries again")
         await self._heart.subtasks.cancel_orphaned_inline()
         reclaimed = await self._heart.subtasks.reclaim_stale()
         if reclaimed:
