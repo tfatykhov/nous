@@ -93,6 +93,8 @@ TOOLS_RULE = (
     "goal's turns or tasks. If the goal cannot be finished without one, say so in a progress note; do not ask the "
     "owner to approve a step these turns cannot carry out."
 )
+# Before the rule, while the owner's switch for sends to the owner is on.
+TOOLS_OWNER_SENDS = "Sending to the owner alone needs no such grant: {tools} may send to the owner without asking."
 TOOLS_SECTION_CHARS = 1_500  # the section's list at most; what it drops first is in tools_section
 # A goal that may run any command: what its session's task and its decision turns are told while the mode holds.
 COMMANDS_LINE = (
@@ -112,12 +114,16 @@ class ToolLine:
     does: str | None
 
 
-def tools_section(tools: Sequence[ToolLine]) -> str:
-    """Which tools the goal may use without asking besides its standard tools, then ``TOOLS_RULE``. The list is at
-    most ``TOOLS_SECTION_CHARS``: over it, the available tools lose what they do (the names stay), then the list ends
-    early and counts the rest, the available tools listed first."""
+def tools_section(tools: Sequence[ToolLine], owner_sends: Sequence[str] = ()) -> str:
+    """Which tools the goal may use without asking besides its standard tools, then, with ``owner_sends`` (the tools its
+    turns may send to the owner with, ``tool_guard.owner_send_tools``), ``TOOLS_OWNER_SENDS``, then ``TOOLS_RULE``. The
+    list is at most ``TOOLS_SECTION_CHARS``: over it, the available tools lose what they do (the names stay), then
+    the list ends early and counts the rest, the available tools listed first."""
+    rule = TOOLS_RULE
+    if owner_sends:
+        rule = f"{TOOLS_OWNER_SENDS.format(tools=' and '.join(owner_sends))}\n{TOOLS_RULE}"
     if not tools:
-        return f"{TOOLS_HEADING} {TOOLS_NONE}\n{TOOLS_RULE}"
+        return f"{TOOLS_HEADING} {TOOLS_NONE}\n{rule}"
     ordered = sorted(tools, key=lambda line: (line.does is None, line.tool))
 
     def line(item: ToolLine, *, words: bool) -> str:
@@ -128,7 +134,7 @@ def tools_section(tools: Sequence[ToolLine]) -> str:
     for words in (True, False):
         lines = [line(item, words=words) for item in ordered]
         if sum(len(text) + 1 for text in lines) <= TOOLS_SECTION_CHARS:
-            return "\n".join([TOOLS_HEADING, *lines, TOOLS_RULE])
+            return "\n".join([TOOLS_HEADING, *lines, rule])
     kept: list[str] = []
     used = 0
     for item in ordered:
@@ -138,7 +144,7 @@ def tools_section(tools: Sequence[ToolLine]) -> str:
         kept.append(text)
         used += len(text) + 1
     kept.append(f"({len(ordered) - len(kept)} more allowed tools not listed.)")
-    return "\n".join([TOOLS_HEADING, *kept, TOOLS_RULE])
+    return "\n".join([TOOLS_HEADING, *kept, rule])
 
 
 def commands_line(until: Any) -> str:
@@ -172,6 +178,7 @@ def _charter(
     tools: Sequence[ToolLine] | None = None,
     commands_until: Any = None,
     pace_line: str | None = None,
+    owner_sends: Sequence[str] = (),
 ) -> str:
     text = (
         "You are working on a goal the owner approved, in one background session of it.\n\n"
@@ -185,7 +192,7 @@ def _charter(
         text = f"{text}\n{pace_line}"
     if commands_until is not None:
         text = f"{text}\n{commands_line(commands_until)}"
-    return text if tools is None else f"{text}\n\n{tools_section(tools)}"
+    return text if tools is None else f"{text}\n\n{tools_section(tools, owner_sends)}"
 
 
 @dataclass(frozen=True)
@@ -308,6 +315,7 @@ def session_task(
     commands_until: Any = None,
     pace_line: str | None = None,
     goal_prompt: str | None = None,
+    owner_sends: Sequence[str] = (),
 ) -> Rendered:
     """The first task of a session of ``goal``: the charter with the budget left (``spent`` in all,
     ``day_spent`` today) and, for a goal that works once a day, ``pace_line``, the plan's steps and the journal's
@@ -327,7 +335,13 @@ def session_task(
     step; then the closing line says the plan could not be shown instead of asking for a step. The charter is never
     cut: ``ValueError`` when it alone is too long (the table's bounds keep it shorter than ``MAX_TASK_CHARS``)."""
     head = _charter(
-        goal, spent=spent, day_spent=day_spent, tools=tools, commands_until=commands_until, pace_line=pace_line
+        goal,
+        spent=spent,
+        day_spent=day_spent,
+        tools=tools,
+        commands_until=commands_until,
+        pace_line=pace_line,
+        owner_sends=owner_sends,
     )
     plain = _fitted(head, plan, journal_rows, max_chars, _TASK_LAYOUT, moved=moved)
     if goal_prompt is None:
@@ -476,6 +490,7 @@ def goal_block(
     tools: Sequence[ToolLine] | None = None,
     commands_until: Any = None,
     goal_prompt: str | None = None,
+    owner_sends: Sequence[str] = (),
 ) -> Rendered:
     """The goal a decision turn of a goal session's root works for, for ``build_arrival_prompt``: the charter, the
     budget left, the plan and the journal quoted as data under ``FRAMING`` (cut as ``build_session_task`` cuts them),
@@ -499,7 +514,7 @@ def goal_block(
     if commands_until is not None:
         head = f"{head}\n{commands_line(commands_until)}"
     if tools is not None:
-        head = f"{head}\n{tools_section(tools)}"
+        head = f"{head}\n{tools_section(tools, owner_sends)}"
 
     def build(head: str) -> _Fitted:
         room = max_chars - len(head) - len(RECORDING) - BLOCK_RESERVE

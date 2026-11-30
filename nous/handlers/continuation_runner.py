@@ -1658,18 +1658,9 @@ class ContinuationRunner:
         return limits_of
 
     def _owner_sends(self, session_id: str) -> list[str]:
-        """The tools a decision turn may send to the owner with now: none while the owner's switch is off, and only one
-        that is registered and the tool guard does not hold; send_email only with an address to send to."""
-        if not owner_sends_on(self._settings) or self._dispatcher is None:
-            return []
-        guard = tool_guard.current()
-        return [
-            tool
-            for tool in sorted(tool_policy.OWNER_SEND_TOOLS)
-            if self._dispatcher.is_registered(tool)
-            and not (guard is not None and guard.denies("continuation", session_id, tool))
-            and (tool != "send_email" or self._settings.owner_addresses)
-        ]
+        """The registered tools a decision turn may send to the owner with now (``tool_guard.owner_send_tools``)."""
+        tools = tool_guard.owner_send_tools(self._settings, "continuation", session_id)
+        return [tool for tool in tools if self._dispatcher is not None and self._dispatcher.is_registered(tool)]
 
     def _stager(self, claim: continuation.Claim) -> Callable[[str, dict, str], Awaitable[UUID]]:
         """``stage`` for ``propose_action``: one proposal under this claim, in a session of its own."""

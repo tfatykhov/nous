@@ -31,6 +31,7 @@ from nous.autonomy import tool_guard
 from nous.autonomy.offered import PLACES, context_for, why_not_offered
 from nous.autonomy.tool_guard import ToolGuard
 from nous.brain import continuation
+from nous.goals.charter import TOOLS_RULE, ToolLine, build_session_task, tools_section
 from nous.handlers.continuation_runner import ContinuationRunner, build_arrival_prompt
 
 OWN = "dana@example.com"
@@ -398,6 +399,32 @@ def test_the_decision_turns_prompt_says_what_it_may_send_only_with_the_switch_on
         "workspace to their chat, mail to their own addresses)."
     )
     assert [text for text in on.split("\n") if text not in off.split("\n")] == [line]
+
+
+def test_a_goals_tools_section_names_the_sends_before_its_rule_and_only_with_the_switch_on():
+    line = (
+        "Sending to the owner alone needs no such grant: send_email and send_file may send to the owner without asking."
+    )
+    many = [ToolLine(f"mcp__{'x' * 90}__{n:02d}{'y' * 100}", "does") for n in range(20)]
+    for tools in ([], [ToolLine("browser_task", "act on web pages")], many):
+        off = tools_section(tools)
+        assert tools_section(tools, []) == off and "Sending to the owner" not in off
+        assert tools_section(tools, ["send_email", "send_file"]) == off.replace(TOOLS_RULE, f"{line}\n{TOOLS_RULE}")
+
+
+@pytest.mark.parametrize("on", [False, True])
+def test_a_goals_task_and_block_carry_the_line_only_where_they_carry_the_section(on):
+    from test_goal_tool_grants_charter import _block, _goal
+
+    def task(**over):
+        return build_session_task(_goal(), [], [], spent=1000, day_spent=200, **over)
+
+    sends = ["send_file"] if on else []
+    for render in (task, _block):
+        assert ("Sending to the owner alone" in render(tools=[], owner_sends=sends)) is on
+        assert render(tools=None, owner_sends=sends) == render(tools=None)
+        if not on:
+            assert render(tools=[], owner_sends=sends) == render(tools=[])
 
 
 def test_the_prompt_names_only_a_tool_the_turn_can_use(tmp_path):

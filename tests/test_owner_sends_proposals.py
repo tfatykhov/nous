@@ -13,14 +13,21 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from f099_support import (
     CONT,
+    SEND_EMAIL_SCHEMA,
     claimed,
     commit_ask,
     env_factory,  # noqa: F401
     inbox_rows,
+    make_root,
     proposal_row,
+    record,
+    runner_env,  # noqa: F401
     stage,
+    use,
 )
 from goal_grants_baseline import build
+from sqlalchemy import select
+from test_f099_phase2d_propose import _ask, _cont
 from test_f099_phase2d_publisher import _env, _http, _later, _payload, _plain_length, _publisher
 from test_f099_phase3a_builders import _proposal
 
@@ -375,6 +382,47 @@ async def test_a_published_schedule_carries_the_line_and_with_the_switch_off_doe
         built, _key, _alert = await _publisher(env, http)._card_for(row, proposal, None, datetime.now(UTC))
         assert (LINE in str(built.components)) is on
         assert _plain_length(text) < 4096
+
+
+# ---- a real decision turn ----------------------------------------------------------------------------------------
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("on", [True, False])
+async def test_a_real_decision_turn_is_told_mails_the_owner_itself_and_proposes_the_rest(runner_env, on):  # noqa: F811
+    def propose(tool, arguments):
+        return use("propose_action", tool=tool, arguments=arguments, rationale="The owner wants it.")
+
+    env = await runner_env(
+        [propose("send_email", EMAIL)],
+        [use("send_email", **EMAIL)],
+        [propose("send_email", {**OTHER, "x": 1})],
+        [_ask()],
+    )
+    sent: list[dict] = []
+
+    async def send_email(to, subject, body):
+        sent.append({"to": to, "subject": subject, "body": body})
+        return {"content": [{"type": "text", "text": "sent"}]}
+
+    env.dispatcher.register("send_email", send_email, SEND_EMAIL_SCHEMA)
+    if on:
+        env.settings._owner_sends_mode, env.settings._owner_addresses = "on", (OWN,)
+    root = await make_root(env)
+    await record(env, root)
+    # With the switch on nothing is staged, so the ask is the question itself; off, the two proposals are.
+    await _cont(env).run_arrival(root.id)
+    first = env.model.calls[0]
+    assert ("send_email" in {tool["name"] for tool in first["tools"]}) is on
+    assert ("One exception: you may send to the owner alone with send_email" in str(first["messages"])) is on
+    assert sent == ([EMAIL] if on else [])
+    async with env.db.session() as s:
+        rows = (
+            (await s.execute(select(IntentionProposal).where(IntentionProposal.agent_id == env.agent))).scalars().all()
+        )
+    assert [row.arguments for row in rows] == ([] if on else [EMAIL, {**OTHER, "x": 1}])
+    told = str(env.model.calls[-1]["messages"])
+    assert ("goes only to the owner" in told) is on and ("unknown argument 'x'" in told) is on
 
 
 # ---- the approved call -------------------------------------------------------------------------------------------

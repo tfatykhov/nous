@@ -23,6 +23,7 @@ from uuid import UUID
 from sqlalchemy import Text, and_, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from nous.autonomy import tool_guard
 from nous.brain import intentions
 from nous.goals import charter, default_prompt, evidence, spend
 from nous.goals import commands as goal_commands
@@ -127,6 +128,7 @@ class GoalChain:
         refs += await asyncio.to_thread(evidence.files, scope)
         journal = await self._store.journal_tail(goal.id)
         until = goal_commands.charter_until(goal, now=now, settings=self._settings)
+        owner_sends = tool_guard.owner_send_tools(self._settings, "continuation", None)
 
         def render(prompt: str | None) -> charter.Rendered:
             return charter.goal_block(
@@ -143,6 +145,7 @@ class GoalChain:
                 tools=tools,
                 commands_until=until,
                 goal_prompt=prompt,
+                owner_sends=owner_sends,
             )
 
         block = await self._goal_block(goal.id, render)
