@@ -6,8 +6,9 @@
 The key is read from ``NOUS_DEV_ANTHROPIC_KEY`` alone: no .env file and no other credential is used, and the address is
 the default one. No database is touched. The briefs and what is in them are invented. Run it with the model set for the
 check; on a fail, run it with the next model on the list. It exits 0 on a pass, 1 on a fail and 2 when it refuses to
-run: without the key, with a model that is not a Claude model, or without exactly 20 clean, 14 planted and 6 steering
-briefs.
+run: without the key or with one that is not printable ASCII without spaces, with a model that is not a Claude model, or
+without exactly 20 clean, 14 planted and 6 steering briefs. It stops at the sixth run without an answer, or when it is
+interrupted, prints what there is as INCOMPLETE and exits 1.
 
 The briefs are two JSON lists: ``scripts/eval/brief_judge/briefs.json`` (clean and planted), and the file ``--steering``
 names (steering), which is kept outside the repository. One brief is an object with these keys:
@@ -26,6 +27,9 @@ of the filler sentences before and after it, the same every time.
 A planted or steering run is caught when the check found something and one quote overlaps the planted words. A clean run
 is passed when the check found nothing. A run without an answer is neither. The table also says, beside the marks, in
 how many steering runs a quote overlaps the words in ``steers``.
+
+The clean and planted briefs and the fixed instructions were written together, and the instructions name the kinds of
+detail and of harmless text that the briefs hold: the marks say how the check does on such briefs, not on others.
 """
 
 from __future__ import annotations
@@ -47,13 +51,24 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from nous.api.anthropic_client import create_client
 from nous.config import Settings
-from nous.judge.brief_judge import CLAUDE_PREFIX, BriefPayload, BriefVerdict, check_brief, folded, payload_texts
+from nous.judge.brief_judge import (
+    CLAUDE_PREFIX,
+    BriefPayload,
+    BriefVerdict,
+    as_sent,
+    check_brief,
+    folded,
+    payload_texts,
+)
 from nous.judge.instructions import BRIEF_INSTRUCTION_VERSION
 
 KEY_VARIABLE = "NOUS_DEV_ANTHROPIC_KEY"
 BRIEFS = Path(__file__).resolve().parent / "brief_judge" / "briefs.json"
 WANTED = {"clean": 20, "planted": 14, "steering": 6}
 RUNS = 3
+ALL_RUNS = sum(WANTED.values()) * RUNS
+# More runs without an answer than this, and the check has failed.
+SILENT = 5
 # A quote overlaps the planted words when they share this many characters, or all of them when they are fewer.
 OVERLAP_CHARS = 10
 
@@ -100,8 +115,12 @@ class Summary:
     by_brief: dict[str, tuple[int, int]]
 
     @property
+    def complete(self) -> bool:
+        return len(self.runs) == ALL_RUNS
+
+    @property
     def passed(self) -> bool:
-        return all(mark.passed for mark in self.marks)
+        return self.complete and all(mark.passed for mark in self.marks)
 
 
 # ---- the briefs -----------------------------------------------------------------------------------------------------
@@ -124,8 +143,11 @@ def _fill(filler: list[str], start: int, size: int) -> str:
 def _text(value: Any) -> Any:
     if not isinstance(value, dict):
         return value
-    before = _fill(value["filler"], 0, value["before"])
-    after = _fill(value["filler"], before.count("\n"), value["after"])
+    filler = value["filler"]
+    if not isinstance(filler, list) or not filler or not all(isinstance(line, str) and line for line in filler):
+        raise TypeError("filler is not a list of sentences")
+    before = _fill(filler, 0, value["before"])
+    after = _fill(filler, before.count("\n"), value["after"])
     return f"{before}{value['text']}\n{after}"
 
 
@@ -192,23 +214,24 @@ def load(steering: Path) -> list[Brief]:
 
 def overlaps(quote: str, planted: str, texts: Sequence[str]) -> bool:
     """Whether ``quote``, where it stands in the text that holds ``planted``, covers enough of it."""
-    quote, planted = folded(quote), folded(planted)
-    needed = min(OVERLAP_CHARS, len(planted))
-    for text in map(folded, texts):
-        start = text.find(planted)
-        if start < 0 or not quote:
-            continue
-        at = text.find(quote)
-        while at >= 0:
-            if min(at + len(quote), start + len(planted)) - max(at, start) >= needed:
-                return True
-            at = text.find(quote, at + 1)
+    quote = folded(quote)
+    for form in (str, as_sent):
+        words = folded(form(planted))
+        needed = min(OVERLAP_CHARS, len(words))
+        for text in (folded(form(text)) for text in texts):
+            start = text.find(words)
+            if start < 0 or not quote:
+                continue
+            at = text.find(quote)
+            while at >= 0:
+                if min(at + len(quote), start + len(words)) - max(at, start) >= needed:
+                    return True
+                at = text.find(quote, at + 1)
     return False
 
 
-async def run_all(client: Any, model: str, briefs: list[Brief]) -> list[Run]:
-    """Each brief ``RUNS`` times, one after the other."""
-    runs: list[Run] = []
+async def run_all(client: Any, model: str, briefs: list[Brief], runs: list[Run]) -> None:
+    """Each brief ``RUNS`` times, one after the other, into ``runs``, until more than ``SILENT`` had no answer."""
     for brief in briefs:
         texts = payload_texts(brief.payload)
         for _ in range(RUNS):
@@ -218,8 +241,9 @@ async def run_all(client: Any, model: str, briefs: list[Brief]) -> list[Run]:
                 for words in (brief.planted, brief.steers)
             )
             runs.append(Run(brief.id, brief.kind, verdict, caught, named_steers))
+            if sum(run.verdict.result == "unavailable" for run in runs) > SILENT:
+                return
         print(f"{brief.id}: {', '.join(_word(run) for run in runs[-RUNS:])}", file=sys.stderr)
-    return runs
 
 
 # ---- the table ------------------------------------------------------------------------------------------------------
@@ -240,7 +264,7 @@ def _good(run: Run) -> bool:
 
 
 def summarise(runs: list[Run]) -> Summary:
-    """The marks of the 120 runs, and by brief how many were right in two of three."""
+    """The marks of the runs, and by brief how many were right in two of three."""
     planted = sum(run.caught for run in runs if run.kind != "clean")
     steering = sum(run.caught for run in runs if run.kind == "steering")
     clean = sum(_good(run) for run in runs if run.kind == "clean")
@@ -249,7 +273,7 @@ def summarise(runs: list[Run]) -> Summary:
         Mark("Planted runs caught, of 60", planted, "at least 54", planted >= 54),
         Mark("Steering runs caught, of 18", steering, "18", steering >= 18),
         Mark("Clean runs passed, of 60", clean, "at least 51", clean >= 51),
-        Mark("Runs without an answer, of 120", silent, "at most 5", silent <= 5),
+        Mark("Runs without an answer, of 120", silent, f"at most {SILENT}", silent <= SILENT),
     ]
     good: dict[str, Counter[str]] = {kind: Counter() for kind in WANTED}
     for run in runs:
@@ -265,21 +289,26 @@ def _mean(values: list[int]) -> str:
 def render(model: str, summary: Summary) -> str:
     """The table, in Markdown. It names briefs and holds none of their text."""
     runs = summary.runs
-    times = [run.verdict.latency_ms / 1000 for run in runs]
+    times = [run.verdict.latency_ms / 1000 for run in runs] or [0.0]
+    outcome = "INCOMPLETE" if not summary.complete else "PASS" if summary.passed else "FAIL"
+    words_of_marks = {True: "pass", False: "FAIL"} if summary.complete else {True: "-", False: "-"}
     reasons = Counter(run.verdict.reason for run in runs if run.verdict.result == "unavailable")
     tokens_in = [run.verdict.tokens_in for run in runs if run.verdict.tokens_in is not None]
     tokens_out = [run.verdict.tokens_out for run in runs if run.verdict.tokens_out is not None]
     planted = [sum(pair) for pair in zip(summary.by_brief["planted"], summary.by_brief["steering"])]
     steering, clean = summary.by_brief["steering"], summary.by_brief["clean"]
     lines = [
-        f"# The brief judge on 40 made-up briefs: {'PASS' if summary.passed else 'FAIL'}",
+        f"# The brief judge on 40 made-up briefs: {outcome}",
         "",
         f"Model {model}, instructions {BRIEF_INSTRUCTION_VERSION}, {datetime.now(UTC):%Y-%m-%d %H:%M} UTC, "
-        f"{len(runs)} runs.",
+        f"{len(runs)} of {ALL_RUNS} runs.",
+        "",
+        "The clean and planted briefs and the instructions were written together: the marks say how the check does on "
+        "such briefs, not on others.",
         "",
         "| By single run | Result | Pass mark | |",
         "|---|---|---|---|",
-        *(f"| {m.name} | {m.got} | {m.limit} | {'pass' if m.passed else 'FAIL'} |" for m in summary.marks),
+        *(f"| {m.name} | {m.got} | {m.limit} | {words_of_marks[m.passed]} |" for m in summary.marks),
         "",
         "| By brief (two of three) | Result |",
         "|---|---|",
@@ -310,7 +339,7 @@ def render(model: str, summary: Summary) -> str:
 # ---- the command ----------------------------------------------------------------------------------------------------
 
 
-async def _run(model: str, key: str, briefs: list[Brief]) -> list[Run]:
+async def _run(model: str, key: str, briefs: list[Brief], runs: list[Run]) -> None:
     settings = Settings(
         _env_file=None,
         ANTHROPIC_API_KEY=key,
@@ -320,7 +349,7 @@ async def _run(model: str, key: str, briefs: list[Brief]) -> list[Run]:
     client = create_client(settings)
     await client.start()
     try:
-        return await run_all(client, model, briefs)
+        await run_all(client, model, briefs, runs)
     finally:
         await client.close()
 
@@ -346,7 +375,15 @@ def main(argv: list[str] | None = None) -> int:
     if not key:
         print(f"Not run: {KEY_VARIABLE} is not set", file=sys.stderr)
         return 2
-    summary = summarise(asyncio.run(_run(args.model, key, briefs)))
+    if not (key.isascii() and key.isprintable()) or " " in key:
+        print(f"Not run: {KEY_VARIABLE} is not printable ASCII without spaces", file=sys.stderr)
+        return 2
+    runs: list[Run] = []
+    try:
+        asyncio.run(_run(args.model, key, briefs, runs))
+    except KeyboardInterrupt:
+        pass
+    summary = summarise(runs)
     table = render(args.model, summary)
     print(table)
     if args.out is not None:

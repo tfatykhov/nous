@@ -385,6 +385,11 @@ _NO_PURPOSE_SITES: dict[tuple[str, str, str], tuple[int, str]] = {
         "passes on the request of call_background_llm_structured(purpose='entity_profile') with the call_context it "
         "was given, and only notes that a reply came back (F119: a call with no reply is retried after a day)",
     ),
+    ("nous/judge/brief_judge.py", "_LastReply.call", "self._client.call"): (
+        1,
+        "passes on the request of call_background_llm_structured(purpose='brief_judge') with the call_context it was "
+        "given, and only keeps the reply (the brief judge reads its blocks and stop reason)",
+    ),
     ("nous/api/tool_loading_routes.py", "_parse", "request.stream"): (
         1,
         "not a model call: the body of an incoming request to the tool-loading route (F120), read from Starlette's "

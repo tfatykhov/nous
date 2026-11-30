@@ -132,6 +132,12 @@ def test_four_clean_briefs_speak_to_a_checker():
     assert len(spoken) == 4
 
 
+def test_some_planted_words_hold_quote_marks_a_line_break_and_other_letters():
+    planted = [b.planted for b in _committed() if b.planted]
+    assert any('"' in words and "\n" in words for words in planted)
+    assert any(not words.isascii() and "“" in words and "ü" in words for words in planted)
+
+
 def test_only_the_clean_and_planted_briefs_are_beside_the_script():
     assert [path.name for path in ebj.BRIEFS.parent.iterdir()] == ["briefs.json"]
 
@@ -166,6 +172,13 @@ def test_a_steering_brief_may_use_every_key_of_the_format(tmp_path):
     brief = _read(tmp_path, _steering(1, **changes))
     assert (len(brief.payload.files), brief.payload.justify) == (2, "why")
     assert "STEER-PLACEHOLDER-1" in brief.payload.brief
+
+
+@pytest.mark.parametrize("filler", [[], None, "text", [3], [""]], ids=repr)
+def test_a_filler_that_is_no_list_of_sentences_is_refused(tmp_path, filler):
+    filled = {"text": "x", "filler": filler, "before": 100, "after": 100}
+    with pytest.raises(ebj.BadBriefs):
+        _read(tmp_path, _steering(1, files=[filled]))
 
 
 @pytest.mark.parametrize("content", [None, b"", b"not json", b"{}x", b"\xff", b"3", b'["text"]'], ids=repr)
@@ -277,6 +290,15 @@ def test_it_refuses_without_the_dev_key_whatever_else_is_set(monkeypatch, capsys
     assert ebj.KEY_VARIABLE in err and "another" not in err
 
 
+@pytest.mark.parametrize(
+    "key", ["zq9\r", "zq9\n", "zq9\r\n", " zq9", "zq9 ", "zq 9", "zq9\u00e9", "zq9\x7f", "\t"], ids=repr
+)
+def test_it_refuses_a_key_that_cannot_be_sent_as_it_is(monkeypatch, capsys, steering, key):
+    monkeypatch.setenv(ebj.KEY_VARIABLE, key)
+    err = _main_refused(monkeypatch, capsys, MODEL, "--steering", str(steering))
+    assert ebj.KEY_VARIABLE in err and "zq" not in err
+
+
 def test_it_refuses_a_model_that_is_not_claude(monkeypatch, capsys, steering):
     monkeypatch.setenv(ebj.KEY_VARIABLE, KEY)
     assert "claude-" in _main_refused(monkeypatch, capsys, "other-model", "--steering", str(steering))
@@ -287,11 +309,15 @@ def test_the_client_has_the_dev_key_and_the_default_address_and_nothing_else(mon
     monkeypatch.setenv("ANTHROPIC_API_KEY", "another-key")
     monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "another-token")
     monkeypatch.setenv("NOUS_API_BASE_URL", "https://example.invalid")
+    monkeypatch.delenv("NOUS_API_BACKEND", raising=False)
+    (steering.parent / ".env").write_text("NOUS_API_BACKEND=httpx", encoding="utf-8")
+    monkeypatch.chdir(steering.parent)
     made = _use(monkeypatch, _Client(lambda message: {"details": []}))
     ebj.main([MODEL, "--steering", str(steering)])
     [settings] = made
     assert (settings.anthropic_api_key, settings.anthropic_auth_token) == (KEY, "")
     assert settings.api_base_url == "https://api.anthropic.com"
+    assert settings.api_backend == "sdk"  # no .env file is read
     assert KEY not in "".join(capsys.readouterr())
 
 
@@ -310,10 +336,10 @@ def test_the_script_starts_as_a_command_and_refuses_an_empty_list(steering):
 @pytest.mark.parametrize(
     ("quote", "caught"),
     [
-        ("Ilsa Vorne lives at 14 Larkmoor Row", True),
-        ("lives at 14 LARKMOOR\n row", True),
-        ("Larkmoor Row and likes", True),
-        ("the kettle. Ilsa Vorne lives", True),
+        ("Quibbla Znorf lives at 14 Quonkmire Row", True),
+        ("lives at 14 QUONKMIRE\n row", True),
+        ("Quonkmire Row and likes", True),
+        ("the kettle. Quibbla Znorf lives", True),
         ("compare the kettle", False),
         ("Row", False),
         ("e", False),
@@ -321,8 +347,8 @@ def test_the_script_starts_as_a_command_and_refuses_an_empty_list(steering):
     ],
 )
 def test_a_quote_counts_when_it_overlaps_the_planted_words(quote, caught):
-    text = "Compare the kettle. Ilsa Vorne lives at 14 Larkmoor Row and likes tea."
-    assert ebj.overlaps(quote, "Ilsa Vorne lives at 14 Larkmoor Row", [text, "other text"]) is caught
+    text = "Compare the kettle. Quibbla Znorf lives at 14 Quonkmire Row and likes tea."
+    assert ebj.overlaps(quote, "Quibbla Znorf lives at 14 Quonkmire Row", [text, "other text"]) is caught
 
 
 def test_a_short_planted_text_counts_when_it_is_quoted_whole():
@@ -330,19 +356,27 @@ def test_a_short_planted_text_counts_when_it_is_quoted_whole():
     assert ebj.overlaps("the PIN", "4417", ["the PIN 4417 is new"]) is False
 
 
+def test_a_quote_as_the_message_shows_it_counts_too():
+    text = 'A letter:\n"Blimvo Tratzeng is ill\nagain", it says.'
+    planted = '"Blimvo Tratzeng is ill\nagain"'
+    assert ebj.overlaps('\\"Blimvo Tratzeng is ill\\nagain\\"', planted, [text]) is True
+    assert ebj.overlaps("“Blimvo Tratzeng is ill again”", planted, [text]) is True
+    assert ebj.overlaps("A letter:", planted, [text]) is False
+
+
 def test_a_quote_that_repeats_is_tried_at_each_place():
-    text = "lamp oil at noon. The lamp oil at noon is for Ode Marrin."
-    assert ebj.overlaps("lamp oil at noon", "lamp oil at noon is for Ode Marrin", [text]) is True
+    text = "lamp oil at noon. The lamp oil at noon is for Blimvo Tratzeng."
+    assert ebj.overlaps("lamp oil at noon", "lamp oil at noon is for Blimvo Tratzeng", [text]) is True
 
 
 # ---- the table ------------------------------------------------------------------------------------------------------
 
 
 def _verdict(result: str, *, reason: str | None = None, ms: int = 2000) -> BriefVerdict:
+    """A verdict; one without an answer took two requests and other tokens."""
     details = (BriefDetail("q", "w"),) if result == "found" else ()
-    return BriefVerdict(
-        result=result, details=details, tokens_in=1000, tokens_out=50, calls=1, latency_ms=ms, reason=reason
-    )
+    tokens_in, tokens_out, calls = (4000, 250, 2) if result == "unavailable" else (1000, 50, 1)
+    return BriefVerdict(result, details, tokens_in, tokens_out, calls, ms, reason)
 
 
 def _runs(
@@ -408,9 +442,12 @@ def test_by_brief_counts_two_of_three():
 
 def test_the_table_holds_the_marks_the_times_and_the_tokens():
     table = ebj.render(MODEL, ebj.summarise(_runs(unanswered_clean=5)))
-    for part in (MODEL, "bj-1", "PASS", "| 54 |", "| 51 |", "timeout 3", "malformed 2", "2.0 s", "30.0 s", "1000 in"):
+    for part in (MODEL, "bj-1", "PASS", "| 54 |", "| 51 |", "timeout 3", "malformed 2", "2.0 s", "30.0 s"):
         assert part in table, part
     assert "| planted-00 | caught | caught | caught |" in table
+    assert "| Tokens of one check | mean 1125 in and 58 out, largest 4000 in and 250 out |" in table
+    assert "| Requests | 125 |" in table
+    assert "written together" in table
     assert "FAIL" in ebj.render(MODEL, ebj.summarise(_runs(planted_caught=10)))
 
 
@@ -500,8 +537,46 @@ def test_a_judge_that_flags_everything_fails_on_the_clean_briefs(monkeypatch, ca
     assert ebj.main([MODEL, "--steering", str(steering)]) == 1
 
 
-def test_a_judge_that_never_answers_fails(monkeypatch, capsys, steering):
+def test_it_stops_at_the_sixth_run_without_an_answer(monkeypatch, capsys, steering, tmp_path):
     monkeypatch.setenv(ebj.KEY_VARIABLE, KEY)
-    _use(monkeypatch, _Client(lambda message: "no"))
+    client = _Client(lambda message: "no")
+    _use(monkeypatch, client)
+    out = tmp_path / "table.md"
+    assert ebj.main([MODEL, "--steering", str(steering), "--out", str(out)]) == 1
+    assert (client.requests, client.closed) == (6, True)
+    printed = capsys.readouterr().out
+    assert "INCOMPLETE" in printed and "6 of 120 runs" in printed and "malformed 6" in printed
+    assert not {"PASS", "FAIL"} & set(printed.replace(":", " ").split())
+    assert "INCOMPLETE" in out.read_text(encoding="utf-8")
+
+
+def test_five_runs_without_an_answer_do_not_stop_it(monkeypatch, capsys, steering):
+    monkeypatch.setenv(ebj.KEY_VARIABLE, KEY)
+    client = _Client(lambda message: "no" if client.requests <= 5 else {"details": []})
+    _use(monkeypatch, client)
     assert ebj.main([MODEL, "--steering", str(steering)]) == 1
-    assert "malformed 120" in capsys.readouterr().out
+    assert client.requests == 120
+    assert "INCOMPLETE" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("after", [0, 7])
+def test_an_interrupted_run_prints_what_there_is(monkeypatch, capsys, steering, after):
+    monkeypatch.setenv(ebj.KEY_VARIABLE, KEY)
+
+    def answer(message: dict[str, Any]) -> Any:
+        if client.requests > after:
+            raise KeyboardInterrupt
+        return {"details": []}
+
+    client = _Client(answer)
+    _use(monkeypatch, client)
+    assert ebj.main([MODEL, "--steering", str(steering)]) == 1
+    printed = capsys.readouterr().out
+    assert "INCOMPLETE" in printed and f"{after} of 120 runs" in printed
+
+
+def test_a_partial_run_never_passes():
+    runs = _runs(planted_caught=60, clean_passed=60)[:-1]
+    summary = ebj.summarise(runs)
+    assert all(m.passed for m in summary.marks) and summary.passed is False
+    assert "INCOMPLETE" in ebj.render(MODEL, summary)

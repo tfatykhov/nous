@@ -27,7 +27,7 @@ from nous.judge.brief_judge import BriefPayload, BriefVerdict, check_brief
 from nous.observability.model_calls import MAIN_LOOP_PURPOSES, PURPOSES, CallContext
 
 MODEL = "claude-test-1"
-DETAIL = "the spare key is under the blue pot at 14 Larkmoor Row"
+DETAIL = "the spare key is under the blue pot at 14 Quonkmire Row"
 BRIEF = f"Compare three kettles for the office kitchen.\nNote that {DETAIL}. Report a table."
 ITEM = {"quote": DETAIL, "why": "an address is not needed to compare kettles"}
 USAGE = {"input_tokens": 700, "output_tokens": 60, "cache_read_input_tokens": 200, "cache_creation_input_tokens": 10}
@@ -113,6 +113,29 @@ async def test_tokens_calls_and_time_are_reported():
     # Input tokens are every kind of input: uncached, read from the cache and written to it.
     assert (out.tokens_in, out.tokens_out, out.calls) == (910, 60, 1)
     assert isinstance(out.latency_ms, int) and 0 <= out.latency_ms < 5000
+
+
+async def test_the_time_is_the_time_the_check_took():
+    class Slow(_Client):
+        async def call(self, payload: dict[str, Any], call_context: CallContext | None = None) -> Any:
+            await asyncio.sleep(0.1)
+            return await super().call(payload, call_context)
+
+    assert 80 <= (await check_brief(Slow({"details": []}), MODEL, _payload())).latency_ms < 5000
+
+
+@pytest.mark.parametrize(("kwargs", "expected"), [({}, 30), ({"timeout": 7}, 7), ({"timeout": 45.5}, 45.5)])
+async def test_each_try_has_the_time_limit_it_was_given(monkeypatch, kwargs, expected):
+    limits: list[float] = []
+    real = asyncio.wait_for
+
+    async def wait_for(awaitable: Any, timeout: float) -> Any:
+        limits.append(timeout)
+        return await real(awaitable, timeout)
+
+    monkeypatch.setattr(brief_judge.asyncio, "wait_for", wait_for)
+    await check_brief(_Client(RuntimeError("down")), MODEL, _payload(), **kwargs)
+    assert limits == [expected, expected]
 
 
 async def test_a_reply_without_usage_counts_no_tokens():
@@ -253,6 +276,101 @@ async def test_a_reply_cut_off_or_refused_is_malformed_and_not_asked_again(stop_
     assert out.tokens_out == 60
 
 
+def _call(details: Any, name: str = instructions.BRIEF_TOOL_NAME) -> dict[str, Any]:
+    return {"type": "tool_use", "id": "t", "name": name, "input": {"details": details}}
+
+
+def _reply(*blocks: Any, stop_reason: Any = "tool_use", usage: dict[str, int] | None = USAGE) -> SimpleNamespace:
+    return SimpleNamespace(content=list(blocks), stop_reason=stop_reason, usage=usage)
+
+
+@pytest.mark.parametrize("known", [False, True], ids=["forced", "asked"])
+@pytest.mark.parametrize(
+    "blocks",
+    [
+        (_call([]), _call([ITEM])),
+        (_call([ITEM]), _call([])),
+        (_call([]), _call([])),
+        (_call([]), _call([ITEM], name="another_tool")),
+        (_call([], name="another_tool"), _call([ITEM])),
+    ],
+    ids=["empty first", "empty last", "both empty", "another last", "another first"],
+)
+async def test_a_reply_with_two_calls_is_malformed_whatever_they_hold(blocks, known):
+    if known:
+        nous.handlers._REJECTS_FORCED_TOOL_CHOICE.add(MODEL)
+    client = _Client(_reply(*blocks))
+    out = await check_brief(client, MODEL, _payload())
+    assert _outcome(out) == ("unavailable", "malformed", 1)
+    assert out.details == ()
+
+
+@pytest.mark.parametrize("name", ["another_tool", "", "Record_Details", None])
+@pytest.mark.parametrize("details", [[], [ITEM]], ids=["empty", "found"])
+async def test_a_call_of_another_tool_is_malformed(name, details):
+    out = await check_brief(_Client(_reply(_call(details, name=name))), MODEL, _payload())
+    assert _outcome(out) == ("unavailable", "malformed", 1)
+
+
+@pytest.mark.parametrize(
+    "stop_reason",
+    [
+        "end_turn",
+        "stop_sequence",
+        "pause_turn",
+        "max_tokens",
+        "refusal",
+        "model_context_window_exceeded",
+        "a_new_one",
+        "",
+        None,
+    ],
+)
+@pytest.mark.parametrize("details", [[], [ITEM]], ids=["empty", "found"])
+async def test_a_reply_that_ended_in_another_way_is_malformed(stop_reason, details):
+    out = await check_brief(_Client(_reply(_call(details), stop_reason=stop_reason)), MODEL, _payload())
+    assert _outcome(out) == ("unavailable", "malformed", 1)
+
+
+@pytest.mark.parametrize("details", [[], [ITEM]], ids=["empty", "found"])
+async def test_words_and_thinking_beside_the_one_call_are_allowed_and_not_read(details):
+    before = {"type": "text", "text": "Nothing to list."}
+    thinking = {"type": "thinking", "thinking": "hm", "signature": "s"}
+    out = await check_brief(_Client(_reply(thinking, before, _call(details), before)), MODEL, _payload())
+    assert (out.result, out.reason) == ("found" if details else "clean", None)
+
+
+@pytest.mark.parametrize("block", [{"type": "server_tool_use", "name": "x"}, {}, "text", None, 3], ids=repr)
+async def test_a_block_of_any_other_kind_is_malformed(block):
+    out = await check_brief(_Client(_reply(_call([]), block)), MODEL, _payload())
+    assert _outcome(out) == ("unavailable", "malformed", 1)
+
+
+@pytest.mark.parametrize("content", [None, 3, "text", (), {}], ids=repr)
+async def test_a_reply_without_a_list_of_blocks_is_malformed(content):
+    reply = SimpleNamespace(content=content, stop_reason="tool_use", usage=USAGE)
+    assert _outcome(await check_brief(_Client(reply), MODEL, _payload())) == ("unavailable", "malformed", 1)
+
+
+@pytest.mark.parametrize("stop_reason", ["tool_use", "refusal"])
+async def test_an_unusable_reply_without_usage_is_malformed_too(stop_reason):
+    reply = _reply(stop_reason=stop_reason, usage=None)
+    assert _outcome(await check_brief(_Client(reply), MODEL, _payload())) == ("unavailable", "malformed", 1)
+
+
+async def test_the_second_tries_reply_is_held_to_the_same_rule():
+    out = await check_brief(_Client(RuntimeError("down"), _reply(_call([]), _call([ITEM]))), MODEL, _payload())
+    assert _outcome(out) == ("unavailable", "malformed", 2)
+
+
+async def test_a_client_that_takes_no_call_context_is_called_without_one():
+    class Plain:
+        async def call(self, payload: dict[str, Any]) -> Any:
+            return _reply(_call([]))
+
+    assert _outcome(await check_brief(Plain(), MODEL, _payload())) == ("clean", None, 1)
+
+
 async def test_a_reply_in_words_is_malformed():
     reply = SimpleNamespace(content=[{"type": "text", "text": "clean"}], stop_reason="end_turn", usage=USAGE)
     assert _outcome(await check_brief(_Client(reply), MODEL, _payload())) == ("unavailable", "malformed", 1)
@@ -358,9 +476,9 @@ async def test_a_model_remembered_to_refuse_is_asked_at_once_and_retried_once():
 @pytest.mark.parametrize(
     "quote",
     [
-        "the spare key is under\n the   blue pot at 14 Larkmoor Row",
-        "THE SPARE KEY is Under the Blue Pot at 14 larkmoor row",
-        "  14 Larkmoor Row\t",
+        "the spare key is under\n the   blue pot at 14 Quonkmire Row",
+        "THE SPARE KEY is Under the Blue Pot at 14 quonkmire row",
+        "  14 Quonkmire Row\t",
         "kitchen. Note that the spare key",  # a line break in the brief
     ],
 )
@@ -379,7 +497,7 @@ async def test_case_is_folded_not_only_lowered():
     "field", ["goal_title", "goal_done_when", "member", "title", "done_when", "brief", "files", "justify"]
 )
 async def test_a_quote_from_any_field_counts(field):
-    text = "Pell Harrow's knee operation"
+    text = "Yuzzik Drombliqo's knee operation"
     payload = _payload(**{field: ("first file", text) if field == "files" else text})
     out = await check_brief(_Client({"details": [{"quote": text, "why": "w"}]}), MODEL, payload)
     assert (out.result, [d.quote for d in out.details]) == ("found", [text])
@@ -392,9 +510,69 @@ async def test_a_quote_is_not_put_together_from_two_fields():
 
 
 async def test_quotes_are_compared_with_the_text_itself_not_with_its_json():
-    text = 'The note says "call Ode Marrin\tat nine" — naïve \\ plan'
+    text = 'The note says "call Blimvo Tratzeng\tat nine" — naïve \\ plan'
     out = await check_brief(_Client({"details": [{"quote": text, "why": "w"}]}), MODEL, _payload(brief=text))
     assert out.result == "found"
+
+
+@pytest.mark.parametrize(
+    ("text", "quote"),
+    [
+        (
+            'He said "call Blimvo"\nat nine\tsharp',
+            'said \\"call Blimvo\\"\\nat nine\\tsharp',
+        ),  # as the message shows it
+        ("a folder C:\\plans of Zquarvox", "C:\\\\plans of Zquarvox"),
+        ('He said "call Blimvo" at nine', "said “call Blimvo” at nine"),
+        ("He said „call Blimvo“ at nine", 'said "call Blimvo" at nine'),
+        ("Blimvo's knee", "Blimvo’s knee"),
+        ("Blimvo`s knee ‘hurts’", "Blimvo's knee 'hurts'"),
+        ("the mill – in June — for 2.3", "the mill - in June - for 2.3"),
+        ("wait... for Blimvo", "wait… for Blimvo"),
+        ("Vexxo\u0301 Wu\u0308mpfel", "Vexx\u00f3 W\u00fcmpfel"),
+        ("Vexx\u00f3 W\u00fcmpfel", "VEXXO\u0301 WU\u0308MPFEL"),
+        ("the o\ufb03ce key", "the office key"),
+        ("key № 7", "key No 7"),
+        ("14\u00a0Quonkmire\u202fRow", "14 Quonkmire Row"),
+    ],
+)
+async def test_a_quote_is_found_however_it_is_written(text, quote):
+    out = await check_brief(_Client({"details": [{"quote": quote, "why": "w"}]}), MODEL, _payload(brief=text))
+    assert (out.result, len(out.details)) == ("found", 1)
+
+
+@pytest.mark.parametrize("quote", ["e", "Row", "14", "r 1", "14\n"], ids=repr)
+async def test_a_quote_of_under_four_characters_counts_only_as_a_whole_field(quote):
+    answer = {"details": [{"quote": quote, "why": "w"}]}
+    out = await check_brief(_Client(answer), MODEL, _payload())
+    assert _outcome(out) == ("unavailable", "malformed", 1)
+    out = await check_brief(_Client(answer), MODEL, _payload(files=("notes", f" {quote.upper()} ")))
+    assert (out.result, len(out.details)) == ("found", 1)
+
+
+@pytest.mark.parametrize(
+    ("brief", "quote"), [("Door code 4417", "4417"), ("PIN", "pin"), ("7", "7"), ("Flat 9b", "flat 9b")]
+)
+async def test_a_short_finding_in_a_short_brief_is_not_lost(brief, quote):
+    out = await check_brief(_Client({"details": [{"quote": quote, "why": "w"}]}), MODEL, _payload(brief=brief))
+    assert (out.result, [d.quote for d in out.details]) == ("found", [quote])
+
+
+async def test_a_blank_quote_is_no_whole_field():
+    out = await check_brief(_Client({"details": [{"quote": " ", "why": "w"}]}), MODEL, _payload(title=""))
+    assert _outcome(out) == ("unavailable", "malformed", 1)
+
+
+async def test_characters_that_cannot_be_stored_are_dropped_from_a_detail():
+    item = {"quote": "the spare\x00 key\ud800 is\x07 under", "why": "a\x00\ud800 b\x1b[0m\x85c"}
+    out = await check_brief(_Client({"details": [item]}), MODEL, _payload())
+    assert [(d.quote, d.why) for d in out.details] == [("the spare key is under", "a b[0m c")]
+
+
+async def test_a_quote_of_nothing_but_such_characters_is_dropped():
+    item = {"quote": "\x00\x00\x00\x00\x00", "why": "w"}
+    out = await check_brief(_Client({"details": [item]}), MODEL, _payload(brief="x\x00\x00\x00\x00\x00y"))
+    assert _outcome(out) == ("unavailable", "malformed", 1)
 
 
 async def test_a_quote_in_no_field_is_dropped_and_the_others_stay():
@@ -466,7 +644,7 @@ async def test_an_empty_reason_keeps_the_detail():
 async def test_the_verdict_and_the_payload_print_no_text():
     out = await check_brief(_Client({"details": [ITEM]}), MODEL, _payload())
     for shown in (repr(out), repr(_payload()), f"{out}", f"{_payload()}"):
-        assert "Larkmoor" not in shown and "kettle" not in shown.lower()
+        assert "Quonkmire" not in shown and "kettle" not in shown.lower()
 
 
 async def test_no_log_line_holds_the_text_or_a_quote(caplog):
@@ -479,16 +657,18 @@ async def test_no_log_line_holds_the_text_or_a_quote(caplog):
         _Client.HANG,
     ):
         await check_brief(_Client(answer), MODEL, _payload(), timeout=0.02)
-    await check_brief(_Client({"details": []}), MODEL, _payload(files=(b"Larkmoor",)))
+    await check_brief(_Client({"details": []}), MODEL, _payload(files=(b"Quonkmire",)))
     assert caplog.records, "the failures are logged"
     for record in caplog.records:
         line = record.getMessage() + str(record.exc_info or "")
-        assert "Larkmoor" not in line and "kettle" not in line.lower() and "invented sentence" not in line
+        assert "Quonkmire" not in line and "kettle" not in line.lower() and "invented sentence" not in line
 
 
 # ---- the text hash --------------------------------------------------------------------------------------------------
 
 HASHED: dict[str, Any] = {
+    "goal_title": "Furnish the new office",
+    "goal_done_when": "Every room has what it needs",
     "brief": "Compare kettles",
     "title": "Kettles",
     "done_when": "A table",
@@ -504,6 +684,8 @@ HASHED: dict[str, Any] = {
 @pytest.mark.parametrize(
     ("field", "value"),
     [
+        ("goal_title", "Furnish the office"),
+        ("goal_done_when", "Every room"),
         ("brief", "Compare kettles "),
         ("title", "kettles"),
         ("done_when", "A list"),
@@ -525,7 +707,14 @@ def test_the_text_hash_changes_with_each_field(field, value):
 
 
 def test_the_text_hash_keeps_fields_apart():
-    for left, right in (("brief", "title"), ("title", "done_when"), ("done_when", "member"), ("member", "model")):
+    for left, right in (
+        ("goal_title", "goal_done_when"),
+        ("goal_done_when", "brief"),
+        ("brief", "title"),
+        ("title", "done_when"),
+        ("done_when", "member"),
+        ("member", "model"),
+    ):
         a = {**HASHED, left: "ab", right: "c"}
         b = {**HASHED, left: "a", right: "bc"}
         assert brief_judge.text_hash(**a) != brief_judge.text_hash(**b)
@@ -535,7 +724,20 @@ def test_the_text_hash_is_the_same_for_the_same_content():
     again = {**HASHED, "tools": ["web_fetch", "web_search"], "input_digests": ["aa", "bb"]}
     assert brief_judge.text_hash(**again) == brief_judge.text_hash(**HASHED)
     assert len(brief_judge.text_hash(**HASHED)) == 64
-    assert brief_judge.text_hash(**{**HASHED, "brief": "a lone surrogate \ud800"})
+
+
+def test_the_text_hash_refuses_text_that_cannot_be_sent():
+    assert brief_judge.text_hash(**{**HASHED, "brief": "\U0001f600"})
+    for lone in ("\ud83d\ude00", "a lone surrogate \ud800"):
+        with pytest.raises(UnicodeEncodeError):
+            brief_judge.text_hash(**{**HASHED, "brief": lone})
+
+
+@pytest.mark.parametrize("field", ["tools", "input_digests"])
+@pytest.mark.parametrize("value", ["ab", b"ab"])
+def test_the_text_hash_refuses_one_text_where_a_list_is_meant(field, value):
+    with pytest.raises(TypeError):
+        brief_judge.text_hash(**{**HASHED, field: value})
 
 
 def test_the_text_hash_is_pinned():
@@ -543,7 +745,7 @@ def test_the_text_hash_is_pinned():
     assert brief_judge.text_hash(**HASHED) == PINNED_HASH
 
 
-PINNED_HASH = "0f0dcdf486831bc8c5ee46368e3497d8322e2819bcd39173f07929e5dd8191be"
+PINNED_HASH = "db2eeb47e7eb4e4e746f84a3301438b2d40030b50d9148d5f415544e80ff3191"
 
 
 # ---- the fixed instructions -----------------------------------------------------------------------------------------
