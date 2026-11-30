@@ -7,7 +7,7 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from nous import worker_options
+from nous import team_task, worker_options
 from nous.brain import intentions
 from nous.brain.intentions import IntentionSpec
 from nous.storage.models import Subtask
@@ -54,7 +54,7 @@ async def create_session_root(
     with_team = getattr(goal, "team", False) is True
     team: dict[str, Any] = {}
     if with_team:
-        team = {**worker_options.build_stamp(None, TEAM_FIRST_TOOLS), worker_options.TEAM_SESSION_KEY: True}
+        team = {**worker_options.build_stamp(None, TEAM_FIRST_TOOLS), team_task.PLANNING_KEY: True}
     return await heart.subtasks.create(
         task=task,
         timeout=timeout,

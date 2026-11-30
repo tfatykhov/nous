@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from dataclasses import replace
+from unittest.mock import AsyncMock
 
 import pytest
 from f099_support import env_factory, make_child, runner_env, say, use  # noqa: F401
@@ -13,6 +15,7 @@ from goals_support import reset_goal_report_channel  # noqa: F401
 from sqlalchemy import update
 from team_support import team_session, team_world
 
+from nous import team_task, worker_options
 from nous.api.runner import CLOSING_REPORT_NOTE
 from nous.handlers.subtask_executor import HardenedRunState, execute_hardened
 from nous.handlers.subtask_worker import SubtaskWorkerPool
@@ -24,17 +27,54 @@ SUMMARY = "The team plan costs 12 units per seat and month (https://example.com/
 REPORT = use("submit_final_report", summary=SUMMARY, confidence=0.8)
 LOOK = use("list_tasks")
 COST = 110  # tokens of one scripted model call
+TOOLS = ("list_tasks",)
+MODEL = "claude-x"
+
+
+@pytest.fixture(autouse=True)
+def _no_loader():
+    yield
+    team_task.set_task_loader(None)
+
+
+def checked(row: Subtask, task: team_task.TeamTask) -> team_task.CheckedTask:
+    """The record of a run whose row is what was checked."""
+    record = team_task.CheckedTask(
+        run_id=row.id,
+        root_id=task.root_id,
+        n=task.n,
+        cap=task.cap,
+        goal_title="g",
+        goal_done_when="d",
+        member="Researcher 1",
+        title="t",
+        brief="b",
+        done_when="d",
+        tools=TOOLS,
+        role_id=None,
+        role_version=None,
+        model=MODEL,
+        input_digests=(),
+        text_hash="",
+        task_text=row.task,
+    )
+    return replace(record, text_hash=team_task._hash_of(record, ()))
 
 
 async def run_of(w, root, *, cap: int | None, **meta) -> Subtask:
-    """A pending run under ``root``: a team's with the token cap ``cap``, an ordinary task for None."""
+    """A pending run under ``root`` with a tool list: a team's with the token cap ``cap``, an ordinary task for None."""
     child = await make_child(w.env, root)
     run_id = uuid.UUID(child.source_id)
     async with w.db.session() as s:
         row = await s.get(Subtask, run_id)
-        stamp = {"task_id": str(uuid.uuid4()), "n": 1, "dir": "d", "cap": cap}
-        team = {"team": stamp, "max_attempts": 1} if cap is not None else {}
-        row.metadata_ = {**row.metadata_, **team, **meta}
+        team = {}
+        if cap is not None:
+            task = team_task.TeamTask(uuid.uuid4(), root.id, 1, cap)
+            team = {**team_task.build_stamp(task), "max_attempts": 1}
+            record = checked(row, task)
+            team_task.set_task_loader(AsyncMock(return_value=record))
+        row.model = MODEL
+        row.metadata_ = {**row.metadata_, **worker_options.build_stamp(None, TOOLS), **team, **meta}
         row.status, row.worker_id = "running", "worker-0"
         await s.commit()
     return await w.env.heart.subtasks.get(run_id)
@@ -158,11 +198,11 @@ async def test_a_closing_call_with_no_report_fails_once_and_is_not_tried_again(r
 
 
 @pytest.mark.parametrize("stamp", [5, {}, {"cap": "a lot"}, {"cap": True}, {"cap": -1}])
-async def test_a_stamp_whose_cap_cannot_be_read_gets_the_closing_call_only(runner_env, stamp):  # noqa: F811
-    w, root = await world(runner_env, [REPORT])
+async def test_a_stamp_whose_cap_cannot_be_read_gets_no_call(runner_env, stamp):  # noqa: F811
+    w, root = await world(runner_env)
     run = await run_of(w, root, cap=None, team=stamp, max_attempts=1)
-    await go(w, run)
-    assert len(w.model.calls) == 1 and note_in(w.model.calls[0])
+    _text, result = await go(w, run)
+    assert not result.ok and w.model.calls == []
 
 
 async def _end(w, run, status: str) -> None:

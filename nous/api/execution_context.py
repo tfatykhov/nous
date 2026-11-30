@@ -151,8 +151,8 @@ class ExecutionContext:
     # A coordinator's turn whose goal has had a member online: what it reads can come from outside, and so can what it
     # stores (tools.py marks its memory writes).
     outside: bool = False
-    # The run of a team's task, or the first task of its session (metadata.team, metadata.team_session on the row).
-    team_member: bool = False
+    # The first task of a team's session (team_task.PLANNING_KEY on the row): it plans, and has no stamp of a task.
+    team_planning: bool = False
 
     def __post_init__(self) -> None:
         if self.kind not in CONTEXT_KINDS:
@@ -182,7 +182,20 @@ class ExecutionContext:
     def writes_no_memory(self) -> bool:
         """A turn of a team: nothing is stored from it by itself (facts, episodes, chunks, procedures, decisions,
         censors). A coordinator's own memory tools still write."""
-        return self.coordinator or self.team_member
+        return self.coordinator or self.team_task is not None or self.team_planning
+
+    @property
+    def one_folder(self) -> bool:
+        """A turn whose write_file is held to ``write_folder``, and to nothing else."""
+        return self.coordinator or self.team_task is not None
+
+    @property
+    def write_folder(self) -> team_task.WriteFolder | None:
+        """Where a ``one_folder`` turn writes: a coordinator in its session's folder, a team task's run in its task's.
+        None: nowhere."""
+        if self.coordinator:
+            return team_task.session_folder(self.root_intention_id)
+        return self.team_task.folder if self.team_task is not None else None
 
     @property
     def is_short_turn(self) -> bool:
@@ -244,7 +257,7 @@ class ExecutionContext:
             turn_timeout=getattr(subtask, "timeout_seconds", None) or None,
             worker_tools=worker_tools,
             team_task=team,
-            team_member=worker_options.TEAM_KEY in meta or worker_options.TEAM_SESSION_KEY in meta,
+            team_planning=team_task.PLANNING_KEY in meta,
         )
 
 

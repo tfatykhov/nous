@@ -590,18 +590,16 @@ def lineage_write_dirs(
     ``extra_dirs`` (``NOUS_F099_LINEAGE_WRITE_DIRS``) are the owner's directories, resolved here at every call
     (symlinks followed, ``config.lineage_write_dir_resolved``): one is dropped when its text is refused, or when it
     resolves to the workspace itself, outside it, below a hidden component, onto a file, or into or around
-    ``claude-jobs``, ``intentions`` or ``plugins``. A missing one is kept, so a lineage may create it. A coordinator
-    writes into its root's own directory only, and not below its ``tasks`` (``_write_path_allowed``).
+    ``claude-jobs``, ``intentions`` or ``plugins``. A missing one is kept, so a lineage may create it.
 
-    A team task's run has none of these: its one folder has a rule of its own (``team_task.WriteFolder``)."""
-    if ctx.team_task is not None:
+    A coordinator and a team task's run have none of these: their one folder has a rule of its own
+    (``ExecutionContext.write_folder``)."""
+    if ctx.one_folder:
         return []
     workspace = Path(workspace_dir).resolve()
     dirs: list[Path] = []
     if ctx.root_intention_id is not None:
         dirs.append(workspace / "intentions" / str(ctx.root_intention_id))
-    if ctx.coordinator:
-        return dirs
     if lineage_shell:
         dirs.append(workspace / "claude-jobs" / "prompts")
     for entry in extra_dirs:
@@ -615,8 +613,8 @@ def write_path_refusal_hint(
     ctx: ExecutionContext, workspace_dir: str, *, lineage_shell: bool, extra_write_dirs: Sequence[str] = ()
 ) -> str:
     """Where write_file may write in this turn, appended to its ``write_path`` refusal."""
-    if ctx.team_task is not None:
-        folder = ctx.team_task.folder
+    if ctx.one_folder:
+        folder = ctx.write_folder
         if folder is None:
             return "write_file may not write in this turn."
         return (
@@ -644,11 +642,12 @@ def _write_path_allowed(
 
     Resolves the way the tool does (``builtin_tools._validate_path``): relative to the
     workspace, symlinks and ``..`` followed. A lineage with no root id, or a call with
-    no usable path, is refused. A team task's run is held to its task's folder instead (``team_task.may_write``).
+    no usable path, is refused. A coordinator and a team task's run are held to their one folder instead
+    (``team_task.may_write``).
     """
     path = tool_input.get("path")
-    if ctx.team_task is not None:
-        return team_task.may_write(ctx.team_task, path, workspace_dir)
+    if ctx.one_folder:
+        return team_task.may_write(ctx.write_folder, path, workspace_dir)
     if ctx.root_intention_id is None or not isinstance(path, str) or not path.strip():
         return False
     if "\x00" in path:  # Windows' realpath drops a NUL instead of raising (gh-106242)
@@ -658,8 +657,6 @@ def _write_path_allowed(
         dirs = lineage_write_dirs(ctx, workspace_dir, lineage_shell=lineage_shell, extra_dirs=extra_write_dirs)
         target = Path(path).resolve() if Path(path).is_absolute() else (workspace / path).resolve()
     except (OSError, ValueError, RuntimeError):  # an unresolvable name, a symlink loop
-        return False
-    if ctx.coordinator and any(target.is_relative_to(d / "tasks") for d in dirs):
         return False
     return any(target.is_relative_to(d) for d in dirs)
 

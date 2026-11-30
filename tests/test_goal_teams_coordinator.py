@@ -26,6 +26,7 @@ from sqlalchemy import update
 from team_support import team_session, team_task, team_world
 
 from nous.api import tool_classes, tool_policy
+from nous.api.builtin_tools import register_builtin_tools
 from nous.api.execution_context import ExecutionContext
 from nous.api.runner import AgentRunner
 from nous.api.tool_classes import TOOL_CLASSES, ToolClass
@@ -196,6 +197,9 @@ def test_the_words_of_the_refusal_name_the_member(runner):
         ("intentions/{root}/tasks/1/report.md", False),
         ("intentions/{root}/tasks", False),
         ("intentions/{root}/notes/../tasks/1/x.md", False),
+        ("intentions/{root}/TASKS/1/x.md", False),
+        ("intentions/{root}/.hidden/a.md", False),
+        ("intentions/{root}", False),
         ("intentions/{other}/plan.md", False),
         ("claude-jobs/prompts/a.md", False),
         ("shared/a.md", False),
@@ -215,6 +219,28 @@ def test_a_coordinator_writes_into_its_sessions_folder_and_not_below_its_tasks(t
     assert may(ctx()) is allowed
     if "tasks" in path or "claude-jobs" in path or path.startswith("shared"):
         assert may(ctx(coordinator=False)) is True  # another decision turn writes there as before
+
+
+async def test_the_tool_asks_the_same_rule_again_at_the_write(tmp_path):
+    settings = Settings(_env_file=None, ANTHROPIC_API_KEY="test-key", workspace_dir=str(tmp_path))
+    dispatcher = ToolDispatcher()
+    register_builtin_tools(dispatcher, settings)
+
+    async def write(path, context):
+        arguments = {"path": path, "content": "x"}
+        return await dispatcher.dispatch("write_file", arguments, context=context)
+
+    base = f"intentions/{ROOT}"
+    for path, context, refused in (
+        (f"{base}/plan.md", ctx(), False),
+        (f"{base}/tasks/1/report.md", ctx(), True),
+        ("plan.md", ctx(), True),
+        (f"{base}/tasks/1/report.md", ctx(coordinator=False), False),
+    ):
+        text, is_error = await write(path, context)
+        assert is_error is refused, (path, text)
+        assert (tmp_path / path).exists() is not refused
+        (tmp_path / path).unlink(missing_ok=True)
 
 
 # ---- what it may cancel ------------------------------------------------------------------------------------------

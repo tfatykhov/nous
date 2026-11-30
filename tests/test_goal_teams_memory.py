@@ -35,6 +35,7 @@ from nous.heart.schemas import (
     fact_source_marker,
 )
 from nous.storage.models import Decision, Fact, IntentionArrival, Subtask
+from nous.team_task import TeamTask
 
 TEAM_META = {"team": {"task_id": str(uuid.uuid4()), "n": 1, "dir": "intentions/x/tasks/1", "cap": 1000}}
 
@@ -50,11 +51,17 @@ def _row(meta: dict) -> SimpleNamespace:
 
 @pytest.mark.parametrize(
     ("meta", "expected"),
-    [({}, False), ({"worker": {"tools": ["web_search"]}}, False), (TEAM_META, True), ({"team": None}, True)],
+    [
+        ({}, False),
+        ({"worker": {"tools": ["web_search"]}}, False),
+        (TEAM_META, True),
+        ({"team": None}, True),
+        ({"team_session": True}, True),
+    ],
 )
 def test_a_members_run_stores_nothing_by_itself_and_another_task_is_as_before(meta, expected):
     context = ExecutionContext.for_subtask(_row(meta), "subtask-1")
-    assert context.writes_no_memory is expected and context.team_member is expected
+    assert context.writes_no_memory is expected
 
 
 def test_a_coordinators_turn_stores_nothing_by_itself_and_another_decision_turn_is_as_before():
@@ -159,7 +166,8 @@ async def test_pruned_tool_results_of_a_team_become_no_facts(runner_env, context
     contexts = {
         "coordinator": ExecutionContext(kind="continuation", coordinator=True, **lineage),
         "plain": ExecutionContext(kind="continuation", **lineage),
-        "member": ExecutionContext(kind="subtask", team_member=True, **lineage),
+        "member": ExecutionContext(kind="subtask", team_task=TeamTask(uuid.uuid4(), root, 1, 1000), **lineage),
+        "planning": ExecutionContext(kind="subtask", team_planning=True, **lineage),
         "subtask": ExecutionContext(kind="subtask", **lineage),
     }
     await runner.run_turn(
@@ -170,7 +178,7 @@ async def test_pruned_tool_results_of_a_team_become_no_facts(runner_env, context
         extra_tools={"submit_final_report": ({"name": "submit_final_report", "input_schema": report}, done)},
         context=contexts[context],
     )
-    assert runner._heart.learn.await_count == (0 if context in ("coordinator", "member") else 1)
+    assert runner._heart.learn.await_count == (0 if context in ("coordinator", "member", "planning") else 1)
 
 
 @pytest.mark.parametrize("marked", [True, False])

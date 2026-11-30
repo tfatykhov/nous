@@ -292,7 +292,7 @@ async def execute_hardened(
     )
 
     # A team's run: its token cap, whether it was stopped, and what its calls cost as they return.
-    team_run = _team_run(subtask, heart)
+    team_run = _team_run(subtask, heart, ExecutionContext.for_subtask(subtask, session_id).team_task)
     spent: dict[str, int] = {}
 
     cancelled = False
@@ -603,14 +603,11 @@ async def execute_hardened(
     return final_text, last_result
 
 
-def _team_run(subtask, heart) -> dict[str, Any]:
-    """What ``run_turn`` is given for a team's run (``metadata.team``): its token cap, 0 for a stamp whose cap cannot be
-    read, and whether its row says it was ended meanwhile. ``{}`` for any other task."""
-    meta = getattr(subtask, "metadata_", None)
-    if not isinstance(meta, dict) or worker_options.TEAM_KEY not in meta:
+def _team_run(subtask, heart, task: team_task.TeamTask | None) -> dict[str, Any]:
+    """What ``run_turn`` is given for a run of the team task ``task``: its token cap, and whether its row says it was
+    ended meanwhile. ``{}`` for any other task."""
+    if task is None:
         return {}
-    stamp = meta[worker_options.TEAM_KEY]
-    cap = stamp.get("cap") if isinstance(stamp, dict) else None
 
     async def stopped() -> bool:
         try:
@@ -620,7 +617,7 @@ def _team_run(subtask, heart) -> dict[str, Any]:
             return False
         return row is not None and row.status not in ("pending", "running")
 
-    return {"token_cap": cap if type(cap) is int and cap > 0 else 0, "stop_check": stopped}
+    return {"token_cap": task.cap, "stop_check": stopped}
 
 
 def _report_check_mode(settings) -> str | None:
