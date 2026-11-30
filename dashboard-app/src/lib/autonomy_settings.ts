@@ -108,6 +108,8 @@ export interface EntryRow {
   default: string | string[];
   source: 'default' | 'owner';
   applies: string;
+  /** The saved addresses the mail tool would refuse now; empty for another entry. */
+  refused_now: string[];
   last_change: Change | null;
 }
 export interface EntriesAnswer {
@@ -207,7 +209,9 @@ export const REMOVE_LABEL = 'Remove';
 export const TURN_ON_LABEL = 'Turn on';
 export const ADD_IT_LABEL = 'Add it';
 export const CANCEL_LABEL = 'Cancel';
-export const NO_ADDRESS_TEXT = 'No address yet.';
+export const NO_ADDRESS_TEXT = "No address yet. An address must also be on the server's mail allowlist.";
+/** Beside a saved address the mail tool would refuse now. */
+export const ADDRESS_REFUSED_TEXT = "Mail here is refused now: it is not on the server's mail allowlist.";
 export const NOT_CHANGED_TEXT = 'Not changed yet.';
 /** The sentence after a switch was set, by entry and word. A switch the screen does not know gets the plain one. */
 const SWITCH_TEXTS: Record<string, Record<string, string>> = {
@@ -217,7 +221,7 @@ const SWITCH_TEXTS: Record<string, Record<string, string>> = {
   },
   request_checks_mode: {
     on: 'On. A request that cannot run goes back to Nous.',
-    off: 'Off. Requests reach you unchecked.',
+    off: 'Off. A request that cannot run may reach you.',
   },
 };
 /** A switch's two words. */

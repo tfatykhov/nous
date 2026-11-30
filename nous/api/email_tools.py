@@ -22,6 +22,7 @@ import os
 import re
 import smtplib
 import time
+from collections.abc import Sequence
 from email.mime.application import MIMEApplication
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
@@ -92,6 +93,21 @@ def _read_allowlist_file(path: str, cache: dict[str, Any]) -> set[str]:
     cache["mtime"] = mtime
     cache["addrs"] = addrs
     return addrs
+
+
+def effective_allowlist(settings: Settings, cache: dict[str, Any]) -> set[str]:
+    """The addresses send_email may mail now, lowercase: the env CSV (static base) UNION the hot-reloadable file (read
+    at each call, mtime-cached in ``cache``), so adding an address to the file needs no restart. Empty: none."""
+    allowlist = _parse_allowlist(settings.email_allowlist)
+    if settings.email_allowlist_file:
+        allowlist |= _read_allowlist_file(settings.email_allowlist_file, cache)
+    return allowlist
+
+
+def refused_addresses(settings: Settings, addresses: Sequence[str]) -> list[str]:
+    """Which of ``addresses`` send_email would refuse now because they are not on its allowlist, in their order."""
+    allowlist = effective_allowlist(settings, {"mtime": None, "addrs": set()})
+    return [address for address in addresses if address.lower() not in allowlist]
 
 
 def _strip_tags(s: str) -> str:
@@ -686,11 +702,7 @@ def create_send_email_tool(settings: Settings):
             return _error("No recipient provided in 'to'.")
 
         # 2. Recipient allowlist (the core guard). Empty allowlist => reject all.
-        # Effective = env CSV (static base) UNION the hot-reloadable file (read at
-        # send-time, mtime-cached) — adding an address to the file needs no restart.
-        allowlist = _parse_allowlist(settings.email_allowlist)
-        if settings.email_allowlist_file:
-            allowlist |= _read_allowlist_file(settings.email_allowlist_file, _file_cache)
+        allowlist = effective_allowlist(settings, _file_cache)
         for addr in to_list + cc_list:
             if addr.lower() not in allowlist:
                 return _error(

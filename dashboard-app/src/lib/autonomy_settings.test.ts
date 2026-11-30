@@ -42,7 +42,7 @@ describe('autonomy settings: the words', () => {
     expect(switchText('owner_sends_mode', 'on')).toBe('On. Background work sends to you without asking.');
     expect(switchText('owner_sends_mode', 'off')).toBe('Off. Sending to you asks first.');
     expect(switchText('request_checks_mode', 'on')).toBe('On. A request that cannot run goes back to Nous.');
-    expect(switchText('request_checks_mode', 'off')).toBe('Off. Requests reach you unchecked.');
+    expect(switchText('request_checks_mode', 'off')).toBe('Off. A request that cannot run may reach you.');
     expect([switchText('other', 'on'), switchText('other', 'x')]).toEqual(['On.', 'x.']);
     expect([entryPath('owner_addresses'), entryPath('a/b')]).toEqual(['/autonomy/entries/owner_addresses', '/autonomy/entries/a%2Fb']);
     expect(typedAddress('  Dana@Example.com ')).toBe('dana@example.com');

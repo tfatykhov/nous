@@ -2,7 +2,7 @@
   import { tick } from 'svelte';
   import { Button } from '../../lib/ui/button';
   import {
-    ADD_ADDRESS_LABEL, ADD_IT_LABEL, ADD_LABEL, ALREADY_SETTING_TEXT, CANCEL_LABEL, ENTRIES_TITLE, NO_ADDRESS_TEXT,
+    ADDRESS_REFUSED_TEXT, ADD_ADDRESS_LABEL, ADD_IT_LABEL, ADD_LABEL, ALREADY_SETTING_TEXT, CANCEL_LABEL, ENTRIES_TITLE, NO_ADDRESS_TEXT,
     REMOVE_LABEL, SWITCH_WORDS, TURN_ON_LABEL,
     changedText, confirmSentence, problemText, saveEntry, switchText, typedAddress,
     type EntriesAnswer, type EntryRow,
@@ -155,7 +155,10 @@
                 <ul class="addresses" aria-labelledby="ent-l.{row.key}">
                   {#each list(row) as address (address)}
                     <li class="address">
-                      <span class="value">{address}</span>
+                      <div class="what">
+                        <span class="value">{address}</span>
+                        {#if row.refused_now.includes(address)}<p class="refused">{ADDRESS_REFUSED_TEXT}</p>{/if}
+                      </div>
                       <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null}
                         aria-label="{REMOVE_LABEL} {address}" onclick={() => void remove(row, address)}>{REMOVE_LABEL}</Button>
                     </li>
@@ -216,7 +219,9 @@
   .ask-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-top: 0.625rem; }
   .addresses { list-style: none; margin: 0.375rem 0 0; padding: 0; max-width: 28rem; }
   .address { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding: 0.25rem 0; min-width: 0; }
-  .value { font-size: 0.875rem; min-width: 0; overflow-wrap: anywhere; }
+  .what { min-width: 0; }
+  .value { font-size: 0.875rem; overflow-wrap: anywhere; }
+  .refused { font-size: 0.75rem; color: var(--warn-text); margin: 0; }
   .add { display: flex; flex-direction: column; gap: 0.25rem; margin: 0.5rem 0 0; max-width: 28rem; }
   .add-label { font-size: 0.75rem; font-weight: 600; color: var(--muted); }
   .add-line { display: flex; align-items: center; gap: 0.5rem; }

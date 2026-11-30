@@ -182,6 +182,8 @@ async def test_a_session_is_told_what_it_may_send_to_the_owner_only_with_the_own
     assert await view.refresh()
     w.driver.tool_grants = view
     w.env.settings._owner_sends_mode, w.env.settings._owner_addresses = "on", ("dana@example.com",)
+    for field in ("email_user", "telegram_bot_token"):
+        object.__setattr__(w.env.settings, field, "set")
     root, session = await _started(w, goal)
     chain = GoalChain(w.db, w.env.settings, w.store, tool_grants=view)
     async with w.db.session() as s:

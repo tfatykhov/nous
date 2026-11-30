@@ -275,11 +275,22 @@ def test_evaluate_skips_the_level_of_a_send_that_passed_in_an_internal_turn_only
 
 def test_the_hints_say_what_would_be_allowed(ws):
     for code in sorted(tool_policy.OWNER_SEND_CODES):
-        hint = tool_policy.owner_send_hint(_cont(), "send_file", str(ws.root), code)
+        hint = tool_policy.owner_send_hint(_cont(), "send_file", str(ws.root), code, OWN)
         assert hint.startswith("Without asking, ") and hint.endswith("propose the call with propose_action.")
         task = ExecutionContext(kind="subtask", authority="internal_only")
-        assert "propose_action" not in tool_policy.owner_send_hint(task, "send_file", str(ws.root), code)
-    assert f"{ws.root}/" in tool_policy.owner_send_hint(_cont(), "send_file", str(ws.root), "owner_file")
+        assert "propose_action" not in tool_policy.owner_send_hint(task, "send_file", str(ws.root), code, OWN)
+    assert f"{ws.root}/" in tool_policy.owner_send_hint(_cont(), "send_file", str(ws.root), "owner_file", OWN)
+
+
+def test_the_recipient_hint_says_when_no_address_is_saved(ws):
+    task = ExecutionContext(kind="subtask", authority="internal_only")
+    saved = tool_policy.owner_send_hint(task, "send_email", str(ws.root), "owner_recipient", OWN)
+    assert saved == "Without asking, send_email may go only to the owner's own addresses, in every recipient field."
+    none = tool_policy.owner_send_hint(task, "send_email", str(ws.root), "owner_recipient", ())
+    assert none == "Without asking, send_email may send to nobody now: the owner has saved no address of theirs."
+    for code in tool_policy.OWNER_SEND_CODES - {"owner_recipient"}:
+        given = [tool_policy.owner_send_hint(task, "send_file", str(ws.root), code, own) for own in (OWN, ())]
+        assert given[0] == given[1], code
 
 
 # ---- the two settings --------------------------------------------------------------------------------------------

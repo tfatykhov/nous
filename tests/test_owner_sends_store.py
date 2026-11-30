@@ -29,6 +29,8 @@ from test_autonomy_store import (
     cleanup,  # noqa: F401
 )
 
+from nous.api import email_tools
+from nous.api.email_tools import refused_addresses
 from nous.autonomy import store as store_module
 from nous.autonomy.registry import ENTRIES, LIMITS, MAX_ADDRESSES, entry_by_key
 from nous.autonomy.store import NOT_LOADED_WRITE, AutonomyRefused, AutonomyStore, NeedsConfirm
@@ -420,6 +422,46 @@ async def test_a_tools_row_says_the_sends_are_offered_to_a_chain_only_with_the_s
     assert {"chain_decisions", "chain_work"} <= await places()
     await r.store.set_entry(MODE, "on", "owner", confirm=True)
     assert not {"chain_decisions", "chain_work"} & await places()
+
+
+@pg
+async def test_a_saved_address_the_mail_tool_would_refuse_now_is_named_on_its_row(rig, tmp_path):  # noqa: F811
+    listed = tmp_path / "allowlist.txt"
+    listed.write_text("# mine\nKim@example.com\n", encoding="utf-8")
+    r = await rig(email_allowlist="", email_allowlist_file="")
+
+    async def refused():
+        body = (await _send(r.app, "GET", "/autonomy/entries", headers=OWNER)).json()
+        rows = {row["key"]: row["refused_now"] for row in body["entries"]}
+        assert rows.pop(ADDRESSES) == refused_addresses(r.settings, r.settings.owner_addresses)
+        assert set(map(tuple, rows.values())) == {()}
+        return refused_addresses(r.settings, r.settings.owner_addresses)
+
+    assert await refused() == []
+    put = await _send(
+        r.app, "PUT", f"/autonomy/entries/{ADDRESSES}", headers=OWNER, json={"value": [DANA, WORK], "confirm": True}
+    )
+    assert put.json()["entry"]["refused_now"] == [DANA, WORK] == await refused()  # an empty allowlist refuses all
+    object.__setattr__(r.settings, "email_allowlist", f" {DANA.upper()} , other@example.com")
+    assert await refused() == [WORK]
+    object.__setattr__(r.settings, "email_allowlist_file", str(listed))
+    assert await refused() == [WORK]
+    listed.write_text(f"{WORK}\n", encoding="utf-8")  # read again at each call, no restart
+    assert await refused() == []
+    object.__setattr__(r.settings, "email_allowlist_file", str(tmp_path / "gone.txt"))
+    assert await refused() == [WORK]
+
+
+@pytest.mark.parametrize("address", [DANA, WORK, "Dana@Example.com"])
+@pytest.mark.parametrize("allowlist", ["", DANA, f"{WORK},{DANA}", "DANA@EXAMPLE.COM"])
+async def test_the_row_and_the_mail_tool_refuse_the_same_addresses(address, allowlist, monkeypatch):
+    settings = route_settings("same", email_allowlist=allowlist, email_allowlist_file="", email_tool_enabled=True)
+    object.__setattr__(settings, "email_user", "nous@example.com")
+    object.__setattr__(settings, "email_password", "test-only")
+    monkeypatch.setattr(email_tools, "_send_email_sync", lambda *args: {})
+    result = await email_tools.create_send_email_tool(settings)(to=address, subject="s", body="b")
+    refused = "is not on the email allowlist" in result["content"][0]["text"]
+    assert refused is (refused_addresses(settings, [address]) == [address])
 
 
 @pg

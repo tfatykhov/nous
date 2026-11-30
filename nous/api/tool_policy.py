@@ -1855,12 +1855,16 @@ OWNER_SEND_ENDED_REFUSAL = (
 )
 
 
-def owner_send_hint(ctx: ExecutionContext, name: str, workspace_dir: str, code: str) -> str:
+def owner_send_hint(
+    ctx: ExecutionContext, name: str, workspace_dir: str, code: str, owner_addresses: Sequence[str]
+) -> str:
     """What a send to the owner may be, appended to a refusal of ``owner_send_violation``."""
     workspace = Path(workspace_dir).resolve()
     allowed = {
         "owner_recipient": "Without asking, send_email may go only to the owner's own addresses, in every recipient "
-        "field.",
+        "field."
+        if owner_addresses
+        else "Without asking, send_email may send to nobody now: the owner has saved no address of theirs.",
         "owner_chat": "Without asking, send_file goes only to the owner's chat: leave chat_id out.",
         "owner_cleanup": "Without asking, send_file may not delete the file it sends: leave cleanup out.",
         "owner_file": f"Without asking, {name} sends only regular files under {workspace}/, each named by its full "

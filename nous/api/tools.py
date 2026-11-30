@@ -612,8 +612,13 @@ class ToolDispatcher:
                     if key not in known and key != "reason" and not str(key).startswith("_")
                 ]
             dry_check = self._dry_checks.get(name)
-            if not problems and dry_check is not None and (problem := dry_check(args)) is not None:
-                problems.append(problem)
+            if not problems and dry_check is not None:
+                try:
+                    problem = dry_check(args)
+                except Exception as exc:  # the class only: an error's text can repeat an argument
+                    problem = f"its arguments could not be checked ({type(exc).__name__})"
+                if problem is not None:
+                    problems.append(problem)
         return problems
 
     async def dispatch(

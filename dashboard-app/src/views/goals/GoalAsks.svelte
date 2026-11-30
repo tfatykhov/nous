@@ -171,6 +171,7 @@
               <p class="text">{p.why}</p>
               <p class="label">Call, exactly as it will run</p>
               <pre class="call">{p.arguments}</pre>
+              {#if p.line}<p class="text">{p.line}</p>{/if}
               {#if p.expires_at}<p class="hint">{proposalExpiryText(p.expires_at)}</p>{/if}
               {#if phase === 'open' || phase === 'busy'}
                 <div class="actions">

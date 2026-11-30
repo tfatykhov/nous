@@ -1008,7 +1008,9 @@ class AgentRunner:
     ) -> str | None:
         """The per-call rules of an internal_only call (``tool_policy.internal_only_call_violation``), and for a bash
         call of a task or a workflow step with the lineage shell off and no goal running any command, ``not_allowed``:
-        bash reached that turn's offered set only while its goal could run any command."""
+        bash reached that turn's offered set only while its goal could run any command. What is judged is the call as
+        the tool receives it (``_handler_args``)."""
+        tool_input = self._handler_args(tool_name, tool_input)
         owner_sends = owner_sends_on(self._settings)
         strict = tool_policy.internal_only_call_violation(
             ctx,
@@ -1034,14 +1036,15 @@ class AgentRunner:
         return strict
 
     def _owner_send(self, ctx: ExecutionContext, tool_name: str, tool_input: dict) -> bool:
-        """Whether this call is a send to the owner alone that the owner's switch lets an internal_only turn make."""
+        """Whether this call, as the tool receives it (``_handler_args``), is a send to the owner alone that the owner's
+        switch lets an internal_only turn make."""
         return (
             ctx.authority == AUTHORITY_INTERNAL
             and tool_name in tool_policy.OWNER_SEND_TOOLS
             and owner_sends_on(self._settings)
             and tool_policy.owner_send_violation(
                 tool_name,
-                tool_input,
+                self._handler_args(tool_name, tool_input),
                 workspace_dir=self._settings.workspace_dir,
                 owner_addresses=self._settings.owner_addresses,
             )
@@ -1227,7 +1230,9 @@ class AgentRunner:
                 elif strict in ("grant_file", "grant_cleanup"):
                     text += " " + tool_policy.granted_call_hint(ctx, tool_name, self._settings.workspace_dir, strict)
                 elif strict in tool_policy.OWNER_SEND_CODES:
-                    text += " " + tool_policy.owner_send_hint(ctx, tool_name, self._settings.workspace_dir, strict)
+                    text += " " + tool_policy.owner_send_hint(
+                        ctx, tool_name, self._settings.workspace_dir, strict, self._settings.owner_addresses
+                    )
                 return Refusal(text, "internal_only")
 
         # Gate criterion 1: a heartbeat triage turn may not act outward (the PR #721 merge), whatever the modes

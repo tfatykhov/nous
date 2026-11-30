@@ -83,7 +83,7 @@ describe('Asking me: what the card shows', () => {
     expect(within(section).getByText(/Anything to anyone else still asks\./)).toBeTruthy();
     expect(within(section).getByText('My addresses')).toBeTruthy();
     expect(within(section).getByText(/With none, mail still asks\./)).toBeTruthy();
-    expect(within(section).getByText('No address yet.')).toBeTruthy();
+    expect(within(section).getByText("No address yet. An address must also be on the server's mail allowlist.")).toBeTruthy();
     expect(within(section).getAllByText('Not changed yet.').length).toBe(2);
     // The addresses stay under the switch they belong to, and the second switch is last.
     const labels = [...section.querySelectorAll('.label')].map((el) => el.textContent);
@@ -104,6 +104,18 @@ describe('Asking me: what the card shows', () => {
     const listed = within(within(section).getByRole('list', { name: 'My addresses' })).getAllByRole('listitem');
     expect(listed.map((li) => li.querySelector('.value')?.textContent)).toEqual([DANA, 'dana.work@example.org']);
     expect(within(section).getByText('Changed from the dashboard, Nov 29 14:31 UTC.')).toBeTruthy();
+  });
+
+  it('marks on its own row each saved address the mail tool would refuse now', async () => {
+    const other = 'dana.work@example.org';
+    const refusedText = "Mail here is refused now: it is not on the server's mail allowlist.";
+    rows = [switchRow(), addressesRow({ value: [DANA, other], refused_now: [other] }), checksRow()];
+    const section = await card();
+    const [first, second] = within(within(section).getByRole('list', { name: 'My addresses' })).getAllByRole('listitem');
+    expect(within(first).queryByText(refusedText)).toBeNull();
+    expect(within(second).getByText(refusedText)).toBeTruthy();
+    expect(within(second).getByText(other)).toBeTruthy();
+    expect(within(section).getAllByText(refusedText)).toHaveLength(1);
   });
 
   it('is shown with the tool guard off, and not while the settings are off or could not be read', async () => {
@@ -202,7 +214,7 @@ describe('Asking me: the check of a request', () => {
     expect(screen.queryByRole('button', { name: 'Turn on' })).toBeNull();
     expect([word('on').checked, on().checked]).toEqual([true, sends]);
     await fireEvent.click(word('off'));
-    await screen.findByText('Off. Requests reach you unchecked.');
+    await screen.findByText('Off. A request that cannot run may reach you.');
     expect([word('off').checked, on().checked]).toEqual([true, sends]);
     expect(calls.filter((c) => c.method === 'PUT').map((c) => [c.url, c.body])).toEqual([
       ['/autonomy/entries/request_checks_mode', { value: 'on', confirm: false }],

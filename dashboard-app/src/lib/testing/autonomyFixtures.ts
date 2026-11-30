@@ -69,6 +69,7 @@ export function switchRow(over: Partial<EntryRow> = {}): EntryRow {
     default: 'off',
     source: 'default',
     applies: 'At once, for the next call.',
+    refused_now: [],
     last_change: null,
     ...over,
   };
@@ -85,6 +86,7 @@ export function addressesRow(over: Partial<EntryRow> = {}): EntryRow {
     default: [],
     source: 'default',
     applies: 'At once, for the next call.',
+    refused_now: [],
     last_change: null,
     ...over,
   };

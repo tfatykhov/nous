@@ -176,8 +176,11 @@ def limit_row(store: AutonomyStore, key: str, last: Change | None) -> dict[str, 
     }
 
 
-def entry_row(store: AutonomyStore, key: str, last: Change | None) -> dict[str, Any]:
-    """One entry as ``GET /autonomy/entries`` lists it."""
+def entry_row(store: AutonomyStore, key: str, last: Change | None, settings: Any) -> dict[str, Any]:
+    """One entry as ``GET /autonomy/entries`` lists it. ``refused_now``: the owner's saved addresses the mail tool would
+    refuse now (it keeps its own allowlist); empty for another entry."""
+    from nous.api.email_tools import refused_addresses
+
     entry = entry_by_key(key)
     assert entry is not None
     return {
@@ -190,6 +193,7 @@ def entry_row(store: AutonomyStore, key: str, last: Change | None) -> dict[str, 
         "default": entry.default,
         "source": "owner" if key in store.entries else "default",
         "applies": entry.applies,
+        "refused_now": refused_addresses(settings, store.entry_value(key)) if key == "owner_addresses" else [],
         "last_change": change_row(last) if last is not None else None,
     }
 
@@ -354,7 +358,7 @@ def build_autonomy_routes(
             {
                 "enabled": True,
                 "loaded": True,
-                "entries": [entry_row(current, entry.key, last.get(entry.key)) for entry in ENTRIES],
+                "entries": [entry_row(current, entry.key, last.get(entry.key), settings) for entry in ENTRIES],
             }
         )
 
@@ -364,7 +368,7 @@ def build_autonomy_routes(
         except Exception as exc:
             logger.warning("F115: reading a change back failed (%s)", type(exc).__name__)
             last = None
-        return JSONResponse({"enabled": True, "changed": changed, "entry": entry_row(current, key, last)})
+        return JSONResponse({"enabled": True, "changed": changed, "entry": entry_row(current, key, last, settings)})
 
     async def put_entry(request: Request) -> Response:
         """PUT /autonomy/entries/{key}"""

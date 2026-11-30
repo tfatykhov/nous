@@ -83,6 +83,18 @@ describe('what the block shows', () => {
     expect(live()?.textContent).toBe('Waiting for your answer: 1 approval request.');
   });
 
+  it('what the server adds about the call stands under it as text, and nothing is there when it adds nothing', () => {
+    const line = 'Its runs get the <b>same</b> limits and tools as this background work.';
+    render(GoalAsks, props(awaiting({ proposals: [awaitingProposal({ tool: 'schedule_task', line })], questions: [] })));
+    const box = screen.getByRole('region', { name: 'Waiting for you' });
+    expect(box.querySelector('pre')!.nextElementSibling!.textContent).toBe(line);
+    expect(box.querySelector('b')).toBeNull();
+    cleanup();
+    render(GoalAsks, props(awaiting({ questions: [] })));
+    const plain = screen.getByRole('region', { name: 'Waiting for you' });
+    expect(plain.querySelector('pre')!.nextElementSibling!.classList.contains('hint')).toBe(true);
+  });
+
   it('a question: its text, until when it can be answered, a field and Send', () => {
     render(GoalAsks, props(awaiting({ proposals: [] })));
     expect(screen.getByText('Nous asks')).toBeTruthy();

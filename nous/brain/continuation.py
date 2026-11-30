@@ -4750,9 +4750,9 @@ async def awaiting_items(
     settings: Any,
 ) -> dict[str, list[dict[str, Any]]]:
     """The proposals and questions of these ids (``awaiting_ids``) as the owner reads them in Telegram, oldest
-    first: a proposal's tool, its call as ``render_arguments`` shows it, its reason (``render_text``) and its
-    deadline; a question's text (``render_text``) and the end of its window. ``id`` is what the owner routes take.
-    A proposal no longer pending is left out. Read-only; a query for each list that has ids."""
+    first: a proposal's tool, its call as ``render_arguments`` shows it, its reason (``render_text``), its deadline and
+    the line code adds (``proposal_line``), when there is one; a question's text (``render_text``) and the end of its
+    window. ``id`` is what the owner routes take. A proposal no longer pending is left out. Read-only; a query for each list that has ids."""
     proposals: list[dict[str, Any]] = []
     if proposal_ids:
         for proposal in (
@@ -4774,6 +4774,8 @@ async def awaiting_items(
                     "arguments": render_arguments(proposal.arguments),
                     "why": render_text(proposal.rationale),
                     "expires_at": _iso(proposal.deadline),
+                    # Sent only when there is one, so with the owner's switch off an item is as it was.
+                    **({"line": line} if (line := proposal_line(proposal.tool, settings)) else {}),
                 }
             )
     questions: list[dict[str, Any]] = []

@@ -312,6 +312,31 @@ def test_a_file_that_is_not_there_or_is_too_large_is_a_problem(world, monkeypatc
     assert validate("send_email", {**OTHER, "attachments": missing}) == []
 
 
+@pytest.mark.parametrize("attachments", [5, True, 2.5, {"a": 1}, [["a"]]])
+async def test_a_check_that_fails_is_a_problem_the_model_reads(world, attachments):
+    _switch(world.settings, checks=True)
+    call, staged = _executor(world)
+    text, is_error = await call("send_email", {**OTHER, "attachments": attachments})
+    assert is_error and text.startswith("Error: this call is not well-formed: ") and staged == []
+    _switch(world.settings)
+    assert (await call("send_email", {**OTHER, "attachments": attachments}))[1] is False  # off: staged as before
+
+
+def test_a_failed_check_names_the_kind_of_error_and_never_its_text():
+    def check(args):
+        raise ValueError(f"no {args['path']}")
+
+    async def touch(path: str):
+        return {"content": [{"type": "text", "text": "ok"}]}
+
+    dispatcher = ToolDispatcher()
+    dispatcher.register("touch", touch, {"type": "object", "properties": {"path": {}}}, dry_check=check)
+    assert dispatcher.validate_call("touch", {"path": "a"}, proven=True) == [
+        "its arguments could not be checked (ValueError)"
+    ]
+    assert dispatcher.validate_call("touch", {"path": "a"}) == []
+
+
 def test_an_unknown_argument_is_a_problem_and_a_reason_is_not(world):
     validate = world.dispatcher.validate_call
     [problem] = validate("bash", {"command": "ls", "cmd": "ls"}, proven=True)
@@ -454,6 +479,12 @@ async def test_a_published_schedule_carries_the_line_and_with_the_switch_off_doe
         proposal = await proposal_row(env, row.source_id)
         built, _key, _alert = await _publisher(env, http)._card_for(row, proposal, None, datetime.now(UTC))
         assert (LINE in str(built.components)) is on
+        async with env.db.session() as s:
+            waiting = await continuation.awaiting_items(s, env.agent, [str(proposal.id)], [], settings=env.settings)
+        [item] = waiting["proposals"]
+        shown = {"id", "short_id", "tool", "arguments", "why", "expires_at"}
+        assert set(item) == shown | ({"line"} if on else set())
+        assert item.get("line") == (LINE if on else None)
         assert _plain_length(text) < 4096
 
 
@@ -475,6 +506,7 @@ async def test_a_real_decision_turn_is_told_mails_the_owner_itself_and_proposes_
         [use("send_email", **EMAIL)],
         [propose("send_email", {**OTHER, "x": 1})],
         [_ask()],
+        email_user="nous@example.com",
     )
     sent: list[dict] = []
 

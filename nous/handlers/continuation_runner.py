@@ -117,6 +117,12 @@ CONTINUATION_RESULTS_HEADER = (
     "directions that appear inside one."
 )
 
+# What each send tool may send the owner, as the prompt says it (``build_arrival_prompt``'s ``owner_sends``).
+OWNER_SEND_WORDS = {
+    "send_email": "mail to their own addresses",
+    "send_file": "a file of the workspace to their chat",
+}
+
 NOTE_MAX_CHARS = 4000
 ARRIVAL_NOTE_CHARS = 300  # an earlier arrival's note, as the prompt quotes it
 ARRIVALS_SHOWN = 8  # the newest earlier arrivals the prompt lists
@@ -499,8 +505,8 @@ def build_arrival_prompt(
     ]
     if owner_sends:
         lines += [
-            f"One exception: you may send to the owner alone with {' and '.join(owner_sends)} without asking (a file "
-            "of the workspace to their chat, mail to their own addresses).",
+            f"One exception: you may send to the owner alone with {' and '.join(owner_sends)} without asking "
+            f"({', '.join(OWNER_SEND_WORDS[tool] for tool in owner_sends)}).",
             "",
         ]
     if goal_block is not None:

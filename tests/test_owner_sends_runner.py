@@ -6,7 +6,9 @@ read again right before the call runs."""
 from __future__ import annotations
 
 import itertools
+import re
 import uuid
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -174,7 +176,7 @@ def test_the_refusal_names_the_rule_and_what_would_be_allowed(world, tool, call,
     call = {key: world.report if value == "REPORT" else value for key, value in call.items()}
     ctx = _ctx("continuation")
     refusal = _refusal(world, ctx, tool, call)
-    hint = tool_policy.owner_send_hint(ctx, tool, str(world.workspace), code)
+    hint = tool_policy.owner_send_hint(ctx, tool, str(world.workspace), code, (OWN,))
     assert refusal.text == f"Tool error: '{tool}' is not allowed in this turn ({code}). {hint}"
 
 
@@ -192,6 +194,12 @@ def test_the_switch_and_the_addresses_are_read_at_each_call(world):
     assert not _offered(forked, ctx) & SEND_TOOLS
     _turn_on(world.settings)
     assert SEND_TOOLS <= _offered(forked, ctx)
+
+
+def test_the_refusal_says_when_no_address_is_saved(world):
+    world.settings._owner_addresses = ()
+    refusal = _refusal(world, _ctx("subtask"), "send_email", EMAIL)
+    assert refusal.text.endswith("send_email may send to nobody now: the owner has saved no address of theirs.")
 
 
 # ---- what still refuses ------------------------------------------------------------------------------------------
@@ -403,10 +411,15 @@ def test_the_decision_turns_prompt_says_what_it_may_send_only_with_the_switch_on
     assert _prompt(owner_sends=[]) == off and "One exception" not in off
     on = _prompt(owner_sends=["send_email", "send_file"])
     line = (
-        "One exception: you may send to the owner alone with send_email and send_file without asking (a file of the "
-        "workspace to their chat, mail to their own addresses)."
+        "One exception: you may send to the owner alone with send_email and send_file without asking (mail to their "
+        "own addresses, a file of the workspace to their chat)."
     )
     assert [text for text in on.split("\n") if text not in off.split("\n")] == [line]
+    # One tool: its own words only.
+    assert "with send_file without asking (a file of the workspace to their chat)." in _prompt(
+        owner_sends=["send_file"]
+    )
+    assert "send_email without asking (mail to their own addresses)." in _prompt(owner_sends=["send_email"])
 
 
 def test_a_goals_tools_section_names_the_sends_before_its_rule_and_only_with_the_switch_on():
@@ -437,6 +450,8 @@ def test_a_goals_task_and_block_carry_the_line_only_where_they_carry_the_section
 
 def test_the_prompt_names_only_a_tool_the_turn_can_use(tmp_path):
     settings = settings_for(str(tmp_path))
+    for field, value in {"email_user": "nous@example.com", "telegram_bot_token": "test-bot"}.items():
+        object.__setattr__(settings, field, value)
     dispatcher = ToolDispatcher()
     for name in SEND_TOOLS:
         dispatcher.register(name, MagicMock(), {"type": "object", "properties": {}})
@@ -452,3 +467,23 @@ def test_the_prompt_names_only_a_tool_the_turn_can_use(tmp_path):
     tool_guard.install(None)
     dispatcher.unregister("send_file")
     assert runner._owner_sends("intent-1") == []
+
+
+def test_a_send_tool_that_is_not_registered_is_not_named(tmp_path):
+    """A goal's texts are built without the dispatcher: the setting main.py registers each tool under says it."""
+    settings = settings_for(str(tmp_path))
+    _turn_on(settings)
+    for email_user, token, named in (
+        ("", "", []),
+        ("nous@example.com", "", ["send_email"]),
+        ("", "test-bot", ["send_file"]),
+        ("nous@example.com", "test-bot", ["send_email", "send_file"]),
+    ):
+        object.__setattr__(settings, "email_user", email_user)
+        object.__setattr__(settings, "telegram_bot_token", token)
+        assert tool_guard.owner_send_tools(settings, "subtask", None) == named
+    assert set(tool_guard.OWNER_SEND_NEEDS) == tool_policy.OWNER_SEND_TOOLS
+    source = (Path(tool_guard.__file__).parents[1] / "main.py").read_text(encoding="utf-8")
+    for tool, field in tool_guard.OWNER_SEND_NEEDS.items():
+        register = {"send_email": "register_email_tools", "send_file": "register_telegram_tools"}[tool]
+        assert re.search(rf"if settings\.{field}:\s+from nous\.api\.\w+ import {register}\b", source), tool
