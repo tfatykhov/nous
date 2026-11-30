@@ -27,7 +27,7 @@ from nous.cognitive.bash_side_effect import (
     program_name,
     simple_commands,
 )
-from nous.cognitive.execution_ledger import EVIDENCE_TRUNCATED, Invocation, bash_invocations
+from nous.cognitive.execution_ledger import EVIDENCE_TRUNCATED, Invocation, bash_invocations, is_shell_call
 
 if TYPE_CHECKING:
     from nous.cognitive.execution_ledger import ExecutionLedger
@@ -106,8 +106,8 @@ CLAIM_KINDS: dict[str, ClaimKind] = {
         "compose_surface", "push_surface", "learn_fact", "ingest_document"})),
     "email": ClaimKind("send_email", frozenset({
         "send_email", "send_file", "bash", "run_python", "compose_surface", "push_surface"})),
-    "vcs_push": ClaimKind("bash", frozenset({"bash", "run_python"})),
-    "vcs_commit": ClaimKind("bash", frozenset({"bash", "run_python"})),
+    "vcs_push": ClaimKind("bash", frozenset({"bash", "box_run", "run_python"})),
+    "vcs_commit": ClaimKind("bash", frozenset({"bash", "box_run", "run_python"})),
     "deploy": ClaimKind("bash", frozenset({"bash", "run_python"})),
 }
 
@@ -1857,7 +1857,7 @@ def evidence_level(claim: Claim, ev: Evidence) -> str:
         return "exact"
     if not ev.args:  # names-only evidence from a legacy caller
         return "plausible"
-    if ev.tool_name == "bash":
+    if is_shell_call(ev.tool_name):
         return _bash_level(claim, ev)
     if ev.tool_name == "write_file":  # an explicit destination: it must BE the target
         path = ev.args.get("path") or ev.args.get("file_path") or ""
@@ -1877,7 +1877,7 @@ def evidence_level(claim: Claim, ev: Evidence) -> str:
 REPORT_KINDS: dict[str, ClaimKind] = {
     "merge": ClaimKind("bash", frozenset({"bash", "run_python"})),
     "pr_create": ClaimKind("bash", frozenset({"bash", "run_python"})),
-    "test_run": ClaimKind("bash", frozenset({"bash", "run_python"})),
+    "test_run": ClaimKind("bash", frozenset({"bash", "box_run", "run_python"})),
     "cancel": ClaimKind("cancel_task", frozenset({"cancel_task", "dag", "dag_manage", "bash"})),
 }
 # What a command must RUN to back the claim: read from the parsed invocations
@@ -2040,7 +2040,7 @@ def _report_run_level(claim: Claim, ev: Evidence) -> str:
     if _test_outcome(claim) is not None:
         # the exit status is the LAST command's: only a test run there gave it
         # (a run_python exit is the script's, not the tests')
-        runs = ev.runs if ev.tool_name == "bash" else None
+        runs = ev.runs if is_shell_call(ev.tool_name) else None
         if not runs:
             return "none"
         prog, args, _ = runs[-1]
@@ -2372,7 +2372,7 @@ def ledger_evidence(actions: Any) -> list[Evidence]:
     """Every call of an in-memory ledger as evidence, the failed ones marked."""
     return [
         Evidence(a.tool_name, a.evidence_args, a.exit_code, a.side_effect_type,
-                 a.invocations if a.tool_name == "bash" else _UNREAD, ok=a.status == "success",
+                 a.invocations if is_shell_call(a.tool_name) else _UNREAD, ok=a.status == "success",
                  observed_status=a.observed_status)
         for a in actions
     ]
@@ -2459,7 +2459,7 @@ class ClaimVerifier:
                         action.side_effect_type,
                         # read from the whole command at record time, not re-read
                         # from the ledger's bounded copy
-                        action.invocations if action.tool_name == "bash" else _UNREAD,
+                        action.invocations if is_shell_call(action.tool_name) else _UNREAD,
                     ))
         turn_names = set(tool_calls_this_turn) | {ev.tool_name for ev in turn_evidence or ()}
 

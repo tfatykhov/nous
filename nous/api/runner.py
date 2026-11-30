@@ -79,6 +79,7 @@ from nous.cognitive.execution_ledger import (
     bash_exit_code,
     classify_side_effect,
     evidence_args,
+    is_shell_call,
     redact_error_text,
 )
 from nous.cognitive.layer import CognitiveLayer
@@ -6524,7 +6525,7 @@ Rules:
                 Evidence(
                     tool_name=tr.tool_name,
                     args=evidence_args(tr.tool_name, tr.arguments or {}, limit=None),
-                    exit_code=bash_exit_code(tr.result) if tr.tool_name == "bash" else None,
+                    exit_code=bash_exit_code(tr.result) if is_shell_call(tr.tool_name) else None,
                     side_effect=classify_side_effect(tr.tool_name, tr.arguments or {}),
                 )
                 for tr in turn_results
