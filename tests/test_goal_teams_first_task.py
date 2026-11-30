@@ -13,11 +13,15 @@ from f099_support import env_factory, runner_env, use  # noqa: F401
 from goals_support import active, first_result, reset_goal_report_channel, started  # noqa: F401
 from team_support import team_session, team_world
 from test_goal_teams_carrier import DROP
+from test_goal_tool_grants_boot import GRANTS
 
 from nous import worker_options
 from nous.api.execution_context import ExecutionContext
+from nous.autonomy import tool_guard
+from nous.autonomy.tool_guard import ToolGuard
 from nous.config import Settings
 from nous.goals import charter, evidence
+from nous.goals.grants import GoalToolGrants
 from nous.handlers.subtask_executor import execute_hardened
 from nous.heart.result_memory import classify_for_memory
 
@@ -59,6 +63,23 @@ async def test_the_first_task_of_another_goal_is_as_before(runner_env):  # noqa:
     assert set(task.metadata_) == {"goal_id", "goal_session", "intention"}
     assert charter.CLOSING in task.task and charter.TEAM_CLOSING not in task.task
     assert ExecutionContext.for_subtask(task, "subtask-1").writes_no_memory is False
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("team", [True, False])
+async def test_it_is_told_that_no_allowed_tool_and_no_message_is_its_own_to_use(runner_env, team):  # noqa: F811
+    """The goal's allowed tools and the messages to the owner: the first task of any other goal is told of both."""
+    w = await team_world(runner_env, **GRANTS, email_user="set", telegram_bot_token="set")
+    w.env.settings._owner_sends_mode, w.env.settings._owner_addresses = "on", ("dana@example.com",)
+    goal = await active(w, team=team)
+    await w.store.grant_tool(goal.id, "send_email", None, actor="owner", proof="owner")
+    tool_guard.install(ToolGuard())
+    w.driver.tool_grants = GoalToolGrants(w.db, w.env.settings)
+    assert await w.driver.tool_grants.refresh()
+    root, _row = await started(w, goal)
+    text = (await first_task(w, root)).task
+    assert ("- send_email: not available now." in text) is team
+    assert ("may send to the owner without asking" in text) is not team
 
 
 @pytest.mark.postgres_only
