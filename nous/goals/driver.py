@@ -44,6 +44,7 @@ from nous.cancellation import cancel_requested
 from nous.dag.store import TERMINAL_NODE_STATUSES
 from nous.goals import charter, default_prompt, owner_message, pacing, roots, spend
 from nous.goals import commands as goal_commands
+from nous.goals import team as goal_team
 from nous.goals.store import (
     ENDING_REF,
     ENDINGS,
@@ -134,6 +135,8 @@ HELD_WORDS: dict[str, str] = {
     "jobs": "today's job launches are used up",
     "sessions": "the most goal sessions allowed at once are open",
     "closed": "its session was closed before its first task was published",
+    "team_off": "teams are off",
+    "team_roles_off": "roles and tool lists for tasks are off",
 }
 REQUEST_WORDS = {"run_now": "run-now", "stop": "stop", "cancel": "cancel"}
 # Who the lineage's DAGs record as having cancelled them when the driver ends a stuck chain (``cancel_provenance``).
@@ -616,6 +619,7 @@ class GoalDriver:
                     trigger=trigger,
                     first_subtask_id=subtask_id,
                     started_at=now,
+                    team=goal.team,
                 )
                 s.add(row)
                 try:
@@ -681,7 +685,10 @@ class GoalDriver:
         is on; a cap of 0 holds like a cap of 1, once one launch is counted: a launch inside a session cannot be
         stopped, only the next start held), and the sessions open across all goals. The comparisons are the store's:
         a deadline at ``now`` has passed, a budget spent to the token is spent. Spend can rise after this read (a
-        refresh writes it): a chain can overshoot its goal by at most its own token limit."""
+        refresh writes it): a chain can overshoot its goal by at most its own token limit. A goal with a team is also
+        held while no team may start (``goal_team.off``): it is never started as a session without one."""
+        if goal.team and (why := goal_team.off(self._settings)) is not None:
+            return "team_off" if why == goal_team.OFF else "team_roles_off"
         if _deadline_passed(goal, now):
             return "deadline"
         total, today = await spend.goal_spent(s, self._agent_id, goal.id, now=now)

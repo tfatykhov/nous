@@ -258,7 +258,7 @@ class CommandsBody(_Body):
 class CreateGoal(_Body):
     """``POST /goals``: a new draft. ``origin_channel`` is ``telegram:<chat id>``, or none for the owner's default.
     ``tools`` (F115 per-goal tools): the tools it may use without asking, granted with it or not at all. ``commands``:
-    its tasks may run any command for that many hours from its approval."""
+    its tasks may run any command for that many hours from its approval. ``team``: it is worked on with a team."""
 
     title: Text = Field(max_length=TITLE_MAX_CHARS)
     objective: Text = Field(max_length=OBJECTIVE_MAX_CHARS)
@@ -269,6 +269,7 @@ class CreateGoal(_Body):
     tools: list[GrantItem] | None = None
     commands: CommandsBody | None = None
     daily_at: Annotated[Text | None, AfterValidator(_time_of_day)] = Field(default=None, max_length=5)
+    team: StrictBool = False
 
 
 class BudgetChange(_Body):
@@ -1177,6 +1178,8 @@ def build_goal_routes(
             extra["commands"] = goal_commands.CommandsRequest(body.commands.hours, body.commands.confirm)
         if extra:
             extra["proof"] = guard.proof(request)
+        if body.team:
+            extra["team"] = True
         try:
             made = await goals.create(
                 title=body.title,

@@ -1719,6 +1719,8 @@ class Settings(BaseSettings):
     _worker_models: tuple[str, ...] = PrivateAttr(default=())
     _worker_tool_sets: dict[str, tuple[str, ...]] = PrivateAttr(default_factory=lambda: dict(DEFAULT_SETS))
     _worker_personas: dict[str, int] = PrivateAttr(default_factory=dict)
+    # Goals with a team: no entry of the registry sets it yet, so it is always off.
+    _coordinator_mode: str = PrivateAttr(default="off")
 
     # F098 Phase C: result memory — a finished background subtask result
     # becomes an episode (+ document chunks), so recall_deep can find it.
@@ -5017,6 +5019,11 @@ class Settings(BaseSettings):
     def worker_personas(self) -> Mapping[str, int]:
         """The skills the owner approved as roles: the skill's id and the approved version."""
         return MappingProxyType(self._worker_personas)
+
+    @property
+    def coordinator_mode(self) -> str:
+        """``on``: a goal may be worked on with a team; else ``off``."""
+        return self._coordinator_mode
 
     @property
     def effective_compaction_threshold(self) -> int:
