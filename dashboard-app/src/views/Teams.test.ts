@@ -385,6 +385,10 @@ describe('tasks, messages, members and the picture', () => {
     expect((await card('Messages')).querySelectorAll('.line.later')).toHaveLength(MESSAGES.length - 4);
     await fireEvent.input(slider, { target: { value: String(MESSAGES.length) } });
     expect(container.querySelectorAll('svg .dim')).toHaveLength(0);
+    answer = teamAnswer({ messages: [...MESSAGES, ASK] });
+    await vi.advanceTimersByTimeAsync(5_100);
+    await waitFor(() => expect(slider.value).toBe(String(MESSAGES.length + 1)));
+    expect(container.querySelectorAll('svg .dim')).toHaveLength(0); // at the newest it follows what is said next
   });
 
   it('the picture has a bar for each task that began and says itself in words', async () => {

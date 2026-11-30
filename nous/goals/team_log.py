@@ -189,7 +189,6 @@ async def _refusals(s: AsyncSession, agent_id: str, root_id: UUID) -> list[Line]
             ToolCallLog.agent_id == agent_id,
             ToolCallLog.session_id == f"{continuation.INTENT_SESSION_PREFIX}{root_id}",
             ToolCallLog.tool_name == _ASSIGN,
-            ToolCallLog.is_error.is_(True),
             ToolCallLog.error_text.is_not(None),
         )
         .order_by(ToolCallLog.started_at)

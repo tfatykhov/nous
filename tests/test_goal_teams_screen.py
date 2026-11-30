@@ -206,7 +206,10 @@ async def test_the_files_a_task_wrote_and_the_ones_that_are_gone(runner_env, tmp
     [report] = [m for m in got["messages"] if m["kind"] == "report"]
     assert (report["files"], report["task"]) == (["notes.md"], 1)
     (folder / "notes.md").unlink()
-    assert [(t["files"], t["files_gone"]) for t in (await read(w))["tasks"]] == [([], True)]
+    run, _task = await run_row(w, w.root, n=2)  # its report names no file: none of it is gone
+    await end_run(w, run, result="Nothing to write.")
+    await copy(w)
+    assert [(t["files"], t["files_gone"]) for t in (await read(w))["tasks"]] == [([], True), ([], False)]
 
 
 async def test_the_tools_by_their_labels_and_a_cleared_text(runner_env):  # noqa: F811
@@ -359,6 +362,13 @@ async def test_a_teams_session_with_any_other_open_work_keeps_its_place(runner_e
     assert await start_another(w) == "sessions"
     await set_intention(w.env, child.id, state="closed", close_reason="resolved")
     assert await start_another(w) is None
+
+
+async def test_a_teams_session_with_nothing_open_holds_its_place_until_it_is_closed(runner_env):  # noqa: F811
+    w = await world(runner_env)
+    w.env.settings.goals_max_active_sessions = 1
+    await set_intention(w.env, w.root.id, state="closed", close_reason="resolved")
+    assert await start_another(w) == "sessions"
 
 
 async def test_a_teams_session_that_has_just_started_holds_its_place(runner_env):  # noqa: F811
