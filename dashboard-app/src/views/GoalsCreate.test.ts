@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import Goals from './Goals.svelte';
 import { initRouter } from '../lib/router';
 import { parseBlocks, styleBlocks } from '../lib/testing/css';
-import { LEAD, NOTES_IDENTITY, OPTIONS, PACING, goalDetail, newGoalToolsAnswer } from '../lib/testing/goalFixtures';
+import { COMMANDS, LEAD, NOTES_IDENTITY, OPTIONS, PACING, goalDetail, newGoalToolsAnswer } from '../lib/testing/goalFixtures';
+import { TEAM_LIMITS } from '../lib/testing/teamsFixtures';
 import type { GoalOptions } from '../lib/goals';
 
 // F114 goals PR 2: the form that makes a draft (`#/goals/new`), over a stubbed POST /goals. Every value is made up.
@@ -15,6 +16,7 @@ let calls: { url: string; method: string; body: unknown }[] = [];
 let options: GoalOptions = OPTIONS();
 let created: Answer = [201, goalDetail({ id: 'n', ref: 'G-0002', title: 'Sort the photos', state: 'draft', deadline_at: null })];
 let listed: unknown[] = [];
+let approve: Answer = [500, { error: 'unexpected' }];
 
 function install() {
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
@@ -29,6 +31,7 @@ function install() {
       answer = created;
       if (created[0] === 201) listed = [created[1]];
     } else if (method === 'GET' && url.startsWith('/goals/G-0002')) answer = [200, created[1]];
+    else if (method === 'POST' && url === '/goals/G-0002/approve') answer = approve;
     if (answer[0] === -1) {
       // never answers: it ends only when its signal aborts
       return new Promise<Response>((_resolve, reject) => {
@@ -59,11 +62,132 @@ beforeEach(() => {
   calls = [];
   options = OPTIONS();
   listed = [];
+  approve = [500, { error: 'unexpected' }];
   created = [201, goalDetail({ id: 'n', ref: 'G-0002', title: 'Sort the photos', state: 'draft', deadline_at: null })];
   install();
   go('#/goals/new');
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+describe('Goals: a goal with a team', () => {
+  const TEAM = { off: null, limits: TEAM_LIMITS, checks_per_day: 200, check: 'check' };
+  const withTeams = (over = {}) => OPTIONS({ has_default_channel: true, team: { ...TEAM, ...over } });
+  const box = (form: HTMLElement) => within(form).getByRole('checkbox', { name: 'With a team' }) as HTMLInputElement;
+
+  it('is not offered while teams are off on the server', async () => {
+    const form = await openForm();
+    expect(within(form).queryByRole('checkbox', { name: 'With a team' })).toBeNull();
+  });
+
+  it('cannot be ticked while none may start, and says why', async () => {
+    options = withTeams({ off: 'Roles and tool lists for tasks are off, and a team needs them.' });
+    go('#/goals/new?team=1');
+    const form = await openForm();
+    expect(box(form).disabled).toBe(true);
+    expect(within(form).getByText('Roles and tool lists for tasks are off, and a team needs them.')).toBeTruthy();
+    expect(within(form).getByRole('button', { name: 'Create draft' })).toBeTruthy();
+  });
+
+  it('shows its starting values, read-only, and where they are set', async () => {
+    options = withTeams();
+    const form = await openForm();
+    await fireEvent.click(box(form));
+    const numbers = [...form.querySelectorAll('.numbers dl > div')].map((d) => [d.querySelector('dt')!.textContent, d.querySelector('dd')!.textContent]);
+    expect(numbers).toEqual([
+      ['Members', '3'], ['Tasks in one session', '8'], ['Planning rounds in one session', '12'], ['Tokens in one session', '1,000,000'],
+      ['Tokens of one task', '150,000'], ['Checks of briefs a day, for all teams', '200'],
+    ]);
+    expect(form.querySelector('.numbers a')!.getAttribute('href')).toBe('#/limits/team');
+    expect(within(form).queryByText(/not started until you choose/)).toBeNull();
+  });
+
+  it('says that members that can go online wait for the check to be chosen', async () => {
+    options = withTeams({ check: 'refuse' });
+    const form = await openForm();
+    await fireEvent.click(box(form));
+    expect(within(form).getByText(/not started until you choose how their briefs are checked/)).toBeTruthy();
+  });
+
+  it('a starting point fills what done looks like, and never over the owner\'s own words; Coding waits', async () => {
+    options = withTeams();
+    const form = await openForm();
+    await fireEvent.click(box(form));
+    const done = within(form).getByLabelText('What done looks like') as HTMLTextAreaElement;
+    const point = (name: string) => form.querySelector<HTMLInputElement>(`#goal-new-point-${name}`)!;
+    await fireEvent.click(point('research'));
+    expect(done.value).toContain('Every claim has its source');
+    await fireEvent.click(point('writing'));
+    expect(done.value).toContain('One finished text');
+    await type(form, 'What done looks like', 'My own words');
+    await fireEvent.click(point('research'));
+    expect(done.value).toBe('My own words');
+    expect(point('coding').disabled).toBe(true);
+    expect(within(form).getByText('After the separate box is on.')).toBeTruthy();
+  });
+
+  it('Start makes the goal and approves it, and opens its team', async () => {
+    options = withTeams();
+    approve = [200, goalDetail({ id: 'n', ref: 'G-0002', state: 'active' })];
+    go('#/goals/new?team=1');
+    const form = await openForm();
+    expect(box(form).checked).toBe(true);
+    await fillTexts(form);
+    expect(within(form).getByText(/Start makes the goal and approves it\. It can work in the background for up to \d+ days/)).toBeTruthy();
+    await fireEvent.click(within(form).getByRole('button', { name: 'Start' }));
+    await waitFor(() => expect(location.hash).toBe('#/teams/G-0002'));
+    expect(posts().map((p) => p.url)).toEqual(['/goals', '/goals/G-0002/approve']);
+    expect(posts()[0].body).toMatchObject({ team: true, title: 'Sort the photos' });
+  });
+
+  it('a refused approval leaves the draft, says so, and Start is not pressed again', async () => {
+    options = withTeams();
+    approve = [409, { error: 'teams are off' }];
+    go('#/goals/new?team=1');
+    const form = await openForm();
+    await fillTexts(form);
+    await fireEvent.click(within(form).getByRole('button', { name: 'Start' }));
+    expect(await within(form).findByText(/G-0002 was made as a draft and not started\. Teams are off\./)).toBeTruthy();
+    expect(within(form).getByRole('link', { name: 'Open G-0002' }).getAttribute('href')).toBe('#/goals/g/G-0002');
+    expect((await within(form).findByRole('button', { name: 'Start' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(location.hash).toBe('#/goals/new?team=1');
+    expect(posts()).toHaveLength(2);
+  });
+
+  it('a refused create starts nothing', async () => {
+    options = withTeams();
+    created = [409, { error: 'Teams are off.' }];
+    go('#/goals/new?team=1');
+    const form = await openForm();
+    await fillTexts(form);
+    await fireEvent.click(within(form).getByRole('button', { name: 'Start' }));
+    expect(await within(form).findByText('Teams are off.')).toBeTruthy();
+    expect(posts().map((p) => p.url)).toEqual(['/goals']);
+    expect((await within(form).findByRole('button', { name: 'Start' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('cannot also run any command: that part goes, and is not sent', async () => {
+    options = { ...withTeams(), commands: COMMANDS() };
+    const form = await openForm();
+    await fireEvent.click(form.querySelector('#goal-new-commands')!);
+    await fireEvent.click(box(form));
+    expect(form.querySelector('#goal-new-commands')).toBeNull();
+    expect(within(form).getByText('A goal with a team cannot be allowed to run any command.')).toBeTruthy();
+    await fillTexts(form);
+    approve = [200, goalDetail({ id: 'n', ref: 'G-0002', state: 'active' })];
+    await fireEvent.click(within(form).getByRole('button', { name: 'Start' }));
+    await waitFor(() => expect(posts()).toHaveLength(2));
+    expect(posts()[0].body).not.toHaveProperty('commands');
+  });
+
+  it('without the box the body says nothing about a team', async () => {
+    options = withTeams();
+    const form = await openForm();
+    await fillTexts(form);
+    await fireEvent.click(within(form).getByRole('button', { name: 'Create draft' }));
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(posts()[0].body).not.toHaveProperty('team');
+  });
+});
 
 describe('Goals: the create form', () => {
   it('the presets come from the options, not from constants', async () => {

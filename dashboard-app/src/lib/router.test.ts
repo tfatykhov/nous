@@ -13,12 +13,12 @@ describe('router', () => {
   it('reads the hash route', () => { location.hash = '#/model-calls'; initRouter(); expect(get(currentRoute)).toBe('model-calls'); });
   it('falls back to overview on unknown route', () => { location.hash = '#/nope'; initRouter(); expect(get(currentRoute)).toBe('overview'); });
   it('lists the 22 routes in navigation order', () => {
-    expect(ROUTES.length).toBe(22);
+    expect(ROUTES.length).toBe(23);
     expect([...ROUTES]).toEqual([
       'overview', 'graph', 'browser', 'health', 'retrieval', 'consolidation',
       'work', 'model-calls', 'dag', 'subtasks', 'heartbeat',
       'decisions', 'rubric',
-      'autonomy', 'goals', 'intentions', 'harness', 'limits',
+      'autonomy', 'goals', 'teams', 'intentions', 'harness', 'limits',
       'observability', 'identity', 'integrations', 'about',
     ]);
   });
@@ -26,6 +26,7 @@ describe('router', () => {
   it('includes the model-calls route', () => { expect(ROUTES).toContain('model-calls'); });
   it('includes the autonomy route', () => { expect(ROUTES).toContain('autonomy'); });
   it('includes the goals route', () => { expect(ROUTES).toContain('goals'); });
+  it('includes the teams route', () => { expect(ROUTES).toContain('teams'); });
   it('includes the intentions route', () => { expect(ROUTES).toContain('intentions'); });
   it('includes the harness route', () => { expect(ROUTES).toContain('harness'); });
   it('includes the limits route', () => { expect(ROUTES).toContain('limits'); });

@@ -61,6 +61,21 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
+describe('as the Teams screen shows it', () => {
+  const words = { title: 'The coordinator asks', yes: 'Yes, once', no: 'No', tinted: true };
+  it('in its own words, in the colour of what waits, and answers the same requests', async () => {
+    reply = () => [200, decided('approved')];
+    render(GoalAsks, { ...props(awaiting({ questions: [] })), ...words });
+    const box = screen.getByRole('region', { name: 'The coordinator asks' });
+    expect(box.classList.contains('tinted')).toBe(true);
+    expect(within(box).getByText('1 approval request').classList.contains('status-pill--wait')).toBe(true);
+    expect(within(box).queryByRole('button', { name: 'Approve' })).toBeNull();
+    expect(button('No')).toBeTruthy();
+    await fireEvent.click(button('Yes, once'));
+    await waitFor(() => expect(posts()).toEqual([{ url: DECIDE, method: 'POST', body: { decision: 'approve', actor: 'dashboard' } }]));
+  });
+});
+
 describe('what the block shows', () => {
   it('nothing, with nothing waiting; the live region is there and silent', () => {
     const { container } = render(GoalAsks, props(awaiting({ proposals: [], questions: [] })));

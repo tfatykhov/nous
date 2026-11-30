@@ -16,8 +16,9 @@
     stateWord, type Action, type GoalDetail, type GoalOptions, type PlanStep,
     ONCE_A_DAY_SESSIONS_NOTE, dailyHint, howOftenText, sessionsBody, sessionsForm, sessionsNote, sessionsPerDayText,
     sessionsProblem, type SessionsBody, type SessionsForm,
-    BUDGET_UNCHANGED_TEXT, SESSIONS_UNCHANGED_TEXT, STALL_HINT, zoneWords,
+    BUDGET_UNCHANGED_TEXT, SESSIONS_UNCHANGED_TEXT, STALL_HINT, zoneWords, TEAM_PILL, teamNumbers,
   } from '../../lib/goals';
+  import { routeHref } from '../../lib/router';
 
   // One goal. First, what its sessions wait on the owner for (GoalAsks: approval requests and questions, answered here),
   // then its state and the owner's actions, then its charter, limits, the tools it may use without asking
@@ -391,6 +392,9 @@
     <dt>Quiet hours</dt><dd>{goal.quiet_hours_ok ? 'Sessions may start in quiet hours' : 'No session starts in quiet hours'}</dd>
     <dt>Stall limit</dt><dd>{goal.stall_limit} sessions</dd>
     <dt>Mode</dt><dd>{MODE_WORDS[goal.mode] ?? goal.mode}</dd>
+    {#if goal.team_limits}
+      <dt>Team</dt><dd>{teamNumbers(goal.team_limits).map((n) => `${n.label}: ${n.value}`).join('. ')}.</dd>
+    {/if}
   </dl>
 {/snippet}
 
@@ -484,6 +488,7 @@
       {#if halted && goal.state === 'active'}<span class="status-pill status-pill--warn">{HELD_TEXT}</span>{/if}
       {#if nextSessionText(goal, now, driverRunning)}<span class="when">{nextSessionText(goal, now, driverRunning)}</span>{/if}
     </div>
+    {#if goal.team}<p class="team"><span class="status-pill">{TEAM_PILL}</span> It is worked on with a team. <a href={routeHref('teams', [goal.ref])}>Open the team</a></p>{/if}
     {#if goal.pause_sentence}<p class="reason">{goal.pause_sentence}</p>{/if}
     {#if goal.pending_request}<p class="reason">{PENDING_TEXT[goal.pending_request]}</p>{/if}
     {#if !driverRunning && (goal.state === 'draft' || goal.state === 'active')}<p class="reason">{DRIVER_OFF_TEXT}</p>{/if}
@@ -707,6 +712,8 @@
   .ref { font-family: var(--font-mono); font-size: 0.8125rem; color: var(--muted); }
   .state { display: flex; align-items: center; gap: 0.375rem 0.5rem; flex-wrap: wrap; margin-top: 0.5rem; }
   .when { font-size: 0.75rem; color: var(--muted); }
+  .team { display: flex; align-items: center; gap: 0.25rem 0.5rem; flex-wrap: wrap; font-size: 0.8125rem; margin: 0.5rem 0 0; }
+  .team a { color: var(--accent-text); }
   .reason { font-size: 0.8125rem; color: var(--muted); margin: 0.5rem 0 0; overflow-wrap: anywhere; }
   .hint { font-size: 0.75rem; color: var(--muted); margin: 0.25rem 0 0; }
   .mode-row { display: flex; align-items: center; gap: 0.5rem 0.75rem; flex-wrap: wrap; }

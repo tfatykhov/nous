@@ -311,6 +311,51 @@ export function commandsProblem(words: CommandsOptions, hours: number, typed: st
   return null;
 }
 
+// ── A goal with a team (F124) ──────────────────────────────────────────────────
+
+export const TEAM_PILL = 'Team';
+export const TEAM_LABEL = 'With a team';
+export const TEAM_HINT =
+  'A coordinator plans the work and gives each member a task of its own. You can watch it on the Teams screen.';
+export const TEAM_NUMBERS_TITLE = 'What the team starts with';
+export const TEAM_NUMBERS_NOTE = 'Set for new goals on Limits and tools, Team.';
+export const TEAM_CHECKS_LABEL = 'Checks of briefs a day, for all teams';
+export const TEAM_REFUSES_NOTE = 'Members that can go online are not started until you choose how their briefs are checked.';
+export const TEAM_START_TITLE = 'Starting point';
+export const TEAM_START_LABEL = 'Start';
+export const TEAM_NO_COMMANDS = 'A goal with a team cannot be allowed to run any command.';
+
+/** A team's numbers in words, in the order the screens show them. */
+export const teamNumbers = (l: TeamLimits): { label: string; value: string }[] => [
+  { label: 'Members', value: String(l.members) },
+  { label: 'Tasks in one session', value: String(l.tasks) },
+  { label: 'Planning rounds in one session', value: String(l.rounds) },
+  { label: 'Tokens in one session', value: formatNumber(l.session_tokens) },
+  { label: 'Tokens of one task', value: formatNumber(l.task_tokens) },
+];
+
+/** The starting points of a goal with a team: the sentence each puts in "What done looks like", where that is empty or
+ * still holds another one's. `coding` waits. */
+export const STARTING_POINTS = [
+  { key: 'research', label: 'Research', hint: 'Read sources, compare them, say what each claim rests on.', done: 'Every claim has its source beside it, and what could not be found is said plainly.' },
+  { key: 'writing', label: 'Writing', hint: 'Turn notes and files into one finished text.', done: 'One finished text, with every open point marked in it.' },
+  { key: 'coding', label: 'Coding', hint: 'After the separate box is on.', done: null },
+] as const;
+
+/** "What done looks like" after a starting point was chosen: its sentence, unless the owner wrote one. */
+export function doneAfter(current: string, done: string): string {
+  const own = current.trim();
+  return own === '' || STARTING_POINTS.some((p) => p.done === own) ? done : current;
+}
+
+/** What the owner reads before a goal with a team is started: made and approved in one press. */
+export function teamStartText(limits: Pick<Limits, 'deadline_days' | 'total_budget' | 'day_budget'>): string {
+  return `Start makes the goal and approves it. It can work in the background for up to ${limits.deadline_days} days and spend up to ${formatTokens(limits.total_budget)} (${formatNumber(limits.day_budget)} a day). You can pause or stop it at any time.`;
+}
+
+/** A goal that was made and could not be approved: the draft stands. */
+export const teamDraftText = (ref: string, why: string) => `${ref} was made as a draft and not started. ${why}`;
+
 // ── The tools a goal may use without asking (F115) ─────────────────────────────
 // GET /goals/{ref}/tools, PUT and DELETE /goals/{ref}/tools/{tool}. Every sentence of this section comes from the
 // server's answer (nous/goals/grants.py); the page lays them out.

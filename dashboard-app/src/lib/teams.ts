@@ -5,7 +5,7 @@
 
 import { apiRequest } from './api';
 import { fmtClockUtc, fmtDay, fmtUtc } from './harness';
-import { formatNumber, goalPath, spentPercent, stateWord, type GoalDetail, type GoalRow, type TeamLimits, type Tone } from './goals';
+import { PILL, formatNumber, goalPath, spentPercent, stateWord, type GoalDetail, type GoalRow, type TeamLimits, type Tone } from './goals';
 
 // ── Answers ─────────────────────────────────────────────────────────────────
 
@@ -176,7 +176,6 @@ export const TEAMS_SUBTITLE = 'Who is working on a goal, what they said to each 
 export const NO_TEAMS_TEXT = 'No teams yet.';
 export const NO_TEAMS_MORE = 'A team is a coordinator and a few members that work on one goal. Start one, or turn teams on first.';
 export const START_LABEL = 'Start a team';
-export const TEAM_OF_GOAL_LABEL = 'Open the team';
 export const GOAL_OF_TEAM_LABEL = 'Open the goal';
 export const TEAM_SETTINGS_LABEL = 'Limits and tools, Team';
 export const NOT_STARTED_TEXT = 'The first session has not started.';
@@ -214,6 +213,8 @@ export const budgetNote = (session: number) =>
 
 /** A tone of a state's pill: the goals' ones, and the colour of what waits for the owner. */
 export type TeamTone = Tone | 'wait';
+/** A tone's pill class. */
+export const WAIT_PILL: Record<TeamTone, string> = { ...PILL, wait: 'status-pill--wait' };
 
 export const TASK_WORDS: Record<string, { text: string; tone: TeamTone }> = {
   'not started': { text: 'Not started', tone: 'warn' },
@@ -275,9 +276,7 @@ export function factsOf(tasks: TeamTask[]): Facts {
 
 /** The status sentence: what it does, the numbers, and what waits for the owner. */
 export function statusSentence(answer: TeamAnswer, goal: GoalDetail): { lead: string; rest: string; waiting: string } {
-  const word = teamWord(goal, answer.held);
-  const ended = answer.session?.ended_at ?? null;
-  const lead = ended && goal.open_session === null && word.text !== 'Held' ? stateWord(goal).text : word.text;
+  const lead = answer.held && goal.state === 'active' ? 'Held' : stateWord(goal).text;
   const facts = factsOf(answer.tasks);
   const parts: string[] = [];
   if (facts.given) parts.push(`${facts.done} of ${facts.given} ${facts.given === 1 ? 'task' : 'tasks'} done`);
@@ -290,8 +289,16 @@ export function statusSentence(answer: TeamAnswer, goal: GoalDetail): { lead: st
 export function tokensText(task: TeamTask): string {
   const cap = formatNumber(task.token_cap);
   if (task.state === 'not started' || task.state === 'queued') return `0 of ${cap}`;
-  if (task.tokens === null) return task.state === 'working' ? `not known yet, of ${cap}` : `not known, of ${cap}`;
+  if (task.tokens === null) return task.state === 'working' ? 'not known yet' : 'not known';
   return `${formatNumber(task.tokens)} of ${cap}`;
+}
+
+/** "Sonnet 5.5" for claude-sonnet-5-5; any other model by its id. */
+export function modelText(id: string): string {
+  const found = /^claude-([a-z]+)-(\d{1,2})(?:-(\d{1,2}))?(?:-\d{8})?$/.exec(id);
+  if (!found) return id;
+  const [, name, major, minor] = found;
+  return `${name.charAt(0).toUpperCase()}${name.slice(1)} ${major}${minor ? `.${minor}` : ''}`;
 }
 
 /** What a task waits for, from code only. */

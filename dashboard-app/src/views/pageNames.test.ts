@@ -10,6 +10,7 @@ const TITLES: [string, string][] = [
   ['views/Harness.svelte', 'Guards'],
   ['views/Integrations.svelte', 'Integrations'],
   ['views/Goals.svelte', 'Goals'],
+  ['views/Teams.svelte', 'Teams'],
   ['views/Limits.svelte', 'Limits and tools'],
   ['views/About.svelte', 'About'],
 ];
