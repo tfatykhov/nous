@@ -91,7 +91,7 @@ def test_an_approved_action_names_its_proposal_and_exactly_one_tool(over):
 def test_the_policy_rows_are_the_contracts():
     cont = CONTEXT_POLICY["continuation"]
     assert cont.levels == frozenset({"none", "write"})
-    assert cont.spawn == frozenset({"spawn_task", "dag_create"})
+    assert cont.spawn == frozenset({"spawn_task", "dag_create", "task_assign"})
     appr = CONTEXT_POLICY["approved_action"]
     assert appr.levels == frozenset({"none", "write", "external", "irreversible"})
     assert appr.spawn is True

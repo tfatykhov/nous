@@ -1721,6 +1721,10 @@ class Settings(BaseSettings):
     _worker_personas: dict[str, int] = PrivateAttr(default_factory=dict)
     # Goals with a team: no entry of the registry sets it yet, so it is always off.
     _coordinator_mode: str = PrivateAttr(default="off")
+    # Before a task of a team whose tools go online starts: refuse | check | skip.
+    _brief_check_mode: str = PrivateAttr(default="refuse")
+    _brief_check_model: str = PrivateAttr(default="claude-haiku-5-5")
+    brief_checks_per_day: int = Field(default=200, ge=1)
 
     # F098 Phase C: result memory — a finished background subtask result
     # becomes an episode (+ document chunks), so recall_deep can find it.
@@ -5024,6 +5028,16 @@ class Settings(BaseSettings):
     def coordinator_mode(self) -> str:
         """``on``: a goal may be worked on with a team; else ``off``."""
         return self._coordinator_mode
+
+    @property
+    def brief_check_mode(self) -> str:
+        """What happens before a task of a team whose tools go online starts: ``refuse``, ``check`` or ``skip``."""
+        return self._brief_check_mode
+
+    @property
+    def brief_check_model(self) -> str:
+        """The Claude model of that check."""
+        return self._brief_check_model
 
     @property
     def effective_compaction_threshold(self) -> int:

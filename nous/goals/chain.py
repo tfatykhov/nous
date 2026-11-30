@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -30,9 +31,10 @@ from nous.goals import charter, default_prompt, evidence, spend
 from nous.goals import commands as goal_commands
 from nous.goals.store import GoalStore, moved_steps
 from nous.goals.team import was_online
+from nous.goals.team_tools import TeamTools, make_team_tools
 from nous.goals.tools import Executor, GoalSessionRef, make_goal_tools
 from nous.storage.database import Database
-from nous.storage.models import Goal, GoalSession, Intention
+from nous.storage.models import Goal, GoalSession, Intention, IntentionArrival
 
 if TYPE_CHECKING:
     from nous.goals.grants import GoalToolGrants
@@ -83,7 +85,7 @@ class GoalChain:
     """The goals' side of a decision turn (``turn_context``). ``tool_grants`` is the runner's view of the goals' tool
     grants (F115 per-goal tools, main.py with the flag on), read again for the root at the start of each of its
     decision turns. ``heart`` (main.py passes the app's) reads the censors the goal prompt is matched against; with
-    none the loaded goal prompt is used as it is."""
+    none the loaded goal prompt is used as it is. ``api_client`` is the app's, for the check of a team's tasks."""
 
     def __init__(
         self,
@@ -93,10 +95,12 @@ class GoalChain:
         *,
         tool_grants: GoalToolGrants | None = None,
         heart: Any = None,
+        api_client: Any = None,
     ) -> None:
         self._db = database
         self._settings = settings
         self._store = store
+        self._api_client = api_client
         self._agent_id = store.agent_id
         self._tool_grants = tool_grants
         self._heart = heart
@@ -106,6 +110,7 @@ class GoalChain:
         journal tail, its spend and the evidence the session's lineage can cite, as read now; and the goal tools,
         bound to that session. A goal session's root has its tool grants read again before the turn is offered its
         tools (a failed read is logged and leaves the view empty; the turn runs)."""
+        started = time.monotonic()
         async with self._db.session() as s:
             row = (await s.execute(_session_of_root(self._agent_id, root_id))).scalar_one_or_none()
             if row is None:
@@ -133,6 +138,10 @@ class GoalChain:
             refs = await evidence.citeable(s, scope, limit=charter.REFS_SHOWN)
             ended = row.ended_at is not None
             outside = OutsideMark(row.team and await was_online(s, self._agent_id, goal.id))
+            arrival_n = 0
+            if row.team:  # the number this turn's arrival gets: the same on every try of it
+                last = select(func.max(IntentionArrival.n)).where(IntentionArrival.root_id == root_id)
+                arrival_n = int(await s.scalar(last) or 0) + 1
             now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
         tools = None
         if self._tool_grants is not None:
@@ -165,6 +174,19 @@ class GoalChain:
 
         block = await self._goal_block(goal.id, render)
         tools_of_turn = make_goal_tools(self._db, self._settings, self._store, ref, tool_grants=self._tool_grants)
+        if row.team and self._heart is not None:
+            team_tools = TeamTools(
+                self._db,
+                self._settings,
+                self._heart,
+                self._store,
+                ref,
+                arrival_n=arrival_n,
+                # Counted from here, before the turn starts: never later than its real end.
+                deadline=started + float(self._settings.continuation_turn_timeout_seconds),
+                client=self._api_client,
+            )
+            tools_of_turn |= make_team_tools(team_tools)
         return GoalTurn(block=block, tools=tools_of_turn, team=row.team, outside=outside)
 
     async def _goal_block(self, goal_id: UUID, render: Callable[[str | None], charter.Rendered]) -> str:

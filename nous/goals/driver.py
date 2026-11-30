@@ -365,7 +365,8 @@ class GoalDriver:
         sessions whose chain has ended, settle the team runs no worker has, end the chains with a task stuck past its
         time limit, read again what open and recently closed sessions spent (and journal what a resumed chain of a
         closed one asked the owner and how it ended), pause the goals a stop condition holds, then
-        start: the run-now requests first, then the sessions that are due. Stop conditions run before any start, so a goal that should pause never gets one more session.
+        start: the run-now requests first, then the sessions that are due. Stop conditions run before any start, so a
+        goal that should pause never gets one more session.
         Last, the view of the goals' tool grants is read again (``tool_grants``, when set), so this tick's pauses and
         closes reach it. With goals off it does nothing. A second call waits for this one to end (``_tick_lock``)."""
         if not self._enabled():

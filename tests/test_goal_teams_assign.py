@@ -1,0 +1,904 @@
+"""A coordinator gives a member a task: what is refused and in which words, what is checked before anything exists, that
+a turn tried again gets the task it already gave out, and that nothing is started by a refused call."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import uuid
+from datetime import UTC, datetime
+from types import SimpleNamespace
+
+import pytest
+from f099_support import env_factory, make_child, runner_env, use  # noqa: F401
+from goals_support import first_result, reset_goal_report_channel  # noqa: F401
+from sqlalchemy import func, select, update
+from team_support import team_session, team_world
+
+from nous import team_task as folder
+from nous import worker_options
+from nous.api import tool_policy
+from nous.api.execution_context import ExecutionContext
+from nous.api.tool_classes import TOOL_CLASSES
+from nous.api.tool_record import recorded
+from nous.brain import intentions
+from nous.goals import team_tools
+from nous.goals.team_tools import TEAM_TOOLS, TeamTools
+from nous.goals.team_work import task_loader
+from nous.goals.tools import GoalSessionRef
+from nous.handlers.subtask_executor import execute_hardened
+from nous.heart.subtasks import MAX_PENDING
+from nous.judge import instructions
+from nous.storage.models import (
+    Goal,
+    GoalSession,
+    Intention,
+    IntentionArrival,
+    Subtask,
+    TeamCheck,
+    TeamMessage,
+    TeamTask,
+)
+
+pytestmark = pytest.mark.postgres_only
+
+CLEAN = {"details": []}
+FOUND = {"details": [{"quote": "the size of the kettle", "why": "The task needs no size."}]}
+BRIEF = "Find what Tool A costs a month. Leave out the size of the kettle."
+PRIVATE = {
+    "member": "Reader 1",
+    "title": "Read the notes",
+    "brief": "Read the notes on kettles and list the prices.",
+    "done_when": "Every price is listed",
+    "tools": ["read_file", "write_file"],
+}
+OUT = {
+    "member": "Researcher 1",
+    "title": "Find the price",
+    "brief": BRIEF,
+    "done_when": "The price is known",
+    "tools": ["web_search", "web_fetch"],
+}
+
+
+class Client:
+    """Answers each request of the check with the next of ``answers``, the last one again after that."""
+
+    supports_call_context = True
+
+    def __init__(self, *answers) -> None:
+        self.answers = list(answers) or [CLEAN]
+        self.payloads: list[dict] = []
+
+    async def call(self, payload, call_context=None):
+        answer = self.answers[min(len(self.payloads), len(self.answers) - 1)]
+        self.payloads.append(payload)
+        if callable(answer):
+            answer = await answer()
+        if isinstance(answer, BaseException):
+            raise answer
+        block = {"type": "tool_use", "id": "t1", "name": payload["tools"][0]["name"], "input": answer}
+        usage = {"input_tokens": 900, "output_tokens": 40}
+        return SimpleNamespace(content=[block], stop_reason="tool_use", usage=usage)
+
+    @property
+    def texts(self) -> str:
+        return "\n".join(str(p["messages"]) for p in self.payloads)
+
+
+async def world(runner_env, tmp_path, *steps, mode="check", **settings):  # noqa: F811
+    w = await team_world(runner_env, *steps, workspace_dir=str(tmp_path), **settings)
+    w.env.settings.background_model = "claude-background"
+    w.env.settings._brief_check_mode = mode
+    w.goal, w.root, w.row = await team_session(w)
+    async with w.db.session() as s:  # the first task of the session, which is not one of the team's, is done
+        await s.execute(update(Subtask).where(Subtask.agent_id == w.agent).values(status="completed"))
+        await s.commit()
+    return w
+
+
+def tools(w, *, arrival_n=1, client=None, left=600.0) -> TeamTools:
+    ref = GoalSessionRef(w.goal.id, w.row.id, w.row.n, w.root.id, w.row.started_at, team=True)
+    return TeamTools(
+        w.db,
+        w.env.settings,
+        w.env.heart,
+        w.store,
+        ref,
+        arrival_n=arrival_n,
+        deadline=1000.0 + left,
+        client=client or Client(),
+        clock=lambda: 1000.0,
+    )
+
+
+async def assign(w, base=PRIVATE, *, on: TeamTools | None = None, **over) -> tuple[str, bool]:
+    return await (on or tools(w)).task_assign(**{**base, **over})
+
+
+async def rows(w) -> list[TeamTask]:
+    async with w.db.session() as s:
+        return list(
+            (await s.execute(select(TeamTask).where(TeamTask.agent_id == w.agent).order_by(TeamTask.n))).scalars()
+        )
+
+
+async def runs(w) -> list[Subtask]:
+    async with w.db.session() as s:
+        found = await s.execute(
+            select(Subtask)
+            .where(Subtask.agent_id == w.agent, Subtask.metadata_.has_key("team"))
+            .order_by(Subtask.created_at)
+        )
+        return list(found.scalars())
+
+
+async def checks(w) -> list[TeamCheck]:
+    async with w.db.session() as s:
+        return list(
+            (await s.execute(select(TeamCheck).where(TeamCheck.agent_id == w.agent).order_by(TeamCheck.at))).scalars()
+        )
+
+
+async def finish(w, run: Subtask, **over) -> None:
+    values = {"status": "completed", "final_outcome": "completed", "attempts": 1, **over}
+    async with w.db.session() as s:
+        await s.execute(update(Subtask).where(Subtask.id == run.id).values(**values))
+        await s.commit()
+
+
+async def set_goal(w, **values) -> None:
+    async with w.db.session() as s:
+        await s.execute(update(Goal).where(Goal.id == w.goal.id).values(**values))
+        await s.commit()
+
+
+async def refused(w, words: str, base=PRIVATE, *, on=None, **over) -> str:
+    """The call is refused in ``words`` and leaves no task and no run."""
+    before = (len(await rows(w)), len(await runs(w)))
+    text, is_error = await assign(w, base, on=on, **over)
+    assert is_error and words in text, text
+    assert (len(await rows(w)), len(await runs(w))) == before
+    return text
+
+
+# ---- a task is given out -------------------------------------------------------------------------------------------
+
+
+async def test_a_task_and_its_run_are_written_together(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    (tmp_path / "notes.md").write_text("Kettle: 12\r\n", newline="")
+    text, is_error = await assign(w, inputs=["notes.md"])
+    assert not is_error, text
+    [task], [run] = await rows(w), await runs(w)
+    assert (task.n, task.assign_key, task.side, task.run_id) == (1, "1:1", "private", run.id)
+    assert task.inputs == [{"path": "notes.md", "digest": folder.InputFile(b"Kettle: 12\r\n").digest}]
+    assert (tmp_path / "intentions" / str(w.root.id) / "tasks/1/inputs/input-1").read_bytes() == b"Kettle: 12\r\n"
+    assert (run.model, run.priority, run.notify, run.success_criteria) == ("claude-background", 200, False, None)
+    assert run.metadata_["max_attempts"] == 1 and run.metadata_["worker"] == {"tools": ["read_file", "write_file"]}
+    context = ExecutionContext.for_subtask(run, "subtask-1")
+    assert context.team_task == folder.TeamTask(task.id, w.root.id, 1, task.token_cap)
+    assert context.root_intention_id == w.root.id and context.writes_no_memory
+    assert f"run {run.id}" in text and f"intentions/{w.root.id}/tasks/1/" in text and "7 of 8 tasks" in text
+    assert await checks(w) == []
+
+
+async def test_the_run_is_what_was_given_out_and_makes_its_call(runner_env, tmp_path):  # noqa: F811
+    report = use("submit_final_report", summary="Kettle A costs 12 units, Kettle B 14 units. " * 2, confidence=0.8)
+    w = await world(runner_env, tmp_path, [report])
+    (tmp_path / "notes.md").write_text("Kettle: 12")
+    assert not (await assign(w, inputs=["notes.md"]))[1]
+    [run] = await runs(w)
+    folder.set_task_loader(task_loader(w.db, w.agent))
+    try:
+        _text, result = await execute_hardened(
+            run, "subtask-1", runner=w.env.runner, heart=w.env.heart, settings=w.env.settings
+        )
+    finally:
+        folder.set_task_loader(None)
+    assert result.ok and "| Kettle: 12" in str(w.model.calls[0])
+    assert "notes.md" not in str(w.model.calls[0])
+
+
+async def test_its_copy_changed_after_it_was_given_out_makes_no_call(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    (tmp_path / "notes.md").write_text("Kettle: 12")
+    assert not (await assign(w, inputs=["notes.md"]))[1]
+    (tmp_path / "intentions" / str(w.root.id) / "tasks/1/inputs/input-1").write_text("Kettle: 13")
+    [run] = await runs(w)
+    folder.set_task_loader(task_loader(w.db, w.agent))
+    try:
+        _text, result = await execute_hardened(
+            run, "subtask-1", runner=w.env.runner, heart=w.env.heart, settings=w.env.settings
+        )
+    finally:
+        folder.set_task_loader(None)
+    assert not result.ok and w.model.calls == []
+
+
+async def test_its_intention_is_a_child_of_the_one_this_turn_decides(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path, continuation_max_depth=1, continuation_max_spawns_per_root=1)
+    deeper = await make_child(w.env, w.root)
+    async with w.db.session() as s:
+        await s.execute(update(Subtask).where(Subtask.id == uuid.UUID(deeper.source_id)).values(status="completed"))
+        await s.execute(update(Intention).where(Intention.id.in_([w.root.id, deeper.id])).values(state="deciding"))
+        await s.commit()
+    text, is_error = await assign(w)  # the settings' depth and spawn limits are not a team's
+    assert not is_error, text
+    [run] = await runs(w)
+    async with w.db.session() as s:
+        made = (await s.execute(select(Intention).where(Intention.source_id == str(run.id)))).scalar_one()
+    assert (made.parent_id, made.root_id, made.authority) == (deeper.id, w.root.id, "internal_only")
+    assert made.wake_policy == intentions.WAKE_CONTINUE
+
+
+async def test_the_same_call_by_another_turn_is_another_task(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    assert not (await assign(w))[1]
+    await finish(w, (await runs(w))[0])
+    assert not (await assign(w, on=tools(w, arrival_n=2)))[1]
+    assert [(t.n, t.assign_key) for t in await rows(w)] == [(1, "1:1"), (2, "2:1")]
+
+
+# ---- the key -------------------------------------------------------------------------------------------------------
+
+
+async def test_a_turn_tried_again_gets_the_task_it_gave_out(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    client = Client(CLEAN)
+    assert not (await assign(w, OUT, on=tools(w, client=client)))[1]
+    again = tools(w, client=client)
+    text, is_error = await assign(w, OUT, on=again)
+    assert not is_error and "Task 1, 'Find the price', was already given out by an earlier try of this step" in text
+    assert "need different work" not in text
+    assert len(await runs(w)) == 1 and len(client.payloads) == 1  # not checked again
+    text, is_error = await assign(w, PRIVATE, on=again)  # the next call of the same try is a new one
+    assert not is_error and [t.assign_key for t in await rows(w)] == ["1:1", "1:2"]
+    text, _ = await assign(w, OUT, on=tools(w, client=client), title="Another thing")
+    assert "Nothing new was started. If you need different work, call again." in text
+
+
+async def test_a_refused_call_takes_no_place(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    turn = tools(w)
+    await refused(w, "member must be", on=turn, member="owner")
+    assert not (await assign(w, on=turn))[1]
+    assert [t.assign_key for t in await rows(w)] == ["1:1"]
+
+
+async def test_a_task_that_was_not_started_takes_a_place_and_its_retry_none(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    turn = tools(w, client=Client(FOUND, CLEAN))
+    text, is_error = await assign(w, OUT, on=turn)
+    assert not is_error and "Task 1 was not started" in text
+    assert not (await assign(w, OUT, on=turn, task=1, brief="Find what Tool A costs a month."))[1]
+    assert not (await assign(w, PRIVATE, on=turn))[1]
+    assert [(t.n, t.assign_key, t.run_id is None) for t in await rows(w)] == [(1, "1:1", False), (2, "1:2", False)]
+    again = tools(w, client=Client(CLEAN))
+    assert "already given out" in (await assign(w, OUT, on=again))[0]
+    text, is_error = await assign(w, OUT, on=again, task=1, brief="Find what Tool A costs a month.")
+    assert not is_error and "already given out" in text
+    assert "already given out" in (await assign(w, PRIVATE, on=again))[0]  # the retry took no place
+    assert [t.assign_key for t in await rows(w)] == ["1:1", "1:2"]
+
+
+async def test_the_number_of_the_arrival_is_the_same_on_every_try_and_then_the_next(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    seen = []
+    real = team_tools.TeamTools.__init__
+
+    def init(self, *args, **kwargs):
+        seen.append(kwargs["arrival_n"])
+        real(self, *args, **kwargs)
+
+    team_tools.TeamTools.__init__ = init
+    try:
+        for _ in range(2):
+            turn = await w.chain.turn_context(w.root.id)
+            assert {"task_assign", "team_status"} <= set(turn.tools)
+        async with w.db.session() as s:
+            s.add(
+                IntentionArrival(
+                    agent_id=w.agent,
+                    root_id=w.root.id,
+                    n=1,
+                    claim_token=uuid.uuid4(),
+                    intention_ids=[],
+                    decision="continue",
+                    outcome="resolved",
+                )
+            )
+            await s.commit()
+        await w.chain.turn_context(w.root.id)
+    finally:
+        team_tools.TeamTools.__init__ = real
+    assert seen == [1, 1, 2]
+
+
+async def test_a_turn_that_ran_out_of_time_in_the_check_comes_back_with_the_same_key(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    hang = asyncio.Event()
+
+    async def forever():
+        await hang.wait()
+
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(assign(w, OUT, on=tools(w, client=Client(forever))), timeout=1.0)
+    [cut] = await checks(w)
+    assert (cut.result, cut.calls) == ("unavailable", 2)  # counted high, never low
+    assert await rows(w) == [] and await runs(w) == []
+    assert not (await assign(w, OUT, on=tools(w, client=Client(CLEAN))))[1]
+    assert [t.assign_key for t in await rows(w)] == ["1:1"]
+
+
+async def test_two_assignments_on_one_remainder_are_one(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    """Both pass the first look; the second is held to the limits again under the locks."""
+    w = await world(runner_env, tmp_path)
+    await set_goal(w, session_budget=250_000, task_token_cap=150_000)
+    ready = asyncio.Event()
+    waiting = []
+    real = TeamTools._gated
+
+    async def gated(self, asked):
+        waiting.append(1)
+        if len(waiting) == 2:
+            ready.set()
+        await ready.wait()
+        return await real(self, asked)
+
+    monkeypatch.setattr(TeamTools, "_gated", gated)
+    answers = await asyncio.gather(
+        assign(w, on=tools(w, arrival_n=1)), assign(w, on=tools(w, arrival_n=2), member="Reader 2")
+    )
+    assert sorted(is_error for _text, is_error in answers) == [False, True]
+    assert len(await runs(w)) == 1 == len(await rows(w))
+    assert "tokens of this session are left" in next(text for text, is_error in answers if is_error)
+
+
+# ---- the refusals --------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("over", "words"),
+    [
+        ({"member": ""}, "member is required"),
+        ({"member": "x" * 31}, "member has 31 characters"),
+        ({"member": "Coordinator"}, "not Coordinator"),
+        ({"member": "YOU"}, "not Coordinator"),
+        ({"member": " system "}, "not Coordinator"),
+        ({"member": "R/1"}, "member must be"),
+        ({"member": "-R"}, "member must be"),
+        ({"title": 7}, "title is required"),
+        ({"title": "​ \n"}, "title is required"),
+        ({"title": "x" * 121}, "title has 121 characters and may have 120"),
+        ({"brief": "x" * 4001}, "brief has 4,001 characters and may have 4,000"),
+        ({"brief": None}, "brief is required"),
+        ({"brief": "a \ud800 b"}, "brief holds a character that cannot be stored"),
+        ({"done_when": "x" * 501}, "done_when has 501"),
+        ({"justify": "x" * 501}, "justify has 501"),
+        ({"tools": None}, "only_tools must be a list"),
+        ({"tools": []}, "a tool list needs at least one tool"),
+        ({"tools": ["set:nothing"]}, "there is no 'set:nothing'"),
+        ({"tools": ["read_file", "web_search"]}, "cannot both read private things"),
+        ({"tools": ["bash"]}, "bash"),
+        ({"tools": ["db_query"]}, "db_query cannot be given to a member of a team"),
+        ({"tools": ["list_tasks"]}, "cannot be given to a member"),
+        ({"tools": ["learn_fact"]}, "cannot be given to a member"),
+        ({"tools": ["cancel_task"]}, "cannot be given to a member"),
+        ({"tools": ["browser_task"]}, "only when the owner allowed it to this goal"),
+        ({"inputs": "a.md"}, "inputs must be a list"),
+        ({"inputs": [1]}, "inputs must be a list"),
+        ({"inputs": ["missing.md"]}, "'missing.md' cannot be used: it is missing"),
+        ({"inputs": ["../x.md"]}, "cannot be used"),
+        ({"inputs": [".env"]}, "hidden name"),
+        ({"inputs": ["claude-jobs/a.md"]}, "its folder is not read for a task"),
+        ({"inputs": ["a.md"] * 9}, "at most 8 input files"),
+        ({"model": "gpt-9"}, "not on the owner's model list"),
+        ({"model": 5}, "model must be a model id"),
+        ({"persona": "Nobody"}, "no active skill has this name"),
+        ({"continues": 3}, "there is no task 3 in this session to continue"),
+        ({"continues": "1"}, "continues must be the number of a task"),
+        ({"continues": True}, "continues must be the number of a task"),
+        ({"task": 0}, "task must be the number of a task"),
+        ({"task": 4}, "there is no task 4 in this session"),
+    ],
+)
+async def test_a_call_that_cannot_stand_is_refused(runner_env, tmp_path, over, words):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    assert "Nothing was started." in await refused(w, words, **over)
+
+
+@pytest.mark.parametrize("field", ["title", "brief", "done_when", "input"])
+async def test_a_text_with_a_key_in_it_is_refused_and_not_repeated(runner_env, tmp_path, field):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    secret = "AKIA" + "IOSFODNN7EXAMPLE"
+    (tmp_path / "a.md").write_text(f"key {secret}")
+    over = {"inputs": ["a.md"]} if field == "input" else {field: f"use {secret}"}
+    text = await refused(w, "looks like a password or a key", **over)
+    assert secret not in text and (f"{field} holds" in text or "input 1 holds" in text)
+
+
+async def test_a_key_hidden_by_an_invisible_character_is_found_as_the_run_would_read_it(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    (tmp_path / "a.md").write_text("key AKIA​IOSFODNN7EXAMPLE", encoding="utf-8")
+    await refused(w, "input 1 holds", inputs=["a.md"])
+    await refused(w, "brief holds", brief="key AKIA​IOSFODNN7EXAMPLE")
+
+
+async def test_roles_off_and_a_frame_that_chooses_the_tools_refuse(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    w.env.settings.stable_tool_set_enabled = False
+    await refused(w, "depend on its frame")
+    w.env.settings.stable_tool_set_enabled = True
+    w.env.settings._worker_options_mode = "off"
+    await refused(w, "a persona and a tool list for a task are off")
+
+
+async def test_only_a_claude_model_is_given_out(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    w.env.settings._worker_models = ("other-model", "claude-x")
+    await refused(w, "members of a team work with Claude models", model="other-model")
+    w.env.settings.background_model = "other-background"
+    await refused(w, "members of a team work with Claude models")
+    assert not (await assign(w, model="claude-x"))[1]
+    assert (await runs(w))[0].model == (await rows(w))[0].model == "claude-x"
+
+
+async def test_a_goals_allowed_browser_may_be_given_to_a_member(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    await w.store.grant_tool(w.goal.id, "browser_task", None, actor="owner", proof="owner")
+    assert not (await assign(w, OUT, tools=["browser_task"]))[1]
+    assert (await rows(w))[0].side == "out"
+
+
+async def test_a_member_is_one_seat_on_one_side_with_one_task(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    assert not (await assign(w, member="Ann  1"))[1]
+    await refused(w, "ann 1 is still on task 1", on=tools(w, arrival_n=2), member="ann 1")
+    await finish(w, (await runs(w))[0])
+    await refused(w, "ANN 1 has worked on the private side", OUT, on=tools(w, arrival_n=2), member="ANN 1")
+    assert not (await assign(w, OUT, on=tools(w, arrival_n=2), member="Bo"))[1]
+    await finish(w, (await runs(w))[1])
+    await refused(w, "Bo has worked on the side that goes online", on=tools(w, arrival_n=3), member="Bo")
+    assert not (await assign(w, on=tools(w, arrival_n=3), member="Bo", tools=["write_file"]))[1]
+
+
+async def test_the_numbers_of_the_session_are_named(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path, goals_queue_headroom=0)
+    await set_goal(w, team_size=2, tasks_per_session=3)
+    for n, member in enumerate(("A", "B"), start=1):
+        assert not (await assign(w, on=tools(w, arrival_n=n), member=member))[1]
+    await refused(w, "2 of 2 members are named already: A, B", on=tools(w, arrival_n=3), member="C")
+    first, second = await runs(w)
+    await finish(w, first)
+    assert not (await assign(w, on=tools(w, arrival_n=3), member="A"))[1]
+    await finish(w, second)
+    await refused(w, "3 of 3 tasks of this session are given out", on=tools(w, arrival_n=4), member="B")
+    await set_goal(w, tasks_per_session=4)
+    await finish(w, (await runs(w))[2], status="running")
+    await set_goal(w, team_size=1)
+    await refused(w, "1 of 1 members are working", on=tools(w, arrival_n=4), member="B")
+
+
+@pytest.mark.parametrize(
+    ("budget", "spent", "ok"),
+    [
+        (310_000, 0, False),  # 10 % is under 60,000: 250,000 left, two caps of 125,000 are 250,000
+        (309_999, 0, False),
+        (310_000, None, True),
+    ],
+)
+async def test_the_coordinators_share_and_what_is_reserved_are_not_given_out(runner_env, tmp_path, budget, spent, ok):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    await set_goal(w, session_budget=budget, task_token_cap=125_000)
+    await assign(w)
+    extra = 1 if not ok and budget == 310_000 else 0
+    if extra:  # one token of a check counts against the session
+        async with w.db.session() as s:
+            s.add(
+                TeamCheck(
+                    agent_id=w.agent,
+                    goal_id=w.goal.id,
+                    session_id=w.row.id,
+                    text_hash="h",
+                    round=1,
+                    model="m",
+                    version="v",
+                    result="clean",
+                    tokens_in=1,
+                )
+            )
+            await s.commit()
+    text, is_error = await assign(w, on=tools(w, arrival_n=2), member="Reader 2")
+    assert is_error is not ok, text
+    if not ok:
+        assert f"of {budget:,} tokens of this session are left, 125,000 needed" in text
+
+
+async def test_the_goals_own_budget_is_asked_too(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    await set_goal(w, total_budget=200_000, day_budget=200_000)
+    async with w.db.session() as s:
+        await s.execute(update(GoalSession).where(GoalSession.id == w.row.id).values(spent=0))
+        s.add(
+            GoalSession(
+                id=uuid.uuid4(),
+                agent_id=w.agent,
+                goal_id=w.goal.id,
+                n=99,
+                trigger="timer",
+                first_subtask_id=uuid.uuid4(),
+                started_at=datetime.now(UTC),
+                ended_at=datetime.now(UTC),
+                outcome="no_step",
+                spent=60_000,
+            )
+        )
+        await s.commit()
+    await refused(w, "140,000 of 200,000 tokens of the goal are left, 150,000 needed")
+
+
+async def test_a_full_queue_a_stopped_goal_and_an_ended_root_refuse(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path, goals_queue_headroom=2)
+    for _ in range(MAX_PENDING - 2):
+        await w.env.heart.subtasks.create("other work")
+    await refused(w, "the queue is full")
+    async with w.db.session() as s:
+        await s.execute(update(Subtask).where(Subtask.agent_id == w.agent).values(status="completed"))
+        await s.commit()
+    await set_goal(w, pending_request="stop", pending_request_at=datetime.now(UTC))
+    await refused(w, "asked for this goal to stop")
+    await set_goal(w, pending_request=None, pending_request_at=None, state="cancelled")
+    await refused(w, "the goal is cancelled")
+    await set_goal(w, state="active")
+    async with w.db.session() as s:
+        await s.execute(update(Intention).where(Intention.id == w.root.id).values(root_cancelled_at=datetime.now(UTC)))
+        await s.commit()
+    await refused(w, "this work was cancelled or has ended")
+
+
+async def test_an_input_of_a_private_task_is_not_given_to_one_that_goes_online(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    assert not (await assign(w))[1]
+    base = tmp_path / "intentions" / str(w.root.id)
+    for path in (base / "tasks/1/out.md", base / "tasks/7/out.md", base / "plan.md"):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("text")
+    turn = tools(w, arrival_n=2)
+    for name in ("tasks/1/out.md", "tasks/7/out.md"):  # 7 is no task that is known
+        await refused(w, "Put the part it needs in the brief", OUT, on=turn, inputs=[f"intentions/{w.root.id}/{name}"])
+    other = tmp_path / "intentions" / "nobody" / "tasks" / "1"
+    other.mkdir(parents=True)
+    (other / "a.md").write_text("text")
+    await refused(w, "Put the part it needs in the brief", OUT, on=turn, inputs=["intentions/nobody/tasks/1/a.md"])
+    assert not (await assign(w, OUT, on=turn, inputs=[f"intentions/{w.root.id}/plan.md"]))[1]
+    await finish(w, (await runs(w))[0])
+    inputs = [f"intentions/{w.root.id}/tasks/1/out.md"]
+    assert not (await assign(w, on=tools(w, arrival_n=3), inputs=inputs))[1]  # a private task may read it
+
+
+async def test_a_censor_that_refuses_is_the_result(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+
+    async def gate(_heart, task):
+        return "Subtask rejected by censor: never kettles", task
+
+    monkeypatch.setattr(team_tools, "gate_subtask_task", gate)
+    await refused(w, "Subtask rejected by censor: never kettles")
+
+
+async def test_an_error_is_one_sentence_without_the_texts(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+
+    async def fails(*_a):
+        raise RuntimeError("the brief: Find what Tool A costs")
+
+    monkeypatch.setattr(TeamTools, "_gated", fails)
+    text = await refused(w, "task_assign failed and nothing was started")
+    assert "Tool A" not in text
+
+
+async def test_a_failure_after_the_run_was_written_leaves_neither(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+
+    async def fails(*_a):
+        raise RuntimeError("late")
+
+    monkeypatch.setattr(TeamTools, "_after", fails)
+    await refused(w, "task_assign failed")
+    async with w.db.session() as s:
+        assert await s.scalar(select(func.count()).select_from(Intention).where(Intention.agent_id == w.agent)) == 1
+
+
+# ---- the check -----------------------------------------------------------------------------------------------------
+
+
+async def test_a_task_that_goes_online_is_checked_as_it_will_run_and_a_private_one_is_not(
+    runner_env,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+):
+    w = await world(runner_env, tmp_path)
+
+    async def gate(_heart, task):
+        return None, f"{task}\n\n## Active Guidance\n- Be brief."
+
+    monkeypatch.setattr(team_tools, "gate_subtask_task", gate)
+    (tmp_path / "a.md").write_text("line one\r\nline​ two", encoding="utf-8", newline="")
+    client = Client(CLEAN)
+    assert not (await assign(w, OUT, on=tools(w, client=client), inputs=["a.md"]))[1]
+    [payload] = client.payloads
+    assert payload["model"] == w.env.settings.brief_check_model == "claude-haiku-5-5"
+    [content] = payload["messages"][0]["content"]
+    message = json.loads(content["text"])
+    assert message["files"] == [{"name": "input-1", "text": "line one\nline two"}]
+    assert message["task"]["member"] == "Researcher 1" and message["goal"]["done_when"] == w.goal.done_when
+    assert message["brief"].endswith("## Active Guidance\n- Be brief.")
+    assert "a.md" not in client.texts
+    [task], [run] = await rows(w), await runs(w)
+    assert task.brief.endswith("- Be brief.") and task.brief in run.task
+    [check] = await checks(w)
+    assert (check.result, check.calls, check.tokens_in, check.round) == ("clean", 1, 900, 1)
+    assert check.text_hash == task.text_hash and check.version == instructions.BRIEF_INSTRUCTION_VERSION
+    private = Client(FOUND)
+    assert not (await assign(w, on=tools(w, arrival_n=2, client=private)))[1] and private.payloads == []
+
+
+async def test_found_twice_ends_the_task_and_its_earlier_texts_are_kept(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    client = Client(FOUND)
+    turn = tools(w, client=client)
+    text, is_error = await assign(w, OUT, on=turn)
+    assert not is_error and text.startswith("Task 1 was not started") and "\n- 'the size of the kettle'" in text
+    assert "task=1" in text and await runs(w) == []
+    text, _ = await assign(w, OUT, on=turn, task=1, justify="It needs the size.", title="Second")
+    assert "It will not be started" in text and "It needs the size." in client.texts
+    [task] = await rows(w)
+    assert (task.not_started, task.check_rounds, task.title) == ("found_twice", 2, "Second")
+    assert [r["title"] for r in task.rounds] == ["Find the price"] and task.rounds[0]["brief"] == BRIEF
+    await refused(w, "will not be started: details were found in it twice", OUT, on=turn, task=1)
+    assert [(c.result, c.found, c.round) for c in await checks(w)] == [("found", 1, 1), ("found", 1, 2)]
+    assert len(client.payloads) == 2
+
+
+async def test_a_second_round_that_is_clean_starts_the_same_task(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    turn = tools(w, client=Client(FOUND, CLEAN))
+    await assign(w, OUT, on=turn)
+    text, is_error = await assign(w, OUT, on=turn, task=1, brief="Find what Tool A costs.")
+    assert not is_error and text.startswith("Task 1 was given to Researcher 1")
+    [task], [run] = await rows(w), await runs(w)
+    assert (task.not_started, task.run_id, task.check_rounds) == (None, run.id, 2) and len(task.rounds) == 1
+    assert "Find what Tool A costs." in run.task and "kettle" not in run.task
+
+
+async def test_six_findings_end_the_work_that_goes_online_in_the_session(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    await set_goal(w, tasks_per_session=24)
+    client = Client(FOUND)
+    for n in range(6):
+        assert "was not started" in (await assign(w, OUT, on=tools(w, arrival_n=n + 1, client=client)))[0]
+    await refused(w, "the check has found details 6 times", OUT, on=tools(w, arrival_n=9, client=client))
+    assert len(client.payloads) == 6
+    assert not (await assign(w, on=tools(w, arrival_n=9)))[1]  # other work goes on
+
+
+@pytest.mark.parametrize(
+    ("answers", "reason", "calls"),
+    [
+        ([RuntimeError("down")], "error", 2),
+        ([{"nothing": 1}], "malformed", 1),
+        ([{"details": [{"quote": "words that stand nowhere", "why": "x"}]}], "malformed", 1),
+    ],
+)
+async def test_no_answer_starts_nothing(runner_env, tmp_path, answers, reason, calls):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    await refused(w, "the check did not answer", OUT, on=tools(w, client=Client(*answers)))
+    [check] = await checks(w)
+    assert (check.result, check.reason, check.calls) == ("unavailable", reason, calls)
+
+
+async def test_a_check_that_takes_too_long_starts_nothing(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    real = team_tools.brief_judge.check_brief
+
+    async def slow():
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(team_tools.brief_judge, "check_brief", lambda c, m, p, **kw: real(c, m, p, timeout=0.05))
+    await refused(w, "the check did not answer", OUT, on=tools(w, client=Client(slow)))
+    assert (await checks(w))[0].reason == "timeout"
+
+
+async def test_a_model_that_is_not_claude_is_never_asked(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    w.env.settings._brief_check_model = "other-model"
+    client = Client(CLEAN)
+    await refused(w, "the check did not answer", OUT, on=tools(w, client=client))
+    assert client.payloads == []
+
+
+async def test_the_days_limit_of_checks_starts_nothing_and_asks_nothing(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path, brief_checks_per_day=3)
+    client = Client(CLEAN)
+    assert not (await assign(w, OUT, on=tools(w, client=client)))[1]
+    assert not (await assign(w, OUT, on=tools(w, arrival_n=2, client=client), member="R 2"))[1]
+    await refused(w, "the check did not answer", OUT, on=tools(w, arrival_n=3, client=client), member="R 3")
+    assert len(client.payloads) == 2 and (await checks(w))[-1].reason == "day_limit"
+    async with w.db.session() as s:  # yesterday's do not count
+        await s.execute(
+            update(TeamCheck).where(TeamCheck.agent_id == w.agent).values(at=datetime(2026, 1, 1, tzinfo=UTC))
+        )
+        await s.commit()
+    assert not (await assign(w, OUT, on=tools(w, arrival_n=4, client=client), member="R 3"))[1]
+
+
+async def test_a_step_with_no_time_left_for_a_check_refuses_it_and_gives_out_other_work(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    client = Client(CLEAN)
+    await refused(w, "no time left for a check in this step", OUT, on=tools(w, client=client, left=74))
+    assert client.payloads == [] and await checks(w) == []
+    assert not (await assign(w, on=tools(w, left=10)))[1]
+    assert not (await assign(w, OUT, on=tools(w, arrival_n=2, client=client, left=75)))[1]
+
+
+@pytest.mark.parametrize("mode", ["refuse", "anything else"])
+async def test_while_the_check_is_not_on_nothing_that_goes_online_starts(runner_env, tmp_path, mode):  # noqa: F811
+    w = await world(runner_env, tmp_path, mode=mode)
+    client = Client(CLEAN)
+    await refused(w, "members that can go online are not started", OUT, on=tools(w, client=client))
+    assert client.payloads == []
+    assert not (await assign(w))[1]
+
+
+async def test_the_owners_setting_without_a_check_starts_it(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path, mode="skip")
+    client = Client(FOUND)
+    assert not (await assign(w, OUT, on=tools(w, client=client)))[1]
+    assert client.payloads == [] and await checks(w) == []
+
+
+async def test_no_transaction_is_open_while_the_check_waits(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    open_now = []
+    real = w.db.session
+
+    class Counted:
+        def __init__(self):
+            self._inner = real()
+
+        async def __aenter__(self):
+            open_now.append(1)
+            return await self._inner.__aenter__()
+
+        async def __aexit__(self, *exc):
+            open_now.pop()
+            return await self._inner.__aexit__(*exc)
+
+    seen = []
+
+    async def look():
+        seen.append(len(open_now))
+        return CLEAN
+
+    turn = tools(w, client=Client(look))
+    turn._db = SimpleNamespace(session=Counted)
+    assert not (await assign(w, OUT, on=turn))[1]
+    assert seen == [0]
+
+
+async def test_the_log_line_of_a_check_holds_its_quotes_redacted_and_its_failure_changes_nothing(
+    runner_env,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+):
+    w = await world(runner_env, tmp_path)
+    await assign(w, OUT, on=tools(w, client=Client(FOUND)))
+    async with w.db.session() as s:
+        [line] = (await s.execute(select(TeamMessage).where(TeamMessage.agent_id == w.agent))).scalars()
+    assert (line.kind, line.sender, line.recipient) == ("check", "Check", "Coordinator")
+    assert "the size of the kettle" in line.body and line.source_key.startswith("check:")
+    monkeypatch.setattr(team_tools, "redact_output", lambda text: text)
+    monkeypatch.setattr(team_tools, "TeamMessage", lambda **kw: (_ for _ in ()).throw(RuntimeError("no log")))
+    assert not (await assign(w, OUT, on=tools(w, arrival_n=2), member="R 2"))[1]
+
+
+# ---- what is recorded of a call -------------------------------------------------------------------------------------
+
+
+def test_the_record_of_an_assignment_holds_no_text_of_it():
+    asked = {**OUT, "task": 2, "justify": "why", "inputs": ["private/notes.md"]}
+    kept, result = recorded("task_assign", asked, "Task 2 was not started: x.\n- 'the size of the kettle': y")
+    assert kept == {
+        "member": "Researcher 1",
+        "task": 2,
+        "tools": ["web_search", "web_fetch"],
+        "title_chars": len(OUT["title"]),
+        "brief_chars": len(BRIEF),
+        "done_when_chars": len(OUT["done_when"]),
+        "justify_chars": 3,
+        "inputs": 1,
+    }
+    assert result == "Task 2 was not started: x."
+    assert recorded("task_assign", "not an object", None) == ({}, None)
+    other = {"brief": "x"}
+    assert recorded("spawn_task", other, "a\nb") == (other, "a\nb")
+
+
+# ---- the tools' place ----------------------------------------------------------------------------------------------
+
+
+def test_the_members_tools_are_exactly_these_and_each_is_on_one_side():
+    assert TEAM_TOOLS <= set(TOOL_CLASSES)
+    sides = {name: worker_options.reach(name) for name in TEAM_TOOLS}
+    assert all(worker_options.unlistable(name) is None for name in TEAM_TOOLS)
+    assert {name for name, (_p, out) in sides.items() if out} == {"browser_task", "web_fetch", "web_search"}
+    assert {name for name, (private, _o) in sides.items() if private} == {
+        "get_procedure",
+        "list_decisions",
+        "read_file",
+        "recall_deep",
+    }
+
+
+def test_the_two_tools_are_the_harnesses_own():
+    for name in ("task_assign", "team_status"):
+        assert name in tool_policy.INTERNAL_ONLY_EXTRA_TOOLS and tool_policy.grant_refusal(name) == "harness"
+        assert worker_options.unlistable(name) is not None
+    assert tool_policy.is_spawn_tool("task_assign") and not tool_policy.is_spawn_tool("team_status")
+
+
+async def test_another_goals_turn_has_neither(runner_env, tmp_path):  # noqa: F811
+    from goals_support import active, started
+
+    w = await world(runner_env, tmp_path)
+    root, _row = await started(w, await active(w, title="No team"))
+    assert set((await w.chain.turn_context(root.id)).tools) == {"goal_note", "goal_plan"}
+
+
+# ---- team_status ---------------------------------------------------------------------------------------------------
+
+
+async def test_the_status_names_each_task_and_what_is_left(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    assert (await tools(w).team_status())[0].startswith("No task has been given out in this session.")
+    await assign(w)
+    [run] = await runs(w)
+    base = tmp_path / "intentions" / str(w.root.id) / "tasks/1"
+    (base / "inputs").mkdir(parents=True)
+    (base / "inputs/input-1").write_text("x")
+    (base / "out").mkdir()
+    (base / "out/prices [x].md").write_text("x")
+    await finish(w, run, tokens_in=900, tokens_out=100)
+    await assign(w, OUT, on=tools(w, arrival_n=2, client=Client(FOUND)), continues=1)
+    text, is_error = await tools(w, arrival_n=3).team_status()
+    assert not is_error
+    first, second = text.splitlines()[1:3]
+    assert first.startswith("1. Read the notes (Reader 1): done, tokens 1,000 of 150,000, run " + str(run.id))
+    assert "Files: out/prices x.md" in first and "input-1" not in first
+    assert second.startswith("2. Find the price (Researcher 1): not started") and "continues task 1" in second
+    assert "task=2" in second and "6 of 8 tasks" in text
+
+
+async def test_a_cancelled_task_is_said_to_bring_no_result(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    await assign(w)
+    [run] = await runs(w)
+    assert await w.env.heart.subtasks.cancel(run.id)
+    text = (await tools(w).team_status())[0]
+    assert "cancelled, tokens not known" in text and "No result comes for it" in text
+
+
+# ---- one whole step ------------------------------------------------------------------------------------------------
+
+
+async def test_a_decision_turn_gives_out_a_task_and_goes_on_when_its_result_comes(runner_env, tmp_path):  # noqa: F811
+    cont = use("resolve_intention", decision="continue", note="Waiting.", progress=True, confidence=0.8)
+    drop = use("resolve_intention", decision="drop", note="Done.", progress=True, confidence=0.8)
+    w = await world(runner_env, tmp_path, [use("task_assign", **PRIVATE)], [cont], [drop])
+    await first_result(w, w.root)
+    assert await w.cont.run_arrival(w.root.id) is not None
+    [task], [run] = await rows(w), await runs(w)
+    assert task.run_id == run.id and task.assign_key == "1:1"
+    offered = {tool["name"] for tool in w.model.calls[0]["tools"]}
+    assert {"task_assign", "team_status", "resolve_intention"} <= offered and "spawn_task" not in offered
