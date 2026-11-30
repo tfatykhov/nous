@@ -19,6 +19,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
+from nous import team_task
 from nous.api.execution_context import FOREGROUND_KINDS, ExecutionContext
 from nous.api.idempotency import canonical_recipients
 from nous.api.tool_classes import MCP_TOOL_PREFIX, is_compensable_call, mcp_tool_background, tool_class
@@ -548,7 +549,11 @@ def lineage_write_dirs(
     ``extra_dirs`` (``NOUS_F099_LINEAGE_WRITE_DIRS``) are the owner's directories, resolved here at every call
     (symlinks followed, ``config.lineage_write_dir_resolved``): one is dropped when its text is refused, or when it
     resolves to the workspace itself, outside it, below a hidden component, onto a file, or into or around
-    ``claude-jobs``, ``intentions`` or ``plugins``. A missing one is kept, so a lineage may create it."""
+    ``claude-jobs``, ``intentions`` or ``plugins``. A missing one is kept, so a lineage may create it.
+
+    A team task's run has none of these: its one folder has a rule of its own (``team_task.WriteFolder``)."""
+    if ctx.team_task is not None:
+        return []
     workspace = Path(workspace_dir).resolve()
     dirs: list[Path] = []
     if ctx.root_intention_id is not None:
@@ -566,6 +571,14 @@ def write_path_refusal_hint(
     ctx: ExecutionContext, workspace_dir: str, *, lineage_shell: bool, extra_write_dirs: Sequence[str] = ()
 ) -> str:
     """Where write_file may write in this turn, appended to its ``write_path`` refusal."""
+    if ctx.team_task is not None:
+        folder = ctx.team_task.folder
+        if folder is None:
+            return "write_file may not write in this turn."
+        return (
+            f"write_file may only write under {folder.path}/ in the workspace, not in its {folder.closed}/, to a path "
+            "with no link, no '..' and no hidden name in it."
+        )
     if ctx.root_intention_id is None:
         return "write_file may not write in this turn: it has no root intention."
     dirs = " or ".join(
@@ -587,9 +600,11 @@ def _write_path_allowed(
 
     Resolves the way the tool does (``builtin_tools._validate_path``): relative to the
     workspace, symlinks and ``..`` followed. A lineage with no root id, or a call with
-    no usable path, is refused.
+    no usable path, is refused. A team task's run is held to its task's folder instead (``team_task.may_write``).
     """
     path = tool_input.get("path")
+    if ctx.team_task is not None:
+        return team_task.may_write(ctx.team_task, path, workspace_dir)
     if ctx.root_intention_id is None or not isinstance(path, str) or not path.strip():
         return False
     if "\x00" in path:  # Windows' realpath drops a NUL instead of raising (gh-106242)

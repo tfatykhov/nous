@@ -810,6 +810,11 @@ class ToolDispatcher:
                 # F099 section 4.2: where the spawn came from, for its intention
                 # row only. _session_id / _channel below stay the routing keys (I5).
                 args = {**args, **_origin_args(ctx)}
+            if name == "write_file" and ctx.team_task is not None:
+                # A team task's run writes in its task's folder: the tool asks again, at the write.
+                if ctx.team_task.folder is None:
+                    return "Tool error: write_file may not write in this turn.", True
+                args = {**args, "_folder": ctx.team_task.folder}
             if ctx.authority == AUTHORITY_INTERNAL:
                 if name in INTERNAL_ONLY_LOGGED_TOOLS:
                     # Spec section 9: a lineage may fetch or search the web, and its root is logged.

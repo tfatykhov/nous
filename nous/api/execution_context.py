@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import Any, Literal, get_args
 from uuid import UUID
 
-from nous import worker_options
+from nous import team_task, worker_options
 from nous.brain.intentions import AUTHORITIES, AUTHORITY_INTERNAL, AUTHORITY_OWNER
 
 ContextKind = Literal[
@@ -142,6 +142,9 @@ class ExecutionContext:
     # F123: the tools stamped on the subtask's row (worker_options.worker_tools_of): the only ones this turn may call
     # besides its final report. None: the usual tools.
     worker_tools: frozenset[str] | None = None
+    # The stamp of a team task's run on its subtask's row (team_task.task_of), team_task.UNREADABLE for one that cannot
+    # be read. None: any other turn.
+    team_task: team_task.TeamTask | None = None
 
     def __post_init__(self) -> None:
         if self.kind not in CONTEXT_KINDS:
@@ -154,6 +157,12 @@ class ExecutionContext:
             self.authority != AUTHORITY_INTERNAL or self.intention_id is None or self.root_intention_id is None
         ):
             raise ValueError("a continuation context is internal_only and names its intention and its root")
+        if self.team_task not in (None, team_task.UNREADABLE) and (
+            self.kind != "subtask"
+            or self.authority != AUTHORITY_INTERNAL
+            or self.team_task.root_id != self.root_intention_id
+        ):
+            raise ValueError("a team task's context is an internal_only subtask of its task's root")
 
     @property
     def is_background(self) -> bool:
@@ -177,7 +186,9 @@ class ExecutionContext:
         ``parent_session_id`` still says which session spawned it.
         ``getattr`` defaults keep SimpleNamespace test doubles working.
         ``metadata.intention`` (F099) is the lineage stamp: no lookup, so
-        nothing here can fail open.
+        nothing here can fail open. ``metadata.team`` (``team_task.task_of``)
+        goes with a tool list: a row that has no list, or a stamp that cannot
+        be read, may only send its final report.
         """
         meta = getattr(subtask, "metadata_", None)
         if not isinstance(meta, dict):
@@ -193,6 +204,12 @@ class ExecutionContext:
         else:
             kind = "subtask"
         intention_id, root_intention_id, authority = lineage_from_stamp(meta.get("intention"))
+        worker_tools = worker_options.worker_tools_of(meta)
+        team = team_task.task_of(
+            meta, plain=kind == "subtask" and authority == AUTHORITY_INTERNAL, root_id=root_intention_id
+        )
+        if team is not None and (team == team_task.UNREADABLE or worker_tools is None):
+            worker_tools = worker_options.LOCKED
         return cls(
             kind=kind,
             session_id=session_id,
@@ -209,7 +226,8 @@ class ExecutionContext:
             authority=authority,
             # 0 or missing: the worker falls back to NOUS_SUBTASK_DEFAULT_TIMEOUT, so no per-turn bound.
             turn_timeout=getattr(subtask, "timeout_seconds", None) or None,
-            worker_tools=worker_options.worker_tools_of(meta),
+            worker_tools=worker_tools,
+            team_task=team,
         )
 
 

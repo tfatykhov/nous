@@ -57,7 +57,13 @@ def test_only_main_tools_and_rest_refer_to_the_judge():
         for path in (ROOT / "nous").rglob("*.py")
         if "judge" not in path.parts and _imports_judge(path)
     }
-    assert users == {"nous/main.py", "nous/api/tools.py", "nous/api/rest.py", "nous/handlers/subtask_executor.py"}
+    assert users == {
+        "nous/main.py",
+        "nous/api/tools.py",
+        "nous/api/rest.py",
+        "nous/handlers/subtask_executor.py",
+        "nous/team_task.py",  # brief_judge.text_hash only, when a team task's run is checked
+    }
 
 
 def _modules_after(code: str) -> list[str]:
