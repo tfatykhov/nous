@@ -131,6 +131,10 @@ async def test_all_tables_exist(db):
         ("brain", "goal_journal"),
         # F115 the tools the owner allowed one goal to use without asking (migration 117)
         ("brain", "goal_tool_grants"),
+        # a goal's team: its tasks, its log and the checks of its tasks (migration 127)
+        ("brain", "team_tasks"),
+        ("brain", "team_messages"),
+        ("brain", "team_checks"),
         # heart (21)
         ("heart", "episodes"),
         # heart.episode_decisions dropped by migration 068 (no runtime writer;
