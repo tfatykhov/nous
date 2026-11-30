@@ -59,6 +59,12 @@ describe('autonomy settings: the words', () => {
     expect(changeText(limitRow({ value: 50 }), 50)).toBe(SAME_TEXT);
     expect(changeText(TURNS({ value: 1000 }), 600)).toContain('chat included');
     expect(changeText(limitRow({ key: 'some_new_limit', value: 9 }), 5)).toBe('Saved: 9 tool calls.');
+    const goals = (value: number, before: number) => changeText(limitRow({ key: 'goal_commands_max_goals', value }), before);
+    expect(goals(3, 1)).toBe('More goals may run any command at a time: up to 3.');
+    expect(goals(1, 3)).toBe('Fewer goals may run any command at a time. A goal already allowed runs on to its end.');
+    const hours = (value: number, before: number) => changeText(limitRow({ key: 'goal_commands_max_hours', value }), before);
+    expect(hours(1000, 24)).toBe('You can allow a goal to run any command for longer: up to 1,000 hours.');
+    expect(hours(8, 24)).toBe('From now on a goal is allowed for less time. A goal already allowed keeps its end until Nous next restarts.');
     expect(resetText(limitRow({ value: 50 }), true)).toBe("Back to the server's value: 50 tool calls.");
     expect(resetText(limitRow({ value: 50 }), false)).toBe("This already uses the server's value: 50 tool calls.");
   });

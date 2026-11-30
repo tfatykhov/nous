@@ -30,10 +30,12 @@ the answer carries ``reload: true`` and no tool of any goal is used without aski
 
 A goal that may run any command (``nous.goals.commands``, with ``NOUS_GOAL_COMMANDS_ENABLED`` on): ``POST /goals`` takes
 ``commands`` (the hours from approval and the sentence typed, ``commands.confirm_sentence``); ``POST
-/goals/{ref}/contained`` returns a goal to contained (the one later change); ``GET /goals/options`` carries the form's
-words only with the flag on; ``GET /goals/commands`` lists the goals that may run any command now, for the screen's
-banner. A goal's detail says the state of its mode (``commands``) and whether its tasks run any command now. Each
-refusal is the store's sentence, as written in ``commands``.
+/goals/{ref}/commands`` (the same body) allows a goal that exists: a draft's hours run from its approval, an active or
+paused goal's from now; ``POST /goals/{ref}/contained`` returns a goal to contained; ``GET /goals/options`` carries the
+forms' words only with the flag on; ``GET /goals/commands`` lists the goals that may run any command now, for the
+screen's banner. A goal's detail says the state of its mode (``commands``), whether its tasks run any command now, and
+why a contained goal cannot be allowed now (``allow_blocked``: the limit on other goals among them, by the store's own
+predicate). Each refusal is the store's sentence, as written in ``commands``.
 
 Goal pacing (``nous.goals.pacing``, with ``NOUS_GOALS_PACING_ENABLED`` on): ``POST /goals`` takes ``daily_at``
 (``"HH:MM"``), a goal that works once a day from that time of the configured zone; ``POST /goals/{ref}/sessions``
@@ -120,6 +122,7 @@ from nous.goals.store import (
     clip,
     format_short_id,
     grant_identity,
+    in_mode,
 )
 from nous.identity.manager import GoalPromptChanged, IdentityManager, goal_prompt_has_text, normalize_goal_prompt
 from nous.storage.models import Goal, GoalJournal, GoalSession, GoalToolGrant
@@ -159,11 +162,14 @@ ACTIONS: tuple[str, ...] = (
     "note",
     "cancel",
     "contained",
+    "commands",
 )
 ACTOR = "owner"
 # The actions that can change whether a goal is active, or whether it may run any command: after each, its tool grants
 # are read again (F115).
-STATE_ACTIONS: frozenset[str] = frozenset({"approve", "pause", "resume", "stop", "cancel", "confirm-done", "contained"})
+STATE_ACTIONS: frozenset[str] = frozenset(
+    {"approve", "pause", "resume", "stop", "cancel", "confirm-done", "contained", "commands"}
+)
 JOURNAL_DEFAULT = 50
 JOURNAL_MAX = 200
 QUERY_NUMBER_DIGITS = 9  # a longer number in a query is refused, never converted
@@ -242,7 +248,8 @@ class GrantItem(_Body):
 
 
 class CommandsBody(_Body):
-    """A new goal that may run any command: the hours from its approval, and the sentence the owner typed."""
+    """A goal the owner lets run any command, new or existing: the hours (from approval for a new goal or a draft, else
+    from now), and the sentence the owner typed."""
 
     hours: StrictInt
     confirm: Text = Field(max_length=200)
@@ -370,11 +377,13 @@ async def _parse(request: Request, model: type[_Body]) -> Any:
 @dataclass(frozen=True)
 class Tally:
     """A goal's sessions in numbers: tokens spent in all and today, as ``nous.goals.spend.goal_spent`` counts them,
-    and the number of its open session."""
+    and the number of its open session; and how many other goals may run any command now (``store.in_mode``; not
+    counted, 0, with ``NOUS_GOAL_COMMANDS_ENABLED`` off)."""
 
     spent_total: int = 0
     spent_today: int = 0
     open_session: int | None = None
+    others_in_mode: int = 0
 
 
 def resume_blocked(goal: Goal, *, spent: int, now: datetime) -> str | None:
@@ -416,6 +425,15 @@ def _can_extend(goal: Goal, now: datetime) -> bool:
     return max(goal.deadline_at, now) + timedelta(days=1) <= now + timedelta(days=MAX_DEADLINE_DAYS)
 
 
+def allow_blocked(goal: Goal, *, tally: Tally, now: datetime, settings: Any) -> str | None:
+    """Why ``GoalStore.allow_commands`` refuses a live, contained ``goal`` now, whatever the hours and the sentence, in
+    its words; None when it does not."""
+    refusal = goal_commands.cannot_allow(goal, now=now, settings=settings)
+    if refusal is None and goal.state != "draft" and tally.others_in_mode >= goal_commands.max_goals(settings):
+        return goal_commands.at_limit_text(settings)
+    return refusal
+
+
 def available_actions(goal: Goal, *, tally: Tally, now: datetime, settings: Any) -> list[str]:
     """The owner's actions ``GoalStore`` accepts for ``goal`` now, in ``ACTIONS`` order. A finished goal has none.
     ``budget`` and ``note`` are offered for any open goal, and so is ``sessions`` with goal pacing on: the store then
@@ -435,6 +453,8 @@ def available_actions(goal: Goal, *, tally: Tally, now: datetime, settings: Any)
             offered.add("run-now")
     if goal.mode != goal_commands.MODE_CONTAINED:
         offered.add("contained")
+    elif goal_commands.enabled(settings) and allow_blocked(goal, tally=tally, now=now, settings=settings) is None:
+        offered.add("commands")
     if goal.state == "paused":
         if resume_blocked(goal, spent=tally.spent_total, now=now) is None:
             offered.add("resume")
@@ -517,23 +537,42 @@ def goal_row(goal: Goal, tally: Tally, awaiting_count: int | None = 0) -> dict[s
     }
 
 
-def commands_state(goal: Goal, *, now: datetime, settings: Any, ended: str | None) -> dict[str, Any]:
+def commands_state(goal: Goal, *, tally: Tally, now: datetime, settings: Any, ended: str | None) -> dict[str, Any]:
     """Whether ``goal`` may run any command, as its page shows it: ``state`` (``off``; ``set``, a draft's choice;
     ``on``, with its end; ``ended``, with the text of the row that ended it), the sentence it ``says``
-    (``commands.WORDS``), whether its tasks run any command now (``usable``) and why not, and for an armed draft what
-    approving it starts (``approve``)."""
+    (``commands.WORDS``), whether its tasks run any command now (``usable``) and why not, for an armed draft what
+    approving it starts (``approve``), and with the flag on why a live contained goal cannot be allowed now
+    (``allow_blocked``; else None)."""
     words = goal_commands.WORDS
     if goal.mode == goal_commands.MODE_CONTAINED:
         state, says = ("ended", words["ended"].format(reason=ended)) if ended else ("off", words["off"])
-        return {"state": state, "says": says, "usable": False, "not_usable_why": None, "approve": None}
-    hours = goal_commands.hours_words(int(goal.mode_hours or 0))
+        blocked = None
+        if goal.state in LIVE_STATES and goal_commands.enabled(settings):
+            blocked = allow_blocked(goal, tally=tally, now=now, settings=settings)
+        return {
+            "state": state,
+            "says": says,
+            "usable": False,
+            "not_usable_why": None,
+            "approve": None,
+            "allow_blocked": blocked,
+        }
+    # A draft's hours are cut to the longest time at its approval (``GoalStore.approve``).
+    hours = goal_commands.hours_words(min(int(goal.mode_hours or 0), goal_commands.max_hours(settings)))
     if goal.mode_until is None:
         state, says = "set", words["set"].format(hours=hours)
     else:
         state, says = "on", words["on"].format(until=f"{goal.mode_until:%Y-%m-%d %H:%M}")
     why = goal_commands.not_usable(goal, now=now, settings=settings)
     approve = words["approve"].format(hours=hours) if goal.state == "draft" else None
-    return {"state": state, "says": says, "usable": why is None, "not_usable_why": why, "approve": approve}
+    return {
+        "state": state,
+        "says": says,
+        "usable": why is None,
+        "not_usable_why": why,
+        "approve": approve,
+        "allow_blocked": None,
+    }
 
 
 def mode_row_query(agent_id: str, goal_id: UUID) -> Any:
@@ -590,7 +629,7 @@ def goal_detail(
         **({"daily_at": _at(goal.daily_at_minute)} if pacing.zone(settings) is not None else {}),
         "mode_until": _iso(goal.mode_until),
         "mode_hours": goal.mode_hours,
-        "commands": commands_state(goal, now=now, settings=settings, ended=mode_ended),
+        "commands": commands_state(goal, tally=tally, now=now, settings=settings, ended=mode_ended),
         "approved_at": _iso(goal.approved_at),
         "finished_at": _iso(goal.finished_at),
         "created_at": _iso(goal.created_at),
@@ -799,8 +838,9 @@ def build_goal_routes(
             return False
 
     async def tallies(goal_ids: list[UUID]) -> tuple[datetime, dict[UUID, Tally]]:
-        """The database's clock, and each goal's ``Tally``: its spend from ``goal_spent`` (one query a goal) and its
-        open session (one query for all)."""
+        """The database's clock, and each goal's ``Tally``: its spend from ``goal_spent`` (one query a goal), its open
+        session (one query for all) and, with ``NOUS_GOAL_COMMANDS_ENABLED`` on, the other goals that may run any
+        command (one query for all)."""
         async with database.session() as session:
             now = (await session.execute(select(func.clock_timestamp()))).scalar_one()
             if not goal_ids:
@@ -813,10 +853,13 @@ def build_goal_routes(
                 )
             )
             open_by_goal = {goal_id: n for goal_id, n in open_rows.all()}
+            running: set[UUID] = set()
+            if goal_commands.enabled(settings):
+                running = set((await session.execute(select(Goal.id).where(*in_mode(agent_id, now)))).scalars())
             found: dict[UUID, Tally] = {}
             for goal_id in goal_ids:
                 total, today = await goal_spent(session, agent_id, goal_id)
-                found[goal_id] = Tally(total, today, open_by_goal.get(goal_id))
+                found[goal_id] = Tally(total, today, open_by_goal.get(goal_id), len(running - {goal_id}))
         return now, found
 
     async def newest_sessions(goal_id: UUID) -> tuple[list[GoalSession], int]:
@@ -1189,6 +1232,10 @@ def build_goal_routes(
     def sessions(store: GoalStore, goal_id: UUID, body: SessionsChange, _proof: str | None) -> Awaitable[Goal]:
         return store.change_sessions(goal_id, changes=body.changes(), actor=ACTOR)
 
+    def allow(store: GoalStore, goal_id: UUID, body: CommandsBody, proof: str | None) -> Awaitable[Goal]:
+        request = goal_commands.CommandsRequest(body.hours, body.confirm)
+        return store.allow_commands(goal_id, request, actor=ACTOR, proof=proof)
+
     # ---- the tools a goal may use without asking (F115) ----------------------------------------------------------
 
     def grants_on() -> bool:
@@ -1439,4 +1486,5 @@ def build_goal_routes(
             NoBody,
             lambda store, gid, _b, proof: store.return_to_contained(gid, actor=ACTOR, proof=proof),
         ),
+        action("commands", CommandsBody, allow),
     ]

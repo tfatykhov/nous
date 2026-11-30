@@ -25,6 +25,7 @@ POSTS = [
     "/goals/G-0001/deadline",
     "/goals/G-0001/note",
     "/goals/G-0001/contained",
+    "/goals/G-0001/commands",
 ]
 READS = {
     "/goals": {"enabled": False, "goals": []},
@@ -63,6 +64,7 @@ GOAL_ROUTE_SET = {
             "deadline",
             "note",
             "contained",
+            "commands",
         )
     },
 }

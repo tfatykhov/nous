@@ -678,8 +678,8 @@ class Goal(Base):
     quiet_hours_ok: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     stall_limit: Mapped[int] = mapped_column(Integer, nullable=False, default=3, server_default="3")
     mode: Mapped[str] = mapped_column(Text, nullable=False, default="contained", server_default="contained")
-    # 'commands': the goal's tasks may run any command, for mode_hours hours from approval (migration 118); mode_until
-    # is that end, set when the goal is approved.
+    # 'commands': the goal's tasks may run any command for mode_hours hours (migration 118); mode_until is that end, set
+    # when a draft is approved, or at once when the owner allows an approved goal.
     mode_hours: Mapped[int | None] = mapped_column(Integer)
     mode_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Goal pacing (migration 120): one session a day, from this minute of the day in NOUS_GOALS_TIMEZONE; NULL runs as

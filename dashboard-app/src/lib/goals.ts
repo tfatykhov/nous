@@ -8,7 +8,7 @@ import { fmtUtc } from './harness';
 export type GoalState = 'draft' | 'active' | 'paused' | 'done' | 'failed' | 'cancelled';
 export type PauseReason = 'owner' | 'budget' | 'stalled' | 'waiting_for_owner' | 'error' | 'deadline';
 /** The owner's actions on a goal, in the order the server lists them: each is the last segment of its route. */
-export const ACTIONS = ['approve', 'run-now', 'resume', 'confirm-done', 'pause', 'stop', 'budget', 'sessions', 'deadline', 'note', 'cancel', 'contained'] as const;
+export const ACTIONS = ['approve', 'run-now', 'resume', 'confirm-done', 'pause', 'stop', 'budget', 'sessions', 'deadline', 'note', 'cancel', 'contained', 'commands'] as const;
 export type Action = typeof ACTIONS[number];
 export type Tone = 'ok' | 'warn' | 'bad' | 'info' | 'neutral';
 
@@ -72,7 +72,7 @@ export interface GoalDetail extends GoalRow {
   /** Goal pacing, sent only with its flag on: "HH:MM" for a goal that works once a day, else null. */
   daily_at?: string | null;
   mode_until: string | null;
-  /** A goal that may run any command: the hours chosen at creation (null for a contained goal). */
+  /** A goal that may run any command: the hours the owner chose (null for a contained goal). */
   mode_hours: number | null;
   commands: GoalCommands;
   approved_at: string | null;
@@ -111,20 +111,21 @@ export interface AwaitingQuestion {
 }
 export interface Awaiting { proposals: AwaitingProposal[]; questions: AwaitingQuestion[] }
 
-/** Whether a goal may run any command, as its page shows it (the server's words): `off`, `set` (chosen at creation,
+/** Whether a goal may run any command, as its page shows it (the server's words): `off`, `set` (a draft's choice,
  * its time starts at approval), `on` (until `mode_until`) or `ended`; whether its tasks run any command now and why
- * not; and for such a draft what approving it starts. */
+ * not; for such a draft what approving it starts; and why a goal that is contained cannot be allowed now. */
 export interface GoalCommands {
   state: 'off' | 'set' | 'on' | 'ended';
   says: string;
   usable: boolean;
   not_usable_why: string | null;
   approve: string | null;
+  allow_blocked: string | null;
 }
 
-/** The create form's part for a goal that may run any command (GET /goals/options `commands`, with that flag on):
- * the host's ceiling, the sentence to type with `{hours}` in it (filled with `hour_one` or `hours_many`, each with
- * `{n}`), the words of the form and of the goal's page, and the store's refusals of the hours (with `{n}`) and of
+/** The part of the create form, and of the form on a goal's page, for a goal that may run any command (GET
+ * /goals/options `commands`, with that flag on): the longest time (a limit of Limits and tools), the sentence to type with `{hours}` in it (filled with `hour_one` or `hours_many`, each with
+ * `{n}`), the words of the forms and of the goal's page, and the store's refusals of the hours (with `{n}`) and of
  * the sentence. */
 export interface CommandsOptions {
   max_hours: number;
@@ -174,7 +175,7 @@ export interface GoalOptions {
   spend_note?: string;
   /** F115 per-goal tools, with that flag on: what a new goal may be allowed when it is created. */
   tools?: NewGoalTools;
-  /** With goals that may run any command: the create form's part. */
+  /** With goals that may run any command: the forms' part. */
   commands?: CommandsOptions;
   /** Goal pacing, with its flag on: the zone of once-a-day goals, the stall limit's range, the form's default time. */
   pacing?: PacingOptions;
@@ -260,13 +261,22 @@ export function commandsSentence(words: CommandsOptions, hours: number): string 
   return words.sentence.replace('{hours}', unit);
 }
 
-/** The most hours a new goal may run any command: the host's ceiling, and its deadline. */
+/** The most hours a new goal may run any command: the longest time, and its deadline. */
 export const commandsMostHours = (words: CommandsOptions, deadlineDays: number) =>
   Math.max(0, Math.min(words.max_hours, deadlineDays * 24));
 
-/** What is wrong with the hours and the typed sentence, in the server's words; null when they can be sent. */
-export function commandsProblem(words: CommandsOptions, hours: number, typed: string, deadlineDays: number): string | null {
-  const most = commandsMostHours(words, deadlineDays);
+/** The most hours a goal that exists may be allowed now: a draft's as a new goal's, else the whole hours to its
+ * deadline, at most the longest time. */
+export function commandsMostHoursLeft(
+  words: CommandsOptions, goal: Pick<GoalDetail, 'state' | 'deadline_at' | 'deadline_days'>, now: number,
+): number {
+  if (goal.state === 'draft' || !goal.deadline_at) return commandsMostHours(words, goal.deadline_days);
+  return Math.max(0, Math.min(words.max_hours, Math.floor((Date.parse(goal.deadline_at) - now) / 3_600_000)));
+}
+
+/** What is wrong with the hours (from 1 to `most`) and the typed sentence, in the server's words; null when they can be
+ * sent. */
+export function commandsProblem(words: CommandsOptions, hours: number, typed: string, most: number): string | null {
   if (!Number.isInteger(hours) || hours < 1 || hours > most) return words.refusals.hours_range.replace('{n}', String(most));
   if (typed.trim() !== commandsSentence(words, hours)) return words.refusals.confirm;
   return null;
@@ -474,6 +484,7 @@ export const ACTION_TEXT: Record<Action, { label: string; spends: boolean; ends:
   note: { label: 'Add note', spends: false, ends: false, done: 'Added. The next session reads it.' },
   cancel: { label: 'Cancel goal', spends: false, ends: true, done: 'Cancelled.' },
   contained: { label: 'Return to contained', spends: false, ends: false, done: 'Returned to contained.' },
+  commands: { label: 'Allow commands', spends: false, ends: false, done: 'Allowed.' },
 };
 
 /** Whether an action asks for a sentence and a Yes before it is sent. */
@@ -640,6 +651,8 @@ export function changeLanded(lost: LostChange, goal: GoalDetail): boolean {
       return b.state !== 'done' && goal.state === 'done';
     case 'contained':
       return b.mode !== 'contained' && goal.mode === 'contained';
+    case 'commands':
+      return b.mode === 'contained' && goal.mode === 'commands';
     case 'sessions':
       // The owner's row of a change, and every value this change asked for: a change made elsewhere is not this one.
       return sessionsHeld(lost.sessions, goal)

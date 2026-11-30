@@ -32,7 +32,8 @@
   let journalAll = $state(false);
   let filter = $state<GoalFilter>('open');
   const JOURNAL_ALL = 200;
-  /** The options change only with the server's settings: read once, and again on the page Refresh. Whoever starts
+  /** The options change only with the server's settings and the owner's limits (Limits and tools): read once each time
+   * the screen is opened, and again on the page Refresh. Whoever starts
    * the goal driver in the app must read `driver_running` again when the driver starts or stops: until then the
    * screen keeps the value it read first. */
   let knownOptions: GoalOptions | null = null;

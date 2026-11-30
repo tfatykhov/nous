@@ -28,12 +28,26 @@ from goal_routes_support import (
 )
 
 from nous.api.goal_routes import ACTIONS
+from nous.goals import commands as goal_commands
 from nous.goals import pacing
 from nous.goals.store import GoalRefused, GoalStore
 from nous.storage.models import Goal
 
 pytestmark = pytest.mark.postgres_only
 
+# A goal that may run any command, with everything it needs on.
+COMMANDS_ON = {
+    "goals_enabled": True,
+    "continuation_enabled": True,
+    "intentions_enabled": True,
+    "result_inbox_enabled": True,
+    "subtask_enabled": True,
+    "autonomy_settings_enabled": True,
+    "tool_guard_enabled": True,
+    "goal_tool_grants_enabled": True,
+    "owner_entry_mode": "enforce",
+    "goal_commands_enabled": True,
+}
 REASONS = ("owner", "budget", "stalled", "waiting_for_owner", "error", "deadline")
 
 async def _contained(store: GoalStore, goal: Goal) -> Any:
@@ -58,10 +72,15 @@ CALLS: dict[str, Callable[[GoalStore, Goal], Awaitable[Any]]] = {
     "note": lambda s, g: s.add_note(g.id, "A note.", actor="owner"),
     "cancel": lambda s, g: s.cancel(g.id, actor="owner"),
     "contained": _contained,
+    "commands": lambda s, g: s.allow_commands(
+        g.id, goal_commands.CommandsRequest(1, goal_commands.confirm_sentence(1)), actor="owner", proof="owner"
+    ),
 }
 
 # (state, options) per case. Options: reason, session (an open session), request (a pending one), spent ("all": the
-# total budget), deadline (days from now), channel (False: none), default_chat, deadline_days (a draft's length).
+# total budget), deadline (days from now), channel (False: none), default_chat, deadline_days (a draft's length),
+# proposed_by, commands (in the mode), sibling (another goal is in it), no_allow (it cannot be allowed to run any
+# command).
 CASES: dict[str, dict[str, Any]] = {
     "draft": {"state": "draft"},
     "draft-no-channel": {"state": "draft", "channel": False},
@@ -77,9 +96,9 @@ CASES: dict[str, dict[str, Any]] = {
     **{f"paused-{reason}-session-open": {"state": "paused", "reason": reason, "session": True} for reason in REASONS},
     "paused-budget-spent": {"state": "paused", "reason": "budget", "spent": "all"},
     "paused-budget-spent-session-open": {"state": "paused", "reason": "budget", "spent": "all", "session": True},
-    "paused-deadline-passed": {"state": "paused", "reason": "deadline", "deadline": -0.05},
+    "paused-deadline-passed": {"state": "paused", "reason": "deadline", "deadline": -0.05, "no_allow": True},
     "paused-owner-budget-spent": {"state": "paused", "reason": "owner", "spent": "all"},
-    "paused-owner-deadline-passed": {"state": "paused", "reason": "owner", "deadline": -0.05},
+    "paused-owner-deadline-passed": {"state": "paused", "reason": "owner", "deadline": -0.05, "no_allow": True},
     "paused-waiting-stop-pending": {
         "state": "paused", "reason": "waiting_for_owner", "session": True, "request": "stop",
     },
@@ -92,14 +111,26 @@ CASES: dict[str, dict[str, Any]] = {
     "active-commands": {"state": "active", "commands": True},
     "active-commands-session-open": {"state": "active", "commands": True, "session": True},
     "paused-owner-commands": {"state": "paused", "reason": "owner", "commands": True},
+    # A contained goal, by what decides whether it may be allowed to run any command
+    "active-an-hour-to-the-deadline": {"state": "active", "deadline": 0.05},
+    "active-under-an-hour-to-the-deadline": {"state": "active", "deadline": 0.04, "no_allow": True},
+    "paused-under-an-hour-to-the-deadline": {"state": "paused", "reason": "owner", "deadline": 0.04, "no_allow": True},
+    "draft-host": {"state": "draft", "proposed_by": "host"},
+    "active-host": {"state": "active", "proposed_by": "host"},
+    "draft-agent": {"state": "draft", "proposed_by": "agent", "no_allow": True},
+    "active-agent": {"state": "active", "proposed_by": "agent", "no_allow": True},
+    "draft-sibling-in-the-mode": {"state": "draft", "sibling": True},
+    "active-sibling-in-the-mode": {"state": "active", "sibling": True, "no_allow": True},
+    "paused-sibling-in-the-mode": {"state": "paused", "reason": "owner", "sibling": True, "no_allow": True},
 }
+SETTINGS: dict[str, dict[str, Any]] = {"plain": {}, "pacing_on": PACING_ON, "commands_on": COMMANDS_ON}
 
 
-def _env(db, case: dict[str, Any], *, pacing_on: bool = False) -> Env:
+def _env(db, case: dict[str, Any], *, settings: str = "plain") -> Env:
     return make_env(
         db,
         **({"telegram_chat_id": "5550001"} if case.get("default_chat") else {}),
-        **(PACING_ON if pacing_on else {}),
+        **SETTINGS[settings],
     )
 
 
@@ -112,6 +143,12 @@ async def _goal(env: Env, case: dict[str, Any]) -> Goal:
         over["origin_channel"] = None
     if "deadline_days" in case:
         over["overrides"] = {"deadline_days": case["deadline_days"]}
+    if "proposed_by" in case:
+        over["proposed_by"] = case["proposed_by"]
+    if case.get("sibling"):
+        sibling = await active(store)
+        until = sibling.approved_at + timedelta(hours=5)
+        await set_values(store, sibling, mode="commands", mode_hours=5, mode_until=until)
     state = case["state"]
     if state == "draft":
         goal = await draft(store, **over)
@@ -150,11 +187,12 @@ def _expected_resume_blocked(case: dict[str, Any]) -> str | None:
     return None
 
 
-@pytest.mark.parametrize("pacing_on", [False, True], ids=["pacing_off", "pacing_on"])
+@pytest.mark.parametrize("settings", list(SETTINGS))
 @pytest.mark.parametrize("name", list(CASES))
-async def test_actions_equal_what_the_real_store_accepts(db, name: str, pacing_on: bool) -> None:
+async def test_actions_equal_what_the_real_store_accepts(db, name: str, settings: str) -> None:
     case = CASES[name]
-    env = _env(db, case, pacing_on=pacing_on)
+    env = _env(db, case, settings=settings)
+    assert env.settings.goal_commands_enabled is (settings == "commands_on")
     accepted: list[str] = []
     listed: list[str] | None = None
     for action in ACTIONS:
@@ -171,7 +209,10 @@ async def test_actions_equal_what_the_real_store_accepts(db, name: str, pacing_o
             accepted.append(action)
             assert action in listed, f"{name}: the store accepts {action}, and it is not listed"
     assert listed == accepted  # in ACTIONS order, nothing else listed
-    assert ("sessions" in listed) is (pacing_on and case["state"] in ("draft", "active", "paused"))
+    live = case["state"] in ("draft", "active", "paused")
+    assert ("sessions" in listed) is (settings == "pacing_on" and live)
+    allowed = live and not case.get("commands") and not case.get("no_allow")
+    assert ("commands" in listed) is (settings == "commands_on" and allowed)
 
 
 def test_the_cases_reach_every_state_and_pause_reason_and_every_action_has_a_call() -> None:

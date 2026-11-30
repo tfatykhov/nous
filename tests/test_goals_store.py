@@ -470,8 +470,8 @@ async def test_short_id_forms_resolve(db):
 
 
 async def test_no_method_takes_a_mode_and_a_limit_is_never_one(db):
-    """A mode is chosen only by ``create``'s ``commands`` (tests/test_goal_commands_store.py classifies every method
-    that writes one); no method takes a ``mode``, and the limits never carry one."""
+    """A mode is chosen only by ``create``'s ``commands`` and by ``allow_commands`` (tests/test_goal_commands_store.py
+    classifies every method that writes one); no method takes a ``mode``, and the limits never carry one."""
     for name, fn in inspect.getmembers(GoalStore, inspect.isfunction):
         assert "mode" not in inspect.signature(fn).parameters, name
     store = _store(db)

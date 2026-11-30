@@ -1,12 +1,14 @@
 """A goal that may run any command, over the owner's routes: the create form's part only with the flag on, each refusal
-in the store's own words, strict bodies, the guard before anything else, the return to contained (which reads the
-runner's view again), the banner's read, the goal page's state of the mode, and the tools form's sentence of what can
-never be allowed, as a function of the flag."""
+in the store's own words, strict bodies, the guard before anything else, the return to contained and the change
+that allows a goal that exists (each reads the runner's view again), the banner's read, the goal page's state of the
+mode, and the tools form's sentence of what can never be allowed, as a function of the flag."""
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 from goal_routes_support import CHAN, PROXY, make_env, set_values
@@ -37,6 +39,7 @@ ON = {
 }
 NEW = {"title": "Ship the fix", "objective": "Push the fix to a branch", "done_when": "Pushed", "origin_channel": CHAN}
 JSON = {"content-type": "application/json"}
+DASHBOARD = Path(__file__).resolve().parents[1] / "dashboard-app" / "src"
 
 
 def _env(db, **over):
@@ -92,6 +95,7 @@ async def test_the_owner_creates_a_goal_that_may_run_any_command(db):
         "usable": False,
         "not_usable_why": C.NOT_USABLE["draft"],
         "approve": "Approving starts its time: this goal's tasks may then run any command for 5 hours.",
+        "allow_blocked": None,
     }
     armed = (await _rows(env, uuid.UUID(body["id"])))[-1]
     assert armed.evidence == ["mode:armed", "via:proxy"]
@@ -126,15 +130,20 @@ async def test_the_commands_body_is_strict(db, commands):
 
 async def test_no_secret_is_refused_before_the_body_is_read(db):
     env = _env(db)
-    for method, path in (("POST", "/goals"), ("POST", "/goals/G-0001/contained"), ("GET", "/goals/commands")):
+    for method, path in (
+        ("POST", "/goals"),
+        ("POST", "/goals/G-0001/contained"),
+        ("POST", "/goals/G-0001/commands"),
+        ("GET", "/goals/commands"),
+    ):
         response = await env.call(method, path, headers={}, content=b"not json")
         assert response.status_code == 403, path
 
 
-async def test_with_goals_off_the_return_answers_503_and_the_banner_read_nothing(db):
+async def test_with_goals_off_the_changes_answer_503_and_the_banner_read_nothing(db):
     env = make_env(db, enabled=False)
-    response = await env.call("POST", "/goals/G-0001/contained")
-    assert response.status_code == 503
+    for name in ("contained", "commands"):
+        assert (await env.call("POST", f"/goals/G-0001/{name}")).status_code == 503
     assert (await env.call("GET", "/goals/commands")).json() == {"enabled": False, "allowed": False, "active": []}
 
 
@@ -220,6 +229,7 @@ async def test_the_return_to_contained_reads_the_runners_view_again(db):
         "usable": False,
         "not_usable_why": None,
         "approve": None,
+        "allow_blocked": None,
     }
     assert "contained" not in body["actions"]
     assert (await _rows(env, goal_id))[-1].evidence == ["mode:off", "why:returned", "via:proxy"]
@@ -237,6 +247,161 @@ async def test_the_return_works_with_the_flag_off(db):
     assert response.status_code == 200 and response.json()["mode"] == "contained"
 
 
+# ---- allowing a goal that exists --------------------------------------------------------------------------------
+
+
+async def _plain(env, *, approve: bool = True) -> dict:
+    goal = (await env.call("POST", "/goals", json=NEW)).json()
+    return (await env.call("POST", f"/goals/{goal['ref']}/approve")).json() if approve else goal
+
+
+async def test_the_owner_allows_an_active_goal_and_its_running_session_is_in_the_runners_view_at_once(db):
+    tool_guard.install(ToolGuard())
+    env = _env(db)
+    view = GoalToolGrants(db, env.settings, commands=True)
+    env.app = Starlette(
+        routes=build_goal_routes(
+            database=db, settings=env.settings, goals=env.store, guard=OwnerGuard(env.settings), grants=view
+        )
+    )
+    goal, other = await _plain(env), await _plain(env)
+    roots = {}
+    for one in (goal, other):
+        roots[one["ref"]] = uuid.uuid4()
+        async with db.session() as s:
+            s.add(
+                GoalSession(
+                    agent_id=env.store.agent_id,
+                    goal_id=uuid.UUID(one["id"]),
+                    n=1,
+                    trigger="timer",
+                    first_subtask_id=uuid.uuid4(),
+                    root_id=roots[one["ref"]],
+                )
+            )
+            await s.commit()
+    assert await view.refresh() and view.commands_entry(roots[goal["ref"]]) is None
+    assert "commands" in (await env.call("GET", f"/goals/{goal['ref']}")).json()["actions"]
+    response = await env.call("POST", f"/goals/{goal['ref']}/commands", headers={**PROXY, **JSON}, json=_ask(5))
+    body = response.json()
+    assert response.status_code == 200
+    assert (body["state"], body["mode"], body["mode_hours"]) == ("active", "commands", 5)
+    assert body["commands"] == {
+        "state": "on",
+        "says": f"On until {(await env.store.get(goal['ref'])).mode_until:%Y-%m-%d %H:%M} UTC.",
+        "usable": True,
+        "not_usable_why": None,
+        "approve": None,
+        "allow_blocked": None,
+    }
+    assert "contained" in body["actions"] and "commands" not in body["actions"]
+    assert view.commands_entry(roots[goal["ref"]]) is not None and view.commands_entry(roots[other["ref"]]) is None
+    assert (await _rows(env, uuid.UUID(goal["id"])))[-1].evidence == ["mode:on", "via:proxy"]
+    assert [one["ref"] for one in (await env.call("GET", "/goals/commands")).json()["active"]] == [goal["ref"]]
+
+
+async def test_the_owner_arms_a_draft_that_exists(db):
+    env = _env(db)
+    goal = await _plain(env, approve=False)
+    body = (await env.call("POST", f"/goals/{goal['ref']}/commands", json=_ask(5))).json()
+    assert (body["state"], body["mode"], body["mode_until"]) == ("draft", "commands", None)
+    assert (body["commands"]["state"], body["commands"]["says"]) == ("set", "Set: 5 hours from approval.")
+    assert (await _rows(env, uuid.UUID(goal["id"])))[-1].evidence == ["mode:armed", "via:owner"]
+
+
+@pytest.mark.parametrize(
+    ("over", "commands", "sentence"),
+    [
+        ({"goal_commands_enabled": False}, {}, C.NOT_ALLOWED),
+        ({}, {"hours": 25}, "Hours must be a whole number from 1 to 24."),
+        ({}, {"confirm": "allow this goal to run any command for 6 hours"}, C.CONFIRM),
+    ],
+)
+async def test_each_refusal_to_allow_a_goal_is_the_stores_sentence(db, over, commands, sentence):
+    env = _env(db, **over)
+    goal = await _plain(env)
+    response = await env.call("POST", f"/goals/{goal['ref']}/commands", json=_ask(**commands))
+    assert (response.status_code, response.json()) == (409, {"error": sentence})
+    assert (await env.call("GET", f"/goals/{goal['ref']}")).json()["mode"] == "contained"
+    assert (await env.call("POST", "/goals/G-999999999/commands", json=_ask())).status_code == 404
+
+
+@pytest.mark.parametrize(
+    "body",
+    [{"hours": "5", "confirm": "x"}, {"hours": 5}, {"hours": 5, "confirm": "x", "actor": "host"}, {"hours": 5.0}, {}],
+)
+async def test_the_body_that_allows_a_goal_is_strict(db, body):
+    env = _env(db)
+    goal = await _plain(env)
+    assert (await env.call("POST", f"/goals/{goal['ref']}/commands", json=body)).status_code == 400
+    assert (await env.call("GET", f"/goals/{goal['ref']}")).json()["mode"] == "contained"
+
+
+async def test_at_the_limit_the_page_says_why_and_does_not_offer_it(db):
+    env = _env(db, goal_commands_max_goals=2)
+    goals = [await _plain(env) for _ in range(3)]
+    draft = await _plain(env, approve=False)
+
+    async def page(goal: dict) -> tuple:
+        detail = (await env.call("GET", f"/goals/{goal['ref']}")).json()
+        return "commands" in detail["actions"], detail["commands"]["allow_blocked"]
+
+    for goal in goals[:2]:
+        assert await page(goals[2]) == (True, None)
+        assert (await env.call("POST", f"/goals/{goal['ref']}/commands", json=_ask())).status_code == 200
+    words = "Other goals may run any command already. At most 2 can at a time."
+    assert await page(goals[2]) == (False, words)
+    assert await page(draft) == (True, None)  # a draft's choice is counted at its approval
+    response = await env.call("POST", f"/goals/{goals[2]['ref']}/commands", json=_ask())
+    assert (response.status_code, response.json()) == (409, {"error": words})
+    await env.call("POST", f"/goals/{goals[0]['ref']}/contained")
+    assert await page(goals[2]) == (True, None)
+
+
+async def test_the_page_says_why_a_goal_cannot_be_allowed_and_nothing_with_the_flag_off(db):
+    env = _env(db)
+    goal = await env.store.get((await _plain(env))["ref"])
+    await set_values(env.store, goal, proposed_by="agent")
+    off = make_env(db, **{**ON, "goal_commands_enabled": False}, agent=env.settings.agent_id)
+
+    async def blocked(where) -> str | None:
+        return (await where.call("GET", f"/goals/{goal.id}")).json()["commands"]["allow_blocked"]
+
+    assert (await blocked(env), await blocked(off)) == (C.AGENT_GOAL, None)
+    await env.call("POST", f"/goals/{goal.id}/cancel")
+    assert await blocked(env) is None  # a finished goal: nothing to say
+
+
+async def test_with_the_flag_off_no_route_counts_the_goals_in_the_mode(db, monkeypatch):
+    from nous.api import goal_routes
+
+    def counted(*_args):
+        raise AssertionError("the goals in the mode were counted")
+
+    monkeypatch.setattr(goal_routes, "in_mode", counted)
+    off, on = _env(db, goal_commands_enabled=False), _env(db)
+    goal = await _plain(off)
+    for path in (f"/goals/{goal['ref']}", "/goals"):
+        assert (await off.call("GET", path)).status_code == 200, path
+    with_flag = (await on.call("POST", "/goals", json=NEW)).json()  # made; reading it back counts them, and fails here
+    assert with_flag["reload"] is True
+
+
+async def test_a_goals_commands_have_exactly_the_fields_the_screen_reads_and_its_words_are_the_servers(db):
+    env = _env(db)
+    contained, armed = await _plain(env), (await _create(env)).json()
+    source = (DASHBOARD / "lib" / "goals.ts").read_text(encoding="utf-8")
+    declared = re.search(r"export interface GoalCommands \{(.*?)\n\}", source, re.S).group(1)
+    fields = set(re.findall(r"^\s+(\w+)\??:", declared, re.M))
+    assert set(contained["commands"]) == set(armed["commands"]) == fields
+    pane = (DASHBOARD / "views" / "goals" / "GoalPane.svelte").read_text(encoding="utf-8")
+    used = set(re.findall(r"(?:cmd|modeWords)\??\.(?:words\.)?(\w+)", pane)) - {"words"}
+    assert {"allow", "hours", "hours_now", "allow_draft", "allow_live", "allow_session"} <= used <= set(C.WORDS)
+    fixture = (DASHBOARD / "lib" / "testing" / "goalFixtures.ts").read_text(encoding="utf-8")
+    for key, words in C.WORDS.items():
+        assert f"    {key}:" in fixture and words in fixture, key
+
+
 # ---- the goal page ----------------------------------------------------------------------------------------------
 
 
@@ -249,6 +414,7 @@ async def test_a_contained_goal_says_off_and_an_ended_one_says_why(db):
         "usable": False,
         "not_usable_why": None,
         "approve": None,
+        "allow_blocked": None,
     }
     created = (await _create(env)).json()
     await env.call("POST", f"/goals/{created['ref']}/approve")
@@ -339,6 +505,10 @@ def test_the_words_with_the_flag_on_drop_only_the_shell():
     for words in G.NEVER_NAMED_WITH_COMMANDS:
         assert words.lower() in NEVER_SENTENCE_WITH_COMMANDS.lower(), words
     assert "shell" not in NEVER_SENTENCE_WITH_COMMANDS.lower()
+    assert NEVER_SENTENCE_WITH_COMMANDS == (
+        "Python cannot be allowed here. Neither can scheduling, starting other work, or changing settings. "
+        "Running commands is a goal's mode, not a tool."
+    )
 
 
 def test_the_words_table_has_its_keys():
@@ -357,6 +527,11 @@ def test_the_words_table_has_its_keys():
         "stops",
         "approve",
         "banner",
+        "allow",
+        "hours_now",
+        "allow_draft",
+        "allow_live",
+        "allow_session",
     }
     assert C.WORDS["description"] == (
         "This goal's tasks can run any command on the server Nous runs on, as the same user Nous runs as, and can "

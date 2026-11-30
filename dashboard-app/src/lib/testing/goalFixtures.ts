@@ -51,7 +51,7 @@ export function goalDetail(over: Partial<GoalDetail> = {}): GoalDetail {
     stall_limit: 3,
     mode_until: null,
     mode_hours: null,
-    commands: { state: 'off', says: 'Off', usable: false, not_usable_why: null, approve: null },
+    commands: { state: 'off', says: 'Off', usable: false, not_usable_why: null, approve: null, allow_blocked: null },
     approved_at: '2026-11-11T12:00:00+00:00',
     finished_at: null,
     created_at: '2026-11-11T11:00:00+00:00',
@@ -150,6 +150,11 @@ export const COMMANDS = (over: Partial<CommandsOptions> = {}): CommandsOptions =
     stops: 'A lock or Not allowed on bash under Limits and tools stops its commands.',
     approve: "Approving starts its time: this goal's tasks may then run any command for {hours}.",
     banner: '{ref} may run any command until {until} UTC.',
+    allow: 'Allow commands',
+    hours_now: 'Hours from now',
+    allow_draft: 'Its time starts when you approve the goal.',
+    allow_live: 'Its time starts when you confirm, and runs while the goal is paused.',
+    allow_session: 'A session that is running may run any command from its next command.',
   },
   refusals: { hours_range: 'Hours must be a whole number from 1 to {n}.', confirm: 'Type this sentence to allow it.' },
   ...over,
@@ -161,6 +166,7 @@ export const COMMANDS_ON = {
   usable: true,
   not_usable_why: null,
   approve: null,
+  allow_blocked: null,
 };
 /** GET /goals/commands with one goal in the mode. */
 export const COMMANDS_NOW = (over: Partial<GoalCommandsNow> = {}): GoalCommandsNow => ({
