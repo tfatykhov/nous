@@ -105,8 +105,12 @@ def effective_allowlist(settings: Settings, cache: dict[str, Any]) -> set[str]:
 
 
 def refused_addresses(settings: Settings, addresses: Sequence[str]) -> list[str]:
-    """Which of ``addresses`` send_email would refuse now because they are not on its allowlist, in their order."""
-    allowlist = effective_allowlist(settings, {"mtime": None, "addrs": set()})
+    """Which of ``addresses`` send_email would refuse now because they are not on its allowlist, in their order: all of
+    them while its allowlist file cannot be read as text, as the tool then sends nothing."""
+    try:
+        allowlist = effective_allowlist(settings, {"mtime": None, "addrs": set()})
+    except (OSError, ValueError):  # UnicodeDecodeError is a ValueError
+        return list(addresses)
     return [address for address in addresses if address.lower() not in allowlist]
 
 

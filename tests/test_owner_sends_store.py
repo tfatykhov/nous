@@ -450,6 +450,32 @@ async def test_a_saved_address_the_mail_tool_would_refuse_now_is_named_on_its_ro
     assert await refused() == []
     object.__setattr__(r.settings, "email_allowlist_file", str(tmp_path / "gone.txt"))
     assert await refused() == [WORK]
+    object.__setattr__(r.settings, "email_allowlist_file", str(tmp_path))  # a folder: as a missing file
+    assert await refused() == [WORK]
+
+
+@pg
+async def test_an_allowlist_file_that_is_not_text_marks_every_address_and_the_card_still_works(rig, tmp_path):  # noqa: F811
+    listed = tmp_path / "allowlist.bin"
+    listed.write_bytes(b"\xff\xfe" + DANA.encode("utf-16-le") + b"\xff")
+    r = await rig(email_allowlist=DANA, email_allowlist_file="")
+    path = f"/autonomy/entries/{ADDRESSES}"
+    await _send(r.app, "PUT", path, headers=OWNER, json={"value": [DANA, WORK], "confirm": True})
+    object.__setattr__(r.settings, "email_allowlist_file", str(listed))
+    read = await _send(r.app, "GET", "/autonomy/entries", headers=OWNER)
+    assert read.status_code == 200
+    rows = {row["key"]: row for row in read.json()["entries"]}
+    assert rows[ADDRESSES]["refused_now"] == [DANA, WORK]  # the mail tool sends nothing then either
+    changed = await _send(r.app, "PUT", path, headers=OWNER, json={"value": [WORK]})
+    assert changed.status_code == 200 and changed.json()["entry"]["refused_now"] == [WORK]
+    assert r.settings.owner_addresses == (WORK,)
+    switch = await _send(
+        r.app, "PUT", f"/autonomy/entries/{MODE}", headers=OWNER, json={"value": "on", "confirm": True}
+    )
+    assert switch.status_code == 200 and owner_sends_on(r.settings)
+    cleared = await _send(r.app, "DELETE", path, headers=OWNER)
+    assert cleared.status_code == 200 and cleared.json()["entry"]["refused_now"] == []
+    assert r.settings.owner_addresses == ()
 
 
 @pytest.mark.parametrize("address", [DANA, WORK, "Dana@Example.com"])

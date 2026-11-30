@@ -862,7 +862,7 @@ async def test_capture_compensation_snapshot_raises_for_oversized_undoable() -> 
     runner._action_review_pusher = None
     runner._snap_store = AsyncMock()
     runner._workspace_dir = "/"
-    runner._dispatcher = SimpleNamespace()  # no repaired_args: input passes through
+    runner._dispatcher = SimpleNamespace()
 
     ctx = ExecutionContext(kind="dag_node", undoable=True)
 
@@ -888,7 +888,7 @@ async def test_capture_compensation_snapshot_raises_for_oversized_undoable() -> 
 
 
 @pytest.mark.asyncio
-async def test_capture_compensation_snapshot_uses_repaired_args() -> None:
+async def test_capture_compensation_snapshot_uses_the_received_call() -> None:
     """codex P1 on #652: a `path` salvaged from leaked XML at the end of
     `content` is what dispatch writes to -- the snapshot must record THAT path
     and the trimmed payload's hash, or the revert can never match the write."""
@@ -928,7 +928,9 @@ async def test_capture_compensation_snapshot_uses_repaired_args() -> None:
         captured = await runner._capture_compensation_snapshot(
             ExecutionContext(kind="dag_node", undoable=True),
             "write_file",
-            {"content": 'hello world</content>\n<parameter name="path">notes.txt'},
+            runner._receive(
+                "write_file", {"content": 'hello world</content>\n<parameter name="path">notes.txt'}
+            ).args,
             uuid4(),
             outcome=await _held("notes.txt", "/ws"),
         )
@@ -2042,7 +2044,6 @@ async def test_unreadable_prior_file_blocks_an_undoable_write(tmp_path) -> None:
         assert snap["existed"] and snap["prior_b64"] is None and "PermissionError" in snap["capture_error"]
         runner = _bare_runner(SimpleNamespace(capture=None))
         runner._workspace_dir = str(tmp_path)
-        runner._handler_args = lambda name, inp: inp
         with pytest.raises(SnapshotBlocksDispatch, match="could not be read"):
             await runner._capture_compensation_snapshot(
                 ExecutionContext(kind="dag_node", undoable=True),
@@ -2073,7 +2074,6 @@ async def test_snapshot_never_reads_a_path_outside_the_workspace(tmp_path) -> No
     store = SimpleNamespace(capture=None)
     runner = _bare_runner(store)
     runner._workspace_dir = str(workspace)
-    runner._handler_args = lambda name, inp: inp
     assert not await runner._capture_compensation_snapshot(
         ExecutionContext(kind="dag_node", undoable=True),
         "write_file",
@@ -2621,7 +2621,6 @@ async def _snapshotted_write(workspace, path: str, content: str, *, entry=None):
     entry = entry or uuid4()
     runner = _bare_runner(AsyncMock())
     runner._workspace_dir = str(workspace)
-    runner._handler_args = lambda name, inp: inp
     outcome = await _held(path, str(workspace))
     try:
         assert await runner._capture_compensation_snapshot(
@@ -2693,7 +2692,6 @@ async def test_forward_write_refuses_a_file_changed_since_its_snapshot(tmp_path)
     target.write_text("original")
     runner = _bare_runner(AsyncMock())
     runner._workspace_dir = str(tmp_path)
-    runner._handler_args = lambda name, inp: inp
     outcome = await _held("f.txt", str(tmp_path))
     assert await runner._capture_compensation_snapshot(
         ExecutionContext(kind="subtask"), "write_file", {"path": "f.txt", "content": "agent"}, uuid4(), outcome=outcome
@@ -2848,7 +2846,6 @@ async def test_symlink_retargeted_while_waiting_for_the_lock_is_not_revertible(t
     link.symlink_to(b)
     runner = _bare_runner(AsyncMock())
     runner._workspace_dir = str(tmp_path)
-    runner._handler_args = lambda name, inp: inp
     try:
         with pytest.raises(SnapshotBlocksDispatch, match="different file"):
             await runner._capture_compensation_snapshot(
@@ -3267,7 +3264,6 @@ async def test_cancelled_write_keeps_its_path_lock_until_the_worker_finishes(tmp
     entered, gate = _gate_first_write(monkeypatch)
     runner1 = _bare_runner(AsyncMock())
     runner1._workspace_dir = str(tmp_path)
-    runner1._handler_args = lambda name, inp: inp
     out1, entry1, snap1, task1 = await _start_write(runner1, tmp_path, "f.txt", "first")
     assert await asyncio.to_thread(entered.wait, 5)
     if how == "cancel":
@@ -3283,7 +3279,6 @@ async def test_cancelled_write_keeps_its_path_lock_until_the_worker_finishes(tmp
 
     runner2 = _bare_runner(AsyncMock())
     runner2._workspace_dir = str(tmp_path)
-    runner2._handler_args = lambda name, inp: inp
 
     async def second():
         out2, entry2, snap2, task2 = await _start_write(runner2, tmp_path, "f.txt", "second")
@@ -3319,7 +3314,6 @@ async def test_deferred_path_lock_is_released_when_the_orphan_finishes(tmp_path,
     entered, gate = _gate_first_write(monkeypatch)
     runner = _bare_runner(AsyncMock())
     runner._workspace_dir = str(tmp_path)
-    runner._handler_args = lambda name, inp: inp
     out, _, _, task = await _start_write(runner, tmp_path, "g.txt", "first")
     assert await asyncio.to_thread(entered.wait, 5)
     task.cancel()

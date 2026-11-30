@@ -42,7 +42,7 @@ from nous.api.attachments import (
 from nous.api.builtin_tools import ABSENT, bash_waits, drop_write_fence, register_write_fence
 from nous.api.cache_optimizer import CacheBreakDetector
 from nous.api.cache_optimizer import _hash as cache_hash
-from nous.api.call_outcome import CallOutcome
+from nous.api.call_outcome import CallOutcome, ReceivedCall
 from nous.api.compaction import ConversationCompactor
 from nous.api.compensation import release_write_path_lock_after, write_path_lock, write_path_lock_is
 from nous.api.execution_context import FOREGROUND_KINDS, ExecutionContext, is_background_session, resolve_context
@@ -1008,9 +1008,7 @@ class AgentRunner:
     ) -> str | None:
         """The per-call rules of an internal_only call (``tool_policy.internal_only_call_violation``), and for a bash
         call of a task or a workflow step with the lineage shell off and no goal running any command, ``not_allowed``:
-        bash reached that turn's offered set only while its goal could run any command. What is judged is the call as
-        the tool receives it (``_handler_args``)."""
-        tool_input = self._handler_args(tool_name, tool_input)
+        bash reached that turn's offered set only while its goal could run any command."""
         owner_sends = owner_sends_on(self._settings)
         strict = tool_policy.internal_only_call_violation(
             ctx,
@@ -1036,15 +1034,14 @@ class AgentRunner:
         return strict
 
     def _owner_send(self, ctx: ExecutionContext, tool_name: str, tool_input: dict) -> bool:
-        """Whether this call, as the tool receives it (``_handler_args``), is a send to the owner alone that the owner's
-        switch lets an internal_only turn make."""
+        """Whether this call is a send to the owner alone that the owner's switch lets an internal_only turn make."""
         return (
             ctx.authority == AUTHORITY_INTERNAL
             and tool_name in tool_policy.OWNER_SEND_TOOLS
             and owner_sends_on(self._settings)
             and tool_policy.owner_send_violation(
                 tool_name,
-                self._handler_args(tool_name, tool_input),
+                tool_input,
                 workspace_dir=self._settings.workspace_dir,
                 owner_addresses=self._settings.owner_addresses,
             )
@@ -1052,11 +1049,11 @@ class AgentRunner:
         )
 
     def sends_to_owner(self, ctx: ExecutionContext, tool_name: str, tool_input: dict) -> bool:
-        """Whether a turn of ``ctx`` may make this send itself now (``_owner_send``, and the tool guard does not hold
-        the tool from it): then it is not a proposal."""
+        """Whether a turn of ``ctx`` may make this send itself now (``_owner_send`` of the call as the tool would
+        receive it, and the tool guard does not hold the tool from it): then it is not a proposal."""
         guard = tool_guard.current()
         held = guard is not None and guard.denies(ctx.kind, ctx.session_id, tool_name)
-        return not held and self._owner_send(ctx, tool_name, tool_input)
+        return not held and self._owner_send(ctx, tool_name, self._receive(tool_name, tool_input).args)
 
     def _lift_at_dispatch(
         self,
@@ -1499,7 +1496,7 @@ class AgentRunner:
         snapshot capture AND its write, in every context. Two writes to one
         path otherwise both snapshot the same prior content, and reverting
         the later one would erase the earlier write while passing the stale
-        check. Keyed on the repaired path the handler will write.
+        check. Keyed on the path the handler will write.
 
         None when there is nothing to serialize: compensation is not wired
         (no snapshot store, so no snapshot and no revert), or no key can be
@@ -1513,7 +1510,7 @@ class AgentRunner:
             return None
         path = None
         try:
-            path = self._handler_args(tool_name, tool_input).get("path")
+            path = tool_input.get("path")
             if not isinstance(path, str) or not path:
                 return None
             lock = write_path_lock(path, self._workspace_dir)
@@ -1676,10 +1673,8 @@ class AgentRunner:
         _open_for_call and actual dispatch so the ledger entry_id is available
         to link the snapshot. Returns True when a snapshot was stored.
 
-        Reads the arguments the handler will RECEIVE (``_handler_args``): a
-        required arg salvaged from leaked XML changes the target path and
-        trims the payload, so snapshotting the raw input would record a
-        different file and content hash than the one actually written.
+        ``tool_input`` is the call as the handler receives it (``_receive``): the
+        snapshot is of the path and payload that are actually written.
         """
         from nous.api.compensation import SnapshotBlocksDispatch, snapshot_for_write_file
         from nous.api.tool_classes import is_compensable_call, tool_class
@@ -1690,8 +1685,7 @@ class AgentRunner:
             return False
         cls = tool_class(tool_name)
         if cls is None or not cls.compensable:
-            return False  # cheap pre-check before the dispatcher's arg repair
-        tool_input = self._handler_args(tool_name, tool_input)
+            return False
         if not is_compensable_call(tool_name, tool_input):
             return False
 
@@ -1963,7 +1957,7 @@ class AgentRunner:
         key = idempotency_key(
             ctx,
             tool_name,
-            self._handler_args(tool_name, tool_input),
+            tool_input,
             default_chat_id=self._settings.telegram_chat_id,
         )
         if key is None:
@@ -1996,19 +1990,14 @@ class AgentRunner:
         keys_this_turn.add(key)
         return entry_id, key, None
 
-    def _handler_args(self, tool_name: str, tool_input: dict) -> dict:
-        """The arguments the handler will actually receive: the dispatcher's
-        own repair (a required arg leaked as XML inside another is salvaged
-        inside dispatch). A dispatcher without it -- a test double -- passes
-        the input through."""
-        repair = getattr(self._dispatcher, "repaired_args", None)
-        if not callable(repair):
-            return tool_input
-        try:
-            repaired = repair(tool_name, tool_input)
-        except Exception:  # noqa: BLE001 -- dispatch will report the real error
-            return tool_input
-        return repaired if isinstance(repaired, dict) else tool_input
+    def _receive(self, tool_name: str, tool_input: Any) -> ReceivedCall:
+        """The call as its tool receives it (``ToolDispatcher.receive``). Every path that dispatches asks this once,
+        after the old names are resolved and before anything judges or records the call, and everything after it, the
+        dispatch included, sees these arguments. The assistant message keeps what the model emitted. A dispatcher
+        without it -- a test double -- receives the input as it is."""
+        receive = getattr(self._dispatcher, "receive", None)
+        received = receive(tool_name, tool_input) if callable(receive) else None
+        return received if isinstance(received, ReceivedCall) else ReceivedCall(tool_input)
 
     @staticmethod
     def _suppression(held: HeldKey, *, same_turn: bool) -> Suppressed:
@@ -3992,6 +3981,9 @@ class AgentRunner:
                             yield StreamEvent(type="tool_end", tool_name=tool_name)
                             continue
 
+                        received = self._receive(tool_name, tool_input)
+                        tool_input = received.args
+
                         # F120 On: the loader, or a deferred tool not loaded yet (never run), answered by the window.
                         if window is not None:
                             answer = self._tool_window_step(
@@ -4012,6 +4004,48 @@ class AgentRunner:
                                 window_notes += [answer.note] if answer.note else []
                                 yield StreamEvent(type="tool_end", tool_name=tool_name)
                                 continue
+
+                        if received.refusal is not None:
+                            # What the model sent cannot be made into one call: told so, as unreadable input is.
+                            refused_text = _with_alias_note(alias_note, received.refusal)
+                            tool_results_for_message.append(
+                                {
+                                    "type": "tool_result",
+                                    "tool_use_id": tc["id"],
+                                    "content": refused_text,
+                                    "is_error": True,
+                                }
+                            )
+                            all_tool_results.append(
+                                ToolResult(
+                                    tool_name=tool_name,
+                                    arguments=tool_input if isinstance(tool_input, dict) else {},
+                                    result=None,
+                                    error=refused_text,
+                                    duration_ms=0,
+                                )
+                            )
+                            if self._tool_call_recorder:
+                                self._note_tool_call(
+                                    _ctx,
+                                    turn_id=_stream_turn_id,
+                                    turn_number=_stream_turn_number,
+                                    call_index=call_index,
+                                    name_called=tc["name"],
+                                    name=tool_name,
+                                    tool_input=tool_input,
+                                    reason=reason,
+                                    outcome="bad_input",
+                                    result_text=refused_text,
+                                    is_error=True,
+                                    refused_by=None,
+                                    duration_ms=0,
+                                    ledger_entry_id=None,
+                                    session_id=session_id,
+                                    started_at=call_started,
+                                )
+                            yield StreamEvent(type="tool_end", tool_name=tool_name)
+                            continue
 
                         # Harness: was this tool offered this turn, and may this context use it?
                         refusal = self._authorize_tool_call(
@@ -4199,6 +4233,8 @@ class AgentRunner:
                                             context=_ctx,  # harness Phase 1a
                                             outcome=outcome,  # harness Phase 2b
                                             turn_id=_stream_turn_id,  # F111
+                                            # Passed only when it differs, so every other call is as before.
+                                            **({"received": received} if received.changed else {}),
                                         ):
                                             if isinstance(item, StreamEvent):
                                                 yield item
@@ -4500,6 +4536,7 @@ class AgentRunner:
         goal_lifted: bool = False,
         goal_commands: bool = False,
         owner_send: bool = False,
+        received: ReceivedCall | None = None,
     ) -> Dispatched:
         """Everything between "this call may run" and "its text": the F064.1 ping and activity heartbeat, the
         durable ledger row (a keyed send claimed first, or suppressed), the write-path lock and compensation
@@ -4509,7 +4546,8 @@ class AgentRunner:
         authorized it) are asked again right before the dispatch (``_lift_at_dispatch``): a call one of them no longer
         lifts is refused there, its row closed ``blocked``, or runs without it; so is ``owner_send`` (it was
         authorized as a send to the owner). The first-use hook is told right before the dispatch, and the dispatcher
-        is handed whether the bash call runs any command.
+        is handed whether the bash call runs any command, and ``received`` when the call differs from what the model
+        sent (``_receive``; ``tool_input`` is then the received one).
 
         Lifted UNCHANGED out of ``_tool_loop`` (F099 2d) so that the approved-action path
         (``execute_single_call``) runs the very same code: one definition of the ledger invariants. The
@@ -4604,6 +4642,7 @@ class AgentRunner:
                         turn_id=turn_id,  # F111: commit's idempotency key
                         # F115: as asked again right above; passed only when true, so every other call is as before.
                         **({"goal_commands": True} if goal_commands else {}),
+                        **({"received": received} if received is not None else {}),
                     )
                 except asyncio.CancelledError:
                     # Subtask timeout / shutdown: the side effect may
@@ -4726,6 +4765,30 @@ class AgentRunner:
         if alias_note is not None:
             # A proposal stored under the old name declares the old name: the call it becomes is the one approved.
             ctx = dataclasses.replace(ctx, declared_tools=tuple(canonical_tool_names(ctx.declared_tools or ())))
+        received = self._receive(tool_name, tool_input)
+        tool_input = received.args
+        if received.refusal is not None:
+            refused_text = _with_alias_note(alias_note, received.refusal)
+            if self._tool_call_recorder:
+                self._note_tool_call(
+                    ctx,
+                    turn_id=turn_id,
+                    turn_number=None,
+                    call_index=0,
+                    name_called=name_called,
+                    name=tool_name,
+                    tool_input=tool_input,
+                    reason=None,
+                    outcome="bad_input",
+                    result_text=refused_text,
+                    is_error=True,
+                    refused_by=None,
+                    duration_ms=0,
+                    ledger_entry_id=None,
+                    session_id=ctx.session_id,
+                    started_at=call_started,
+                )
+            return SingleCall(refused_text, True, None)
         refusal = self._authorize_tool_call(ctx, tool_name, frozenset({tool_name}), ctx.session_id, tool_input)
         if refusal is not None:
             if self._tool_call_recorder:
@@ -4760,6 +4823,7 @@ class AgentRunner:
             dag_node_id=None,
             turn_number=None,
             is_background=ctx.is_background,
+            **({"received": received} if received.changed else {}),
         )
         if self._tool_call_recorder:
             self._note_tool_call(
@@ -5220,6 +5284,9 @@ class AgentRunner:
                             )
                         continue
 
+                    received = self._receive(tool_name, tool_input)
+                    tool_input = received.args
+
                     # F120 On: the loader, or a deferred tool not loaded yet (never run), answered by the turn's window.
                     if window is not None:
                         answer = self._tool_window_step(
@@ -5240,6 +5307,47 @@ class AgentRunner:
                             window_notes += [answer.note] if answer.note else []
                             free_answers += 0 if answer.counted else 1
                             continue
+
+                    if received.refusal is not None:
+                        # What the model sent cannot be made into one call: told so, as unreadable input is.
+                        refused_text = _with_alias_note(alias_note, received.refusal)
+                        tool_results_for_message.append(
+                            {
+                                "type": "tool_result",
+                                "tool_use_id": tool_use_id,
+                                "content": refused_text,
+                                "is_error": True,
+                            }
+                        )
+                        all_tool_results.append(
+                            ToolResult(
+                                tool_name=tool_name,
+                                arguments=tool_input if isinstance(tool_input, dict) else {},
+                                result=None,
+                                error=refused_text,
+                                duration_ms=0,
+                            )
+                        )
+                        if self._tool_call_recorder:
+                            self._note_tool_call(
+                                ctx,
+                                turn_id=turn_id,
+                                turn_number=turn_number,
+                                call_index=call_index,
+                                name_called=block["name"],
+                                name=tool_name,
+                                tool_input=tool_input,
+                                reason=reason,
+                                outcome="bad_input",
+                                result_text=refused_text,
+                                is_error=True,
+                                refused_by=None,
+                                duration_ms=0,
+                                ledger_entry_id=None,
+                                session_id=session_id,
+                                started_at=call_started,
+                            )
+                        continue
 
                     # Harness: was this tool offered this iteration, and may this context use it?
                     # F115: the lifts the call is authorized under go to the dispatch, which asks them again.
@@ -5379,6 +5487,7 @@ class AgentRunner:
                                 goal_commands=goal_commands,
                                 # Passed only when true, so every other call is as before.
                                 **({"owner_send": True} if owner_send else {}),
+                                **({"received": received} if received.changed else {}),
                             )
                             result_text, is_error = dispatched.text, dispatched.is_error
                             call_images = dispatched.images
@@ -6415,6 +6524,7 @@ Rules:
         context: ExecutionContext | None = None,  # harness Phase 1a
         outcome: CallOutcome | None = None,  # harness Phase 2b
         turn_id: UUID | None = None,  # F111: commit's idempotency key
+        received: ReceivedCall | None = None,
     ) -> AsyncGenerator[StreamEvent | DispatchOutcome, None]:
         """Execute a tool, yielding keepalive events during long execution.
 
@@ -6439,6 +6549,7 @@ Rules:
                     outcome=outcome,  # harness Phase 2b
                     turn_id=turn_id,
                     stream=True,  # F111 PR B1: only stream_chat dispatches through here
+                    **({"received": received} if received is not None else {}),
                 ),
                 timeout=timeout,
             )

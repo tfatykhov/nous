@@ -641,8 +641,8 @@ async def test_flag_off_records_nothing_and_changes_nothing(path):
     r._note_tool_call = must_not_run
     emitted = {"q": "deploy date", "reason": "Find the deploy date."}
     assert await _drive(r, path, [[("t1", "lookup", dict(emitted))]]) == "done"
-    # No split: the durable row keeps what the model sent; the dispatcher's own repair still drops the stray reason.
-    assert store.inputs == [("lookup", emitted)]
+    # No split: the dispatcher's own repair drops the stray reason, and the durable row is the call the tool received.
+    assert store.inputs == [("lookup", {"q": "deploy date"})]
     assert calls == [("lookup", {"q": "deploy date"})]
 
 
@@ -654,8 +654,9 @@ async def test_reason_flag_off_with_a_recorder_records_no_reason():
     _text, results, _u, _t = await _run_loop(r)
     (rec,) = spy.records
     assert rec.reason is None
-    assert json.loads(rec.input_text) == {"q": "x", "reason": "Why"}
-    assert results[0].arguments == {"q": "x", "reason": "Why"}
+    # The call the tool received: the dispatcher drops the stray reason.
+    assert json.loads(rec.input_text) == {"q": "x"}
+    assert results[0].arguments == {"q": "x"}
 
 
 @pytest.mark.asyncio
