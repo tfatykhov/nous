@@ -12,6 +12,7 @@ from sqlalchemy import String, and_, cast, exists, func, or_, select, update
 from sqlalchemy import true as sa_true
 from sqlalchemy.orm import aliased, selectinload
 
+from nous import worker_options
 from nous.brain import intentions
 from nous.brain.intentions import IntentionSpec
 from nous.config import Settings
@@ -273,6 +274,8 @@ class DAGStore:
         orchestrator.
         """
         resolved, problems, notes = self.resolve_node_timeouts(request.nodes)
+        node_options, option_problems = worker_options.resolve_nodes(request.nodes, self._settings)
+        problems = problems + option_problems
         if problems:
             raise ValueError("\n".join(problems))
         for note in notes:
@@ -349,7 +352,9 @@ class DAGStore:
 
             # Create nodes
             node_map: dict[str, DAGNode] = {}
-            for spec, (resolved_timeout, resolved_stall) in zip(request.nodes, resolved, strict=True):
+            for spec, (resolved_timeout, resolved_stall), options in zip(
+                request.nodes, resolved, node_options, strict=True
+            ):
                 wave = waves.get(spec.name, 0)
                 # F066.1: fix nodes stay in 'pending' regardless of wave —
                 # they only activate when their parent transitions to 'failed'
@@ -385,6 +390,7 @@ class DAGStore:
                     status=initial_status,
                     instructions=spec.instructions or None,
                     tools=spec.tools,
+                    worker_options=options.stored(),
                     frame_type=spec.frame_type,
                     model=spec.model,
                     timeout_seconds=resolved_timeout,

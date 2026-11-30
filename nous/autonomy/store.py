@@ -10,9 +10,10 @@ lock, and reads the old value until the change has been committed. The write and
 cancelled meanwhile does not stop it (``asyncio.shield``), and once the commit has returned the apply runs whatever
 is raised after it. A change to the value already saved writes nothing.
 
-An entry (``registry.ENTRIES``: a switch or a list) is changed the same way (``set_entry``, ``clear_entry``) and set as
+An entry (``registry.ENTRIES``) is changed the same way (``set_entry``, ``clear_entry``) and set as
 its private attribute on the shared ``Settings``. A change that loosens a protection is refused (``NeedsConfirm``, with
-the sentence to confirm) until it is sent again confirmed. While the store is not loaded each entry is its default.
+the sentence to confirm) until it is sent again confirmed. ``undo`` restores the value a change replaced, as an ordinary
+change. While the store is not loaded each entry is its default.
 
 A stored value is checked again when it is loaded (the registry's range, the host's ceiling and the cross rule): one
 that fails is skipped with a warning naming its key, and the limit stays the host's. Only scope ``background`` with
@@ -31,7 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -42,8 +43,10 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from nous.api.tool_classes import MCP_TOOL_PREFIX
 from nous.autonomy import tool_guard
 from nous.autonomy.registry import (
+    ASKING,
     ENTRIES,
     LIMITS,
+    TEAM,
     Entry,
     by_key,
     ceiling_problem,
@@ -72,6 +75,7 @@ __all__ = [
     "AutonomyStore",
     "Change",
     "NeedsConfirm",
+    "plain",
     "tool_key",
 ]
 
@@ -100,8 +104,17 @@ NOT_LOADED_WRITE = "The saved settings could not be read, so nothing can be chan
 RETRY_FIRST_SECONDS = 5.0
 RETRY_MAX_SECONDS = 300.0
 LOG_MAX = 100
-# What GET /autonomy/log may list: every change, the limits' or the tools' (the entries' with them).
-LOG_KINDS: tuple[str, ...] = ("all", "limits", "tools")
+# What GET /autonomy/log may list: every change, the limits', the tools' (the entries about asking with them) or the
+# team's entries.
+LOG_KINDS: tuple[str, ...] = ("all", "limits", "tools", "team")
+NO_CHANGE_TEXT = "There is no such change."
+CHANGED_SINCE_TEXT = "That setting has changed since, so this change cannot be undone."
+MOVED_TEXT = (
+    "This setting has changed since the page was read. The page shows it as it is now: make your change again if you "
+    "still want it."
+)
+# A change made without naming the change the page was read at.
+ANY = object()
 TOOL_KEY_PREFIX = "tool_guard:"
 # The wait between two reads of the saved settings (its own name, so a test can replace it alone).
 _sleep = asyncio.sleep
@@ -125,18 +138,26 @@ class NeedsConfirm(AutonomyRefused):
 @dataclass(frozen=True)
 class Change:
     """One record of a change: the key, the value before and after (None: the host's value or the default), who made
-    it and when."""
+    it and when, and its number (``id``), which ``undo`` takes."""
 
     key: str
     old: Any
     new: Any
     actor: str
     at: datetime | None
+    id: int = 0
 
 
 def tool_key(tool: str, scope: str = BACKGROUND) -> str:
     """The record key of a tool's setting: ``tool_guard:<scope>:<tool>``."""
     return f"tool_guard:{scope}:{tool}"
+
+
+def plain(value: Any) -> Any:
+    """An entry's value as JSON writes it."""
+    if isinstance(value, Mapping):
+        return {key: plain(item) for key, item in value.items()}
+    return [plain(item) for item in value] if isinstance(value, (list, tuple)) else value
 
 
 class AutonomyStore:
@@ -166,6 +187,8 @@ class AutonomyStore:
         self.owner: dict[str, int] = {}
         # The owner's entries now applied, by key.
         self.entries: dict[str, Any] = {}
+        # The parts of an owner's entry that may not stand now, by key: each part's name and why not.
+        self.skipped: dict[str, dict[str, str]] = {}
         self.locked: frozenset[str] = (
             parse_locked_tools(settings.autonomy_locked_tools) if settings.tool_guard_enabled else frozenset()
         )
@@ -188,16 +211,42 @@ class AutonomyStore:
         """An entry's value now, as the readers resolve it."""
         return getattr(self._settings, key)
 
+    def shown_value(self, key: str) -> Any:
+        """An entry's value as the owner saved it, its skipped parts included; the value in use when none is saved."""
+        return self.entries.get(key, self.entry_value(key))
+
+    def _without_skipped(self, entry: Entry, value: Any) -> Any:
+        """``value`` without the skipped parts it keeps as they were saved: they are in use nowhere, and the owner can
+        change another part without changing them."""
+        skipped, saved = self.skipped.get(entry.key), self.entries.get(entry.key)
+        if not skipped or not isinstance(value, Mapping) or not isinstance(saved, Mapping):
+            return value
+        rest = {key: item for key, item in value.items() if key not in skipped or item != saved.get(key)}
+        return rest or value
+
     def _apply_entry(self, entry: Entry, value: Any, *, stored: bool) -> None:
         """Set ``entry`` to its stored value when there is one and it passes the check, else to its default. A list is
-        set as a tuple, so no reader can change it."""
+        set as a tuple and an object as a copy, so no reader can change it."""
+        self.skipped.pop(entry.key, None)
         fits = stored and entry.check(value) is None
+        applied = value if fits else entry.default
+        if stored and not fits and entry.salvage is not None:
+            # Saved before a part of it was judged differently: the rest of the owner's value stays in use, and the
+            # default, which can hold more, never takes the place of an object.
+            kept, bad = entry.salvage(value)
+            if kept or bad:
+                fits, applied = True, kept
+            if bad:
+                self.skipped[entry.key] = bad
         if fits:
             self.entries[entry.key] = value
         else:
             self.entries.pop(entry.key, None)
-        applied = value if fits else entry.default
-        setattr(self._settings, f"_{entry.key}", tuple(applied) if entry.kind == "list" else applied)
+        if isinstance(applied, Mapping):
+            applied = {key: tuple(item) if isinstance(item, (list, tuple)) else item for key, item in applied.items()}
+        elif isinstance(applied, list):
+            applied = tuple(applied)
+        setattr(self._settings, f"_{entry.key}", applied)
 
     def effective(self) -> dict[str, Any]:
         """Each limit's value now, as the readers resolve it."""
@@ -372,7 +421,22 @@ class AutonomyStore:
             raise AutonomyRefused(404, f"There is no limit named {key[:40]!r}.")
         return limit
 
-    async def set_limit(self, key: str, value: Any, actor: str) -> bool:
+    async def _require_newest(self, session: Any, key: str, expected: Any) -> None:
+        """Refuse (409) a change made for a setting whose newest change is not ``expected`` any more (None: no change
+        yet). Asked inside the change's own transaction, under the lock."""
+        if expected is ANY:
+            return
+        newest = (
+            await session.execute(
+                select(func.max(AutonomySettingLog.id)).where(
+                    AutonomySettingLog.agent_id == self._agent_id, AutonomySettingLog.key == key
+                )
+            )
+        ).scalar_one_or_none()
+        if newest != expected:
+            raise AutonomyRefused(409, MOVED_TEXT)
+
+    async def set_limit(self, key: str, value: Any, actor: str, *, expected: Any = ANY) -> bool:
         """The owner's value of ``key``: refused (400) outside the range, (409) above the host's ceiling or when the
         cross rule fails, (503) while the saved settings could not be read; else written with its record in one
         transaction, then applied. False, and nothing written, when it is the value already saved."""
@@ -384,9 +448,9 @@ class AutonomyStore:
         problem = ceiling_problem(limit, value, self.ceilings.get(key))
         if problem is not None:
             raise AutonomyRefused(409, problem)
-        return await asyncio.shield(self._set_limit(key, value, actor))
+        return await asyncio.shield(self._set_limit(key, value, actor, expected))
 
-    async def _set_limit(self, key: str, value: Any, actor: str) -> bool:
+    async def _set_limit(self, key: str, value: Any, actor: str, expected: Any) -> bool:
         async with self._lock:
             self._require_loaded()
             problem = cross_problem({**self.effective(), key: value}, changed=[key])
@@ -396,6 +460,7 @@ class AutonomyStore:
             try:
                 async with self._db.session() as session:
                     old = await self._locked_row(session, key)
+                    await self._require_newest(session, key, expected)
                     if old is not None and old == value and self.owner.get(key) == value:
                         await session.rollback()
                         return False
@@ -420,15 +485,15 @@ class AutonomyStore:
                     self.owner[key] = value
             return True
 
-    async def clear_limit(self, key: str, actor: str) -> bool:
+    async def clear_limit(self, key: str, actor: str, *, expected: Any = ANY) -> bool:
         """Back to the host's value: the row deleted with its record in one transaction, then the baseline applied.
         False (and no record) when the owner had set nothing; 409 when the host's value would break the cross rule;
         503 while the saved settings could not be read."""
         self._limit(key)
         self._require_loaded()
-        return await asyncio.shield(self._clear_limit(key, actor))
+        return await asyncio.shield(self._clear_limit(key, actor, expected))
 
-    async def _clear_limit(self, key: str, actor: str) -> bool:
+    async def _clear_limit(self, key: str, actor: str, expected: Any) -> bool:
         async with self._lock:
             self._require_loaded()
             problem = cross_problem({**self.effective(), key: self.baseline[key]}, changed=[key])
@@ -438,6 +503,7 @@ class AutonomyStore:
             try:
                 async with self._db.session() as session:
                     old = await self._locked_row(session, key)
+                    await self._require_newest(session, key, expected)
                     if old is None:
                         await session.rollback()
                         return False
@@ -468,23 +534,28 @@ class AutonomyStore:
             raise AutonomyRefused(404, f"There is no setting named {key[:40]!r}.")
         return entry
 
-    async def set_entry(self, key: str, value: Any, actor: str, *, confirm: bool = False) -> bool:
+    async def set_entry(self, key: str, value: Any, actor: str, *, confirm: bool = False, expected: Any = ANY) -> bool:
         """The owner's value of the entry ``key``: refused (400) when its check fails, (409, ``NeedsConfirm``) when the
         change loosens a protection and is not confirmed, (503) while the saved settings could not be read; else
         written with its record in one transaction, then applied. False, and nothing written, when it is the value
-        already saved."""
+        already saved. ``expected`` is the number of the change the page was read at (None: no change yet): 409 when
+        the setting has moved since."""
         entry = self._entry(key)
         self._require_loaded()
-        problem = entry.check(value)
+        problem = entry.check(self._without_skipped(entry, value))
         if problem is not None:
             raise AutonomyRefused(400, problem)
-        return await asyncio.shield(self._set_entry(entry, value, actor, confirm))
+        return await asyncio.shield(self._set_entry(entry, value, actor, confirm, expected))
 
-    async def _set_entry(self, entry: Entry, value: Any, actor: str, confirm: bool) -> bool:
+    async def _set_entry(self, entry: Entry, value: Any, actor: str, confirm: bool, expected: Any) -> bool:
         key = entry.key
         async with self._lock:
             self._require_loaded()
             # Judged under the lock, against the value now applied.
+            if entry.choices is not None:
+                known = entry.choices(self._settings)
+                if not all(item in known for item in value):
+                    raise AutonomyRefused(400, "Each entry must be one of the choices offered.")
             sentence = entry.loosens(self.entry_value(key), value)
             if sentence is not None and not confirm:
                 raise NeedsConfirm(sentence)
@@ -492,9 +563,14 @@ class AutonomyStore:
             try:
                 async with self._db.session() as session:
                     old = await self._locked_row(session, key)
+                    await self._require_newest(session, key, expected)
                     if old is not None and old == value and self.entries.get(key) == value:
                         await session.rollback()
                         return False
+                    if entry.stored is not None:
+                        problem = await entry.stored(session, self._agent_id, self.entry_value(key), value)
+                        if problem is not None:
+                            raise AutonomyRefused(409, problem)
                     await session.execute(
                         pg_insert(AutonomySetting)
                         .values(agent_id=self._agent_id, key=key, value=value, updated_by=actor)
@@ -515,15 +591,14 @@ class AutonomyStore:
                     self._apply_entry(entry, value, stored=True)
             return True
 
-    async def clear_entry(self, key: str, actor: str) -> bool:
-        """Back to the default, which protects the most: the row deleted with its record in one transaction, then the
-        default applied. False (and no record) when the owner had set nothing; 503 while the saved settings could not
-        be read."""
+    async def clear_entry(self, key: str, actor: str, *, expected: Any = ANY) -> bool:
+        """Back to the default: the row deleted with its record in one transaction, then the default applied. False (and
+        no record) when the owner had set nothing; 503 while the saved settings could not be read."""
         entry = self._entry(key)
         self._require_loaded()
-        return await asyncio.shield(self._clear_entry(entry, actor))
+        return await asyncio.shield(self._clear_entry(entry, actor, expected))
 
-    async def _clear_entry(self, entry: Entry, actor: str) -> bool:
+    async def _clear_entry(self, entry: Entry, actor: str, expected: Any) -> bool:
         key = entry.key
         async with self._lock:
             self._require_loaded()
@@ -531,6 +606,7 @@ class AutonomyStore:
             try:
                 async with self._db.session() as session:
                     old = await self._locked_row(session, key)
+                    await self._require_newest(session, key, expected)
                     if old is None:
                         await session.rollback()
                         return False
@@ -649,7 +725,14 @@ class AutonomyStore:
             raise AutonomyRefused(400, GUARD_NOT_AVAILABLE)
 
     async def set_tool(
-        self, tool: str, setting: str, actor: str, *, scope: str = BACKGROUND, destructive_guard: Any = None
+        self,
+        tool: str,
+        setting: str,
+        actor: str,
+        *,
+        scope: str = BACKGROUND,
+        destructive_guard: Any = None,
+        expected: Any = ANY,
     ) -> bool:
         """The owner's setting of ``tool`` for background work: ``allowed`` or ``denied``, written with its record in
         one transaction, then the guard's snapshot replaced. 400 with a fixed sentence for another scope, a destructive
@@ -660,15 +743,16 @@ class AutonomyStore:
             raise AutonomyRefused(400, ASK_NOT_AVAILABLE if setting == "ask" else SETTING_NOT_AVAILABLE)
         self._tool_refusal(tool)
         self._require_loaded()
-        return await asyncio.shield(self._set_tool(tool, setting, actor))
+        return await asyncio.shield(self._set_tool(tool, setting, actor, expected))
 
-    async def _set_tool(self, tool: str, setting: str, actor: str) -> bool:
+    async def _set_tool(self, tool: str, setting: str, actor: str, expected: Any) -> bool:
         async with self._lock:
             self._require_loaded()
             committed = False
             try:
                 async with self._db.session() as session:
                     old = await self._locked_tool(session, tool)
+                    await self._require_newest(session, tool_key(tool), expected)
                     if old == setting and self.tools.get(tool) == setting:
                         await session.rollback()
                         return False
@@ -694,7 +778,13 @@ class AutonomyStore:
             return True
 
     async def clear_tool(
-        self, tool: str, actor: str, *, scope: str = BACKGROUND, destructive_guard: Any = None
+        self,
+        tool: str,
+        actor: str,
+        *,
+        scope: str = BACKGROUND,
+        destructive_guard: Any = None,
+        expected: Any = ANY,
     ) -> bool:
         """Back to the default (allowed): the row deleted with its record, then the snapshot replaced. False (and no
         record) when the owner had set nothing. 400 with a fixed sentence for another scope or a destructive guard
@@ -702,15 +792,16 @@ class AutonomyStore:
         self._scope_refusal(scope, destructive_guard)
         self._tool_refusal(tool)
         self._require_loaded()
-        return await asyncio.shield(self._clear_tool(tool, actor))
+        return await asyncio.shield(self._clear_tool(tool, actor, expected))
 
-    async def _clear_tool(self, tool: str, actor: str) -> bool:
+    async def _clear_tool(self, tool: str, actor: str, expected: Any) -> bool:
         async with self._lock:
             self._require_loaded()
             committed = False
             try:
                 async with self._db.session() as session:
                     old = await self._locked_tool(session, tool)
+                    await self._require_newest(session, tool_key(tool), expected)
                     if old is None:
                         await session.rollback()
                         return False
@@ -747,13 +838,50 @@ class AutonomyStore:
             )
         ).scalar_one_or_none()
 
+    # ---- undo --------------------------------------------------------------------------------------------------
+
+    async def undo(self, change_id: int, actor: str, *, confirm: bool = False) -> bool:
+        """Restore the value the change ``change_id`` replaced: an ordinary change, checked, confirmed and recorded as
+        one. Only the newest change of a setting can be undone (409, asked again inside the write); 404 for a change
+        that is not there."""
+        self._require_loaded()
+        async with self._db.session() as session:
+            row = (
+                await session.execute(
+                    select(AutonomySettingLog).where(
+                        AutonomySettingLog.agent_id == self._agent_id, AutonomySettingLog.id == change_id
+                    )
+                )
+            ).scalar_one_or_none()
+        if row is None:
+            raise AutonomyRefused(404, NO_CHANGE_TEXT)
+        newest = (await self.last_changes([row.key])).get(row.key)
+        if newest is None or newest.id != row.id:
+            raise AutonomyRefused(409, CHANGED_SINCE_TEXT)
+        key, old, at = row.key, row.old_value, row.id
+        prefix = tool_key("")
+        if key.startswith(prefix):
+            tool = key[len(prefix) :]
+            if old is None:
+                return await self.clear_tool(tool, actor, expected=at)
+            return await self.set_tool(tool, old, actor, expected=at)
+        if entry_by_key(key) is not None:
+            if old is None:
+                return await self.clear_entry(key, actor, expected=at)
+            return await self.set_entry(key, old, actor, confirm=confirm, expected=at)
+        if old is None:
+            return await self.clear_limit(key, actor, expected=at)
+        return await self.set_limit(key, old, actor, expected=at)
+
     # ---- the record --------------------------------------------------------------------------------------------
 
     async def changes(self, limit: int = LOG_SHOWN, kind: str = "all") -> list[Change]:
         """The newest ``limit`` changes of this agent (at most ``LOG_MAX``), newest first: every change, the limits'
-        (``kind="limits"``) or the tools' and the entries' (``kind="tools"``)."""
+        (``kind="limits"``), the tools' and the entries' about asking (``kind="tools"``) or the team's entries'
+        (``kind="team"``)."""
         where = [AutonomySettingLog.agent_id == self._agent_id]
         entry_keys = [entry.key for entry in ENTRIES]
+        asking_keys = [entry.key for entry in ENTRIES if entry.card == ASKING]
         if kind == "limits":
             where += [
                 AutonomySettingLog.key.not_like(f"{TOOL_KEY_PREFIX}%"),
@@ -761,8 +889,10 @@ class AutonomyStore:
             ]
         elif kind == "tools":
             where.append(
-                or_(AutonomySettingLog.key.like(f"{TOOL_KEY_PREFIX}%"), AutonomySettingLog.key.in_(entry_keys))
+                or_(AutonomySettingLog.key.like(f"{TOOL_KEY_PREFIX}%"), AutonomySettingLog.key.in_(asking_keys))
             )
+        elif kind == "team":
+            where.append(AutonomySettingLog.key.in_([entry.key for entry in ENTRIES if entry.card == TEAM]))
         async with self._db.session() as session:
             rows = (
                 await session.execute(
@@ -772,7 +902,7 @@ class AutonomyStore:
                     .limit(max(1, min(limit, LOG_MAX)))
                 )
             ).scalars()
-            return [Change(row.key, row.old_value, row.new_value, row.actor, row.created_at) for row in rows]
+            return [Change(row.key, row.old_value, row.new_value, row.actor, row.created_at, row.id) for row in rows]
 
     async def last_changes(self, keys: Iterable[str]) -> dict[str, Change]:
         """The newest change of each of ``keys`` that has one."""
@@ -788,4 +918,7 @@ class AutonomyStore:
             rows = (
                 await session.execute(select(AutonomySettingLog).where(AutonomySettingLog.id.in_(newest)))
             ).scalars()
-            return {row.key: Change(row.key, row.old_value, row.new_value, row.actor, row.created_at) for row in rows}
+            return {
+                row.key: Change(row.key, row.old_value, row.new_value, row.actor, row.created_at, row.id)
+                for row in rows
+            }

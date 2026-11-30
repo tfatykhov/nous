@@ -1,0 +1,230 @@
+// F123: the Team tab of Limits and tools: a role, a model and a tool list for each task. Types, requests and words; the
+// answers are those of nous/api/autonomy_routes.py and nous/autonomy/team.py. Every sentence the owner reads is here or
+// comes from the server, shown as a text node only.
+
+import { apiRequest } from './api';
+import { fmtUtc } from './harness';
+import { timed } from './goals';
+import { ACTOR_WORDS, SWITCH_WORDS, listWords, type Change, type EntryChanged, type EntryRow } from './autonomy_settings';
+
+// ── Answers ─────────────────────────────────────────────────────────────────
+
+/** A model the owner can pick. `configured`: one of the server's two. */
+export interface ModelRow {
+  id: string;
+  note: string;
+  configured: boolean;
+}
+/** A tool a set can name, with what one list may not mix. */
+export interface ToolChoice {
+  name: string;
+  label: string;
+  reads_private: boolean;
+  sends_out: boolean;
+}
+/** A skill that can be a role. `approved_version` null: not a role. `problem`: why an approved one cannot be used now. */
+export interface RoleRow {
+  id: string;
+  name: string;
+  description: string;
+  version: number;
+  approved_version: number | null;
+  problem: string | null;
+}
+/** The text of a skill now, and of the version the owner approved. */
+export interface RoleText {
+  enabled: boolean;
+  id: string;
+  name: string;
+  version: number;
+  text: string | null;
+  approved_version: number | null;
+  approved_text: string | null;
+}
+/** A setting of the team: an entry whose value may be an object. */
+export type TeamRow = Omit<EntryRow, 'value' | 'default'> & { value: TeamValue; default: TeamValue };
+export interface TeamAnswer {
+  enabled: boolean;
+  loaded?: boolean;
+  message?: string;
+  hardening?: boolean;
+  entries?: TeamRow[];
+  models?: ModelRow[];
+  tools?: ToolChoice[];
+  roles?: RoleRow[];
+  /** The saved sets that may not stand now, by name with why not: a task that names one is refused. */
+  skipped_sets?: Record<string, string>;
+}
+export interface Undone { enabled: true; changed: boolean }
+
+export type ToolSets = Record<string, string[]>;
+export type Roles = Record<string, number>;
+/** What a team entry is saved as. */
+export type TeamValue = string | string[] | ToolSets | Roles;
+
+export const MODE = 'worker_options_mode';
+export const MODELS = 'worker_models';
+export const SETS = 'worker_tool_sets';
+export const ROLES = 'worker_personas';
+
+// ── Requests ────────────────────────────────────────────────────────────────
+
+export const readTeam = (signal?: AbortSignal) =>
+  timed((sig) => apiRequest<TeamAnswer>('/autonomy/team', 'GET', undefined, sig), signal);
+export const readRole = (id: string, signal?: AbortSignal) =>
+  timed((sig) => apiRequest<RoleText>(`/autonomy/team/roles/${encodeURIComponent(id)}`, 'GET', undefined, sig), signal);
+/** A team entry's new value. `confirm` only after the owner read what it does. `expected`: the setting's newest change
+ *  as the page shows it (null: none yet); the server refuses the save when there is a newer one. */
+export const saveTeam = (key: string, value: TeamValue, confirm: boolean, expected: number | null) =>
+  timed((signal) => apiRequest<EntryChanged>(`/autonomy/entries/${encodeURIComponent(key)}`, 'PUT', { value, confirm, expected }, signal));
+/** Back to the default. */
+export const resetTeam = (key: string) =>
+  timed((signal) => apiRequest<EntryChanged>(`/autonomy/entries/${encodeURIComponent(key)}`, 'DELETE', undefined, signal));
+/** Restore what a change replaced. */
+export const undoChange = (id: number, confirm: boolean) =>
+  timed((signal) => apiRequest<Undone>(`/autonomy/log/${encodeURIComponent(String(id))}/undo`, 'POST', { confirm }, signal));
+
+// ── Words ───────────────────────────────────────────────────────────────────
+
+export const TEAM_SUBTITLE =
+  'What a task may be given when Nous starts it: a role, a model, and the only tools it gets. A change applies to tasks made after it.';
+export const TEAM_TITLE = 'Tasks';
+export const MODELS_TITLE = 'Models for tasks';
+export const SETS_TITLE = 'Tool sets';
+export const ROLES_TITLE = 'Roles';
+export const HARDENING_OFF_TEXT =
+  'This server does not check the reports of tasks (NOUS_SUBTASK_HARDENING_ENABLED is off), so a role and a tool list cannot be given until it does.';
+export const DEFAULT_MODELS_TEXT = "The server's two models. Adding or removing one starts your own list.";
+export const SERVER_MODEL_TEXT = 'Set on the server';
+export const ADD_MODEL_LABEL = 'Add a model';
+export const PICK_TEXT = 'Pick one';
+export const DEFAULT_MODELS_LABEL = "Use the server's two";
+export const DEFAULT_SETS_LABEL = 'Use the starting sets';
+export const NEW_SET_LABEL = 'New set';
+export const SET_NAME_LABEL = 'Name of the set';
+export const SET_NAME_HINT = 'Lowercase letters, digits, - and _. A task names it as set:name.';
+export const NO_ROLES_TEXT = 'No skill can be a role yet. A skill becomes one to choose here once Nous has learned it.';
+export const SEARCH_AT = 8;
+export const SAVED_TEXT = 'Saved.';
+export const UNDO_LABEL = 'Undo';
+export const UNDONE_TEXT = 'Undone.';
+export const NO_TEXT = 'This version has no text.';
+
+/** The three groups a set's tools are picked from: the first two do not go together. */
+export const TOOL_SIDES = [
+  { key: 'private', words: 'Reads private things', has: (t: ToolChoice) => t.reads_private },
+  { key: 'out', words: 'Sends things out', has: (t: ToolChoice) => t.sends_out },
+  { key: 'neither', words: 'Neither', has: (t: ToolChoice) => !t.reads_private && !t.sends_out },
+] as const;
+
+export const modeText = (word: string) =>
+  word === 'on' ? 'On. New tasks may be given a role, a model and a tool list.' : 'Off. Tasks run as before.';
+
+/** A tool's label, or its name for one the server did not list. */
+export const toolWords = (name: string, tools: ToolChoice[]) => tools.find((t) => t.name === name)?.label ?? name;
+
+/** Why these tools cannot be one set, in plain words; null when they can. */
+export function clashText(names: string[], tools: ToolChoice[]): string | null {
+  const chosen = tools.filter((t) => names.includes(t.name));
+  const reads = chosen.filter((t) => t.reads_private).map((t) => t.label);
+  const sends = chosen.filter((t) => t.sends_out).map((t) => t.label);
+  if (!reads.length || !sends.length) return null;
+  return `This set would both read private things (${listWords(reads)}) and send things out (${listWords(sends)}). Keep one side.`;
+}
+
+/** Whether a name can be a new set's. */
+export function setNameProblem(name: string, sets: ToolSets): string | null {
+  if (!/^[a-z][a-z0-9_-]{0,30}$/.test(name)) return 'Use lowercase letters, digits, - or _, starting with a letter.';
+  return Object.hasOwn(sets, name) ? 'There is already a set of that name.' : null;
+}
+
+/** The models in use: the owner's list, or the server's two. */
+export function modelsInUse(row: TeamRow | undefined, models: ModelRow[]): string[] {
+  const saved = Array.isArray(row?.value) ? row.value : [];
+  return saved.length ? saved : models.filter((m) => m.configured).map((m) => m.id);
+}
+
+export type RoleState = 'role' | 'changed' | 'broken' | 'none';
+export function roleState(role: RoleRow): RoleState {
+  if (role.approved_version === null) return 'none';
+  if (role.problem !== null) return 'broken';
+  return versionState(role);
+}
+/** The state of the version that is there now: of a row of the list, or of a text as it was read. */
+export function versionState(of: { version: number; approved_version: number | null }): 'role' | 'changed' | 'none' {
+  if (of.approved_version === null) return 'none';
+  return of.approved_version === of.version ? 'role' : 'changed';
+}
+export function roleText(role: RoleRow): string {
+  switch (roleState(role)) {
+    case 'none': return 'Not a role';
+    case 'broken': return `Cannot be used: this skill ${role.problem}.`;
+    case 'changed': return `A role at version ${role.approved_version}. Version ${role.version} is not approved.`;
+    default: return `A role at version ${role.approved_version}`;
+  }
+}
+
+/** The roles first, then the other skills, each by name. */
+export const rolesSorted = (roles: RoleRow[]) =>
+  [...roles].sort((a, b) => Number(a.approved_version === null) - Number(b.approved_version === null) || a.name.localeCompare(b.name));
+
+export type DiffLine = { kind: 'same' | 'added' | 'removed'; text: string };
+
+/** The lines of two texts side by side: the longest run of common lines kept, the rest removed or added. */
+export function diffLines(before: string, after: string): DiffLine[] {
+  const a = before.split('\n');
+  const b = after.split('\n');
+  const len: number[][] = Array.from({ length: a.length + 1 }, () => new Array<number>(b.length + 1).fill(0));
+  for (let i = a.length - 1; i >= 0; i--) {
+    for (let j = b.length - 1; j >= 0; j--) {
+      len[i][j] = a[i] === b[j] ? len[i + 1][j + 1] + 1 : Math.max(len[i + 1][j], len[i][j + 1]);
+    }
+  }
+  const out: DiffLine[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < a.length || j < b.length) {
+    if (i < a.length && j < b.length && a[i] === b[j]) { out.push({ kind: 'same', text: a[i] }); i++; j++; }
+    else if (j >= b.length || (i < a.length && len[i + 1][j] >= len[i][j + 1])) { out.push({ kind: 'removed', text: a[i] }); i++; }
+    else { out.push({ kind: 'added', text: b[j] }); j++; }
+  }
+  return out;
+}
+
+const DEFAULT_WORDS: Record<string, string> = {
+  [MODE]: 'Off', [MODELS]: "the server's two", [SETS]: 'the starting sets', [ROLES]: 'none',
+};
+const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+function valueWords(key: string, value: unknown): string {
+  if (value === null || value === undefined) return DEFAULT_WORDS[key] ?? 'the default';
+  if (key === MODE) return SWITCH_WORDS[String(value)] ?? String(value);
+  if (key === MODELS) return Array.isArray(value) && value.length ? listWords(value.map(String)) : DEFAULT_WORDS[MODELS];
+  const size = typeof value === 'object' ? Object.keys(value as object).length : 0;
+  if (key === SETS) return count(size, 'set', 'sets');
+  if (key === ROLES) return size ? count(size, 'role', 'roles') : 'none';
+  return String(value);
+}
+
+/** What a change of the sets or the roles did, by name; null for any other change. */
+function objectChange(change: Change, roles: RoleRow[]): string | null {
+  if (change.key !== SETS && change.key !== ROLES) return null;
+  const was = (change.old ?? {}) as Record<string, unknown>;
+  const is = (change.new ?? {}) as Record<string, unknown>;
+  if (change.old === null && change.key === SETS) return null;
+  if (change.new === null) return null;
+  const named = (key: string) => (change.key === SETS ? key : (roles.find((r) => r.id === key)?.name ?? 'a skill'));
+  const parts = [
+    ...Object.keys(is).filter((key) => !Object.hasOwn(was, key)).map((key) => `${named(key)} added`),
+    ...Object.keys(was).filter((key) => !Object.hasOwn(is, key)).map((key) => `${named(key)} removed`),
+    ...Object.keys(is).filter((key) => Object.hasOwn(was, key) && JSON.stringify(was[key]) !== JSON.stringify(is[key])).map((key) => `${named(key)} changed`),
+  ];
+  return parts.length ? listWords(parts) : null;
+}
+
+/** A change of the team's settings as the list says it. */
+export function teamChangeLine(change: Change, roles: RoleRow[]): string {
+  const who = `${ACTOR_WORDS[change.actor] ?? change.actor}, ${fmtUtc(change.at)}`;
+  const what = objectChange(change, roles) ?? `${valueWords(change.key, change.old)} to ${valueWords(change.key, change.new)}`;
+  return `${change.label ?? change.key}: ${what}, ${who}`;
+}

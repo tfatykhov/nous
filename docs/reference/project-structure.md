@@ -17,6 +17,7 @@ nous/
 │   ├── telegram_bot.py         # Telegram interface (streaming + usage); F099 2d: owner actions (buttons, /approve, /reject, /answer, reply-to); sends the owner's secret on owner actions and chat
 │   ├── ping.py                 # python -m nous.ping SESSION_ID MESSAGE: one message to /chat with the owner's secret, run in the bot's container
 │   ├── owner_actions.py        # F099 Phase 2d: callback-data codec and refusal vocabulary shared by the publisher, the REST routes and the Telegram bot (stdlib only)
+│   ├── worker_options.py       # F123: a background worker's persona, model and tool list: the switch, the rule of a list, the stamp on a subtask row, a node's options, the persona resolver, the prompt block and the text the spawn tools' offered copies carry (stdlib imports only at module level)
 │   ├── events.py               # Event bus (async pub/sub)
 │   ├── utils.py                # Shared utilities
 │   ├── tool_markup.py          # Strips tool-call markup a model leaked into a stored value (</content><parameter ...>), used by the memory write paths and scripts/ops/clean_tool_markup.py
@@ -209,6 +210,8 @@ nous/
 │   │   └── seed.py             # `python -m nous.goals.seed create|list|show|approve|pause|resume|run-now|stop|cancel|confirm|note|raise-budget|extend`: the owner's host command; changes refused with the flag off
 │   ├── autonomy/               # F115 autonomy settings (NOUS_AUTONOMY_SETTINGS_ENABLED, NOUS_TOOL_GUARD_ENABLED, dark): the owner's limits of background work and the tools background work may use
 │   │   ├── registry.py         # The thirteen limits the owner may change (each a Settings field, its words, hard range and when a change applies), the cross rule, NOUS_AUTONOMY_CEILINGS; and the entries (a switch or a list: owner-only sends, checked requests), each with its check and what loosens it
+│   │   ├── tool_labels.py      # F123: a plain label for each tool, as the dashboard names it
+│   │   ├── team.py             # F123: what the Team tab lists besides its settings (models, tools, skills with their approved version) and the check of a role against its stored version
 │   │   ├── store.py            # AutonomyStore: nous_system.autonomy_settings, autonomy_settings_log and tool_guard (migration 116); the host's values kept, the owner's applied in place on the shared Settings at start and on each change (written with its record in one transaction first)
 │   │   ├── tool_guard.py       # ToolGuard: the process-wide snapshot of the tools switched off for background work (the owner's and NOUS_AUTONOMY_LOCKED_TOOLS); which turns it holds; read by the runner's _offered_tools and _authorize_tool_call
 │   │   └── offered.py          # The kinds of background work the screen names, and why the code does not offer a tool to one (held equal to _offered_tools by a test)

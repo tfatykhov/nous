@@ -46,6 +46,7 @@ export const NOT_LOADED_MESSAGE =
 
 export function change(over: Partial<Change> = {}): Change {
   return {
+    id: 7,
     key: 'subtask_tool_call_limit',
     label: 'Tool calls per background task',
     tool: null,

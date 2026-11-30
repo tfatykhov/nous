@@ -1,0 +1,588 @@
+<script lang="ts">
+  import { tick } from 'svelte';
+  import { Button } from '../../lib/ui/button';
+  import { makePollStore } from '../../lib/stores/registry';
+  import { usePoll } from '../../lib/poll';
+  import {
+    ALREADY_SETTING_TEXT, CANCEL_LABEL, FORBIDDEN_TEXT, LOG_TITLE, NO_CHANGES_TEXT, OFF_TEXT, OFF_TITLE, READING_TEXT,
+    REFRESH_LABEL, REMOVE_LABEL, RETRY_LABEL, SWITCH_WORDS, UNSUPPORTED_TEXT,
+    changedText, confirmSentence, problemText, readGate, readLog, readStateText,
+    type EntryRow, type LogAnswer,
+  } from '../../lib/autonomy_settings';
+  import {
+    ADD_MODEL_LABEL, DEFAULT_MODELS_LABEL, DEFAULT_MODELS_TEXT, DEFAULT_SETS_LABEL, HARDENING_OFF_TEXT, MODE, MODELS,
+    MODELS_TITLE, NEW_SET_LABEL, NO_ROLES_TEXT, NO_TEXT, PICK_TEXT, ROLES, ROLES_TITLE, SAVED_TEXT, SEARCH_AT,
+    SERVER_MODEL_TEXT, SETS, SETS_TITLE, SET_NAME_HINT, SET_NAME_LABEL, TEAM_SUBTITLE, TEAM_TITLE, TOOL_SIDES,
+    UNDONE_TEXT, UNDO_LABEL,
+    clashText, diffLines, modeText, modelsInUse, readRole, readTeam, resetTeam, roleState, roleText, rolesSorted,
+    saveTeam, setNameProblem, teamChangeLine, toolWords, undoChange, versionState,
+    type RoleRow, type RoleText, type Roles, type TeamAnswer, type TeamRow, type TeamValue, type ToolSets,
+  } from '../../lib/team_settings';
+
+  // F123: what a task may be given (GET /autonomy/team): the switch, the models, the tool sets and the roles, each with
+  // who set it last and an undo of that change, and the last changes of them. A change that loosens a protection is
+  // refused with a sentence; the sentence stands under its row with the button that confirms it. A set is edited in
+  // place and saved whole; its tools are picked from three groups, so a set that would mix two of them says so before it
+  // is saved. A role's text, or what changed in it, is shown where it is approved. Every label, name and text the server
+  // sends is a text node.
+
+  type Page = { team: TeamAnswer; log: LogAnswer | null };
+  const store = usePoll(
+    makePollStore<Page>(async (signal) => {
+      const team = await readTeam(signal);
+      const log = team.enabled && team.loaded !== false ? await readLog('team', signal) : null;
+      return { team, log };
+    }, 0),
+  );
+
+  type Note = { text: string; ok: boolean };
+  /** A change the server asked to confirm, where it is asked, and the button that sends it again. */
+  type Asked = { where: string; sentence: string; label: string; send: () => Promise<unknown>; done: string };
+
+  let busy = $state<string | null>(null);
+  let asked = $state<Asked | null>(null);
+  let notes = $state<Record<string, Note>>({});
+  let picked = $state('');
+  let search = $state('');
+  /** The set in edit: its name (null: a new one), and what it would hold. */
+  let editing = $state<{ name: string | null; tools: string[] } | null>(null);
+  let newName = $state('');
+  /** The role whose text is open, and its text once read. */
+  let open = $state<string | null>(null);
+  let texts = $state<Record<string, RoleText>>({});
+
+  let gate = $derived(readGate($store.error));
+  let answer = $derived($store.data?.team ?? null);
+  let entries = $derived(answer?.entries ?? []);
+  let mode = $derived(entries.find((e) => e.key === MODE));
+  let modelsRow = $derived(entries.find((e) => e.key === MODELS));
+  let setsRow = $derived(entries.find((e) => e.key === SETS));
+  let rolesRow = $derived(entries.find((e) => e.key === ROLES));
+  let models = $derived(answer?.models ?? []);
+  let tools = $derived(answer?.tools ?? []);
+  let inUse = $derived(modelsInUse(modelsRow, models));
+  let offered = $derived(models.filter((m) => !inUse.includes(m.id)));
+  let sets = $derived((setsRow?.value ?? {}) as ToolSets);
+  let approved = $derived((rolesRow?.value ?? {}) as Roles);
+  let skills = $derived(rolesSorted(answer?.roles ?? []));
+  let skipped = $derived(answer?.skipped_sets ?? {});
+  let shown = $derived(skills.filter((s) => !search.trim() || `${s.name} ${s.description}`.toLowerCase().includes(search.trim().toLowerCase())));
+  let changes = $derived($store.data?.log?.changes ?? []);
+  let readLine = $derived(readStateText($store, 'settings'));
+  let clash = $derived(editing ? clashText(editing.tools, tools) : null);
+  let nameProblem = $derived(editing?.name === null && newName ? setNameProblem(newName, sets) : null);
+
+  function note(key: string, value: Note | null) {
+    const next = { ...notes };
+    if (value) next[key] = value;
+    else delete next[key];
+    notes = next;
+  }
+
+  async function focus(id: string) {
+    await tick();
+    document.getElementById(id)?.focus();
+  }
+
+  /** Send a change; a refusal that asks to confirm opens the question at `where` with `label` as its button. */
+  async function change(
+    where: string, send: (confirm: boolean) => Promise<{ changed: boolean }>, done: string, label: string, confirm = false,
+  ): Promise<boolean> {
+    if (busy) return false;
+    busy = where;
+    note(where, null);
+    let outcome: Note | null = null;
+    let ok = false;
+    try {
+      const changed = await send(confirm);
+      outcome = { text: changed.changed ? done : ALREADY_SETTING_TEXT, ok: true };
+      asked = null;
+      ok = true;
+    } catch (err) {
+      const sentence = confirmSentence(err);
+      if (sentence !== null) asked = { where, sentence, label, done, send: () => change(where, send, done, label, true) };
+      else {
+        asked = null;
+        outcome = { text: problemText(err, 'change'), ok: false };
+      }
+    }
+    if (outcome) await store.refresh();
+    busy = null;
+    await tick();
+    // The radio the owner clicked stays checked in the page even when the change was refused.
+    if (mode) {
+      const radio = document.getElementById(`team-mode-${mode.value}`) as HTMLInputElement | null;
+      if (radio) radio.checked = true;
+    }
+    if (outcome) {
+      note(where, outcome);
+      await focus(`team-n.${where}`);
+    } else await focus('team-ask');
+    return ok;
+  }
+
+  /** The newest change of a setting as the page shows it: a save made from an older page is refused. */
+  const readAt = (key: string) => entries.find((e) => e.key === key)?.last_change?.id ?? null;
+  const save = (where: string, key: string, value: TeamValue, done: string, label = 'Save') => {
+    const at = readAt(key);
+    return change(where, (confirm) => saveTeam(key, value, confirm, at), done, label);
+  };
+  const undo = (row: TeamRow) => {
+    const id = row.last_change?.id;
+    if (id !== undefined) void change(row.key, (confirm) => undoChange(id, confirm), UNDONE_TEXT, UNDO_LABEL);
+  };
+  async function cancelAsk() {
+    const where = asked?.where;
+    asked = null;
+    if (where) await focus(document.getElementById(`team-b.${where}`) ? `team-b.${where}` : `team-s.${where}`);
+  }
+
+  // ---- models
+  async function addModel() {
+    if (picked && (await save(MODELS, MODELS, [...inUse, picked], `${picked} added.`))) picked = '';
+  }
+
+  // ---- sets
+  async function edit(name: string | null) {
+    // Only tools that can be picked: one the server no longer lists could not be taken out here.
+    editing = { name, tools: name === null ? [] : sets[name].filter((tool) => tools.some((t) => t.name === tool)) };
+    newName = '';
+    note(SETS, null);
+    await focus(name === null ? 'team-set-name' : 'team-set-first');
+  }
+  function toggle(name: string) {
+    if (!editing) return;
+    const has = editing.tools.includes(name);
+    editing = { ...editing, tools: has ? editing.tools.filter((t) => t !== name) : [...editing.tools, name] };
+  }
+  async function closeEdit() {
+    const name = editing?.name;
+    editing = null;
+    await focus(name ? `team-set.${name}` : 'team-new-set');
+  }
+  async function saveSet() {
+    if (!editing) return;
+    const name = editing.name ?? newName.trim();
+    if (await save(SETS, SETS, { ...sets, [name]: [...editing.tools].sort() }, `The set ${name} is saved.`)) editing = null;
+  }
+  async function removeSet(name: string) {
+    const next = { ...sets };
+    delete next[name];
+    if (await save(SETS, SETS, next, `The set ${name} is removed.`)) editing = null;
+  }
+
+  // ---- roles
+  async function show(role: RoleRow) {
+    if (open === role.id) {
+      open = null;
+      return;
+    }
+    open = role.id;
+    note(role.id, null);
+    try {
+      texts = { ...texts, [role.id]: await readRole(role.id) };
+    } catch (err) {
+      open = null;
+      note(role.id, { text: problemText(err, 'see'), ok: false });
+    }
+    await focus(`team-text.${role.id}`);
+  }
+  /** Approve the version whose text is on the screen: the owner has read it, so nothing more is asked. */
+  async function approve(text: RoleText) {
+    const value = { ...approved, [text.id]: text.version };
+    const at = readAt(ROLES);
+    const ok = await change(text.id, () => saveTeam(ROLES, value, true, at), `${text.name} is a role at version ${text.version}.`, 'Approve');
+    if (ok) open = null;
+    else if (open === text.id) {
+      try {
+        texts = { ...texts, [text.id]: await readRole(text.id) };
+      } catch {
+        open = null; // the reason of the refusal is on the screen; the text is read again when it is opened
+      }
+    }
+  }
+  async function stop(role: RoleRow) {
+    const value = { ...approved };
+    delete value[role.id];
+    if (await save(role.id, ROLES, value, `${role.name} is not a role any more.`, 'Stop using')) open = null;
+  }
+</script>
+
+{#snippet ask(where: string)}
+  {#if asked?.where === where}
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Escape anywhere in the question cancels it) -->
+    <div id="team-ask" class="ask" role="group" aria-labelledby="team-sentence" tabindex="-1" onkeydown={(e) => { if (e.key === 'Escape') void cancelAsk(); }}>
+      <p id="team-sentence" class="sentence">{asked.sentence}</p>
+      <div class="actions">
+        <Button size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null} onclick={() => void asked?.send()}>{busy === where ? 'Saving…' : asked.label}</Button>
+        <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null} onclick={() => void cancelAsk()}>{CANCEL_LABEL}</Button>
+      </div>
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet said(where: string)}
+  {#if busy === where && asked === null}<p class="line" role="status">Saving…</p>{/if}
+  {#if notes[where]}
+    <p class="note" class:note-err={!notes[where].ok} id="team-n.{where}" tabindex="-1" role={notes[where].ok ? 'status' : 'alert'}>{notes[where].text}</p>
+  {/if}
+{/snippet}
+
+{#snippet changed(row: TeamRow)}
+  <p class="line last">
+    <span>{changedText(row as EntryRow)}</span>
+    {#if row.last_change}
+      <button type="button" class="link" id="team-b.{row.key}" disabled={busy !== null} aria-label="{UNDO_LABEL} the last change of {row.label}"
+        onclick={() => undo(row)}>{UNDO_LABEL}</button>
+    {/if}
+  </p>
+  {@render ask(row.key)}
+  {@render said(row.key)}
+{/snippet}
+
+<header class="view-head">
+  <p class="subtitle">{TEAM_SUBTITLE}</p>
+  <div class="head-right">
+    <p class="read-state" class:read-failed={$store.error !== null} role="status">{readLine}</p>
+    <Button variant="outline" size="lg" class="px-4 max-md:min-h-11" onclick={() => void store.refresh()} disabled={$store.loading}>{$store.loading ? READING_TEXT : $store.error ? RETRY_LABEL : REFRESH_LABEL}</Button>
+  </div>
+</header>
+
+{#if gate === 'forbidden'}
+  <p class="notice" role="status">{FORBIDDEN_TEXT}</p>
+{:else if gate === 'unsupported'}
+  <p class="notice" role="status">{UNSUPPORTED_TEXT}</p>
+{:else if answer && !answer.enabled}
+  <section class="notice" role="status">
+    <h2>{OFF_TITLE}</h2>
+    <p>{OFF_TEXT}</p>
+  </section>
+{:else if answer && answer.loaded === false}
+  <section class="notice" role="status"><p class="unread">{answer.message}</p></section>
+{:else if answer}
+  {#if mode}
+    <section class="card" aria-labelledby="team-title">
+      <h2 id="team-title">{TEAM_TITLE}</h2>
+      <div class="switch">
+        <span class="label">{mode.label}</span>
+        <fieldset class="choice" disabled={busy !== null}>
+          <legend class="sr-only">{mode.label}</legend>
+          {#each mode.values as word (word)}
+            <label class="opt opt-{word}" class:on={mode.value === word}>
+              <input type="radio" id="team-mode-{word}" name="team-mode" value={word} checked={mode.value === word} disabled={busy !== null}
+                aria-describedby="team-mode-d" onchange={() => void save(MODE, MODE, word, modeText(word), SWITCH_WORDS[word])} />
+              <span>{SWITCH_WORDS[word] ?? word}</span>
+            </label>
+          {/each}
+        </fieldset>
+      </div>
+      <p class="description" id="team-mode-d">{mode.description}</p>
+      <p class="line">{mode.applies}</p>
+      {#if answer.hardening === false}<p class="warn">{HARDENING_OFF_TEXT}</p>{/if}
+      {@render changed(mode)}
+    </section>
+  {/if}
+
+  {#if modelsRow}
+    <section class="card" aria-labelledby="team-models">
+      <h2 id="team-models">{MODELS_TITLE}</h2>
+      <p class="description">{modelsRow.description}</p>
+      <ul class="rows" aria-labelledby="team-models">
+        {#each inUse as id (id)}
+          {@const model = models.find((m) => m.id === id)}
+          <li class="row">
+            <div class="what">
+              <span class="value">{id}</span>
+              {#if model?.configured}<span class="tag">{SERVER_MODEL_TEXT}</span>{/if}
+              {#if model?.note}<p class="line">{model.note}</p>{/if}
+            </div>
+            {#if inUse.length > 1}
+              <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null} aria-label="{REMOVE_LABEL} {id}"
+                onclick={() => void save(MODELS, MODELS, inUse.filter((m) => m !== id), `${id} removed.`)}>{REMOVE_LABEL}</Button>
+            {/if}
+          </li>
+        {/each}
+      </ul>
+      {#if offered.length}
+        <form class="add" onsubmit={(e) => { e.preventDefault(); void addModel(); }}>
+          <label class="field-label" for="team-model">{ADD_MODEL_LABEL}</label>
+          <div class="add-line">
+            <select id="team-model" bind:value={picked} disabled={busy !== null}>
+              <option value="">{PICK_TEXT}</option>
+              {#each offered as model (model.id)}<option value={model.id}>{model.id}</option>{/each}
+            </select>
+            <Button type="submit" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null || !picked}>Add</Button>
+          </div>
+          {#if offered.find((m) => m.id === picked)?.note}<p class="line">{offered.find((m) => m.id === picked)?.note}</p>{/if}
+        </form>
+      {/if}
+      {#if modelsRow.source === 'default'}<p class="line">{DEFAULT_MODELS_TEXT}</p>{/if}
+      <div class="foot">
+        {#if modelsRow.source === 'owner'}
+          <button type="button" class="link" disabled={busy !== null}
+            onclick={() => void change(MODELS, () => resetTeam(MODELS), SAVED_TEXT, DEFAULT_MODELS_LABEL)}>{DEFAULT_MODELS_LABEL}</button>
+        {/if}
+        {@render changed(modelsRow)}
+      </div>
+    </section>
+  {/if}
+
+  {#snippet editor(name: string | null)}
+    {#if editing}
+      <form class="editor" aria-label={name === null ? NEW_SET_LABEL : `Edit the set ${name}`} onsubmit={(e) => { e.preventDefault(); void saveSet(); }}>
+        {#if name === null}
+          <div class="name-field">
+            <label class="field-label" for="team-set-name">{SET_NAME_LABEL}</label>
+            <input id="team-set-name" type="text" bind:value={newName} autocomplete="off" autocapitalize="off" spellcheck="false"
+              aria-describedby="team-set-hint" aria-invalid={nameProblem !== null} disabled={busy !== null} />
+            <p id="team-set-hint" class="line" class:bad={nameProblem !== null}>{nameProblem ?? SET_NAME_HINT}</p>
+          </div>
+        {/if}
+        <div class="sides">
+          {#each TOOL_SIDES as side, s (side.key)}
+            <fieldset class="side side-{side.key}" disabled={busy !== null}>
+              <legend>{side.words}</legend>
+              {#each tools.filter(side.has) as tool, t (tool.name)}
+                <label class="pick">
+                  <input id={s === 0 && t === 0 ? 'team-set-first' : undefined} type="checkbox" checked={editing.tools.includes(tool.name)} onchange={() => toggle(tool.name)} />
+                  <span>{tool.label}</span>
+                </label>
+              {/each}
+            </fieldset>
+          {/each}
+        </div>
+        {#if clash}<p class="clash" role="alert">{clash}</p>{/if}
+        <div class="actions">
+          <Button type="submit" size="sm" class="max-md:min-h-11 max-md:px-4"
+            disabled={busy !== null || clash !== null || editing.tools.length === 0 || (name === null && (!newName || nameProblem !== null))}>{busy === SETS ? 'Saving…' : 'Save set'}</Button>
+          <Button type="button" variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null} onclick={() => void closeEdit()}>{CANCEL_LABEL}</Button>
+          {#if name !== null && Object.keys(sets).length > 1}
+            <button type="button" class="link danger" disabled={busy !== null} onclick={() => void removeSet(name)}>Remove this set</button>
+          {/if}
+        </div>
+      </form>
+    {/if}
+  {/snippet}
+
+  {#if setsRow}
+    <section class="card" aria-labelledby="team-sets">
+      <h2 id="team-sets">{SETS_TITLE}</h2>
+      <p class="description">{setsRow.description}</p>
+      <ul class="rows" aria-labelledby="team-sets">
+        {#each Object.keys(sets).sort() as name (name)}
+          <li class="row set">
+            {#if editing?.name === name}
+              <span class="value strong">{name}</span>
+              {@render editor(name)}
+            {:else}
+              <div class="what">
+                <span class="value strong">{name}</span>
+                <p class="words">{sets[name].map((tool) => toolWords(tool, tools)).join(', ')}</p>
+                {#if Object.hasOwn(skipped, name)}<p class="clash">{skipped[name]} A task that names this set is refused until you change it.</p>{/if}
+              </div>
+              <Button id="team-set.{name}" variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null || editing !== null}
+                aria-label="Edit the set {name}" onclick={() => void edit(name)}>Edit</Button>
+            {/if}
+          </li>
+        {/each}
+      </ul>
+      {#if editing !== null && editing.name === null}
+        {@render editor(null)}
+      {:else}
+        <div class="foot-actions">
+          <Button id="team-new-set" variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null || editing !== null}
+            onclick={() => void edit(null)}>{NEW_SET_LABEL}</Button>
+          {#if setsRow.source === 'owner'}
+            <button type="button" class="link" disabled={busy !== null || editing !== null}
+              onclick={() => void change(SETS, () => resetTeam(SETS), SAVED_TEXT, DEFAULT_SETS_LABEL)}>{DEFAULT_SETS_LABEL}</button>
+          {/if}
+        </div>
+      {/if}
+      <div class="foot">{@render changed(setsRow)}</div>
+    </section>
+  {/if}
+
+  {#if rolesRow}
+    <section class="card" aria-labelledby="team-roles">
+      <h2 id="team-roles">{ROLES_TITLE}</h2>
+      <p class="description">{rolesRow.description}</p>
+      {#if skills.length > SEARCH_AT}
+        <div class="name-field">
+          <label class="field-label" for="team-search">Search skills</label>
+          <input id="team-search" type="search" bind:value={search} autocomplete="off" spellcheck="false" />
+        </div>
+      {/if}
+      {#if skills.length === 0}
+        <p class="line">{NO_ROLES_TEXT}</p>
+      {:else if shown.length === 0}
+        <p class="line" role="status">No skill matches.</p>
+      {/if}
+      <ul class="rows" aria-labelledby="team-roles">
+        {#each shown as role (role.id)}
+          {@const state = roleState(role)}
+          {@const text = texts[role.id]}
+          <li class="row role">
+            <div class="what">
+              <span class="value strong">{role.name}</span>
+              <p class="state state-{state}">{roleText(role)}</p>
+              {#if role.description}<p class="words clamp">{role.description}</p>{/if}
+            </div>
+            <div class="buttons">
+              {#if state !== 'broken'}
+                <Button id="team-b.{role.id}" variant={state === 'changed' ? 'default' : 'outline'} size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null}
+                  aria-expanded={open === role.id} aria-label="{state === 'none' ? 'Use as a role' : state === 'changed' ? 'See what changed in' : 'Read'} {role.name}"
+                  onclick={() => void show(role)}>{open === role.id ? 'Close' : state === 'none' ? 'Use as a role' : state === 'changed' ? 'See what changed' : 'Read'}</Button>
+              {/if}
+              {#if state !== 'none'}
+                <Button id="team-s.{role.id}" variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null} aria-label="Stop using {role.name} as a role"
+                  onclick={() => void stop(role)}>Stop using</Button>
+              {/if}
+            </div>
+            <div class="under">
+              {#if open === role.id && text}
+                {@const read = versionState(text)}
+                <div class="paper" id="team-text.{role.id}" tabindex="-1" role="region" aria-label="The text of {role.name}">
+                  {#if read === 'changed'}
+                    <p class="line">Version {text.approved_version} to version {text.version}. Lines taken out are red, lines added are green.</p>
+                    <div class="body">{#each diffLines(text.approved_text ?? '', text.text ?? '') as part, i (i)}{#if part.kind === 'removed'}<del>{part.text || ' '}</del>{:else if part.kind === 'added'}<ins>{part.text || ' '}</ins>{:else}<span>{part.text || ' '}</span>{/if}{/each}</div>
+                  {:else}
+                    <p class="line">Version {text.version}. A task given this role gets this text as its instructions.</p>
+                    <div class="body">{(read === 'role' ? text.approved_text : text.text) || NO_TEXT}</div>
+                  {/if}
+                  {#if read !== 'role'}
+                    <div class="actions">
+                      <Button size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null || !text.text}
+                        onclick={() => void approve(text)}>{busy === role.id ? 'Saving…' : `Approve version ${text.version}`}</Button>
+                    </div>
+                  {/if}
+                </div>
+              {/if}
+              {@render ask(role.id)}
+              {@render said(role.id)}
+            </div>
+          </li>
+        {/each}
+      </ul>
+      <div class="foot">{@render changed(rolesRow)}</div>
+    </section>
+  {/if}
+
+  <section class="card" aria-labelledby="team-log">
+    <h2 id="team-log">{LOG_TITLE}</h2>
+    {#if changes.length === 0}
+      <p class="line">{NO_CHANGES_TEXT}</p>
+    {:else}
+      <ul class="log">
+        {#each changes as item (item.id)}<li>{teamChangeLine(item, skills)}</li>{/each}
+      </ul>
+    {/if}
+  </section>
+{:else if $store.error}
+  <p class="read-failed" role="alert">Could not load the settings: {problemText($store.error, 'see')}</p>
+{:else}
+  <p class="line">Loading the settings…</p>
+{/if}
+
+<style>
+  .view-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
+  .head-right { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; }
+  .subtitle { font-size: 0.8125rem; color: var(--muted); margin: 0; max-width: 72ch; }
+  .read-state { font-size: 0.75rem; color: var(--muted); margin: 0; max-width: 40ch; overflow-wrap: anywhere; }
+  .read-failed { font-size: 0.8125rem; color: var(--warn-text); margin: 0; }
+  h2 { font-size: 0.9375rem; font-weight: 650; margin: 0 0 0.25rem; }
+  .notice { padding: 0.875rem 1rem; border-radius: var(--card-radius-sm); background: var(--warn-bg); border: 1px solid var(--warn-border);
+    font-size: 0.8125rem; margin: 0; }
+  .notice p { margin: 0; }
+  .notice .unread { font-weight: 600; }
+  .card { background: var(--surface); border: var(--card-border); border-radius: var(--card-radius); box-shadow: var(--card-shadow);
+    padding: 1.125rem 1.25rem; min-width: 0; }
+  .description { font-size: 0.8125rem; margin: 0; max-width: 72ch; }
+  .line { font-size: 0.75rem; color: var(--muted); margin: 0.25rem 0 0; overflow-wrap: anywhere; max-width: 72ch; }
+  .last { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.625rem; }
+  .warn { font-size: 0.8125rem; color: var(--warn-text); margin: 0.375rem 0 0; max-width: 72ch; }
+  .label { font-size: 0.875rem; font-weight: 600; overflow-wrap: anywhere; }
+  .switch { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0.25rem 1rem; padding: 0.25rem 0; }
+  /* The two words as one pill, as the Tools tab has them. */
+  .choice { display: inline-flex; border: 0; margin: 0; padding: 2px; border-radius: var(--ctl-radius); background: var(--wash); min-width: 0; }
+  .choice:disabled { opacity: 0.7; }
+  .opt { position: relative; display: inline-flex; align-items: center; padding: 0.25rem 0.75rem; border-radius: var(--ctl-radius);
+    font-size: 0.8125rem; color: var(--muted); cursor: pointer; white-space: nowrap;
+    transition: background var(--transition), color var(--transition); }
+  .choice:disabled .opt { cursor: default; }
+  .opt input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }
+  .opt:has(input:focus-visible) { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  .opt-on.on { background: var(--ok-bg); color: var(--ok-text); font-weight: 600; }
+  .opt-off.on { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: var(--card-shadow); }
+  .rows { list-style: none; margin: 0.5rem 0 0; padding: 0; }
+  /* A model, a set or a skill: what it is at the left, what can be done at the right, what is open under both. */
+  .row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 0.25rem 1rem; padding: 0.625rem 0;
+    border-top: 1px solid var(--border); min-width: 0; }
+  .row:first-child { border-top: 0; }
+  .what { min-width: 0; }
+  .value { font-size: 0.875rem; overflow-wrap: anywhere; }
+  .strong { font-weight: 600; }
+  .words { font-size: 0.8125rem; margin: 0.125rem 0 0; max-width: 72ch; overflow-wrap: anywhere; }
+  .clamp { color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .tag { display: inline-block; margin-left: 0.5rem; padding: 0 0.5rem; border-radius: var(--ctl-radius); background: var(--wash);
+    font-size: 0.75rem; color: var(--muted); }
+  .state { font-size: 0.75rem; margin: 0.125rem 0 0; color: var(--muted); }
+  .state-role { color: var(--ok-text); font-weight: 600; }
+  .state-changed, .state-broken { color: var(--warn-text); font-weight: 600; }
+  .buttons { display: flex; flex-wrap: wrap; gap: 0.5rem; justify-content: flex-end; }
+  .under { grid-column: 1 / -1; min-width: 0; }
+  .actions, .foot-actions { display: flex; gap: 0.5rem 0.75rem; flex-wrap: wrap; align-items: center; margin-top: 0.625rem; }
+  .foot { margin-top: 0.5rem; }
+  .link { border: 0; background: none; padding: 0; font: inherit; font-size: 0.75rem; color: var(--accent-text); text-decoration: underline;
+    text-underline-offset: 2px; cursor: pointer; }
+  .link:disabled { color: var(--muted); cursor: default; }
+  .link:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-radius: var(--radius-sm); }
+  .danger { color: var(--err-text); }
+  .add, .name-field { display: flex; flex-direction: column; gap: 0.25rem; margin: 0.5rem 0 0; max-width: 28rem; }
+  .field-label { font-size: 0.75rem; font-weight: 600; color: var(--muted); }
+  .add-line { display: flex; align-items: center; gap: 0.5rem; }
+  .add-line select { flex: 1 1 auto; min-width: 0; }
+  select, .name-field input { height: 2rem; padding: 0 0.625rem; background: var(--surface); border: 1px solid var(--field-border);
+    border-radius: var(--radius-sm); color: var(--text); font: inherit; font-size: 0.875rem; max-width: 100%; }
+  select:focus-visible, .name-field input:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  select:disabled, .name-field input:disabled { opacity: 0.6; }
+  .bad { color: var(--err-text); }
+  .editor { grid-column: 1 / -1; margin-top: 0.375rem; padding: 0.75rem 0.875rem; border-radius: var(--card-radius-sm); background: var(--wash); min-width: 0; }
+  .editor .name-field { margin: 0 0 0.75rem; }
+  .sides { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.75rem 1.25rem; }
+  .side { border: 0; margin: 0; padding: 0; min-width: 0; }
+  .side legend { padding: 0; margin-bottom: 0.25rem; font-size: 0.8125rem; font-weight: 600; }
+  .side-private legend { color: var(--accent-text); }
+  .side-out legend { color: var(--warn-text); }
+  .pick { display: flex; align-items: center; gap: 0.5rem; padding: 0.1875rem 0; font-size: 0.8125rem; cursor: pointer; }
+  .side:disabled .pick { cursor: default; }
+  .pick input { width: 1rem; height: 1rem; margin: 0; flex: none; }
+  .pick input:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  .clash { font-size: 0.8125rem; color: var(--err-text); margin: 0.5rem 0 0; max-width: 72ch; overflow-wrap: anywhere; }
+  .ask { margin: 0.5rem 0; padding: 0.75rem 0.875rem; border-radius: var(--card-radius-sm); background: var(--warn-bg);
+    border: 1px solid var(--warn-border); max-width: 72ch; }
+  .sentence { margin: 0; font-size: 0.8125rem; overflow-wrap: anywhere; }
+  .ask:focus, .paper:focus { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  /* A role's text as it will be given: the owner reads it before approving it. */
+  .paper { margin-top: 0.5rem; padding: 0.75rem 0.875rem; border-radius: var(--card-radius-sm); background: var(--wash); min-width: 0; }
+  .paper .line { margin: 0 0 0.5rem; }
+  .body { max-height: 24rem; overflow: auto; font-size: 0.8125rem; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; max-width: 80ch; }
+  .body span, .body ins, .body del { display: block; padding: 0 0.375rem; }
+  .body ins { background: var(--ok-bg); color: var(--ok-text); text-decoration: none; }
+  .body del { background: var(--err-bg); color: var(--err-text); text-decoration: line-through; }
+  .note { font-size: 0.8125rem; color: var(--save-ok); margin: 0.375rem 0 0; width: fit-content; max-width: 100%; overflow-wrap: anywhere; }
+  .note-err { color: var(--save-err); }
+  .note:focus { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-radius: var(--radius-sm); }
+  .log { list-style: none; margin: 0.25rem 0 0; padding: 0; font-size: 0.8125rem; }
+  .log li { padding: 0.375rem 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+  .log li:first-child { border-top: 0; }
+  @media (max-width: 768px) {
+    .opt { min-height: 2.75rem; padding: 0 1rem; }
+    .sides { grid-template-columns: minmax(0, 1fr); }
+    .pick { min-height: 2.75rem; }
+    .role { grid-template-columns: minmax(0, 1fr); }
+    .buttons { justify-content: flex-start; }
+    .link { min-height: 2.75rem; font-size: 0.8125rem; }
+    select, .name-field input { height: 2.75rem; }
+    .add, .name-field { max-width: none; }
+  }
+</style>

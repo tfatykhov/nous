@@ -613,6 +613,12 @@ class Heart:
         """Every recorded version of a procedure's body, oldest first (F102)."""
         return await self.procedures.list_versions(procedure_id, session)
 
+    async def get_procedure_version(
+        self, procedure_id: UUID, version: int, session: AsyncSession | None = None
+    ) -> ProcedureVersionDetail | None:
+        """One recorded version of a procedure's body, or None (F102)."""
+        return await self.procedures.get_version(procedure_id, version, session)
+
     async def weak_learned_procedure_ids(
         self,
         *,

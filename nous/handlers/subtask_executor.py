@@ -31,6 +31,7 @@ import referencing
 import referencing.exceptions
 
 from nous import judge as outside_judge  # F118: the running judge's accessor only (nous/judge/__init__.py)
+from nous import worker_options
 from nous.api.execution_context import ExecutionContext
 from nous.api.subtask_tools import (
     SubtaskReportCollector,
@@ -230,6 +231,17 @@ async def execute_hardened(
         hardening_enabled=True,
         payload_schema=payload_schema_for_prompt,
     )
+    # F123: the row's worker options (a persona, a tool list). A row whose options cannot be honoured runs no
+    # attempt: it ends errored, with the reason.
+    not_run: str | None = None
+    try:
+        options_block = await worker_options.worker_block(heart, settings, subtask)
+    except worker_options.WorkerOptionsError as exc:
+        options_block, not_run = "", str(exc)
+        logger.warning("Subtask %s: %s", subtask.id.hex[:8], exc)
+    if options_block:
+        system_prefix += "\n\n" + options_block
+
     from nous.handlers.job_lessons import job_lessons_block
 
     block = await job_lessons_block(heart, settings, subtask)
@@ -241,8 +253,10 @@ async def execute_hardened(
     # Initialize to a sentinel so _persist_outcome never sees None — addresses
     # the silent-failure review's P1.3 (AttributeError-masking-real-error).
     last_result: ValidationResult = ValidationResult.failed(
-        "errored", "no attempts ran",
+        "errored", not_run or "no attempts ran",
     )
+    if not_run is not None:
+        max_attempts = 0
     # F061 PR-3 round 4: HardenedRunState side channel. Outer caller
     # mutates ``state`` in-place at every attempt boundary so that on
     # outer wait_for timeout the timeout handler can read accurate

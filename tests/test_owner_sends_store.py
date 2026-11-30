@@ -32,7 +32,7 @@ from test_autonomy_store import (
 from nous.api import email_tools
 from nous.api.email_tools import refused_addresses
 from nous.autonomy import store as store_module
-from nous.autonomy.registry import ENTRIES, LIMITS, MAX_ADDRESSES, entry_by_key
+from nous.autonomy.registry import ASKING, ENTRIES, LIMITS, MAX_ADDRESSES, entry_by_key
 from nous.autonomy.store import NOT_LOADED_WRITE, AutonomyRefused, AutonomyStore, NeedsConfirm
 from nous.config import owner_sends_on, request_checks_on
 from nous.storage.models import AutonomySetting
@@ -50,7 +50,7 @@ pg = pytest.mark.postgres_only
 
 
 def test_the_three_entries_and_their_safe_defaults():
-    assert [(entry.key, entry.kind, entry.default) for entry in ENTRIES] == [
+    assert [(entry.key, entry.kind, entry.default) for entry in ENTRIES if entry.card == ASKING] == [
         (MODE, "switch", "off"),
         (ADDRESSES, "list", ()),
         (CHECKS, "switch", "off"),

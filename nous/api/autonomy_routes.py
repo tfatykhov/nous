@@ -11,7 +11,10 @@ and why, and its background calls in the last 30 days when the tool-call log is 
 Entries: ``GET /autonomy/entries`` (each setting that is a switch or a list: its words, its value and default, whether
 the owner set it and its last change), ``PUT /autonomy/entries/{key}`` (body ``{"value": ..., "confirm": true}``: a
 change that loosens a protection is answered 409 with ``needs_confirm`` and the sentence until it is sent with
-``confirm``) and ``DELETE /autonomy/entries/{key}`` (back to the default).
+``confirm``) and ``DELETE /autonomy/entries/{key}`` (back to the default). ``GET /autonomy/entries`` lists the ones
+about asking; the team's are in ``GET /autonomy/team`` (F123: them, the models and tools the owner can pick, and the
+skills that can be a role), with ``GET /autonomy/team/roles/{id}`` (the text of a skill's approved and current version).
+Undo: ``POST /autonomy/log/{id}/undo`` (body ``{"confirm": true}``) restores the value a change replaced.
 
 Every route requires the owner's or the proxy's secret (``nous/api/owner_guard.py``), checked before anything else.
 The actor of a change is the proof the guard accepted (``owner`` or ``proxy``); a body never names one (an unknown
@@ -28,8 +31,9 @@ import json
 import logging
 from datetime import datetime, timedelta
 from typing import Any
+from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, StrictBool, ValidationError
+from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt, ValidationError
 from sqlalchemy import func, select
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -38,9 +42,11 @@ from starlette.routing import Route
 from nous.api.execution_context import FOREGROUND_KINDS
 from nous.api.owner_guard import OwnerGuard
 from nous.api.tool_classes import MCP_TOOL_PREFIX, tool_class
+from nous.autonomy import team
 from nous.autonomy.offered import PLACES, why_not_offered
-from nous.autonomy.registry import ENTRIES, LIMITS, by_key, entry_by_key
+from nous.autonomy.registry import ASKING, ENTRIES, LIMITS, TEAM, by_key, entry_by_key
 from nous.autonomy.store import (
+    ANY,
     BACKGROUND,
     LOG_KINDS,
     LOG_MAX,
@@ -49,6 +55,7 @@ from nous.autonomy.store import (
     AutonomyStore,
     Change,
     NeedsConfirm,
+    plain,
     tool_key,
 )
 from nous.autonomy.tool_guard import HARNESS_TOOLS, LOCK, OWNER, also_held, places
@@ -60,7 +67,9 @@ logger = logging.getLogger(__name__)
 OFF = {"error": "Autonomy settings are off on this server.", "enabled": False}
 GUARD_OFF = {"error": "The tool guard is off on this server.", "enabled": False}
 FAILED = "The request could not be processed."
+NO_SKILL = "There is no such skill."
 QUERY_NUMBER_DIGITS = 4
+CHANGE_ID_DIGITS = 18
 ECHO_CHARS = 40
 SUMMARY_CHARS = 160
 CALL_DAYS = 30
@@ -82,9 +91,17 @@ class LimitChange(_Body):
 
 class EntryChange(_Body):
     """``PUT /autonomy/entries/{key}``: the new value, whose form the store judges, and whether the owner confirmed a
-    change that loosens a protection."""
+    change that loosens a protection. ``expected``, when it is sent, is the number of the setting's newest change when
+    the page was read (null: none yet)."""
 
     value: Any
+    confirm: StrictBool = False
+    expected: StrictInt | None = None
+
+
+class Undo(_Body):
+    """``POST /autonomy/log/{id}/undo``: whether the owner confirmed a change that loosens a protection."""
+
     confirm: StrictBool = False
 
 
@@ -145,6 +162,7 @@ def change_row(change: Change) -> dict[str, Any]:
     tool = change.key[len(TOOL_LOG_PREFIX) :] if change.key.startswith(TOOL_LOG_PREFIX) else None
     limit = by_key(change.key) or entry_by_key(change.key)
     return {
+        "id": change.id,
         "key": change.key,
         "label": limit.label if limit is not None else None,
         "tool": tool,
@@ -189,8 +207,8 @@ def entry_row(store: AutonomyStore, key: str, last: Change | None, settings: Any
         "description": entry.description,
         "kind": entry.kind,
         "values": list(entry.values),
-        "value": store.entry_value(key),
-        "default": entry.default,
+        "value": plain(store.shown_value(key)),
+        "default": plain(entry.default),
         "source": "owner" if key in store.entries else "default",
         "applies": entry.applies,
         "refused_now": refused_addresses(settings, store.entry_value(key)) if key == "owner_addresses" else [],
@@ -351,16 +369,96 @@ def build_autonomy_routes(
         if not current.loaded:
             return JSONResponse(not_loaded(current))
         try:
-            last = await current.last_changes(entry.key for entry in ENTRIES)
+            rows = await card_rows(current, ASKING)
         except Exception as exc:
             return failed("reading the entries", exc)
+        return JSONResponse({"enabled": True, "loaded": True, "entries": rows})
+
+    async def card_rows(current: AutonomyStore, card: str) -> list[dict[str, Any]]:
+        keys = [entry.key for entry in ENTRIES if entry.card == card]
+        last = await current.last_changes(keys)
+        return [entry_row(current, key, last.get(key), settings) for key in keys]
+
+    async def team_settings(request: Request) -> Response:
+        """GET /autonomy/team"""
+        current = store_now()
+        if current is None:
+            return JSONResponse({"enabled": False})
+        if not current.loaded:
+            return JSONResponse(not_loaded(current))
+        try:
+            rows = await card_rows(current, TEAM)
+            async with database.session() as session:
+                roles = await team.role_rows(session, agent_id, settings.worker_personas)
+        except Exception as exc:
+            return failed("reading the team settings", exc)
         return JSONResponse(
             {
                 "enabled": True,
                 "loaded": True,
-                "entries": [entry_row(current, entry.key, last.get(entry.key), settings) for entry in ENTRIES],
+                "hardening": settings.subtask_hardening_enabled is True,
+                "entries": rows,
+                "models": team.model_rows(settings),
+                "tools": team.tool_rows(),
+                "roles": roles,
+                "skipped_sets": current.skipped.get("worker_tool_sets", {}),
             }
         )
+
+    async def role(request: Request) -> Response:
+        """GET /autonomy/team/roles/{id}"""
+        current = store_now()
+        if current is None:
+            return JSONResponse({"enabled": False})
+        try:
+            skill_id = UUID(request.path_params["id"])
+        except ValueError:
+            return _error(404, NO_SKILL)
+        try:
+            async with database.session() as session:
+                rows = await team.role_rows(session, agent_id, {str(skill_id): 0, **settings.worker_personas})
+                row = next((row for row in rows if row["id"] == str(skill_id)), None)
+                if row is None:
+                    return _error(404, NO_SKILL)
+                approved = settings.worker_personas.get(str(skill_id))
+                versions = {
+                    version: await team.role_text(session, agent_id, skill_id, version)
+                    for version in {row["version"], *([approved] if approved is not None else [])}
+                }
+        except Exception as exc:
+            return failed("reading a skill", exc)
+        return JSONResponse(
+            {
+                "enabled": True,
+                "id": str(skill_id),
+                "name": row["name"],
+                "version": row["version"],
+                "text": versions[row["version"]],
+                "approved_version": approved,
+                "approved_text": versions.get(approved),
+            }
+        )
+
+    async def undo(request: Request) -> Response:
+        """POST /autonomy/log/{id}/undo"""
+        current = store_now()
+        if current is None:
+            return JSONResponse(OFF, status_code=503)
+        try:
+            body: Undo = await _parse(request, Undo)
+        except _BadRequest as exc:
+            return _error(400, str(exc))
+        try:
+            raw = request.path_params["id"]
+            number = int(raw) if raw.isascii() and raw.isdigit() and len(raw) <= CHANGE_ID_DIGITS else 0
+            changed = await current.undo(number, actor(request), confirm=body.confirm)
+        except NeedsConfirm as exc:
+            return JSONResponse({"error": str(exc), "needs_confirm": True}, status_code=exc.status)
+        except AutonomyRefused as exc:
+            return _error(exc.status, str(exc))
+        except Exception as exc:
+            return failed("undoing a change", exc)
+        return JSONResponse({"enabled": True, "changed": changed})
 
     async def changed_entry(current: AutonomyStore, key: str, changed: bool) -> JSONResponse:
         try:
@@ -381,7 +479,13 @@ def build_autonomy_routes(
             return _error(400, str(exc))
         key = request.path_params["key"]
         try:
-            changed = await current.set_entry(key, body.value, actor(request), confirm=body.confirm)
+            changed = await current.set_entry(
+                key,
+                body.value,
+                actor(request),
+                confirm=body.confirm,
+                expected=body.expected if "expected" in body.model_fields_set else ANY,
+            )
         except NeedsConfirm as exc:
             return JSONResponse({"error": str(exc), "needs_confirm": True}, status_code=exc.status)
         except AutonomyRefused as exc:
@@ -415,7 +519,7 @@ def build_autonomy_routes(
             return JSONResponse({"enabled": False})
         kind = request.query_params.get("kind", "all")
         if kind not in LOG_KINDS:
-            return _error(400, "The kind must be all, limits or tools.")
+            return _error(400, "The kind must be all, limits, tools or team.")
         raw = request.query_params.get("limit", str(LOG_SHOWN))
         limit = int(raw) if raw.isascii() and raw.isdigit() and len(raw) <= QUERY_NUMBER_DIGITS else 0
         if not 1 <= limit <= LOG_MAX:
@@ -578,7 +682,10 @@ def build_autonomy_routes(
         guard.route("/autonomy/entries", entries, methods=["GET"]),
         guard.route("/autonomy/entries/{key}", put_entry, methods=["PUT"]),
         guard.route("/autonomy/entries/{key}", delete_entry, methods=["DELETE"]),
+        guard.route("/autonomy/team", team_settings, methods=["GET"]),
+        guard.route("/autonomy/team/roles/{id}", role, methods=["GET"]),
         guard.route("/autonomy/log", log, methods=["GET"]),
+        guard.route("/autonomy/log/{id}/undo", undo, methods=["POST"]),
         guard.route("/autonomy/tools", tools, methods=["GET"]),
         guard.route("/autonomy/tools/{tool}", put_tool, methods=["PUT"]),
         guard.route("/autonomy/tools/{tool}", delete_tool, methods=["DELETE"]),

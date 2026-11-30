@@ -1,0 +1,107 @@
+"""F123: what the Team tab lists besides its settings: the models and tools the owner can pick, and the skills that can
+be a role, each with its approved version and the text of a version."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import or_, select
+
+from nous import worker_options
+from nous.api.tool_classes import TOOL_CLASSES
+from nous.autonomy.tool_labels import tool_label
+from nous.storage.models import Procedure, ProcedureVersion
+
+
+def model_rows(settings: Any) -> list[dict[str, Any]]:
+    """The models the owner can pick, each with its note; ``configured``: one of the server's two."""
+    configured = worker_options.configured_models(settings)
+    return [
+        {"id": model, "note": note, "configured": model in configured}
+        for model, note in worker_options.model_choices(settings).items()
+    ]
+
+
+def tool_rows() -> list[dict[str, Any]]:
+    """The tools a set can name, by label, with what the web-and-private rule reads of each."""
+    rows = []
+    for name in TOOL_CLASSES:
+        if worker_options.unlistable(name) is None:
+            private, out = worker_options.reach(name)
+            rows.append({"name": name, "label": tool_label(name), "reads_private": private, "sends_out": out})
+    return sorted(rows, key=lambda row: row["label"])
+
+
+async def role_rows(session: Any, agent_id: str, approved: Mapping[str, int]) -> list[dict[str, Any]]:
+    """The skills that can be a role and the ones approved as one, by name. ``approved_version`` None: not a role;
+    ``problem``: why an approved one cannot be used now."""
+    ids = [UUID(skill_id) for skill_id in approved]
+    result = await session.execute(
+        select(
+            Procedure.id,
+            Procedure.name,
+            Procedure.description,
+            Procedure.version,
+            Procedure.active,
+            Procedure.kind,
+            Procedure.tags,
+        )
+        .where(Procedure.agent_id == agent_id)
+        .where(
+            or_(
+                (Procedure.active == True) & Procedure.tags.any(worker_options.PERSONA_TAG),  # noqa: E712
+                Procedure.id.in_(ids),
+            )
+        )
+        .order_by(Procedure.name)
+    )
+    rows = []
+    for row in result.all():
+        version = approved.get(str(row.id))
+        problem = worker_options.persona_problem(row)
+        if problem is not None and version is None:
+            continue
+        if problem is None and version is not None:
+            text = await role_text(session, agent_id, row.id, version)
+            problem = f"has no version {version}" if text is None else worker_options.body_problem(text)
+        rows.append(
+            {
+                "id": str(row.id),
+                "name": row.name,
+                "description": row.description or "",
+                "version": row.version,
+                "approved_version": version,
+                "problem": problem,
+            }
+        )
+    return rows
+
+
+async def role_text(session: Any, agent_id: str, skill_id: UUID, version: int) -> str | None:
+    """The text of one stored version of this agent's skill, as a worker reads it, or None."""
+    result = await session.execute(
+        select(ProcedureVersion)
+        .where(ProcedureVersion.procedure_id == skill_id)
+        .where(ProcedureVersion.agent_id == agent_id)
+        .where(ProcedureVersion.version == version)
+    )
+    row = result.scalars().first()
+    return None if row is None else worker_options.render_body(row)
+
+
+async def roles_stored_problem(
+    session: Any, agent_id: str, old: Mapping[str, int], new: Mapping[str, int]
+) -> str | None:
+    """Why the roles ``new`` adds or changes cannot be approved, or None: each is a skill now, and the version's text
+    is stored and can be a role's."""
+    changed = {skill_id: version for skill_id, version in new.items() if old.get(skill_id) != version}
+    rows = {row["id"]: row for row in await role_rows(session, agent_id, changed)} if changed else {}
+    for skill_id in changed:
+        row = rows.get(skill_id)
+        if row is None:
+            return "That skill is not there any more."
+        if row["problem"] is not None:
+            return f"{row['name']} {row['problem']}."
+    return None

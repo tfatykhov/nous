@@ -133,6 +133,27 @@ SECTION_TIERS: dict[str, str] = {
 }
 # Everything else defaults to "dynamic" via ContextSection.tier default
 
+# F123: the sections of a prompt built without stored memory (``build(without_memory=True)``): fixed text, the agent's
+# own identity and rules, and what this session itself holds. A section that is not listed is left out,
+# so a new one is too.
+MEMORY_FREE_SECTIONS = frozenset(
+    {
+        "Current Date/Time",
+        "Identity",
+        "Context Safety",
+        "Recall Before Clarifying",
+        "Tools Outrank Memory",
+        "Epistemic Routing",
+        "Cached Results",
+        "Active Censors",
+        "Current Frame",
+        "Working Memory",
+    }
+)
+# The identity sections such a prompt keeps: the ones that describe the agent and its rules. One that is not listed is
+# left out, so a new one is too.
+MEMORY_FREE_IDENTITY = frozenset({"character", "protocols", "boundaries"})
+
 TOOLS_OUTRANK_MEMORY_TEXT = (
     "The tool list and tool errors describe how tools work now. Memory about tools (facts, procedures, notes) "
     "is history and can be out of date. When they disagree, follow the tool's description and its error "
@@ -349,6 +370,7 @@ class ContextEngine:
         is_first_turn: bool = False,  # F083 A2
         turn_number: int | None = None,  # F091 telemetry correlation
         entity_profiles: bool = False,  # F119 PR 3
+        without_memory: bool = False,  # F123
     ) -> BuildResult:
         """Build system prompt + context sections within budget.
 
@@ -361,6 +383,7 @@ class ContextEngine:
         - usage_tracker: Feedback tracker for boost/penalty (D3).
         - entity_profiles: the turn may get entity profiles (an interactive or MCP turn, as the runner decides);
           ``NOUS_ENTITY_PROFILE_USE`` then says whether they are read, recorded and shown.
+        - without_memory: no memory store is read for relevance, and only ``MEMORY_FREE_SECTIONS`` are kept.
 
         Assembly order (by priority):
         1. Identity prompt (always included, static)
@@ -567,6 +590,13 @@ class ContextEngine:
             else:
                 _searched_query = _plan_query
 
+        if without_memory:
+            # After the plan, which can raise a budget.
+            skip_types = {"decision", "fact", "procedure", "episode"}
+            budget = budget.model_copy(
+                update=dict.fromkeys(("user_profile", "decisions", "facts", "procedures", "episodes"), 0)
+            )
+
         # Determine per-type query text and limits from plan
         _query_texts: dict[str, str] = {}
         _keyword_texts: dict[str, str] = {}
@@ -685,7 +715,7 @@ class ContextEngine:
         # turns and rides the static cache tier. Bodies are NOT here: the agent selects a
         # procedure by name and calls get_procedure(<name>) to load the full steps (depth).
         catalog_rendered = False
-        if getattr(self._settings, "proc_catalog_enabled", False):
+        if getattr(self._settings, "proc_catalog_enabled", False) and not without_memory:
             # Whole catalog build is best-effort: any failure (DB error, or a bad/non-int
             # setting) → no catalog, never crash the turn. Size-reads live inside the try so
             # the block fails safe end-to-end.
@@ -1811,7 +1841,7 @@ class ContextEngine:
         _temporal_episode_ids: set[str] = set()
         if not self._settings.temporal_context_enabled:
             _tr_skip("context_episodes_temporal", 1, "temporal episodes")
-        if self._settings.temporal_context_enabled:
+        if self._settings.temporal_context_enabled and not without_memory:
             try:
                 recent = await self._heart.list_episodes(limit=5, hours=48)
                 # Registered on the RAW result, before any filtering and outside
@@ -1987,6 +2017,9 @@ class ContextEngine:
                     tier="dynamic",
                 )
             )
+
+        if without_memory:
+            sections = [s for s in sections if s.label in MEMORY_FREE_SECTIONS]
 
         # Assemble system prompt with markdown headers
         parts: list[str] = []

@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 import uuid
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Literal
 
@@ -25,6 +25,10 @@ class ToolClass:
     spawns: bool = False      # starts other agent work: a subtask, schedule, check or DAG
     compensable: bool = False  # P2.8: a compensator can undo a successful call
     ingress: Ingress = "none"  # "outside": its result can carry text from outside (the web, a document)
+    # F123, what a tool list may not mix. Stated per tool in TOOL_CLASSES from what its handler returns and sends, with
+    # no default: None is a class nobody stated it for, which counts as True (worker_options.reach).
+    reads_private: bool | None = None  # its result can hold the owner's private things: memory, a connected account
+    sends_out: bool | None = None  # it can carry text to somewhere the owner does not control
 
 
 _READ = ToolClass("none")
@@ -40,40 +44,66 @@ _EXTERNAL = ToolClass("external")
 # server's text (and, when the owner turned its images switch on, its images as encoded again here). Every such
 # name has this class, registered or not; the server's own annotations never change it.
 MCP_TOOL_PREFIX = "mcp__"
-_MCP = ToolClass("external", ingress="outside")
+_MCP = ToolClass("external", ingress="outside", reads_private=True, sends_out=True)
+
+
+def _reach(cls: ToolClass, *, private: bool, out: bool) -> ToolClass:
+    return replace(cls, reads_private=private, sends_out=out)
+
 
 TOOL_CLASSES: Mapping[str, ToolClass] = MappingProxyType({
     # reads
-    "recall_deep": _READ, "read_file": _READ, "get_procedure": _READ,
-    "web_search": _READ_OUT, "web_fetch": _READ_OUT, "list_tasks": _READ, "cache_retrieve": _READ_OUT,
-    "list_decisions": _READ,
-    "db_query": _READ,  # read-only SQL as its own login, which PostgreSQL holds to SELECT on a fixed list
-    "submit_final_report": _READ,  # injected via extra_tools in hardened subtasks
+    "recall_deep": _reach(_READ, private=True, out=False),
+    "read_file": _reach(_READ, private=True, out=False),  # a file of the workspace
+    "get_procedure": _reach(_READ, private=True, out=False),  # a stored procedure, learned ones included
+    "web_search": _reach(_READ_OUT, private=False, out=True),
+    "web_fetch": _reach(_READ_OUT, private=False, out=True),
+    "list_tasks": _reach(_READ, private=True, out=False),  # other tasks' results
+    "cache_retrieve": _reach(_READ_OUT, private=False, out=False),  # a result this session's own tools returned
+    "list_decisions": _reach(_READ, private=True, out=False),
+    # read-only SQL as its own login, which PostgreSQL holds to SELECT on a fixed list
+    "db_query": _reach(_READ, private=True, out=False),
+    # injected via extra_tools in hardened subtasks
+    "submit_final_report": _reach(_READ, private=False, out=False),
     # local writes — compensable where a compensator exists. heartbeat_check_manage
     # is compensable for action="disable" with no active run ONLY: see is_compensable_call.
-    "write_file": _WRITE_C, "learn_fact": _WRITE, "record_decision": _WRITE, "create_censor": _WRITE,
-    "store_identity": _WRITE, "learn_skill": _WRITE_OUT, "complete_initiation": _WRITE,
-    "cancel_task": _WRITE, "heartbeat_check_manage": _WRITE_C, "ingest_document": _WRITE_OUT,
-    "resolve_decisions": _WRITE_C, "push_surface": _WRITE,
-    "compose_surface": _WRITE, "dag_manage": _WRITE,
+    "write_file": _reach(_WRITE_C, private=False, out=False),
+    "learn_fact": _reach(_WRITE, private=True, out=False),  # answers with the stored fact it contradicts
+    "record_decision": _reach(_WRITE, private=False, out=False),
+    "create_censor": _reach(_WRITE, private=False, out=False),
+    "store_identity": _reach(_WRITE, private=False, out=False),
+    "learn_skill": _reach(_WRITE_OUT, private=False, out=True),  # fetches the address it is given
+    "complete_initiation": _reach(_WRITE, private=False, out=False),
+    "cancel_task": _reach(_WRITE, private=True, out=False),  # an ambiguous id is answered with the tasks it matches
+    "heartbeat_check_manage": _reach(_WRITE_C, private=True, out=False),  # lists the checks and what they do
+    "ingest_document": _reach(_WRITE_OUT, private=False, out=False),
+    "resolve_decisions": _reach(_WRITE_C, private=False, out=False),
+    "push_surface": _reach(_WRITE, private=False, out=False),
+    "compose_surface": _reach(_WRITE, private=True, out=True),  # reads memory, can run a script, can store a task
+    "dag_manage": _reach(_WRITE, private=True, out=False),  # other work's results
     # F111: a ledger row with a deadline. _WRITE, not _SPAWN: it starts no work, so every context may call it.
-    "commit": _WRITE,
+    "commit": _reach(_WRITE, private=False, out=False),
     # F099: a continuation's decision and its staged proposals, injected per turn via extra_tools (never
     # registered); classified so the ledger and the internal_only rules read one table.
-    "resolve_intention": _WRITE,
-    "propose_action": _WRITE,
+    "resolve_intention": _reach(_WRITE, private=False, out=False),
+    "propose_action": _reach(_WRITE, private=False, out=False),
     # F114: a goal session's decision turn records its progress (per-turn extra tools, never registered).
-    "goal_note": _WRITE,
-    "goal_plan": _WRITE,
-    "run_python": _WRITE,  # the floor; code that reaches the network is external
-    "bash": _WRITE,        # the floor; classify_side_effect reads the command itself
+    "goal_note": _reach(_WRITE, private=False, out=False),
+    "goal_plan": _reach(_WRITE, private=False, out=False),
+    "run_python": _reach(_WRITE, private=True, out=True),  # the floor; code that reaches the network is external
+    "bash": _reach(_WRITE, private=True, out=True),  # the floor; classify_side_effect reads the command itself
     # start other agent work — NOT compensable: cancelling a schedule or check
     # after it fired does not undo the work it already spawned
-    "spawn_task": _SPAWN_OUT, "spawn_sync": _SPAWN_OUT, "schedule_task": _SPAWN,
-    "heartbeat_check_create": _SPAWN, "dag_create": _SPAWN_OUT,
+    "spawn_task": _reach(_SPAWN_OUT, private=True, out=True),  # an inline call returns the task's result
+    "spawn_sync": _reach(_SPAWN_OUT, private=True, out=True),
+    "schedule_task": _reach(_SPAWN, private=False, out=True),
+    "heartbeat_check_create": _reach(_SPAWN, private=False, out=True),
+    "dag_create": _reach(_SPAWN_OUT, private=False, out=True),
     # leave the host — NOT compensable (cannot unsend)
-    "send_file": _EXTERNAL, "send_email": _EXTERNAL,
-    "browser_task": ToolClass("external", ingress="outside"),  # F100: acts on live websites
+    "send_file": _reach(_EXTERNAL, private=False, out=True),
+    "send_email": _reach(_EXTERNAL, private=False, out=True),
+    # F100: acts on live websites
+    "browser_task": _reach(ToolClass("external", ingress="outside"), private=False, out=True),
 })
 
 # Python that opens a connection to another host: a network module imported

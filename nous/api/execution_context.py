@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import Any, Literal, get_args
 from uuid import UUID
 
+from nous import worker_options
 from nous.brain.intentions import AUTHORITIES, AUTHORITY_INTERNAL, AUTHORITY_OWNER
 
 ContextKind = Literal[
@@ -138,6 +139,9 @@ class ExecutionContext:
     # timeout_seconds, which the worker and the inline spawn path wait for (a DAG node's row
     # carries the node's timeout).
     turn_timeout: int | None = None
+    # F123: the tools stamped on the subtask's row (worker_options.worker_tools_of): the only ones this turn may call
+    # besides its final report. None: the usual tools.
+    worker_tools: frozenset[str] | None = None
 
     def __post_init__(self) -> None:
         if self.kind not in CONTEXT_KINDS:
@@ -205,6 +209,7 @@ class ExecutionContext:
             authority=authority,
             # 0 or missing: the worker falls back to NOUS_SUBTASK_DEFAULT_TIMEOUT, so no per-turn bound.
             turn_timeout=getattr(subtask, "timeout_seconds", None) or None,
+            worker_tools=worker_options.worker_tools_of(meta),
         )
 
 

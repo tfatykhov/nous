@@ -316,6 +316,12 @@ def test_the_reader_block_names_the_specs_tables():
     assert not any(name.startswith("scoring.") or "a2ui" in name for name in rows)
 
 
+def test_the_reader_gets_every_column_of_a_workflow_node():
+    """worker_options (migration 126) is read like the rest: the grant names columns, so it is readable once this script
+    has run again after the migration."""
+    assert _reader_rows()["nous_system.dag_nodes"] == set()
+
+
 def test_the_reader_does_not_get_episode_transcripts_or_lease_tokens():
     rows = _reader_rows()
     assert {

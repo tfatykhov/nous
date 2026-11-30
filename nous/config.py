@@ -9,11 +9,15 @@ import json
 import logging
 import re
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path
+from types import MappingProxyType
 from typing import Annotated, Literal
 
 from pydantic import Field, PrivateAttr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+from nous.worker_options import DEFAULT_SETS
 
 # Slack `run_python` adds on top of `programmatic_tools_timeout` when awaiting
 # its worker thread (`asyncio.wait_for(..., timeout + GRACE)` in
@@ -1711,6 +1715,10 @@ class Settings(BaseSettings):
     _owner_sends_mode: str = PrivateAttr(default="off")
     _owner_addresses: tuple[str, ...] = PrivateAttr(default=())
     _request_checks_mode: str = PrivateAttr(default="off")
+    _worker_options_mode: str = PrivateAttr(default="off")
+    _worker_models: tuple[str, ...] = PrivateAttr(default=())
+    _worker_tool_sets: dict[str, tuple[str, ...]] = PrivateAttr(default_factory=lambda: dict(DEFAULT_SETS))
+    _worker_personas: dict[str, int] = PrivateAttr(default_factory=dict)
 
     # F098 Phase C: result memory — a finished background subtask result
     # becomes an episode (+ document chunks), so recall_deep can find it.
@@ -4989,6 +4997,26 @@ class Settings(BaseSettings):
     def request_checks_mode(self) -> str:
         """``on``: a proposed call is checked that it can run before the owner is asked; else ``off``."""
         return self._request_checks_mode
+
+    @property
+    def worker_options_mode(self) -> str:
+        """``on``: a task may take a role, a model of the owner's list and a tool list (F123); else ``off``."""
+        return self._worker_options_mode
+
+    @property
+    def worker_models(self) -> tuple[str, ...]:
+        """The owner's model list; empty: the two configured models (``worker_options.model_list``)."""
+        return self._worker_models
+
+    @property
+    def worker_tool_sets(self) -> Mapping[str, tuple[str, ...]]:
+        """The tool sets by name, the default ones until the owner changes them."""
+        return MappingProxyType(self._worker_tool_sets)
+
+    @property
+    def worker_personas(self) -> Mapping[str, int]:
+        """The skills the owner approved as roles: the skill's id and the approved version."""
+        return MappingProxyType(self._worker_personas)
 
     @property
     def effective_compaction_threshold(self) -> int:

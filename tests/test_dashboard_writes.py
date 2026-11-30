@@ -50,6 +50,8 @@ KNOWN_WRITES = {
     ("PUT", "/autonomy/limits/{}"),
     ("DELETE", "/autonomy/limits/{}"),
     ("PUT", "/autonomy/entries/{}"),
+    ("DELETE", "/autonomy/entries/{}"),
+    ("POST", "/autonomy/log/{}/undo"),
     ("PUT", "/autonomy/tools/{}"),
     ("DELETE", "/autonomy/tools/{}"),
     ("PUT", "/goals/{}/tools/{}"),
