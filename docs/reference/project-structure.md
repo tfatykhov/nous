@@ -207,6 +207,7 @@ nous/
 │   │   ├── awaiting.py         # What a goal's sessions wait on the owner for (GET /goals awaiting_count, GET /goals/{ref} awaiting, the Goals badge of GET /dashboard/attention): the roots of its sessions with an intention awaiting_owner, open or closed, read through continuation.awaiting_ids and awaiting_items (the list the Intentions card shows); a done, failed or cancelled goal is not read
 │   │   ├── pacing.py           # Goal pacing (NOUS_GOALS_PACING_ENABLED, dark): a goal that works once a day from a time of day in NOUS_GOALS_TIMEZONE; pure functions of instants (zone, day_start, slot, hold, wake_after_hold, wake_after_close, parse_at, format_at, pace_line) the driver reads at each start and close
 │   │   ├── modes.py            # ModeSweeper: the ends no owner's change makes (its time passed, a finished goal, no end past its draft), each under the goal row's lock; at the driver's start, every goal to contained with the flag off, an end past the host's ceiling moved to it with the flag on
+│   │   ├── team.py             # F124 a goal with a team: whether one may start (off), its chain's budgets (chain_limits), and whether a member of the goal's has been online (was_online)
 │   │   ├── chain.py            # GoalChain.turn_context (the runner's set_goal_turns: a goal root's turn gets the goal block and the goal tools) and report_channel (continuation.set_goal_report_channel: a goal root's REPORT goes to goal:<id>)
 │   │   ├── owner_message.py    # tell_owner: the goal's own message to the owner (a done claim, a driver pause), keyed, in fixed sentences with the goal's quoted title
 │   │   └── seed.py             # `python -m nous.goals.seed create|list|show|approve|pause|resume|run-now|stop|cancel|confirm|note|raise-budget|extend`: the owner's host command; changes refused with the flag off
@@ -247,6 +248,7 @@ nous/
 │       ├── retrieval_pipeline.py # F051: run_recall_pipeline (shared by recall_deep + eval)
 │       ├── execution_context.py # Harness 1a: who is calling (interactive, dag_node, …)
 │       ├── tool_classes.py     # Harness 2a: every tool's class, declared once
+│       ├── tool_data.py        # F124: a registered tool's result as a coordinator is shown it, between two marker lines (as_tool_data)
 │       ├── tool_policy.py      # Harness 2a: per-context policy at the choke point; F099: the internal_only allowed set, denylist and per-call rules
 │       ├── tool_loading.py     # F120 tool loading (pure): the owner's setting and its parser, the kinds of call, the pinned tools, the core/left-out split, the per-call record, and On's ToolWindow (the turn's array with the loader, its answers, the fallback); scripts/ops/tool_loading_smoke.py checks a model id before it joins DEFERRING_MODELS
 │       ├── idempotency.py      # Harness 2b: logical-send keys for external sends
