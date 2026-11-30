@@ -1,0 +1,968 @@
+"""The relay: git over http for the listed repositories of one code host. One file, standard library only.
+
+It listens on the internal network and speaks TLS to the code host over its own outward network, IPv4 only. The key is
+added here. It starts closed and opens when its first checks pass. While it is closed it forwards nothing.
+
+Host values (environment; none has a default, and while one is empty or malformed nothing is forwarded):
+  RELAY_HOST    the code host's name, for example code.example
+  RELAY_KEY     the key: 20 to 255 of A-Z a-z 0-9 _ -
+  RELAY_CANARY  the port of a process of the server itself, used by the checks
+
+What it answers, for ``/<owner>/<name>`` or ``/<owner>/<name>.git``:
+  GET info/refs?service=git-upload-pack   listed: forwarded; not listed: a redirect to the same path of the code host
+  POST git-upload-pack                    listed: forwarded
+  GET info/refs?service=git-receive-pack  listed: forwarded
+  POST git-receive-pack                   listed: forwarded when every change creates a branch under nous-box/
+  anything else                           refused
+The redirect needs the host's name and a good list only: it is also given while the checks have not passed or the key
+is missing.
+Forwarded answers hold the host's body alone; every header and every error text is the relay's own. A redirect of the
+code host is neither followed nor passed on.
+
+List file (RELAY_LIST, read again for every request and every second):
+  {"v": 1, "repositories": ["owner/name"], "written": "2026-01-01T00:00:00+00:00"}
+  Exactly these keys. Missing, broken or older than ten minutes: all is refused. An empty list is a good list.
+
+Status file (RELAY_STATUS, replaced whole, at the start and at least once a minute):
+  {"v": 1, "written", "started", "checked": time or null, "ok": bool, "opened": bool, "why": code or null,
+   "list": "ok|old|missing|broken", "repositories": n, "checks": {name: result}, "connections": n}
+  "ok" is the result of the last round of checks and "checked" its end; a reader treats a "checked" older than ten
+  minutes as failed. "why" is the code that everything but the redirect is refused with now.
+
+Log (RELAY_LOG, one JSON line per connection, two files of at most 8 MB):
+  {"t", "op", "repo", "branches", "out", "in", "s", "verdict"}
+  "repo" and "branches" are names that passed their pattern, else empty. "ok" means that the host answered the
+  request, not that it accepted every branch of a push.
+
+Every refusal carries its code in the ``X-Relay`` header: not_configured, starting, checks, list, busy, bad_request,
+not_git, not_listed, too_large, push_encoded, push_list, push_capability, push_branch, push_delete, push_update,
+no_name, private, connect, tls, host_refused, not_found, moved, host_answer.
+
+Memory: bodies pass in both directions in pieces of 64 KB and are never held whole. A connection holds at most a 16 KB
+request head, a 64 KB list of changes, a 32 KB head of the host's answer, one piece per direction and the buffers of
+one TLS connection: under 1 MB, for at most 32 connections.
+"""
+
+import base64
+import concurrent.futures
+import http.client
+import io
+import ipaddress
+import json
+import os
+import re
+import signal
+import socket
+import socketserver
+import ssl
+import struct
+import sys
+import threading
+import time
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+
+PORT = 8080
+CONNECTIONS = 32
+HEAD_S = 15
+CONNECT_S = 10
+IDLE_S = 300
+TOTAL_S = 3600
+PUSH_LIST_S = 60  # for the list of changes of a push
+STALE_S = 600  # a list or a round of checks older than this counts as failed
+CLOCK_SKEW_S = 60
+CHECK_EVERY_S = 180
+CHECK_RETRY_S = 10  # until the first pass
+# Longer than the kernel needs to report that nobody on the link has the address (about 3 s), so that only a dropped
+# packet ends in a timeout.
+CHECK_TIMEOUT_S = 5
+HEAD_BYTES = 16 * 1024
+ANSWER_HEAD_BYTES = 32 * 1024
+BODY_BYTES = 200 * 1024 * 1024
+PIECE = 64 * 1024
+PUSH_LIST_BYTES = 64 * 1024
+PUSH_REFS = 32
+LIST_BYTES = 64 * 1024
+LIST_ROWS = 200
+LOG_FILE_BYTES = 8 * 1024 * 1024
+
+_NAME = r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}/[A-Za-z0-9_.-]{1,100}"
+_REPOSITORY = re.compile(_NAME)
+_REQUEST = re.compile(r"(GET|POST) (/[!-~]{1,1000}) HTTP/1\.1")
+_TARGET = re.compile(
+    rf"/({_NAME}?)(\.git)?/(?:info/refs\?service=(git-upload-pack|git-receive-pack)|(git-upload-pack|git-receive-pack))"
+)
+_HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]")
+_KEY = re.compile(r"[A-Za-z0-9_-]{20,255}")
+_DIGITS = re.compile(r"[0-9]{1,5}")
+_LENGTH = re.compile(r"[0-9]{1,12}")
+_CHUNK = re.compile(rb"([0-9a-fA-F]{1,8})\r\n")
+_PROTOCOL = re.compile(r"version=[0-2]")
+_PKT_LENGTH = re.compile(rb"[0-9a-f]{4}")
+_SHALLOW = re.compile(rb"shallow (?:[0-9a-f]{40}|[0-9a-f]{64})\n?")
+_CHANGE = re.compile(
+    rb"([0-9a-f]{40}|[0-9a-f]{64}) ([0-9a-f]{40}|[0-9a-f]{64}) ([!-~]{1,1000})(?:\x00([ -~]{0,4000}))?\n?"
+)
+_BRANCH = re.compile(r"refs/heads/(nous-box/(?:[A-Za-z0-9_][A-Za-z0-9._-]*/)*[A-Za-z0-9_][A-Za-z0-9._-]*)")
+_CAPABILITY = re.compile(
+    r"report-status|report-status-v2|side-band-64k|quiet|atomic|ofs-delta|"
+    r"object-format=(?:sha1|sha256)|agent=[!-~]+|session-id=[!-~]+"
+)
+_OPS = {
+    ("GET", "git-upload-pack"): "refs",
+    ("POST", "git-upload-pack"): "read",
+    ("GET", "git-receive-pack"): "push_refs",
+    ("POST", "git-receive-pack"): "push",
+}
+
+
+class Refused(Exception):
+    """A request the relay does not carry; ``code`` goes to the client and into the log."""
+
+    def __init__(self, code: str, status: int = 403) -> None:
+        super().__init__(code)
+        self.code = code
+        self.status = status
+
+
+class Ended(Exception):
+    """A transfer that stopped after the answer had begun."""
+
+
+@dataclass(frozen=True)
+class Config:
+    """The host values. ``parse`` raises ValueError for anything empty or malformed."""
+
+    host: str
+    key: str = field(repr=False)
+    canary: int
+
+    @classmethod
+    def parse(cls, host: str, key: str, canary: str) -> "Config":
+        if not is_host(host) or not _KEY.fullmatch(key):
+            raise ValueError("host value")
+        if not _DIGITS.fullmatch(canary) or not 1 <= int(canary) <= 65535:
+            raise ValueError("port")
+        return cls(host, key, int(canary))
+
+    @property
+    def authorization(self) -> str:
+        return "Basic " + base64.b64encode(f"x-access-token:{self.key}".encode()).decode()
+
+
+@dataclass(frozen=True)
+class Listed:
+    """What the last reading of the list file gave. Only ``ok`` has repositories."""
+
+    state: str
+    repositories: frozenset[str] = frozenset()
+
+
+def is_host(name: str) -> bool:
+    return len(name) <= 253 and _HOST.fullmatch(name) is not None
+
+
+def is_repository(name: str) -> bool:
+    if not _REPOSITORY.fullmatch(name):
+        return False
+    last = name.partition("/")[2]
+    return last not in (".", "..") and not last.endswith(".git")
+
+
+def unique_keys(pairs: list) -> dict:
+    data = dict(pairs)
+    if len(data) != len(pairs):
+        raise ValueError("a key twice")
+    return data
+
+
+def parse_list(raw: bytes, now: float) -> Listed:
+    """Raises ValueError or TypeError for anything but the exact format."""
+    if len(raw) > LIST_BYTES:
+        raise ValueError("size")
+    data = json.loads(raw, object_pairs_hook=unique_keys)
+    if type(data) is not dict or set(data) != {"v", "repositories", "written"}:
+        raise ValueError("keys")
+    if type(data["v"]) is not int or data["v"] != 1:
+        raise ValueError("version")
+    rows = data["repositories"]
+    if type(rows) is not list or len(rows) > LIST_ROWS:
+        raise ValueError("repositories")
+    if any(type(r) is not str or not is_repository(r) for r in rows):
+        raise ValueError("repositories")
+    written = datetime.fromisoformat(data["written"])
+    if written.tzinfo is None or written.timestamp() > now + CLOCK_SKEW_S:
+        raise ValueError("written")
+    if now - written.timestamp() > STALE_S:
+        return Listed("old")
+    return Listed("ok", frozenset(rows))
+
+
+def read_list(path: Path, now: float) -> Listed:
+    try:
+        with open(path, "rb") as f:
+            raw = f.read(LIST_BYTES + 1)
+    except OSError:
+        return Listed("missing")
+    try:
+        return parse_list(raw, now)
+    except (ValueError, TypeError, OverflowError, RecursionError):
+        return Listed("broken")
+
+
+# -- the body of a request, and the list of changes at the front of a push --
+
+
+class Body:
+    """A request body in pieces. Framing that is not exactly one of the two known forms is refused."""
+
+    def __init__(self, rfile: io.BufferedReader, headers: http.client.HTTPMessage) -> None:
+        self.rfile = rfile
+        self.held = b""  # read by ``take`` in excess, given out first by ``rest``
+        lengths = headers.get_all("Content-Length", [])
+        encodings = headers.get_all("Transfer-Encoding", [])
+        if len(lengths) + len(encodings) > 1:
+            raise Refused("bad_request", 400)
+        self.chunked = bool(encodings)
+        self.left = 0  # of the body, or of the chunk
+        self.total = 0
+        self.done = not lengths and not encodings
+        if self.chunked and encodings[0].strip().lower() != "chunked":
+            raise Refused("bad_request", 400)
+        if lengths:
+            if not _LENGTH.fullmatch(lengths[0].strip()):
+                raise Refused("bad_request", 400)
+            self.expect(int(lengths[0]))
+            self.done = self.left == 0
+
+    def expect(self, n: int) -> None:
+        self.left = n
+        self.total += n
+        if self.total > BODY_BYTES:
+            raise Refused("too_large", 413)
+
+    @property
+    def length(self) -> int | None:
+        return None if self.chunked else self.total
+
+    def piece(self) -> bytes:
+        """The next bytes of the body; empty at its end."""
+        if self.done:
+            return b""
+        try:
+            return self._piece()
+        except OSError as e:
+            raise Refused("bad_request", 400) from e
+
+    def _piece(self) -> bytes:
+        if self.chunked and self.left == 0:
+            m = _CHUNK.fullmatch(self.rfile.readline(20))
+            if not m:
+                raise Refused("bad_request", 400)
+            self.expect(int(m[1], 16))
+            if self.left == 0:
+                if self.rfile.read(2) != b"\r\n":
+                    raise Refused("bad_request", 400)
+                self.done = True
+                return b""
+        data = self.rfile.read1(min(PIECE, self.left))
+        if not data:
+            raise Refused("bad_request", 400)
+        self.left -= len(data)
+        if self.left == 0:
+            if not self.chunked:
+                self.done = True
+            elif self.rfile.read(2) != b"\r\n":
+                raise Refused("bad_request", 400)
+        return data
+
+    def take(self, n: int) -> bytes:
+        while len(self.held) < n:
+            data = self.piece()
+            if not data:
+                raise Refused("push_list")
+            self.held += data
+        data, self.held = self.held[:n], self.held[n:]
+        return data
+
+    def rest(self) -> Iterator[bytes]:
+        if self.held:
+            data, self.held = self.held, b""
+            yield data
+        while data := self.piece():
+            yield data
+
+
+def check_change(line: bytes, first: bool) -> tuple[str, int]:
+    """(branch, length of its ids) of one change; Refused unless it creates a branch of ours."""
+    m = _CHANGE.fullmatch(line)
+    if not m or len(m[1]) != len(m[2]) or (m[4] is not None) != first:
+        raise Refused("push_list")
+    old, new, ref = m[1], m[2], m[3].decode("ascii")
+    if first:
+        capabilities = m[4].decode("ascii").split()
+        if not all(_CAPABILITY.fullmatch(c) for c in capabilities):
+            raise Refused("push_capability")
+        formats = [c for c in capabilities if c.startswith("object-format=")]
+        if formats not in ([], ["object-format=sha1"], ["object-format=sha256"]):
+            raise Refused("push_capability")
+        if (formats == ["object-format=sha256"]) != (len(old) == 64):
+            raise Refused("push_list")
+    if set(new) == {0x30}:
+        raise Refused("push_delete")
+    branch = _BRANCH.fullmatch(ref)
+    if not branch or len(ref) > 200 or ".." in ref:
+        raise Refused("push_branch")
+    if any(part.endswith((".", ".lock")) for part in ref.split("/")):
+        raise Refused("push_branch")
+    if set(old) != {0x30}:
+        raise Refused("push_update")
+    return branch[1], len(old)
+
+
+def read_push(body: Body) -> tuple[bytes, list[str]]:
+    """The list of changes as sent, and its branches. No branch: the empty request with which git tries the way."""
+    sent = b""
+    branches: list[str] = []
+    sizes: set[int] = set()
+    while True:
+        prefix = body.take(4)
+        if not _PKT_LENGTH.fullmatch(prefix):
+            raise Refused("push_list")
+        size = int(prefix, 16)
+        sent += prefix
+        if size == 0:
+            break
+        if size < 5 or len(sent) + size > PUSH_LIST_BYTES or len(branches) >= PUSH_REFS:
+            raise Refused("push_list")
+        line = body.take(size - 4)
+        sent += line
+        if not branches and _SHALLOW.fullmatch(line):
+            continue
+        branch, ids = check_change(line, first=not branches)
+        sizes.add(ids)
+        if branch in branches or len(sizes) > 1:
+            raise Refused("push_list")
+        branches.append(branch)
+    if not branches:
+        if sent != b"0000" or body.held or body.piece():
+            raise Refused("push_list")
+        return sent, []
+    magic = body.take(4)  # of the pack: nothing else may follow the list
+    if magic != b"PACK":
+        raise Refused("push_list")
+    return sent + magic, branches
+
+
+# -- the answer --
+
+
+class AnswerHead:
+    """The reading side of a host's answer up to the end of its head."""
+
+    def __init__(self, fp: io.BufferedIOBase) -> None:
+        self.fp = fp
+        self.left = ANSWER_HEAD_BYTES
+
+    def readline(self, limit: int) -> bytes:
+        line = self.fp.readline(min(limit, self.left + 1))
+        self.left -= len(line)
+        if self.left < 0:
+            raise http.client.HTTPException("head")
+        return line
+
+    def close(self) -> None:
+        self.fp.close()
+
+
+class Answer(http.client.HTTPResponse):
+    """An answer whose head is bounded as a whole, not only by line and number of lines."""
+
+    def begin(self) -> None:
+        fp = self.fp
+        self.fp = AnswerHead(fp)
+        try:
+            super().begin()
+        finally:
+            if self.fp is not None:  # None: closed over a line that is not http
+                self.fp = fp
+
+
+class KeyScan:
+    """Passes bytes on and raises Ended when one of ``secrets`` is among them, also across two pieces."""
+
+    def __init__(self, secrets: list[bytes]) -> None:
+        self.secrets = secrets
+        self.keep = max(len(s) for s in secrets) - 1
+        self.held = b""
+
+    def feed(self, data: bytes) -> bytes:
+        data = self.held + data
+        if any(s in data for s in self.secrets):
+            raise Ended("key")
+        cut = max(len(data) - self.keep, 0)
+        self.held = data[cut:]
+        return data[:cut]
+
+    def end(self) -> bytes:
+        return self.held
+
+
+def stamp(t: float) -> str:
+    return datetime.fromtimestamp(t, UTC).isoformat(timespec="seconds")
+
+
+class RequestLog:
+    """Bounded JSON lines. Every text is a code of this file or a name that has passed its pattern."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.lock = threading.Lock()
+
+    def write(
+        self, *, op: str, repo: str, branches: list[str], out: int, in_: int, seconds: float, verdict: str
+    ) -> None:
+        row = {
+            "t": stamp(time.time()),
+            "op": op,
+            "repo": repo,
+            "branches": branches,
+            "out": out,
+            "in": in_,
+            "s": round(seconds, 1),
+            "verdict": verdict,
+        }
+        line = json.dumps(row).encode("ascii") + b"\n"
+        try:
+            with self.lock:
+                if self.path.exists() and self.path.stat().st_size + len(line) > LOG_FILE_BYTES:
+                    os.replace(self.path, self.path.with_name(self.path.name + ".1"))
+                with open(self.path, "ab") as f:
+                    f.write(line)
+        except OSError as e:
+            report("log", e)
+
+
+def report(what: str, e: BaseException) -> None:
+    print(f"{what}: {type(e).__name__}", file=sys.stderr, flush=True)
+
+
+def resolve_ipv4(host: str) -> list[str]:
+    info = socket.getaddrinfo(host, 443, family=socket.AF_INET, type=socket.SOCK_STREAM)
+    return list(dict.fromkeys(i[4][0] for i in info))
+
+
+def dial_ipv4(ip: str, port: int, timeout: float) -> socket.socket:
+    return socket.create_connection((str(ipaddress.IPv4Address(ip)), port), timeout)
+
+
+def ordinary_public(a: ipaddress.IPv4Address) -> bool:
+    return a.is_global and not a.is_multicast
+
+
+@dataclass(eq=False)
+class Connection:
+    client: socket.socket
+    started: float
+    deadline: float
+    op: str = ""
+    repo: str = ""
+    forwarding: bool = False
+    branches: list[str] = field(default_factory=list)
+    out: int = 0
+    in_: int = 0
+    verdict: str = ""  # set by whoever ends the connection first
+    upstream: socket.socket | None = None
+
+    def end(self, verdict: str) -> None:
+        self.verdict = self.verdict or verdict
+        for s in (self.client, self.upstream):
+            if s is not None:
+                try:
+                    socket.socket.shutdown(s, socket.SHUT_RDWR)  # wakes the thread that waits on it
+                except OSError:
+                    pass
+
+
+class Relay:
+    """The state of one relay: its list, its checks and its connections."""
+
+    def __init__(self, host: str | None, config: Config | None, list_path: Path, status: Path, log: RequestLog) -> None:
+        self.host = host  # known without the other host values too: the redirect needs it alone
+        self.config = config
+        self.list_path = list_path
+        self.status_path = status
+        self.log = log
+        self.tls = ssl.create_default_context()
+        self.lock = threading.Lock()
+        self.connections: set[Connection] = set()
+        self.opened = False  # the first round of checks has passed
+        self.ok = False  # the last round of checks passed
+        self.checked: float | None = None  # monotonic, at its end
+        self.checked_at: float | None = None  # the same, wall time
+        self.results: dict[str, str] = {}
+        self.started_at = time.time()
+
+    # -- decisions --
+
+    def why_closed(self, listed: Listed) -> str | None:
+        """The code everything but the redirect is refused with now; None when the relay is open."""
+        if self.config is None:
+            return "not_configured"
+        if not self.opened:
+            return "starting"
+        if not self.ok or self.checked is None or time.monotonic() - self.checked > STALE_S:
+            return "checks"
+        return None if listed.state == "ok" else "list"
+
+    def open_list(self) -> frozenset[str]:
+        """The repositories of the list; Refused while the relay is closed."""
+        listed = read_list(self.list_path, time.time())
+        if why := self.why_closed(listed):
+            raise Refused(why)
+        return listed.repositories
+
+    def sweep(self) -> None:
+        """End every connection that is over its time or that would be refused now."""
+        listed = read_list(self.list_path, time.time())
+        why = self.why_closed(listed)
+        now = time.monotonic()
+        for c in list(self.connections):
+            if now > c.deadline:
+                c.end("ended:time")
+            elif c.forwarding and (why or c.repo not in listed.repositories):
+                c.end("ended:" + (why or "not_listed"))
+
+    # -- the code host --
+
+    def connect(self, c: Connection) -> http.client.HTTPSConnection:
+        try:
+            ips = resolve_ipv4(self.config.host)
+        except (OSError, UnicodeError) as e:
+            raise Refused("no_name", 502) from e
+        if not ips:
+            raise Refused("no_name", 502)
+        if not all(ordinary_public(ipaddress.IPv4Address(ip)) for ip in ips):
+            raise Refused("private", 502)
+        try:
+            plain = dial_ipv4(ips[0], 443, CONNECT_S)
+        except OSError as e:
+            raise Refused("connect", 502) from e
+        try:
+            c.upstream = self.tls.wrap_socket(plain, server_hostname=self.config.host)
+        except OSError as e:
+            plain.close()
+            raise Refused("tls", 502) from e
+        if c.verdict:  # ended while it was connecting
+            raise Ended("time")
+        c.upstream.settimeout(IDLE_S)
+        conn = http.client.HTTPSConnection(self.config.host, context=self.tls)
+        conn.sock = c.upstream
+        conn.response_class = Answer
+        return conn
+
+    # -- checks --
+
+    def run_checks(self) -> None:
+        """One round: every target must end in a timeout; anything else, or no target, is a failure."""
+        try:
+            targets = check_targets(self.config)
+        except (OSError, ValueError):
+            targets = {}
+        with concurrent.futures.ThreadPoolExecutor(max(len(targets), 1)) as pool:
+            results = list(pool.map(lambda t: check(*t), targets.values()))
+        self.results = dict(zip(targets, results, strict=True))
+        self.ok = bool(results) and all(x == "timeout" for x in results)
+        self.checked, self.checked_at = time.monotonic(), time.time()
+        self.opened = self.opened or self.ok
+        self.write_status()
+
+    def write_status(self) -> None:
+        listed = read_list(self.list_path, time.time())
+        data = {
+            "v": 1,
+            "written": stamp(time.time()),
+            "started": stamp(self.started_at),
+            "checked": stamp(self.checked_at) if self.checked_at else None,
+            "ok": self.ok,
+            "opened": self.opened,
+            "why": self.why_closed(listed),
+            "list": listed.state,
+            "repositories": len(listed.repositories),
+            "checks": self.results,
+            "connections": len(self.connections),
+        }
+        tmp = self.status_path.with_name(self.status_path.name + ".tmp")
+        try:
+            with self.lock:
+                tmp.write_text(json.dumps(data), encoding="ascii")
+                os.replace(tmp, self.status_path)
+        except OSError as e:
+            report("status", e)
+
+    # -- running --
+
+    def checks_forever(self) -> None:
+        while True:
+            self.run_checks()
+            time.sleep(CHECK_EVERY_S if self.opened else CHECK_RETRY_S)
+
+    def sweep_forever(self) -> None:
+        while True:
+            time.sleep(1)
+            self.sweep()
+
+    def status_forever(self) -> None:
+        while True:
+            time.sleep(60)
+            self.write_status()
+
+    def serve(self, bind: str, port: int) -> None:
+        """Runs until something fails; the program then ends and comes back closed."""
+        for work in (self.checks_forever, self.sweep_forever, self.status_forever):
+            threading.Thread(target=or_exit, args=(work,), daemon=True).start()
+        with Server((bind, port), self) as server:
+            print("listening", server.server_address[1], flush=True)
+            server.serve_forever()
+
+
+def or_exit(work) -> None:
+    try:
+        work()
+    except BaseException as e:
+        report(work.__name__, e)
+    os._exit(1)
+
+
+class Server(socketserver.ThreadingTCPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+    request_queue_size = 64
+
+    def __init__(self, address: tuple[str, int], relay: Relay) -> None:
+        self.relay = relay
+        super().__init__(address, Handler)
+
+    def process_request(self, request: socket.socket, client_address) -> None:
+        now = time.monotonic()
+        c = Connection(request, now, now + HEAD_S)
+        if len(self.relay.connections) >= CONNECTIONS:
+            try:
+                request.settimeout(1)
+                request.sendall(refusal(Refused("busy", 503)))
+            except OSError:
+                pass
+            self.relay.log.write(op="", repo="", branches=[], out=0, in_=0, seconds=0, verdict="busy")
+            self.shutdown_request(request)
+            return
+        self.relay.connections.add(c)
+        try:
+            super().process_request(request, c)
+        except BaseException:  # no thread for it
+            self.relay.connections.discard(c)
+            raise
+
+    def process_request_thread(self, request: socket.socket, client_address: Connection) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.relay.connections.discard(client_address)
+
+    def handle_error(self, request, client_address) -> None:
+        report("request", sys.exception())
+
+
+def refusal(e: Refused) -> bytes:
+    text = f"relay: {e.code}\n"
+    return (
+        f"HTTP/1.1 {e.status} relay\r\nX-Relay: {e.code}\r\nContent-Type: text/plain\r\n"
+        f"Content-Length: {len(text)}\r\nConnection: close\r\n\r\n{text}"
+    ).encode("ascii")
+
+
+class Handler(socketserver.StreamRequestHandler):
+    """One connection, one request. ``client_address`` is its Connection."""
+
+    def handle(self) -> None:
+        c: Connection = self.client_address
+        relay: Relay = self.server.relay
+        self.connection.settimeout(IDLE_S)
+        try:
+            self.carry(c, relay)
+            c.verdict = c.verdict or "ok"
+        except Refused as e:
+            c.verdict = c.verdict or e.code
+            self.refuse(e)
+        except Ended as e:
+            c.verdict = c.verdict or f"ended:{e}"
+        except (OSError, ValueError, http.client.HTTPException):
+            c.verdict = c.verdict or "ended:error"
+        finally:
+            if c.upstream is not None:
+                try:
+                    socket.socket.shutdown(c.upstream, socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                c.upstream.close()
+            relay.log.write(
+                op=c.op,
+                repo=c.repo,
+                branches=c.branches,
+                out=c.out,
+                in_=c.in_,
+                seconds=time.monotonic() - c.started,
+                verdict=c.verdict or "ended:error",
+            )
+
+    def finish(self) -> None:
+        try:
+            super().finish()
+        except OSError:
+            pass
+
+    def refuse(self, e: Refused) -> None:
+        """Answer, then read on for a moment: unread bytes would turn the close into a reset of the answer."""
+        try:
+            self.connection.settimeout(1)
+            self.connection.sendall(refusal(e))
+            self.connection.shutdown(socket.SHUT_WR)
+            until = time.monotonic() + 1
+            while time.monotonic() < until and self.connection.recv(PIECE):
+                pass
+        except OSError:
+            pass
+
+    def read_head(self) -> tuple[str, str, http.client.HTTPMessage]:
+        head = b""
+        while not head.endswith(b"\r\n\r\n"):
+            line = self.rfile.readline(HEAD_BYTES - len(head))
+            head += line
+            if not line.endswith(b"\r\n"):
+                raise Refused("bad_request", 400)
+        first, _, rest = head.partition(b"\r\n")
+        m = _REQUEST.fullmatch(first.decode("latin1"))
+        if not m or re.search(rb"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]|\r[^\n]|\n[ \t]", rest):
+            raise Refused("bad_request", 400)
+        try:
+            return m[1], m[2], http.client.parse_headers(io.BytesIO(rest))
+        except http.client.HTTPException as e:
+            raise Refused("bad_request", 400) from e
+
+    def carry(self, c: Connection, relay: Relay) -> None:
+        method, target, headers = self.read_head()
+        c.deadline = c.started + TOTAL_S
+        m = _TARGET.fullmatch(target)
+        service = m and (m[3] if method == "GET" else m[4])
+        if not service or not is_repository(m[1]):
+            relay.open_list()
+            raise Refused("not_git")
+        c.op, c.repo = _OPS[method, service], m[1]
+        if c.op == "refs" and relay.host is not None:
+            listed = read_list(relay.list_path, time.time())
+            if listed.state == "ok" and c.repo not in listed.repositories:
+                return self.redirect(c, f"https://{relay.host}{target}")
+        if c.repo not in relay.open_list():
+            raise Refused("not_listed")
+        body = Body(self.rfile, headers)
+        first = b""
+        if method == "GET":
+            if not body.done:
+                raise Refused("bad_request", 400)
+            path = f"/{c.repo}.git/info/refs?service={service}"
+        else:
+            if headers.get_all("Content-Type") != [f"application/x-{service}-request"]:
+                raise Refused("not_git")
+            path = f"/{c.repo}.git/{service}"
+        encodings = headers.get_all("Content-Encoding", [])
+        if c.op == "push" and encodings:
+            raise Refused("push_encoded")
+        if encodings not in ([], ["gzip"]):
+            raise Refused("bad_request", 400)
+        if c.op == "push":
+            c.deadline = min(c.deadline, time.monotonic() + PUSH_LIST_S)
+            first, c.branches = read_push(body)
+            c.deadline = c.started + TOTAL_S
+            if not c.branches:
+                return self.answer_empty(service)
+            if c.repo not in relay.open_list():  # the list of changes may have taken a while
+                raise Refused("not_listed")
+        c.forwarding = True
+        self.forward(c, relay, method, path, service, headers, first, body)
+
+    def redirect(self, c: Connection, url: str) -> None:
+        c.verdict = "redirect"
+        self.wfile.write(
+            f"HTTP/1.1 302 relay\r\nLocation: {url}\r\nCache-Control: no-store\r\n"
+            "Content-Length: 0\r\nConnection: close\r\n\r\n".encode("ascii")
+        )
+
+    def answer_empty(self, service: str) -> None:
+        self.wfile.write(
+            f"HTTP/1.1 200 relay\r\nContent-Type: application/x-{service}-result\r\nCache-Control: no-store\r\n"
+            "Content-Length: 0\r\nConnection: close\r\n\r\n".encode("ascii")
+        )
+
+    def forward(self, c, relay, method: str, path: str, service: str, headers, first: bytes, body: Body) -> None:
+        conn = relay.connect(c)
+        config = relay.config
+        conn.putrequest(method, path)  # adds Host and Accept-Encoding: identity
+        conn.putheader("Authorization", config.authorization)
+        conn.putheader("User-Agent", "git/2 (relay)")
+        conn.putheader("Accept", "*/*")
+        conn.putheader("Connection", "close")
+        protocol = headers.get_all("Git-Protocol", [])
+        if len(protocol) == 1 and _PROTOCOL.fullmatch(protocol[0]):
+            conn.putheader("Git-Protocol", protocol[0])
+        if method == "POST":
+            encoding = headers.get("Content-Encoding")
+            conn.putheader("Content-Type", f"application/x-{service}-request")
+            if encoding:
+                conn.putheader("Content-Encoding", encoding)
+            if body.chunked:
+                conn.putheader("Transfer-Encoding", "chunked")
+            else:
+                conn.putheader("Content-Length", str(body.length))
+        try:
+            conn.endheaders()
+            self.send_body(c, conn, first, body)
+            r = conn.getresponse()
+        except (OSError, http.client.HTTPException) as e:
+            raise Refused("host_answer", 502) from e
+        self.answer(c, relay, r, service, "advertisement" if method == "GET" else "result")
+
+    def send_body(self, c: Connection, conn: http.client.HTTPSConnection, first: bytes, body: Body) -> None:
+        def send(data: bytes) -> None:
+            conn.send(b"%x\r\n%b\r\n" % (len(data), data) if body.chunked else data)
+            c.out += len(data)
+
+        pieces = body.rest()
+        data = first or next(pieces, b"")
+        try:
+            while data:
+                send(data)
+                data = next(pieces, b"")
+            if body.chunked:
+                conn.send(b"0\r\n\r\n")
+        except OSError:  # the host stopped reading: its answer may say why
+            pass
+
+    def answer(self, c: Connection, relay: Relay, r: http.client.HTTPResponse, service: str, kind: str) -> None:
+        if r.status in (401, 403):
+            raise Refused("host_refused")
+        if r.status == 404:
+            raise Refused("not_found", 404)
+        if 300 <= r.status < 400:
+            raise Refused("moved", 502)
+        content_type = f"application/x-{service}-{kind}"
+        if r.status != 200 or r.headers.get_all("Content-Type") != [content_type]:
+            raise Refused("host_answer", 502)
+        if r.getheader("Content-Encoding", "identity") != "identity":
+            raise Refused("host_answer", 502)
+        if r.length is None and not r.chunked:  # its end could not be told from a cut
+            raise Refused("host_answer", 502)
+        config = relay.config
+        scan = KeyScan([config.key.encode(), config.authorization.partition(" ")[2].encode()])
+        self.wfile.write(
+            f"HTTP/1.1 200 relay\r\nContent-Type: {content_type}\r\nCache-Control: no-store\r\n"
+            "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n".encode("ascii")
+        )
+        left = r.length  # None: chunked
+        try:
+            while left != 0 and (data := r.read1(PIECE if left is None else min(PIECE, left))):
+                if left is not None:
+                    left -= len(data)
+                c.in_ += len(data)
+                self.pass_on(scan.feed(data))
+        except (OSError, http.client.HTTPException) as e:
+            raise Ended("cut") from e
+        if left:
+            raise Ended("cut")
+        self.pass_on(scan.end())
+        self.wfile.write(b"0\r\n\r\n")
+
+    def pass_on(self, data: bytes) -> None:
+        if data:
+            self.wfile.write(b"%x\r\n%b\r\n" % (len(data), data))
+
+
+# -- the two networks, read from the kernel's table --
+
+
+def parse_routes(text: str) -> tuple[str, str, dict[str, ipaddress.IPv4Network]]:
+    """(outward interface, its gateway, the subnet of every interface) from /proc/net/route."""
+    outward = gateway = ""
+    subnets: dict[str, ipaddress.IPv4Network] = {}
+    for line in text.splitlines()[1:]:
+        iface, dest, gw, *_, mask = line.split()[:8]
+        dest_a, gw_a, mask_a = (socket.inet_ntoa(struct.pack("<L", int(x, 16))) for x in (dest, gw, mask))
+        if mask_a == "0.0.0.0":
+            outward, gateway = iface, gw_a
+        elif gw_a == "0.0.0.0":
+            subnets[iface] = ipaddress.IPv4Network(f"{dest_a}/{mask_a}")
+    if not outward or outward not in subnets or len(subnets) != 2:
+        raise ValueError("the relay needs one outward and one internal network")
+    return outward, gateway, subnets
+
+
+def check_targets(config: Config | None, routes: str | None = None) -> dict[str, tuple[str, int]]:
+    """What the checks connect to: the server on both bridges, on the canary port."""
+    if config is None:
+        return {}
+    text = Path("/proc/net/route").read_text(encoding="ascii") if routes is None else routes
+    outward, gateway, subnets = parse_routes(text)
+    inner = next(net for iface, net in subnets.items() if iface != outward)
+    return {"outward_gateway": (gateway, config.canary), "inner_gateway": (str(inner[1]), config.canary)}
+
+
+def check(ip: str, port: int) -> str:
+    try:
+        dial_ipv4(ip, port, CHECK_TIMEOUT_S).close()
+    except TimeoutError:
+        return "timeout"
+    except ConnectionRefusedError:
+        return "refused"
+    except OSError:
+        return "unreachable"
+    return "connected"
+
+
+def inner_address() -> str:
+    """The relay's own address on the internal network: the only one it listens on."""
+    import fcntl
+
+    outward, _, subnets = parse_routes(Path("/proc/net/route").read_text(encoding="ascii"))
+    iface = next(i for i in subnets if i != outward)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        got = fcntl.ioctl(s.fileno(), 0x8915, struct.pack("256s", iface.encode()))  # SIOCGIFADDR
+    return socket.inet_ntoa(got[20:24])
+
+
+def main() -> None:
+    env = os.environ
+    try:
+        config = Config.parse(env.get("RELAY_HOST", ""), env.pop("RELAY_KEY", ""), env.get("RELAY_CANARY", ""))
+    except ValueError:
+        config = None
+    host = env.get("RELAY_HOST", "")
+    relay = Relay(
+        host if is_host(host) else None,
+        config,
+        Path(env.get("RELAY_LIST", "/conf/relay.json")),
+        Path(env.get("RELAY_STATUS", "/status/relay.json")),
+        RequestLog(Path(env.get("RELAY_LOG", "/status/relay.log"))),
+    )
+    relay.write_status()  # says "not opened" before anything else, also over the file of an earlier run
+    while True:
+        try:
+            bind = inner_address()
+            break
+        except (OSError, ValueError):
+            time.sleep(1)
+    relay.serve(bind, PORT)
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
+    main()
