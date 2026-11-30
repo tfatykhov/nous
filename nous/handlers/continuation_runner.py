@@ -716,7 +716,8 @@ class ContinuationRunner:
 
     def root_is_cancelled(self, root_id: UUID) -> bool:
         """The in-process view of cancelled roots, for ``AgentRunner.set_cancelled_roots``. A set lookup: no
-        database, no await. A root the owner cancelled is in it from the moment ``cancel_root`` committed."""
+        database, no await. A root cancelled through this runner is in it from the moment ``cancel_root`` committed; one
+        cancelled elsewhere (a goal's cancel, a second process), from the next sweep."""
         return root_id in self._cancelled
 
     def wake(self) -> None:

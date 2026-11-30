@@ -661,11 +661,20 @@ class GoalStore:
                 s, goal, LIVE_STATES, values, actor=actor, note=note, session_n=session_n, then=then
             )
 
-    async def _stop_schedules(self, s: AsyncSession, goal_id: UUID, now: datetime) -> None:
+    async def stop_schedules(self, goal_id: UUID, *, at: datetime) -> None:
+        """The driver's, for a cancel request (made at ``at``) that finds no open session: what the cancelled session
+        made between the cancel and its close is stopped too. Nothing for a goal that is not cancelled."""
+        async with self._locked(goal_id) as (s, goal, _now):
+            if goal.state == "cancelled":
+                await self._stop_schedules(s, goal.id, at)
+                await s.commit()
+
+    async def _stop_schedules(self, s: AsyncSession, goal_id: UUID, at: datetime) -> None:
         """In the cancel's transaction: cancel the root of every session of the goal that has an open schedule
         container, as the driver cancels an open session's (``continuation.cancel_root``: the schedule is deactivated
         and the open work of the root and of the schedule's fires ends), with the driver's row for each. An open
-        session's row names the request, so the driver, which then ends that session, does not write it again."""
+        session's row names the request (made at ``at``), so the driver, which then ends that session, does not write
+        it again."""
         root, container = aliased(Intention), aliased(Intention)
         sessions = (
             await s.execute(
@@ -690,13 +699,13 @@ class GoalStore:
         also = [(row.created_at, row.root_id) for row in sessions[1:]]
         try:
             outcome = await continuation.cancel_root(
-                s, self.agent_id, sessions[0].root_id, reason=reason, actor=actor, now=now, also=also
+                s, self.agent_id, sessions[0].root_id, reason=reason, actor=actor, also=also
             )
         except continuation.CancelRefused:
             return  # every schedule ended between the read and the locks
         for row in sessions:
             if row.root_id in outcome.root_ids:
-                refs = [f"{ENDING_REF}{row.id}", request_ref("cancel", now)]
+                refs = [f"{ENDING_REF}{row.id}", request_ref("cancel", at)]
                 text = ending_text("cancel", row.n)
                 self.add_journal_row(s, goal_id, "state", text, actor="harness", session_n=row.n, evidence=refs)
 

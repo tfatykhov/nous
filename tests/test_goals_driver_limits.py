@@ -25,8 +25,10 @@ from f099_support import (
     record,
     set_intention,
 )
+from goal_routes_support import OWNER, send, settings_for
 from sqlalchemy import event, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.applications import Starlette
 from test_goals_driver import (
     FakeRunner,
     _active,
@@ -48,6 +50,8 @@ from test_goals_driver import (
 )
 
 from nous import cancel_provenance
+from nous.api.goal_routes import build_goal_routes
+from nous.api.owner_guard import OwnerGuard
 from nous.brain import continuation
 from nous.brain.intentions import IntentionSpec
 from nous.cognitive.ledger_store import detail_text
@@ -56,6 +60,7 @@ from nous.goals import driver as driver_module
 from nous.goals import pacing, roots, spend
 from nous.goals.driver import GoalDriver
 from nous.goals.store import GoalRefused
+from nous.handlers import continuation_runner
 from nous.handlers.continuation_runner import ContinuationRunner
 from nous.handlers.task_scheduler import TaskScheduler, create_fire
 from nous.storage.models import (
@@ -403,6 +408,107 @@ async def test_a_cancel_that_meets_the_claim_of_the_goals_channel_waits_for_it(e
     assert (await cancels[0]).state == "cancelled"
     assert [r.text for r in await _journal(w, goal, "report")] == ["Two notes merged."]
     assert (await w.env.heart.schedules.get(schedule.id)).active is False
+
+
+async def test_a_schedule_made_between_the_cancel_and_the_close_is_stopped_too(env_factory):  # noqa: F811
+    """The cancel comes after the tick has read the requests; the chain then makes a schedule and ends, and the same
+    tick closes the session: the next tick finds the request with no session open."""
+    w = await _cont_world(env_factory)
+    goal = await _active(w)
+    root, session = await _started(w, goal)
+    await w.store.cancel(goal.id, actor="host")
+    at = (await _goal(w, goal)).pending_request_at
+    schedule, _container = await _schedule_under(w, root)
+    await _finish(w, root)
+    await w.driver.close_finished()
+    assert (await _session(w, session.id)).ended_at is not None
+    w.runner._wake.clear()
+    await w.driver.tick()
+    assert (await w.env.heart.schedules.get(schedule.id)).active is False
+    assert (await _intention(w, root.id)).root_cancelled_at is not None
+    assert w.runner._wake.is_set()
+    (row,) = [r for r in await _harness(w, goal) if "is being stopped" in r.text]
+    assert row.evidence == [f"ending:{session.id}", f"request:cancel@{at.isoformat()}"]
+    assert (await _goal(w, goal)).pending_request is None
+    assert await _fired(w) == set()
+
+
+async def test_a_stop_that_finds_no_open_session_leaves_the_schedules(env_factory):  # noqa: F811
+    w = await _cont_world(env_factory)
+    goal = await _active(w)
+    root, _session_row = await _started(w, goal)
+    await w.store.stop(goal.id, actor="host")
+    schedule, _container = await _schedule_under(w, root)
+    await _finish(w, root)
+    await w.driver.close_finished()
+    await w.driver.tick()
+    assert (await _goal(w, goal)).pending_request is None
+    assert await _fired(w) == {schedule.id}
+
+
+async def test_the_schedules_of_a_goal_that_is_not_cancelled_are_never_stopped_again(env_factory):  # noqa: F811
+    w = await _cont_world(env_factory)
+    goal = await _active(w)
+    root, _closed, schedule = await _closed_with_schedule(w, goal)
+    await w.store.stop_schedules(goal.id, at=await _db_now(w))
+    assert (await _intention(w, root.id)).root_cancelled_at is None
+    assert await _fired(w) == {schedule.id}
+
+
+async def test_the_owners_cancel_is_in_the_runners_view_at_once(env_factory, monkeypatch):  # noqa: F811
+    """The runner's loop sleeps a minute between sweeps: the cancel route wakes it."""
+    w = await _cont_world(env_factory)
+    goal = await _active(w)
+    root, session = await _started(w, goal)
+    schedule, _container = await _schedule_under(w, root)
+    fire = await create_fire(w.env.heart, w.env.settings, await w.env.heart.schedules.get(schedule.id))
+    own = await intention_of(w.env, "subtask", fire.id)
+    settings = settings_for(w.agent, goals_enabled=True)
+    app = Starlette(
+        routes=build_goal_routes(
+            database=w.db, settings=settings, goals=w.store, guard=OwnerGuard(settings), driver=w.driver
+        )
+    )
+    asleep, real_sleep = asyncio.Event(), w.runner._sleep
+
+    async def sleep(report):
+        asleep.set()
+        await real_sleep(report)
+
+    monkeypatch.setattr(w.runner, "_sleep", sleep)
+    await w.runner.start()
+    try:
+        await asyncio.wait_for(asleep.wait(), 20)
+        assert not w.runner.root_is_cancelled(own.id)
+        answer = await send(app, "POST", f"/goals/{goal.id}/cancel", headers=OWNER, json={})
+        assert answer.status_code == 200, answer.text
+        async with asyncio.timeout(15):
+            while not (w.runner.root_is_cancelled(own.id) and w.runner.root_is_cancelled(root.id)):
+                await asyncio.sleep(0.05)
+    finally:
+        await w.runner.stop()
+
+
+@pytest.mark.parametrize("held", ["first", "second"])
+async def test_a_cancel_that_waited_for_a_root_is_seen_by_the_next_sweep(env_factory, monkeypatch, held):  # noqa: F811
+    """Its markers are stamped when every lock is taken: a sweep made while it waited is not past them, whichever of
+    the goal's roots it waited for."""
+    monkeypatch.setattr(continuation_runner, "CANCEL_VIEW_MARGIN_SECONDS", 0.2)
+    w = await _cont_world(env_factory)
+    goal = await _active(w)
+    root, _closed, _schedule = await _closed_with_schedule(w, goal)
+    root2, _closed2, _schedule2 = await _closed_with_schedule(w, goal)
+    async with w.db.session() as holder:
+        locked = root.id if held == "first" else root2.id
+        await holder.execute(select(Intention.id).where(Intention.id == locked).with_for_update())
+        cancel = asyncio.create_task(w.store.cancel(goal.id, actor="host"))
+        await _until_waiters(w, "brain.intentions")
+        await asyncio.sleep(1)
+        await w.runner._cancel_sweep()
+        await holder.commit()
+    await cancel
+    await w.runner._cancel_sweep()
+    assert w.runner.root_is_cancelled(root.id) and w.runner.root_is_cancelled(root2.id)
 
 
 async def test_a_crash_between_the_ending_row_and_the_cancel_writes_the_row_once(env_factory, monkeypatch):  # noqa: F811

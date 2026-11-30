@@ -1157,7 +1157,8 @@ class GoalDriver:
         """Act on the owner's stop and cancel requests, and clear the requests that have nothing to act on. A stop
         or a cancel (``GoalStore.stop`` / ``cancel`` already paused or cancelled the goal) ends the chain of the
         session that was open when it was made (``_end_chain``) and is then cleared. A request is cleared with one
-        harness row, and nothing else is done, when it has nothing to act on: no session is open, or it was made
+        harness row, and nothing else is done (but for a cancel, whose goal's schedules are stopped again:
+        ``GoalStore.stop_schedules``), when it has nothing to act on: no session is open, or it was made
         before the open session started (a stale stop never ends a later session), or a run-now finds the goal not
         active or a session open. A run-now that may start is left for the start step of the tick, which comes
         after the stop conditions. Returns the sessions ended."""
@@ -1195,6 +1196,9 @@ class GoalDriver:
                 await self._drop_request(request.id, kind, at, why=f"session {session.n} is open")
             return 0  # otherwise the start step acts on it
         if session is None:
+            if kind == "cancel":  # it closed since the cancel: the schedules it made meanwhile are stopped as well
+                await self._store.stop_schedules(request.id, at=at)
+                self._runner.wake()
             await self._drop_request(request.id, kind, at, why="no session is open")
             return 0
         if at < session.started_at:
@@ -1204,6 +1208,11 @@ class GoalDriver:
             return 0  # the request changed, or the session is still open: the next tick reads the row again
         await self._drop_request(request.id, kind, at)
         return 1
+
+    def goal_cancelled(self) -> None:
+        """The owner cancelled a goal (the route, after the store's commit): the continuation runner looks again now,
+        so it takes in the roots the cancel marked (``_cancel_sweep``) without waiting for its next sweep."""
+        self._runner.wake()
 
     async def _end_chain(self, session: GoalSession, why: str, *, request_at: datetime | None = None) -> bool:
         """End the chain of an open session (``why``: ``stop``, ``cancel`` or ``stuck``) and close the session. In

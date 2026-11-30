@@ -4291,7 +4291,7 @@ async def cancel_root(
     What a cancel cannot take back: a call the owner approved that has already ``executing`` state is left alone (the
     call has started). It is refused if it has not passed ``_authorize_tool_call`` yet; a send already in flight
     completes, and its outcome is written to nobody (``_settle_proposal`` writes nothing for an ended root)."""
-    now = now or datetime.now(UTC)
+    given, now = now, now or datetime.now(UTC)
     root = (
         await session.execute(
             select(Intention)
@@ -4329,6 +4329,15 @@ async def cancel_root(
                 heapq.heappush(queue, entry)
         if not already and tally.nothing_was_running():
             raise CancelRefused(REFUSE_FINISHED, state=root.state)
+    if given is None:
+        # The markers written above say when they were written, not when the first lock was asked for: a runner that
+        # looks for new markers by their time (``cancelled_root_ids``) must not be past one that waited for a lock.
+        await session.execute(
+            update(Intention)
+            .where(Intention.agent_id == agent_id, Intention.id.in_(tally.root_ids), Intention.root_cancelled_at == now)
+            .values(root_cancelled_at=datetime.now(UTC))
+            .execution_options(synchronize_session=False)
+        )
     logger.info(
         "F099: root %s cancelled by %s (%s): %d intention(s), %d subtask(s), %d DAG(s) to stop, %d proposal(s), "
         "%d schedule(s)",

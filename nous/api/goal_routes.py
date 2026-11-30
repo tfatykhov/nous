@@ -1220,6 +1220,8 @@ def build_goal_routes(
                 return failed(name, exc)
             if name in STATE_ACTIONS:  # a pause reaches the goal's open session now, not at the next tick
                 await refresh_grants(changed.id)
+            if name == "cancel" and driver:  # the runner takes in what the cancel marked now, not at its next sweep
+                driver.goal_cancelled()
             return await changed_answer(changed, name)
 
         run.__name__ = f"goal_{name.replace('-', '_')}"
