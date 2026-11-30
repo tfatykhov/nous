@@ -78,7 +78,17 @@ Rules for writes:
 **Backfill:** every existing row becomes `owner`, then two promotions run in P2:
 
 - **Maya-related records (decided, Q3: "she should see all stuff related to her").** Rule-based, no per-item approval. A record is Maya-related when it is linked to the Maya entity (F119 entity profile), mentions her name or `maechkina@gmail.com`, or is part of Nous's email history with her (all inbound and outbound mail with that address, its episodes and the facts extracted from it). These become `shared`, so both Tim and Maya see them. Examples: her email history with Nous, her English practice and app recommendations, her preferences, trips she is part of.
-- **Exception queue.** A Maya-related record that also trips the 3.6 leak markers (crypto, work, Tim's email address, credentials, account IDs), or that Tim tagged as private (for example a surprise or gift plan), is **not** promoted. It goes to a short list Tim reviews once. Default for the queue: stay `owner`.
+- **Owner-sensitive records are never shared (decided, Tim 2026-11-30: "anything related to my private information, medical stuff and sensitive stuff should not be shared").** This overrides the Maya-related rule. A record in any owner-sensitive category (3.3a) stays `owner` even when it is about Maya. There is no review queue for these and no automatic promotion: the only way one becomes `shared` is Tim saying "share this" about that specific item in his DM.
+
+#### 3.3a Owner-sensitive categories
+
+- **Private information:** Tim's personal identifiers, addresses, phone numbers, email addresses, accounts and account IDs, credentials, finances, crypto and trading (positions, P&L, strategies, exchange accounts), work and employer details.
+- **Medical:** anything about Tim's health: conditions, symptoms, lab and blood-test results, medications, providers, appointments, health-data services and reports, fitness or biometric data.
+- **Other sensitive:** legal matters, security and system configuration, private family or relationship matters, surprise or gift plans, and anything Tim tags private.
+
+**Classification.** Every record is classified when written and once during the P2 backfill: deterministic markers first (the 3.6 list plus health and finance keyword sets), then a model classifier for the rest. **Fail closed:** if the classifier is unsure, or a record mixes Maya-related and owner-sensitive content, the whole record stays `owner`. Records are not split or redacted into a shareable copy. Tim's own messages in the group get the same check: an owner-sensitive statement Tim makes there is stored as `owner`, not `shared`.
+
+Maya's own health or private details, told by her in her DM, stay `member:<maya>` (private to her) unless she shares them.
 - **Household items** that are not specifically about Maya (Home Assistant rooms and speakers, the shared sailing contact) go on a list Nous proposes and Tim approves. Nothing in this group is promoted silently.
 
 Going forward, new owner-DM memories about Maya are **not** auto-shared: Tim talking about her in his DM stays private unless he says "share this". The Q3 rule covers the backfill and anything created in Maya's DM, the group, or her email thread.
@@ -135,7 +145,7 @@ A denied call returns a fixed refusal. The model is told the speaker is a member
 
 ### 3.6 Leak filter on output (defence in depth)
 
-Before a member-turn reply is sent, a cheap check scans it for owner-scoped markers: Tim's emails, account and position identifiers, and canary strings. On a hit the reply is replaced with a refusal and an event is logged for Tim. The filter is a backstop; scoping in 3.4 is the real control.
+Before a member-turn reply is sent, a cheap check scans it for owner-scoped markers: Tim's emails, account and position identifiers, health and medical terms tied to Tim, and canary strings. On a hit the reply is replaced with a refusal and an event is logged for Tim. The filter is a backstop; scoping in 3.4 is the real control.
 
 ### 3.7 Sessions and the group
 
@@ -162,7 +172,7 @@ Everything sits behind the flag `nous.multi_principal`, default off. Maya is **n
 
 - **P0, safety:** the principals table, owner secret per speaker, server-side role resolution, the member tool gate, fail-closed defaults. This is a small PR.
 - **P1, scoping:** visibility columns and backfill to `owner`, write rules, the retrieval predicate on every path, the per-principal User Profile block, the cross-scope merge ban, and the leak test suite.
-- **P2, Maya DM:** add Maya as a member, member schedules (3.9) and scoped delivery, the rule-based Maya-related promotion with its exception queue, and the owner-reviewed household list.
+- **P2, Maya DM:** add Maya as a member, member schedules (3.9) and scoped delivery, the rule-based Maya-related promotion with the owner-sensitive exclusion (3.3a), and the owner-reviewed household list.
 - **P3, group:** etiquette, speaker labels, the persisted session map, "share this" and narrow actions, and the output leak filter.
 
 ## 5. Acceptance tests
@@ -173,7 +183,7 @@ Everything sits behind the flag `nous.multi_principal`, default off. Maya is **n
 - **Consolidation.** A group episode yields only `shared` facts, a Maya-DM episode yields `member:<maya>`, and a cross-scope dedupe never merges.
 - **Group etiquette.** An unmentioned group message gets no reply and no turn.
 - **Fail closed.** An unknown or unresolvable principal gets no owner context.
-- **Maya-related promotion.** Seeded Maya-related records become `shared`; a Maya-related record carrying a crypto or work marker lands in the exception queue and stays `owner`; a new owner-DM fact about Maya stays `owner`.
+- **Maya-related promotion.** Seeded Maya-related records become `shared`; a Maya-related record carrying a crypto, work, medical or other owner-sensitive marker stays `owner` with no queue; a seeded medical canary in Tim's memory (fake lab result) never appears in a member or group context; a new owner-DM fact about Maya stays `owner`.
 - **Member schedules.** A Maya briefing run assembles a prompt with no owner canary, cannot call a denied tool, delivers only to its origin chat, and the 11th schedule or a sub-hour interval is refused.
 - **Regression.** With the flag off, behaviour is bit-identical to today.
 
@@ -181,7 +191,7 @@ Everything sits behind the flag `nous.multi_principal`, default off. Maya is **n
 
 - **Q1.** Tim's DM does **not** recall Maya's DM. Agreed with the default.
 - **Q2.** The member tool gate is enforced (hard) as a separate control; global tool policy stays `warn`. Agreed.
-- **Q3.** Maya sees everything related to her, including her full email history with Nous. Implemented as the rule-based promotion in 3.3, with an exception queue for records that also contain owner-sensitive content.
+- **Q3.** Maya sees everything related to her, including her full email history with Nous. Implemented as the rule-based promotion in 3.3. Amended 2026-11-30: Tim's private, medical and sensitive information is never shared, even when Maya-related (3.3a); fail closed, no review queue.
 - **Q4.** Maya gets her own one-off and recurring reminders and briefings (3.9).
 
 Status: **accepted, not scheduled.** Build is on hold while the current Claude Code work lands. P0 and P1 must ship and pass the leak suite before Maya is added to `NOUS_ALLOWED_USERS`.
