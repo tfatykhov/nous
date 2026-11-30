@@ -140,6 +140,7 @@ class GoalSessionRef:
     session_n: int
     root_id: UUID
     started_at: datetime
+    team: bool = False
 
 
 class _Refused(Exception):
@@ -179,6 +180,7 @@ class GoalTools:
             root_id=ref.root_id,
             started_at=ref.started_at,
             workspace_dir=str(getattr(settings, "workspace_dir", "")),
+            team=ref.team,
         )
 
     # ---- the shared transaction --------------------------------------------------------------------------------

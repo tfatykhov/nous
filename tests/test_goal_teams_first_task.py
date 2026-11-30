@@ -4,6 +4,8 @@ first task of any other goal, and its decision turns' block, are byte for byte a
 from __future__ import annotations
 
 import uuid
+from dataclasses import replace
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -15,7 +17,7 @@ from test_goal_teams_carrier import DROP
 from nous import worker_options
 from nous.api.execution_context import ExecutionContext
 from nous.config import Settings
-from nous.goals import charter
+from nous.goals import charter, evidence
 from nous.handlers.subtask_executor import execute_hardened
 from nous.heart.result_memory import classify_for_memory
 
@@ -118,6 +120,47 @@ async def test_the_goal_block_of_a_coordinators_turn_says_so_and_another_goals_d
         await w.cont.run_arrival(r.id)
     prompts = [str(call["messages"][0]["content"]) for call in w.model.calls]
     assert charter.TEAM_LINE in prompts[0] and charter.TEAM_LINE not in prompts[1]
+
+
+# ---- the files a step may cite ------------------------------------------------------------------------------------
+
+
+def test_a_teams_input_copies_are_not_files_its_work_wrote(tmp_path):
+    scope = evidence.Scope(
+        agent_id="a", root_id=uuid.uuid4(), started_at=datetime.now(UTC), workspace_dir=str(tmp_path), team=True
+    )
+    base = tmp_path / scope.root_dir
+    for name in ("inputs/a.md", "tasks/inputs/b.md", "tasks/t1/inputs/c.md", "tasks/t1/inputs/d/e.md", "tasks/t1/f.md"):
+        (base / name).parent.mkdir(parents=True, exist_ok=True)
+        (base / name).write_text(name)
+
+    def listed(of):
+        return {c.ref.removeprefix(f"file:{of.root_dir}/") for c in evidence.files(of)}
+
+    written = {"inputs/a.md", "tasks/inputs/b.md", "tasks/t1/f.md"}
+    assert listed(scope) == written
+    assert listed(replace(scope, team=False)) == written | {"tasks/t1/inputs/c.md", "tasks/t1/inputs/d/e.md"}
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("team", [True, False])
+async def test_a_decision_turns_tool_holds_the_same_files_back(runner_env, tmp_path, team):  # noqa: F811
+    w = await team_world(runner_env, workspace_dir=str(tmp_path))
+    if team:
+        _goal, root, _row = await team_session(w)
+    else:
+        root, _row = await started(w, await active(w))
+    copy = tmp_path / "intentions" / str(root.id) / "tasks" / "t1" / "inputs" / "c.md"
+    copy.parent.mkdir(parents=True)
+    copy.write_text("c")
+    ref = f"file:intentions/{root.id}/tasks/t1/inputs/c.md"
+    turn = await w.chain.turn_context(root.id)
+    assert (ref in turn.block) is not team
+    plan = turn.tools["goal_plan"][1]
+    assert (await plan(steps=[{"text": "Copy c"}]))[1] is False
+    first = f"subtask:{await first_result(w, root)}"
+    said, refused = await plan(steps=[{"id": "s1", "status": "closed", "evidence": [first, ref]}])
+    assert refused is team and ("is not a file of this work" in said) is team
 
 
 # ---- the words ---------------------------------------------------------------------------------------------------

@@ -94,6 +94,23 @@ async def test_in_the_closing_call_only_the_report_runs(runner_env, monkeypatch)
     assert result.ok and ran == ["list_tasks"]  # the one of the first call
 
 
+async def test_in_the_closing_call_no_other_tool_of_the_runs_own_runs(runner_env):  # noqa: F811
+    w, root = await world(runner_env, [LOOK], [use("another", x=1), REPORT])
+    ran, real = [], w.env.runner.run_turn
+
+    async def another(**kw):
+        ran.append(kw)
+        return "done", False
+
+    async def run_turn(**kw):
+        schema = {"name": "another", "description": "d", "input_schema": {"type": "object", "properties": {}}}
+        return await real(**{**kw, "extra_tools": {**kw["extra_tools"], "another": (schema, another)}})
+
+    w.env.runner.run_turn = run_turn
+    _text, result = await go(w, await run_of(w, root, cap=COST))
+    assert result.ok and ran == []
+
+
 @pytest.mark.parametrize("limit", ["tool_calls", "rounds"])
 async def test_its_rounds_and_its_tool_calls_end_the_same_way(runner_env, limit):  # noqa: F811
     over = {"subtask_tool_call_limit": 2} if limit == "tool_calls" else {"max_turns": 2}

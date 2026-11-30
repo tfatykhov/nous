@@ -114,13 +114,19 @@ class GoalChain:
             total, today = await spend.goal_spent(s, self._agent_id, goal.id)
             moved = len(await moved_steps(s, self._agent_id, goal.id))
             ref = GoalSessionRef(
-                goal_id=goal.id, session_id=row.id, session_n=row.n, root_id=root_id, started_at=row.started_at
+                goal_id=goal.id,
+                session_id=row.id,
+                session_n=row.n,
+                root_id=root_id,
+                started_at=row.started_at,
+                team=row.team,
             )
             scope = evidence.Scope(
                 agent_id=self._agent_id,
                 root_id=root_id,
                 started_at=row.started_at,
                 workspace_dir=str(getattr(self._settings, "workspace_dir", "")),
+                team=row.team,
             )
             refs = await evidence.citeable(s, scope, limit=charter.REFS_SHOWN)
             ended = row.ended_at is not None
