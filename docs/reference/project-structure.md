@@ -18,6 +18,7 @@ nous/
 │   ├── ping.py                 # python -m nous.ping SESSION_ID MESSAGE: one message to /chat with the owner's secret, run in the bot's container
 │   ├── owner_actions.py        # F099 Phase 2d: callback-data codec and refusal vocabulary shared by the publisher, the REST routes and the Telegram bot (stdlib only)
 │   ├── worker_options.py       # F123: a background worker's persona, model and tool list: the switch, the rule of a list, the stamp on a subtask row, a node's options, the persona resolver, the prompt block and the text the spawn tools' offered copies carry (stdlib imports only at module level)
+│   ├── team_task.py            # The run of one team task: its stamp on a subtask row, the one folder its write_file calls go to, its input files read once and shown as data in its prompt, and the check that they and its row are what was checked (stdlib imports only at module level); nothing writes the stamp yet
 │   ├── events.py               # Event bus (async pub/sub)
 │   ├── utils.py                # Shared utilities
 │   ├── tool_markup.py          # Strips tool-call markup a model leaked into a stored value (</content><parameter ...>), used by the memory write paths and scripts/ops/clean_tool_markup.py

@@ -23,7 +23,7 @@ from uuid import UUID
 
 import httpx
 
-from nous import worker_options
+from nous import team_task, worker_options
 from nous.api.execution_context import ExecutionContext
 from nous.brain import continuation, intentions
 from nous.cancellation import cancel_requested
@@ -483,7 +483,10 @@ class SubtaskWorkerPool:
 
         try:
             # F123: a row that carries worker options is not run while they cannot be honoured, on either path.
-            problem = worker_options.run_problem(self._settings, subtask)
+            # Nor is a team task's run, where nothing would check what it was given.
+            problem = worker_options.run_problem(self._settings, subtask) or team_task.run_problem(
+                self._settings, subtask
+            )
             if problem is not None:
                 logger.warning("Subtask %s: %s", subtask.id.hex[:8], problem)
                 await self._heart.subtasks.fail(subtask.id, problem, final_outcome="errored", attempts=1)

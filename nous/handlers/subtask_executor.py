@@ -31,7 +31,7 @@ import referencing
 import referencing.exceptions
 
 from nous import judge as outside_judge  # F118: the running judge's accessor only (nous/judge/__init__.py)
-from nous import worker_options
+from nous import team_task, worker_options
 from nous.api.execution_context import ExecutionContext
 from nous.api.subtask_tools import (
     SubtaskReportCollector,
@@ -234,13 +234,19 @@ async def execute_hardened(
     # F123: the row's worker options (a persona, a tool list). A row whose options cannot be honoured runs no
     # attempt: it ends errored, with the reason.
     not_run: str | None = None
+    options_block = team_block = ""
     try:
         options_block = await worker_options.worker_block(heart, settings, subtask)
-    except worker_options.WorkerOptionsError as exc:
-        options_block, not_run = "", str(exc)
+        # A team task's run: unless what it was given is what was checked, it runs no attempt either.
+        team_block = await team_task.run_block(
+            settings, subtask, ExecutionContext.for_subtask(subtask, session_id).team_task
+        )
+    except (worker_options.WorkerOptionsError, team_task.TeamTaskError) as exc:
+        not_run = str(exc)
         logger.warning("Subtask %s: %s", subtask.id.hex[:8], exc)
-    if options_block:
-        system_prefix += "\n\n" + options_block
+    for added in (options_block, team_block):
+        if added:
+            system_prefix += "\n\n" + added
 
     from nous.handlers.job_lessons import job_lessons_block
 

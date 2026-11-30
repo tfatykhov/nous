@@ -31,6 +31,7 @@ from nous.api.tools import ToolDispatcher, _tool_error
 from nous.cancel_provenance import describe_job_cancellation, parse_runner_call, write_job_cancelled_by
 from nous.cognitive.execution_ledger import observed_status
 from nous.config import Settings
+from nous.team_task import PathRefused, WriteFolder, file_in_folder
 from nous.utils import kill_process_group
 
 logger = logging.getLogger(__name__)
@@ -812,6 +813,7 @@ async def write_file_tool(
     content: str,
     *,
     _workspace_dir: str = "/tmp/nous-workspace",
+    _folder: WriteFolder | None = None,
 ) -> dict[str, Any]:
     """Write content to a file in the workspace directory.
 
@@ -819,6 +821,8 @@ async def write_file_tool(
         path: File path (relative to workspace or absolute within workspace)
         content: Content to write
         _workspace_dir: Internal param set by registration closure
+        _folder: Internal param set by the dispatcher for a team task's run: the one folder the write may go to. The
+            file is then reached by the path as spelled, so a link on the way refuses the write.
 
     Returns:
         MCP-format response confirming write
@@ -826,7 +830,9 @@ async def write_file_tool(
     own_lock: asyncio.Lock | None = None
     worker: asyncio.Future | None = None
     try:
-        target = _validate_path(path, _workspace_dir)
+        target = (
+            _validate_path(path, _workspace_dir) if _folder is None else file_in_folder(path, _workspace_dir, _folder)
+        )
         journal = undo_journal.get_journal()
         outcome = current_outcome()
         if journal is not None:
@@ -928,7 +934,7 @@ async def write_file_tool(
 
         return _mcp_response(f"File written successfully: {target}\nSize: {len(content):,} bytes")
 
-    except PreconditionFailed as e:
+    except (PreconditionFailed, PathRefused) as e:
         return _tool_error(f"Refused to write '{path}': {e}; nothing was written.")
     except ValueError as e:
         return _tool_error(str(e))
@@ -1051,8 +1057,8 @@ def register_builtin_tools(dispatcher: ToolDispatcher, settings: Settings) -> No
     async def _read_file(path: str, offset: int = 0, limit: int = 0) -> dict[str, Any]:
         return await read_file_tool(path, offset, limit, _workspace_dir=workspace)
 
-    async def _write_file(path: str, content: str) -> dict[str, Any]:
-        return await write_file_tool(path, content, _workspace_dir=workspace)
+    async def _write_file(path: str, content: str, _folder: WriteFolder | None = None) -> dict[str, Any]:
+        return await write_file_tool(path, content, _workspace_dir=workspace, _folder=_folder)
 
     # Decided here, from the settings, so every frame gets the same bytes (#528): a continuation turn and the work
     # it starts are held to the lineage rules (tool_policy), and the descriptions say so in one sentence each.
