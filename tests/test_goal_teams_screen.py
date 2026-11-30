@@ -108,6 +108,15 @@ async def test_a_goals_row_detail_and_options_have_the_fields_the_goals_screen_r
     assert "team" not in await get(w, "/goals/options")
 
 
+def test_the_team_tab_shows_the_numbers_of_teams_and_no_other_limit():
+    from nous.autonomy.registry import LIMITS
+
+    source = (ROOT / "dashboard-app/src/lib/autonomy_settings.ts").read_text(encoding="utf-8")
+    listed = re.search(r"export const TEAM_LIMIT_KEYS[^=]*= \[(.*?)\];", source, re.S).group(1)
+    teams = {limit.key for limit in LIMITS if limit.key.startswith("team_")} | {"brief_checks_per_day"}
+    assert set(re.findall(r"'(\w+)'", listed)) == teams and len(teams) == 6
+
+
 def test_the_screen_knows_every_state_phase_kind_and_check():
     from nous.goals import team_view, team_work
     from nous.storage.models import TeamMessage

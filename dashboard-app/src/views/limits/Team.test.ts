@@ -2,7 +2,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup, within } from '@testing-library/svelte';
 import Limits from '../Limits.svelte';
 import { initRouter } from '../../lib/router';
-import { change } from '../../lib/testing/autonomyFixtures';
+import { change, limitRow, limitsAnswer } from '../../lib/testing/autonomyFixtures';
+import { TEAM_LIMIT_KEYS, TEAM_LIMITS_HINT, TEAM_LIMITS_TITLE } from '../../lib/autonomy_settings';
 import {
   CRITIC, MODELS, READER, STARTING_SETS, TOOLS, checkModelRow, checkRow, coordinatorRow, modeRow, modelsRow, role, roleText, rolesRow, setsRow, teamAnswer,
 } from '../../lib/testing/teamFixtures';
@@ -19,6 +20,8 @@ type Answer = [number, unknown];
 let calls: { method: string; url: string; body: unknown }[] = [];
 let handlers: Record<string, (body: unknown) => Answer> = {};
 let team: TeamAnswer;
+/** The limits as the server lists them: one that is no team's, and the six of teams. */
+const NUMBERS = [limitRow(), ...[...TEAM_LIMIT_KEYS].reverse().map((key) => limitRow({ key, label: `Label of ${key}`, value: 3 }))];
 const ASK = 'A task may then be given this skill as its role.';
 const TEAM_ASK = 'A goal may then be worked on by several members at the same time, within its budget, without asking you.';
 const SKIP_ASK = 'What the coordinator writes in a brief may then go online unchecked.';
@@ -48,6 +51,7 @@ beforeEach(() => {
   handlers = {
     'GET /autonomy/team': () => [200, team],
     'GET /autonomy/log?kind=team': () => [200, { enabled: true, changes: [] }],
+    'GET /autonomy/limits': () => [200, limitsAnswer(NUMBERS)],
     [`GET /autonomy/team/roles/${READER}`]: () => [200, roleText()],
     ...Object.fromEntries(['worker_options_mode', 'worker_models', 'worker_tool_sets', 'worker_personas', 'coordinator_mode', 'brief_check_mode', 'brief_check_model'].map((k) => [`PUT /autonomy/entries/${k}`, save(k)])),
   };
@@ -88,6 +92,41 @@ function boxes() {
   seen.observe(document.body, { childList: true, subtree: true });
   return async () => { await settle(); seen.disconnect(); return count; };
 }
+
+describe('Team: the numbers of teams', () => {
+  it('shows the six in their own group, in the screen\'s order, and no other limit', async () => {
+    await show();
+    const group = await card(TEAM_LIMITS_TITLE);
+    expect(within(group).getByText(TEAM_LIMITS_HINT)).toBeTruthy();
+    const labels = [...group.querySelectorAll('.label')].map((el) => el.textContent);
+    expect(labels).toEqual(TEAM_LIMIT_KEYS.map((key) => `Label of ${key}`));
+    expect(calls.some((c) => c.url === '/autonomy/log?kind=limits')).toBe(false);
+  });
+
+  it('saves one, and says the server\'s sentence when it is refused', async () => {
+    await show();
+    const group = await card(TEAM_LIMITS_TITLE);
+    handlers['PUT /autonomy/limits/team_size_default'] = () => [400, { error: 'Members of a team must be 1 to 6.' }];
+    await fireEvent.input(within(group).getByLabelText('Label of team_size_default'), { target: { value: '9' } });
+    await fireEvent.click(button(group, 'Save Label of team_size_default'));
+    expect(await within(group).findByText('Members of a team must be 1 to 6.')).toBeTruthy();
+    expect(sent('PUT')[0][0]).toBe('/autonomy/limits/team_size_default');
+  });
+
+  it('says when they could not be read, with Retry', async () => {
+    handlers['GET /autonomy/limits'] = () => [500, { error: 'the request could not be processed' }];
+    await show();
+    const line = await screen.findByText(/Could not load the numbers of teams/);
+    handlers['GET /autonomy/limits'] = () => [200, limitsAnswer(NUMBERS)];
+    await fireEvent.click(within(line).getByRole('button', { name: 'Retry' }));
+    expect(await card(TEAM_LIMITS_TITLE)).toBeTruthy();
+  });
+
+  it('shows none while the server has no teams', async () => {
+    await show({ entries: teamAnswer().entries!.filter((r) => r.key !== 'coordinator_mode') });
+    expect(screen.queryByRole('heading', { name: TEAM_LIMITS_TITLE })).toBeNull();
+  });
+});
 
 describe('Team: the switch', () => {
   it('is off, says what it does, and is set in one act', async () => {

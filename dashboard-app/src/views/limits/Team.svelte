@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { Button } from '../../lib/ui/button';
+  import LimitsTab from './LimitsTab.svelte';
   import { makePollStore } from '../../lib/stores/registry';
   import { usePoll } from '../../lib/poll';
   import {
@@ -396,6 +397,8 @@
       {/if}
     </section>
   {/if}
+
+  {#if coordinator}<LimitsTab team />{/if}
 
   {#if modelsRow}
     <section class="card" aria-labelledby="team-models">
