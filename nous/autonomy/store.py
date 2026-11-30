@@ -554,7 +554,7 @@ class AutonomyStore:
             # Judged under the lock, against the value now applied.
             if entry.choices is not None:
                 known = entry.choices(self._settings)
-                if not all(item in known for item in value):
+                if not all(item in known for item in ([value] if isinstance(value, str) else value)):
                     raise AutonomyRefused(400, "Each entry must be one of the choices offered.")
             sentence = entry.loosens(self.entry_value(key), value)
             if sentence is not None and not confirm:

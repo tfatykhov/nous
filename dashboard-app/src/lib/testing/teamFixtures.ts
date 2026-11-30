@@ -33,6 +33,22 @@ export const rolesRow = (over: Partial<TeamRow> = {}): TeamRow => row({
   value: {}, default: {}, ...over,
 });
 
+export const coordinatorRow = (over: Partial<TeamRow> = {}): TeamRow => row({
+  key: 'coordinator_mode', label: 'Use a coordinator and a team for goals',
+  description: 'A goal made with a team has a coordinator, which plans, gives each member a task of its own and reads what they report. Off: no new team starts. A team that is working finishes.',
+  kind: 'switch', values: ['off', 'on'], value: 'off', default: 'off', applies: 'At once, for the next session of a goal. A session that is open goes on as it started.', ...over,
+});
+export const checkRow = (over: Partial<TeamRow> = {}): TeamRow => row({
+  key: 'brief_check_mode', label: 'Before a member that can go online gets its task',
+  description: 'A member that can go online could carry there what its task tells it. The check is one more model call that looks for details in the brief that the task does not need.',
+  kind: 'switch', values: ['refuse', 'check', 'skip'], value: 'refuse', default: 'refuse', applies: 'At once, for the next task the coordinator gives out.', ...over,
+});
+export const checkModelRow = (over: Partial<TeamRow> = {}): TeamRow => row({
+  key: 'brief_check_model', label: 'Model of the check', description: 'Claude models only: a brief is never sent to another company to be checked.',
+  kind: 'switch', values: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5'], value: 'claude-haiku-5-5', default: 'claude-haiku-5-5',
+  applies: 'At once, for the next check.', ...over,
+});
+
 export const MODELS: ModelRow[] = [
   { id: 'claude-sonnet-5-5', note: 'Research, summaries, routine work.', configured: true },
   { id: 'claude-opus-5-5', note: 'Strongest: hard reasoning, long synthesis, review. Slowest and costliest.', configured: true },
@@ -64,6 +80,7 @@ export const roleText = (over: Partial<RoleText> = {}): RoleText => ({
 });
 
 export const teamAnswer = (over: Partial<TeamAnswer> = {}): TeamAnswer => ({
-  enabled: true, loaded: true, hardening: true, entries: [modeRow(), modelsRow(), setsRow(), rolesRow()], models: MODELS,
-  tools: TOOLS, roles: [role()], skipped_sets: {}, ...over,
+  enabled: true, loaded: true, hardening: true, entries: [modeRow(), modelsRow(), setsRow(), rolesRow(), coordinatorRow(), checkRow(), checkModelRow()], models: MODELS,
+  tools: TOOLS, roles: [role()], skipped_sets: {},
+  checks: { clean: 0, found: 0, unavailable: 0, requests: 0, not_started: 0 }, ...over,
 });

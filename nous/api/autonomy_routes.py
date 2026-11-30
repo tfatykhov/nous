@@ -206,7 +206,7 @@ def entry_row(store: AutonomyStore, key: str, last: Change | None, settings: Any
         "label": entry.label,
         "description": entry.description,
         "kind": entry.kind,
-        "values": list(entry.values),
+        "values": list(entry.choices(settings) if entry.kind == "switch" and entry.choices else entry.values),
         "value": plain(store.shown_value(key)),
         "default": plain(entry.default),
         "source": "owner" if key in store.entries else "default",
@@ -390,6 +390,7 @@ def build_autonomy_routes(
             rows = await card_rows(current, TEAM)
             async with database.session() as session:
                 roles = await team.role_rows(session, agent_id, settings.worker_personas)
+                checks = await team.check_counts(session, agent_id)
         except Exception as exc:
             return failed("reading the team settings", exc)
         return JSONResponse(
@@ -402,6 +403,7 @@ def build_autonomy_routes(
                 "tools": team.tool_rows(),
                 "roles": roles,
                 "skipped_sets": current.skipped.get("worker_tool_sets", {}),
+                "checks": checks,
             }
         )
 

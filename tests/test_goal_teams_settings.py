@@ -1,0 +1,195 @@
+"""The owner's settings of goals with a team: their values, what a change of one asks, that each is read when it is
+used, and what the Team tab is told of the checks of today."""
+
+from __future__ import annotations
+
+import ast
+import uuid
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from f099_support import env_factory, runner_env  # noqa: F401
+from goals_support import active, reset_goal_report_channel  # noqa: F401
+from team_support import team_session, team_task, team_world
+from test_autonomy_routes import OWNER, _send, agent_id, rig  # noqa: F401
+from test_worker_options_store import _get
+
+from nous.autonomy import team as team_tab
+from nous.autonomy.registry import LIMITS, TEAM, entry_by_key
+from nous.config import Settings
+from nous.goals import team
+from nous.storage.models import TeamCheck
+
+ROOT = Path(__file__).resolve().parents[1]
+NUMBERS = {
+    "team_size_default": (1, 6, 3, "team_size"),
+    "team_tasks_default": (1, 24, 8, "tasks_per_session"),
+    "team_rounds_default": (2, 40, 12, "planning_rounds"),
+    "team_session_budget_default": (100_000, 5_000_000, 1_000_000, "session_budget"),
+    "team_task_cap_default": (20_000, 500_000, 150_000, "task_token_cap"),
+}
+
+
+def test_both_switches_start_off_and_no_environment_variable_sets_one():
+    settings = Settings(_env_file=None, agent_id="a")
+    for key, start in (
+        ("coordinator_mode", "off"),
+        ("brief_check_mode", "refuse"),
+        ("brief_check_model", "claude-haiku-5-5"),
+    ):
+        entry = entry_by_key(key)
+        assert entry.card == TEAM and entry.kind == "switch" and entry.default == start == getattr(settings, key)
+        assert key not in Settings.model_fields
+    assert team.off(settings) == team.OFF
+
+
+@pytest.mark.parametrize(
+    ("key", "good", "bad"),
+    [
+        ("coordinator_mode", ["off", "on"], ["", "yes", None, True, ["on"]]),
+        ("brief_check_mode", ["refuse", "check", "skip"], ["off", "on", None, 1, ["check"]]),
+        (
+            "brief_check_model",
+            ["claude-haiku-5-5"],
+            ["", "gpt-9", "Claude-x", "xclaude-", None, 5, ["claude-x"], "claude-" + "x" * 80],
+        ),
+    ],
+)
+def test_what_each_takes(key, good, bad):
+    check = entry_by_key(key).check
+    assert [check(value) for value in good] == [None] * len(good)
+    assert all(check(value) for value in bad)
+
+
+def test_what_asks_to_be_confirmed():
+    mode, check, model = (
+        entry_by_key(k).loosens for k in ("coordinator_mode", "brief_check_mode", "brief_check_model")
+    )
+    assert mode("off", "on") and mode("on", "on") is None and mode("on", "off") is None
+    assert (
+        check("check", "skip")
+        == check("refuse", "skip")
+        == ("What the coordinator writes in a brief may then go online unchecked.")
+    )
+    assert (
+        check("refuse", "check") is check("skip", "check") is check("skip", "refuse") is check("skip", "skip") is None
+    )
+    assert model("claude-a", "claude-b") is None
+
+
+def test_the_numbers_are_limits_in_the_databases_ranges():
+    by_key = {limit.key: limit for limit in LIMITS}
+    settings = Settings(_env_file=None, agent_id="a")
+    for key, (low, high, start, column) in NUMBERS.items():
+        assert (by_key[key].low, by_key[key].high, getattr(settings, key)) == (low, high, start)
+        assert team.starting(settings)[column] == start
+    sql = (ROOT / "sql/migrations/127_goal_teams.sql").read_text(encoding="utf-8")
+    for _key, (low, high, _start, column) in NUMBERS.items():
+        assert f"{column} BETWEEN {low} AND {high}" in " ".join(sql.split()), column
+    assert (by_key["brief_checks_per_day"].low, by_key["brief_checks_per_day"].high) == (1, 1000)
+
+
+@pytest.mark.postgres_only
+async def test_a_goal_gets_the_numbers_as_they_are_when_it_is_made_and_keeps_them(runner_env):  # noqa: F811
+    w = await team_world(runner_env)
+    for key, (low, _high, _start, _column) in NUMBERS.items():
+        setattr(w.env.settings, key, low)
+    goal = await active(w, team=True)
+    for _key, (low, high, _start, column) in NUMBERS.items():
+        assert getattr(goal, column) == low
+    for key, (_low, high, _start, _column) in NUMBERS.items():
+        setattr(w.env.settings, key, high)
+    again = await w.store.get(goal.id)
+    assert again.team_size == 1 and (await active(w, team=True, title="Another")).team_size == 6
+
+
+@pytest.mark.postgres_only
+async def test_each_is_saved_and_read_at_its_next_use(rig):  # noqa: F811
+    r = await rig()
+    for key, value, confirm in (
+        ("coordinator_mode", "on", True),
+        ("brief_check_mode", "skip", True),
+        ("brief_check_model", "claude-opus-5-5", False),
+    ):
+        if confirm:
+            asked = await _send(r.app, "PUT", f"/autonomy/entries/{key}", headers=OWNER, json={"value": value})
+            assert asked.status_code == 409 and asked.json()["needs_confirm"] is True
+            assert getattr(r.settings, key) == entry_by_key(key).default
+        done = await _send(
+            r.app, "PUT", f"/autonomy/entries/{key}", headers=OWNER, json={"value": value, "confirm": confirm}
+        )
+        assert done.status_code == 200, done.text
+        assert getattr(r.settings, key) == value
+        back = await _send(r.app, "DELETE", f"/autonomy/entries/{key}", headers=OWNER)
+        assert back.status_code == 200 and getattr(r.settings, key) == entry_by_key(key).default
+
+
+@pytest.mark.postgres_only
+async def test_the_model_of_the_check_is_one_of_the_claude_models_offered(rig):  # noqa: F811
+    r = await rig()
+    r.settings._worker_models = ("other-model", "claude-own")
+    body = await _get(r, "/autonomy/team")
+    [row] = [e for e in body["entries"] if e["key"] == "brief_check_model"]
+    assert "claude-own" in row["values"] and "other-model" not in row["values"]
+    assert all(value.startswith("claude-") for value in row["values"])
+    for value in ("other-model", "claude-never-heard-of", "claude"):
+        refused = await _send(r.app, "PUT", "/autonomy/entries/brief_check_model", headers=OWNER, json={"value": value})
+        assert refused.status_code == 400, value
+    for key in ("coordinator_mode", "brief_check_mode"):  # their values are fixed
+        [row] = [e for e in body["entries"] if e["key"] == key]
+        assert row["values"] == list(entry_by_key(key).values)
+
+
+@pytest.mark.postgres_only
+async def test_a_stored_value_that_cannot_stand_is_the_default(rig):  # noqa: F811
+    r = await rig()
+    for key in ("coordinator_mode", "brief_check_mode", "brief_check_model"):
+        entry = entry_by_key(key)
+        r.store._apply_entry(entry, "something else", stored=True)
+        assert getattr(r.settings, key) == entry.default
+
+
+def test_none_is_read_when_the_app_is_built():
+    """Each is read where it is used, so a change holds from the next use on."""
+    names = {"coordinator_mode", "brief_check_mode", "brief_check_model", "brief_checks_per_day", *NUMBERS}
+    for path in (ROOT / "nous").rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name in (
+                "__init__",
+                "create_components",
+            ):
+                for leaf in ast.walk(node):
+                    assert not (isinstance(leaf, ast.Attribute) and leaf.attr in names), (path.name, node.name)
+
+
+@pytest.mark.postgres_only
+async def test_the_tab_is_told_the_checks_of_today(runner_env):  # noqa: F811
+    w = await team_world(runner_env)
+    goal, _root, row = await team_session(w)
+    base = {"agent_id": w.agent, "goal_id": goal.id, "session_id": row.id, "text_hash": "h", "round": 1}
+    base |= {"model": "m", "version": "v"}
+    old = datetime.now(UTC) - timedelta(days=2)
+    async with w.db.session() as s:
+        s.add_all(
+            [
+                TeamCheck(**base, result="clean", calls=1),
+                TeamCheck(**base, result="clean", calls=2),
+                TeamCheck(**base, result="found", calls=1),
+                TeamCheck(**base, result="unavailable", calls=0),
+                TeamCheck(**base, result="clean", calls=1, at=old),
+                TeamCheck(**{**base, "agent_id": f"other-{uuid.uuid4().hex[:8]}"}, result="clean", calls=1),
+                team_task(w, goal, row, None, 1, not_started="found"),
+                team_task(w, goal, row, None, 2, not_started="found_twice", round_at=old),
+                team_task(w, goal, row, uuid.uuid4(), 3),
+            ]
+        )
+        await s.commit()
+        assert await team_tab.check_counts(s, w.agent) == {
+            "clean": 2,
+            "found": 1,
+            "unavailable": 1,
+            "requests": 4,
+            "not_started": 1,
+        }
+        assert sum((await team_tab.check_counts(s, "nobody")).values()) == 0

@@ -64,6 +64,7 @@ _CHAIN_NOW = "At once. A chain that is already running and is above the new valu
 # Of the two limits of goals that may run any command: the switch is the server's (NOUS_GOAL_COMMANDS_ENABLED).
 _COMMANDS_ON = "It matters only while the server allows running any command."
 _STOPS = "Nous then stops the chain and reports to you."
+_NEW_TEAMS = "At once, for goals made after the change. A goal keeps the values it was made with."
 
 LIMITS: tuple[Limit, ...] = (
     Limit(
@@ -199,6 +200,66 @@ LIMITS: tuple[Limit, ...] = (
         "draft. Lowering it ends no goal: one already allowed keeps its end until Nous next restarts. An end that is "
         "then further away than the new value is moved to it.",
     ),
+    Limit(
+        "brief_checks_per_day",
+        "Checks of team briefs a day",
+        "checks",
+        1,
+        1000,
+        "How many requests the check of the briefs of members that can go online may make in one UTC day. At the limit "
+        "no such member is started until the next day.",
+        "At once, for the next check.",
+    ),
+    Limit(
+        "team_size_default",
+        "Members of a team",
+        "members",
+        1,
+        6,
+        "Starting value for new goals with a team. How many members a team has, and how many of its tasks "
+        "can be open at once.",
+        _NEW_TEAMS,
+    ),
+    Limit(
+        "team_tasks_default",
+        "Tasks in one session of a team",
+        "tasks",
+        1,
+        24,
+        "Starting value for new goals with a team. How many tasks a team's coordinator can give out in one "
+        "session, the ones that were not started included.",
+        _NEW_TEAMS,
+    ),
+    Limit(
+        "team_rounds_default",
+        "Planning rounds in one session of a team",
+        "rounds",
+        2,
+        40,
+        "Starting value for new goals with a team. How many times a team's coordinator can decide what comes "
+        "next in one session.",
+        _NEW_TEAMS,
+    ),
+    Limit(
+        "team_session_budget_default",
+        "Tokens in one session of a team",
+        "tokens",
+        100_000,
+        5_000_000,
+        "Starting value for new goals with a team. New input and output of the coordinator and the members "
+        "together in one session. What is read from the cache is not counted.",
+        _NEW_TEAMS,
+    ),
+    Limit(
+        "team_task_cap_default",
+        "Tokens of one task of a team",
+        "tokens",
+        20_000,
+        500_000,
+        "Starting value for new goals with a team. New input and output of one member's task. At the limit "
+        "it is asked for its report.",
+        _NEW_TEAMS,
+    ),
 )
 
 
@@ -216,8 +277,9 @@ class Entry:
     and set as a tuple; sets and roles are saved as a JSON object.
 
     ``card`` is the card of the screen it is on. ``choices(settings)`` are the values a choice may hold when it is
-    saved. ``stored(session, agent_id, old, new)`` is a check against the database when it is saved. ``salvage(value)``
-    are the parts of a saved value that may stand now, and the others by name with why not."""
+    saved, or the words of a switch whose values are not fixed. ``stored(session, agent_id, old, new)`` is a check
+    against the database when it is saved. ``salvage(value)`` are the parts of a saved value that may stand now, and the
+    others by name with why not."""
 
     key: str
     label: str
@@ -313,6 +375,41 @@ async def _roles_stored(session: Any, agent_id: str, old: Any, new: Any) -> str 
     return await roles_stored_problem(session, agent_id, old, new)
 
 
+_COORDINATOR_LABEL = "Use a coordinator and a team for goals"
+_CHECK_LABEL = "Before a member that can go online gets its task"
+_CHECK_MODEL_LABEL = "Model of the check"
+_CHECK_VALUES = ("refuse", "check", "skip")
+
+
+def _coordinator_problem(value: Any) -> str | None:
+    return None if value in _SWITCH else f"{_COORDINATOR_LABEL} must be on or off."
+
+
+def _coordinator_loosens(old: Any, new: Any) -> str | None:
+    if old == new or new != "on":
+        return None
+    return "A goal may then be worked on by several members at the same time, within its budget, without asking you."
+
+
+def _check_problem(value: Any) -> str | None:
+    return None if value in _CHECK_VALUES else f"{_CHECK_LABEL} must be one of the three choices."
+
+
+def _check_loosens(old: Any, new: Any) -> str | None:
+    if old == new or new != "skip":
+        return None
+    return "What the coordinator writes in a brief may then go online unchecked."
+
+
+def _check_model_problem(value: Any) -> str | None:
+    ok = isinstance(value, str) and value.startswith("claude-") and len(value) <= 80
+    return None if ok else f"{_CHECK_MODEL_LABEL} must be a Claude model."
+
+
+def _claude_models(settings: Any) -> dict[str, str]:
+    return {name: note for name, note in worker_options.model_choices(settings).items() if name.startswith("claude-")}
+
+
 ENTRIES: tuple[Entry, ...] = (
     Entry(
         "owner_sends_mode",
@@ -400,6 +497,44 @@ ENTRIES: tuple[Entry, ...] = (
         _roles_loosen,
         card=TEAM,
         stored=_roles_stored,
+    ),
+    Entry(
+        "coordinator_mode",
+        _COORDINATOR_LABEL,
+        "A goal made with a team has a coordinator, which plans, gives each member a task of its own and reads what "
+        "they report. Off: no new team starts. A team that is working finishes.",
+        "switch",
+        "off",
+        "At once, for the next session of a goal. A session that is open goes on as it started.",
+        _coordinator_problem,
+        _coordinator_loosens,
+        values=_SWITCH,
+        card=TEAM,
+    ),
+    Entry(
+        "brief_check_mode",
+        _CHECK_LABEL,
+        "A member that can go online could carry there what its task tells it. The check is one more model call that "
+        "looks for details in the brief that the task does not need.",
+        "switch",
+        "refuse",
+        "At once, for the next task the coordinator gives out.",
+        _check_problem,
+        _check_loosens,
+        values=_CHECK_VALUES,
+        card=TEAM,
+    ),
+    Entry(
+        "brief_check_model",
+        _CHECK_MODEL_LABEL,
+        "Claude models only: a brief is never sent to another company to be checked.",
+        "switch",
+        "claude-haiku-5-5",
+        "At once, for the next check.",
+        _check_model_problem,
+        _loosens_nothing,
+        card=TEAM,
+        choices=_claude_models,
     ),
 )
 

@@ -1719,12 +1719,18 @@ class Settings(BaseSettings):
     _worker_models: tuple[str, ...] = PrivateAttr(default=())
     _worker_tool_sets: dict[str, tuple[str, ...]] = PrivateAttr(default_factory=lambda: dict(DEFAULT_SETS))
     _worker_personas: dict[str, int] = PrivateAttr(default_factory=dict)
-    # Goals with a team: no entry of the registry sets it yet, so it is always off.
+    # Goals with a team (nous/goals/team.py).
     _coordinator_mode: str = PrivateAttr(default="off")
     # Before a task of a team whose tools go online starts: refuse | check | skip.
     _brief_check_mode: str = PrivateAttr(default="refuse")
     _brief_check_model: str = PrivateAttr(default="claude-haiku-5-5")
     brief_checks_per_day: int = Field(default=200, ge=1)
+    # What a new goal with a team starts with (migration 127 holds the same ranges).
+    team_size_default: int = Field(default=3, ge=1, le=6)
+    team_tasks_default: int = Field(default=8, ge=1, le=24)
+    team_rounds_default: int = Field(default=12, ge=2, le=40)
+    team_session_budget_default: int = Field(default=1_000_000, ge=100_000, le=5_000_000)
+    team_task_cap_default: int = Field(default=150_000, ge=20_000, le=500_000)
 
     # F098 Phase C: result memory — a finished background subtask result
     # becomes an episode (+ document chunks), so recall_deep can find it.

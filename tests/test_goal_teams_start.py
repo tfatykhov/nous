@@ -18,11 +18,16 @@ from nous.storage.models import Goal, GoalSession
 
 pytestmark = pytest.mark.postgres_only
 
+STARTING = {
+    "team_size": 3,
+    "tasks_per_session": 8,
+    "planning_rounds": 12,
+    "session_budget": 1_000_000,
+    "task_token_cap": 150_000,
+}
 
-def test_no_setting_and_no_entry_turns_teams_on():
-    from nous.autonomy.registry import entry_by_key
 
-    assert "coordinator_mode" not in Settings.model_fields and entry_by_key("coordinator_mode") is None
+def test_teams_are_off_until_the_owner_turns_them_on():
     settings = Settings(_env_file=None, agent_id="a")
     assert settings.coordinator_mode == "off" and team.off(settings) == team.OFF
 
@@ -45,7 +50,7 @@ async def test_a_goal_gets_a_team_only_while_teams_are_on_and_never_with_any_com
     with pytest.raises(GoalRefused):
         await active(w, team=True, proposed_by="agent")
     goal = await active(w, team=True)
-    assert goal.team and {name: getattr(goal, name) for name in team.STARTING} == team.STARTING
+    assert goal.team and {name: getattr(goal, name) for name in STARTING} == STARTING
     assert goal.mix_private_web is False
     with pytest.raises(GoalRefused, match="team"):
         await active(w, team=True, commands=CommandsRequest(1, confirm_sentence(1)))

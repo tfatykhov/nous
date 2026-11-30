@@ -378,7 +378,7 @@ class GoalStore:
         minute of the day in the configured zone, with one more creation row saying so. Refused with pacing off.
 
         ``team`` (the owner's only): the goal is worked on with a team, with the starting numbers of a team
-        (``goal_team.STARTING``). Refused while teams are off, and together with ``commands``."""
+        (``goal_team.starting``). Refused while teams are off, and together with ``commands``."""
         actor = _PROPOSER_ACTOR.get(proposed_by)
         if actor is None:
             raise GoalRefused(f"proposed_by must be one of {', '.join(_PROPOSER_ACTOR)}")
@@ -446,7 +446,7 @@ class GoalStore:
                 origin_channel=channel,
                 **mode,
                 daily_at_minute=daily_at_minute,
-                **({"team": True, **goal_team.STARTING} if team else {}),
+                **({"team": True, **goal_team.starting(self._settings)} if team else {}),
             )
             s.add(goal)
             await s.flush()

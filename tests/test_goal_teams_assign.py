@@ -36,6 +36,7 @@ from nous.handlers.continuation_runner import (
 from nous.handlers.subtask_executor import execute_hardened
 from nous.heart.subtasks import MAX_PENDING
 from nous.judge import instructions
+from nous.observability.model_calls import PURPOSES, CallContext, ModelCallRecorder, ModelCallScope
 from nous.storage.models import (
     Episode,
     Fact,
@@ -247,6 +248,18 @@ async def test_the_same_call_by_another_turn_is_another_task(runner_env, tmp_pat
     await finish(w, (await runs(w))[0])
     assert not (await assign(w, on=tools(w, arrival_n=2)))[1]
     assert [(t.n, t.assign_key) for t in await rows(w)] == [(1, "1:1"), (2, "2:1")]
+
+
+async def test_copies_an_earlier_try_left_are_replaced(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    left = tmp_path / "intentions" / str(w.root.id) / "tasks/1/inputs"
+    left.mkdir(parents=True)
+    (left / "input-1").write_text("old")
+    (left / "input-2").write_text("old")
+    (tmp_path / "notes.md").write_text("new")
+    assert not (await assign(w, inputs=["notes.md"]))[1]
+    assert {f.name: f.read_text() for f in left.iterdir()} == {"input-1": "new"}
+    assert [f.name for f in left.parent.iterdir()] == ["inputs"]
 
 
 # ---- the key -------------------------------------------------------------------------------------------------------
@@ -834,6 +847,16 @@ def test_the_record_of_an_assignment_holds_no_text_of_it():
     assert recorded("spawn_task", other, "a\nb") == (other, "a\nb")
 
 
+@pytest.mark.parametrize("purpose", ["brief_judge", "admission_utility"])
+def test_the_text_of_a_check_is_not_kept_with_the_model_calls(purpose):
+    recorder = ModelCallRecorder(SimpleNamespace(), None, "a", SimpleNamespace())
+    recorder._text = object()
+    assert purpose in PURPOSES
+    payload = {"model": "m", "messages": []}
+    scope = ModelCallScope(recorder, payload, CallContext(purpose=purpose), "call")
+    assert (scope._text_payload is payload) is (purpose != "brief_judge")
+
+
 # ---- the tools' place ----------------------------------------------------------------------------------------------
 
 
@@ -905,11 +928,16 @@ async def test_a_decision_turn_gives_out_a_task_and_goes_on_when_its_result_come
     cont = use("resolve_intention", decision="continue", note="Waiting.", progress=True, confidence=0.8)
     drop = use("resolve_intention", decision="drop", note="Done.", progress=True, confidence=0.8)
     w = await world(runner_env, tmp_path, [use("task_assign", **PRIVATE)], [cont], [drop])
+    recorded_calls = []
+    w.env.runner.set_tool_call_recorder(SimpleNamespace(record=recorded_calls.append))
     await first_result(w, w.root)
     assert await w.cont.run_arrival(w.root.id) is not None
     [task], [run] = await rows(w), await runs(w)
     assert task.run_id == run.id and task.assign_key == "1:1"
     offered = {tool["name"] for tool in w.model.calls[0]["tools"]}
+    [kept] = [r for r in recorded_calls if r.tool_name == "task_assign"]
+    assert PRIVATE["brief"] not in kept.input_text and PRIVATE["title"] not in kept.input_text
+    assert json.loads(kept.input_text)["brief_chars"] == len(PRIVATE["brief"])
     assert {"task_assign", "team_status", "resolve_intention"} <= offered and "spawn_task" not in offered
 
 

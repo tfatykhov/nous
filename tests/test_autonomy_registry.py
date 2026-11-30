@@ -26,6 +26,12 @@ KEYS = (
     "subtask_max_timeout",
     "goal_commands_max_goals",
     "goal_commands_max_hours",
+    "brief_checks_per_day",
+    "team_size_default",
+    "team_tasks_default",
+    "team_rounds_default",
+    "team_session_budget_default",
+    "team_task_cap_default",
 )
 RANGES = {
     "max_turns": (5, 1000),
@@ -41,10 +47,16 @@ RANGES = {
     "subtask_max_timeout": (60, 10_000),
     "goal_commands_max_goals": (1, 20),
     "goal_commands_max_hours": (1, 2160),
+    "brief_checks_per_day": (1, 1000),
+    "team_size_default": (1, 6),
+    "team_tasks_default": (1, 24),
+    "team_rounds_default": (2, 40),
+    "team_session_budget_default": (100000, 5000000),
+    "team_task_cap_default": (20000, 500000),
 }
 
 
-def test_the_registry_lists_exactly_the_thirteen_live_limits_in_order():
+def test_the_registry_lists_exactly_the_live_limits_in_order():
     assert tuple(limit.key for limit in LIMITS) == KEYS
     assert {limit.key: (limit.low, limit.high) for limit in LIMITS} == RANGES
 
