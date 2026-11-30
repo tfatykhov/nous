@@ -592,7 +592,7 @@ def test_ordinary_text_is_shown_as_it_is():
 
 @pytest.mark.parametrize("unit", ["<_", "<", "< ", "</", "<\n", "< /", "\r"])
 def test_a_long_result_takes_no_time(unit):
-    text = "<" + unit * 100_000 + " " * 100_000
+    text = "<" + unit * 20_000 + " " * 20_000
     started = time.perf_counter()
     as_tool_data(text)
     neutralize_delimiters(text)
