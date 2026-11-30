@@ -30,11 +30,13 @@ from f099_support import (
 from sqlalchemy import func, select, text, update
 
 from nous.brain import continuation, intentions
+from nous.brain.intentions import IntentionSpec
 from nous.goals import charter, roots, spend
 from nous.goals import driver as driver_module
 from nous.goals.driver import GoalDriver, TickReport
 from nous.goals.store import GoalStore
 from nous.handlers.continuation_runner import ContinuationRunner
+from nous.handlers.task_scheduler import create_fire
 from nous.heart.schemas import CensorInput
 from nous.storage.models import (
     DAGNode,
@@ -46,6 +48,7 @@ from nous.storage.models import (
     Intention,
     IntentionArrival,
     ResultInbox,
+    Schedule,
     Subtask,
 )
 
@@ -648,6 +651,148 @@ async def test_an_open_session_is_left_alone(env_factory):  # noqa: F811
     await make_child(w.env, root)  # a step the chain spawned is still open
     assert (await w.driver.tick()).closed == 0
     assert (await _session(w, session.id)).ended_at is None
+
+
+async def _schedule_under(w: SimpleNamespace, root: Intention) -> tuple[Schedule, Intention]:
+    """An active recurring schedule of the session's chain, and its container intention (a child of the root)."""
+    schedule = await w.env.heart.schedules.create(
+        task="look at the notes folder",
+        schedule_type="recurring",
+        interval_seconds=1800,
+        intention=IntentionSpec(
+            intent="Look at the notes folder",
+            origin_kind="continuation",
+            container=True,
+            parent_id=root.id,
+            origin_authority="internal_only",
+        ),
+    )
+    return schedule, await w.env.heart.intentions.get_for_source("schedule", str(schedule.id))
+
+
+async def _still_firing(w: SimpleNamespace, schedule: Schedule, container: Intention) -> Subtask:
+    """The schedule and its container are as they were made, and the schedule's next fire is created."""
+    now = await w.env.heart.schedules.get(schedule.id)
+    assert now.active and (now.next_fire_at, now.fire_count) == (schedule.next_fire_at, schedule.fire_count)
+    row = await w.env.heart.intentions.get_for_source("schedule", str(schedule.id))
+    assert (row.state, row.close_reason, row.updated_at) == ("pending", None, container.updated_at)
+    return await create_fire(w.env.heart, w.env.settings, now)
+
+
+@pytest.mark.parametrize("state", ["active", "paused"])
+async def test_a_pending_schedule_alone_does_not_keep_a_session_open(env_factory, state):  # noqa: F811
+    w = await _world(env_factory)
+    goal = await _active(w)
+    root, session = await _started(w, goal)
+    schedule, container = await _schedule_under(w, root)
+    assert container.root_id == root.id and container.wake_policy == "container"
+    assert (await w.driver.tick()).closed == 0  # its first task is still open
+    await _finish(w, root)
+    if state == "paused":
+        await w.store.pause(goal.id, actor="host")
+    before = await _db_now(w)
+    assert (await w.driver.tick()).closed == 1
+    closed = await _session(w, session.id)
+    assert closed.ended_at is not None and closed.outcome == "no_step"
+    after = await w.store.get(goal.id)
+    assert after.state == state
+    if state == "paused":
+        assert after.next_wake_at is None
+    else:
+        assert after.next_wake_at >= before + timedelta(seconds=2 * after.min_interval_seconds)
+    async with w.db.session() as s:
+        marks = await s.get(Intention, root.id)
+    assert (marks.root_cancelled_at, marks.root_expired_at) == (None, None)
+    await _still_firing(w, schedule, container)
+
+
+async def test_a_pending_schedule_in_a_closed_sessions_root_does_not_hold_the_next_start(env_factory):  # noqa: F811
+    w = await _world(env_factory)
+    goal = await _active(w)
+    root, _session_row = await _started(w, goal)
+    await _finish(w, root)
+    assert (await w.driver.tick()).closed == 1
+    schedule, container = await _schedule_under(w, root)
+    await _set_goal(w, goal, next_wake_at=func.clock_timestamp())
+    assert len((await w.driver.tick()).started) == 1
+    await _still_firing(w, schedule, container)
+
+
+@pytest.mark.parametrize("work", ["task", "workflow", "question", "result"])
+async def test_other_open_work_beside_a_pending_schedule_still_holds(env_factory, work):  # noqa: F811
+    """The session stays open, and once it is closed the next start waits, on anything open but the schedule."""
+
+    async def open_work() -> Intention:
+        if work == "workflow":
+            dag, _store = await make_dag(w.env, parent=root, status="running")
+            return await w.env.heart.intentions.get_for_source("dag", str(dag.id))
+        child = await make_child(w.env, root)
+        if work != "task":
+            await set_intention(w.env, child.id, state={"question": "awaiting_owner", "result": "result_ready"}[work])
+        return child
+
+    w = await _world(env_factory)
+    goal = await _active(w)
+    root, session = await _started(w, goal)
+    await _schedule_under(w, root)
+    item = await open_work()
+    await _finish(w, root)
+    assert (await w.driver.tick()).closed == 0
+    assert (await _session(w, session.id)).ended_at is None
+    await set_intention(w.env, item.id, state="closed", close_reason="resolved")
+    assert (await w.driver.tick()).closed == 1
+    item = await open_work()
+    await _set_goal(w, goal, next_wake_at=func.clock_timestamp())
+    assert (await w.driver.tick()).started == ()
+    await set_intention(w.env, item.id, state="closed", close_reason="resolved")
+    await _set_goal(w, goal, next_wake_at=func.clock_timestamp())
+    assert len((await w.driver.tick()).started) == 1
+
+
+async def test_a_schedules_fire_is_a_root_of_its_own_and_not_the_sessions_work(env_factory):  # noqa: F811
+    """A fire under way is its own chain: it runs on, and neither the session nor the goal's next start waits."""
+    w = await _world(env_factory)
+    goal = await _active(w)
+    root, session = await _started(w, goal)
+    schedule, container = await _schedule_under(w, root)
+    await _finish(w, root)
+    fire = await _still_firing(w, schedule, container)
+    own = await w.env.heart.intentions.get_for_source("subtask", str(fire.id))
+    assert (own.root_id, own.parent_id, own.state) == (own.id, container.id, "pending")
+    assert (await w.driver.tick()).closed == 1
+    assert (await _session(w, session.id)).ended_at is not None
+    await _set_goal(w, goal, next_wake_at=func.clock_timestamp())
+    assert len((await w.driver.tick()).started) == 1
+    assert (await w.env.heart.subtasks.get(fire.id)).status == "pending"
+
+
+async def test_a_closed_session_with_only_a_pending_schedule_is_not_followed(env_factory):  # noqa: F811
+    w = await _world(env_factory)
+    goal = await _active(w)
+    root, session = await _started(w, goal)
+    await _finish(w, root)
+    assert (await w.driver.tick()).closed == 1
+    await _schedule_under(w, root)
+    w.driver._following.add(session.id)
+    await w.driver.tick()
+    assert session.id not in w.driver._following
+
+
+async def test_a_resumed_chain_that_ends_beside_a_pending_schedule_is_journalled(env_factory):  # noqa: F811
+    w = await _world(env_factory)
+    goal = await _active(w)
+    root, _session_row = await _started(w, goal)
+    await _finish(w, root)
+    assert (await w.driver.tick()).closed == 1
+    await record(w.env, root)  # a late result reopens the root
+    await _arrival(w, root, 1, decision="report", note="Merged two more.")
+    await _schedule_under(w, root)
+    await w.driver.tick()
+    assert not [r for r in await _journal(w, goal) if "resumed" in r.text]
+    await set_intention(w.env, root.id, state="closed", close_reason="resolved")
+    await w.driver.tick()
+    (row,) = [r for r in await _journal(w, goal) if "resumed" in r.text]
+    assert row.text == "Session 1's chain resumed after the session closed and ended again: no_step."
 
 
 @pytest.mark.parametrize(
