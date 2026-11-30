@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import json
 import logging
+import subprocess
+import sys
 from typing import Any
 
 import httpx
@@ -197,3 +199,23 @@ async def test_the_tool_call_is_read_wherever_it_comes(backend, content, monkeyp
     _serve(monkeypatch, lambda body: (400, _REJECTION) if "tool_choice" in body else (200, _message(content)))
 
     assert await _structured_calls(backend, _OAUTH, ["claude-sonnet-5-5"]) == [{"verdict": "ok"}]
+
+
+@pytest.mark.parametrize("backend", ["httpx", "sdk"])
+async def test_a_model_known_to_reject_forcing_is_asked_from_the_first_request(backend, monkeypatch):
+    monkeypatch.setattr(
+        nous.handlers, "_REJECTS_FORCED_TOOL_CHOICE", set(nous.handlers.KNOWN_TO_REJECT_FORCED_TOOL_CHOICE)
+    )
+    bodies = _serve(monkeypatch, lambda body: (200, _message([_TOOL_USE])))
+
+    answers = await _structured_calls(backend, _OAUTH, ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"])
+
+    assert answers == [{"verdict": "ok"}] * 3
+    assert ["tool_choice" in body for body in bodies] == [False, False, True]
+    assert all(_INSTRUCTION in json.dumps(body["system"]) for body in bodies[:2])
+
+
+def test_a_process_starts_with_the_known_models():
+    code = "import nous.handlers as h; print(sorted(h._REJECTS_FORCED_TOOL_CHOICE))"
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True, timeout=120)
+    assert out.stdout.strip() == "['claude-opus-5-5', 'claude-sonnet-5-5']"

@@ -93,9 +93,11 @@ async def call_background_llm(
         return None
 
 
-# Models that answered a forced tool_choice with "not supported for this model"
-# (Claude Sonnet 5.5, Opus 5.5 and Fable 5.1 do), for the life of the process.
-_REJECTS_FORCED_TOOL_CHOICE: set[str] = set()
+# Models that answer a forced tool_choice with "not supported for this model": the two known ones Nous runs on, so
+# that the first request after a start is not a refused one, and each other model that answers so, for the life of
+# the process.
+KNOWN_TO_REJECT_FORCED_TOOL_CHOICE = frozenset({"claude-opus-5-5", "claude-sonnet-5-5"})
+_REJECTS_FORCED_TOOL_CHOICE: set[str] = set(KNOWN_TO_REJECT_FORCED_TOOL_CHOICE)
 
 
 def _rejects_forced_tool_choice(error: Exception) -> bool:
@@ -189,11 +191,11 @@ async def call_with_tool_choice(
 ) -> dict[str, Any]:
     """Send a request that forces its one tool, or asks for it where the model rejects forcing; return the call's input.
 
-    The first request for a model is ``payload`` exactly. If the API answers that a
-    forced tool_choice is not supported for the model, the model is remembered and this
-    and every later request for it go without tool_choice, the system prompt asking for
-    the tool. Any other error is raised, and a reply that is no whole call of the tool
-    raises UnusableToolReply.
+    The first request for a model is ``payload`` exactly, unless the model is one of
+    ``KNOWN_TO_REJECT_FORCED_TOOL_CHOICE``. If the API answers that a forced tool_choice
+    is not supported for the model, the model is remembered and this and every later
+    request for it go without tool_choice, the system prompt asking for the tool. Any other
+    error is raised, and a reply that is no whole call of the tool raises UnusableToolReply.
 
     Each request is labelled ``purpose``; the requests of one call share a ``group_id``,
     and the one asking for the tool in the prompt is marked ``is_fallback``. With a dict as
