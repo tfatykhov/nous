@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { Button } from '../../lib/ui/button';
   import { makePollStore } from '../../lib/stores/registry';
   import { usePoll } from '../../lib/poll';
@@ -18,8 +18,8 @@
   // row says what it limits, its range, where its value comes from (with the host's ceiling), and when a change
   // applies. While the saved settings could not be read the tab shows the server's sentence and no row.
   // With `team` it is the card of the Team tab instead: the numbers of teams alone, which the Limits tab leaves out,
-  // without the header and the record of changes.
-  let { team = false }: { team?: boolean } = $props();
+  // without the header and the record of changes; it reads again when that tab has (`read`).
+  let { team = false, read = null }: { team?: boolean; read?: number | null } = $props();
 
   type Page = { limits: LimitsAnswer; log: LogAnswer | null };
   const store = usePoll(
@@ -29,6 +29,13 @@
       return { limits, log };
     }, 0),
   );
+
+  let lastRead: number | null = untrack(() => read);
+  $effect(() => {
+    if (read === lastRead) return;
+    lastRead = read;
+    untrack(() => void store.refresh());
+  });
 
   type Note = { text: string; ok: boolean };
   /** What was typed, by limit, until it is saved. */

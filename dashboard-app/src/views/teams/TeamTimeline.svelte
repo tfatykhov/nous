@@ -70,12 +70,13 @@
     watch.observe(scroll);
     return () => watch.disconnect();
   });
-  // On a narrow screen an open session's picture starts at its newest end.
+  // On a narrow screen an open session's picture starts with the present near its right edge.
   let brought = false;
   $effect(() => {
     if (brought || !scroll || width === 0) return;
     brought = true;
-    if (untrack(() => answer.session?.ended_at) === null) scroll.scrollLeft = scroll.scrollWidth;
+    const present = untrack(() => (span && answer.session?.ended_at === null ? x(span.now) : null));
+    if (present !== null) scroll.scrollLeft = present - width + 24;
   });
 
   function pick(drawnLine: Drawn) {

@@ -122,6 +122,15 @@ describe('Team: the numbers of teams', () => {
     expect(await card(TEAM_LIMITS_TITLE)).toBeTruthy();
   });
 
+  it('reads them again with the tab', async () => {
+    await show();
+    await card(TEAM_LIMITS_TITLE);
+    const reads = () => calls.filter((c) => c.url === '/autonomy/limits').length;
+    expect(reads()).toBe(1);
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(reads()).toBe(2));
+  });
+
   it('shows none while the server has no teams', async () => {
     await show({ entries: teamAnswer().entries!.filter((r) => r.key !== 'coordinator_mode') });
     expect(screen.queryByRole('heading', { name: TEAM_LIMITS_TITLE })).toBeNull();

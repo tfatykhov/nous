@@ -189,7 +189,12 @@ export const NO_KIND_TEXT: Record<string, string> = {
   report: 'No result has come in yet.',
 };
 export const ASKS_NOTE = 'Members cannot ask for more yet. A member that lacks a tool ends its task and says so in its result.';
-export const OFF_FINISHES_TEXT = 'This one can finish. No new session starts.';
+/** The server's words while the owner's switch is off (nous/goals/team.py). */
+export const TEAMS_OFF = 'Teams are off.';
+/** Said of a team that works while none may start: with the switch off it finishes; with roles and tool lists off it is
+ * given no new task. */
+export const offText = (off: string) =>
+  off === TEAMS_OFF ? `${off} This one can finish. No new session starts.` : `${off} No new task is given out and no new session starts.`;
 export const CHECK_REFUSES_TEXT = 'Members that can go online are not started.';
 export const FILES_GONE_TEXT = 'Its files are gone.';
 export const LINE_CLEARED_TEXT: Record<'check' | 'other', string> = {

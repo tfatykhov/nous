@@ -627,14 +627,16 @@ def _build_goals(
     runner: Any = None,
     dispatcher: Any = None,
     api_client: Any = None,
+    bus: Any = None,
 ) -> Any | None:
     """F114: with ``NOUS_GOALS_ENABLED`` on (its validator turns it off unless continuation, intentions, the result
     inbox and subtasks are on) and a continuation runner, build the one goal driver and bind the three goal hooks: a
     goal session's REPORT goes to the goal's journal (``continuation.set_goal_report_channel``), a session with a team
     has its goal's planning rounds and tokens (``continuation.set_chain_limits``), its decision turn
     sees its goal and gets the goal tools (``set_goal_turns``), a team task's run finds its record
-    (``team_task.set_task_loader``), and the runner keeps goal chains out of the owner's
-    reserved slots (``set_goals``). Its loop is started by the caller, after the runner's. None otherwise: nothing of
+    (``team_task.set_task_loader``), a team's log is copied after each committed arrival (``TeamLog.on_arrival`` on
+    ``bus``), and the runner keeps goal chains out of the owner's reserved slots
+    (``set_goals``). Its loop is started by the caller, after the runner's. None otherwise: nothing of
     the chain is imported or bound.
 
     F115 per-goal tools: with ``NOUS_GOAL_TOOL_GRANTS_ENABLED`` on as well (its validator needs the autonomy settings
@@ -689,6 +691,8 @@ def _build_goals(
         team_log=TeamLog(database, settings.agent_id, settings),
     )
     continuation_runner.set_goals(goal_driver)
+    if bus is not None:
+        bus.on("intention.arrival_decided", goal_driver.team_log.on_arrival)
     from nous.goals.pacing import zone
 
     pacing_zone = zone(settings)  # goal pacing: None while NOUS_GOALS_PACING_ENABLED is off
@@ -1836,9 +1840,8 @@ async def create_components(settings: Settings) -> dict:
         runner=runner,
         dispatcher=dispatcher,
         api_client=api_client,
+        bus=bus,
     )
-    if goal_driver is not None and bus is not None:
-        bus.on("intention.arrival_decided", goal_driver.team_log.on_arrival)
     # F115 per-goal tools: the view is read before any loop or worker runs; a read that fails leaves it empty (no
     # tool is lifted) until the driver's start or its first tick reads it again.
     goal_tool_grants = goal_driver.tool_grants if goal_driver is not None else None

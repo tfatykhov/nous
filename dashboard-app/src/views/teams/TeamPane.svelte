@@ -14,8 +14,8 @@
   } from '../../lib/goals';
   import {
     ADD_BUDGET_LABEL, ASKS_TITLE, CHECK_REFUSES_TEXT, GOAL_OF_TEAM_LABEL, MESSAGE_HINT, MESSAGE_LABEL, MESSAGE_SENT,
-    NOT_STARTED_TEXT, NO_LABEL, NO_TASKS_ENDED_TEXT, NO_TASKS_TEXT, OFF_FINISHES_TEXT, PAUSE_NOTE, TEAM_SETTINGS_LABEL,
-    WHOLE_GOAL_NOTE, YES_LABEL, budgetNote, endedText, factsOf, sessionLabel, statusSentence,
+    NOT_STARTED_TEXT, NO_LABEL, NO_TASKS_ENDED_TEXT, NO_TASKS_TEXT, PAUSE_NOTE, TEAM_SETTINGS_LABEL,
+    WHOLE_GOAL_NOTE, YES_LABEL, budgetNote, endedText, factsOf, offText, sessionLabel, statusSentence,
     type TeamAnswer,
   } from '../../lib/teams';
 
@@ -154,7 +154,7 @@
   {/if}
 
   {#if answer.off && live}
-    <p class="reason">{answer.off} {OFF_FINISHES_TEXT}</p>
+    <p class="reason">{offText(answer.off)}</p>
   {:else if answer.held}
     <p class="reason">{heldText(answer.held)}. <a href={routeHref('limits', answer.off ? 'team' : '')}>{answer.off ? TEAM_SETTINGS_LABEL : 'Limits and tools'}</a></p>
   {/if}

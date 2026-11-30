@@ -135,6 +135,7 @@ def test_the_screen_knows_every_state_phase_kind_and_check():
     kinds = re.search(r"export type Kind = ([^;]*);", source).group(1)
     assert set(re.findall(r"'(\w+)'", kinds)) == set(re.findall(r"'(\w+)'", check))
     assert re.search(rf"export const CLEARED = '{re.escape(CLEARED)}'", source)
+    assert re.search(rf"export const TEAMS_OFF = '{re.escape(goal_team.OFF)}'", source)
 
 
 # ---- the list ------------------------------------------------------------------------------------------------------

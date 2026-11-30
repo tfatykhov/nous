@@ -3,23 +3,28 @@
 
 from __future__ import annotations
 
+import inspect
 import uuid
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
-from f099_support import claim, commit_ask, env_factory, runner_env, stage  # noqa: F401
+import test_goal_teams_assign as assigning
+from f099_support import claim, commit_ask, env_factory, runner_env, stage, use  # noqa: F401
 from goals_support import active, first_result, reset_goal_report_channel, started  # noqa: F401
 from sqlalchemy import select, update
 from team_support import team_task
+from test_goal_teams_carrier import DROP
 from test_goal_teams_work import run_row, world
 
+from nous import main
 from nous.brain import continuation
 from nous.events import Event
 from nous.goals import team_log
 from nous.goals.driver import GoalDriver
 from nous.goals.team_log import CLEARED, TeamLog, clear_old, copy_session, task_lines
 from nous.goals.team_work import tasks_of
+from nous.observability.tool_calls import BoundedWriter, ToolCallRecorder
 from nous.storage.models import Goal, GoalSession, IntentionProposal, Subtask, TeamMessage, TeamTask, ToolCallLog
 
 pytestmark = pytest.mark.postgres_only
@@ -372,6 +377,43 @@ async def test_a_committed_arrival_is_copied_and_a_log_that_fails_changes_nothin
     monkeypatch.undo()
     await log.on_arrival(event)
     assert {m.kind for m in await lines(w)} == {"goal", "report", "ask_owner"}
+
+
+async def test_the_copy_is_bound_to_the_event_of_a_committed_arrival(runner_env):  # noqa: F811
+    w = await world(runner_env)
+    bound = {}
+    bus = SimpleNamespace(on=lambda event_type, handler: bound.update({event_type: handler}))
+    built = main._build_goals(w.env.settings, database=w.db, heart=w.env.heart, continuation_runner=w.cont, bus=bus)
+    assert bound == {"intention.arrival_decided": built.team_log.on_arrival}
+    assert "bus=bus" in inspect.getsource(main).split("goal_driver = _build_goals(", 1)[1].split("\n    )", 1)[0]
+
+
+async def test_a_refusal_the_record_of_calls_kept_is_copied(runner_env):  # noqa: F811
+    """Through the real turn and the real record: the first line of what the coordinator was told, and no brief."""
+    asked = {"title": "Run it", "brief": "Run the kettle script.", "done_when": "it ran", "tools": ["bash"]}
+    w = await world(runner_env, [use("task_assign", member="Runner 1", **asked)], [DROP])
+    writer = BoundedWriter("test")
+    w.env.runner.set_tool_call_recorder(ToolCallRecorder(writer, w.db, w.agent, w.env.settings))
+    await first_result(w, w.root)
+    assert await w.cont.run_arrival(w.root.id) is not None
+    await writer.drain(5.0)
+    await copy(w)
+    [limit] = await lines(w, "limit")
+    assert limit.body.startswith("Error: only_tools: bash cannot be listed") and "kettle" not in limit.body
+
+
+async def test_the_rounds_an_assignment_writes_are_the_lines_of_the_log(runner_env, tmp_path):  # noqa: F811
+    """A task the check found details in, tried again and started, as ``task_assign`` writes it."""
+    w = await assigning.world(runner_env, tmp_path)
+    turn = assigning.tools(w, client=assigning.Client(assigning.FOUND, assigning.CLEAN))
+    await assigning.assign(w, assigning.OUT, on=turn)
+    await assigning.assign(w, assigning.OUT, on=turn, task=1, brief="Find what Tool A costs.")
+    assert await copy(w) > 0
+    one, two = await lines(w, "task")
+    assert (one.recipient, two.recipient) == ("Check", "Researcher 1") and one.at < two.at
+    assert one.body == f"Task 1: Find the price\n{assigning.BRIEF}\nDone when: The price is known"
+    assert two.body == "Task 1: Find the price\nFind what Tool A costs.\nDone when: The price is known"
+    assert [m.kind for m in await lines(w) if m.sender == "Check"] == ["check", "check"]
 
 
 async def test_every_session_is_looked_at_in_turn(runner_env, monkeypatch):  # noqa: F811

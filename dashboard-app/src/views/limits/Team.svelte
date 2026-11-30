@@ -398,7 +398,7 @@
     </section>
   {/if}
 
-  {#if coordinator}<LimitsTab team />{/if}
+  {#if coordinator}<LimitsTab team read={$store.lastUpdated} />{/if}
 
   {#if modelsRow}
     <section class="card" aria-labelledby="team-models">

@@ -254,6 +254,9 @@ describe('empty and broken states', () => {
     answer = teamAnswer({ off: 'Teams are off.', held: null });
     const box = await open();
     expect(within(box).getByText('Teams are off. This one can finish. No new session starts.')).toBeTruthy();
+    cleanup();
+    answer = teamAnswer({ off: 'Roles and tool lists for tasks are off, and a team needs them.' });
+    expect(within(await open()).getByText(/a team needs them\. No new task is given out and no new session starts\./)).toBeTruthy();
   });
 
   it('held: the words of the hold', async () => {
