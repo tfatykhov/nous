@@ -206,6 +206,7 @@ def make_resolve_intention_executor(
     *,
     limits_of: Callable[[], Awaitable[continuation.RootLimits]],
     open_work_of: Callable[[], Awaitable[bool]],
+    team: bool = False,
 ) -> Callable[..., Awaitable[tuple[str, bool]]]:
     """The executor of ``resolve_intention`` for one turn (the ``extra_tools`` shape: ``(text, is_error)``).
 
@@ -215,8 +216,14 @@ def make_resolve_intention_executor(
     intention) would be left running under the root (``open_work_of``, ``continuation.has_open_work``): the
     commit closes the claimed intentions, so a continue with nothing open and nothing spawned would end the goal
     with no one to wake it. Both are judged from rows at the moment of the call (spawns this turn already count);
-    a turn that staged a proposal may only ``ask``.
+    a turn that staged a proposal may only ``ask``. ``team``: a coordinator's turn, told to give work to a member.
     """
+
+    first = (
+        "give the next step to a member first (task_assign)"
+        if team
+        else "spawn the next step first (spawn_task or dag_create)"
+    )
 
     async def resolve_intention(**kwargs: Any) -> tuple[str, bool]:
         if state.resolution is not None:  # exactly once: here, not only because _tool_loop ends on the first
@@ -248,8 +255,7 @@ def make_resolve_intention_executor(
             return (
                 # Open work is work that will come back (has_open_work): a `remember` child may be running.
                 f"Error: you chose {decision}, but nothing that will report back to you is running under this "
-                f"work: spawn the next step first (spawn_task or dag_create), then {decision}; or end with "
-                "report, drop or ask.",
+                f"work: {first}, then {decision}; or end with report, drop or ask.",
                 True,
             )
         state.resolution = Resolution(decision, note.strip()[:NOTE_MAX_CHARS], progress, float(confidence))
@@ -493,6 +499,7 @@ def build_arrival_prompt(
     unverified: Sequence[tuple[Any, list[ClaimViolation]]] = (),
     goal_block: str | None = None,
     owner_sends: Sequence[str] = (),
+    team: bool = False,
 ) -> str:
     """The turn's input, from rows only (spec 4.5.4): the idle monitor deletes conversation state, so
     nothing here can come from it. ``children_of_failed_attempt`` is read as the children the claimed
@@ -508,7 +515,8 @@ def build_arrival_prompt(
     result row with the action claims in it that no call its work recorded backs (F099 gate hardening B).
     ``goal_block`` (F114) is the goal a goal session's root works for, as ``nous.goals.charter`` renders it; it
     goes after the first paragraph. None leaves the prompt exactly as it was. ``owner_sends`` names the tools the turn
-    may send to the owner with (``ContinuationRunner._owner_sends``); empty leaves the prompt exactly as it was."""
+    may send to the owner with (``ContinuationRunner._owner_sends``); empty leaves the prompt exactly as it was.
+    ``team``: the turn is a coordinator's, which gives work to members; False leaves the prompt exactly as it was."""
     lines = [
         "This is a continuation turn: you are acting on your own, on work you started earlier. Nobody is "
         "waiting for this reply, and you cannot send anything outward from here. If something needs the "
@@ -560,26 +568,36 @@ def build_arrival_prompt(
             title = neutralize_delimiters(" ".join(str(row.title or "").split())[:80])
             lines.append(f"- {title} ({row.source_kind} {str(row.source_id)[:8]}): {neutralize_delimiters(unverified_note(violations))}")
 
+    if team and limits.own is not None:
+        budget = [
+            f"Planning rounds used {limits.turns} of {limits.own.turns}; tokens {limits.tokens} of "
+            f"{limits.own.tokens}.",
+            "You give work to members with task_assign if the result calls for a next step.",
+        ]
+    else:
+        budget = [
+            (
+                f"Depth {limits.depth} of {settings.continuation_max_depth}; spawned {limits.spawns} of "
+                f"{settings.continuation_max_spawns_per_root}; follow-up turns used {limits.turns} of "
+                f"{settings.continuation_max_turns_per_root}; tokens {limits.tokens} of "
+                f"{settings.continuation_max_tokens_per_root}."
+            ),
+            (
+                "You cannot spawn more work: a limit is reached, so continue and revise are refused. End with report, "
+                "drop or ask."
+                if limits.spawn_blocked
+                else "You may spawn more work (spawn_task, dag_create) if the result calls for a next step."
+            ),
+        ]
     lines += [
         "",
         "## Limits",
-        (
-            f"Depth {limits.depth} of {settings.continuation_max_depth}; spawned {limits.spawns} of "
-            f"{settings.continuation_max_spawns_per_root}; follow-up turns used {limits.turns} of "
-            f"{settings.continuation_max_turns_per_root}; tokens {limits.tokens} of "
-            f"{settings.continuation_max_tokens_per_root}."
-        ),
-        (
-            "You cannot spawn more work: a limit is reached, so continue and revise are refused. End with report, "
-            "drop or ask."
-            if limits.spawn_blocked
-            else "You may spawn more work (spawn_task, dag_create) if the result calls for a next step."
-        ),
+        *budget,
         "",
         "## How to finish",
         "End with exactly one call to resolve_intention(decision, note, progress, confidence):",
-        "- continue: take the next step of the same plan (spawn the work first).",
-        "- revise: the result changes the plan; say how in the note, then spawn.",
+        f"- continue: take the next step of the same plan ({'give out' if team else 'spawn'} the work first).",
+        f"- revise: the result changes the plan; say how in the note, then {'give out the work' if team else 'spawn'}.",
         "- drop: the goal no longer holds; close it.",
         "- report: tell the owner, in your voice, what came of it (the note is what they read).",
         "- ask: put a question to the owner (the note is the question); nothing proceeds until they answer.",
@@ -1401,6 +1419,7 @@ class ContinuationRunner:
         unverified = self._unverified_results(claim, lineage) if mode is not None else []
         # F114: a goal session's root sees its goal, and gets the goal tools (extra tools, below).
         goal_turn = await self._goal_turn(claim.root_id, observed) if self._goal_turns is not None else None
+        team = goal_turn is not None and goal_turn.team
         prompt = build_arrival_prompt(
             claim,
             earlier,
@@ -1412,6 +1431,7 @@ class ContinuationRunner:
             unverified=unverified if mode in ("warn", "enforce") else (),
             goal_block=goal_turn.block if goal_turn is not None else None,
             owner_sends=self._owner_sends(session_id),
+            team=team,
         )
         context = ExecutionContext(
             kind="continuation",
@@ -1424,13 +1444,13 @@ class ContinuationRunner:
             spawn_blocked=limits.spawn_blocked,
             # R4: the children this turn spawns inherit the root's Plan decision (the turn makes none of its own).
             decision_id=str(root_decision) if root_decision is not None else None,
-            coordinator=goal_turn is not None and goal_turn.team,
+            coordinator=team,
         )
         extra_tools: dict[str, tuple[dict, Any]] = {
             "resolve_intention": (
                 RESOLVE_INTENTION_SCHEMA,
                 make_resolve_intention_executor(
-                    state, limits_of=self._limits_of(claim.root_id), open_work_of=self._open_work_of(claim)
+                    state, limits_of=self._limits_of(claim.root_id), open_work_of=self._open_work_of(claim), team=team
                 ),
             )
         }

@@ -309,14 +309,16 @@ def intention_active(params: dict[str, Any]) -> BuiltSurface:
             meta = f"{root['short_id']}{_DOT}scheduled"
         else:
             word = _STATE_WORDS.get(root["state"], "open")
+            own = limits.get("own")  # budgets of its own: the depth and spawn limits do not hold for it
+            budgets = own or maxima
             meta = _DOT.join(
                 (
                     root["short_id"],
                     word,
-                    f"depth {limits['depth']}/{maxima['depth']}",
-                    f"spawns {limits['spawns']}/{maxima['spawns']}",
-                    f"turns {limits['turns']}/{maxima['turns']}",
-                    f"tokens {limits['tokens']}/{maxima['tokens']}",
+                    f"depth {limits['depth']}" if own else f"depth {limits['depth']}/{maxima['depth']}",
+                    f"spawns {limits['spawns']}" if own else f"spawns {limits['spawns']}/{maxima['spawns']}",
+                    f"turns {limits['turns']}/{budgets['turns']}",
+                    f"tokens {limits['tokens']}/{budgets['tokens']}",
                 )
             )
         at = f"/roots/{_escape_pointer(rid)}"

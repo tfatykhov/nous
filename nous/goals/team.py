@@ -8,9 +8,16 @@ module.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
+from uuid import UUID
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from nous import worker_options
+from nous.brain.continuation import ChainLimits
+from nous.storage.models import Goal, GoalSession
 
 # What a new goal with a team starts with: the columns of brain.goals (migration 127 holds their ranges).
 STARTING: dict[str, int] = {
@@ -33,3 +40,14 @@ def off(settings: Any) -> str | None:
     if not worker_options.usable(settings):
         return ROLES_OFF
     return None
+
+
+async def chain_limits(session: AsyncSession, agent_id: str, root_ids: Iterable[UUID]) -> dict[UUID, ChainLimits]:
+    """The planning rounds and the tokens of a session, as its goal has them, for each of ``root_ids`` that is the root
+    of a session started with a team (``continuation.set_chain_limits``). One read."""
+    rows = await session.execute(
+        select(GoalSession.root_id, Goal.planning_rounds, Goal.session_budget)
+        .join(Goal, Goal.id == GoalSession.goal_id)
+        .where(GoalSession.agent_id == agent_id, GoalSession.team.is_(True), GoalSession.root_id.in_(list(root_ids)))
+    )
+    return {row.root_id: ChainLimits(turns=row.planning_rounds, tokens=row.session_budget) for row in rows}
