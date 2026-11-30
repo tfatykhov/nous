@@ -30,6 +30,7 @@ from sqlalchemy import and_, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from nous import team_task, worker_options
+from nous.api.tool_data import as_tool_data
 from nous.brain import continuation, intentions
 from nous.brain.intentions import AUTHORITY_INTERNAL, IntentionSpec
 from nous.cognitive.ledger_store import redact_output
@@ -293,7 +294,12 @@ class TeamTools:
         justify = None
         if kwargs.get("justify") is not None:
             justify = _text(kwargs, "justify", JUSTIFY_MAX)
-        tools = worker_options.resolve_tools(kwargs.get("tools"), settings.worker_tool_sets)
+        asked_for = kwargs.get("tools")
+        named = asked_for if isinstance(asked_for, list) else []
+        later = next((name for name in named if isinstance(name, str) and name in LATER_TOOLS), None)
+        if later is not None:
+            raise _Refused(f"{later} cannot be given to a member: only after the separate box is on")
+        tools = worker_options.resolve_tools(asked_for, settings.worker_tool_sets)
         await self._tools_allowed(tools)
         inputs = kwargs.get("inputs") or []
         if not isinstance(inputs, list) or not all(isinstance(path, str) for path in inputs):
@@ -327,8 +333,6 @@ class TeamTools:
 
     async def _tools_allowed(self, tools: tuple[str, ...]) -> None:
         for name in tools:
-            if name in LATER_TOOLS:
-                raise _Refused(f"{name} cannot be given to a member: only after the separate box is on")
             if name not in TEAM_TOOLS:
                 allowed = ", ".join(sorted(TEAM_TOOLS))
                 raise _Refused(f"{name[:80]} cannot be given to a member of a team. The tools of members: {allowed}")
@@ -811,7 +815,8 @@ class TeamTools:
 
     async def team_status(self, **_kwargs: Any) -> tuple[str, bool]:
         try:
-            return await self._team_status(), False
+            # A file's name is a member's text, and a member can go online: the answer is data, as a registered tool's.
+            return as_tool_data(await self._team_status()), False
         except Exception as exc:
             logger.warning("F124: team_status failed (%s)", type(exc).__name__, exc_info=True)
             return "Error: team_status failed. Try once more.", True
