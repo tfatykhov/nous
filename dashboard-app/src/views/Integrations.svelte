@@ -156,6 +156,7 @@
       const before = addresses.get(name);
       if (before === undefined || before === s.url) continue;
       confirming.delete(name);
+      limitTyped.delete(name);
       if (keyEdit?.server === name) closeKeyEdit();
       if (signingIn === name) signingIn = null;
     }
@@ -170,7 +171,11 @@
     }
     for (const name of [...refreshed.keys()]) if (!servers.has(name)) refreshed.delete(name);
     for (const name of [...confirming.keys()]) if (!servers.has(name)) confirming.delete(name);
-    for (const name of [...limitTyped.keys()]) if (!servers.has(name)) limitTyped.delete(name);
+    // A typed limit is dropped once the list shows it (or its server is gone), so a save does not flash the old value.
+    for (const [name, typed] of [...limitTyped]) {
+      const s = servers.get(name);
+      if (!s || callLimit(typed).seconds === s.call_timeout_seconds) limitTyped.delete(name);
+    }
     if (keyEdit && !servers.has(keyEdit.server)) closeKeyEdit(); // its typed values go with it
   }
   $effect(() => {
@@ -275,7 +280,6 @@
     if (seconds === null || seconds === s.call_timeout_seconds || busy.has(s.name)) return;
     return act(s.name, 'limit', s.name, async () => {
       await updateServer(s.name, { call_timeout_seconds: seconds });
-      limitTyped.delete(s.name);
       const text = `A call may now take up to ${secondsWords(seconds)}, from the next call.`;
       return { text, ok: true, expect: serverState({ ...s, call_timeout_seconds: seconds }) };
     }, () => byId(`mcp-l.${s.name}`));
@@ -356,6 +360,7 @@
       closeKeyEdit();
       signingIn = null;
       confirming.clear();
+      limitTyped.clear();
       opened.clear();
       kept.clear();
       // An alert about another page is read: its own page has its note. One that is said nowhere else (`keep`: an
@@ -597,8 +602,10 @@
       const answer = await createServer(createPayload(name, url, result, allowed, headers, flowId));
       clearNotes(name);
       refreshed.delete(name);
-      // A confirmation opened before the replace asked about the old server: it must not grant the new one.
+      // A confirmation opened before the replace asked about the old server: it must not grant the new one. A time
+      // limit typed for it is not the new one's either.
       confirming.delete(name);
+      limitTyped.delete(name);
       // The form gives way to the server it made: the note goes with it, above the pane.
       pageNote = {
         text: answer.created ? `Added ${name}.` : `Replaced ${name}. It is switched on, and background work and images are off.`,
@@ -877,10 +884,10 @@
               <label for="mcp-l.{s.name}">Longest a call may take</label>
               <div class="call-limit-row">
                 <input id="mcp-l.{s.name}" type="text" inputmode="numeric" autocomplete="off" value={typedLimit} disabled={!!inFlight}
-                  aria-describedby="mcp-m.{s.name}" aria-invalid={limit.problem !== null}
+                  aria-describedby="mcp-u.{s.name} mcp-m.{s.name}" aria-invalid={limit.problem !== null}
                   oninput={(e) => limitTyped.set(s.name, e.currentTarget.value)}
                   onkeydown={(e) => { if (e.key === 'Escape') limitTyped.delete(s.name); }} />
-                <span>seconds</span>
+                <span id="mcp-u.{s.name}">seconds</span>
                 <Button type="submit" variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4"
                   disabled={!!inFlight || limit.seconds === null || limit.seconds === s.call_timeout_seconds}>
                   {inFlight === 'limit' ? 'Saving…' : 'Save'}

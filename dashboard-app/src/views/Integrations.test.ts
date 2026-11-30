@@ -528,13 +528,126 @@ describe('Integrations: changing a server', () => {
     expect(limitField().value).toBe('90');
   });
 
-  it('a call time limit typed for one server is not shown on another', async () => {
+  it('a call time limit typed for one server is not shown on another, and is gone on the way back', async () => {
     patching('deepwiki');
     render(Integrations);
     await openServer('deepwiki');
     await fireEvent.input(limitField(), { target: { value: '90' } });
     const files = await openServer('files');
     expect((within(files).getByLabelText('Longest a call may take') as HTMLInputElement).value).toBe('30');
+    await openServer('deepwiki');
+    expect(limitField().value).toBe('30');
+  });
+
+  it.each([['1', 'A call may now take up to 1 second, from the next call.'], ['600', 'A call may now take up to 600 seconds, from the next call.']])(
+    'the ends of the range can be saved with the button: %s', async (typed, note) => {
+      patching('deepwiki');
+      render(Integrations);
+      await openServer('deepwiki');
+      await fireEvent.input(limitField(), { target: { value: typed } });
+      expect(limitField().getAttribute('aria-invalid')).toBe('false');
+      expect(limitSave().type).toBe('submit');
+      await fireEvent.click(limitSave());
+      await within(card('deepwiki')).findByText(note);
+      expect(changes().map(sent)).toEqual([
+        { method: 'PATCH', url: '/integrations/mcp/servers/deepwiki', body: { call_timeout_seconds: Number(typed) } },
+      ]);
+    });
+
+  it('while a change runs the field and Save are off and nothing more is sent; the field keeps the new value throughout and the focus', async () => {
+    patching('deepwiki');
+    const apply = handlers['PATCH /integrations/mcp/servers/deepwiki'];
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    handlers['PATCH /integrations/mcp/servers/deepwiki'] = async (body) => { await gate; return apply(body); };
+    render(Integrations);
+    await openServer('deepwiki');
+    limitField().focus();
+    await fireEvent.input(limitField(), { target: { value: '120' } });
+    await fireEvent.submit(limitField().form!);
+    await waitFor(() => expect(limitField().disabled).toBe(true));
+    expect((within(card('deepwiki')).getByRole('button', { name: 'Saving…' }) as HTMLButtonElement).disabled).toBe(true);
+    await fireEvent.submit(limitField().form!);
+    const seen = new Set<string>();
+    const watch = new MutationObserver(() => seen.add(limitField().value));
+    watch.observe(card('deepwiki'), { subtree: true, childList: true, attributes: true, characterData: true });
+    release();
+    await within(card('deepwiki')).findByText('A call may now take up to 120 seconds, from the next call.');
+    watch.disconnect();
+    expect([...seen]).toEqual(['120']);
+    expect(changes()).toHaveLength(1);
+    await waitFor(() => expect(document.activeElement).toBe(limitField()));
+  });
+
+  it('a submit is handled on the page: the browser does not send the form', async () => {
+    patching('deepwiki');
+    render(Integrations);
+    await openServer('deepwiki');
+    const submit = new Event('submit', { bubbles: true, cancelable: true });
+    limitField().form!.dispatchEvent(submit);
+    expect(submit.defaultPrevented).toBe(true);
+  });
+
+  it('the note goes when the limit is changed elsewhere, and the field shows the new one', async () => {
+    patching('deepwiki');
+    render(Integrations);
+    await openServer('deepwiki');
+    await fireEvent.input(limitField(), { target: { value: '120' } });
+    await fireEvent.submit(limitField().form!);
+    await within(card('deepwiki')).findByText(/up to 120 seconds/);
+    state.servers.find((s) => s.name === 'deepwiki')!.call_timeout_seconds = 45;
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(limitField().value).toBe('45'));
+    expect(within(card('deepwiki')).queryByText(/up to 120 seconds/)).toBeNull();
+  });
+
+  it('the stored value typed back is nothing typed: a change made elsewhere then shows', async () => {
+    patching('deepwiki');
+    render(Integrations);
+    await openServer('deepwiki');
+    await fireEvent.input(limitField(), { target: { value: '9' } });
+    const before = lists();
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(lists()).toBeGreaterThan(before));
+    await new Promise((r) => setTimeout(r, 20)); // the reload has landed
+    expect(limitField().value).toBe('9');
+    await fireEvent.input(limitField(), { target: { value: '30' } });
+    state.servers.find((s) => s.name === 'deepwiki')!.call_timeout_seconds = 300;
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(limitField().value).toBe('300'));
+    expect(limitSave().disabled).toBe(true);
+  });
+
+  it('a typed call time limit stays over a reload, and goes when the server has another address or is gone', async () => {
+    patching('deepwiki');
+    render(Integrations);
+    await openServer('deepwiki');
+    const reload = async () => {
+      const before = lists();
+      await fireEvent.click(await screen.findByRole('button', { name: 'Refresh' }));
+      await waitFor(() => expect(lists()).toBeGreaterThan(before));
+    };
+    await fireEvent.input(limitField(), { target: { value: '90' } });
+    await reload();
+    expect(limitField().value).toBe('90');
+    state.servers.find((s) => s.name === 'deepwiki')!.url = 'https://other.example.com/mcp';
+    await reload();
+    await waitFor(() => expect(limitField().value).toBe('30'));
+    await fireEvent.input(limitField(), { target: { value: '90' } });
+    const gone = state.servers.shift()!;
+    await reload();
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'deepwiki' })).toBeNull());
+    state.servers.unshift(gone);
+    await reload();
+    await waitFor(() => expect(limitField().value).toBe('30'));
+  });
+
+  it('the field names its unit and its rule', async () => {
+    patching('deepwiki');
+    render(Integrations);
+    await openServer('deepwiki');
+    const said = (limitField().getAttribute('aria-describedby') ?? '').split(' ').map((id) => document.getElementById(id)?.textContent?.trim());
+    expect(said).toEqual(['seconds', 'A call that takes longer is stopped. From 1 to 600; a new server starts at 30.']);
   });
 
   it('one question is open at a time: asking about images closes the one about background work, and the other way', async () => {
