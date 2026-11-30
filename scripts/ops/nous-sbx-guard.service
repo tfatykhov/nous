@@ -1,0 +1,16 @@
+# At boot, before docker. Stopping the unit removes nothing: "nous-sbx-guard stop" does, and the timer
+# (nous-sbx-guard-check.timer) puts the rules back within a minute, so stop the timer first when they are to stay off.
+[Unit]
+Description=Work sandbox guard: rules for the sandbox bridges
+Before=docker.service
+After=netfilter-persistent.service nftables.service ufw.service firewalld.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=30
+ExecStart=/usr/local/sbin/nous-sbx-guard start
+ExecReload=/usr/local/sbin/nous-sbx-guard start
+
+[Install]
+WantedBy=multi-user.target

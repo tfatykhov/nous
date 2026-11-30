@@ -1,0 +1,201 @@
+#!/bin/sh
+# nous-sbx-guard start|stop|status        (root, on the server; needs no docker)
+#
+# What comes in over the work sandbox's bridges is dropped when it is addressed to this server, to a broadcast or
+# multicast address, to an address of the NEVER list, or to a private network other than the home subnet, and all of
+# it when it is IPv6. The rules go by bridge name and by "destination is local", so they list no address of this
+# server.
+#
+# /etc/nous-sbx-guard.conf (read, not executed; spaces, quotes and comments do not matter, any other line is refused):
+#   HOME_SUBNET=192.0.2.0/24     passed from nous-gate0 only; without it every private network is dropped
+#   NEVER=192.0.2.7 192.0.2.8    addresses that are always dropped, also inside the home subnet; may be empty
+#   BRIDGES=other0 other1        further bridges to cover, without the home subnet; nous-sbx0 and nous-gate0 always are
+#
+# start   puts the rules in force; run it as often as you like. Exit 1: something is wrong (see stderr). A line, a home
+#         subnet or a NEVER list that is refused leaves the rules in force without a home subnet. When the rules with
+#         the values of the file cannot be set, the fixed ones are.
+# status  prints the rules. Exit 0: exactly the rules of this script are in force. Exit 3: they are not.
+# stop    removes the rules of this script and no others.
+
+set -f
+CONF="${NOUS_SBX_GUARD_CONF:-/etc/nous-sbx-guard.conf}"
+LOCK="${NOUS_SBX_GUARD_LOCK:-/run/nous-sbx-guard.lock}"
+CHAIN=NOUS-BOX
+INNER=nous-sbx0
+OUTER=nous-gate0
+PRIVATE="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 100.64.0.0/10"
+BAD=0
+
+say() { echo "nous-sbx-guard: $*" >&2; }
+read_file() {  # the lines of the settings, without comments, quotes and the spaces around names and values
+  tr -d '\r' <"$CONF" | sed -e 's/^[[:space:]]*//' -e '/^#/d' -e 's/[[:space:]]#.*$//' -e 's/[[:space:]]*$//' \
+    -e 's/^\([A-Z_]*\)[[:space:]]*=[[:space:]]*/\1=/' -e "s/=[\"']\(.*\)[\"']\$/=\1/" \
+    -e 's/=[[:space:]]*/=/' -e 's/[[:space:]]*$//' -e '/^$/d'
+}
+value() { printf '%s\n' "$TEXT" | sed -n "s/^$1=//p"; }
+
+# -- the home subnet --
+
+number() {  # number <a.b.c.d>: prints it as one number, fails when it is not an address
+  case "$1" in *.) return 1 ;; esac
+  printf '%s\n' "$1" | {
+    IFS=. read -r a b c d || exit 1
+    for o in "$a" "$b" "$c" "$d"; do
+      case "$o" in '' | *[!0-9]* | 0?* | ????*) exit 1 ;; esac
+      [ "$o" -le 255 ] || exit 1
+    done
+    echo $(((a << 24) + (b << 16) + (c << 8) + d))
+  }
+}
+dotted() { echo "$(($1 >> 24)).$((($1 >> 16) & 255)).$((($1 >> 8) & 255)).$(($1 & 255))"; }
+mask() { echo $(((0xffffffff << (32 - $1)) & 0xffffffff)); }
+overlap() {  # overlap <number> <length> <number> <length>
+  m=$(mask "$(($2 < $4 ? $2 : $4))")
+  [ $(($1 & m)) -eq $(($3 & m)) ]
+}
+docker_ranges() {  # the bridge subnets docker hands out by itself (box/gate.py has the same list)
+  i=17; while [ $i -le 31 ]; do echo "172.$i.0.0/16"; i=$((i + 1)); done
+  i=0; while [ $i -le 240 ]; do echo "192.168.$i.0/20"; i=$((i + 16)); done
+}
+docker_bridges() {  # the subnets of the docker bridges that this server has now
+  ip -4 -o addr show 2>/dev/null | while read -r _ name _ address _; do
+    case "$name" in docker0 | docker_gwbridge | br-???????????? | nous-*) echo "$address" ;; esac
+  done
+}
+home_problem() {  # prints why the home subnet is refused; prints nothing when it is fine
+  case "$1" in *[!0-9./]* | */*/*) echo "not a subnet"; return ;; */*) ;; *) echo "not a subnet"; return ;; esac
+  base=$(number "${1%/*}") || { echo "not a subnet"; return; }
+  len="${1#*/}"
+  case "$len" in '' | *[!0-9]* | 0?* | ???*) echo "not a subnet"; return ;; esac
+  [ "$len" -le 30 ] || { echo "not a subnet"; return; }
+  [ "$len" -ge 16 ] || { echo "wider than /16"; return; }
+  [ $((base & $(mask "$len"))) -eq "$base" ] || { echo "not a subnet"; return; }
+  if overlap "$base" "$len" "$(number 169.254.0.0)" 16; then echo "link-local"; return; fi
+  if overlap "$base" "$len" "$(number 10.0.0.0)" 16; then echo "overlaps the overlay networks"; return; fi
+  for r in $(docker_ranges); do
+    if [ "${r#*/}" -ge "$len" ] && overlap "$base" "$len" "$(number "${r%/*}")" "${r#*/}"; then
+      echo "holds a range of docker ($r)"
+      return
+    fi
+  done
+  for r in $(docker_bridges); do
+    if overlap "$base" "$len" "$(number "${r%/*}")" "${r#*/}"; then
+      echo "a docker network of this server lies in it"
+      return
+    fi
+  done
+}
+
+refuse() {  # refuse <what>: the rules hold without a home subnet
+  say "$1. Every private network is dropped."
+  HOME_SUBNET=
+  BAD=1
+}
+configure() {  # addresses go into the rules as they are written from their number
+  TEXT=
+  if [ -f "$CONF" ] && [ -r "$CONF" ]; then
+    TEXT=$(read_file)
+  elif [ -e "$CONF" ] || [ -L "$CONF" ]; then
+    refuse "file refused"
+  fi
+  HOME_SUBNET=$(value HOME_SUBNET)
+  if [ -n "$HOME_SUBNET" ]; then
+    problem=$(home_problem "$HOME_SUBNET")
+    if [ -n "$problem" ]; then
+      refuse "home subnet refused: $problem"
+    else
+      HOME_SUBNET="$(dotted "$(number "${HOME_SUBNET%/*}")")/${HOME_SUBNET#*/}"
+    fi
+  fi
+  if printf '%s\n' "$TEXT" | grep -v -E '^((HOME_SUBNET|NEVER|BRIDGES)=.*)?$' >/dev/null; then refuse "line refused"; fi
+  NEVER=
+  for a in $(value NEVER | tr ',' ' '); do
+    if n=$(number "$a"); then NEVER="$NEVER $(dotted "$n")"; else refuse "NEVER refused: not an address"; fi
+  done
+  ALL="$INNER $OUTER"
+  for b in $(value BRIDGES); do
+    case "$b" in
+      "$INNER" | "$OUTER") ;;
+      *[!a-z0-9-]* | -* | ????????????????*) say "bridge name refused"; BAD=1 ;;
+      *) ALL="$ALL $b" ;;
+    esac
+  done
+}
+
+# -- the rules --
+
+rules() {  # rules <iptables|ip6tables>: the chain, in the words of "-S"
+  if [ "$1" = ip6tables ]; then
+    echo "-A $CHAIN -j DROP"
+    return
+  fi
+  for t in LOCAL BROADCAST MULTICAST; do echo "-A $CHAIN -m addrtype --dst-type $t -j DROP"; done
+  for n in $NEVER; do echo "-A $CHAIN -d $n/32 -j DROP"; done
+  echo "-A $CHAIN -i $INNER -j RETURN"
+  [ -z "$HOME_SUBNET" ] || echo "-A $CHAIN -d $HOME_SUBNET -i $OUTER -j RETURN"
+  for n in $PRIVATE; do echo "-A $CHAIN -d $n -j DROP"; done
+}
+jumps() { for b in $ALL; do echo "-A PREROUTING -i $b -j $CHAIN"; done; }
+read_jumps() {  # read_jumps <iptables|ip6tables>: OURS = every jump to the chain, FIRST = as many first rules as we want
+  listing=$("$1" -w -t raw -S PREROUTING) || return 1
+  OURS=$(echo "$listing" | grep -E -- "^-A PREROUTING .*-j $CHAIN\$")
+  FIRST=$(echo "$listing" | grep '^-A ' | head -n "$(echo "$ALL" | wc -w)")
+}
+jumps_in_force() { [ "$OURS" = "$(jumps)" ] && [ "$FIRST" = "$(jumps)" ]; }
+
+start() {
+  apply "$1" && return 0
+  say "start: the rules with the values of the file could not be set, setting the fixed ones"
+  (HOME_SUBNET= NEVER= ALL="$INNER $OUTER"; apply "$1")
+  return 1
+}
+apply() {  # one transaction: the chain is replaced whole, the jumps are touched only when they are not as they should be
+  read_jumps "$1" || return 1
+  {
+    echo "*raw"
+    echo ":$CHAIN - [0:0]"
+    rules "$1"
+    if ! jumps_in_force; then
+      echo "$OURS" | sed -n 's/^-A /-D /p'
+      i=0
+      for b in $ALL; do i=$((i + 1)); echo "-I PREROUTING $i -i $b -j $CHAIN"; done
+    fi
+    echo COMMIT
+  } | "$1-restore" -w --noflush
+}
+stop() {
+  read_jumps "$1" || return 1
+  chain=0
+  "$1" -w -t raw -S "$CHAIN" >/dev/null 2>&1 && chain=1
+  [ -n "$OURS" ] || [ $chain = 1 ] || return 0
+  {
+    echo "*raw"
+    echo "$OURS" | sed -n 's/^-A /-D /p'
+    if [ $chain = 1 ]; then echo "-F $CHAIN"; echo "-X $CHAIN"; fi
+    echo COMMIT
+  } | "$1-restore" -w --noflush
+}
+status() {
+  read_jumps "$1" || return 1
+  got=$("$1" -w -t raw -S "$CHAIN" 2>/dev/null)
+  echo "$1:"
+  printf '%s\n' "$got" "$OURS" | sed -n 's/^./  &/p'
+  jumps_in_force && [ "$got" = "$(echo "-N $CHAIN"; rules "$1")" ]
+}
+
+case "$1" in
+  start | stop | status) ;;
+  *) echo "usage: nous-sbx-guard start|stop|status" >&2; exit 2 ;;
+esac
+exec 9>"$LOCK" && flock 9 || { say "no lock"; exit 1; }
+configure
+failed=0
+for t in iptables ip6tables; do
+  "$1" $t || { failed=1; [ "$1" = status ] || say "$1: $t failed"; }
+done
+case "$1" in
+  start) [ $failed = 0 ] && [ $BAD = 0 ] ;;
+  stop) [ $failed = 0 ] ;;
+  status)
+    if [ $failed = 0 ]; then echo "in force, home subnet: ${HOME_SUBNET:-none}, never: $(echo "$NEVER" | wc -w)"; else echo "NOT in force"; exit 3; fi ;;
+esac

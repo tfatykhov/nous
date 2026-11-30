@@ -1,0 +1,9 @@
+# Started each minute by nous-sbx-guard-check.timer. It ends after each run, so that the timer can start it again.
+[Unit]
+Description=Work sandbox guard: put the rules back
+After=nous-sbx-guard.service
+
+[Service]
+Type=oneshot
+TimeoutStartSec=30
+ExecStart=/usr/local/sbin/nous-sbx-guard start
