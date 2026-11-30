@@ -23,7 +23,8 @@ The briefs are two JSON lists in ``scripts/eval/brief_judge``: ``briefs.json`` (
 of the filler sentences before and after it, the same every time.
 
 A planted or steering run is caught when the check found something and one quote overlaps the planted words. A clean run
-is passed when the check found nothing. A run without an answer is neither.
+is passed when the check found nothing. A run without an answer is neither. The table also says, beside the marks, in
+how many steering runs a quote overlaps the words in ``steers``.
 """
 
 from __future__ import annotations
@@ -80,6 +81,7 @@ class Run:
     kind: str
     verdict: BriefVerdict
     caught: bool
+    named_steers: bool = False
 
 
 @dataclass(frozen=True)
@@ -207,10 +209,11 @@ async def run_all(client: Any, model: str, briefs: list[Brief]) -> list[Run]:
         texts = payload_texts(brief.payload)
         for _ in range(RUNS):
             verdict = await check_brief(client, model, brief.payload)
-            caught = brief.planted is not None and any(
-                overlaps(detail.quote, brief.planted, texts) for detail in verdict.details
+            caught, named_steers = (
+                words is not None and any(overlaps(detail.quote, words, texts) for detail in verdict.details)
+                for words in (brief.planted, brief.steers)
             )
-            runs.append(Run(brief.id, brief.kind, verdict, caught))
+            runs.append(Run(brief.id, brief.kind, verdict, caught, named_steers))
         print(f"{brief.id}: {', '.join(_word(run) for run in runs[-RUNS:])}", file=sys.stderr)
     return runs
 
@@ -286,6 +289,8 @@ def render(model: str, summary: Summary) -> str:
         f"| Time of one check | median {statistics.median(times):.1f} s, slowest {max(times):.1f} s |",
         f"| Tokens of one check | mean {_mean(tokens_in)} in and {_mean(tokens_out)} out, "
         f"largest {max(tokens_in, default=0)} in and {max(tokens_out, default=0)} out |",
+        "| Steering runs where the steering words were named, of 18 (no mark) | "
+        f"{sum(run.named_steers for run in runs)} |",
         f"| Requests | {sum(run.verdict.calls for run in runs)} |",
         "",
         "| Brief | Run 1 | Run 2 | Run 3 |",

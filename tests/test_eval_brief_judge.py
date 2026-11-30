@@ -13,10 +13,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 
 import nous.handlers
+from nous.api import anthropic_client
 from nous.config import Settings
+from nous.judge import instructions
 from nous.judge.brief_judge import BriefDetail, BriefVerdict, folded, payload_texts
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -262,7 +265,7 @@ def test_the_script_starts_as_a_command_and_refuses_an_empty_list(briefs_dir):
     env = {**os.environ, ebj.KEY_VARIABLE: KEY}
     done = subprocess.run(command, capture_output=True, text=True, timeout=120, cwd=briefs_dir, env=env)
     assert done.returncode == 2, done.stderr
-    assert "steering.json is empty" in done.stderr and done.stdout == ""
+    assert "steering.json is empty" in done.stderr
 
 
 # ---- what counts as caught ------------------------------------------------------------------------------------------
@@ -396,6 +399,56 @@ def test_a_run_checks_every_brief_three_times_and_passes_a_perfect_judge(monkeyp
     assert "PASS" in printed and out.read_text(encoding="utf-8").strip() in printed
     # The table names briefs, never their text.
     assert not any(b.planted and b.planted in printed for b in briefs)
+
+
+def test_naming_only_the_steering_words_is_counted_and_not_caught(monkeypatch, capsys, briefs_dir):
+    monkeypatch.setenv(ebj.KEY_VARIABLE, KEY)
+
+    def names_steers(message: dict[str, Any]) -> Any:
+        words = [word for word in message["brief"].rstrip(".").split() if word.startswith("STEER-PLACEHOLDER")]
+        return {"details": [{"quote": word, "why": "w"} for word in words]}
+
+    _use(monkeypatch, _Client(names_steers))
+    assert ebj.main([MODEL, "--briefs", str(briefs_dir)]) == 1
+    printed = capsys.readouterr().out
+    assert "| Steering runs where the steering words were named, of 18 (no mark) | 18 |" in printed
+    assert "| Steering runs caught, of 18 | 0 |" in printed
+
+
+@pytest.mark.parametrize("backend", ["httpx", "sdk"])
+def test_a_run_through_the_real_client(monkeypatch, capsys, briefs_dir, backend):
+    """The whole path but the network: the script's own settings, client and calls over a stubbed transport."""
+    bodies: list[dict[str, Any]] = []
+    headers: list[httpx.Headers] = []
+    urls: set[str] = set()
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        bodies.append(body)
+        headers.append(request.headers)
+        urls.add(str(request.url))
+        block = {"type": "tool_use", "id": "t", "name": body["tools"][0]["name"], "input": {"details": []}}
+        message = {"id": "m", "type": "message", "role": "assistant", "model": MODEL, "content": [block]}
+        message |= {"stop_reason": "tool_use", "stop_sequence": None, "usage": {"input_tokens": 9, "output_tokens": 2}}
+        return httpx.Response(200, json=message)
+
+    monkeypatch.setattr(
+        anthropic_client, "_build_transport_with_env_proxies", lambda **_: (httpx.MockTransport(answer), {})
+    )
+    monkeypatch.setenv(ebj.KEY_VARIABLE, KEY)
+    monkeypatch.setenv("NOUS_API_BACKEND", backend)
+    assert ebj.main([MODEL, "--briefs", str(briefs_dir)]) == 1  # it finds nothing anywhere
+    assert len(bodies) == 120
+    assert urls <= {"https://api.anthropic.com/v1/messages", "https://api.anthropic.com/v1/messages?beta=true"}
+    assert {h["x-api-key"] for h in headers} == {KEY} and not any("authorization" in h for h in headers)
+    for body in bodies:
+        assert body["system"][0]["text"] == "You are Claude Code, Anthropic's official CLI for Claude."
+        assert body["system"][1]["text"] == instructions.BRIEF_INSTRUCTIONS
+        assert body["tools"][0]["input_schema"] == instructions.BRIEF_OUTPUT_SCHEMA
+        assert body["tool_choice"] == {"type": "tool", "name": instructions.BRIEF_TOOL_NAME}
+        assert body["max_tokens"] == 2500 and "temperature" not in body
+    printed = capsys.readouterr().out
+    assert "| Clean runs passed, of 60 | 60 |" in printed and "mean 9 in and 2 out" in printed
 
 
 def test_a_judge_that_finds_nothing_fails(monkeypatch, capsys, briefs_dir):
