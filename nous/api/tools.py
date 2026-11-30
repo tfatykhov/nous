@@ -826,6 +826,8 @@ class ToolDispatcher:
                         **args,
                         "_authority": ctx.authority,
                         "_root_intention_id": str(ctx.root_intention_id) if ctx.root_intention_id else "",
+                        # A coordinator cancels the runs of its own session's tasks only.
+                        **({"_team_runs_only": True} if ctx.coordinator else {}),
                     }
                 if name == "bash":
                     # The lineage shell: the command runs with an allowlisted environment, not the
@@ -4406,10 +4408,24 @@ def create_subtask_tools(
                 return row.root_id == root
         return False
 
+    async def _is_team_run(uid: UUID, root_id: str | None) -> bool:
+        """Whether the subtask ``uid`` is the run of a task of the team session rooted at ``root_id``."""
+        from sqlalchemy import exists, select
+
+        from nous.storage.models import TeamTask
+
+        root = intentions.parse_uuid(root_id)
+        if root is None:
+            return False
+        mine = exists().where(TeamTask.agent_id == settings.agent_id, TeamTask.run_id == uid, TeamTask.root_id == root)
+        async with heart.db.session() as session:
+            return bool((await session.execute(select(mine))).scalar_one())
+
     async def cancel_task(
         task_id: str,
         _authority: str | None = None,  # F099: injected by ToolDispatcher for an internal_only turn
         _root_intention_id: str | None = None,
+        _team_runs_only: bool = False,  # injected by ToolDispatcher for a coordinator's turn
     ) -> dict[str, Any]:
         """Cancel a subtask or deactivate a schedule by ID.
 
@@ -4455,11 +4471,14 @@ def create_subtask_tools(
                     f"Tool error: task {task_id} is not part of this lineage; "
                     "cancel_task may only cancel work this lineage started."
                 )
+            if _team_runs_only and not await _is_team_run(uid, _root_intention_id):
+                return _tool_error(f"Tool error: task {task_id} is not the run of a task of this session.")
 
             # Try subtask cancel first
             cancelled = await heart.subtasks.cancel(uid)
             if cancelled:
-                return {"content": [{"type": "text", "text": f"Subtask {resolved} cancelled."}]}
+                end = " No result will come for it." if _team_runs_only else ""
+                return {"content": [{"type": "text", "text": f"Subtask {resolved} cancelled.{end}"}]}
 
             # Try schedule deactivation
             schedule = await heart.schedules.get(uid)

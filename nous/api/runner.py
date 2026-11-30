@@ -873,7 +873,9 @@ class AgentRunner:
         switch for sends to the owner (``config.owner_sends_on``, read at each call) offers the two send tools.
         For bash alone, ``commands`` comes from the commands hook (``set_goal_commands``): when it answers, bash is
         offered whatever the lineage shell says, and its offered copy's description says it runs any command
-        (``tool_policy.commands_bash_description``). Extra tools are the caller's and are not filtered.
+        (``tool_policy.commands_bash_description``). Extra tools are the caller's and are not filtered. A coordinator
+        (``ctx.coordinator``) is offered only what ``tool_policy.coordinator_allows`` passes as well, and no grant of
+        its goal lifts a tool for it (``_lifted``).
         """
         tools = self._dispatcher.available_tools(frame_id)
         if is_subtask:
@@ -910,11 +912,13 @@ class AgentRunner:
                     t["name"],
                     ctx=ctx,
                     lineage_shell=lineage_shell,
-                    lifted=self._goal_lift(ctx, t["name"]),
+                    lifted=self._lifted(ctx, t["name"]),
                     commands=commands and t["name"] == tool_policy.COMMANDS_TOOL,
                     owner_sends=owner_sends_on(self._settings),
                 )
             ]
+        if ctx.coordinator:
+            tools = [t for t in tools if tool_policy.coordinator_allows(t["name"])]
         # F112: the MCP client floor drops a tool of an external MCP server where _authorize_tool_call refuses it on
         # that floor. An earlier floor may still refuse one that stays (a heartbeat_triage turn may not act outward).
         tools = [t for t in tools if tool_policy.mcp_client_violation(ctx.kind, t["name"]) is None]
@@ -986,7 +990,7 @@ class AgentRunner:
         commands hook (``set_goal_commands``); their answers reach only the per-call rules of the internal_only floor
         and the context policy. ``_tool_loop`` calls ``_authorize_lifted`` instead, which also returns the two
         answers the call was authorized under."""
-        lifted, commands = self._goal_lift(ctx, tool_name), self._commands_lift(ctx, tool_name)
+        lifted, commands = self._lifted(ctx, tool_name), self._commands_lift(ctx, tool_name)
         return self._authorize_checks(
             ctx, tool_name, offered_names, session_id, tool_input, lifted=lifted, commands=commands
         )
@@ -1002,7 +1006,7 @@ class AgentRunner:
         """``_authorize_tool_call``, and the two answers the call was authorized under: whether a goal's grant lifted
         it and whether its goal could run any command (each False for a refused call). ``_dispatch_with_ledger`` is
         handed both and asks the hooks again right before the dispatch (``_lift_at_dispatch``)."""
-        lifted, commands = self._goal_lift(ctx, tool_name), self._commands_lift(ctx, tool_name)
+        lifted, commands = self._lifted(ctx, tool_name), self._commands_lift(ctx, tool_name)
         refusal = self._authorize_checks(
             ctx, tool_name, offered_names, session_id, tool_input, lifted=lifted, commands=commands
         )
@@ -1010,7 +1014,12 @@ class AgentRunner:
 
     def _commands_lift(self, ctx: ExecutionContext, tool_name: str) -> bool:
         """Whether the commands hook lets this bash call run any command now (never for another tool)."""
-        return tool_name == tool_policy.COMMANDS_TOOL and self._goal_commands(ctx) is not None
+        return not ctx.coordinator and tool_name == tool_policy.COMMANDS_TOOL and self._goal_commands(ctx) is not None
+
+    def _lifted(self, ctx: ExecutionContext, tool_name: str) -> bool:
+        """Whether a goal's grant lifts this tool for the turn (the per-goal tool grant hook); never for a
+        coordinator's."""
+        return not ctx.coordinator and self._goal_lift(ctx, tool_name)
 
     def _internal_call_violation(
         self, ctx: ExecutionContext, tool_name: str, tool_input: dict, *, lifted: bool, commands: bool
@@ -1081,7 +1090,7 @@ class AgentRunner:
         ``tool_policy.GRANT_ENDED_REFUSAL``; one they accept runs as a call with no lift. ``owner_send`` (the call was
         authorized as a send to the owner, ``_owner_send``) is asked again the same way: one that is no longer such a
         send is refused with ``tool_policy.OWNER_SEND_ENDED_REFUSAL`` unless the goal's grant still allows it."""
-        still_lifted = lifted and self._goal_lift(ctx, tool_name)
+        still_lifted = lifted and self._lifted(ctx, tool_name)
         still_commands = commands and self._commands_lift(ctx, tool_name)
         still_owner_send = owner_send and self._owner_send(ctx, tool_name, tool_input)
         if (still_lifted, still_commands, still_owner_send) == (lifted, commands, owner_send):
@@ -1142,6 +1151,9 @@ class AgentRunner:
         F123: then a call outside the tools a worker's row names (``ctx.worker_tools``) is refused, whatever the
         two mode settings, ``lifted`` and ``commands`` say. Every check below still runs for a call inside it.
 
+        Then a coordinator's call (``ctx.coordinator``) that ``tool_policy.coordinator_allows`` does not pass is
+        refused, whatever the two mode settings say.
+
         ``commands`` (the commands hook's answer for a bash call, asked by the caller at every call) goes to the same
         two functions. A bash call of a task or a workflow step without it while the lineage shell is off is refused
         (``not_allowed``): bash reached that turn's offered set only while its goal could run any command.
@@ -1199,6 +1211,24 @@ class AgentRunner:
                 session_id=session_id,
             )
             return Refusal(worker_options.refusal_text(tool_name, ctx.worker_tools), "worker_tools")
+        if ctx.coordinator and not tool_policy.coordinator_allows(tool_name):
+            logger.warning(
+                "Harness: refused %r in a coordinator's turn (root %s, session=%s)",
+                tool_name,
+                ctx.root_intention_id,
+                session_id,
+            )
+            self._log_f026_decision(
+                "harness_context_policy_violation",
+                {
+                    "tool_name": tool_name,
+                    "context_kind": ctx.kind,
+                    "violation": "coordinator",
+                    "mode": "enforce",
+                },
+                session_id=session_id,
+            )
+            return Refusal(tool_policy.COORDINATOR_REFUSAL.format(tool=tool_name), "internal_only")
         # F099 section 4.4: an internal_only turn, and an approved_action call, are
         # enforced here FIRST, whatever the two mode settings say. The modes are for
         # tuning the ordinary rules; this is a security floor. For both, a call to a

@@ -126,7 +126,7 @@ class GoalChain:
         tools = None
         if self._tool_grants is not None:
             await self._tool_grants.refresh_root(root_id)
-            tools = await self._tool_lines(goal.id, root_id)
+            tools = await self._tool_lines(goal.id, root_id, team=row.team)
         # The directory is walked after the transaction and off the event loop: nothing in it is a database row.
         refs += await asyncio.to_thread(evidence.files, scope)
         journal = await self._store.journal_tail(goal.id)
@@ -178,9 +178,10 @@ class GoalChain:
             logger.warning("Goal %s: a censor matches the goal prompt; the follow-up turn gets %s", goal_id, kind)
         return built.text
 
-    async def _tool_lines(self, goal_id: UUID, root_id: UUID) -> list[Any]:
+    async def _tool_lines(self, goal_id: UUID, root_id: UUID, *, team: bool) -> list[Any]:
         """F115 per-goal tools: what the turn is told of the goal's grants, each available when the runner would
-        offer it to a decision turn of ``root_id`` (``grants.decide``, then the guard and the MCP floor)."""
+        offer it to a decision turn of ``root_id`` (``grants.decide``, then the guard and the MCP floor). A team's
+        decision turn is offered none of them."""
         from nous.api.execution_context import ExecutionContext
         from nous.brain.intentions import AUTHORITY_INTERNAL
         from nous.goals.grants import decide, offered_now, session_tool_lines
@@ -192,5 +193,5 @@ class GoalChain:
         )
         grants = await self._store.tool_grants(goal_id)
         return session_tool_lines(
-            grants, lambda grant: offered_now(grant.tool, lifted=decide(view, ctx, grant.tool).lifted)
+            grants, lambda grant: offered_now(grant.tool, lifted=not team and decide(view, ctx, grant.tool).lifted)
         )

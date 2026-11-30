@@ -538,6 +538,31 @@ def internal_only_allowed(
     return True
 
 
+# What a coordinator may not ask the owner for either, besides a tool that starts other work: these re-arm it, start it
+# again or store it.
+COORDINATOR_STARTS_WORK: frozenset[str] = frozenset({"compose_surface", "dag_manage", "heartbeat_check_manage"})
+COORDINATOR_REFUSAL = (
+    "Tool error: '{tool}' is not available to a coordinator: it sends things out or starts other work. Give that work "
+    "to a member of the team, or end this step and say what is missing."
+)
+
+
+def coordinator_allows(name: str) -> bool:
+    """Whether a decision turn of a team's session (``ExecutionContext.coordinator``) may be offered, and may call,
+    ``name``: not a tool that sends things out or does not say whether it does, not one that starts other work, and not
+    one nobody classified. The turn's own extra tools pass, and so do the two send tools, whose calls are held to
+    ``owner_send_violation``. The rules of an internal_only turn still apply to what passes."""
+    if name in INTERNAL_ONLY_EXTRA_TOOLS or name in OWNER_SEND_TOOLS:
+        return True
+    cls = tool_class(name)
+    return cls is not None and not cls.spawns and cls.sends_out is False
+
+
+def starts_work(name: str) -> bool:
+    """Whether a call of ``name`` starts or schedules other work, which a goal with a team may not have run for it."""
+    return is_spawn_tool(name) or name in COORDINATOR_STARTS_WORK
+
+
 def lineage_write_dirs(
     ctx: ExecutionContext, workspace_dir: str, *, lineage_shell: bool, extra_dirs: Sequence[str] = ()
 ) -> list[Path]:
@@ -549,7 +574,8 @@ def lineage_write_dirs(
     ``extra_dirs`` (``NOUS_F099_LINEAGE_WRITE_DIRS``) are the owner's directories, resolved here at every call
     (symlinks followed, ``config.lineage_write_dir_resolved``): one is dropped when its text is refused, or when it
     resolves to the workspace itself, outside it, below a hidden component, onto a file, or into or around
-    ``claude-jobs``, ``intentions`` or ``plugins``. A missing one is kept, so a lineage may create it.
+    ``claude-jobs``, ``intentions`` or ``plugins``. A missing one is kept, so a lineage may create it. A coordinator
+    writes into its root's own directory only, and not below its ``tasks`` (``_write_path_allowed``).
 
     A team task's run has none of these: its one folder has a rule of its own (``team_task.WriteFolder``)."""
     if ctx.team_task is not None:
@@ -558,6 +584,8 @@ def lineage_write_dirs(
     dirs: list[Path] = []
     if ctx.root_intention_id is not None:
         dirs.append(workspace / "intentions" / str(ctx.root_intention_id))
+    if ctx.coordinator:
+        return dirs
     if lineage_shell:
         dirs.append(workspace / "claude-jobs" / "prompts")
     for entry in extra_dirs:
@@ -614,6 +642,8 @@ def _write_path_allowed(
         dirs = lineage_write_dirs(ctx, workspace_dir, lineage_shell=lineage_shell, extra_dirs=extra_write_dirs)
         target = Path(path).resolve() if Path(path).is_absolute() else (workspace / path).resolve()
     except (OSError, ValueError, RuntimeError):  # an unresolvable name, a symlink loop
+        return False
+    if ctx.coordinator and any(target.is_relative_to(d / "tasks") for d in dirs):
         return False
     return any(target.is_relative_to(d) for d in dirs)
 
