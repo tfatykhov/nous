@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict
 from datetime import timedelta
 
 import pytest
@@ -155,7 +154,9 @@ async def test_limits_are_the_roots_budgets_and_null_for_a_container(env_factory
     views = {v["id"]: v for v in (await _data(env))["roots"]}
     assert views[str(container.id)]["limits"] is None  # nit: null for containers
     async with env.db.session() as s:
-        expected = asdict(await continuation.root_limits(s, env.agent, plain.id, settings=env.settings))
+        expected = continuation.limits_view(
+            await continuation.root_limits(s, env.agent, plain.id, settings=env.settings)
+        )
     assert views[str(plain.id)]["limits"] == expected and expected["tokens"] == 10
     assert "spawn_blocked" in expected  # C1
 
