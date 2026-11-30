@@ -438,6 +438,24 @@ def test_closed_until_the_first_check_passed_and_after_a_failed_or_old_one(tmp_p
     assert r.why_closed(good) == "checks"
 
 
+def test_the_checks_are_asked_again_sooner_after_every_round_that_failed(tmp_path, monkeypatch):
+    r = make_relay(tmp_path)
+    rounds = iter(["refused", "timeout", "refused", "refused", "timeout", "timeout"])
+    monkeypatch.setattr(relay, "check_targets", lambda config: {"a": ("a", 1)})
+    monkeypatch.setattr(relay, "check", lambda ip, port: next(rounds))
+    pauses = []
+
+    def sleep(seconds):
+        pauses.append(seconds)
+        if len(pauses) == 6:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(relay.time, "sleep", sleep)
+    with pytest.raises(KeyboardInterrupt):
+        r.checks_forever()
+    assert pauses == [10, 180, 10, 10, 180, 180]
+
+
 def test_a_list_that_is_not_ok_closes_it(tmp_path):
     r = make_relay(tmp_path)
     r.opened, r.ok, r.checked = True, True, time.monotonic()

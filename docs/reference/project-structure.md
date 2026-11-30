@@ -6,6 +6,7 @@ Annotated map of the main modules. It is curated, not every file is listed, and 
 nous/
 ├── docker-compose.yml          # Nous agent + Postgres + pgvector
 ├── Dockerfile                  # Python container with OAT support
+├── box/                        # F125 the separate box: its image and four one-file programs (server, gate, keeper, relay), standard library only; the build context is this folder alone (docs/reference/sandbox.md)
 ├── sql/
 │   ├── init.sql                # Base schema (24 tables, 3 schemas)
 │   ├── migrations/             # Schema migrations, numbered from 006; the highest prefix is the latest
@@ -18,6 +19,7 @@ nous/
 │   ├── ping.py                 # python -m nous.ping SESSION_ID MESSAGE: one message to /chat with the owner's secret, run in the bot's container
 │   ├── owner_actions.py        # F099 Phase 2d: callback-data codec and refusal vocabulary shared by the publisher, the REST routes and the Telegram bot (stdlib only)
 │   ├── worker_options.py       # F123: a background worker's persona, model and tool list: the switch, the rule of a list, the stamp on a subtask row, a node's options, the persona resolver, the prompt block and the text the spawn tools' offered copies carry (stdlib imports only at module level)
+│   ├── box/                    # F125: the application's client of the separate box (protocol.py the frames, client.py the calls); it starts no process
 │   ├── team_task.py            # The run of one team task: its stamp on a subtask row, the one folder its write_file calls go to, its input files read once and shown as data in its prompt, and the check that they and its row are what was checked (stdlib imports only at module level); nothing writes the stamp yet
 │   ├── events.py               # Event bus (async pub/sub)
 │   ├── utils.py                # Shared utilities

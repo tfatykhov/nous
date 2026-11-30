@@ -74,7 +74,7 @@ PUSH_LIST_S = 60  # for the list of changes of a push
 STALE_S = 600  # a list or a round of checks older than this counts as failed
 CLOCK_SKEW_S = 60
 CHECK_EVERY_S = 180
-CHECK_RETRY_S = 10  # until the first pass
+CHECK_RETRY_S = 10  # after a round that failed
 # Longer than the kernel needs to report that nobody on the link has the address (about 3 s), so that only a dropped
 # packet ends in a timeout.
 CHECK_TIMEOUT_S = 5
@@ -607,7 +607,7 @@ class Relay:
     def checks_forever(self) -> None:
         while True:
             self.run_checks()
-            time.sleep(CHECK_EVERY_S if self.opened else CHECK_RETRY_S)
+            time.sleep(CHECK_EVERY_S if self.ok else CHECK_RETRY_S)
 
     def sweep_forever(self) -> None:
         while True:
