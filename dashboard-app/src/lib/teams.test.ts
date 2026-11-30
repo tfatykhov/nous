@@ -71,9 +71,10 @@ describe('reading a session', () => {
 
 describe('words', () => {
   it('says what waits for the owner first, then what holds it, then the state', () => {
-    expect(teamWord(teamRow({ awaiting_count: 2, held: 'Teams are off.' }))).toEqual({ text: 'Waiting for you', tone: 'wait' });
-    expect(teamWord(teamRow({ held: 'Teams are off.', open_session: null }))).toEqual({ text: 'Held', tone: 'warn' });
-    expect(teamWord(teamRow({ held: 'Teams are off.', state: 'paused', pause_reason: 'owner' })).text).toBe('Paused by you');
+    expect(teamWord(teamRow({ awaiting_count: 2, team_held: 'teams are off' }))).toEqual({ text: 'Waiting for you', tone: 'wait' });
+    expect(teamWord(teamRow({ team_held: 'teams are off', open_session: null }))).toEqual({ text: 'Held', tone: 'warn' });
+    expect(teamWord(teamRow({ team_held: 'teams are off' })).text).toBe('Working'); // its open session goes on
+    expect(teamWord(teamRow({ team_held: 'teams are off', state: 'paused', pause_reason: 'owner' })).text).toBe('Paused by you');
     expect(teamWord(teamRow()).text).toBe('Working');
     expect(teamWord(teamRow({ state: 'done', open_session: null })).text).toBe('Done');
   });
@@ -81,8 +82,9 @@ describe('words', () => {
   it('says why no session starts in place of "due now" (Goals screen)', () => {
     const due = teamRow({ open_session: null, next_wake_at: '2026-11-30T09:00:00+00:00' });
     expect(nextSessionText(due, TEAM_NOW)).toBe('Next session due now');
-    expect(nextSessionText({ ...due, held: 'Teams are off.' }, TEAM_NOW)).toBe('No session starts: teams are off');
-    expect(nextSessionText({ ...due, held: 'Teams are off.', state: 'paused' }, TEAM_NOW)).toBe('');
+    expect(nextSessionText({ ...due, team_held: 'teams are off' }, TEAM_NOW)).toBe('No session starts: teams are off');
+    expect(nextSessionText({ ...due, team_held: 'teams are off', state: 'paused' }, TEAM_NOW)).toBe('');
+    expect(heldText('Teams are off.')).toBe('No session starts: teams are off');
     expect(heldText('it is quiet hours')).toBe('No session starts: it is quiet hours');
   });
 

@@ -247,9 +247,9 @@ export const PHASE_WORDS: Record<string, { text: string; says: string; tone: Tea
 export const phaseWord = (phase: string) => PHASE_WORDS[phase] ?? { text: phase, says: phase, tone: 'neutral' as TeamTone };
 
 /** A goal's team as a word and a colour: what waits for the owner first, then what holds it, then its state. */
-export function teamWord(goal: GoalRow, held: string | null = goal.held ?? null): { text: string; tone: TeamTone } {
+export function teamWord(goal: GoalRow): { text: string; tone: TeamTone } {
   if (goal.awaiting_count) return { text: 'Waiting for you', tone: 'wait' };
-  if (held && goal.state === 'active') return { text: 'Held', tone: 'warn' };
+  if (goal.team_held && goal.state === 'active' && goal.open_session === null) return { text: 'Held', tone: 'warn' };
   return stateWord(goal);
 }
 

@@ -260,7 +260,7 @@ describe('empty and broken states', () => {
   });
 
   it('held: the words of the hold', async () => {
-    detail = goal({ open_session: null, held: 'Teams are off.' });
+    detail = goal({ open_session: null, team_held: 'teams are off' });
     answer = notStartedAnswer({ held: 'Teams are off.', off: 'Teams are off.' });
     const box = await open();
     expect(box.querySelector('.reason')!.textContent).toBe('No session starts: teams are off. Limits and tools, Team');
@@ -556,7 +556,7 @@ describe('the phone layout', () => {
 
 describe('the goal and its team, from each other', () => {
   it('the goal says it has a team, its numbers, why no session starts, and links to it', async () => {
-    detail = goal({ open_session: null, held: 'Teams are off.', next_wake_at: '2026-11-30T09:00:00+00:00' });
+    detail = goal({ open_session: null, team_held: 'teams are off', next_wake_at: '2026-11-30T09:00:00+00:00' });
     go('#/goals/g/G-0012');
     const { container } = render(Goals);
     expect((await screen.findByRole('link', { name: 'Open the team' })).getAttribute('href')).toBe('#/teams/G-0012');

@@ -92,7 +92,7 @@ async def test_a_goals_row_detail_and_options_have_the_fields_the_goals_screen_r
     goals = goals_source()
     detail = await get(w, f"/goals/{w.goal.id}")
     [row] = (await get(w, "/goals"))["goals"]
-    only_teams = {"team", "held"}
+    only_teams = {"team", "team_held"}
     assert set(row) == fields(goals, "GoalRow") and only_teams < set(row)
     assert set(detail) <= fields(goals, "GoalRow") | fields(goals, "GoalDetail")
     assert detail["team_limits"] == (await get(w, f"/goals/{w.goal.id}/team"))["limits"]
@@ -318,22 +318,24 @@ async def held(w, goal, **over):
 
 
 @pytest.mark.parametrize(
-    ("name", "words"), [("_coordinator_mode", goal_team.OFF), ("_worker_options_mode", goal_team.ROLES_OFF)]
+    ("name", "words", "key"),
+    [
+        ("_coordinator_mode", goal_team.OFF, "team_off"),
+        ("_worker_options_mode", goal_team.ROLES_OFF, "team_roles_off"),
+    ],
 )
-async def test_a_goal_with_a_team_says_that_none_may_start(runner_env, name, words):  # noqa: F811
+async def test_a_goal_with_a_team_says_that_none_may_start(runner_env, name, words, key):  # noqa: F811
     w = await world(runner_env)
     waiting = await active(w, team=True, title="Waiting")
     plain = await active(w, title="No team")
     setattr(w.env.settings, name, "off")
     rows = {row["id"]: row for row in (await get(w, "/goals"))["goals"]}
-    assert rows[str(waiting.id)]["held"] == words == await held(w, waiting)
-    assert rows[str(w.goal.id)]["held"] is None is await held(w, w.goal)  # its session is open
-    assert "held" not in rows[str(plain.id)] and await held(w, plain) is None
+    assert rows[str(waiting.id)]["team_held"] == HELD_WORDS[key] and await held(w, waiting) == words
+    assert await held(w, w.goal) is None  # its session is open
+    assert "team_held" not in rows[str(plain.id)] and await held(w, plain) is None
     assert (await get(w, f"/goals/{w.goal.id}/team"))["off"] == words
     await set_goal(w, waiting, state="paused", pause_reason="owner", next_wake_at=None)
     assert await held(w, waiting) is None
-    [row] = [r for r in (await get(w, "/goals"))["goals"] if r["id"] == str(waiting.id)]
-    assert row["held"] is None
 
 
 async def test_any_other_hold_of_a_due_session_is_said_in_its_words(runner_env):  # noqa: F811

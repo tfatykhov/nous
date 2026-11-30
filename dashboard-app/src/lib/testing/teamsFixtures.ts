@@ -29,7 +29,7 @@ export function teamRow(over: Partial<TeamRow> = {}): TeamRow {
     mode: 'contained',
     updated_at: at('09:04'),
     team: true,
-    held: null,
+    team_held: null,
     finished_at: null,
     latest: { n: 4, started_at: at('09:04'), ended_at: null, members: 3 },
     ...over,

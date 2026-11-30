@@ -30,7 +30,7 @@ const B = goalDetail({
 const C = goalDetail({ id: 'c', ref: 'G-0003', title: 'Old report', state: 'done', actions: [], next_wake_at: null });
 
 function rowOf(d: GoalDetail) {
-  const keys = [...Object.keys(goalRow()), ...(d.team ? ['team', 'held'] : [])] as (keyof ReturnType<typeof goalRow>)[];
+  const keys = [...Object.keys(goalRow()), ...(d.team ? ['team', 'team_held'] : [])] as (keyof ReturnType<typeof goalRow>)[];
   return Object.fromEntries(keys.map((k) => [k, d[k]]));
 }
 
