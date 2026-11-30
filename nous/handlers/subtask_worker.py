@@ -23,6 +23,7 @@ from uuid import UUID
 
 import httpx
 
+from nous import worker_options
 from nous.api.execution_context import ExecutionContext
 from nous.brain import continuation, intentions
 from nous.cancellation import cancel_requested
@@ -481,7 +482,17 @@ class SubtaskWorkerPool:
         )
 
         try:
-            if self._settings.subtask_hardening_enabled:
+            # F123: a row that carries worker options is not run while they cannot be honoured, on either path.
+            problem = worker_options.run_problem(self._settings, subtask)
+            if problem is not None:
+                logger.warning("Subtask %s: %s", subtask.id.hex[:8], problem)
+                await self._heart.subtasks.fail(subtask.id, problem, final_outcome="errored", attempts=1)
+                await self._emit_outcome_from_outer(
+                    subtask, "errored", problem, attempts=1, tokens_in=0, tokens_out=0, tool_calls_made=0
+                )
+                await self._emit_event("subtask_failed", subtask, error=problem)
+                await self._notify_telegram(subtask, error=problem)
+            elif self._settings.subtask_hardening_enabled:
                 # Late import: nous.handlers.subtask_executor imports
                 # build_subtask_prefix from nous.api.tools, which imports
                 # this module — top-level import would deadlock at startup.

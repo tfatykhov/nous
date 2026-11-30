@@ -279,6 +279,9 @@ class DAGNodeSpec(BaseModel):
     instructions: str = Field("", description="Instructions or prompt for this node")
     description: str = Field("", description="Human-readable description")
     tools: list[str] | None = Field(None, description="Allowed tools for this node")
+    # F123: both stored in dag_nodes.worker_options; ``tools`` keeps its own meaning.
+    persona: str | None = Field(None, description="Skill whose text a subtask node's worker gets")
+    only_tools: list[str] | None = Field(None, description="The only tools a subtask node's worker gets")
     frame_type: str | None = Field(None, description="Cognitive frame type")
     model: str | None = Field(None, description="LLM model override")
     timeout_seconds: int | None = Field(
@@ -400,6 +403,7 @@ class DAGNodeSpec(BaseModel):
         # as "not given"; a real value would be silently meaningless, so reject it.
         runs_nothing = {
             "tools": self.tools,
+            "persona": self.persona,
             "frame_type": self.frame_type,
             "model": self.model,
             "timeout_seconds": self.timeout_seconds,
@@ -449,6 +453,7 @@ class DAGNodeSpec(BaseModel):
         runs_nothing = {
             "instructions": self.instructions.strip(),
             "tools": self.tools,
+            "persona": self.persona,
             "frame_type": self.frame_type,
             "model": self.model,
             "completion_condition": self.completion_condition,
@@ -465,6 +470,13 @@ class DAGNodeSpec(BaseModel):
             )
         if self.wait_for is None:
             raise ValueError(f"Wait node '{self.name}' needs wait_for, with kind 'job', 'pr' or 'file'")
+        return self
+
+    @model_validator(mode="after")
+    def _validate_worker_options(self) -> DAGNodeSpec:
+        self.persona = (self.persona or "").strip() or None
+        if self.type != DAGNodeType.subtask and (self.persona is not None or self.only_tools is not None):
+            raise ValueError(f"Node '{self.name}': persona and only_tools are allowed only on subtask nodes")
         return self
 
 

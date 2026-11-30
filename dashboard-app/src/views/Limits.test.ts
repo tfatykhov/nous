@@ -421,14 +421,14 @@ describe('Limits and tools: the tools', () => {
     const nav = screen.getByRole('navigation', { name: 'Limits and tools views' });
     const links = within(nav).getAllByRole('link');
     expect(links.map((a) => [a.textContent, a.getAttribute('href')])).toEqual([
-      ['Limits', '#/limits'], ['Tools', '#/limits/tools'], ['Tool loading', '#/limits/loading'],
+      ['Limits', '#/limits'], ['Tools', '#/limits/tools'], ['Team', '#/limits/team'], ['Tool loading', '#/limits/loading'],
     ]);
     expect(links[1].getAttribute('aria-current')).toBe('page');
   });
 });
 
 describe('Limits and tools: the source', () => {
-  const FILES = ['Limits.svelte', 'limits/LimitsTab.svelte', 'limits/Tools.svelte', 'limits/OwnerSends.svelte'];
+  const FILES = ['Limits.svelte', 'limits/LimitsTab.svelte', 'limits/Tools.svelte', 'limits/OwnerSends.svelte', 'limits/Team.svelte'];
   it.each(FILES)('%s: no raw HTML, no hand-written link, no colour literal, no raw fetch', (file) => {
     const src = readFileSync(join(__dirname, file), 'utf-8');
     expect(src).not.toMatch(/\{@html/);
@@ -437,7 +437,7 @@ describe('Limits and tools: the source', () => {
     expect(scriptBlocks(src)).not.toMatch(/\bfetch\(/);
   });
 
-  it.each(['limits/LimitsTab.svelte', 'limits/Tools.svelte'])('%s: no shared badge; the read line, then one Refresh or Retry', (file) => {
+  it.each(['limits/LimitsTab.svelte', 'limits/Tools.svelte', 'limits/Team.svelte'])('%s: no shared badge; the read line, then one Refresh or Retry', (file) => {
     const markup = markupOf(readFileSync(join(__dirname, file), 'utf-8'));
     expect(markup).not.toMatch(/<StaleBadge/);
     const head = markup.slice(markup.indexOf('<header'), markup.indexOf('</header>'));

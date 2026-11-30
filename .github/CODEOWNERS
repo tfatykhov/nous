@@ -77,6 +77,8 @@
 /nous/cognitive/action_gate.py @tfatykhov
 /nous/cognitive/bash_side_effect.py @tfatykhov
 /nous/dag/approval.py @tfatykhov
+# The tools, the model and the instructions a background worker may be given
+/nous/worker_options.py @tfatykhov
 
 # Identity and values
 /nous/identity/** @tfatykhov

@@ -14,6 +14,7 @@ import json
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -21,6 +22,7 @@ import uvicorn
 from starlette.applications import Starlette
 from starlette.routing import Mount
 
+from nous import worker_options
 from nous.api.builtin_tools import register_builtin_tools
 from nous.api.runner import AgentRunner
 from nous.api.tools import ToolDispatcher, register_commit_tool, register_nous_tools
@@ -2179,6 +2181,8 @@ async def create_components(settings: Settings) -> dict:
                 llm_client=api_client,
                 # Harness Phase 3: pushes and closes approval cards.
                 surface_service=surface_service,
+                # F123: a workflow node's persona, looked up at each launch.
+                persona_resolver=partial(worker_options.resolve_persona, heart, settings),
             )
 
             if continuation_runner is not None:

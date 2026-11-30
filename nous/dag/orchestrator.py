@@ -51,7 +51,7 @@ import logging
 import os
 import sys
 import tempfile
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from dataclasses import dataclass
@@ -62,7 +62,7 @@ from uuid import UUID
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
-from nous import cancel_provenance
+from nous import cancel_provenance, worker_options
 from nous.brain.intentions import stamp_is_internal
 from nous.config import Settings
 from nous.dag._workspace import assert_inside_root, compute_workspace_path
@@ -343,6 +343,7 @@ class DAGOrchestrator:
         llm_client: object | None = None,
         delivery: DAGResultDelivery | None = None,
         surface_service: Any | None = None,
+        persona_resolver: Callable[[str], Awaitable[worker_options.Persona]] | None = None,
     ) -> None:
         self._store = store
         self._subtask_mgr = subtask_mgr
@@ -362,6 +363,8 @@ class DAGOrchestrator:
         # construction (main.py builds SurfaceService first) — None means the
         # companion is off and dag_create refuses approval nodes.
         self._surface_service = surface_service
+        # F123: a persona by its name, at each launch of a node that names one; dag_create reads it too.
+        self.persona_resolver = persona_resolver
         # Harness Phase 3 §3.11: DAGs the dispatch gate held on the LAST tick
         # (rebuilt every tick, so a DAG cancelled while held drops out), each
         # mapped to whether a person has already approved one of its steps,
@@ -3834,6 +3837,23 @@ class DAGOrchestrator:
             await self._finish_launch(node, status="failed", error=lineage_shell_check_message([node.name]))
             return
 
+        # F123: the node's options, as its subtask's stamp. Options that cannot be honoured now fail the node; only a
+        # lookup that failed is tried again.
+        try:
+            worker_stamp = await self._worker_stamp(node)
+        except worker_options.WorkerOptionsError as e:
+            await self._finish_launch(node, status="failed", error=str(e))
+            return
+        except Exception as e:
+            logger.warning(
+                "Could not read the persona of DAG %s; deferring node %s", dag.id, node.name, exc_info=True
+            )
+            # The exception type only: str(e) of a DB error carries the SQL statement.
+            await self._defer_node(
+                node, dag, f"persona lookup failed: {type(e).__name__}", backstop="persona still unreadable"
+            )
+            return
+
         # Build augmented instructions with predecessor context
         augmented = await self._build_predecessor_context(node, dag)
 
@@ -3850,7 +3870,8 @@ class DAGOrchestrator:
                 timeout=self._effective_timeout(node),
                 metadata={"dag_id": str(dag.id), "node_name": node.name,
                           **({"undoable": True} if getattr(node, "undoable", False) else {}),
-                          **({"intention": lineage} if lineage is not None else {})},
+                          **({"intention": lineage} if lineage is not None else {}),
+                          **worker_stamp},
                 dag_node_id=node.id,
             )
             now = datetime.now(UTC)
@@ -3915,6 +3936,24 @@ class DAGOrchestrator:
                     await self._defer_node(node, dag, f"launch not recorded: {e}")
                     return
             await self._finish_launch(node, status="failed", error=str(e))
+
+    async def _worker_stamp(self, node: DAGNode) -> dict[str, Any]:
+        """The metadata a node's options add to its subtask ({} for a node with none). The persona is resolved now, so
+        a retry gets the version approved at its own launch. Raises WorkerOptionsError for options that cannot be
+        honoured."""
+        options = worker_options.decode_node(node.worker_options)
+        if not options:
+            return {}
+        if not worker_options.usable(self._settings):
+            raise worker_options.WorkerOptionsError(worker_options.off_reason())
+        if node.node_type != worker_options.NODE_TYPE:
+            raise worker_options.WorkerOptionsError("worker options: only a subtask node takes them")
+        persona = None
+        if options.persona is not None:
+            if self.persona_resolver is None:
+                raise worker_options.WorkerOptionsError("worker options: no persona can be looked up here")
+            persona = await self.persona_resolver(options.persona)
+        return worker_options.build_stamp(persona, options.only_tools)
 
     async def _launch_check_node(self, node: DAGNode, dag: ExecutionDAG) -> None:
         """Launch a dynamic check for this node."""

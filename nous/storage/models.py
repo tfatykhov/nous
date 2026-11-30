@@ -1736,6 +1736,8 @@ class DAGNode(Base):
     )
     instructions: Mapped[str | None] = mapped_column(Text)
     tools: Mapped[list | None] = mapped_column(JSONB)
+    # F123: the persona and the only tools a subtask node's worker gets (nous/worker_options.py); None: none.
+    worker_options: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     frame_type: Mapped[str | None] = mapped_column(String(30))
     model: Mapped[str | None] = mapped_column(String(100))
     timeout_seconds: Mapped[int] = mapped_column(

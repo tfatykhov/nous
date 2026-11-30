@@ -6,25 +6,31 @@ value; the host may set a lower ceiling per key in ``NOUS_AUTONOMY_CEILINGS`` (`
 commas). A value the host set in the environment is never range-checked here: with no stored value the setting stays
 what the host started with.
 
-``ENTRIES`` are the owner's settings of other kinds than a number (``Entry``): a ``switch`` or a ``list``. Each is set
-on the shared ``Settings`` as its private attribute ``_<key>``, so no environment variable sets one, and its default
-holds while the store is off, not loaded, or holds no valid value.
+``ENTRIES`` are the owner's settings of other kinds than a number (``Entry``): a ``switch``, a ``list``, a ``choice``
+(a list picked from known values), ``sets`` (names to lists) or ``roles`` (a skill's id to its approved version). Each
+is set on the shared ``Settings`` as its private attribute ``_<key>``, so no environment variable sets one, and its
+default holds while the store is off, not loaded, or holds no valid value.
 """
 
 from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
+
+from nous import worker_options
+from nous.autonomy.tool_labels import tool_label
 
 logger = logging.getLogger(__name__)
 
 __all__ = [
+    "ASKING",
     "ENTRIES",
     "LIMITS",
     "MAX_ADDRESSES",
+    "TEAM",
     "Entry",
     "Limit",
     "by_key",
@@ -196,12 +202,22 @@ LIMITS: tuple[Limit, ...] = (
 )
 
 
+# The card of the screen an entry is on.
+ASKING = "asking"
+TEAM = "team"
+
+
 @dataclass(frozen=True)
 class Entry:
     """One setting of another kind than a number: its key, its words on the screen, its ``kind`` (``switch`` with its
-    ``values``, or ``list``), the value it has when the owner set none (``default``), when a change takes effect, why a
-    value cannot be saved (``check``, else None), and the sentence the owner confirms when a change loosens a
-    protection (``loosens(old, new)``, else None). A list is saved as a JSON list and set as a tuple."""
+    ``values``, ``list``, ``choice``, ``sets`` or ``roles``), the value it has when the owner set none (``default``),
+    when a change takes effect, why a value cannot be saved (``check``, else None), and the sentence the owner confirms
+    when a change loosens a protection (``loosens(old, new)``, else None). A list and a choice are saved as a JSON list
+    and set as a tuple; sets and roles are saved as a JSON object.
+
+    ``card`` is the card of the screen it is on. ``choices(settings)`` are the values a choice may hold when it is
+    saved. ``stored(session, agent_id, old, new)`` is a check against the database when it is saved. ``salvage(value)``
+    are the parts of a saved value that may stand now, and the others by name with why not."""
 
     key: str
     label: str
@@ -212,6 +228,10 @@ class Entry:
     check: Callable[[Any], str | None]
     loosens: Callable[[Any, Any], str | None]
     values: tuple[str, ...] = ()
+    card: str = ASKING
+    choices: Callable[[Any], Mapping[str, str]] | None = None
+    stored: Callable[[Any, str, Any, Any], Awaitable[str | None]] | None = None
+    salvage: Callable[[Any], tuple[Any, dict[str, str]]] | None = None
 
 
 MAX_ADDRESSES = 10
@@ -267,6 +287,32 @@ def _addresses_loosens(old: Any, new: Any) -> str | None:
     )
 
 
+_WORKER_OPTIONS_LABEL = "Give each task a role, a model and its own tools"
+_NEW_TASKS = "At once, for tasks made after the change. A task already made keeps what it was given."
+
+
+def _options_problem(value: Any) -> str | None:
+    return None if value in _SWITCH else f"{_WORKER_OPTIONS_LABEL} must be on or off."
+
+
+def _loosens_nothing(old: Any, new: Any) -> str | None:
+    return None  # a task with none of them has every tool its turn has today: these only narrow
+
+
+def _roles_loosen(old: Any, new: Any) -> str | None:
+    changed = [skill_id for skill_id, version in new.items() if old.get(skill_id) != version]
+    if not changed:
+        return None
+    what = "this skill as its role" if len(changed) == 1 else f"one of these {len(changed)} skills as its role"
+    return f"A task may then be given {what}: the version you approve becomes its instructions."
+
+
+async def _roles_stored(session: Any, agent_id: str, old: Any, new: Any) -> str | None:
+    from nous.autonomy.team import roles_stored_problem
+
+    return await roles_stored_problem(session, agent_id, old, new)
+
+
 ENTRIES: tuple[Entry, ...] = (
     Entry(
         "owner_sends_mode",
@@ -301,6 +347,59 @@ ENTRIES: tuple[Entry, ...] = (
         _checks_problem,
         _checks_loosens,
         values=_SWITCH,
+    ),
+    Entry(
+        "worker_options_mode",
+        _WORKER_OPTIONS_LABEL,
+        "A task may be given a skill as its role, a model of your list, and a list of the only tools it gets. A task "
+        "given none of them runs as before.",
+        "switch",
+        "off",
+        "At once, for the next task. While it is off, a task that was given a role or a tool list is not run.",
+        _options_problem,
+        _loosens_nothing,
+        values=_SWITCH,
+        card=TEAM,
+    ),
+    Entry(
+        "worker_models",
+        "Models for tasks",
+        "The models a task may ask for. A task that names none uses the server's model for background work.",
+        "choice",
+        (),
+        _NEW_TASKS,
+        worker_options.models_problem,
+        _loosens_nothing,
+        card=TEAM,
+        choices=worker_options.model_choices,
+    ),
+    Entry(
+        "worker_tool_sets",
+        "Tool sets",
+        "Named lists of tools a task can be given. One list cannot both read private things (memory, files) and send "
+        "things out (the web). A tool that does both, such as sending mail or a file, is in no list: a task's result "
+        "reaches you as before.",
+        "sets",
+        worker_options.DEFAULT_SETS,
+        _NEW_TASKS,
+        lambda value: worker_options.sets_problem(value, tool_label),
+        _loosens_nothing,
+        card=TEAM,
+        salvage=lambda value: worker_options.usable_sets(value, tool_label),
+    ),
+    Entry(
+        "worker_personas",
+        "Roles",
+        "The skills a task can be given as its role, each at the version you approved. A changed skill keeps the "
+        "approved version until you approve the new one. A task already made keeps the version it was given, also "
+        "after you stop using the role.",
+        "roles",
+        {},
+        _NEW_TASKS,
+        worker_options.roles_problem,
+        _roles_loosen,
+        card=TEAM,
+        stored=_roles_stored,
     ),
 )
 

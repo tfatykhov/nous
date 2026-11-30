@@ -196,6 +196,11 @@ OWNER_ROUTES: dict[tuple[str, str], tuple[bytes, int, dict[str, object] | None]]
         for method in ("PUT", "DELETE")
         for path in ("/autonomy/limits/max_turns", "/autonomy/entries/owner_sends_mode", "/autonomy/tools/web_search")
     },
+    ("POST", "/autonomy/log/1/undo"): (
+        b"{}",
+        503,
+        {"error": "Autonomy settings are off on this server.", "enabled": False},
+    ),
     # Decision review, facts, the profile card, censors and identity
     ("POST", "/decisions/abc/review"): (b"{}", 400, {"error": "outcome is required"}),
     ("POST", "/facts/abc/core"): (b"{}", 400, {"error": "invalid fact id"}),
@@ -268,6 +273,8 @@ GOAL_READS = {
 AUTONOMY_READS = {
     "/autonomy/limits": {"enabled": False},
     "/autonomy/entries": {"enabled": False},
+    "/autonomy/team": {"enabled": False},
+    "/autonomy/team/roles/00000000-0000-0000-0000-000000000001": {"enabled": False},
     "/autonomy/log": {"enabled": False},
     "/autonomy/tools": {"enabled": False},
 }
@@ -288,7 +295,10 @@ AUTONOMY_ROUTE_SET = {
     ("GET", "/autonomy/entries"),
     ("PUT", "/autonomy/entries/{key}"),
     ("DELETE", "/autonomy/entries/{key}"),
+    ("GET", "/autonomy/team"),
+    ("GET", "/autonomy/team/roles/{id}"),
     ("GET", "/autonomy/log"),
+    ("POST", "/autonomy/log/{id}/undo"),
     ("GET", "/autonomy/tools"),
     ("PUT", "/autonomy/tools/{tool}"),
     ("DELETE", "/autonomy/tools/{tool}"),
@@ -562,7 +572,7 @@ def test_exactly_the_owner_routes_are_guarded(tmp_path) -> None:
         | TOOL_LOADING_ROUTE_SET
     )
     assert len(GOAL_ROUTE_SET) == 25
-    assert len(AUTONOMY_ROUTE_SET) == 10
+    assert len(AUTONOMY_ROUTE_SET) == 13
     assert len(JUDGE_SECOND_ROUTE_SET) == 5
     assert len(TOOL_LOADING_ROUTE_SET) == 2
 

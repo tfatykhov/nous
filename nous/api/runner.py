@@ -25,6 +25,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal, NamedTuple
 from uuid import UUID, uuid4
 
+from nous import worker_options
 from nous.api import attachment_store, tool_loading, tool_policy
 from nous.api.anthropic_client import (
     AnthropicClient,
@@ -859,7 +860,9 @@ class AgentRunner:
         the subtask exclusion (012.2), the heartbeat_triage spawn and resolve exclusion, ``tool_filter`` (F034.5),
         the F078 refuse denylist, F099's ``internal_only`` narrowing, the F112 MCP client floor
         (``tool_policy.mcp_client_violation``), the F115 tool guard (a tool switched off for background work,
-        ``nous.autonomy.tool_guard``), then the per-call ``extra_tools`` schemas (F061);
+        ``nous.autonomy.tool_guard``), the tools a worker's row names (F123, ``ctx.worker_tools``; while worker options
+        are on, the spawn tools' copies also say what they take, ``worker_options.offered_copy``), then the per-call
+        ``extra_tools`` schemas (F061);
         last, with ``tool_reason_enabled``, F108's required ``reason`` on every schema that does not declare its own.
 
         Both loops call this, so there is one definition of the offered set. The
@@ -921,6 +924,12 @@ class AgentRunner:
         guard = tool_guard.current()
         if guard is not None:
             tools = [t for t in tools if not guard.denies(ctx.kind, ctx.session_id, t["name"])]
+        # F123: a worker whose row names its tools is offered those; _authorize_tool_call refuses the rest.
+        if ctx.worker_tools is not None:
+            tools = [t for t in tools if worker_options.may_call(ctx.worker_tools, t["name"])]
+        # While worker options are on, the spawn tools' offered copies say what they take.
+        if worker_options.usable(self._settings):
+            tools = [worker_options.offered_copy(t) for t in tools]
         if commands:
             # An offered copy, as add_reason_field makes: the dispatcher's schema and its per-frame cache keep theirs.
             # The waits it states are the ones dispatch runs this turn's bash calls with (``_long_timeout``).
@@ -1130,6 +1139,9 @@ class AgentRunner:
         ``ctx``, as ``_offered_tools`` reads it. Neither of these two reads ``lifted``: it goes only to
         ``tool_policy.internal_only_call_violation`` and ``tool_policy.evaluate``.
 
+        F123: then a call outside the tools a worker's row names (``ctx.worker_tools``) is refused, whatever the
+        two mode settings, ``lifted`` and ``commands`` say. Every check below still runs for a call inside it.
+
         ``commands`` (the commands hook's answer for a bash call, asked by the caller at every call) goes to the same
         two functions. A bash call of a task or a workflow step without it while the lineage shell is off is refused
         (``not_allowed``): bash reached that turn's offered set only while its goal could run any command.
@@ -1169,6 +1181,24 @@ class AgentRunner:
                 session_id=session_id,
             )
             return Refusal(tool_guard.ToolGuard.refusal(tool_name, held_by), "tool_guard")
+        if ctx.worker_tools is not None and not worker_options.may_call(ctx.worker_tools, tool_name):
+            logger.warning(
+                "F123: refused %r in a %s turn (not in the task's tool list, session=%s)",
+                tool_name,
+                ctx.kind,
+                session_id,
+            )
+            self._log_f026_decision(
+                "harness_context_policy_violation",
+                {
+                    "tool_name": tool_name,
+                    "context_kind": ctx.kind,
+                    "violation": "worker_tools",
+                    "mode": "enforce",
+                },
+                session_id=session_id,
+            )
+            return Refusal(worker_options.refusal_text(tool_name, ctx.worker_tools), "worker_tools")
         # F099 section 4.4: an internal_only turn, and an approved_action call, are
         # enforced here FIRST, whatever the two mode settings say. The modes are for
         # tuning the ordinary rules; this is a security floor. For both, a call to a
@@ -2322,6 +2352,8 @@ class AgentRunner:
                 # injection and the Plan deliberation (the arrival's own decision is its record).
                 **({"context_kind": _ctx.kind} if _ctx.kind == "continuation" else {}),
                 **self._entity_profile_kwargs(_ctx, session_id),  # F119 PR 3
+                # F123: a task whose tool list holds a tool that sends things out; passed only then.
+                **({"without_memory": True} if worker_options.sends_out(_ctx.worker_tools) else {}),
                 # F091: same conversation-derived number context_log records,
                 # computed here BEFORE the user message is appended below —
                 # matching how _current_turn_number is derived after the

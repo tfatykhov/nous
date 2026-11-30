@@ -23,7 +23,7 @@ from sqlalchemy.sql import func
 
 from nous.brain.brain import Brain
 from nous.brain.continuation import INTENT_SESSION_PREFIX
-from nous.cognitive.context import ContextEngine
+from nous.cognitive.context import MEMORY_FREE_IDENTITY, ContextEngine
 from nous.cognitive.dedup import ConversationDeduplicator
 from nous.cognitive.deliberation import DESCRIPTION_CAPTURE_CHARS, DeliberationEngine
 from nous.cognitive.execution_ledger import classify_ingress
@@ -609,6 +609,9 @@ class CognitiveLayer:
         # F119 PR 3: the runner passes True only for an interactive or MCP turn with NOUS_ENTITY_PROFILE_USE not off;
         # ContextEngine.build then reads the profiles of the entities the message names.
         entity_profiles: bool = False,
+        # F123: the runner passes True only for a task whose tool list holds a tool that sends things out. Its prompt is
+        # built without stored memory (ContextEngine.build) and keeps only the identity sections about the agent.
+        without_memory: bool = False,
     ) -> TurnContext:
         """SENSE -> FRAME -> RECALL -> DELIBERATE — prepare for LLM turn.
 
@@ -797,7 +800,7 @@ class CognitiveLayer:
             # F024/issue-216: Activate Critic-recommended skills
             activated_skill_ids: list[str] = []
             if (self._settings.critic_mode == "advised"
-                    and critic_result.skills):
+                    and critic_result.skills and not without_memory):
                 for skill_name in critic_result.skills:
                     try:
                         proc = await self._heart.get_procedure_by_name(
@@ -847,7 +850,7 @@ class CognitiveLayer:
 
             # Issue #229: Capture critic skills for context build (advised mode only)
             if (self._settings.critic_mode == "advised"
-                    and critic_result.skills):
+                    and critic_result.skills and not without_memory):
                 _critic_skills = critic_result.skills
 
         # F110: the final frame (after any critic override) is what the session carries next turn.
@@ -938,6 +941,8 @@ class CognitiveLayer:
             if self._identity_manager is not None:
                 try:
                     identity_sections = await self._identity_manager.get_current(session=session)
+                    if without_memory:
+                        identity_sections = {k: v for k, v in identity_sections.items() if k in MEMORY_FREE_IDENTITY}
                     if identity_sections:
                         _identity_override = self._identity_manager.assemble_prompt(identity_sections)
                 except Exception:
@@ -972,6 +977,7 @@ class CognitiveLayer:
                     ),
                     # F119 PR 3: only passed when set, so every other turn calls build exactly as before.
                     **({"entity_profiles": True} if entity_profiles else {}),
+                    **({"without_memory": True} if without_memory else {}),  # F123
                 )
                 system_prompt = build_result.system_prompt
                 context_token_estimate = sum(s.token_estimate for s in build_result.sections)
@@ -1056,6 +1062,7 @@ class CognitiveLayer:
         if (
             last_assistant_text
             and last_assistant_age_s is not None
+            and not without_memory
             and getattr(self._settings, "session_referent_enabled", False) is True
         ):
             try:
@@ -1131,7 +1138,7 @@ class CognitiveLayer:
             logger.warning("Failed to update working memory for session %s", session_id, exc_info=True)
 
         # 6b. WORKING MEMORY — load recalled items (skip if step 6 failed)
-        if build_result is not None and wm_ready:
+        if build_result is not None and wm_ready and not without_memory:
             try:
                 await self._load_recalled_to_working_memory(
                     session_id, build_result, session=session
@@ -1292,7 +1299,7 @@ class CognitiveLayer:
         # same turn's system prompt. The earlier asyncio.create_task design
         # was hedging against a blocking risk that doesn't materialize once
         # the manager owns its error handling.
-        if self._settings.graph_hub_autosurface_enabled:
+        if self._settings.graph_hub_autosurface_enabled and not without_memory:
             try:
                 hub_shift_block = await self._compute_hub_shift_notice(
                     agent_id, session=session,

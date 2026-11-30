@@ -87,7 +87,7 @@ def test_the_words_say_when_a_change_applies_and_that_lowering_ends_no_goal():
 
 def test_only_the_limits_store_writes_a_limit_and_only_the_owners_routes_call_it():
     """No tool, handler or runner of the agent names the limits' table or the store's changes."""
-    tables, changes = set(), set()
+    tables, changes, undoes = set(), set(), set()
     for path in (ROOT / "nous").rglob("*.py"):
         source = path.read_text(encoding="utf-8")
         where = path.relative_to(ROOT / "nous").as_posix()
@@ -95,8 +95,12 @@ def test_only_the_limits_store_writes_a_limit_and_only_the_owners_routes_call_it
             tables.add(where)
         if re.search(r"\.(set_limit|clear_limit)\(", source):
             changes.add(where)
+        if re.search(r"\bcurrent\.undo\(|\bstore\.undo\(|\bautonomy\.undo\(", source):
+            undoes.add(where)
     assert tables == {"storage/models.py", "autonomy/store.py"}
-    assert changes == {"api/autonomy_routes.py"}
+    # The store calls them itself in undo, which only the owner's routes call.
+    assert changes == {"api/autonomy_routes.py", "autonomy/store.py"}
+    assert undoes == {"api/autonomy_routes.py"}
 
 
 # ---- what a change reaches --------------------------------------------------------------------------------------

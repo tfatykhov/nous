@@ -14,8 +14,9 @@ export type Source = 'owner' | 'host' | 'clamped';
 
 /** One change of a limit, of an entry or of a tool's setting. `old` and `new` null: the host's value (a limit) or the
  * default (an entry, a tool). `tool` is set for a tool's setting, `label` for the others. `actor` is the proof the server
- * accepted. */
+ * accepted. `id` is the change's number, which an undo names. */
 export interface Change {
+  id: number;
   key: string;
   label: string | null;
   tool: string | null;
@@ -95,14 +96,14 @@ export interface ToolsAnswer {
   tools?: ToolRow[];
 }
 
-export type EntryKind = 'switch' | 'list';
-/** A setting that is a switch or a list, in the server's words. */
+export type EntryKind = 'switch' | 'list' | 'choice' | 'sets' | 'roles';
+/** A setting of another kind than a number, in the server's words. */
 export interface EntryRow {
   key: string;
   label: string;
   description: string;
   kind: EntryKind;
-  /** The words a switch can hold; none for a list. */
+  /** The words a switch can hold; none for another kind. */
   values: string[];
   value: string | string[];
   default: string | string[];
@@ -134,8 +135,8 @@ export const limitPath = (key: string) => `${BASE}/limits/${encodeURIComponent(k
 export const toolPath = (tool: string) => `${BASE}/tools/${encodeURIComponent(tool)}`;
 /** An entry's route. */
 export const entryPath = (key: string) => `${BASE}/entries/${encodeURIComponent(key)}`;
-/** Which changes a log read lists: the limits' or the tools' (the entries' with them). */
-export type LogKind = 'limits' | 'tools';
+/** Which changes a log read lists: the limits', the tools' (the entries about asking with them) or the team's. */
+export type LogKind = 'limits' | 'tools' | 'team';
 export const logPath = (kind: LogKind) => `${BASE}/log?kind=${kind}`;
 
 export const readLimits = (signal?: AbortSignal) =>

@@ -2589,7 +2589,7 @@ class TestSubtaskNodeDeferral:
         return SimpleNamespace(
             id=uuid.uuid4(), name="work", status="ready", node_type="subtask",
             subtask_id=None, frame_type="task", model=None, timeout_seconds=600,
-            instructions="do the thing", tools=None, last_activity_at=None,
+            instructions="do the thing", tools=None, worker_options=None, last_activity_at=None,
         )
 
     @pytest.mark.asyncio
@@ -2675,7 +2675,7 @@ class TestSubtaskNodeDeferral:
         node = SimpleNamespace(
             id=uuid.uuid4(), name="work", status="ready", node_type="subtask",
             subtask_id=None, frame_type="task", model=None, timeout_seconds=600,
-            instructions="x", tools=None, last_activity_at=None,
+            instructions="x", tools=None, worker_options=None, last_activity_at=None,
         )
         dag = SimpleNamespace(id=uuid.uuid4(), nodes=[node], edges=[])
 

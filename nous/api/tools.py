@@ -33,7 +33,7 @@ from functools import partial
 from typing import Any
 from uuid import UUID, uuid4
 
-from nous import cancel_provenance
+from nous import cancel_provenance, worker_options
 from nous import judge as outside_judge  # F118: the running judge's accessor only (nous/judge/__init__.py)
 from nous.api.call_outcome import CallOutcome, ReceivedCall
 from nous.api.call_outcome import _current as _outcome_var  # the one setter (harness 2b)
@@ -3856,6 +3856,9 @@ def create_subtask_tools(
         # subtask row even when dropped at execute time — operators can
         # inspect via /dashboard/subtasks.
         payload_schema: dict | None = None,
+        # F123: offered only while worker options are usable; refused otherwise.
+        persona: str | None = None,
+        only_tools: list[str] | None = None,
         # F099 I2: required while NOUS_INTENTIONS_ENABLED is on (only then is
         # it in the schema); ignored with the flag off.
         intent: str | None = None,
@@ -3885,11 +3888,21 @@ def create_subtask_tools(
             frame_type: Cognitive frame for the subtask
             await_result: If true, execute inline and return result
             model: Model override for this subtask
+            persona: Name of the skill whose text the worker gets (F123)
+            only_tools: The only tools the worker gets, names and set:<name> entries (F123)
 
         Returns:
             MCP-compliant response with subtask ID or inline result
         """
         try:
+            if (persona is not None or only_tools is not None) and not worker_options.usable(settings):
+                return _tool_error(f"Cannot spawn subtask: {worker_options.off_reason()}")
+            problem = worker_options.model_problem(settings, model)
+            if problem is not None:
+                return _tool_error(f"Cannot spawn subtask: {problem}")
+            worker_tools = None
+            if only_tools is not None:
+                worker_tools = worker_options.resolve_tools(only_tools, settings.worker_tool_sets)
             # F099 I2: the intention behind this spawn, built first, so a
             # refused intent creates nothing.
             spec = None
@@ -3960,6 +3973,18 @@ def create_subtask_tools(
             if _decision_id:
                 # F099 Phase 0a: why this work was started (the turn's Plan decision).
                 _metadata = {**(_metadata or {}), "plan_decision_id": _decision_id}
+            # F123: a persona that cannot be used raises here, before any row.
+            worker_persona = None
+            if (persona or "").strip():
+                worker_persona = await worker_options.resolve_persona(heart, settings, persona.strip())
+            worker_stamp = worker_options.build_stamp(worker_persona, worker_tools)
+            if worker_stamp:
+                _metadata = {**(_metadata or {}), **worker_stamp}
+            notes = [
+                worker_options.persona_note(worker_persona, worker_tools),
+                worker_options.frame_note(worker_tools, frame_type, settings),
+            ]
+            option_notes = "".join(f"\nNote: {said}." for said in notes if said)
             subtask = await heart.subtasks.create(
                 task=task,
                 priority=priority,
@@ -3994,7 +4019,7 @@ def create_subtask_tools(
                                 f"Subtask spawned.\n"
                                 f"ID: {subtask.id}\n"
                                 f"Priority: {priority}\n"
-                                f"Timeout: {effective_timeout}s{note}"
+                                f"Timeout: {effective_timeout}s{note}{option_notes}"
                             ),
                         }
                     ]
@@ -4067,6 +4092,7 @@ def create_subtask_tools(
                             body = f"[Subtask {subtask.id.hex[:8]} blocked: {_result.reason}]"
                         else:
                             body = f"[Subtask {subtask.id.hex[:8]} {_result.outcome}: {_result.reason}]"
+                        body += option_notes
                         # Mixed path: `body` is a completion OR a blocked/failed
                         # outcome, so the flag follows _result.ok rather than being
                         # set blanket either way.
@@ -4228,6 +4254,9 @@ def create_subtask_tools(
         try:
             if bool(when) == bool(every):
                 return _tool_error("Exactly one of 'when' or 'every' must be provided.")
+            problem = worker_options.model_problem(settings, model)  # F123: new schedules only
+            if problem is not None:
+                return _tool_error(f"Cannot create schedule: {problem}")
 
             # F099: a schedule's intention is its container (section 4.1 Schedules).
             # wake_policy is accepted for a uniform schema but has no meaning
@@ -4453,6 +4482,7 @@ def create_subtask_tools(
         timeout_seconds: int | None = None,
         model: str | None = None,
         success_criteria: str | None = None,
+        only_tools: list[str] | None = None,  # F123: as spawn_task's
         intent: str | None = None,
         wake_policy: str | None = None,
         _session_id: str | None = None,
@@ -4490,6 +4520,7 @@ def create_subtask_tools(
             output_format=None,
             success_criteria=success_criteria,
             payload_schema=payload_schema,
+            only_tools=only_tools,
             _lookup_token=sync_lookup_token,
             _session_id=_session_id,  # preserve caller's parent_session_id
             _decision_id=_decision_id,
@@ -6488,6 +6519,9 @@ def register_dag_tools(
                     "(NOUS_A2UI_ENABLED=true), which is not running in this "
                     "process — the question could never be shown."
                 )
+        misplaced = [key for key in ("persona", "only_tools") if kwargs.get(key) is not None]
+        if misplaced:
+            return _tool_error(f"Error creating DAG: {', '.join(misplaced)} belong on a node, not on the DAG")
         try:
             # F099 I2: the DAG's intention, built first, so a refused intent creates nothing.
             spec = None
@@ -6552,6 +6586,11 @@ def register_dag_tools(
                 # default (1) applies otherwise.
                 if "max_fix_attempts" in n:
                     node_data["max_fix_attempts"] = n["max_fix_attempts"]
+                # F123: threaded whatever the switch says, so a node that asks for it is refused while it is off.
+                if n.get("persona"):
+                    node_data["persona"] = n["persona"]
+                if n.get("only_tools") is not None:
+                    node_data["only_tools"] = n["only_tools"]
                 # Harness Phase 2.8: undoable declaration. Empty values count
                 # as not given (LLM-authored JSON emits null / "" for "none").
                 if undoable_accepted and n.get("undoable"):
@@ -6612,6 +6651,28 @@ def register_dag_tools(
                     schema_problems.extend(_validation_problems(e))
             _, store_problems, timeout_notes = store.resolve_node_timeouts(node_specs)
             problems = schema_problems + store_problems
+            node_options, option_problems = worker_options.resolve_nodes(node_specs, cfg)
+            problems += option_problems
+            option_notes: list[str] = []
+            if not option_problems:
+                # F123: each persona must resolve now; the node's launch resolves it again.
+                resolve_persona = getattr(orchestrator, "persona_resolver", None)
+                for node_spec, options in zip(node_specs, node_options, strict=True):
+                    frame_note = worker_options.frame_note(options.only_tools, node_spec.frame_type, cfg)
+                    if frame_note is not None:
+                        option_notes.append(f"node '{node_spec.name}': {frame_note}")
+                    if node_spec.persona is None:
+                        continue
+                    try:
+                        if resolve_persona is None:
+                            raise worker_options.WorkerOptionsError("no persona can be looked up here")
+                        persona = await resolve_persona(node_spec.persona)
+                    except worker_options.WorkerOptionsError as e:
+                        problems.append(f"node '{node_spec.name}': {e}")
+                        continue
+                    persona_note = worker_options.persona_note(persona, options.only_tools)
+                    if persona_note is not None:
+                        option_notes.append(f"node '{node_spec.name}': {persona_note}")
             if len(problems) == 1:
                 return _tool_error(f"Error creating DAG: {problems[0]}")
             if problems:
@@ -6641,7 +6702,7 @@ def register_dag_tools(
                 lines.append(f"  Wave {w}: {', '.join(wave_groups[w])}")
             lines.append(f"Status: {actual_status}")
 
-            for timeout_note in timeout_notes:
+            for timeout_note in [*timeout_notes, *option_notes]:
                 lines.append(f"Note: {timeout_note}.")
             if wants_approval and not getattr(cfg, "a2ui_public_base_url", ""):
                 lines.append(

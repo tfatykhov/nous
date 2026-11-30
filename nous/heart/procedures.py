@@ -594,21 +594,43 @@ class ProcedureManager:
             .where(ProcedureVersion.agent_id == self.agent_id)
             .order_by(ProcedureVersion.version)
         )
-        return [
-            ProcedureVersionDetail(
-                procedure_id=row.procedure_id,
-                version=row.version,
-                name=row.name,
-                domain=row.domain,
-                description=row.description,
-                **{field: list(getattr(row, field) or []) for field in _LIST_FIELDS},
-                kind=row.kind,
-                change_source=row.change_source,
-                reason=row.reason,
-                created_at=row.created_at,
-            )
-            for row in result.scalars().all()
-        ]
+        return [self._version_detail(row) for row in result.scalars().all()]
+
+    async def get_version(
+        self, procedure_id: UUID, version: int, session: AsyncSession | None = None
+    ) -> ProcedureVersionDetail | None:
+        """One recorded version of this agent's procedure, or None."""
+        if session is None:
+            async with self.db.session() as session:
+                return await self._get_version(procedure_id, version, session)
+        return await self._get_version(procedure_id, version, session)
+
+    async def _get_version(
+        self, procedure_id: UUID, version: int, session: AsyncSession
+    ) -> ProcedureVersionDetail | None:
+        result = await session.execute(
+            select(ProcedureVersion)
+            .where(ProcedureVersion.procedure_id == procedure_id)
+            .where(ProcedureVersion.agent_id == self.agent_id)
+            .where(ProcedureVersion.version == version)
+        )
+        row = result.scalars().first()
+        return None if row is None else self._version_detail(row)
+
+    @staticmethod
+    def _version_detail(row: ProcedureVersion) -> ProcedureVersionDetail:
+        return ProcedureVersionDetail(
+            procedure_id=row.procedure_id,
+            version=row.version,
+            name=row.name,
+            domain=row.domain,
+            description=row.description,
+            **{field: list(getattr(row, field) or []) for field in _LIST_FIELDS},
+            kind=row.kind,
+            change_source=row.change_source,
+            reason=row.reason,
+            created_at=row.created_at,
+        )
 
     async def restore(
         self,

@@ -1,0 +1,69 @@
+// What GET /autonomy/team and GET /autonomy/team/roles/{id} answer, in the shapes nous/api/autonomy_routes.py and
+// nous/autonomy/team.py send (tests/test_worker_options_store.py holds the two equal). Names are invented.
+
+import type { ModelRow, RoleRow, RoleText, TeamAnswer, TeamRow, ToolChoice, ToolSets } from '../team_settings';
+
+const row = (over: Partial<TeamRow> & Pick<TeamRow, 'key' | 'label' | 'description' | 'kind' | 'value' | 'default'>): TeamRow => ({
+  values: [], source: 'default', applies: 'At once, for tasks made after the change.', refused_now: [], last_change: null, ...over,
+});
+
+export const modeRow = (over: Partial<TeamRow> = {}): TeamRow => row({
+  key: 'worker_options_mode', label: 'Give each task a role, a model and its own tools',
+  description: 'A task may be given a skill as its role, a model of your list, and a list of the only tools it gets.',
+  kind: 'switch', values: ['off', 'on'], value: 'off', default: 'off', ...over,
+});
+export const modelsRow = (over: Partial<TeamRow> = {}): TeamRow => row({
+  key: 'worker_models', label: 'Models for tasks', description: 'The models a task may ask for.', kind: 'choice',
+  value: [], default: [], ...over,
+});
+export const STARTING_SETS: ToolSets = {
+  research: ['cache_retrieve', 'web_fetch', 'web_search'],
+  memory: ['list_decisions', 'read_file', 'recall_deep'],
+  writing: ['cache_retrieve', 'read_file', 'write_file'],
+  coding: ['read_file', 'write_file'],
+};
+export const setsRow = (over: Partial<TeamRow> = {}): TeamRow => row({
+  key: 'worker_tool_sets', label: 'Tool sets',
+  description: 'Named lists of tools a task can be given. One list cannot both read private things (memory, files) and send things out (the web). A tool that does both, such as sending mail or a file, is in no list: a task\'s result reaches you as before.',
+  kind: 'sets', value: STARTING_SETS, default: STARTING_SETS, ...over,
+});
+export const rolesRow = (over: Partial<TeamRow> = {}): TeamRow => row({
+  key: 'worker_personas', label: 'Roles',
+  description: 'The skills a task can be given as its role, each at the version you approved. A changed skill keeps the approved version until you approve the new one. A task already made keeps the version it was given, also after you stop using the role.', kind: 'roles',
+  value: {}, default: {}, ...over,
+});
+
+export const MODELS: ModelRow[] = [
+  { id: 'claude-sonnet-5-5', note: 'Research, summaries, routine work.', configured: true },
+  { id: 'claude-opus-5-5', note: 'Strongest: hard reasoning, long synthesis, review. Slowest and costliest.', configured: true },
+  { id: 'claude-haiku-5-5', note: 'Fastest and cheapest: lookups, extraction, simple summaries.', configured: false },
+];
+const tool = (name: string, label: string, reads_private = false, sends_out = false): ToolChoice => ({ name, label, reads_private, sends_out });
+export const TOOLS: ToolChoice[] = [
+  tool('list_tasks', 'List tasks and their results', true),
+  tool('web_fetch', 'Read a web page', false, true),
+  tool('cache_retrieve', 'Read back a long result'),
+  tool('list_decisions', 'Read decisions', true),
+  tool('read_file', 'Read files', true),
+  tool('recall_deep', 'Read memory', true),
+  tool('web_search', 'Search the web', false, true),
+  tool('browser_task', 'Use a website in a browser', false, true),
+  tool('write_file', 'Write files'),
+];
+const id = (n: number) => `00000000-0000-0000-0000-00000000000${n}`;
+export const READER = id(1);
+export const CRITIC = id(2);
+export const WRITER = id(3);
+export const role = (over: Partial<RoleRow> = {}): RoleRow => ({
+  id: READER, name: 'snow-reader', description: 'Compares two snow reports and says what they agree on.', version: 1,
+  approved_version: null, problem: null, ...over,
+});
+export const roleText = (over: Partial<RoleText> = {}): RoleText => ({
+  enabled: true, id: READER, name: 'snow-reader', version: 1, text: 'Read two reports.\nCompare them.', approved_version: null,
+  approved_text: null, ...over,
+});
+
+export const teamAnswer = (over: Partial<TeamAnswer> = {}): TeamAnswer => ({
+  enabled: true, loaded: true, hardening: true, entries: [modeRow(), modelsRow(), setsRow(), rolesRow()], models: MODELS,
+  tools: TOOLS, roles: [role()], skipped_sets: {}, ...over,
+});
