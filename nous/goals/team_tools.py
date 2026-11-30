@@ -76,7 +76,8 @@ FILES_SHOWN = 20
 LOG_CHARS = 4000
 
 _MEMBER = re.compile(r"[A-Za-z0-9][A-Za-z0-9 -]{0,29}")
-_RESERVED = frozenset({"coordinator", "you", "owner", "system"})
+# The senders of the team's log and the words for the owner.
+_RESERVED = ("Coordinator", "Check", "Nous", "First task", "You", "owner", "system")
 _FILE_UNSAFE = re.compile(r"[^A-Za-z0-9 _.,()/-]")
 
 FAILED = "Error: {tool} failed and nothing was started. Try once more, or end this step and say what is missing."
@@ -227,10 +228,8 @@ def _trace(exc: BaseException) -> str:
 
 def _member(kwargs: dict[str, Any]) -> str:
     name = _text(kwargs, "member", 30, line=True)
-    if not _MEMBER.fullmatch(name) or _seat(name) in _RESERVED:
-        raise _Refused(
-            "member must be 1 to 30 letters, digits, spaces or hyphens, and not Coordinator, You, owner or system"
-        )
+    if not _MEMBER.fullmatch(name) or _seat(name) in {_seat(word) for word in _RESERVED}:
+        raise _Refused(f"member must be 1 to 30 letters, digits, spaces or hyphens, and none of {', '.join(_RESERVED)}")
     return name
 
 
