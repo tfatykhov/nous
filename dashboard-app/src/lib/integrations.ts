@@ -92,6 +92,7 @@ export interface ServerChange {
   enabled?: boolean;
   background?: boolean;
   images?: boolean;
+  call_timeout_seconds?: number;
   tools?: Record<string, 'allow' | 'deny'>;
   /** Replace the stored credential, or remove it with null. */
   headers?: Record<string, string> | null;
@@ -183,6 +184,18 @@ export function signInText(state: OAuthFlowState): string {
   if (state.status === 'expired') return 'The sign-in expired: sign in again.';
   return `The sign-in did not complete${state.reason ? `: ${state.reason}` : ''}. Sign in again.`;
 }
+
+/** The route's range for a server's call time limit, in seconds. */
+export const CALL_LIMIT = { low: 1, high: 600 } as const;
+/** What is typed as a call time limit: the seconds, or what is wrong with it. */
+export function callLimit(typed: string): { seconds: number; problem: null } | { seconds: null; problem: string } {
+  const text = typed.trim();
+  const seconds = Number(text);
+  if (/^\d+$/.test(text) && seconds >= CALL_LIMIT.low && seconds <= CALL_LIMIT.high) return { seconds, problem: null };
+  return { seconds: null, problem: `Enter a whole number of seconds from ${CALL_LIMIT.low} to ${CALL_LIMIT.high}.` };
+}
+/** `1 second`, `90 seconds`. */
+export const secondsWords = (n: number) => `${n} second${n === 1 ? '' : 's'}`;
 
 /** The server's rule for a name (config.SERVER_NAME, and no "__"), in words. */
 export const NAME_RULE = '1 to 24 lower-case letters, digits, - and _, starting with a letter or digit, with no __.';

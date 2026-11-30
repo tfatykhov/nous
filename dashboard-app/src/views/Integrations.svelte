@@ -11,10 +11,10 @@
   import Devices from './integrations/Devices.svelte';
   import {
     CHANGED_TEXT, HEADERS_MAX, HTTP_NOTE, KEY_HINT, NAME_RULE, NO_KEY_FILE_TEXT, OAUTH_UNAVAILABLE_TEXT, SIGN_OUT_NOTE,
-    TOOL_FILTER_FROM, TOOL_SHOW, URL_RULE, VALUE_HINT,
-    blankHeaderRow, ceilingLines, createPayload, createServer, filterTools, headersBody, headersProblem, isConflict, isHttp,
+    CALL_LIMIT, TOOL_FILTER_FROM, TOOL_SHOW, URL_RULE, VALUE_HINT,
+    blankHeaderRow, callLimit, ceilingLines, createPayload, createServer, filterTools, headersBody, headersProblem, isConflict, isHttp,
     isNoKey, keyLine, listGate, listServers, nameProblem, prettySchema, probeServer, problemText, refreshLines, refreshServer,
-    removeServer, serverStatus, shortName, signOut, toolChange, toolCountText, toolStatus, updateServer, urlProblem,
+    removeServer, secondsWords, serverStatus, shortName, signOut, toolChange, toolCountText, toolStatus, updateServer, urlProblem,
     type HeaderRow, type McpServer, type McpServerList, type McpTool, type OAuthFlowState, type ProbeResult, type RefreshResult,
     type Tone,
   } from '../lib/integrations';
@@ -36,7 +36,7 @@
   let gate = $derived(listGate($store.error));
 
   const PILL: Record<Tone, string> = { ok: 'status-pill--ok', warn: 'status-pill--warn', neutral: '' };
-  /** A result in words. `expect` is the state it speaks of (a server's `enabled background images`, a tool's permission):
+  /** A result in words. `expect` is the state it speaks of (a server's `serverState`, a tool's permission):
    * when the list shows another, the note is dropped, so it never contradicts the status beside it. */
   type Note = { text: string; ok: boolean; expect?: string; keep?: boolean };
 
@@ -49,6 +49,7 @@
   type Confirm = 'background' | 'images' | 'remove' | 'key' | 'signout';
   const confirming = new SvelteMap<string, Confirm>();
   const refreshed = new SvelteMap<string, RefreshResult>(); // the last refresh's changes
+  const limitTyped = new SvelteMap<string, string>(); // a call time limit being typed, not saved
   let pageNote = $state<Note | null>(null);
 
   const toolKey = (server: string, tool: string) => `${server} ${tool}`;
@@ -131,7 +132,8 @@
     if (!moved || !untrack(() => narrow)) return;
     void tick().then(() => (byId('mcp-pane') ?? byId('mcp-list'))?.focus());
   });
-  const serverState = (s: Pick<McpServer, 'enabled' | 'background' | 'images'>) => `${s.enabled} ${s.background} ${s.images}`;
+  const serverState = (s: Pick<McpServer, 'enabled' | 'background' | 'images' | 'call_timeout_seconds'>) =>
+    `${s.enabled} ${s.background} ${s.images} ${s.call_timeout_seconds}`;
   const byId = (id: string) => document.getElementById(id);
 
   /** Drop a server's notes: its own and every tool's. */
@@ -168,6 +170,7 @@
     }
     for (const name of [...refreshed.keys()]) if (!servers.has(name)) refreshed.delete(name);
     for (const name of [...confirming.keys()]) if (!servers.has(name)) confirming.delete(name);
+    for (const name of [...limitTyped.keys()]) if (!servers.has(name)) limitTyped.delete(name);
     if (keyEdit && !servers.has(keyEdit.server)) closeKeyEdit(); // its typed values go with it
   }
   $effect(() => {
@@ -263,6 +266,19 @@
       const text = on ? 'Images in its results now go to the model.' : 'Images in its results are no longer sent to the model.';
       return { text, ok: true, expect: serverState({ ...s, images: on }) };
     }, () => byId(`mcp-g.${s.name}`));
+  }
+
+  /** Save what is typed as the server's call time limit. Nothing is sent for the value it has, or one out of range. */
+  function saveLimit(s: McpServer) {
+    const typed = limitTyped.get(s.name);
+    const seconds = typed === undefined ? null : callLimit(typed).seconds;
+    if (seconds === null || seconds === s.call_timeout_seconds || busy.has(s.name)) return;
+    return act(s.name, 'limit', s.name, async () => {
+      await updateServer(s.name, { call_timeout_seconds: seconds });
+      limitTyped.delete(s.name);
+      const text = `A call may now take up to ${secondsWords(seconds)}, from the next call.`;
+      return { text, ok: true, expect: serverState({ ...s, call_timeout_seconds: seconds }) };
+    }, () => byId(`mcp-l.${s.name}`));
   }
 
   /** The word on a tool's control: what pressing it does. */
@@ -801,6 +817,8 @@
         {@const st = serverStatus(s)}
         {@const inFlight = busy.get(s.name)}
         {@const asking = confirming.get(s.name)}
+        {@const typedLimit = limitTyped.get(s.name) ?? String(s.call_timeout_seconds)}
+        {@const limit = callLimit(typedLimit)}
         {@const changes = refreshed.get(s.name)}
         {@const matching = new Set(filterTools(s.tools, show, query).map((t) => t.tool))}
         {@const listed = s.tools.filter((t) => matching.has(t.tool) || kept.has(toolKey(s.name, t.tool)))}
@@ -854,6 +872,24 @@
                 </div>
               {/if}
             </div>
+
+            <form class="call-limit" novalidate onsubmit={(e) => { e.preventDefault(); void saveLimit(s); }}>
+              <label for="mcp-l.{s.name}">Longest a call may take</label>
+              <div class="call-limit-row">
+                <input id="mcp-l.{s.name}" type="text" inputmode="numeric" autocomplete="off" value={typedLimit} disabled={!!inFlight}
+                  aria-describedby="mcp-m.{s.name}" aria-invalid={limit.problem !== null}
+                  oninput={(e) => limitTyped.set(s.name, e.currentTarget.value)}
+                  onkeydown={(e) => { if (e.key === 'Escape') limitTyped.delete(s.name); }} />
+                <span>seconds</span>
+                <Button type="submit" variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4"
+                  disabled={!!inFlight || limit.seconds === null || limit.seconds === s.call_timeout_seconds}>
+                  {inFlight === 'limit' ? 'Saving…' : 'Save'}
+                </Button>
+              </div>
+              <p id="mcp-m.{s.name}" class="hint" class:hint-err={limit.problem !== null}>
+                {limit.problem ?? `A call that takes longer is stopped. From ${CALL_LIMIT.low} to ${CALL_LIMIT.high}; a new server starts at 30.`}
+              </p>
+            </form>
 
             <div class="key">
               <p class="key-line">{keyLine(s.auth, oauthAvailable && secretsAvailable)}</p>
@@ -1169,6 +1205,15 @@
   .check { display: inline-flex; align-items: center; gap: 0.5rem; font-size: 0.875rem; cursor: pointer; }
   .check input { width: 1rem; height: 1rem; accent-color: var(--action); cursor: pointer; }
   .check input:disabled { cursor: default; }
+  .call-limit { gap: 0.25rem; margin-top: 0.875rem; font-size: 0.875rem; }
+  .call-limit-row { display: flex; align-items: center; gap: 0.5rem; }
+  .call-limit input { width: 5rem; height: 2.25rem; padding: 0 0.625rem; background: var(--surface); border: 1px solid var(--field-border);
+    border-radius: var(--radius-sm); color: var(--text); font: inherit; font-variant-numeric: tabular-nums; }
+  .call-limit input[aria-invalid='true'] { border-color: var(--err-text); }
+  .call-limit input:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  .call-limit input:disabled { opacity: 0.6; }
+  .call-limit .hint { margin: 0; }
+  @media (max-width: 767px) { .call-limit input { height: 2.75rem; } }
   .actions { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; margin-top: 0.75rem; }
   .confirm { margin-top: 0.75rem; padding: 0.75rem 0.875rem; border-radius: var(--card-radius-sm); background: var(--wash); font-size: 0.875rem; }
   .confirm p { margin: 0; }

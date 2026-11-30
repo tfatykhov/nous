@@ -82,10 +82,11 @@ function patching(server: string) {
   listAnswer = () => [200, JSON.parse(JSON.stringify(state))];
   handlers[`PATCH /integrations/mcp/servers/${server}`] = (body) => {
     const s = state.servers.find((x) => x.name === server)!;
-    const b = body as { enabled?: boolean; background?: boolean; images?: boolean; tools?: Record<string, string> };
+    const b = body as { enabled?: boolean; background?: boolean; images?: boolean; call_timeout_seconds?: number; tools?: Record<string, string> };
     if (b.enabled !== undefined) s.enabled = b.enabled;
     if (b.background !== undefined) s.background = b.background;
     if (b.images !== undefined) s.images = b.images;
+    if (b.call_timeout_seconds !== undefined) s.call_timeout_seconds = b.call_timeout_seconds;
     for (const [tool, permission] of Object.entries(b.tools ?? {})) {
       const t = s.tools.find((x) => x.tool === tool)!;
       Object.assign(t, { permission, registered: permission === 'allow', skip_reason: permission === 'allow' ? null : 'its permission is deny' });
@@ -468,6 +469,72 @@ describe('Integrations: changing a server', () => {
     expect(changes().map(sent)).toEqual([{ method: 'PATCH', url: '/integrations/mcp/servers/files', body: { images: false } }]);
     expect(within(card('files')).queryByRole('group', { name: /^Confirm/ })).toBeNull();
     expect((await within(card('files')).findByRole('status')).textContent).toBe('Images in its results are no longer sent to the model.');
+  });
+
+  const limitField = () => within(card('deepwiki')).getByLabelText('Longest a call may take') as HTMLInputElement;
+  const limitSave = () => within(card('deepwiki')).getByRole('button', { name: 'Save' }) as HTMLButtonElement;
+
+  it('the call time limit shows what is stored, and saves the number alone', async () => {
+    patching('deepwiki');
+    render(Integrations);
+    await openServer('deepwiki');
+    expect(limitField().value).toBe('30');
+    expect(limitSave().disabled).toBe(true);
+    await fireEvent.input(limitField(), { target: { value: ' 120 ' } });
+    expect(limitSave().disabled).toBe(false);
+    await fireEvent.submit(limitField().form!);
+    await within(card('deepwiki')).findByText('A call may now take up to 120 seconds, from the next call.');
+    expect(changes().map(sent)).toEqual([
+      { method: 'PATCH', url: '/integrations/mcp/servers/deepwiki', body: { call_timeout_seconds: 120 } },
+    ]);
+    expect(limitField().value).toBe('120');
+    expect(limitSave().disabled).toBe(true);
+  });
+
+  it.each(['', '0', '601', '1.5', '-5', '1e2', 'abc'])('a call time limit of %j is said to be wrong and is never sent', async (typed) => {
+    patching('deepwiki');
+    render(Integrations);
+    await openServer('deepwiki');
+    await fireEvent.input(limitField(), { target: { value: typed } });
+    expect(within(card('deepwiki')).getByText('Enter a whole number of seconds from 1 to 600.')).toBeTruthy();
+    expect(limitField().getAttribute('aria-invalid')).toBe('true');
+    expect(limitSave().disabled).toBe(true);
+    await fireEvent.submit(limitField().form!);
+    expect(changes()).toEqual([]);
+  });
+
+  it('saving the call time limit the server has sends nothing, and Escape puts the stored one back', async () => {
+    patching('deepwiki');
+    render(Integrations);
+    await openServer('deepwiki');
+    await fireEvent.submit(limitField().form!);
+    await fireEvent.input(limitField(), { target: { value: '030' } });
+    await fireEvent.submit(limitField().form!);
+    expect(changes()).toEqual([]);
+    await fireEvent.input(limitField(), { target: { value: '90' } });
+    await fireEvent.keyDown(limitField(), { key: 'Escape' });
+    expect(limitField().value).toBe('30');
+    expect(limitSave().disabled).toBe(true);
+  });
+
+  it('a refused call time limit keeps what was typed, and a reload does not take it away', async () => {
+    patching('deepwiki');
+    handlers['PATCH /integrations/mcp/servers/deepwiki'] = () => [500, { error: 'the change was stored, but applying it failed: see the log' }];
+    render(Integrations);
+    await openServer('deepwiki');
+    await fireEvent.input(limitField(), { target: { value: '90' } });
+    await fireEvent.submit(limitField().form!);
+    await within(card('deepwiki')).findByText(/applying it failed/);
+    expect(limitField().value).toBe('90');
+  });
+
+  it('a call time limit typed for one server is not shown on another', async () => {
+    patching('deepwiki');
+    render(Integrations);
+    await openServer('deepwiki');
+    await fireEvent.input(limitField(), { target: { value: '90' } });
+    const files = await openServer('files');
+    expect((within(files).getByLabelText('Longest a call may take') as HTMLInputElement).value).toBe('30');
   });
 
   it('one question is open at a time: asking about images closes the one about background work, and the other way', async () => {
