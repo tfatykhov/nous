@@ -244,6 +244,11 @@ _REVIEWED_SITES: dict[tuple[str, str, str], tuple[int, str]] = {
         "passes on, unchanged, the payload call_background_llm_structured built with the preamble at block 0 "
         "(F119: the wrapper only notes that a reply came back)",
     ),
+    ("nous/judge/brief_judge.py", "_LastReply.call", "self._client.call"): (
+        1,
+        "passes on, unchanged, the payload call_background_llm_structured built with the preamble at block 0 "
+        "(the brief judge's wrapper only keeps the reply)",
+    ),
     ("nous/api/tool_loading_routes.py", "_parse", "request.stream"): (
         1,
         "not a request: the body of an incoming request to the tool-loading route (F120), read from Starlette's "
