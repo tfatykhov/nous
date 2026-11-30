@@ -63,7 +63,7 @@ Embeddings requests (`EmbeddingProvider`) and cross-encoder reranks (`nous/heart
 The vocabulary is `PURPOSES` in `nous/observability/model_calls.py`; a name outside it is recorded as `unlabelled` and counted. Today it holds:
 
 - the runner's own calls (`MAIN_LOOP_PURPOSES`): `chat`, `subtask`, `heartbeat`, `background_check`, `continuation`, `dag_summary`, `mcp`, `action_gate`, `reflection`;
-- background calls: `compaction`, `critic`, `epistemic_gate`, `query_expansion`, `date_window`, `admission_utility`, `contradiction`, `fact_dedup`, `actionability`, `profile_card`, `episode_summarizer`, `fact_extractor`, `knowledge_extractor`, `enumerative_extractor`, `correction_extractor`, `outcome_detector`, `procedure_learner`, `procedure_coverage`, `strategy_card`, `sleep_reflection`, `sleep_contradiction`, `sleep_merge`, `job_fix`, `a2ui_compose`, `dag_fix`, `pdf_transcription`, `email_classify`, `tool_notes`;
+- background calls: `compaction`, `critic`, `epistemic_gate`, `query_expansion`, `date_window`, `admission_utility`, `contradiction`, `fact_dedup`, `actionability`, `profile_card`, `episode_summarizer`, `fact_extractor`, `knowledge_extractor`, `enumerative_extractor`, `correction_extractor`, `outcome_detector`, `procedure_learner`, `procedure_coverage`, `strategy_card`, `sleep_reflection`, `sleep_contradiction`, `sleep_merge`, `job_fix`, `a2ui_compose`, `dag_fix`, `pdf_transcription`, `email_classify`, `tool_notes`, `brief_judge`;
 - the calls outside the two clients: `browser_task`, `embedding`, `rerank`;
 - `unlabelled`.
 

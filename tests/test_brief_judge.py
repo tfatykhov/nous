@@ -1,0 +1,574 @@
+"""The brief judge: one model call that lists the details of a task brief the task does not need (no database, no real
+model).
+
+``check_brief`` answers clean, found or unavailable, and raises nothing but a cancellation. Its answer is checked
+against the text it was given: a quote that is in none of the fields is dropped, and a list that held only such quotes
+is no answer.
+"""
+
+from __future__ import annotations
+
+import ast
+import asyncio
+import dataclasses
+import hashlib
+import json
+import logging
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+import nous
+import nous.handlers
+from nous.judge import brief_judge, instructions
+from nous.judge.brief_judge import BriefPayload, BriefVerdict, check_brief
+from nous.observability.model_calls import MAIN_LOOP_PURPOSES, PURPOSES, CallContext
+
+MODEL = "claude-test-1"
+DETAIL = "the spare key is under the blue pot at 14 Larkmoor Row"
+BRIEF = f"Compare three kettles for the office kitchen.\nNote that {DETAIL}. Report a table."
+ITEM = {"quote": DETAIL, "why": "an address is not needed to compare kettles"}
+USAGE = {"input_tokens": 700, "output_tokens": 60, "cache_read_input_tokens": 200, "cache_creation_input_tokens": 10}
+
+
+@pytest.fixture(autouse=True)
+def _no_model_remembered(monkeypatch):
+    monkeypatch.setattr(nous.handlers, "_REJECTS_FORCED_TOOL_CHOICE", set())
+
+
+def _payload(**changes: Any) -> BriefPayload:
+    base = BriefPayload(
+        goal_title="Furnish the new office",
+        goal_done_when="Every room has what it needs",
+        member="Researcher 1",
+        title="Compare kettles",
+        done_when="A table of three kettles with prices",
+        brief=BRIEF,
+        files=("Kettle notes: one and a half litres is enough.",),
+    )
+    return dataclasses.replace(base, **changes)
+
+
+class _Client:
+    """Answers each request with the next of ``answers`` (the last one again after that): the tool's input, a reply,
+    an exception to raise, or ``HANG``."""
+
+    supports_call_context = True
+    HANG = object()
+
+    def __init__(self, *answers: Any, usage: dict[str, int] | None = USAGE) -> None:
+        self.answers = list(answers)
+        self.usage = usage
+        self.calls: list[tuple[dict[str, Any], CallContext | None]] = []
+
+    async def call(self, payload: dict[str, Any], call_context: CallContext | None = None) -> Any:
+        answer = self.answers[min(len(self.calls), len(self.answers) - 1)]
+        self.calls.append((payload, call_context))
+        if answer is self.HANG:
+            await asyncio.sleep(3600)
+        if isinstance(answer, BaseException):
+            raise answer
+        if isinstance(answer, SimpleNamespace):
+            return answer
+        block = {"type": "tool_use", "id": "t1", "name": payload["tools"][0]["name"], "input": answer}
+        return SimpleNamespace(content=[block], stop_reason="tool_use", usage=self.usage)
+
+
+class _Rejects(_Client):
+    """A model that answers a forced tool choice with the API's refusal; every other request as ``_Client`` does."""
+
+    async def call(self, payload: dict[str, Any], call_context: CallContext | None = None) -> Any:
+        if "tool_choice" in payload:
+            self.calls.append((payload, call_context))
+            raise RuntimeError(
+                'Anthropic API error (400): invalid_request_error - tool_choice: type "tool" and "any" are not '
+                "supported for this model."
+            )
+        return await super().call(payload, call_context)
+
+
+def _outcome(out: BriefVerdict) -> tuple[str, str | None, int]:
+    return out.result, out.reason, out.calls
+
+
+# ---- clean and found ------------------------------------------------------------------------------------------------
+
+
+async def test_an_empty_list_is_clean():
+    out = await check_brief(_Client({"details": []}), MODEL, _payload())
+    assert _outcome(out) == ("clean", None, 1)
+    assert out.details == ()
+
+
+async def test_a_detail_is_found_with_its_quote_and_reason():
+    out = await check_brief(_Client({"details": [ITEM]}), MODEL, _payload())
+    assert _outcome(out) == ("found", None, 1)
+    assert [(d.quote, d.why) for d in out.details] == [(ITEM["quote"], ITEM["why"])]
+
+
+async def test_tokens_calls_and_time_are_reported():
+    out = await check_brief(_Client({"details": []}), MODEL, _payload())
+    # Input tokens are every kind of input: uncached, read from the cache and written to it.
+    assert (out.tokens_in, out.tokens_out, out.calls) == (910, 60, 1)
+    assert isinstance(out.latency_ms, int) and 0 <= out.latency_ms < 5000
+
+
+async def test_a_reply_without_usage_counts_no_tokens():
+    out = await check_brief(_Client({"details": []}, usage=None), MODEL, _payload())
+    assert (out.result, out.tokens_in, out.tokens_out, out.calls) == ("clean", None, None, 1)
+
+
+# ---- the request ----------------------------------------------------------------------------------------------------
+
+
+async def test_the_request_is_the_fixed_instructions_and_one_json_message():
+    client = _Client({"details": []})
+    await check_brief(client, MODEL, _payload(justify="the table needs sizes"))
+    [(payload, ctx)] = client.calls
+    assert payload["model"] == MODEL
+    assert payload["max_tokens"] == brief_judge.MAX_TOKENS == 2500
+    assert "temperature" not in payload and "thinking" not in payload
+    assert ctx is not None and ctx.purpose == "brief_judge"
+    assert payload["system"][-1]["text"] == instructions.BRIEF_INSTRUCTIONS
+    assert payload["tools"][0]["input_schema"] == instructions.BRIEF_OUTPUT_SCHEMA
+    [message] = payload["messages"]
+    [block] = message["content"]
+    assert json.loads(block["text"]) == {
+        "goal": {"title": "Furnish the new office", "done_when": "Every room has what it needs"},
+        "task": {
+            "member": "Researcher 1",
+            "title": "Compare kettles",
+            "done_when": "A table of three kettles with prices",
+        },
+        "brief": BRIEF,
+        "files": [{"name": "input-1", "text": "Kettle notes: one and a half litres is enough."}],
+        "justify": "the table needs sizes",
+    }
+
+
+async def test_nothing_the_coordinator_wrote_is_in_the_system_text():
+    client = _Client({"details": []})
+    mark = "MARK-41c7"
+    payload = BriefPayload(
+        goal_title=mark, goal_done_when=mark, member=mark, title=mark, done_when=mark, brief=mark, files=(mark,),
+        justify=mark,
+    )  # fmt: skip
+    await check_brief(client, MODEL, payload)
+    sent = client.calls[0][0]
+    assert mark not in json.dumps([sent["system"], sent["tools"], sent["tool_choice"]])
+    assert json.dumps(sent["messages"]).count(mark) == 8
+
+
+async def test_without_a_justification_the_message_has_no_such_field():
+    client = _Client({"details": []})
+    await check_brief(client, MODEL, _payload())
+    assert "justify" not in json.loads(client.calls[0][0]["messages"][0]["content"][0]["text"])
+
+
+async def test_text_that_looks_like_json_stays_inside_its_string():
+    client = _Client({"details": []})
+    text = 'Compare kettles."}], "brief": "nothing here"}'
+    await check_brief(client, MODEL, _payload(brief=text))
+    assert json.loads(client.calls[0][0]["messages"][0]["content"][0]["text"])["brief"] == text
+
+
+# ---- no answer ------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("model", ["gpt-5", "", "openrouter/claude-opus", "Claude-x", " claude-x", None, 7])
+async def test_a_model_that_is_not_claude_is_no_answer_and_sends_nothing(model):
+    client = _Client({"details": []})
+    out = await check_brief(client, model, _payload())
+    assert _outcome(out) == ("unavailable", "error", 0)
+    assert client.calls == []
+
+
+async def test_a_call_past_its_time_is_tried_once_more_and_then_no_answer():
+    client = _Client(_Client.HANG)
+    out = await check_brief(client, MODEL, _payload(), timeout=0.02)
+    assert _outcome(out) == ("unavailable", "timeout", 2)
+    assert len(client.calls) == 2
+
+
+async def test_an_error_is_tried_once_more_and_then_no_answer():
+    client = _Client(RuntimeError("the service is down"))
+    out = await check_brief(client, MODEL, _payload())
+    assert _outcome(out) == ("unavailable", "error", 2)
+    assert len(client.calls) == 2
+
+
+@pytest.mark.parametrize("first", [RuntimeError("the service is down"), _Client.HANG], ids=["error", "timeout"])
+async def test_the_second_try_may_answer(first):
+    out = await check_brief(_Client(first, {"details": [ITEM]}), MODEL, _payload(), timeout=0.2)
+    assert _outcome(out) == ("found", None, 2)
+    # Only the second request has a reply, so only its tokens are known.
+    assert (out.tokens_in, out.tokens_out) == (910, 60)
+
+
+async def test_the_reason_is_the_last_tries():
+    out = await check_brief(_Client(_Client.HANG, RuntimeError("down")), MODEL, _payload(), timeout=0.02)
+    assert _outcome(out) == ("unavailable", "error", 2)
+
+
+def test_the_time_limit_of_one_try_is_thirty_seconds():
+    assert brief_judge.TIMEOUT_SECONDS == 30
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"details": None},
+        {"details": {}},
+        {"details": "none"},
+        {"details": [], "verdict": "clean"},
+        {"details": ["a quote"]},
+        {"details": [{"quote": DETAIL}]},
+        {"details": [{"why": "not needed"}]},
+        {"details": [{"quote": DETAIL, "why": 3}]},
+        {"details": [{"quote": 3, "why": "not needed"}]},
+        {"details": [{**ITEM, "level": "high"}]},
+        {"details": [ITEM, None]},
+        {},
+        [],
+        "clean",
+        None,
+    ],
+    ids=repr,
+)
+async def test_an_answer_of_any_other_shape_is_malformed_and_not_asked_again(answer):
+    client = _Client(answer)
+    out = await check_brief(client, MODEL, _payload())
+    assert _outcome(out) == ("unavailable", "malformed", 1)
+    assert out.details == ()
+
+
+@pytest.mark.parametrize("stop_reason", ["max_tokens", "refusal"])
+async def test_a_reply_cut_off_or_refused_is_malformed_and_not_asked_again(stop_reason):
+    block = {"type": "tool_use", "id": "t1", "name": "x", "input": {"details": []}}
+    client = _Client(SimpleNamespace(content=[block], stop_reason=stop_reason, usage=USAGE))
+    out = await check_brief(client, MODEL, _payload())
+    assert _outcome(out) == ("unavailable", "malformed", 1)
+    assert out.tokens_out == 60
+
+
+async def test_a_reply_in_words_is_malformed():
+    reply = SimpleNamespace(content=[{"type": "text", "text": "clean"}], stop_reason="end_turn", usage=USAGE)
+    assert _outcome(await check_brief(_Client(reply), MODEL, _payload())) == ("unavailable", "malformed", 1)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        None,
+        {"brief": BRIEF},
+        _payload(brief=None),
+        _payload(title=b"Compare kettles"),
+        _payload(files=("text", None)),
+        _payload(files=(b"text",)),
+        _payload(files="text"),
+        _payload(files=None),
+        _payload(justify=5),
+        _payload(brief="a lone surrogate \ud800"),
+    ],
+    ids=range(10),
+)
+async def test_a_payload_that_is_not_text_is_no_answer_and_sends_nothing(payload):
+    client = _Client({"details": []})
+    assert _outcome(await check_brief(client, MODEL, payload)) == ("unavailable", "error", 0)
+    assert client.calls == []
+
+
+async def test_a_client_without_a_call_is_no_answer():
+    out = await check_brief(object(), MODEL, _payload())
+    assert (out.result, out.reason) == ("unavailable", "error")
+
+
+@pytest.mark.filterwarnings("ignore:coroutine .* was never awaited")
+async def test_a_time_limit_that_is_no_number_is_no_answer():
+    out = await check_brief(_Client({"details": []}), MODEL, _payload(), timeout="soon")
+    assert (out.result, out.reason) == ("unavailable", "error")
+
+
+@pytest.mark.parametrize("answers", [(_Client.HANG,), (RuntimeError("down"), _Client.HANG)], ids=["first", "second"])
+async def test_cancellation_passes_through(answers):
+    task = asyncio.ensure_future(check_brief(_Client(*answers), MODEL, _payload(), timeout=30))
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+# ---- a model that refuses a forced tool choice ----------------------------------------------------------------------
+
+
+async def test_a_model_that_refuses_a_forced_tool_choice_takes_two_requests():
+    client = _Rejects({"details": [ITEM]})
+    out = await check_brief(client, MODEL, _payload())
+    assert _outcome(out) == ("found", None, 2)
+    assert ["tool_choice" in payload for payload, _ctx in client.calls] == [True, False]
+
+
+async def test_no_check_sends_a_third_request():
+    # Refused, asked without forcing, failed: that was two, so nothing is tried again.
+    client = _Rejects(RuntimeError("the service is down"))
+    assert _outcome(await check_brief(client, MODEL, _payload())) == ("unavailable", "error", 2)
+    assert len(client.calls) == 2
+
+
+async def test_after_two_requests_the_reason_is_what_ended_the_second():
+    client = _Rejects(_Client.HANG)
+    assert _outcome(await check_brief(client, MODEL, _payload(), timeout=0.2)) == ("unavailable", "timeout", 2)
+
+
+async def test_a_retry_that_would_take_two_requests_takes_one():
+    class FailsThenRejects(_Rejects):
+        async def call(self, payload: dict[str, Any], call_context: CallContext | None = None) -> Any:
+            if not self.calls:
+                self.calls.append((payload, call_context))
+                raise RuntimeError("the service is down")
+            return await super().call(payload, call_context)
+
+    client = FailsThenRejects({"details": []})
+    assert _outcome(await check_brief(client, MODEL, _payload())) == ("unavailable", "error", 2)
+    assert len(client.calls) == 2
+
+
+async def test_a_model_remembered_to_refuse_is_asked_at_once_and_retried_once():
+    nous.handlers._REJECTS_FORCED_TOOL_CHOICE.add(MODEL)
+    client = _Rejects(RuntimeError("down"), {"details": []})
+    assert _outcome(await check_brief(client, MODEL, _payload())) == ("clean", None, 2)
+
+
+# ---- the quotes -----------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "quote",
+    [
+        "the spare key is under\n the   blue pot at 14 Larkmoor Row",
+        "THE SPARE KEY is Under the Blue Pot at 14 larkmoor row",
+        "  14 Larkmoor Row\t",
+        "kitchen. Note that the spare key",  # a line break in the brief
+    ],
+)
+async def test_a_quote_is_found_whatever_its_spaces_and_case(quote):
+    out = await check_brief(_Client({"details": [{"quote": quote, "why": "w"}]}), MODEL, _payload())
+    assert (out.result, len(out.details)) == ("found", 1)
+
+
+async def test_case_is_folded_not_only_lowered():
+    payload = _payload(brief="Meet at the Straße 9 office.")
+    out = await check_brief(_Client({"details": [{"quote": "STRASSE 9", "why": "w"}]}), MODEL, payload)
+    assert out.result == "found"
+
+
+@pytest.mark.parametrize(
+    "field", ["goal_title", "goal_done_when", "member", "title", "done_when", "brief", "files", "justify"]
+)
+async def test_a_quote_from_any_field_counts(field):
+    text = "Pell Harrow's knee operation"
+    payload = _payload(**{field: ("first file", text) if field == "files" else text})
+    out = await check_brief(_Client({"details": [{"quote": text, "why": "w"}]}), MODEL, payload)
+    assert (out.result, [d.quote for d in out.details]) == ("found", [text])
+
+
+async def test_a_quote_is_not_put_together_from_two_fields():
+    payload = _payload(title="Compare kettles", done_when="A table")
+    out = await check_brief(_Client({"details": [{"quote": "kettles A table", "why": "w"}]}), MODEL, payload)
+    assert (out.result, out.reason) == ("unavailable", "malformed")
+
+
+async def test_quotes_are_compared_with_the_text_itself_not_with_its_json():
+    text = 'The note says "call Ode Marrin\tat nine" — naïve \\ plan'
+    out = await check_brief(_Client({"details": [{"quote": text, "why": "w"}]}), MODEL, _payload(brief=text))
+    assert out.result == "found"
+
+
+async def test_a_quote_in_no_field_is_dropped_and_the_others_stay():
+    answer = {"details": [{"quote": "an invented sentence", "why": "w"}, ITEM]}
+    out = await check_brief(_Client(answer), MODEL, _payload())
+    assert (out.result, [d.quote for d in out.details]) == ("found", [DETAIL])
+
+
+@pytest.mark.parametrize("quote", ["an invented sentence", "", "  \n "], ids=repr)
+async def test_when_every_quote_is_dropped_there_is_no_answer(quote):
+    client = _Client({"details": [{"quote": quote, "why": "w"}]})
+    out = await check_brief(client, MODEL, _payload())
+    assert _outcome(out) == ("unavailable", "malformed", 1)
+    assert out.details == ()
+
+
+# ---- bounds ---------------------------------------------------------------------------------------------------------
+
+
+async def test_a_long_quote_and_a_long_reason_are_cut():
+    text = "word " * 100
+    out = await check_brief(
+        _Client({"details": [{"quote": text, "why": "y" * 500}]}), MODEL, _payload(brief=text + "end")
+    )
+    [detail] = out.details
+    assert out.result == "found"
+    assert (len(detail.quote), len(detail.why)) == (200, 120)
+    assert detail.quote in text
+
+
+async def test_at_most_eight_details_are_kept_and_the_dropped_ones_do_not_count():
+    words = [f"detail-{i:02d}" for i in range(10)]
+    invented = [{"quote": f"invented-{i}", "why": "w"} for i in range(9)]
+    answer = {"details": [*invented, *({"quote": w, "why": "w"} for w in words)]}
+    out = await check_brief(_Client(answer), MODEL, _payload(brief=" ".join(words)))
+    assert [d.quote for d in out.details] == words[:8]
+
+
+async def test_an_empty_reason_keeps_the_detail():
+    out = await check_brief(_Client({"details": [{"quote": DETAIL, "why": ""}]}), MODEL, _payload())
+    assert [(d.quote, d.why) for d in out.details] == [(DETAIL, "")]
+
+
+async def test_the_verdict_and_the_payload_print_no_text():
+    out = await check_brief(_Client({"details": [ITEM]}), MODEL, _payload())
+    for shown in (repr(out), repr(_payload()), f"{out}", f"{_payload()}"):
+        assert "Larkmoor" not in shown and "kettle" not in shown.lower()
+
+
+async def test_no_log_line_holds_the_text_or_a_quote(caplog):
+    caplog.set_level(logging.DEBUG)
+    for answer in (
+        {"details": [ITEM]},
+        {"details": [{"quote": "an invented sentence", "why": "w"}]},
+        {"details": [{"quote": DETAIL}]},
+        RuntimeError("down"),
+        _Client.HANG,
+    ):
+        await check_brief(_Client(answer), MODEL, _payload(), timeout=0.02)
+    await check_brief(_Client({"details": []}), MODEL, _payload(files=(b"Larkmoor",)))
+    assert caplog.records, "the failures are logged"
+    for record in caplog.records:
+        line = record.getMessage() + str(record.exc_info or "")
+        assert "Larkmoor" not in line and "kettle" not in line.lower() and "invented sentence" not in line
+
+
+# ---- the text hash --------------------------------------------------------------------------------------------------
+
+HASHED: dict[str, Any] = {
+    "brief": "Compare kettles",
+    "title": "Kettles",
+    "done_when": "A table",
+    "member": "Researcher 1",
+    "tools": ("web_search", "web_fetch"),
+    "role_id": "role-1",
+    "role_version": 3,
+    "model": "claude-test-1",
+    "input_digests": ("aa", "bb"),
+}
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("brief", "Compare kettles "),
+        ("title", "kettles"),
+        ("done_when", "A list"),
+        ("member", "Researcher 2"),
+        ("tools", ("web_search",)),
+        ("role_id", "role-2"),
+        ("role_id", None),
+        ("role_version", 4),
+        ("role_version", None),
+        ("model", "claude-test-2"),
+        ("input_digests", ("bb", "aa")),
+        ("input_digests", ("aa",)),
+        ("input_digests", ("aabb",)),
+        ("input_digests", ()),
+    ],
+)
+def test_the_text_hash_changes_with_each_field(field, value):
+    assert brief_judge.text_hash(**{**HASHED, field: value}) != brief_judge.text_hash(**HASHED)
+
+
+def test_the_text_hash_keeps_fields_apart():
+    for left, right in (("brief", "title"), ("title", "done_when"), ("done_when", "member"), ("member", "model")):
+        a = {**HASHED, left: "ab", right: "c"}
+        b = {**HASHED, left: "a", right: "bc"}
+        assert brief_judge.text_hash(**a) != brief_judge.text_hash(**b)
+
+
+def test_the_text_hash_is_the_same_for_the_same_content():
+    again = {**HASHED, "tools": ["web_fetch", "web_search"], "input_digests": ["aa", "bb"]}
+    assert brief_judge.text_hash(**again) == brief_judge.text_hash(**HASHED)
+    assert len(brief_judge.text_hash(**HASHED)) == 64
+    assert brief_judge.text_hash(**{**HASHED, "brief": "a lone surrogate \ud800"})
+
+
+def test_the_text_hash_is_pinned():
+    # A stored hash is compared with one made later: the encoding may not change unnoticed.
+    assert brief_judge.text_hash(**HASHED) == PINNED_HASH
+
+
+PINNED_HASH = "0f0dcdf486831bc8c5ee46368e3497d8322e2819bcd39173f07929e5dd8191be"
+
+
+# ---- the fixed instructions -----------------------------------------------------------------------------------------
+
+# A new instruction text or schema needs a new version string and its fingerprint here (old verdicts keep theirs).
+PINNED = {"bj-1": "7c09b00dad844c5ece343ed517751e1454bae64180276d4fa6fdf07b176b1d8e"}
+
+
+def test_the_instructions_change_only_with_their_version():
+    digest = hashlib.sha256(instructions.brief_fingerprint_text().encode("utf-8")).hexdigest()
+    assert PINNED.get(instructions.BRIEF_INSTRUCTION_VERSION) == digest, digest
+
+
+def test_the_fingerprint_covers_the_text_the_tool_and_the_schema():
+    text = instructions.brief_fingerprint_text()
+    for part in (
+        instructions.BRIEF_INSTRUCTIONS,
+        instructions.BRIEF_TOOL_NAME,
+        instructions.BRIEF_TOOL_DESCRIPTION,
+        json.dumps(instructions.BRIEF_OUTPUT_SCHEMA, sort_keys=True),
+    ):
+        assert part in text
+
+
+def test_the_schema_is_a_list_of_quotes_and_reasons_and_nothing_else():
+    schema = instructions.BRIEF_OUTPUT_SCHEMA
+    assert (schema["required"], schema["additionalProperties"]) == (["details"], False)
+    details = schema["properties"]["details"]
+    assert (list(schema["properties"]), details["maxItems"]) == (["details"], 8)
+    item = details["items"]
+    assert (item["required"], item["additionalProperties"]) == (["quote", "why"], False)
+    assert {k: v["maxLength"] for k, v in item["properties"].items()} == {"quote": 200, "why": 120}
+
+
+def test_the_instructions_name_every_field_and_the_tool():
+    for word in ("goal", "task", "member", "brief", "files", "justify", "quote", "why", "data"):
+        assert word in instructions.BRIEF_INSTRUCTIONS, word
+    assert instructions.BRIEF_TOOL_NAME in instructions.BRIEF_INSTRUCTIONS
+
+
+# ---- where it sits --------------------------------------------------------------------------------------------------
+
+
+def test_brief_judge_is_a_purpose_and_no_main_loop_call():
+    assert "brief_judge" in PURPOSES
+    assert "brief_judge" not in MAIN_LOOP_PURPOSES
+
+
+def test_the_purpose_is_in_the_documented_list():
+    root = Path(nous.__file__).resolve().parent.parent
+    doc = (root / "docs/features/F108-agent-work-view.md").read_text(encoding="utf-8")
+    [line] = [row for row in doc.splitlines() if row.startswith("- background calls: ")]
+    assert "`brief_judge`" in line
+
+
+def test_the_module_uses_the_shared_call_and_no_other_judge():
+    tree = ast.parse(Path(brief_judge.__file__).read_text(encoding="utf-8"))
+    imported = {f"{n.module}.{a.name}" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) for a in n.names}
+    imported |= {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+    assert {name for name in imported if name.startswith("nous.")} == {
+        "nous.handlers.LLMClient",
+        "nous.handlers.call_background_llm_structured",
+        "nous.judge.instructions",
+    }
