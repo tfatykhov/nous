@@ -10,7 +10,8 @@ intention under it, its lineage):
 - ``dag:<uuid>``: a DAG of the lineage that completed;
 - ``file:<path>``: an existing regular file under the root's own ``intentions/<root id>/`` directory of the
   workspace, named by a path with no symbolic link and no step out of that directory. A file is one ref however it
-  is named: by its device and inode on POSIX (a hard link is the same file), by its resolved path elsewhere.
+  is named: by its device and inode on POSIX (a hard link is the same file), by its resolved path elsewhere. In
+  a team's session, not a copy that one of its tasks was given.
 
 An id may be given in full or by its first 8 characters when exactly one ref of that kind in scope starts with them.
 A ref that names a row of another agent, another root or another goal is refused like one that names nothing. The
