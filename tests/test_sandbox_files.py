@@ -147,6 +147,10 @@ async def test_a_failed_write_is_kept_with_its_first_time_until_one_works(folder
     line = _status(files=files)
     assert line["tone"] == "error" and line["text"] == sandbox_files.NOT_WRITTEN and line["since"]
     assert _status(files=files, mode="off")["text"] == f"{sandbox_files.NOT_WRITTEN} {sandbox_files.MAY_GO_ON}"
+    for part in ("box/box.json", "gate/gate.json", "relay/relay.json", "keeper/status.json"):
+        (folders.status / part).unlink()
+    assert _status(files=files)["text"] == sandbox_files.NOT_WRITTEN  # also while no status can be read
+    ready(folders)
     await files.sync()
     assert files.problem is None and _status(files=files)["tone"] == "ok"
 

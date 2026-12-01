@@ -543,7 +543,7 @@ ENTRIES: tuple[Entry, ...] = (
         "box_mode",
         sandbox.MODE_LABEL,
         "A separate container in which the team of one goal runs commands, with a folder of its own. It holds none of "
-        "Nous's files, data or keys.",
+        "Nous's files, data or keys, but for the input files a task is given.",
         "switch",
         "off",
         "Within a minute.",

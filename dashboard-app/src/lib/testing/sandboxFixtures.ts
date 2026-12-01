@@ -10,7 +10,7 @@ const row = (over: Pick<EntryRow, 'key' | 'label' | 'description' | 'kind' | 'va
 
 export const sandboxModeRow = (over: Partial<EntryRow> = {}): EntryRow => row({
   key: 'box_mode', label: 'Use the sandbox',
-  description: "A separate container in which the team of one goal runs commands, with a folder of its own. It holds none of Nous's files, data or keys.",
+  description: "A separate container in which the team of one goal runs commands, with a folder of its own. It holds none of Nous's files, data or keys, but for the input files a task is given.",
   kind: 'switch', values: ['off', 'on'], value: 'off', default: 'off', ...over,
 });
 export const sandboxGoalRow = (over: Partial<EntryRow> = {}): EntryRow => row({

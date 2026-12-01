@@ -382,10 +382,10 @@ def status(
 ) -> dict[str, Any]:
     """The sentence about the sandbox now: ``tone`` (``off``, ``ok``, ``warn`` or ``error``), ``text`` and since when,
     where that is known."""
-    if not parts.installed:
-        return _line("off", NOT_INSTALLED)
     if files is not None and files.problem is not None:
         return _line("error", NOT_WRITTEN if mode == "on" else f"{NOT_WRITTEN} {MAY_GO_ON}", int(files.problem))
+    if not parts.installed:
+        return _line("off", NOT_INSTALLED)
     running = _running(parts.box, now)
     if mode != "on":
         return _line("warn", f"Off. {running} still running.") if running else _line("off", "Off. No command can run.")
