@@ -82,5 +82,10 @@ export const roleText = (over: Partial<RoleText> = {}): RoleText => ({
 export const teamAnswer = (over: Partial<TeamAnswer> = {}): TeamAnswer => ({
   enabled: true, loaded: true, hardening: true, entries: [modeRow(), modelsRow(), setsRow(), rolesRow(), coordinatorRow(), checkRow(), checkModelRow()], models: MODELS,
   tools: TOOLS, roles: [role()], skipped_sets: {},
+  tool_use: [
+    { label: 'Tools of a connected service', use: 'a member' },
+    { label: 'Use a website in a browser', use: 'a member' },
+    { label: 'Send email', use: 'the coordinator' },
+  ],
   checks: { clean: 0, found: 0, unavailable: 0, requests: 0, not_started: 0 }, ...over,
 });

@@ -7,7 +7,7 @@ import { initRouter } from '../lib/router';
 import { parseBlocks, styleBlocks } from '../lib/testing/css';
 import { COMMANDS, LEAD, NOTES_IDENTITY, OPTIONS, PACING, goalDetail, newGoalToolsAnswer } from '../lib/testing/goalFixtures';
 import { TEAM_LIMITS } from '../lib/testing/teamsFixtures';
-import type { GoalOptions } from '../lib/goals';
+import { TEAM_TOOLS_NOTE, type GoalOptions } from '../lib/goals';
 
 // F114 goals PR 2: the form that makes a draft (`#/goals/new`), over a stubbed POST /goals. Every value is made up.
 
@@ -102,6 +102,25 @@ describe('Goals: a goal with a team', () => {
     ]);
     expect(form.querySelector('.numbers a')!.getAttribute('href')).toBe('#/limits/team');
     expect(within(form).queryByText(/not started until you choose/)).toBeNull();
+  });
+
+  it('says who uses each tool only while the team is ticked, in the list and in the question', async () => {
+    options = { ...withTeams(), tools: newGoalToolsAnswer() };
+    const form = await openForm();
+    const section = form.querySelector('[data-section="goal-tools"]') as HTMLElement;
+    expect(within(section).queryByText(/In a team/)).toBeNull();
+    await fireEvent.click(box(form));
+    expect(within(section).getByText(TEAM_TOOLS_NOTE)).toBeTruthy();
+    expect(within(section).getAllByText('In a team: a member').length).toBe(2);
+    expect(within(section).getAllByText('In a team: the coordinator').length).toBe(2);
+    await fireEvent.click(section.querySelector('[id="tool-c.mcp__notes__search"]') as HTMLElement);
+    await fillTexts(form);
+    await fireEvent.click(within(form).getByRole('button', { name: 'Start' }));
+    const ask = within(form).getByRole('group', { name: 'Confirm: the tools of the new goal' });
+    expect(within(ask).getByRole('listitem').textContent).toMatch(/In a team: a member\.$/);
+    await fireEvent.click(box(form));
+    expect(within(section).queryByText(/In a team/)).toBeNull();
+    expect(within(ask).getByRole('listitem').textContent).not.toMatch(/In a team/);
   });
 
   it('says that members that can go online wait for the check to be chosen', async () => {

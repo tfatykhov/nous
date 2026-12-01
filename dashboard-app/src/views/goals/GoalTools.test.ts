@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup, within } from '@testing-library/svelte';
 import GoalTools from './GoalTools.svelte';
 import { LEAD, NEVER, NOTES_IDENTITY, goalToolsAnswer, toolGrant, toolOption } from '../../lib/testing/goalFixtures';
-import type { GoalTools as Answer } from '../../lib/goals';
+import { TEAM_TOOLS_NOTE, type GoalTools as Answer } from '../../lib/goals';
 
 // F115 per-goal tools: the Goals screen's section over GET, PUT and DELETE /goals/{ref}/tools. The fixtures have the
 // shapes nous/api/goal_routes.py answers with and the server's own sentences; every id is made up.
@@ -38,6 +38,27 @@ beforeEach(() => {
   install();
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+describe('who in a team uses them', () => {
+  const texts = (el: HTMLElement) => [...el.querySelectorAll('.line')].map((p) => p.textContent);
+
+  it('says it of each tool of a goal with a team, and that a member with a connected service has no web', async () => {
+    current = goalToolsAnswer({ available: [toolOption('browser_task'), toolOption('mcp__notes__search', { team_use: 'not in a team' })] });
+    render(GoalTools, { goal: GOAL, team: true });
+    expect(await screen.findByText(TEAM_TOOLS_NOTE)).toBeTruthy();
+    expect(TEAM_TOOLS_NOTE).toMatch(/the web is another member's\.$/);
+    expect(texts(rowOf('send_email'))).toEqual(['In a team: the coordinator']);
+    expect(texts(rowOf('browser_task'))).toEqual(['In a team: a member']);
+    expect(texts(rowOf('search'))).toEqual(['Not used in a team']);
+  });
+
+  it('says nothing of it for a goal without one', async () => {
+    render(GoalTools, { goal: GOAL });
+    await screen.findByText('send_email', { selector: '.name' });
+    expect(screen.queryByText(/In a team/)).toBeNull();
+    expect(screen.queryByText(TEAM_TOOLS_NOTE)).toBeNull();
+  });
+});
 
 describe('the tools a goal may use without asking', () => {
   it("shows where they apply, what each allowed one does and when it was allowed, and the server's never sentence", async () => {

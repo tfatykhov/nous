@@ -7,7 +7,7 @@
     commandsMostHours, commandsProblem, commandsSentence, createRefusalText, newGoalTools, presetLine, typedNumber,
     HOW_OFTEN_TEXT, ONCE_A_DAY_SESSIONS_NOTE, dailyHint, formRange, zoneWords, type CreateBody, type CreateForm, type GoalOptions,
     STARTING_POINTS, TEAM_CHECKS_LABEL, TEAM_HINT, TEAM_LABEL, TEAM_NO_COMMANDS, TEAM_NUMBERS_NOTE, TEAM_NUMBERS_TITLE,
-    TEAM_REFUSES_NOTE, TEAM_START_LABEL, TEAM_START_TITLE, doneAfter, goalAction, noTeamText, refusalText, teamDraftText, teamUnknownText, teamNumbers, teamStartText,
+    TEAM_REFUSES_NOTE, TEAM_START_LABEL, TEAM_START_TITLE, teamUseText, doneAfter, goalAction, noTeamText, refusalText, teamDraftText, teamUnknownText, teamNumbers, teamStartText,
     type NumberLimit,
   } from '../../lib/goals';
   import { routeHref } from '../../lib/router';
@@ -282,7 +282,7 @@
     {/if}
 
     {#if pick}
-      <GoalTools {pick} bind:chosen disabled={sending} />
+      <GoalTools {pick} bind:chosen disabled={sending} team={withTeam} />
     {/if}
 
     {#if cmd && withTeam}<p class="hint">{TEAM_NO_COMMANDS}</p>{/if}
@@ -327,7 +327,7 @@
     {#if confirmingTools && pick}
       <div class="confirm" role="group" aria-label="Confirm: the tools of the new goal">
         <p id="goal-new-tools-q" tabindex="-1">{pick.confirm}</p>
-        <ul class="chosen">{#each chosenRows as row (row.tool)}<li><span class="name">{row.label}</span> {row.says}</li>{/each}</ul>
+        <ul class="chosen">{#each chosenRows as row (row.tool)}<li><span class="name">{row.label}</span> {row.says}{#if withTeam}{' '}{teamUseText(row.team_use)}.{/if}</li>{/each}</ul>
         <div class="actions">
           <Button size="sm" class="max-md:min-h-11 max-md:px-4" disabled={sending || commandsWrong !== null} onclick={() => void send()}>{withTeam ? 'Yes, start' : 'Yes, create'}</Button>
           <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={sending}

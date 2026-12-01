@@ -383,6 +383,8 @@ export interface GoalToolWords {
   /** An MCP client tool's identity (its server row, URL digest and remote tool name) as one opaque token; sent back
    * when it is allowed, so a server changed since the page was read is refused. */
   identity: string | null;
+  /** Who in a team uses it: "a member", "the coordinator" or "not in a team". */
+  team_use: string;
 }
 export interface GoalToolGrant extends GoalToolWords {
   granted_at: string | null;
@@ -426,6 +428,10 @@ export const TOOLS_TITLE = 'Tools this goal may use';
 /** On the create form, beside a tool that can be allowed. */
 export const TOOL_CHOOSE_LABEL = 'Allow without asking';
 export const TOOLS_NONE_TEXT = 'None yet.';
+/** Who uses a tool while the goal is worked on with a team. */
+export const teamUseText = (use: string) => (use === 'not in a team' ? 'Not used in a team' : `In a team: ${use}`);
+export const TEAM_TOOLS_NOTE =
+  "In a team, a member with a tool of a connected service has the tools of that one service and its own folder. It does not have the web: the web is another member's.";
 export const TOOLS_ADD_TITLE = 'Tools you can allow';
 export const TOOLS_NOT_USED_TEXT = 'Not used now.';
 export const TOOL_ALLOWED_TEXT = 'Allowed.';

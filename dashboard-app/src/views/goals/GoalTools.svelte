@@ -4,7 +4,7 @@
   import Fold from './Fold.svelte';
   import {
     TOOLS_ADD_TITLE, TOOLS_NONE_TEXT, TOOLS_NOT_USED_TEXT, TOOLS_TITLE, TOOL_ALLOWED_TEXT, TOOL_ALREADY_ALLOWED_TEXT,
-    TOOL_CHOOSE_LABEL,
+    TOOL_CHOOSE_LABEL, TEAM_TOOLS_NOTE, teamUseText,
     TOOL_ALREADY_REMOVED_TEXT, TOOL_RELOAD_TEXT, TOOL_REMOVED_TEXT,
     allowTool, goalTools, removeTool, toolAllowedOnText, toolGroups, toolRefusalText, toolsLimitText, toolsReadFailedText,
     FOLD_DEFAULTS, toolsSummary,
@@ -20,18 +20,21 @@
   // form asks once for the lot before it creates the goal.
   // On a goal page that folds (`fold`), the section is a folding one, closed at first, its summary saying how many
   // tools are allowed; with the grants off it is still not shown at all.
+  // For a goal with a team (`team`) each tool says who in the team uses it.
   let {
     goal = null,
     pick = null,
     chosen = $bindable([]),
     disabled = false,
     fold = false,
+    team = false,
   }: {
     goal?: { ref: string; state: string; updated_at: string | null } | null;
     pick?: NewGoalTools | null;
     chosen?: string[];
     disabled?: boolean;
     fold?: boolean;
+    team?: boolean;
   } = $props();
 
   type Note = { text: string; ok: boolean };
@@ -135,6 +138,10 @@
 <!-- Escape closes an open confirmation, as No does. -->
 <svelte:window onkeydown={(e) => { if (e.key === 'Escape' && confirming && busy === null) void no(confirming); }} />
 
+{#snippet teamUse(use: string)}
+  {#if team}<p class="line">{teamUseText(use)}</p>{/if}
+{/snippet}
+
 {#snippet said(tool: string)}
   {@const note = notes[tool]}
   {#if note}
@@ -146,6 +153,7 @@
   <div class="card picking" data-section="goal-tools">
     <h3>{TOOLS_TITLE}</h3>
     <p class="hint">{pick.applies_in}</p>
+    {#if team}<p class="hint">{TEAM_TOOLS_NOTE}</p>{/if}
     {#each pickGroups as group (group.key)}
       <section class="group" aria-label={group.words}>
         <p class="group-words">{group.words}</p>
@@ -163,6 +171,7 @@
               {/if}
               <div class="about">
                 <p class="says">{option.says}</p>
+                {@render teamUse(option.team_use)}
                 {#if option.blocked}<p class="line blocked">{option.blocked.sentence}</p>{/if}
               </div>
             </li>
@@ -196,6 +205,7 @@
 <!-- A goal's tools under the section's heading: in a card of its own, or in a folding section. -->
 {#snippet goalPage(answer: GoalTools)}
     <p class="hint">{answer.applies_in}</p>
+    {#if team}<p class="hint">{TEAM_TOOLS_NOTE}</p>{/if}
     {#if grants.length === 0}
       <p class="hint">{TOOLS_NONE_TEXT}</p>
     {:else}
@@ -212,6 +222,7 @@
             {/if}
             <div class="about">
               <p class="says">{grant.says} <span class="when">{toolAllowedOnText(grant.granted_at)}</span></p>
+              {@render teamUse(grant.team_use)}
               {#if !grant.usable}<p class="line not-used">{TOOLS_NOT_USED_TEXT} {grant.not_usable_why ?? ''}</p>{/if}
               {@render said(grant.tool)}
             </div>
@@ -238,6 +249,7 @@
                 {/if}
                 <div class="about">
                   <p class="says">{option.says}</p>
+                  {@render teamUse(option.team_use)}
                   {#if option.blocked}<p class="line blocked">{option.blocked.sentence}</p>{/if}
                   {#if confirming === option.tool}
                     <div class="confirm" role="group" aria-label="Confirm: allow {option.label}">

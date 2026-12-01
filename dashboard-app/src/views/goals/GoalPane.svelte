@@ -649,7 +649,7 @@
       {@render limitsPart()}
     </div>
 
-    <GoalTools {goal} />
+    <GoalTools {goal} team={goal.team === true} />
 
     <div class="card">
       <h3>Spend</h3>
@@ -697,7 +697,7 @@
     </Fold>
     <Fold id="charter" refOf={goal.ref} title="Charter" defaultOpen={FOLD_DEFAULTS.charter}>{@render charterPart()}</Fold>
     <Fold id="limits" refOf={goal.ref} title="Limits" defaultOpen={FOLD_DEFAULTS.limits}>{@render limitsPart()}</Fold>
-    <GoalTools {goal} fold />
+    <GoalTools {goal} fold team={goal.team === true} />
   {/if}
 </section>
 
