@@ -666,6 +666,7 @@ class Goal(Base):
             name="chk_goals_team",
         ),
         CheckConstraint("NOT (team AND mode = 'commands')", name="chk_goals_team_mode"),
+        CheckConstraint("NOT sandbox OR (team AND NOT mix_private_web)", name="chk_goals_sandbox"),
         {"schema": "brain"},
     )
     __mapper_args__ = {"eager_defaults": True}  # short_id comes back in the INSERT's RETURNING
@@ -703,6 +704,12 @@ class Goal(Base):
     session_budget: Mapped[int | None] = mapped_column(BigInteger)
     task_token_cap: Mapped[int | None] = mapped_column(Integer)
     mix_private_web: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    # What it has of the sandbox (migration 128): whether its team may use it, the home network, its repositories.
+    sandbox: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    sandbox_home: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
+    sandbox_repositories: Mapped[list] = mapped_column(
+        JSONB, nullable=False, default=list, server_default="'[]'::jsonb"
+    )
     state: Mapped[str] = mapped_column(Text, nullable=False, default="draft", server_default="draft")
     pause_reason: Mapped[str | None] = mapped_column(Text)
     plan: Mapped[list] = mapped_column(JSONB, nullable=False, default=list, server_default="'[]'::jsonb")

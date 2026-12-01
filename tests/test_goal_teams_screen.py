@@ -98,7 +98,7 @@ async def test_a_goals_row_detail_and_options_have_the_fields_the_goals_screen_r
     assert detail["team_limits"] == (await get(w, f"/goals/{w.goal.id}/team"))["limits"]
     plain = await active(w, title="No team")
     without = await get(w, f"/goals/{plain.id}")
-    assert set(detail) - set(without) == only_teams | {"team_limits"}
+    assert set(detail) - set(without) == only_teams | {"team_limits", "sandbox"}
     options = await get(w, "/goals/options")
     assert set(options["team"]) == fields(goals, "TeamOptions")
     assert options["team"]["limits"] == detail["team_limits"] and options["team"]["off"] is None

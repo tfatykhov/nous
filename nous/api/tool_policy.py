@@ -566,7 +566,7 @@ TEAM_SHELL_TOOLS: frozenset[str] = frozenset({"bash", "run_python"})
 TEAM_LATER_TOOLS: frozenset[str] = frozenset({"schedule_task", "heartbeat_check_create", "heartbeat_check_manage"})
 TEAM_SHELL_TEXT = (
     "a goal with a team runs no commands on the server itself: its members run them in the sandbox, if the owner "
-    "picked the goal for it"
+    "allowed the goal that"
 )
 TEAM_LATER_TEXT = "a goal with a team cannot plan later runs yet"
 TEAM_MEMBER_TEXT = "{tool} is a member's tool in a goal with a team: give this to a member"

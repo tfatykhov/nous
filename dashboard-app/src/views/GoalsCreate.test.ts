@@ -6,6 +6,7 @@ import Goals from './Goals.svelte';
 import { initRouter } from '../lib/router';
 import { parseBlocks, styleBlocks } from '../lib/testing/css';
 import { COMMANDS, LEAD, NOTES_IDENTITY, OPTIONS, PACING, goalDetail, newGoalToolsAnswer } from '../lib/testing/goalFixtures';
+import { SANDBOX_WORDS } from '../lib/testing/sandboxFixtures';
 import { TEAM_LIMITS } from '../lib/testing/teamsFixtures';
 import { TEAM_TOOLS_NOTE, type GoalOptions } from '../lib/goals';
 
@@ -71,7 +72,7 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe('Goals: a goal with a team', () => {
-  const TEAM = { off: null, limits: TEAM_LIMITS, checks_per_day: 200, check: 'check' };
+  const TEAM = { off: null, limits: TEAM_LIMITS, checks_per_day: 200, check: 'check', sandbox: SANDBOX_WORDS };
   const withTeams = (over = {}) => OPTIONS({ has_default_channel: true, team: { ...TEAM, ...over } });
   const box = (form: HTMLElement) => within(form).getByRole('checkbox', { name: 'With a team' }) as HTMLInputElement;
 
@@ -159,6 +160,61 @@ describe('Goals: a goal with a team', () => {
     await waitFor(() => expect(location.hash).toBe('#/teams/G-0002'));
     expect(posts().map((p) => p.url)).toEqual(['/goals', '/goals/G-0002/approve']);
     expect(posts()[0].body).toMatchObject({ team: true, title: 'Sort the photos' });
+  });
+
+  describe('and the sandbox', () => {
+    const allow = (form: HTMLElement) => within(form).queryByRole('checkbox', { name: 'Its team may use the sandbox' }) as HTMLInputElement;
+    const ticked = async (over = {}) => {
+      options = withTeams(over);
+      approve = [200, goalDetail({ id: 'n', ref: 'G-0002', state: 'active' })];
+      go('#/goals/new?team=1');
+      const form = await openForm();
+      await fillTexts(form);
+      return form;
+    };
+    const start = async (form: HTMLElement) => {
+      await fireEvent.click(within(form).getByRole('button', { name: 'Start' }));
+      await waitFor(() => expect(posts().length).toBe(2));
+      return posts()[0].body as Record<string, unknown>;
+    };
+
+    it('is not allowed unless it is ticked, and says beside it what it means', async () => {
+      const form = await ticked();
+      expect(allow(form).checked).toBe(false);
+      expect(within(form).getByText(SANDBOX_WORDS.says)).toBeTruthy();
+      expect(within(form).queryByLabelText('Repositories (optional)')).toBeNull();
+      expect('sandbox' in (await start(form))).toBe(false);
+    });
+
+    it('is sent with its home network and its repositories', async () => {
+      const form = await ticked();
+      await fireEvent.click(allow(form));
+      const home = within(form).getByRole('checkbox', { name: 'Its commands reach the home network' }) as HTMLInputElement;
+      expect(home.checked).toBe(true);
+      await fireEvent.click(home);
+      await type(form, 'Repositories (optional)', 'https://code.example/Owner/Name.git\n\nc/d');
+      expect((await start(form)).sandbox).toEqual({ on: true, home_open: false, repositories: ['Owner/Name', 'c/d'] });
+    });
+
+    it('is offered only with a team, and only where the server has it', async () => {
+      const form = await ticked();
+      await fireEvent.click(allow(form));
+      await fireEvent.click(box(form));
+      expect(allow(form)).toBeNull();
+      await fireEvent.click(within(form).getByRole('button', { name: 'Create draft' }));
+      await waitFor(() => expect(posts().length).toBe(1));
+      expect('sandbox' in (posts()[0].body as object)).toBe(false);
+      cleanup();
+      expect(allow(await ticked({ sandbox: { ...SANDBOX_WORDS, installed: false } }))).toBeNull();
+    });
+
+    it('says that its switch is off once it is ticked', async () => {
+      const form = await ticked({ sandbox: { ...SANDBOX_WORDS, on: false } });
+      expect(within(form).queryByText(/The sandbox is off\./)).toBeNull();
+      await fireEvent.click(allow(form));
+      expect(within(form).getByText(/The sandbox is off\./)).toBeTruthy();
+      expect(within(form).getByRole('link', { name: 'Limits and tools, Sandbox' }).getAttribute('href')).toBe('#/limits/sandbox');
+    });
   });
 
   it('a refused approval leaves the draft, says so, and Start is not pressed again', async () => {

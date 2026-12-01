@@ -48,11 +48,28 @@ export interface TeamLimits {
 
 /** GET /goals/options `team`, sent while the owner's switch for teams is on. `off`: why none may start now; `limits`:
  * what a new one starts with; `checks_per_day` and `check`: the owner's settings of the check. */
+/** The sandbox as a goal's screens show it: whether this server has it, whether your switch is on, and the words of
+ * allowing it. */
+export interface SandboxWords {
+  installed: boolean;
+  on: boolean;
+  label: string;
+  says: string;
+}
+/** What a goal with a team has of the sandbox. */
+export interface GoalSandbox extends SandboxWords {
+  allowed: boolean;
+  home_open: boolean;
+  repositories: string[];
+  can_edit: boolean;
+}
+
 export interface TeamOptions {
   off: string | null;
   limits: TeamLimits;
   checks_per_day: number;
   check: string;
+  sandbox: SandboxWords;
 }
 
 export interface GoalSessionRow {
@@ -94,6 +111,8 @@ export interface GoalDetail extends GoalRow {
   daily_at?: string | null;
   /** A goal with a team: the numbers it was made with. */
   team_limits?: TeamLimits;
+  /** A goal with a team: what it has of the sandbox. */
+  sandbox?: GoalSandbox;
   mode_until: string | null;
   /** A goal that may run any command: the hours the owner chose (null for a contained goal). */
   mode_hours: number | null;
@@ -251,6 +270,8 @@ export interface CreateBody {
   daily_at?: string;
   /** F124: the goal is worked on with a team. */
   team?: true;
+  /** F125: what its team has of the sandbox. */
+  sandbox?: { on: boolean; home_open: boolean; repositories: string[] };
 }
 
 export interface NewGoalTool { tool: string; confirm: true; identity?: string }
@@ -580,6 +601,10 @@ export const ACTION_TEXT: Record<Action, { label: string; spends: boolean; ends:
 
 /** Whether an action asks for a sentence and a Yes before it is sent. */
 export const asksFirst = (action: Action) => ACTION_TEXT[action].spends || ACTION_TEXT[action].ends;
+
+/** What the page says once an action worked: a pause also ends what the goal's team runs in the sandbox. */
+export const doneText = (action: Action, goal: Pick<GoalDetail, 'sandbox'>) =>
+  ACTION_TEXT[action].done + (action === 'pause' && goal.sandbox?.allowed ? ' A command in the sandbox ends.' : '');
 
 /** The Resume button's words: for a goal waiting for the owner, resuming means its done claim is turned down. */
 export const resumeLabel = (goal: Pick<GoalRow, 'pause_reason'>) =>
@@ -1409,11 +1434,12 @@ export function askRefusal(kind: 'proposal' | 'question', err: unknown): AskOutc
 // The page's sections fold. The viewer's choice is kept in this browser (one choice for every goal); the page works
 // without the storage (a private window, blocked site data), with the defaults.
 export const FOLD_KEY = 'nous.goals.folds';
-export const FOLD_IDS = ['journal', 'plan', 'spend', 'sessions', 'charter', 'limits', 'tools'] as const;
+export const FOLD_IDS = ['journal', 'plan', 'spend', 'sessions', 'charter', 'limits', 'tools', 'sandbox'] as const;
 export type FoldId = typeof FOLD_IDS[number];
 /** Open at first: the journal, the plan and the spend; the rest closed. */
 export const FOLD_DEFAULTS: Record<FoldId, boolean> = {
   journal: true, plan: true, spend: true, sessions: false, charter: false, limits: false, tools: false,
+  sandbox: false,
 };
 
 /** The sections the viewer chose to open or close: only known sections with a true or false; nothing on any problem. */

@@ -65,7 +65,7 @@ logger = logging.getLogger(__name__)
 
 # The tools a member's task may be given: reading, the web and its own folder. Nothing that writes memory, cancels,
 # sends, schedules, starts work or runs code on the server. browser_task only for a goal it is allowed to, the tools of
-# the sandbox only for the goal the owner picked for it. Besides these, the tools of one connected service that the
+# the sandbox only for a goal the owner allowed it. Besides these, the tools of one connected service that the
 # owner allowed to the goal, with CONNECTED_WITH and nothing else.
 TEAM_TOOLS: frozenset[str] = frozenset(
     {
@@ -100,7 +100,7 @@ _MEMBER = re.compile(r"[A-Za-z0-9][A-Za-z0-9 -]{0,29}")
 _RESERVED = ("Coordinator", "Check", "Nous", "First task", "You", "owner", "system")
 
 BOX_HINT = (
-    "If the owner picked this goal for the sandbox, a member with set:box runs shell commands there (box_run) and "
+    "If the owner allowed this goal the sandbox, a member with set:box runs shell commands there (box_run) and "
     "keeps files from there (box_keep)."
 )
 START_FAILED = "Error: the start failed and nothing was started. The owner can be asked again."

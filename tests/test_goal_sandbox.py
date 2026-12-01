@@ -1,0 +1,211 @@
+"""F125: a goal's own settings of the sandbox: migration 128, the routes, and what each answers. The rules of a change
+and the store are in test_sandbox_settings.py."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from goal_routes_support import CHAN, FORBIDDEN, OWNER, PROXY, make_env, send, set_values
+from sqlalchemy import CheckConstraint, text
+from sqlalchemy.exc import IntegrityError
+from test_goals_schema import _agent, _insert_goal
+
+from nous import team_task
+from nous.autonomy import sandbox
+from nous.goals import team as goal_team
+from nous.storage.migrator import _split_sql_statements
+from nous.storage.models import Goal
+
+pytestmark = pytest.mark.postgres_only
+MIGRATION = Path(__file__).resolve().parents[1] / "sql" / "migrations" / "128_goal_sandbox.sql"
+TEAM = {
+    "team": True,
+    "team_size": 3,
+    "tasks_per_session": 8,
+    "planning_rounds": 12,
+    "session_budget": 1_000_000,
+    "task_token_cap": 150_000,
+}
+
+
+# ---- migration 128 ------------------------------------------------------------------------------------------------
+
+
+async def test_it_applies_twice_and_every_goal_has_it_off(db):
+    async with db.session() as s:
+        for statement in _split_sql_statements(MIGRATION.read_text(encoding="utf-8")):
+            await s.execute(text(statement))
+        await s.commit()
+    agent = _agent()
+    await _insert_goal(db, agent)
+    async with db.session() as s:
+        row = await s.execute(
+            text("SELECT sandbox, sandbox_home, sandbox_repositories FROM brain.goals WHERE agent_id = :a"),
+            {"a": agent},
+        )
+        assert tuple(row.one()) == (False, True, [])
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"sandbox": True},
+        {**TEAM, "sandbox": True, "mix_private_web": True},
+        {"sandbox_repositories": {"a": 1}},
+        {"sandbox_repositories": [f"a/b{n}" for n in range(201)]},
+    ],
+)
+async def test_what_the_database_refuses(db, values):
+    agent = _agent()
+    await _insert_goal(db, agent)
+    with pytest.raises(IntegrityError, match="chk_goals_sandbox"):
+        async with db.session() as s:
+            await s.execute(Goal.__table__.update().where(Goal.agent_id == agent).values(**values))
+
+
+def test_the_model_names_the_check():
+    names = {c.name for c in Goal.__table__.constraints if isinstance(c, CheckConstraint)}
+    assert "chk_goals_sandbox" in names
+
+
+# ---- the routes ---------------------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def env(db, monkeypatch):
+    """The goal routes with teams on."""
+    monkeypatch.setattr(goal_team, "off", lambda settings: None)
+    made = make_env(db)
+    made.settings._coordinator_mode = "on"
+    made.settings._box_mode = "on"
+    monkeypatch.setattr(team_task, "_box_start", object())
+    return made
+
+
+NEW = {"title": "T", "objective": "o", "done_when": "d", "origin_channel": CHAN}
+BODY = {"on": True, "home_open": False, "repositories": ["a/b"]}
+
+
+async def _made(env, **over):
+    answer = await env.call("POST", "/goals", json={**NEW, "team": True, **over})
+    assert answer.status_code == 201, answer.text
+    return answer.json()
+
+
+async def _change(env, ref, **body):
+    return await env.call("PUT", f"/goals/{ref}/sandbox", json=body)
+
+
+async def test_a_goal_with_a_team_says_what_it_has_and_one_without_says_nothing(env):
+    made = await _made(env)
+    assert made["sandbox"] == {
+        "installed": True,
+        "on": True,
+        "label": sandbox.GOAL_LABEL,
+        "says": sandbox.ON_SENTENCE,
+        "allowed": False,
+        "home_open": True,
+        "repositories": [],
+        "can_edit": True,
+    }
+    plain = await env.call("POST", "/goals", json=NEW)
+    assert "sandbox" not in plain.json()
+
+
+async def test_a_new_goal_with_it(env):
+    made = await _made(env, sandbox=BODY)
+    assert {key: made["sandbox"][key] for key in ("allowed", "home_open", "repositories")} == {
+        "allowed": True,
+        "home_open": False,
+        "repositories": ["a/b"],
+    }
+    only = await _made(env, sandbox={"on": True})
+    assert only["sandbox"]["home_open"] is True and only["sandbox"]["repositories"] == []
+    none = await _made(env, sandbox={"on": False})
+    assert none["sandbox"]["allowed"] is False
+    assert not [row for row in none["journal"] if row["text"].startswith("Sandbox")]
+    refused = await env.call("POST", "/goals", json={**NEW, "sandbox": BODY})
+    assert refused.status_code == 409 and refused.json()["error"] == sandbox.NO_TEAM
+    for bad in ({"on": "yes"}, {}, {"on": True, "confirm": True}, {"on": True, "repositories": "a/b"}):
+        answer = await env.call("POST", "/goals", json={**NEW, "team": True, "sandbox": bad})
+        assert answer.status_code == 400, bad
+
+
+async def test_a_change_is_asked_about_then_made_and_answered_with_the_goal(env):
+    ref = (await _made(env))["ref"]
+    asked = await _change(env, ref, **BODY)
+    assert asked.status_code == 409 and asked.json()["needs_confirm"] is True
+    assert asked.json()["error"].startswith(sandbox.ON_SENTENCE) and "a/b" in asked.json()["error"]
+    assert (await env.call("GET", f"/goals/{ref}")).json()["sandbox"]["allowed"] is False
+    done = await _change(env, ref, **BODY, confirm=True)
+    assert done.status_code == 200 and done.json()["sandbox"]["allowed"] is True and done.json()["ref"] == ref
+    off = await _change(env, ref, **{**BODY, "on": False})
+    assert off.status_code == 200 and off.json()["sandbox"]["repositories"] == ["a/b"]
+
+
+async def test_a_body_is_whole_or_refused(env):
+    ref = (await _made(env))["ref"]
+    for missing in BODY:
+        assert (await _change(env, ref, **{k: v for k, v in BODY.items() if k != missing})).status_code == 400, missing
+    for over in (
+        {"on": "true"},
+        {"home_open": 1},
+        {"repositories": "a/b"},
+        {"repositories": [1]},
+        {"repositories": ["a" * 201]},
+        {"confirm": "yes"},
+        {"more": 1},
+    ):
+        assert (await _change(env, ref, **{**BODY, **over})).status_code == 400, over
+    wrong = await _change(env, ref, **{**BODY, "repositories": ["name"]}, confirm=True)
+    assert wrong.status_code == 409 and "owner/name" in wrong.json()["error"]
+
+
+async def test_only_the_owner_changes_it(env):
+    ref = (await _made(env))["ref"]
+    path = f"/goals/{ref}/sandbox"
+    for headers in ({}, {"X-Nous-Owner-Secret": "other"}):
+        answer = await send(env.app, "PUT", path, headers=headers, json={**BODY, "confirm": True})
+        assert answer.status_code == 403 and answer.json() == FORBIDDEN
+    for headers in (OWNER, PROXY):
+        answer = await send(env.app, "PUT", path, headers=headers, json={**BODY, "confirm": True})
+        assert answer.status_code == 200
+
+
+async def test_which_goal(env, db):
+    assert (await _change(env, "G-99999999", **BODY)).status_code == 404
+    other = make_env(db)
+    made = await _made(env)
+    assert (await _change(other, made["id"], **BODY)).status_code == 404
+    goal = await env.store.get(made["id"])
+    await set_values(env.store, goal, state="cancelled")
+    answer = await _change(env, made["ref"], **BODY, confirm=True)
+    assert answer.status_code == 409 and "is finished" in answer.json()["error"]
+    assert (await env.call("GET", f"/goals/{made['ref']}")).json()["sandbox"]["can_edit"] is False
+    assert (await _change(make_env(db, enabled=False), "G-0001", **BODY)).status_code == 503
+
+
+async def test_the_form_is_told_whether_the_server_has_it_and_whether_it_is_on(env, monkeypatch):
+    async def told():
+        return (await env.call("GET", "/goals/options")).json()["team"]["sandbox"]
+
+    words = {"label": sandbox.GOAL_LABEL, "says": sandbox.ON_SENTENCE}
+    assert await told() == {"installed": True, "on": True, **words}
+    env.settings._box_mode = "off"
+    monkeypatch.setattr(team_task, "_box_start", None)
+    assert await told() == {"installed": False, "on": False, **words}
+
+
+async def test_each_shape_has_exactly_the_fields_the_screen_reads(env):
+    source = (Path(__file__).resolve().parents[1] / "dashboard-app/src/lib/goals.ts").read_text(encoding="utf-8")
+
+    def fields(name: str) -> set[str]:
+        head = source.index(f"export interface {name} ")
+        body = source[source.index("{", head) + 1 : source.index("\n}", head)]
+        return {line.split(":")[0].strip().rstrip("?") for line in body.splitlines() if ":" in line and "*" not in line}
+
+    made = await _made(env)
+    told = (await env.call("GET", "/goals/options")).json()["team"]["sandbox"]
+    assert set(told) == fields("SandboxWords")
+    assert set(made["sandbox"]) == fields("SandboxWords") | fields("GoalSandbox")

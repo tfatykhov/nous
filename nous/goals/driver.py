@@ -660,7 +660,7 @@ class GoalDriver:
                 failure = f"Session {n} was refused by the censor gate; the log has the reason."
             else:
                 # F125: a snapshot is asked for before the session's work can start.
-                await asyncio.to_thread(sandbox_files.session_started, self._settings, goal.short_id, n)
+                await asyncio.to_thread(sandbox_files.session_started, self._settings, goal, n)
                 root_id = await self._publish(goal, n, session_id, subtask_id, task)
                 failure = None
         except SubtaskQueueFull:

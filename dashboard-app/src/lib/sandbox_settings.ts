@@ -1,19 +1,25 @@
-// F125: the Sandbox tab of Limits and tools: the switch, the goal, the home network and the repositories of the separate
-// box. Types, requests and words; the answers are those of nous/api/autonomy_routes.py and nous/autonomy/sandbox_files.py.
-// Every sentence the owner reads is here or comes from the server, shown as a text node only.
+// F125: the sandbox: its tab of Limits and tools (the switch, the home network, the goals that may use it) and a goal's
+// own part of it. Types, requests and words; the answers are those of nous/api/autonomy_routes.py,
+// nous/autonomy/sandbox_files.py and nous/api/goal_routes.py. Every sentence the owner reads is here or comes from the
+// server, shown as a text node only.
 
 import { apiRequest } from './api';
 import { fmtUtc } from './harness';
-import { timed } from './goals';
+import { timed, type GoalDetail, type GoalMade } from './goals';
 import type { EntryRow } from './autonomy_settings';
 
 // ── Answers ─────────────────────────────────────────────────────────────────
 
-/** A goal the sandbox can be given to. */
-export interface GoalChoice {
+/** A goal the owner allowed the sandbox, and what its programs say of it. */
+export interface SandboxGoal {
   ref: string;
   title: string;
   state: string;
+  home_open: boolean;
+  repositories: number;
+  running: boolean;
+  last_snapshot: string | null;
+  no_snapshot: string | null;
 }
 export type Tone = 'off' | 'ok' | 'warn' | 'error';
 /** The sentence about the sandbox now. `since`: from when, where that is known. */
@@ -27,14 +33,12 @@ export interface SandboxAnswer {
   loaded?: boolean;
   message?: string;
   entries?: EntryRow[];
-  goals?: GoalChoice[];
+  goals?: SandboxGoal[];
   status?: SandboxStatus;
 }
 
 export const MODE = 'box_mode';
-export const GOAL = 'box_goal';
 export const HOME = 'box_home_mode';
-export const REPOSITORIES = 'box_repositories';
 
 // ── Requests ────────────────────────────────────────────────────────────────
 
@@ -43,27 +47,36 @@ export const readSandbox = (signal?: AbortSignal) =>
 /** What the programs report changes without the owner: read again this often. */
 export const READ_EVERY_MS = 30_000;
 
+/** What a goal has of the sandbox, as it is sent: all of it, so that nothing is half saved. */
+export interface GoalSandboxBody {
+  on: boolean;
+  home_open: boolean;
+  repositories: string[];
+}
+export const saveGoalSandbox = (ref: string, body: GoalSandboxBody, confirm: boolean) =>
+  timed((sig) => apiRequest<GoalDetail | GoalMade>(`/goals/${encodeURIComponent(ref)}/sandbox`, 'PUT', { ...body, confirm }, sig));
+
 // ── Words ───────────────────────────────────────────────────────────────────
 
 export const SANDBOX_SUBTITLE =
-  'A separate container in which the team of one goal runs commands. A change takes effect within a minute, without a restart.';
+  'Separate containers in which teams run commands. A change takes effect within a minute, without a restart.';
 export const SANDBOX_TITLE = 'Sandbox';
 export const STATE_WORDS: Record<Tone, string> = { off: 'Off', ok: 'Ready', warn: 'Attention', error: 'Not working' };
 export const STATE_PILLS: Record<Tone, string> = {
   off: '', ok: 'status-pill--ok', warn: 'status-pill--warn', error: 'status-pill--bad',
 };
 export const HOME_WORDS: Record<string, string> = { open: 'Open', closed: 'Closed' };
-export const NO_GOAL_TEXT = 'No goal';
-export const NO_GOALS_TEXT = 'No goal can have the sandbox yet. It needs a goal with a team, a draft or an active one.';
+export const GOALS_TITLE = 'Goals that may use it';
+export const NO_GOALS_TEXT = 'None yet. You allow it on the page of a goal with a team, or when you make one.';
 export const GOALS_LINK = 'Goals';
 export const NO_REPOSITORY_TEXT = 'No repository yet.';
 export const ADD_REPOSITORY_LABEL = 'Add a repository';
 export const REPOSITORY_HINT = 'owner/name, spelled as its host spells it.';
 export const SNAPSHOTS_TEXT =
-  'While commands run, a snapshot of the folder is made every 30 minutes. The snapshots are on the same server, so they are not a backup.';
+  'While commands run, a snapshot of the goal\'s files is made every 30 minutes. The snapshots are on the same server, so they are not a backup. The files of a finished goal stay.';
 
 /** The button that confirms a change. */
-export const CONFIRM_LABELS: Record<string, string> = { [MODE]: 'Turn on', [REPOSITORIES]: 'Add it' };
+export const CONFIRM_LABELS: Record<string, string> = { [MODE]: 'Turn on' };
 
 /** "Closed: … Since Nov 30 09:31 UTC." */
 export const sinceText = (line: { text: string; since: string | null }) =>
@@ -71,17 +84,39 @@ export const sinceText = (line: { text: string; since: string | null }) =>
 
 export const modeText = (word: string) => (word === 'on' ? 'On.' : 'Off.');
 export const homeText = (word: string) => (word === 'open' ? 'Open.' : 'Closed.');
-export const goalText = (ref: string) => (ref ? `${ref} is picked.` : 'No goal is picked.');
-
-/** A goal in the list: "G-0012 Read the notes (draft)". */
-export const goalLabel = (goal: GoalChoice) => `${goal.ref} ${goal.title}${goal.state === 'draft' ? ' (draft)' : ''}`;
-
-/** The goals the list offers, the picked one among them also when it cannot be picked any more. */
-export function goalChoices(value: string, goals: GoalChoice[]): { ref: string; label: string }[] {
-  const rows = goals.map((goal) => ({ ref: goal.ref, label: goalLabel(goal) }));
-  if (value && !goals.some((goal) => goal.ref === value)) rows.unshift({ ref: value, label: value });
-  return [{ ref: '', label: NO_GOAL_TEXT }, ...rows];
+/** What the tab says of a goal under its name. */
+export function sandboxGoalText(goal: SandboxGoal): string {
+  const said = [goal.home_open ? 'Home network open.' : 'Home network closed.'];
+  if (goal.repositories) said.push(goal.repositories === 1 ? '1 repository.' : `${goal.repositories} repositories.`);
+  said.push(goal.last_snapshot ? `Last snapshot ${fmtUtc(goal.last_snapshot)}.` : 'No snapshot yet.');
+  if (goal.running) said.push('A command is running.');
+  return said.join(' ');
 }
+const GOAL_STATES: Record<string, string> = { draft: 'Draft', active: 'Active', paused: 'Paused' };
+export const goalStateText = (state: string) => GOAL_STATES[state] ?? state;
+export const noSnapshotText = (why: string) => `No new snapshot is made: ${why}.`;
+
+// A goal's own part, on its page and on the form that makes it.
+export const SANDBOX_OFF_TEXT = 'The sandbox is off. No command runs there until you turn it on.';
+export const SANDBOX_TAB_LINK = 'Limits and tools, Sandbox';
+export const SANDBOX_HOME_CHECK = 'Its commands reach the home network';
+export const SANDBOX_REPOSITORIES_LABEL = 'Repositories (optional)';
+export const SANDBOX_REPOSITORIES_HINT =
+  'One in a line: owner/name, spelled as its host spells it. Commands may read each and push a new branch under nous-box/. Others can be read as anyone can.';
+export const SANDBOX_REPOSITORIES_TEXT =
+  "The repositories its commands may read and push to with the server's key. A push can only make a new branch under nous-box/. Others can be read as anyone can.";
+export const SANDBOX_HOME_TEXT = 'Open: its commands reach the devices of your home network, while the home network is open on the Sandbox tab too.';
+export const SANDBOX_ON_DONE = 'The team may use the sandbox.';
+export const SANDBOX_OFF_DONE = 'The team may not use the sandbox any more.';
+export const SANDBOX_FINISHED_TEXT = 'This goal is finished. Its files in the sandbox stay.';
+export const sandboxSummary = (allowed: boolean) => (allowed ? 'Allowed' : 'Not allowed');
+/** The button that confirms a change of a goal's part. */
+export const GOAL_CONFIRM_LABEL = { on: 'Allow it', repository: 'Add it' };
+
+/** The repositories typed one in a line, without empty lines and repeats. */
+export const typedRepositories = (text: string): string[] => [
+  ...new Set(text.split(/[\n,]/).map(typedRepository).filter((name) => name !== '')),
+];
 
 /** A repository as it is sent: the address of its page and `.git` are taken off, the spelling stays. */
 export function typedRepository(text: string): string {

@@ -7,9 +7,9 @@ commas). A value the host set in the environment is never range-checked here: wi
 what the host started with.
 
 ``ENTRIES`` are the owner's settings of other kinds than a number (``Entry``): a ``switch``, a ``list``, a ``choice``
-(a list picked from known values), ``sets`` (names to lists), ``roles`` (a skill's id to its approved version) or a
-``goal`` (``G-0012``, empty for none). Each is set on the shared ``Settings`` as its private attribute ``_<key>``, so
-no environment variable sets one, and its default holds while the store is off, not loaded, or holds no valid value.
+(a list picked from known values), ``sets`` (names to lists) or ``roles`` (a skill's id to its approved version). Each
+is set on the shared ``Settings`` as its private attribute ``_<key>``, so no environment variable sets one, and its
+default holds while the store is off, not loaded, or holds no valid value.
 """
 
 from __future__ import annotations
@@ -274,10 +274,10 @@ SANDBOX = "sandbox"
 @dataclass(frozen=True)
 class Entry:
     """One setting of another kind than a number: its key, its words on the screen, its ``kind`` (``switch`` with its
-    ``values``, ``list``, ``choice``, ``sets``, ``roles`` or ``goal``), the value it has when the owner set none
-    (``default``), when a change takes effect, why a value cannot be saved (``check``, else None), and the sentence the
-    owner confirms when a change loosens a protection (``loosens(old, new)``, else None). A list and a choice are saved
-    as a JSON list and set as a tuple; sets and roles are saved as a JSON object.
+    ``values``, ``list``, ``choice``, ``sets`` or ``roles``), the value it has when the owner set none (``default``),
+    when a change takes effect, why a value cannot be saved (``check``, else None), and the sentence the owner confirms
+    when a change loosens a protection (``loosens(old, new)``, else None). A list and a choice are saved as a JSON list
+    and set as a tuple; sets and roles are saved as a JSON object.
 
     ``card`` is the card of the screen it is on. ``choices(settings)`` are the values a choice may hold when it is
     saved, or the words of a switch whose values are not fixed. ``stored(session, agent_id, old, new)`` is a check
@@ -542,8 +542,8 @@ ENTRIES: tuple[Entry, ...] = (
     Entry(
         "box_mode",
         sandbox.MODE_LABEL,
-        "A separate container in which the team of one goal runs commands, with a folder of its own. It holds none of "
-        "Nous's files, data or keys, but for the input files a task is given.",
+        "Separate containers in which the teams of the goals you allow run commands, each goal with a folder of its "
+        "own. They hold none of Nous's files, data or keys, but for the input files a task is given.",
         "switch",
         "off",
         "Within a minute.",
@@ -553,23 +553,10 @@ ENTRIES: tuple[Entry, ...] = (
         card=SANDBOX,
     ),
     Entry(
-        "box_goal",
-        sandbox.GOAL_LABEL,
-        "The one goal whose team uses the sandbox: a draft or an active one with a team. The folder belongs to the "
-        "first goal you pick, and its files stay when the goal ends.",
-        "goal",
-        "",
-        "Within a minute.",
-        sandbox.goal_problem,
-        _loosens_nothing,
-        card=SANDBOX,
-        stored=sandbox.goal_stored_problem,
-    ),
-    Entry(
         "box_home_mode",
         sandbox.HOME_LABEL,
-        "Open: a command reaches the devices of your home network. The server itself and its other networks are always "
-        "closed.",
+        "Open: a command reaches the devices of your home network, unless it is closed for its goal. Closed: for every "
+        "goal. The server itself and its other networks are always closed.",
         "switch",
         "open",
         "Within a minute.",
@@ -579,18 +566,6 @@ ENTRIES: tuple[Entry, ...] = (
         card=SANDBOX,
         # A saved word this version does not know may have been a closed one.
         salvage=lambda value: ("closed", {}),
-    ),
-    Entry(
-        "box_repositories",
-        sandbox.REPOSITORIES_LABEL,
-        "The repositories a command may read and push to with the server's key. A push can only make a new branch "
-        "under nous-box/. Others can be read as anyone can.",
-        "list",
-        (),
-        "Within a minute.",
-        sandbox.repositories_problem,
-        sandbox.repositories_loosen,
-        card=SANDBOX,
     ),
 )
 

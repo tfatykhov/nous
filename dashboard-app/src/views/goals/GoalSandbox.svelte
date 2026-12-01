@@ -1,0 +1,238 @@
+<script lang="ts">
+  import { tick } from 'svelte';
+  import { Button } from '../../lib/ui/button';
+  import { routeHref } from '../../lib/router';
+  import { ADD_LABEL, ALREADY_SETTING_TEXT, CANCEL_LABEL, REMOVE_LABEL, SWITCH_WORDS, confirmSentence } from '../../lib/autonomy_settings';
+  import { refusalText, type GoalSandbox } from '../../lib/goals';
+  import {
+    ADD_REPOSITORY_LABEL, GOAL_CONFIRM_LABEL, HOME_WORDS, NO_REPOSITORY_TEXT, REPOSITORY_HINT, SANDBOX_FINISHED_TEXT,
+    SANDBOX_HOME_TEXT, SANDBOX_OFF_DONE, SANDBOX_OFF_TEXT, SANDBOX_ON_DONE, SANDBOX_REPOSITORIES_TEXT, SANDBOX_TAB_LINK,
+    homeText, saveGoalSandbox, typedRepository, type GoalSandboxBody,
+  } from '../../lib/sandbox_settings';
+
+  // F125: what a goal with a team has of the sandbox (its detail's `sandbox`): whether its team may use it, the home
+  // network and its repositories. A change sends all of it. The server answers a change that lets its commands do more
+  // with a sentence, which stands under the row with the button that confirms it. Every sentence is a text node.
+  let {
+    goal,
+    onChanged,
+  }: { goal: { ref: string; sandbox: GoalSandbox }; onChanged: () => Promise<void> } = $props();
+
+  type Row = 'allowed' | 'home' | 'repositories';
+  type Note = { text: string; ok: boolean };
+  type Asked = { row: Row; body: GoalSandboxBody; sentence: string; done: string };
+
+  let busy = $state<Row | null>(null);
+  let asked = $state<Asked | null>(null);
+  let notes = $state<Partial<Record<Row, Note>>>({});
+  let draft = $state('');
+
+  let own = $derived(goal.sandbox);
+  let now = $derived<GoalSandboxBody>({ on: own.allowed, home_open: own.home_open, repositories: own.repositories });
+  const id = (part: string) => `goal-x.${goal.ref}.${part}`;
+
+  // For another goal, nothing of this one's carries over.
+  let shown = '';
+  $effect(() => {
+    if (goal.ref === shown) return;
+    shown = goal.ref;
+    asked = null;
+    notes = {};
+    draft = '';
+  });
+
+  async function focus(part: string) {
+    await tick();
+    document.getElementById(id(part))?.focus();
+  }
+
+  /** What the owner clicked stays checked in the page even when the change was refused or only asked about. */
+  function recheck() {
+    for (const part of [`allowed.${own.allowed ? 'on' : 'off'}`, `home.${own.home_open ? 'open' : 'closed'}`]) {
+      const radio = document.getElementById(id(part)) as HTMLInputElement | null;
+      if (radio) radio.checked = true;
+    }
+  }
+
+  async function send(row: Row, body: GoalSandboxBody, done: string, confirm = false) {
+    if (busy) return;
+    const ref = goal.ref;
+    busy = row;
+    notes = { ...notes, [row]: undefined };
+    let outcome: Note | null = null;
+    try {
+      const before = JSON.stringify(now);
+      await saveGoalSandbox(ref, body, confirm);
+      outcome = { text: JSON.stringify(body) === before ? ALREADY_SETTING_TEXT : done, ok: true };
+      asked = null;
+      if (row === 'repositories') draft = '';
+    } catch (err) {
+      const sentence = confirmSentence(err);
+      if (sentence !== null) asked = { row, body, sentence, done };
+      else {
+        asked = null;
+        outcome = { text: refusalText(err), ok: false };
+      }
+    }
+    if (outcome) await onChanged();
+    busy = null;
+    if (goal.ref !== ref) return;
+    await tick();
+    recheck();
+    if (outcome) {
+      notes = { ...notes, [row]: outcome };
+      await focus(`n.${row}`);
+    } else await focus('ask');
+  }
+
+  async function cancel() {
+    const row = asked?.row;
+    asked = null;
+    await tick();
+    recheck();
+    await focus(row === 'repositories' ? 'add' : `allowed.${own.allowed ? 'on' : 'off'}`);
+  }
+
+  function add() {
+    const name = typedRepository(draft);
+    if (name) void send('repositories', { ...now, repositories: [...own.repositories, name] }, `${name} added.`);
+  }
+</script>
+
+{#snippet after(row: Row)}
+  {#if asked?.row === row}
+    {@const question = asked}
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Escape anywhere in the question cancels it) -->
+    <div id={id('ask')} class="ask" role="group" aria-labelledby={id('sentence')} tabindex="-1" onkeydown={(e) => { if (e.key === 'Escape') void cancel(); }}>
+      <p id={id('sentence')} class="sentence">{question.sentence}</p>
+      <div class="actions">
+        <Button size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null}
+          onclick={() => void send(row, question.body, question.done, true)}>{busy === row ? 'Saving…' : row === 'allowed' ? GOAL_CONFIRM_LABEL.on : GOAL_CONFIRM_LABEL.repository}</Button>
+        <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null} onclick={() => void cancel()}>{CANCEL_LABEL}</Button>
+      </div>
+    </div>
+  {/if}
+  {#if busy === row && asked === null}<p class="line" role="status">Saving…</p>{/if}
+  {#if notes[row]}
+    <p class="note" class:note-err={!notes[row]?.ok} id={id(`n.${row}`)} tabindex="-1" role={notes[row]?.ok ? 'status' : 'alert'}>{notes[row]?.text}</p>
+  {/if}
+{/snippet}
+
+{#snippet choice(row: 'allowed' | 'home', label: string, words: [string, string][], value: string, pick: (word: string) => void)}
+  <span class="label">{label}</span>
+  <fieldset class="choice" disabled={busy !== null}>
+    <legend class="sr-only">{label}</legend>
+    {#each words as [word, shownWord] (word)}
+      <label class="opt opt-{word}" class:on={value === word}>
+        <input type="radio" id={id(`${row}.${word}`)} name={id(row)} value={word} checked={value === word} disabled={busy !== null}
+          aria-describedby={id(`d.${row}`)} onchange={() => pick(word)} />
+        <span>{shownWord}</span>
+      </label>
+    {/each}
+  </fieldset>
+{/snippet}
+
+<div data-section="goal-sandbox">
+  {#if !own.can_edit}
+    <p class="line">{SANDBOX_FINISHED_TEXT}</p>
+  {:else}
+    {#if !own.on}<p class="reason">{SANDBOX_OFF_TEXT} <a href={routeHref('limits', 'sandbox')}>{SANDBOX_TAB_LINK}</a></p>{/if}
+    <ul class="rows">
+      <li class="row">
+        {@render choice('allowed', own.label, [['off', SWITCH_WORDS.off], ['on', SWITCH_WORDS.on]], own.allowed ? 'on' : 'off',
+          (word) => void send('allowed', { ...now, on: word === 'on' }, word === 'on' ? SANDBOX_ON_DONE : SANDBOX_OFF_DONE))}
+        <div class="more">
+          {#if asked?.row !== 'allowed'}<p class="description" id={id('d.allowed')}>{own.says}</p>{/if}
+          {@render after('allowed')}
+        </div>
+      </li>
+      {#if own.allowed}
+        <li class="row">
+          {@render choice('home', 'Home network', [['open', HOME_WORDS.open], ['closed', HOME_WORDS.closed]], own.home_open ? 'open' : 'closed',
+            (word) => void send('home', { ...now, home_open: word === 'open' }, homeText(word)))}
+          <div class="more">
+            <p class="description" id={id('d.home')}>{SANDBOX_HOME_TEXT}</p>
+            {@render after('home')}
+          </div>
+        </li>
+        <li class="row">
+          <span class="label" id={id('l.repositories')}>Repositories</span>
+          <div class="more">
+            <p class="description">{SANDBOX_REPOSITORIES_TEXT}</p>
+            {#if own.repositories.length === 0}
+              <p class="line">{NO_REPOSITORY_TEXT}</p>
+            {:else}
+              <ul class="names" aria-labelledby={id('l.repositories')}>
+                {#each own.repositories as name (name)}
+                  <li class="name">
+                    <span class="value">{name}</span>
+                    <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null} aria-label="{REMOVE_LABEL} {name}"
+                      onclick={() => void send('repositories', { ...now, repositories: own.repositories.filter((item) => item !== name) }, `${name} removed.`)}>{REMOVE_LABEL}</Button>
+                  </li>
+                {/each}
+              </ul>
+            {/if}
+            <form class="add" onsubmit={(e) => { e.preventDefault(); add(); }}>
+              <label class="field-label" for={id('add')}>{ADD_REPOSITORY_LABEL}</label>
+              <div class="add-line">
+                <input id={id('add')} type="text" autocomplete="off" autocapitalize="off" spellcheck="false" bind:value={draft} disabled={busy !== null}
+                  aria-describedby={id('add-hint')} />
+                <Button type="submit" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null || !draft.trim()}>{ADD_LABEL}</Button>
+              </div>
+              <p class="line" id={id('add-hint')}>{REPOSITORY_HINT}</p>
+            </form>
+            {@render after('repositories')}
+          </div>
+        </li>
+      {/if}
+    </ul>
+  {/if}
+</div>
+
+<style>
+  .reason { margin: 0.25rem 0 0; font-size: 0.8125rem; color: var(--warn-text); max-width: 72ch; }
+  .reason a { color: var(--accent-text); }
+  .rows { list-style: none; margin: 0.25rem 0 0; padding: 0; }
+  /* A setting: its words at the left, its control at the right, everything else under both. */
+  .row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0.25rem 1rem; padding: 0.75rem 0;
+    border-top: 1px solid var(--border); min-width: 0; }
+  .row:first-child { border-top: 0; }
+  .label { font-size: 0.875rem; font-weight: 600; overflow-wrap: anywhere; }
+  .more { grid-column: 1 / -1; min-width: 0; }
+  .description { font-size: 0.8125rem; margin: 0; max-width: 72ch; }
+  .line { font-size: 0.75rem; color: var(--muted); margin: 0.25rem 0 0; max-width: 72ch; overflow-wrap: anywhere; }
+  .choice { display: inline-flex; border: 0; margin: 0; padding: 2px; border-radius: var(--ctl-radius); background: var(--wash); min-width: 0; }
+  .choice:disabled { opacity: 0.7; }
+  .opt { position: relative; display: inline-flex; align-items: center; padding: 0.25rem 0.75rem; border-radius: var(--ctl-radius);
+    font-size: 0.8125rem; color: var(--muted); cursor: pointer; white-space: nowrap;
+    transition: background var(--transition), color var(--transition); }
+  .choice:disabled .opt { cursor: default; }
+  .opt input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }
+  .opt:has(input:focus-visible) { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  .opt-on.on, .opt-open.on { background: var(--ok-bg); color: var(--ok-text); font-weight: 600; }
+  .opt-off.on, .opt-closed.on { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: var(--card-shadow); }
+  .names { list-style: none; margin: 0.375rem 0 0; padding: 0; max-width: 28rem; }
+  .name { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding: 0.25rem 0; min-width: 0; }
+  .value { font-size: 0.875rem; min-width: 0; overflow-wrap: anywhere; }
+  .add { display: flex; flex-direction: column; gap: 0.25rem; margin: 0.5rem 0 0; max-width: 28rem; }
+  .add .line { margin: 0; }
+  .field-label { font-size: 0.75rem; font-weight: 600; color: var(--muted); }
+  .add-line { display: flex; align-items: center; gap: 0.5rem; }
+  .add input { flex: 1 1 auto; height: 2rem; padding: 0 0.625rem; background: var(--surface); border: 1px solid var(--field-border);
+    border-radius: var(--radius-sm); color: var(--text); font: inherit; font-size: 0.875rem; min-width: 0; max-width: 100%; }
+  .add input:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  .add input:disabled { opacity: 0.6; }
+  .ask { margin: 0.5rem 0; padding: 0.75rem 0.875rem; border-radius: var(--card-radius-sm); background: var(--warn-bg);
+    border: 1px solid var(--warn-border); max-width: 72ch; }
+  .sentence { margin: 0; font-size: 0.8125rem; overflow-wrap: anywhere; }
+  .ask:focus { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  .actions { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-top: 0.625rem; }
+  .note { font-size: 0.8125rem; color: var(--save-ok); margin: 0.375rem 0 0; width: fit-content; max-width: 100%; overflow-wrap: anywhere; }
+  .note-err { color: var(--save-err); }
+  .note:focus { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-radius: var(--radius-sm); }
+  @media (max-width: 768px) {
+    .opt { min-height: 2.75rem; padding: 0 1rem; }
+    .add input { height: 2.75rem; }
+    .names, .add { max-width: none; }
+  }
+</style>

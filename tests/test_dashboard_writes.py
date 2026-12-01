@@ -55,6 +55,7 @@ KNOWN_WRITES = {
     ("PUT", "/autonomy/tools/{}"),
     ("DELETE", "/autonomy/tools/{}"),
     ("PUT", "/goals/{}/tools/{}"),
+    ("PUT", "/goals/{}/sandbox"),
     ("DELETE", "/goals/{}/tools/{}"),
     # F118 PR 3: the second judge's settings card
     ("PATCH", "/dashboard/outside-judge/second"),

@@ -11,6 +11,9 @@
     type NumberLimit,
   } from '../../lib/goals';
   import { routeHref } from '../../lib/router';
+  import {
+    SANDBOX_HOME_CHECK, SANDBOX_OFF_TEXT, SANDBOX_REPOSITORIES_HINT, SANDBOX_REPOSITORIES_LABEL, SANDBOX_TAB_LINK, typedRepositories,
+  } from '../../lib/sandbox_settings';
   import type { ApiAnswerError } from '../../lib/api';
 
   // The form that makes a draft (POST /goals). A preset's numbers come from GET /goals/options, never from here;
@@ -23,7 +26,9 @@
   // a time of the server's zone; the time is sent only for once a day.
   // With teams on, the goal can be worked on with a team: its numbers as the server starts them, a starting point in
   // words, and Start, which makes the goal and approves it in one press (`team`: the form opens with it ticked). When
-  // the approval is refused the draft stands, the sentence says so, and Start is not pressed a second time.
+  // the approval is refused the draft stands, the sentence says so, and Start is not pressed a second time. Where the
+  // server has the sandbox, the team may be allowed it here, with its home network and its repositories; the sentence
+  // of what that allows stands beside it, and Start is the yes.
   let {
     options,
     team = false,
@@ -95,6 +100,10 @@
   let teamTicked = $state(askedTeam());
   const withTeam = $derived(teams !== null && teams.off === null && teamTicked);
   let point = $state<string | null>(null);
+  const box = $derived(teams?.sandbox.installed ? teams.sandbox : null);
+  let boxOn = $state(false);
+  let boxHome = $state(true);
+  let boxRepositories = $state('');
   /** The draft a Start made and could not approve. */
   let madeDraft = $state<string | null>(null);
   /** The limits the goal would have, for the sentence before Start. */
@@ -119,6 +128,7 @@
     if (tools.length) made.tools = tools;
     if (cmd && commandsOn && !withTeam) made.commands = { hours, confirm: commandsTyped };
     if (withTeam) made.team = true;
+    if (withTeam && box && boxOn) made.sandbox = { on: true, home_open: boxHome, repositories: typedRepositories(boxRepositories) };
     return made;
   }
 
@@ -215,6 +225,28 @@
             <a class="hint" href={routeHref('limits', 'team')}>{TEAM_NUMBERS_NOTE}</a>
           </div>
           {#if teams.check === 'refuse'}<p class="reason">{TEAM_REFUSES_NOTE}</p>{/if}
+          {#if box}
+            <div class="sandbox" role="group" aria-labelledby="goal-new-sandbox-l">
+              <label class="check" id="goal-new-sandbox-l">
+                <input id="goal-new-sandbox" type="checkbox" bind:checked={boxOn} disabled={sending} aria-describedby="goal-new-sandbox-d" />
+                {box.label}
+              </label>
+              <span class="hint" id="goal-new-sandbox-d">{box.says}</span>
+              {#if boxOn}
+                {#if !box.on}<p class="reason">{SANDBOX_OFF_TEXT} <a href={routeHref('limits', 'sandbox')}>{SANDBOX_TAB_LINK}</a></p>{/if}
+                <label class="check inner">
+                  <input id="goal-new-sandbox-home" type="checkbox" bind:checked={boxHome} disabled={sending} />
+                  {SANDBOX_HOME_CHECK}
+                </label>
+                <div class="field inner">
+                  <label for="goal-new-sandbox-repositories">{SANDBOX_REPOSITORIES_LABEL}</label>
+                  <textarea id="goal-new-sandbox-repositories" rows="2" autocapitalize="off" spellcheck="false" bind:value={boxRepositories} disabled={sending}
+                    aria-describedby="goal-new-sandbox-r"></textarea>
+                  <span class="hint" id="goal-new-sandbox-r">{SANDBOX_REPOSITORIES_HINT}</span>
+                </div>
+              {/if}
+            </div>
+          {/if}
         {/if}
       </div>
     {/if}
@@ -398,6 +430,9 @@
     border-radius: var(--card-radius-sm); max-width: 48rem; }
   .team .check { grid-column: auto; }
   .team > .hint { margin-left: 1.5rem; }
+  .sandbox { display: flex; flex-direction: column; gap: 0.375rem; padding-top: 0.5rem; border-top: 1px solid var(--border); }
+  .sandbox > .hint, .sandbox > .reason { margin-left: 1.5rem; max-width: 72ch; }
+  .sandbox .inner { margin-left: 1.5rem; }
   .size.later { cursor: default; opacity: 0.6; }
   .size.later:hover { background: none; }
   .numbers-title { font-size: 0.75rem; font-weight: 600; color: var(--muted); }

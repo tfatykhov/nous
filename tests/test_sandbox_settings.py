@@ -1,15 +1,17 @@
-"""F125: the owner's settings of the sandbox: what each takes, what a change asks, the goals it can be given to, and the
+"""F125: the owner's settings of the sandbox: what each takes, what a change asks, the goals that may use it, and the
 route of the Sandbox tab."""
 
 from __future__ import annotations
 
 import ast
+import asyncio
 import json
 import re
 import time
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from f099_support import env_factory, runner_env  # noqa: F401
@@ -20,13 +22,14 @@ from test_autonomy_routes import OWNER, _app, _send, agent_id, rig  # noqa: F401
 
 from nous.autonomy import sandbox, sandbox_files
 from nous.autonomy.registry import ENTRIES, SANDBOX, entry_by_key
+from nous.autonomy.sandbox import GoalSandbox
 from nous.autonomy.store import AutonomyStore
 from nous.config import Settings
-from nous.goals.store import format_short_id
+from nous.goals.store import GoalRefused, SandboxAsks, format_short_id
 from nous.storage.models import AutonomySetting, Goal
 
 ROOT = Path(__file__).resolve().parents[1]
-MODE, GOAL, HOME, REPOS = "box_mode", "box_goal", "box_home_mode", "box_repositories"
+MODE, HOME = "box_mode", "box_home_mode"
 OPEN = "The web gate lets the home network through. No address is on the server's never list."
 pg = pytest.mark.postgres_only
 
@@ -34,9 +37,9 @@ pg = pytest.mark.postgres_only
 # ---- the entries (no database) -----------------------------------------------------------------------------------
 
 
-def test_the_four_entries_their_defaults_and_that_no_environment_variable_sets_one():
+def test_the_two_entries_their_defaults_and_that_no_environment_variable_sets_one():
     rows = [(entry.key, entry.kind, entry.default) for entry in ENTRIES if entry.card == SANDBOX]
-    assert rows == [(MODE, "switch", "off"), (GOAL, "goal", ""), (HOME, "switch", "open"), (REPOS, "list", ())]
+    assert rows == [(MODE, "switch", "off"), (HOME, "switch", "open")]
     settings = Settings(_env_file=None, agent_id="a")
     for key, _kind, default in rows:
         assert getattr(settings, key) == default and entry_by_key(key).check(default) is None
@@ -48,34 +51,6 @@ def test_the_four_entries_their_defaults_and_that_no_environment_variable_sets_o
     [
         (MODE, ["off", "on"], ["", "ON", None, True, ["on"], {}]),
         (HOME, ["open", "closed"], ["on", "", None, False, ["open"]]),
-        (
-            GOAL,
-            ["", "G-0001", "G-12345"],
-            ["g-0001", "G-1", "G-00012", "G-0000", "G-0001\n", "G-١٢٣٤", 1, None, ["G-0001"], "G-" + "9" * 19],
-        ),
-        (
-            REPOS,
-            [[], ["owner/name"], ["Owner_1/Name.x", "a/_"], [f"a/b{n}" for n in range(200)]],
-            [
-                "owner/name",
-                None,
-                [1],
-                [["a/b"]],
-                ["owner"],
-                ["a/b/c"],
-                ["a/b.git"],
-                ["a/."],
-                ["a/.."],
-                ["-a/b"],
-                ["a b/c"],
-                ["a/b\n"],
-                ["a/b", "A/B"],
-                ["https://code.example/a/b"],
-                [f"{'a' * 65}/b"],
-                [f"a/{'b' * 101}"],
-                [f"a/b{n}" for n in range(201)],
-            ],
-        ),
     ],
 )
 def test_what_each_takes(key, good, bad):
@@ -85,29 +60,81 @@ def test_what_each_takes(key, good, bad):
         assert check(value), value
 
 
+def test_the_repositories_of_a_goal():
+    for good in ([], ["owner/name"], ("Owner_1/Name.x", "a/_"), [f"a/b{n}" for n in range(200)]):
+        assert sandbox.repositories_problem(good) is None
+    for bad in (
+        "owner/name",
+        None,
+        [1],
+        [["a/b"]],
+        ["owner"],
+        ["a/b/c"],
+        ["a/b.git"],
+        ["a/."],
+        ["a/.."],
+        ["-a/b"],
+        ["a b/c"],
+        ["a/b\n"],
+        ["a/b", "A/B"],
+        ["https://code.example/a/b"],
+        [f"{'a' * 65}/b"],
+        [f"a/{'b' * 101}"],
+        [f"a/b{n}" for n in range(201)],
+    ):
+        assert sandbox.repositories_problem(bad), bad
+
+
 def test_only_turning_it_on_and_adding_a_repository_ask():
-    mode, goal, home, repos = (entry_by_key(key).loosens for key in (MODE, GOAL, HOME, REPOS))
+    mode, home = (entry_by_key(key).loosens for key in (MODE, HOME))
     assert "any command" in mode("off", "on") and mode("on", "off") is None and mode("on", "on") is None
-    assert goal("", "G-0012") is None and home("closed", "open") is None and home("open", "closed") is None
-    added = repos(("a/b",), ["a/b", "c/d"])
+    assert home("closed", "open") is None and home("open", "closed") is None
+    asks = sandbox.goal_loosens
+    none, on = GoalSandbox(), GoalSandbox(True)
+    assert asks(none, on) == sandbox.ON_SENTENCE and asks(on, none) is None and asks(on, on) is None
+    assert asks(GoalSandbox(True, False), on) is None and asks(on, GoalSandbox(True, False)) is None
+    added = asks(GoalSandbox(True, True, ("a/b",)), GoalSandbox(True, True, ("a/b", "c/d")))
     assert "c/d" in added and "a/b" not in added and "nous-box/" in added and "deployed" in added
-    assert repos(("a/b", "c/d"), ["a/b"]) is None
+    assert asks(GoalSandbox(True, True, ("a/b", "c/d")), GoalSandbox(True, True, ("a/b",))) is None
+    # What was listed while it was off is named when it is turned on.
+    both = asks(GoalSandbox(False, True, ("a/b",)), GoalSandbox(True, True, ("a/b",)))
+    assert both.startswith(sandbox.ON_SENTENCE) and "a/b" in both
 
 
-def test_a_goal_has_one_name_for_the_owner_and_one_for_the_box():
+def test_what_the_journal_says():
+    words = sandbox.goal_words
+    assert words(GoalSandbox(), GoalSandbox(True, False, ("a/b",))) == (
+        "Sandbox: its team may use it, home network closed, repository a/b added."
+    )
+    assert words(GoalSandbox(True, False, ("a/b",)), GoalSandbox()) == (
+        "Sandbox: its team may not use it any more, home network open, repository a/b removed."
+    )
+
+
+def test_a_goal_has_one_name_for_the_owner_and_one_for_the_sandbox():
     assert sandbox.folder_name("G-0012") == "g12" and sandbox.folder_ref("g12") == "G-0012"
     assert sandbox.folder_name("") == "" == sandbox.folder_name("g12")
     assert [sandbox.goal_ref(n) for n in (1, 12345)] == [format_short_id(n) for n in (1, 12345)]
-    for name in (None, 12, "", "G12", "g012", "g", "g12\n", "other"):
+    for name in (None, 12, "", "G12", "g012", "g", "g12\n", "other", "g10000"):
         assert sandbox.folder_ref(name) is None, name
-    # The pattern of the box's programs (box/server.py, box/keeper.py).
-    assert re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", sandbox.folder_name("G-" + "9" * 18))
+    # The pattern of the programs, and the highest number they take.
+    server = (ROOT / "box" / "server.py").read_text(encoding="utf-8")
+    assert f'_GOAL = re.compile(r"{sandbox._FOLDER.pattern.replace("(", "").replace(")", "")}")' in server
+    assert re.fullmatch(sandbox._FOLDER, f"g{sandbox.MAX_GOAL}") and sandbox.MAX_GOAL == 9999
 
 
-def test_the_folder_stays_with_its_goal():
-    assert sandbox.fixed_problem("G-0012", "G-0013") == "The folder belongs to G-0012. Moving it comes later."
-    assert sandbox.fixed_problem("G-0012", "G-0012") is sandbox.fixed_problem("G-0012", "") is None
-    assert sandbox.fixed_problem(None, "G-0013") is None
+def test_why_a_goal_may_not_use_it():
+    settings = SimpleNamespace(box_mode="on")
+    row = {"short_id": 12, "sandbox": True, "state": "active", "team": True, "mix_private_web": False}
+    refusal = lambda **over: sandbox.goal_refusal(settings, SimpleNamespace(**{**row, **over}))  # noqa: E731
+    assert refusal() is None
+    assert refusal(sandbox=False) == "the owner has not allowed this goal the sandbox"
+    for state in ("draft", "paused", "done", "failed", "cancelled"):
+        assert refusal(state=state) == f"the goal is {state}"
+    assert refusal(team=False) == refusal(mix_private_web=True) == "this goal's team cannot use the sandbox"
+    assert "G-9999" in refusal(short_id=10_000)
+    settings.box_mode = "off"
+    assert refusal() == sandbox.OFF
 
 
 def test_the_settings_run_no_command_and_import_nothing_of_the_box():
@@ -126,7 +153,7 @@ def folders(tmp_path, monkeypatch):
     """The two folders of the box, empty; ``folders(name, value)`` writes a status file."""
     conf, status = tmp_path / "conf", tmp_path / "status"
     conf.mkdir()
-    for part in ("box", "gate", "keeper", "relay"):
+    for part in ("box1", "box2", "gate", "keeper", "relay"):
         (status / part).mkdir(parents=True)
     monkeypatch.setattr(sandbox_files, "CONF", conf)
     monkeypatch.setattr(sandbox_files, "STATUS", status)
@@ -139,14 +166,17 @@ def folders(tmp_path, monkeypatch):
 
 
 def ready(folders, goal: str = "g1", **gate) -> None:
-    """What the four programs write while everything is well."""
+    """What the programs write while everything is well: box 1 runs two commands of ``goal``."""
     now, stamp = int(time.time()), datetime.now(UTC).isoformat()
-    folders("box/box.json", {"v": 1, "open": True, "why": [], "goal": goal, "commands": 2, "written": now})
+    for n, held, commands in ((1, goal, 2), (2, "", 0)):
+        box = {"v": 2, "open": True, "why": [], "goal": held, "commands": commands, "idle": 0, "written": now}
+        folders(f"box{n}/box.json", box)
     told = {"v": 1, "written": stamp, "started": stamp, "checked": stamp, "ok": True, "opened": True, "never": 0}
     folders("gate/gate.json", {**told, "home": "open", "home_since": stamp, "why": None, "settings": "ok", **gate})
     folders("relay/relay.json", {**told, "why": None, "list": "ok"})
-    folders("keeper/goal.json", {"v": 1, "goal": goal, "state": "ready", "time": now})
-    folders("keeper/status.json", {"v": 1, "time": now, "goal": goal, "problem": None, "answers": [], "activity": "ok"})
+    row = {"last": now, "snapshots": 1, "bytes": 0, "unreadable": 0, "problem": None}
+    keeper = {"v": 2, "time": now, "ready": True, "doing": "idle", "problem": None, "goals": {goal: row}, "answers": []}
+    folders("keeper/status.json", keeper)
 
 
 def started(folders) -> list[dict]:
@@ -173,62 +203,131 @@ async def teams(runner_env, db):  # noqa: F811
     await store.close()
 
 
-async def _refused(w, ref: str) -> str:
-    answer = await _send(w.app, "PUT", f"/autonomy/entries/{GOAL}", headers=OWNER, json={"value": ref, "confirm": True})
-    assert answer.status_code == 409, answer.text
-    return answer.json()["error"]
+async def _allow(w, goal, body=None, **over):
+    """The owner's change of a goal's sandbox."""
+    given = {"on": True, "home_open": True, "repositories": [], "confirm": True, **(body or {}), **over}
+    own = GoalSandbox(given["on"], given["home_open"], tuple(given["repositories"]))
+    return await w.store.change_sandbox(goal.id, own, actor="owner", confirm=given["confirm"])
 
 
 @pg
-async def test_only_a_goal_that_can_work_with_a_team_can_have_it(teams, folders):
+async def test_only_a_goal_with_a_team_that_does_not_mix_can_have_it(teams, folders):
     w = teams
     plain, good = await active(w), await active(w, team=True, title="Good")
-    mixed, paused = await active(w, team=True, title="Mixed"), await active(w, team=True, title="Paused")
-    waiting = await w.store.create(
-        title="Draft", objective="o", done_when="d", proposed_by="owner", origin_channel=CHAN, team=True
-    )
+    mixed = await active(w, team=True, title="Mixed")
     await set_goal(w, mixed, mix_private_web=True)
-    await set_goal(w, paused, state="paused", pause_reason="owner")
-    refs = {goal.title: sandbox.goal_ref(goal.short_id) for goal in (plain, good, mixed, paused, waiting)}
-    assert "has no team" in await _refused(w, refs[plain.title])
-    assert "cannot have the sandbox" in await _refused(w, refs["Mixed"])
-    assert "is paused" in await _refused(w, refs["Paused"])
-    assert "There is no goal" in await _refused(w, "G-999999999")
-    body = await _get(w, "/autonomy/sandbox")
-    assert {(row["ref"], row["title"]) for row in body["goals"]} == {(refs["Good"], "Good"), (refs["Draft"], "Draft")}
-    for ref in (refs["Good"], refs["Draft"]):
-        done = await _send(w.app, "PUT", f"/autonomy/entries/{GOAL}", headers=OWNER, json={"value": ref})
-        assert done.status_code == 200 and w.env.settings.box_goal == ref
-    await set_goal(w, good, state="done", finished_at=datetime.now(UTC))
-    assert "is finished" in await _refused(w, refs["Good"])
+    for goal, words in ((plain, sandbox.NO_TEAM), (mixed, sandbox.MIXED)):
+        with pytest.raises(GoalRefused, match=re.escape(words)):
+            await _allow(w, goal)
+        assert (await _allow(w, goal, on=False)).sandbox is False  # nothing is asked of one that has it off
+    with pytest.raises(GoalRefused, match="owner/name"):
+        await _allow(w, good, repositories=["name"])
+    changed = await _allow(w, good, repositories=["a/b"], home_open=False)
+    assert (changed.sandbox, changed.sandbox_home, changed.sandbox_repositories) == (True, False, ["a/b"])
+    rows = await w.store.journal(good.id)
+    assert rows[0].text == "Sandbox: its team may use it, home network closed, repository a/b added."
+    assert (rows[0].kind, rows[0].actor) == ("state", "owner")
 
 
 @pg
-async def test_another_goal_than_the_folders_is_refused_and_none_is_not(teams, folders):
+async def test_a_change_asks_changes_nothing_until_it_is_confirmed_and_is_written_once(teams, folders):
     w = teams
-    first, other = await active(w, team=True, title="First"), await active(w, team=True, title="Other")
-    ready(folders, f"g{first.short_id}")
-    told = await _refused(w, sandbox.goal_ref(other.short_id))
-    assert told == f"The folder belongs to {sandbox.goal_ref(first.short_id)}. Moving it comes later."
-    assert w.env.settings.box_goal == ""
-    assert await w.settings_store.set_entry(GOAL, sandbox.goal_ref(first.short_id), "owner", confirm=True)
-    assert await w.settings_store.set_entry(GOAL, "", "owner")
-    # Also while the keeper names none, once it gave the folder to the first.
-    await w.settings_store.sandbox.sync()
-    folders("keeper/goal.json", {"v": 1, "goal": None, "state": "none", "time": 1})
-    assert await _refused(w, sandbox.goal_ref(other.short_id)) == told
+    goal = await active(w, team=True, title="Good")
+    before = len(await w.store.journal(goal.id, limit=50))
+    with pytest.raises(SandboxAsks, match="any command"):
+        await _allow(w, goal, confirm=False)
+    assert (await w.store.get(goal.id)).sandbox is False
+    await _allow(w, goal)
+    await _allow(w, goal, confirm=False)  # what it has already
+    assert len(await w.store.journal(goal.id, limit=50)) == before + 1
+    with pytest.raises(SandboxAsks, match="c/d"):
+        await _allow(w, goal, repositories=["c/d"], confirm=False)
+    for over in ({"home_open": False}, {"home_open": True}, {"on": False}):
+        assert await _allow(w, goal, confirm=False, **over)
 
 
 @pg
-async def test_a_goal_of_another_agent_is_not_there(teams, folders):
-    goal = await active(teams, team=True)
-    async with teams.env.db.session() as session:
-        found = await sandbox.goal_stored_problem(session, f"other-{uuid.uuid4().hex}", "", "G-9")
-        told = await sandbox.goal_stored_problem(session, f"other-{uuid.uuid4().hex}", "", ref := _ref(goal))
-        assert found is None and told == f"There is no goal {ref}."
+async def test_who_may_change_it_and_when(teams, folders):
+    w = teams
+    goal, paused = await active(w, team=True, title="Good"), await active(w, team=True, title="Paused")
+    for actor in ("chain", "agent", "harness"):
+        with pytest.raises(GoalRefused, match="only the owner"):
+            await w.store.change_sandbox(goal.id, GoalSandbox(True), actor=actor, confirm=True)
+    with pytest.raises(GoalRefused, match="only the owner"):
+        await w.store.create(
+            title="T", objective="o", done_when="d", proposed_by="agent", origin_channel=CHAN, sandbox=GoalSandbox(True)
+        )
+    await set_goal(w, paused, state="paused", pause_reason="owner")
+    assert (await _allow(w, paused)).sandbox is True and (await _allow(w, goal)).sandbox is True
+    await set_goal(w, goal, state="done", finished_at=datetime.now(UTC))
+    with pytest.raises(GoalRefused, match="is finished"):
+        await _allow(w, goal, on=False)
+
+
+@pg
+async def test_a_new_goal_can_have_it_from_the_start(teams, folders):
+    w = teams
+    made = {"title": "T", "objective": "o", "done_when": "d", "proposed_by": "owner", "origin_channel": CHAN}
+    goal = await w.store.create(**made, team=True, sandbox=GoalSandbox(True, False, ("a/b",)))
+    assert (goal.sandbox, goal.sandbox_home, goal.sandbox_repositories) == (True, False, ["a/b"])
+    texts = [row.text for row in await w.store.journal(goal.id)]
+    assert "Sandbox: its team may use it, home network closed, repository a/b added." in texts
+    plain = await w.store.create(**made, team=True)
+    assert (plain.sandbox, plain.sandbox_home, plain.sandbox_repositories) == (False, True, [])
+    assert not [row for row in await w.store.journal(plain.id) if "Sandbox" in row.text]
+    with pytest.raises(GoalRefused, match="with a team"):
+        await w.store.create(**made, sandbox=GoalSandbox(True))
+
+
+@pg
+async def test_the_goals_that_may_use_it_are_those_no_rule_refuses(teams, folders):
+    """``sandbox.allowed`` (a query) and ``sandbox.goal_refusal`` (a row) say the same."""
+    w = teams
+    made = [await active(w, team=True, title=str(n)) for n in range(5)]
+    for goal in made[:4]:
+        await _allow(w, goal, repositories=["a/b"] if goal is made[0] else [])
+    await set_goal(w, made[1], state="paused", pause_reason="owner")
+    await set_goal(w, made[2], state="done", finished_at=datetime.now(UTC))
+    w.env.settings._box_mode = "on"
+    async with w.env.db.session() as session:
+        may = await sandbox.allowed(session, w.agent)
+        listed = [goal.title for goal in await sandbox.goal_rows(session, w.agent)]
+        assert await sandbox.allowed(session, f"other-{uuid.uuid4().hex}") == {}
         assert await sandbox.goal_rows(session, f"other-{uuid.uuid4().hex}") == []
-        assert await sandbox.goal_state(session, f"other-{uuid.uuid4().hex}", ref) is None
-        assert await sandbox.goal_state(session, teams.agent, ref) == "active"
+    rows = [await w.store.get(goal.id) for goal in made]
+    free = {
+        f"g{row.short_id}": GoalSandbox.of(row) for row in rows if sandbox.goal_refusal(w.env.settings, row) is None
+    }
+    assert may == free and set(free) == {f"g{made[0].short_id}", f"g{made[3].short_id}"}
+    assert free[f"g{made[0].short_id}"].repositories == ("a/b",)
+    assert listed == ["3", "1", "0"]
+    assert await w.settings_store._sandbox_goals() == may
+    object.__setattr__(w.env.settings, "goals_enabled", False)
+    assert await w.settings_store._sandbox_goals() == {}
+
+
+@pg
+async def test_a_goal_that_changes_reaches_the_files_at_once(teams, folders):
+    w = teams
+    goal = await active(w, team=True, title="Good")
+    ready(folders)
+    w.settings_store.sandbox.start()
+
+    async def told(there: bool) -> None:
+        for _ in range(400):
+            try:
+                if (f"g{goal.short_id}" in json.loads((folders.conf / "gate.json").read_text())["goals"]) is there:
+                    return
+            except (OSError, ValueError):
+                pass
+            await asyncio.sleep(0.01)
+        raise AssertionError("not in time")
+
+    await told(False)
+    await _allow(w, goal)
+    await told(True)
+    await w.store.pause(goal.id, actor="owner")
+    await told(False)
 
 
 def _ref(goal: Goal) -> str:
@@ -236,8 +335,8 @@ def _ref(goal: Goal) -> str:
 
 
 @pg
-@pytest.mark.parametrize(("key", "value"), [(MODE, "on"), (REPOS, ["owner/Name"])])
-async def test_each_is_saved_after_the_confirmation_and_read_at_once(rig, folders, key, value):  # noqa: F811
+@pytest.mark.parametrize(("key", "value"), [(MODE, "on")])
+async def test_it_is_saved_after_the_confirmation_and_read_at_once(rig, folders, key, value):  # noqa: F811
     r = await rig()
     path = f"/autonomy/entries/{key}"
     asked = await _send(r.app, "PUT", path, headers=OWNER, json={"value": value})
@@ -295,21 +394,31 @@ async def test_what_the_tab_is_told(teams, folders):
     goal = await active(w, team=True, title="Good")
     body = await _get(w, "/autonomy/sandbox")
     assert body["status"] == {"tone": "off", "text": sandbox_files.NOT_INSTALLED, "since": None}
-    assert [row["title"] for row in body["goals"]] == ["Good"]
+    assert body["goals"] == []
+    await _allow(w, goal, repositories=["a/b"])
+    ready(folders, f"g{goal.short_id}")
+    await w.settings_store.set_entry(MODE, "on", "owner", confirm=True)
+    body = await _get(w, "/autonomy/sandbox")
+    text = f"On. 1 goal may use it. All checks pass. {OPEN} 2 commands running."
+    assert body["status"] == {"tone": "ok", "text": text, "since": None}
+    [row] = body["goals"]
+    assert row.pop("last_snapshot") and row == {
+        "ref": _ref(goal),
+        "title": "Good",
+        "state": "active",
+        "home_open": True,
+        "repositories": 1,
+        "running": True,
+        "no_snapshot": None,
+    }
+    await set_goal(w, goal, state="paused", pause_reason="owner")
+    body = await _get(w, "/autonomy/sandbox")
+    assert body["goals"][0]["state"] == "paused" and "No goal may use it yet." in body["status"]["text"]
     object.__setattr__(w.env.settings, "goals_enabled", False)
     assert (await _get(w, "/autonomy/sandbox"))["goals"] == []
     object.__setattr__(w.env.settings, "goals_enabled", True)
-    ready(folders, f"g{goal.short_id}")
-    await w.settings_store.set_entry(MODE, "on", "owner", confirm=True)
-    await w.settings_store.set_entry(GOAL, _ref(goal), "owner", confirm=True)
-    body = await _get(w, "/autonomy/sandbox")
-    assert body["status"] == {
-        "tone": "ok",
-        "text": f"On for {_ref(goal)}. All checks pass. {OPEN} 2 commands running.",
-        "since": None,
-    }
-    await set_goal(w, goal, state="cancelled", finished_at=datetime.now(UTC))
-    assert "is finished" in (await _get(w, "/autonomy/sandbox"))["status"]["text"]
+    await set_goal(w, goal, state="cancelled", pause_reason=None, finished_at=datetime.now(UTC))
+    assert (await _get(w, "/autonomy/sandbox"))["goals"] == []
 
 
 @pg
@@ -333,16 +442,16 @@ async def test_each_shape_has_exactly_the_fields_the_screen_reads(teams, folders
     def words(name: str) -> set[str]:
         return set(re.findall(r"'(\w+)'", re.search(rf"export type {name} =([^;]*);", source).group(1)))
 
-    await active(teams, team=True)
+    await _allow(teams, await active(teams, team=True))
     ready(folders)
     body = await _get(teams, "/autonomy/sandbox")
     assert set(body) | {"message"} == fields("SandboxAnswer")
     for entry in body["entries"]:
         assert set(entry) == fields("EntryRow", shared)
-    assert set(body["goals"][0]) == fields("GoalChoice")
+    assert set(body["goals"][0]) == fields("SandboxGoal")
     assert set(body["status"]) == fields("SandboxStatus")
     assert words("Tone") == {"off", "ok", "warn", "error"}
-    assert [entry["key"] for entry in body["entries"]] == [MODE, GOAL, HOME, REPOS]
+    assert [entry["key"] for entry in body["entries"]] == [MODE, HOME]
 
 
 @pg
@@ -353,7 +462,8 @@ async def test_a_session_of_the_goal_asks_for_a_snapshot_before_its_work(teams, 
     (folders.conf / "keeper").mkdir()
     goal, other = await active(w, team=True, title="First"), await active(w, team=True, title="Other")
     object.__setattr__(w.env.settings, "goals_max_active_sessions", 5)
-    w.env.settings._box_mode, w.env.settings._box_goal = "on", _ref(goal)
+    w.env.settings._box_mode = "on"
+    await _allow(w, goal)
     at_publish = []
     real = GoalDriver._publish
 

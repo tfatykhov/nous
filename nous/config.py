@@ -1726,9 +1726,7 @@ class Settings(BaseSettings):
     _brief_check_model: str = PrivateAttr(default="claude-haiku-5-5")
     # F125 the separate box (nous/autonomy/sandbox.py).
     _box_mode: str = PrivateAttr(default="off")
-    _box_goal: str = PrivateAttr(default="")
     _box_home_mode: str = PrivateAttr(default="open")
-    _box_repositories: tuple[str, ...] = PrivateAttr(default=())
     brief_checks_per_day: int = Field(default=200, ge=1)
     # What a new goal with a team starts with (migration 127 holds the same ranges).
     team_size_default: int = Field(default=3, ge=1, le=6)
@@ -5052,23 +5050,13 @@ class Settings(BaseSettings):
 
     @property
     def box_mode(self) -> str:
-        """``on``: the team of ``box_goal`` may run commands in the separate box; else ``off``."""
+        """``on``: the teams of the goals the owner allowed may run commands in the sandbox; else ``off``."""
         return self._box_mode
-
-    @property
-    def box_goal(self) -> str:
-        """The goal the separate box is for, as the owner reads it (``G-0012``); empty: none."""
-        return self._box_goal
 
     @property
     def box_home_mode(self) -> str:
         """``open``: a command in the box reaches the home network; else ``closed``."""
         return self._box_home_mode
-
-    @property
-    def box_repositories(self) -> tuple[str, ...]:
-        """The repositories (``owner/name``) a command in the box may read and push to."""
-        return self._box_repositories
 
     @property
     def effective_compaction_threshold(self) -> int:

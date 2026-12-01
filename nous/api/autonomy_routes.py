@@ -411,6 +411,19 @@ def build_autonomy_routes(
             }
         )
 
+    def sandbox_goal(goal: Any, parts: sandbox_files.Parts, now: float) -> dict[str, Any]:
+        """A goal the owner allowed the sandbox, as its tab shows it."""
+        ref = sandbox.goal_ref(goal.short_id)
+        own = sandbox.GoalSandbox.of(goal)
+        return {
+            "ref": ref,
+            "title": goal.title,
+            "state": goal.state,
+            "home_open": own.home_open,
+            "repositories": len(own.repositories),
+            **sandbox_files.goal_status(parts, sandbox.folder_name(ref), now),
+        }
+
     async def sandbox_settings(request: Request) -> Response:
         """GET /autonomy/sandbox"""
         current = store_now()
@@ -421,9 +434,9 @@ def build_autonomy_routes(
         try:
             rows = await card_rows(current, SANDBOX)
             async with database.session() as session:
-                goals = await sandbox.goal_rows(session, agent_id) if settings.goals_enabled else []
-                state = await sandbox.goal_state(session, agent_id, settings.box_goal)
-            parts = await asyncio.to_thread(sandbox_files.read_parts)
+                listed = await sandbox.goal_rows(session, agent_id) if settings.goals_enabled else []
+                may = await sandbox.allowed(session, agent_id) if settings.goals_enabled else {}
+            parts, now = await asyncio.to_thread(sandbox_files.read_parts), time.time()
         except Exception as exc:
             return failed("reading the sandbox's settings", exc)
         return JSONResponse(
@@ -431,15 +444,14 @@ def build_autonomy_routes(
                 "enabled": True,
                 "loaded": True,
                 "entries": rows,
-                "goals": goals,
+                "goals": [sandbox_goal(goal, parts, now) for goal in listed],
                 "status": sandbox_files.status(
                     parts,
                     mode=settings.box_mode,
-                    goal=settings.box_goal,
-                    goal_state=state,
-                    repositories=len(settings.box_repositories),
+                    goals=len(may),
+                    repositories=any(goal.repositories for goal in may.values()),
                     files=current.sandbox,
-                    now=time.time(),
+                    now=now,
                 ),
             }
         )

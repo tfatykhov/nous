@@ -31,6 +31,9 @@ from sqlalchemy.orm import aliased
 
 from nous.api import tool_policy
 from nous.api.tool_classes import McpIdentity
+from nous.autonomy import sandbox as goal_sandbox
+from nous.autonomy import sandbox_files
+from nous.autonomy.sandbox import GoalSandbox
 from nous.brain import continuation, intentions
 from nous.brain.continuation import owner_channel
 from nous.goals import commands as goal_commands
@@ -138,6 +141,10 @@ def ending_text(why: str, n: int, *, resumed: bool = False) -> str:
 
 class GoalRefused(ValueError):
     """A change the store will not make. The text says why, in words the owner can act on."""
+
+
+class SandboxAsks(GoalRefused):
+    """A change of a goal's sandbox that the owner has to confirm: the text says what it allows."""
 
 
 def format_short_id(short_id: int) -> str:
@@ -363,6 +370,7 @@ class GoalStore:
         commands: CommandsRequest | None = None,
         daily_at_minute: int | None = None,
         team: bool = False,
+        sandbox: GoalSandbox | None = None,
     ) -> Goal:
         """A new ``draft`` goal with a preset's limits, or custom ones when ``overrides`` are given. ``tools`` (F115
         per-goal tools, the owner's only): each ``(tool, identity)`` the goal may use without asking, granted in the
@@ -378,7 +386,9 @@ class GoalStore:
         minute of the day in the configured zone, with one more creation row saying so. Refused with pacing off.
 
         ``team`` (the owner's only): the goal is worked on with a team, with the starting numbers of a team
-        (``goal_team.starting``). Refused while teams are off, and together with ``commands``."""
+        (``goal_team.starting``). Refused while teams are off, and together with ``commands``.
+
+        ``sandbox`` (the owner's only, with ``team``): what the goal has of the sandbox from the start."""
         actor = _PROPOSER_ACTOR.get(proposed_by)
         if actor is None:
             raise GoalRefused(f"proposed_by must be one of {', '.join(_PROPOSER_ACTOR)}")
@@ -395,6 +405,10 @@ class GoalStore:
                 raise GoalRefused(why)
             if commands is not None:
                 raise GoalRefused(goal_team.NO_COMMANDS)
+        if sandbox is not None:
+            _owner_only(actor, "let a goal use the sandbox")
+            if (why := goal_sandbox.goal_problem(sandbox, team=team, mixes=False)) is not None:
+                raise GoalRefused(why)
         if commands is not None:
             if proposed_by != "owner":
                 raise GoalRefused(goal_commands.PROPOSER)
@@ -447,12 +461,16 @@ class GoalStore:
                 **mode,
                 daily_at_minute=daily_at_minute,
                 **({"team": True, **goal_team.starting(self._settings)} if team else {}),
+                **(sandbox.columns() if sandbox is not None else {}),
             )
             s.add(goal)
             await s.flush()
             self.add_journal_row(s, goal.id, "state", f"Created as a draft ({preset_name} limits).", actor=actor)
             if team:
                 self.add_journal_row(s, goal.id, "state", "It is worked on with a team.", actor=actor)
+            if sandbox is not None and sandbox != GoalSandbox():
+                text = goal_sandbox.goal_words(GoalSandbox(), sandbox)
+                self.add_journal_row(s, goal.id, "state", text, actor=actor)
             if daily_at_minute is not None:
                 assert tz is not None
                 text = f"Once a day from {pacing.at_words(daily_at_minute, tz)}."
@@ -850,6 +868,27 @@ class GoalStore:
                 s, goal, LIVE_STATES, values, actor=actor, note=f"Session settings: {'; '.join(words)}."
             )
 
+    async def change_sandbox(self, ref: GoalRef, new: GoalSandbox, *, actor: str, confirm: bool = False) -> Goal:
+        """What a draft, active or paused goal with a team has of the sandbox. One owner ``state`` row says the change.
+        A change that lets its commands do more is refused with ``SandboxAsks`` unless ``confirm``. A call that
+        changes nothing answers the goal as it is. Nothing else of the goal is written."""
+        _owner_only(actor, "let a goal use the sandbox")
+        async with self._locked(ref) as (s, goal, _now):
+            if goal.state not in LIVE_STATES:
+                raise GoalRefused(
+                    f"{format_short_id(goal.short_id)} is finished; its sandbox can no longer be changed."
+                )
+            if (why := goal_sandbox.goal_problem(new, team=goal.team, mixes=goal.mix_private_web)) is not None:
+                raise GoalRefused(why)
+            old = GoalSandbox.of(goal)
+            if new == old:
+                return goal
+            asks = goal_sandbox.goal_loosens(old, new)
+            if asks is not None and not confirm:
+                raise SandboxAsks(asks)
+            note = goal_sandbox.goal_words(old, new)
+            return await self._apply(s, goal, LIVE_STATES, new.columns(), actor=actor, note=note)
+
     async def _after_gap(self, s: AsyncSession, goal_id: UUID, now: datetime, seconds: int) -> datetime:
         """``now``, or the end of a gap of ``seconds`` after the goal's newest session ended when that is later."""
         ended = await s.scalar(
@@ -1101,6 +1140,7 @@ class GoalStore:
         change back with it instead of answering a change that was made with an error."""
         await s.refresh(goal)
         await s.commit()
+        sandbox_files.goals_changed()  # F125: its network closes and opens with it
         return goal
 
     async def _wake(

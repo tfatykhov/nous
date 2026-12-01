@@ -7,6 +7,7 @@ import { initRouter } from '../lib/router';
 import { markupOf, parseBlocks, styleBlocks } from '../lib/testing/css';
 import { get } from 'svelte/store';
 import { COMMANDS, COMMANDS_ON, OPTIONS, PACING, activityAnswer, awaitingProposal, awaitingQuestion, goalDetail, goalRow, goalToolsAnswer } from '../lib/testing/goalFixtures';
+import { goalSandbox } from '../lib/testing/sandboxFixtures';
 import { attentionOverride } from '../lib/stores/attention';
 import type { Action, GoalDetail } from '../lib/goals';
 
@@ -1153,6 +1154,54 @@ describe('Goals: a lost change of session settings', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     await vi.waitFor(() => expect(within(region).getByText('Changed. It applies from the next session.')).toBeTruthy());
     expect(within(region).queryByText('No answer came back. Check the goal before trying again.')).toBeNull();
+  });
+});
+
+describe('Goals: what a goal with a team has of the sandbox', () => {
+  const D = (over = {}) => goalDetail({ id: 'd', ref: 'G-0004', title: 'Map the snow', team: true, sandbox: goalSandbox(over) });
+  const open = async (goal: GoalDetail, activity = false) => {
+    install([goal]);
+    if (activity) handlers['GET /goals/options'] = () => [200, OPTIONS({ activity: true })];
+    go(`#/goals/g/${goal.ref}`);
+    render(Goals);
+    return pane(goal.title);
+  };
+  const part = (region: HTMLElement) => region.querySelector('[data-section="goal-sandbox"]') as HTMLElement | null;
+
+  it('is a card of its page, and a change is read back with the goal', async () => {
+    const region = await open(D({ allowed: true }));
+    expect(within(region).getByRole('heading', { name: 'Sandbox' })).toBeTruthy();
+    handlers['PUT /goals/G-0004/sandbox'] = () => {
+      details['G-0004'] = D({ allowed: true, home_open: false });
+      return [200, details['G-0004']];
+    };
+    await fireEvent.click(within(part(region)!).getByRole('radio', { name: 'Closed' }));
+    await within(part(region)!).findByText('Closed.', { selector: '.note' });
+    expect((within(part(region)!).getByRole('radio', { name: 'Closed' }) as HTMLInputElement).checked).toBe(true);
+  });
+
+  it('says at a pause that a command of it ends, only where it is allowed', async () => {
+    const region = await open(D({ allowed: true }));
+    acting('G-0004', 'pause', { state: 'paused', pause_reason: 'owner' });
+    await fireEvent.click(within(region).getByRole('button', { name: 'Pause' }));
+    expect(await within(region).findByText(/finishes\. A command in the sandbox ends\.$/)).toBeTruthy();
+    cleanup();
+    const other = await open(D());
+    await fireEvent.click(within(other).getByRole('button', { name: 'Pause' }));
+    expect(await within(other).findByText(/A session already running finishes\.$/)).toBeTruthy();
+  });
+
+  it('is a section that says whether it is allowed on a page that folds', async () => {
+    const region = await open(D(), true);
+    expect(within(region).getByRole('button', { name: /^Sandbox Not allowed/ }).getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('is not shown without a team, nor where the server has none unless it is allowed', async () => {
+    expect(part(await open(A))).toBeNull();
+    cleanup();
+    expect(part(await open(D({ installed: false })))).toBeNull();
+    cleanup();
+    expect(part(await open(D({ installed: false, allowed: true })))).not.toBeNull();
   });
 });
 
