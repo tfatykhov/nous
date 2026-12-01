@@ -68,6 +68,7 @@ class Box:
         config.update(told.pop("config", {}))
         self.told = json.dumps({**told, "config": config})
         self.proc: subprocess.Popen | None = None
+        self.prefix: list[str] = []  # what starts the server
 
     def keeper(self, data: bytes) -> None:
         path = self.root / "keeper" / "status.json"
@@ -88,7 +89,7 @@ class Box:
         env = {**os.environ, "BOX_TEST_OUTER": "from the server's environment"}
         with contextlib.suppress(FileNotFoundError):
             os.unlink(self.sock)  # an earlier server's
-        self.proc = subprocess.Popen([sys.executable, str(RUNNER), self.told], env=env)
+        self.proc = subprocess.Popen([*self.prefix, sys.executable, str(RUNNER), self.told], env=env)
         self.until(lambda: os.path.exists(self.sock))
         if ready:
             self.until(lambda: self.health()["open"])
@@ -1106,7 +1107,7 @@ def test_what_an_earlier_try_left_is_finished(make, left):
 
 
 @pytest.mark.parametrize(
-    "what", ["link", "file", "open folder", "files link", "files file", "no id", "half id", "id link"]
+    "what", ["link", "whole link", "file", "open folder", "files link", "files file", "no id", "half id", "id link"]
 )
 def test_what_stands_in_the_place_of_a_goals_folder_is_not_taken(make, tmp_path, what):
     box = make()
@@ -1114,6 +1115,12 @@ def test_what_stands_in_the_place_of_a_goals_folder_is_not_taken(make, tmp_path,
     elsewhere.mkdir()
     if what == "link":
         top.symlink_to(elsewhere)
+    elif what == "whole link":
+        whole = box.base / "whole"
+        (whole / "files").mkdir(parents=True)
+        (whole / "id").write_text(ID + "\n")
+        os.chmod(whole, 0o710)
+        top.symlink_to(whole)
     elif what == "file":
         top.write_text("x")
     else:

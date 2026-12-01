@@ -25,9 +25,10 @@ def load():
 def main() -> None:
     told = json.loads(sys.argv[1])
     server = load()
-    server.become = lambda user: None
-    server.owned = lambda st, user, group: True
-    server.give = lambda fd, user, group: None
+    if not told.get("real_users"):
+        server.become = lambda user: None
+        server.owned = lambda st, user, group: True
+        server.give = lambda fd, user, group: None
     server.read_only = lambda path: told.get("read_only", True)
 
     def network_problems(cfg):
