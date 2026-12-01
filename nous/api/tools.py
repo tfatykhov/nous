@@ -38,7 +38,7 @@ from nous import judge as outside_judge  # F118: the running judge's accessor on
 from nous.api.call_outcome import CallOutcome, ReceivedCall
 from nous.api.call_outcome import _current as _outcome_var  # the one setter (harness 2b)
 from nous.api.execution_context import ExecutionContext, resolve_context
-from nous.api.tool_classes import MCP_TOOL_PREFIX, mcp_tool_background
+from nous.api.tool_classes import BOX_TOOLS, MCP_TOOL_PREFIX, mcp_tool_background
 from nous.api.tool_policy import INTERNAL_ONLY_LOGGED_TOOLS, lineage_runs_build, lineage_runs_runner
 from nous.brain import continuation, intentions
 from nous.brain.brain import Brain
@@ -822,6 +822,9 @@ class ToolDispatcher:
                 # F099 section 4.2: where the spawn came from, for its intention
                 # row only. _session_id / _channel below stay the routing keys (I5).
                 args = {**args, **_origin_args(ctx)}
+            if name in BOX_TOOLS:
+                # F125: which task's run calls. None for any other turn, which the tool refuses.
+                args = {**args, "_box": ctx.box}
             if name == "write_file" and ctx.one_folder:
                 # A coordinator writes in its session's folder, a team task's run in its task's: the tool asks again,
                 # at the write.

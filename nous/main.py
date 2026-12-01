@@ -1567,6 +1567,12 @@ async def create_components(settings: Settings) -> dict:
     )
     register_web_tools(dispatcher, settings, web_http, router=search_router, bus=bus)
 
+    # F125: the tools of the separate box, where its socket is mounted. Offered only to a team member's run.
+    from nous.api.box_tools import register_box_tools
+
+    if register_box_tools(dispatcher, settings, database, bus=bus) is not None:
+        logger.info("The tools of the separate box are registered (box_run, box_keep)")
+
     # Issue #220: Register Telegram file delivery tool (gated on bot token)
     if settings.telegram_bot_token:
         from nous.api.telegram_tools import register_telegram_tools
@@ -2698,6 +2704,7 @@ async def shutdown_components(components: dict) -> None:
     continuation.set_goal_report_channel(None)
     continuation.set_chain_limits(None)
     team_task.set_task_loader(None)
+    team_task.set_box_start(None)
 
     database = components.get("database")
     if database:

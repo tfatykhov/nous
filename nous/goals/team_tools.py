@@ -30,7 +30,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from nous import team_task, worker_options
 from nous.api.execution_context import OutsideMark
+from nous.api.tool_classes import BOX_TOOLS
 from nous.api.tool_data import IS_DATA, data_lines
+from nous.autonomy import sandbox
 from nous.brain import continuation, intentions
 from nous.brain.intentions import AUTHORITY_INTERNAL, IntentionSpec
 from nous.cognitive.ledger_store import redact_output
@@ -47,9 +49,12 @@ from nous.storage.models import Goal, GoalSession, Intention, Subtask, TeamCheck
 logger = logging.getLogger(__name__)
 
 # The tools a member's task may be given: reading, the web and its own folder. Nothing that writes memory, cancels,
-# sends, schedules, starts work or runs code. browser_task only for a goal it is allowed to.
+# sends, schedules, starts work or runs code on the server. browser_task only for a goal it is allowed to, the tools of
+# the sandbox only for the goal the owner picked for it.
 TEAM_TOOLS: frozenset[str] = frozenset(
     {
+        "box_keep",
+        "box_run",
         "browser_task",
         "cache_retrieve",
         "get_procedure",
@@ -76,6 +81,10 @@ _MEMBER = re.compile(r"[A-Za-z0-9][A-Za-z0-9 -]{0,29}")
 # The senders of the team's log and the words for the owner.
 _RESERVED = ("Coordinator", "Check", "Nous", "First task", "You", "owner", "system")
 
+BOX_HINT = (
+    "If the owner picked this goal for the sandbox, a member with set:box runs shell commands there (box_run) and "
+    "keeps files from there (box_keep)."
+)
 FAILED = "Error: {tool} failed and nothing was started. Try once more, or end this step and say what is missing."
 CHECK_OFF = (
     "members that can go online are not started: the owner has not turned on the check of their briefs (Limits and "
@@ -261,6 +270,10 @@ class TeamTools:
         self._clock = clock
         self._position = 0  # the assignments this attempt has been answered with a row for
 
+    @property
+    def box_on(self) -> bool:
+        return self._settings.box_mode == "on" and team_task.box_ready()
+
     # ---- task_assign -------------------------------------------------------------------------------------------
 
     async def task_assign(self, **kwargs: Any) -> tuple[str, bool]:
@@ -312,8 +325,8 @@ class TeamTools:
         named = asked_for if isinstance(asked_for, list) else []
         later = next((name for name in named if isinstance(name, str) and name in LATER_TOOLS), None)
         if later is not None:
-            raise _Refused(f"{later} cannot be given to a member: only after the separate box is on")
-        tools = worker_options.resolve_tools(asked_for, settings.worker_tool_sets)
+            raise _Refused(f"{later} cannot be given to a member. {await self._instead()}")
+        tools = worker_options.resolve_tools(asked_for, settings.worker_tool_sets, box=True)
         await self._tools_allowed(tools)
         inputs = kwargs.get("inputs") or []
         if not isinstance(inputs, list) or not all(isinstance(path, str) for path in inputs):
@@ -356,6 +369,22 @@ class TeamTools:
             granted = {grant.tool for grant in await self._store.tool_grants(self._ref.goal_id)}
             if BROWSER_TOOL not in granted:
                 raise _Refused(f"{BROWSER_TOOL} can be given to a member only when the owner allowed it to this goal")
+
+    def _box_refusal(self, goal: Goal, tools: tuple[str, ...]) -> str | None:
+        """Why this goal's member cannot get the tools of the sandbox among ``tools``, or None."""
+        named = sorted(BOX_TOOLS.intersection(tools))
+        if not named:
+            return None
+        why = sandbox.goal_refusal(self._settings, goal) if team_task.box_ready() else "this server has no sandbox"
+        return None if why is None else f"{', '.join(named)} cannot be given to a member: {why}"
+
+    async def _instead(self) -> str:
+        """What a coordinator that asked for a shell can do."""
+        async with self._db.session() as s:
+            goal = await s.get(Goal, self._ref.goal_id)
+        if goal is not None and self._box_refusal(goal, ("box_run",)) is None:
+            return f"Give it {worker_options.SET_PREFIX}box: it runs its commands in the sandbox with box_run"
+        return "Commands are only for a goal that has the sandbox"
 
     async def _repeated(self, s: AsyncSession, asked: Asked) -> str | None:
         """The answer to an assignment an earlier try of this step made already: by its key, and a retry's by the number
@@ -426,6 +455,8 @@ class TeamTools:
             raise _Refused(f"the goal is {goal.state}")
         if goal.pending_request in ("stop", "cancel"):
             raise _Refused("the owner has asked for this goal to stop")
+        if (why := self._box_refusal(goal, asked.tools)) is not None:
+            raise _Refused(why)
         views = await tasks_of(s, self._agent_id, row.id)
         seat = _seat(asked.member)
         theirs = [v for v in views if v.task.run_id is not None and _seat(v.task.member) == seat]
@@ -822,7 +853,12 @@ class TeamTools:
                 run = await self._heart.subtasks.create(
                     task=self._text_of(asked),
                     priority="low",
-                    timeout=min(settings.subtask_default_timeout, settings.subtask_max_timeout),
+                    timeout=min(
+                        settings.subtask_default_timeout
+                        if BOX_TOOLS.isdisjoint(asked.tools)
+                        else team_task.BOX_SECONDS,
+                        settings.subtask_max_timeout,
+                    ),
                     notify=False,
                     model=asked.model,
                     metadata={**worker_options.build_stamp(asked.persona, asked.tools), **stamp, "max_attempts": 1},
@@ -903,8 +939,12 @@ class TeamTools:
 
 
 def make_team_tools(tools: TeamTools) -> dict[str, tuple[dict[str, Any], Executor]]:
-    """The turn's team tools in the ``extra_tools`` shape."""
+    """The turn's team tools in the ``extra_tools`` shape. While the owner has the sandbox on, task_assign says how a
+    member gets it."""
+    schema = TASK_ASSIGN_SCHEMA
+    if tools.box_on:
+        schema = {**schema, "description": f"{schema['description']} {BOX_HINT}"}
     return {
-        "task_assign": (TASK_ASSIGN_SCHEMA, tools.task_assign),
+        "task_assign": (schema, tools.task_assign),
         "team_status": (TEAM_STATUS_SCHEMA, tools.team_status),
     }

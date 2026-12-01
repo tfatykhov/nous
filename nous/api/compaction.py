@@ -18,6 +18,7 @@ from typing import Any, Protocol
 from nous.api.models import ApiResponse, Conversation, Message
 from nous.api.smart_compress import final_marker_line
 from nous.api.tool_loading import holds_reference
+from nous.cognitive.execution_ledger import is_shell_call
 from nous.cognitive.schemas import (
     BULK_ESCALATION_TOOLS,
     DECAY_PROFILE_AGES,
@@ -712,7 +713,7 @@ class ConversationCompactor:
         # (builtin_tools.py) — applying them tool-agnostically would
         # misread e.g. fetched page content mentioning "Exit code: 1"
         # (codex P2, round 10).
-        if tool_name != "bash":
+        if not is_shell_call(tool_name):
             return False
         # The timeout message echoes the command, so a timed-out INLINE
         # script can be bulk-sized (codex post-review P2). startswith —

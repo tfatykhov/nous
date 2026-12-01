@@ -1,6 +1,6 @@
 # The separate box (F125)
 
-A container beside Nous in which a goal's team can run shell commands. It is off: its four services run only with the compose profile `box`, the owner's switch is on the Sandbox tab of Limits and tools, nothing runs a command yet, and the box, the gate and the relay refuse everything while a host value that they need is empty.
+A container beside Nous in which a goal's team can run shell commands. It is off: its four services run only with the compose profile `box`, the owner's switch is on the Sandbox tab of Limits and tools, and the box, the gate and the relay refuse everything while a host value that they need is empty.
 
 ## The parts
 

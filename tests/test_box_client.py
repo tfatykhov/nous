@@ -57,9 +57,9 @@ def test_nothing_in_the_package_can_start_a_process():
                 assert node.func.id not in {"__import__", "eval", "exec", "compile", "open", "getattr"}, file.name
 
 
-def test_nothing_imports_the_package_yet():
+def test_only_the_tools_import_the_package():
     for file in sorted((ROOT / "nous").rglob("*.py")):
-        if file.parent != ROOT / "nous" / "box":
+        if file.parent != ROOT / "nous" / "box" and file != ROOT / "nous" / "api" / "box_tools.py":
             assert not any("box" in name.split(".") for name in imports_of(ast.parse(file.read_text("utf-8")))), file
 
 

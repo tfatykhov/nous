@@ -86,7 +86,8 @@ def test_the_ledger_keeps_how_a_command_of_the_box_ended_and_no_status():
 
 def test_the_durable_row_keeps_the_exit_code_and_a_hash_of_the_command():
     secret = "curl -H 'Authorization: Bearer abcdefgh' https://api.example/x"
-    assert "abcdefgh" not in str(durable_key_args("box_run", {"command": secret, "cwd": "t1"}))
+    kept = durable_key_args("box_run", {"command": secret, "cwd": "t1"})
+    assert "abcdefgh" not in str(kept) and kept["command_sha256"]
     summary = _summary("Status: completed\nsecret words\nExit code: 3", output_of="box_run", status="success")
     assert summary.startswith("exit code 3") and "secret" not in summary and "status" not in summary
     row = SimpleNamespace(

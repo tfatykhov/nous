@@ -28,7 +28,7 @@ from nous import cancel_provenance
 from nous.a2ui.intention_keys import ACTIVE_KEY, INTENTION_DEDUP_PREFIX, KIND_PROPOSAL, KIND_QUESTION, parse_key
 from nous.api import tool_policy
 from nous.api.execution_context import ExecutionContext
-from nous.api.tool_classes import tool_class
+from nous.api.tool_classes import BOX_TOOLS, tool_class
 from nous.autonomy import tool_guard
 from nous.brain import continuation, intention_calibration
 from nous.brain.continuation import INTENT_SESSION_PREFIX, Resolution
@@ -364,6 +364,8 @@ def make_propose_action_executor(
             if tool_policy.coordinator_allows(tool) and tool_policy.internal_only_allowed(tool, ctx=probe):
                 why = f"{tool} is a tool you may call yourself, so call it yourself; it is not a proposal"
             return f"Error: {why}.", True
+        if tool in BOX_TOOLS:  # F125: no approved call has the box
+            return f"Error: {tool} cannot be proposed: only a task that was given the sandbox may call it.", True
         if cls is not None and cls.spawns and tool not in PROPOSABLE_SPAWN_TOOLS:
             return (
                 f"Error: {tool} spawns work and cannot be proposed: spawn it yourself with spawn_task or dag_create "

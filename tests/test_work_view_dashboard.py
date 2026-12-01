@@ -408,6 +408,8 @@ def test_lanes_are_the_mockup_map():
         "web_fetch": "acts",
         "web_search": "acts",
         "dag_create": "acts",
+        "box_run": "acts",
+        "box_keep": "acts",
     }
     assert wv.lane_of("bash") == "workspace" and wv.lane_of("no_such_tool") == "other"
 

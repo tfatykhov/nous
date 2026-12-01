@@ -15,6 +15,7 @@ from typing import Any, Literal, get_args
 from uuid import UUID
 
 from nous import team_task, worker_options
+from nous.api.tool_classes import BOX_TOOLS
 from nous.brain.intentions import AUTHORITIES, AUTHORITY_INTERNAL, AUTHORITY_OWNER
 
 ContextKind = Literal[
@@ -210,6 +211,14 @@ class ExecutionContext:
         if self.coordinator:
             return team_task.session_folder(self.root_intention_id)
         return self.team_task.folder if self.team_task is not None else None
+
+    @property
+    def box(self) -> team_task.TeamTask | None:
+        """The team task whose run may call the tools of the separate box (F125): one whose stamp could be read and
+        whose list names one. None: any other turn."""
+        if self.team_task in (None, team_task.UNREADABLE) or not BOX_TOOLS.intersection(self.worker_tools or ()):
+            return None
+        return self.team_task
 
     @property
     def is_short_turn(self) -> bool:

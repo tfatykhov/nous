@@ -36,7 +36,7 @@ logger = logging.getLogger(__name__)
 # processes and remote state change), and it may be slow or have side
 # effects, so the omitted lines of a cut bash result are only recoverable
 # from here.
-NON_REFETCHABLE_TOOLS = frozenset({"web_search", "web_fetch", "dag_manage", "bash"})
+NON_REFETCHABLE_TOOLS = frozenset({"web_search", "web_fetch", "dag_manage", "bash", "box_run"})
 
 # How long a cached original is kept when its session never ends (see
 # cache_compressed_result).

@@ -138,6 +138,22 @@ async def goal_state(session: Any, agent_id: str, ref: str) -> str | None:
     return await session.scalar(select(Goal.state).where(Goal.agent_id == agent_id, Goal.short_id == number))
 
 
+OFF = "the owner has the sandbox off"
+
+
+def goal_refusal(settings: Any, goal: Any) -> str | None:
+    """Why the team of ``goal`` (its row) may not use the sandbox as things are now, or None."""
+    if settings.box_mode != "on":
+        return OFF
+    if settings.box_goal != goal_ref(goal.short_id):
+        return "the sandbox is not this goal's"
+    if goal.state != "active":
+        return f"the goal is {goal.state}"
+    if not goal.team or goal.mix_private_web:
+        return "this goal's team cannot use the sandbox"
+    return None
+
+
 def is_repository(name: Any) -> bool:
     """Whether the relay takes ``name`` (``owner/name``)."""
     if not isinstance(name, str) or not _REPOSITORY.fullmatch(name):
