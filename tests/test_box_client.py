@@ -19,9 +19,9 @@ from tests.box_server_runner import load
 
 ROOT = Path(__file__).resolve().parents[1]
 linux = pytest.mark.skipif(sys.platform != "linux", reason="a unix socket")
-GOAL = "3f0c2f4e-0000-4000-8000-000000000001"
+GOAL, ID = "g12", "3f0c2f4e-0000-4000-8000-000000000001"
 STREAM = {"head": "", "tail": "", "dropped": 0}
-RAN = {"v": 1, "exit": 0, "ended": None, "out": {"head": "hi\n", "tail": "", "dropped": 0}, "err": STREAM}
+RAN = {"v": 2, "exit": 0, "ended": None, "out": {"head": "hi\n", "tail": "", "dropped": 0}, "err": STREAM}
 
 
 def framed(obj) -> bytes:
@@ -30,8 +30,12 @@ def framed(obj) -> bytes:
 
 # ---- what the package may not hold ------------------------------------------------------------------------------
 
-ALLOWED_IMPORTS = {"__future__", "asyncio", "dataclasses", "json", "nous", "nous.box", "struct", "typing"}
-ALLOWED_ASYNCIO = {"IncompleteReadError", "StreamReader", "open_unix_connection", "sleep", "timeout", "wait_for"}
+ALLOWED_IMPORTS = set(
+    "__future__ asyncio collections.abc dataclasses json nous nous.box nous.box.client struct time typing".split()
+)
+ALLOWED_ASYNCIO = set(
+    "IncompleteReadError Lock StreamReader gather open_unix_connection sleep timeout wait_for".split()
+)
 
 
 def imports_of(tree: ast.AST) -> set[str]:
@@ -46,7 +50,7 @@ def imports_of(tree: ast.AST) -> set[str]:
 
 def test_nothing_in_the_package_can_start_a_process():
     files = sorted((ROOT / "nous" / "box").rglob("*.py"))
-    assert [f.name for f in files] == ["__init__.py", "client.py", "protocol.py"]
+    assert [f.name for f in files] == ["__init__.py", "client.py", "places.py", "protocol.py"]
     for file in files:
         tree = ast.parse(file.read_text(encoding="utf-8"))
         assert imports_of(tree) <= ALLOWED_IMPORTS, file.name
@@ -93,13 +97,14 @@ def test_the_server_reads_the_clients_requests():
     assert s.parse(run[4:])["limits"] == {"commands": 2, "floor_mb": 3, "work_floor_mb": 4}
     assert s.parse(protocol.keep_request(goal=GOAL, task=1, path="a")[4:])["op"] == "keep"
     assert s.parse(protocol.health_request()[4:])["op"] == "health"
+    assert s.parse(protocol.hold_request(goal=GOAL, goal_id=ID)[4:])["id"] == ID
 
 
 def test_the_largest_answer_of_a_command_fits_its_frame():
     s = server()
     kept = s.Kept()
     kept.add(b"\x01" * 200_000)
-    answer = s.frame({"v": 1, "exit": 0, "ended": None, "out": kept.out(), "err": kept.out()})
+    answer = s.frame({"v": 2, "exit": 0, "ended": None, "out": kept.out(), "err": kept.out()})
     assert len(answer) - 4 <= protocol.MAX_ANSWER
     assert protocol.read_run(answer[4:]).out.dropped == 100_000
 
@@ -132,7 +137,7 @@ WRONG = [
     b"\xff\xfe",
     b"[" * 100_000,
     json.dumps({**RAN, "more": 1}).encode(),
-    json.dumps({**RAN, "v": 2}).encode(),
+    json.dumps({**RAN, "v": 1}).encode(),
     json.dumps({**RAN, "exit": "0"}).encode(),
     json.dumps({**RAN, "exit": True}).encode(),
     json.dumps({**RAN, "exit": None}).encode(),
@@ -142,11 +147,11 @@ WRONG = [
     json.dumps({**RAN, "out": {**STREAM, "head": ["x"]}}).encode(),
     json.dumps({**RAN, "out": {**STREAM, "head": "x" * 100_001}}).encode(),
     json.dumps({**RAN, "out": {**STREAM, "dropped": -1}}).encode(),
-    json.dumps({"v": 1, "refused": "other"}).encode(),
-    json.dumps({"v": 1, "refused": ["busy"]}).encode(),
-    json.dumps({"v": 1, "refused": "busy", "exit": 0}).encode(),
-    json.dumps({"v": 1, "refused": "closed", "why": "x"}).encode(),
-    json.dumps({"v": 1, "refused": "closed", "why": ["x"] * 17}).encode(),
+    json.dumps({"v": 2, "refused": "other"}).encode(),
+    json.dumps({"v": 2, "refused": ["busy"]}).encode(),
+    json.dumps({"v": 2, "refused": "busy", "exit": 0}).encode(),
+    json.dumps({"v": 2, "refused": "closed", "why": "x"}).encode(),
+    json.dumps({"v": 2, "refused": "closed", "why": ["x"] * 17}).encode(),
 ]
 
 
@@ -160,13 +165,19 @@ def test_answers_are_read():
     r = protocol.read_run(json.dumps(RAN).encode())
     assert (r.exit, r.ended, r.out.head) == (0, None, "hi\n")
     assert protocol.read_run(json.dumps({**RAN, "exit": None, "ended": "timeout"}).encode()).ended == "timeout"
-    assert protocol.read_run(b'{"v": 1, "refused": "closed", "why": ["gate"]}') == protocol.Refused("closed", ("gate",))
-    assert protocol.read_health(b'{"v": 1, "open": false, "why": ["work"], "goal": "", "commands": 2}').commands == 2
+    assert protocol.read_run(b'{"v": 2, "refused": "closed", "why": ["gate"]}') == protocol.Refused("closed", ("gate",))
+    health = protocol.read_health(b'{"v": 2, "open": false, "why": ["work"], "goal": "", "commands": 2, "idle": 7}')
+    assert (health.commands, health.idle) == (2, 7)
+    assert protocol.read_hold(b'{"v": 2, "goal": "g12"}', "g12") is None
+    assert protocol.read_hold(b'{"v": 2, "refused": "taken"}', "g12") == protocol.Refused("taken")
+    for other in (b'{"v": 2, "goal": "g13"}', b'{"v": 2}', b'{"v": 2, "goal": "g12", "x": 1}'):
+        with pytest.raises(protocol.ProtocolError):
+            protocol.read_hold(other, "g12")
     with pytest.raises(protocol.ProtocolError):
-        protocol.read_health(b'{"v": 1, "open": 1, "why": [], "goal": "", "commands": 2}')
+        protocol.read_health(b'{"v": 2, "open": 1, "why": [], "goal": "", "commands": 2, "idle": 7}')
     for size in (-1, protocol.MAX_KEEP + 1):
         with pytest.raises(protocol.ProtocolError):
-            protocol.read_keep(json.dumps({"v": 1, "size": size}).encode())
+            protocol.read_keep(json.dumps({"v": 2, "size": size}).encode())
 
 
 def test_a_lone_surrogate_does_not_come_through():
@@ -240,7 +251,7 @@ async def test_no_server_means_nothing_was_run(tmp_path):
 
 @linux
 async def test_a_refusal_means_nothing_was_run():
-    async with Fake(framed({"v": 1, "refused": "closed", "why": ["canary"]})) as fake:
+    async with Fake(framed({"v": 2, "refused": "closed", "why": ["canary"]})) as fake:
         with pytest.raises(BoxRefused) as caught:
             await run(fake.path)
     assert (caught.value.code, caught.value.why) == ("closed", ("canary",))
@@ -249,17 +260,17 @@ async def test_a_refusal_means_nothing_was_run():
 @linux
 async def test_a_busy_server_is_asked_again_for_a_moment(monkeypatch):
     monkeypatch.setattr(box_client, "BUSY_SECONDS", 0.01)
-    async with Fake(framed({"v": 1, "refused": "busy"})) as fake:
+    async with Fake(framed({"v": 2, "refused": "busy"})) as fake:
         with pytest.raises(BoxRefused) as caught:
             await run(fake.path)
         assert caught.value.code == "busy" and len(fake.requests) == box_client.BUSY_TRIES + 1
-    async with Fake(framed({"v": 1, "refused": "busy"})) as fake:
+    async with Fake(framed({"v": 2, "refused": "busy"})) as fake:
         call = asyncio.create_task(run(fake.path))
         while not fake.requests:
             await asyncio.sleep(0.001)
         fake.reply = framed(RAN)
         assert (await call).exit == 0
-    async with Fake(framed({"v": 1, "refused": "disk"})) as fake:
+    async with Fake(framed({"v": 2, "refused": "disk"})) as fake:
         with pytest.raises(BoxRefused):
             await run(fake.path)
         assert len(fake.requests) == 1
@@ -274,7 +285,7 @@ async def test_a_busy_server_is_asked_again_for_a_moment(monkeypatch):
         framed(RAN)[:-3],
         framed(b"{}"),
         struct.pack(">I", protocol.MAX_ANSWER + 1) + b"x" * 1000,
-        framed({"v": 1, "refused": "lost"}),
+        framed({"v": 2, "refused": "lost"}),
     ],
     ids=["nothing", "half a length", "half a frame", "other keys", "too large", "lost"],
 )
@@ -312,7 +323,7 @@ async def test_a_cancelled_call_closes_its_connection():
 async def test_a_kept_file_comes_in_pieces():
     data = os.urandom(protocol.MAX_KEEP)
     pieces = b"".join(framed(data[i : i + protocol.KEEP_PIECE]) for i in range(0, len(data), protocol.KEEP_PIECE))
-    async with Fake(framed({"v": 1, "size": len(data)}) + pieces) as fake:
+    async with Fake(framed({"v": 2, "size": len(data)}) + pieces) as fake:
         assert await BoxClient(fake.path).keep("a", goal=GOAL, task=1) == data
 
 
@@ -320,10 +331,10 @@ async def test_a_kept_file_comes_in_pieces():
 @pytest.mark.parametrize(
     "reply",
     [
-        framed({"v": 1, "size": protocol.MAX_KEEP + 1}),
-        framed({"v": 1, "size": 4}) + framed(b"ab"),
-        framed({"v": 1, "size": 4}) + framed(b"abcde"),
-        framed({"v": 1, "size": 4}) + framed(b""),
+        framed({"v": 2, "size": protocol.MAX_KEEP + 1}),
+        framed({"v": 2, "size": 4}) + framed(b"ab"),
+        framed({"v": 2, "size": 4}) + framed(b"abcde"),
+        framed({"v": 2, "size": 4}) + framed(b""),
     ],
     ids=["too large", "short", "long", "empty piece"],
 )
@@ -351,7 +362,7 @@ async def test_the_client_and_the_server_together():
             await client.run("true", goal=GOAL, task=2, timeout=10, limits=protocol.Limits(floor_mb=1 << 24))
         assert caught.value.code == "disk"
         with pytest.raises(BoxRefused) as caught:
-            await client.run("true", goal="another", task=2, timeout=10, limits=limits)
+            await client.run("true", goal="g13", task=2, timeout=10, limits=limits)
         assert caught.value.code == "wrong_goal"
         call = asyncio.create_task(client.run("sleep 60", goal=GOAL, task=2, timeout=60, limits=limits))
         await asyncio.sleep(1)

@@ -8,6 +8,7 @@ sandbox's web proxy. Every address is from a documentation range, every name und
 import ast
 import base64
 import io
+import ipaddress
 import json
 import os
 import re
@@ -18,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -280,7 +282,9 @@ def test_the_framing_of_a_body(raw, headers, expected):
 
 
 def listing(**changes) -> dict:
-    data = {"v": 1, "repositories": ["o/listed"], "written": datetime.now(UTC).isoformat()}
+    data = {"v": 2, "goals": {"g12": ["o/listed"], "g13": []}, "written": datetime.now(UTC).isoformat()}
+    if "repositories" in changes:
+        changes["goals"] = {"g12": changes.pop("repositories"), "g13": []}
     data.update(changes)
     return {k: v for k, v in data.items() if v is not ...}
 
@@ -304,11 +308,16 @@ LISTS = {
     "no zone": (row(written="2026-01-01T00:00:00"), "broken"),
     "a number as time": (row(written=5), "broken"),
     "a word as time": (row(written="soon"), "broken"),
-    "another version": (row(v=2), "broken"),
+    "another version": (row(v=1), "broken"),
     "true as version": (row(v=True), "broken"),
     "a float as version": (row(v=1.0), "broken"),
     "no version": (row(v=...), "broken"),
-    "no repositories": (row(repositories=...), "broken"),
+    "no goals": (row(goals=...), "broken"),
+    "a list of goals": (row(goals=["g12"]), "broken"),
+    "no goal": (row(goals={}), "ok"),
+    "another goal's form": (row(goals={"g012": []}), "broken"),
+    "1000 goals": (row(goals={f"g{n}": [] for n in range(1, 1001)}), "ok"),
+    "1001 goals": (row(goals={f"g{n}": [] for n in range(1, 1002)}), "broken"),
     "no time": (row(written=...), "broken"),
     "one key more": (row(extra=1), "broken"),
     "a string": (row(repositories="o/listed"), "broken"),
@@ -330,9 +339,10 @@ LISTS = {
     "null": (lambda: "null", "broken"),
     "nothing": (lambda: "", "broken"),
     "cut": (lambda: "{", "broken"),
-    "a key twice": (lambda: json.dumps(listing())[:-1] + ', "v": 1}', "broken"),
-    "repositories twice": (lambda: json.dumps(listing())[:-1] + ', "repositories": ["o/other"]}', "broken"),
-    "too long": (lambda: json.dumps(listing()) + " " * 65536, "broken"),
+    "a key twice": (lambda: json.dumps(listing())[:-1] + ', "v": 2}', "broken"),
+    "goals twice": (lambda: json.dumps(listing())[:-1] + ', "goals": {}}', "broken"),
+    "a goal twice": (lambda: json.dumps(listing()).replace('"g13"', '"g12"'), "broken"),
+    "too long": (lambda: json.dumps(listing()) + " " * (1 << 20), "broken"),
     "deep": (lambda: "[" * 60000, "broken"),
     "not utf-8": (lambda: "\xff\xfe", "broken"),
 }
@@ -345,7 +355,7 @@ def test_the_list_file(tmp_path, name):
     path.write_bytes(make().encode("latin1"))
     got = relay.read_list(path, time.time())
     assert got.state == state
-    assert bool(got.repositories) <= (state == "ok")
+    assert bool(got.goals) <= (state == "ok")
 
 
 def test_no_list_file(tmp_path):
@@ -406,6 +416,7 @@ def make_relay(tmp_path, config=True):
         tmp_path / "list.json",
         tmp_path / "status.json",
         relay.RequestLog(tmp_path / "relay.log"),
+        tmp_path / "boxes",
     )
     return made
 
@@ -459,12 +470,17 @@ def test_the_checks_are_asked_again_sooner_after_every_round_that_failed(tmp_pat
 def test_a_list_that_is_not_ok_closes_it(tmp_path):
     r = make_relay(tmp_path)
     r.opened, r.ok, r.checked = True, True, time.monotonic()
-    assert r.open_list() == {"o/listed"}
+    g12 = relay.Place(1, ipaddress.IPv4Interface("192.0.2.2/24"), "g12")
+    assert r.open_list(g12) == {"o/listed"}
+    assert r.open_list(replace(g12, goal="g13")) == frozenset()
+    for goal in ("g14", None):
+        with pytest.raises(relay.Refused, match="^no_goal$"):
+            r.open_list(replace(g12, goal=goal))
     for state in ("missing", "broken", "old"):
         assert r.why_closed(relay.Listed(state)) == "list"
     r.list_path.unlink()
     with pytest.raises(relay.Refused, match="^list$"):
-        r.open_list()
+        r.open_list(g12)
 
 
 def test_without_host_values_it_is_closed_and_checks_nothing(tmp_path):
@@ -481,15 +497,19 @@ eth1\t007100CB\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0
 """
 
 
-def test_the_checks_go_to_the_server_on_both_networks():
+SECOND = "eth2\t807100CB\t00000000\t0001\t0\t0\t0\t80FFFFFF\t0\t0\t0\n"
+
+
+def test_the_checks_go_to_the_server_on_every_network():
     config = relay.Config.parse(HOST, KEY, "2222")
-    assert relay.check_targets(config, ROUTES) == {
+    assert relay.check_targets(config, ROUTES + SECOND) == {
         "outward_gateway": ("203.0.113.1", 2222),
-        "inner_gateway": ("198.51.100.1", 2222),
+        "inner_gateway_1": ("198.51.100.1", 2222),
+        "inner_gateway_2": ("203.0.113.129", 2222),
     }
     one = "\n".join(line for line in ROUTES.splitlines() if "eth0" not in line)
     none = "\n".join(line for line in ROUTES.splitlines() if "00000000\t017100CB" not in line)
-    for text in (one, none, ROUTES.replace("eth0", "eth2") + ROUTES.splitlines()[2] + "\n"):
+    for text in (one, none):
         with pytest.raises(ValueError):
             relay.check_targets(config, text)
 
@@ -549,19 +569,20 @@ def test_the_scan_finds_a_secret_wherever_the_pieces_end():
 def test_a_log_line_is_bounded(tmp_path):
     log = relay.RequestLog(tmp_path / "l")
     names = ["nous-box/" + "y" * 191] * 32
-    log.write(op="push", repo="o/x", branches=names, out=1, in_=2, seconds=1.23, verdict="ok")
+    log.write(None, op="push", repo="o/x", branches=names, out=1, in_=2, seconds=1.23, verdict="ok")
     raw = (tmp_path / "l").read_bytes()
     assert raw.isascii() and raw.count(b"\n") == 1 and len(raw) < 8000
     row = json.loads(raw)
     assert row.pop("t")
-    assert row == {"op": "push", "repo": "o/x", "branches": names, "out": 1, "in": 2, "s": 1.2, "verdict": "ok"}
+    told = {"op": "push", "repo": "o/x", "branches": names, "out": 1, "in": 2, "s": 1.2, "verdict": "ok"}
+    assert row == {"box": 0, "goal": "", **told}
 
 
 def test_the_log_is_two_bounded_files(tmp_path, monkeypatch):
     monkeypatch.setattr(relay, "LOG_FILE_BYTES", 2000)
     log = relay.RequestLog(tmp_path / "l")
     for _ in range(100):
-        log.write(op="read", repo="o/x", branches=[], out=0, in_=0, seconds=0, verdict="ok")
+        log.write(None, op="read", repo="o/x", branches=[], out=0, in_=0, seconds=0, verdict="ok")
     assert sorted(p.name for p in tmp_path.iterdir()) == ["l", "l.1"]
     assert all(p.stat().st_size <= 2000 for p in tmp_path.iterdir())
 
@@ -571,7 +592,7 @@ def test_a_log_or_status_that_cannot_be_written_does_not_stop_the_relay(tmp_path
     r.status_path = tmp_path / "none" / "status.json"
     r.write_status()
     relay.RequestLog(tmp_path / "none" / "l").write(
-        op="", repo="", branches=[], out=0, in_=0, seconds=0, verdict="busy"
+        None, op="", repo="", branches=[], out=0, in_=0, seconds=0, verdict="busy"
     )
     assert capsys.readouterr().err == "status: FileNotFoundError\nlog: FileNotFoundError\n"
 
@@ -588,10 +609,11 @@ def test_a_connection_over_the_limit_or_without_a_thread_holds_no_place(tmp_path
     def no_thread(self):
         raise RuntimeError
 
-    with relay.Server(("127.0.0.1", 0), r) as server:
+    net = ipaddress.IPv4Network("127.0.0.0/24")
+    with relay.Server(socket.create_server(("127.0.0.1", 0)), net, r) as server:
         monkeypatch.setattr(relay.threading.Thread, "start", no_thread)
         for n, busy in ((0, False), (31, False), (32, True)):
-            r.connections = held = {object() for _ in range(n)}
+            r.connections = held = {relay.Connection(None, 0, 0) for _ in range(n)}
             before = set(held)
             ours, theirs = socket.socketpair()
             with ours, theirs:
@@ -608,10 +630,10 @@ def test_the_key_leaves_the_environment(tmp_path, monkeypatch):
     for k, v in (("HOST", HOST), ("KEY", KEY), ("CANARY", "22"), ("STATUS", str(tmp_path / "status.json"))):
         monkeypatch.setenv("RELAY_" + k, v)
     started = []
-    monkeypatch.setattr(relay, "inner_address", lambda: "127.0.0.1")
-    monkeypatch.setattr(relay.Relay, "serve", lambda self, bind, port: started.append((self.config.key, bind, port)))
+    monkeypatch.setattr(relay, "listeners", lambda port: [port])
+    monkeypatch.setattr(relay.Relay, "serve", lambda self, sockets: started.append((self.config.key, sockets)))
     relay.main()
-    assert started == [(KEY, "127.0.0.1", 8080)]
+    assert started == [(KEY, [8080])]
     assert KEY not in os.environ.values()
 
 
@@ -801,6 +823,15 @@ class World:
         self.host = None
         self.list()
         (folder / "check").write_text("timeout")
+        self.holds(1, "g12", "127.0.0.1/24")
+        self.holds(2, "g13", "127.0.2.2/24")
+
+    def holds(self, box, goal, address):
+        place = self.folder / "boxes" / str(box)
+        place.mkdir(parents=True, exist_ok=True)
+        told = {"v": 1, "box": box, "time": 5, "address": address, "goal": goal, "running": 0}
+        (place / "new").write_text(json.dumps(told))
+        os.replace(place / "new", place / "place.json")
 
     def list(self, *repositories, **changes):
         data = listing(repositories=list(repositories or ["o/listed"]), **changes)
@@ -825,6 +856,7 @@ class World:
             "RELAY_LIST": str(self.folder / "list.json"),
             "RELAY_STATUS": str(self.folder / "status.json"),
             "RELAY_LOG": str(self.folder / "relay.log"),
+            "RELAY_BOXES": str(self.folder / "boxes"),
             "SSL_CERT_FILE": str(self.certs / "trusted.pem"),
             "PYTHONUNBUFFERED": "1",
             **(env or {}),
@@ -834,9 +866,9 @@ class World:
             [sys.executable, str(ROOT / "tests" / "box_relay_runner.py"), json.dumps(told)],
             env=full, stdout=subprocess.PIPE, stderr=self.err, text=True,
         )  # fmt: skip
-        word, port = self.process.stdout.readline().split()
+        word, *ports = self.process.stdout.readline().split()
         assert word == "listening"
-        self.port = int(port)
+        self.port, self.port2 = map(int, ports)
         if wait:
             self.until(lambda: self.status()["opened"])
         return self
@@ -857,8 +889,10 @@ class World:
         self.until(lambda: path.exists() and path.read_text().count("\n") >= n)
         return [json.loads(line) for line in path.read_text().splitlines()]
 
-    def raw(self, data: bytes, *, seconds=30, close=False) -> bytes:
-        with socket.create_connection(("127.0.0.1", self.port), seconds) as s:
+    def raw(self, data: bytes, *, seconds=30, close=False, box=1, source=None) -> bytes:
+        there = ("127.0.0.1", self.port) if box == 1 else ("127.0.2.1", self.port2)
+        here = source or ("127.0.0.1" if box == 1 else "127.0.2.2")
+        with socket.create_connection(there, seconds, (here, 0)) as s:
             out = b""
             try:
                 s.sendall(data)
@@ -870,17 +904,17 @@ class World:
                 pass
             return out
 
-    def ask(self, method, target, headers=(), body=b"") -> tuple[int, str, bytes]:
+    def ask(self, method, target, headers=(), body=b"", **kw) -> tuple[int, str, bytes]:
         lines = [f"{method} {target} HTTP/1.1", "Host: relay", *headers]
         if body:
             lines.append(f"Content-Length: {len(body)}")
-        out = self.raw("\r\n".join([*lines, "", ""]).encode("latin1") + body)
+        out = self.raw("\r\n".join([*lines, "", ""]).encode("latin1") + body, **kw)
         head, _, data = out.partition(b"\r\n\r\n")
         code = re.search(rb"X-Relay: ([a-z_]+)", head)
         return int(out[9:12] or 0), code[1].decode() if code else "", data
 
-    def refs(self, repo="o/listed"):
-        return self.ask("GET", f"/{repo}/info/refs?service=git-upload-pack")
+    def refs(self, repo="o/listed", **kw):
+        return self.ask("GET", f"/{repo}/info/refs?service=git-upload-pack", **kw)
 
     def push(self, raw: bytes, *headers, repo="o/listed"):
         kind = "Content-Type: application/x-git-receive-pack-request"
@@ -1053,7 +1087,7 @@ def test_git_of_a_command_goes_through_the_relay(world):
     world.repos("o/listed", "o/other").start()
     cfg = server.Config(code_host=HOST, relay=f"127.0.0.1:{world.port}", gate=f"127.0.0.1:{world.proxy.port}")
     env = {
-        **server.command_env(cfg, 7), "PATH": os.environ["PATH"], "HOME": str(world.folder),
+        **server.command_env(cfg, {"goal": "g12", "task": 7}), "PATH": os.environ["PATH"], "HOME": str(world.folder),
         "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
         "GIT_SSL_CAINFO": str(world.certs / "trusted.pem"),
         **{f"GIT_{who}_{what}": "a@mail.example" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")},
@@ -1862,14 +1896,95 @@ def test_a_host_that_does_not_answer_is_ended(world, numbers, verdict):
 
 
 @linux_only
+def test_a_repository_is_listed_for_its_goal_alone(world):
+    """Box 2 holds g13, which has no repository: what is another goal's is as any that is not listed."""
+    world.repos("o/listed").start()
+    assert world.refs()[0] == 200
+    assert world.refs(box=2)[0] == 302 and len(world.host.requests) == 1
+    receive = "/o/listed/info/refs?service=git-receive-pack"
+    assert world.ask("GET", receive)[0] == 200
+    assert world.ask("GET", receive, box=2)[:2] == (403, "not_listed")
+    kind = "Content-Type: application/x-git-upload-pack-request"
+    assert world.ask("POST", "/o/listed.git/git-upload-pack", [kind], b"0000", box=2)[:2] == (403, "not_listed")
+    assert len(world.host.requests) == 2
+    world.holds(1, "g13", "127.0.0.1/24")
+    world.holds(2, "g12", "127.0.2.2/24")
+    assert (world.refs()[0], world.refs(box=2)[0]) == (302, 200)
+    world.holds(2, None, "127.0.2.2/24")
+    assert world.refs(box=2)[:2] == (403, "no_goal")
+    world.holds(2, "g14", "127.0.2.2/24")
+    assert world.refs(box=2)[:2] == (403, "no_goal") == world.refs("o/other", box=2)[:2]
+    rows = world.log(9)
+    assert {(r["box"], r["goal"]) for r in rows} == {
+        (1, "g12"),
+        (2, "g13"),
+        (1, "g13"),
+        (2, "g12"),
+        (2, ""),
+        (2, "g14"),
+    }
+
+
+@linux_only
+def test_a_place_that_is_not_certain_is_refused(world):
+    world.repos("o/listed").start()
+    assert world.refs(source="127.0.2.2")[:2] == (403, "no_place")  # the address of box 2 on the network of box 1
+    assert world.refs(box=2, source="127.0.0.1")[:2] == (403, "no_place")
+    assert world.refs(source="127.0.0.9")[:2] == (403, "no_place")
+    world.holds(2, "g12", "127.0.0.1/24")  # two that say the same
+    assert world.refs()[:2] == world.refs(box=2)[:2] == (403, "no_place")
+    world.holds(2, "g12", "127.0.2.2/24")
+    (world.folder / "boxes/1/place.json").write_text("{")
+    assert world.refs()[:2] == (403, "no_place") and world.refs(box=2)[0] == 200
+    (world.folder / "boxes/1/place.json").unlink()
+    assert world.refs()[:2] == (403, "no_place")
+    assert len(world.host.requests) == 1 and {r["verdict"] for r in world.log(8)} == {"no_place", "ok"}
+
+
+@linux_only
+def test_a_connection_ends_when_its_box_holds_another_goal(world):
+    world.repos("o/listed").start()
+    (world.folder / "hold").touch()  # the code host does not answer yet
+    with socket.create_connection(("127.0.0.1", world.port), 20) as s:
+        s.sendall(b"GET /o/listed/info/refs?service=git-upload-pack HTTP/1.1\r\nHost: relay\r\n\r\n")
+        world.until(lambda: (world.folder / "dialled").exists())
+        world.list("o/listed")
+        world.holds(1, "g13", "127.0.0.1/24")
+        assert s.recv(100) == b""
+    (world.folder / "hold").unlink()
+    assert world.log(1)[0]["verdict"] == "ended:goal"
+
+
+@linux_only
+def test_one_box_takes_at_most_its_part_of_the_connections(world):
+    world.repos("o/listed").start(numbers={"OF_ONE_BOX": 2, "CHECK_EVERY_S": 0.1, "CHECK_RETRY_S": 0.1})
+    held = [socket.create_connection(("127.0.2.1", world.port2), 10, ("127.0.2.2", 0)) for _ in range(2)]
+    time.sleep(0.3)
+    assert world.refs(box=2)[:2] == (503, "busy")
+    assert world.refs()[0] == 200
+    [s.close() for s in held]
+
+
+def test_gate_and_relay_tell_the_place_in_the_same_words():
+    gate_py = (ROOT / "box" / "gate.py").read_text(encoding="utf-8")
+    relay_py = RELAY_PY.read_text(encoding="utf-8")
+    for first, last in (
+        ("@dataclass(frozen=True)\nclass Place:", "    return found[0]\n"),
+        ("def inner_networks", "    return out\n"),
+    ):
+        part = relay_py[(at := relay_py.index(first)) : relay_py.index(last, at) + len(last)]
+        assert part in gate_py and len(part) > 1000
+
+
+@linux_only
 def test_the_status_file(world):
     world.repos("o/listed").start()
     status = world.status()
     assert set(status) == {
-        "v", "written", "started", "checked", "ok", "opened", "why", "list", "repositories", "checks", "connections",
+        "v", "written", "started", "checked", "ok", "opened", "why", "list", "goals", "checks", "connections",
     }  # fmt: skip
     assert (status["v"], status["ok"], status["opened"], status["why"]) == (1, True, True, None)
-    assert (status["list"], status["repositories"], status["checks"]) == ("ok", 1, {"outward_gateway": "timeout"})
+    assert (status["list"], status["goals"], status["checks"]) == ("ok", 2, {"outward_gateway": "timeout"})
     assert datetime.fromisoformat(status["checked"]).tzinfo is not None
     assert not (world.folder / "status.json.tmp").exists() or world.status()
 

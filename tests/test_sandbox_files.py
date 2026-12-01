@@ -63,15 +63,18 @@ async def test_the_two_files_hold_the_owners_settings(folders):  # noqa: F811
     stamp = gate.pop("written")
     at = datetime.fromisoformat(stamp)
     assert at.tzinfo is not None and abs((at - before).total_seconds()) < 5
-    assert gate == {"v": 1, "on": True, "home_open": True, "blocked": [], "out_mb_hour": 10_000_000}
-    assert relay == {"v": 1, "repositories": ["owner/Name"], "written": stamp}
+    goals = {"g1": {"home_open": True}}
+    assert gate == {"v": 2, "on": True, "home_open": True, "goals": goals, "blocked": [], "out_mb_hour": 10_000_000}
+    assert relay == {"v": 2, "goals": {"g1": ["owner/Name"]}, "written": stamp}
     assert files.problem is None
 
 
 @pytest.mark.parametrize("over", [{"box_mode": "off"}, {"box_goal": ""}, {"box_mode": "odd"}])
-async def test_off_or_with_no_goal_the_gate_is_off_and_the_relay_has_no_repository(folders, over):  # noqa: F811
+async def test_off_or_with_no_goal_the_relay_has_none_and_on_is_the_switch_alone(folders, over):  # noqa: F811
     await SandboxFiles(owner(**over)).sync()
-    assert written(folders, "gate.json")["on"] is False and written(folders, "relay.json")["repositories"] == []
+    gate = written(folders, "gate.json")
+    assert gate["on"] is ("box_mode" not in over) and bool(gate["goals"]) is ("box_goal" not in over)
+    assert written(folders, "relay.json")["goals"] == {}
     assert requests(folders) == []
 
 
@@ -426,7 +429,7 @@ async def test_the_relay_takes_its_list_and_the_same_names(folders):  # noqa: F8
     relay = _program("relay")
     await SandboxFiles(owner()).sync()
     taken = relay.parse_list((folders.conf / "relay.json").read_bytes(), time.time())
-    assert (taken.state, taken.repositories) == ("ok", frozenset({"owner/Name"}))
+    assert (taken.state, taken.goals) == ("ok", {"g1": frozenset({"owner/Name"})})
     assert relay.LIST_ROWS == sandbox_files.sandbox.MAX_REPOSITORIES
     for name in ("a/b", "a/b.git", "a/.", "a/..", "a/...", "-a/b", "a/b/c", "a/b\n", "A_-9/x._-", "a/" + "b" * 101):
         assert relay.is_repository(name) == sandbox_files.sandbox.is_repository(name), name
@@ -434,10 +437,7 @@ async def test_the_relay_takes_its_list_and_the_same_names(folders):  # noqa: F8
 
 async def test_the_keeper_takes_the_request(folders):  # noqa: F811
     keeper = _program("keeper")
-    empty(folders)
-    await SandboxFiles(owner()).sync()
-    [path] = requests(folders)
-    assert keeper.read_request(path.read_bytes(), path.stem)["goal"] == "g1"
+    (folders.conf / "keeper").mkdir()
     session_started(owner(), 1, 1)
     [row] = started(folders)
     [path] = (folders.conf / "keeper").glob("start-*.json")

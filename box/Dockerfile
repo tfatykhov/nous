@@ -2,12 +2,13 @@
 #   small: python and the one-file programs.
 #   box:   where commands run; its command server, and the tools a command may use. A new tool is a line here.
 FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS base
+# Each goal has a user of its own, 20000 and its number: some programs ask for the line of their user.
 # Docker gives a new volume the owner of the image's folder it is mounted on, also when another container mounted the
-# volume first: each writer's folder is made here, with its owner. 2000 is the work user, 65534 is nobody.
-RUN useradd --uid 2000 --user-group --no-create-home --home-dir /work/.home --shell /bin/bash work \
-    && install -d -o 2000 -g 2000 /work /store /status-keeper /keeper \
+# volume first: each writer's folder is made here, with its owner. 65534 is nobody.
+RUN seq 1 9999 | awk '{u=20000+$1; print "g"$1":x:"u":"u"::/work/g"$1"/files/.home:/bin/bash"}' >> /etc/passwd \
+    && seq 1 9999 | awk '{print "g"$1":x:"20000+$1":"}' >> /etc/group \
     && install -d -o 65534 -g 65534 /status-gate /status-relay \
-    && install -d /status /run/nous-box
+    && install -d /work /store /status /status-keeper /keeper /boxes /run/nous-box
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /srv
 

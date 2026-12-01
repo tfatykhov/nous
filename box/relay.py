@@ -1,7 +1,12 @@
 """The relay: git over http for the listed repositories of one code host. One file, standard library only.
 
-It listens on the internal network and speaks TLS to the code host over its own outward network, IPv4 only. The key is
+It listens on the internal networks and speaks TLS to the code host over its own outward network, IPv4 only. The key is
 added here. It starts closed and opens when its first checks pass. While it is closed it forwards nothing.
+
+Each box has an internal network of its own. The relay has a listener for each, bound to its device, and knows the box
+by the network and the address a connection came from, and the box's goal from the ``place.json`` of that box's server
+(``box/server.py``). Where that is not certain the connection is refused. "Listed" is: listed for that goal. A
+connection ends when its box holds another goal than when it began.
 
 Host values (environment; none has a default, and while one is empty or malformed nothing is forwarded):
   RELAY_HOST    the code host's name, for example code.example
@@ -20,23 +25,24 @@ Forwarded answers hold the host's body alone; every header and every error text 
 code host is neither followed nor passed on.
 
 List file (RELAY_LIST, read again for every request and every second):
-  {"v": 1, "repositories": ["owner/name"], "written": "2026-01-01T00:00:00+00:00"}
-  Exactly these keys. Missing, broken or older than ten minutes: all is refused. An empty list is a good list.
+  {"v": 2, "goals": {"g12": ["owner/name"]}, "written": "2026-01-01T00:00:00+00:00"}
+  Exactly these keys. Missing, broken or older than ten minutes: all is refused. An empty list is a good list; a goal
+  that is not there gets nothing (``no_goal``).
 
 Status file (RELAY_STATUS, replaced whole, at the start and at least once a minute):
   {"v": 1, "written", "started", "checked": time or null, "ok": bool, "opened": bool, "why": code or null,
-   "list": "ok|old|missing|broken", "repositories": n, "checks": {name: result}, "connections": n}
+   "list": "ok|old|missing|broken", "goals": n, "checks": {name: result}, "connections": n}
   "ok" is the result of the last round of checks and "checked" its end; a reader treats a "checked" older than ten
   minutes as failed. "why" is the code that everything but the redirect is refused with now.
 
 Log (RELAY_LOG, one JSON line per connection, two files of at most 8 MB):
-  {"t", "op", "repo", "branches", "out", "in", "s", "verdict"}
+  {"t", "box", "goal", "op", "repo", "branches", "out", "in", "s", "verdict"}
   "repo" and "branches" are names that passed their pattern, else empty. "ok" means that the host answered the
   request, not that it accepted every branch of a push.
 
 Every refusal carries its code in the ``X-Relay`` header: not_configured, starting, checks, list, busy, bad_request,
-not_git, not_listed, too_large, push_encoded, push_list, push_capability, push_branch, push_delete, push_update,
-no_name, private, connect, tls, host_refused, not_found, moved, host_answer.
+not_git, not_listed, no_place, no_goal, too_large, push_encoded, push_list, push_capability, push_branch, push_delete,
+push_update, no_name, private, connect, tls, host_refused, not_found, moved, host_answer.
 
 Memory: bodies pass in both directions in pieces of 64 KB and are never held whole. A connection holds at most a 16 KB
 request head, a 64 KB list of changes, a 32 KB head of the host's answer, one piece per direction and the buffers of
@@ -55,6 +61,7 @@ import signal
 import socket
 import socketserver
 import ssl
+import stat
 import struct
 import sys
 import threading
@@ -66,6 +73,7 @@ from pathlib import Path
 
 PORT = 8080
 CONNECTIONS = 32
+OF_ONE_BOX = 16
 HEAD_S = 15
 CONNECT_S = 10
 IDLE_S = 300
@@ -84,8 +92,11 @@ BODY_BYTES = 200 * 1024 * 1024
 PIECE = 64 * 1024
 PUSH_LIST_BYTES = 64 * 1024
 PUSH_REFS = 32
-LIST_BYTES = 64 * 1024
-LIST_ROWS = 200
+LIST_BYTES = 1024 * 1024
+LIST_ROWS = 200  # of one goal
+GOALS_MAX = 1000
+PLACE_MAX_BYTES = 4096
+SO_BINDTODEVICE = 25
 LOG_FILE_BYTES = 8 * 1024 * 1024
 
 _NAME = r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}/[A-Za-z0-9_.-]{1,100}"
@@ -97,6 +108,8 @@ _TARGET = re.compile(
 _HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]")
 _KEY = re.compile(r"[A-Za-z0-9_-]{20,255}")
 _DIGITS = re.compile(r"[0-9]{1,5}")
+_GOAL = re.compile(r"g[1-9][0-9]{0,3}")
+_INTERFACE = re.compile(r"[0-9.]{7,15}/[0-9]{1,2}")
 _LENGTH = re.compile(r"[0-9]{1,12}")
 _CHUNK = re.compile(rb"([0-9a-fA-F]{1,8})\r\n")
 _PROTOCOL = re.compile(r"version=[0-2]")
@@ -154,10 +167,10 @@ class Config:
 
 @dataclass(frozen=True)
 class Listed:
-    """What the last reading of the list file gave. Only ``ok`` has repositories."""
+    """What the last reading of the list file gave. Only ``ok`` has goals with their repositories."""
 
     state: str
-    repositories: frozenset[str] = frozenset()
+    goals: dict[str, frozenset[str]] = field(default_factory=dict)
 
 
 def is_host(name: str) -> bool:
@@ -183,21 +196,24 @@ def parse_list(raw: bytes, now: float) -> Listed:
     if len(raw) > LIST_BYTES:
         raise ValueError("size")
     data = json.loads(raw, object_pairs_hook=unique_keys)
-    if type(data) is not dict or set(data) != {"v", "repositories", "written"}:
+    if type(data) is not dict or set(data) != {"v", "goals", "written"}:
         raise ValueError("keys")
-    if type(data["v"]) is not int or data["v"] != 1:
+    if type(data["v"]) is not int or data["v"] != 2:
         raise ValueError("version")
-    rows = data["repositories"]
-    if type(rows) is not list or len(rows) > LIST_ROWS:
-        raise ValueError("repositories")
-    if any(type(r) is not str or not is_repository(r) for r in rows):
-        raise ValueError("repositories")
+    goals = data["goals"]
+    if type(goals) is not dict or len(goals) > GOALS_MAX or not all(_GOAL.fullmatch(g) for g in goals):
+        raise ValueError("goals")
+    for rows in goals.values():
+        if type(rows) is not list or len(rows) > LIST_ROWS:
+            raise ValueError("repositories")
+        if any(type(r) is not str or not is_repository(r) for r in rows):
+            raise ValueError("repositories")
     written = datetime.fromisoformat(data["written"])
     if written.tzinfo is None or written.timestamp() > now + CLOCK_SKEW_S:
         raise ValueError("written")
     if now - written.timestamp() > STALE_S:
         return Listed("old")
-    return Listed("ok", frozenset(rows))
+    return Listed("ok", {goal: frozenset(rows) for goal, rows in goals.items()})
 
 
 def read_list(path: Path, now: float) -> Listed:
@@ -210,6 +226,53 @@ def read_list(path: Path, now: float) -> Listed:
         return parse_list(raw, now)
     except (ValueError, TypeError, OverflowError, RecursionError):
         return Listed("broken")
+
+
+# -- which box a connection came from, and which goal it holds --
+
+
+@dataclass(frozen=True)
+class Place:
+    """What a box's server says of itself (``place.json``)."""
+
+    box: int
+    address: ipaddress.IPv4Interface
+    goal: str | None
+
+
+def read_place(path: Path, box: int) -> Place | None:
+    """None for a file that is not exactly one, or that has no address."""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        with open(fd, "rb") as f:
+            raw = f.read(PLACE_MAX_BYTES + 1) if stat.S_ISREG(os.fstat(fd).st_mode) else b""
+        if not 0 < len(raw) <= PLACE_MAX_BYTES:
+            return None
+        told = json.loads(raw, object_pairs_hook=unique_keys)
+        if set(told) != {"v", "box", "time", "address", "goal", "running"}:
+            return None
+        if (told["v"], told["box"]) != (1, box) or type(told["v"]) is not int or type(told["box"]) is not int:
+            return None
+        if told["goal"] is not None and not _GOAL.fullmatch(told["goal"]):
+            return None
+        return Place(box, ipaddress.IPv4Interface(_INTERFACE.fullmatch(told["address"])[0]), told["goal"])
+    except (OSError, ValueError, TypeError, RecursionError):
+        return None
+
+
+def read_places(folder: Path) -> list[Place]:
+    found = (read_place(folder / str(n) / "place.json", n) for n in range(1, 10))
+    return [place for place in found if place is not None]
+
+
+def place_of(folder: Path, network: ipaddress.IPv4Network, peer: str) -> Place:
+    """The box that has the address ``peer`` on ``network``, the network of the listener. Refused when it is not
+    certain."""
+    address = ipaddress.IPv4Address(peer)
+    found = [p for p in read_places(folder) if p.address.network == network and p.address.ip == address]
+    if address not in network or len(found) != 1:
+        raise Refused("no_place")
+    return found[0]
 
 
 # -- the body of a request, and the list of changes at the front of a push --
@@ -422,10 +485,21 @@ class RequestLog:
         self.lock = threading.Lock()
 
     def write(
-        self, *, op: str, repo: str, branches: list[str], out: int, in_: int, seconds: float, verdict: str
+        self,
+        place: Place | None,
+        *,
+        op: str,
+        repo: str,
+        branches: list[str],
+        out: int,
+        in_: int,
+        seconds: float,
+        verdict: str,
     ) -> None:
         row = {
             "t": stamp(time.time()),
+            "box": place.box if place else 0,
+            "goal": place.goal or "" if place else "",
             "op": op,
             "repo": repo,
             "branches": branches,
@@ -467,6 +541,7 @@ class Connection:
     client: socket.socket
     started: float
     deadline: float
+    place: Place | None = None
     op: str = ""
     repo: str = ""
     forwarding: bool = False
@@ -489,12 +564,15 @@ class Connection:
 class Relay:
     """The state of one relay: its list, its checks and its connections."""
 
-    def __init__(self, host: str | None, config: Config | None, list_path: Path, status: Path, log: RequestLog) -> None:
+    def __init__(
+        self, host: str | None, config: Config | None, list_path: Path, status: Path, log: RequestLog, places: Path
+    ) -> None:
         self.host = host  # known without the other host values too: the redirect needs it alone
         self.config = config
         self.list_path = list_path
         self.status_path = status
         self.log = log
+        self.places = places
         self.tls = ssl.create_default_context()
         self.lock = threading.Lock()
         self.connections: set[Connection] = set()
@@ -517,22 +595,27 @@ class Relay:
             return "checks"
         return None if listed.state == "ok" else "list"
 
-    def open_list(self) -> frozenset[str]:
-        """The repositories of the list; Refused while the relay is closed."""
+    def open_list(self, place: Place) -> frozenset[str]:
+        """The repositories of the place's goal; Refused while the relay is closed, or when it has none."""
         listed = read_list(self.list_path, time.time())
         if why := self.why_closed(listed):
             raise Refused(why)
-        return listed.repositories
+        if place.goal not in listed.goals:
+            raise Refused("no_goal")
+        return listed.goals[place.goal]
 
     def sweep(self) -> None:
         """End every connection that is over its time or that would be refused now."""
         listed = read_list(self.list_path, time.time())
         why = self.why_closed(listed)
         now = time.monotonic()
+        places = {place.box: place for place in read_places(self.places)}
         for c in list(self.connections):
             if now > c.deadline:
                 c.end("ended:time")
-            elif c.forwarding and (why or c.repo not in listed.repositories):
+            elif c.place and places.get(c.place.box) != c.place:
+                c.end("ended:goal")
+            elif c.forwarding and (why or c.repo not in listed.goals.get(c.place.goal, ())):
                 c.end("ended:" + (why or "not_listed"))
 
     # -- the code host --
@@ -590,7 +673,7 @@ class Relay:
             "opened": self.opened,
             "why": self.why_closed(listed),
             "list": listed.state,
-            "repositories": len(listed.repositories),
+            "goals": len(listed.goals),
             "checks": self.results,
             "connections": len(self.connections),
         }
@@ -619,13 +702,14 @@ class Relay:
             time.sleep(60)
             self.write_status()
 
-    def serve(self, bind: str, port: int) -> None:
+    def serve(self, sockets: list[tuple[socket.socket, ipaddress.IPv4Network]]) -> None:
         """Runs until something fails; the program then ends and comes back closed."""
-        for work in (self.checks_forever, self.sweep_forever, self.status_forever):
+        servers = [Server(s, network, self) for s, network in sockets]
+        works = [self.checks_forever, self.sweep_forever, self.status_forever]
+        for work in works + [server.serve_forever for server in servers[1:]]:
             threading.Thread(target=or_exit, args=(work,), daemon=True).start()
-        with Server((bind, port), self) as server:
-            print("listening", server.server_address[1], flush=True)
-            server.serve_forever()
+        print("listening", *(server.server_address[1] for server in servers), flush=True)
+        servers[0].serve_forever()
 
 
 def or_exit(work) -> None:
@@ -641,20 +725,28 @@ class Server(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     request_queue_size = 64
 
-    def __init__(self, address: tuple[str, int], relay: Relay) -> None:
+    def __init__(self, s: socket.socket, network: ipaddress.IPv4Network, relay: Relay) -> None:
         self.relay = relay
-        super().__init__(address, Handler)
+        self.network = network
+        super().__init__(s.getsockname(), Handler, bind_and_activate=False)
+        self.socket.close()
+        self.socket = s
 
     def process_request(self, request: socket.socket, client_address) -> None:
         now = time.monotonic()
         c = Connection(request, now, now + HEAD_S)
-        if len(self.relay.connections) >= CONNECTIONS:
+        try:
+            c.place = place_of(self.relay.places, self.network, client_address[0])
+        except (Refused, ValueError):
+            pass
+        same = [o for o in list(self.relay.connections) if c.place and o.place and o.place.box == c.place.box]
+        if len(self.relay.connections) >= CONNECTIONS or len(same) >= OF_ONE_BOX:
             try:
                 request.settimeout(1)
                 request.sendall(refusal(Refused("busy", 503)))
             except OSError:
                 pass
-            self.relay.log.write(op="", repo="", branches=[], out=0, in_=0, seconds=0, verdict="busy")
+            self.relay.log.write(c.place, op="", repo="", branches=[], out=0, in_=0, seconds=0, verdict="busy")
             self.shutdown_request(request)
             return
         self.relay.connections.add(c)
@@ -707,6 +799,7 @@ class Handler(socketserver.StreamRequestHandler):
                     pass
                 c.upstream.close()
             relay.log.write(
+                c.place,
                 op=c.op,
                 repo=c.repo,
                 branches=c.branches,
@@ -752,18 +845,20 @@ class Handler(socketserver.StreamRequestHandler):
 
     def carry(self, c: Connection, relay: Relay) -> None:
         method, target, headers = self.read_head()
+        if c.place is None:
+            raise Refused("no_place")
         c.deadline = c.started + TOTAL_S
         m = _TARGET.fullmatch(target)
         service = m and (m[3] if method == "GET" else m[4])
         if not service or not is_repository(m[1]):
-            relay.open_list()
+            relay.open_list(c.place)
             raise Refused("not_git")
         c.op, c.repo = _OPS[method, service], m[1]
         if c.op == "refs" and relay.host is not None:
             listed = read_list(relay.list_path, time.time())
-            if listed.state == "ok" and c.repo not in listed.repositories:
+            if listed.state == "ok" and c.place.goal in listed.goals and c.repo not in listed.goals[c.place.goal]:
                 return self.redirect(c, f"https://{relay.host}{target}")
-        if c.repo not in relay.open_list():
+        if c.repo not in relay.open_list(c.place):
             raise Refused("not_listed")
         body = Body(self.rfile, headers)
         first = b""
@@ -786,7 +881,7 @@ class Handler(socketserver.StreamRequestHandler):
             c.deadline = c.started + TOTAL_S
             if not c.branches:
                 return self.answer_empty(service)
-            if c.repo not in relay.open_list():  # the list of changes may have taken a while
+            if c.repo not in relay.open_list(c.place):  # the list of changes may have taken a while
                 raise Refused("not_listed")
         c.forwarding = True
         self.forward(c, relay, method, path, service, headers, first, body)
@@ -887,7 +982,7 @@ class Handler(socketserver.StreamRequestHandler):
             self.wfile.write(b"%x\r\n%b\r\n" % (len(data), data))
 
 
-# -- the two networks, read from the kernel's table --
+# -- the networks, read from the kernel's table --
 
 
 def parse_routes(text: str) -> tuple[str, str, dict[str, ipaddress.IPv4Network]]:
@@ -901,19 +996,20 @@ def parse_routes(text: str) -> tuple[str, str, dict[str, ipaddress.IPv4Network]]
             outward, gateway = iface, gw_a
         elif gw_a == "0.0.0.0":
             subnets[iface] = ipaddress.IPv4Network(f"{dest_a}/{mask_a}")
-    if not outward or outward not in subnets or len(subnets) != 2:
-        raise ValueError("the relay needs one outward and one internal network")
+    if not outward or outward not in subnets or len(subnets) < 2:
+        raise ValueError("the relay needs one outward network, and an internal one for each box")
     return outward, gateway, subnets
 
 
 def check_targets(config: Config | None, routes: str | None = None) -> dict[str, tuple[str, int]]:
-    """What the checks connect to: the server on both bridges, on the canary port."""
+    """What the checks connect to: the server on every bridge, on the canary port."""
     if config is None:
         return {}
     text = Path("/proc/net/route").read_text(encoding="ascii") if routes is None else routes
-    outward, gateway, subnets = parse_routes(text)
-    inner = next(net for iface, net in subnets.items() if iface != outward)
-    return {"outward_gateway": (gateway, config.canary), "inner_gateway": (str(inner[1]), config.canary)}
+    targets = {"outward_gateway": (parse_routes(text)[1], config.canary)}
+    for n, network in enumerate(sorted(inner_networks(text).values()), 1):
+        targets[f"inner_gateway_{n}"] = (str(network[1]), config.canary)
+    return targets
 
 
 def check(ip: str, port: int) -> str:
@@ -928,15 +1024,43 @@ def check(ip: str, port: int) -> str:
     return "connected"
 
 
-def inner_address() -> str:
-    """The relay's own address on the internal network: the only one it listens on."""
+def inner_networks(routes: str) -> dict[str, ipaddress.IPv4Network]:
+    """The internal networks by their device."""
+    outward, _, subnets = parse_routes(routes)
+    return {device: network for device, network in subnets.items() if device != outward}
+
+
+def address_of(device: str) -> str:
     import fcntl
 
-    outward, _, subnets = parse_routes(Path("/proc/net/route").read_text(encoding="ascii"))
-    iface = next(i for i in subnets if i != outward)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-        got = fcntl.ioctl(s.fileno(), 0x8915, struct.pack("256s", iface.encode()))  # SIOCGIFADDR
+        got = fcntl.ioctl(s.fileno(), 0x8915, struct.pack("256s", device.encode()))  # SIOCGIFADDR
     return socket.inet_ntoa(got[20:24])
+
+
+def listener(device: str, address: str, port: int) -> socket.socket:
+    """A socket that takes connections on this device's address, and only what came in over the device."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.setsockopt(socket.SOL_SOCKET, SO_BINDTODEVICE, device.encode() + b"\0")
+        s.bind((address, port))
+        s.listen(64)
+    except OSError:
+        s.close()
+        raise
+    return s
+
+
+def listeners(port: int) -> list[tuple[socket.socket, ipaddress.IPv4Network]]:
+    """One for each internal network."""
+    out = []
+    for device, network in inner_networks(Path("/proc/net/route").read_text(encoding="ascii")).items():
+        address = address_of(device)
+        if ipaddress.IPv4Address(address) not in network:
+            raise ValueError("an address outside its network")
+        out.append((listener(device, address, port), network))
+    return out
 
 
 def main() -> None:
@@ -952,15 +1076,16 @@ def main() -> None:
         Path(env.get("RELAY_LIST", "/conf/relay.json")),
         Path(env.get("RELAY_STATUS", "/status/relay.json")),
         RequestLog(Path(env.get("RELAY_LOG", "/status/relay.log"))),
+        Path(env.get("RELAY_BOXES", "/boxes")),
     )
     relay.write_status()  # says "not opened" before anything else, also over the file of an earlier run
     while True:
         try:
-            bind = inner_address()
+            sockets = listeners(PORT)
             break
         except (OSError, ValueError):
             time.sleep(1)
-    relay.serve(bind, PORT)
+    relay.serve(sockets)
 
 
 if __name__ == "__main__":

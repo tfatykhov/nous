@@ -23,13 +23,13 @@ linux_only = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="ru
 HOME = "192.0.2.0/24"
 PRIVATE = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10"]
 NEVER = [f"-A NOUS-BOX -m addrtype --dst-type {t} -j DROP" for t in ("LOCAL", "BROADCAST", "MULTICAST")]
-INNER = ["-A NOUS-BOX -i nous-sbx0 -j RETURN"]
+INNER = ["-A NOUS-BOX -i nous-sbx+ -j RETURN"]
 PASS_HOME = [f"-A NOUS-BOX -d {HOME} -i nous-gate0 -j RETURN"]
 REST = [f"-A NOUS-BOX -d {n} -j DROP" for n in PRIVATE]
 WITH_HOME = NEVER + INNER + PASS_HOME + REST
 WITHOUT_HOME = NEVER + INNER + REST
-JUMPS = [f"-A PREROUTING -i {b} -j NOUS-BOX" for b in ("nous-sbx0", "nous-gate0")]
-INSERTS = [f"-I PREROUTING {n} -i {b} -j NOUS-BOX" for n, b in enumerate(("nous-sbx0", "nous-gate0"), 1)]
+JUMPS = [f"-A PREROUTING -i {b} -j NOUS-BOX" for b in ("nous-sbx+", "nous-gate0")]
+INSERTS = [f"-I PREROUTING {n} -i {b} -j NOUS-BOX" for n, b in enumerate(("nous-sbx+", "nous-gate0"), 1)]
 V6 = ["-A NOUS-BOX -j DROP"]
 
 IPTABLES = r"""#!/bin/sh
@@ -325,7 +325,7 @@ def test_the_settings_are_read_and_not_executed(stub, tmp_path):
 
 @linux_only
 def test_further_bridges_are_covered_without_the_home_subnet(stub):
-    stub.conf.write_text(f"HOME_SUBNET={HOME}\nBRIDGES=nous-gate0 other0\n")
+    stub.conf.write_text(f"HOME_SUBNET={HOME}\nBRIDGES=nous-gate0 nous-sbx1 other0\n")
     assert stub.run("start").returncode == 0
     assert stub.chain() == WITH_HOME
     assert stub.given("iptables-restore")[-3:] == [*INSERTS, "-I PREROUTING 3 -i other0 -j NOUS-BOX"]
@@ -629,7 +629,7 @@ def test_live_thirty_pairs_of_starts_end_right_and_no_sample_is_without_the_firs
         n=0; open=0
         while [ ! -e done ]; do
           s=$(iptables-save -t raw); n=$((n + 1))
-          for r in "-A PREROUTING -i nous-sbx0 -j NOUS-BOX" "-A PREROUTING -i nous-gate0 -j NOUS-BOX" \
+          for r in "-A PREROUTING -i nous-sbx+ -j NOUS-BOX" "-A PREROUTING -i nous-gate0 -j NOUS-BOX" \
                    "-A NOUS-BOX -m addrtype --dst-type LOCAL -j DROP"; do
             case "$s" in *"$r"*) ;; *) open=$((open + 1)) ;; esac
           done

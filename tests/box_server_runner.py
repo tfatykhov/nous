@@ -25,10 +25,13 @@ def load():
 def main() -> None:
     told = json.loads(sys.argv[1])
     server = load()
-    server.become = lambda uid, gid: None
+    server.become = lambda user: None
+    server.owned = lambda st, user, group: True
+    server.give = lambda fd, user, group: None
     server.read_only = lambda path: told.get("read_only", True)
 
     def network_problems(cfg):
+        time.sleep(told.get("network_seconds", 0))
         wait = told.get("wait_for")
         while wait and not os.path.exists(wait):
             time.sleep(0.05)
@@ -41,21 +44,11 @@ def main() -> None:
         setattr(server, name, value)
     if told.get("never_clean"):
         server.sweep = lambda *a: False
-    if told.get("changes_when_counted"):
-        write = server.Server.write_activity
-
-        def write_activity(self, starting=0):
-            done = write(self, starting)
-            if starting:
-                Path(told["config"]["keeper"], "goal.json").write_text(told["changes_when_counted"])
-            return done
-
-        server.Server.write_activity = write_activity
     if told.get("copy_before_start"):
         start = server.Server.start
 
         def copy_and_start(self, *a):
-            text = Path(told["config"]["status"], "activity.json").read_bytes()
+            text = Path(told["config"]["status"], "place.json").read_bytes()
             Path(told["copy_before_start"]).write_bytes(text)
             start(self, *a)
 

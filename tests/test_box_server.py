@@ -3,7 +3,6 @@
 import contextlib
 import json
 import os
-import re
 import shutil
 import signal
 import socket
@@ -21,7 +20,9 @@ import pytest
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="the box's server runs on Linux only")
 
 RUNNER = Path(__file__).with_name("box_server_runner.py")
-GOAL = "3f0c2f4e-0000-4000-8000-000000000001"
+GOAL, OTHER = "g12", "g13"
+ID = "3f0c2f4e-0000-4000-8000-000000000001"
+OTHER_ID = "3f0c2f4e-0000-4000-8000-000000000002"
 LIMITS = {"commands": 4, "floor_mb": 0, "work_floor_mb": 0}
 
 
@@ -32,47 +33,19 @@ def module():
     return load()
 
 
-# The keeper's two sides of its contract with this server, as box/keeper.py has them (copied, not imported).
-
-
-def keeper_writes(goal: str | None, state: str = "ready", when: int = 1790000000) -> bytes:
-    """goal.json, byte for byte as the keeper writes it."""
-    told = {"v": 1, "goal": goal, "state": state, "time": when}
-    return json.dumps(told, separators=(",", ":"), ensure_ascii=True).encode("ascii")
-
-
-def keeper_reads(data: bytes) -> dict:
-    """activity.json, or ValueError where the keeper would call it bad."""
-
-    def pairs(found):
-        if len(dict(found)) != len(found):
-            raise ValueError("twice")
-        return dict(found)
-
-    def refuse(text):
-        raise ValueError(text)
-
-    def whole(value):
-        return type(value) is int and 0 <= value < 2**62
-
-    assert len(data) <= 4096
-    value = json.loads(data.decode("utf-8"), object_pairs_hook=pairs, parse_float=refuse, parse_constant=refuse)
-    if value.keys() != {"v", "time", "running", "last", "goal"} or type(value["v"]) is not int or value["v"] != 1:
-        raise ValueError("keys")
-    if not whole(value["time"]) or not whole(value["running"]) or not (value["last"] is None or whole(value["last"])):
-        raise ValueError("values")
-    goal = value["goal"]
-    if goal is not None and (type(goal) is not str or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", goal)):
-        raise ValueError("goal")
-    return value
+def keeper_says(**over) -> bytes:
+    """status.json, as a keeper that stands by writes it."""
+    told = {"v": 2, "time": int(time.time()), "ready": True, "problem": None, "goals": {}, "answers": []}
+    return json.dumps({**told, **over}).encode()
 
 
 class Box:
     def __init__(self, root: str, work: str, **told):
-        self.root, self.work = Path(root), Path(work)
+        self.root, self.base = Path(root), Path(work)
+        self.work = self.base / GOAL / "files"  # the goal's
         for name in ("sock", "status", "keeper"):
             (self.root / name).mkdir()
-        self.marker(keeper_writes(GOAL))
+        self.keeper(keeper_says())
         (self.root / "ipc").mkdir()
         for name, text in (
             ("shmall", "256\n"),
@@ -89,29 +62,37 @@ class Box:
             "keeper": str(self.root / "keeper"),
             "shm": str(self.root / "no-shm"),
             "ipc": str(self.root / "ipc"),
-            "uid": os.getuid(),
-            "gid": os.getgid(),
+            "number": 1,
             "work_max_gb": 4096,
         }
         config.update(told.pop("config", {}))
         self.told = json.dumps({**told, "config": config})
         self.proc: subprocess.Popen | None = None
 
-    def marker(self, data: bytes) -> None:
-        path = self.root / "keeper" / "goal.json"
+    def keeper(self, data: bytes) -> None:
+        path = self.root / "keeper" / "status.json"
         new = path.with_name("." + path.name + ".tmp")
         new.write_bytes(data)
         os.replace(new, path)
 
-    def activity(self) -> dict:
-        return keeper_reads((self.root / "status" / "activity.json").read_bytes())
+    def place(self) -> dict:
+        return json.loads((self.root / "status" / "place.json").read_bytes())
+
+    def stamped(self, goal=GOAL) -> int:
+        return os.stat(self.base / goal).st_mtime_ns
+
+    def hold(self, goal=GOAL, goal_id=ID) -> dict:
+        return answer(self.send(op="hold", goal=goal, id=goal_id))
 
     def start(self, ready: bool = True) -> "Box":
         env = {**os.environ, "BOX_TEST_OUTER": "from the server's environment"}
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(self.sock)  # an earlier server's
         self.proc = subprocess.Popen([sys.executable, str(RUNNER), self.told], env=env)
         self.until(lambda: os.path.exists(self.sock))
         if ready:
             self.until(lambda: self.health()["open"])
+            assert self.hold() == {"v": 2, "goal": GOAL}
         return self
 
     def until(self, what, seconds: float = 10.0) -> None:
@@ -128,7 +109,7 @@ class Box:
 
     def send(self, **req) -> socket.socket:
         s = self.connect()
-        data = json.dumps({"v": 1, **req}).encode()
+        data = json.dumps({"v": 2, **req}).encode()
         s.sendall(struct.pack(">I", len(data)) + data)
         return s
 
@@ -648,7 +629,7 @@ def test_the_server_ends_when_a_command_cannot_be_ended(make):
     box = make(never_clean=True).start()
     assert box.run("true")["refused"] == "lost"
     assert box.proc.wait(10) == 70
-    assert box.activity()["running"] == 1  # the next server takes it for one that ended with this one
+    assert box.place()["running"] == 1  # the next server takes it for one that ended with this one
 
 
 @pytest.mark.parametrize("how", ["killed", "failed"])
@@ -740,10 +721,14 @@ BAD = [
     {"op": "read"},
     {"op": "write"},
     {"op": "health", "more": 1},
-    {"op": "health", "v": 2},
+    {"op": "health", "v": 1},
     {"op": ["health"]},
     {"op": "keep", "goal": GOAL, "task": 1, "path": "a\0b"},
     {"op": "keep", "goal": "../x", "task": 1, "path": "a"},
+    *({"op": "keep", "goal": g, "task": 1, "path": "a"} for g in ("g0", "g012", "g10000", "G12", "g", "12", "g12\n")),
+    *({"op": "hold", "goal": GOAL, "id": i} for i in (ID.upper(), ID[:-1], ID + "0", "", None, ID + "\n")),
+    {"op": "hold", "goal": GOAL},
+    {"op": "hold", "goal": "g0", "id": ID},
     *(
         {"op": "run", "goal": GOAL, "task": 1, "command": "true", "cwd": ".", "timeout": 5, "limits": LIMITS, **change}
         for change in (
@@ -765,9 +750,9 @@ BAD = [
 
 
 @pytest.mark.parametrize("req", BAD, ids=lambda r: json.dumps(r)[:60])
-def test_a_request_that_is_not_exactly_one_of_the_three_is_refused(module, req):
+def test_a_request_that_is_not_exactly_one_of_the_four_is_refused(module, req):
     with pytest.raises(module.BadRequest):
-        module.parse(json.dumps({"v": 1, **req}).encode())
+        module.parse(json.dumps({"v": 2, **req}).encode())
 
 
 @pytest.mark.parametrize(
@@ -805,7 +790,8 @@ def test_closed_from_the_start_until_the_first_checks_have_passed(make):
     box.start(ready=False)
     assert json.loads((box.root / "status" / "box.json").read_text())["open"] is False
     assert box.health()["why"] == ["not_checked"]
-    assert box.run("true") == {"v": 1, "refused": "closed", "why": ["not_checked"]}
+    assert box.hold()["goal"] == GOAL  # a goal may be held before the checks have passed
+    assert box.run("true") == {"v": 2, "refused": "closed", "why": ["not_checked"]}
     go.touch()
     box.until(lambda: box.health()["open"])
     assert box.run("true")["exit"] == 0
@@ -815,6 +801,7 @@ def test_closed_from_the_start_until_the_first_checks_have_passed(make):
 def test_closed_while_a_check_fails(make):
     box = make(network=["canary"]).start(ready=False)
     box.until(lambda: box.health()["why"] == ["canary"])
+    box.hold()
     assert box.run("true")["why"] == ["canary"]
 
 
@@ -844,7 +831,8 @@ def test_closed_when_the_checks_are_old_or_do_not_end(make):
 def test_closed_while_the_work_folder_is_no_file_system_of_its_own(make):
     box = make(work=tempfile.mkdtemp(prefix="box", dir="/tmp")).start(ready=False)
     box.until(lambda: box.health()["why"] == ["work"])
-    assert box.run("true") == {"v": 1, "refused": "closed", "why": ["work"]}
+    assert box.hold() == {"v": 2, "refused": "closed", "why": ["work"]}
+    assert not box.base.joinpath(GOAL).exists()
 
 
 def test_the_work_file_system_is_told_by_its_device_and_its_size(module, tmp_path):
@@ -879,133 +867,343 @@ def test_the_size_of_the_work_file_system_is_bounded(module, tmp_path, monkeypat
         assert not module.own_file_system(cfg)
 
 
-def test_closed_while_the_goal_is_not_on_a_read_only_mount(make):
+def test_closed_while_the_keepers_folder_is_not_a_read_only_mount(make):
     box = make(read_only=False).start(ready=False)
-    box.until(lambda: box.health()["why"] == ["goal"])
-    assert box.run("true")["why"] == ["goal"]
+    box.until(lambda: box.health()["why"] == ["keeper"])
+    assert box.hold()["why"] == ["keeper"]
 
 
-def test_the_goal_is_the_keepers_word_and_not_a_file_of_the_work_folder(box):
-    other = "3f0c2f4e-0000-4000-8000-000000000002"
-    for name in (".goal", "goal", "goal.json"):
-        (box.work / name).write_bytes(keeper_writes(other))
-    assert box.run("true", goal=other)["refused"] == "wrong_goal"
-    assert box.keep("goal", goal=other) == "wrong_goal"
+NO_KEEPER = {
+    "missing": lambda: None,
+    "old": lambda: keeper_says(time=int(time.time()) - 660),
+    "ahead": lambda: keeper_says(time=int(time.time()) + 120),
+    "not ready": lambda: keeper_says(ready=False),
+    "another word": lambda: keeper_says(ready="true"),
+    "another version": lambda: keeper_says(v=1),
+    "no time": lambda: keeper_says(time=None),
+    "not whole": lambda: keeper_says()[:-1],
+    "too long": lambda: keeper_says() + b" " * 256 * 1024,
+}
+
+
+@pytest.mark.parametrize("what", NO_KEEPER)
+def test_no_command_without_a_keeper_that_is_ready(make, what):
+    box = make().start()
+    data = NO_KEEPER[what]()
+    if data is None:
+        (box.root / "keeper" / "status.json").unlink()
+    else:
+        box.keeper(data)
+    assert box.run("true") == {"v": 2, "refused": "closed", "why": ["keeper"]}
+    box.keeper(keeper_says(time=int(time.time()) - 500))
     assert box.run("true")["exit"] == 0
-    marker = box.root / "keeper" / "goal.json"
-    marker.unlink()
-    assert box.run("true")["refused"] == "wrong_goal"
-    os.symlink(box.work / "goal.json", marker)
-    assert box.run("true", goal=other)["refused"] == "wrong_goal"
-    marker.unlink()
-    os.mkfifo(marker)
-    assert box.run("true")["refused"] == "wrong_goal"
-    marker.unlink()
-    box.marker(keeper_writes(other))
-    assert box.run("true", goal=other)["exit"] == 0
 
 
-NOT_A_MARKER = [
-    b"",
-    b"g12",
-    b"[]",
-    b"\xff",
-    keeper_writes(GOAL) + b" " * 4096,
-    keeper_writes(GOAL, "changing"),
-    keeper_writes(None, "changing"),
-    keeper_writes(None, "none"),
-    keeper_writes(None, "error"),
-    keeper_writes(None, "ready"),
-    keeper_writes(GOAL.upper().replace("0", "G")),
-    keeper_writes(GOAL).replace(b'"v":1', b'"v":2'),
-    keeper_writes(GOAL).replace(b'"v":1', b'"v":true'),
-    keeper_writes(GOAL).replace(b'"v":1', b'"v":1.0'),
-    keeper_writes(GOAL).replace(b'"v":1,', b'"v":1,"v":1,'),
-    keeper_writes(GOAL).replace(b"1790000000", b"1790000000.5"),
-    keeper_writes(GOAL).replace(b"1790000000", b"-1"),
-    keeper_writes(GOAL).replace(b"1790000000", b"NaN"),
-    keeper_writes(GOAL).replace(b"1790000000", b"null"),
-    keeper_writes(GOAL).replace(b'"time":1790000000', b'"time":1790000000,"x":1'),
-    keeper_writes(GOAL).replace(b',"time":1790000000', b""),
-]
+def test_the_keepers_word_is_not_taken_through_a_link(box):
+    (box.work / "status.json").write_bytes(keeper_says())
+    path = box.root / "keeper" / "status.json"
+    path.unlink()
+    os.symlink(box.work / "status.json", path)
+    assert box.run("true")["why"] == ["keeper"]
 
 
-@pytest.mark.parametrize("data", NOT_A_MARKER, ids=lambda d: d[:80].decode("latin1"))
-def test_a_marker_that_is_not_exactly_the_keepers_names_no_goal(module, tmp_path, data):
-    cfg = module.Config(keeper=str(tmp_path))
-    (tmp_path / "goal.json").write_bytes(keeper_writes(GOAL))
-    assert module.current_goal(cfg) == GOAL
-    (tmp_path / "goal.json").write_bytes(data)
-    assert module.current_goal(cfg) is None
+# ---- what a box holds -------------------------------------------------------------------------------------------
 
 
-# ---- what the keeper reads --------------------------------------------------------------------------------------
+def test_nothing_runs_for_a_goal_that_is_not_held(make, mark):
+    box = make().start(ready=False)
+    box.until(lambda: box.health()["open"])
+    assert box.health()["goal"] == "" and box.place()["goal"] is None
+    assert box.run(f"touch {mark}")["refused"] == "wrong_goal" and box.keep("f") == "wrong_goal"
+    assert box.hold() == {"v": 2, "goal": GOAL} == box.hold()
+    assert box.place()["goal"] == GOAL == box.health()["goal"]
+    assert box.run("true")["exit"] == 0
+    assert box.run(f"touch {mark}", goal=OTHER)["refused"] == "wrong_goal" and box.keep("f", goal=OTHER) == "wrong_goal"
+    assert not list(box.base.rglob(mark))
 
 
-def test_the_activity_says_what_runs_and_when_it_last_did(make):
+def test_a_goal_that_was_in_use_keeps_its_box(make):
+    box = make(numbers={"HOLD_SECONDS": 1.0}).start()
+    assert box.hold(OTHER, OTHER_ID)["refused"] == "taken"  # to be held is a use
+    s = box.start_run("sleep 30")
+    box.until(lambda: box.health()["commands"] == 1)
+    time.sleep(1.2)
+    assert box.hold(OTHER, OTHER_ID)["refused"] == "taken" and box.health()["idle"] == 0
+    s.close()
+    box.until(lambda: box.health()["commands"] == 0)
+    assert box.hold(OTHER, OTHER_ID)["refused"] == "taken"
+    time.sleep(0.7)
+    assert box.hold()["goal"] == GOAL
+    time.sleep(0.7)
+    assert box.hold(OTHER, OTHER_ID)["refused"] == "taken"  # asked for again: in use
+    assert box.proc.poll() is None
+
+
+def test_a_file_that_is_being_kept_keeps_the_box(make):
+    box = make(numbers={"HOLD_SECONDS": 0.3}).start()
+    (box.work / "f").write_bytes(b"x" * 9_000_000)
+    s = box.send(op="keep", goal=GOAL, task=1, path="f")  # not read: the sender waits
+    time.sleep(0.8)
+    assert box.hold(OTHER, OTHER_ID)["refused"] == "taken"
+    s.close()
+
+
+def test_the_box_is_given_up_and_the_server_ends(make, mark):
+    box = make(numbers={"HOLD_SECONDS": 0.2}).start()
+    assert box.run("true")["exit"] == 0
+    time.sleep(0.5)
+    assert box.health()["idle"] == 0  # whole seconds
+    assert box.hold(OTHER, OTHER_ID)["refused"] == "switching"
+    assert box.proc.wait(10) == 0
+    assert box.place()["goal"] is None and not os.path.exists(box.sock) and not (box.base / OTHER).exists()
+    box.start(ready=False)
+    assert box.run(f"touch {mark}")["refused"] == "wrong_goal"
+    assert box.hold(OTHER, OTHER_ID)["goal"] == OTHER
+    box.until(lambda: box.health()["open"])
+    assert box.run("pwd", goal=OTHER)["out"]["head"] == f"{box.base}/{OTHER}/files\n"
+
+
+def test_whoever_is_there_when_the_box_is_given_up_is_told(make):
+    """None of them is left without an answer: that would be a call whose outcome is not known."""
+    box = make(numbers={"HOLD_SECONDS": 0.0}).start()
+    half = box.connect()
+    half.sendall(b"\0\0")
+    socks = [box.connect() for _ in range(9)]
+    said: list[str] = []
+
+    def call(n):
+        s = socks[n]
+        data = json.dumps(
+            {"v": 2, "op": "hold", "goal": OTHER, "id": OTHER_ID}
+            if n == 4
+            else {
+                "v": 2,
+                "op": "run",
+                "goal": GOAL,
+                "task": 1,
+                "command": "true",
+                "cwd": ".",
+                "timeout": 9,
+                "limits": LIMITS,
+            }
+            if n == 8
+            else {"v": 2, "op": "keep", "goal": GOAL, "task": 1, "path": "f"}
+        ).encode()
+        if n > 4:
+            time.sleep(0.2)
+        s.sendall(struct.pack(">I", len(data)) + data)
+        said.append(answer(s).get("refused"))
+
+    threads = [threading.Thread(target=call, args=(n,)) for n in (4, 5, 6, 7, 8)]
+    [t.start() for t in threads]
+    [t.join(20) for t in threads]
+    assert said == ["switching"] * 5 and answer(half)["refused"] == "switching"
+    assert box.proc.wait(10) == 0
+    [s.close() for s in socks]
+
+
+def test_a_crowd_at_the_moment_of_the_change_is_never_lost(make):
+    box = make(numbers={"HOLD_SECONDS": 0.0}).start()
+    said: list[str] = []
+    go = threading.Event()
+
+    def call(n):
+        go.wait()
+        time.sleep(n * 0.002)
+        try:
+            s = box.connect()
+        except OSError:
+            said.append("not reached")
+            return
+        data = json.dumps({"v": 2, "op": "hold", "goal": OTHER, "id": OTHER_ID}).encode()
+        s.sendall(struct.pack(">I", len(data)) + data)
+        said.append(answer(s)["refused"])
+
+    threads = [threading.Thread(target=call, args=(n,)) for n in range(20)]
+    [t.start() for t in threads]
+    go.set()
+    [t.join(20) for t in threads]
+    assert len(said) == 20 and set(said) <= {"switching", "not reached"} and "switching" in said
+
+
+def test_the_place_is_empty_before_the_server_listens(make):
     box = make()
-    (box.root / "status" / "activity.json").write_text('{"v": 1, "time": 5, "running": 0, "last": null, "goal": null}')
-    box.start()
-    box.until(lambda: box.activity()["goal"] == GOAL)
-    assert box.activity()["running"] == 0 and box.activity()["last"] is None
-    assert box.run("true", goal="g12")["refused"] == "wrong_goal"
-    assert box.activity()["last"] is None  # a call that was refused is no command
-    before = int(time.time())
-    two = [box.start_run("sleep 30") for _ in range(2)]
-    box.until(lambda: box.activity()["running"] == 2)
-    time.sleep(1.1)
-    [s.close() for s in two]
-    box.until(lambda: box.activity()["running"] == 0)
-    assert box.activity()["last"] >= before + 1
-    (box.work / "f").write_text("x")
-    last = box.activity()["last"]
-    time.sleep(1.1)
-    assert box.keep("f") == b"x" and box.health()["open"]
-    assert box.activity()["last"] == last
+    old = {"v": 1, "box": 1, "time": 5, "address": None, "goal": OTHER, "running": 0}
+    (box.root / "status" / "place.json").write_text(json.dumps(old))
+    box.start(ready=False)
+    assert box.place()["goal"] is None and box.place()["running"] == 0
+    assert box.place().keys() == {"v", "box", "time", "address", "goal", "running"}
 
 
-def test_the_activity_counts_a_command_before_its_process_is_there(make, tmp_path):
-    box = make(copy_before_start=str(tmp_path / "copy")).start()
-    before = int(time.time())
-    assert box.run("true")["exit"] == 0
-    seen = keeper_reads((tmp_path / "copy").read_bytes())
-    assert seen["running"] == 1 and seen["last"] >= before and seen["goal"] == GOAL
+def test_a_server_that_cannot_say_that_its_place_is_empty_does_not_listen(make):
+    box = make()
+    (box.root / "status" / "place.json.new").mkdir()
+    box.proc = subprocess.Popen([sys.executable, str(RUNNER), box.told], stderr=subprocess.DEVNULL)
+    assert box.proc.wait(10) == 71 and not os.path.exists(box.sock)
 
 
-def test_the_activity_is_written_anew_and_kept_over_a_restart(make):
-    box = make(numbers={"ACTIVITY_EVERY": 1.0})
-    (box.root / "status" / "activity.json").write_text('{"v": 1, "time": 5, "running": 0, "last": 7, "goal": null}')
-    box.start()
-    assert box.activity()["last"] == 7
-    first = box.activity()["time"]
-    box.until(lambda: box.activity()["time"] > first)
+@pytest.mark.parametrize("number", [0, 10])
+def test_a_box_has_a_number(make, number):
+    box = make(config={"number": number})
+    box.proc = subprocess.Popen([sys.executable, str(RUNNER), box.told], stderr=subprocess.DEVNULL)
+    assert box.proc.wait(10) == 1 and not os.path.exists(box.sock)
+
+
+def test_a_goal_is_not_held_when_the_place_does_not_say_it(make):
+    box = make().start(ready=False)
+    os.chmod(box.root / "status", 0o500)
+    try:
+        assert box.hold() == {"v": 2, "refused": "closed", "why": ["place"]}
+    finally:
+        os.chmod(box.root / "status", 0o700)
+    assert box.health()["goal"] == "" and box.run("true")["refused"] == "wrong_goal"
+
+
+# ---- the folders of a goal --------------------------------------------------------------------------------------
+
+
+def mode(path) -> int:
+    return os.lstat(path).st_mode & 0o7777
+
+
+def test_the_folders_of_a_goal(box):
+    assert (mode(box.base), mode(box.base / GOAL), mode(box.work)) == (0o711, 0o710, 0o700)
+    assert (box.base / GOAL / "id").read_text() == ID + "\n" and mode(box.base / GOAL / "id") == 0o600
+    assert sorted(os.listdir(box.base / GOAL)) == ["files", "id"]
+    before = box.stamped()
+    assert box.hold()["goal"] == GOAL and box.stamped() == before  # nothing is made or marked again
+
+
+def test_a_folder_of_another_goal_is_refused(make):
+    box = make().start()
+    box.end()
+    (box.work / "f").write_text("the first goal's")
+    box.start(ready=False)
+    assert box.hold(GOAL, OTHER_ID)["refused"] == "other_goal"
+    assert box.run("cat f")["refused"] == "wrong_goal" and (box.base / GOAL / "id").read_text() == ID + "\n"
+    assert box.hold()["goal"] == GOAL
+    assert box.hold(GOAL, OTHER_ID)["refused"] == "other_goal"
+
+
+@pytest.mark.parametrize("left", ["folder", "id.new", "id", "files", "other id"])
+def test_what_an_earlier_try_left_is_finished(make, left):
+    box = make()
+    top = box.base / GOAL
+    top.mkdir(mode=0o700)
+    if left == "id.new":
+        (top / "id.new").write_text(ID[:9])
+    elif left != "folder":
+        (top / "id").write_text((OTHER_ID if left == "other id" else ID) + "\n")
+        os.chmod(top / "id", 0o600)
+    if left == "files":
+        (top / "files").mkdir(mode=0o700)
+    box.start(ready=False)
+    if left == "other id":
+        assert box.hold()["refused"] == "other_goal"
+        return
+    assert box.hold()["goal"] == GOAL
+    assert (top / "id").read_text() == ID + "\n" and mode(top) == 0o710 and sorted(os.listdir(top)) == ["files", "id"]
 
 
 @pytest.mark.parametrize(
-    "old",
-    [
-        '{"v": 1, "time": 5, "running": 1, "last": 7, "goal": null}',
-        '{"v": 1, "time": 5, "running": 0, "last": 7.5, "goal": null}',
-        '{"v": 1, "time": 5, "running": 0, "goal": null}',
-        '{"v": 1, "time": 5, "run',
-        "",
-        None,
-    ],
+    "what", ["link", "file", "open folder", "files link", "files file", "no id", "half id", "id link"]
 )
-def test_a_command_that_ended_with_the_server_counts_as_the_last(make, old):
+def test_what_stands_in_the_place_of_a_goals_folder_is_not_taken(make, tmp_path, what):
     box = make()
-    if old is not None:
-        (box.root / "status" / "activity.json").write_text(old)
-    before = int(time.time())
-    box.start()
-    assert box.activity()["running"] == 0 and box.activity()["last"] >= before
+    top, elsewhere = box.base / GOAL, box.base / "elsewhere"
+    elsewhere.mkdir()
+    if what == "link":
+        top.symlink_to(elsewhere)
+    elif what == "file":
+        top.write_text("x")
+    else:
+        top.mkdir()
+        (top / "files").mkdir()
+        (top / "id").write_text(ID + "\n")
+        os.chmod(top, 0o710)
+        if what == "open folder":
+            os.chmod(top, 0o755)
+        elif what == "no id":
+            (top / "id").unlink()
+        elif what == "half id":
+            (top / "id").write_text(ID[:20])
+        elif what == "id link":
+            (top / "id").unlink()
+            (elsewhere / "id").write_text(ID + "\n")
+            (top / "id").symlink_to(elsewhere / "id")
+        else:
+            (top / "files").rmdir()
+            (top / "files").symlink_to(elsewhere) if what == "files link" else (top / "files").write_text("x")
+    box.start(ready=False)
+    assert box.hold()["refused"] in ("closed", "other_goal")
+    assert box.health()["goal"] == "" and os.listdir(elsewhere) in ([], ["id"])
 
 
-def test_a_command_waits_for_its_count_and_then_reads_the_goal_again(make, mark):
-    box = make(changes_when_counted=keeper_writes(None, "changing").decode()).start()
-    assert box.run(f"touch {mark}")["refused"] == "wrong_goal"
+def test_a_folder_that_was_changed_meanwhile_runs_nothing(box, mark):
+    os.chmod(box.base / GOAL, 0o711)
+    assert box.run(f"touch {mark}") == {"v": 2, "refused": "closed", "why": ["place"]}
     assert not (box.work / mark).exists()
-    box.until(lambda: box.activity()["running"] == 0 and box.activity()["goal"] is None)
+    os.chmod(box.base / GOAL, 0o710)
+    assert box.run("true")["exit"] == 0
+
+
+def test_the_users_of_goals(module):
+    assert [module.user_of(g) for g in ("g1", "g12", "g9999")] == [20001, 20012, 29999]
+
+
+# ---- what the keeper, the gate and the relay read ---------------------------------------------------------------
+
+
+def test_the_folders_time_says_when_something_ran(box):
+    def passed(before):
+        return box.stamped() > before
+
+    before = box.stamped()
+    s = box.start_run("sleep 30")
+    box.until(lambda: box.place()["running"] == 1)
+    assert passed(before)
+    during = box.stamped()
+    s.close()
+    box.until(lambda: box.place()["running"] == 0)
+    assert passed(during)
+    after = box.stamped()
+    assert box.run("true", goal=OTHER)["refused"] == "wrong_goal" and box.health()["open"]
+    assert box.stamped() == after
+
+
+def test_a_command_is_counted_before_its_process_is_there(make, tmp_path):
+    box = make(copy_before_start=str(tmp_path / "copy")).start()
+    assert box.run("true")["exit"] == 0
+    seen = json.loads((tmp_path / "copy").read_bytes())
+    assert seen["running"] == 1 and seen["goal"] == GOAL
+
+
+def test_the_place_is_written_anew(make):
+    box = make(numbers={"PLACE_EVERY": 1.0}).start()
+    first = box.place()["time"]
+    box.until(lambda: box.place()["time"] > first)
+    assert box.place()["goal"] == GOAL
+
+
+@pytest.mark.parametrize("running", [1, None, "x"])
+def test_a_command_that_ended_with_the_server_ended_now(make, running):
+    box = make().start()
+    box.end()
+    told = {"v": 1, "box": 1, "time": 5, "address": None, "goal": GOAL, "running": running}
+    (box.root / "status" / "place.json").write_text(json.dumps(told))
+    before = box.stamped()
+    time.sleep(0.05)
+    box.start(ready=False)
+    assert box.stamped() > before
+
+
+def test_a_goal_that_was_only_held_is_not_marked_at_the_next_start(make):
+    box = make().start()
+    box.end()
+    before = box.stamped()
+    time.sleep(0.05)
+    box.start(ready=False)
+    assert box.stamped() == before
 
 
 @pytest.mark.parametrize(
@@ -1040,13 +1238,13 @@ def test_memory_that_outlives_its_process_is_bounded(module, tmp_path, name, tex
 def test_closed_while_shared_memory_is_larger_than_stated(make):
     box = make(config={"shm": "/dev/shm"}).start(ready=False)
     box.until(lambda: box.health()["why"] == ["shm"])
-    assert box.run("true")["why"] == ["shm"]
+    assert box.hold()["why"] == ["shm"]
 
 
-def test_no_command_starts_while_the_activity_cannot_be_written(box, mark):
+def test_no_command_starts_while_the_place_cannot_be_written(box, mark):
     os.chmod(box.root / "status", 0o500)
     try:
-        assert box.run(f"touch {mark}") == {"v": 1, "refused": "closed", "why": ["activity"]}
+        assert box.run(f"touch {mark}") == {"v": 2, "refused": "closed", "why": ["place"]}
     finally:
         os.chmod(box.root / "status", 0o700)
     assert not (box.work / mark).exists()
@@ -1128,10 +1326,11 @@ def test_the_gate_passes_only_when_it_refuses_the_server_as_that(module, reply, 
 
 
 def test_git_asks_the_relay_only_while_a_code_host_is_named(module):
-    plain = module.command_env(module.Config(), 7)
+    req = {"goal": GOAL, "task": 7}
+    plain = module.command_env(module.Config(), req)
     assert plain["GIT_CONFIG_COUNT"] == "1" and "GIT_CONFIG_KEY_1" not in plain
     assert plain["NO_PROXY"] == plain["no_proxy"] == "localhost,127.0.0.1"
-    env = module.command_env(module.Config.from_env({"BOX_CODE_HOST": "code.example"}), 7)
+    env = module.command_env(module.Config.from_env({"BOX_CODE_HOST": "code.example"}), req)
     assert env["GIT_CONFIG_COUNT"] == "2"
     assert (env["GIT_CONFIG_KEY_0"], env["GIT_CONFIG_VALUE_0"]) == ("safe.directory", "*")
     assert env["GIT_CONFIG_KEY_1"] == "url.http://relay:8080/.insteadOf"
@@ -1159,7 +1358,8 @@ def test_the_code_hosts_pattern_is_the_relays(module):
 
 def test_a_check_without_its_host_value_fails(module):
     assert module.network_problems(module.Config()) == ["canary", "public", "name", "gate"]
-    assert module.Config.from_env({}).work_max_gb == 0
+    assert module.Config.from_env({}).work_max_gb == module.Config.from_env({}).number == 0
+    assert module.Config.from_env({"BOX_NUMBER": "2"}).number == 2
     assert module.Config.from_env({"BOX_WORK_MAX_GB": "x", "BOX_CANARY_PORT": "22"}).canary_port == 22
 
 
@@ -1218,5 +1418,6 @@ def test_only_a_regular_file_of_the_work_folder_is_kept(box):
 
 def test_a_kept_file_is_given_while_the_box_is_closed(make):
     box = make(network=["canary"]).start(ready=False)
+    box.hold()
     (box.work / "f").write_text("x")
     assert box.keep("f") == b"x"

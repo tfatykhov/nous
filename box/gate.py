@@ -1,7 +1,12 @@
 """The gate: the web proxy of the work sandbox. One file, standard library only.
 
-It takes CONNECT and absolute-URI ``http://`` requests on the internal network, looks the name up itself (IPv4 only),
+It takes CONNECT and absolute-URI ``http://`` requests on the internal networks, looks the name up itself (IPv4 only),
 checks every answer, and connects to the address it checked. It starts closed and opens when its first checks pass.
+
+Each box has an internal network of its own. The gate has a listener for each, bound to its device, and knows the box
+by the network and the address a connection came from, and the box's goal from the ``place.json`` of that box's server
+(``box/server.py``). Where that is not certain the connection is refused. A connection ends when its box holds another
+goal than when it began.
 
 Host values (environment; none has a default, and while one of the first three is empty or malformed everything is
 refused):
@@ -13,10 +18,11 @@ and one that may be empty:
                subnet is closed and the other entries hold
 
 Settings file (GATE_CONF, read again for every connection and every second):
-  {"v": 1, "on": true, "home_open": true, "blocked": ["192.0.2.9", "192.0.2.10:8080"], "out_mb_hour": 2000,
-   "written": "2026-01-01T00:00:00+00:00"}
-  Missing, broken or older than ten minutes: the home subnet is closed, and "on", "blocked" and "out_mb_hour" keep
-  their last good values. Never read since the start: everything is refused. "on": false: everything is refused.
+  {"v": 2, "on": true, "home_open": true, "goals": {"g12": {"home_open": true}},
+   "blocked": ["192.0.2.9", "192.0.2.10:8080"], "out_mb_hour": 2000, "written": "2026-01-01T00:00:00+00:00"}
+  "goals": those whose commands have a network; the home subnet is open to one while both "home_open" say so.
+  Missing, broken or older than ten minutes: the home subnet is closed, and "on", "goals", "blocked" and "out_mb_hour"
+  keep their last good values. Never read since the start: everything is refused. "on": false: everything is refused.
 
 Status file (GATE_STATUS, replaced whole, at the start and at least once a minute):
   {"v": 1, "written", "started", "checked": time or null, "ok": bool, "opened": bool, "home": word,
@@ -29,23 +35,27 @@ Status file (GATE_STATUS, replaced whole, at the start and at least once a minut
   so. "never" is the number of addresses in GATE_NEVER.
 
 Log (GATE_LOG, one JSON line per connection, two files of at most 8 MB):
-  {"t", "label", "host", "ip", "port", "out", "in", "s", "verdict"}
-  "label" is the proxy user name the client sent.
+  {"t", "box", "goal", "label", "host", "ip", "port", "out", "in", "s", "verdict"}
+  "box" and "goal" are those of the connection's place, 0 and "" when it had none. "label" is the proxy user name the
+  client sent.
 
 Every refusal carries its code in the ``X-Gate`` header: not_configured, starting, settings, off, out_limit, busy,
-bad_request, no_name, special, server, never, never_list, blocked, home_edge, home_closed, checks,
-private, connect.
+bad_request, no_place, no_goal, no_name, special, server, never, never_list, blocked, home_edge,
+home_closed, checks, private, connect. ``no_goal`` comes after ``server``: a box that holds nothing can still ask
+whether the server is refused.
 """
 
 import asyncio
 import base64
 import concurrent.futures
+import functools
 import ipaddress
 import json
 import os
 import re
 import signal
 import socket
+import stat
 import struct
 import sys
 import time
@@ -63,6 +73,11 @@ CHECK_TIMEOUT_S = 5
 SETTINGS_MAX_BYTES = 256 * 1024
 BLOCKED_MAX = 1000
 LOG_FILE_BYTES = 8 * 1024 * 1024
+PLACE_MAX_BYTES = 4096
+GOALS_MAX = 1000
+SO_BINDTODEVICE = 25
+_GOAL = re.compile(r"g[1-9][0-9]{0,3}")
+_INTERFACE = re.compile(r"[0-9.]{7,15}/[0-9]{1,2}")
 _HOST = re.compile(r"[A-Za-z0-9.:_-]{1,253}")
 _LABEL = re.compile(r"[A-Za-z0-9_-]{1,32}")
 _METHOD = re.compile(r"[A-Z]{1,20}")
@@ -102,6 +117,7 @@ class Refused(Exception):
 @dataclass(frozen=True)
 class Limits:
     connections: int = 64
+    of_one_box: int = 32
     head_s: float = 15
     connect_s: float = 10
     idle_s: float = 600
@@ -159,6 +175,7 @@ def parse_port(text: str) -> int:
 class Settings:
     on: bool
     home_open: bool
+    goals: dict[str, bool]  # those that have a network, and whether the home subnet is open to them
     blocked: frozenset[tuple[ipaddress.IPv4Address, int | None]]
     out_bytes_hour: int
     written: float
@@ -167,11 +184,18 @@ class Settings:
     def parse(cls, raw: bytes, now: float) -> "Settings":
         """Raises ValueError for anything but the exact format."""
         data = json.loads(raw)
-        if type(data) is not dict or data.get("v") != 1 or type(data["v"]) is not int:
+        if type(data) is not dict or data.get("v") != 2 or type(data["v"]) is not int:
             raise ValueError("version")
         on, home_open, rows, out_mb = (data.get(k) for k in ("on", "home_open", "blocked", "out_mb_hour"))
         if type(on) is not bool or type(home_open) is not bool:
             raise ValueError("switch")
+        goals = data.get("goals")
+        if type(goals) is not dict or len(goals) > GOALS_MAX or not all(_GOAL.fullmatch(g) for g in goals):
+            raise ValueError("goals")
+        for row in goals.values():
+            if type(row) is not dict or set(row) != {"home_open"} or type(row["home_open"]) is not bool:
+                raise ValueError("goals")
+        home = {goal: row["home_open"] for goal, row in goals.items()}
         if type(out_mb) is not int or not 0 <= out_mb <= 10_000_000:
             raise ValueError("out_mb_hour")
         if type(rows) is not list or len(rows) > BLOCKED_MAX or any(type(r) is not str for r in rows):
@@ -183,7 +207,61 @@ class Settings:
         written = datetime.fromisoformat(data["written"])
         if written.tzinfo is None or written.timestamp() > now + CLOCK_SKEW_S:
             raise ValueError("written")
-        return cls(on, home_open, frozenset(blocked), out_mb * 1_000_000, written.timestamp())
+        return cls(on, home_open, home, frozenset(blocked), out_mb * 1_000_000, written.timestamp())
+
+
+def unique_keys(pairs: list) -> dict:
+    data = dict(pairs)
+    if len(data) != len(pairs):
+        raise ValueError("a key twice")
+    return data
+
+
+# -- which box a connection came from, and which goal it holds --
+
+
+@dataclass(frozen=True)
+class Place:
+    """What a box's server says of itself (``place.json``)."""
+
+    box: int
+    address: ipaddress.IPv4Interface
+    goal: str | None
+
+
+def read_place(path: Path, box: int) -> Place | None:
+    """None for a file that is not exactly one, or that has no address."""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        with open(fd, "rb") as f:
+            raw = f.read(PLACE_MAX_BYTES + 1) if stat.S_ISREG(os.fstat(fd).st_mode) else b""
+        if not 0 < len(raw) <= PLACE_MAX_BYTES:
+            return None
+        told = json.loads(raw, object_pairs_hook=unique_keys)
+        if set(told) != {"v", "box", "time", "address", "goal", "running"}:
+            return None
+        if (told["v"], told["box"]) != (1, box) or type(told["v"]) is not int or type(told["box"]) is not int:
+            return None
+        if told["goal"] is not None and not _GOAL.fullmatch(told["goal"]):
+            return None
+        return Place(box, ipaddress.IPv4Interface(_INTERFACE.fullmatch(told["address"])[0]), told["goal"])
+    except (OSError, ValueError, TypeError, RecursionError):
+        return None
+
+
+def read_places(folder: Path) -> list[Place]:
+    found = (read_place(folder / str(n) / "place.json", n) for n in range(1, 10))
+    return [place for place in found if place is not None]
+
+
+def place_of(folder: Path, network: ipaddress.IPv4Network, peer: str) -> Place:
+    """The box that has the address ``peer`` on ``network``, the network of the listener. Refused when it is not
+    certain."""
+    address = ipaddress.IPv4Address(peer)
+    found = [p for p in read_places(folder) if p.address.network == network and p.address.ip == address]
+    if address not in network or len(found) != 1:
+        raise Refused("no_place")
+    return found[0]
 
 
 class OutMeter:
@@ -213,9 +291,23 @@ class ConnectionLog:
         self.path = path
         self.max_bytes = max_bytes
 
-    def write(self, *, label: str, host: str, ip: str, port: int, out: int, in_: int, s: float, verdict: str) -> None:
+    def write(
+        self,
+        *,
+        place: Place | None,
+        label: str,
+        host: str,
+        ip: str,
+        port: int,
+        out: int,
+        in_: int,
+        s: float,
+        verdict: str,
+    ) -> None:
         row = {
             "t": stamp(time.time()),
+            "box": place.box if place else 0,
+            "goal": place.goal or "" if place else "",
             "label": label if _LABEL.fullmatch(label) else "invalid" if label else "",
             "host": host if _HOST.fullmatch(host) else "invalid" if host else "",
             "ip": ip,
@@ -244,6 +336,7 @@ class Connection:
     started: float
     last: float
     task: asyncio.Task
+    place: Place | None = None
     label: str = ""
     host: str = ""
     ip: str = ""
@@ -288,6 +381,7 @@ class Gate:
         is_public=ordinary_public,
         resolve=resolve_ipv4,
         dial=dial_ipv4,
+        places: Path = Path("/boxes"),
         targets=None,
         check_timeout: float = CHECK_TIMEOUT_S,
         wall=time.time,
@@ -299,6 +393,7 @@ class Gate:
         self.log = log
         self.limits = limits
         self.periods = periods
+        self.places = places
         self.is_public = is_public
         self.resolve = resolve
         self.dial = dial
@@ -367,13 +462,19 @@ class Gate:
         self.home, self.why, self.home_since = home, why, self.wall()
         return True
 
-    def verdict(self, ip: str, port: int) -> str | None:
+    def has_goal(self, c: Connection) -> bool:
+        """Whether the connection's box holds a goal that has a network."""
+        return c.place is not None and c.place.goal in self.settings.goals
+
+    def verdict(self, c: Connection, ip: str, port: int) -> str | None:
         """None when the gate may connect there now, else the code of the refusal. Call after ``closed``."""
         a = ipaddress.IPv4Address(ip)
         if a.is_link_local or a.is_loopback or a.is_multicast or a.is_unspecified or a.is_reserved:
             return "special"
         if a in self.host.server:
             return "server"
+        if not self.has_goal(c):
+            return "no_goal"
         if a in self.host.never:
             return "never"
         if (a, None) in self.settings.blocked or (a, port) in self.settings.blocked:
@@ -381,7 +482,7 @@ class Gate:
         if a in self.host.home:
             if a in (self.host.home.network_address, self.host.home.broadcast_address):
                 return "home_edge"
-            return self.home_closed()
+            return self.home_closed() or (None if self.settings.goals[c.place.goal] else "home_closed")
         return None if self.is_public(a) else "private"
 
     def out_full(self, n: int = 1) -> bool:
@@ -393,20 +494,31 @@ class Gate:
             self.write_status()
         now = self.clock()
         closed = self.closed()
+        places = {place.box: place for place in read_places(self.places)}
         for c in list(self.connections):
             if now - c.started > self.limits.total_s:
                 c.end("ended:total")
             elif now - c.last > self.limits.idle_s:
                 c.end("ended:idle")
-            elif c.ip and (why := closed or self.verdict(c.ip, c.port)):
+            elif c.place and places.get(c.place.box) != c.place:
+                c.end("ended:goal")
+            elif c.ip and (why := closed or self.verdict(c, c.ip, c.port)):
                 c.end("ended:" + why)
 
     # -- one connection --
 
-    async def handle(self, r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
+    def place_of(self, network: ipaddress.IPv4Network, w: asyncio.StreamWriter) -> Place | None:
+        try:
+            return place_of(self.places, network, w.get_extra_info("peername")[0])
+        except (Refused, TypeError, ValueError):
+            return None
+
+    async def handle(self, network: ipaddress.IPv4Network, r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
         now = self.clock()
         c = Connection(now, now, asyncio.current_task(), writers=[w])
-        if len(self.connections) >= self.limits.connections:
+        c.place = self.place_of(network, w)
+        same = sum(1 for other in self.connections if c.place and other.place and other.place.box == c.place.box)
+        if len(self.connections) >= self.limits.connections or same >= self.limits.of_one_box:
             self.turned_away += 1
             try:
                 await self.refuse(c, r, w, Refused("busy", 503), drain=self.turned_away <= self.limits.connections)
@@ -432,6 +544,7 @@ class Gate:
 
     def record(self, c: Connection) -> None:
         self.log.write(
+            place=c.place,
             label=c.label,
             host=c.host,
             ip=c.ip,
@@ -466,6 +579,8 @@ class Gate:
         except (TimeoutError, asyncio.LimitOverrunError, asyncio.IncompleteReadError) as e:
             raise Refused("bad_request", 400) from e
         method, forward = self.parse_head(c, head)
+        if c.place is None:
+            raise Refused("no_place")
         if why := self.closed():  # before the lookup, so that a closed gate asks no name server either
             raise Refused(why)
         if self.out_full():
@@ -489,6 +604,8 @@ class Gate:
             tg.create_task(self.pump(c, ur, w, out=False))
 
     async def connect(self, c: Connection) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        if not self.has_goal(c) and not is_address(c.host):  # for such a box no name server is asked
+            raise Refused("no_goal")
         try:
             ips = await self.resolve(c.host, c.port)
         except (OSError, UnicodeError) as e:
@@ -498,7 +615,7 @@ class Gate:
         if why := self.closed():
             raise Refused(why)
         for ip in ips:
-            if why := self.verdict(ip, c.port):
+            if why := self.verdict(c, ip, c.port):
                 c.ip = ip
                 raise Refused(why)
         c.ip = ips[0]
@@ -629,22 +746,31 @@ class Gate:
             await asyncio.sleep(self.periods.status_s)
             self.write_status()
 
-    async def serve(self, bind: str, port: int = PORT) -> None:
+    async def serve(self, sockets: list[tuple[socket.socket, ipaddress.IPv4Network]]) -> None:
         """Runs until something fails; the program then ends and comes back closed."""
         async with asyncio.TaskGroup() as tg:
             tg.create_task(self.checks_forever())
             tg.create_task(self.sweep_forever())
             tg.create_task(self.status_forever())
-            tg.create_task(self.listen(bind, port))
+            for s, network in sockets:
+                tg.create_task(self.listen(s, network))
 
-    async def listen(self, bind: str, port: int) -> None:
-        server = await asyncio.start_server(self.handle, bind, port, limit=32768)
+    async def listen(self, s: socket.socket, network: ipaddress.IPv4Network) -> None:
+        server = await asyncio.start_server(functools.partial(self.handle, network), sock=s, limit=32768)
         try:
             await asyncio.Event().wait()
         finally:
             server.close()
             for c in list(self.connections):
                 c.end("ended:stop")
+
+
+def is_address(host: str) -> bool:
+    try:
+        ipaddress.IPv4Address(host)
+    except ValueError:
+        return False
+    return True
 
 
 def split_netloc(netloc: str, default: int) -> tuple[str, int]:
@@ -675,7 +801,7 @@ def label_of(line: str) -> str:
         return "invalid"
 
 
-# -- the two networks, read from the kernel's table --
+# -- the networks, read from the kernel's table --
 
 
 def parse_routes(text: str) -> tuple[str, str, dict[str, ipaddress.IPv4Network]]:
@@ -689,37 +815,61 @@ def parse_routes(text: str) -> tuple[str, str, dict[str, ipaddress.IPv4Network]]
             outward, gateway = iface, gw_a
         elif gw_a == "0.0.0.0":
             subnets[iface] = ipaddress.IPv4Network(f"{dest_a}/{mask_a}")
-    if not outward or outward not in subnets or len(subnets) != 2:
-        raise ValueError("the gate needs one outward and one internal network")
+    if not outward or outward not in subnets or len(subnets) < 2:
+        raise ValueError("the gate needs one outward network, and an internal one for each box")
     return outward, gateway, subnets
 
 
 def check_targets(host: Host | None, routes: str | None = None) -> dict[str, tuple[str, int]]:
-    """What the checks connect to: the server on both bridges and at its own addresses, always on the canary port."""
+    """What the checks connect to: the server on every bridge and at its own addresses, always on the canary port."""
     if host is None:
         return {}
     text = Path("/proc/net/route").read_text(encoding="ascii") if routes is None else routes
-    _, gateway, subnets = parse_routes(text)
-    inner = subnets[inner_interface(text)]
-    targets = {"outward_gateway": (gateway, host.canary), "inner_gateway": (str(inner[1]), host.canary)}
+    targets = {"outward_gateway": (parse_routes(text)[1], host.canary)}
+    for n, network in enumerate(sorted(inner_networks(text).values()), 1):
+        targets[f"inner_gateway_{n}"] = (str(network[1]), host.canary)
     for n, a in enumerate(host.server, 1):
         targets[f"server_{n}"] = (str(a), host.canary)
     return targets
 
 
-def inner_interface(routes: str) -> str:
+def inner_networks(routes: str) -> dict[str, ipaddress.IPv4Network]:
+    """The internal networks by their device."""
     outward, _, subnets = parse_routes(routes)
-    return next(i for i in subnets if i != outward)
+    return {device: network for device, network in subnets.items() if device != outward}
 
 
-def inner_address() -> str:
-    """The gate's own address on the internal network: the only one it listens on."""
+def address_of(device: str) -> str:
     import fcntl
 
-    iface = inner_interface(Path("/proc/net/route").read_text(encoding="ascii"))
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-        got = fcntl.ioctl(s.fileno(), 0x8915, struct.pack("256s", iface.encode()))  # SIOCGIFADDR
+        got = fcntl.ioctl(s.fileno(), 0x8915, struct.pack("256s", device.encode()))  # SIOCGIFADDR
     return socket.inet_ntoa(got[20:24])
+
+
+def listener(device: str, address: str, port: int) -> socket.socket:
+    """A socket that takes connections on this device's address, and only what came in over the device."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.setsockopt(socket.SOL_SOCKET, SO_BINDTODEVICE, device.encode() + b"\0")
+        s.bind((address, port))
+        s.listen(64)
+    except OSError:
+        s.close()
+        raise
+    return s
+
+
+def listeners(port: int) -> list[tuple[socket.socket, ipaddress.IPv4Network]]:
+    """One for each internal network."""
+    out = []
+    for device, network in inner_networks(Path("/proc/net/route").read_text(encoding="ascii")).items():
+        address = address_of(device)
+        if ipaddress.IPv4Address(address) not in network:
+            raise ValueError("an address outside its network")
+        out.append((listener(device, address, port), network))
+    return out
 
 
 async def main() -> None:
@@ -733,16 +883,17 @@ async def main() -> None:
         Path(env.get("GATE_CONF", "/conf/gate.json")),
         Path(env.get("GATE_STATUS", "/status/gate.json")),
         ConnectionLog(Path(env.get("GATE_LOG", "/status/gate.log"))),
+        places=Path(env.get("GATE_BOXES", "/boxes")),
     )
     asyncio.get_running_loop().set_default_executor(concurrent.futures.ThreadPoolExecutor(32))
     gate.write_status()  # says "not opened" before anything else, also over the file of an earlier run
     while True:
         try:
-            bind = inner_address()
+            sockets = listeners(PORT)
             break
         except (OSError, ValueError):
             await asyncio.sleep(1)
-    await gate.serve(bind)
+    await gate.serve(sockets)
 
 
 if __name__ == "__main__":
