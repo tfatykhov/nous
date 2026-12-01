@@ -34,6 +34,7 @@ from nous.api import tool_classes
 from nous.autonomy import tool_guard
 from nous.autonomy.tool_guard import ToolGuard
 from nous.brain import continuation
+from nous.goals import chain
 from nous.goals.team_tools import StartInDoubt, TeamTools
 from nous.goals.tools import GoalSessionRef
 from nous.heart.subtasks import MAX_PENDING
@@ -308,6 +309,109 @@ async def test_a_yes_during_a_turn_marks_what_the_turn_stores_from_then_on(
     await record(w.env, await intention_of(w.env, "subtask", run.id))  # another member's result
     assert await turn(w) is not None
     assert seen == [False, answered]
+
+
+async def _while_it_is_judged(w, monkeypatch, begin):
+    real = TeamTools._judged
+
+    async def judged(self, *args, **kwargs):
+        await begin()
+        return await real(self, *args, **kwargs)
+
+    monkeypatch.setattr(TeamTools, "_judged", judged)
+
+
+async def _before_its_commit(w, monkeypatch, begin, *, breaks=False):
+    real = w.db.session
+
+    class Held:
+        def __init__(self):
+            self._inner = real()
+
+        async def __aenter__(self):
+            s = await self._inner.__aenter__()
+            commit = s.commit
+
+            async def held():
+                starts = any(isinstance(row, TeamTask) and row.run_id for row in s.identity_map.values())
+                if starts:
+                    await begin()
+                await commit()
+                if starts and breaks:
+                    raise RuntimeError(SAID)
+
+            s.commit = held
+            return s
+
+        async def __aexit__(self, *exc):
+            return await self._inner.__aexit__(*exc)
+
+    monkeypatch.setattr(w.chain, "_db", SimpleNamespace(session=Held))
+
+
+@pytest.mark.parametrize("moment", [_while_it_is_judged, _before_its_commit])
+async def test_a_turn_that_begins_while_the_start_is_under_way_is_marked(runner_env, tmp_path, monkeypatch, moment):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    task = await stopped(w)
+    turns = []
+
+    async def begin():
+        if not turns:
+            turns.append(await w.chain.turn_context(w.root.id))
+            assert not turns[0].outside_runs and not turns[0].outside  # its rows were read before
+
+    await moment(w, monkeypatch, begin)
+    text, started = await w.chain.start_task(w.root.id, w.root.id, {"task": 1, "text_hash": task.text_hash})
+    assert started and bool(turns[0].outside), text
+
+
+async def test_a_turn_that_begins_before_a_commit_that_lands_and_then_breaks_is_marked(
+    runner_env,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+):
+    w = await world(runner_env, tmp_path)
+    task = await stopped(w)
+    turns, before = [await w.chain.turn_context(w.root.id)], []
+
+    async def begin():
+        before.append(bool(turns[0].outside))
+        turns.append(await w.chain.turn_context(w.root.id))
+
+    await _before_its_commit(w, monkeypatch, begin, breaks=True)
+    text, started = await w.chain.start_task(w.root.id, w.root.id, {"task": 1, "text_hash": task.text_hash})
+    assert started and before == [True], text
+    assert not turns[1].outside_runs and bool(turns[1].outside)
+
+
+@pytest.mark.parametrize("starts", [True, False])
+async def test_a_start_between_a_turns_reads_marks_it_and_a_turn_without_one_is_not(
+    runner_env,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+    starts,
+):
+    w = await world(runner_env, tmp_path)
+    task = await stopped(w)
+    real = chain.online_runs
+
+    async def online_runs(*args):
+        found = await real(*args)
+        if starts:
+            assert (await w.chain.start_task(w.root.id, w.root.id, {"task": 1, "text_hash": task.text_hash}))[1]
+        return found
+
+    monkeypatch.setattr(chain, "online_runs", online_runs)
+    turn_now = await w.chain.turn_context(w.root.id)
+    assert bool(turn_now.outside) is starts and not turn_now.outside_runs
+
+
+async def test_the_turn_after_the_start_reads_it_from_the_rows(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    task = await stopped(w)
+    assert (await w.chain.start_task(w.root.id, w.root.id, {"task": 1, "text_hash": task.text_hash}))[1]
+    later = await w.chain.turn_context(w.root.id)
+    assert bool(later.outside) and len(later.outside_runs) == 1
 
 
 # ---- what may still be given --------------------------------------------------------------------------------------

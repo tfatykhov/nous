@@ -84,6 +84,20 @@ async def report_channel(session: AsyncSession, agent_id: str, root_id: UUID) ->
     return f"goal:{row.goal_id}" if row is not None else None
 
 
+class _MarkOfTheTurn(OutsideMark):
+    """Sets the mark of the decision turn the root has at that moment."""
+
+    def __init__(self, marks: Mapping[UUID, OutsideMark], root_id: UUID) -> None:
+        super().__init__()
+        self._marks, self._root_id = marks, root_id
+
+    def set(self) -> None:
+        super().set()
+        mark = self._marks.get(self._root_id)
+        if mark is not None:
+            mark.set()
+
+
 class GoalChain:
     """The goals' side of a decision turn (``turn_context``). ``tool_grants`` is the runner's view of the goals' tool
     grants (F115 per-goal tools, main.py with the flag on), read again for the root at the start of each of its
@@ -146,8 +160,11 @@ class GoalChain:
             if row.team:  # the number this turn's arrival gets: the same on every try of it
                 last = select(func.max(IntentionArrival.n)).where(IntentionArrival.root_id == root_id)
                 arrival_n = int(await s.scalar(last) or 0) + 1
+            # Before the rows are read: a start they do not show yet finds the mark when it commits.
+            outside = self._marks[root_id] = OutsideMark()
             outside_runs = await online_runs(s, self._agent_id, goal.id) if row.team else frozenset()
-            outside = self._marks[root_id] = OutsideMark(bool(outside_runs))
+            if outside_runs:
+                outside.set()
             now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
         tools = None
         if self._tool_grants is not None:
@@ -221,7 +238,7 @@ class GoalChain:
             ref,
             arrival_n=0,
             deadline=time.monotonic(),
-            outside=self._marks.get(root_id),
+            outside=_MarkOfTheTurn(self._marks, root_id),
             parent=intention_id,
         )
         return await tools.start_asked(arguments)

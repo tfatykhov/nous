@@ -991,7 +991,11 @@ class TeamTools:
                 n, run_id = task.n, run.id
                 if asked.out:  # before the commit: cut off in it, the turn is marked
                     self._outside.set()
-                await s.commit()
+                try:
+                    await s.commit()
+                finally:  # and the mark of a turn that began meanwhile (GoalChain.start_task)
+                    if asked.out:
+                        self._outside.set()
         except SubtaskQueueFull:
             raise _Refused("the queue is full. Wait for a result, or end this step") from None
         except intentions.IntentionRootClosed:
