@@ -4,12 +4,14 @@ open, what an answer says, and where a kept file goes."""
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import os
 import shutil
 import stat
 import tempfile
 import uuid
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from f099_support import env_factory, runner_env, use  # noqa: F401
@@ -17,9 +19,10 @@ from goals_support import reset_goal_report_channel  # noqa: F401
 from sqlalchemy import update
 from test_goal_teams_assign import OUT, PRIVATE, Client, assign, refused, rows, runs, set_goal, tools, world
 
-from nous import team_task, worker_options
+from nous import main, team_task, worker_options
 from nous.api import box_tools, tool_policy
 from nous.api.box_tools import BoxTools, keep_file, register_box_tools, render
+from nous.api.builtin_tools import PreconditionFailed
 from nous.api.call_outcome import CallOutcome
 from nous.api.execution_context import ExecutionContext
 from nous.api.tool_classes import BOX_TOOLS, TOOL_CLASSES, tool_class
@@ -33,7 +36,7 @@ from nous.config import Settings
 from nous.goals.team_tools import BOX_HINT, make_team_tools
 from nous.goals.team_work import task_loader
 from nous.handlers.subtask_executor import execute_hardened
-from nous.storage.models import TeamTask
+from nous.storage.models import Subtask, TeamTask
 
 pg = pytest.mark.postgres_only
 posix = pytest.mark.skipif(os.name == "nt", reason="links and modes are POSIX's")
@@ -293,15 +296,16 @@ class Checked(BoxTools):
         super().__init__(None, settings(**over), client)
         self.why: object = None
         self.asked = 0
+        self.left = 3600.0
 
-    async def goal_of(self, task):
+    async def access(self, task):
         self.asked += 1
         why = self.why(self.asked) if callable(self.why) else self.why
         if isinstance(why, BaseException):
             raise why
         if why is not None:
             raise box_tools._NotAllowed(why)
-        return "g12"
+        return box_tools.Access("g12", self.left)
 
 
 async def call(
@@ -334,13 +338,69 @@ async def test_a_command_runs_in_the_members_folder_for_its_goal(at_once):
 
 @pytest.mark.parametrize(
     ("tool_timeout", "asked", "given"),
-    [(2000, None, 120), (2000, 9999, 1800), (2000, -5, 1), (120, 600, 90), (120, 30, 30), (10, None, 1)],
+    [(2000, None, 120), (2000, 9999, 1800), (2000, -5, 1), (2000, 5, 5), (120, 600, 90), (120, 30, 30), (10, None, 1)],
 )
 async def test_how_long_a_command_may_take(at_once, tool_timeout, asked, given):
     box = Box()
     args = {} if asked is None else {"timeout": asked}
     await call(Checked(box, tool_timeout=tool_timeout), command="x", **args)
     assert box.calls[0][3] == given
+
+
+@pytest.mark.parametrize(
+    ("left", "asked", "given"),
+    [
+        (3600, 1800, 1800),
+        (1000.9, 1800, 820),
+        (300, 120, 120),
+        (195, 120, 15),
+        (189.9, 120, None),
+        (181, 1, 1),
+        (0, 5, None),
+    ],
+)
+async def test_a_command_gets_no_more_than_the_run_has_left(at_once, left, asked, given):
+    tools_ = Checked(box := Box(), tool_timeout=2000)
+    tools_.left = left
+    text, error, outcome = await call(tools_, command="x", timeout=asked)
+    assert [c[3] for c in box.calls] == ([] if given is None else [given]) and error is (given is None)
+    if given is None:
+        assert "nothing was run" in text and "Send your report now" in text and not outcome.uncertain
+
+
+async def test_a_command_that_waited_gets_what_is_left_then(at_once):
+    tools_ = Checked(box := Box(BoxRefused("busy"), ran(0)), tool_timeout=2000)
+    tools_.why = lambda n: setattr(tools_, "left", 3600 if n == 1 else 500)
+    await call(tools_, command="x", timeout=1800)
+    assert [c[3] for c in box.calls] == [1800, 320]
+
+
+@pytest.mark.parametrize(("tool_timeout", "asked", "waits"), [(2000, 1800, True), (2000, 120, True), (120, 90, False)])
+async def test_the_longest_command_waits_for_a_place_too(at_once, tool_timeout, asked, waits):
+    tools_ = Checked(box := Box(BoxRefused("busy"), ran(0)), tool_timeout=tool_timeout)
+    text, _, _ = await call(tools_, command="x", timeout=asked)
+    assert ("Exit code: 0" in text) is waits and len(box.calls) == (2 if waits else 1)
+
+
+async def test_a_read_that_hangs_is_a_failed_one(at_once, monkeypatch):
+    monkeypatch.setattr(box_tools, "READ_SECONDS", 0.02)
+
+    class Hangs(Checked):
+        async def access(self, task):
+            self.asked += 1
+            if self.asked > 1:
+                await asyncio.Event().wait()
+            return box_tools.Access("g12", 3600)
+
+    box = Box(forever)
+    text, error, outcome = await asyncio.wait_for(call(Hangs(box), command="x"), 5)
+    assert error and box_tools.NOT_CHECKED in text and outcome.uncertain and box.ended == 1
+
+    async def slow():
+        await asyncio.sleep(0.03)
+        return ran(0)
+
+    assert (await asyncio.wait_for(call(Hangs(Box(slow)), command="x"), 1))[0] == "Exit code: 0"
 
 
 @pytest.mark.parametrize(
@@ -497,6 +557,15 @@ async def test_a_file_that_did_not_come_is_not_kept(tmp_path, at_once, answer):
     assert error and "nothing was kept" in text and not outcome.uncertain and list(tmp_path.iterdir()) == []
 
 
+async def test_a_link_met_at_the_write_is_said_without_a_path(tmp_path, at_once, monkeypatch):
+    def met(*_):
+        raise PreconditionFailed(f"{tmp_path} is a link")
+
+    monkeypatch.setattr(box_tools, "keep_file", met)
+    text, error, _ = await call(Checked(Box(b"x"), workspace_dir=str(tmp_path)), "box_keep", path="a")
+    assert error and text == "Tool error: nothing was kept: the file could not be written."
+
+
 async def test_two_files_at_once_get_two_names(tmp_path, at_once):
     tools_ = Checked(Box(b"x"), workspace_dir=str(tmp_path))
     texts = await asyncio.gather(*(call(tools_, "box_keep", path="a") for _ in range(8)))
@@ -511,14 +580,24 @@ async def test_the_start_makes_the_folder_and_writes_the_checked_text_of_the_inp
     files = [team_task.InputFile("one\r\nzero​width 'q'".encode()), team_task.InputFile(b"")]
     block = await Checked(box).start(TASK, files)
     commands = [c[0] for c in box.calls]
-    assert commands[0] == "rm -rf t3/in && mkdir -p t3/in" and len(commands) == 3
+    assert commands[:2] == ["rm -rf t3/in", "mkdir -p t3/in"] and len(commands) == 4
     import base64
 
-    written = commands[1].split()[2]
+    written = commands[2].split()[2]
     assert base64.b64decode(written).decode() == files[0].text == "one\nzerowidth 'q'"
-    assert commands[1].endswith("> t3/in/input-1") and commands[2].endswith("> t3/in/input-2")
-    for words in ("/work/t3", "gdb", "mmap", "ipcrm", "/tmp counts as memory", "403", "box_keep", "earlier try"):
+    assert commands[2].endswith("> t3/in/input-1") and commands[3].endswith("> t3/in/input-2")
+    assert "The input files are in /work/t3/in" in block and "60 minutes in all" in block and "no room" not in block
+    for words in ("/work/t3", "gdb", "mmap", "ipcrm", "/tmp counts as memory", "box_keep", "earlier try"):
         assert words in block, words
+
+
+async def test_the_rule_of_a_push_is_told_only_while_the_owner_listed_a_repository(at_once):
+    tools_ = Checked(Box())
+    block = await tools_.start(TASK, [])
+    assert "The web is reached" in block and "403" not in block and "nous-box/" not in block
+    tools_._settings._box_repositories = ("kettle/one",)
+    block = await tools_.start(TASK, [])
+    assert "403" in block and "nous-box/" in block
 
 
 async def test_the_longest_input_fits_one_command(at_once):
@@ -526,7 +605,7 @@ async def test_the_longest_input_fits_one_command(at_once):
 
     box = Box()
     await Checked(box).start(TASK, [team_task.InputFile(("\U0001f600" * team_task.INPUT_CHARS_MAX).encode())])
-    assert len(box.calls[1][0].encode()) <= protocol.MAX_COMMAND
+    assert len(box.calls[2][0].encode()) <= protocol.MAX_COMMAND
 
 
 @pytest.mark.parametrize(
@@ -542,6 +621,22 @@ async def test_the_longest_input_fits_one_command(at_once):
 async def test_a_run_does_not_start_without_the_box(at_once, answer, words):
     with pytest.raises(team_task.TeamTaskError, match=words):
         await Checked(Box(answer)).start(TASK, [])
+
+
+async def test_a_run_starts_without_room_so_that_it_can_make_some(at_once):
+    for answers in ((ran(), BoxRefused("disk")), (ran(), ran(), BoxRefused("disk"))):
+        block = await Checked(Box(*answers)).start(TASK, [team_task.InputFile(b"x")])
+        assert "no room left" in block and "plain rm" in block and "The input files are in" not in block
+
+
+async def test_the_start_waits_for_a_place_as_long_as_half_the_run(at_once):
+    tools_ = Checked(box := Box(BoxRefused("busy")))
+    tools_.left = 0.4
+    with pytest.raises(team_task.TeamTaskError, match="busy with other commands"):
+        await asyncio.wait_for(tools_.start(TASK, []), 5)
+    assert len(box.calls) > 5
+    box = Box(BoxRefused("busy"), BoxRefused("busy"), ran())
+    assert "### The sandbox" in await Checked(box).start(TASK, [])
 
 
 async def test_a_run_does_not_start_when_it_is_not_allowed(at_once):
@@ -580,7 +675,16 @@ async def given(w) -> tuple[TeamTask, team_task.TeamTask]:
     text, error = await assign(w, BOX)
     assert not error, text
     [row] = await rows(w)
+    await set_run(w, row.run_id)
     return row, team_task.TeamTask(row.id, w.root.id, row.n, row.token_cap)
+
+
+async def set_run(w, run_id, **values) -> None:
+    """As the worker takes it, unless ``values`` say."""
+    async with w.db.session() as s:
+        values = {"status": "running", "started_at": datetime.now(UTC), **values}
+        await s.execute(update(Subtask).where(Subtask.id == run_id).values(**values))
+        await s.commit()
 
 
 @pg
@@ -650,7 +754,7 @@ async def test_the_goal_is_asked_at_each_call(runner_env, tmp_path, at_once):  #
     w = await boxed(runner_env, tmp_path)
     row, stamp = await given(w)
     name = sandbox.folder_name(sandbox.goal_ref(w.goal.short_id))
-    assert await w.tools.goal_of(stamp) == name
+    assert (await w.tools.access(stamp)).goal == name
     for values, words in (
         ({"state": "paused", "pause_reason": "owner"}, "the goal is paused"),
         ({"state": "active", "pause_reason": None, "mix_private_web": True}, "cannot use the sandbox"),
@@ -658,20 +762,40 @@ async def test_the_goal_is_asked_at_each_call(runner_env, tmp_path, at_once):  #
     ):
         await set_goal(w, **values)
         if words is None:
-            assert await w.tools.goal_of(stamp) == name
+            assert (await w.tools.access(stamp)).goal == name
             continue
         with pytest.raises(box_tools._NotAllowed, match=words):
-            await w.tools.goal_of(stamp)
+            await w.tools.access(stamp)
         assert words in (await call(w.tools, command="ls", ctx=_context(w, stamp)))[0]
     for change in ({"task_id": uuid.uuid4()}, {"n": 99}, {"root_id": uuid.uuid4()}):
         other = team_task.TeamTask(
             **{"task_id": stamp.task_id, "root_id": stamp.root_id, "n": stamp.n, "cap": 1, **change}
         )
         with pytest.raises(box_tools._NotAllowed, match=box_tools.NOT_CHECKED):
-            await w.tools.goal_of(other)
+            await w.tools.access(other)
+    assert 3590 < (await w.tools.access(stamp)).left <= 3600
+    await set_run(w, row.run_id, started_at=datetime.now(UTC) - timedelta(seconds=3000))
+    assert 590 < (await w.tools.access(stamp)).left <= 600
+    await set_run(w, row.run_id, timeout_seconds=900)
+    assert 890 < (await w.tools.access(stamp)).left <= 900
+    await set_run(w, row.run_id, timeout_seconds=3600, started_at=datetime.now(UTC) - timedelta(seconds=3000))
+    object.__setattr__(w.env.settings, "subtask_max_timeout", 3100)
+    assert 90 < (await w.tools.access(stamp)).left <= 100
+    object.__setattr__(w.env.settings, "subtask_max_timeout", 3600)
+    for values in (
+        {"status": "cancelled"},
+        {"status": "failed"},
+        {"status": "completed"},
+        {"status": "pending"},
+        {"started_at": None},
+    ):
+        await set_run(w, row.run_id, **values)
+        with pytest.raises(box_tools._NotAllowed, match="this task was ended"):
+            await w.tools.access(stamp)
+    await set_run(w, row.run_id)
     w.env.settings._box_goal = "G-999999"
     with pytest.raises(box_tools._NotAllowed, match="not this goal's"):
-        await w.tools.goal_of(stamp)
+        await w.tools.access(stamp)
     assert w.box.calls == []
 
 
@@ -695,13 +819,27 @@ async def test_a_task_of_another_agent_is_not_found(runner_env, tmp_path):  # no
         await s.execute(update(TeamTask).where(TeamTask.id == stamp.task_id).values(agent_id=f"o-{uuid.uuid4().hex}"))
         await s.commit()
     with pytest.raises(box_tools._NotAllowed, match=box_tools.NOT_CHECKED):
-        await w.tools.goal_of(stamp)
+        await w.tools.access(stamp)
     async with w.db.session() as s:
         await s.execute(update(TeamTask).where(TeamTask.id == stamp.task_id).values(agent_id=w.agent))
         await s.commit()
 
 
+@pg
+async def test_a_cancelled_task_keeps_no_open_command(runner_env, tmp_path, at_once):  # noqa: F811
+    w = await boxed(runner_env, tmp_path)
+    row, stamp = await given(w)
+    w.box.answers = [forever]
+    running = asyncio.create_task(call(w.tools, ctx=_context(w, stamp), command="sleep 900"))
+    while not w.box.calls:
+        await asyncio.sleep(0.01)
+    await set_run(w, row.run_id, status="cancelled")
+    text, error, outcome = await asyncio.wait_for(running, 10)
+    assert error and "this task was ended" in text and outcome.uncertain and w.box.ended == 1
+
+
 async def _execute(w, run, session="subtask-1"):
+    await set_run(w, run.id)
     team_task.set_task_loader(task_loader(w.db, w.agent))
     try:
         return await execute_hardened(run, session, runner=w.env.runner, heart=w.env.heart, settings=w.env.settings)
@@ -719,12 +857,12 @@ async def test_a_run_starts_in_the_box_runs_a_command_and_reports(runner_env, tm
     text, error = await assign(w, BOX, inputs=["in.md"])
     assert not error, text
     [run] = await runs(w)
-    w.box.answers = [ran(), ran(), ran(0, out="twelve")]
+    w.box.answers = [ran(), ran(), ran(), ran(0, out="twelve")]
     _text, result = await _execute(w, run)
     assert result.ok, result.reason
-    assert [c[0] for c in w.box.calls][0] == "rm -rf t1/in && mkdir -p t1/in"
-    assert "base64 -d > t1/in/input-1" in w.box.calls[1][0]
-    assert w.box.calls[2][0] == "curl -s https://www.example/"
+    assert [c[0] for c in w.box.calls][:2] == ["rm -rf t1/in", "mkdir -p t1/in"]
+    assert "base64 -d > t1/in/input-1" in w.box.calls[2][0]
+    assert w.box.calls[3][0] == "curl -s https://www.example/"
     first, second = w.model.calls[0], w.model.calls[1]
     assert "### The sandbox" in str(first) and "| Kettle: 12" in str(first)
     offered = {tool["name"] for tool in first["tools"]}
@@ -743,7 +881,7 @@ async def test_a_long_answer_is_cut_for_the_model_and_its_end_is_kept(runner_env
     real = ExecutionLedger.record
     monkeypatch.setattr(ExecutionLedger, "record", lambda self, *a: recorded.append(real(self, *a)) or recorded[-1])
     lines = "\n".join(f"tests/test_{n}.py::test_one PASSED [{n}]" for n in range(6000))
-    w.box.answers = [ran(), RunResult(1, None, stream(lines[:40_000], lines[-60_000:], len(lines)), stream())]
+    w.box.answers = [ran(), ran(), RunResult(1, None, stream(lines[:40_000], lines[-60_000:], len(lines)), stream())]
     _text, result = await _execute(w, run)
     assert result.ok
     [action] = [a for a in recorded if a.tool_name == "box_run"]
@@ -766,9 +904,18 @@ async def test_a_box_that_is_down_ends_the_run_before_a_model_call(runner_env, t
     w.box.answers = [BoxDown("x")]
     _text, result = await _execute(w, run)
     assert not result.ok and "not answering" in result.reason and w.model.calls == []
+    text, error = await assign(w, {**BOX, "member": "Other"}, on=tools(w, arrival_n=2))
+    assert not error, text
+    second = (await runs(w))[-1]
     team_task.set_box_start(None)
-    _text, result = await _execute(w, run, "subtask-2")
-    assert not result.ok and w.model.calls == []
+    _text, result = await _execute(w, second, "subtask-2")
+    assert not result.ok and "this server has no sandbox" in result.reason and w.model.calls == []
+
+
+def test_the_server_registers_them_with_its_database_and_clears_the_start_at_shutdown():
+    source = inspect.getsource(main)
+    assert "register_box_tools(dispatcher, settings, database, bus=bus)" in source
+    assert "team_task.set_box_start(None)" in inspect.getsource(main.shutdown_components)
 
 
 @pg
@@ -827,9 +974,8 @@ async def test_the_tools_and_the_server_together(tmp_path, at_once, monkeypatch)
         await asyncio.to_thread(server.start)
 
         class Real(Checked):
-            async def goal_of(self, task):
-                await super().goal_of(task)
-                return GOAL
+            async def access(self, task):
+                return (await super().access(task))._replace(goal=GOAL)
 
         tools_ = Real(BoxClient(server.sock), workspace_dir=str(tmp_path), tool_timeout=100)
         await tools_.start(TASK, [team_task.InputFile(b'Kettle: 12\nit\'s "q" $HOME')])
@@ -848,8 +994,45 @@ async def test_the_tools_and_the_server_together(tmp_path, at_once, monkeypatch)
         shutil.rmtree(work, ignore_errors=True)
 
 
-def _small_limits(real):
+@posix
+async def test_with_no_room_a_run_starts_is_told_and_can_make_room(tmp_path, at_once, monkeypatch):
+    from nous.box import protocol
+    from tests.test_box_server import GOAL
+    from tests.test_box_server import Box as Server
+
+    root, work = tempfile.mkdtemp(prefix="box", dir="/tmp"), tempfile.mkdtemp(prefix="box", dir="/dev/shm")
+    server = Server(root, work)
+    floor = {"floor_mb": 0}
+    monkeypatch.setattr(protocol.Limits, "__init__", _small_limits(protocol.Limits.__init__, floor))
+    try:
+        await asyncio.to_thread(server.start)
+
+        class Real(Checked):
+            async def access(self, task):
+                return (await super().access(task))._replace(goal=GOAL)
+
+        tools_ = Real(BoxClient(server.sock), workspace_dir=str(tmp_path))
+        text, _, _ = await call(tools_, command="mkdir -p t9/build; echo x > t9/build/a", cwd=".")
+        assert text == "Exit code: 0"
+        floor["floor_mb"] = 1 << 24
+        block = await tools_.start(TASK, [team_task.InputFile(b"x")])
+        assert "no room left" in block and "/work/t3/in" not in block and "`mkdir -p t3`" in block
+        for command in ("echo x", "mkdir -p t3", "rm -rf t9/build; echo x"):
+            text, error, outcome = await call(tools_, command=command, cwd=".")
+            assert error and "no room left" in text and not outcome.uncertain
+        assert (await call(tools_, command="rm -rf t9/build", cwd="."))[0] == "Exit code: 0"
+        floor["floor_mb"] = 0
+        assert (await call(tools_, command="mkdir -p t3", cwd="."))[0] == "Exit code: 0"
+        assert (await call(tools_, command="test ! -e ../t9/build"))[0] == "Exit code: 0"
+        assert "no room left" not in await tools_.start(TASK, [])
+    finally:
+        server.end()
+        shutil.rmtree(root, ignore_errors=True)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _small_limits(real, floor=None):
     def init(self, commands=2, floor_mb=0, work_floor_mb=0):
-        real(self, commands, floor_mb, work_floor_mb)
+        real(self, commands, (floor or {}).get("floor_mb", floor_mb), work_floor_mb)
 
     return init
