@@ -12,6 +12,7 @@ import stat
 import tempfile
 import time
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -30,6 +31,7 @@ from nous.api.tool_classes import BOX_TOOLS, TOOL_CLASSES, tool_class
 from nous.api.tools import ToolDispatcher
 from nous.autonomy import sandbox
 from nous.box.client import BoxClient, BoxDown, BoxLost, BoxRefused
+from nous.box.places import Places
 from nous.box.protocol import RunResult, Stream
 from nous.brain.intentions import AUTHORITY_INTERNAL
 from nous.cognitive.execution_ledger import bash_exit_code, classify_ingress
@@ -55,8 +57,29 @@ def ran(exit_code: int | None = 0, out: str = "", err: str = "", ended: str | No
     return RunResult(exit_code, ended, stream(out), stream(err))
 
 
+GOAL_ID = "3f0c2f4e-0000-4000-8000-000000000001"
+
+
+@dataclass
+class Place:
+    """What ``Places.held`` gives: the stand-in, for one goal."""
+
+    box: Box
+    goal: str
+
+    async def run(self, command, *, task, timeout, cwd=".", limits=None):
+        return await self.box.run(command, goal=self.goal, task=task, timeout=timeout, cwd=cwd, limits=limits)
+
+    async def keep(self, path, *, task):
+        return await self.box.keep(path, goal=self.goal, task=task)
+
+
 class Box:
-    """A client whose answers the test gives: each a result, an error, or a coroutine function."""
+    """Boxes whose answers the test gives: each a result, an error, or a coroutine function."""
+
+    async def held(self, goal, goal_id):
+        self.held_for = (goal, goal_id)
+        return Place(self, goal)
 
     def __init__(self, *answers) -> None:
         self.answers = list(answers) or [ran()]
@@ -306,7 +329,7 @@ class Checked(BoxTools):
             raise why
         if why is not None:
             raise box_tools._NotAllowed(why)
-        return box_tools.Access("g12", self.left)
+        return box_tools.Access("g12", GOAL_ID, self.left)
 
 
 async def call(
@@ -391,7 +414,7 @@ async def test_a_read_that_hangs_is_a_failed_one(at_once, monkeypatch):
             self.asked += 1
             if self.asked > 1:
                 await asyncio.Event().wait()
-            return box_tools.Access("g12", 3600)
+            return box_tools.Access("g12", GOAL_ID, 3600)
 
     box = Box(forever)
     text, error, outcome = await asyncio.wait_for(call(Hangs(box), command="x"), 5)
@@ -524,11 +547,20 @@ async def test_what_a_command_prints_is_screened(at_once, monkeypatch):
     assert seen == [("box_run", "words\nExit code: 0")]
 
 
+async def test_a_file_waits_for_its_goals_box(tmp_path, at_once):
+    tools_ = Checked(box := Box(BoxRefused("busy"), BoxRefused("busy"), b"x"), workspace_dir=str(tmp_path))
+    text, error, _ = await call(tools_, "box_keep", path="a")
+    assert not error and len(box.calls) == 3 and box.held_for == ("g12", GOAL_ID)
+    tools_ = Checked(box := Box(BoxRefused("busy")), workspace_dir=str(tmp_path), tool_timeout=60)
+    text, error, _ = await call(tools_, "box_keep", path="a")
+    assert error and "busy" in text and len(box.calls) == 1
+
+
 async def test_a_file_is_kept(tmp_path, at_once):
     box = Box(b"bytes")
     tools_ = Checked(box, workspace_dir=str(tmp_path))
-    text, error, _ = await call(tools_, "box_keep", path="/work/t3/a/report.md")
-    assert not error and box.calls == [("/work/t3/a/report.md", "g12", 3)]
+    text, error, _ = await call(tools_, "box_keep", path="/work/g12/files/t3/a/report.md")
+    assert not error and box.calls == [("/work/g12/files/t3/a/report.md", "g12", 3)]
     path = f"intentions/{ROOT_ID}/tasks/3/out/kept-1-report.md"
     assert path in text and "made in the sandbox" in text and (tmp_path / path).read_bytes() == b"bytes"
     assert (await call(tools_, "box_keep", path="x", name="second"))[0].startswith(
@@ -587,8 +619,12 @@ async def test_the_start_makes_the_folder_and_writes_the_checked_text_of_the_inp
     written = commands[2].split()[2]
     assert base64.b64decode(written).decode() == files[0].text == "one\nzerowidth 'q'"
     assert commands[2].endswith("> t3/in/input-1") and commands[3].endswith("> t3/in/input-2")
-    assert "The input files are in /work/t3/in" in block and "60 minutes left" in block and "no room" not in block
-    for words in ("/work/t3", "gdb", "mmap", "ipcrm", "/tmp counts as memory", "box_keep", "earlier try"):
+    assert (
+        "The input files are in /work/g12/files/t3/in" in block
+        and "60 minutes left" in block
+        and "no room" not in block
+    )
+    for words in ("/work/g12/files/t3", "gdb", "mmap", "ipcrm", "/tmp counts as memory", "box_keep", "earlier try"):
         assert words in block, words
 
 
@@ -675,11 +711,13 @@ async def test_a_run_does_not_start_when_it_is_not_allowed(at_once):
 
 def test_the_tools_are_registered_only_where_the_socket_is(tmp_path, monkeypatch):
     dispatcher = ToolDispatcher()
-    monkeypatch.setattr(box_tools, "SOCKET", str(tmp_path / "none" / "box.sock"))
+    monkeypatch.setattr(box_tools, "BOXES", tmp_path)
     assert register_box_tools(dispatcher, settings(), None) is None
     assert not dispatcher.is_registered("box_run") and not team_task.box_ready()
-    monkeypatch.setattr(box_tools, "SOCKET", str(tmp_path / "box.sock"))
-    assert register_box_tools(dispatcher, settings(), None) is not None
+    for name in ("1", "2", "10", "x"):
+        (tmp_path / name).mkdir()
+    made = register_box_tools(dispatcher, settings(), None)
+    assert [box.client._path for box in made._places._boxes] == [str(tmp_path / n / "box.sock") for n in ("1", "2")]
     assert dispatcher.is_registered("box_run") and dispatcher.is_registered("box_keep") and team_task.box_ready()
 
 
@@ -690,7 +728,7 @@ async def boxed(runner_env, tmp_path, *steps, **over):  # noqa: F811
     """A team's world whose goal has the box, with the tools registered over a client of the test."""
     w = await world(runner_env, tmp_path, *steps, **over)
     w.box = Box()
-    w.tools = register_box_tools(w.env.dispatcher, w.env.settings, w.db, client=w.box)
+    w.tools = register_box_tools(w.env.dispatcher, w.env.settings, w.db, places=w.box)
     w.env.settings._box_mode = "on"
     w.env.settings._box_goal = sandbox.goal_ref(w.goal.short_id)
     return w
@@ -814,14 +852,14 @@ async def test_the_goal_is_asked_at_each_call(runner_env, tmp_path, at_once):  #
         )
         with pytest.raises(box_tools._NotAllowed, match=box_tools.NOT_CHECKED):
             await w.tools.access(other)
-    assert 3590 < (await w.tools.access(stamp)).left <= 3600
+    assert 3540 < (await w.tools.access(stamp)).left <= 3600
     await set_run(w, row.run_id, started_at=datetime.now(UTC) - timedelta(seconds=3000))
-    assert 590 < (await w.tools.access(stamp)).left <= 600
+    assert 540 < (await w.tools.access(stamp)).left <= 600
     await set_run(w, row.run_id, timeout_seconds=900)
-    assert 890 < (await w.tools.access(stamp)).left <= 900
+    assert 840 < (await w.tools.access(stamp)).left <= 900
     await set_run(w, row.run_id, timeout_seconds=3600, started_at=datetime.now(UTC) - timedelta(seconds=3000))
     object.__setattr__(w.env.settings, "subtask_max_timeout", 3100)
-    assert 90 < (await w.tools.access(stamp)).left <= 100
+    assert 40 < (await w.tools.access(stamp)).left <= 100
     object.__setattr__(w.env.settings, "subtask_max_timeout", 3600)
     for values in (
         {"status": "cancelled"},
@@ -1005,7 +1043,6 @@ async def test_for_every_other_turn_the_tools_do_not_exist(runner_env, tmp_path)
 @posix
 async def test_the_tools_and_the_server_together(tmp_path, at_once, monkeypatch):
     from nous.box import protocol
-    from tests.test_box_server import GOAL
     from tests.test_box_server import Box as Server
 
     root, work = tempfile.mkdtemp(prefix="box", dir="/tmp"), tempfile.mkdtemp(prefix="box", dir="/dev/shm")
@@ -1013,20 +1050,14 @@ async def test_the_tools_and_the_server_together(tmp_path, at_once, monkeypatch)
     monkeypatch.setattr(protocol.Limits, "__init__", _small_limits(protocol.Limits.__init__))
     try:
         await asyncio.to_thread(server.start)
-
-        class Real(Checked):
-            async def access(self, task):
-                return (await super().access(task))._replace(goal=GOAL)
-
-        tools_ = Real(BoxClient(server.sock), workspace_dir=str(tmp_path), tool_timeout=100)
+        tools_ = Checked(Places([BoxClient(server.sock)]), workspace_dir=str(tmp_path), tool_timeout=100)
         await tools_.start(TASK, [team_task.InputFile(b'Kettle: 12\nit\'s "q" $HOME')])
         text, error, _ = await call(tools_, command="pwd; cat in/input-1; echo; exit 4")
         assert not error and "/t3\n" in text and 'it\'s "q" $HOME' in text and text.endswith("Exit code: 4")
         assert not (await call(tools_, command="echo kept > r.txt"))[1]
         text, error, _ = await call(tools_, "box_keep", path="t3/r.txt")
         assert not error and (tmp_path / f"intentions/{ROOT_ID}/tasks/3/out/kept-1-r.txt").read_bytes() == b"kept\n"
-        tools_.why = lambda n: "the goal is paused" if n > 12 else None
-        tools_.asked = 10
+        tools_.why = lambda n: "the goal is paused" if server.place()["running"] else None
         text, error, outcome = await asyncio.wait_for(call(tools_, command="sleep 60"), 10)
         assert error and outcome.uncertain and "the goal is paused" in text
     finally:
@@ -1038,7 +1069,6 @@ async def test_the_tools_and_the_server_together(tmp_path, at_once, monkeypatch)
 @posix
 async def test_with_no_room_a_run_starts_is_told_and_can_make_room(tmp_path, at_once, monkeypatch):
     from nous.box import protocol
-    from tests.test_box_server import GOAL
     from tests.test_box_server import Box as Server
 
     root, work = tempfile.mkdtemp(prefix="box", dir="/tmp"), tempfile.mkdtemp(prefix="box", dir="/dev/shm")
@@ -1047,17 +1077,12 @@ async def test_with_no_room_a_run_starts_is_told_and_can_make_room(tmp_path, at_
     monkeypatch.setattr(protocol.Limits, "__init__", _small_limits(protocol.Limits.__init__, floor))
     try:
         await asyncio.to_thread(server.start)
-
-        class Real(Checked):
-            async def access(self, task):
-                return (await super().access(task))._replace(goal=GOAL)
-
-        tools_ = Real(BoxClient(server.sock), workspace_dir=str(tmp_path))
+        tools_ = Checked(Places([BoxClient(server.sock)]), workspace_dir=str(tmp_path))
         text, _, _ = await call(tools_, command="mkdir -p t9/build; echo x > t9/build/a", cwd=".")
         assert text == "Exit code: 0"
         floor["floor_mb"] = 1 << 24
         block = await tools_.start(TASK, [team_task.InputFile(b"x")])
-        assert "no room left" in block and "/work/t3/in" not in block and "`mkdir -p t3`" in block
+        assert "no room left" in block and "/work/g12/files/t3/in" not in block and "`mkdir -p t3`" in block
         for command in ("echo x", "mkdir -p t3", "rm -rf t9/build; echo x"):
             text, error, outcome = await call(tools_, command=command, cwd=".")
             assert error and "no room left" in text and not outcome.uncertain

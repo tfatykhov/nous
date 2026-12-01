@@ -1,4 +1,4 @@
-"""A client of the separate box's command server.
+"""A client of one box's command server.
 
 There is no other way for a command of the box to run: a call that does not reach the server raises, and nothing runs
 in its place. What a raise means:
@@ -19,9 +19,8 @@ import struct
 
 from nous.box import protocol
 
-SOCKET = "/run/nous-box/box.sock"
 CONNECT_SECONDS = 5.0
-SHORT_SECONDS = 30.0  # health and keep
+SHORT_SECONDS = 30.0  # all but run
 BUSY_TRIES, BUSY_SECONDS = 5, 0.1  # a call that has just answered may hold its place a moment longer
 GRACE_SECONDS = 20.0  # beyond the command's own time: ending it, and the answer's way back
 
@@ -53,7 +52,7 @@ async def _frame(reader: asyncio.StreamReader, longest: int) -> bytes:
 
 
 class BoxClient:
-    def __init__(self, path: str = SOCKET) -> None:
+    def __init__(self, path: str) -> None:
         self._path = path
 
     async def run(
@@ -92,6 +91,14 @@ class BoxClient:
             return bytes(data)
 
         return await self._call(request, answer, SHORT_SECONDS)
+
+    async def hold(self, goal: str, goal_id: str) -> None:
+        """Have the box hold ``goal``. Raises BoxError; nothing is run by it."""
+
+        async def answer(reader: asyncio.StreamReader) -> protocol.Refused | None:
+            return protocol.read_hold(await _frame(reader, protocol.MAX_ANSWER), goal)
+
+        await self._call(protocol.hold_request(goal=goal, goal_id=goal_id), answer, SHORT_SECONDS)
 
     async def health(self) -> protocol.Health:
         """Whether the server takes commands now. Raises BoxError."""

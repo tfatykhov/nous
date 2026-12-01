@@ -7,6 +7,7 @@ is from a documentation range, and the bytes travel over loopback.
 import asyncio
 import base64
 import contextlib
+import functools
 import importlib.util
 import ipaddress
 import json
@@ -42,6 +43,9 @@ DEVICE = "192.0.2.3"
 PUBLIC = "203.0.113.7"
 OTHER_PRIVATE = "198.51.100.5"  # stands for a private network that is not the home subnet
 PUBLIC_NET = ipaddress.IPv4Network("203.0.113.0/24")
+# Two boxes on two networks of the loopback: what the gate's listener of each has as its network, the gate's address
+# there, and the box's.
+NETS = {1: ("127.0.0.0/24", "127.0.0.1", "127.0.0.1"), 2: ("127.0.2.0/24", "127.0.2.1", "127.0.2.2")}
 WAIT_S = 20  # how long a test waits for something that happens at once
 
 
@@ -74,6 +78,9 @@ class World:
         self.conf = tmp_path / "conf.json"
         self.status_path = tmp_path / "status.json"
         self.log_path = tmp_path / "gate.log"
+        self.boxes = tmp_path / "boxes"
+        self.holds(1, "g12")
+        self.holds(2, "g13")
         self.gate = gate.Gate(
             gate.Host.parse(HOME, SERVER, "22"),
             self.conf,
@@ -83,6 +90,7 @@ class World:
             is_public=lambda a: a in PUBLIC_NET,
             resolve=self.resolve,
             dial=self.dial,
+            places=self.boxes,
             targets=lambda: {
                 "outward_gateway": ("198.51.100.1", 22),
                 "inner_gateway": ("198.51.100.129", 22),
@@ -95,10 +103,18 @@ class World:
         self.settings()
 
     def settings(self, age=0, **changes):
-        data = {"v": 1, "on": True, "home_open": True, "blocked": [], "out_mb_hour": 100}
+        data = {"v": 2, "on": True, "home_open": True, "blocked": [], "out_mb_hour": 100}
+        data["goals"] = {goal: {"home_open": True} for goal in ("g12", "g13")}
         data["written"] = datetime.fromtimestamp(self.clock.wall - age, UTC).isoformat()
         data.update(changes)
         self.conf.write_text(json.dumps(data), encoding="utf-8")
+
+    def holds(self, box, goal, /, **changes):
+        """What the box's server says: it holds ``goal``."""
+        (self.boxes / str(box)).mkdir(parents=True, exist_ok=True)
+        length = NETS[box][0].partition("/")[2]
+        told = {"v": 1, "box": box, "time": 1790000000, "address": f"{NETS[box][2]}/{length}", "goal": goal}
+        (self.boxes / str(box) / "place.json").write_text(json.dumps({**told, "running": 0, **changes}))
 
     async def resolve(self, host, port):
         self.looked_up.append(host)
@@ -128,24 +144,25 @@ class World:
                 await w.drain()
             w.close()
 
-    async def ask(self, text):
+    async def ask(self, text, box=1):
         """Send a request head; return (status, X-Gate code, reader, writer)."""
-        r, w = await asyncio.open_connection("127.0.0.1", self.port)
+        _, there, here = NETS[box]
+        r, w = await asyncio.open_connection(there, self.port, local_addr=(here, 0))
         self.kept.append(w)
         w.write(text if isinstance(text, bytes) else text.encode("latin1"))
         head = (await asyncio.wait_for(r.readuntil(b"\r\n\r\n"), WAIT_S)).decode("latin1")
         code = re.search(r"X-Gate: (\S+)", head)
         return int(head.split(" ")[1]), code and code[1], r, w
 
-    async def connect(self, target, label=None):
+    async def connect(self, target, label=None, box=1):
         auth = ""
         if label is not None:
             auth = "Proxy-Authorization: Basic " + base64.b64encode(f"{label}:x".encode()).decode() + "\r\n"
-        return await self.ask(f"CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n{auth}\r\n")
+        return await self.ask(f"CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n{auth}\r\n", box)
 
-    async def code(self, target):
+    async def code(self, target, box=1):
         """The refusal code for a CONNECT, or "open"."""
-        status, code, _, w = await self.connect(target)
+        status, code, _, w = await self.connect(target, box=box)
         w.close()
         return "open" if status == 200 else code
 
@@ -169,9 +186,13 @@ class World:
 async def world(tmp_path, *, checked=True, **limits):
     w = World(tmp_path, **limits)
     up = await asyncio.start_server(w.upstream, "127.0.0.1", 0)
-    front = await asyncio.start_server(w.gate.handle, "127.0.0.1", 0, limit=32768)
     w.upstream_port = up.sockets[0].getsockname()[1]
-    w.port = front.sockets[0].getsockname()[1]
+    fronts = []
+    for network, address, _ in NETS.values():
+        handle = functools.partial(w.gate.handle, ipaddress.IPv4Network(network))
+        port = fronts[0].sockets[0].getsockname()[1] if fronts else 0
+        fronts.append(await asyncio.start_server(handle, address, port, limit=32768))
+    w.port = fronts[0].sockets[0].getsockname()[1]
     if checked:
         await w.gate.run_checks()
         w.dialled.clear()
@@ -181,7 +202,8 @@ async def world(tmp_path, *, checked=True, **limits):
         for c in list(w.gate.connections):
             c.end("ended:test")
         await asyncio.sleep(0)
-        front.close()
+        for front in fronts:
+            front.close()
         up.close()
 
 
@@ -512,7 +534,14 @@ BROKEN = {
     "not utf-8": b"\xff\xfe\x00",
     "a list": b"[]",
     "no version": {"v": None},
-    "another version": {"v": 2},
+    "another version": {"v": 1},
+    "no goals": {"goals": None},
+    "goals as a list": {"goals": ["g12"]},
+    "another goal's form": {"goals": {"g012": {"home_open": True}}},
+    "a goal without a switch": {"goals": {"g12": {}}},
+    "a goal with a word": {"goals": {"g12": {"home_open": "true"}}},
+    "a goal with a key more": {"goals": {"g12": {"home_open": True, "x": 1}}},
+    "too many goals": {"goals": {f"g{n}": {"home_open": True} for n in range(1, 1002)}},
     "version true": {"v": True},
     "on as text": {"on": "false"},
     "on as number": {"on": 1},
@@ -757,31 +786,191 @@ ROUTES = (
 )
 
 
-def test_the_checks_go_to_the_server_on_both_bridges_and_at_its_own_addresses_only():
+SECOND = _route("eth2", "203.0.113.128", "0.0.0.0", "255.255.255.128")
+
+
+def test_the_checks_go_to_the_server_on_every_bridge_and_at_its_own_addresses_only():
     host = gate.Host.parse(HOME, f"{SERVER}, 203.0.113.1", "2222")
-    assert gate.check_targets(host, ROUTES) == {
+    assert gate.check_targets(host, ROUTES + SECOND) == {
         "outward_gateway": ("198.51.100.1", 2222),
-        "inner_gateway": ("198.51.100.129", 2222),
+        "inner_gateway_1": ("198.51.100.129", 2222),
+        "inner_gateway_2": ("203.0.113.129", 2222),
         "server_1": (SERVER, 2222),
         "server_2": ("203.0.113.1", 2222),
     }
     assert gate.check_targets(None, ROUTES) == {}
 
 
-def test_the_gate_listens_on_the_interface_without_the_default_route():
-    assert gate.inner_interface(ROUTES) == "eth0"
+def test_the_gate_listens_on_every_device_without_the_default_route():
+    assert gate.inner_networks(ROUTES) == {"eth0": ipaddress.IPv4Network("198.51.100.128/25")}
+    assert set(gate.inner_networks(ROUTES + SECOND)) == {"eth0", "eth2"}
     swapped = ROUTES.replace("eth0", "x").replace("eth1", "eth0").replace("x", "eth1")
-    assert gate.inner_interface(swapped) == "eth1"
+    assert set(gate.inner_networks(swapped)) == {"eth1"}
 
 
-@pytest.mark.parametrize("keep", [0, 1, 2, 3])
-def test_a_routing_table_that_is_not_one_outward_and_one_internal_network_is_not_accepted(keep):
-    lines = ROUTES.splitlines(keepends=True)
-    text = (
-        "".join(lines[: 1 + keep]) if keep < 3 else ROUTES + _route("eth2", "203.0.113.0", "0.0.0.0", "255.255.255.0")
-    )
+@pytest.mark.parametrize("keep", [0, 1, 2])
+def test_a_routing_table_without_an_outward_and_an_internal_network_is_not_accepted(keep):
     with pytest.raises(ValueError):
-        gate.parse_routes(text)
+        gate.parse_routes("".join(ROUTES.splitlines(keepends=True)[: 1 + keep]))
+
+
+# -- which box, and which goal --
+
+
+async def test_home_is_open_to_the_goals_that_have_it_and_only_while_it_is_open_at_all(tmp_path):
+    async with world(tmp_path) as w:
+        w.settings(goals={"g12": {"home_open": True}, "g13": {"home_open": False}})
+        assert [await w.code(f"{DEVICE}:80", box) for box in (1, 2)] == ["open", "home_closed"]
+        assert [await w.code(f"{PUBLIC}:80", box) for box in (1, 2)] == ["open", "open"]
+        w.holds(1, "g13")
+        w.holds(2, "g12")
+        assert [await w.code(f"{DEVICE}:80", box) for box in (1, 2)] == ["home_closed", "open"]
+        w.settings(home_open=False)
+        assert [await w.code(f"{DEVICE}:80", box) for box in (1, 2)] == ["home_closed"] * 2
+        rows = await w.logged(8)
+        assert [(r["box"], r["goal"]) for r in rows[:2]] == [(1, "g12"), (2, "g13")]
+
+
+async def test_a_box_without_a_goal_or_with_one_that_is_not_told_gets_nothing_and_asks_for_no_name(tmp_path):
+    async with world(tmp_path) as w:
+        w.settings(goals={"g13": {"home_open": True}})
+        for goal in (None, "g12"):
+            w.holds(1, goal)
+            for target in (f"{PUBLIC}:80", f"{DEVICE}:80", "public.example:443", "192.0.2.255:80"):
+                assert await w.code(target) == "no_goal"
+            # What its own check asks for: with the master switch on, whatever a goal may.
+            assert await w.code(f"{SERVER}:22") == "server"
+        assert w.looked_up == [PUBLIC, DEVICE, "192.0.2.255", SERVER] * 2 and w.dialled == []
+        w.settings(on=False, goals={})
+        assert await w.code(f"{SERVER}:22") == "off"
+
+
+async def test_what_a_command_calls_itself_decides_nothing(tmp_path):
+    async with world(tmp_path) as w:
+        w.settings(goals={"g12": {"home_open": True}})
+        for label in ("g12", "1", "box1", "t3"):
+            assert (await w.connect(f"{PUBLIC}:80", label, box=2))[1] == "no_goal"
+
+
+BAD_PLACES = {
+    "missing": None,
+    "empty": b"",
+    "not json": b"{",
+    "an array": b"[]",
+    "too long": b" " * 4097,
+    "deep": b"[" * 4000,
+}
+OTHER_PLACES = {
+    "another version": {"v": 2},
+    "true as version": {"v": True},
+    "another box's": {"box": 2},
+    "no address": {"address": None},
+    "a number as address": {"address": 5},
+    "another address of the network": {"address": "127.0.0.9/24"},
+    "the same address in another network": {"address": "127.0.0.1/8"},
+    "another network": {"address": "127.0.3.2/24"},
+    "no length": {"address": "127.0.0.1"},
+    "a name": {"address": "gate/24"},
+    "a key more": {"x": 1},
+    "another goal's form": {"goal": "g012"},
+    "a word as goal": {"goal": "g12 "},
+    "a list as goal": {"goal": ["g12"]},
+}
+
+
+@pytest.mark.parametrize("what", [*BAD_PLACES, *OTHER_PLACES])
+async def test_a_connection_whose_place_is_not_certain_is_refused(tmp_path, what):
+    async with world(tmp_path) as w:
+        if what in OTHER_PLACES:
+            w.holds(1, "g12", **OTHER_PLACES[what])
+        elif BAD_PLACES[what] is None:
+            (w.boxes / "1" / "place.json").unlink()
+        else:
+            (w.boxes / "1" / "place.json").write_bytes(BAD_PLACES[what])
+        assert [await w.code(target) for target in (f"{PUBLIC}:80", f"{SERVER}:22")] == ["no_place"] * 2
+        assert await w.code(f"{PUBLIC}:80", 2) == "open"  # the other box is not concerned
+        assert w.looked_up == [PUBLIC]
+
+
+async def test_two_boxes_that_say_the_same_address_are_both_refused(tmp_path):
+    async with world(tmp_path) as w:
+        w.holds(2, "g13", address="127.0.0.1/24")
+        assert [await w.code(f"{PUBLIC}:80", box) for box in (1, 2)] == ["no_place"] * 2
+
+
+async def test_a_peer_is_taken_for_no_other_network_than_its_listeners(tmp_path):
+    """The address of box 2, on the listener of box 1: neither is meant."""
+    async with world(tmp_path) as w:
+        r, wr = await asyncio.open_connection("127.0.0.1", w.port, local_addr=("127.0.2.2", 0))
+        w.kept.append(wr)
+        wr.write(f"CONNECT {PUBLIC}:80 HTTP/1.1\r\n\r\n".encode())
+        assert b"X-Gate: no_place" in await asyncio.wait_for(r.read(500), WAIT_S)
+
+
+async def test_a_connection_ends_when_its_box_holds_another_goal(tmp_path):
+    async with world(tmp_path) as w:
+        first = await w.connect(f"{PUBLIC}:80")
+        second = await w.connect(f"{PUBLIC}:80", box=2)
+        w.gate.sweep()
+        assert len(w.gate.connections) == 2
+        w.holds(1, "g13")  # which may do the same
+        w.gate.sweep()
+        rows = await w.logged(1)
+        assert rows[0]["verdict"] == "ended:goal" and rows[0]["goal"] == "g12"
+        assert len(w.gate.connections) == 1 and not second[3].is_closing()
+        first[3].close()
+        (w.boxes / "2" / "place.json").unlink()
+        w.gate.sweep()
+        assert (await w.logged(2))[1]["verdict"] == "ended:goal"
+
+
+async def test_a_goal_that_is_no_longer_told_loses_its_connections(tmp_path):
+    async with world(tmp_path) as w:
+        await w.connect(f"{PUBLIC}:80")
+        w.settings(goals={"g13": {"home_open": True}})
+        w.gate.sweep()
+        assert (await w.logged(1))[0]["verdict"] == "ended:no_goal"
+
+
+async def test_one_box_takes_at_most_its_part_of_the_connections(tmp_path):
+    async with world(tmp_path, connections=4, of_one_box=2) as w:
+        held = [await w.connect(f"{PUBLIC}:80", box=2) for _ in range(2)]
+        assert await w.code(f"{PUBLIC}:80", 2) == "busy"
+        assert await w.code(f"{PUBLIC}:80", 1) == "open" and len(held) == 2
+
+
+def test_the_goals_and_the_place_are_the_servers_own_patterns():
+    server = (ROOT / "box" / "server.py").read_text(encoding="utf-8")
+    relay = (ROOT / "box" / "relay.py").read_text(encoding="utf-8")
+    line = f'_GOAL = re.compile(r"{gate._GOAL.pattern}")'
+    assert line in server and line in relay
+
+
+@linux_only
+def test_a_listener_takes_only_what_came_in_over_its_device(monkeypatch):
+    asked = []
+
+    class Socket(socket.socket):
+        def setsockopt(self, *a):
+            asked.append(a)
+
+        def bind(self, address):
+            asked.append(("bind", address))
+            super().bind(address)
+
+    monkeypatch.setattr(gate.socket, "socket", Socket)
+    gate.listener("eth7", "127.0.0.1", 0).close()
+    device = (socket.SOL_SOCKET, 25, b"eth7\0")
+    assert device in asked and asked.index(device) < asked.index(("bind", ("127.0.0.1", 0)))
+
+
+@linux_only
+def test_without_its_device_there_is_no_listener(monkeypatch):
+    with pytest.raises(OSError):
+        gate.listener("nodevice", "127.0.0.1", 0)
+    monkeypatch.setattr(gate, "inner_networks", lambda text: {"lo": ipaddress.IPv4Network("198.51.100.0/24")})
+    with pytest.raises(ValueError):  # the device's address is not of its network
+        gate.listeners(0)
 
 
 # -- log and status --
@@ -801,7 +990,19 @@ async def test_hostile_names_and_labels_reach_the_log_as_one_bounded_line(tmp_pa
         assert sorted(r["label"] for r in rows) == ["", *["invalid"] * 5, "ok-label_1"]
         for line in w.log_path.read_bytes().splitlines():
             assert len(line) < 700
-            assert set(json.loads(line)) == {"t", "label", "host", "ip", "port", "out", "in", "s", "verdict"}
+            assert set(json.loads(line)) == {
+                "t",
+                "box",
+                "goal",
+                "label",
+                "host",
+                "ip",
+                "port",
+                "out",
+                "in",
+                "s",
+                "verdict",
+            }
 
 
 @pytest.mark.parametrize("value", [b"\xe9\xff", b"w\xe9==", b"=", b"====", b"dDM6eA"])
@@ -830,7 +1031,7 @@ async def test_an_unexpected_error_ends_one_connection_with_a_verdict(tmp_path):
 def test_the_log_checks_every_text_field_itself_and_cuts_by_length(tmp_path):
     log = gate.ConnectionLog(tmp_path / "log")
     for host in ("a\nb", "a b", "é", "x" * 254, "fine.example"):
-        log.write(label="l" * 33, host=host, ip="", port=0, out=0, in_=0, s=0, verdict="ok")
+        log.write(place=None, label="l" * 33, host=host, ip="", port=0, out=0, in_=0, s=0, verdict="ok")
     rows = [json.loads(line) for line in (tmp_path / "log").read_bytes().splitlines()]
     assert [r["host"] for r in rows] == ["invalid"] * 4 + ["fine.example"]
     assert {r["label"] for r in rows} == {"invalid"}
@@ -839,7 +1040,7 @@ def test_the_log_checks_every_text_field_itself_and_cuts_by_length(tmp_path):
 def test_the_log_is_two_files_of_the_stated_size(tmp_path):
     log = gate.ConnectionLog(tmp_path / "log", max_bytes=2000)
     for n in range(100):
-        log.write(label="t", host=f"h{n}.example", ip=PUBLIC, port=443, out=1, in_=2, s=0.5, verdict="ok")
+        log.write(place=None, label="t", host=f"h{n}.example", ip=PUBLIC, port=443, out=1, in_=2, s=0.5, verdict="ok")
     assert sorted(p.name for p in tmp_path.iterdir()) == ["log", "log.1"]
     assert all(p.stat().st_size <= 2000 for p in tmp_path.iterdir())
     assert json.loads((tmp_path / "log").read_bytes().splitlines()[-1])["host"] == "h99.example"
@@ -936,7 +1137,8 @@ async def running(w, **periods):
     w.gate.periods = gate.Periods(**{"check_s": 3600, "retry_s": 3600, "sweep_s": 3600, "status_s": 3600} | periods)
     with socket.create_server(("127.0.0.1", 0)) as s:
         w.port = s.getsockname()[1]
-    task = asyncio.create_task(w.gate.serve("127.0.0.1", w.port))
+    sock = socket.create_server(("127.0.0.1", w.port))
+    task = asyncio.create_task(w.gate.serve([(sock, ipaddress.IPv4Network(NETS[1][0]))]))
     try:
         await until(lambda: w.gate.checked is not None)
         yield task
@@ -1038,7 +1240,9 @@ def test_the_program_replaces_the_status_of_an_earlier_run_before_it_listens(tmp
         end = time.monotonic() + 20
         while "why" not in (data := json.loads(status.read_text())) and time.monotonic() < end:
             time.sleep(0.05)
-        assert (data["ok"], data["opened"], data["checked"]) == (False, False, None)
+        assert (data["ok"], data["opened"]) == (False, False)
+        # With no values there is nothing to ask, and where it can listen the first round is over at once.
+        assert data["checked"] is None or not values
         assert data["why"] == ("starting" if values else "not_configured")
     finally:
         p.terminate()

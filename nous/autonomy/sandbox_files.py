@@ -6,8 +6,9 @@ tried again. The first file is written once one of the box's programs has a stat
 A file that gets old closes the home network and the repositories. It does not turn the sandbox off: who runs a
 command asks the owner's settings.
 
-- ``gate.json``: on or off, the home network, no address blocked, and the largest number of bytes the gate takes.
-- ``relay.json``: the repositories; none while the sandbox is off or has no goal.
+- ``gate.json``: on or off, the home network, the goal, no address blocked, and the largest number of bytes the gate
+  takes.
+- ``relay.json``: the goal and the repositories; none while the sandbox is off.
 - ``keeper/pick-*.json``: the request that gives the empty work folder to the picked goal. One that was refused is made
   again, with a new id, after ``ASK_AGAIN_S``. ``keeper/start-*.json``: a snapshot when a session of the goal starts.
   Each stays until it is answered and is then deleted. Other files of the folder are not touched.
@@ -260,13 +261,21 @@ class SandboxFiles:
         # Once a file is there, it goes on being written: an off has to arrive also while no status can be read.
         if not parts.installed and not (CONF / "gate.json").exists():
             return
-        on = on and bool(folder)
         written = datetime.fromtimestamp(now, UTC).isoformat(timespec="seconds")
         _write(
             CONF / "gate.json",
-            {"v": 1, "on": on, "home_open": home, "blocked": [], "out_mb_hour": OUT_MB_HOUR, "written": written},
+            {
+                "v": 2,
+                "on": on,
+                "home_open": home,
+                "goals": {folder: {"home_open": True}} if folder else {},
+                "blocked": [],
+                "out_mb_hour": OUT_MB_HOUR,
+                "written": written,
+            },
         )
-        _write(CONF / "relay.json", {"v": 1, "repositories": repositories if on else [], "written": written})
+        goals = {folder: repositories} if on and folder else {}
+        _write(CONF / "relay.json", {"v": 2, "goals": goals, "written": written})
         self._pick(parts, folder if on else "", now)
 
     def _pick(self, parts: Parts, folder: str, now: float) -> None:

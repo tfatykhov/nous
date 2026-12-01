@@ -9,7 +9,8 @@
 # /etc/nous-sbx-guard.conf (read, not executed; spaces, quotes and comments do not matter, any other line is refused):
 #   HOME_SUBNET=192.0.2.0/24     passed from nous-gate0 only; without it every private network is dropped
 #   NEVER=192.0.2.7 192.0.2.8    addresses that are always dropped, also inside the home subnet; may be empty
-#   BRIDGES=other0 other1        further bridges to cover, without the home subnet; nous-sbx0 and nous-gate0 always are
+#   BRIDGES=other0 other1        further bridges to cover, without the home subnet; nous-gate0 and all whose
+#                                names begin with nous-sbx always are
 #
 # start   puts the rules in force; run it as often as you like. Exit 1: something is wrong (see stderr). A line, a home
 #         subnet or a NEVER list that is refused leaves the rules in force without a home subnet. When the rules with
@@ -22,7 +23,7 @@ set -f
 CONF="${NOUS_SBX_GUARD_CONF:-/etc/nous-sbx-guard.conf}"
 LOCK="${NOUS_SBX_GUARD_LOCK:-/run/nous-sbx-guard.lock}"
 CHAIN=NOUS-BOX
-INNER=nous-sbx0
+INNER=nous-sbx+  # every bridge whose name begins so
 OUTER=nous-gate0
 PRIVATE="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 100.64.0.0/10"
 BAD=0
@@ -116,7 +117,7 @@ configure() {  # addresses go into the rules as they are written from their numb
   ALL="$INNER $OUTER"
   for b in $(value BRIDGES); do
     case "$b" in
-      "$INNER" | "$OUTER") ;;
+      nous-sbx* | "$OUTER") ;;
       *[!a-z0-9-]* | -* | ????????????????*) say "bridge name refused"; BAD=1 ;;
       *) ALL="$ALL $b" ;;
     esac

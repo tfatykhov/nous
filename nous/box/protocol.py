@@ -4,7 +4,9 @@ A frame is a four-byte big-endian length and that many bytes. One connection car
 with exactly the keys of its operation, and the answer. The client keeps its sending side open until it has the whole
 answer: closing it, half of it too, or sending one more byte, cancels a command.
 
-- ``health``: ``{v, op}``. Answer ``{v, open, why, goal, commands}``.
+- ``health``: ``{v, op}``. Answer ``{v, open, why, goal, commands, idle}``: what the box holds, and the seconds
+  since its last use.
+- ``hold``: ``{v, op, goal, id}``. Answer ``{v, goal}``: the box holds that goal.
 - ``run``: ``{v, op, goal, task, command, cwd, timeout, limits}``. Answer ``{v, exit, ended, out, err}``; a stream is
   ``{head, tail, dropped}``. ``ended`` says why the server ended the command (``ENDED``), and ``exit`` is then null.
 - ``keep``: ``{v, op, goal, task, path}``. Answer ``{v, size}``, then frames of raw bytes until that many have come.
@@ -21,7 +23,7 @@ import struct
 from dataclasses import dataclass
 from typing import Any
 
-VERSION = 1
+VERSION = 2
 MAX_REQUEST = 1024 * 1024
 MAX_COMMAND = 131_071  # bytes
 MAX_ANSWER = 2 * 1024 * 1024
@@ -31,7 +33,7 @@ MAX_SECONDS = 1800
 MAX_COMMANDS = 8
 STREAM_MAX = 100_000  # bytes of one stream the server keeps
 REFUSALS = frozenset(
-    {"bad_request", "busy", "closed", "disk", "lost", "no_file", "not_regular", "too_large", "wrong_goal"}
+    "bad_request busy closed disk lost no_file not_regular other_goal switching taken too_large wrong_goal".split()
 )
 ENDED = frozenset({"cancelled", "disk", "timeout"})
 _WHY_MAX = 16
@@ -72,6 +74,7 @@ class Health:
     why: tuple[str, ...]
     goal: str
     commands: int
+    idle: int
 
 
 @dataclass(frozen=True)
@@ -93,6 +96,10 @@ def _request(op: str, **fields: Any) -> bytes:
 
 def health_request() -> bytes:
     return _request("health")
+
+
+def hold_request(*, goal: str, goal_id: str) -> bytes:
+    return _request("hold", goal=goal, id=goal_id)
 
 
 def run_request(*, goal: str, task: int, command: str, cwd: str, timeout: int, limits: Limits) -> bytes:
@@ -175,12 +182,23 @@ def read_run(data: bytes) -> RunResult | Refused:
 
 
 def read_health(data: bytes) -> Health | Refused:
-    obj = _object(data, {"open", "why", "goal", "commands"})
+    obj = _object(data, {"open", "why", "goal", "commands", "idle"})
     if isinstance(obj, Refused):
         return obj
     if not isinstance(obj["open"], bool):
         raise ProtocolError("open")
-    return Health(obj["open"], _words(obj["why"]), _text(obj["goal"], 64), _whole(obj["commands"], 0, MAX_COMMANDS))
+    commands, idle = _whole(obj["commands"], 0, MAX_COMMANDS), _whole(obj["idle"], 0, 1 << 40)
+    return Health(obj["open"], _words(obj["why"]), _text(obj["goal"], 64), commands, idle)
+
+
+def read_hold(data: bytes, goal: str) -> Refused | None:
+    """None: the box holds ``goal``."""
+    obj = _object(data, {"goal"})
+    if isinstance(obj, Refused):
+        return obj
+    if obj["goal"] != goal:
+        raise ProtocolError("another goal")
+    return None
 
 
 def read_keep(data: bytes) -> int | Refused:

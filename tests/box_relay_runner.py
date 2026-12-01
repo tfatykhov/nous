@@ -48,8 +48,10 @@ def main() -> None:
     relay.resolve_ipv4 = lambda host: told.get("answers", ["203.0.113.7"])
     relay.ordinary_public = lambda a: a in public
     relay.check_targets = lambda config: {} if config is None else {"outward_gateway": ("198.51.100.1", 22)}
-    relay.inner_address = lambda: "127.0.0.1"
-    relay.PORT = 0
+    relay.listeners = lambda port: [
+        (socket.create_server((address, 0)), ipaddress.IPv4Network(network))
+        for address, network in (("127.0.0.1", "127.0.0.0/24"), ("127.0.2.1", "127.0.2.0/24"))
+    ]
     for name, value in {"CHECK_EVERY_S": 0.1, "CHECK_RETRY_S": 0.1, **told.get("numbers", {})}.items():
         setattr(relay, name, value)
     relay.main()

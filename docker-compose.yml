@@ -16,6 +16,33 @@ x-box-small: &box-small
   restart: unless-stopped
   logging: *box-logging
 
+# A box: where commands run. Each has a number, a network, a socket and a status folder of its own.
+x-box: &box
+  build: {context: ./box, target: box}
+  pull_policy: never
+  profiles: [box]
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  cap_add: [SETUID, SETGID, KILL, CHOWN]
+  security_opt: ["no-new-privileges:true"]
+  mem_limit: ${BOX_MEMORY:-768m}
+  memswap_limit: ${BOX_MEMORY:-768m}
+  cpus: 1.5
+  cpu_shares: 256
+  oom_score_adj: 500
+  pids_limit: 512
+  shm_size: 1m
+  # Memory that stays after its process: at most 1 MB of a kind. Without these the box stays closed (`shm`).
+  sysctls:
+    kernel.shmall: 256
+    kernel.shmmax: 1048576
+    kernel.msgmni: 16
+    kernel.sem: "32 1024 32 32"
+  tmpfs: ["/tmp:size=192m,mode=1777,exec"]
+  restart: unless-stopped
+  logging: *box-logging
+
 services:
   nous:
     build: .
@@ -325,14 +352,16 @@ services:
       #   - ${NOUS_A2UI_FCM_HOST_DIR:-./secrets}:/run/secrets/fcm:ro
       # The service account is a CREDENTIAL and never leaves the server; the
       # app is served only the four public client values.
-      # F125: the separate box's socket, its settings files (written here) and its status files. Empty until the box
-      # profile runs. nocopy: a new volume gets its owner from the image of its writer, whichever container is made last.
-      - nous-box-sock:/run/nous-box:ro,nocopy
-      - nous-box-conf:/run/nous-box-conf
-      - nous-box-status:/run/nous-box-status/box:ro,nocopy
-      - nous-gate-status:/run/nous-box-status/gate:ro,nocopy
-      - nous-keeper-status:/run/nous-box-status/keeper:ro,nocopy
-      - nous-relay-status:/run/nous-box-status/relay:ro,nocopy
+      # F125: the sockets of the separate boxes, the settings files (written here) and the status files. Empty until the
+      # profile is on.
+      - nous-box1-sock:/run/nous-boxes/1:ro,nocopy
+      - nous-box2-sock:/run/nous-boxes/2:ro,nocopy
+      - nous-box-conf:/run/nous-boxes-conf
+      - nous-box1-status:/run/nous-boxes-status/box1:ro,nocopy
+      - nous-box2-status:/run/nous-boxes-status/box2:ro,nocopy
+      - nous-gate-status:/run/nous-boxes-status/gate:ro,nocopy
+      - nous-keeper-status:/run/nous-boxes-status/keeper:ro,nocopy
+      - nous-relay-status:/run/nous-boxes-status/relay:ro,nocopy
     depends_on:
       postgres:
         condition: service_healthy
@@ -432,35 +461,15 @@ services:
       retries: 20
     restart: unless-stopped
 
-  # F125: the separate box, where a goal's team runs its commands. Off unless --profile box; each program refuses
+  # F125: the separate boxes, where the teams of goals run their commands. Off unless --profile box; each program refuses
   # everything while one of its host values is empty. Networks, mounts and host steps: docs/reference/sandbox.md.
   # Never swarm services.
-  nous-box:
-    build: {context: ./box, target: box}
-    image: nous-box:${NOUS_BUILD_COMMIT:-local}
-    pull_policy: never
-    profiles: [box]
-    container_name: nous-box
-    init: true
-    read_only: true
-    cap_drop: [ALL]
-    cap_add: [SETUID, SETGID, KILL]
-    security_opt: ["no-new-privileges:true"]
-    mem_limit: 1536m
-    memswap_limit: 1536m
-    cpus: 2
-    cpu_shares: 256
-    oom_score_adj: 500
-    pids_limit: 512
-    shm_size: 1m
-    # Memory that stays after its process: at most 1 MB of a kind. Without these the box stays closed (`shm`).
-    sysctls:
-      kernel.shmall: 256
-      kernel.shmmax: 1048576
-      kernel.msgmni: 16
-      kernel.sem: "32 1024 32 32"
-    tmpfs: ["/tmp:size=512m,mode=1777,exec"]
+  nous-box1:
+    <<: *box
+    image: nous-box1:${NOUS_BUILD_COMMIT:-local}
+    container_name: nous-box1
     environment:
+      - BOX_NUMBER=1
       - BOX_WORK_MAX_GB=${BOX_WORK_MAX_GB:-}
       - BOX_CANARY_PORT=${BOX_CANARY:-}
       - BOX_SERVER=${BOX_SERVER:-}
@@ -469,12 +478,29 @@ services:
       - BOX_CODE_HOST=${BOX_RELAY_HOST:-}
     volumes:
       - ${BOX_WORK_DIR:-nous-box-work}:/work
-      - nous-box-sock:/run/nous-box
-      - nous-box-status:/status
+      - nous-box1-sock:/run/nous-box
+      - nous-box1-status:/status
       - nous-keeper-status:/keeper:ro,nocopy
-    networks: [box-in]
-    restart: unless-stopped
-    logging: *box-logging
+    networks: [box1-in]
+
+  nous-box2:
+    <<: *box
+    image: nous-box2:${NOUS_BUILD_COMMIT:-local}
+    container_name: nous-box2
+    environment:
+      - BOX_NUMBER=2
+      - BOX_WORK_MAX_GB=${BOX_WORK_MAX_GB:-}
+      - BOX_CANARY_PORT=${BOX_CANARY:-}
+      - BOX_SERVER=${BOX_SERVER:-}
+      - BOX_PROBE_PUBLIC=${BOX_PROBE_PUBLIC:-}
+      - BOX_PROBE_NAME=${BOX_PROBE_NAME:-}
+      - BOX_CODE_HOST=${BOX_RELAY_HOST:-}
+    volumes:
+      - ${BOX_WORK_DIR:-nous-box-work}:/work
+      - nous-box2-sock:/run/nous-box
+      - nous-box2-status:/status
+      - nous-keeper-status:/keeper:ro,nocopy
+    networks: [box2-in]
 
   nous-gate:
     <<: *box-small
@@ -484,6 +510,7 @@ services:
     user: "65534:65534"
     mem_limit: 128m
     memswap_limit: 128m
+    sysctls: {net.ipv4.conf.all.arp_ignore: 1, net.ipv4.ip_forward: 0}
     environment:
       - GATE_HOME=${BOX_HOME_SUBNET:-}
       - GATE_SERVER=${BOX_SERVER_ALL:-${BOX_SERVER:-}}
@@ -493,9 +520,12 @@ services:
       - GATE_LOG=/status-gate/gate.log
     volumes:
       - nous-box-conf:/conf:ro,nocopy
+      - nous-box1-status:/boxes/1:ro,nocopy
+      - nous-box2-status:/boxes/2:ro,nocopy
       - nous-gate-status:/status-gate
     networks:
-      box-in: {aliases: [gate]}
+      box1-in: {aliases: [gate]}
+      box2-in: {aliases: [gate]}
       box-out: {}
 
   nous-keeper:
@@ -503,17 +533,20 @@ services:
     image: nous-box-keeper:${NOUS_BUILD_COMMIT:-local}
     container_name: nous-keeper
     command: ["python", "/srv/keeper.py"]
-    user: "2000:2000"
+    user: "0:0"
+    cap_add: [SETUID, SETGID, CHOWN, KILL]
     mem_limit: 192m
     memswap_limit: 192m
     network_mode: none
     environment:
       - KEEPER_STATUS=/status-keeper
+      - KEEPER_BOXES=/boxes
     volumes:
       - ${BOX_WORK_DIR:-nous-box-work}:/work
       - ${BOX_STORE_DIR:-nous-box-store}:/store
       - nous-box-conf:/conf:ro,nocopy
-      - nous-box-status:/box-status:ro,nocopy
+      - nous-box1-status:/boxes/1:ro,nocopy
+      - nous-box2-status:/boxes/2:ro,nocopy
       - nous-keeper-status:/status-keeper
 
   # The only one with a key.
@@ -525,6 +558,7 @@ services:
     user: "65534:65534"
     mem_limit: 128m
     memswap_limit: 128m
+    sysctls: {net.ipv4.conf.all.arp_ignore: 1, net.ipv4.ip_forward: 0}
     environment:
       - RELAY_HOST=${BOX_RELAY_HOST:-}
       - RELAY_KEY=${BOX_RELAY_KEY:-}
@@ -533,18 +567,25 @@ services:
       - RELAY_LOG=/status-relay/relay.log
     volumes:
       - nous-box-conf:/conf:ro,nocopy
+      - nous-box1-status:/boxes/1:ro,nocopy
+      - nous-box2-status:/boxes/2:ro,nocopy
       - nous-relay-status:/status-relay
     networks:
-      box-in: {aliases: [relay]}
+      box1-in: {aliases: [relay]}
+      box2-in: {aliases: [relay]}
       relay-out: {}
 
 # The host's guard knows the box's networks by these bridge names (at most 15 characters). No subnet and no gateway
 # here: the checks ask the first address of each.
 networks:
-  box-in:
+  box1-in:
     internal: true
     enable_ipv6: false
-    driver_opts: {com.docker.network.bridge.name: nous-sbx0}
+    driver_opts: {com.docker.network.bridge.name: nous-sbx1}
+  box2-in:
+    internal: true
+    enable_ipv6: false
+    driver_opts: {com.docker.network.bridge.name: nous-sbx2}
   box-out:
     enable_ipv6: false
     driver_opts: {com.docker.network.bridge.name: nous-gate0}
@@ -557,12 +598,14 @@ volumes:
   huggingface_cache:
   nous_eval_db_data:
   nous-workspace:
-  nous-box-sock:
   nous-box-conf:
-  nous-box-status:
+  nous-box1-sock:
+  nous-box1-status:
+  nous-box2-sock:
+  nous-box2-status:
   nous-gate-status:
   nous-keeper-status:
   nous-relay-status:
-  # Only while BOX_WORK_DIR and BOX_STORE_DIR are empty; the box then stays closed.
+  # Only while BOX_WORK_DIR and BOX_STORE_DIR are empty; the boxes then stay closed.
   nous-box-work:
   nous-box-store:
