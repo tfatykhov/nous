@@ -1045,6 +1045,36 @@ def test_credentials_given_to_the_relay_do_not_go_with_the_redirect(world):
 
 
 @linux_only
+def test_git_of_a_command_goes_through_the_relay(world):
+    """The environment is the command server's own (box/server.py), with the addresses of this test."""
+    from tests.box_server_runner import load
+
+    server = load()
+    world.repos("o/listed", "o/other").start()
+    cfg = server.Config(code_host=HOST, relay=f"127.0.0.1:{world.port}", gate=f"127.0.0.1:{world.proxy.port}")
+    env = {
+        **server.command_env(cfg, 7), "PATH": os.environ["PATH"], "HOME": str(world.folder),
+        "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_SSL_CAINFO": str(world.certs / "trusted.pem"),
+        **{f"GIT_{who}_{what}": "a@mail.example" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")},
+    }  # fmt: skip
+    world.git("clone", "-q", f"https://{HOST}/o/listed", "c", env=env)
+    assert world.proxy.asked == []
+    (world.folder / "w/c/f").write_text("3")
+    world.git("commit", "-qam", "3", cwd="w/c", env=env)
+    world.git("push", "origin", "HEAD:refs/heads/nous-box/one", cwd="w/c", env=env)
+    assert "refs/heads/nous-box/one" in world.branches()
+    main = world.branches()["refs/heads/main"]
+    said = world.git("push", "origin", "HEAD:refs/heads/main", cwd="w/c", env=env, ok=False)
+    assert "403" in said and world.branches()["refs/heads/main"] == main
+    assert all(h["Authorization"] == "Basic " + BASIC for _, _, h in world.host.requests)
+    world.git("clone", "-q", f"https://{HOST}/o/other", "d", env=env)
+    assert ("CONNECT", HOST + ":443") in world.proxy.asked
+    world.git("push", "origin", "HEAD:refs/heads/nous-box/one", cwd="w/d", env=env, ok=False)
+    assert "refs/heads/nous-box/one" not in world.branches("o/other")
+
+
+@linux_only
 def test_git_asks_the_proxy_for_the_relay_when_no_proxy_is_not_set(world):
     world.repos("o/listed", "o/other").start()
     env = {k: v for k, v in world.env().items() if k.lower() != "no_proxy"}

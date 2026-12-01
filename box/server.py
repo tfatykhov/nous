@@ -75,6 +75,7 @@ NOT_CLEAN = 3  # the exit status of a supervisor that could not end everything b
 
 _TASK = range(1, 1000)
 _GOAL = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
+_HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]")  # as the relay's
 # Passes below the floor: one rm, with nothing a shell would do besides.
 _RM = re.compile(r"rm [^;&|<>$`()\\\n\r]*")
 
@@ -101,6 +102,8 @@ class Config:
     probe_public: str = ""  # address:port outside
     probe_name: str = ""
     gate: str = "gate:3128"
+    code_host: str = ""  # the code host whose addresses git asks the relay for; empty: none
+    relay: str = "relay:8080"
 
     @classmethod
     def from_env(cls, env: dict[str, str]) -> Config:
@@ -114,6 +117,7 @@ class Config:
             server=env.get("BOX_SERVER", ""),
             probe_public=env.get("BOX_PROBE_PUBLIC", ""),
             probe_name=env.get("BOX_PROBE_NAME", ""),
+            code_host=host if _HOST.fullmatch(host := env.get("BOX_CODE_HOST", "")) else "",
         )
 
 
@@ -400,6 +404,16 @@ def close_all_but(keep: int) -> None:
 
 def command_env(cfg: Config, task: int) -> dict[str, str]:
     proxy = f"http://t{task}:x@{cfg.gate}"
+    direct = "localhost,127.0.0.1"
+    git = [("safe.directory", "*")]
+    if cfg.code_host:  # the relay answers for the listed repositories and sends the rest of a read back to the host
+        git.append((f"url.http://{cfg.relay}/.insteadOf", f"https://{cfg.code_host}/"))
+        direct += f",{cfg.relay.partition(':')[0]}"
+    lines = {
+        f"GIT_CONFIG_{what}_{n}": text
+        for n, pair in enumerate(git)
+        for what, text in zip(("KEY", "VALUE"), pair, strict=True)
+    }
     return {
         "PATH": f"/usr/local/bin:/usr/bin:/bin:/usr/lib/postgresql/17/bin:{cfg.work}/.home/.local/bin",
         "HOME": f"{cfg.work}/.home",
@@ -409,12 +423,11 @@ def command_env(cfg: Config, task: int) -> dict[str, str]:
         "HTTPS_PROXY": proxy,
         "http_proxy": proxy,
         "https_proxy": proxy,
-        "NO_PROXY": "localhost,127.0.0.1",
-        "no_proxy": "localhost,127.0.0.1",
+        "NO_PROXY": direct,
+        "no_proxy": direct,
         "GIT_TERMINAL_PROMPT": "0",
-        "GIT_CONFIG_COUNT": "1",
-        "GIT_CONFIG_KEY_0": "safe.directory",
-        "GIT_CONFIG_VALUE_0": "*",
+        "GIT_CONFIG_COUNT": str(len(git)),
+        **lines,
     }
 
 

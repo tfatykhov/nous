@@ -70,7 +70,7 @@ In the host's `.env`; none has an address as default. Empty: the program that ne
 | `BOX_PROBE_NAME` | `www.example` | box: a public name; the box must not resolve it |
 | `BOX_WORK_MAX_GB` | `10` | box: the stated size of `/work` |
 | `BOX_WORK_DIR`, `BOX_STORE_DIR` | `/srv/nousbox/work` | the two file systems. Empty: plain volumes, and the box stays closed |
-| `BOX_RELAY_HOST`, `BOX_RELAY_KEY` | `code.example` | relay: the code host, and the only key in the box's containers. The key has 20 to 255 of `A-Z a-z 0-9 _ -`; empty or anything else: the relay refuses everything (`not_configured`) |
+| `BOX_RELAY_HOST`, `BOX_RELAY_KEY` | `code.example` | relay and box: the code host; relay: the only key in the box's containers. The key has 20 to 255 of `A-Z a-z 0-9 _ -`; empty or anything else: the relay refuses everything (`not_configured`) |
 
 `/etc/nous-sbx-guard.conf` (root, 0600): `HOME_SUBNET=`, and `BRIDGES=nous-rel0` for the relay. `NEVER=` is optional and left out.
 
@@ -152,10 +152,10 @@ docker compose --profile box build nous-box nous-gate nous-keeper nous-relay
 
 **6. On-off check**, once. Stop the timer first. From `nous-gate`, connect to the canary port at its gateways and at the server's addresses, and to a stand-in in a private network that answers. With the guard on all of these time out, and the home device and a public site are open. Repeat it after `nous-sbx-guard stop`, then `start`, and the timer again: the two tables must differ in every row that timed out, otherwise the probe proves nothing and another canary is needed. Keep them with the deploy notes.
 
-**7. The relay**, when wanted, the guard first: `BRIDGES=nous-rel0` in its file, `sudo systemctl start nous-sbx-guard-check.service`, and `nous-sbx-guard status` shows three jumps. Then `BOX_RELAY_HOST` and `BOX_RELAY_KEY` in `.env`, the key typed by the owner and in single quotes (`BOX_RELAY_KEY='...'`): compose replaces a `$` outside them. Then `docker compose --profile box up -d --no-build nous-relay`.
+**7. The relay**, when wanted, the guard first: `BRIDGES=nous-rel0` in its file, `sudo systemctl start nous-sbx-guard-check.service`, and `nous-sbx-guard status` shows three jumps. Then `BOX_RELAY_HOST` and `BOX_RELAY_KEY` in `.env`, the key typed by the owner and in single quotes (`BOX_RELAY_KEY='...'`): compose replaces a `$` outside them. Then `docker compose --profile box up -d --no-build nous-relay nous-box`: the box is made again, since its git asks the relay for everything at that host from then on. A read of a repository that is not listed is sent back to the host and goes through the gate. While the relay does not run, git of the box reaches that host not at all. LFS, and addresses with more than two parts, are answered `not_git`.
 
 - Check: `relay.json` says `"ok": true`; `"why": "not_configured"` is a host or a key that is empty or malformed. A key that lost its end but still has the form shows only at the first read of a listed repository.
-- Undo: `docker compose --profile box stop nous-relay`, empty both values.
+- Undo: `docker compose --profile box stop nous-relay`, empty both values, `docker compose --profile box up -d --no-build nous-box`.
 
 **A deploy** sets the new commit in `.env`, then builds and starts the box with the profile, after the application:
 
