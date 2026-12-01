@@ -726,25 +726,21 @@ async def test_what_changed_while_the_check_ran_refuses(runner_env, tmp_path, ch
     assert [t.assign_key for t in await rows(w)] == (["0:1"] if change == "tasks" else []) and await runs(w) == []
 
 
+def check_base(w) -> dict:
+    texts = {"text_hash": "h", "round": 1, "model": "m", "version": "v", "result": "unavailable"}
+    return {"agent_id": w.agent, "goal_id": w.goal.id, "session_id": w.row.id, **texts}
+
+
 async def test_the_inserts_of_a_check_wait_for_the_session_before_the_goal(runner_env, tmp_path):  # noqa: F811
     """Every other writer takes the session's row and then the goal's."""
     w = await world(runner_env, tmp_path)
     turn = tools(w, client=Client(CLEAN))
     async with w.db.session() as s:
         await s.execute(select(GoalSession.id).where(GoalSession.id == w.row.id).with_for_update())
-        check = TeamCheck(
-            agent_id=w.agent,
-            goal_id=w.goal.id,
-            session_id=w.row.id,
-            text_hash="h",
-            round=1,
-            model="m",
-            version="v",
-            result="clean",
-        )
+        base = check_base(w)
         asked = await turn._asked(dict(OUT))
         verdict = SimpleNamespace(result="clean", details=())
-        for waiting in (turn._add_check(check), turn._log_check(uuid.uuid4(), asked, verdict)):
+        for waiting in (turn._reserved(base), turn._log_check(uuid.uuid4(), asked, verdict)):
             job = asyncio.create_task(waiting)
             await asyncio.sleep(0.5)
             assert not job.done()
@@ -1033,6 +1029,57 @@ async def test_the_days_limit_of_checks_starts_nothing_and_asks_nothing(runner_e
         )
         await s.commit()
     assert not (await assign(w, OUT, on=tools(w, arrival_n=4, client=client), member="R 3"))[1]
+
+
+@pytest.mark.parametrize("limit", [2, 4])
+async def test_the_last_of_the_days_checks_is_made_by_one_of_two_sessions(runner_env, tmp_path, limit):  # noqa: F811
+    """Both are past everything else when the first has its place; a place is for the most a check can send."""
+    w = await world(runner_env, tmp_path, goals_queue_headroom=0, brief_checks_per_day=limit)
+    other = SimpleNamespace(**vars(w))
+    other.goal, other.root, other.row = await team_session(w, title="Another")
+    clients = Client(CLEAN), Client(CLEAN)
+    async with w.db.session() as s:  # both wait for the same lock, with nothing counted yet
+        key = func.hashtextextended(f"team-checks:{w.agent}", 0)
+        await s.execute(select(func.pg_advisory_xact_lock(key)))
+        jobs = [
+            asyncio.create_task(assign(at, OUT, on=tools(at, client=client)))
+            for at, client in zip((w, other), clients, strict=True)
+        ]
+        await asyncio.sleep(1.0)
+        assert not any(job.done() for job in jobs) and [client.payloads for client in clients] == [[], []]
+        await s.rollback()
+    answers = await asyncio.gather(*jobs)
+    made = limit // 2
+    assert sorted(is_error for _text, is_error in answers) == [False] * made + [True] * (2 - made)
+    assert all("today's checks of briefs are used up" in text for text, is_error in answers if is_error)
+    assert sum(len(client.payloads) for client in clients) == made == len(await runs(w))
+    assert sorted(c.reason or "" for c in await checks(w)) == ([""] * made + ["day_limit"] * (2 - made))
+
+
+async def test_the_days_lock_is_let_go_before_the_check_and_whoever_has_it_waits_for_no_row(
+    runner_env,  # noqa: F811
+    tmp_path,
+):
+    w = await world(runner_env, tmp_path)
+    free = []
+    key = func.hashtextextended(f"team-checks:{w.agent}", 0)
+
+    async def look():
+        async with w.db.session() as s:
+            free.append(await s.scalar(select(func.pg_try_advisory_xact_lock(key))))
+        return CLEAN
+
+    assert not (await assign(w, OUT, on=tools(w, client=Client(look))))[1] and free == [True]
+    for model, row_id in ((GoalSession, w.row.id), (Goal, w.goal.id)):
+        async with w.db.session() as s:  # as the close of the session has them
+            await s.execute(select(model.id).where(model.id == row_id).with_for_update())
+            job = asyncio.create_task(tools(w)._reserved(check_base(w)))
+            await asyncio.sleep(0.5)
+            assert not job.done()
+            async with w.db.session() as another:
+                assert await another.scalar(select(func.pg_try_advisory_xact_lock(key)))
+            await s.rollback()
+        await job
 
 
 async def test_a_step_with_no_time_left_for_a_check_refuses_it_and_gives_out_other_work(runner_env, tmp_path):  # noqa: F811
