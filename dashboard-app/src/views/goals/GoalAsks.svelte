@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { untrack, type Snippet } from 'svelte';
   import { Button } from '../../lib/ui/button';
   import {
     ANSWER_EMPTY_TEXT, ANSWER_LIMIT_TEXT, ANSWER_MAX, ANSWER_RECORDED_TEXT, ASKS_GONE_TEXT, ASKS_LOST_GONE_TEXT,
@@ -16,7 +16,25 @@
   // or the item leaving the list): this browser's clock never disables a button. A line that stays in view while the
   // pane scrolls says what still waits once the card is out of view, and an always-present live region says it to a
   // screen reader. Every text an item carries is a text node. Ids are `goal-b.<ref>[.<short id>.<part>]`.
-  let { goal, onChanged }: { goal: { ref: string; awaiting: Awaiting | null }; onChanged: () => Promise<void> } = $props();
+  // The Teams screen shows the same card in its own words (`title`, `yes`, `no`), in the colour of what waits for the
+  // owner (`tinted`), with a line after a request's answers (`after`).
+  let {
+    goal,
+    onChanged,
+    title = ASKS_TITLE,
+    yes = 'Approve',
+    no = 'Reject',
+    tinted = false,
+    after,
+  }: {
+    goal: { ref: string; awaiting: Awaiting | null };
+    onChanged: () => Promise<void>;
+    title?: string;
+    yes?: string;
+    no?: string;
+    tinted?: boolean;
+    after?: Snippet;
+  } = $props();
 
   type Item = { kind: 'proposal'; item: AwaitingProposal } | { kind: 'question'; item: AwaitingQuestion };
   type Press = 'approve' | 'reject' | 'send';
@@ -151,10 +169,10 @@
 {/if}
 
 {#if seen.length || readFailed}
-  <section class="card asks" aria-labelledby="goal-b.{goal.ref}" bind:this={card}>
+  <section class="card asks" class:tinted aria-labelledby="goal-b.{goal.ref}" bind:this={card}>
     <div class="head">
-      <h3 id="goal-b.{goal.ref}" tabindex="-1">{ASKS_TITLE}</h3>
-      {#if counted}<span class="status-pill status-pill--warn">{counted}</span>{/if}
+      <h3 id="goal-b.{goal.ref}" tabindex="-1">{title}</h3>
+      {#if counted}<span class="status-pill count {tinted ? 'status-pill--wait' : 'status-pill--warn'}">{counted}</span>{/if}
     </div>
     {#if readFailed}<p class="line warn" role="alert">{ASKS_READ_FAILED_TEXT}</p>{/if}
     {#if seen.length}
@@ -166,20 +184,21 @@
           <li class="item" class:settled={phase === 'done' || phase === 'gone' || phase === 'lost'}>
             {#if s.kind === 'proposal'}
               {@const p = s.item}
-              <p class="lead">{proposalLead(p.tool)}</p>
+              <p class="lead">{proposalLead(p)}</p>
               <p class="label">Why</p>
               <p class="text">{p.why}</p>
-              <p class="label">Call, exactly as it will run</p>
+              <p class="label">Call, exactly as it will run: <code class="tool">{p.tool}</code></p>
               <pre class="call">{p.arguments}</pre>
               {#if p.line}<p class="text">{p.line}</p>{/if}
               {#if p.expires_at}<p class="hint">{proposalExpiryText(p.expires_at)}</p>{/if}
               {#if phase === 'open' || phase === 'busy'}
                 <div class="actions">
                   <Button id={partId(s, 'approve')} size="sm" class="max-md:min-h-11 max-md:px-4" disabled={pressed !== undefined}
-                    onclick={() => void decide(p, true)}>{pressed === 'approve' ? 'Approving…' : 'Approve'}</Button>
+                    onclick={() => void decide(p, true)}>{pressed === 'approve' ? 'Approving…' : yes}</Button>
                   <Button id={partId(s, 'reject')} size="sm" variant="outline" class="max-md:min-h-11 max-md:px-4"
-                    disabled={pressed !== undefined} onclick={() => void decide(p, false)}>{pressed === 'reject' ? 'Rejecting…' : 'Reject'}</Button>
+                    disabled={pressed !== undefined} onclick={() => void decide(p, false)}>{pressed === 'reject' ? 'Rejecting…' : no}</Button>
                 </div>
+                {@render after?.()}
               {/if}
             {:else}
               {@const q = s.item}
@@ -218,6 +237,12 @@
 <style>
   .card { background: var(--surface); border: var(--card-border); border-radius: var(--card-radius); box-shadow: var(--card-shadow);
     padding: 1.125rem 1.25rem; margin-bottom: 1.25rem; min-width: 0; }
+  .tinted { background: var(--wait-bg); margin-bottom: 1rem; }
+  .tinted :is(h3, .lead) { color: var(--text); }
+  .tinted :is(.label, .hint) { color: color-mix(in srgb, var(--waiting) 45%, var(--text)); }
+  .tinted .count { background: var(--surface); }
+  .tinted .call { background: var(--surface); }
+  .tinted .item { border-top-color: color-mix(in srgb, var(--waiting) 18%, transparent); }
   .head { display: flex; align-items: center; gap: 0.375rem 0.625rem; flex-wrap: wrap; margin: 0 0 0.5rem; }
   h3 { font-size: 0.9375rem; font-weight: 650; margin: 0; scroll-margin-top: 4rem; }
   h3:focus { outline: none; }
@@ -238,6 +263,7 @@
   .text { font-size: 0.8125rem; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0.25rem 0 0; }
   .call { font-family: var(--font-mono); font-size: 0.75rem; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0.25rem 0 0;
     padding: 0.5rem 0.625rem; border-radius: var(--radius-sm); background: var(--wash); }
+  .tool { font-family: var(--font-mono); font-weight: 500; color: var(--text); overflow-wrap: anywhere; }
   .hint { font-size: 0.75rem; color: var(--muted); margin: 0.375rem 0 0; }
   .line { font-size: 0.8125rem; margin: 0 0 0.5rem; }
   .warn { color: var(--warn-text); }

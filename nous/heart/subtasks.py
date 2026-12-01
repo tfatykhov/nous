@@ -15,6 +15,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from nous.brain import intentions
 from nous.storage.database import Database
 from nous.storage.models import Subtask
+from nous.team_task import STAMP_KEY
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -513,7 +514,8 @@ class SubtaskManager:
             await session.commit()
 
     async def reclaim_stale(self) -> int:
-        """Re-enqueue running subtasks that exceeded their timeout."""
+        """Re-enqueue running subtasks that exceeded their timeout. A run of a goal's team is not among them:
+        ``nous.goals.team_work`` settles those."""
         async with self._db.session() as session:
             now = datetime.now(UTC)
             # Find running tasks past their timeout
@@ -524,6 +526,7 @@ class SubtaskManager:
                 .where(
                     Subtask.started_at + Subtask.timeout_seconds * text("interval '1 second'") < now
                 )
+                .where(Subtask.metadata_.has_key(STAMP_KEY).is_not(True))
                 .values(status="pending", worker_id=None, started_at=None)
             )
             await session.commit()

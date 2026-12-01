@@ -64,7 +64,8 @@ async def _completed_child(w: SimpleNamespace) -> uuid.UUID:
 def test_only_a_follow_up_turn_may_start_tasks_and_workflows():
     assert tool_policy.CONTEXT_POLICY["subtask"].spawn is False
     assert tool_policy.CONTEXT_POLICY["dag_node"].spawn is False
-    assert tool_policy.CONTEXT_POLICY["continuation"].spawn == frozenset({"spawn_task", "dag_create"})
+    # task_assign is a coordinator's, handed to its turn and never registered.
+    assert tool_policy.CONTEXT_POLICY["continuation"].spawn == {"spawn_task", "dag_create", "task_assign"}
     assert "spawn_task" in runner._SUBTASK_EXCLUDED_TOOLS
     assert "spawn_task" in DEFAULT_GOAL_PROMPT and "dag_create" in DEFAULT_GOAL_PROMPT
 

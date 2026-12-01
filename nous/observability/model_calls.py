@@ -89,6 +89,8 @@ PURPOSES: frozenset[str] = frozenset(
         "unlabelled",
     }
 )
+# The purposes whose calls' text is never stored, whatever the setting.
+PURPOSES_WITHOUT_TEXT: frozenset[str] = frozenset({"brief_judge"})
 # The runner's own calls: what /context/log*, /dashboard/cache and /dashboard/observability list.
 MAIN_LOOP_PURPOSES: frozenset[str] = frozenset(
     {
@@ -693,7 +695,9 @@ class ModelCallScope:
         self._written = False
         # The call's text, when the recorder stores it: references only (the payload as handed over, the response's
         # content, a stream's content events). Exit snapshots them; the text write does all the work.
-        keep_text = recorder._text is not None and isinstance(payload, dict)
+        keep_text = (
+            recorder._text is not None and isinstance(payload, dict) and self._purpose not in PURPOSES_WITHOUT_TEXT
+        )
         self._text_payload: dict[str, Any] | None = payload if keep_text else None
         self._response_content: Any = None
         self._stream_events: list[Any] | None = [] if keep_text else None

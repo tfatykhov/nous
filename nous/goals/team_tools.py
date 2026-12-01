@@ -1,0 +1,910 @@
+"""The coordinator's two tools, for a decision turn of a team's session only: ``task_assign`` gives a member a task, and
+``team_status`` shows the session's tasks and what is left.
+
+An assignment reads its input files once, and the bytes it read are what is checked, hashed and copied for the run. A
+task whose tools send things out is checked before anything of it exists: its texts go through the spawn gate first, so
+what is checked is what the run gets, and no transaction is open while the check waits. Then one transaction, under the
+session's and the goal's row locks (the order the driver's close takes them), asks every limit again and writes the task
+and its run together. Nothing is started by a refused call.
+
+An assignment has a key, ``<arrival>:<position>``, so a turn that is tried again gets the task it already gave out. The
+key is looked up before the check, so a repeat is not checked again.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+import time
+import traceback
+import unicodedata
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import and_, func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from nous import team_task, worker_options
+from nous.api.execution_context import OutsideMark
+from nous.api.tool_data import IS_DATA, data_lines
+from nous.brain import continuation, intentions
+from nous.brain.intentions import AUTHORITY_INTERNAL, IntentionSpec
+from nous.cognitive.ledger_store import redact_output
+from nous.goals import spend
+from nous.goals.store import format_short_id
+from nous.goals.team_work import TaskView, task_files, task_text, tasks_of
+from nous.goals.tools import WRITABLE_STATES, Executor, GoalSessionRef, _plain, _Refused
+from nous.heart.censor_actions import gate_subtask_task
+from nous.heart.subtasks import MAX_PENDING, SubtaskQueueFull
+from nous.judge import brief_judge, instructions
+from nous.storage.database import Database
+from nous.storage.models import Goal, GoalSession, Intention, Subtask, TeamCheck, TeamMessage, TeamTask
+
+logger = logging.getLogger(__name__)
+
+# The tools a member's task may be given: reading, the web and its own folder. Nothing that writes memory, cancels,
+# sends, schedules, starts work or runs code. browser_task only for a goal it is allowed to.
+TEAM_TOOLS: frozenset[str] = frozenset(
+    {
+        "browser_task",
+        "cache_retrieve",
+        "get_procedure",
+        "list_decisions",
+        "read_file",
+        "recall_deep",
+        "web_fetch",
+        "web_search",
+        "write_file",
+    }
+)
+BROWSER_TOOL = "browser_task"
+LATER_TOOLS: frozenset[str] = frozenset({"bash", "run_python"})
+
+TITLE_MAX, BRIEF_MAX, DONE_WHEN_MAX, JUSTIFY_MAX = 120, 4000, 500, 500
+COORDINATOR_SHARE = 0.10
+COORDINATOR_MIN = 60_000
+FOUND_PER_SESSION = 6  # findings in a session: after them no task that sends things out is checked
+ROUNDS = 2  # the checks one task gets
+CHECK_SECONDS = 75  # the time one check can take, its two requests and the writes around them
+LOG_CHARS = 4000
+
+_MEMBER = re.compile(r"[A-Za-z0-9][A-Za-z0-9 -]{0,29}")
+# The senders of the team's log and the words for the owner.
+_RESERVED = ("Coordinator", "Check", "Nous", "First task", "You", "owner", "system")
+
+FAILED = "Error: {tool} failed and nothing was started. Try once more, or end this step and say what is missing."
+CHECK_OFF = (
+    "members that can go online are not started: the owner has not turned on the check of their briefs (Limits and "
+    "tools, Team). Give out work that does not go online, or end this step and say why"
+)
+NO_ANSWER = (
+    "the check did not answer. Nothing was started. Give out work that does not go online, or end this step and say why"
+)
+DAY_LIMIT = (
+    "today's checks of briefs are used up (the day is counted in UTC). Give out work that does not go online, or end "
+    "this step and say why"
+)
+NO_TIME = "there is no time left for a check in this step; end it with continue or report"
+ENDED = "this session has ended: report what came back, and the next session goes on from there"
+LAST_ROUND = "this is the last planning round of this session, and no result would reach another: end it with report"
+TOO_MANY_FOUND = (
+    f"the check has found details {FOUND_PER_SESSION} times in this session, so no more work that goes online is given "
+    "out in it"
+)
+
+TASK_ASSIGN_SCHEMA: dict[str, Any] = {
+    "name": "task_assign",
+    "description": (
+        "Give one member of the team a task, which starts in the background; its report comes back to you as a result. "
+        "The member knows only the title, the brief, done_when and the input files: put what it needs in the brief, "
+        "and nothing else. One task cannot both read private things and go online. A task that goes online is checked "
+        "first for details it does not need."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "member": {"type": "string", "description": "The member's name, such as 'Researcher 1'."},
+            "title": {"type": "string", "description": f"At most {TITLE_MAX} characters."},
+            "brief": {"type": "string", "description": f"What to do and all it needs to know, at most {BRIEF_MAX}."},
+            "done_when": {"type": "string", "description": f"When it is done, at most {DONE_WHEN_MAX} characters."},
+            "tools": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "The member's tools: names, and set:<name> for one of the owner's sets.",
+            },
+            "persona": {"type": "string", "description": "Optional. The name of a skill the owner approved as a role."},
+            "model": {"type": "string", "description": "Optional. A Claude model of the owner's list."},
+            "inputs": {
+                "type": "array",
+                "items": {"type": "string"},
+                "maxItems": team_task.INPUTS_MAX,
+                "description": "Optional. Files of the workspace whose text the member is given.",
+            },
+            "continues": {"type": "integer", "description": "Optional. The number of an earlier task this one redoes."},
+            "task": {"type": "integer", "description": "The number of a task that was not started, to try it again."},
+            "justify": {
+                "type": "string",
+                "description": f"With task: why a detail is needed, at most {JUSTIFY_MAX}. The check reads it.",
+            },
+        },
+        "required": ["member", "title", "brief", "done_when", "tools"],
+    },
+}
+TEAM_STATUS_SCHEMA: dict[str, Any] = {
+    "name": "team_status",
+    "description": "The tasks of this session: members, how each stands, its files, and what is left to give out.",
+    "input_schema": {"type": "object", "properties": {}},
+}
+
+
+@dataclass(frozen=True)
+class Asked:
+    """One assignment as it was asked for, checked as far as it can be without the database."""
+
+    member: str
+    title: str
+    brief: str
+    done_when: str
+    tools: tuple[str, ...]
+    side: str
+    model: str
+    persona: Any
+    inputs: tuple[str, ...]
+    continues: int | None
+    retry: int | None
+    justify: str | None
+
+    @property
+    def out(self) -> bool:
+        return self.side == "out"
+
+    @property
+    def role(self) -> tuple[str | None, int | None]:
+        return (None, None) if self.persona is None else (str(self.persona.id), self.persona.version)
+
+
+@dataclass(frozen=True)
+class Numbers:
+    """What a session has left, as read in one transaction."""
+
+    left: int
+    needed: int
+    goal_left: int
+    open_members: tuple[str, ...]
+    members: tuple[str, ...]
+    tasks: int
+    pending: int
+    turns: int
+
+
+def side_of(tools: tuple[str, ...]) -> str:
+    reaches = [worker_options.reach(name) for name in tools]
+    if any(out for _private, out in reaches):
+        return "out"
+    return "private" if any(private for private, _out in reaches) else "neither"
+
+
+def _seat(member: str) -> str:
+    return " ".join(member.split()).casefold()
+
+
+def _text(kwargs: dict[str, Any], name: str, limit: int, *, line: bool = False) -> str:
+    raw = kwargs.get(name)
+    if not isinstance(raw, str):
+        raise _Refused(f"{name} is required, as text")
+    if any(unicodedata.category(ch) == "Cs" for ch in raw):
+        raise _Refused(f"{name} holds a character that cannot be stored")
+    text = _plain(raw).strip()
+    if line:
+        text = " ".join(text.split())
+    if not text:
+        raise _Refused(f"{name} is required, as text")
+    if len(text) > limit:
+        raise _Refused(f"{name} has {len(text):,} characters and may have {limit:,}")
+    return text
+
+
+def _number(kwargs: dict[str, Any], name: str) -> int | None:
+    value = kwargs.get(name)
+    if value is None:
+        return None
+    if type(value) is not int or not 1 <= value <= 10_000:
+        raise _Refused(f"{name} must be the number of a task")
+    return value
+
+
+def _trace(exc: BaseException) -> str:
+    """Where an error came from, without its text: that can repeat what the call was given."""
+    return f"{type(exc).__name__}\n{''.join(traceback.format_tb(exc.__traceback__))}"
+
+
+def _member(kwargs: dict[str, Any]) -> str:
+    name = _text(kwargs, "member", 30, line=True)
+    if not _MEMBER.fullmatch(name) or _seat(name) in {_seat(word) for word in _RESERVED}:
+        raise _Refused(f"member must be 1 to 30 letters, digits, spaces or hyphens, and none of {', '.join(_RESERVED)}")
+    return name
+
+
+class TeamTools:
+    """The two executors of one decision turn of a team's session (``make_team_tools``). ``arrival_n`` is the number
+    this turn's arrival will have, ``deadline`` the turn's end on ``time.monotonic``'s clock, and ``outside`` the turn's
+    mark, set when a task that goes online is given out."""
+
+    def __init__(
+        self,
+        database: Database,
+        settings: Any,
+        heart: Any,
+        store: Any,
+        ref: GoalSessionRef,
+        *,
+        arrival_n: int,
+        deadline: float,
+        client: Any = None,
+        outside: OutsideMark | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._db = database
+        self._settings = settings
+        self._heart = heart
+        self._store = store
+        self._agent_id = store.agent_id
+        self._ref = ref
+        self._arrival_n = arrival_n
+        self._deadline = deadline
+        self._client = client
+        self._outside = outside if outside is not None else OutsideMark()
+        self._clock = clock
+        self._position = 0  # the assignments this attempt has been answered with a row for
+
+    # ---- task_assign -------------------------------------------------------------------------------------------
+
+    async def task_assign(self, **kwargs: Any) -> tuple[str, bool]:
+        try:
+            return await self._task_assign(kwargs), False
+        except (_Refused, team_task.PathRefused) as refused:
+            return f"Error: {refused}. Nothing was started.", True
+        except worker_options.WorkerOptionsError as refused:  # its argument's name is another tool's
+            return f"Error: {str(refused).replace('only_tools', 'tools')}. Nothing was started.", True
+        except Exception as exc:
+            logger.warning("F124: task_assign failed: %s", _trace(exc))
+            return FAILED.format(tool="task_assign"), True
+
+    async def _task_assign(self, kwargs: dict[str, Any]) -> str:
+        asked = await self._asked(kwargs)
+        async with self._db.session() as s:
+            repeated = await self._repeated(s, asked)
+        if repeated is not None:
+            return repeated
+        goal, round_n = await self._first_look(asked)
+        files = await asyncio.to_thread(team_task.read_inputs, asked.inputs, self._settings)
+        await self._inputs_allowed(asked)
+        self._no_secret(asked, [file.text for file in files])
+        asked = await self._gated(asked)
+        digests = [file.digest for file in files]
+        digest = self._digest(goal, asked, digests)
+        if asked.out:
+            verdict = await self._checked(goal, asked, files, digest, round_n)
+            if verdict is not None and verdict.result == "found":
+                return await self._not_started(asked, digest, digests, round_n, verdict)
+            return await self._start(goal, asked, files, digest, checked=verdict is not None)
+        return await self._start(goal, asked, files, digest, checked=False)
+
+    async def _asked(self, kwargs: dict[str, Any]) -> Asked:
+        settings = self._settings
+        if not worker_options.usable(settings):
+            raise _Refused(worker_options.off_reason())
+        if not getattr(settings, "stable_tool_set_enabled", False):
+            raise _Refused("a member's tools depend on its frame on this server, so no task is given out")
+        member = _member(kwargs)
+        title = _text(kwargs, "title", TITLE_MAX, line=True)
+        brief = _text(kwargs, "brief", BRIEF_MAX)
+        done_when = _text(kwargs, "done_when", DONE_WHEN_MAX)
+        retry, continues = _number(kwargs, "task"), _number(kwargs, "continues")
+        justify = None
+        if kwargs.get("justify") is not None:
+            justify = _text(kwargs, "justify", JUSTIFY_MAX)
+        asked_for = kwargs.get("tools")
+        named = asked_for if isinstance(asked_for, list) else []
+        later = next((name for name in named if isinstance(name, str) and name in LATER_TOOLS), None)
+        if later is not None:
+            raise _Refused(f"{later} cannot be given to a member: only after the separate box is on")
+        tools = worker_options.resolve_tools(asked_for, settings.worker_tool_sets)
+        await self._tools_allowed(tools)
+        inputs = kwargs.get("inputs") or []
+        if not isinstance(inputs, list) or not all(isinstance(path, str) for path in inputs):
+            raise _Refused("inputs must be a list of file paths")
+        model = kwargs.get("model") or None
+        if model is not None and not isinstance(model, str):
+            raise _Refused("model must be a model id")
+        problem = worker_options.model_problem(settings, model)
+        if problem is not None:
+            raise _Refused(problem.rstrip("."))
+        model = model or settings.background_model
+        if not model.startswith(brief_judge.CLAUDE_PREFIX):
+            raise _Refused(f"members of a team work with Claude models, and {model[:80]!r} is not one; name one")
+        persona = None
+        if kwargs.get("persona") is not None and not isinstance(kwargs["persona"], str):
+            raise _Refused("persona must be the name of a role")
+        if (kwargs.get("persona") or "").strip():
+            persona = await worker_options.resolve_persona(self._heart, settings, kwargs["persona"].strip())
+        return Asked(
+            member=member,
+            title=title,
+            brief=brief,
+            done_when=done_when,
+            tools=tools,
+            side=side_of(tools),
+            model=model,
+            persona=persona,
+            inputs=tuple(inputs),
+            continues=continues,
+            retry=retry,
+            justify=justify,
+        )
+
+    async def _tools_allowed(self, tools: tuple[str, ...]) -> None:
+        for name in tools:
+            if name not in TEAM_TOOLS:
+                allowed = ", ".join(sorted(TEAM_TOOLS))
+                raise _Refused(f"{name[:80]} cannot be given to a member of a team. The tools of members: {allowed}")
+        if BROWSER_TOOL in tools:
+            granted = {grant.tool for grant in await self._store.tool_grants(self._ref.goal_id)}
+            if BROWSER_TOOL not in granted:
+                raise _Refused(f"{BROWSER_TOOL} can be given to a member only when the owner allowed it to this goal")
+
+    async def _repeated(self, s: AsyncSession, asked: Asked) -> str | None:
+        """The answer to an assignment an earlier try of this step made already: by its key, and a retry's by the number
+        of the task, which has a run by then. None for a new one."""
+        if asked.retry is None:
+            same = TeamTask.assign_key == self._key
+        else:
+            same = and_(TeamTask.n == asked.retry, TeamTask.run_id.is_not(None))
+        query = select(TeamTask).where(
+            TeamTask.agent_id == self._agent_id, TeamTask.session_id == self._ref.session_id, same
+        )
+        task = (await s.execute(query)).scalar_one_or_none()
+        return None if task is None else self._say_repeated(task, asked)
+
+    @property
+    def _key(self) -> str:
+        return f"{self._arrival_n}:{self._position + 1}"
+
+    def _say_repeated(self, task: TeamTask, asked: Asked) -> str:
+        if asked.retry is None:
+            self._position += 1
+        if task.run_id is None:
+            return (
+                f"Task {task.n}, {task.title!r}, was not started by an earlier try of this step: the check found "
+                f"details it does not need. Nothing new was started. {self._next_round(task)}"
+            )
+        same = (task.member, task.title, task.done_when) == (asked.member, asked.title, asked.done_when)
+        by = " by an earlier try of this step" if asked.retry is None else ""
+        said = f"Task {task.n}, {task.title!r}, was already given out{by}."
+        return f"{said} Nothing new was started." + ("" if same else " If you need different work, call again.")
+
+    @staticmethod
+    def _next_round(task: TeamTask) -> str:
+        if task.not_started == "found":
+            return f"Call again with task={task.n} and a brief without them, or with justify, once."
+        return "It will not be started. Find another way."
+
+    # ---- the limits --------------------------------------------------------------------------------------------
+
+    async def _first_look(self, asked: Asked) -> tuple[Goal, int]:
+        """The limits, with no lock, before anything costs; and the round a check of this assignment would be."""
+        async with self._db.session() as s:
+            row = await s.get(GoalSession, self._ref.session_id)
+            goal = await s.get(Goal, self._ref.goal_id)
+            if row is None or goal is None:
+                raise _Refused("this goal or its session is gone")
+            views = await self._limits(s, row, goal, asked)
+        return goal, self._round(views, asked)
+
+    def _round(self, views: list[TaskView], asked: Asked) -> int:
+        if asked.retry is None:
+            return 1
+        view = next((v for v in views if v.task.n == asked.retry), None)
+        if view is None:
+            raise _Refused(f"there is no task {asked.retry} in this session")
+        if view.task.not_started != "found":
+            raise _Refused(f"task {asked.retry} will not be started: details were found in it twice. Find another way")
+        return view.task.check_rounds + 1
+
+    async def _limits(self, s: AsyncSession, row: GoalSession, goal: Goal, asked: Asked) -> list[TaskView]:
+        """Every limit an assignment is held to, as of now; raises with the numbers. Asked once without a lock and once
+        under the session's and the goal's."""
+        if not worker_options.usable(self._settings):
+            raise _Refused(worker_options.off_reason())
+        if row.ended_at is not None:
+            raise _Refused(ENDED)
+        if goal.state not in WRITABLE_STATES:
+            raise _Refused(f"the goal is {goal.state}")
+        if goal.pending_request in ("stop", "cancel"):
+            raise _Refused("the owner has asked for this goal to stop")
+        views = await tasks_of(s, self._agent_id, row.id)
+        seat = _seat(asked.member)
+        theirs = [v for v in views if v.task.run_id is not None and _seat(v.task.member) == seat]
+        other = {"out": "private", "private": "out"}.get(asked.side)
+        if any(v.task.side == other for v in theirs):
+            raise _Refused(
+                f"{asked.member} has worked on the {'private side' if other == 'private' else 'side that goes online'} "
+                "in this session. Use another member"
+            )
+        working = next((v for v in theirs if v.open), None)
+        if working is not None:
+            raise _Refused(f"{asked.member} is still on task {working.task.n}")
+        known = {v.task.n for v in views}
+        if asked.continues is not None and asked.continues not in known:
+            raise _Refused(f"there is no task {asked.continues} in this session to continue")
+        n = await self._numbers(s, row, goal, views)
+        if n.turns + 1 >= goal.planning_rounds:  # this one is not counted yet
+            raise _Refused(LAST_ROUND)
+        if seat not in {_seat(name) for name in n.members} and len(n.members) >= goal.team_size:
+            raise _Refused(f"{len(n.members)} of {goal.team_size} members are named already: {', '.join(n.members)}")
+        if len(n.open_members) >= goal.team_size:
+            raise _Refused(f"{len(n.open_members)} of {goal.team_size} members are working. Wait for a result")
+        if asked.retry is None and n.tasks >= goal.tasks_per_session:
+            raise _Refused(f"{n.tasks} of {goal.tasks_per_session} tasks of this session are given out")
+        if n.left < n.needed:
+            raise _Refused(
+                f"{max(0, n.left):,} of {goal.session_budget:,} tokens of this session are left, {n.needed:,} needed"
+            )
+        if n.goal_left < n.needed:
+            raise _Refused(
+                f"{max(0, n.goal_left):,} of {goal.total_budget:,} tokens of the goal are left, {n.needed:,} needed"
+            )
+        if n.pending >= MAX_PENDING - int(self._settings.goals_queue_headroom):
+            raise _Refused("the queue is full. Wait for a result, or end this step")
+        return views
+
+    async def _numbers(self, s: AsyncSession, row: GoalSession, goal: Goal, views: list[TaskView]) -> Numbers:
+        now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
+        spent = (await spend.session_spent(s, self._agent_id, [row.root_id])).get(row.root_id, 0)
+        reserved = sum(v.reserved(now) for v in views)
+        checks = await s.scalar(
+            select(
+                func.coalesce(
+                    func.sum(func.coalesce(TeamCheck.tokens_in, 0) + func.coalesce(TeamCheck.tokens_out, 0)), 0
+                )
+            ).where(TeamCheck.agent_id == self._agent_id, TeamCheck.session_id == row.id)
+        )
+        share = max(int(goal.session_budget * COORDINATOR_SHARE), COORDINATOR_MIN)
+        total, _today = await spend.goal_spent(s, self._agent_id, goal.id)
+        pending = await s.scalar(
+            select(func.count()).where(Subtask.agent_id == self._agent_id, Subtask.status == "pending")
+        )
+        limits = await continuation.root_limits(s, self._agent_id, row.root_id, settings=self._settings)
+        members = {_seat(v.task.member): v.task.member for v in views if v.task.run_id is not None}
+        return Numbers(
+            left=int(goal.session_budget) - spent - reserved - int(checks or 0) - share,
+            needed=int(goal.task_token_cap),
+            goal_left=int(goal.total_budget) - (total - int(row.spent or 0) + spent) - reserved,
+            open_members=tuple(v.task.member for v in views if v.open),
+            members=tuple(members.values()),
+            tasks=len(views),
+            pending=int(pending or 0),
+            turns=limits.turns,
+        )
+
+    # ---- the texts ---------------------------------------------------------------------------------------------
+
+    async def _inputs_allowed(self, asked: Asked) -> None:
+        """A task that sends things out is given files of the folders of such tasks only: another one's prompt can hold
+        stored memory, whatever its tools. A folder of a task that is not known counts as another one's."""
+        if not asked.out:
+            return
+        for path in asked.inputs:
+            owner = team_task.task_of_path(path, self._settings.workspace_dir)
+            if owner is None:
+                continue
+            root_id, n = owner
+            side = None
+            if root_id is not None and n is not None:
+                async with self._db.session() as s:
+                    side = await s.scalar(
+                        select(TeamTask.side).where(
+                            TeamTask.agent_id == self._agent_id, TeamTask.root_id == root_id, TeamTask.n == n
+                        )
+                    )
+            if side != "out":
+                raise _Refused(
+                    f"the input {path[:120]!r} is a file of a task that does not go online. Put the part it needs in "
+                    "the brief, where it is checked"
+                )
+
+    def _no_secret(self, asked: Asked, inputs: list[str]) -> None:
+        fields = {
+            "member": asked.member,
+            "title": asked.title,
+            "brief": asked.brief,
+            "done_when": asked.done_when,
+            "justify": asked.justify or "",
+        }
+        fields |= {f"input {k}": text for k, text in enumerate(inputs, start=1)}
+        for name, text in fields.items():
+            if redact_output(text) != text:
+                raise _Refused(f"{name} holds what looks like a password or a key; a task is never given one")
+
+    async def _gated(self, asked: Asked) -> Asked:
+        """The assignment with what the spawn gate adds to its text, which is part of the brief from here on: it is
+        checked, stored, hashed and run."""
+        text = self._text_of(asked)
+        rejection, gated = await gate_subtask_task(self._heart, text)
+        if rejection is not None:
+            raise _Refused(str(rejection).rstrip("."))
+        if not gated.startswith(text):
+            raise _Refused("the guidance of a censor could not be added to this task")
+        added = gated[len(text) :]
+        return asked if not added else replace(asked, brief=f"{asked.brief}{added}")
+
+    @staticmethod
+    def _text_of(asked: Asked) -> str:
+        return task_text(member=asked.member, title=asked.title, brief=asked.brief, done_when=asked.done_when)
+
+    def _digest(self, goal: Goal, asked: Asked, digests: list[str]) -> str:
+        role_id, role_version = asked.role
+        return brief_judge.text_hash(
+            goal_title=goal.title,
+            goal_done_when=goal.done_when,
+            brief=asked.brief,
+            title=asked.title,
+            done_when=asked.done_when,
+            member=asked.member,
+            tools=asked.tools,
+            role_id=role_id,
+            role_version=role_version,
+            model=asked.model,
+            input_digests=digests,
+        )
+
+    # ---- the check ---------------------------------------------------------------------------------------------
+
+    async def _checked(
+        self, goal: Goal, asked: Asked, files: tuple[team_task.InputFile, ...], digest: str, round_n: int
+    ) -> brief_judge.BriefVerdict | None:
+        """The verdict on an assignment whose tools send things out: clean or found; None when the owner's setting
+        starts such tasks without a check. Anything else raises: nothing is started without an answer."""
+        mode = getattr(self._settings, "brief_check_mode", "refuse")
+        if mode == "skip":
+            return None
+        if mode != "check":
+            raise _Refused(CHECK_OFF)
+        model = self._settings.brief_check_model
+        async with self._db.session() as s:
+            mine = (TeamCheck.agent_id == self._agent_id, TeamCheck.session_id == self._ref.session_id)
+            found = await s.scalar(select(func.count()).where(*mine, TeamCheck.result == "found"))
+        if int(found or 0) >= FOUND_PER_SESSION:
+            raise _Refused(TOO_MANY_FOUND)
+        base = {
+            "agent_id": self._agent_id,
+            "goal_id": goal.id,
+            "session_id": self._ref.session_id,
+            "text_hash": digest,
+            "round": round_n,
+            "model": model,
+            "version": instructions.BRIEF_INSTRUCTION_VERSION,
+            "result": "unavailable",
+        }
+        if self._deadline - self._clock() < CHECK_SECONDS:
+            raise _Refused(NO_TIME)
+        check_id = await self._reserved(base)
+        verdict = await brief_judge.check_brief(
+            self._client,
+            model,
+            brief_judge.BriefPayload(
+                goal_title=goal.title,
+                goal_done_when=goal.done_when,
+                member=asked.member,
+                title=asked.title,
+                done_when=asked.done_when,
+                brief=asked.brief,
+                files=[file.text for file in files],
+                justify=asked.justify,
+            ),
+        )
+        async with self._db.session() as s:
+            await s.execute(
+                update(TeamCheck)
+                .where(TeamCheck.id == check_id)
+                .values(
+                    result=verdict.result,
+                    found=len(verdict.details),
+                    reason=verdict.reason,
+                    tokens_in=verdict.tokens_in,
+                    tokens_out=verdict.tokens_out,
+                    calls=verdict.calls,
+                    latency_ms=verdict.latency_ms,
+                )
+            )
+            await s.commit()
+        await self._log_check(check_id, asked, verdict)
+        if verdict.result == "unavailable":
+            raise _Refused(NO_ANSWER)
+        return verdict
+
+    async def _reserved(self, base: dict[str, Any]) -> uuid.UUID:
+        """The row of a check that is about to be made, within the day's limit: with the most it can send, so a call
+        that is cut off is counted high, never low. The limit is all sessions' together, so the day's total is read and
+        the row written under one lock of the agent, let go by the commit before the call. The lock is taken last, after
+        the two rows' key locks: whoever has it waits for no row."""
+        async with self._db.session() as s:
+            await self._key_locks(s)
+            lock = func.hashtextextended(f"team-checks:{self._agent_id}", 0)
+            await s.execute(select(func.pg_advisory_xact_lock(lock)))
+            now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
+            day = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+            today = await s.scalar(
+                select(func.coalesce(func.sum(TeamCheck.calls), 0)).where(
+                    TeamCheck.agent_id == self._agent_id, TeamCheck.at >= day
+                )
+            )
+            full = int(today or 0) + brief_judge.MAX_REQUESTS > int(self._settings.brief_checks_per_day)
+            check_id = uuid.uuid4()
+            s.add(
+                TeamCheck(
+                    **base,
+                    id=check_id,
+                    at=now,
+                    reason="day_limit" if full else "error",
+                    calls=0 if full else brief_judge.MAX_REQUESTS,
+                )
+            )
+            await s.commit()
+        if full:
+            raise _Refused(DAY_LIMIT)
+        return check_id
+
+    async def _key_locks(self, s: AsyncSession) -> None:
+        """The key locks an insert of a check or of its line takes by its foreign keys, in the order every other writer
+        takes the two rows: the session, then the goal."""
+        for model, key in ((GoalSession, self._ref.session_id), (Goal, self._ref.goal_id)):
+            row = select(model.id).where(model.id == key)
+            await s.execute(row.with_for_update(read=True, key_share=True))
+
+    async def _log_check(self, check_id: uuid.UUID, asked: Asked, verdict: brief_judge.BriefVerdict) -> None:
+        """The check's line of the team's log. Best effort: an assignment does not depend on it."""
+        said = {"clean": "Nothing the task does not need.", "unavailable": "No answer."}.get(verdict.result)
+        if said is None:
+            said = "\n".join(f"{d.quote!r}: {d.why}" for d in verdict.details)
+        try:
+            async with self._db.session() as s:
+                await self._key_locks(s)
+                s.add(
+                    TeamMessage(
+                        agent_id=self._agent_id,
+                        goal_id=self._ref.goal_id,
+                        session_id=self._ref.session_id,
+                        at=(await s.execute(select(func.clock_timestamp()))).scalar_one(),
+                        sender="Check",
+                        recipient="Coordinator",
+                        kind="check",
+                        body=redact_output(f"{asked.member}, {asked.title}: {said}")[:LOG_CHARS],
+                        source_key=f"check:{check_id}",
+                    )
+                )
+                await s.commit()
+        except Exception as exc:
+            logger.warning("F124: the log line of a check was not written (%s)", type(exc).__name__)
+
+    async def _not_started(
+        self, asked: Asked, digest: str, digests: list[str], round_n: int, verdict: brief_judge.BriefVerdict
+    ) -> str:
+        """The task the check found details in: a row with no run, which may be tried once more."""
+        async with self._db.session() as s:
+            row, goal = await self._locked(s)
+            repeated = await self._repeated(s, asked)
+            if repeated is not None:
+                return repeated
+            views = await self._limits(s, row, goal, asked)
+            self._round(views, asked)
+            task = self._task_row(views, asked, digest, digests, goal)
+            task.not_started = "found" if round_n < ROUNDS else "found_twice"
+            task.check_rounds = round_n
+            if asked.retry is None:
+                s.add(task)
+            n, left = task.n, self._next_round(task)
+            await s.commit()
+        if asked.retry is None:
+            self._position += 1
+        # The quotes come after the first line, which is all that is kept of this answer in the record of calls.
+        quotes = data_lines("\n".join(f"- {d.quote!r}: {d.why}" for d in verdict.details))
+        return (
+            f"Task {n} was not started: the check found details it does not need. {left}\n"
+            f"What the check found. {IS_DATA}\n{quotes}"
+        )
+
+    # ---- the start ---------------------------------------------------------------------------------------------
+
+    async def _locked(self, s: AsyncSession) -> tuple[GoalSession, Goal]:
+        """The session row, then the goal row, each ``FOR UPDATE``: the order the driver's close takes them."""
+        rows = []
+        for model, key in ((GoalSession, self._ref.session_id), (Goal, self._ref.goal_id)):
+            query = select(model).where(model.id == key, model.agent_id == self._agent_id).with_for_update()
+            rows.append((await s.execute(query.execution_options(populate_existing=True))).scalar_one_or_none())
+        if rows[0] is None or rows[1] is None:
+            raise _Refused("this goal or its session is gone")
+        return rows[0], rows[1]
+
+    def _task_row(self, views: list[TaskView], asked: Asked, digest: str, digests: list[str], goal: Goal) -> TeamTask:
+        """The row of an assignment: a new one, or the one a retry is for with the new texts, its old ones kept."""
+        texts: dict[str, Any] = {
+            "member": asked.member,
+            "side": asked.side,
+            "title": asked.title,
+            "brief": asked.brief,
+            "done_when": asked.done_when,
+            "persona_id": None if asked.persona is None else asked.persona.id,
+            "persona_name": None if asked.persona is None else asked.persona.name,
+            "persona_version": None if asked.persona is None else asked.persona.version,
+            "model": asked.model,
+            "tools": list(asked.tools),
+            "inputs": [{"path": p, "digest": d} for p, d in zip(asked.inputs, digests, strict=True)],
+            "continues_n": asked.continues,
+            "token_cap": int(goal.task_token_cap),
+            "text_hash": digest,
+        }
+        if asked.retry is None:
+            return TeamTask(
+                id=uuid.uuid4(),
+                agent_id=self._agent_id,
+                goal_id=self._ref.goal_id,
+                session_id=self._ref.session_id,
+                root_id=self._ref.root_id,
+                n=max((v.task.n for v in views), default=0) + 1,
+                assign_key=self._key,
+                **texts,
+            )
+        task = next(v.task for v in views if v.task.n == asked.retry)
+        earlier = {
+            name: getattr(task, name) for name in ("member", "title", "brief", "done_when", "tools", "inputs", "side")
+        }
+        task.rounds = [*task.rounds, {**earlier, "model": task.model, "at": task.round_at.isoformat()}]
+        for name, value in texts.items():
+            setattr(task, name, value)
+        task.round_at = task.updated_at = datetime.now(tz=task.round_at.tzinfo)
+        return task
+
+    async def _parent(self, s: AsyncSession) -> uuid.UUID:
+        """The intention this turn decides, the deepest of those its claim holds; the root without one."""
+        query = (
+            select(Intention.id)
+            .where(
+                Intention.agent_id == self._agent_id,
+                Intention.root_id == self._ref.root_id,
+                Intention.state == continuation.STATE_DECIDING,
+            )
+            .order_by(Intention.depth.desc(), Intention.created_at.desc())
+            .limit(1)
+        )
+        return (await s.execute(query)).scalar_one_or_none() or self._ref.root_id
+
+    async def _start(
+        self, goal: Goal, asked: Asked, files: tuple[team_task.InputFile, ...], digest: str, *, checked: bool
+    ) -> str:
+        settings = self._settings
+        digests = [file.digest for file in files]
+        try:
+            async with self._db.session() as s:
+                row, goal = await self._locked(s)
+                repeated = await self._repeated(s, asked)
+                if repeated is not None:
+                    return repeated
+                if self._digest(goal, asked, digests) != digest:
+                    raise _Refused("the goal's texts changed meanwhile")
+                views = await self._limits(s, row, goal, asked)
+                round_n = self._round(views, asked)
+                task = self._task_row(views, asked, digest, digests, goal)
+                if checked:
+                    task.check_rounds = round_n
+                stamp = team_task.build_stamp(team_task.TeamTask(task.id, self._ref.root_id, task.n, task.token_cap))
+                if files:
+                    await asyncio.to_thread(
+                        team_task.write_copies, self._ref.root_id, task.n, files, settings.workspace_dir
+                    )
+                spec = intentions.with_bounds(
+                    IntentionSpec(
+                        intent=intentions.intent_line(
+                            f"Goal {format_short_id(goal.short_id)}, task {task.n}, {asked.member}: {asked.title}"
+                        ),
+                        origin_kind="continuation",
+                        parent_id=await self._parent(s),
+                        origin_session_id=f"{continuation.INTENT_SESSION_PREFIX}{self._ref.root_id}",
+                        origin_channel=goal.origin_channel,
+                        origin_authority=AUTHORITY_INTERNAL,
+                    ),
+                    settings,
+                )
+                run = await self._heart.subtasks.create(
+                    task=self._text_of(asked),
+                    priority="low",
+                    timeout=min(settings.subtask_default_timeout, settings.subtask_max_timeout),
+                    notify=False,
+                    model=asked.model,
+                    metadata={**worker_options.build_stamp(asked.persona, asked.tools), **stamp, "max_attempts": 1},
+                    # The tasks and the rounds of a session are this tool's limits, not the settings' of a chain.
+                    intention=replace(spec, limits=None),
+                    session=s,
+                )
+                task.run_id, task.not_started = run.id, None
+                if asked.retry is None:
+                    s.add(task)
+                numbers = await self._after(s, row, goal)
+                n, run_id = task.n, run.id
+                if asked.out:  # before the commit: cut off in it, the turn is marked
+                    self._outside.set()
+                await s.commit()
+        except SubtaskQueueFull:
+            raise _Refused("the queue is full. Wait for a result, or end this step") from None
+        except intentions.IntentionRootClosed:
+            raise _Refused("this work was cancelled or has ended") from None
+        if asked.retry is None:
+            self._position += 1
+        folder = team_task.task_folder(self._ref.root_id, n).path
+        return f"Task {n} was given to {asked.member} and is queued (run {run_id}). It writes in {folder}/. {numbers}"
+
+    async def _after(self, s: AsyncSession, row: GoalSession, goal: Goal) -> str:
+        await s.flush()
+        views = await tasks_of(s, self._agent_id, row.id)
+        return self._say_left(goal, await self._numbers(s, row, goal, views))
+
+    @staticmethod
+    def _say_left(goal: Goal, n: Numbers) -> str:
+        return (
+            f"Left in this session: {max(0, n.left):,} tokens for tasks ({n.needed:,} each), "
+            f"{max(0, goal.tasks_per_session - n.tasks)} of {goal.tasks_per_session} tasks, "
+            f"{max(0, goal.planning_rounds - n.turns - 1)} of {goal.planning_rounds} planning rounds, "
+            f"{max(0, goal.team_size - len(n.open_members))} of {goal.team_size} members free."
+        )
+
+    # ---- team_status -------------------------------------------------------------------------------------------
+
+    async def team_status(self, **_kwargs: Any) -> tuple[str, bool]:
+        try:
+            return await self._team_status(), False
+        except Exception as exc:
+            logger.warning("F124: team_status failed: %s", _trace(exc))
+            return "Error: team_status failed. Try once more.", True
+
+    async def _team_status(self) -> str:
+        async with self._db.session() as s:
+            row = await s.get(GoalSession, self._ref.session_id)
+            goal = await s.get(Goal, self._ref.goal_id)
+            if row is None or goal is None:
+                return "This goal or its session is gone."
+            views = await tasks_of(s, self._agent_id, row.id)
+            left = self._say_left(goal, await self._numbers(s, row, goal, views))
+        lines = ["No task has been given out in this session." if not views else "The tasks of this session:"]
+        names: list[str] = []
+        for view in views:
+            task = view.task
+            spent = "not known" if view.spent is None else f"{view.spent:,}"
+            line = f"{task.n}. {task.title} ({task.member}): {view.state}, tokens {spent} of {task.token_cap:,}"
+            if task.run_id is not None:
+                line += f", run {task.run_id}"
+            if task.continues_n is not None:
+                line += f", continues task {task.continues_n}"
+            if task.run_id is None:
+                line += f". {self._next_round(task)}"
+            if view.state == "cancelled":
+                line += ". No result comes for it"
+            files = await asyncio.to_thread(task_files, self._settings.workspace_dir, self._ref.root_id, task.n)
+            if files:
+                names.append(f"Task {task.n}: {', '.join(files)}")
+            lines.append(line)
+        lines.append(left)
+        if names:  # a file's name is a member's text, and a member can go online
+            lines += [f"The files they wrote. {IS_DATA}", data_lines("\n".join(names))]
+        return "\n".join(lines)
+
+
+def make_team_tools(tools: TeamTools) -> dict[str, tuple[dict[str, Any], Executor]]:
+    """The turn's team tools in the ``extra_tools`` shape."""
+    return {
+        "task_assign": (TASK_ASSIGN_SCHEMA, tools.task_assign),
+        "team_status": (TEAM_STATUS_SCHEMA, tools.team_status),
+    }

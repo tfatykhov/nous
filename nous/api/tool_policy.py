@@ -65,7 +65,8 @@ CONTEXT_POLICY: Mapping[str, ContextPolicy] = MappingProxyType(
         # F099: Nous's own turn on a background result. Local levels only, and the
         # two spawn tools; _offered_tools and the strict path in
         # _authorize_tool_call narrow it further (the policy is the floor).
-        "continuation": ContextPolicy(_LOCAL, spawn=frozenset({"spawn_task", "dag_create"})),
+        # task_assign is a per-turn extra tool of a coordinator, never registered.
+        "continuation": ContextPolicy(_LOCAL, spawn=frozenset({"spawn_task", "dag_create", "task_assign"})),
         # F099: one owner-approved call, declared_tools=(tool,). Levels wide because the
         # proposed call is by definition outward or a denylisted local tool.
         "approved_action": ContextPolicy(_ALL, spawn=True),
@@ -98,7 +99,9 @@ INTERNAL_ONLY_SPAWN_TOOLS: frozenset[str] = frozenset({"spawn_task", "dag_create
 # A continuation's per-turn extra tools: offered only as extra_tools, appended after the narrowing.
 # Classified for the ledger, never in the allowed set. A name here is a per-turn extra tool: it is
 # appended after the narrowing and is never registered with a dispatcher.
-INTERNAL_ONLY_EXTRA_TOOLS: frozenset[str] = frozenset({"resolve_intention", "propose_action", "goal_note", "goal_plan"})
+INTERNAL_ONLY_EXTRA_TOOLS: frozenset[str] = frozenset(
+    {"resolve_intention", "propose_action", "goal_note", "goal_plan", "task_assign", "team_status"}
+)
 # Per-call rules (path and lineage), evaluated at dispatch.
 INTERNAL_ONLY_CHECKED_TOOLS: frozenset[str] = frozenset({"write_file", "cancel_task"})
 # Per-goal tool grants: the kinds of turn a goal session's own lineage runs in. A tool the owner allowed for one goal

@@ -43,6 +43,14 @@ export interface RoleText {
 }
 /** A setting of the team: an entry whose value may be an object. */
 export type TeamRow = Omit<EntryRow, 'value' | 'default'> & { value: TeamValue; default: TeamValue };
+/** The check of team briefs since the start of the UTC day. `requests`: what counts against the day's limit. */
+export interface CheckCounts {
+  clean: number;
+  found: number;
+  unavailable: number;
+  requests: number;
+  not_started: number;
+}
 export interface TeamAnswer {
   enabled: boolean;
   loaded?: boolean;
@@ -54,6 +62,7 @@ export interface TeamAnswer {
   roles?: RoleRow[];
   /** The saved sets that may not stand now, by name with why not: a task that names one is refused. */
   skipped_sets?: Record<string, string>;
+  checks?: CheckCounts;
 }
 export interface Undone { enabled: true; changed: boolean }
 
@@ -66,6 +75,9 @@ export const MODE = 'worker_options_mode';
 export const MODELS = 'worker_models';
 export const SETS = 'worker_tool_sets';
 export const ROLES = 'worker_personas';
+export const COORDINATOR = 'coordinator_mode';
+export const CHECK = 'brief_check_mode';
+export const CHECK_MODEL = 'brief_check_model';
 
 // ── Requests ────────────────────────────────────────────────────────────────
 
@@ -92,6 +104,15 @@ export const TEAM_TITLE = 'Tasks';
 export const MODELS_TITLE = 'Models for tasks';
 export const SETS_TITLE = 'Tool sets';
 export const ROLES_TITLE = 'Roles';
+export const COORDINATOR_TITLE = 'Goals with a team';
+/** The three answers to what happens before a member that can go online gets its task. */
+export const CHECK_WORDS: Record<string, string> = {
+  refuse: 'Do not start it', check: 'Check its brief', skip: 'Start it without a check',
+};
+export const CHECK_TRY_TEXT = 'Try the check on 40 made-up briefs before you use it.';
+export const CHECK_KEPT_TEXT =
+  "What a check finds is quoted to the coordinator and kept for 14 days. A brief stays with its task, as every task's text does, and Nous can look it up. Your censors' text can be part of a member's instructions.";
+export const ROLES_NEEDED_TEXT = 'A team also needs "Give each task a role, a model and its own tools" to be on.';
 export const HARDENING_OFF_TEXT =
   'This server does not check the reports of tasks (NOUS_SUBTASK_HARDENING_ENABLED is off), so a role and a tool list cannot be given until it does.';
 export const DEFAULT_MODELS_TEXT = "The server's two models. Adding or removing one starts your own list.";
@@ -212,12 +233,24 @@ export function diffLines(before: string, after: string): DiffLine[] {
 
 const DEFAULT_WORDS: Record<string, string> = {
   [MODE]: 'Off', [MODELS]: "the server's two", [SETS]: 'the starting sets', [ROLES]: 'none',
+  [COORDINATOR]: 'Off', [CHECK]: CHECK_WORDS.refuse, [CHECK_MODEL]: 'claude-haiku-5-5',
 };
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
+/** What the check did today, in one line; null before its first one. */
+export function checksText(checks: CheckCounts | undefined): string | null {
+  if (!checks) return null;
+  const made = checks.clean + checks.found + checks.unavailable;
+  if (!made && !checks.not_started) return 'No check today (UTC).';
+  return `Today (UTC): ${count(made, 'check', 'checks')}, ${checks.clean} clean, ${checks.found} with something found, ${checks.unavailable} without an answer. ${count(checks.not_started, 'task', 'tasks')} not started.`;
+}
+export const coordinatorText = (word: string) =>
+  word === 'on' ? 'On. A new goal may be made with a team.' : 'Off. No new team starts. A team that is working finishes.';
+
 function valueWords(key: string, value: unknown): string {
   if (value === null || value === undefined) return DEFAULT_WORDS[key] ?? 'the default';
-  if (key === MODE) return SWITCH_WORDS[String(value)] ?? String(value);
+  if (key === MODE || key === COORDINATOR) return SWITCH_WORDS[String(value)] ?? String(value);
+  if (key === CHECK) return CHECK_WORDS[String(value)] ?? String(value);
   if (key === MODELS) return Array.isArray(value) && value.length ? listWords(value.map(String)) : DEFAULT_WORDS[MODELS];
   const size = typeof value === 'object' ? Object.keys(value as object).length : 0;
   if (key === SETS) return count(size, 'set', 'sets');

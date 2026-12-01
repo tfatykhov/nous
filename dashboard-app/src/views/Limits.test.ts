@@ -67,6 +67,20 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
+describe('Limits and tools: the numbers of teams', () => {
+  it('are not among the limits: the tab says where they are', async () => {
+    serve({ limits: [limitRow(), limitRow({ key: 'team_size_default', label: 'Members of a team' })] });
+    render(Limits);
+    expect(await screen.findByText('The numbers of teams are on the Team tab.')).toBeTruthy();
+    expect(screen.queryByText('Members of a team')).toBeNull();
+    cleanup();
+    serve();
+    render(Limits);
+    await screen.findByText('Limits of background work');
+    expect(screen.queryByText('The numbers of teams are on the Team tab.')).toBeNull();
+  });
+});
+
 describe('Limits and tools: the limits', () => {
   it('shows the card, and each row what it limits, its range, where its value comes from and when it applies', async () => {
     render(Limits);

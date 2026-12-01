@@ -79,6 +79,8 @@ from nous.storage.models import (
 if TYPE_CHECKING:
     from nous.goals.grants import GoalToolGrants
     from nous.goals.modes import ModeSweeper
+    from nous.goals.team_log import TeamLog
+    from nous.goals.team_work import LostRuns
 
 logger = logging.getLogger(__name__)
 
@@ -286,8 +288,13 @@ class GoalDriver:
         *,
         tool_grants: GoalToolGrants | None = None,
         modes: ModeSweeper | None = None,
+        lost_runs: LostRuns | None = None,
+        team_log: TeamLog | None = None,
     ) -> None:
         self._db = database
+        self.lost_runs = lost_runs
+        # The copies of what a team's sessions said (main.py); None: none are made.
+        self.team_log = team_log
         self._settings = settings
         self._heart = heart
         self._store = store
@@ -359,12 +366,14 @@ class GoalDriver:
     async def tick(self) -> TickReport:
         """One pass, in order: claim the goal channels into the journals (first, so a session the owner stops
         has its reports journalled before its close), act on the owner's stop and cancel requests, close the
-        sessions whose chain has ended, end the chains with a task stuck past its time limit, read again what open
-        and recently closed sessions spent (and journal what a resumed chain of a closed one asked the owner and how
-        it ended), pause the goals a stop condition holds, then start: the run-now requests first, then the sessions
-        that are due. Stop conditions run before any start, so a goal that should pause never gets one more session.
+        sessions whose chain has ended, settle the team runs no worker has, end the chains with a task stuck past its
+        time limit, read again what open and recently closed sessions spent (and journal what a resumed chain of a
+        closed one asked the owner and how it ended), pause the goals a stop condition holds, then
+        start: the run-now requests first, then the sessions that are due. Stop conditions run before any start, so a
+        goal that should pause never gets one more session.
         Last, the view of the goals' tool grants is read again (``tool_grants``, when set), so this tick's pauses and
-        closes reach it. With goals off it does nothing. A second call waits for this one to end (``_tick_lock``)."""
+        closes reach it. After the lock, what the teams' sessions said is copied to their log (``team_log``, when set;
+        it never raises). With goals off it does nothing. A second call waits for this one to end (``_tick_lock``)."""
         if not self._enabled():
             return TickReport()
         async with self._tick_lock:
@@ -375,15 +384,19 @@ class GoalDriver:
             claimed = await self.claim_reports()
             stopped = await self.handle_requests()
             closed = await self.close_finished()
+            await self._settle_lost_runs()
             stopped += await self.catch_stuck()
             await self.refresh_sessions()
             paused = await self.apply_stop_conditions()
             started, held = await self._start_due()
             await self.tell_owner_of_pauses()  # after every pause of this tick has committed
             await self._read_grants()  # F115: after this tick's pauses, closes and starts
-            return TickReport(
+            report = TickReport(
                 claimed=claimed, closed=closed, stopped=stopped, paused=paused, started=started, held=held
             )
+        if self.team_log is not None:  # after the lock: a start does not wait for it
+            await self.team_log.tick()
+        return report
 
     async def _reconcile_modes(self) -> None:
         """The start's reconciliation of the goals' modes with the host's settings (``ModeSweeper.at_start``). With
@@ -686,9 +699,11 @@ class GoalDriver:
         stopped, only the next start held), and the sessions open across all goals. The comparisons are the store's:
         a deadline at ``now`` has passed, a budget spent to the token is spent. Spend can rise after this read (a
         refresh writes it): a chain can overshoot its goal by at most its own token limit. A goal with a team is also
-        held while no team may start (``goal_team.off``): it is never started as a session without one."""
-        if goal.team and (why := goal_team.off(self._settings)) is not None:
-            return "team_off" if why == goal_team.OFF else "team_roles_off"
+        held while no team may start (``goal_team.off``): it is never started as a session without one. One team's
+        session that only waits for the owner (``_only_waits``) is left out of the count of the open ones, so one more
+        than the limit may run once they answer, and never more."""
+        if goal.team and (why := goal_team.held(self._settings)) is not None:
+            return why
         if _deadline_passed(goal, now):
             return "deadline"
         total, today = await spend.goal_spent(s, self._agent_id, goal.id, now=now)
@@ -730,12 +745,42 @@ class GoalDriver:
         jobs = await spend.jobs_launched_today(s, self._agent_id, goal.id, self._settings, now=now)
         if jobs is not None and jobs >= max(int(goal.jobs_per_day), 1):
             return "jobs"
-        open_sessions = await s.scalar(
-            select(func.count()).where(GoalSession.agent_id == self._agent_id, GoalSession.ended_at.is_(None))
+        waits = self._only_waits()
+        counted = select(func.count(), func.count().filter(waits)).where(
+            GoalSession.agent_id == self._agent_id, GoalSession.ended_at.is_(None)
         )
-        if int(open_sessions or 0) >= int(self._settings.goals_max_active_sessions):
+        open_sessions, waiting = (await s.execute(counted)).one()
+        if open_sessions - min(waiting, 1) >= int(self._settings.goals_max_active_sessions):
             return "sessions"
         return None
+
+    def _only_waits(self) -> ColumnElement[bool]:
+        """Whether a session (of ``GoalSession`` in the query) is a team's whose only open intentions await the
+        owner."""
+        member = aliased(Intention)
+        of_root = (
+            member.agent_id == self._agent_id,
+            member.root_id == GoalSession.root_id,
+            member.wake_policy != intentions.WAKE_CONTAINER,
+            member.state.in_(continuation.OPEN_STATES),
+        )
+        awaits = member.state == continuation.STATE_AWAITING_OWNER
+        return and_(GoalSession.team.is_(True), exists().where(*of_root, awaits), ~exists().where(*of_root, ~awaits))
+
+    async def held_now(self, goal_id: UUID) -> str | None:
+        """What would hold a start of this active goal's next session at its due time, as its page says it; None when
+        nothing would, it is not due, or a session is open. Reads only."""
+        async with self._db.session() as s:
+            goal = await s.get(Goal, goal_id)
+            now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
+            if goal is None or goal.state != "active" or goal.next_wake_at is None or goal.next_wake_at > now:
+                return None
+            if await self._has_open_session(s, goal_id):
+                return None
+            if await self._lineage_has_open_work(s, goal_id, now):
+                return HELD_WORDS["open_work"]
+            held = await self._held_by_limits(s, goal, now, trigger="timer")
+        return None if held is None else HELD_WORDS[held]
 
     async def _active_since(self, s: AsyncSession, goal: Goal) -> datetime | None:
         """When ``goal`` last became active: its approval, or its newest resume (the owner's ``state`` row that
@@ -1351,6 +1396,20 @@ class GoalDriver:
             )
             await s.commit()
             return None
+
+    async def _settle_lost_runs(self) -> None:
+        """The runs of a team's tasks no worker has any more, settled before ``catch_stuck`` would end their chain
+        (``team_work.LostRuns``)."""
+        if self.lost_runs is None:
+            return
+        try:
+            await self.lost_runs.later()
+        except Exception:
+            logger.exception("The lost team runs could not be settled; tried again next tick")
+        try:
+            await self.lost_runs.clear_quotes()
+        except Exception:
+            logger.exception("The old quotes of team checks were not cleared; tried again next tick")
 
     async def catch_stuck(self) -> int:
         """End the chains with a lineage subtask stuck: ``running`` past its timeout and the grace

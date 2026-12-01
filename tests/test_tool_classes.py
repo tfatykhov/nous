@@ -82,7 +82,7 @@ def test_network_detector():
 
 def test_spawn_flags():
     assert {n for n, c in TOOL_CLASSES.items() if c.spawns} == {
-        "spawn_task", "spawn_sync", "schedule_task", "heartbeat_check_create", "dag_create"}
+        "spawn_task", "spawn_sync", "schedule_task", "heartbeat_check_create", "dag_create", "task_assign"}
 
 
 # --- outside-content tagging: which tools bring in outside content ---------------

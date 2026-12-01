@@ -35,7 +35,7 @@ pytestmark = pytest.mark.postgres_only
 # The Goals screen's words for these answers (it keeps its own copy of the bot's sentences).
 GOALS_TS = Path(__file__).resolve().parents[1] / "dashboard-app" / "src" / "lib" / "goals.ts"
 
-PROPOSAL_KEYS = {"id", "short_id", "tool", "arguments", "why", "expires_at"}
+PROPOSAL_KEYS = {"id", "short_id", "tool", "label", "arguments", "why", "expires_at"}
 QUESTION_KEYS = {"id", "short_id", "text", "expires_at"}
 QUESTION = "Which folder holds the newest notes?"
 
@@ -105,6 +105,7 @@ async def test_a_goal_lists_its_approval_request_and_its_question_and_the_list_c
                 "id": str(stored.id),
                 "short_id": stored.id.hex[:8],
                 "tool": "send_email",
+                "label": "Send mail",
                 "arguments": continuation.render_arguments(stored.arguments),
                 "why": continuation.render_text(stored.rationale),
                 "expires_at": stored.deadline.isoformat(),

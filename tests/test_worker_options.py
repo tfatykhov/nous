@@ -168,6 +168,7 @@ RUNS_OR_STARTS = {
     "resolve_intention",
     "goal_note",
     "goal_plan",
+    "task_assign",  # a task of a team
 }
 NEITHER = {
     "browser_task",
@@ -187,6 +188,7 @@ NEITHER = {
     "send_email",
     "send_file",
     "submit_final_report",
+    "team_status",
     "web_fetch",
     "web_search",
     "write_file",
@@ -568,7 +570,9 @@ KEYS = ("worker_options_mode", "worker_models", "worker_tool_sets", "worker_pers
 
 
 def test_no_setting_of_the_team_is_read_in_a_constructor_or_in_start_up_wiring():
-    assert {entry.key for entry in ENTRIES if entry.card != ASKING} == set(KEYS)
+    # The three of goals with a team are held to the same rule by tests/test_goal_teams_settings.py.
+    teams = {"coordinator_mode", "brief_check_mode", "brief_check_model"}
+    assert {entry.key for entry in ENTRIES if entry.card != ASKING} == set(KEYS) | teams
     readers = {*KEYS, "usable", "model_list", "model_choices"}
     for path in (ROOT / "nous").rglob("*.py"):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):

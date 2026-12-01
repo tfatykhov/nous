@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { Button } from '../../lib/ui/button';
+  import LimitsTab from './LimitsTab.svelte';
   import { makePollStore } from '../../lib/stores/registry';
   import { usePoll } from '../../lib/poll';
   import {
@@ -10,7 +11,8 @@
     type EntryRow, type LogAnswer,
   } from '../../lib/autonomy_settings';
   import {
-    ADD_MODEL_LABEL, DEFAULT_MODELS_LABEL, DEFAULT_MODELS_TEXT, DEFAULT_SETS_LABEL, HARDENING_OFF_TEXT, KEEP_LABEL, MODE, MODELS,
+    ADD_MODEL_LABEL, CHECK, CHECK_KEPT_TEXT, CHECK_MODEL, CHECK_TRY_TEXT, CHECK_WORDS, COORDINATOR, COORDINATOR_TITLE, ROLES_NEEDED_TEXT,
+    checksText, coordinatorText, DEFAULT_MODELS_LABEL, DEFAULT_MODELS_TEXT, DEFAULT_SETS_LABEL, HARDENING_OFF_TEXT, KEEP_LABEL, MODE, MODELS,
     MODELS_TITLE, NEW_SET_LABEL, NO_ROLES_TEXT, NO_TEXT, PICK_TEXT, READ_AGAIN_LABEL, ROLES, ROLES_MOVED_TEXT, ROLES_TITLE, SAVED_TEXT, SEARCH_AT,
     SERVER_MODEL_TEXT, SETS, SETS_TITLE, SET_NAME_HINT, SET_NAME_LABEL, TEAM_SUBTITLE, TEAM_TITLE, TOOL_SIDES,
     UNDONE_TEXT, UNDO_LABEL,
@@ -63,6 +65,12 @@
   let modelsRow = $derived(entries.find((e) => e.key === MODELS));
   let setsRow = $derived(entries.find((e) => e.key === SETS));
   let rolesRow = $derived(entries.find((e) => e.key === ROLES));
+  let coordinator = $derived(entries.find((e) => e.key === COORDINATOR));
+  let check = $derived(entries.find((e) => e.key === CHECK));
+  let checkModel = $derived(entries.find((e) => e.key === CHECK_MODEL));
+  // The server's model stays in the list when it is not offered any more.
+  let checkModels = $derived([...new Set([...(checkModel?.values ?? []), String(checkModel?.value ?? '')])].filter(Boolean));
+  let checked = $derived(checksText(answer?.checks));
   let models = $derived(answer?.models ?? []);
   let tools = $derived(answer?.tools ?? []);
   let inUse = $derived(modelsInUse(modelsRow, models));
@@ -131,10 +139,12 @@
     busy = null;
     await tick();
     // The radio the owner clicked stays checked in the page even when the change was refused.
-    if (mode) {
-      const radio = document.getElementById(`team-mode-${mode.value}`) as HTMLInputElement | null;
+    for (const [name, row] of [['mode', mode], ['coordinator', coordinator], ['check', check]] as const) {
+      const radio = document.getElementById(`team-${name}-${row?.value}`) as HTMLInputElement | null;
       if (radio) radio.checked = true;
     }
+    const select = document.getElementById('team-check-model') as HTMLSelectElement | null;
+    if (select && checkModel) select.value = String(checkModel.value);
     if (outcome) {
       note(where, outcome);
       await focus(`team-n.${where}`);
@@ -332,6 +342,63 @@
       {@render changed(mode)}
     </section>
   {/if}
+
+  {#if coordinator}
+    <section class="card" aria-labelledby="team-coordinator">
+      <h2 id="team-coordinator">{COORDINATOR_TITLE}</h2>
+      <div class="switch">
+        <span class="label">{coordinator.label}</span>
+        <fieldset class="choice" disabled={busy !== null}>
+          <legend class="sr-only">{coordinator.label}</legend>
+          {#each coordinator.values as word (word)}
+            <label class="opt opt-{word}" class:on={coordinator.value === word}>
+              <input type="radio" id="team-coordinator-{word}" name="team-coordinator" value={word} checked={coordinator.value === word} disabled={busy !== null}
+                aria-describedby="team-coordinator-d" onchange={() => void save(COORDINATOR, COORDINATOR, word, coordinatorText(word), 'Turn on')} />
+              <span>{SWITCH_WORDS[word] ?? word}</span>
+            </label>
+          {/each}
+        </fieldset>
+      </div>
+      <p class="description" id="team-coordinator-d">{coordinator.description}</p>
+      <p class="line">{coordinator.applies}</p>
+      {#if coordinator.value === 'on' && mode?.value !== 'on'}<p class="warn">{ROLES_NEEDED_TEXT}</p>{/if}
+      {@render changed(coordinator)}
+      {#if check}
+        <div class="part">
+          <fieldset class="stack" disabled={busy !== null} aria-describedby="team-check-d">
+            <legend class="label">{check.label}</legend>
+            {#each check.values as word (word)}
+              <label class="pick">
+                <input type="radio" id="team-check-{word}" name="team-check" value={word} checked={check.value === word} disabled={busy !== null}
+                  onchange={() => void save(CHECK, CHECK, word, `${CHECK_WORDS[word] ?? word}.`, CHECK_WORDS[word] ?? word)} />
+                <span>{CHECK_WORDS[word] ?? word}</span>
+              </label>
+            {/each}
+          </fieldset>
+          <p class="description" id="team-check-d">{check.description} {CHECK_TRY_TEXT}</p>
+          <p class="line">{check.applies}</p>
+          {#if checked}<p class="line">{checked}</p>{/if}
+          <p class="line">{CHECK_KEPT_TEXT}</p>
+          {@render changed(check)}
+        </div>
+      {/if}
+      {#if checkModel}
+        <div class="part">
+          <div class="add">
+            <label class="label" for="team-check-model">{checkModel.label}</label>
+            <select id="team-check-model" value={String(checkModel.value)} disabled={busy !== null} aria-describedby="team-check-model-d"
+              onchange={(e) => void save(CHECK_MODEL, CHECK_MODEL, e.currentTarget.value, SAVED_TEXT)}>
+              {#each checkModels as id (id)}<option value={id}>{id}</option>{/each}
+            </select>
+          </div>
+          <p class="description" id="team-check-model-d">{checkModel.description}</p>
+          {@render changed(checkModel)}
+        </div>
+      {/if}
+    </section>
+  {/if}
+
+  {#if coordinator}<LimitsTab team read={$store.lastUpdated} />{/if}
 
   {#if modelsRow}
     <section class="card" aria-labelledby="team-models">
@@ -567,6 +634,12 @@
   .opt:has(input:focus-visible) { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
   .opt-on.on { background: var(--ok-bg); color: var(--ok-text); font-weight: 600; }
   .opt-off.on { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: var(--card-shadow); }
+  /* A second setting of one card, and its answers one under the other: they are whole sentences. */
+  .part { margin-top: 1rem; padding-top: 0.875rem; border-top: 1px solid var(--border); }
+  .stack { border: 0; margin: 0 0 0.375rem; padding: 0; min-width: 0; }
+  .stack legend { padding: 0; margin-bottom: 0.25rem; }
+  .stack:disabled .pick { cursor: default; }
+  .part .add { margin: 0 0 0.25rem; }
   .rows { list-style: none; margin: 0.5rem 0 0; padding: 0; }
   /* A model, a set or a skill: what it is at the left, what can be done at the right, what is open under both. */
   .row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 0.25rem 1rem; padding: 0.625rem 0;

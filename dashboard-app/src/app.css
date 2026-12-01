@@ -335,6 +335,7 @@
   .status-pill--warn { background: var(--warn-bg); color: var(--warn-text); }
   .status-pill--bad { background: var(--err-bg); color: var(--err-text); }
   .status-pill--info { background: var(--info-bg); color: var(--pending); }
+  .status-pill--wait { background: var(--wait-bg); color: var(--waiting); }
 
   @media (prefers-reduced-motion: reduce) {
     * {

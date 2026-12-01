@@ -6,13 +6,13 @@
   import { usePoll } from '../lib/poll';
   import StaleBadge from '../lib/ui/StaleBadge.svelte';
   import FilterBar from '../lib/ui/FilterBar.svelte';
-  import { currentRoute, currentSub, routeHref } from '../lib/router';
+  import { currentQuery, currentRoute, currentSub, routeHref } from '../lib/router';
   import GoalPane from './goals/GoalPane.svelte';
   import NewGoal from './goals/NewGoal.svelte';
   import {
     DRIVER_OFF_TEXT, GOALS_OFF_TEXT, HALT_TEXT, HELD_TEXT, PILL, READ_FORBIDDEN_TEXT,
     deadlineText, formatNumber, getGoal, goalOptions, haltState, listGoals, nextSessionText, refusalText, spentPercent, stateWord,
-    timed, waitingPill,
+    TEAM_PILL, timed, waitingPill,
     type GoalDetail, type GoalFilter, type GoalList, type GoalOptions, type GoalRow, type HaltState,
   } from '../lib/goals';
   import type { ApiAnswerError } from '../lib/api';
@@ -272,9 +272,9 @@
     void store.refresh();
   }
 
-  async function created(ref: string) {
+  async function created(ref: string, team = false) {
     await store.refresh();
-    location.hash = goalHref(ref);
+    location.hash = team ? routeHref('teams', [ref]) : goalHref(ref);
   }
 </script>
 
@@ -331,6 +331,7 @@
                   <span class="status-pill {PILL[word.tone]}">{word.text}</span>
                   {#if halted && g.state === 'active'}<span class="status-pill status-pill--warn">{HELD_TEXT}</span>{/if}
                   {#if g.awaiting_count}<span class="status-pill status-pill--warn">{waitingPill(g.awaiting_count)}</span>{/if}
+                  {#if g.team}<span class="status-pill">{TEAM_PILL}</span>{/if}
                 </span>
                 {#if next || due}<span class="item-line">{[next, due].filter(Boolean).join('. ')}</span>{/if}
                 <span class="item-spend">
@@ -352,7 +353,7 @@
         <a class="back" href={LIST_HREF}>All goals</a>
         {#if goneNote}<p class="read-error" role="status">{goneNote}</p>{/if}
         {#if pane.kind === 'new'}
-          <NewGoal {options} onCreated={(ref) => void created(ref)} />
+          <NewGoal {options} team={$currentQuery.get('team') === '1'} onCreated={(ref, team) => void created(ref, team)} />
         {:else if paneDetail}
           {#if readError}<p class="read-error" role="alert">{readError}</p>{/if}
           {#key paneDetail.id}

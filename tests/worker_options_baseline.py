@@ -35,6 +35,8 @@ ROWS = {
     "workflow_step": {"dag_id": str(IDS[0]), "node_name": "n"},
     "lineage": {"intention": {"id": str(IDS[1]), "root_id": str(IDS[2]), "authority": "internal_only"}},
 }
+# The per-turn tools of a team's coordinator are newer than the record: never registered, so no turn of it had them.
+NAMES = [name for name in TOOL_CLASSES if name not in ("task_assign", "team_status")]
 
 
 def settings(**over) -> Settings:
@@ -83,7 +85,7 @@ async def prompt(subtask, cfg) -> str:
 def runner(**over) -> AgentRunner:
     built = AgentRunner(StubCognitive(), None, MagicMock(), settings(**over))
     dispatcher = ToolDispatcher()
-    for name in TOOL_CLASSES:
+    for name in NAMES:
         dispatcher.register(name, MagicMock(), {"type": "object", "properties": {}, "description": name})
     built.set_dispatcher(dispatcher)
     return built
@@ -98,7 +100,7 @@ def authorized(built: AgentRunner, ctx: ExecutionContext) -> dict[str, str | Non
     """Per tool: the code of the refusal, or None."""
     names = frozenset(offered(built, ctx))
     answers: dict[str, str | None] = {}
-    for tool in TOOL_CLASSES:
+    for tool in NAMES:
         refusal = built._authorize_tool_call(ctx, tool, names, "s", {})
         answers[tool] = None if refusal is None else refusal.code
     return answers

@@ -93,7 +93,7 @@ describe('App shell regions', () => {
     );
     // The close button first, the last of the 22 links last.
     expect(focusable[0].classList.contains('drawer-close')).toBe(true);
-    expect(focusable).toHaveLength(23);
+    expect(focusable).toHaveLength(24);
     expect(focusable.at(-1)?.tagName).toBe('A');
     focusable.at(-1)!.focus();
     await fireEvent.keyDown(drawer, { key: 'Tab' });

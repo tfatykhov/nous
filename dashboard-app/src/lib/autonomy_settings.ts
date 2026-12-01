@@ -174,6 +174,15 @@ export function typedValue(text: string): number | string {
 export const TITLE = 'Limits and tools';
 export const PREFERENCES_TEXT =
   "You can set each limit within the range shown, and each change is recorded. Where the server sets a ceiling, the ceiling wins, and a tool the server locks stays off.";
+/** The limits that are shown on the Team tab, in the order shown there, and not on the Limits tab. */
+export const TEAM_LIMIT_KEYS: readonly string[] = [
+  'team_size_default', 'team_tasks_default', 'team_rounds_default', 'team_session_budget_default', 'team_task_cap_default',
+  'brief_checks_per_day',
+];
+export const TEAM_LIMITS_TITLE = 'Starting values for new goals with a team';
+export const TEAM_LIMITS_HINT = 'A goal keeps the values it was made with. The checks a day are for all teams together.';
+export const TEAM_LIMITS_ELSEWHERE = 'The numbers of teams are on the Team tab.';
+
 export const LIMITS_SUBTITLE = 'How much background work may do, and for how long. A change applies without a restart.';
 export const TOOLS_SUBTITLE =
   'Which tools background work may use. Not allowed takes a tool away from background work: it is not offered there and a call to it is refused.';

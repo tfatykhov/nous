@@ -31,7 +31,28 @@ export interface GoalRow {
   /** How many approval requests and questions its sessions wait on you for; null when the server could not read it. */
   awaiting_count: number | null;
   mode: string;
+  /** Only of a goal with a team: why no session of it starts now, in words; null when nothing holds it. */
+  team?: boolean;
+  team_held?: string | null;
   updated_at: string | null;
+}
+
+/** The numbers of a team: its members, and what one session and one task of it may use. */
+export interface TeamLimits {
+  members: number;
+  tasks: number;
+  rounds: number;
+  session_tokens: number;
+  task_tokens: number;
+}
+
+/** GET /goals/options `team`, sent while the owner's switch for teams is on. `off`: why none may start now; `limits`:
+ * what a new one starts with; `checks_per_day` and `check`: the owner's settings of the check. */
+export interface TeamOptions {
+  off: string | null;
+  limits: TeamLimits;
+  checks_per_day: number;
+  check: string;
 }
 
 export interface GoalSessionRow {
@@ -71,6 +92,8 @@ export interface GoalDetail extends GoalRow {
   stall_limit: number;
   /** Goal pacing, sent only with its flag on: "HH:MM" for a goal that works once a day, else null. */
   daily_at?: string | null;
+  /** A goal with a team: the numbers it was made with. */
+  team_limits?: TeamLimits;
   mode_until: string | null;
   /** A goal that may run any command: the hours the owner chose (null for a contained goal). */
   mode_hours: number | null;
@@ -98,6 +121,8 @@ export interface AwaitingProposal {
   id: string;
   short_id: string;
   tool: string;
+  /** The tool's label, its name when it has none. */
+  label: string;
   arguments: string;
   why: string;
   expires_at: string | null;
@@ -183,6 +208,8 @@ export interface GoalOptions {
   pacing?: PacingOptions;
   /** With the goal activity panel on: a goal's page reads what it is doing now and its sections fold. */
   activity?: boolean;
+  /** While the owner's switch for teams is on: the create form's "With a team". */
+  team?: TeamOptions;
 }
 
 /** GET /goals/options `pacing`. */
@@ -218,6 +245,8 @@ export interface CreateBody {
   commands?: { hours: number; confirm: string };
   /** Goal pacing: the goal works once a day from this time ("HH:MM"). */
   daily_at?: string;
+  /** F124: the goal is worked on with a team. */
+  team?: true;
 }
 
 export interface NewGoalTool { tool: string; confirm: true; identity?: string }
@@ -283,6 +312,56 @@ export function commandsProblem(words: CommandsOptions, hours: number, typed: st
   if (typed.trim() !== commandsSentence(words, hours)) return words.refusals.confirm;
   return null;
 }
+
+// ── A goal with a team (F124) ──────────────────────────────────────────────────
+
+export const TEAM_PILL = 'Team';
+export const TEAM_LABEL = 'With a team';
+export const TEAM_HINT =
+  'A coordinator plans the work and gives each member a task of its own. You can watch it on the Teams screen.';
+export const TEAM_NUMBERS_TITLE = 'What the team starts with';
+export const TEAM_NUMBERS_NOTE = 'Set for new goals on Limits and tools, Team.';
+export const TEAM_CHECKS_LABEL = 'Checks of briefs a day, for all teams';
+export const TEAM_REFUSES_NOTE = 'Members that can go online are not started until you choose how their briefs are checked.';
+export const TEAM_START_TITLE = 'Starting point';
+export const TEAM_START_LABEL = 'Start';
+export const TEAM_NO_COMMANDS = 'A goal with a team cannot be allowed to run any command.';
+
+/** A team's numbers in words, in the order the screens show them. */
+export const teamNumbers = (l: TeamLimits): { label: string; value: string }[] => [
+  { label: 'Members', value: String(l.members) },
+  { label: 'Tasks in one session', value: String(l.tasks) },
+  { label: 'Planning rounds in one session', value: String(l.rounds) },
+  { label: 'Tokens in one session', value: formatNumber(l.session_tokens) },
+  { label: 'Tokens of one task', value: formatNumber(l.task_tokens) },
+];
+
+/** The starting points of a goal with a team: the sentence each puts in "What done looks like", where that is empty or
+ * still holds another one's. `coding` waits. */
+export const STARTING_POINTS = [
+  { key: 'research', label: 'Research', hint: 'Read sources, compare them, say what each claim rests on.', done: 'Every claim has its source beside it, and what could not be found is said plainly.' },
+  { key: 'writing', label: 'Writing', hint: 'Turn notes and files into one finished text.', done: 'One finished text, with every open point marked in it.' },
+  { key: 'coding', label: 'Coding', hint: 'After the separate box is on.', done: null },
+] as const;
+
+/** "What done looks like" after a starting point was chosen: its sentence, unless the owner wrote one. */
+export function doneAfter(current: string, done: string): string {
+  const own = current.trim();
+  return own === '' || STARTING_POINTS.some((p) => p.done === own) ? done : current;
+}
+
+/** What the owner reads before a goal with a team is started: made and approved in one press. */
+export function teamStartText(limits: Pick<Limits, 'deadline_days' | 'total_budget' | 'day_budget'>): string {
+  return `Start makes the goal and approves it. It can work in the background for up to ${limits.deadline_days} days and spend up to ${formatTokens(limits.total_budget)} (${formatNumber(limits.day_budget)} a day). You can pause or stop it at any time.`;
+}
+
+/** Beside the button of a form that a team was asked for and none can be started: what it makes instead. */
+export const noTeamText = (off: string | null) =>
+  off === null || off === 'Teams are off.' ? 'Teams are off, so this makes a goal without a team.' : `${off} So this makes a goal without a team.`;
+/** A goal that was made, and whose approval got no answer: it may be active. */
+export const teamUnknownText = (ref: string) => `${ref} was made. Whether it was started is not known.`;
+/** A goal that was made and could not be approved: the draft stands. */
+export const teamDraftText = (ref: string, why: string) => `${ref} was made as a draft and not started. ${why}`;
 
 // ── The tools a goal may use without asking (F115) ─────────────────────────────
 // GET /goals/{ref}/tools, PUT and DELETE /goals/{ref}/tools/{tool}. Every sentence of this section comes from the
@@ -727,10 +806,16 @@ export function intervalText(seconds: number): string {
   return spanText(seconds * 1000);
 }
 
+/** "No session starts: teams are off" from the server's words, as a sentence or a part of one. */
+export function heldText(held: string): string {
+  const words = held.trim().replace(/\.$/, '');
+  return `No session starts: ${words.charAt(0).toLowerCase()}${words.slice(1)}`;
+}
+
 /** When the next session is, in words; '' when the state word already says it, and for an approved goal while no
  * session is started on the server. */
 export function nextSessionText(
-  goal: Pick<GoalRow, 'state' | 'pause_reason' | 'open_session' | 'next_wake_at' | 'pending_request'>,
+  goal: Pick<GoalRow, 'state' | 'pause_reason' | 'open_session' | 'next_wake_at' | 'pending_request' | 'team_held'>,
   now: number = Date.now(),
   driverRunning = true,
 ): string {
@@ -738,6 +823,7 @@ export function nextSessionText(
   if (goal.open_session !== null) return `Session ${goal.open_session} running`;
   if (goal.state === 'draft') return 'Not approved yet';
   if (goal.state !== 'active') return '';
+  if (goal.team_held) return heldText(goal.team_held);
   if (goal.pending_request === 'run_now') return 'A session was asked for';
   if (!goal.next_wake_at) return 'No session planned';
   const wait = new Date(goal.next_wake_at).getTime() - now;
@@ -1243,7 +1329,9 @@ export const ANSWER_LIMIT_TEXT = 'At most 8,000 characters.';
 /** A 400 for an answer the owner typed: the server could not take the text (a pasted NUL or broken character). */
 export const ANSWER_UNREADABLE_TEXT = 'The answer could not be read as text. Remove any unusual characters and send it again.';
 export const NOT_RUNNING_TEXT = 'Nous is not running its follow-up work.';
-export const proposalLead = (tool: string) => `Nous asks to run ${tool}`;
+/** The tool by its label, "Nous asks to send mail"; one with no label (another server's) by its name. */
+export const proposalLead = (p: Pick<AwaitingProposal, 'tool' | 'label'>) =>
+  p.label === p.tool ? `Nous asks to run ${p.tool}` : `Nous asks to ${p.label.charAt(0).toLowerCase()}${p.label.slice(1)}`;
 export const proposalExpiryText = (at: string) => `Expires ${fmtUtc(at)}. If you do nothing, it is rejected.`;
 export const questionExpiryText = (at: string) => `You can answer until ${fmtUtc(at)}.`;
 

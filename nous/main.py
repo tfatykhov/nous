@@ -22,7 +22,7 @@ import uvicorn
 from starlette.applications import Starlette
 from starlette.routing import Mount
 
-from nous import worker_options
+from nous import team_task, worker_options
 from nous.api.builtin_tools import register_builtin_tools
 from nous.api.runner import AgentRunner
 from nous.api.tools import ToolDispatcher, register_commit_tool, register_nous_tools
@@ -626,13 +626,17 @@ def _build_goals(
     continuation_runner: Any | None,
     runner: Any = None,
     dispatcher: Any = None,
+    api_client: Any = None,
+    bus: Any = None,
 ) -> Any | None:
     """F114: with ``NOUS_GOALS_ENABLED`` on (its validator turns it off unless continuation, intentions, the result
     inbox and subtasks are on) and a continuation runner, build the one goal driver and bind the three goal hooks: a
     goal session's REPORT goes to the goal's journal (``continuation.set_goal_report_channel``), a session with a team
     has its goal's planning rounds and tokens (``continuation.set_chain_limits``), its decision turn
-    sees its goal and gets the goal tools (``set_goal_turns``), and the runner keeps goal chains out of the owner's
-    reserved slots (``set_goals``). Its loop is started by the caller, after the runner's. None otherwise: nothing of
+    sees its goal and gets the goal tools (``set_goal_turns``), a team task's run finds its record
+    (``team_task.set_task_loader``), a team's log is copied after each committed arrival (``TeamLog.on_arrival`` on
+    ``bus``), and the runner keeps goal chains out of the owner's reserved slots
+    (``set_goals``). Its loop is started by the caller, after the runner's. None otherwise: nothing of
     the chain is imported or bound.
 
     F115 per-goal tools: with ``NOUS_GOAL_TOOL_GRANTS_ENABLED`` on as well (its validator needs the autonomy settings
@@ -655,6 +659,8 @@ def _build_goals(
     from nous.goals.modes import ModeSweeper
     from nous.goals.store import GoalStore
     from nous.goals.team import chain_limits
+    from nous.goals.team_log import TeamLog
+    from nous.goals.team_work import LostRuns, task_loader
 
     tool_grants = None
     if settings.goal_tool_grants_enabled and runner is not None:
@@ -669,8 +675,9 @@ def _build_goals(
     store = GoalStore(database, settings.agent_id, settings)
     continuation.set_goal_report_channel(report_channel)
     continuation.set_chain_limits(chain_limits)
+    team_task.set_task_loader(task_loader(database, settings.agent_id))
     continuation_runner.set_goal_turns(
-        GoalChain(database, settings, store, tool_grants=tool_grants, heart=heart).turn_context
+        GoalChain(database, settings, store, tool_grants=tool_grants, heart=heart, api_client=api_client).turn_context
     )
     goal_driver = GoalDriver(
         database,
@@ -680,8 +687,12 @@ def _build_goals(
         continuation_runner,
         tool_grants=tool_grants,
         modes=ModeSweeper(database, settings, store),
+        lost_runs=LostRuns(database, settings.agent_id, settings, heart),
+        team_log=TeamLog(database, settings.agent_id, settings),
     )
     continuation_runner.set_goals(goal_driver)
+    if bus is not None:
+        bus.on("intention.arrival_decided", goal_driver.team_log.on_arrival)
     from nous.goals.pacing import zone
 
     pacing_zone = zone(settings)  # goal pacing: None while NOUS_GOALS_PACING_ENABLED is off
@@ -1828,6 +1839,8 @@ async def create_components(settings: Settings) -> dict:
         continuation_runner=continuation_runner,
         runner=runner,
         dispatcher=dispatcher,
+        api_client=api_client,
+        bus=bus,
     )
     # F115 per-goal tools: the view is read before any loop or worker runs; a read that fails leaves it empty (no
     # tool is lifted) until the driver's start or its first tick reads it again.
@@ -1888,6 +1901,11 @@ async def create_components(settings: Settings) -> dict:
                 bus=bus,
                 http_client=handler_http,
             )
+            if goal_driver is not None:
+                # A team's runs: the ones a restart cut off are settled before any worker runs, and later those
+                # past their time limit that no worker has.
+                subtask_pool.before_start = goal_driver.lost_runs.at_start
+                goal_driver.lost_runs.alive = subtask_pool.in_flight
             await subtask_pool.start()
         except ImportError:
             logger.debug("SubtaskWorkerPool not available yet")
@@ -2678,6 +2696,7 @@ async def shutdown_components(components: dict) -> None:
     # F114: the goals' report hook is module-level (per process): no writer of a report runs any more.
     continuation.set_goal_report_channel(None)
     continuation.set_chain_limits(None)
+    team_task.set_task_loader(None)
 
     database = components.get("database")
     if database:

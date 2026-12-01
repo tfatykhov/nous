@@ -33,6 +33,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CREATORS = {
     "nous/api/tools.py": None,  # spawn_task
     "nous/goals/roots.py": None,  # a goal session's first task
+    "nous/goals/team_tools.py": None,  # the run of a team's task
     "nous/handlers/task_scheduler.py": '"schedule_id"',
     "nous/dag/orchestrator.py": '"dag_id"',
     "nous/a2ui/actions.py": '"a2ui_action_id"',

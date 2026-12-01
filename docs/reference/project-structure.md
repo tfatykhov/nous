@@ -209,7 +209,11 @@ nous/
 │   │   ├── awaiting.py         # What a goal's sessions wait on the owner for (GET /goals awaiting_count, GET /goals/{ref} awaiting, the Goals badge of GET /dashboard/attention): the roots of its sessions with an intention awaiting_owner, open or closed, read through continuation.awaiting_ids and awaiting_items (the list the Intentions card shows); a done, failed or cancelled goal is not read
 │   │   ├── pacing.py           # Goal pacing (NOUS_GOALS_PACING_ENABLED, dark): a goal that works once a day from a time of day in NOUS_GOALS_TIMEZONE; pure functions of instants (zone, day_start, slot, hold, wake_after_hold, wake_after_close, parse_at, format_at, pace_line) the driver reads at each start and close
 │   │   ├── modes.py            # ModeSweeper: the ends no owner's change makes (its time passed, a finished goal, no end past its draft), each under the goal row's lock; at the driver's start, every goal to contained with the flag off, an end past the host's ceiling moved to it with the flag on
-│   │   ├── team.py             # F124 a goal with a team: whether one may start (off), its chain's budgets (chain_limits), and whether a member of the goal's has been online (was_online)
+│   │   ├── team.py             # F124 a goal with a team: whether one may start (off), its chain's budgets (chain_limits), and the runs of its tasks that go online (online_runs)
+│   │   ├── team_work.py        # F124 the tasks of a team's session: states and reserved tokens read from each run's row (TaskView), the record a run is checked against (task_loader, bound to team_task.set_task_loader), the runs a restart cut off (LostRuns), the clearing of check quotes
+│   │   ├── team_tools.py       # F124 the coordinator's two per-turn tools, task_assign and team_status: the refusals, the check of a brief (nous/judge/brief_judge.py), the assignment key, the one transaction
+│   │   ├── team_log.py         # F124 the log of a team's sessions, copied after the fact from the rows that hold what was said (lines_of, copy_session, TeamLog in the driver's tick and on intention.arrival_decided), and the clearing 90 days after the goal ended
+│   │   ├── team_view.py        # F124 GET /goals/{ref}/team and GET /teams: one session's tasks, coordinator, numbers and log; each goal's latest session
 │   │   ├── chain.py            # GoalChain.turn_context (the runner's set_goal_turns: a goal root's turn gets the goal block and the goal tools) and report_channel (continuation.set_goal_report_channel: a goal root's REPORT goes to goal:<id>)
 │   │   ├── owner_message.py    # tell_owner: the goal's own message to the owner (a done claim, a driver pause), keyed, in fixed sentences with the goal's quoted title
 │   │   └── seed.py             # `python -m nous.goals.seed create|list|show|approve|pause|resume|run-now|stop|cancel|confirm|note|raise-budget|extend`: the owner's host command; changes refused with the flag off
@@ -251,6 +255,7 @@ nous/
 │       ├── execution_context.py # Harness 1a: who is calling (interactive, dag_node, …)
 │       ├── tool_classes.py     # Harness 2a: every tool's class, declared once
 │       ├── tool_data.py        # F124: a registered tool's result as a coordinator is shown it, each line behind a prefix (as_tool_data)
+│       ├── tool_record.py      # F124: what of a tool call its record keeps (recorded), for task_assign no text of the brief
 │       ├── tool_policy.py      # Harness 2a: per-context policy at the choke point; F099: the internal_only allowed set, denylist and per-call rules
 │       ├── tool_loading.py     # F120 tool loading (pure): the owner's setting and its parser, the kinds of call, the pinned tools, the core/left-out split, the per-call record, and On's ToolWindow (the turn's array with the loader, its answers, the fallback); scripts/ops/tool_loading_smoke.py checks a model id before it joins DEFERRING_MODELS
 │       ├── idempotency.py      # Harness 2b: logical-send keys for external sends

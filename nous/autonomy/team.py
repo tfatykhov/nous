@@ -1,5 +1,5 @@
 """F123: what the Team tab lists besides its settings: the models and tools the owner can pick, and the skills that can
-be a role, each with its approved version and the text of a version."""
+be a role, each with its approved version and the text of a version; and what the check of team briefs did today."""
 
 from __future__ import annotations
 
@@ -7,12 +7,12 @@ from collections.abc import Mapping
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 
 from nous import worker_options
 from nous.api.tool_classes import TOOL_CLASSES
 from nous.autonomy.tool_labels import tool_label
-from nous.storage.models import Procedure, ProcedureVersion
+from nous.storage.models import Procedure, ProcedureVersion, TeamCheck, TeamTask
 
 
 def model_rows(settings: Any) -> list[dict[str, Any]]:
@@ -105,3 +105,30 @@ async def roles_stored_problem(
         if row["problem"] is not None:
             return f"{row['name']} {row['problem']}."
     return None
+
+
+async def check_counts(session: Any, agent_id: str) -> dict[str, int]:
+    """The checks of team briefs since the start of the UTC day, by their outcome, the requests they made, and the tasks
+    of today that were not started because of one. A check the day's limit stopped was never made and is in none."""
+    day = func.date_trunc("day", func.timezone("UTC", func.clock_timestamp()))
+    rows = await session.execute(
+        select(TeamCheck.result, func.count(), func.coalesce(func.sum(TeamCheck.calls), 0))
+        .where(TeamCheck.agent_id == agent_id, func.timezone("UTC", TeamCheck.at) >= day)
+        .where(TeamCheck.reason.is_distinct_from("day_limit"))
+        .group_by(TeamCheck.result)
+    )
+    counts = {result: (int(n), int(calls)) for result, n, calls in rows}
+    not_started = await session.scalar(
+        select(func.count()).where(
+            TeamTask.agent_id == agent_id,
+            TeamTask.not_started.is_not(None),
+            func.timezone("UTC", TeamTask.round_at) >= day,
+        )
+    )
+    return {
+        "clean": counts.get("clean", (0, 0))[0],
+        "found": counts.get("found", (0, 0))[0],
+        "unavailable": counts.get("unavailable", (0, 0))[0],
+        "requests": sum(calls for _n, calls in counts.values()),
+        "not_started": int(not_started or 0),
+    }

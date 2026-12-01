@@ -1,0 +1,38 @@
+"""What of a tool call its record keeps (F108, ``tool_call_log``), for the tool whose texts are not repeated there.
+
+``task_assign`` gives a member a task: the brief is in the task's own row, and the answer to a task that was not started
+quotes it. The record keeps who, what number and how long, each cut to what such a value can be, and the answer's
+first line.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
+
+_KEPT = {"member": 30, "task": 0, "continues": 0, "tools": 60, "persona": 80, "model": 80}
+_TOOLS_KEPT = 20
+_LENGTHS = ("title", "brief", "done_when", "justify")
+
+
+def _cut(value: Any, limit: int) -> Any:
+    """A number as it is, a text and the texts of a list to ``limit`` characters, and the class of anything else."""
+    if type(value) is int and abs(value) < 10**6:
+        return value
+    if isinstance(value, str) and limit:
+        return value[:limit]
+    if isinstance(value, list) and limit:
+        return [_cut(item, limit) for item in value[:_TOOLS_KEPT] if isinstance(item, str)]
+    return type(value).__name__
+
+
+def recorded(name: str, tool_input: Any, result_text: str | None) -> tuple[Any, str | None]:
+    """``(input, result)`` of a call as its record keeps them: unchanged for any other tool."""
+    if name != "task_assign":
+        return tool_input, result_text
+    given = tool_input if isinstance(tool_input, Mapping) else {}
+    kept: dict[str, Any] = {key: _cut(given[key], limit) for key, limit in _KEPT.items() if key in given}
+    kept |= {f"{key}_chars": len(given[key]) for key in _LENGTHS if isinstance(given.get(key), str)}
+    if isinstance(given.get("inputs"), list):
+        kept["inputs"] = len(given["inputs"])
+    return kept, None if result_text is None else result_text.split("\n", 1)[0]

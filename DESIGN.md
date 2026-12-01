@@ -411,7 +411,7 @@ Calm pills; one filled colour.
 - **Focus:** a 2px ring, offset 2px: Link Blue on the dashboard's paper, Atlantic in the companion, white on the rail. Disabled is 50% opacity.
 
 ### Status pills and badges
-- **Style:** 20px high, 8px side padding, 12px medium text, full pill, a tint and its text, no outline. Variants: ok, warn, error, info, neutral.
+- **Style:** 20px high, 8px side padding, 12px medium text, full pill, a tint and its text, no outline. Variants: ok, warn, error, info, neutral, and wait (the waiting tint) for what waits for the owner's answer on the Teams screen.
 - **Rule:** the pill always holds the word for the state. The Badge component and the `status-pill` class draw the same pill.
 
 ### Cards and tiles

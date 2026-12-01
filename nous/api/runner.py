@@ -61,6 +61,7 @@ from nous.api.smart_compress import add_cache_key, smart_compress
 from nous.api.status_line import STATUS_LINE_KINDS, render_status_line, with_tail_note
 from nous.api.tool_classes import refuse_denylist
 from nous.api.tool_data import as_tool_data
+from nous.api.tool_record import recorded
 from nous.autonomy import tool_guard
 from nous.brain.brain import Brain
 from nous.brain.continuation import INTENT_SESSION_PREFIX
@@ -760,6 +761,7 @@ class AgentRunner:
         keeps it: the result preview of a call that worked, the error text of one that did not. Never raises:
         recording must not change a turn. The caller checks ``self._tool_call_recorder`` first."""
         try:
+            tool_input, result_text = recorded(name, tool_input, result_text)
             self._tool_call_recorder.record(
                 ToolCallRecord(
                     call_index=call_index,

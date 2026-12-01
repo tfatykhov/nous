@@ -77,6 +77,10 @@
       label: 'Goals',
     },
     {
+      id: 'teams',
+      label: 'Teams',
+    },
+    {
       id: 'limits',
       label: 'Limits and tools',
     },
@@ -115,7 +119,7 @@
     group('Memory', ['graph', 'browser', 'health', 'retrieval', 'consolidation']),
     group('Execution', ['work', 'model-calls', 'dag', 'subtasks', 'heartbeat']),
     group('Decisions', ['decisions', 'rubric']),
-    group('Autonomy', ['autonomy', 'goals', 'intentions', 'harness', 'limits']),
+    group('Autonomy', ['autonomy', 'goals', 'teams', 'intentions', 'harness', 'limits']),
     group('System', ['observability', 'identity', 'integrations', 'about']),
   ];
   // The sidebar and the mobile drawer each render a Nav: heading ids must differ between them.

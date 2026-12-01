@@ -21,6 +21,7 @@ from uuid import UUID
 from sqlalchemy import exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from nous.autonomy.tool_labels import tool_label
 from nous.brain import continuation
 from nous.goals.store import LIVE_STATES
 from nous.storage.models import Goal, GoalSession, Intention
@@ -76,12 +77,16 @@ async def waiting_items(
     session: AsyncSession, agent_id: str, goal: Goal, *, settings: Any, now: datetime
 ) -> dict[str, list[dict[str, Any]]]:
     """What ``goal``'s sessions wait on the owner for, in full (``continuation.awaiting_items``): ``proposals`` and
-    ``questions``, each oldest first. Both empty, with no read, for a goal that is not draft, active or paused."""
+    ``questions``, each oldest first, a proposal with its tool's ``label`` (``tool_label``). Both empty, with no read,
+    for a goal that is not draft, active or paused."""
     if goal.state not in LIVE_STATES:
         return {"proposals": [], "questions": []}
     found = await waiting_ids(session, agent_id, [goal.id], settings=settings, now=now)
     proposal_ids, question_ids = found.get(goal.id, ([], []))
-    return await continuation.awaiting_items(session, agent_id, proposal_ids, question_ids, settings=settings)
+    items = await continuation.awaiting_items(session, agent_id, proposal_ids, question_ids, settings=settings)
+    for proposal in items["proposals"]:
+        proposal["label"] = tool_label(proposal["tool"])
+    return items
 
 
 async def waiting_total(session: AsyncSession, agent_id: str, *, settings: Any) -> int:

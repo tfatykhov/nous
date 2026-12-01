@@ -327,7 +327,7 @@ async def test_a_goals_coordinator_may_read_outside_text_from_the_first_such_run
 
     async def online(g=goal) -> bool:
         async with w.db.session() as s:
-            return await team.was_online(s, w.agent, g.id)
+            return bool(await team.online_runs(s, w.agent, g.id))
 
     async with w.db.session() as s:
         s.add(team_task(w, goal, row, None, 2, not_started="found"))

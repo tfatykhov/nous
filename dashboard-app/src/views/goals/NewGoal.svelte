@@ -6,8 +6,12 @@
     CHANNEL_HINT, DRAFT_NOTE, LIMIT_LABEL, PRESET_LABEL, PRESET_NAMES, createBody, createGoal, createProblems, formatNumber, limitFields,
     commandsMostHours, commandsProblem, commandsSentence, createRefusalText, newGoalTools, presetLine, typedNumber,
     HOW_OFTEN_TEXT, ONCE_A_DAY_SESSIONS_NOTE, dailyHint, formRange, zoneWords, type CreateBody, type CreateForm, type GoalOptions,
+    STARTING_POINTS, TEAM_CHECKS_LABEL, TEAM_HINT, TEAM_LABEL, TEAM_NO_COMMANDS, TEAM_NUMBERS_NOTE, TEAM_NUMBERS_TITLE,
+    TEAM_REFUSES_NOTE, TEAM_START_LABEL, TEAM_START_TITLE, doneAfter, goalAction, noTeamText, refusalText, teamDraftText, teamUnknownText, teamNumbers, teamStartText,
     type NumberLimit,
   } from '../../lib/goals';
+  import { routeHref } from '../../lib/router';
+  import type { ApiAnswerError } from '../../lib/api';
 
   // The form that makes a draft (POST /goals). A preset's numbers come from GET /goals/options, never from here;
   // "Customise" starts from the chosen preset. The rules of a custom limit are checked before anything is sent, and
@@ -17,7 +21,14 @@
   // the server's description, and the server's sentence typed (spaces around it aside); Create stays off until then.
   // With goal pacing on, "How often should it work?" follows the sizes: as often as the size allows, or once a day from
   // a time of the server's zone; the time is sent only for once a day.
-  let { options, onCreated }: { options: GoalOptions; onCreated: (ref: string) => void } = $props();
+  // With teams on, the goal can be worked on with a team: its numbers as the server starts them, a starting point in
+  // words, and Start, which makes the goal and approves it in one press (`team`: the form opens with it ticked). When
+  // the approval is refused the draft stands, the sentence says so, and Start is not pressed a second time.
+  let {
+    options,
+    team = false,
+    onCreated,
+  }: { options: GoalOptions; team?: boolean; onCreated: (ref: string, team?: boolean) => void } = $props();
 
   const presets = $derived(PRESET_NAMES.filter((name) => options.presets?.[name]));
   const startLimits = () => options.presets?.small;
@@ -79,15 +90,35 @@
   const hours = $derived(typedNumber(commandsHours));
   const most = $derived(cmd ? commandsMostHours(cmd, Number.isNaN(deadlineDays) ? 0 : deadlineDays) : 0);
   const sentence = $derived(cmd && Number.isInteger(hours) && hours >= 1 ? commandsSentence(cmd, hours) : null);
+  const teams = $derived(options.team ?? null);
+  const askedTeam = () => team;
+  let teamTicked = $state(askedTeam());
+  const withTeam = $derived(teams !== null && teams.off === null && teamTicked);
+  let point = $state<string | null>(null);
+  /** The draft a Start made and could not approve. */
+  let madeDraft = $state<string | null>(null);
+  /** The limits the goal would have, for the sentence before Start. */
+  const limitsNow = $derived(
+    form.custom
+      ? { deadline_days: typedNumber(form.limits.deadline_days), total_budget: typedNumber(form.limits.total_budget), day_budget: typedNumber(form.limits.day_budget) }
+      : (options.presets?.[form.preset] ?? null),
+  );
+  function choosePoint(key: string) {
+    point = key;
+    const done = STARTING_POINTS.find((p) => p.key === key)?.done;
+    if (done) form.done_when = doneAfter(form.done_when, done);
+  }
+
   const commandsWrong = $derived(
-    cmd && commandsOn ? commandsProblem(cmd, hours, commandsTyped, most) : null,
+    cmd && commandsOn && !withTeam ? commandsProblem(cmd, hours, commandsTyped, most) : null,
   );
 
   function body(): CreateBody {
     const made: CreateBody = createBody(form);
     const tools = pick && chosen.length ? newGoalTools(chosen, pick.available) : [];
     if (tools.length) made.tools = tools;
-    if (cmd && commandsOn) made.commands = { hours, confirm: commandsTyped };
+    if (cmd && commandsOn && !withTeam) made.commands = { hours, confirm: commandsTyped };
+    if (withTeam) made.team = true;
     return made;
   }
 
@@ -95,7 +126,7 @@
     e.preventDefault();
     tried = true;
     refused = null;
-    if (sending || createProblems(form, options).length || commandsWrong !== null) return;
+    if (sending || madeDraft || createProblems(form, options).length || commandsWrong !== null) return;
     if (pick && chosen.length && !confirmingTools) {
       confirmingTools = true;
       await tick();
@@ -109,20 +140,37 @@
     if (sending) return;
     confirmingTools = false;
     sending = true;
+    const start = withTeam;
     try {
       const made = await createGoal(body());
-      onCreated(made.ref);
+      if (start) await startIt(made.ref);
+      else onCreated(made.ref);
     } catch (err) {
       refused = createRefusalText(err);
     } finally {
       sending = false;
     }
   }
+
+  /** Approve the goal with a team that was just made. A refusal leaves the draft, and says so. */
+  async function startIt(ref: string) {
+    try {
+      await goalAction(ref, 'approve');
+      onCreated(ref, true);
+    } catch (err) {
+      madeDraft = ref;
+      const status = (err as ApiAnswerError | null)?.status ?? 0;
+      const answered = status >= 400 && status < 500; // any other answer does not say that nothing was started
+      refused = answered ? teamDraftText(ref, refusalText(err)) : teamUnknownText(ref);
+      await tick();
+      document.getElementById('goal-new-refused')?.focus();
+    }
+  }
 </script>
 
 <section class="card" aria-labelledby="goal-new-h">
   <h2 id="goal-new-h">New goal</h2>
-  <p class="lead">{DRAFT_NOTE}</p>
+  {#if !withTeam}<p class="lead">{DRAFT_NOTE}</p>{/if}
   <form onsubmit={submit} novalidate>
     <div class="field">
       <label for="goal-new-title">Title</label>
@@ -136,6 +184,40 @@
       <label for="goal-new-done">What done looks like</label>
       <textarea id="goal-new-done" rows="2" bind:value={form.done_when} maxlength={options.bounds?.done_when} disabled={sending}></textarea>
     </div>
+
+    {#if teams}
+      <div class="team" role="group" aria-labelledby="goal-new-team-l">
+        <label class="check" id="goal-new-team-l">
+          <input id="goal-new-team" type="checkbox" checked={withTeam} onchange={(e) => { teamTicked = e.currentTarget.checked; }} disabled={sending || teams.off !== null} aria-describedby="goal-new-team-d" />
+          {TEAM_LABEL}
+        </label>
+        <span class="hint" id="goal-new-team-d">{teams.off ?? TEAM_HINT}</span>
+        {#if withTeam}
+          <fieldset class="sizes" disabled={sending}>
+            <legend>{TEAM_START_TITLE}</legend>
+            <div class="cards">
+              {#each STARTING_POINTS as p (p.key)}
+                <label class="size" class:chosen={point === p.key} class:later={p.done === null}>
+                  <input type="radio" name="goal-new-point" id="goal-new-point-{p.key}" value={p.key} checked={point === p.key}
+                    disabled={p.done === null} onchange={() => choosePoint(p.key)} />
+                  <span class="size-name">{p.label}</span>
+                  <span class="hint">{p.hint}</span>
+                </label>
+              {/each}
+            </div>
+          </fieldset>
+          <div class="numbers">
+            <span class="numbers-title">{TEAM_NUMBERS_TITLE}</span>
+            <dl>
+              {#each teamNumbers(teams.limits) as n (n.label)}<div><dt>{n.label}</dt><dd>{n.value}</dd></div>{/each}
+              <div><dt>{TEAM_CHECKS_LABEL}</dt><dd>{formatNumber(teams.checks_per_day)}</dd></div>
+            </dl>
+            <a class="hint" href={routeHref('limits', 'team')}>{TEAM_NUMBERS_NOTE}</a>
+          </div>
+          {#if teams.check === 'refuse'}<p class="reason">{TEAM_REFUSES_NOTE}</p>{/if}
+        {/if}
+      </div>
+    {/if}
 
     <fieldset class="sizes" disabled={sending || form.custom}>
       <legend>Size</legend>
@@ -203,7 +285,8 @@
       <GoalTools {pick} bind:chosen disabled={sending} />
     {/if}
 
-    {#if cmd}
+    {#if cmd && withTeam}<p class="hint">{TEAM_NO_COMMANDS}</p>{/if}
+    {#if cmd && !withTeam}
       <div class="commands" role="group" aria-labelledby="goal-new-commands-l">
         <label class="check" id="goal-new-commands-l">
           <input id="goal-new-commands" type="checkbox" bind:checked={commandsOn} disabled={sending}
@@ -246,27 +329,30 @@
         <p id="goal-new-tools-q" tabindex="-1">{pick.confirm}</p>
         <ul class="chosen">{#each chosenRows as row (row.tool)}<li><span class="name">{row.label}</span> {row.says}</li>{/each}</ul>
         <div class="actions">
-          <Button size="sm" class="max-md:min-h-11 max-md:px-4" disabled={sending || commandsWrong !== null} onclick={() => void send()}>Yes, create</Button>
+          <Button size="sm" class="max-md:min-h-11 max-md:px-4" disabled={sending || commandsWrong !== null} onclick={() => void send()}>{withTeam ? 'Yes, start' : 'Yes, create'}</Button>
           <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={sending}
             onclick={() => { confirmingTools = false; }}>No</Button>
         </div>
       </div>
     {:else}
+      {#if withTeam && limitsNow && !madeDraft && Object.values(limitsNow).every((n) => !Number.isNaN(n))}<p class="start">{teamStartText(limitsNow)}</p>{/if}
+      {#if teamTicked && !withTeam}<p class="reason" role="status">{noTeamText(teams?.off ?? null)} <a href={routeHref('limits', 'team')}>Limits and tools, Team</a></p>{/if}
       <div class="actions">
-        <Button type="submit" id="goal-new-submit" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={sending || commandsWrong !== null}>
-          {sending ? 'Creating…' : 'Create draft'}
+        <Button type="submit" id="goal-new-submit" size="sm" class="max-md:min-h-11 max-md:px-4"
+          disabled={sending || commandsWrong !== null || madeDraft !== null}>
+          {withTeam ? (sending ? 'Starting…' : TEAM_START_LABEL) : sending ? 'Creating…' : 'Create draft'}
         </Button>
       </div>
     {/if}
-    {#if refused}<p class="result-err" role="alert">{refused}</p>{/if}
+    {#if refused}<p class="result-err" id="goal-new-refused" tabindex="-1" role="alert">{refused}{#if madeDraft}{' '}<a href={routeHref('goals', ['g', madeDraft])}>Open {madeDraft}</a>{/if}</p>{/if}
   </form>
 </section>
 
 <style>
   .card { background: var(--surface); border: var(--card-border); border-radius: var(--card-radius); box-shadow: var(--card-shadow);
     padding: 1.125rem 1.25rem; margin-bottom: 1.25rem; min-width: 0; }
-  h2 { font-size: 1rem; font-weight: 650; margin: 0; }
-  .lead { font-size: 0.8125rem; color: var(--muted); margin: 0.25rem 0 0.875rem; }
+  h2 { font-size: 1rem; font-weight: 650; margin: 0 0 0.5rem; }
+  .lead { font-size: 0.8125rem; color: var(--muted); margin: -0.25rem 0 0.875rem; }
   form { display: flex; flex-direction: column; gap: 0.875rem; }
   .field { display: flex; flex-direction: column; gap: 0.25rem; max-width: 36rem; }
   .field label, legend { font-size: 0.75rem; font-weight: 600; color: var(--muted); padding: 0; }
@@ -302,12 +388,26 @@
   .confirm p { margin: 0; overflow-wrap: anywhere; }
   .confirm p:focus { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-radius: var(--radius-sm); }
   .confirm .actions { margin-top: 0.5rem; }
-  .chosen { margin: 0.375rem 0 0; padding-left: 1.25rem; font-size: 0.8125rem; overflow-wrap: anywhere; }
-  .chosen .name { font-family: var(--font-mono); font-weight: 600; }
+  ul.chosen { margin: 0.375rem 0 0; padding-left: 1.25rem; font-size: 0.8125rem; overflow-wrap: anywhere; }
+  ul.chosen .name { font-family: var(--font-mono); font-weight: 600; }
   .commands { display: flex; flex-direction: column; gap: 0.625rem; max-width: 36rem; padding: 0.75rem 0.875rem;
     border: 1px solid var(--border); border-radius: var(--card-radius-sm); }
   .commands .check { grid-column: auto; }
   .commands-body { display: flex; flex-direction: column; gap: 0.75rem; }
+  .team { display: flex; flex-direction: column; gap: 0.5rem; padding: 0.75rem 0.875rem; border: 1px solid var(--border);
+    border-radius: var(--card-radius-sm); max-width: 48rem; }
+  .team .check { grid-column: auto; }
+  .team > .hint { margin-left: 1.5rem; }
+  .size.later { cursor: default; opacity: 0.6; }
+  .size.later:hover { background: none; }
+  .numbers-title { font-size: 0.75rem; font-weight: 600; color: var(--muted); }
+  .numbers dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.375rem 1rem; margin: 0.25rem 0; font-size: 0.8125rem; }
+  .numbers dt { font-size: 0.75rem; color: var(--muted); }
+  .numbers dd { margin: 0; font-weight: 600; }
+  .numbers a, .result-err a, .reason a { color: var(--accent-text); }
+  .result-err:focus { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-radius: var(--radius-sm); }
+  .reason { margin: 0; font-size: 0.8125rem; color: var(--warn-text); }
+  .start { margin: 0; font-size: 0.875rem; max-width: 72ch; }
   .description { margin: 0; font-size: 0.8125rem; line-height: 1.5; color: var(--warn-text); overflow-wrap: anywhere; }
   .field.narrow { max-width: 12rem; }
   .often { display: flex; flex-direction: column; align-items: flex-start; gap: 0.25rem; border: 0; margin: 0; padding: 0;
@@ -321,6 +421,7 @@
   .sentence { margin: 0; font-family: var(--font-mono); font-size: 0.8125rem; overflow-wrap: anywhere; }
   @media (max-width: 768px) {
     .cards, .limits { grid-template-columns: minmax(0, 1fr); }
+    .numbers dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .size, .check, .disclose { min-height: 2.75rem; }
   }
 </style>

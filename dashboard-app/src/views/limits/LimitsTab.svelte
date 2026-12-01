@@ -1,11 +1,12 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { Button } from '../../lib/ui/button';
   import { makePollStore } from '../../lib/stores/registry';
   import { usePoll } from '../../lib/poll';
   import {
     ALREADY_TEXT, FORBIDDEN_TEXT, LIMITS_SUBTITLE, LOG_TITLE, NO_CEILING_TEXT, NO_CHANGES_TEXT,
     OFF_TEXT, OFF_TITLE, READING_TEXT, REFRESH_LABEL, RETRY_LABEL, UNSUPPORTED_TEXT,
+    TEAM_LIMITS_ELSEWHERE, TEAM_LIMITS_HINT, TEAM_LIMITS_TITLE, TEAM_LIMIT_KEYS,
     changeLine, changeText, factsText, problemText, rangeText, readGate, readLimits, readLog, readStateText,
     resetLimit, resetText, saveLimit, typedValue,
     type LimitRow, type LimitsAnswer, type LogAnswer,
@@ -16,15 +17,25 @@
   // what was typed until a change is saved, so a refused value stays in the input beside the server's sentence. Each
   // row says what it limits, its range, where its value comes from (with the host's ceiling), and when a change
   // applies. While the saved settings could not be read the tab shows the server's sentence and no row.
+  // With `team` it is the card of the Team tab instead: the numbers of teams alone, which the Limits tab leaves out,
+  // without the header and the record of changes; it reads again when that tab has (`read`).
+  let { team = false, read = null }: { team?: boolean; read?: number | null } = $props();
 
   type Page = { limits: LimitsAnswer; log: LogAnswer | null };
   const store = usePoll(
     makePollStore<Page>(async (signal) => {
       const limits = await readLimits(signal);
-      const log = limits.enabled && limits.loaded !== false ? await readLog('limits', signal) : null;
+      const log = !team && limits.enabled && limits.loaded !== false ? await readLog('limits', signal) : null;
       return { limits, log };
     }, 0),
   );
+
+  let lastRead: number | null = untrack(() => read);
+  $effect(() => {
+    if (read === lastRead) return;
+    lastRead = read;
+    untrack(() => void store.refresh());
+  });
 
   type Note = { text: string; ok: boolean };
   /** What was typed, by limit, until it is saved. */
@@ -36,7 +47,12 @@
 
   let gate = $derived(readGate($store.error));
   let answer = $derived($store.data?.limits ?? null);
-  let rows = $derived(answer?.limits ?? []);
+  let known = $derived(answer?.limits ?? []);
+  let rows = $derived(
+    team
+      ? TEAM_LIMIT_KEYS.flatMap((key) => known.filter((row) => row.key === key))
+      : known.filter((row) => !TEAM_LIMIT_KEYS.includes(row.key)),
+  );
   let changes = $derived($store.data?.log?.changes ?? []);
   let readLine = $derived(readStateText($store, 'limits'));
 
@@ -99,6 +115,7 @@
   }
 </script>
 
+{#if !team}
 <header class="view-head">
   <p class="subtitle">{LIMITS_SUBTITLE}</p>
   <div class="head-right">
@@ -106,8 +123,15 @@
     <Button variant="outline" size="lg" class="px-4 max-md:min-h-11" onclick={() => void store.refresh()} disabled={$store.loading}>{$store.loading ? READING_TEXT : $store.error ? RETRY_LABEL : REFRESH_LABEL}</Button>
   </div>
 </header>
+{/if}
 
-{#if gate === 'forbidden'}
+{#if team && (gate !== null || !answer?.enabled || answer.loaded === false)}
+  <!-- The Team tab says these for itself. -->
+  {#if gate === null && $store.error}
+    <p class="read-error" role="alert">Could not load the numbers of teams: {problemText($store.error, 'see')}
+      <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={$store.loading} onclick={() => void store.refresh()}>{RETRY_LABEL}</Button></p>
+  {/if}
+{:else if gate === 'forbidden'}
   <p class="notice" role="status">{FORBIDDEN_TEXT}</p>
 {:else if gate === 'unsupported'}
   <p class="notice" role="status">{UNSUPPORTED_TEXT}</p>
@@ -126,7 +150,8 @@
   </section>
 {:else if answer}
   <section class="card" aria-labelledby="lim-top">
-    <h2 id="lim-top">Limits of background work</h2>
+    <h2 id="lim-top">{team ? TEAM_LIMITS_TITLE : 'Limits of background work'}</h2>
+    {#if team}<p class="hint">{TEAM_LIMITS_HINT}</p>{:else if rows.length < known.length}<p class="hint">{TEAM_LIMITS_ELSEWHERE}</p>{/if}
     {#if answer.ceilings_set === false}<p class="hint">{NO_CEILING_TEXT}</p>{/if}
     <ul class="rows">
       {#each rows as row (row.key)}
@@ -164,6 +189,7 @@
     </ul>
   </section>
 
+  {#if !team}
   <section class="card" aria-labelledby="lim-log">
     <h2 id="lim-log">{LOG_TITLE}</h2>
     {#if changes.length === 0}
@@ -176,6 +202,7 @@
       </ul>
     {/if}
   </section>
+  {/if}
 {:else if $store.error}
   <p class="read-error" role="alert">Could not load the limits: {problemText($store.error, 'see')}</p>
 {:else}
