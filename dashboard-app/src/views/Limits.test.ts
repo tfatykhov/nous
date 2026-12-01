@@ -435,7 +435,7 @@ describe('Limits and tools: the tools', () => {
     const nav = screen.getByRole('navigation', { name: 'Limits and tools views' });
     const links = within(nav).getAllByRole('link');
     expect(links.map((a) => [a.textContent, a.getAttribute('href')])).toEqual([
-      ['Limits', '#/limits'], ['Tools', '#/limits/tools'], ['Team', '#/limits/team'], ['Tool loading', '#/limits/loading'],
+      ['Limits', '#/limits'], ['Tools', '#/limits/tools'], ['Team', '#/limits/team'], ['Sandbox', '#/limits/sandbox'], ['Tool loading', '#/limits/loading'],
     ]);
     expect(links[1].getAttribute('aria-current')).toBe('page');
   });

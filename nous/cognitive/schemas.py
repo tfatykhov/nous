@@ -33,6 +33,7 @@ TOOL_DECAY_PROFILES: dict[str, str] = {
     "list_files": "aggressive",
     "recall_deep": "aggressive",
     "bash": "standard",
+    "box_run": "standard",
     "run_python": "standard",
     "web_search": "conservative",
     "web_fetch": "conservative",
@@ -43,7 +44,7 @@ TOOL_DECAY_PROFILES: dict[str, str] = {
 # qualify — for retrieval tools (registered or future) re-running is cheap
 # and benign, so the bulk do-NOT-re-run stub would be wrong; defaulting
 # unknown tools to escalation mislabeled cache_retrieve/recall_deep/etc.
-BULK_ESCALATION_TOOLS: frozenset[str] = frozenset({"bash", "run_python"})
+BULK_ESCALATION_TOOLS: frozenset[str] = frozenset({"bash", "box_run", "run_python"})
 
 # Profile -> (soft_trim_age, metadata_degrade_age, hard_clear_age)
 DECAY_PROFILE_AGES: dict[str, tuple[int, int, int]] = {

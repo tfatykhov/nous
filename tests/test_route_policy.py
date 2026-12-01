@@ -169,6 +169,7 @@ ROUTE_RULE: dict[tuple[str, str], str] = {
     ("DELETE", "/autonomy/entries/{key}"): OWNER,
     ("GET", "/autonomy/team"): OWNER,
     ("GET", "/autonomy/team/roles/{id}"): OWNER,
+    ("GET", "/autonomy/sandbox"): OWNER,
     ("GET", "/autonomy/log"): OWNER,
     ("POST", "/autonomy/log/{id}/undo"): OWNER,
     ("GET", "/autonomy/tools"): OWNER,

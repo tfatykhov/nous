@@ -221,6 +221,8 @@ nous/
 │   │   ├── registry.py         # The thirteen limits the owner may change (each a Settings field, its words, hard range and when a change applies), the cross rule, NOUS_AUTONOMY_CEILINGS; and the entries (a switch or a list: owner-only sends, checked requests), each with its check and what loosens it
 │   │   ├── tool_labels.py      # F123: a plain label for each tool, as the dashboard names it
 │   │   ├── team.py             # F123: what the Team tab lists besides its settings (models, tools, skills with their approved version) and the check of a role against its stored version
+│   │   ├── sandbox.py          # F125: the owner's settings of the separate box: what each takes, what a change asks, the goals it can be given to
+│   │   ├── sandbox_files.py    # F125: the files shared with the box's programs: settings written (SandboxFiles), status read and said in words
 │   │   ├── store.py            # AutonomyStore: nous_system.autonomy_settings, autonomy_settings_log and tool_guard (migration 116); the host's values kept, the owner's applied in place on the shared Settings at start and on each change (written with its record in one transaction first)
 │   │   ├── tool_guard.py       # ToolGuard: the process-wide snapshot of the tools switched off for background work (the owner's and NOUS_AUTONOMY_LOCKED_TOOLS); which turns it holds; read by the runner's _offered_tools and _authorize_tool_call
 │   │   └── offered.py          # The kinds of background work the screen names, and why the code does not offer a tool to one (held equal to _offered_tools by a test)
@@ -265,6 +267,7 @@ nous/
 │       ├── db_query.py         # db_query: one read-only SELECT as the nous_reader login (scripts/ops/db_roles.sql); row, cell and output caps, ledger redaction
 │       ├── job_marks.py        # The only code that touches files in a Claude Code job dir: small marks (cancelled_by, nous_root) opened without following links
 │       ├── web_tools.py        # web_search, web_fetch (multi-tier routing)
+│       ├── box_tools.py        # F125: box_run and box_keep, a team member's tools of the separate box, and the start of such a run
 │       ├── safe_fetch.py       # Fetching a model-supplied URL (web_fetch, learn_skill): public addresses only, each request pinned to the address checked, a client per request, size and time bounds; is_public_address is also the rule of the browser egress proxy and the MCP client
 │       ├── injection_screen.py # F103: flag-only prompt-injection + secret screen over web_fetch / browser_task results
 │       ├── search_providers.py # SearchProvider protocol + Tavily, Exa, Brave

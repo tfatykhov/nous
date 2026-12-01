@@ -44,6 +44,7 @@ from nous.api.execution_context import ExecutionContext
 from nous.cognitive.execution_ledger import (
     bash_exit_code,
     classify_side_effect,
+    is_shell_call,
     observed_status,
     redact_error_text,
     redact_text,
@@ -104,6 +105,7 @@ _RESOLUTIONS = "resolutions"
 _DURABLE_ARGS: dict[str, dict[str, str]] = {
     # A bash command is code: hashed like run_python's, never kept.
     "bash": {"command": _HASH},
+    "box_run": {"command": _HASH},
     "write_file": {"path": _PATH, "content": _HASH},
     "run_python": {"code": _HASH},
     "send_email": {"to": _EMAILS, "cc": _EMAILS, "subject": _HASH, "body": _HASH, "html_body": _HASH},
@@ -537,7 +539,7 @@ def detail_text(text: str, cap: int) -> str:
 def detail_input(tool_name: str, tool_input: dict[str, Any]) -> str:
     """The text the model sent for a call, redacted and bounded."""
     code = None
-    if tool_name == "bash":
+    if is_shell_call(tool_name):
         code = tool_input.get("command") or tool_input.get("cmd")
     elif tool_name == "run_python":
         code = tool_input.get("code")
@@ -633,6 +635,8 @@ def _summary(
             # printed it; the verifier decides whether it was a runner read): never output text
             if (status_word := observed_status(body)) is not None:
                 parts.append(f"status {status_word}")
+        elif is_shell_call(output_of) and (exit_code := bash_exit_code(text)) is not None:
+            parts.append(f"exit code {exit_code}")
         excerpt = ""
         if status == "error":
             # Redact the whole scan window, then cut: a secret across the cut stays masked.

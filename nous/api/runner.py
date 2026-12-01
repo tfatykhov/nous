@@ -59,7 +59,7 @@ from nous.api.preamble import CLAUDE_CODE_PREAMBLE
 from nous.api.session_referent import ChannelLastReply
 from nous.api.smart_compress import add_cache_key, smart_compress
 from nous.api.status_line import STATUS_LINE_KINDS, render_status_line, with_tail_note
-from nous.api.tool_classes import refuse_denylist
+from nous.api.tool_classes import BOX_TOOLS, refuse_denylist
 from nous.api.tool_data import as_tool_data
 from nous.api.tool_record import recorded
 from nous.autonomy import tool_guard
@@ -79,6 +79,7 @@ from nous.cognitive.execution_ledger import (
     bash_exit_code,
     classify_side_effect,
     evidence_args,
+    is_shell_call,
     redact_error_text,
 )
 from nous.cognitive.layer import CognitiveLayer
@@ -888,6 +889,8 @@ class AgentRunner:
         its goal lifts a tool for it (``_lifted``).
         """
         tools = self._dispatcher.available_tools(frame_id)
+        if ctx.box is None:  # F125: for no other turn do the tools of the separate box exist
+            tools = [t for t in tools if t["name"] not in BOX_TOOLS]
         if is_subtask:
             tools = [t for t in tools if t["name"] not in _SUBTASK_EXCLUDED_TOOLS]
         if ctx.kind == "heartbeat_triage":
@@ -1161,6 +1164,8 @@ class AgentRunner:
         F123: then a call outside the tools a worker's row names (``ctx.worker_tools``) is refused, whatever the
         two mode settings, ``lifted`` and ``commands`` say. Every check below still runs for a call inside it.
 
+        F125: next, a call to a tool of the separate box from a turn that has none (``ctx.box``) is refused.
+
         Then a coordinator's call (``ctx.coordinator``) that ``tool_policy.coordinator_allows`` does not pass is
         refused, whatever the two mode settings say.
 
@@ -1221,6 +1226,14 @@ class AgentRunner:
                 session_id=session_id,
             )
             return Refusal(worker_options.refusal_text(tool_name, ctx.worker_tools), "worker_tools")
+        if tool_name in BOX_TOOLS and ctx.box is None:
+            logger.warning("F125: refused %r in a %s turn (session=%s)", tool_name, ctx.kind, session_id)
+            self._log_f026_decision(
+                "harness_context_policy_violation",
+                {"tool_name": tool_name, "context_kind": ctx.kind, "violation": "box", "mode": "enforce"},
+                session_id=session_id,
+            )
+            return Refusal(f"Tool error: '{tool_name}' is not available in this turn.", "worker_tools")
         if ctx.coordinator and not tool_policy.coordinator_allows(tool_name):
             logger.warning(
                 "Harness: refused %r in a coordinator's turn (root %s, session=%s)",
@@ -2318,6 +2331,7 @@ class AgentRunner:
         # and what says that it was stopped. See _tool_loop.
         token_cap: int | None = None,
         stop_check: Callable[[], Awaitable[bool]] | None = None,
+        max_rounds: int | None = None,  # F125: the rounds of this turn; None: NOUS_MAX_TURNS
     ) -> tuple[str, TurnContext, dict[str, int]]:
         """Execute a single conversational turn.
 
@@ -2641,6 +2655,7 @@ class AgentRunner:
                             # Passed only for a team's run, so every other call is as before.
                             **({"token_cap": token_cap} if token_cap is not None else {}),
                             **({"stop_check": stop_check} if stop_check is not None else {}),
+                            **({"max_rounds": max_rounds} if max_rounds is not None else {}),
                         )
                     finally:
                         CURRENT_TURN_EXCLUDE_IDS.reset(_f071_token)
@@ -5001,6 +5016,7 @@ class AgentRunner:
         trace_id: str | None = None,  # F108: the turn's trace (TurnContext.trace_id), on its model-call rows
         token_cap: int | None = None,  # a team's run: see below
         stop_check: Callable[[], Awaitable[bool]] | None = None,
+        max_rounds: int | None = None,
     ) -> tuple[str, list[ToolResult], dict[str, int], list[str]]:
         """Run the tool use loop until completion or max_turns.
 
@@ -5078,7 +5094,7 @@ class AgentRunner:
         )
         turns = 0
         total_tool_calls = 0
-        max_turns = self._settings.max_turns
+        max_turns = self._settings.max_turns if max_rounds is None else max_rounds
         # Status line: every line sent this run, as (index in messages, text). Each is sent again, unchanged and at
         # its place, on every later call of the run: the history the model saw is never edited. Never in messages.
         sent_notes: list[tuple[int, str]] = []
@@ -6524,7 +6540,7 @@ Rules:
                 Evidence(
                     tool_name=tr.tool_name,
                     args=evidence_args(tr.tool_name, tr.arguments or {}, limit=None),
-                    exit_code=bash_exit_code(tr.result) if tr.tool_name == "bash" else None,
+                    exit_code=bash_exit_code(tr.result) if is_shell_call(tr.tool_name) else None,
                     side_effect=classify_side_effect(tr.tool_name, tr.arguments or {}),
                 )
                 for tr in turn_results

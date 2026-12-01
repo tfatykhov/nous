@@ -466,6 +466,7 @@ services:
       - BOX_SERVER=${BOX_SERVER:-}
       - BOX_PROBE_PUBLIC=${BOX_PROBE_PUBLIC:-}
       - BOX_PROBE_NAME=${BOX_PROBE_NAME:-}
+      - BOX_CODE_HOST=${BOX_RELAY_HOST:-}
     volumes:
       - ${BOX_WORK_DIR:-nous-box-work}:/work
       - nous-box-sock:/run/nous-box

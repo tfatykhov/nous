@@ -33,6 +33,7 @@ BEFORE = {
     "Triage may not start work or resolve decisions.",
     "A chain keeps to a fixed set of tools that act inside Nous.",
     "Its server is not connected.",
+    "Only a team member whose task has the sandbox gets it.",
     "Its server is not available to background work.",
 }
 

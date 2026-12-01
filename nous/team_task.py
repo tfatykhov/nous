@@ -59,6 +59,12 @@ NOT_READ = "the record of this task could not be read"
 
 _STAMP_KEYS = {"task_id", "n", "dir", "cap"}
 
+# F125: the time, the model rounds and the calls of a run whose list names a tool of the separate box. Its token cap
+# bounds it as any other run.
+BOX_SECONDS = 3600
+BOX_ROUNDS = 60
+BOX_CALLS = 80
+
 
 class TeamTaskError(ValueError):
     """A team task that may not run; the message is the reason."""
@@ -418,6 +424,23 @@ def set_task_loader(fn: TaskLoader | None) -> None:
     _task_loader = fn
 
 
+# The start of a run whose list names a tool of the separate box (F125): its folder and input files there, and what its
+# prompt says of the box. Raises TeamTaskError when the box is not there for it.
+BoxStart = Callable[[TeamTask, Sequence[InputFile]], Awaitable[str]]
+_box_start: BoxStart | None = None
+
+
+def set_box_start(fn: BoxStart | None) -> None:
+    """Bind the start of a run in the box, or clear it. While None, no such run starts."""
+    global _box_start
+    _box_start = fn
+
+
+def box_ready() -> bool:
+    """Whether this server has the box's tools."""
+    return _box_start is not None
+
+
 def _hash_of(record: CheckedTask, digests: Sequence[str]) -> str:
     from nous.judge.brief_judge import text_hash
 
@@ -490,7 +513,14 @@ async def run_block(settings: Any, subtask: Any, task: TeamTask | None) -> str:
     if changed:
         logger.warning("Team task %s: not run, changed: %s", task.task_id, ", ".join(changed))
         raise TeamTaskError(CHANGED)
-    return render_block(task, record.tools, files)
+    block = render_block(task, record.tools, files)
+    from nous.api.tool_classes import BOX_TOOLS
+
+    if BOX_TOOLS.isdisjoint(record.tools):
+        return block
+    if _box_start is None:
+        raise TeamTaskError("not run: this server has no sandbox")
+    return "\n\n".join(part for part in (block, await _box_start(task, files)) if part)
 
 
 # ---- the block --------------------------------------------------------------------------------------------------

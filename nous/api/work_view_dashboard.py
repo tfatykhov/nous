@@ -102,6 +102,8 @@ TOOL_LANES: dict[str, str] = {
             "web_fetch",
             "web_search",
             "dag_create",
+            "box_run",
+            "box_keep",
         ),
         "acts",
     ),

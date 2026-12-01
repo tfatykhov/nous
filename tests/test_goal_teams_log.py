@@ -538,7 +538,9 @@ async def test_a_refusal_the_record_of_calls_kept_is_copied(runner_env):  # noqa
     await writer.drain(5.0)
     await copy(w)
     [limit] = await lines(w, "limit")
-    assert limit.body == 'Not given: "Run commands" cannot be given to a member: only after the separate box is on.'
+    assert limit.body == (
+        'Not given: "Run commands" cannot be given to a member. Commands are only for a goal that has the sandbox.'
+    )
 
 
 async def test_the_rounds_an_assignment_writes_are_the_lines_of_the_log(runner_env, tmp_path):  # noqa: F811

@@ -413,8 +413,8 @@ async def test_two_assignments_on_one_remainder_are_one(runner_env, tmp_path, mo
         ({"tools": []}, "a tool list needs at least one tool"),
         ({"tools": ["set:nothing"]}, "there is no 'set:nothing'"),
         ({"tools": ["read_file", "web_search"]}, "cannot both read private things"),
-        ({"tools": ["bash"]}, "bash cannot be given to a member: only after the separate box is on"),
-        ({"tools": ["read_file", "run_python"]}, "run_python cannot be given to a member: only after the separate box"),
+        ({"tools": ["bash"]}, "bash cannot be given to a member. Commands are only for a goal that has the sandbox"),
+        ({"tools": ["read_file", "run_python"]}, "run_python cannot be given to a member. Commands are only"),
         ({"tools": [5]}, ": tools must be a list"),
         ({"tools": ["db_query"]}, "db_query cannot be given to a member of a team"),
         ({"tools": ["list_tasks"]}, "cannot be given to a member"),
@@ -1201,7 +1201,13 @@ def test_the_members_tools_are_exactly_these_and_each_is_on_one_side():
     assert TEAM_TOOLS <= set(TOOL_CLASSES)
     sides = {name: worker_options.reach(name) for name in TEAM_TOOLS}
     assert all(worker_options.unlistable(name) is None for name in TEAM_TOOLS)
-    assert {name for name, (_p, out) in sides.items() if out} == {"browser_task", "web_fetch", "web_search"}
+    assert {name for name, (_p, out) in sides.items() if out} == {
+        "box_keep",
+        "box_run",
+        "browser_task",
+        "web_fetch",
+        "web_search",
+    }
     assert {name for name, (private, _o) in sides.items() if private} == {
         "get_procedure",
         "list_decisions",

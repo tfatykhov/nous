@@ -1127,6 +1127,36 @@ def test_the_gate_passes_only_when_it_refuses_the_server_as_that(module, reply, 
         assert asked[0].startswith(b"CONNECT 192.0.2.9:22 HTTP/1.1\r\n")
 
 
+def test_git_asks_the_relay_only_while_a_code_host_is_named(module):
+    plain = module.command_env(module.Config(), 7)
+    assert plain["GIT_CONFIG_COUNT"] == "1" and "GIT_CONFIG_KEY_1" not in plain
+    assert plain["NO_PROXY"] == plain["no_proxy"] == "localhost,127.0.0.1"
+    env = module.command_env(module.Config.from_env({"BOX_CODE_HOST": "code.example"}), 7)
+    assert env["GIT_CONFIG_COUNT"] == "2"
+    assert (env["GIT_CONFIG_KEY_0"], env["GIT_CONFIG_VALUE_0"]) == ("safe.directory", "*")
+    assert env["GIT_CONFIG_KEY_1"] == "url.http://relay:8080/.insteadOf"
+    assert env["GIT_CONFIG_VALUE_1"] == "https://code.example/"
+    assert env["NO_PROXY"] == env["no_proxy"] == "localhost,127.0.0.1,relay"
+    git = {"GIT_CONFIG_KEY_1", "GIT_CONFIG_VALUE_1"}
+    assert set(env) - set(plain) == git  # and no other git setting: none that sends a password of its own accord
+    for bad in (
+        "",
+        "code",
+        "CODE.example",
+        "code.example/x",
+        "a b.example",
+        "-a.example",
+        "code.example:443",
+        "a\n.example",
+    ):
+        assert module.Config.from_env({"BOX_CODE_HOST": bad}).code_host == "", bad
+
+
+def test_the_code_hosts_pattern_is_the_relays(module):
+    relay = (Path(module.__file__).parent / "relay.py").read_text(encoding="utf-8")
+    assert f'_HOST = re.compile(r"{module._HOST.pattern}")' in relay
+
+
 def test_a_check_without_its_host_value_fails(module):
     assert module.network_problems(module.Config()) == ["canary", "public", "name", "gate"]
     assert module.Config.from_env({}).work_max_gb == 0

@@ -97,7 +97,7 @@ def test_the_outside_tools_are_exactly_these():
     # A parent that spawned work receives what it found, web-derived results included.
     assert {n for n, c in TOOL_CLASSES.items() if c.ingress == "outside"} == {
         "web_fetch", "web_search", "browser_task", "ingest_document", "cache_retrieve", "learn_skill",
-        "spawn_task", "spawn_sync", "dag_create"}
+        "spawn_task", "spawn_sync", "dag_create", "box_run", "box_keep"}
     for name in ("recall_deep", "read_file", "db_query"):
         assert tool_class(name).ingress == "none", name
 

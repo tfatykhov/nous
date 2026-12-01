@@ -28,14 +28,14 @@ from nous import cancel_provenance
 from nous.a2ui.intention_keys import ACTIVE_KEY, INTENTION_DEDUP_PREFIX, KIND_PROPOSAL, KIND_QUESTION, parse_key
 from nous.api import tool_policy
 from nous.api.execution_context import ExecutionContext
-from nous.api.tool_classes import tool_class
+from nous.api.tool_classes import BOX_TOOLS, tool_class
 from nous.autonomy import tool_guard
 from nous.brain import continuation, intention_calibration
 from nous.brain.continuation import INTENT_SESSION_PREFIX, Resolution
 from nous.brain.intentions import AUTHORITY_INTERNAL, ORIGIN_GOAL, SOURCE_DAG, SOURCE_SUBTASK
 from nous.cancellation import cancel_requested
 from nous.cognitive.claim_verifier import ClaimVerifier, ClaimViolation, Evidence, runner_path, unverified_note
-from nous.cognitive.execution_ledger import RUNNER_STATUSES, bash_exit_code, bash_masked_failure
+from nous.cognitive.execution_ledger import RUNNER_STATUSES, bash_exit_code, bash_masked_failure, is_shell_call
 from nous.config import request_checks_on
 from nous.events import Event
 from nous.heart.result_inbox import format_inbox_messages, neutralize_delimiters
@@ -222,14 +222,13 @@ def _ledger_row_evidence(row: Any) -> Evidence:
     """A durable ledger row as claim evidence. The row keeps a hash of a command or a script, never the text, so
     those are names-only evidence unless detail capture kept the redacted input. A bash row keeps its exit code
     and the runner job status it read."""
-    if row.tool_name in ("bash", "run_python"):
-        key = "command" if row.tool_name == "bash" else "code"
+    if is_shell_call(row.tool_name) or row.tool_name == "run_python":
+        key = "command" if is_shell_call(row.tool_name) else "code"
         args = {key: row.input_text} if row.input_text else {}
     else:
         args = {str(k): str(v) for k, v in (row.key_args or {}).items()}
-    bash = row.tool_name == "bash"
-    exit_code = _summary_exit_code(row.result_summary) if bash else None
-    status = _summary_status(row.result_summary) if bash else None
+    exit_code = _summary_exit_code(row.result_summary) if is_shell_call(row.tool_name) else None
+    status = _summary_status(row.result_summary) if row.tool_name == "bash" else None
     return Evidence(
         row.tool_name, args, exit_code, row.side_effect_type, ok=row.status == "success", observed_status=status
     )
@@ -365,6 +364,8 @@ def make_propose_action_executor(
             if tool_policy.coordinator_allows(tool) and tool_policy.internal_only_allowed(tool, ctx=probe):
                 why = f"{tool} is a tool you may call yourself, so call it yourself; it is not a proposal"
             return f"Error: {why}.", True
+        if tool in BOX_TOOLS:  # F125: no approved call has the box
+            return f"Error: {tool} cannot be proposed: only a task that was given the sandbox may call it.", True
         if cls is not None and cls.spawns and tool not in PROPOSABLE_SPAWN_TOOLS:
             return (
                 f"Error: {tool} spawns work and cannot be proposed: spawn it yourself with spawn_task or dag_create "

@@ -206,9 +206,12 @@ def test_a_locked_name_that_matches_no_registered_tool_is_named_at_start(monkeyp
             components = await main.create_components(settings)
             assert components["dispatcher"].is_registered(DENIED)
             assert components["autonomy"].locked == frozenset({DENIED, "no_such_tool", "mcp__notes__search"})
+            writer = components["autonomy"].sandbox._task  # F125: the sandbox's settings files
+            assert writer is not None and not writer.done()
         finally:
             if components is not None:
                 await main.shutdown_components(components)
+                assert writer.done()
             await _sql(
                 settings,
                 ("DELETE FROM heart.rubric_versions WHERE agent_id = :a", {"a": agent_id}),

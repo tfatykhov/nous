@@ -47,6 +47,10 @@ MCP_TOOL_PREFIX = "mcp__"
 _MCP = ToolClass("external", ingress="outside", reads_private=True, sends_out=True)
 
 
+# F125: the tools of the separate box (nous/api/box_tools.py), for a team task's run whose list names one.
+BOX_TOOLS: frozenset[str] = frozenset({"box_run", "box_keep"})
+
+
 def _reach(cls: ToolClass, *, private: bool, out: bool) -> ToolClass:
     return replace(cls, reads_private=private, sends_out=out)
 
@@ -105,6 +109,9 @@ TOOL_CLASSES: Mapping[str, ToolClass] = MappingProxyType({
     # leave the host — NOT compensable (cannot unsend)
     "send_file": _reach(_EXTERNAL, private=True, out=True),  # reads the file it sends
     "send_email": _reach(_EXTERNAL, private=True, out=True),  # reads the files it attaches
+    # F125: a command in the separate box, and a file of it: what is there can be sent, so both state sends_out
+    "box_run": _reach(_WRITE_OUT, private=False, out=True),
+    "box_keep": _reach(_WRITE_OUT, private=False, out=True),
     # F100: acts on live websites
     "browser_task": _reach(ToolClass("external", ingress="outside"), private=False, out=True),
 })

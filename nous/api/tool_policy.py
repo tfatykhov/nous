@@ -22,7 +22,7 @@ from typing import Any
 from nous import team_task
 from nous.api.execution_context import FOREGROUND_KINDS, ExecutionContext
 from nous.api.idempotency import canonical_recipients
-from nous.api.tool_classes import MCP_TOOL_PREFIX, is_compensable_call, mcp_tool_background, tool_class
+from nous.api.tool_classes import BOX_TOOLS, MCP_TOOL_PREFIX, is_compensable_call, mcp_tool_background, tool_class
 from nous.brain.intentions import AUTHORITY_INTERNAL
 from nous.cognitive.bash_side_effect import (
     GlobWord,
@@ -534,6 +534,8 @@ def internal_only_allowed(
         return False
     if name == "bash" and (lineage_shell or _commands(name, ctx, commands)):
         return True
+    if name in BOX_TOOLS and ctx.box is None:  # F125: for a team member's run that has the box
+        return False
     if name in INTERNAL_ONLY_DENYLIST or name in INTERNAL_ONLY_EXTRA_TOOLS:
         return False
     if name in INTERNAL_ONLY_SPAWN_TOOLS:
@@ -561,7 +563,10 @@ def coordinator_allows(name: str) -> bool:
 # How a proposal a goal with a team may not make is refused (``team_proposal_refusal``), in words per kind.
 TEAM_SHELL_TOOLS: frozenset[str] = frozenset({"bash", "run_python"})
 TEAM_LATER_TOOLS: frozenset[str] = frozenset({"schedule_task", "heartbeat_check_create", "heartbeat_check_manage"})
-TEAM_SHELL_TEXT = "a goal with a team runs no commands on the server itself, only after the separate box is on"
+TEAM_SHELL_TEXT = (
+    "a goal with a team runs no commands on the server itself: its members run them in the sandbox, if the owner "
+    "picked the goal for it"
+)
 TEAM_LATER_TEXT = "a goal with a team cannot plan later runs yet"
 TEAM_MEMBER_TEXT = "{tool} is a member's tool in a goal with a team: give this to a member"
 TEAM_OTHER_TEXT = "in a goal with a team {tool} is not proposed: only a call that acts outside Nous is"

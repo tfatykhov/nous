@@ -341,7 +341,7 @@ export const teamNumbers = (l: TeamLimits): { label: string; value: string }[] =
 export const STARTING_POINTS = [
   { key: 'research', label: 'Research', hint: 'Read sources, compare them, say what each claim rests on.', done: 'Every claim has its source beside it, and what could not be found is said plainly.' },
   { key: 'writing', label: 'Writing', hint: 'Turn notes and files into one finished text.', done: 'One finished text, with every open point marked in it.' },
-  { key: 'coding', label: 'Coding', hint: 'After the separate box is on.', done: null },
+  { key: 'coding', label: 'Coding', hint: 'Not available yet.', done: null },
 ] as const;
 
 /** "What done looks like" after a starting point was chosen: its sentence, unless the owner wrote one. */

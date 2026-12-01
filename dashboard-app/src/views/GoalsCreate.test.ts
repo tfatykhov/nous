@@ -125,7 +125,7 @@ describe('Goals: a goal with a team', () => {
     await fireEvent.click(point('research'));
     expect(done.value).toBe('My own words');
     expect(point('coding').disabled).toBe(true);
-    expect(within(form).getByText('After the separate box is on.')).toBeTruthy();
+    expect(within(form).getByText('Not available yet.')).toBeTruthy();
   });
 
   it('Start makes the goal and approves it, and opens its team', async () => {

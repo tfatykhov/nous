@@ -325,8 +325,8 @@ async def test_a_coordinator_proposes_exactly_the_tools_a_goal_may_be_given(runn
 @pytest.mark.parametrize(
     ("tool", "words"),
     [
-        ("bash", "only after the separate box is on"),
-        ("run_python", "only after the separate box is on"),
+        ("bash", "its members run them in the sandbox"),
+        ("run_python", "its members run them in the sandbox"),
         ("schedule_task", "cannot plan later runs yet"),
         ("heartbeat_check_create", "cannot plan later runs yet"),
         ("heartbeat_check_manage", "cannot plan later runs yet"),

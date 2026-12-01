@@ -46,6 +46,7 @@ from nous.autonomy.registry import (
     ASKING,
     ENTRIES,
     LIMITS,
+    SANDBOX,
     TEAM,
     Entry,
     by_key,
@@ -55,6 +56,7 @@ from nous.autonomy.registry import (
     parse_ceilings,
     range_problem,
 )
+from nous.autonomy.sandbox_files import SandboxFiles
 from nous.autonomy.tool_guard import HARNESS_TOOLS, ToolGuard, parse_locked_tools
 from nous.storage.models import AutonomySetting, AutonomySettingLog, ToolGuardRow
 
@@ -197,6 +199,8 @@ class AutonomyStore:
         # Whether the saved settings were read (False until load reads them, and while they cannot be).
         self.loaded = False
         self._retry: asyncio.Task[None] | None = None
+        # F125: the settings files of the separate box, written when one of its entries is applied (main.py starts it).
+        self.sandbox = SandboxFiles(settings)
 
     # ---- applying ------------------------------------------------------------------------------------------------
 
@@ -236,6 +240,8 @@ class AutonomyStore:
             kept, bad = entry.salvage(value)
             if kept or bad:
                 fits, applied = True, kept
+            if isinstance(kept, str):
+                value = kept  # a word is shown as the one in use
             if bad:
                 self.skipped[entry.key] = bad
         if fits:
@@ -247,6 +253,8 @@ class AutonomyStore:
         elif isinstance(applied, list):
             applied = tuple(applied)
         setattr(self._settings, f"_{entry.key}", applied)
+        if entry.card == SANDBOX:
+            self.sandbox.changed()
 
     def effective(self) -> dict[str, Any]:
         """Each limit's value now, as the readers resolve it."""
@@ -312,7 +320,8 @@ class AutonomyStore:
         self._apply(rows, tool_rows, loaded=True)
 
     async def close(self) -> None:
-        """Stop reading again in the background (at shutdown)."""
+        """Stop reading again in the background and writing the sandbox's files (at shutdown)."""
+        await self.sandbox.close()
         task, self._retry = self._retry, None
         if task is not None and not task.done():
             task.cancel()

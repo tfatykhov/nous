@@ -19,7 +19,7 @@ from nous import worker_options
 from nous.api.execution_context import ExecutionContext
 from nous.api.tool_classes import TOOL_CLASSES, ToolClass, tool_class
 from nous.api.tool_loading import first_sentence
-from nous.autonomy.registry import ASKING, ENTRIES, entry_by_key
+from nous.autonomy.registry import ENTRIES, TEAM, entry_by_key
 from nous.autonomy.tool_guard import HARNESS_TOOLS
 from nous.autonomy.tool_labels import TOOL_LABELS, tool_label
 from nous.cognitive.ledger_store import REFUSAL_CODES
@@ -107,6 +107,9 @@ PRIVATE |= {"cancel_task", "heartbeat_check_manage", "dag_manage", "compose_surf
 PRIVATE |= {"run_python", "bash", "spawn_task", "spawn_sync", "send_file", "send_email"}
 OUT = {"web_search", "web_fetch", "browser_task", "learn_skill", "compose_surface", "run_python", "bash", "spawn_task"}
 OUT |= {"spawn_sync", "schedule_task", "heartbeat_check_create", "dag_create", "send_file", "send_email"}
+# What is put in the sandbox can be sent from there.
+BOX = {"box_run", "box_keep"}
+OUT |= BOX
 
 
 def test_the_reach_of_each_tool():
@@ -122,6 +125,8 @@ SENDING_SIDE = {
     "web_search": {"query", "count", "freshness"},
     "web_fetch": {"url", "max_chars"},
     "browser_task": {"goal", "allowed_domains", "start_url", "max_steps"},
+    "box_run": {"command", "timeout", "cwd"},  # run in the sandbox, which holds no file of the workspace
+    "box_keep": {"path", "name"},  # a file of the sandbox
 }
 
 
@@ -135,6 +140,7 @@ def test_a_tool_that_reads_a_file_it_is_given_is_private():
 
 
 def test_the_parameters_of_the_tools_on_the_sending_side():
+    from nous.api.box_tools import BOX_KEEP_SCHEMA, BOX_RUN_SCHEMA
     from nous.api.web_tools import _WEB_FETCH_SCHEMA, _WEB_SEARCH_SCHEMA
     from nous.browser.executor import DISABLED_MEMBERS
     from nous.browser.tools import _BROWSER_TASK_SCHEMA
@@ -142,6 +148,7 @@ def test_the_parameters_of_the_tools_on_the_sending_side():
     listable = {name for name in TOOL_CLASSES if worker_options.unlistable(name) is None}
     assert {name for name in listable if worker_options.reach(name)[1]} == set(SENDING_SIDE)
     schemas = {"web_search": _WEB_SEARCH_SCHEMA, "web_fetch": _WEB_FETCH_SCHEMA, "browser_task": _BROWSER_TASK_SCHEMA}
+    schemas |= {"box_run": BOX_RUN_SCHEMA, "box_keep": BOX_KEEP_SCHEMA}
     assert {name: set(schema["properties"]) for name, schema in schemas.items()} == SENDING_SIDE
     assert "file_upload" in DISABLED_MEMBERS
 
@@ -171,6 +178,8 @@ RUNS_OR_STARTS = {
     "task_assign",  # a task of a team
 }
 NEITHER = {
+    "box_keep",  # a file of the sandbox, into the task's own folder
+    "box_run",  # a command in the sandbox, never on the server
     "browser_task",
     "cache_retrieve",
     "cancel_task",
@@ -226,7 +235,7 @@ def test_what_a_list_may_name():
 
 def test_every_pair_of_tools_that_mixes_private_and_out_is_refused_and_no_other():
     for a, b in combinations(_listable(), 2):
-        mixes = {a, b} & PRIVATE and {a, b} & OUT
+        mixes = ({a, b} & PRIVATE and {a, b} & OUT) or ("write_file" in (a, b) and {a, b} & BOX)
         problem = worker_options.list_problem([a, b])
         assert bool(problem) is bool(mixes), (a, b, problem)
 
@@ -242,7 +251,7 @@ def test_a_list_is_resolved_to_sorted_names_each_once():
 
 def test_two_sets_that_mix_are_refused_together_and_stand_alone():
     for name in DEFAULT_SETS:
-        worker_options.resolve_tools([f"set:{name}"], DEFAULT_SETS)
+        worker_options.resolve_tools([f"set:{name}"], DEFAULT_SETS, box=name == "box")
     worker_options.resolve_tools(["set:writing", "set:memory"], DEFAULT_SETS)
     worker_options.resolve_tools(["set:research", "record_decision"], DEFAULT_SETS)
     for other in ("memory", "writing", "coding"):  # files of the workspace are private things
@@ -572,7 +581,7 @@ KEYS = ("worker_options_mode", "worker_models", "worker_tool_sets", "worker_pers
 def test_no_setting_of_the_team_is_read_in_a_constructor_or_in_start_up_wiring():
     # The three of goals with a team are held to the same rule by tests/test_goal_teams_settings.py.
     teams = {"coordinator_mode", "brief_check_mode", "brief_check_model"}
-    assert {entry.key for entry in ENTRIES if entry.card != ASKING} == set(KEYS) | teams
+    assert {entry.key for entry in ENTRIES if entry.card == TEAM} == set(KEYS) | teams
     readers = {*KEYS, "usable", "model_list", "model_choices"}
     for path in (ROOT / "nous").rglob("*.py"):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):

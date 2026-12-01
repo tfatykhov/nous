@@ -292,7 +292,12 @@ async def execute_hardened(
     )
 
     # A team's run: its token cap, whether it was stopped, and what its calls cost as they return.
-    team_run = _team_run(subtask, heart, ExecutionContext.for_subtask(subtask, session_id).team_task)
+    context = ExecutionContext.for_subtask(subtask, session_id)
+    team_run = _team_run(subtask, heart, context.team_task)
+    max_tool_calls = settings.subtask_tool_call_limit
+    if context.box is not None:  # F125: work in the separate box takes more rounds and calls
+        max_tool_calls = max(max_tool_calls, team_task.BOX_CALLS)
+        team_run["max_rounds"] = max(settings.max_turns, team_task.BOX_ROUNDS)
     spent: dict[str, int] = {}
 
     cancelled = False
@@ -318,7 +323,7 @@ async def execute_hardened(
                     system_prompt_prefix=system_prefix,
                     skip_episode=True,
                     is_subtask=True,
-                    max_tool_calls=settings.subtask_tool_call_limit,
+                    max_tool_calls=max_tool_calls,
                     model_override=subtask.model or settings.background_model,
                     is_background=True,
                     extra_tools=extra_tools,

@@ -9,6 +9,8 @@ from types import MappingProxyType
 TOOL_LABELS: Mapping[str, str] = MappingProxyType(
     {
         "bash": "Run commands",
+        "box_keep": "Keep a file from the sandbox",
+        "box_run": "Run commands in the sandbox",
         "browser_task": "Use a website in a browser",
         "cache_retrieve": "Read back a long result",
         "cancel_task": "Cancel a task",

@@ -35,8 +35,9 @@ ROWS = {
     "workflow_step": {"dag_id": str(IDS[0]), "node_name": "n"},
     "lineage": {"intention": {"id": str(IDS[1]), "root_id": str(IDS[2]), "authority": "internal_only"}},
 }
-# The per-turn tools of a team's coordinator are newer than the record: never registered, so no turn of it had them.
-NAMES = [name for name in TOOL_CLASSES if name not in ("task_assign", "team_status")]
+# Newer than the record: the per-turn tools of a team's coordinator, and the sandbox's, which no turn of it is offered
+# (tests/test_box_tools.py).
+NAMES = [name for name in TOOL_CLASSES if name not in ("task_assign", "team_status", "box_run", "box_keep")]
 
 
 def settings(**over) -> Settings:

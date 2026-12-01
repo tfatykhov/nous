@@ -155,6 +155,7 @@ def test_the_environment_is_exactly_this_and_only_the_relay_has_a_key():
         "BOX_SERVER": "${BOX_SERVER:-}",
         "BOX_PROBE_PUBLIC": "${BOX_PROBE_PUBLIC:-}",
         "BOX_PROBE_NAME": "${BOX_PROBE_NAME:-}",
+        "BOX_CODE_HOST": "${BOX_RELAY_HOST:-}",
     }
     assert environment("nous-gate") == {
         "GATE_HOME": "${BOX_HOME_SUBNET:-}",
@@ -268,7 +269,7 @@ def test_every_named_volume_is_declared_and_none_is_anything_but_a_plain_one():
 def test_every_documented_start_of_the_box_uses_the_images_of_the_build():
     reference = (ROOT / "docs" / "reference" / "sandbox.md").read_text(encoding="utf-8")
     starts = re.findall(r"docker compose --profile box up -d(.*)", reference)
-    assert len(starts) == 3 and all(s.startswith(" --no-build nous-") for s in starts)
+    assert len(starts) == 4 and all(s.startswith(" --no-build nous-") for s in starts)
     builds = re.findall(r"^(.*)docker compose --profile box build (.*)$", reference, re.M)
     assert len(builds) == 2 and all(names.split() == BOX for _, names in builds)
     assert not [before for before, _ in builds if "NOUS_BUILD_COMMIT" in before]

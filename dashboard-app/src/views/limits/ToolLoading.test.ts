@@ -96,14 +96,14 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe('Limits and tools: tool loading', () => {
-  it('is the fourth sub view, a link built by the router', async () => {
+  it('is the fifth sub view, a link built by the router', async () => {
     render(Limits);
     const nav = screen.getByRole('navigation', { name: 'Limits and tools views' });
     const links = within(nav).getAllByRole('link');
     expect(links.map((a) => [a.textContent, a.getAttribute('href')])).toEqual([
-      ['Limits', '#/limits'], ['Tools', '#/limits/tools'], ['Team', '#/limits/team'], ['Tool loading', '#/limits/loading'],
+      ['Limits', '#/limits'], ['Tools', '#/limits/tools'], ['Team', '#/limits/team'], ['Sandbox', '#/limits/sandbox'], ['Tool loading', '#/limits/loading'],
     ]);
-    expect(links[3].getAttribute('aria-current')).toBe('page');
+    expect(links[4].getAttribute('aria-current')).toBe('page');
     expect(await screen.findByRole('heading', { name: 'Mode' })).toBeTruthy();
     expect(calls.map((c) => c.url)).toEqual(['/dashboard/tool-loading?days=7']);
   });

@@ -48,6 +48,7 @@ _KEY_ARGS: dict[str, list[str]] = {
     "write_file": ["path", "file_path"],
     "read_file": ["path", "file_path"],
     "bash": ["command", "cmd"],
+    "box_run": ["command"],
     "learn_fact": ["subject", "content", "fact"],
     "learn_skill": ["name", "url", "path"],
     "recall_deep": ["query", "q", "hours"],
@@ -79,6 +80,7 @@ _CODE_CHARS_FACTOR = 8  # a script is judged from its syntax tree: keep more of 
 EVIDENCE_TRUNCATED = "\n…[truncated]…\n"
 _EVIDENCE_ARGS: dict[str, tuple[str, ...]] = {
     "bash": ("command", "cmd"),
+    "box_run": ("command",),
     "run_python": ("code",),
     "write_file": ("path", "file_path"),
     "send_email": ("to", "cc", "subject"),
@@ -174,6 +176,16 @@ def observed_status(result: str | None) -> str | None:
     line = _RUNNER_STATUS_LINE.search((result or "")[:_RUNNER_STATUS_HEAD_CHARS])  # the FIRST status line
     match = _RUNNER_STATUS.fullmatch(line.group(1).rstrip("\r")) if line else None
     return match.group(1) if match else None
+
+
+# The tools whose call is one shell command, its exit code in the trailer their handler writes last.
+_SHELL_TOOLS = frozenset({"bash", "box_run"})
+
+
+def is_shell_call(tool_name: str) -> bool:
+    """Whether a call of the tool runs a shell command: asked where the question is what was run and how it ended. A
+    job's status, a cancel and what is in the workspace are asked of ``bash`` alone."""
+    return tool_name in _SHELL_TOOLS
 
 
 def bash_exit_code(result: str | None) -> int | None:
@@ -314,10 +326,10 @@ class ExecutionLedger:
             timestamp=datetime.now(UTC),
             result_summary=str(result)[:100],
             side_effect_type=side_effect,
-            exit_code=bash_exit_code(str(result)) if tool_name == "bash" else None,
+            exit_code=bash_exit_code(str(result)) if is_shell_call(tool_name) else None,
             evidence_args=evidence_args(tool_name, tool_input),
             invocations=(bash_invocations(_extract_bash_command(tool_input), bash_exit_code(str(result)))
-                         if tool_name == "bash" else None),
+                         if is_shell_call(tool_name) else None),
             observed_status=observed_status(str(result)) if tool_name == "bash" else None,
         )
         self.actions.append(action)
@@ -634,7 +646,7 @@ def redact_error_text(text: str) -> str:
 
 def redact_key_args(tool_name: str, key_args: dict[str, str]) -> dict[str, str]:
     """Redact sensitive patterns from key_args before external exposure."""
-    if tool_name != "bash":
+    if not is_shell_call(tool_name):
         return key_args
     result = {}
     for k, v in key_args.items():
