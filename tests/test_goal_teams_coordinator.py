@@ -1,5 +1,6 @@
 """What a coordinator (a decision turn of a team's session) may call: exactly one set of the registered tools, in every
-enforcement mode, whatever its goal's grants say; where it may write; what it may cancel and propose."""
+enforcement mode, to which its goal's grants add the two sends only; where it may write; what it may cancel and
+propose."""
 
 from __future__ import annotations
 

@@ -30,7 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from nous import team_task, worker_options
 from nous.api.execution_context import OutsideMark
-from nous.api.tool_classes import BOX_TOOLS, MCP_TOOL_PREFIX, mcp_tool_identity
+from nous.api.tool_classes import BOX_TOOLS, MCP_TOOL_PREFIX, McpIdentity, mcp_tool_identity
 from nous.api.tool_data import IS_DATA, data_lines
 from nous.autonomy import sandbox
 from nous.brain import continuation, intentions
@@ -69,6 +69,7 @@ TEAM_TOOLS: frozenset[str] = frozenset(
 )
 BROWSER_TOOL = "browser_task"
 CONNECTED_WITH: frozenset[str] = frozenset({"cache_retrieve", "write_file"})
+_WITH = " and ".join(sorted(CONNECTED_WITH))
 LATER_TOOLS: frozenset[str] = frozenset({"bash", "run_python"})
 
 TITLE_MAX, BRIEF_MAX, DONE_WHEN_MAX, JUSTIFY_MAX = 120, 4000, 500, 500
@@ -380,37 +381,59 @@ class TeamTools:
     async def _connected(self, names: Sequence[str], tools: tuple[str, ...]) -> dict[str, str]:
         """Which server each of ``names``, tools of a connected service, is. Raises unless the owner allowed each to the
         goal and it can be used now, they are of one server, and nothing but ``CONNECTED_WITH`` stands beside them."""
-        from nous.goals.grants import identity_token, offered_now
+        from nous.goals.grants import identity_token
 
-        with_it = " and ".join(sorted(CONNECTED_WITH))
         if beside := sorted(set(tools) - CONNECTED_WITH):
             raise _Refused(
-                f"a member with a connected service's tool has {with_it} beside it and nothing else, and here "
+                f"a member with a connected service's tool has {_WITH} beside it and nothing else, and here "
                 f"{', '.join(beside)}. Give that, and the web, to another member"
             )
-        granted = {}
-        if getattr(self._settings, "goal_tool_grants_enabled", False):
-            granted = {grant.tool: grant_identity(grant) for grant in await self._store.tool_grants(self._ref.goal_id)}
+        granted, usable = await self._granted()
         tokens, servers = {}, set()
         for name in names:
             identity = granted.get(name)
             if identity is None:
                 raise _Refused(
                     f"{name[:80]} can be given to a member only when the owner allowed it to this goal, by this name"
+                    f"{self._named(usable)}"
                 )
-            if not offered_now(name, lifted=mcp_tool_identity(name) == identity):
-                raise _Refused(f"{name[:80]} is allowed to this goal and cannot be used now")
+            if name not in usable:
+                raise _Refused(f"{name[:80]} is allowed to this goal and cannot be used now{self._named(usable)}")
             tokens[name] = identity_token(identity)
             servers.add(identity.server_id)
         if len(servers) > 1:
             raise _Refused("a member has the tools of one connected service: give each service to a member of its own")
         return tokens
 
+    async def _granted(self) -> tuple[dict[str, McpIdentity], list[str]]:
+        """The tools of connected services the owner allowed to the goal, each as it was allowed, and the names of those
+        that can be used now."""
+        from nous.goals.grants import offered_now
+
+        if not getattr(self._settings, "goal_tool_grants_enabled", False):
+            return {}, []
+        found = {grant.tool: grant_identity(grant) for grant in await self._store.tool_grants(self._ref.goal_id)}
+        granted = {name: identity for name, identity in found.items() if identity is not None}
+        usable = [n for n, identity in granted.items() if offered_now(n, lifted=mcp_tool_identity(n) == identity)]
+        return granted, sorted(usable)
+
+    @staticmethod
+    def _named(usable: Sequence[str]) -> str:
+        return (
+            f". Of this goal's connected services a member can be given, with {_WITH} only: {', '.join(usable)}"
+            if usable
+            else ""
+        )
+
     async def _tools_allowed(self, tools: tuple[str, ...]) -> None:
         for name in tools:
             if name not in TEAM_TOOLS:
                 allowed = ", ".join(sorted(TEAM_TOOLS))
-                raise _Refused(f"{name[:80]} cannot be given to a member of a team. The tools of members: {allowed}")
+                _allowances, usable = await self._granted()
+                raise _Refused(
+                    f"{name[:80]} cannot be given to a member of a team. The tools of members: {allowed}"
+                    f"{self._named(usable)}"
+                )
         if BROWSER_TOOL in tools:
             granted = {grant.tool for grant in await self._store.tool_grants(self._ref.goal_id)}
             if BROWSER_TOOL not in granted:
@@ -983,6 +1006,9 @@ class TeamTools:
                 names.append(f"Task {task.n}: {', '.join(files)}")
             lines.append(line)
         lines.append(left)
+        _allowances, usable = await self._granted()
+        if usable:
+            lines.append(f"{self._named(usable).removeprefix('. ')}.")
         if names:  # a file's name is a member's text, and a member can go online
             lines += [f"The files they wrote. {IS_DATA}", data_lines("\n".join(names))]
         return "\n".join(lines)

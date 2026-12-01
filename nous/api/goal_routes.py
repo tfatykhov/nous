@@ -113,14 +113,7 @@ from nous.goals import default_prompt, pacing, team_view
 from nous.goals import team as goal_team
 from nous.goals.driver import HELD_WORDS
 from nous.goals.envelope import _RANGES, PRESETS, STALL_RANGE
-from nous.goals.grants import (
-    CREATE_CONFIRM,
-    identity_token,
-    lead_sentence,
-    never_sentence,
-    not_ready,
-    words_for,
-)
+from nous.goals.grants import CREATE_CONFIRM, identity_token, lead_sentence, never_sentence, not_ready, words_for
 from nous.goals.seed import SPEND_NOTE
 from nous.goals.spend import goal_spent
 from nous.goals.store import (

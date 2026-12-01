@@ -56,10 +56,10 @@ from nous.cognitive.context import MEMORY_FREE_SECTIONS
 from nous.config import Settings
 from nous.goals import charter
 from nous.goals.chain import GoalChain
-from nous.goals.grants import GRANT_FACTS, GoalToolGrants, identity_token
+from nous.goals.grants import GRANT_FACTS, GoalToolGrants, connected_tokens, identity_token
 from nous.goals.team_tools import TEAM_TOOLS
-from nous.goals.team_view import _tool_label
-from nous.goals.team_work import task_loader, task_text
+from nous.goals.team_view import _task, _tool_label
+from nous.goals.team_work import task_loader, task_text, tasks_of
 from nous.handlers.subtask_executor import execute_hardened
 from nous.heart.schemas import CensorInput
 from nous.judge.brief_judge import text_hash
@@ -161,6 +161,32 @@ async def test_a_list_without_one_is_hashed_by_its_names(runner_env, tmp_path): 
     names = ("goal_title", "goal_done_when", "brief", "title", "done_when", "member", "role_id", "role_version")
     digest = text_hash(tools=task.tools, model=task.model, input_digests=(), **{name: plain[name] for name in names})
     assert task.text_hash == digest
+
+
+@postgres
+async def test_the_status_and_a_refusal_name_the_connected_tools_that_can_be_given_now(runner_env, tmp_path):  # noqa: F811
+    w = await allowed(runner_env, tmp_path)
+    plain = (await tools(w).team_status())[0]
+    assert "connected" not in plain and "connected" not in await refused(
+        w, "The tools of members", tools=["list_tasks"]
+    )
+    await allow(w, MAKE)
+    await allow(w, FIND)
+    tool_classes._MCP_TOOLS[FIND] = False
+    words = f"Of this goal's connected services a member can be given, with cache_retrieve and write_file only: {MAKE}."
+    assert (await tools(w).team_status())[0] == f"{plain}\n{words}"
+    said = {"cannot be given to a member": "list_tasks", "by this name": "mcp__pics__none", "cannot be used now": FIND}
+    for why, name in said.items():
+        assert words in await refused(w, why, tools=[name])
+
+
+@postgres
+async def test_the_allowance_of_another_agents_goal_is_not_read(runner_env, tmp_path):  # noqa: F811
+    w = await allowed(runner_env, tmp_path, MAKE)
+    async with w.db.session() as s:
+        assert await connected_tokens(s, w.agent, w.goal.id, [MAKE]) == {MAKE: identity_token(IDENTITIES[MAKE])}
+        assert await connected_tokens(s, "another-agent", w.goal.id, [MAKE]) == {}
+        assert await connected_tokens(s, w.agent, w.goal.id, ["web_search"]) is None
 
 
 async def _never_allowed(w):
@@ -634,3 +660,12 @@ def test_the_team_tab_lists_who_uses_each_tool_a_goal_may_be_allowed():
 def test_a_task_names_a_connected_tool_as_its_service_does():
     assert _tool_label(MAKE) == "make on pics"
     assert _tool_label("web_search") == "Search the web" and _tool_label("mcp__gone__x") == "mcp__gone__x"
+
+
+@postgres
+async def test_the_screen_names_a_tasks_connected_tool_so(runner_env, tmp_path):  # noqa: F811
+    w = await allowed(runner_env, tmp_path, MAKE)
+    assert not (await assign(w, MAKES, tools=[MAKE, "write_file"]))[1]
+    async with w.db.session() as s:
+        [view] = await tasks_of(s, w.agent, w.row.id)
+    assert _task(view, [], False)["tool_labels"] == ["make on pics", "Write files"]
