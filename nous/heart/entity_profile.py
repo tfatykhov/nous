@@ -59,12 +59,15 @@ from nous.heart.profile_card import (
     settle_entries,
 )
 from nous.heart.profile_card import source_hash as card_source_hash
-from nous.heart.schemas import FACT_SOURCE_MARKERS
+from nous.heart.schemas import FACT_SOURCE_MARKERS, OUTSIDE_REPORT_SOURCE
 from nous.heart.temporal import as_date
 from nous.storage.database import Database
 from nous.storage.models import EntityProfile, Fact, FactEntityKey
 
 logger = logging.getLogger(__name__)
+
+# No fact a member that can go online reported: the profile's lines are stated as known, with no mark.
+_NOT_OUTSIDE = Fact.source.is_distinct_from(OUTSIDE_REPORT_SOURCE)
 
 TOOL_NAME = "store_entity_profile"
 _TOOL_DESCRIPTION = "Store the verdict on the entity key and its whole profile. Every line cites its facts."
@@ -1155,6 +1158,7 @@ class EntityProfileWriter:
                 Fact.agent_id == self.agent_id,
                 Fact.active.is_(True),
                 Fact.superseded_by.is_(None),
+                _NOT_OUTSIDE,
                 FactEntityKey.entity_key.not_in(not_entity),
             )
             .group_by(FactEntityKey.entity_key)
@@ -1175,6 +1179,7 @@ class EntityProfileWriter:
                 Fact.agent_id == self.agent_id,
                 Fact.active.is_(True),
                 Fact.superseded_by.is_(None),
+                _NOT_OUTSIDE,
             )
         )
         return int((await session.execute(stmt)).scalar_one())
@@ -1191,6 +1196,7 @@ class EntityProfileWriter:
                 Fact.agent_id == self.agent_id,
                 Fact.active.is_(True),
                 Fact.superseded_by.is_(None),
+                _NOT_OUTSIDE,
             )
             .order_by(stated.desc(), Fact.id)
             .limit(self._settings.entity_profile_source_limit)

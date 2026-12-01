@@ -80,6 +80,8 @@ class SessionMetadata:
     # Tools that brought in outside content, in first-dispatch order, each once. Filled at dispatch
     # time (CognitiveLayer.note_tool_dispatch), only with NOUS_OUTSIDE_CONTENT_TAGGING_MODE not off.
     outside_tools: list[str] = field(default_factory=list)
+    # A team's session (ExecutionContext.writes_no_memory): nothing is stored from it by itself.
+    writes_no_memory: bool = False
 
 
 class FrameType(StrEnum):
@@ -238,6 +240,8 @@ class TurnContext(BaseModel):
     # F108: the turn's F035 trace id, minted by pre_turn with the bus's id generator. post_turn makes it the root
     # turn_completed event's event_id and trace_id, and the runner puts it on each of the turn's model-call rows.
     trace_id: str | None = None
+    # A team's turn (ExecutionContext.writes_no_memory): nothing is stored from it by itself.
+    writes_no_memory: bool = False
 
 
 class ToolResult(BaseModel):

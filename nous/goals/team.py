@@ -1,0 +1,67 @@
+"""A goal worked on with a team: when one may start, and what a team's chain is held to.
+
+A goal is made with a team or without one (``brain.goals.team``). A session is a team's when its row says so
+(``brain.goal_sessions.team``), written when it starts and never changed, so a session that is open keeps what it is
+whatever the owner's switch says later. A goal without a team, and a session that is not a team's, take no path of this
+module.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import exists, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from nous import worker_options
+from nous.brain.continuation import ChainLimits
+from nous.storage.models import Goal, GoalSession, TeamTask
+
+# What a new goal with a team starts with: the columns of brain.goals (migration 127 holds their ranges).
+STARTING: dict[str, int] = {
+    "team_size": 3,
+    "tasks_per_session": 8,
+    "planning_rounds": 12,
+    "session_budget": 1_000_000,
+    "task_token_cap": 150_000,
+}
+
+OFF = "Teams are off."
+ROLES_OFF = "Roles and tool lists for tasks are off, and a team needs them."
+NO_COMMANDS = "A goal with a team cannot be allowed to run any command."
+
+
+def off(settings: Any) -> str | None:
+    """Why no team may start now, or None."""
+    if getattr(settings, "coordinator_mode", "off") != "on":
+        return OFF
+    if not worker_options.usable(settings):
+        return ROLES_OFF
+    return None
+
+
+async def was_online(session: AsyncSession, agent_id: str, goal_id: UUID) -> bool:
+    """Whether a task of ``goal_id`` whose tools send things out has a run, begun or not, in any of its sessions: from
+    then on what its coordinator reads (a report, a file, a note, the journal) can come from outside."""
+    query = select(
+        exists().where(
+            TeamTask.agent_id == agent_id,
+            TeamTask.goal_id == goal_id,
+            TeamTask.side == "out",
+            TeamTask.run_id.is_not(None),
+        )
+    )
+    return bool((await session.execute(query)).scalar_one())
+
+
+async def chain_limits(session: AsyncSession, agent_id: str, root_ids: Iterable[UUID]) -> dict[UUID, ChainLimits]:
+    """The planning rounds and the tokens of a session, as its goal has them, for each of ``root_ids`` that is the root
+    of a session started with a team (``continuation.set_chain_limits``). One read."""
+    rows = await session.execute(
+        select(GoalSession.root_id, Goal.planning_rounds, Goal.session_budget)
+        .join(Goal, Goal.id == GoalSession.goal_id)
+        .where(GoalSession.agent_id == agent_id, GoalSession.team.is_(True), GoalSession.root_id.in_(list(root_ids)))
+    )
+    return {row.root_id: ChainLimits(turns=row.planning_rounds, tokens=row.session_budget) for row in rows}

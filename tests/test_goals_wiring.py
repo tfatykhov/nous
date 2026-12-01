@@ -36,6 +36,7 @@ from nous.goals import driver as driver_module
 from nous.goals.chain import GoalChain, report_channel
 from nous.goals.driver import GoalDriver
 from nous.goals.store import GoalStore
+from nous.goals.team import chain_limits
 from nous.handlers.continuation_runner import ContinuationRunner
 from nous.heartbeat.runner import HeartbeatRunner
 from nous.storage.database import Database
@@ -74,7 +75,8 @@ async def test_with_goals_off_nothing_is_built_bound_or_read(monkeypatch, flags)
     )
     built = main._build_goals(settings, database=db, heart=Untouchable(), continuation_runner=runner)
     assert built is None
-    assert continuation._goal_report_channel is None and runner._goal_turns is None and runner._goals is None
+    assert continuation._goal_report_channel is None and continuation._own_limits is None
+    assert runner._goal_turns is None and runner._goals is None
     assert db.sessions == 0
 
 
@@ -95,7 +97,7 @@ async def test_with_goals_on_one_driver_is_built_and_both_hooks_are_bound(runner
     built = main._build_goals(env.settings, database=env.db, heart=env.heart, continuation_runner=runner)
     assert isinstance(built, GoalDriver) and not built.running  # its loop starts after the runner's
     assert built._runner is runner and built._heart is env.heart
-    assert continuation._goal_report_channel is report_channel
+    assert continuation._goal_report_channel is report_channel and continuation._own_limits is chain_limits
     assert runner._goal_turns.__func__ is GoalChain.turn_context and runner._goal_turns.__self__._store.agent_id == (
         env.agent
     )
@@ -178,10 +180,12 @@ async def test_the_driver_stops_before_the_runner_and_every_hook_is_cleared():
             self.turns = turns
 
     continuation.set_goal_report_channel(report_channel)
+    continuation.set_chain_limits(chain_limits)
     runner = Stopping("continuation runner")
     await main.shutdown_components({"goal_driver": Stopping("goal driver"), "continuation_runner": runner})
     assert order == ["goal driver", "continuation runner"]
     assert continuation._goal_report_channel is None and runner.goals is None and runner.turns is None
+    assert continuation._own_limits is None
 
 
 @pytest.mark.postgres_only

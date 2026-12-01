@@ -147,6 +147,15 @@ GATE_TEXT = {
 
 
 @dataclass(frozen=True, slots=True)
+class ChainLimits:
+    """The budgets a root has of its own (``set_chain_limits``): its turns and its tokens. A root that has them is not
+    stopped by the depth, spawn and stall limits of the settings."""
+
+    turns: int
+    tokens: int
+
+
+@dataclass(frozen=True, slots=True)
 class RootLimits:
     """A root's budgets, derived from rows when checked: nothing is counted, so nothing drifts.
 
@@ -161,6 +170,7 @@ class RootLimits:
     stalls: int
     spawn_blocked: bool  # depth >= max_depth or spawns >= max_spawns
     escalate: str | None  # 'budget_turns' | 'budget_tokens' | 'budget_stall' | 'limit_depth' | 'limit_spawns' | None
+    own: ChainLimits | None = None  # the root's own budgets; None: the settings' limits hold
 
 
 @dataclass(frozen=True, slots=True)
@@ -310,6 +320,40 @@ async def insert_inbox_row(
     )
     result = await session.execute(stmt)
     return row_id if result.rowcount else None
+
+
+OwnLimits = Callable[[AsyncSession, str, Iterable[UUID]], Awaitable[Mapping[UUID, ChainLimits]]]
+_own_limits: OwnLimits | None = None
+
+
+def set_chain_limits(fn: OwnLimits | None) -> None:
+    """Bind the lookup of the roots that have budgets of their own (main.py) or clear it (shutdown, tests). While None,
+    nothing is read and every root is held to the settings."""
+    global _own_limits
+    _own_limits = fn
+
+
+def _judged(
+    *, depth: int, spawns: int, turns: int, tokens: int, stalls: int, own: ChainLimits | None, settings: Any
+) -> RootLimits:
+    """A root's numbers against its budgets: its own (``own``), else the settings'. The one ladder of ``root_limits``
+    and ``root_limits_many``."""
+    if own is not None:
+        escalate = "budget_turns" if turns >= own.turns else "budget_tokens" if tokens >= own.tokens else None
+        return RootLimits(depth, spawns, turns, tokens, stalls, False, escalate, own)
+    max_depth, max_spawns = settings.continuation_max_depth, settings.continuation_max_spawns_per_root
+    escalate = None
+    if turns >= settings.continuation_max_turns_per_root:
+        escalate = "budget_turns"
+    elif tokens >= settings.continuation_max_tokens_per_root:
+        escalate = "budget_tokens"
+    elif stalls >= settings.continuation_stall_limit:
+        escalate = "budget_stall"
+    elif depth >= max_depth:
+        escalate = "limit_depth"
+    elif spawns >= max_spawns:
+        escalate = "limit_spawns"
+    return RootLimits(depth, spawns, turns, tokens, stalls, depth >= max_depth or spawns >= max_spawns, escalate)
 
 
 GoalReportChannel = Callable[[AsyncSession, str, UUID], Awaitable[str | None]]
@@ -641,20 +685,16 @@ async def root_limits(session: AsyncSession, agent_id: str, root_id: UUID, *, se
             break
         stalls += 1
     tokens = int(subtask_tokens) + int(dag_tokens) + int(arrival_tokens) + int(failed_tokens)
-    depth, spawns, turns = int(depth), int(spawns), int(turns)
-    max_depth, max_spawns = settings.continuation_max_depth, settings.continuation_max_spawns_per_root
-    escalate: str | None = None
-    if turns >= settings.continuation_max_turns_per_root:
-        escalate = "budget_turns"
-    elif tokens >= settings.continuation_max_tokens_per_root:
-        escalate = "budget_tokens"
-    elif stalls >= settings.continuation_stall_limit:
-        escalate = "budget_stall"
-    elif depth >= max_depth:
-        escalate = "limit_depth"
-    elif spawns >= max_spawns:
-        escalate = "limit_spawns"
-    return RootLimits(depth, spawns, turns, tokens, stalls, depth >= max_depth or spawns >= max_spawns, escalate)
+    own = (await _own_limits(session, agent_id, [root_id])).get(root_id) if _own_limits is not None else None
+    return _judged(
+        depth=int(depth),
+        spawns=int(spawns),
+        turns=int(turns),
+        tokens=tokens,
+        stalls=stalls,
+        own=own,
+        settings=settings,
+    )
 
 
 @dataclass(frozen=True)
@@ -770,9 +810,8 @@ async def root_limits_many(
 ) -> dict[UUID, RootLimits]:
     """``root_limits`` for many roots in a fixed number of queries (3c, ruling R4): the aggregates as GROUP BY
     ``root_id``, the stall scan as one windowed query. Pinned equal to ``root_limits`` for every root in
-    ``tests/test_f099_phase3c_limits.py``. ``root_limits`` keeps its own queries (#744), so the stall scan and the
-    escalation ladder below are deliberate copies: change both together. An id that names no root gets zeros, as
-    ``root_limits`` does.
+    ``tests/test_f099_phase3c_limits.py``. ``root_limits`` keeps its own queries (#744), so the stall scan below is a
+    deliberate copy: change both together. An id that names no root gets zeros, as ``root_limits`` does.
     Read-only."""
     ids = list(dict.fromkeys(root_ids))
     if not ids:
@@ -813,26 +852,19 @@ async def root_limits_many(
             running.discard(rid)
             continue
         stalls[rid] += 1
-    max_depth, max_spawns = settings.continuation_max_depth, settings.continuation_max_spawns_per_root
-    out: dict[UUID, RootLimits] = {}
-    for rid in ids:
-        t = tallies[rid]
-        tokens = t.parts.total
-        escalate: str | None = None
-        if t.turns >= settings.continuation_max_turns_per_root:
-            escalate = "budget_turns"
-        elif tokens >= settings.continuation_max_tokens_per_root:
-            escalate = "budget_tokens"
-        elif stalls[rid] >= stall_limit:
-            escalate = "budget_stall"
-        elif t.depth >= max_depth:
-            escalate = "limit_depth"
-        elif t.spawns >= max_spawns:
-            escalate = "limit_spawns"
-        out[rid] = RootLimits(
-            t.depth, t.spawns, t.turns, tokens, stalls[rid], t.depth >= max_depth or t.spawns >= max_spawns, escalate
+    own = await _own_limits(session, agent_id, ids) if _own_limits is not None else {}
+    return {
+        rid: _judged(
+            depth=tallies[rid].depth,
+            spawns=tallies[rid].spawns,
+            turns=tallies[rid].turns,
+            tokens=tallies[rid].parts.total,
+            stalls=stalls[rid],
+            own=own.get(rid),
+            settings=settings,
         )
-    return out
+        for rid in ids
+    }
 
 
 async def decision_outcome(session: AsyncSession, agent_id: str, decision_id: UUID) -> str | None:
@@ -1150,6 +1182,7 @@ async def _record_brain(
     resolution: Resolution,
     ids: list[UUID],
     n: int,
+    tags: Sequence[str] = (),
 ) -> UUID | None:
     """One Brain decision per arrival (G5), category process, stakes low (spec 4.5.6). Runs in its own
     SAVEPOINT: whatever the Brain does (it rejects a description that reads as noise, its store can be
@@ -1174,7 +1207,7 @@ async def _record_brain(
                     context=json.dumps(
                         {"root_id": str(root_id), "intention_ids": [str(i) for i in ids], "arrival_n": n}
                     ),
-                    tags=["f099", resolution.decision],
+                    tags=["f099", resolution.decision, *tags],
                     reasons=[ReasonInput(type="analysis", text=note[:2000])] if note else [],
                     session_id=f"{INTENT_SESSION_PREFIX}{root_id}",
                 ),
@@ -1205,6 +1238,7 @@ async def commit_arrival(
     unverified_claims: bool = False,
     arrival_id: UUID | None = None,
     now: datetime | None = None,
+    brain_tags: Sequence[str] = (),
 ) -> ArrivalCommit | None:
     """T9, T10, T11: the one fenced commit of an arrival (spec 4.5.6, contract 4.14), in the caller's
     transaction. None when the fence rejected it (the claim was released, or the root was cancelled
@@ -1251,6 +1285,7 @@ async def commit_arrival(
                 unverified_claims=unverified_claims,
                 arrival_id=arrival_id or uuid.uuid4(),
                 now=now or datetime.now(UTC),
+                brain_tags=brain_tags,
             )
     except _FenceLost:
         logger.warning(
@@ -1277,6 +1312,7 @@ async def _commit_arrival(
     arrival_id: UUID,
     now: datetime,
     unverified_claims: bool = False,
+    brain_tags: Sequence[str] = (),
 ) -> ArrivalCommit:
     ids = sorted(i.id for i in claim.intentions)
     root_id, deepest = claim.root_id, claim.deepest
@@ -1397,7 +1433,9 @@ async def _commit_arrival(
         wrote_memory=wrote_memory,
         unverified_claims=unverified_claims,
     )
-    decision_record_id = await _record_brain(session, brain, claim=claim, resolution=resolution, ids=ids, n=n)
+    decision_record_id = await _record_brain(
+        session, brain, claim=claim, resolution=resolution, ids=ids, n=n, tags=brain_tags
+    )
 
     report_ids: list[UUID] = []
     if kind is not None:
@@ -4671,10 +4709,11 @@ def _lineage_row(row: Intention) -> dict[str, Any]:
     }
 
 
-def _limits_view(limits: RootLimits) -> dict[str, Any]:
+def limits_view(limits: RootLimits) -> dict[str, Any]:
     """``RootLimits`` as JSON. ``stalls`` saturates at the stall limit (it says whether the budget is spent, not how
-    long the run is): shown as it is, and a surface must not present it as a total."""
-    return asdict(limits)
+    long the run is): shown as it is, and a surface must not present it as a total. ``own`` is there only for a root
+    that has budgets of its own."""
+    return {key: value for key, value in asdict(limits).items() if key != "own" or value is not None}
 
 
 async def _awaiting_views(
@@ -4948,7 +4987,7 @@ async def list_roots(
         limits = (
             None
             if root.wake_policy == intentions.WAKE_CONTAINER
-            else _limits_view(await root_limits(session, agent_id, root.id, settings=settings))
+            else limits_view(await root_limits(session, agent_id, root.id, settings=settings))
         )
         view: dict[str, Any] = {
             "id": str(root.id),

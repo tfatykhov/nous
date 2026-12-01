@@ -821,8 +821,8 @@ async def write_file_tool(
         path: File path (relative to workspace or absolute within workspace)
         content: Content to write
         _workspace_dir: Internal param set by registration closure
-        _folder: Internal param set by the dispatcher for a team task's run: the one folder the write may go to. The
-            file is then reached by the path as spelled, so a link on the way refuses the write.
+        _folder: Internal param set by the dispatcher for a team's turn: the one folder the write may go to. The file is
+            then reached by the path as spelled, so a link on the way refuses the write.
 
     Returns:
         MCP-format response confirming write

@@ -147,6 +147,11 @@ WITH win AS (
     WHERE agent_id = :agent AND started_at >= :since AND started_at < :until
       AND (CAST(:tool AS text) IS NULL OR tool_name = :tool)
       AND {NOT_LOADER_SQL}
+      AND NOT EXISTS (SELECT 1 FROM brain.team_tasks t WHERE t.run_id = tool_call_log.subtask_id)
+      AND NOT EXISTS (SELECT 1 FROM brain.goal_sessions g
+                      WHERE g.team AND g.first_subtask_id = tool_call_log.subtask_id)
+      AND NOT EXISTS (SELECT 1 FROM brain.goal_sessions g
+                      WHERE g.team AND 'intent-' || g.root_id::text = tool_call_log.session_id)
 )
 """
 

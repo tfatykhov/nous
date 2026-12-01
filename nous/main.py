@@ -629,7 +629,8 @@ def _build_goals(
 ) -> Any | None:
     """F114: with ``NOUS_GOALS_ENABLED`` on (its validator turns it off unless continuation, intentions, the result
     inbox and subtasks are on) and a continuation runner, build the one goal driver and bind the three goal hooks: a
-    goal session's REPORT goes to the goal's journal (``continuation.set_goal_report_channel``), its decision turn
+    goal session's REPORT goes to the goal's journal (``continuation.set_goal_report_channel``), a session with a team
+    has its goal's planning rounds and tokens (``continuation.set_chain_limits``), its decision turn
     sees its goal and gets the goal tools (``set_goal_turns``), and the runner keeps goal chains out of the owner's
     reserved slots (``set_goals``). Its loop is started by the caller, after the runner's. None otherwise: nothing of
     the chain is imported or bound.
@@ -653,6 +654,7 @@ def _build_goals(
     from nous.goals.driver import GoalDriver
     from nous.goals.modes import ModeSweeper
     from nous.goals.store import GoalStore
+    from nous.goals.team import chain_limits
 
     tool_grants = None
     if settings.goal_tool_grants_enabled and runner is not None:
@@ -666,6 +668,7 @@ def _build_goals(
             _bind_goal_commands(tool_grants, runner)
     store = GoalStore(database, settings.agent_id, settings)
     continuation.set_goal_report_channel(report_channel)
+    continuation.set_chain_limits(chain_limits)
     continuation_runner.set_goal_turns(
         GoalChain(database, settings, store, tool_grants=tool_grants, heart=heart).turn_context
     )
@@ -2674,6 +2677,7 @@ async def shutdown_components(components: dict) -> None:
 
     # F114: the goals' report hook is module-level (per process): no writer of a report runs any more.
     continuation.set_goal_report_channel(None)
+    continuation.set_chain_limits(None)
 
     database = components.get("database")
     if database:

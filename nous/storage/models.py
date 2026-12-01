@@ -656,6 +656,16 @@ class Goal(Base):
         CheckConstraint(
             "mode_until IS NULL OR deadline_at IS NULL OR mode_until <= deadline_at", name="chk_goals_mode_end"
         ),
+        CheckConstraint(
+            "team = FALSE "
+            "OR (team_size IS NOT NULL AND team_size BETWEEN 1 AND 6 "
+            "AND tasks_per_session IS NOT NULL AND tasks_per_session BETWEEN 1 AND 24 "
+            "AND planning_rounds IS NOT NULL AND planning_rounds BETWEEN 2 AND 40 "
+            "AND session_budget IS NOT NULL AND session_budget BETWEEN 100000 AND 5000000 "
+            "AND task_token_cap IS NOT NULL AND task_token_cap BETWEEN 20000 AND 500000)",
+            name="chk_goals_team",
+        ),
+        CheckConstraint("NOT (team AND mode = 'commands')", name="chk_goals_team_mode"),
         {"schema": "brain"},
     )
     __mapper_args__ = {"eager_defaults": True}  # short_id comes back in the INSERT's RETURNING
@@ -685,6 +695,14 @@ class Goal(Base):
     # Goal pacing (migration 120): one session a day, from this minute of the day in NOUS_GOALS_TIMEZONE; NULL runs as
     # often as the limits allow. Read only with NOUS_GOALS_PACING_ENABLED on.
     daily_at_minute: Mapped[int | None] = mapped_column(Integer)
+    # A goal worked on with a team (migration 127): the five numbers are set with ``team`` when it is created.
+    team: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    team_size: Mapped[int | None] = mapped_column(Integer)
+    tasks_per_session: Mapped[int | None] = mapped_column(Integer)
+    planning_rounds: Mapped[int | None] = mapped_column(Integer)
+    session_budget: Mapped[int | None] = mapped_column(BigInteger)
+    task_token_cap: Mapped[int | None] = mapped_column(Integer)
+    mix_private_web: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     state: Mapped[str] = mapped_column(Text, nullable=False, default="draft", server_default="draft")
     pause_reason: Mapped[str | None] = mapped_column(Text)
     plan: Mapped[list] = mapped_column(JSONB, nullable=False, default=list, server_default="'[]'::jsonb")
@@ -745,6 +763,8 @@ class GoalSession(Base):
     spent: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
     steps_closed: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     summary: Mapped[str | None] = mapped_column(Text)
+    # Whether the session was started with a team (migration 127): written when it starts, never changed.
+    team: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
 
 
 class GoalJournal(Base):
@@ -812,6 +832,122 @@ class GoalToolGrant(Base):
     granted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     revoked_by: Mapped[str | None] = mapped_column(Text)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class TeamTask(Base):
+    """One task of a team's session (migration 127).
+
+    What the task costs and how it ended are read from its run (``run_id``, a ``heart.subtasks`` row), never stored
+    here. ``run_id`` is NULL only while ``not_started`` says why there is none. The texts of a task with a run are never
+    changed; ``rounds`` keeps the texts of the earlier rounds of a task that was not started. The migration's length and
+    JSON-shape CHECKs are not repeated here: the SQLite test schema cannot create them.
+    """
+
+    __tablename__ = "team_tasks"
+    __table_args__ = (
+        UniqueConstraint("session_id", "n", name="uq_team_tasks_n"),
+        UniqueConstraint("session_id", "assign_key", name="uq_team_tasks_key"),
+        CheckConstraint("side IN ('out', 'private', 'neither')", name="team_tasks_side_check"),
+        CheckConstraint("not_started IN ('found', 'found_twice')", name="team_tasks_not_started_check"),
+        CheckConstraint("(run_id IS NULL) = (not_started IS NOT NULL)", name="chk_team_tasks_run"),
+        {"schema": "brain"},
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, server_default=func.gen_random_uuid()
+    )
+    agent_id: Mapped[str] = mapped_column(Text, nullable=False)
+    goal_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("brain.goals.id"), nullable=False)
+    session_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("brain.goal_sessions.id"), nullable=False
+    )
+    root_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    n: Mapped[int] = mapped_column(Integer, nullable=False)
+    assign_key: Mapped[str] = mapped_column(Text, nullable=False)
+    member: Mapped[str] = mapped_column(Text, nullable=False)
+    side: Mapped[str] = mapped_column(Text, nullable=False)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    brief: Mapped[str] = mapped_column(Text, nullable=False)
+    done_when: Mapped[str] = mapped_column(Text, nullable=False)
+    persona_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    persona_name: Mapped[str | None] = mapped_column(Text)
+    persona_version: Mapped[int | None] = mapped_column(Integer)
+    model: Mapped[str] = mapped_column(Text, nullable=False)
+    tools: Mapped[list] = mapped_column(JSONB, nullable=False)
+    inputs: Mapped[list] = mapped_column(JSONB, nullable=False, default=list, server_default="'[]'::jsonb")
+    continues_n: Mapped[int | None] = mapped_column(Integer)
+    token_cap: Mapped[int] = mapped_column(Integer, nullable=False)
+    text_hash: Mapped[str] = mapped_column(Text, nullable=False)
+    run_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), unique=True)
+    not_started: Mapped[str | None] = mapped_column(Text)
+    check_rounds: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    rounds: Mapped[list] = mapped_column(JSONB, nullable=False, default=list, server_default="'[]'::jsonb")
+    lost_runs: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    round_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class TeamMessage(Base):
+    """One line of a team's log (migration 127): append only, only ``body`` is ever cleared."""
+
+    __tablename__ = "team_messages"
+    __table_args__ = (
+        UniqueConstraint("agent_id", "source_key", name="uq_team_messages_source"),
+        CheckConstraint(
+            "kind IN ('goal', 'task', 'check', 'report', 'ask_owner', 'answer', 'note', 'limit')",
+            name="team_messages_kind_check",
+        ),
+        {"schema": "brain"},
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    agent_id: Mapped[str] = mapped_column(Text, nullable=False)
+    goal_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("brain.goals.id"), nullable=False)
+    session_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("brain.goal_sessions.id"), nullable=False
+    )
+    task_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("brain.team_tasks.id"))
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    sender: Mapped[str] = mapped_column(Text, nullable=False)
+    recipient: Mapped[str] = mapped_column(Text, nullable=False)
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    files: Mapped[list] = mapped_column(JSONB, nullable=False, default=list, server_default="'[]'::jsonb")
+    source_key: Mapped[str] = mapped_column(Text, nullable=False)
+    body_cleared_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class TeamCheck(Base):
+    """One check of a task's texts (migration 127): its outcome and cost, with no text of them."""
+
+    __tablename__ = "team_checks"
+    __table_args__ = (
+        CheckConstraint("result IN ('clean', 'found', 'unavailable')", name="team_checks_result_check"),
+        CheckConstraint("reason IN ('timeout', 'error', 'malformed', 'day_limit')", name="team_checks_reason_check"),
+        {"schema": "brain"},
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, server_default=func.gen_random_uuid()
+    )
+    agent_id: Mapped[str] = mapped_column(Text, nullable=False)
+    goal_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("brain.goals.id"), nullable=False)
+    session_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("brain.goal_sessions.id"), nullable=False
+    )
+    text_hash: Mapped[str] = mapped_column(Text, nullable=False)
+    round: Mapped[int] = mapped_column(Integer, nullable=False)
+    model: Mapped[str] = mapped_column(Text, nullable=False)
+    version: Mapped[str] = mapped_column(Text, nullable=False)
+    result: Mapped[str] = mapped_column(Text, nullable=False)
+    found: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    reason: Mapped[str | None] = mapped_column(Text)
+    tokens_in: Mapped[int | None] = mapped_column(Integer)
+    tokens_out: Mapped[int | None] = mapped_column(Integer)
+    calls: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0, server_default="0")
+    latency_ms: Mapped[int | None] = mapped_column(Integer)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
 # =============================================================================

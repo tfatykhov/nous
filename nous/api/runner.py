@@ -60,6 +60,7 @@ from nous.api.session_referent import ChannelLastReply
 from nous.api.smart_compress import add_cache_key, smart_compress
 from nous.api.status_line import STATUS_LINE_KINDS, render_status_line, with_tail_note
 from nous.api.tool_classes import refuse_denylist
+from nous.api.tool_data import as_tool_data
 from nous.autonomy import tool_guard
 from nous.brain.brain import Brain
 from nous.brain.continuation import INTENT_SESSION_PREFIX
@@ -197,6 +198,13 @@ PROMISE_GATE_MAX_CONCURRENT = 4
 # resolve_intention (a continuation's decision) mean "I am done"; every other extra tool
 # (propose_action) returns its result to the model like a registered tool.
 TERMINAL_EXTRA_TOOLS: frozenset[str] = frozenset({"submit_final_report", "resolve_intention"})
+
+# The closing call of a team's run (_tool_loop): what it is told, and what its other calls are refused by.
+CLOSING_REPORT_NOTE = (
+    "This is the last call of this task. Send your final report now with submit_final_report: what you found, each "
+    "claim with its source, and what is left. Any other call does not run."
+)
+TASK_CAP = "task_cap"
 
 
 def _close_status(is_error: bool, uncertain: bool) -> str:
@@ -873,7 +881,9 @@ class AgentRunner:
         switch for sends to the owner (``config.owner_sends_on``, read at each call) offers the two send tools.
         For bash alone, ``commands`` comes from the commands hook (``set_goal_commands``): when it answers, bash is
         offered whatever the lineage shell says, and its offered copy's description says it runs any command
-        (``tool_policy.commands_bash_description``). Extra tools are the caller's and are not filtered.
+        (``tool_policy.commands_bash_description``). Extra tools are the caller's and are not filtered. A coordinator
+        (``ctx.coordinator``) is offered only what ``tool_policy.coordinator_allows`` passes as well, and no grant of
+        its goal lifts a tool for it (``_lifted``).
         """
         tools = self._dispatcher.available_tools(frame_id)
         if is_subtask:
@@ -910,11 +920,13 @@ class AgentRunner:
                     t["name"],
                     ctx=ctx,
                     lineage_shell=lineage_shell,
-                    lifted=self._goal_lift(ctx, t["name"]),
+                    lifted=self._lifted(ctx, t["name"]),
                     commands=commands and t["name"] == tool_policy.COMMANDS_TOOL,
                     owner_sends=owner_sends_on(self._settings),
                 )
             ]
+        if ctx.coordinator:
+            tools = [t for t in tools if tool_policy.coordinator_allows(t["name"])]
         # F112: the MCP client floor drops a tool of an external MCP server where _authorize_tool_call refuses it on
         # that floor. An earlier floor may still refuse one that stays (a heartbeat_triage turn may not act outward).
         tools = [t for t in tools if tool_policy.mcp_client_violation(ctx.kind, t["name"]) is None]
@@ -986,7 +998,7 @@ class AgentRunner:
         commands hook (``set_goal_commands``); their answers reach only the per-call rules of the internal_only floor
         and the context policy. ``_tool_loop`` calls ``_authorize_lifted`` instead, which also returns the two
         answers the call was authorized under."""
-        lifted, commands = self._goal_lift(ctx, tool_name), self._commands_lift(ctx, tool_name)
+        lifted, commands = self._lifted(ctx, tool_name), self._commands_lift(ctx, tool_name)
         return self._authorize_checks(
             ctx, tool_name, offered_names, session_id, tool_input, lifted=lifted, commands=commands
         )
@@ -1002,7 +1014,7 @@ class AgentRunner:
         """``_authorize_tool_call``, and the two answers the call was authorized under: whether a goal's grant lifted
         it and whether its goal could run any command (each False for a refused call). ``_dispatch_with_ledger`` is
         handed both and asks the hooks again right before the dispatch (``_lift_at_dispatch``)."""
-        lifted, commands = self._goal_lift(ctx, tool_name), self._commands_lift(ctx, tool_name)
+        lifted, commands = self._lifted(ctx, tool_name), self._commands_lift(ctx, tool_name)
         refusal = self._authorize_checks(
             ctx, tool_name, offered_names, session_id, tool_input, lifted=lifted, commands=commands
         )
@@ -1010,7 +1022,12 @@ class AgentRunner:
 
     def _commands_lift(self, ctx: ExecutionContext, tool_name: str) -> bool:
         """Whether the commands hook lets this bash call run any command now (never for another tool)."""
-        return tool_name == tool_policy.COMMANDS_TOOL and self._goal_commands(ctx) is not None
+        return not ctx.coordinator and tool_name == tool_policy.COMMANDS_TOOL and self._goal_commands(ctx) is not None
+
+    def _lifted(self, ctx: ExecutionContext, tool_name: str) -> bool:
+        """Whether a goal's grant lifts this tool for the turn (the per-goal tool grant hook); never for a
+        coordinator's."""
+        return not ctx.coordinator and self._goal_lift(ctx, tool_name)
 
     def _internal_call_violation(
         self, ctx: ExecutionContext, tool_name: str, tool_input: dict, *, lifted: bool, commands: bool
@@ -1081,7 +1098,7 @@ class AgentRunner:
         ``tool_policy.GRANT_ENDED_REFUSAL``; one they accept runs as a call with no lift. ``owner_send`` (the call was
         authorized as a send to the owner, ``_owner_send``) is asked again the same way: one that is no longer such a
         send is refused with ``tool_policy.OWNER_SEND_ENDED_REFUSAL`` unless the goal's grant still allows it."""
-        still_lifted = lifted and self._goal_lift(ctx, tool_name)
+        still_lifted = lifted and self._lifted(ctx, tool_name)
         still_commands = commands and self._commands_lift(ctx, tool_name)
         still_owner_send = owner_send and self._owner_send(ctx, tool_name, tool_input)
         if (still_lifted, still_commands, still_owner_send) == (lifted, commands, owner_send):
@@ -1142,6 +1159,9 @@ class AgentRunner:
         F123: then a call outside the tools a worker's row names (``ctx.worker_tools``) is refused, whatever the
         two mode settings, ``lifted`` and ``commands`` say. Every check below still runs for a call inside it.
 
+        Then a coordinator's call (``ctx.coordinator``) that ``tool_policy.coordinator_allows`` does not pass is
+        refused, whatever the two mode settings say.
+
         ``commands`` (the commands hook's answer for a bash call, asked by the caller at every call) goes to the same
         two functions. A bash call of a task or a workflow step without it while the lineage shell is off is refused
         (``not_allowed``): bash reached that turn's offered set only while its goal could run any command.
@@ -1199,6 +1219,24 @@ class AgentRunner:
                 session_id=session_id,
             )
             return Refusal(worker_options.refusal_text(tool_name, ctx.worker_tools), "worker_tools")
+        if ctx.coordinator and not tool_policy.coordinator_allows(tool_name):
+            logger.warning(
+                "Harness: refused %r in a coordinator's turn (root %s, session=%s)",
+                tool_name,
+                ctx.root_intention_id,
+                session_id,
+            )
+            self._log_f026_decision(
+                "harness_context_policy_violation",
+                {
+                    "tool_name": tool_name,
+                    "context_kind": ctx.kind,
+                    "violation": "coordinator",
+                    "mode": "enforce",
+                },
+                session_id=session_id,
+            )
+            return Refusal(tool_policy.COORDINATOR_REFUSAL.format(tool=tool_name), "internal_only")
         # F099 section 4.4: an internal_only turn, and an approved_action call, are
         # enforced here FIRST, whatever the two mode settings say. The modes are for
         # tuning the ordinary rules; this is a security floor. For both, a call to a
@@ -2274,6 +2312,10 @@ class AgentRunner:
         # can read what the calls that returned cost when the turn raises, times out or is cancelled. Callers
         # pass {"input_tokens": 0, "output_tokens": 0, "tool_calls": 0}. Only the continuation runner does.
         usage_out: dict[str, int] | None = None,
+        # A team's run (the hardened executor passes both, and only for one): the tokens it may spend over the turn,
+        # and what says that it was stopped. See _tool_loop.
+        token_cap: int | None = None,
+        stop_check: Callable[[], Awaitable[bool]] | None = None,
     ) -> tuple[str, TurnContext, dict[str, int]]:
         """Execute a single conversational turn.
 
@@ -2354,6 +2396,8 @@ class AgentRunner:
                 **self._entity_profile_kwargs(_ctx, session_id),  # F119 PR 3
                 # F123: a task whose tool list holds a tool that sends things out; passed only then.
                 **({"without_memory": True} if worker_options.sends_out(_ctx.worker_tools) else {}),
+                # A turn of a team: nothing is stored from it by itself; passed only then.
+                **({"writes_no_memory": True} if _ctx.writes_no_memory else {}),
                 # F091: same conversation-derived number context_log records,
                 # computed here BEFORE the user message is appended below —
                 # matching how _current_turn_number is derived after the
@@ -2536,6 +2580,7 @@ class AgentRunner:
                                         agent_id=_agent_id,
                                         session_id=session_id,
                                         message_snapshot=snapshot,
+                                        **({"writes_no_memory": True} if _ctx.writes_no_memory else {}),
                                     )
                                     await self._compactor.compact(
                                         conversation,
@@ -2591,6 +2636,9 @@ class AgentRunner:
                             refuse_active=getattr(turn_context, "refuse_active", False),  # F078 R6
                             context=_ctx,  # harness Phase 1a
                             usage_out=usage_out,
+                            # Passed only for a team's run, so every other call is as before.
+                            **({"token_cap": token_cap} if token_cap is not None else {}),
+                            **({"stop_check": stop_check} if stop_check is not None else {}),
                         )
                     finally:
                         CURRENT_TURN_EXCLUDE_IDS.reset(_f071_token)
@@ -2761,7 +2809,14 @@ class AgentRunner:
 
         reflection: str | None = None
         # F099: an intent-<root> session is a continuation's thread, rebuilt from rows every arrival: no reflection.
-        if conversation and len(conversation.messages) >= 6 and not session_id.startswith(INTENT_SESSION_PREFIX):
+        # Nor for a team's session, from which nothing is stored by itself.
+        no_memory = getattr(self._cognitive, "session_writes_no_memory", None)
+        if (
+            conversation
+            and len(conversation.messages) >= 6
+            and not session_id.startswith(INTENT_SESSION_PREFIX)
+            and not (no_memory is not None and no_memory(session_id) is True)
+        ):
             try:
                 # Build a reflection prompt with conversation history
                 history_text = self._format_history_text(conversation)
@@ -4942,10 +4997,17 @@ class AgentRunner:
         turn_id: UUID | None = None,  # F108: minted by run_turn; a caller that passes none gets a fresh one
         call_indexes: Iterator[int] | None = None,  # F108: run_turn's counter (it counts a turn that raised)
         trace_id: str | None = None,  # F108: the turn's trace (TurnContext.trace_id), on its model-call rows
+        token_cap: int | None = None,  # a team's run: see below
+        stop_check: Callable[[], Awaitable[bool]] | None = None,
     ) -> tuple[str, list[ToolResult], dict[str, int], list[str]]:
         """Run the tool use loop until completion or max_turns.
 
         Returns (response_text, tool_results, usage, thinking_blocks).
+
+        ``token_cap`` (a team's run): once the turn has spent that many tokens, and where it would otherwise end for its
+        rounds or its tool calls, it makes one closing call with the same tools, in which only its final report is
+        executed, and ends. ``stop_check`` is asked before each model call; a True ends the turn there. With neither
+        the loop's requests and its ends are as before.
 
         The loop:
         1. Build messages array from conversation
@@ -5037,7 +5099,92 @@ class AgentRunner:
         # which preserves the recovery benefit without unbounded retries.
         _force_fires_remaining = 2
 
+        async def closing_report() -> str:
+            """The closing call of a team's run: the same tools, the words to send the report now, and of its calls
+            only the first accepted final report is executed. The text the turn ends with. Not made once the row was
+            ended."""
+            if stop_check is not None and await stop_check():
+                logger.info("A team's run was stopped before its closing call (session=%s)", session_id)
+                return "Stopped."
+            kwargs: dict[str, Any] = {
+                "system_prompt": system_prompt,
+                "messages": messages,
+                "tools": list(offered_tools) or None,
+                "model_override": model_override,
+                "is_background": is_background,
+                "tail_notes": [*sent_notes, (len(messages) - 1, CLOSING_REPORT_NOTE)],
+            }
+            if window is None:
+                response = await self._call_api(**kwargs, call_context=loop_call_context)
+            else:
+                response = await self._call_tool_api(window, kwargs, loop_call_context)
+            if response.usage:
+                total_usage["input_tokens"] += response.usage.get("input_tokens", 0)
+                total_usage["output_tokens"] += response.usage.get("output_tokens", 0)
+            errors = response.input_errors or {}
+            for block in response.content:
+                if not isinstance(block, dict) or block.get("type") != "tool_use":
+                    continue
+                name, call_index, started_at = block["name"], next(call_indexes), datetime.now(UTC)
+                tool_input, reason = block.get("input", {}), None
+                if self._settings.tool_reason_enabled:
+                    tool_input, reason = split_reason(
+                        name, tool_input, own_reasons, self._settings.tool_reason_max_chars
+                    )
+                received = self._receive(name, tool_input)
+                runs = (
+                    name == worker_options.FINAL_REPORT
+                    and bool(extra_tools)
+                    and name in extra_tools
+                    and block["id"] not in errors
+                    and received.refusal is None
+                )
+                if runs:
+                    result_text, is_error = await extra_tools[name][1](**received.args)
+                    total_usage["tool_calls"] += 1
+                    if ledger:
+                        ledger.record(name, received.args, result_text, "error" if is_error else "success")
+                else:
+                    result_text, is_error = f"Tool error: '{name}' did not run: only the final report did.", True
+                all_tool_results.append(
+                    ToolResult(
+                        tool_name=name,
+                        arguments=received.args if isinstance(received.args, dict) else {},
+                        result=None if is_error else result_text,
+                        error=result_text if is_error else None,
+                        duration_ms=0,
+                    )
+                )
+                if self._tool_call_recorder:
+                    self._note_tool_call(
+                        ctx,
+                        turn_id=turn_id,
+                        turn_number=turn_number,
+                        call_index=call_index,
+                        name_called=name,
+                        name=name,
+                        tool_input=received.args,
+                        reason=reason,
+                        outcome=("error" if is_error else "ran") if runs else "refused",
+                        result_text=result_text,
+                        is_error=is_error,
+                        refused_by=None if runs else TASK_CAP,
+                        duration_ms=0,
+                        ledger_entry_id=None,
+                        session_id=session_id,
+                        started_at=started_at,
+                    )
+                if runs and not is_error:
+                    return "Report submitted."
+            return self._extract_text(response.content)
+
         while turns < max_turns:
+            if stop_check is not None and await stop_check():
+                logger.info("A team's run was stopped before its next model call (session=%s)", session_id)
+                return "Stopped.", all_tool_results, total_usage, all_thinking_blocks
+            if token_cap is not None and total_usage["input_tokens"] + total_usage["output_tokens"] >= token_cap:
+                logger.info("A team's run reached its token cap (session=%s)", session_id)
+                return await closing_report(), all_tool_results, total_usage, all_thinking_blocks
             # F064.1 ping site 1 — top of every iteration. Fires for both
             # tool-using and text-only turns. asyncio.shield prevents a
             # wait_for cancellation from killing an in-flight ping write.
@@ -5574,6 +5721,8 @@ class AgentRunner:
                             tool_text = add_cache_key(compress_result.text, hash_key)
                         except Exception:
                             logger.warning("Failed to cache %s result", tool_name, exc_info=True)
+                    if ctx.coordinator and not (extra_tools and tool_name in extra_tools):
+                        tool_text = as_tool_data(tool_text)
 
                     # The call's images go with its text (none with an error: the API takes only text there).
                     result_content, carried = _result_content(
@@ -5665,6 +5814,8 @@ class AgentRunner:
             # 012.2: Enforce subtask tool call limit
             if max_tool_calls and total_tool_calls >= max_tool_calls:
                 logger.info("Subtask tool call limit reached (%d/%d)", total_tool_calls, max_tool_calls)
+                if token_cap is not None:
+                    return await closing_report(), all_tool_results, total_usage, all_thinking_blocks
                 final = await self._call_api(
                     system_prompt=system_prompt,
                     messages=messages,
@@ -5682,7 +5833,7 @@ class AgentRunner:
             # Prune old tool results before next API call (Spec 008.1 Layer 1)
             if self._compactor:
                 extracted_facts = self._compactor.prune_tool_results(messages)
-                if extracted_facts:
+                if extracted_facts and not ctx.writes_no_memory:
                     for fact_text in extracted_facts:
                         try:
                             await self._heart.learn(
@@ -5701,6 +5852,8 @@ class AgentRunner:
 
         # Max turns reached -- extract text from last response if any
         logger.warning("Tool loop reached max_turns=%d", max_turns)
+        if token_cap is not None:
+            return await closing_report(), all_tool_results, total_usage, all_thinking_blocks
         # Make one final call without tools to get a text response
         try:
             final_response = await self._call_api(

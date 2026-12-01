@@ -10,7 +10,8 @@ intention under it, its lineage):
 - ``dag:<uuid>``: a DAG of the lineage that completed;
 - ``file:<path>``: an existing regular file under the root's own ``intentions/<root id>/`` directory of the
   workspace, named by a path with no symbolic link and no step out of that directory. A file is one ref however it
-  is named: by its device and inode on POSIX (a hard link is the same file), by its resolved path elsewhere.
+  is named: by its device and inode on POSIX (a hard link is the same file), by its resolved path elsewhere. In
+  a team's session, not a copy that one of its tasks was given.
 
 An id may be given in full or by its first 8 characters when exactly one ref of that kind in scope starts with them.
 A ref that names a row of another agent, another root or another goal is refused like one that names nothing. The
@@ -49,12 +50,14 @@ _ID = re.compile(r"[0-9a-f]{8}(?:-?[0-9a-f]{4}){3}-?[0-9a-f]{12}|[0-9a-f]{8}")
 @dataclass(frozen=True)
 class Scope:
     """Whose evidence: the agent, the session's root (``intentions/<root>/`` is its directory) and when the session
-    started (nothing older counts). ``workspace_dir`` is the agent's workspace."""
+    started (nothing older counts). ``workspace_dir`` is the agent's workspace. ``team``: the session is a team's, and
+    the copies its tasks were given (``tasks/<task>/inputs/``) are not files its work wrote."""
 
     agent_id: str
     root_id: UUID
     started_at: datetime
     workspace_dir: str
+    team: bool = False
 
     @property
     def root_dir(self) -> str:
@@ -201,6 +204,9 @@ def _check_file(scope: Scope, raw: str, value: str) -> Checked:
             return refused
         real = spelled.resolve(strict=True)
         if real != spelled or not real.is_file():  # a symbolic link on the way, or not a regular file
+            return refused
+        within = real.relative_to(root_dir).parts
+        if scope.team and within[0] == "tasks" and within[2:3] == ("inputs",):
             return refused
         return Checked(ref=f"file:{real.relative_to(workspace).as_posix()}", identity=_file_identity(real))
     except (OSError, ValueError, RuntimeError):  # missing, unresolvable, a link loop

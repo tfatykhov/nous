@@ -442,6 +442,11 @@ class CognitiveLayer:
             )
         return episode_id
 
+    def session_writes_no_memory(self, session_id: str) -> bool:
+        """Whether the session is a team's, from which nothing is stored by itself."""
+        meta = self._session_metadata.get(session_id)
+        return meta is not None and meta.writes_no_memory
+
     def _outside_tagging_on(self) -> bool:
         """NOUS_OUTSIDE_CONTENT_TAGGING_MODE is shadow or on (membership, so a mock setting reads as off)."""
         return getattr(self._settings, "outside_content_tagging_mode", "off") in ("shadow", "on")
@@ -612,6 +617,9 @@ class CognitiveLayer:
         # F123: the runner passes True only for a task whose tool list holds a tool that sends things out. Its prompt is
         # built without stored memory (ContextEngine.build) and keeps only the identity sections about the agent.
         without_memory: bool = False,
+        # The runner passes True only for a turn of a team (ExecutionContext.writes_no_memory): no deliberation is
+        # recorded, and the session is marked so that nothing is stored from it by itself (session_writes_no_memory).
+        writes_no_memory: bool = False,
     ) -> TurnContext:
         """SENSE -> FRAME -> RECALL -> DELIBERATE — prepare for LLM turn.
 
@@ -647,6 +655,8 @@ class CognitiveLayer:
         _first_in_process = session_id not in self._session_metadata
         meta = self._session_metadata.setdefault(session_id, SessionMetadata())
         meta.total_user_chars += len(user_input)
+        if writes_no_memory:
+            meta.writes_no_memory = True
         # Check for explicit remember request
         if any(kw in user_input.lower() for kw in ("remember this", "remember that", "don't forget", "save this")):
             meta.has_explicit_remember = True
@@ -1080,7 +1090,11 @@ class CognitiveLayer:
         # 4. DELIBERATE — start if frame warrants it
         decision_id: str | None = None
         try:
-            if context_kind != "continuation" and await self._deliberation.should_deliberate(frame):
+            if (
+                context_kind != "continuation"
+                and not writes_no_memory
+                and await self._deliberation.should_deliberate(frame)
+            ):
                 decision_id = await self._deliberation.start(
                     agent_id, user_input[:DESCRIPTION_CAPTURE_CHARS], frame,
                     session_id=session_id, session=session,
@@ -1363,6 +1377,7 @@ class CognitiveLayer:
             critic_frame=_critic_frame,
             entity_profiles=entity_profile_record,  # F119 PR 3
             trace_id=new_event_id(),  # F108: the turn's trace (post_turn's turn_completed is its root)
+            writes_no_memory=writes_no_memory,
         )
 
     async def post_turn(
@@ -1401,24 +1416,27 @@ class CognitiveLayer:
             logger.warning("Assessment failed, using default")
             assessment = Assessment(actual=turn_result.response_text[:200])
 
-        # 2. LEARN — extract lessons
+        # 2. LEARN — extract lessons (a team's session stores nothing by itself)
+        marked = getattr(turn_context, "writes_no_memory", False) is True
+        no_memory = marked or self.session_writes_no_memory(session_id)
         try:
-            assessment = await self._monitor.learn(
-                agent_id,
-                session_id,
-                assessment,
-                turn_result,
-                turn_context.frame,
-                episode_id=episode_id,
-                session=session,
-            )
+            if not no_memory:
+                assessment = await self._monitor.learn(
+                    agent_id,
+                    session_id,
+                    assessment,
+                    turn_result,
+                    turn_context.frame,
+                    episode_id=episode_id,
+                    session=session,
+                )
         except Exception:
             logger.warning("Learning failed during post_turn")
 
         # 2b. F039: Real-time correction detection
         try:
             user_msgs = self._session_user_messages.get(session_id, [])
-            if user_msgs:
+            if user_msgs and not no_memory:
                 correction = await self._monitor.detect_and_extract_correction(
                     user_message=user_msgs[-1],
                     ai_response=turn_result.response_text,
@@ -2066,6 +2084,7 @@ class CognitiveLayer:
         agent_id: str,
         session_id: str,
         message_snapshot: list[dict[str, Any]],
+        writes_no_memory: bool = False,
     ) -> None:
         """Emit pre-compaction event and bump episode compaction count.
 
@@ -2086,8 +2105,8 @@ class CognitiveLayer:
             except Exception:
                 logger.warning("Failed to bump compaction count on episode %s", episode_id, exc_info=True)
 
-        # 2. Emit event — handlers get the snapshot, not live state
-        if self._bus:
+        # 2. Emit event — handlers get the snapshot, not live state (a team's session stores nothing by itself)
+        if self._bus and not writes_no_memory and not self.session_writes_no_memory(session_id):
             data: dict[str, Any] = {"message_snapshot": message_snapshot}
             if self._outside_tagging_on():
                 # The whole session's list, on purpose: what the model read earlier is still in
@@ -2122,6 +2141,8 @@ class CognitiveLayer:
         # 1. End active episode (or discard if trivial)
         episode_id = self._active_episodes.pop(session_id, None)
         meta = self._session_metadata.pop(session_id, None)
+        if meta is not None and meta.writes_no_memory:
+            reflection = None
 
         # F025 P3-C: Compute transcript before end_episode so it can be persisted
         transcript_text = "\n\n".join(meta.transcript) if meta else ""

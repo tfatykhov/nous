@@ -26,7 +26,7 @@ from nous.handlers import (
 )
 from nous.heart.category_prompts import TIER1_CATEGORY_GUIDANCE
 from nous.heart.heart import Heart
-from nous.heart.schemas import FactInput, FactRejected
+from nous.heart.schemas import OUTSIDE_REPORT_SOURCE, FactInput, FactRejected
 
 logger = logging.getLogger(__name__)
 
@@ -159,7 +159,7 @@ class KnowledgeExtractor:
                 # probe so a conversational fact is not confirm-dropped against a
                 # backfilled utterance\nlabel row (bypassing _learn's guard).
                 for cand in await self._heart.find_similar_facts(
-                    content, limit=5, exclude_sources=("exemplar_extractor",)
+                    content, limit=5, exclude_sources=("exemplar_extractor", OUTSIDE_REPORT_SOURCE)
                 ):
                     if cand.score is None or cand.score <= 0.85:
                         break  # similarity-descending: nothing further clears it

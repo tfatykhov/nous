@@ -43,6 +43,7 @@ from nous.api import tool_policy
 from nous.api.execution_context import ExecutionContext
 from nous.autonomy import tool_guard
 from nous.brain.intentions import AUTHORITY_INTERNAL
+from nous.goals import team as goal_team
 
 logger = logging.getLogger(__name__)
 
@@ -237,6 +238,8 @@ def cannot_allow(goal: Any, *, now: Any, settings: Any) -> str | None:
     or None. The limit on other goals aside: that one is counted."""
     if goal.proposed_by == "agent":
         return AGENT_GOAL
+    if getattr(goal, "team", False):
+        return goal_team.NO_COMMANDS
     if hours_left(goal, now=now, settings=settings) < 1:
         return NO_TIME
     return None

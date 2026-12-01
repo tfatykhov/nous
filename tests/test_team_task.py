@@ -176,7 +176,7 @@ def test_no_path_is_a_file_of_a_stamp_that_cannot_be_read(workspace):
     ctx = _ctx(_meta(team=None))
     assert UNREADABLE.folder is None
     for path in (f"{DIR}/a.md", f"intentions/{uuid.UUID(int=0)}/tasks/0/a.md", "a.md"):
-        assert not may_write(UNREADABLE, path, str(workspace))
+        assert not may_write(UNREADABLE.folder, path, str(workspace))
         assert not tool_policy._write_path_allowed(ctx, {"path": path}, str(workspace), lineage_shell=True)
 
 
@@ -271,7 +271,7 @@ _OUTSIDE = [
 @pytest.mark.parametrize("path", _OUTSIDE, ids=[ascii(p) for p in _OUTSIDE])
 def test_a_member_does_not_write_here(workspace, path):
     path = path.replace("{W}", workspace.as_posix()) if isinstance(path, str) else path
-    assert not may_write(TASK, path, str(workspace))
+    assert not may_write(TASK.folder, path, str(workspace))
     call = {"path": path, "content": "x"}
     assert not tool_policy._write_path_allowed(_ctx(), call, str(workspace), lineage_shell=True)
     with pytest.raises(PathRefused):
@@ -284,18 +284,18 @@ _INSIDE = ["a.md", "x/y/a.md", "inputs.md", "inputs2/a.md", "x/inputs/a.md", "r\
 @pytest.mark.parametrize("name", _INSIDE)
 def test_a_member_writes_in_its_tasks_folder(workspace, name):
     for path in (f"{DIR}/{name}", f"{workspace.as_posix()}/{DIR}/{name}", str(workspace / DIR / name)):
-        assert may_write(TASK, path, str(workspace))
+        assert may_write(TASK.folder, path, str(workspace))
         assert file_in_folder(path, str(workspace), task_folder(RID, 2)) == workspace / DIR / name
 
 
 @pytest.mark.skipif(os.name != "nt", reason="a backslash separates names on Windows only")
 def test_a_windows_separator_is_a_separator_on_windows(workspace):
-    assert may_write(TASK, f"{DIR}/x\\a.md", str(workspace))
+    assert may_write(TASK.folder, f"{DIR}/x\\a.md", str(workspace))
 
 
 @POSIX
 def test_a_backslash_is_no_name_elsewhere(workspace):
-    assert not may_write(TASK, f"{DIR}/x\\a.md", str(workspace))
+    assert not may_write(TASK.folder, f"{DIR}/x\\a.md", str(workspace))
 
 
 def test_a_session_folder_is_written_outside_its_tasks(workspace):
@@ -329,7 +329,7 @@ def test_a_link_on_the_way_is_refused(workspace, tmp_path, linked, inside):
     if link.exists():
         shutil.rmtree(link)
     _link(link, target)
-    assert not may_write(TASK, f"{DIR}/x/a.md", str(workspace))
+    assert not may_write(TASK.folder, f"{DIR}/x/a.md", str(workspace))
 
 
 @POSIX
@@ -337,8 +337,8 @@ def test_a_file_that_is_a_link_is_refused(workspace):
     (workspace / "other.md").write_text("as it was")
     (workspace / DIR / "a.md").symlink_to(workspace / "other.md")
     (workspace / DIR / "b.md").symlink_to(workspace / DIR / "c.md")  # in its own folder, and nothing there
-    assert not may_write(TASK, f"{DIR}/a.md", str(workspace))
-    assert not may_write(TASK, f"{DIR}/b.md", str(workspace))
+    assert not may_write(TASK.folder, f"{DIR}/a.md", str(workspace))
+    assert not may_write(TASK.folder, f"{DIR}/b.md", str(workspace))
 
 
 def test_a_workspace_that_is_itself_reached_by_a_link(tmp_path, workspace):
@@ -346,7 +346,7 @@ def test_a_workspace_that_is_itself_reached_by_a_link(tmp_path, workspace):
     via = tmp_path / "link"
     for path in (f"{DIR}/a.md", f"{via.as_posix()}/{DIR}/a.md", f"{workspace.as_posix()}/{DIR}/a.md"):
         assert file_in_folder(path, str(via), task_folder(RID, 2)) == workspace / DIR / "a.md"
-    assert not may_write(TASK, f"{via.as_posix()}/{DIR}/inputs/a.md", str(via))
+    assert not may_write(TASK.folder, f"{via.as_posix()}/{DIR}/inputs/a.md", str(via))
 
 
 @pytest.mark.parametrize("modes", baseline.MODES)
@@ -413,7 +413,7 @@ async def test_the_tool_refuses_a_path_outside_it(workspace, path):
 @pytest.mark.parametrize("linked", [f"intentions/{RID}", f"intentions/{RID}/tasks", DIR])
 async def test_the_tool_refuses_a_folder_that_became_a_link(workspace, linked):
     path = f"{DIR}/a.md"
-    assert may_write(TASK, path, str(workspace))
+    assert may_write(TASK.folder, path, str(workspace))
     moved = workspace / "moved"
     (workspace / linked).rename(moved)
     _link(workspace / linked, moved)

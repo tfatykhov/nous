@@ -38,6 +38,7 @@ from nous import worker_options
 logger = logging.getLogger(__name__)
 
 STAMP_KEY = "team"
+PLANNING_KEY = "team_session"  # the metadata key of the first task of a team's session: it has no stamp
 ROOTS_DIR = "intentions"
 TASKS_DIR = "tasks"
 INPUTS_DIR = "inputs"
@@ -202,12 +203,12 @@ def file_in_folder(path: object, workspace_dir: str, folder: WriteFolder) -> Pat
     return _unlinked(workspace, parts)
 
 
-def may_write(task: TeamTask, path: object, workspace_dir: str) -> bool:
-    """Whether a run of ``task`` may write to ``path``."""
-    if task.folder is None:
+def may_write(folder: WriteFolder | None, path: object, workspace_dir: str) -> bool:
+    """Whether a turn that writes in ``folder`` (None: nowhere) may write to ``path``."""
+    if folder is None:
         return False
     try:
-        file_in_folder(path, workspace_dir, task.folder)
+        file_in_folder(path, workspace_dir, folder)
     except (PathRefused, OSError):
         return False
     return True
@@ -216,7 +217,7 @@ def may_write(task: TeamTask, path: object, workspace_dir: str) -> bool:
 # ---- input files ------------------------------------------------------------------------------------------------
 
 
-_LINE_BREAK = re.compile("\r\n|[\r\v\f\x1c-\x1e\x85\u2028\u2029]")
+LINE_BREAK = re.compile("\r\n|[\r\v\f\x1c-\x1e\x85\u2028\u2029]")
 
 
 def _text_of(data: bytes) -> str:
@@ -226,7 +227,7 @@ def _text_of(data: bytes) -> str:
         raise PathRefused("it is not UTF-8 text") from e
     if "\x00" in text:
         raise PathRefused("it is not UTF-8 text")
-    text = _LINE_BREAK.sub("\n", text)
+    text = LINE_BREAK.sub("\n", text)
     return "".join(ch for ch in text if ch in "\n\t" or unicodedata.category(ch) not in ("Cc", "Cf"))
 
 

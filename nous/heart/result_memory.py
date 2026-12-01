@@ -42,6 +42,7 @@ from nous.heart.schemas import EpisodeInput
 from nous.heart.subtasks import INLINE_WORKER_ID
 from nous.security.secrets import scan_secrets
 from nous.storage.models import ResultMemoryLog, Subtask
+from nous.team_task import PLANNING_KEY, STAMP_KEY
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from nous.config import Settings
@@ -142,6 +143,8 @@ def classify_for_memory(subtask: Any, settings: Settings) -> MemoryDecision:
     meta = getattr(subtask, "metadata_", None)
     if isinstance(meta, dict) and FIX_KEY in meta:
         return _skip("job_fix")  # a check-and-fix run may hold an unreviewed proposal; the stop report tells the owner
+    if isinstance(meta, dict) and (STAMP_KEY in meta or PLANNING_KEY in meta):
+        return _skip("team")  # nothing is stored from a team's run by itself
     origin = has_conversation_origin(subtask)
     if getattr(subtask, "worker_id", None) == INLINE_WORKER_ID and not origin:
         return _skip("inline")

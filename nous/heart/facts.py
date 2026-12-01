@@ -21,7 +21,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from nous.brain.embeddings import _REEMBED_MAX_PER_CYCLE, EmbeddingProvider, reembed_rows
 from nous.heart.admission import AdmissionController, AdmissionResult
 from nous.heart.keys import is_keyable_entity, normalize_key
-from nous.heart.schemas import ContradictionWarning, FactDetail, FactInput, FactRejected, FactSummary
+from nous.heart.schemas import (
+    OUTSIDE_REPORT_SOURCE,
+    ContradictionWarning,
+    FactDetail,
+    FactInput,
+    FactRejected,
+    FactSummary,
+)
 from nous.heart.search import (
     VECTOR_LEG_EF_SEARCH,
     VECTOR_LEG_MAX_SCAN_TUPLES,
@@ -289,6 +296,8 @@ class FactManager:
         # "exemplar_extractor" (see _invalidate_exemplar_cache).
         self._exemplar_exists_cache: tuple[bool, float] | None = None
         self._exemplar_exists_gen: int = 0
+        # has_outside_reports(): when it was last found that there is none. Cleared when one is stored here.
+        self._no_outside_reports_at: float | None = None
 
     def _band_budget_ok(self) -> bool:
         """Advisory in-process per-hour cap on the in-band classifier. Returns
@@ -754,6 +763,8 @@ class FactManager:
                     # needs its own gate on input.source.
                     if input.source == "exemplar_extractor":
                         self._invalidate_exemplar_cache()
+                    if input.source == OUTSIDE_REPORT_SOURCE:
+                        self._no_outside_reports_at = None
         # Injected-session callers own their own commit point, so there is no
         # place here to re-invalidate post-commit — the 300s TTL remains the
         # sole staleness bound for this path. No current caller passes
@@ -818,6 +829,9 @@ class FactManager:
         # the legacy subject-supersession, band classifier, contradiction scan, and
         # F047 classifier would otherwise destroy pairs or fire per-fact LLM calls.
         is_exemplar = input.source == "exemplar_extractor"
+        if input.source == OUTSIDE_REPORT_SOURCE:
+            # Stored beside what is known, never instead of it: it supersedes and contradicts nothing.
+            check_contradictions = False
         # F038-1.2: Reject facts with content < fact_min_content_chars characters.
         # 0 disables the gate entirely (useful for testing / low-noise corpora).
         min_chars = self._settings.fact_min_content_chars if self._settings else 30
@@ -935,6 +949,7 @@ class FactManager:
                 prefer_slot=prefer_slot,
                 probed_ids=probed_ids,
                 tier1_only=input.category in _TIER1_CATEGORIES,
+                outside=input.source == OUTSIDE_REPORT_SOURCE,
             )
             if found is not None:
                 dupe, dupe_similarity = found
@@ -1057,7 +1072,11 @@ class FactManager:
                 admission_excludes = exclude_ids
             max_sim = (
                 await self._find_max_similarity(
-                    embedding, admission_excludes, session, tier1_only=input.category in _TIER1_CATEGORIES
+                    embedding,
+                    admission_excludes,
+                    session,
+                    tier1_only=input.category in _TIER1_CATEGORIES,
+                    outside=input.source == OUTSIDE_REPORT_SOURCE,
                 )
                 if embedding
                 else None
@@ -1101,7 +1120,9 @@ class FactManager:
         # the heartbeat falls back to the legacy heuristic path for it.
         actionable_verdict: bool | None = None
         actionable_conf: float | None = None
-        if is_exemplar:
+        if input.source == OUTSIDE_REPORT_SOURCE:
+            actionable_verdict = False  # what a page asks for is not a pending action
+        elif is_exemplar:
             # F086 zero-LLM: exemplar facts are ICL utterance/label pairs, never
             # heartbeat-actionable. Hard-set False without the tier-3 Haiku call
             # (which would otherwise fire per fact, up to exemplar_max_per_episode).
@@ -1851,6 +1872,8 @@ class FactManager:
         The caller confirms on "duplicate" and None, but hands the new fact's
         metadata to the dupe only on "duplicate" or similarity >= 0.95.
         """
+        if input.source == OUTSIDE_REPORT_SOURCE:  # near a known fact: stored beside it, with no verdict on either
+            return "unrelated" if similarity < self.CONTRADICTION_SIMILARITY_MAX else None
         # 1a (2026-06-13 audit): the caller (_find_duplicate) only returns hits
         # >= fact_native_cosine_threshold, so the lower bound is already
         # guaranteed — gating on CONTRADICTION_SIMILARITY_MIN (0.85) excluded the
@@ -2005,6 +2028,8 @@ class FactManager:
         only increments ``confirmation_count``: the candidate's date, keys,
         entity rows, ordinal and override flag may describe a different fact.
         """
+        if input.source == OUTSIDE_REPORT_SOURCE:
+            return self._to_detail(dupe)  # known already: the fact there is left exactly as it is
         if not copy_metadata:
             return await self._confirm(dupe.id, session)
         # 097: the date and its interval move together, and only onto a dupe
@@ -2127,8 +2152,13 @@ class FactManager:
         prefer_slot: tuple[str, str] | None = None,
         probed_ids: list[UUID] | None = None,
         tier1_only: bool = False,
+        outside: bool = False,
     ) -> tuple[Fact, float] | None:
         """Find a near-duplicate fact by cosine similarity > threshold.
+
+        An ``outside_report`` row is a candidate only for an input of that
+        source (``outside``): folded into it, what anybody else states would
+        be kept in the words of an outside page.
 
         ``tier1_only`` (set by ``_learn`` for a person/preference/rule input)
         limits the candidates to tier-1 facts, in the WHERE for the same reason
@@ -2214,6 +2244,7 @@ class FactManager:
         if tier1_only:
             category_clause = "AND category = ANY(CAST(:tier1 AS text[]))"
             params["tier1"] = list(_TIER1_CATEGORIES)
+        outside_clause = "" if outside else f"AND source IS DISTINCT FROM '{OUTSIDE_REPORT_SOURCE}'"
 
         # codex P2 (2026-06-09) + Codex r19 (F086): pgvector applies the
         # agent_id/active/source filters AFTER the approximate candidate walk,
@@ -2244,6 +2275,7 @@ class FactManager:
               AND source IS DISTINCT FROM 'exemplar_extractor'
               {exclude_clause}
               {category_clause}
+              {outside_clause}
             ORDER BY embedding <=> CAST(:embedding AS vector)
             LIMIT 20
         """)
@@ -2317,6 +2349,7 @@ class FactManager:
         exclude_ids: list[UUID],
         session: AsyncSession,
         tier1_only: bool = False,
+        outside: bool = False,
     ) -> float | None:
         """Find highest cosine similarity to any existing active fact.
 
@@ -2339,7 +2372,8 @@ class FactManager:
         ``tier1_only`` (a person/preference/rule input) scans tier-1 facts
         only, matching ``_find_duplicate``: a profile fact that dedup kept
         apart from an identical technical fact must not then be rejected
-        because that technical fact zeroes its novelty.
+        because that technical fact zeroes its novelty. ``outside`` is
+        ``_find_duplicate``'s, for the same reason.
         """
         if not embedding:
             return None
@@ -2357,6 +2391,7 @@ class FactManager:
         if tier1_only:
             category_clause = "AND category = ANY(CAST(:tier1 AS text[]))"
             params["tier1"] = list(_TIER1_CATEGORIES)
+        outside_clause = "" if outside else f"AND source IS DISTINCT FROM '{OUTSIDE_REPORT_SOURCE}'"
 
         # Codex r19 (F086): self-issue the HNSW widening + iterative scan so this
         # novelty probe does not depend on _find_duplicate having run earlier in
@@ -2377,6 +2412,7 @@ class FactManager:
               AND source IS DISTINCT FROM 'exemplar_extractor'
               {exclude_clause}
               {category_clause}
+              {outside_clause}
             ORDER BY embedding <=> CAST(:embedding AS vector)
             LIMIT 1
         """)
@@ -2949,6 +2985,8 @@ class FactManager:
                  AND (f1.learned_at, f1.id) < (f2.learned_at, f2.id)
                 WHERE f1.agent_id = :agent_id
                   AND f1.active = true AND f2.active = true
+                  AND f1.source IS DISTINCT FROM 'outside_report'
+                  AND f2.source IS DISTINCT FROM 'outside_report'
                   AND f1.subject_key IS NOT NULL AND f1.attribute_key IS NOT NULL
                   AND (f1.event_date IS NULL OR f2.event_date IS NULL
                        OR f1.event_date = f2.event_date)
@@ -2984,6 +3022,8 @@ class FactManager:
                  AND (f1.learned_at, f1.id) < (f2.learned_at, f2.id)
                 WHERE f1.agent_id = :agent_id
                   AND f1.active = true AND f2.active = true
+                  AND f1.source IS DISTINCT FROM 'outside_report'
+                  AND f2.source IS DISTINCT FROM 'outside_report'
                   AND f1.subject_key IS NOT NULL AND f1.attribute_key IS NOT NULL
                   AND (f1.event_date IS NULL OR f2.event_date IS NULL
                        OR f1.event_date = f2.event_date)
@@ -4694,6 +4734,8 @@ class FactManager:
               -- counterpart against a normal fact. IS DISTINCT FROM keeps
               -- NULL-source normal facts in scope.
               AND f2.source IS DISTINCT FROM 'exemplar_extractor'
+              -- Nor an outside fact, on either side: it changes no other fact, and is not merged into one.
+              AND f2.source IS DISTINCT FROM 'outside_report'
               AND LOWER(f1.subject) = LOWER(f2.subject)
               -- Flag S (bound as temporal, false when off) leaves out pairs
               -- whose intervals share no day, such as a late arrival S closed
@@ -4712,6 +4754,7 @@ class FactManager:
               AND f1.embedding IS NOT NULL
               AND f1.subject IS NOT NULL
               AND f1.source IS DISTINCT FROM 'exemplar_extractor'
+              AND f1.source IS DISTINCT FROM 'outside_report'
               {cooldown_clause}
             ORDER BY similarity DESC
             LIMIT :limit
@@ -5000,6 +5043,20 @@ class FactManager:
                 {"a": self.agent_id, "ids": [str(i) for i in fact_ids]},
             )
             return {r.id for r in rows}
+
+    async def has_outside_reports(self) -> bool:
+        """Whether there can be an ``outside_report`` fact of this agent. That there is none is kept for
+        ``_EXEMPLAR_EXISTS_TTL_SECONDS``, until one is stored in this process."""
+        now = time.monotonic()
+        found_none = self._no_outside_reports_at
+        if found_none is not None and now - found_none < _EXEMPLAR_EXISTS_TTL_SECONDS:
+            return False
+        stmt = select(Fact.id).where(Fact.agent_id == self.agent_id, Fact.source == OUTSIDE_REPORT_SOURCE).limit(1)
+        async with self.db.session() as session:
+            exists = (await session.execute(stmt)).first() is not None
+        if not exists:
+            self._no_outside_reports_at = now
+        return exists
 
     async def has_exemplars(self) -> bool:
         """F086: cached existence probe for any active exemplar_extractor fact.

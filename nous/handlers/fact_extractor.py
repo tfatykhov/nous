@@ -45,7 +45,7 @@ from nous.handlers.exemplar_ingest import ingest_exemplars
 from nous.heart.category_prompts import TIER1_CATEGORY_GUIDANCE
 from nous.heart.exemplars import is_exemplar_stream
 from nous.heart.heart import Heart
-from nous.heart.schemas import FactDetail, FactInput, FactRejected, date_was_dropped
+from nous.heart.schemas import OUTSIDE_REPORT_SOURCE, FactDetail, FactInput, FactRejected, date_was_dropped
 
 logger = logging.getLogger(__name__)
 
@@ -201,7 +201,9 @@ class FactExtractor:
         # Codex r11 (F086): exclude exemplar rows so a conversational fact is
         # never confirm-dropped against a backfilled utterance\nlabel row here,
         # bypassing _learn's label-aware two-sided guard.
-        hits = await self._heart.find_similar_facts(content, limit=5, exclude_sources=("exemplar_extractor",))
+        hits = await self._heart.find_similar_facts(
+            content, limit=5, exclude_sources=("exemplar_extractor", OUTSIDE_REPORT_SOURCE)
+        )
 
         profile_only = category in TIER1_FACT_CATEGORIES
         for cand in hits:

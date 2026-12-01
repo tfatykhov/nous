@@ -87,6 +87,20 @@ def _as_uuid(value: Any) -> UUID | None:
         return None
 
 
+class OutsideMark:
+    """Whether a coordinator's turn may read text from outside. It is set, never unset: a turn that gives out such
+    a task reads what comes of it in the same turn."""
+
+    def __init__(self, on: bool = False) -> None:
+        self._on = on
+
+    def set(self) -> None:
+        self._on = True
+
+    def __bool__(self) -> bool:
+        return self._on
+
+
 @dataclass(frozen=True, slots=True)
 class ExecutionContext:
     """Immutable description of the harness path running a turn."""
@@ -145,6 +159,14 @@ class ExecutionContext:
     # The stamp of a team task's run on its subtask's row (team_task.task_of), team_task.UNREADABLE for one that cannot
     # be read. None: any other turn.
     team_task: team_task.TeamTask | None = None
+    # A decision turn of a goal session that was started with a team: its tools and calls are held to
+    # tool_policy.coordinator_allows. Set by the continuation runner from the session's row.
+    coordinator: bool = False
+    # A coordinator's turn whose goal has given a member that can go online a task: what it reads can come from outside,
+    # and so can what it stores (tools.py marks its memory writes). A mark (OutsideMark) can be set during the turn.
+    outside: bool | OutsideMark = False
+    # The first task of a team's session (team_task.PLANNING_KEY on the row): it plans, and has no stamp of a task.
+    team_planning: bool = False
 
     def __post_init__(self) -> None:
         if self.kind not in CONTEXT_KINDS:
@@ -163,10 +185,31 @@ class ExecutionContext:
             or self.team_task.root_id != self.root_intention_id
         ):
             raise ValueError("a team task's context is an internal_only subtask of its task's root")
+        if self.coordinator and self.kind != "continuation":
+            raise ValueError("only a continuation context is a coordinator's")
 
     @property
     def is_background(self) -> bool:
         return self.kind not in FOREGROUND_KINDS
+
+    @property
+    def writes_no_memory(self) -> bool:
+        """A turn of a team: nothing is stored from it by itself (facts, episodes, chunks, procedures, decisions,
+        censors). A coordinator's own memory tools still write."""
+        return self.coordinator or self.team_task is not None or self.team_planning
+
+    @property
+    def one_folder(self) -> bool:
+        """A turn whose write_file is held to ``write_folder``, and to nothing else."""
+        return self.coordinator or self.team_task is not None
+
+    @property
+    def write_folder(self) -> team_task.WriteFolder | None:
+        """Where a ``one_folder`` turn writes: a coordinator in its session's folder, a team task's run in its task's.
+        None: nowhere."""
+        if self.coordinator:
+            return team_task.session_folder(self.root_intention_id)
+        return self.team_task.folder if self.team_task is not None else None
 
     @property
     def is_short_turn(self) -> bool:
@@ -228,6 +271,7 @@ class ExecutionContext:
             turn_timeout=getattr(subtask, "timeout_seconds", None) or None,
             worker_tools=worker_tools,
             team_task=team,
+            team_planning=team_task.PLANNING_KEY in meta,
         )
 
 

@@ -35,10 +35,12 @@ GOALS = {
 
 @pytest.fixture(autouse=True)
 def reset_goal_report_channel():
-    """The report hook is unbound before and after every test of a module that imports this fixture."""
+    """The report and limits hooks are unbound before and after every test of a module that imports this fixture."""
     continuation.set_goal_report_channel(None)
+    continuation.set_chain_limits(None)
     yield
     continuation.set_goal_report_channel(None)
+    continuation.set_chain_limits(None)
 
 
 async def world(runner_env, *steps, bind: bool = True, **settings) -> SimpleNamespace:
@@ -60,10 +62,12 @@ async def world(runner_env, *steps, bind: bool = True, **settings) -> SimpleName
     chain = None
     if bind:
         from nous.goals.chain import GoalChain, report_channel
+        from nous.goals.team import chain_limits
 
         chain = GoalChain(env.db, env.settings, store, heart=env.heart)
         cont.set_goal_turns(chain.turn_context)
         continuation.set_goal_report_channel(report_channel)
+        continuation.set_chain_limits(chain_limits)
     return SimpleNamespace(
         env=env, db=env.db, agent=env.agent, store=store, driver=driver, cont=cont, chain=chain, model=env.model
     )

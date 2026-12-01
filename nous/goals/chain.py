@@ -16,18 +16,20 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from sqlalchemy import Text, and_, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from nous.api.execution_context import OutsideMark
 from nous.autonomy import tool_guard
 from nous.brain import intentions
 from nous.goals import charter, default_prompt, evidence, spend
 from nous.goals import commands as goal_commands
 from nous.goals.store import GoalStore, moved_steps
+from nous.goals.team import was_online
 from nous.goals.tools import Executor, GoalSessionRef, make_goal_tools
 from nous.storage.database import Database
 from nous.storage.models import Goal, GoalSession, Intention
@@ -40,10 +42,15 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class GoalTurn:
-    """What a decision turn of a goal session's root is given: the goal block for its prompt, and its extra tools."""
+    """What a decision turn of a goal session's root is given: the goal block for its prompt, and its extra tools; and
+    whether it is a team's, whose decision turns are held to the coordinator's rules (``ExecutionContext.coordinator``).
+    """
 
     block: str
     tools: dict[str, tuple[dict[str, Any], Executor]]
+    team: bool = False  # the session was started with a team (its row says so, open or closed)
+    # A member of the goal's was given work that goes online (``team.was_online``). It can be set during the turn.
+    outside: OutsideMark = field(default_factory=OutsideMark)
 
 
 def _session_of_root(agent_id: str, root_id: UUID) -> Any:
@@ -109,21 +116,28 @@ class GoalChain:
             total, today = await spend.goal_spent(s, self._agent_id, goal.id)
             moved = len(await moved_steps(s, self._agent_id, goal.id))
             ref = GoalSessionRef(
-                goal_id=goal.id, session_id=row.id, session_n=row.n, root_id=root_id, started_at=row.started_at
+                goal_id=goal.id,
+                session_id=row.id,
+                session_n=row.n,
+                root_id=root_id,
+                started_at=row.started_at,
+                team=row.team,
             )
             scope = evidence.Scope(
                 agent_id=self._agent_id,
                 root_id=root_id,
                 started_at=row.started_at,
                 workspace_dir=str(getattr(self._settings, "workspace_dir", "")),
+                team=row.team,
             )
             refs = await evidence.citeable(s, scope, limit=charter.REFS_SHOWN)
             ended = row.ended_at is not None
+            outside = OutsideMark(row.team and await was_online(s, self._agent_id, goal.id))
             now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
         tools = None
         if self._tool_grants is not None:
             await self._tool_grants.refresh_root(root_id)
-            tools = await self._tool_lines(goal.id, root_id)
+            tools = await self._tool_lines(goal.id, root_id, team=row.team)
         # The directory is walked after the transaction and off the event loop: nothing in it is a database row.
         refs += await asyncio.to_thread(evidence.files, scope)
         journal = await self._store.journal_tail(goal.id)
@@ -146,11 +160,12 @@ class GoalChain:
                 commands_until=until,
                 goal_prompt=prompt,
                 owner_sends=owner_sends,
+                team=row.team,
             )
 
         block = await self._goal_block(goal.id, render)
         tools_of_turn = make_goal_tools(self._db, self._settings, self._store, ref, tool_grants=self._tool_grants)
-        return GoalTurn(block=block, tools=tools_of_turn)
+        return GoalTurn(block=block, tools=tools_of_turn, team=row.team, outside=outside)
 
     async def _goal_block(self, goal_id: UUID, render: Callable[[str | None], charter.Rendered]) -> str:
         """This turn's goal block, from ``render`` with the first of ``default_prompt.rungs`` (the loaded text, the
@@ -175,9 +190,10 @@ class GoalChain:
             logger.warning("Goal %s: a censor matches the goal prompt; the follow-up turn gets %s", goal_id, kind)
         return built.text
 
-    async def _tool_lines(self, goal_id: UUID, root_id: UUID) -> list[Any]:
+    async def _tool_lines(self, goal_id: UUID, root_id: UUID, *, team: bool) -> list[Any]:
         """F115 per-goal tools: what the turn is told of the goal's grants, each available when the runner would
-        offer it to a decision turn of ``root_id`` (``grants.decide``, then the guard and the MCP floor)."""
+        offer it to a decision turn of ``root_id`` (``grants.decide``, then the guard and the MCP floor). A team's
+        decision turn is offered none of them."""
         from nous.api.execution_context import ExecutionContext
         from nous.brain.intentions import AUTHORITY_INTERNAL
         from nous.goals.grants import decide, offered_now, session_tool_lines
@@ -189,5 +205,5 @@ class GoalChain:
         )
         grants = await self._store.tool_grants(goal_id)
         return session_tool_lines(
-            grants, lambda grant: offered_now(grant.tool, lifted=decide(view, ctx, grant.tool).lifted)
+            grants, lambda grant: offered_now(grant.tool, lifted=not team and decide(view, ctx, grant.tool).lifted)
         )

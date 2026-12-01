@@ -167,4 +167,4 @@ class TestFactDedupBehavior:
         await extractor.handle(event)
         heart.learn.assert_called_once()  # stored, not dropped against the exemplar row
         _, kwargs = heart.find_similar_facts.call_args
-        assert kwargs.get("exclude_sources") == ("exemplar_extractor",)  # probe wired to exclude
+        assert kwargs.get("exclude_sources") == ("exemplar_extractor", "outside_report")  # probe wired to exclude

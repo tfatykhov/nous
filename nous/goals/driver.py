@@ -44,6 +44,7 @@ from nous.cancellation import cancel_requested
 from nous.dag.store import TERMINAL_NODE_STATUSES
 from nous.goals import charter, default_prompt, owner_message, pacing, roots, spend
 from nous.goals import commands as goal_commands
+from nous.goals import team as goal_team
 from nous.goals.store import (
     ENDING_REF,
     ENDINGS,
@@ -134,6 +135,8 @@ HELD_WORDS: dict[str, str] = {
     "jobs": "today's job launches are used up",
     "sessions": "the most goal sessions allowed at once are open",
     "closed": "its session was closed before its first task was published",
+    "team_off": "teams are off",
+    "team_roles_off": "roles and tool lists for tasks are off",
 }
 REQUEST_WORDS = {"run_now": "run-now", "stop": "stop", "cancel": "cancel"}
 # Who the lineage's DAGs record as having cancelled them when the driver ends a stuck chain (``cancel_provenance``).
@@ -616,6 +619,7 @@ class GoalDriver:
                     trigger=trigger,
                     first_subtask_id=subtask_id,
                     started_at=now,
+                    team=goal.team,
                 )
                 s.add(row)
                 try:
@@ -681,7 +685,10 @@ class GoalDriver:
         is on; a cap of 0 holds like a cap of 1, once one launch is counted: a launch inside a session cannot be
         stopped, only the next start held), and the sessions open across all goals. The comparisons are the store's:
         a deadline at ``now`` has passed, a budget spent to the token is spent. Spend can rise after this read (a
-        refresh writes it): a chain can overshoot its goal by at most its own token limit."""
+        refresh writes it): a chain can overshoot its goal by at most its own token limit. A goal with a team is also
+        held while no team may start (``goal_team.off``): it is never started as a session without one."""
+        if goal.team and (why := goal_team.off(self._settings)) is not None:
+            return "team_off" if why == goal_team.OFF else "team_roles_off"
         if _deadline_passed(goal, now):
             return "deadline"
         total, today = await spend.goal_spent(s, self._agent_id, goal.id, now=now)
@@ -843,7 +850,8 @@ class GoalDriver:
             now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
         tools = await self._tool_lines(goal) if self.tool_grants is not None else None
         until = goal_commands.charter_until(goal, now=now, settings=self._settings)
-        owner_sends = tool_guard.owner_send_tools(self._settings, "subtask", None)
+        # The first task of a goal with a team may only read files.
+        owner_sends = () if goal.team else tool_guard.owner_send_tools(self._settings, "subtask", None)
         tz = self._pace_zone(goal)
         pace = pacing.pace_line(now, tz, goal.daily_at_minute) if tz is not None else None
         prompts = default_prompt.rungs(await default_prompt.load(self._db, self._agent_id))
@@ -863,6 +871,7 @@ class GoalDriver:
                 pace_line=pace,
                 goal_prompt=prompt,
                 owner_sends=owner_sends,
+                team=goal.team,
             )
 
         patterns: list[str] | None = None
@@ -908,12 +917,14 @@ class GoalDriver:
 
     async def _tool_lines(self, goal: Goal) -> list[Any]:
         """F115 per-goal tools: what a new session's first task is told of the goal's grants, each available when
-        its first task would be offered it (``grants.lifted_for_a_new_session``, then the guard and the MCP floor)."""
+        its first task would be offered it (``grants.lifted_for_a_new_session``, then the guard and the MCP floor). The
+        first task of a goal with a team is offered none of them."""
         from nous.goals.grants import lifted_for_a_new_session, offered_now, session_tool_lines
 
         grants = await self._store.tool_grants(goal.id)
         return session_tool_lines(
-            grants, lambda grant: offered_now(grant.tool, lifted=lifted_for_a_new_session(goal, grant))
+            grants,
+            lambda grant: offered_now(grant.tool, lifted=not goal.team and lifted_for_a_new_session(goal, grant)),
         )
 
     async def _has_open_session(self, s: AsyncSession, goal_id: UUID) -> bool:

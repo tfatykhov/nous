@@ -35,6 +35,7 @@ from nous.brain import continuation, intentions
 from nous.brain.continuation import owner_channel
 from nous.goals import commands as goal_commands
 from nous.goals import pacing
+from nous.goals import team as goal_team
 from nous.goals.commands import CONTAINED_VALUES, MODE_COMMANDS, MODE_CONTAINED, CommandsRequest, mode_refs
 from nous.goals.envelope import (
     CUSTOM,
@@ -361,6 +362,7 @@ class GoalStore:
         proof: str | None = None,
         commands: CommandsRequest | None = None,
         daily_at_minute: int | None = None,
+        team: bool = False,
     ) -> Goal:
         """A new ``draft`` goal with a preset's limits, or custom ones when ``overrides`` are given. ``tools`` (F115
         per-goal tools, the owner's only): each ``(tool, identity)`` the goal may use without asking, granted in the
@@ -373,7 +375,10 @@ class GoalStore:
         hours and no end yet, with an owner ``state`` row whose evidence names ``proof``, in the same transaction.
 
         ``daily_at_minute`` (goal pacing, with ``NOUS_GOALS_PACING_ENABLED`` on): the goal works once a day, from that
-        minute of the day in the configured zone, with one more creation row saying so. Refused with pacing off."""
+        minute of the day in the configured zone, with one more creation row saying so. Refused with pacing off.
+
+        ``team`` (the owner's only): the goal is worked on with a team, with the starting numbers of a team
+        (``goal_team.STARTING``). Refused while teams are off, and together with ``commands``."""
         actor = _PROPOSER_ACTOR.get(proposed_by)
         if actor is None:
             raise GoalRefused(f"proposed_by must be one of {', '.join(_PROPOSER_ACTOR)}")
@@ -384,6 +389,12 @@ class GoalStore:
             problem = minute_problem(daily_at_minute)
             if problem is not None:
                 raise GoalRefused(problem)
+        if team:
+            _owner_only(actor, "give a goal a team")
+            if (why := goal_team.off(self._settings)) is not None:
+                raise GoalRefused(why)
+            if commands is not None:
+                raise GoalRefused(goal_team.NO_COMMANDS)
         if commands is not None:
             if proposed_by != "owner":
                 raise GoalRefused(goal_commands.PROPOSER)
@@ -435,10 +446,13 @@ class GoalStore:
                 origin_channel=channel,
                 **mode,
                 daily_at_minute=daily_at_minute,
+                **({"team": True, **goal_team.STARTING} if team else {}),
             )
             s.add(goal)
             await s.flush()
             self.add_journal_row(s, goal.id, "state", f"Created as a draft ({preset_name} limits).", actor=actor)
+            if team:
+                self.add_journal_row(s, goal.id, "state", "It is worked on with a team.", actor=actor)
             if daily_at_minute is not None:
                 assert tz is not None
                 text = f"Once a day from {pacing.at_words(daily_at_minute, tz)}."

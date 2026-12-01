@@ -184,11 +184,26 @@ class TestPipelineFill:
     async def test_flag_off_never_looks_up(self):
         heart = _make_heart(recall_results=[RecallResult(type="fact", id=uuid4(), summary="s", score=0.9)])
         heart.facts.get_sources = AsyncMock(return_value={})
+        heart.facts.has_outside_reports = AsyncMock(return_value=False)
 
         for settings in (_settings(None), _settings(False)):
             await run_recall_pipeline(query="q", heart=heart, brain=_brain(), settings=settings, limit=10)
 
         heart.facts.get_sources.assert_not_awaited()
+
+    async def test_flag_off_only_an_outside_fact_is_told_apart(self):
+        """That one mark does not depend on the flag: while there is such a fact, the rows are looked up."""
+        rows = [RecallResult(type="fact", id=uuid4(), summary=s, score=0.9) for s in ("a", "b")]
+        found = {rows[0].id: "outside_report", rows[1].id: "sleep_reflection"}
+
+        for settings in (_settings(None), _settings(False)):
+            heart = _make_heart(recall_results=rows)
+            heart.facts.get_sources = AsyncMock(return_value=found)
+            heart.facts.has_outside_reports = AsyncMock(return_value=True)
+            results, _ = await run_recall_pipeline(query="q", heart=heart, brain=_brain(), settings=settings, limit=10)
+            by_id = {r.id: r for r in results}
+            assert by_id[rows[0].id].metadata["source"] == "outside_report"
+            assert "source" not in by_id[rows[1].id].metadata
 
     async def test_only_rows_without_a_source_are_looked_up(self):
         carried = RecallResult(type="fact", id=uuid4(), summary="carried", score=0.9, metadata={"source": None})

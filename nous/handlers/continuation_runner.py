@@ -11,6 +11,7 @@ the arrival (claim, gate, turn, follow-up, commit), and the loop. Nothing here s
 from __future__ import annotations
 
 import asyncio
+import copy
 import dataclasses
 import logging
 import re
@@ -21,7 +22,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import or_, select
+from sqlalchemy import Text, cast, exists, or_, select
 
 from nous import cancel_provenance
 from nous.a2ui.intention_keys import ACTIVE_KEY, INTENTION_DEDUP_PREFIX, KIND_PROPOSAL, KIND_QUESTION, parse_key
@@ -31,16 +32,18 @@ from nous.api.tool_classes import tool_class
 from nous.autonomy import tool_guard
 from nous.brain import continuation, intention_calibration
 from nous.brain.continuation import INTENT_SESSION_PREFIX, Resolution
-from nous.brain.intentions import AUTHORITY_INTERNAL, ORIGIN_GOAL, SOURCE_DAG
+from nous.brain.intentions import AUTHORITY_INTERNAL, ORIGIN_GOAL, SOURCE_DAG, SOURCE_SUBTASK
 from nous.cancellation import cancel_requested
 from nous.cognitive.claim_verifier import ClaimVerifier, ClaimViolation, Evidence, runner_path, unverified_note
 from nous.cognitive.execution_ledger import RUNNER_STATUSES, bash_exit_code, bash_masked_failure
 from nous.config import request_checks_on
 from nous.events import Event
 from nous.heart.result_inbox import format_inbox_messages, neutralize_delimiters
+from nous.heart.schemas import OUTSIDE_TAG
 from nous.storage.models import (
     ExecutionDAG,
     ExecutionLedgerEntry,
+    GoalSession,
     Intention,
     IntentionArrival,
     IntentionProposal,
@@ -101,6 +104,31 @@ PROPOSE_ACTION_SCHEMA: dict[str, Any] = {
         "required": ["tool", "arguments", "rationale"],
     },
 }
+
+
+
+def _described(schema: dict[str, Any], description: str, **properties: str) -> dict[str, Any]:
+    """A copy of a turn tool's schema with other words: its description and those of the named properties."""
+    out = copy.deepcopy(schema)
+    out["description"] = description
+    for name, words in properties.items():
+        out["input_schema"]["properties"][name]["description"] = words
+    return out
+
+
+# The two as a team's coordinator is offered them.
+TEAM_RESOLVE_SCHEMA = _described(
+    RESOLVE_INTENTION_SCHEMA,
+    RESOLVE_INTENTION_SCHEMA["description"],
+    progress="Whether this arrival moved the goal forward (gave out work, changed the plan, or wrote memory).",
+)
+TEAM_PROPOSE_SCHEMA = _described(
+    PROPOSE_ACTION_SCHEMA,
+    "Stage an action you may not take yourself (a send to somebody else, a step on a website, a call of a connected "
+    "service) for the owner to approve. Nothing runs now: the owner sees this exact call, and it runs only if they "
+    "approve it. Then end the turn with resolve_intention(decision='ask'). The whole call must be short enough to read "
+    "in one message.",
+)
 
 # The second request of an arrival whose turn ended without the call (spec 4.5.5, the #692 pattern): the
 # tool is asked for in words, with no forced tool_choice (5.5-generation models reject one with a 400).
@@ -205,6 +233,7 @@ def make_resolve_intention_executor(
     *,
     limits_of: Callable[[], Awaitable[continuation.RootLimits]],
     open_work_of: Callable[[], Awaitable[bool]],
+    team: bool = False,
 ) -> Callable[..., Awaitable[tuple[str, bool]]]:
     """The executor of ``resolve_intention`` for one turn (the ``extra_tools`` shape: ``(text, is_error)``).
 
@@ -214,8 +243,14 @@ def make_resolve_intention_executor(
     intention) would be left running under the root (``open_work_of``, ``continuation.has_open_work``): the
     commit closes the claimed intentions, so a continue with nothing open and nothing spawned would end the goal
     with no one to wake it. Both are judged from rows at the moment of the call (spawns this turn already count);
-    a turn that staged a proposal may only ``ask``.
+    a turn that staged a proposal may only ``ask``. ``team``: a coordinator's turn, told to give work to a member.
     """
+
+    first = (
+        "give the next step to a member first (task_assign)"
+        if team
+        else "spawn the next step first (spawn_task or dag_create)"
+    )
 
     async def resolve_intention(**kwargs: Any) -> tuple[str, bool]:
         if state.resolution is not None:  # exactly once: here, not only because _tool_loop ends on the first
@@ -247,8 +282,7 @@ def make_resolve_intention_executor(
             return (
                 # Open work is work that will come back (has_open_work): a `remember` child may be running.
                 f"Error: you chose {decision}, but nothing that will report back to you is running under this "
-                f"work: spawn the next step first (spawn_task or dag_create), then {decision}; or end with "
-                "report, drop or ask.",
+                f"work: {first}, then {decision}; or end with report, drop or ask.",
                 True,
             )
         state.resolution = Resolution(decision, note.strip()[:NOTE_MAX_CHARS], progress, float(confidence))
@@ -293,7 +327,9 @@ def make_propose_action_executor(
     send tools, says whether the turn may make that send itself now (``AgentRunner.sends_to_owner``). While the owner's
     switch for checked requests is on in ``settings`` (``config.request_checks_on``, read at each call), a call that
     could not run is refused (``validate_call`` with ``proven``) and the reply to a staged schedule says what its runs
-    may do (``continuation.proposal_line``)."""
+    may do (``continuation.proposal_line``). A coordinator's turn (``ctx.coordinator``) may propose only what
+    ``tool_policy.team_proposal_refusal`` accepts, the same rule an approved call is held to.
+    """
     probe = dataclasses.replace(ctx, spawn_blocked=False)
 
     async def propose_action(**kwargs: Any) -> tuple[str, bool]:
@@ -318,6 +354,10 @@ def make_propose_action_executor(
         if not dispatcher.is_registered(tool):
             return f"Error: {tool} is not a registered tool, so there is nothing to propose.", True
         cls = tool_class(tool)
+        if ctx.coordinator and (why := tool_policy.team_proposal_refusal(tool)) is not None:
+            if tool_policy.coordinator_allows(tool) and tool_policy.internal_only_allowed(tool, ctx=probe):
+                why = f"{tool} is a tool you may call yourself, so call it yourself; it is not a proposal"
+            return f"Error: {why}.", True
         if cls is not None and cls.spawns and tool not in PROPOSABLE_SPAWN_TOOLS:
             return (
                 f"Error: {tool} spawns work and cannot be proposed: spawn it yourself with spawn_task or dag_create "
@@ -481,6 +521,7 @@ def build_arrival_prompt(
     unverified: Sequence[tuple[Any, list[ClaimViolation]]] = (),
     goal_block: str | None = None,
     owner_sends: Sequence[str] = (),
+    team: bool = False,
 ) -> str:
     """The turn's input, from rows only (spec 4.5.4): the idle monitor deletes conversation state, so
     nothing here can come from it. ``children_of_failed_attempt`` is read as the children the claimed
@@ -496,7 +537,8 @@ def build_arrival_prompt(
     result row with the action claims in it that no call its work recorded backs (F099 gate hardening B).
     ``goal_block`` (F114) is the goal a goal session's root works for, as ``nous.goals.charter`` renders it; it
     goes after the first paragraph. None leaves the prompt exactly as it was. ``owner_sends`` names the tools the turn
-    may send to the owner with (``ContinuationRunner._owner_sends``); empty leaves the prompt exactly as it was."""
+    may send to the owner with (``ContinuationRunner._owner_sends``); empty leaves the prompt exactly as it was.
+    ``team``: the turn is a coordinator's, which gives work to members; False leaves the prompt exactly as it was."""
     lines = [
         "This is a continuation turn: you are acting on your own, on work you started earlier. Nobody is "
         "waiting for this reply, and you cannot send anything outward from here. If something needs the "
@@ -548,26 +590,36 @@ def build_arrival_prompt(
             title = neutralize_delimiters(" ".join(str(row.title or "").split())[:80])
             lines.append(f"- {title} ({row.source_kind} {str(row.source_id)[:8]}): {neutralize_delimiters(unverified_note(violations))}")
 
+    if team and limits.own is not None:
+        budget = [
+            f"Planning rounds used {limits.turns} of {limits.own.turns}; tokens {limits.tokens} of "
+            f"{limits.own.tokens}.",
+            "You give work to members with task_assign if the result calls for a next step.",
+        ]
+    else:
+        budget = [
+            (
+                f"Depth {limits.depth} of {settings.continuation_max_depth}; spawned {limits.spawns} of "
+                f"{settings.continuation_max_spawns_per_root}; follow-up turns used {limits.turns} of "
+                f"{settings.continuation_max_turns_per_root}; tokens {limits.tokens} of "
+                f"{settings.continuation_max_tokens_per_root}."
+            ),
+            (
+                "You cannot spawn more work: a limit is reached, so continue and revise are refused. End with report, "
+                "drop or ask."
+                if limits.spawn_blocked
+                else "You may spawn more work (spawn_task, dag_create) if the result calls for a next step."
+            ),
+        ]
     lines += [
         "",
         "## Limits",
-        (
-            f"Depth {limits.depth} of {settings.continuation_max_depth}; spawned {limits.spawns} of "
-            f"{settings.continuation_max_spawns_per_root}; follow-up turns used {limits.turns} of "
-            f"{settings.continuation_max_turns_per_root}; tokens {limits.tokens} of "
-            f"{settings.continuation_max_tokens_per_root}."
-        ),
-        (
-            "You cannot spawn more work: a limit is reached, so continue and revise are refused. End with report, "
-            "drop or ask."
-            if limits.spawn_blocked
-            else "You may spawn more work (spawn_task, dag_create) if the result calls for a next step."
-        ),
+        *budget,
         "",
         "## How to finish",
         "End with exactly one call to resolve_intention(decision, note, progress, confidence):",
-        "- continue: take the next step of the same plan (spawn the work first).",
-        "- revise: the result changes the plan; say how in the note, then spawn.",
+        f"- continue: take the next step of the same plan ({'give out' if team else 'spawn'} the work first).",
+        f"- revise: the result changes the plan; say how in the note, then {'give out the work' if team else 'spawn'}.",
         "- drop: the goal no longer holds; close it.",
         "- report: tell the owner, in your voice, what came of it (the note is what they read).",
         "- ask: put a question to the owner (the note is the question); nothing proceeds until they answer.",
@@ -685,11 +737,15 @@ class ContinuationRunner:
         """F114: the goal turn of ``root_id`` from the bound lookup. A raise costs an ordinary root nothing: the root's
         row, read for this turn's ground truth already, says it is not a goal session's (only a goal session's root
         has origin ``goal``), so it is logged by its class and the turn gets no goal. A root of origin ``goal``, or
-        one whose row was not read, re-raises: a goal turn must not run without its block and tools."""
+        one whose row was not read, re-raises: a goal turn must not run without its block and tools. So does a root of
+        origin ``goal`` the lookup finds no session for."""
+        root = observed.root
         try:
-            return await self._goal_turns(root_id)
+            found = await self._goal_turns(root_id)
+            if found is None and root is not None and root.origin_kind == ORIGIN_GOAL:
+                raise LookupError(f"root {root_id} has origin goal and no goal session")
+            return found
         except Exception as exc:
-            root = observed.root
             if root is None or root.origin_kind == ORIGIN_GOAL:
                 raise
             logger.warning(
@@ -699,6 +755,21 @@ class ContinuationRunner:
                 root.origin_kind,
             )
             return None
+
+    async def _is_team_root(self, session: Any, root_id: UUID) -> bool:
+        """Whether ``root_id`` is the root of a goal session that was started with a team: its source is that session's
+        first task (the key the start writes before the task exists)."""
+        query = select(
+            exists().where(
+                Intention.agent_id == self._agent_id,
+                Intention.id == root_id,
+                Intention.source_kind == SOURCE_SUBTASK,
+                GoalSession.agent_id == self._agent_id,
+                Intention.source_id == cast(GoalSession.first_subtask_id, Text),
+                GoalSession.team.is_(True),
+            )
+        )
+        return bool((await session.execute(query)).scalar_one())
 
     def set_surface_service(self, service: Any) -> None:
         """Bind the A2UI surface service (main.py, once it exists; the runner is built before it, like the DAG
@@ -1302,6 +1373,9 @@ class ContinuationRunner:
     async def _decide(self, claim: continuation.Claim, state: ArrivalState) -> continuation.ArrivalCommit | None:
         settings, agent_id = self._settings, self._agent_id
         async with self._db.session() as session:
+            if self._goal_turns is None and await self._is_team_root(session, claim.root_id):
+                # Before the gate, which would judge it by the settings' limits and send its result to the chat.
+                raise RuntimeError(f"root {claim.root_id} is a team's and goals are off: it is not decided")
 
             async def plan_outcome_of(decision_id: UUID) -> str | None:
                 return await continuation.decision_outcome(session, agent_id, decision_id)
@@ -1359,6 +1433,7 @@ class ContinuationRunner:
         unverified = self._unverified_results(claim, lineage) if mode is not None else []
         # F114: a goal session's root sees its goal, and gets the goal tools (extra tools, below).
         goal_turn = await self._goal_turn(claim.root_id, observed) if self._goal_turns is not None else None
+        team = goal_turn is not None and goal_turn.team
         prompt = build_arrival_prompt(
             claim,
             earlier,
@@ -1370,6 +1445,7 @@ class ContinuationRunner:
             unverified=unverified if mode in ("warn", "enforce") else (),
             goal_block=goal_turn.block if goal_turn is not None else None,
             owner_sends=self._owner_sends(session_id),
+            team=team,
         )
         context = ExecutionContext(
             kind="continuation",
@@ -1382,18 +1458,20 @@ class ContinuationRunner:
             spawn_blocked=limits.spawn_blocked,
             # R4: the children this turn spawns inherit the root's Plan decision (the turn makes none of its own).
             decision_id=str(root_decision) if root_decision is not None else None,
+            coordinator=team,
+            outside=goal_turn.outside if team else False,
         )
         extra_tools: dict[str, tuple[dict, Any]] = {
             "resolve_intention": (
-                RESOLVE_INTENTION_SCHEMA,
+                TEAM_RESOLVE_SCHEMA if team else RESOLVE_INTENTION_SCHEMA,
                 make_resolve_intention_executor(
-                    state, limits_of=self._limits_of(claim.root_id), open_work_of=self._open_work_of(claim)
+                    state, limits_of=self._limits_of(claim.root_id), open_work_of=self._open_work_of(claim), team=team
                 ),
             )
         }
         if self._dispatcher is not None:  # a proposal is validated against the dispatcher's tools and schemas
             extra_tools["propose_action"] = (
-                PROPOSE_ACTION_SCHEMA,
+                TEAM_PROPOSE_SCHEMA if team else PROPOSE_ACTION_SCHEMA,
                 make_propose_action_executor(
                     state,
                     ctx=context,
@@ -1464,6 +1542,7 @@ class ContinuationRunner:
                 unverified_claims=unbacked and mode == "enforce",
                 model_decision=True,
                 arrival_id=arrival_id,
+                outside=bool(context.outside),
             )
         # Spec 4.5.5: no decision after the follow-up. A report of what there is, so nothing is lost.
         raw = continuation.raw_results_text(claim.inbox_rows)
@@ -1521,7 +1600,8 @@ class ContinuationRunner:
                 is_subtask=False,
                 is_background=True,
                 max_tool_calls=settings.subtask_tool_call_limit,
-                model_override=settings.background_model,
+                # A team's decisions run on the main model.
+                model_override=settings.model if context.coordinator else settings.background_model,
                 extra_tools=extra_tools,
                 force_tool_on_penultimate=None,  # 5.5-generation models reject a forced tool_choice (spec 4.4)
                 context=context,
@@ -1836,6 +1916,7 @@ class ContinuationRunner:
         unverified_claims: bool = False,
         arrival_id: UUID | None = None,
         model_decision: bool = False,
+        outside: bool = False,
     ) -> continuation.ArrivalCommit | None:
         """The fenced commit. None when the fence rejected it: the claim was released or the root was
         cancelled or expired under the turn, so nothing is written and no attempt is charged. A commit that
@@ -1858,6 +1939,7 @@ class ContinuationRunner:
                     wrote_memory=wrote_memory,
                     unverified_claims=unverified_claims,
                     arrival_id=arrival_id,
+                    **({"brain_tags": (OUTSIDE_TAG,)} if outside else {}),
                 )
                 if done is None:
                     return None
@@ -2028,7 +2110,8 @@ class ContinuationRunner:
         ``claim_execution`` is the fence (``approved`` to ``executing``, with the root-open predicate in the same
         statement); without its claim nothing runs, and a proposal whose work ended is ended here
         (``end_unrunnable``). With the claim, the stored call is checked against the tool as it is registered now
-        (``validate_call``): a call that no longer validates is failed and NOT dispatched. Otherwise it goes
+        (``validate_call``): a call that no longer validates is failed and NOT dispatched, and so is a call of a goal
+        with a team that such a goal may not have proposed (``tool_policy.team_proposal_refusal``). Otherwise it goes
         through ``AgentRunner.execute_single_call``: the strict ``approved_action`` rule, the execution ledger
         under the ``proposal:{id}`` scope, owner authority. Whatever happens is recorded on the proposal and
         returned to the intentions that asked: the result, the tool's error, or an in-doubt text for a timeout or
@@ -2036,7 +2119,7 @@ class ContinuationRunner:
         ``executing``: ``expire_proposals`` marks it failed in doubt after the bound."""
         async with self._db.session() as session:
             proposal = await continuation.claim_execution(session, self._agent_id, proposal_id)
-            root_decision = None
+            root_decision = team_refusal = None
             if proposal is not None:
                 root_decision = (
                     await session.execute(
@@ -2045,6 +2128,10 @@ class ContinuationRunner:
                         )
                     )
                 ).scalar_one_or_none()
+                # In the claim's transaction: a read that fails takes the claim back, and the next sweep tries again.
+                team_refusal = tool_policy.team_proposal_refusal(proposal.tool)
+                if team_refusal is not None and not await self._is_team_root(session, proposal.root_id):
+                    team_refusal = None
             await session.commit()
         if proposal is None:
             return await self._not_runnable(proposal_id)
@@ -2065,6 +2152,9 @@ class ContinuationRunner:
             if self._dispatcher is None:  # never dispatched, so not in doubt
                 logger.warning("F099: no tool dispatcher to run proposal %s", proposal.id.hex[:8])
                 error = NO_DISPATCHER_TEXT
+            elif team_refusal is not None:
+                logger.warning("F099: proposal %s of a goal with a team is not run", proposal.id.hex[:8])
+                error = f"{team_refusal}; it was NOT run"
             elif problems := self._dispatcher.validate_call(
                 proposal.tool, proposal.arguments, **({"proven": True} if request_checks_on(self._settings) else {})
             ):

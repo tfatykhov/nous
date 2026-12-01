@@ -538,6 +538,47 @@ def internal_only_allowed(
     return True
 
 
+COORDINATOR_REFUSAL = (
+    "Tool error: '{tool}' is not available to a coordinator: it sends things out or starts other work. Give that work "
+    "to a member of the team, or end this step and say what is missing."
+)
+
+
+def coordinator_allows(name: str) -> bool:
+    """Whether a decision turn of a team's session (``ExecutionContext.coordinator``) may be offered, and may call,
+    ``name``: not a tool that sends things out or does not say whether it does, not one that starts other work, and not
+    one nobody classified. The turn's own extra tools pass, and so do the two send tools, whose calls are held to
+    ``owner_send_violation``. The rules of an internal_only turn still apply to what passes."""
+    if name in INTERNAL_ONLY_EXTRA_TOOLS or name in OWNER_SEND_TOOLS:
+        return True
+    cls = tool_class(name)
+    return cls is not None and not cls.spawns and cls.sends_out is False
+
+
+# How a proposal a goal with a team may not make is refused (``team_proposal_refusal``), in words per kind.
+TEAM_SHELL_TOOLS: frozenset[str] = frozenset({"bash", "run_python"})
+TEAM_LATER_TOOLS: frozenset[str] = frozenset({"schedule_task", "heartbeat_check_create", "heartbeat_check_manage"})
+TEAM_SHELL_TEXT = "a goal with a team runs no commands on the server itself, only after the separate box is on"
+TEAM_LATER_TEXT = "a goal with a team cannot plan later runs yet"
+TEAM_MEMBER_TEXT = "{tool} is a member's tool in a goal with a team: give this to a member"
+TEAM_OTHER_TEXT = "in a goal with a team {tool} is not proposed: only a call that acts outside Nous is"
+
+
+def team_proposal_refusal(name: str) -> str | None:
+    """None when a goal with a team may have a call of ``name`` proposed and, once approved, run: exactly the tools a
+    goal may be given (``grant_refusal``), which act outside Nous. Else why not."""
+    refusal = grant_refusal(name)
+    if refusal is None:
+        return None
+    if name in TEAM_SHELL_TOOLS:
+        return TEAM_SHELL_TEXT
+    if name in TEAM_LATER_TOOLS:
+        return TEAM_LATER_TEXT
+    if is_spawn_tool(name) or (refusal == "not_outward" and not coordinator_allows(name)):
+        return TEAM_MEMBER_TEXT.format(tool=name)
+    return TEAM_OTHER_TEXT.format(tool=name)
+
+
 def lineage_write_dirs(
     ctx: ExecutionContext, workspace_dir: str, *, lineage_shell: bool, extra_dirs: Sequence[str] = ()
 ) -> list[Path]:
@@ -551,8 +592,9 @@ def lineage_write_dirs(
     resolves to the workspace itself, outside it, below a hidden component, onto a file, or into or around
     ``claude-jobs``, ``intentions`` or ``plugins``. A missing one is kept, so a lineage may create it.
 
-    A team task's run has none of these: its one folder has a rule of its own (``team_task.WriteFolder``)."""
-    if ctx.team_task is not None:
+    A coordinator and a team task's run have none of these: their one folder has a rule of its own
+    (``ExecutionContext.write_folder``)."""
+    if ctx.one_folder:
         return []
     workspace = Path(workspace_dir).resolve()
     dirs: list[Path] = []
@@ -571,8 +613,8 @@ def write_path_refusal_hint(
     ctx: ExecutionContext, workspace_dir: str, *, lineage_shell: bool, extra_write_dirs: Sequence[str] = ()
 ) -> str:
     """Where write_file may write in this turn, appended to its ``write_path`` refusal."""
-    if ctx.team_task is not None:
-        folder = ctx.team_task.folder
+    if ctx.one_folder:
+        folder = ctx.write_folder
         if folder is None:
             return "write_file may not write in this turn."
         return (
@@ -600,11 +642,12 @@ def _write_path_allowed(
 
     Resolves the way the tool does (``builtin_tools._validate_path``): relative to the
     workspace, symlinks and ``..`` followed. A lineage with no root id, or a call with
-    no usable path, is refused. A team task's run is held to its task's folder instead (``team_task.may_write``).
+    no usable path, is refused. A coordinator and a team task's run are held to their one folder instead
+    (``team_task.may_write``).
     """
     path = tool_input.get("path")
-    if ctx.team_task is not None:
-        return team_task.may_write(ctx.team_task, path, workspace_dir)
+    if ctx.one_folder:
+        return team_task.may_write(ctx.write_folder, path, workspace_dir)
     if ctx.root_intention_id is None or not isinstance(path, str) or not path.strip():
         return False
     if "\x00" in path:  # Windows' realpath drops a NUL instead of raising (gh-106242)

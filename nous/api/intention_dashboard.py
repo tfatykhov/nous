@@ -9,7 +9,6 @@ Model-authored text (``intent``, ``note``, a proposal's ``rationale``, ``argumen
 
 from __future__ import annotations
 
-from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
@@ -218,7 +217,7 @@ async def _tree(session: AsyncSession, agent_id: str, roots: list[Intention], *,
                 "root_cancelled_at": _iso(root.root_cancelled_at),
                 "root_expired_at": _iso(root.root_expired_at),
                 "closed_at": _iso(root.closed_at),
-                "limits": asdict(limits[root.id]) if root.id in limits else None,
+                "limits": continuation.limits_view(limits[root.id]) if root.id in limits else None,
                 "children": _nest(root, lineage[root.id]),
                 "arrivals": arrivals[root.id],
                 "proposals": proposals[root.id],

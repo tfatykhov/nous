@@ -48,12 +48,18 @@ from nous.config import PROGRAMMATIC_TOOLS_TIMEOUT_GRACE_SECONDS, Settings
 from nous.handlers.tool_notes import ToolNoteStore, is_tool_notes_procedure, render_notes
 from nous.heart.exemplars import parse_label
 from nous.heart.heart import Heart
+from nous.heart.profile_card import PROFILE_CORE_TAG
+from nous.heart.profile_card import TIER1_CATEGORIES as PROFILE_CATEGORIES
 from nous.heart.result_memory import schedule_subtask_memory
 from nous.heart.schemas import (
+    OUTSIDE_CHUNK_PREFIX,
+    OUTSIDE_REPORT_SOURCE,
+    OUTSIDE_TAG,
     CensorInput,
     FactInput,
     FactRejected,
     FactSummary,
+    always_marked,
     fact_source_marker,
     is_job_lesson,
 )
@@ -460,6 +466,10 @@ async def _recorded_policy_note(spec: intentions.IntentionSpec | None, read: Cal
     return f" (wake_policy '{spec.wake_policy}' is not available from a {spec.origin_kind} turn; recorded '{recorded}')"
 
 
+# The memory tools whose writes are marked in a turn that may have read outside text (ExecutionContext.outside).
+OUTSIDE_MARKED_TOOLS: frozenset[str] = frozenset({"learn_fact", "record_decision", "ingest_document"})
+
+
 class ToolDispatcher:
     """Registers tool handlers and dispatches tool calls from the API.
 
@@ -806,15 +816,18 @@ class ToolDispatcher:
                 # _origin_args sets the same value when the flag is on; this block
                 # must stay because it is the flag-off path.
                 args = {**args, "_decision_id": ctx.decision_id}
+            if ctx.outside and name in OUTSIDE_MARKED_TOOLS:
+                args = {**args, "_outside_report": True}
             if name in self._origin_aware:
                 # F099 section 4.2: where the spawn came from, for its intention
                 # row only. _session_id / _channel below stay the routing keys (I5).
                 args = {**args, **_origin_args(ctx)}
-            if name == "write_file" and ctx.team_task is not None:
-                # A team task's run writes in its task's folder: the tool asks again, at the write.
-                if ctx.team_task.folder is None:
+            if name == "write_file" and ctx.one_folder:
+                # A coordinator writes in its session's folder, a team task's run in its task's: the tool asks again,
+                # at the write.
+                if ctx.write_folder is None:
                     return "Tool error: write_file may not write in this turn.", True
-                args = {**args, "_folder": ctx.team_task.folder}
+                args = {**args, "_folder": ctx.write_folder}
             if ctx.authority == AUTHORITY_INTERNAL:
                 if name in INTERNAL_ONLY_LOGGED_TOOLS:
                     # Spec section 9: a lineage may fetch or search the web, and its root is logged.
@@ -826,6 +839,8 @@ class ToolDispatcher:
                         **args,
                         "_authority": ctx.authority,
                         "_root_intention_id": str(ctx.root_intention_id) if ctx.root_intention_id else "",
+                        # A coordinator cancels the runs of its own session's tasks only.
+                        **({"_team_runs_only": True} if ctx.coordinator else {}),
                     }
                 if name == "bash":
                     # The lineage shell: the command runs with an allowlisted environment, not the
@@ -1210,7 +1225,7 @@ def _format_pipeline_text(
     def _source_tag(r: Any) -> str:
         # K-13: " [inferred]" / " [merged]" from the fact's source, after the
         # recency tag. Empty with the marker off => byte-identical.
-        if not source_marker or r.type != "fact":
+        if r.type != "fact" or not (source_marker or always_marked(r.metadata.get("source"))):
             return ""
         return fact_source_marker(r.metadata.get("source"))
 
@@ -1831,6 +1846,7 @@ def create_nous_tools(brain: Brain, heart: Heart, settings: Settings | None = No
         tags: list[str] | None = None,
         reasons: list[dict[str, str]] | None = None,
         _session_id: str | None = None,
+        _outside_report: bool = False,  # injected by ToolDispatcher for a turn that may have read outside text
     ) -> dict[str, Any]:
         """Record a decision to the Brain.
 
@@ -1883,7 +1899,7 @@ def create_nous_tools(brain: Brain, heart: Heart, settings: Settings | None = No
                 stakes=stakes,  # type: ignore
                 context=context,
                 pattern=pattern,
-                tags=tags or [],
+                tags=[*(tags or []), *([OUTSIDE_TAG] if _outside_report else [])],
                 reasons=reason_inputs,
                 # Flag-gated: see Settings.decision_session_id_enabled. Off by
                 # default, so this stays NULL exactly as it is in prod today.
@@ -1922,6 +1938,7 @@ def create_nous_tools(brain: Brain, heart: Heart, settings: Settings | None = No
         source_episode_id: str | None = None,
         source_decision_id: str | None = None,
         tags: list[str] | None = None,
+        _outside_report: bool = False,  # injected by ToolDispatcher for a turn that may have read outside text
     ) -> dict[str, Any]:
         """Store a fact in the Heart.
 
@@ -1955,12 +1972,21 @@ def create_nous_tools(brain: Brain, heart: Heart, settings: Settings | None = No
                 "learn_fact", [removed_content, removed_subject], unset, _LEARN_FACT_SCHEMA
             )
             category, subject = filled.get("category", category), filled.get("subject", subject)
+            if _outside_report:
+                # What a member that can go online reported is never part of the owner's standing profile.
+                if str(category or "").strip().lower() in PROFILE_CATEGORIES:
+                    return _tool_error(
+                        "Fact not stored: a rule, a preference or a person's facts are the owner's to give. Store it "
+                        "as concept, tool or technical."
+                    )
+                tags = [tag for tag in tags or [] if str(tag).strip().lower() != PROFILE_CORE_TAG]
             input_data = FactInput(
                 content=content,
                 category=category,
                 subject=subject,
                 confidence=confidence,
-                source="user_direct",  # F023/F038: +0.15 admission bonus for user tool calls
+                # F023/F038: user_direct has a +0.15 admission bonus for user tool calls
+                source=OUTSIDE_REPORT_SOURCE if _outside_report else "user_direct",
                 source_episode_id=episode_uuid,
                 source_decision_id=decision_uuid,
                 tags=tags or [],
@@ -1992,12 +2018,13 @@ def create_nous_tools(brain: Brain, heart: Heart, settings: Settings | None = No
                     f"Similarity: {result.contradiction_warning.similarity:.2f}"
                 )
 
+            learned = "Fact stored, or known already (then nothing was changed)."
             return {
                 "content": [
                     {
                         "type": "text",
                         "text": (
-                            f"Fact learned successfully.\n"
+                            f"{learned if _outside_report else 'Fact learned successfully.'}\n"
                             f"ID: {result.id}\n"
                             f"Category: {result.category or 'none'}\n"
                             f"Subject: {result.subject or 'none'}"
@@ -2736,6 +2763,7 @@ def create_nous_tools(brain: Brain, heart: Heart, settings: Settings | None = No
         source_ref: str,
         episode_id: str | None = None,
         _session_id: str | None = None,
+        _outside_report: bool = False,  # injected by ToolDispatcher for a turn that may have read outside text
     ) -> dict[str, Any]:
         """F069: chunk and persist a full document body to heart.episode_chunks.
 
@@ -2768,6 +2796,7 @@ def create_nous_tools(brain: Brain, heart: Heart, settings: Settings | None = No
             source_ref=source_ref,
             session_id=_session_id,
             episode_id=episode_id,
+            **({"chunk_prefix": OUTSIDE_CHUNK_PREFIX} if _outside_report else {}),
         )
 
         def _block(text: str) -> dict[str, Any]:
@@ -4406,10 +4435,24 @@ def create_subtask_tools(
                 return row.root_id == root
         return False
 
+    async def _is_team_run(uid: UUID, root_id: str | None) -> bool:
+        """Whether the subtask ``uid`` is the run of a task of the team session rooted at ``root_id``."""
+        from sqlalchemy import exists, select
+
+        from nous.storage.models import TeamTask
+
+        root = intentions.parse_uuid(root_id)
+        if root is None:
+            return False
+        mine = exists().where(TeamTask.agent_id == settings.agent_id, TeamTask.run_id == uid, TeamTask.root_id == root)
+        async with heart.db.session() as session:
+            return bool((await session.execute(select(mine))).scalar_one())
+
     async def cancel_task(
         task_id: str,
         _authority: str | None = None,  # F099: injected by ToolDispatcher for an internal_only turn
         _root_intention_id: str | None = None,
+        _team_runs_only: bool = False,  # injected by ToolDispatcher for a coordinator's turn
     ) -> dict[str, Any]:
         """Cancel a subtask or deactivate a schedule by ID.
 
@@ -4455,11 +4498,14 @@ def create_subtask_tools(
                     f"Tool error: task {task_id} is not part of this lineage; "
                     "cancel_task may only cancel work this lineage started."
                 )
+            if _team_runs_only and not await _is_team_run(uid, _root_intention_id):
+                return _tool_error(f"Tool error: task {task_id} is not the run of a task of this session.")
 
             # Try subtask cancel first
             cancelled = await heart.subtasks.cancel(uid)
             if cancelled:
-                return {"content": [{"type": "text", "text": f"Subtask {resolved} cancelled."}]}
+                end = " No result will come for it." if _team_runs_only else ""
+                return {"content": [{"type": "text", "text": f"Subtask {resolved} cancelled.{end}"}]}
 
             # Try schedule deactivation
             schedule = await heart.schedules.get(uid)
