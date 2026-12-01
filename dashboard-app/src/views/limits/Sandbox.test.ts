@@ -115,7 +115,7 @@ describe('the Sandbox tab', () => {
 
   it('lists the goals that may use it, each with a way to its page and what is known of it', async () => {
     const card = await show();
-    const list = within(card).getByRole('list', { name: 'Goals that may use it' });
+    const list = within(card).getByRole('list', { name: 'Goals you allowed it' });
     const [first, second] = within(list).getAllByRole('listitem');
     expect(within(first).getByRole('link', { name: 'G-0012' }).getAttribute('href')).toBe('#/goals/g/G-0012');
     expect(first.textContent).toContain('Map the snow depth');

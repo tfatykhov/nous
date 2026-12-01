@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import pytest
 from f099_support import env_factory, runner_env  # noqa: F401
 from goals_support import CHAN, active, reset_goal_report_channel, set_goal  # noqa: F401
-from sqlalchemy import update
+from sqlalchemy import event, update
 from team_support import team_world, teams_on
 from test_autonomy_routes import OWNER, _app, _send, agent_id, rig  # noqa: F401
 
@@ -26,7 +26,7 @@ from nous.autonomy.sandbox import GoalSandbox
 from nous.autonomy.store import AutonomyStore
 from nous.config import Settings
 from nous.goals.store import GoalRefused, SandboxAsks, format_short_id
-from nous.storage.models import AutonomySetting, Goal
+from nous.storage.models import AutonomySetting, AutonomySettingLog, Goal
 
 ROOT = Path(__file__).resolve().parents[1]
 MODE, HOME = "box_mode", "box_home_mode"
@@ -96,7 +96,9 @@ def test_only_turning_it_on_and_adding_a_repository_ask():
     added = asks(GoalSandbox(True, True, ("a/b",)), GoalSandbox(True, True, ("a/b", "c/d")))
     assert "c/d" in added and "a/b" not in added and "nous-box/" in added and "deployed" in added
     assert asks(GoalSandbox(True, True, ("a/b", "c/d")), GoalSandbox(True, True, ("a/b",))) is None
-    # What was listed while it was off is named when it is turned on.
+    # While it is off nothing asks: what was listed then is named when it is turned on.
+    assert asks(none, GoalSandbox(False, True, ("a/b",))) is None
+    assert asks(on, GoalSandbox(False, True, ("a/b",))) is None
     both = asks(GoalSandbox(False, True, ("a/b",)), GoalSandbox(True, True, ("a/b",)))
     assert both.startswith(sandbox.ON_SENTENCE) and "a/b" in both
 
@@ -207,7 +209,8 @@ async def _allow(w, goal, body=None, **over):
     """The owner's change of a goal's sandbox."""
     given = {"on": True, "home_open": True, "repositories": [], "confirm": True, **(body or {}), **over}
     own = GoalSandbox(given["on"], given["home_open"], tuple(given["repositories"]))
-    return await w.store.change_sandbox(goal.id, own, actor="owner", confirm=given["confirm"])
+    was = given.get("was") or GoalSandbox.of(await w.store.get(goal.id))
+    return await w.store.change_sandbox(goal.id, own, was=was, actor="owner", confirm=given["confirm"])
 
 
 @pg
@@ -252,7 +255,7 @@ async def test_who_may_change_it_and_when(teams, folders):
     goal, paused = await active(w, team=True, title="Good"), await active(w, team=True, title="Paused")
     for actor in ("chain", "agent", "harness"):
         with pytest.raises(GoalRefused, match="only the owner"):
-            await w.store.change_sandbox(goal.id, GoalSandbox(True), actor=actor, confirm=True)
+            await w.store.change_sandbox(goal.id, GoalSandbox(True), was=GoalSandbox(), actor=actor, confirm=True)
     with pytest.raises(GoalRefused, match="only the owner"):
         await w.store.create(
             title="T", objective="o", done_when="d", proposed_by="agent", origin_channel=CHAN, sandbox=GoalSandbox(True)
@@ -284,6 +287,10 @@ async def test_the_goals_that_may_use_it_are_those_no_rule_refuses(teams, folder
     """``sandbox.allowed`` (a query) and ``sandbox.goal_refusal`` (a row) say the same."""
     w = teams
     made = [await active(w, team=True, title=str(n)) for n in range(5)]
+    high = await active(w, team=True, title="High")
+    await _allow(w, high)
+    number = sandbox.MAX_GOAL + 1 + uuid.uuid4().int % 10**9
+    await set_goal(w, high, short_id=number)  # the programs do not know this one
     for goal in made[:4]:
         await _allow(w, goal, repositories=["a/b"] if goal is made[0] else [])
     await set_goal(w, made[1], state="paused", pause_reason="owner")
@@ -294,16 +301,90 @@ async def test_the_goals_that_may_use_it_are_those_no_rule_refuses(teams, folder
         listed = [goal.title for goal in await sandbox.goal_rows(session, w.agent)]
         assert await sandbox.allowed(session, f"other-{uuid.uuid4().hex}") == {}
         assert await sandbox.goal_rows(session, f"other-{uuid.uuid4().hex}") == []
-    rows = [await w.store.get(goal.id) for goal in made]
+    rows = [await w.store.get(goal.id) for goal in (*made, high)]
+    assert rows[-1].short_id == number
     free = {
         f"g{row.short_id}": GoalSandbox.of(row) for row in rows if sandbox.goal_refusal(w.env.settings, row) is None
     }
     assert may == free and set(free) == {f"g{made[0].short_id}", f"g{made[3].short_id}"}
     assert free[f"g{made[0].short_id}"].repositories == ("a/b",)
-    assert listed == ["3", "1", "0"]
+    assert listed == ["High", "3", "1", "0"]
     assert await w.settings_store._sandbox_goals() == may
     object.__setattr__(w.env.settings, "goals_enabled", False)
     assert await w.settings_store._sandbox_goals() == {}
+
+
+@pg
+async def test_a_change_is_made_to_what_the_owner_saw(teams, folders):
+    w = teams
+    goal = await active(w, team=True, title="Good")
+    await _allow(w, goal)
+    saw = GoalSandbox(True)
+    await _allow(w, goal, on=False)
+    for new in ({"repositories": ["a/b"]}, {"home_open": False}, {"on": False}):
+        with pytest.raises(GoalRefused, match="changed since the page was read"):
+            await _allow(w, goal, was=saw, **new)
+    assert GoalSandbox.of(await w.store.get(goal.id)) == GoalSandbox()
+    await _allow(w, goal, home_open=False)
+    with pytest.raises(GoalRefused, match="changed since the page was read"):
+        await _allow(w, goal, was=saw, repositories=["a/b"])
+    assert GoalSandbox.of(await w.store.get(goal.id)) == GoalSandbox(True, False)
+
+
+@pg
+async def test_the_goals_the_harness_pauses_reach_the_files_once_that_is_committed(teams, folders, monkeypatch):
+    from goals_support import goal_tools, started
+
+    from nous.storage.models import GoalSession
+
+    w = teams
+    object.__setattr__(w.env.settings, "goals_max_active_sessions", 5)
+    told = []
+    monkeypatch.setattr(sandbox_files, "goals_changed", lambda: told.append(1))
+
+    def new() -> int:
+        count = len(told)
+        told.clear()
+        return count
+
+    one, two, three = [await active(w, team=True, title=str(n)) for n in range(3)]
+    _root, row = await started(w, two)
+    _root, third = await started(w, three)
+    new()
+    async with w.env.db.session() as s:
+        assert await w.driver._paused(s, one.id, "budget", "Paused: budget.")
+        await s.rollback()
+    assert new() == 0
+    async with w.env.db.session() as s:
+        event.listen(s.sync_session, "after_commit", lambda _session: told.append("committed"))
+        assert await w.driver._paused(s, one.id, "budget", "Paused: budget.")
+        assert new() == 0
+        await s.commit()
+    assert told == ["committed", 1]  # not before: what is read then is the change
+    new()
+    note, _plan = goal_tools(w, two, row)
+    _said, is_error = await note(kind="done_claim", text="Every map is drawn.")
+    assert not is_error and (await w.store.get(two.id)).state == "paused" and new() >= 1
+    async with w.env.db.session() as s:
+        goal = await s.get(Goal, three.id, with_for_update=True)
+        session = await s.get(GoalSession, third.id)
+        values = {"outcome": "interrupted", "spent": 0, "steps": 0, "summary": None, "cancelled_by_owner": True}
+        assert await w.driver._end(s, goal, session, datetime.now(UTC), **values)
+        assert new() == 0
+        await s.commit()
+    assert (await w.store.get(three.id)).state == "paused" and new() >= 1
+
+
+@pg
+async def test_the_settings_of_an_earlier_version_are_in_no_list_of_limits(teams, folders):
+    w = teams
+    async with w.env.db.session() as s:
+        for key, new in (("box_goal", "G-0012"), ("box_repositories", ["a/b"]), ("max_turns", 20)):
+            row = {"agent_id": w.agent, "key": key, "old_value": None, "new_value": new, "actor": "owner"}
+            s.add(AutonomySettingLog(**row))
+        await s.commit()
+    listed = (await _get(w, "/autonomy/log?kind=limits"))["changes"]
+    assert [row["key"] for row in listed] == ["max_turns"]
 
 
 @pg
@@ -311,6 +392,7 @@ async def test_a_goal_that_changes_reaches_the_files_at_once(teams, folders):
     w = teams
     goal = await active(w, team=True, title="Good")
     ready(folders)
+    w.env.settings._box_mode = "on"
     w.settings_store.sandbox.start()
 
     async def told(there: bool) -> None:
@@ -399,7 +481,7 @@ async def test_what_the_tab_is_told(teams, folders):
     ready(folders, f"g{goal.short_id}")
     await w.settings_store.set_entry(MODE, "on", "owner", confirm=True)
     body = await _get(w, "/autonomy/sandbox")
-    text = f"On. 1 goal may use it. All checks pass. {OPEN} 2 commands running."
+    text = f"On. 1 active goal may use it. All checks pass. {OPEN} 2 commands running."
     assert body["status"] == {"tone": "ok", "text": text, "since": None}
     [row] = body["goals"]
     assert row.pop("last_snapshot") and row == {
@@ -413,7 +495,7 @@ async def test_what_the_tab_is_told(teams, folders):
     }
     await set_goal(w, goal, state="paused", pause_reason="owner")
     body = await _get(w, "/autonomy/sandbox")
-    assert body["goals"][0]["state"] == "paused" and "No goal may use it yet." in body["status"]["text"]
+    assert body["goals"][0]["state"] == "paused" and "No active goal may use it yet." in body["status"]["text"]
     object.__setattr__(w.env.settings, "goals_enabled", False)
     assert (await _get(w, "/autonomy/sandbox"))["goals"] == []
     object.__setattr__(w.env.settings, "goals_enabled", True)

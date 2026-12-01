@@ -1960,6 +1960,7 @@ class GoalDriver:
         paused = False
         ended = False
         if cancelled_by_owner:
+            sandbox_files.goals_change_with(s)
             values = {"state": "paused", "pause_reason": "owner", "next_wake_at": None}
             paused = (
                 await s.execute(
@@ -2592,6 +2593,7 @@ class GoalDriver:
         )
         if result.rowcount != 1:
             return False
+        sandbox_files.goals_change_with(s)
         if newest_session:
             session_n = await s.scalar(
                 select(func.max(GoalSession.n)).where(

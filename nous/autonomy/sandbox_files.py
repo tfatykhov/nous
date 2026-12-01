@@ -33,6 +33,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy import event
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from nous.autonomy import sandbox
 from nous.autonomy.sandbox import GoalSandbox
 
@@ -231,8 +234,11 @@ class SandboxFiles:
         s = self.settings
         on, home = s.box_mode == "on", s.box_home_mode == "open"
         try:
-            goals = dict(await self.goals())
-            await asyncio.to_thread(self._sync, on, home, goals, time.time())
+            parts = await asyncio.to_thread(self._parts)
+            if parts is not None:
+                # Only what is on needs them: an off has to arrive also while they cannot be read.
+                goals = dict(await self.goals()) if on else {}
+                await asyncio.to_thread(self._sync, parts, on, home, goals, time.time())
             self.problem = None
         except Exception as exc:
             if self.problem is None:
@@ -240,11 +246,13 @@ class SandboxFiles:
                 logger.error("F125: the sandbox's settings could not be written (%s)", type(exc).__name__)
                 self.problem = time.time()
 
-    def _sync(self, on: bool, home: bool, goals: Mapping[str, GoalSandbox], now: float) -> None:
+    def _parts(self) -> Parts | None:
+        """The status files; None while this server has no sandbox to write for."""
         parts = read_parts()
         # Once a file is there, it goes on being written: an off has to arrive also while no status can be read.
-        if not parts.installed and not (CONF / "gate.json").exists():
-            return
+        return parts if parts.installed or (CONF / "gate.json").exists() else None
+
+    def _sync(self, parts: Parts, on: bool, home: bool, goals: Mapping[str, GoalSandbox], now: float) -> None:
         written = datetime.fromtimestamp(now, UTC).isoformat(timespec="seconds")
         _write(
             CONF / "gate.json",
@@ -258,7 +266,7 @@ class SandboxFiles:
                 "written": written,
             },
         )
-        listed = {name: list(goal.repositories) for name, goal in goals.items()} if on else {}
+        listed = {name: list(goal.repositories) for name, goal in goals.items()}
         _write(CONF / "relay.json", {"v": 2, "goals": listed, "written": written})
         self._clean(parts)
 
@@ -283,6 +291,11 @@ def goals_changed() -> None:
     """A goal was changed: the files of the process are written now (where it writes any)."""
     if _running_files is not None:
         _running_files.changed()
+
+
+def goals_change_with(session: AsyncSession) -> None:
+    """A goal was changed in ``session``: the files are written when its transaction is committed."""
+    event.listen(session.sync_session, "after_commit", lambda _session: goals_changed())
 
 
 # ---- what the status files mean ----------------------------------------------------------------------------------
@@ -398,7 +411,7 @@ def status(
     if len(closed) == len(parts.boxes):
         reasons = list(dict.fromkeys(closed.values()))
         return _line("error", f"Closed: {', and '.join(reasons)}.")
-    may = "No goal may use it yet." if not goals else f"{goals} goal{' may use it' if goals == 1 else 's may use it'}."
+    may = f"{goals or 'No'} active goal{'' if goals <= 1 else 's'} may use it{'' if goals else ' yet'}."
     text = f"On. {may}"
     if closed:
         ones = " ".join(f"{name.capitalize()} is closed: {why}." for name, why in closed.items())

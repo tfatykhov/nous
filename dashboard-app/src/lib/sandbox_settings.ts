@@ -53,8 +53,9 @@ export interface GoalSandboxBody {
   home_open: boolean;
   repositories: string[];
 }
-export const saveGoalSandbox = (ref: string, body: GoalSandboxBody, confirm: boolean) =>
-  timed((sig) => apiRequest<GoalDetail | GoalMade>(`/goals/${encodeURIComponent(ref)}/sandbox`, 'PUT', { ...body, confirm }, sig));
+/** `was`: what the page showed when the change was made. The server refuses it when that is something else by now. */
+export const saveGoalSandbox = (ref: string, body: GoalSandboxBody, was: GoalSandboxBody, confirm: boolean) =>
+  timed((sig) => apiRequest<GoalDetail | GoalMade>(`/goals/${encodeURIComponent(ref)}/sandbox`, 'PUT', { ...body, was, confirm }, sig));
 
 // ── Words ───────────────────────────────────────────────────────────────────
 
@@ -66,7 +67,7 @@ export const STATE_PILLS: Record<Tone, string> = {
   off: '', ok: 'status-pill--ok', warn: 'status-pill--warn', error: 'status-pill--bad',
 };
 export const HOME_WORDS: Record<string, string> = { open: 'Open', closed: 'Closed' };
-export const GOALS_TITLE = 'Goals that may use it';
+export const GOALS_TITLE = 'Goals you allowed it';
 export const NO_GOALS_TEXT = 'None yet. You allow it on the page of a goal with a team, or when you make one.';
 export const GOALS_LINK = 'Goals';
 export const NO_REPOSITORY_TEXT = 'No repository yet.';
@@ -84,9 +85,10 @@ export const sinceText = (line: { text: string; since: string | null }) =>
 
 export const modeText = (word: string) => (word === 'on' ? 'On.' : 'Off.');
 export const homeText = (word: string) => (word === 'open' ? 'Open.' : 'Closed.');
+const homeWords = (open: boolean) => (open ? 'Home network open.' : 'Home network closed.');
 /** What the tab says of a goal under its name. */
 export function sandboxGoalText(goal: SandboxGoal): string {
-  const said = [goal.home_open ? 'Home network open.' : 'Home network closed.'];
+  const said = [homeWords(goal.home_open)];
   if (goal.repositories) said.push(goal.repositories === 1 ? '1 repository.' : `${goal.repositories} repositories.`);
   said.push(goal.last_snapshot ? `Last snapshot ${fmtUtc(goal.last_snapshot)}.` : 'No snapshot yet.');
   if (goal.running) said.push('A command is running.');
@@ -108,7 +110,12 @@ export const SANDBOX_REPOSITORIES_TEXT =
 export const SANDBOX_HOME_TEXT = 'Open: its commands reach the devices of your home network, while the home network is open on the Sandbox tab too.';
 export const SANDBOX_ON_DONE = 'The team may use the sandbox.';
 export const SANDBOX_OFF_DONE = 'The team may not use the sandbox any more.';
-export const SANDBOX_FINISHED_TEXT = 'This goal is finished. Its files in the sandbox stay.';
+/** A finished goal's part, which can no longer be changed: what it had, and that its files stay. */
+export function sandboxFinishedText(own: { allowed: boolean; home_open: boolean; repositories: string[] }): string {
+  if (!own.allowed) return 'This goal is finished. Its team was not allowed the sandbox when it ended.';
+  const names = own.repositories.length ? `Repositories: ${own.repositories.join(', ')}.` : 'No repository.';
+  return `This goal is finished. Its team was allowed the sandbox. ${homeWords(own.home_open)} ${names} Its files there stay.`;
+}
 export const sandboxSummary = (allowed: boolean) => (allowed ? 'Allowed' : 'Not allowed');
 /** The button that confirms a change of a goal's part. */
 export const GOAL_CONFIRM_LABEL = { on: 'Allow it', repository: 'Add it' };

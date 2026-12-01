@@ -65,8 +65,8 @@ sent while the owner's switch is on). ``GET /teams`` lists these goals with thei
 
 A goal with a team may use the sandbox (F125, ``nous.autonomy.sandbox``): its detail says what it has of it
 (``sandbox``), ``POST /goals`` takes it for a new one, and ``PUT /goals/{ref}/sandbox`` (all of ``on``, ``home_open``
-and ``repositories``) changes it; a change that lets its commands do more is answered 409 with ``needs_confirm`` and the
-sentence until it is sent with ``confirm: true``.
+and ``repositories``, and the same three as the page showed them in ``was``) changes it; a change that lets its commands
+do more is answered 409 with ``needs_confirm`` and the sentence until it is sent with ``confirm: true``.
 
 The default goal prompt (``nous.goals.default_prompt``), which goal sessions read in their first task and their
 follow-up turns: ``GET /goals/prompt`` (the text the builders start from, whether it is the built-in one, the built-in
@@ -271,23 +271,30 @@ class CommandsBody(_Body):
     confirm: Text = Field(max_length=200)
 
 
-class NewSandbox(_Body):
-    """What a new goal with a team has of the sandbox (F125)."""
+class SandboxState(_Body):
+    """What a goal with a team has of the sandbox (F125), all of it."""
 
     on: StrictBool
-    home_open: StrictBool = True
-    repositories: list[Annotated[Text, Field(max_length=200)]] = Field(default=[], max_length=1000)
+    home_open: StrictBool
+    repositories: list[Annotated[Text, Field(max_length=200)]] = Field(max_length=1000)
 
     def sandbox(self) -> GoalSandbox:
         """What the store takes."""
         return GoalSandbox(self.on, self.home_open, tuple(self.repositories))
 
 
-class SandboxChange(NewSandbox):
-    """``PUT /goals/{ref}/sandbox``: all of it, and the owner's confirmation where the change lets commands do more."""
+class NewSandbox(SandboxState):
+    """What a new goal has of it."""
 
-    home_open: StrictBool
-    repositories: list[Annotated[Text, Field(max_length=200)]] = Field(max_length=1000)
+    home_open: StrictBool = True
+    repositories: list[Annotated[Text, Field(max_length=200)]] = Field(default=[], max_length=1000)
+
+
+class SandboxChange(SandboxState):
+    """``PUT /goals/{ref}/sandbox``: what it is to have, what the page showed (``was``), and the owner's confirmation
+    where the change lets commands do more."""
+
+    was: SandboxState
     confirm: StrictBool = False
 
 
@@ -1286,7 +1293,7 @@ def build_goal_routes(
         if body.team:
             extra["team"] = True
         if body.sandbox is not None:
-            extra["sandbox"] = body.sandbox.sandbox()
+            extra.update(sandbox=body.sandbox.sandbox(), proof=guard.proof(request))
         try:
             made = await goals.create(
                 title=body.title,
@@ -1351,7 +1358,14 @@ def build_goal_routes(
             goal = await goals.get(ref)
             if goal is None:
                 return _no_goal(ref)
-            changed = await goals.change_sandbox(goal.id, body.sandbox(), actor=ACTOR, confirm=body.confirm)
+            changed = await goals.change_sandbox(
+                goal.id,
+                body.sandbox(),
+                was=body.was.sandbox(),
+                actor=ACTOR,
+                proof=guard.proof(request),
+                confirm=body.confirm,
+            )
         except SandboxAsks as exc:
             return JSONResponse({"error": str(exc), "needs_confirm": True}, status_code=409)
         except GoalRefused as exc:

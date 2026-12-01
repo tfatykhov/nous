@@ -147,6 +147,11 @@ class SandboxAsks(GoalRefused):
     """A change of a goal's sandbox that the owner has to confirm: the text says what it allows."""
 
 
+def _via(proof: str | None) -> list[str]:
+    """The evidence ref that names the proof the owner's route accepted."""
+    return [f"{goal_commands.VIA_REF}{proof}"] if proof else []
+
+
 def format_short_id(short_id: int) -> str:
     """``G-0007``: the form the owner reads and types."""
     return f"G-{short_id:04d}"
@@ -470,7 +475,7 @@ class GoalStore:
                 self.add_journal_row(s, goal.id, "state", "It is worked on with a team.", actor=actor)
             if sandbox is not None and sandbox != GoalSandbox():
                 text = goal_sandbox.goal_words(GoalSandbox(), sandbox)
-                self.add_journal_row(s, goal.id, "state", text, actor=actor)
+                self.add_journal_row(s, goal.id, "state", text, actor=actor, evidence=_via(proof))
             if daily_at_minute is not None:
                 assert tz is not None
                 text = f"Once a day from {pacing.at_words(daily_at_minute, tz)}."
@@ -868,10 +873,21 @@ class GoalStore:
                 s, goal, LIVE_STATES, values, actor=actor, note=f"Session settings: {'; '.join(words)}."
             )
 
-    async def change_sandbox(self, ref: GoalRef, new: GoalSandbox, *, actor: str, confirm: bool = False) -> Goal:
-        """What a draft, active or paused goal with a team has of the sandbox. One owner ``state`` row says the change.
-        A change that lets its commands do more is refused with ``SandboxAsks`` unless ``confirm``. A call that
-        changes nothing answers the goal as it is. Nothing else of the goal is written."""
+    async def change_sandbox(
+        self,
+        ref: GoalRef,
+        new: GoalSandbox,
+        *,
+        was: GoalSandbox,
+        actor: str,
+        proof: str | None = None,
+        confirm: bool = False,
+    ) -> Goal:
+        """What a draft, active or paused goal with a team has of the sandbox. ``was``: what the owner saw; refused when
+        it is something else by now, so that what is confirmed is the change that was shown. One owner ``state`` row
+        says the change, with ``proof`` in its evidence. A change that lets its commands do more is refused with
+        ``SandboxAsks`` unless ``confirm``. A call that changes nothing answers the goal as it is. Nothing else of the
+        goal is written."""
         _owner_only(actor, "let a goal use the sandbox")
         async with self._locked(ref) as (s, goal, _now):
             if goal.state not in LIVE_STATES:
@@ -881,13 +897,15 @@ class GoalStore:
             if (why := goal_sandbox.goal_problem(new, team=goal.team, mixes=goal.mix_private_web)) is not None:
                 raise GoalRefused(why)
             old = GoalSandbox.of(goal)
+            if was != old:
+                raise GoalRefused("This goal's sandbox has changed since the page was read. Look at it and try again.")
             if new == old:
                 return goal
             asks = goal_sandbox.goal_loosens(old, new)
             if asks is not None and not confirm:
                 raise SandboxAsks(asks)
             note = goal_sandbox.goal_words(old, new)
-            return await self._apply(s, goal, LIVE_STATES, new.columns(), actor=actor, note=note)
+            return await self._apply(s, goal, LIVE_STATES, new.columns(), actor=actor, note=note, evidence=_via(proof))
 
     async def _after_gap(self, s: AsyncSession, goal_id: UUID, now: datetime, seconds: int) -> datetime:
         """``now``, or the end of a gap of ``seconds`` after the goal's newest session ended when that is later."""
@@ -1111,6 +1129,7 @@ class GoalStore:
         actor: str,
         note: str,
         session_n: int | None = None,
+        evidence: Sequence[str] = (),
         then: Sequence[tuple[str, str, Sequence[str]]] = (),
     ) -> Goal:
         """The targeted UPDATE (guarded by ``from_states``) and its ``state`` journal row, committed together; then
@@ -1123,9 +1142,9 @@ class GoalStore:
         )
         if result.rowcount != 1:
             raise GoalRefused(f"{describe(goal)} changed meanwhile; nothing was done")
-        self.add_journal_row(s, goal.id, "state", note, actor=actor, session_n=session_n)
-        for row_actor, text, evidence in then:
-            self.add_journal_row(s, goal.id, "state", text, actor=row_actor, session_n=session_n, evidence=evidence)
+        self.add_journal_row(s, goal.id, "state", note, actor=actor, session_n=session_n, evidence=evidence)
+        for row_actor, text, refs in then:
+            self.add_journal_row(s, goal.id, "state", text, actor=row_actor, session_n=session_n, evidence=refs)
         return await self._commit_read(s, goal)
 
     def _ending(self, goal: Goal, why: str, actor: str) -> tuple[dict[str, Any], list[tuple[str, str, list[str]]]]:

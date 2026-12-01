@@ -84,12 +84,42 @@ async def test_the_two_files_hold_the_owners_settings_and_each_goals(folders):  
     assert files.problem is None
 
 
-@pytest.mark.parametrize(("goals", "over"), [(GOALS, {"box_mode": "off"}), (GOALS, {"box_mode": "odd"}), ({}, {})])
-async def test_on_is_the_switch_alone_and_off_the_relay_has_no_goal(folders, goals, over):  # noqa: F811
-    await files_of(goals, **over).sync()
-    gate = written(folders, "gate.json")
-    assert gate["on"] is ("box_mode" not in over) and set(gate["goals"]) == set(goals)
-    assert written(folders, "relay.json")["goals"] == {}
+@pytest.mark.parametrize("word", ["on", "off", "odd"])
+async def test_on_is_the_switch_alone_and_no_goal_is_named_while_it_is_off(folders, word):  # noqa: F811
+    await files_of({}, box_mode="on").sync()
+    assert written(folders, "gate.json")["on"] is True and written(folders, "relay.json")["goals"] == {}
+    await files_of(box_mode=word).sync()
+    gate, relay = written(folders, "gate.json"), written(folders, "relay.json")
+    assert gate["on"] is (word == "on")
+    assert set(gate["goals"]) == set(relay["goals"]) == (set(GOALS) if word == "on" else set())
+
+
+async def test_an_off_arrives_while_the_goals_cannot_be_read(folders):  # noqa: F811
+    files = files_of()
+    await files.sync()
+    assert written(folders, "gate.json")["on"] is True
+    files.settings, files.goals = owner(box_mode="off"), files_of(RuntimeError("no")).goals
+    await files.sync()
+    assert written(folders, "gate.json")["on"] is False and written(folders, "relay.json")["goals"] == {}
+    assert files.problem is None
+
+
+async def test_the_goals_are_read_only_where_there_is_a_sandbox_that_is_on(folders):  # noqa: F811
+    reads = []
+
+    async def read():
+        reads.append(1)
+        return GOALS
+
+    for over in ({"box_mode": "off"}, {}):
+        await SandboxFiles(owner(**over), read).sync()
+    assert len(reads) == 1
+    for path in (folders.conf / "gate.json", folders.status / "relay/relay.json"):
+        path.unlink()
+    assert not read_parts().installed
+    files = SandboxFiles(owner(), read)
+    await files.sync()
+    assert len(reads) == 1 and files.problem is None
 
 
 async def test_goals_that_cannot_be_read_write_nothing_and_are_said(folders):  # noqa: F811
@@ -421,7 +451,8 @@ def changed(folders, path: str, **over) -> None:  # noqa: F811
 
 
 @pytest.mark.parametrize(
-    ("goals", "words"), [(0, "No goal may use it yet."), (1, "1 goal may use it."), (2, "2 goals may use it.")]
+    ("goals", "words"),
+    [(0, "No active goal may use it yet."), (1, "1 active goal may use it."), (2, "2 active goals may use it.")],
 )
 def test_the_sentence_while_all_is_well(folders, goals, words):  # noqa: F811
     ready(folders)
@@ -464,7 +495,7 @@ def test_one_box_that_does_not_report_leaves_the_other_and_two_close_it(folders)
     changed(folders, "box2/box.json", written=old)
     line = _status()
     assert line["tone"] == "warn"
-    assert line["text"] == "On. 1 goal may use it. Box 2 is closed: it does not report. The other one goes on."
+    assert line["text"] == "On. 1 active goal may use it. Box 2 is closed: it does not report. The other one goes on."
     (folders.status / "box2/box.json").unlink()
     assert "Box 2 is closed" in _status()["text"]
     changed(folders, "box1/box.json", written=old)
@@ -577,7 +608,11 @@ def test_what_the_gate_says_of_the_home_network_is_one_sentence_each(folders):  
     ):
         ready(folders, home=state, never=3)
         line = _status()
-        assert line["tone"] == tone and line["text"].startswith("On. 1 goal may use it.") and "<b>" not in line["text"]
+        assert (
+            line["tone"] == tone
+            and line["text"].startswith("On. 1 active goal may use it.")
+            and "<b>" not in line["text"]
+        )
         assert ("All checks pass." in line["text"]) is (tone == "ok"), state
         assert bool(line["since"]) is (isinstance(state, str) and state.startswith("closed_by_") and tone == "warn")
         texts.add(line["text"])

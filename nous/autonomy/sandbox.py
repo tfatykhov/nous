@@ -122,11 +122,11 @@ def goal_problem(new: GoalSandbox, *, team: bool, mixes: bool) -> str | None:
 
 def goal_loosens(old: GoalSandbox, new: GoalSandbox) -> str | None:
     """What the owner is asked to confirm before ``old`` becomes ``new``, or None: more commands, and repositories that
-    are added. Opening the home network is not asked about, as on the Sandbox tab."""
-    said = [ON_SENTENCE] if new.on and not old.on else []
-    added = [item for item in new.repositories if item not in old.repositories]
-    if new.on and not old.on:
-        added = list(new.repositories)  # they were of no use until now
+    are added. Opening the home network is not asked about, as on the Sandbox tab, and nothing while it is off."""
+    if not new.on:
+        return None
+    said = [] if old.on else [ON_SENTENCE]
+    added = [item for item in new.repositories if not old.on or item not in old.repositories]
     if added:
         said.append(
             f"Commands may then read {', '.join(added)} and push to it. A push can only make a new branch under "

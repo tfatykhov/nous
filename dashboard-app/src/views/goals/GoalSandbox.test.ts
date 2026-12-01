@@ -4,8 +4,12 @@ import GoalSandbox from './GoalSandbox.svelte';
 import { SANDBOX_WORDS, goalSandbox } from '../../lib/testing/sandboxFixtures';
 import type { GoalSandbox as Own } from '../../lib/goals';
 
-// F125: what a goal has of the sandbox, over PUT /goals/{ref}/sandbox. The stand-in server keeps what it is sent and asks
-// for a confirmation as nous/autonomy/sandbox.py does.
+// F125: what a goal has of the sandbox, over PUT /goals/{ref}/sandbox. The stand-in server keeps what it is sent, refuses
+// one that was made for something else, and asks for a confirmation, as nous/goals/store.py does.
+
+type Part = { on: boolean; home_open: boolean; repositories: string[] };
+const CHANGED = "This goal's sandbox has changed since the page was read. Look at it and try again.";
+const partOf = (o: Own): Part => ({ on: o.allowed, home_open: o.home_open, repositories: o.repositories });
 
 let calls: { method: string; url: string; body: unknown }[] = [];
 let own: Own;
@@ -20,11 +24,12 @@ beforeEach(() => {
   own = goalSandbox();
   onChanged.mockClear();
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
-    const body = JSON.parse(String(init.body)) as { on: boolean; home_open: boolean; repositories: string[]; confirm: boolean };
+    const body = JSON.parse(String(init.body)) as Part & { was: Part; confirm: boolean };
     calls.push({ method: init.method ?? 'GET', url, body });
     const loosens = (body.on && !own.allowed) || body.repositories.some((r) => !own.repositories.includes(r));
     let [status, payload]: [number, unknown] = answer ?? [200, { enabled: true }];
-    if (!answer && loosens && !body.confirm) [status, payload] = [409, { error: ASKS, needs_confirm: true }];
+    if (!answer && JSON.stringify(body.was) !== JSON.stringify(partOf(own))) [status, payload] = [409, { error: CHANGED }];
+    else if (!answer && loosens && !body.confirm) [status, payload] = [409, { error: ASKS, needs_confirm: true }];
     else if (!answer) own = { ...own, allowed: body.on, home_open: body.home_open, repositories: body.repositories };
     return new Response(JSON.stringify(payload), { status });
   }));
@@ -41,6 +46,7 @@ const radio = (name: string, word: string) => within(group(name)).getByRole('rad
 const question = () => document.getElementById('goal-x.G-0012.ask') as HTMLElement;
 const asking = () => waitFor(() => { expect(question()).toBeTruthy(); expect(document.activeElement).toBe(question()); });
 const bodies = () => calls.map((c) => c.body);
+const wasOf = (n: number) => (calls[n].body as { was: Part }).was;
 
 describe("a goal's part of the sandbox", () => {
   it('says what allowing it means, and shows the rest only once it is allowed', async () => {
@@ -65,7 +71,8 @@ describe("a goal's part of the sandbox", () => {
     expect(radio(SANDBOX_WORDS.label, 'On').checked).toBe(true);
     const body = { on: true, home_open: true, repositories: [] };
     expect(calls.map((c) => [c.method, c.url])).toEqual([['PUT', '/goals/G-0012/sandbox'], ['PUT', '/goals/G-0012/sandbox']]);
-    expect(bodies()).toEqual([{ ...body, confirm: false }, { ...body, confirm: true }]);
+    const was = { on: false, home_open: true, repositories: [] };
+    expect(bodies()).toEqual([{ ...body, was, confirm: false }, { ...body, was, confirm: true }]);
     expect(onChanged).toHaveBeenCalledTimes(1);
   });
 
@@ -89,10 +96,11 @@ describe("a goal's part of the sandbox", () => {
     await screen.findByText('Open.');
     await fireEvent.click(radio(SANDBOX_WORDS.label, 'Off'));
     await screen.findByText('The team may not use the sandbox any more.');
+    const [open, closed] = [true, false].map((home_open) => ({ on: true, home_open, repositories: ['a/b'] }));
     expect(bodies()).toEqual([
-      { on: true, home_open: false, repositories: ['a/b'], confirm: false },
-      { on: true, home_open: true, repositories: ['a/b'], confirm: false },
-      { on: false, home_open: true, repositories: ['a/b'], confirm: false },
+      { ...closed, was: open, confirm: false },
+      { ...open, was: closed, confirm: false },
+      { ...open, on: false, was: open, confirm: false },
     ]);
     expect(own.repositories).toEqual(['a/b']); // kept for when it is allowed again
   });
@@ -110,6 +118,39 @@ describe("a goal's part of the sandbox", () => {
     await fireEvent.click(within(where).getByRole('button', { name: 'Remove a/b' }));
     await screen.findByText('a/b removed.');
     expect(own.repositories).toEqual(['Owner/Name']);
+  });
+
+  it.each([
+    ['its sandbox was turned off', { allowed: false }, false],
+    ['its home network was closed', { home_open: false }, false],
+    ['its home network was closed, and the page has read it', { home_open: false }, true],
+  ])('a question left open is not confirmed for something else: meanwhile %s', async (_what, meanwhile, read) => {
+    const where = show({ allowed: true });
+    await fireEvent.input(within(where).getByRole('textbox', { name: 'Add a repository' }), { target: { value: 'a/b' } });
+    await fireEvent.click(within(where).getByRole('button', { name: 'Add' }));
+    await asking();
+    own = { ...own, ...meanwhile }; // from another device
+    if (read) await view.rerender({ goal: { ref: 'G-0012', sandbox: own }, onChanged });
+    await fireEvent.click(within(question()).getByRole('button', { name: 'Add it' }));
+    const said = await screen.findByText(CHANGED);
+    expect(said.getAttribute('role')).toBe('alert');
+    await waitFor(() => expect(document.activeElement).toBe(said));
+    expect(wasOf(1)).toEqual({ on: true, home_open: true, repositories: [] });
+    expect(own).toMatchObject({ ...meanwhile, repositories: [] });
+    expect(radio(SANDBOX_WORDS.label, own.allowed ? 'On' : 'Off').checked).toBe(true);
+    expect(question()).toBeNull();
+  });
+
+  it('is refused and read again when the page is older than a change', async () => {
+    show({ allowed: true });
+    own = { ...own, repositories: ['c/d'] };
+    await fireEvent.click(radio('Home network', 'Closed'));
+    await screen.findByText(CHANGED);
+    expect(own.home_open).toBe(true);
+    expect(await screen.findByText('c/d')).toBeTruthy();
+    await fireEvent.click(radio('Home network', 'Closed'));
+    await screen.findByText('Closed.');
+    expect(own.repositories).toEqual(['c/d']);
   });
 
   it('shows a refusal, and what was typed and chosen as it was', async () => {
@@ -135,10 +176,17 @@ describe("a goal's part of the sandbox", () => {
     expect(within(show()).queryByText(/The sandbox is off\./)).toBeNull();
   });
 
-  it('cannot be changed for a finished goal, and says that the files stay', () => {
-    const where = show({ allowed: true, can_edit: false });
+  it('cannot be changed for a finished goal, and says what it had', () => {
+    const where = show({ allowed: true, can_edit: false, home_open: false, repositories: ['a/b', 'c/d'] });
     expect(where.querySelector('input, button')).toBeNull();
-    expect(within(where).getByText('This goal is finished. Its files in the sandbox stay.')).toBeTruthy();
+    expect(where.textContent?.trim()).toBe(
+      'This goal is finished. Its team was allowed the sandbox. Home network closed. Repositories: a/b, c/d. Its files there stay.',
+    );
+    cleanup();
+    expect(show({ allowed: true, can_edit: false }).textContent).toContain('Home network open. No repository. Its files there stay.');
+    cleanup();
+    const never = show({ can_edit: false });
+    expect(never.textContent?.trim()).toBe('This goal is finished. Its team was not allowed the sandbox when it ended.');
   });
 
   it('carries nothing over to another goal', async () => {

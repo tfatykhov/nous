@@ -46,6 +46,7 @@ from nous.autonomy.registry import (
     ASKING,
     ENTRIES,
     LIMITS,
+    RETIRED_ENTRIES,
     SANDBOX,
     TEAM,
     Entry,
@@ -902,7 +903,7 @@ class AutonomyStore:
         if kind == "limits":
             where += [
                 AutonomySettingLog.key.not_like(f"{TOOL_KEY_PREFIX}%"),
-                AutonomySettingLog.key.not_in(entry_keys),
+                AutonomySettingLog.key.not_in([*entry_keys, *RETIRED_ENTRIES]),
             ]
         elif kind == "tools":
             where.append(

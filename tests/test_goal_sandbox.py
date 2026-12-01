@@ -93,8 +93,11 @@ async def _made(env, **over):
     return answer.json()
 
 
-async def _change(env, ref, **body):
-    return await env.call("PUT", f"/goals/{ref}/sandbox", json=body)
+NONE = {"on": False, "home_open": True, "repositories": []}
+
+
+async def _change(env, ref, was=NONE, **body):
+    return await env.call("PUT", f"/goals/{ref}/sandbox", json={**body, "was": was})
 
 
 async def test_a_goal_with_a_team_says_what_it_has_and_one_without_says_nothing(env):
@@ -120,6 +123,8 @@ async def test_a_new_goal_with_it(env):
         "home_open": False,
         "repositories": ["a/b"],
     }
+    [row] = [row for row in made["journal"] if row["text"].startswith("Sandbox")]
+    assert row["evidence"] == ["via:owner"]
     only = await _made(env, sandbox={"on": True})
     assert only["sandbox"]["home_open"] is True and only["sandbox"]["repositories"] == []
     none = await _made(env, sandbox={"on": False})
@@ -140,7 +145,12 @@ async def test_a_change_is_asked_about_then_made_and_answered_with_the_goal(env)
     assert (await env.call("GET", f"/goals/{ref}")).json()["sandbox"]["allowed"] is False
     done = await _change(env, ref, **BODY, confirm=True)
     assert done.status_code == 200 and done.json()["sandbox"]["allowed"] is True and done.json()["ref"] == ref
-    off = await _change(env, ref, **{**BODY, "on": False})
+    journal = done.json()["journal"]
+    assert journal[0]["text"].startswith("Sandbox: ") and journal[0]["evidence"] == ["via:owner"]
+    late = await _change(env, ref, **{**BODY, "on": False})
+    assert late.status_code == 409 and "changed since the page was read" in late.json()["error"]
+    assert "needs_confirm" not in late.json()
+    off = await _change(env, ref, was=BODY, **{**BODY, "on": False})
     assert off.status_code == 200 and off.json()["sandbox"]["repositories"] == ["a/b"]
 
 
@@ -156,8 +166,12 @@ async def test_a_body_is_whole_or_refused(env):
         {"repositories": ["a" * 201]},
         {"confirm": "yes"},
         {"more": 1},
+        {"was": None},
+        {"was": {"on": True, "home_open": True}},
+        {"was": {**NONE, "confirm": True}},
     ):
         assert (await _change(env, ref, **{**BODY, **over})).status_code == 400, over
+    assert (await env.call("PUT", f"/goals/{ref}/sandbox", json=BODY)).status_code == 400
     wrong = await _change(env, ref, **{**BODY, "repositories": ["name"]}, confirm=True)
     assert wrong.status_code == 409 and "owner/name" in wrong.json()["error"]
 
@@ -165,12 +179,16 @@ async def test_a_body_is_whole_or_refused(env):
 async def test_only_the_owner_changes_it(env):
     ref = (await _made(env))["ref"]
     path = f"/goals/{ref}/sandbox"
+    body = {**BODY, "was": NONE, "confirm": True}
     for headers in ({}, {"X-Nous-Owner-Secret": "other"}):
-        answer = await send(env.app, "PUT", path, headers=headers, json={**BODY, "confirm": True})
+        answer = await send(env.app, "PUT", path, headers=headers, json=body)
         assert answer.status_code == 403 and answer.json() == FORBIDDEN
-    for headers in (OWNER, PROXY):
-        answer = await send(env.app, "PUT", path, headers=headers, json={**BODY, "confirm": True})
+    for headers, was, via in ((OWNER, NONE, "owner"), (PROXY, BODY, "proxy")):
+        answer = await send(
+            env.app, "PUT", path, headers=headers, json={**was, **body, "was": was, "on": via == "owner"}
+        )
         assert answer.status_code == 200
+        assert answer.json()["journal"][0]["evidence"] == [f"via:{via}"]
 
 
 async def test_which_goal(env, db):

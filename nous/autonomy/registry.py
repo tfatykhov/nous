@@ -569,6 +569,9 @@ ENTRIES: tuple[Entry, ...] = (
     ),
 )
 
+# Entries of an earlier version: their rows stay in the record and are not read.
+RETIRED_ENTRIES = ("box_goal", "box_repositories")
+
 _ENTRY_BY_KEY: dict[str, Entry] = {entry.key: entry for entry in ENTRIES}
 _BY_KEY: dict[str, Limit] = {limit.key: limit for limit in LIMITS}
 # The cross rule: (lower, upper) pairs that must hold as lower <= upper after any change.

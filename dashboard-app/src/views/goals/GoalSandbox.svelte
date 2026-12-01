@@ -5,14 +5,15 @@
   import { ADD_LABEL, ALREADY_SETTING_TEXT, CANCEL_LABEL, REMOVE_LABEL, SWITCH_WORDS, confirmSentence } from '../../lib/autonomy_settings';
   import { refusalText, type GoalSandbox } from '../../lib/goals';
   import {
-    ADD_REPOSITORY_LABEL, GOAL_CONFIRM_LABEL, HOME_WORDS, NO_REPOSITORY_TEXT, REPOSITORY_HINT, SANDBOX_FINISHED_TEXT,
+    ADD_REPOSITORY_LABEL, GOAL_CONFIRM_LABEL, HOME_WORDS, NO_REPOSITORY_TEXT, REPOSITORY_HINT,
     SANDBOX_HOME_TEXT, SANDBOX_OFF_DONE, SANDBOX_OFF_TEXT, SANDBOX_ON_DONE, SANDBOX_REPOSITORIES_TEXT, SANDBOX_TAB_LINK,
-    homeText, saveGoalSandbox, typedRepository, type GoalSandboxBody,
+    homeText, sandboxFinishedText, saveGoalSandbox, typedRepository, type GoalSandboxBody,
   } from '../../lib/sandbox_settings';
 
   // F125: what a goal with a team has of the sandbox (its detail's `sandbox`): whether its team may use it, the home
-  // network and its repositories. A change sends all of it. The server answers a change that lets its commands do more
-  // with a sentence, which stands under the row with the button that confirms it. Every sentence is a text node.
+  // network and its repositories. A change sends all of it, and what the page showed: it is refused when that has changed
+  // since. The server answers a change that lets its commands do more with a sentence, which stands under the row with the
+  // button that confirms it. Every sentence is a text node.
   let {
     goal,
     onChanged,
@@ -20,7 +21,7 @@
 
   type Row = 'allowed' | 'home' | 'repositories';
   type Note = { text: string; ok: boolean };
-  type Asked = { row: Row; body: GoalSandboxBody; sentence: string; done: string };
+  type Asked = { row: Row; body: GoalSandboxBody; was: GoalSandboxBody; sentence: string; done: string };
 
   let busy = $state<Row | null>(null);
   let asked = $state<Asked | null>(null);
@@ -54,21 +55,21 @@
     }
   }
 
-  async function send(row: Row, body: GoalSandboxBody, done: string, confirm = false) {
+  async function send(row: Row, body: GoalSandboxBody, done: string, question: Asked | null = null) {
     if (busy) return;
     const ref = goal.ref;
     busy = row;
     notes = { ...notes, [row]: undefined };
     let outcome: Note | null = null;
+    const was = question?.was ?? now; // with a question, what stood there when it was asked
     try {
-      const before = JSON.stringify(now);
-      await saveGoalSandbox(ref, body, confirm);
-      outcome = { text: JSON.stringify(body) === before ? ALREADY_SETTING_TEXT : done, ok: true };
+      await saveGoalSandbox(ref, body, was, question !== null);
+      outcome = { text: JSON.stringify(body) === JSON.stringify(was) ? ALREADY_SETTING_TEXT : done, ok: true };
       asked = null;
       if (row === 'repositories') draft = '';
     } catch (err) {
       const sentence = confirmSentence(err);
-      if (sentence !== null) asked = { row, body, sentence, done };
+      if (sentence !== null) asked = { row, body, was, sentence, done };
       else {
         asked = null;
         outcome = { text: refusalText(err), ok: false };
@@ -80,8 +81,9 @@
     await tick();
     recheck();
     if (outcome) {
-      notes = { ...notes, [row]: outcome };
-      await focus(`n.${row}`);
+      const at = own.allowed ? row : 'allowed'; // the other rows are not there while it is off
+      notes = { ...notes, [at]: outcome };
+      await focus(`n.${at}`);
     } else await focus('ask');
   }
 
@@ -107,7 +109,7 @@
       <p id={id('sentence')} class="sentence">{question.sentence}</p>
       <div class="actions">
         <Button size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null}
-          onclick={() => void send(row, question.body, question.done, true)}>{busy === row ? 'Saving…' : row === 'allowed' ? GOAL_CONFIRM_LABEL.on : GOAL_CONFIRM_LABEL.repository}</Button>
+          onclick={() => void send(row, question.body, question.done, question)}>{busy === row ? 'Saving…' : row === 'allowed' ? GOAL_CONFIRM_LABEL.on : GOAL_CONFIRM_LABEL.repository}</Button>
         <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null} onclick={() => void cancel()}>{CANCEL_LABEL}</Button>
       </div>
     </div>
@@ -134,7 +136,7 @@
 
 <div data-section="goal-sandbox">
   {#if !own.can_edit}
-    <p class="line">{SANDBOX_FINISHED_TEXT}</p>
+    <p class="line">{sandboxFinishedText(own)}</p>
   {:else}
     {#if !own.on}<p class="reason">{SANDBOX_OFF_TEXT} <a href={routeHref('limits', 'sandbox')}>{SANDBOX_TAB_LINK}</a></p>{/if}
     <ul class="rows">
