@@ -10,6 +10,7 @@ import os
 import shutil
 import stat
 import tempfile
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -586,7 +587,7 @@ async def test_the_start_makes_the_folder_and_writes_the_checked_text_of_the_inp
     written = commands[2].split()[2]
     assert base64.b64decode(written).decode() == files[0].text == "one\nzerowidth 'q'"
     assert commands[2].endswith("> t3/in/input-1") and commands[3].endswith("> t3/in/input-2")
-    assert "The input files are in /work/t3/in" in block and "60 minutes in all" in block and "no room" not in block
+    assert "The input files are in /work/t3/in" in block and "60 minutes left" in block and "no room" not in block
     for words in ("/work/t3", "gdb", "mmap", "ipcrm", "/tmp counts as memory", "box_keep", "earlier try"):
         assert words in block, words
 
@@ -624,9 +625,10 @@ async def test_a_run_does_not_start_without_the_box(at_once, answer, words):
 
 
 async def test_a_run_starts_without_room_so_that_it_can_make_some(at_once):
-    for answers in ((ran(), BoxRefused("disk")), (ran(), ran(), BoxRefused("disk"))):
-        block = await Checked(Box(*answers)).start(TASK, [team_task.InputFile(b"x")])
-        assert "no room left" in block and "plain rm" in block and "The input files are in" not in block
+    for end in (BoxRefused("disk"), ran(None, ended="disk")):
+        for answers in ((ran(), end), (ran(), ran(), end)):
+            block = await Checked(Box(*answers)).start(TASK, [team_task.InputFile(b"x")])
+            assert "no room left" in block and "plain rm" in block and "The input files are in" not in block
 
 
 async def test_the_start_waits_for_a_place_as_long_as_half_the_run(at_once):
@@ -637,6 +639,30 @@ async def test_the_start_waits_for_a_place_as_long_as_half_the_run(at_once):
     assert len(box.calls) > 5
     box = Box(BoxRefused("busy"), BoxRefused("busy"), ran())
     assert "### The sandbox" in await Checked(box).start(TASK, [])
+
+
+async def test_the_commands_of_a_start_wait_together_as_long_as_half_the_run(at_once):
+    class Crowded(Box):
+        """Busy for 0.2 s for each command."""
+
+        seen: dict[str, float] = {}
+
+        async def run(self, command, **kwargs):
+            if time.monotonic() - self.seen.setdefault(command, time.monotonic()) < 0.2:
+                raise BoxRefused("busy")
+            return await super().run(command, **kwargs)
+
+    tools_ = Checked(box := Crowded())
+    tools_.left = 1.0
+    with pytest.raises(team_task.TeamTaskError, match="busy with other commands"):
+        await tools_.start(TASK, [team_task.InputFile(b"%d" % n) for n in range(6)])
+    assert len(box.calls) <= 2
+
+
+async def test_the_member_is_told_the_minutes_left_after_the_start(at_once):
+    tools_ = Checked(Box())
+    tools_.why = lambda n: setattr(tools_, "left", 3600 if n == 1 else 1900)
+    assert "31 minutes left" in await tools_.start(TASK, [])
 
 
 async def test_a_run_does_not_start_when_it_is_not_allowed(at_once):
@@ -716,6 +742,21 @@ async def test_a_member_does_not_get_it_otherwise(runner_env, tmp_path, change, 
     client = Client()
     await refused(w, words, BOX, on=tools(w, client=client))
     assert client.payloads == []
+
+
+@pg
+async def test_a_call_is_allowed_by_its_own_run(runner_env, tmp_path):  # noqa: F811
+    w = await boxed(runner_env, tmp_path)
+    first, ended = await given(w)
+    await set_run(w, first.run_id, status="completed")
+    _text, error = await assign(w, {**BOX, "member": "Other"}, on=tools(w, arrival_n=2))
+    assert not error
+    row = next(r for r in await rows(w) if r.id != first.id)
+    await set_run(w, row.run_id)
+    running = team_task.TeamTask(row.id, w.root.id, row.n, row.token_cap)
+    assert (await w.tools.access(running)).left > 0
+    with pytest.raises(box_tools._NotAllowed, match="this task was ended"):
+        await w.tools.access(ended)
 
 
 @pg
