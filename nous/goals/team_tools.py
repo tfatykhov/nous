@@ -20,8 +20,8 @@ import time
 import traceback
 import unicodedata
 import uuid
-from collections.abc import Callable
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -30,14 +30,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from nous import team_task, worker_options
 from nous.api.execution_context import OutsideMark
-from nous.api.tool_classes import BOX_TOOLS
+from nous.api.tool_classes import BOX_TOOLS, MCP_TOOL_PREFIX, mcp_tool_identity
 from nous.api.tool_data import IS_DATA, data_lines
 from nous.autonomy import sandbox
 from nous.brain import continuation, intentions
 from nous.brain.intentions import AUTHORITY_INTERNAL, IntentionSpec
 from nous.cognitive.ledger_store import redact_output
 from nous.goals import spend
-from nous.goals.store import format_short_id
+from nous.goals.store import format_short_id, grant_identity
 from nous.goals.team_work import TaskView, task_files, task_text, tasks_of
 from nous.goals.tools import WRITABLE_STATES, Executor, GoalSessionRef, _plain, _Refused
 from nous.heart.censor_actions import gate_subtask_task
@@ -50,7 +50,8 @@ logger = logging.getLogger(__name__)
 
 # The tools a member's task may be given: reading, the web and its own folder. Nothing that writes memory, cancels,
 # sends, schedules, starts work or runs code on the server. browser_task only for a goal it is allowed to, the tools of
-# the sandbox only for the goal the owner picked for it.
+# the sandbox only for the goal the owner picked for it. Besides these, the tools of one connected service that the
+# owner allowed to the goal, with CONNECTED_WITH and nothing else.
 TEAM_TOOLS: frozenset[str] = frozenset(
     {
         "box_keep",
@@ -67,6 +68,7 @@ TEAM_TOOLS: frozenset[str] = frozenset(
     }
 )
 BROWSER_TOOL = "browser_task"
+CONNECTED_WITH: frozenset[str] = frozenset({"cache_retrieve", "write_file"})
 LATER_TOOLS: frozenset[str] = frozenset({"bash", "run_python"})
 
 TITLE_MAX, BRIEF_MAX, DONE_WHEN_MAX, JUSTIFY_MAX = 120, 4000, 500, 500
@@ -152,7 +154,9 @@ TEAM_STATUS_SCHEMA: dict[str, Any] = {
 
 @dataclass(frozen=True)
 class Asked:
-    """One assignment as it was asked for, checked as far as it can be without the database."""
+    """One assignment as it was asked for, checked as far as it can be without the goal's locks. ``tokens``: which
+    server each connected service's tool of it is. ``guidance``: what Nous's own rules say of the task; no part of what
+    is checked, stored and hashed, and never of a task that goes online."""
 
     member: str
     title: str
@@ -166,10 +170,16 @@ class Asked:
     continues: int | None
     retry: int | None
     justify: str | None
+    tokens: Mapping[str, str] = field(default_factory=dict)
+    guidance: str = ""
 
     @property
     def out(self) -> bool:
         return self.side == "out"
+
+    @property
+    def bound(self) -> tuple[str, ...]:
+        return team_task.bound_tools(self.tools, self.tokens)
 
     @property
     def role(self) -> tuple[str | None, int | None]:
@@ -326,8 +336,14 @@ class TeamTools:
         later = next((name for name in named if isinstance(name, str) and name in LATER_TOOLS), None)
         if later is not None:
             raise _Refused(f"{later} cannot be given to a member. {await self._instead()}")
-        tools = worker_options.resolve_tools(asked_for, settings.worker_tool_sets, box=True)
-        await self._tools_allowed(tools)
+        connected = sorted({name for name in named if isinstance(name, str) and name.startswith(MCP_TOOL_PREFIX)})
+        rest: Any = [name for name in named if name not in connected] if connected else asked_for
+        tools: tuple[str, ...] = ()
+        if rest or not connected:
+            tools = worker_options.resolve_tools(rest, settings.worker_tool_sets, box=True)
+            await self._tools_allowed(tools)
+        tokens = await self._connected(connected, tools) if connected else {}
+        tools = tuple(sorted({*tools, *connected}))
         inputs = kwargs.get("inputs") or []
         if not isinstance(inputs, list) or not all(isinstance(path, str) for path in inputs):
             raise _Refused("inputs must be a list of file paths")
@@ -358,7 +374,37 @@ class TeamTools:
             continues=continues,
             retry=retry,
             justify=justify,
+            tokens=tokens,
         )
+
+    async def _connected(self, names: Sequence[str], tools: tuple[str, ...]) -> dict[str, str]:
+        """Which server each of ``names``, tools of a connected service, is. Raises unless the owner allowed each to the
+        goal and it can be used now, they are of one server, and nothing but ``CONNECTED_WITH`` stands beside them."""
+        from nous.goals.grants import identity_token, offered_now
+
+        with_it = " and ".join(sorted(CONNECTED_WITH))
+        if beside := sorted(set(tools) - CONNECTED_WITH):
+            raise _Refused(
+                f"a member with a connected service's tool has {with_it} beside it and nothing else, and here "
+                f"{', '.join(beside)}. Give that, and the web, to another member"
+            )
+        granted = {}
+        if getattr(self._settings, "goal_tool_grants_enabled", False):
+            granted = {grant.tool: grant_identity(grant) for grant in await self._store.tool_grants(self._ref.goal_id)}
+        tokens, servers = {}, set()
+        for name in names:
+            identity = granted.get(name)
+            if identity is None:
+                raise _Refused(
+                    f"{name[:80]} can be given to a member only when the owner allowed it to this goal, by this name"
+                )
+            if not offered_now(name, lifted=mcp_tool_identity(name) == identity):
+                raise _Refused(f"{name[:80]} is allowed to this goal and cannot be used now")
+            tokens[name] = identity_token(identity)
+            servers.add(identity.server_id)
+        if len(servers) > 1:
+            raise _Refused("a member has the tools of one connected service: give each service to a member of its own")
+        return tokens
 
     async def _tools_allowed(self, tools: tuple[str, ...]) -> None:
         for name in tools:
@@ -562,16 +608,15 @@ class TeamTools:
                 raise _Refused(f"{name} holds what looks like a password or a key; a task is never given one")
 
     async def _gated(self, asked: Asked) -> Asked:
-        """The assignment with what the spawn gate adds to its text, which is part of the brief from here on: it is
-        checked, stored, hashed and run."""
+        """The assignment the spawn gate lets through, with what the gate adds to its text kept apart as guidance; a
+        task that goes online has none."""
         text = self._text_of(asked)
         rejection, gated = await gate_subtask_task(self._heart, text)
         if rejection is not None:
             raise _Refused(str(rejection).rstrip("."))
         if not gated.startswith(text):
             raise _Refused("the guidance of a censor could not be added to this task")
-        added = gated[len(text) :]
-        return asked if not added else replace(asked, brief=f"{asked.brief}{added}")
+        return asked if asked.out else replace(asked, guidance=gated[len(text) :].strip())
 
     @staticmethod
     def _text_of(asked: Asked) -> str:
@@ -586,7 +631,7 @@ class TeamTools:
             title=asked.title,
             done_when=asked.done_when,
             member=asked.member,
-            tools=asked.tools,
+            tools=asked.bound,
             role_id=role_id,
             role_version=role_version,
             model=asked.model,
@@ -861,7 +906,12 @@ class TeamTools:
                     ),
                     notify=False,
                     model=asked.model,
-                    metadata={**worker_options.build_stamp(asked.persona, asked.tools), **stamp, "max_attempts": 1},
+                    metadata={
+                        **worker_options.build_stamp(asked.persona, asked.tools),
+                        **stamp,
+                        **({team_task.GUIDANCE_KEY: asked.guidance} if asked.guidance else {}),
+                        "max_attempts": 1,
+                    },
                     # The tasks and the rounds of a session are this tool's limits, not the settings' of a chain.
                     intention=replace(spec, limits=None),
                     session=s,

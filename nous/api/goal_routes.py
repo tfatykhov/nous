@@ -113,7 +113,14 @@ from nous.goals import default_prompt, pacing, team_view
 from nous.goals import team as goal_team
 from nous.goals.driver import HELD_WORDS
 from nous.goals.envelope import _RANGES, PRESETS, STALL_RANGE
-from nous.goals.grants import CREATE_CONFIRM, identity_token, lead_sentence, never_sentence, not_ready, words_for
+from nous.goals.grants import (
+    CREATE_CONFIRM,
+    identity_token,
+    lead_sentence,
+    never_sentence,
+    not_ready,
+    words_for,
+)
 from nous.goals.seed import SPEND_NOTE
 from nous.goals.spend import goal_spent
 from nous.goals.store import (
@@ -806,7 +813,7 @@ def grant_not_usable(tool: str, identity: McpIdentity | None, *, registered: boo
 
 def tool_words(tool: str, identity: McpIdentity | None, ref: str) -> dict[str, Any]:
     """What a tool does when a goal may use it, as the screen shows it: ``does`` and ``note`` (``grants.words_for``),
-    ``says`` (both as sentences) and ``confirm`` (the question asked before allowing it)."""
+    ``says`` (both as sentences), ``confirm`` (the question asked before allowing it) and who in a team uses it."""
     does, note = words_for(tool, identity)
     tail = f" {note}" if note else ""
     return {
@@ -821,6 +828,7 @@ def tool_words(tool: str, identity: McpIdentity | None, ref: str) -> dict[str, A
         "server_host": identity.server_host if identity is not None else None,
         "server_id": str(identity.server_id) if identity is not None else None,
         "identity": identity_token(identity) if identity is not None else None,
+        "team_use": tool_policy.team_use(tool),
     }
 
 

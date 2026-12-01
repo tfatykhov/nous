@@ -965,14 +965,16 @@ class GoalDriver:
     async def _tool_lines(self, goal: Goal) -> list[Any]:
         """F115 per-goal tools: what a new session's first task is told of the goal's grants, each available when
         its first task would be offered it (``grants.lifted_for_a_new_session``, then the guard and the MCP floor). The
-        first task of a goal with a team is offered none of them."""
+        first task of a goal with a team is offered none of them: it plans with what its coordinator and members can
+        use (``charter.TEAM_TOOLS_RULE``)."""
+        from nous.api.tool_policy import TEAM_NOBODY, team_use
         from nous.goals.grants import lifted_for_a_new_session, offered_now, session_tool_lines
 
+        def lifted(grant: Any) -> bool:
+            return lifted_for_a_new_session(goal, grant) and not (goal.team and team_use(grant.tool) == TEAM_NOBODY)
+
         grants = await self._store.tool_grants(goal.id)
-        return session_tool_lines(
-            grants,
-            lambda grant: offered_now(grant.tool, lifted=not goal.team and lifted_for_a_new_session(goal, grant)),
-        )
+        return session_tool_lines(grants, lambda grant: offered_now(grant.tool, lifted=lifted(grant)))
 
     async def _has_open_session(self, s: AsyncSession, goal_id: UUID) -> bool:
         query = select(

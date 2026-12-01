@@ -674,8 +674,8 @@ def test_an_input_that_is_a_link_when_it_is_opened_is_refused(workspace, monkeyp
 TEXTS = ("Tool A costs nothing.\r\nTool B does.\r\n", "caf\u00e9")
 
 
-def _record(texts=TEXTS, **over) -> CheckedTask:
-    fields = {
+def _fields(texts) -> dict:
+    return {
         "goal_title": "Compare tools",
         "goal_done_when": "The page is written",
         "member": "Writer",
@@ -688,6 +688,10 @@ def _record(texts=TEXTS, **over) -> CheckedTask:
         "model": "model-a",
         "input_digests": tuple(hashlib.sha256(text.encode()).hexdigest() for text in texts),
     }
+
+
+def _record(texts=TEXTS, **over) -> CheckedTask:
+    fields = _fields(texts)
     hashed = text_hash(**fields)
     rest = {"run_id": RUN, "root_id": RID, "n": 2, "cap": 150_000, "text_hash": hashed}
     return CheckedTask(**{**fields, **rest, "task_text": "Write the snow page", **over})
@@ -740,6 +744,52 @@ async def test_a_run_without_input_files_or_a_folder_has_no_block(workspace):
 def _rehash(texts=(), **over) -> str:
     record = _record(texts, **over)
     return team_task._hash_of(record, record.input_digests)
+
+
+async def test_the_guidance_on_its_row_is_shown_to_a_run_that_does_not_go_online(workspace):
+    row = _row(_meta(**{team_task.GUIDANCE_KEY: "## Active Guidance\n- Be brief."}))
+    _load(_record((), text_hash=_rehash()))
+    block = await _block(workspace, row)
+    assert block.endswith("\n\n## Active Guidance\n- Be brief.")
+    _load(_record((), tools=("read_file",), text_hash=_rehash(tools=("read_file",))))
+    row = _row(_meta(tools=("read_file",), **{team_task.GUIDANCE_KEY: "## Active Guidance"}))
+    assert await _block(workspace, row) == "## Active Guidance"
+
+
+@pytest.mark.parametrize(
+    ("tools", "guidance"),
+    [(("web_search",), "## Active Guidance"), (("web_search",), ""), (TOOLS, ["a"]), (TOOLS, None)],
+)
+async def test_a_run_that_goes_online_has_no_guidance_and_one_that_is_no_text_is_not_run(workspace, tools, guidance):
+    row = _row(_meta(tools=tools, **{team_task.GUIDANCE_KEY: guidance}))
+    _load(_record((), tools=tools, text_hash=_rehash(tools=tools)))
+    with pytest.raises(TeamTaskError, match=CHANGED):
+        await _block(workspace, row)
+
+
+# ---- the tools of a connected service -----------------------------------------------------------------------------
+
+PICS = ("mcp__pics__make", "write_file")
+
+
+def test_a_connected_tool_is_named_with_its_server_and_no_other_tool_is():
+    assert team_task.bound_tools(TOOLS, {}) == TOOLS
+    assert team_task.bound_tools(PICS, {"mcp__pics__make": "t"}) == ("mcp__pics__make#t", "write_file")
+    assert team_task.bound_tools(PICS, {}) == ("mcp__pics__make#", "write_file")
+
+
+@pytest.mark.parametrize("token", ["another", ""])
+async def test_a_run_whose_connected_service_is_not_the_one_it_was_given_is_not_run(workspace, token):
+    def record(now, then):
+        bound = team_task.bound_tools(PICS, {"mcp__pics__make": then})
+        hashed = text_hash(**{**_fields(()), "tools": bound})
+        return _record((), tools=PICS, text_hash=hashed, bound=team_task.bound_tools(PICS, {"mcp__pics__make": now}))
+
+    _load(record("t", "t"))
+    assert "write_file writes under" in await _block(workspace, _row(_meta(tools=PICS)))
+    _load(record(token, "t"))
+    with pytest.raises(TeamTaskError, match="no longer allowed to the goal as it was"):
+        await _block(workspace, _row(_meta(tools=PICS)))
 
 
 _ROLE = {"persona": {"name": "Editor", "id": str(IID), "version": 3}, "tools": sorted(TOOLS)}

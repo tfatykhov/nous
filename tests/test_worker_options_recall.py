@@ -109,6 +109,15 @@ async def test_the_prompt_is_built_without_stored_memory(stored):
         assert kept in bare and kept in plain, kept
 
 
+async def test_the_list_of_rules_is_left_out_of_a_team_members_run_that_goes_online_only(stored):
+    plain, _ctx = await _prompt(stored, session_id="subtask-a", without_memory=True)
+    bare, _ctx = await _prompt(stored, session_id="subtask-b", without_memory=True, without_rules=True)
+    assert "## Active Censors" in plain and "kestrelrule" in plain
+    assert "## Active Censors" not in bare and "kestrelrule" not in bare
+    for kept in ("## Identity", "## Current Frame", "## Context Safety"):
+        assert kept in bare, kept
+
+
 async def test_no_memory_store_is_read_for_it(stored, monkeypatch):
     stored.settings.profile_intent_leg_enabled = True  # a read with a budget of its own
     reads = []

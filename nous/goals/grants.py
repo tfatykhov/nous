@@ -249,6 +249,26 @@ def used_ref(tool: str) -> str:
     return f"{USED_REF}{tool}"
 
 
+async def connected_tokens(
+    session: AsyncSession, agent_id: str, goal_id: UUID, tools: Sequence[str]
+) -> dict[str, str] | None:
+    """Which server each tool of a connected service in ``tools`` is, as the goal is allowed it now
+    (``identity_token``); None for a list that has none."""
+    names = [name for name in tools if name.startswith(MCP_TOOL_PREFIX)]
+    if not names:
+        return None
+    rows = await session.execute(
+        select(GoalToolGrant).where(
+            GoalToolGrant.agent_id == agent_id,
+            GoalToolGrant.goal_id == goal_id,
+            GoalToolGrant.tool.in_(names),
+            GoalToolGrant.revoked_at.is_(None),
+        )
+    )
+    found = {row.tool: grant_identity(row) for row in rows.scalars()}
+    return {name: identity_token(identity) for name, identity in found.items() if identity is not None}
+
+
 # ---- the view ---------------------------------------------------------------------------------------------------
 
 

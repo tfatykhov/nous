@@ -135,6 +135,7 @@ def task_text(*, member: str, title: str, brief: str, done_when: str) -> str:
 def task_loader(database: Database, agent_id: str) -> team_task.TaskLoader:
     """The lookup of a task's record for ``team_task.set_task_loader``: this agent's tasks that have a run. A read that
     takes longer than ``RECORD_SECONDS`` raises."""
+    from nous.goals.grants import connected_tokens
 
     async def load(task_id: UUID) -> team_task.CheckedTask | None:
         async with asyncio.timeout(RECORD_SECONDS), database.session() as s:
@@ -145,9 +146,10 @@ def task_loader(database: Database, agent_id: str) -> team_task.TaskLoader:
                     .where(TeamTask.agent_id == agent_id, TeamTask.id == task_id, TeamTask.run_id.is_not(None))
                 )
             ).first()
-        if found is None:
-            return None
-        task, goal_title, goal_done_when = found
+            if found is None:
+                return None
+            task, goal_title, goal_done_when = found
+            tokens = await connected_tokens(s, agent_id, task.goal_id, task.tools)
         return team_task.CheckedTask(
             run_id=task.run_id,
             root_id=task.root_id,
@@ -166,6 +168,7 @@ def task_loader(database: Database, agent_id: str) -> team_task.TaskLoader:
             input_digests=tuple(item["digest"] for item in task.inputs),
             text_hash=task.text_hash,
             task_text=task_text(member=task.member, title=task.title, brief=task.brief, done_when=task.done_when),
+            bound=None if tokens is None else team_task.bound_tools(task.tools, tokens),
         )
 
     return load

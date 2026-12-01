@@ -67,8 +67,8 @@ async def test_the_first_task_of_another_goal_is_as_before(runner_env):  # noqa:
 
 @pytest.mark.postgres_only
 @pytest.mark.parametrize("team", [True, False])
-async def test_it_is_told_that_no_allowed_tool_and_no_message_is_its_own_to_use(runner_env, team):  # noqa: F811
-    """The goal's allowed tools and the messages to the owner: the first task of any other goal is told of both."""
+async def test_it_is_told_who_uses_an_allowed_tool_and_of_no_message_of_its_own(runner_env, team):  # noqa: F811
+    """The goal's allowed tools, for the split it plans. The messages to the owner are another goal's to use."""
     w = await team_world(runner_env, **GRANTS, email_user="set", telegram_bot_token="set")
     w.env.settings._owner_sends_mode, w.env.settings._owner_addresses = "on", ("dana@example.com",)
     goal = await active(w, team=team)
@@ -78,7 +78,7 @@ async def test_it_is_told_that_no_allowed_tool_and_no_message_is_its_own_to_use(
     assert await w.driver.tool_grants.refresh()
     root, _row = await started(w, goal)
     text = (await first_task(w, root)).task
-    assert ("- send_email: not available now." in text) is team
+    assert "- send_email: send email" in text and (charter.TEAM_TOOLS_RULE in text) is team
     assert ("may send to the owner without asking" in text) is not team
 
 

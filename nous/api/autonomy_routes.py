@@ -404,6 +404,7 @@ def build_autonomy_routes(
                 "entries": rows,
                 "models": team.model_rows(settings),
                 "tools": team.tool_rows(),
+                "tool_use": team.tool_use_rows(),
                 "roles": roles,
                 "skipped_sets": current.skipped.get("worker_tool_sets", {}),
                 "checks": checks,

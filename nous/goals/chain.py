@@ -217,9 +217,10 @@ class GoalChain:
 
     async def _tool_lines(self, goal_id: UUID, root_id: UUID, *, team: bool) -> list[Any]:
         """F115 per-goal tools: what the turn is told of the goal's grants, each available when the runner would
-        offer it to a decision turn of ``root_id`` (``grants.decide``, then the guard and the MCP floor). A team's
-        decision turn is offered none of them."""
+        offer it to a decision turn of ``root_id`` (``grants.decide``, then the guard and the MCP floor). For a team
+        each that its coordinator or a member can use (``charter.TEAM_TOOLS_RULE`` says which)."""
         from nous.api.execution_context import ExecutionContext
+        from nous.api.tool_policy import TEAM_NOBODY, team_use
         from nous.brain.intentions import AUTHORITY_INTERNAL
         from nous.goals.grants import decide, offered_now, session_tool_lines
 
@@ -229,6 +230,8 @@ class GoalChain:
             kind="continuation", authority=AUTHORITY_INTERNAL, intention_id=root_id, root_intention_id=root_id
         )
         grants = await self._store.tool_grants(goal_id)
-        return session_tool_lines(
-            grants, lambda grant: offered_now(grant.tool, lifted=not team and decide(view, ctx, grant.tool).lifted)
-        )
+
+        def lifted(tool: str) -> bool:
+            return decide(view, ctx, tool).lifted and not (team and team_use(tool) == TEAM_NOBODY)
+
+        return session_tool_lines(grants, lambda grant: offered_now(grant.tool, lifted=lifted(grant.tool)))

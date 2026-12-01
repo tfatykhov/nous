@@ -553,7 +553,8 @@ def coordinator_allows(name: str) -> bool:
     """Whether a decision turn of a team's session (``ExecutionContext.coordinator``) may be offered, and may call,
     ``name``: not a tool that sends things out or does not say whether it does, not one that starts other work, and not
     one nobody classified. The turn's own extra tools pass, and so do the two send tools, whose calls are held to
-    ``owner_send_violation``. The rules of an internal_only turn still apply to what passes."""
+    ``owner_send_violation``, or where the owner allowed the tool to the goal to ``granted_call_violation``. The rules
+    of an internal_only turn still apply to what passes."""
     if name in INTERNAL_ONLY_EXTRA_TOOLS or name in OWNER_SEND_TOOLS:
         return True
     cls = tool_class(name)
@@ -585,6 +586,18 @@ def team_proposal_refusal(name: str) -> str | None:
     if is_spawn_tool(name) or (refusal == "not_outward" and not coordinator_allows(name)):
         return TEAM_MEMBER_TEXT.format(tool=name)
     return TEAM_OTHER_TEXT.format(tool=name)
+
+
+# Who in a team uses a tool allowed to its goal, in the screen's words (``team_use``).
+TEAM_MEMBER, TEAM_COORDINATOR, TEAM_NOBODY = "a member", "the coordinator", "not in a team"
+
+
+def team_use(tool: str) -> str:
+    """Who in a team can use ``tool``, allowed to its goal: a member (a tool of a connected service, the browser), the
+    coordinator (the two sends), or nobody."""
+    if tool.startswith(MCP_TOOL_PREFIX) or tool == "browser_task":
+        return TEAM_MEMBER
+    return TEAM_COORDINATOR if tool in OWNER_SEND_TOOLS else TEAM_NOBODY
 
 
 def lineage_write_dirs(
