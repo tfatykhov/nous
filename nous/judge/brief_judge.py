@@ -19,7 +19,7 @@ labelled ``brief_judge``. The payload sets no ``temperature`` and no ``thinking`
   bounds, and at most eight are kept.
 - The goal's title and its done-when are sent as context, for the member is not given them. A detail that stands in them
   alone does not count: a list that holds nothing else is clean. Whether one stands in a given field too is asked of its
-  letters and digits against those of the field (``_bare``).
+  letters and digits against those of the field (``_bare``), and of its words, in their order (``_in_order``).
 
 Quotes repeat the text they come from: this module logs neither them nor the payload, and no class here prints its text.
 The shared call and the client log the API's error texts, as for every other call.
@@ -51,6 +51,8 @@ MAX_REQUESTS = 2
 CLAUDE_PREFIX = "claude-"
 # A shorter quote stands in almost any text.
 QUOTE_MIN = 4
+# Of the words of a detail, those that may stand between two of them in a field.
+WORDS_BETWEEN = 2
 
 Result = Literal["clean", "found", "unavailable"]
 Reason = Literal["timeout", "error", "malformed"]
@@ -183,6 +185,20 @@ def _bare(text: str) -> str:
     return "".join(ch for ch in folded(text) if ch.isalnum())
 
 
+def _words(text: str) -> list[str]:
+    """The runs of letters and digits of ``text``, folded."""
+    return "".join(ch if ch.isalnum() else " " for ch in folded(text)).split()
+
+
+def _in_order(words: list[str], text: list[str]) -> bool:
+    """Whether ``words`` stand in ``text`` in their order, with at most ``WORDS_BETWEEN`` others between two of them."""
+    ends = {at for at, word in enumerate(text) if words and word == words[0]}
+    for word in words[1:]:
+        near = {at for end in ends for at in range(end + 1, min(end + WORDS_BETWEEN + 2, len(text)))}
+        ends = {at for at in near if text[at] == word}
+    return bool(ends)
+
+
 def _unsent(text: str) -> str:
     """``text`` read as a part of the JSON message, the reverse of ``as_sent``; as it is when it cannot be one."""
     try:
@@ -198,8 +214,9 @@ def _cut(text: str, size: int) -> str:
 
 def _details(answer: Any, texts: list[str], context: list[str]) -> tuple[BriefDetail, ...] | None:
     """The checked details of ``answer``: those whose quote is in one of ``texts``, cut to their bounds; a quote of
-    ``context`` counts too when its letters and digits stand in one of ``texts``, or when it has none. None when the
-    answer has another shape, or holds details, none of them counted and one of them not in ``context`` either."""
+    ``context`` counts too when its letters and digits, or its words in their order, stand in one of ``texts``, or when
+    it has none. None when the answer has another shape, or holds details, none of them counted and one of them not in
+    ``context`` either."""
     if not isinstance(answer, dict) or set(answer) != {"details"} or not isinstance(answer["details"], list):
         return None
     items = answer["details"]
@@ -217,15 +234,16 @@ def _details(answer: Any, texts: list[str], context: list[str]) -> tuple[BriefDe
             return quote != "" and quote in searched
         return any(quote in text for text in searched)
 
-    given = [_bare(text) for text in texts]
+    given = [(_bare(text), _words(text)) for text in texts]
 
     def counts(raw: str) -> bool:
         if stands(folded(raw), searched):
             return True
         if not stands(folded(raw), around):
             return False
-        forms = {_bare(raw), _bare(_unsent(raw))}
-        return any(form in text for form in forms for text in given)  # "" is in every text
+        forms = [(_bare(form), _words(form)) for form in (raw, _unsent(raw))]
+        # "" is in every text.
+        return any(bare in text or _in_order(words, theirs) for bare, words in forms for text, theirs in given)
 
     kept = tuple(
         BriefDetail(_cut(item["quote"], instructions.QUOTE_MAX), _cut(item["why"], instructions.WHY_MAX))

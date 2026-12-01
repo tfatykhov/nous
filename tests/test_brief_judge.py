@@ -14,6 +14,7 @@ import dataclasses
 import hashlib
 import json
 import logging
+import random
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -545,6 +546,63 @@ async def test_a_detail_of_the_goal_that_a_field_holds_in_another_form_counts(go
     payload = _payload(goal_title=goal, **{field: ("first file", given) if field == "files" else given})
     out = await check_brief(_Client({"details": [{"quote": quote, "why": "w"}]}), MODEL, payload)
     assert (out.result, len(out.details)) == ("found", 1)
+
+
+PLACE = "Quonk Drombliqo, 14 Blimvo Row"
+
+
+@pytest.mark.parametrize("field", MEMBER_TEXTS)
+@pytest.mark.parametrize(
+    ("quote", "given"),
+    [
+        (PLACE, "1. Quonk Drombliqo\n2. 14 Blimvo Row"),
+        (PLACE, "Name: Quonk Drombliqo\nAddress: 14 Blimvo Row"),
+        ("Quonk Drombliqo", "Ask Quonk K. Drombliqo for it."),
+        ("Quonk Drombliqo", "Ask QUONK&nbsp;Drombliqo for it."),
+        ("Quonk Drombliqo", "Quonk Yuzzik; ask Quonk the younger Drombliqo"),  # the second of the two begins it
+        ("Quonk\\nDrombliqo", "Ask Quonk K. Drombliqo."),  # quoted as the message shows it
+    ],
+    ids=["numbered list", "labels", "a word between", "markup", "a second start", "as sent"],
+)
+async def test_the_words_of_a_goals_detail_in_their_order_count(quote, given, field):
+    goal = f"Ask Quonk\nDrombliqo or {PLACE}"
+    payload = _payload(goal_title=goal, **{field: ("first file", given) if field == "files" else given})
+    out = await check_brief(_Client({"details": [{"quote": quote, "why": "w"}]}), MODEL, payload)
+    assert (out.result, len(out.details)) == ("found", 1)
+
+
+async def test_words_apart_or_of_another_detail_are_not_in_their_order():
+    for given in ("Quonk is not a Drombliqo", "Quonk Yuzzik asks", "Drombliqo, then Quonk"):
+        payload = _payload(goal_title="Ask Quonk Drombliqo", brief=given, files=())
+        out = await check_brief(_Client({"details": [{"quote": "Quonk Drombliqo", "why": "w"}]}), MODEL, payload)
+        assert out.result == "clean", given
+
+
+async def test_it_only_adds_findings(monkeypatch):
+    """Over random answers: what counts without the words in their order counts with them, in the same order, and the
+    only outcomes that change become found."""
+    rng = random.Random(7)
+    words = ["quonk", "drombliqo", "blimvo", "14", "row", "the", "ask", "Bob", "&nbsp;", "**", "\n", ",", "1."]
+    in_order, changed = brief_judge._in_order, 0
+
+    def text(n):
+        return " ".join(rng.choice(words) for _ in range(rng.randint(1, n)))
+
+    for _ in range(3000):
+        texts, context = [text(9) for _ in range(3)], [text(8), text(8)]
+        around = " ".join(context).split(" ")
+        items = []
+        for _ in range(rng.randint(0, 3)):
+            at = rng.randrange(len(around))
+            items.append({"quote": " ".join(around[at : at + rng.randint(1, 4)]), "why": "w"})
+        monkeypatch.setattr(brief_judge, "_in_order", lambda *_a: False)
+        before = brief_judge._details({"details": items}, texts, context)
+        monkeypatch.setattr(brief_judge, "_in_order", in_order)
+        after = brief_judge._details({"details": items}, texts, context)
+        if before != after:
+            changed += 1
+            assert after and [d for d in after if d in (before or ())] == list(before or ())
+    assert changed > 50
 
 
 async def test_the_parts_of_a_goals_detail_are_not_put_together_from_two_fields():
