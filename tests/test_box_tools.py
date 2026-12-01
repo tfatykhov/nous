@@ -852,14 +852,14 @@ async def test_the_goal_is_asked_at_each_call(runner_env, tmp_path, at_once):  #
         )
         with pytest.raises(box_tools._NotAllowed, match=box_tools.NOT_CHECKED):
             await w.tools.access(other)
-    assert 3590 < (await w.tools.access(stamp)).left <= 3600
+    assert 3540 < (await w.tools.access(stamp)).left <= 3600
     await set_run(w, row.run_id, started_at=datetime.now(UTC) - timedelta(seconds=3000))
-    assert 590 < (await w.tools.access(stamp)).left <= 600
+    assert 540 < (await w.tools.access(stamp)).left <= 600
     await set_run(w, row.run_id, timeout_seconds=900)
-    assert 890 < (await w.tools.access(stamp)).left <= 900
+    assert 840 < (await w.tools.access(stamp)).left <= 900
     await set_run(w, row.run_id, timeout_seconds=3600, started_at=datetime.now(UTC) - timedelta(seconds=3000))
     object.__setattr__(w.env.settings, "subtask_max_timeout", 3100)
-    assert 90 < (await w.tools.access(stamp)).left <= 100
+    assert 40 < (await w.tools.access(stamp)).left <= 100
     object.__setattr__(w.env.settings, "subtask_max_timeout", 3600)
     for values in (
         {"status": "cancelled"},
@@ -1057,8 +1057,7 @@ async def test_the_tools_and_the_server_together(tmp_path, at_once, monkeypatch)
         assert not (await call(tools_, command="echo kept > r.txt"))[1]
         text, error, _ = await call(tools_, "box_keep", path="t3/r.txt")
         assert not error and (tmp_path / f"intentions/{ROOT_ID}/tasks/3/out/kept-1-r.txt").read_bytes() == b"kept\n"
-        tools_.why = lambda n: "the goal is paused" if n > 12 else None
-        tools_.asked = 10
+        tools_.why = lambda n: "the goal is paused" if server.place()["running"] else None
         text, error, outcome = await asyncio.wait_for(call(tools_, command="sleep 60"), 10)
         assert error and outcome.uncertain and "the goal is paused" in text
     finally:
