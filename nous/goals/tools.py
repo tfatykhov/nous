@@ -36,6 +36,7 @@ from uuid import UUID
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from nous.autonomy import sandbox_files
 from nous.goals import evidence, owner_message
 from nous.goals.quote import STEP_EVIDENCE_MAX, STEP_EVIDENCE_REF_MAX, STEP_TEXT_MAX, _visible
 from nous.goals.store import (
@@ -292,6 +293,7 @@ class GoalTools:
         )
         if result.rowcount != 1:
             return False, False
+        sandbox_files.goals_change_with(s)
         note = f"Waiting for the owner: session {row.n} claimed that the goal is done. Only the owner can finish it."
         self._store.add_journal_row(
             s, goal.id, "state", note, actor="harness", session_n=row.n, evidence=[f"{WAITING_REF}{row.n}"]

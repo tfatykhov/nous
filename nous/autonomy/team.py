@@ -1,5 +1,6 @@
 """F123: what the Team tab lists besides its settings: the models and tools the owner can pick, and the skills that can
-be a role, each with its approved version and the text of a version; and what the check of team briefs did today."""
+be a role, each with its approved version and the text of a version; who in a team uses the tools a goal may be
+allowed; and what the check of team briefs did today."""
 
 from __future__ import annotations
 
@@ -10,7 +11,7 @@ from uuid import UUID
 from sqlalchemy import func, or_, select
 
 from nous import worker_options
-from nous.api.tool_classes import TOOL_CLASSES
+from nous.api.tool_classes import MCP_TOOL_PREFIX, TOOL_CLASSES
 from nous.autonomy.tool_labels import tool_label
 from nous.storage.models import Procedure, ProcedureVersion, TeamCheck, TeamTask
 
@@ -32,6 +33,15 @@ def tool_rows() -> list[dict[str, Any]]:
             private, out = worker_options.reach(name)
             rows.append({"name": name, "label": tool_label(name), "reads_private": private, "sends_out": out})
     return sorted(rows, key=lambda row: row["label"])
+
+
+def tool_use_rows() -> list[dict[str, str]]:
+    """The tools a goal may be allowed, and who uses each in a team (``tool_policy.team_use``)."""
+    from nous.api.tool_policy import grant_refusal, team_use
+
+    rows = [{"label": "Tools of a connected service", "use": team_use(MCP_TOOL_PREFIX)}]
+    allowed = sorted(name for name in TOOL_CLASSES if grant_refusal(name) is None)
+    return rows + [{"label": tool_label(name), "use": team_use(name)} for name in allowed]
 
 
 async def role_rows(session: Any, agent_id: str, approved: Mapping[str, int]) -> list[dict[str, Any]]:

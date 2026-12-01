@@ -51,6 +51,7 @@ export interface CheckCounts {
   requests: number;
   not_started: number;
 }
+export interface ToolUse { label: string; use: string }
 export interface TeamAnswer {
   enabled: boolean;
   loaded?: boolean;
@@ -59,6 +60,8 @@ export interface TeamAnswer {
   entries?: TeamRow[];
   models?: ModelRow[];
   tools?: ToolChoice[];
+  /** Who in a team uses each tool a goal may be allowed. */
+  tool_use?: ToolUse[];
   roles?: RoleRow[];
   /** The saved sets that may not stand now, by name with why not: a task that names one is refused. */
   skipped_sets?: Record<string, string>;
@@ -111,7 +114,8 @@ export const CHECK_WORDS: Record<string, string> = {
 };
 export const CHECK_TRY_TEXT = 'Try the check on 40 made-up briefs before you use it.';
 export const CHECK_KEPT_TEXT =
-  "What a check finds is quoted to the coordinator and kept for 14 days. A brief stays with its task, as every task's text does, and Nous can look it up. Your censors' text can be part of a member's instructions.";
+  "What a check finds is quoted to the coordinator, and to you when it stopped a task twice, and kept for 14 days. A message on your phone and a card that was sent to you keep it. A brief stays with its task, as every task's text does, and Nous can look it up. Your censors' text can be part of the instructions of a member that does not go online.";
+export const TOOL_USE_TITLE = 'Who uses the tools you allow a goal';
 export const ROLES_NEEDED_TEXT = 'A team also needs "Give each task a role, a model and its own tools" to be on.';
 export const HARDENING_OFF_TEXT =
   'This server does not check the reports of tasks (NOUS_SUBTASK_HARDENING_ENABLED is off), so a role and a tool list cannot be given until it does.';

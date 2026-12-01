@@ -885,8 +885,8 @@ class AgentRunner:
         For bash alone, ``commands`` comes from the commands hook (``set_goal_commands``): when it answers, bash is
         offered whatever the lineage shell says, and its offered copy's description says it runs any command
         (``tool_policy.commands_bash_description``). Extra tools are the caller's and are not filtered. A coordinator
-        (``ctx.coordinator``) is offered only what ``tool_policy.coordinator_allows`` passes as well, and no grant of
-        its goal lifts a tool for it (``_lifted``).
+        (``ctx.coordinator``) is offered only what ``tool_policy.coordinator_allows`` passes as well, and a grant of
+        its goal lifts the two sends for it and no other tool (``_lifted``).
         """
         tools = self._dispatcher.available_tools(frame_id)
         if ctx.box is None:  # F125: for no other turn do the tools of the separate box exist
@@ -1030,9 +1030,9 @@ class AgentRunner:
         return not ctx.coordinator and tool_name == tool_policy.COMMANDS_TOOL and self._goal_commands(ctx) is not None
 
     def _lifted(self, ctx: ExecutionContext, tool_name: str) -> bool:
-        """Whether a goal's grant lifts this tool for the turn (the per-goal tool grant hook); never for a
-        coordinator's."""
-        return not ctx.coordinator and self._goal_lift(ctx, tool_name)
+        """Whether a goal's grant lifts this tool for the turn (the per-goal tool grant hook); for a coordinator's the
+        two sends only."""
+        return (not ctx.coordinator or tool_name in tool_policy.OWNER_SEND_TOOLS) and self._goal_lift(ctx, tool_name)
 
     def _internal_call_violation(
         self, ctx: ExecutionContext, tool_name: str, tool_input: dict, *, lifted: bool, commands: bool
@@ -2412,6 +2412,12 @@ class AgentRunner:
                 **self._entity_profile_kwargs(_ctx, session_id),  # F119 PR 3
                 # F123: a task whose tool list holds a tool that sends things out; passed only then.
                 **({"without_memory": True} if worker_options.sends_out(_ctx.worker_tools) else {}),
+                # F124: such a run of a team's member is not shown the list of rules either; passed only then.
+                **(
+                    {"without_rules": True}
+                    if _ctx.team_task is not None and worker_options.sends_out(_ctx.worker_tools)
+                    else {}
+                ),
                 # A turn of a team: nothing is stored from it by itself; passed only then.
                 **({"writes_no_memory": True} if _ctx.writes_no_memory else {}),
                 # F091: same conversation-derived number context_log records,

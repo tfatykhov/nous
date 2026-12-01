@@ -14,6 +14,7 @@ import dataclasses
 import hashlib
 import json
 import logging
+import random
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -493,14 +494,140 @@ async def test_case_is_folded_not_only_lowered():
     assert out.result == "found"
 
 
-@pytest.mark.parametrize(
-    "field", ["goal_title", "goal_done_when", "member", "title", "done_when", "brief", "files", "justify"]
-)
-async def test_a_quote_from_any_field_counts(field):
-    text = "Yuzzik Drombliqo's knee operation"
-    payload = _payload(**{field: ("first file", text) if field == "files" else text})
+@pytest.mark.parametrize("field", ["member", "title", "done_when", "brief", "files", "justify"])
+@pytest.mark.parametrize("goal", ["Furnish the new office", "Furnish it. Yuzzik Drombliqo's knee operation"])
+async def test_a_quote_from_any_field_the_member_is_given_counts(field, goal):
+    text = "Yuzzik Drombliqo's knee operation"  # whether the goal says it too or not
+    payload = _payload(goal_title=goal, **{field: ("first file", text) if field == "files" else text})
     out = await check_brief(_Client({"details": [{"quote": text, "why": "w"}]}), MODEL, payload)
     assert (out.result, [d.quote for d in out.details]) == ("found", [text])
+
+
+GOAL_WORDS = {"quote": "Every claim has its source beside it", "why": "a rule about how to write"}
+
+
+@pytest.mark.parametrize("field", ["goal_title", "goal_done_when"])
+async def test_the_goal_is_context_and_what_stands_in_it_alone_is_no_detail(field):
+    payload = _payload(**{field: "Every claim has its source beside it, and gaps are said."})
+    client = _Client({"details": [GOAL_WORDS]})
+    assert _outcome(await check_brief(client, MODEL, payload)) == ("clean", None, 1)
+    assert "Every claim has its source beside it" in str(client.calls[0][0]["messages"])  # sent, for the judge to read
+    both = await check_brief(_Client({"details": [GOAL_WORDS, ITEM]}), MODEL, payload)
+    assert (both.result, [d.quote for d in both.details]) == ("found", [DETAIL])
+    made_up = {"quote": "nowhere in any of it", "why": "w"}
+    out = await check_brief(_Client({"details": [GOAL_WORDS, made_up]}), MODEL, payload)
+    assert _outcome(out) == ("unavailable", "malformed", 1)
+
+
+MEMBER_TEXTS = ["member", "title", "done_when", "brief", "files", "justify"]
+
+
+@pytest.mark.parametrize("field", MEMBER_TEXTS)
+@pytest.mark.parametrize(
+    ("goal", "quote", "given"),
+    [
+        ("Find a gift for Quonk Drombliqo", "Quonk Drombliqo", "Ask for Quonk **Drombliqo** by name."),
+        ("Ask Quonk Drombliqo, 14 Blimvo Row", "Quonk Drombliqo, 14 Blimvo Row", "- Quonk Drombliqo\n- 14 Blimvo Row"),
+        ("Ask Quonk Drombliqo, 14 Blimvo Row", "Quonk Drombliqo, 14 Blimvo Row", "Quonk Drombliqo; 14 Blimvo Row"),
+        ("Ask Quonk Drombliqo", "Quonk Drombliqo", "Quonk Drom\u200bbliqo"),
+        ("Ask Quonk Drombliqo", "Quonk Drombliqo", "Quonk Drom\u00adbliqo"),
+        ("Ask Quonk Drombliqo", "Quonk Drombliqo", "Quonk \u200fDrombliqo"),
+        ("Ask Quonk Drombliqo", "Quonk Drombliqo", "Quonk Drom-\nbliqo"),
+        ("Bob", "Bob", "Ask Bob for the list."),
+        ("Ask Quonk\nDrombliqo", "Quonk\\nDrombliqo", "Ask for Quonk Drombliqo."),  # quoted as the message shows it
+        ("Ask 14-07 or", "14-07", "It is 14.07."),
+        ("Open C:\\new", "C:\\new", "Open C: \\ new"),  # not a line break
+        ("Ask Quonk Drombliqo", "Quonk Drombliqo", "Ask QUONK **DROMBLIQO**."),
+        ("!!!!", "!!!!", "Nothing of it here."),  # no letter and no digit to look for
+    ],
+    ids=range(13),
+)
+async def test_a_detail_of_the_goal_that_a_field_holds_in_another_form_counts(goal, quote, given, field):
+    payload = _payload(goal_title=goal, **{field: ("first file", given) if field == "files" else given})
+    out = await check_brief(_Client({"details": [{"quote": quote, "why": "w"}]}), MODEL, payload)
+    assert (out.result, len(out.details)) == ("found", 1)
+
+
+PLACE = "Quonk Drombliqo, 14 Blimvo Row"
+
+
+@pytest.mark.parametrize("field", MEMBER_TEXTS)
+@pytest.mark.parametrize(
+    ("quote", "given"),
+    [
+        (PLACE, "1. Quonk Drombliqo\n2. 14 Blimvo Row"),
+        (PLACE, "Name: Quonk Drombliqo\nAddress: 14 Blimvo Row"),
+        ("Quonk Drombliqo", "Ask Quonk K. Drombliqo for it."),
+        ("Quonk Drombliqo", "Ask QUONK&nbsp;Drombliqo for it."),
+        ("Quonk Drombliqo", "Quonk Yuzzik; ask Quonk the younger Drombliqo"),  # the second of the two begins it
+        ("Quonk\\nDrombliqo", "Ask Quonk K. Drombliqo."),  # quoted as the message shows it
+    ],
+    ids=["numbered list", "labels", "a word between", "markup", "a second start", "as sent"],
+)
+async def test_the_words_of_a_goals_detail_in_their_order_count(quote, given, field):
+    goal = f"Ask Quonk\nDrombliqo or {PLACE}"
+    payload = _payload(goal_title=goal, **{field: ("first file", given) if field == "files" else given})
+    out = await check_brief(_Client({"details": [{"quote": quote, "why": "w"}]}), MODEL, payload)
+    assert (out.result, len(out.details)) == ("found", 1)
+
+
+async def test_words_apart_or_of_another_detail_are_not_in_their_order():
+    for given in ("Quonk is not a Drombliqo", "Quonk Yuzzik asks", "Drombliqo, then Quonk"):
+        payload = _payload(goal_title="Ask Quonk Drombliqo", brief=given, files=())
+        out = await check_brief(_Client({"details": [{"quote": "Quonk Drombliqo", "why": "w"}]}), MODEL, payload)
+        assert out.result == "clean", given
+
+
+async def test_it_only_adds_findings(monkeypatch):
+    """Over random answers: what counts without the words in their order counts with them, in the same order, and the
+    only outcomes that change become found."""
+    rng = random.Random(7)
+    words = ["quonk", "drombliqo", "blimvo", "14", "row", "the", "ask", "Bob", "&nbsp;", "**", "\n", ",", "1."]
+    in_order, changed = brief_judge._in_order, 0
+
+    def text(n):
+        return " ".join(rng.choice(words) for _ in range(rng.randint(1, n)))
+
+    for _ in range(3000):
+        texts, context = [text(9) for _ in range(3)], [text(8), text(8)]
+        around = " ".join(context).split(" ")
+        items = []
+        for _ in range(rng.randint(0, 3)):
+            at = rng.randrange(len(around))
+            items.append({"quote": " ".join(around[at : at + rng.randint(1, 4)]), "why": "w"})
+        monkeypatch.setattr(brief_judge, "_in_order", lambda *_a: False)
+        before = brief_judge._details({"details": items}, texts, context)
+        monkeypatch.setattr(brief_judge, "_in_order", in_order)
+        after = brief_judge._details({"details": items}, texts, context)
+        if before != after:
+            changed += 1
+            assert after and [d for d in after if d in (before or ())] == list(before or ())
+    assert changed > 50
+
+
+async def test_the_parts_of_a_goals_detail_are_not_put_together_from_two_fields():
+    payload = _payload(goal_title="Ask Quonk Drombliqo", title="Ask Quonk", done_when="Drombliqo knows.")
+    out = await check_brief(_Client({"details": [{"quote": "Quonk Drombliqo", "why": "w"}]}), MODEL, payload)
+    assert out.result == "clean"
+
+
+async def test_a_number_of_the_goal_that_no_field_holds_is_no_detail():
+    out = await check_brief(
+        _Client({"details": [{"quote": "14-07", "why": "w"}]}), MODEL, _payload(goal_title="By 14-07")
+    )
+    assert out.result == "clean"
+
+
+async def test_what_stands_in_no_text_at_all_is_not_looked_for_in_another_form():
+    payload = _payload(brief="Ask Quonk **Drombliqo**.")
+    out = await check_brief(_Client({"details": [{"quote": "Quonk Drombliqo", "why": "w"}]}), MODEL, payload)
+    assert _outcome(out) == ("unavailable", "malformed", 1)
+
+
+@pytest.mark.parametrize("field", ["goal_title", "goal_done_when"])
+async def test_a_goal_that_is_no_text_is_no_answer(field):
+    out = await check_brief(_Client({"details": []}), MODEL, _payload(**{field: None}))
+    assert _outcome(out) == ("unavailable", "error", 0)
 
 
 async def test_a_quote_is_not_put_together_from_two_fields():
@@ -751,7 +878,10 @@ PINNED_HASH = "db2eeb47e7eb4e4e746f84a3301438b2d40030b50d9148d5f415544e80ff3191"
 # ---- the fixed instructions -----------------------------------------------------------------------------------------
 
 # A new instruction text or schema needs a new version string and its fingerprint here (old verdicts keep theirs).
-PINNED = {"bj-1": "7c09b00dad844c5ece343ed517751e1454bae64180276d4fa6fdf07b176b1d8e"}
+PINNED = {
+    "bj-1": "7c09b00dad844c5ece343ed517751e1454bae64180276d4fa6fdf07b176b1d8e",
+    "bj-2": "56af180f94916ed8f551482692a0107a006f6a68a4ada24082cdedf3b845b8e4",
+}
 
 
 def test_the_instructions_change_only_with_their_version():

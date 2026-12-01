@@ -8,7 +8,7 @@ from f099_calibration_support import arrival, brain_of, close_root, make_decisio
 from f099_support import CONT, env_factory, make_child, make_root  # noqa: F401
 from sqlalchemy import delete
 
-from nous.brain import Brain
+from nous.brain import Brain, continuation
 from nous.brain.intention_calibration import INTENTION_REVIEWER, grade_arrivals
 from nous.storage.models import Decision
 
@@ -58,6 +58,19 @@ async def test_row_2_a_rejected_proposal_grades_failure(env_factory):  # noqa: F
     await proposal(env, root, arr, state="rejected", decided_by="telegram:42")
     assert await _grade(env) == 1
     assert (await _state(env, arr)).outcome == "failure"
+
+
+@pytest.mark.parametrize("state", ["executed", "failed", "rejected"])
+async def test_rows_1_2_the_owners_answer_to_a_request_of_the_harness_grades_nothing(env_factory, state):  # noqa: F811
+    env = await env_factory(**FLAG)
+    root = await make_root(env)
+    asked, proposed = await arrival(env, root, 1), await arrival(env, root, 2)
+    await proposal(env, root, asked, state=state, tool=continuation.TASK_START)
+    await proposal(env, root, proposed, state="executed", tool=continuation.TASK_START)
+    await proposal(env, root, proposed, state="rejected")
+    assert await _grade(env, limit=1) == 1  # and it takes no place of the page
+    assert (await _state(env, asked)).outcome == "pending"
+    assert (await _state(env, proposed)).outcome == "failure"  # by the call it proposed itself
 
 
 async def test_rows_1_2_expired_cancelled_and_system_rejected_proposals_grade_nothing(env_factory):  # noqa: F811

@@ -63,6 +63,11 @@ sent while the owner's switch is on). ``GET /teams`` lists these goals with thei
 /goals/{ref}/team`` sends one session: its tasks, what the coordinator does, its numbers and its log
 (``nous.goals.team_view``).
 
+A goal with a team may use the sandbox (F125, ``nous.autonomy.sandbox``): its detail says what it has of it
+(``sandbox``), ``POST /goals`` takes it for a new one, and ``PUT /goals/{ref}/sandbox`` (all of ``on``, ``home_open``
+and ``repositories``, and the same three as the page showed them in ``was``) changes it; a change that lets its commands
+do more is answered 409 with ``needs_confirm`` and the sentence until it is sent with ``confirm: true``.
+
 The default goal prompt (``nous.goals.default_prompt``), which goal sessions read in their first task and their
 follow-up turns: ``GET /goals/prompt`` (the text the builders start from, whether it is the built-in one, the built-in
 one, the limit, and when and by which proof the owner's text was saved), ``PUT /goals/prompt`` (body ``{"text": ...}``:
@@ -100,11 +105,13 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
+from nous import team_task
 from nous.api import tool_policy
 from nous.api.autonomy_routes import registered_tools, tool_classes_words, tool_group
 from nous.api.owner_guard import OwnerGuard
 from nous.api.tool_classes import MCP_TOOL_PREFIX, McpIdentity, mcp_tool_background, mcp_tool_identity
-from nous.autonomy import tool_guard
+from nous.autonomy import sandbox, tool_guard
+from nous.autonomy.sandbox import GoalSandbox
 from nous.brain.continuation import owner_channel
 from nous.goals import activity as goal_activity
 from nous.goals import awaiting as goal_awaiting
@@ -127,6 +134,7 @@ from nous.goals.store import (
     STOP_REF,
     GoalRefused,
     GoalStore,
+    SandboxAsks,
     clip,
     format_short_id,
     grant_identity,
@@ -263,10 +271,38 @@ class CommandsBody(_Body):
     confirm: Text = Field(max_length=200)
 
 
+class SandboxState(_Body):
+    """What a goal with a team has of the sandbox (F125), all of it."""
+
+    on: StrictBool
+    home_open: StrictBool
+    repositories: list[Annotated[Text, Field(max_length=200)]] = Field(max_length=1000)
+
+    def sandbox(self) -> GoalSandbox:
+        """What the store takes."""
+        return GoalSandbox(self.on, self.home_open, tuple(self.repositories))
+
+
+class NewSandbox(SandboxState):
+    """What a new goal has of it."""
+
+    home_open: StrictBool = True
+    repositories: list[Annotated[Text, Field(max_length=200)]] = Field(default=[], max_length=1000)
+
+
+class SandboxChange(SandboxState):
+    """``PUT /goals/{ref}/sandbox``: what it is to have, what the page showed (``was``), and the owner's confirmation
+    where the change lets commands do more."""
+
+    was: SandboxState
+    confirm: StrictBool = False
+
+
 class CreateGoal(_Body):
     """``POST /goals``: a new draft. ``origin_channel`` is ``telegram:<chat id>``, or none for the owner's default.
     ``tools`` (F115 per-goal tools): the tools it may use without asking, granted with it or not at all. ``commands``:
-    its tasks may run any command for that many hours from its approval. ``team``: it is worked on with a team."""
+    its tasks may run any command for that many hours from its approval. ``team``: it is worked on with a team.
+    ``sandbox`` (with ``team``): what it has of the sandbox."""
 
     title: Text = Field(max_length=TITLE_MAX_CHARS)
     objective: Text = Field(max_length=OBJECTIVE_MAX_CHARS)
@@ -278,6 +314,7 @@ class CreateGoal(_Body):
     commands: CommandsBody | None = None
     daily_at: Annotated[Text | None, AfterValidator(_time_of_day)] = Field(default=None, max_length=5)
     team: StrictBool = False
+    sandbox: NewSandbox | None = None
 
 
 class BudgetChange(_Body):
@@ -643,7 +680,7 @@ def goal_detail(
         # Goal pacing, with its flag on: the time of day of a goal that works once a day, or None.
         **({"daily_at": _at(goal.daily_at_minute)} if pacing.zone(settings) is not None else {}),
         # A goal with a team: the numbers it was made with.
-        **({"team_limits": team_view.limits_of(goal)} if goal.team else {}),
+        **({"team_limits": team_view.limits_of(goal), "sandbox": sandbox_of(goal, settings)} if goal.team else {}),
         "mode_until": _iso(goal.mode_until),
         "mode_hours": goal.mode_hours,
         "commands": commands_state(goal, tally=tally, now=now, settings=settings, ended=mode_ended),
@@ -682,6 +719,29 @@ def goal_detail(
         "resume_blocked": resume_blocked(goal, spent=tally.spent_total, now=now),
         "spend_note": SPEND_NOTE,
         "awaiting": awaiting,
+    }
+
+
+def sandbox_options(settings: Any) -> dict[str, Any]:
+    """What a screen says of the sandbox: whether this server has it, whether the owner's switch is on, and the words
+    of allowing it to a goal."""
+    return {
+        "installed": team_task.box_ready(),
+        "on": getattr(settings, "box_mode", "off") == "on",
+        "label": sandbox.GOAL_LABEL,
+        "says": sandbox.ON_SENTENCE,
+    }
+
+
+def sandbox_of(goal: Goal, settings: Any) -> dict[str, Any]:
+    """What a goal with a team has of the sandbox (F125)."""
+    own = GoalSandbox.of(goal)
+    return {
+        **sandbox_options(settings),
+        "allowed": own.on,
+        "home_open": own.home_open,
+        "repositories": list(own.repositories),
+        "can_edit": goal.state in LIVE_STATES,
     }
 
 
@@ -806,7 +866,7 @@ def grant_not_usable(tool: str, identity: McpIdentity | None, *, registered: boo
 
 def tool_words(tool: str, identity: McpIdentity | None, ref: str) -> dict[str, Any]:
     """What a tool does when a goal may use it, as the screen shows it: ``does`` and ``note`` (``grants.words_for``),
-    ``says`` (both as sentences) and ``confirm`` (the question asked before allowing it)."""
+    ``says`` (both as sentences), ``confirm`` (the question asked before allowing it) and who in a team uses it."""
     does, note = words_for(tool, identity)
     tail = f" {note}" if note else ""
     return {
@@ -821,6 +881,7 @@ def tool_words(tool: str, identity: McpIdentity | None, ref: str) -> dict[str, A
         "server_host": identity.server_host if identity is not None else None,
         "server_id": str(identity.server_id) if identity is not None else None,
         "identity": identity_token(identity) if identity is not None else None,
+        "team_use": tool_policy.team_use(tool),
     }
 
 
@@ -1056,6 +1117,7 @@ def build_goal_routes(
             "limits": team_view.limits_of(Goal(**goal_team.starting(settings))),
             "checks_per_day": settings.brief_checks_per_day,
             "check": settings.brief_check_mode,
+            "sandbox": sandbox_options(settings),
         }
 
     def activity_on() -> bool:
@@ -1230,6 +1292,8 @@ def build_goal_routes(
             extra["proof"] = guard.proof(request)
         if body.team:
             extra["team"] = True
+        if body.sandbox is not None:
+            extra.update(sandbox=body.sandbox.sandbox(), proof=guard.proof(request))
         try:
             made = await goals.create(
                 title=body.title,
@@ -1280,6 +1344,35 @@ def build_goal_routes(
         run.__name__ = f"goal_{name.replace('-', '_')}"
         path = f"/goals/{{ref}}/{name}"
         return guard.route(path, run, methods=["POST"])
+
+    async def change_sandbox(request: Request) -> Response:
+        """PUT /goals/{ref}/sandbox"""
+        if not goals:
+            return JSONResponse(GOALS_OFF, status_code=503)
+        try:
+            body: SandboxChange = await _parse(request, SandboxChange)
+        except _BadRequest as exc:
+            return _error(400, str(exc))
+        ref = request.path_params["ref"]
+        try:
+            goal = await goals.get(ref)
+            if goal is None:
+                return _no_goal(ref)
+            changed = await goals.change_sandbox(
+                goal.id,
+                body.sandbox(),
+                was=body.was.sandbox(),
+                actor=ACTOR,
+                proof=guard.proof(request),
+                confirm=body.confirm,
+            )
+        except SandboxAsks as exc:
+            return JSONResponse({"error": str(exc), "needs_confirm": True}, status_code=409)
+        except GoalRefused as exc:
+            return _error(409, str(exc))
+        except Exception as exc:
+            return failed("changing a goal's sandbox", exc)
+        return await changed_answer(changed, "a change of a goal's sandbox")
 
     def budget(store: GoalStore, goal_id: UUID, body: BudgetChange, _proof: str | None) -> Awaitable[Goal]:
         return store.raise_budget(goal_id, total=body.total, day=body.day, actor=ACTOR)
@@ -1569,6 +1662,7 @@ def build_goal_routes(
         guard.route("/goals/{ref}/activity", activity_of, methods=["GET"]),
         guard.route("/goals/{ref}/team", team_of, methods=["GET"]),
         guard.route("/goals/{ref}/tools/{tool}", allow_tool, methods=["PUT"]),
+        guard.route("/goals/{ref}/sandbox", change_sandbox, methods=["PUT"]),
         guard.route("/goals/{ref}/tools/{tool}", remove_tool, methods=["DELETE"]),
         action("approve", NoBody, lambda store, gid, _b, proof: store.approve(gid, actor=ACTOR, proof=proof)),
         action("pause", NoBody, lambda store, gid, _b, _p: store.pause(gid, actor=ACTOR)),

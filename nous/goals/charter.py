@@ -108,6 +108,12 @@ TOOLS_RULE = (
 )
 # Before the rule, while the owner's switch for sends to the owner is on.
 TOOLS_OWNER_SENDS = "Sending to the owner alone needs no such grant: {tools} may send to the owner without asking."
+# Before the rule, for a team whose goal was allowed tools: who uses them (``tool_policy.team_use``).
+TEAM_TOOLS_RULE = (
+    "In this goal's team the tools of a connected service (mcp__...) and browser_task are given to a member, and "
+    "send_email and send_file are for the coordinator's own turns. A member with a connected service's tools has those "
+    "of one service, write_file and cache_retrieve, and nothing else: the web is another member's."
+)
 TOOLS_SECTION_CHARS = 1_500  # the section's list at most; what it drops first is in tools_section
 # A goal that may run any command: what its session's task and its decision turns are told while the mode holds.
 COMMANDS_LINE = (
@@ -127,16 +133,19 @@ class ToolLine:
     does: str | None
 
 
-def tools_section(tools: Sequence[ToolLine], owner_sends: Sequence[str] = ()) -> str:
+def tools_section(tools: Sequence[ToolLine], owner_sends: Sequence[str] = (), *, team: bool = False) -> str:
     """Which tools the goal may use without asking besides its standard tools, then, with ``owner_sends`` (the tools its
-    turns may send to the owner with, ``tool_guard.owner_send_tools``), ``TOOLS_OWNER_SENDS``, then ``TOOLS_RULE``. The
-    list is at most ``TOOLS_SECTION_CHARS``: over it, the available tools lose what they do (the names stay), then
-    the list ends early and counts the rest, the available tools listed first."""
+    turns may send to the owner with, ``tool_guard.owner_send_tools``), ``TOOLS_OWNER_SENDS``, then ``TOOLS_RULE``, and
+    for a ``team`` with such tools ``TEAM_TOOLS_RULE`` before both. The list is at most ``TOOLS_SECTION_CHARS``: over
+    it, the available tools lose what they do (the names stay), then the list ends early and counts the rest, the
+    available tools listed first."""
     rule = TOOLS_RULE
     if owner_sends:
         rule = f"{TOOLS_OWNER_SENDS.format(tools=' and '.join(owner_sends))}\n{TOOLS_RULE}"
     if not tools:
         return f"{TOOLS_HEADING} {TOOLS_NONE}\n{rule}"
+    if team:
+        rule = f"{TEAM_TOOLS_RULE}\n{rule}"
     ordered = sorted(tools, key=lambda line: (line.does is None, line.tool))
 
     def line(item: ToolLine, *, words: bool) -> str:
@@ -192,6 +201,7 @@ def _charter(
     commands_until: Any = None,
     pace_line: str | None = None,
     owner_sends: Sequence[str] = (),
+    team: bool = False,
 ) -> str:
     text = (
         "You are working on a goal the owner approved, in one background session of it.\n\n"
@@ -205,7 +215,7 @@ def _charter(
         text = f"{text}\n{pace_line}"
     if commands_until is not None:
         text = f"{text}\n{commands_line(commands_until)}"
-    return text if tools is None else f"{text}\n\n{tools_section(tools, owner_sends)}"
+    return text if tools is None else f"{text}\n\n{tools_section(tools, owner_sends, team=team)}"
 
 
 @dataclass(frozen=True)
@@ -360,6 +370,7 @@ def session_task(
         commands_until=commands_until,
         pace_line=pace_line,
         owner_sends=owner_sends,
+        team=team,
     )
     plain = _fitted(head, plan, journal_rows, max_chars, layout, moved=moved)
     if goal_prompt is None:
@@ -535,7 +546,7 @@ def goal_block(
     if commands_until is not None:
         head = f"{head}\n{commands_line(commands_until)}"
     if tools is not None:
-        head = f"{head}\n{tools_section(tools, owner_sends)}"
+        head = f"{head}\n{tools_section(tools, owner_sends, team=team)}"
 
     def build(head: str) -> _Fitted:
         room = max_chars - len(head) - len(RECORDING) - BLOCK_RESERVE

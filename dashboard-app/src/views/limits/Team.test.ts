@@ -8,9 +8,10 @@ import {
   CRITIC, MODELS, READER, STARTING_SETS, TOOLS, checkModelRow, checkRow, coordinatorRow, modeRow, modelsRow, role, roleText, rolesRow, setsRow, teamAnswer,
 } from '../../lib/testing/teamFixtures';
 import {
-  checksText, clashText, diffLines, modelsInUse, roleText as roleWords, rolesSorted, setNameProblem, teamChangeLine,
+  TOOL_USE_TITLE, checksText, clashText, diffLines, modelsInUse, roleText as roleWords, rolesSorted, setNameProblem, teamChangeLine,
   type Roles, type TeamAnswer, type TeamRow,
 } from '../../lib/team_settings';
+import { TEAM_TOOLS_NOTE } from '../../lib/goals';
 
 // The Team tab over the /autonomy routes: the stand-in server answers as nous/api/autonomy_routes.py does, saves what it
 // is sent, refuses a set that mixes with 400 and a save from an older page with 409, and asks for a confirmation when a
@@ -852,6 +853,18 @@ describe('goals with a team', () => {
     expect(await card.findByText('On. A new goal may be made with a team.')).toBeTruthy();
     expect(puts()[1].body).toEqual({ value: 'on', confirm: true, expected: null });
     expect((card.getByRole('radio', { name: 'On' }) as HTMLInputElement).checked).toBe(true);
+  });
+
+  it('lists who uses the tools a goal is allowed, and that the web is another member\'s', async () => {
+    const card = await show();
+    const list = card.getByRole('heading', { name: TOOL_USE_TITLE }).parentElement as HTMLElement;
+    expect([...list.querySelectorAll('dl > div')].map((d) => [d.querySelector('dt')!.textContent, d.querySelector('dd')!.textContent])).toEqual([
+      ['Tools of a connected service', 'a member'], ['Use a website in a browser', 'a member'], ['Send email', 'the coordinator'],
+    ]);
+    expect(within(list).getByText(TEAM_TOOLS_NOTE)).toBeTruthy();
+    cleanup();
+    team.tool_use = undefined; // a server that does not say it yet
+    expect((await show()).queryByRole('heading', { name: TOOL_USE_TITLE })).toBeNull();
   });
 
   it('says when the roles and tool lists it needs are off', async () => {

@@ -927,10 +927,10 @@ async def test_a_task_that_goes_online_is_checked_as_it_will_run_and_a_private_o
     message = json.loads(content["text"])
     assert message["files"] == [{"name": "input-1", "text": "line one\nline two"}]
     assert message["task"]["member"] == "Researcher 1" and message["goal"]["done_when"] == w.goal.done_when
-    assert message["brief"].endswith("## Active Guidance\n- Be brief.")
+    assert message["brief"] == BRIEF
     assert "a.md" not in client.texts
     [task], [run] = await rows(w), await runs(w)
-    assert task.brief.endswith("- Be brief.") and task.brief in run.task
+    assert task.brief == BRIEF and BRIEF in run.task
     [check] = await checks(w)
     assert (check.result, check.calls, check.tokens_in, check.round) == ("clean", 1, 900, 1)
     assert check.text_hash == task.text_hash and check.version == instructions.BRIEF_INSTRUCTION_VERSION

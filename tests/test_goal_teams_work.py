@@ -466,7 +466,8 @@ async def test_the_workers_start_settles_them_first_and_starts_in_any_case():
 async def test_the_goals_wiring_binds_the_record_and_the_lost_runs(runner_env):  # noqa: F811
     w = await team_world(runner_env)
     w.env.settings.goals_enabled = True
-    runner = SimpleNamespace(set_goal_turns=lambda fn: None, set_goals=lambda d: None, wake=lambda: None)
+    unbound = dict.fromkeys(("set_goal_turns", "set_team_start", "set_goals"), lambda _fn: None)
+    runner = SimpleNamespace(**unbound, wake=lambda: None)
     try:
         driver = main._build_goals(w.env.settings, database=w.db, heart=w.env.heart, continuation_runner=runner)
         assert isinstance(driver, GoalDriver) and isinstance(driver.lost_runs, LostRuns)

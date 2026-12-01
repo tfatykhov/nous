@@ -137,6 +137,7 @@ def _candidates(agent_id: str, limit: int):
                     staged.agent_id == agent_id,
                     staged.arrival_id == IntentionArrival.id,
                     staged.state.in_(PROPOSAL_SIGNAL_STATES),
+                    staged.tool != continuation.TASK_START,
                 ),
             ),
         )
@@ -214,6 +215,7 @@ async def _load_evidence(session: AsyncSession, agent_id: str, root_ids: list[UU
                 IntentionProposal.root_id.in_(root_ids),
                 IntentionProposal.arrival_id.is_not(None),
                 IntentionProposal.state.in_(PROPOSAL_SIGNAL_STATES),
+                IntentionProposal.tool != continuation.TASK_START,  # the harness asked, not the arrival's decision
             )
         )
     ).all():

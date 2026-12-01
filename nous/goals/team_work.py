@@ -24,9 +24,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from nous import team_task
 from nous.api.tool_classes import tool_class
+from nous.brain import continuation
 from nous.heart.result_inbox import record_subtask_result
 from nous.storage.database import Database
-from nous.storage.models import Goal, Subtask, TeamMessage, TeamTask
+from nous.storage.models import Goal, IntentionProposal, Subtask, TeamMessage, TeamTask
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +36,7 @@ REPORT_GRACE_SECONDS = 300  # a cancelled run's usage is waited for this long pa
 LOST_GRACE_SECONDS = 60  # a run this long past its time limit, that no worker has, is lost
 RESTART_ERROR = "stopped by a restart"
 QUOTE_DAYS = 14
+QUOTES_CLEARED = f"Removed after {QUOTE_DAYS} days."
 CLEAR_SECONDS = 3600.0  # between two clearings of the quotes
 FILES_SHOWN = 20
 _FILE_UNSAFE = re.compile(r"[^A-Za-z0-9 _.,()/-]")
@@ -135,6 +137,7 @@ def task_text(*, member: str, title: str, brief: str, done_when: str) -> str:
 def task_loader(database: Database, agent_id: str) -> team_task.TaskLoader:
     """The lookup of a task's record for ``team_task.set_task_loader``: this agent's tasks that have a run. A read that
     takes longer than ``RECORD_SECONDS`` raises."""
+    from nous.goals.grants import connected_tokens
 
     async def load(task_id: UUID) -> team_task.CheckedTask | None:
         async with asyncio.timeout(RECORD_SECONDS), database.session() as s:
@@ -145,9 +148,10 @@ def task_loader(database: Database, agent_id: str) -> team_task.TaskLoader:
                     .where(TeamTask.agent_id == agent_id, TeamTask.id == task_id, TeamTask.run_id.is_not(None))
                 )
             ).first()
-        if found is None:
-            return None
-        task, goal_title, goal_done_when = found
+            if found is None:
+                return None
+            task, goal_title, goal_done_when = found
+            tokens = await connected_tokens(s, agent_id, task.goal_id, task.tools)
         return team_task.CheckedTask(
             run_id=task.run_id,
             root_id=task.root_id,
@@ -166,6 +170,7 @@ def task_loader(database: Database, agent_id: str) -> team_task.TaskLoader:
             input_digests=tuple(item["digest"] for item in task.inputs),
             text_hash=task.text_hash,
             task_text=task_text(member=task.member, title=task.title, brief=task.brief, done_when=task.done_when),
+            bound=None if tokens is None else team_task.bound_tools(task.tools, tokens),
         )
 
     return load
@@ -248,7 +253,15 @@ async def requeue_team_runs(
 
 
 async def clear_quotes(database: Database, agent_id: str) -> int:
-    """Clear the log lines of checks older than ``QUOTE_DAYS``: they quote what was found. The rows stay."""
+    """Clear the log lines of checks older than ``QUOTE_DAYS``, which quote what was found, and the same quotes of the
+    questions to the owner about tasks a check stopped: the request, and its line of the log. The rows stay. Returns how
+    many lines of checks were cleared."""
+    old = func.clock_timestamp() - func.make_interval(0, 0, 0, QUOTE_DAYS)
+    asked = select(IntentionProposal.id).where(
+        IntentionProposal.agent_id == agent_id,
+        IntentionProposal.tool == continuation.TASK_START,
+        IntentionProposal.created_at < old,
+    )
     async with database.session() as s:
         done = await s.execute(
             update(TeamMessage)
@@ -256,10 +269,20 @@ async def clear_quotes(database: Database, agent_id: str) -> int:
                 TeamMessage.agent_id == agent_id,
                 TeamMessage.kind == "check",
                 TeamMessage.body_cleared_at.is_(None),
-                TeamMessage.at < func.clock_timestamp() - func.make_interval(0, 0, 0, QUOTE_DAYS),
+                TeamMessage.at < old,
             )
             .values(body="", body_cleared_at=func.clock_timestamp())
         )
+        ids = list((await s.execute(asked.where(IntentionProposal.rationale != QUOTES_CLEARED))).scalars())
+        if ids:
+            keys = [f"ask:{proposal_id}" for proposal_id in ids]
+            mine = (TeamMessage.agent_id == agent_id, TeamMessage.source_key.in_(keys))
+            await s.execute(update(TeamMessage).where(*mine).values(body="", body_cleared_at=func.clock_timestamp()))
+            await s.execute(
+                update(IntentionProposal)
+                .where(IntentionProposal.agent_id == agent_id, IntentionProposal.id.in_(ids))
+                .values(rationale=QUOTES_CLEARED)
+            )
         await s.commit()
         return done.rowcount
 

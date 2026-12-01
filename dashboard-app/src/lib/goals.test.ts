@@ -768,7 +768,7 @@ describe('what a goal is doing now, and the folding page', () => {
     });
 
     it('the defaults: journal, plan and spend open; the rest closed', () => {
-      expect(goals.FOLD_DEFAULTS).toEqual({ journal: true, plan: true, spend: true, sessions: false, charter: false, limits: false, tools: false });
+      expect(goals.FOLD_DEFAULTS).toEqual({ journal: true, plan: true, spend: true, sessions: false, charter: false, limits: false, tools: false, sandbox: false });
     });
   });
 });

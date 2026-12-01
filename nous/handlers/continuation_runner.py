@@ -16,7 +16,7 @@ import dataclasses
 import logging
 import re
 import uuid
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -710,6 +710,7 @@ class ContinuationRunner:
         self._publisher = publisher
         # F114: the goal a decision turn's root works for (set_goal_turns); None unless main.py binds it.
         self._goal_turns: Callable[[UUID], Awaitable[Any]] | None = None
+        self._team_start: Callable[[UUID, UUID, Mapping[str, Any]], Awaitable[tuple[str, bool]]] | None = None
         self._agent_id = settings.agent_id
         self._wake = asyncio.Event()
         # Bounded: a stray release raises instead of quietly widening the cap.
@@ -746,6 +747,13 @@ class ContinuationRunner:
         already read with an origin other than ``goal`` cannot be a goal's, so its turn runs as before
         (``_goal_turn``); any other root fails closed, as a failed attempt."""
         self._goal_turns = goal_turns
+
+    def set_team_start(
+        self, start: Callable[[UUID, UUID, Mapping[str, Any]], Awaitable[tuple[str, bool]]] | None
+    ) -> None:
+        """F124: bind what starts a team's task the owner said yes to (``GoalChain.start_task``, main.py with the
+        goals). While unbound such a yes starts nothing."""
+        self._team_start = start
 
     async def _goal_turn(self, root_id: UUID, observed: ObservedState) -> Any:
         """F114: the goal turn of ``root_id`` from the bound lookup. A raise costs an ordinary root nothing: the root's
@@ -1503,6 +1511,8 @@ class ContinuationRunner:
             )
         if goal_turn is not None:
             extra_tools.update(goal_turn.tools)
+        if team and goal_turn.team_tools is not None:
+            goal_turn.team_tools.ask_owner = self._task_asker(claim, state)
         try:
             try:
                 text = await asyncio.wait_for(
@@ -1785,6 +1795,21 @@ class ContinuationRunner:
             return proposal_id
 
         return stage
+
+    def _task_asker(
+        self, claim: continuation.Claim, state: ArrivalState
+    ) -> Callable[[dict[str, Any], str], Awaitable[UUID]]:
+        """``TeamTools.ask_owner`` of one turn: a request the harness stages itself, which ends the turn with ask as
+        one the model proposed does."""
+        stage = self._stager(claim)
+
+        async def ask_owner(arguments: dict[str, Any], why: str) -> UUID:
+            proposal_id = await stage(continuation.TASK_START, arguments, why)
+            if proposal_id not in state.proposals:
+                state.proposals.append(proposal_id)
+            return proposal_id
+
+        return ask_owner
 
     def _open_work_of(self, claim: continuation.Claim) -> Callable[[], Awaitable[bool]]:
         async def open_work_of() -> bool:
@@ -2126,7 +2151,8 @@ class ContinuationRunner:
         statement); without its claim nothing runs, and a proposal whose work ended is ended here
         (``end_unrunnable``). With the claim, the stored call is checked against the tool as it is registered now
         (``validate_call``): a call that no longer validates is failed and NOT dispatched, and so is a call of a goal
-        with a team that such a goal may not have proposed (``tool_policy.team_proposal_refusal``). Otherwise it goes
+        with a team that such a goal may not have proposed (``tool_policy.team_proposal_refusal``). A task of a team
+        the check stopped (``continuation.TASK_START``) is started by ``set_team_start``'s function. Otherwise it goes
         through ``AgentRunner.execute_single_call``: the strict ``approved_action`` rule, the execution ledger
         under the ``proposal:{id}`` scope, owner authority. Whatever happens is recorded on the proposal and
         returned to the intentions that asked: the result, the tool's error, or an in-doubt text for a timeout or
@@ -2167,6 +2193,16 @@ class ContinuationRunner:
             if self._dispatcher is None:  # never dispatched, so not in doubt
                 logger.warning("F099: no tool dispatcher to run proposal %s", proposal.id.hex[:8])
                 error = NO_DISPATCHER_TEXT
+            elif team_refusal is not None and proposal.tool == continuation.TASK_START:
+                # F124: no call of a tool. The harness asked for it itself, and starts the task itself.
+                if self._team_start is None:
+                    error = "goals with a team are not running on this server; nothing was started"
+                else:
+                    said, ok = await asyncio.wait_for(
+                        self._team_start(proposal.root_id, proposal.intention_id, dict(proposal.arguments)),
+                        timeout=float(self._settings.tool_timeout) + EXECUTION_GRACE_SECONDS,
+                    )
+                    result, error = (said, None) if ok else (None, said)
             elif team_refusal is not None:
                 logger.warning("F099: proposal %s of a goal with a team is not run", proposal.id.hex[:8])
                 error = f"{team_refusal}; it was NOT run"

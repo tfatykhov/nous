@@ -1,6 +1,6 @@
 # The separate boxes (F125)
 
-Containers beside Nous in which the teams of goals can run shell commands. They are off: their services run only with the compose profile `box`, the owner's switch is on the Sandbox tab of Limits and tools, and the boxes, the gate and the relay refuse everything while a host value that they need is empty.
+Containers beside Nous in which the teams of goals can run shell commands. They are off: their services run only with the compose profile `box`, the owner's switch is on the Sandbox tab of Limits and tools, each goal with a team has its own on its page (with its home network and its repositories), and the boxes, the gate and the relay refuse everything while a host value that they need is empty.
 
 There are two boxes. A box holds one goal at a time, and its container starts again before it takes another. Any number of goals may use them; two can run commands at the same moment, and a third waits.
 

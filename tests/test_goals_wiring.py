@@ -168,7 +168,7 @@ async def test_the_driver_stops_before_the_runner_and_every_hook_is_cleared():
     class Stopping:
         def __init__(self, name: str) -> None:
             self.name = name
-            self.goals, self.turns = object(), object()
+            self.goals, self.turns, self.start = object(), object(), object()
 
         async def stop(self) -> None:
             order.append(self.name)
@@ -179,12 +179,16 @@ async def test_the_driver_stops_before_the_runner_and_every_hook_is_cleared():
         def set_goal_turns(self, turns) -> None:
             self.turns = turns
 
+        def set_team_start(self, start) -> None:
+            self.start = start
+
     continuation.set_goal_report_channel(report_channel)
     continuation.set_chain_limits(chain_limits)
     runner = Stopping("continuation runner")
     await main.shutdown_components({"goal_driver": Stopping("goal driver"), "continuation_runner": runner})
     assert order == ["goal driver", "continuation runner"]
     assert continuation._goal_report_channel is None and runner.goals is None and runner.turns is None
+    assert runner.start is None
     assert continuation._own_limits is None
 
 

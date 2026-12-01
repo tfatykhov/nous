@@ -115,7 +115,7 @@ def settings(**over) -> Settings:
     tool_timeout = over.pop("tool_timeout", 120)
     made = Settings(_env_file=None, agent_id="a", ANTHROPIC_API_KEY="k", **over)
     object.__setattr__(made, "tool_timeout", tool_timeout)
-    made._box_mode, made._box_goal = "on", "G-0012"
+    made._box_mode = "on"
     return made
 
 
@@ -321,6 +321,7 @@ class Checked(BoxTools):
         self.why: object = None
         self.asked = 0
         self.left = 3600.0
+        self.repositories = False
 
     async def access(self, task):
         self.asked += 1
@@ -329,7 +330,7 @@ class Checked(BoxTools):
             raise why
         if why is not None:
             raise box_tools._NotAllowed(why)
-        return box_tools.Access("g12", GOAL_ID, self.left)
+        return box_tools.Access("g12", GOAL_ID, self.left, self.repositories)
 
 
 async def call(
@@ -632,7 +633,7 @@ async def test_the_rule_of_a_push_is_told_only_while_the_owner_listed_a_reposito
     tools_ = Checked(Box())
     block = await tools_.start(TASK, [])
     assert "The web is reached" in block and "403" not in block and "nous-box/" not in block
-    tools_._settings._box_repositories = ("kettle/one",)
+    tools_.repositories = True
     block = await tools_.start(TASK, [])
     assert "403" in block and "nous-box/" in block
 
@@ -730,7 +731,7 @@ async def boxed(runner_env, tmp_path, *steps, **over):  # noqa: F811
     w.box = Box()
     w.tools = register_box_tools(w.env.dispatcher, w.env.settings, w.db, places=w.box)
     w.env.settings._box_mode = "on"
-    w.env.settings._box_goal = sandbox.goal_ref(w.goal.short_id)
+    await set_goal(w, sandbox=True)
     return w
 
 
@@ -769,14 +770,15 @@ async def test_a_member_gets_the_box_and_its_time(runner_env, tmp_path):  # noqa
     ("change", "words"),
     [
         (lambda w: setattr(w.env.settings, "_box_mode", "off"), "the owner has the sandbox off"),
-        (lambda w: setattr(w.env.settings, "_box_goal", ""), "not this goal's"),
-        (lambda w: setattr(w.env.settings, "_box_goal", "G-999999"), "not this goal's"),
+        (lambda w: set_goal(w, sandbox=False), "the owner has not allowed this goal the sandbox"),
         (lambda w: team_task.set_box_start(None), "this server has no sandbox"),
     ],
 )
 async def test_a_member_does_not_get_it_otherwise(runner_env, tmp_path, change, words):  # noqa: F811
     w = await boxed(runner_env, tmp_path)
-    change(w)
+    done = change(w)
+    if done is not None:
+        await done
     client = Client()
     await refused(w, words, BOX, on=tools(w, client=client))
     assert client.payloads == []
@@ -800,8 +802,8 @@ async def test_a_call_is_allowed_by_its_own_run(runner_env, tmp_path):  # noqa: 
 @pg
 async def test_a_goal_that_mixes_does_not_get_it(runner_env, tmp_path):  # noqa: F811
     w = await boxed(runner_env, tmp_path)
-    await set_goal(w, mix_private_web=True)
-    await refused(w, "cannot use the sandbox", BOX)
+    await set_goal(w, sandbox=False, mix_private_web=True)  # the database holds no goal with both
+    await refused(w, "has not allowed this goal the sandbox", BOX)
 
 
 @pg
@@ -836,8 +838,8 @@ async def test_the_goal_is_asked_at_each_call(runner_env, tmp_path, at_once):  #
     assert (await w.tools.access(stamp)).goal == name
     for values, words in (
         ({"state": "paused", "pause_reason": "owner"}, "the goal is paused"),
-        ({"state": "active", "pause_reason": None, "mix_private_web": True}, "cannot use the sandbox"),
-        ({"mix_private_web": False}, None),
+        ({"state": "active", "pause_reason": None, "sandbox": False}, "has not allowed this goal the sandbox"),
+        ({"sandbox": True}, None),
     ):
         await set_goal(w, **values)
         if words is None:
@@ -853,6 +855,9 @@ async def test_the_goal_is_asked_at_each_call(runner_env, tmp_path, at_once):  #
         with pytest.raises(box_tools._NotAllowed, match=box_tools.NOT_CHECKED):
             await w.tools.access(other)
     assert 3540 < (await w.tools.access(stamp)).left <= 3600
+    assert (await w.tools.access(stamp)).repositories is False
+    await set_goal(w, sandbox_repositories=["kettle/one"])
+    assert (await w.tools.access(stamp)).repositories is True
     await set_run(w, row.run_id, started_at=datetime.now(UTC) - timedelta(seconds=3000))
     assert 540 < (await w.tools.access(stamp)).left <= 600
     await set_run(w, row.run_id, timeout_seconds=900)
@@ -872,8 +877,8 @@ async def test_the_goal_is_asked_at_each_call(runner_env, tmp_path, at_once):  #
         with pytest.raises(box_tools._NotAllowed, match="this task was ended"):
             await w.tools.access(stamp)
     await set_run(w, row.run_id)
-    w.env.settings._box_goal = "G-999999"
-    with pytest.raises(box_tools._NotAllowed, match="not this goal's"):
+    w.env.settings._box_mode = "off"
+    with pytest.raises(box_tools._NotAllowed, match="the owner has the sandbox off"):
         await w.tools.access(stamp)
     assert w.box.calls == []
 

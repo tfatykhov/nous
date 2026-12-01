@@ -371,6 +371,7 @@ class ContextEngine:
         turn_number: int | None = None,  # F091 telemetry correlation
         entity_profiles: bool = False,  # F119 PR 3
         without_memory: bool = False,  # F123
+        without_rules: bool = False,  # F124
     ) -> BuildResult:
         """Build system prompt + context sections within budget.
 
@@ -384,6 +385,7 @@ class ContextEngine:
         - entity_profiles: the turn may get entity profiles (an interactive or MCP turn, as the runner decides);
           ``NOUS_ENTITY_PROFILE_USE`` then says whether they are read, recorded and shown.
         - without_memory: no memory store is read for relevance, and only ``MEMORY_FREE_SECTIONS`` are kept.
+        - without_rules: no Active Censors section; what enforces the rules is elsewhere and does not read it.
 
         Assembly order (by priority):
         1. Identity prompt (always included, static)
@@ -596,6 +598,8 @@ class ContextEngine:
             budget = budget.model_copy(
                 update=dict.fromkeys(("user_profile", "decisions", "facts", "procedures", "episodes"), 0)
             )
+        if without_rules:
+            budget = budget.model_copy(update={"censors": 0})
 
         # Determine per-type query text and limits from plan
         _query_texts: dict[str, str] = {}

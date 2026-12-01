@@ -617,6 +617,8 @@ class CognitiveLayer:
         # F123: the runner passes True only for a task whose tool list holds a tool that sends things out. Its prompt is
         # built without stored memory (ContextEngine.build) and keeps only the identity sections about the agent.
         without_memory: bool = False,
+        # The runner passes True only for such a run of a team's member: its prompt has no list of the rules.
+        without_rules: bool = False,
         # The runner passes True only for a turn of a team (ExecutionContext.writes_no_memory): no deliberation is
         # recorded, and the session is marked so that nothing is stored from it by itself (session_writes_no_memory).
         writes_no_memory: bool = False,
@@ -988,6 +990,7 @@ class CognitiveLayer:
                     # F119 PR 3: only passed when set, so every other turn calls build exactly as before.
                     **({"entity_profiles": True} if entity_profiles else {}),
                     **({"without_memory": True} if without_memory else {}),  # F123
+                    **({"without_rules": True} if without_rules else {}),  # F124
                 )
                 system_prompt = build_result.system_prompt
                 context_token_estimate = sum(s.token_estimate for s in build_result.sections)

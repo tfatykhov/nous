@@ -89,14 +89,16 @@ async def arrival(
     return SimpleNamespace(id=arrival_id, decision_id=decision_id, n=n)
 
 
-async def proposal(env, root, arr, *, state: str, decided_by: str | None = "owner") -> UUID:
+async def proposal(
+    env, root, arr, *, state: str, decided_by: str | None = "owner", tool: str = "send_email"
+) -> UUID:
     async with env.db.session() as s:
         row = IntentionProposal(
             agent_id=env.agent,
             intention_id=root.id,
             root_id=root.id,
             arrival_id=arr.id,
-            tool="send_email",
+            tool=tool,
             arguments={"to": "friend@example.com"},
             rationale="Share the snow report.",
             state=state,

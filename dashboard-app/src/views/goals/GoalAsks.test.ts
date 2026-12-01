@@ -61,6 +61,49 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
+describe("a team's task the check stopped twice", () => {
+  const TASK = awaitingProposal({
+    tool: 'task_assign', label: 'Give a member a task', arguments: 'Task 1: Find the price\nMember: Researcher 1\nMay use: Search the web',
+    why: "'the size of the kettle': The task needs no size.",
+    words: {
+      lead: 'Start a task the check stopped twice?', why: 'What the check found', call: 'The task, started once', yes: 'Start it', no: 'Do not',
+    },
+  });
+  const show = (over = {}) => render(GoalAsks, { ...props({ proposals: [TASK], questions: [] }), ...over });
+
+  it.each([{}, { title: 'The coordinator asks', yes: 'Yes, once', no: 'No', tinted: true }])('is asked about in its own words on both screens', (over) => {
+    show(over);
+    expect(screen.getByText('Start a task the check stopped twice?')).toBeTruthy();
+    expect(screen.getByText('What the check found')).toBeTruthy();
+    expect(screen.getByText('The task, started once')).toBeTruthy();
+    expect(screen.getByText(/Member: Researcher 1/)).toBeTruthy();
+    expect(screen.queryByText('task_assign')).toBeNull();
+    expect(screen.getAllByRole('button').map((b) => b.textContent!.trim())).toEqual(['Start it', 'Do not']);
+  });
+
+  it.each([
+    ['Start it', 'approve', 'executed', 'The task was started.'],
+    ['Start it', 'approve', 'failed', "This did not work. The team's messages say what happened."],
+    ['Do not', 'reject', 'rejected', 'The task is not started.'],
+  ])('%s sends %s and says what came of it (%s)', async (name, decision, state, text) => {
+    reply = () => [200, decided(state)];
+    show();
+    await fireEvent.click(button(name));
+    expect(await screen.findByText(text)).toBeTruthy();
+    expect(posts()).toEqual([{ url: DECIDE, method: 'POST', body: { decision, actor: 'dashboard' } }]);
+  });
+
+  it('says so while it is sent', async () => {
+    const request = held();
+    reply = request.reply;
+    show();
+    await fireEvent.click(button('Start it'));
+    expect(button('Starting…').disabled).toBe(true);
+    request.answer([200, decided('executed')]);
+    await screen.findByText('The task was started.');
+  });
+});
+
 describe('as the Teams screen shows it', () => {
   const words = { title: 'The coordinator asks', yes: 'Yes, once', no: 'No', tinted: true };
   it('in its own words, in the colour of what waits, and answers the same requests', async () => {

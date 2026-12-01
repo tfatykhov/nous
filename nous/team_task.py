@@ -12,7 +12,10 @@ under the key is ``UNREADABLE``, and such a turn may only send its final report 
 - ``read_inputs`` reads the files a task is given, once: the caller checks, hashes and copies those very bytes
   (``write_copies``).
 - ``run_block`` is the prompt block of a run. It reads the task's record through the loader (``set_task_loader``) and
-  the copies in ``inputs/``, and raises TeamTaskError, so that no attempt runs, unless all of it is what was checked.
+  the copies in ``inputs/``, and raises TeamTaskError, so that no attempt runs, unless all of it is what was checked. A
+  run that does not go online is also shown the guidance of Nous's own rules on its task (``GUIDANCE_KEY``).
+- ``bound_tools`` names a connected service's tool with which server it is, for the hash: the same name on another
+  server is another tool.
 
 The block holds each input between two marker lines, and every line of an input begins with ``LINE_PREFIX``. There is
 one text of an input, ``InputFile.text``: what is checked is what the run is shown.
@@ -29,7 +32,7 @@ import os
 import re
 import shutil
 import unicodedata
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -41,6 +44,7 @@ logger = logging.getLogger(__name__)
 
 STAMP_KEY = "team"
 PLANNING_KEY = "team_session"  # the metadata key of the first task of a team's session: it has no stamp
+GUIDANCE_KEY = "team_guidance"  # the metadata key of the guidance a run that does not go online is shown
 ROOTS_DIR = "intentions"
 TASKS_DIR = "tasks"
 INPUTS_DIR = "inputs"
@@ -55,6 +59,7 @@ _PATH_ECHO_CHARS = 120
 MARKER = "task_input"
 LINE_PREFIX = "| "
 CHANGED = "the text changed after it was checked"
+TOOL_CHANGED = "a connected service it may use is no longer allowed to the goal as it was when the task was given out"
 NOT_READ = "the record of this task could not be read"
 
 _STAMP_KEYS = {"task_id", "n", "dir", "cap"}
@@ -392,7 +397,8 @@ def task_of_path(path: object, workspace_dir: str) -> tuple[UUID | None, int | N
 @dataclass(frozen=True, repr=False)
 class CheckedTask:
     """A task as it was checked, as its record holds it. ``task_text`` is the run's whole task text, made from the
-    fields above it; ``text_hash`` is ``brief_judge.text_hash`` of the fields as they were at the check."""
+    fields above it; ``text_hash`` is ``brief_judge.text_hash`` of the fields as they were at the check. ``bound`` is
+    ``bound_tools`` as the goal's allowances are now, None for a list with no connected service."""
 
     run_id: UUID
     root_id: UUID
@@ -411,6 +417,15 @@ class CheckedTask:
     input_digests: tuple[str, ...]
     text_hash: str
     task_text: str
+    bound: tuple[str, ...] | None = None
+
+
+def bound_tools(tools: Sequence[str], tokens: Mapping[str, str]) -> tuple[str, ...]:
+    """``tools`` with each tool of a connected service as ``name#token``, its token (``grants.identity_token``) from
+    ``tokens``: "" for one that is not there."""
+    from nous.api.tool_classes import MCP_TOOL_PREFIX
+
+    return tuple(f"{name}#{tokens.get(name, '')}" if name.startswith(MCP_TOOL_PREFIX) else name for name in tools)
 
 
 # The record of a task by its id, None for one that is not there (an agent's own only).
@@ -451,7 +466,7 @@ def _hash_of(record: CheckedTask, digests: Sequence[str]) -> str:
         title=record.title,
         done_when=record.done_when,
         member=record.member,
-        tools=record.tools,
+        tools=record.tools if record.bound is None else record.bound,
         role_id=record.role_id,
         role_version=record.role_version,
         model=record.model,
@@ -478,6 +493,8 @@ def _changed(subtask: Any, task: TeamTask, record: CheckedTask) -> list[str]:
         "session": "session_id" not in meta,
         "attempts": type(meta.get("max_attempts")) is int and meta["max_attempts"] == 1,
         "inputs": len(record.input_digests) <= INPUTS_MAX,
+        "guidance": GUIDANCE_KEY not in meta
+        or (isinstance(meta[GUIDANCE_KEY], str) and not worker_options.sends_out(frozenset(record.tools))),
     }
     return [name for name, ok in same.items() if not ok]
 
@@ -507,13 +524,13 @@ async def run_block(settings: Any, subtask: Any, task: TeamTask | None) -> str:
             if digests != list(record.input_digests):
                 changed = ["input files"]
             elif _hash_of(record, digests) != record.text_hash:
-                changed = ["hash"]
+                changed = ["hash"] if record.bound is None else ["hash or tool"]
     except (PathRefused, OSError, TypeError, AttributeError, UnicodeEncodeError) as e:
         changed = [type(e).__name__]
     if changed:
         logger.warning("Team task %s: not run, changed: %s", task.task_id, ", ".join(changed))
-        raise TeamTaskError(CHANGED)
-    block = render_block(task, record.tools, files)
+        raise TeamTaskError(CHANGED if changed != ["hash or tool"] else f"{CHANGED}, or {TOOL_CHANGED}")
+    block = render_block(task, record.tools, files, guidance=_metadata(subtask).get(GUIDANCE_KEY, ""))
     from nous.api.tool_classes import BOX_TOOLS
 
     if BOX_TOOLS.isdisjoint(record.tools):
@@ -526,8 +543,9 @@ async def run_block(settings: Any, subtask: Any, task: TeamTask | None) -> str:
 # ---- the block --------------------------------------------------------------------------------------------------
 
 
-def render_block(task: TeamTask, tools: Sequence[str], files: Sequence[InputFile]) -> str:
-    """What a run's prompt says of its folder and its input files ("" when there is nothing to say)."""
+def render_block(task: TeamTask, tools: Sequence[str], files: Sequence[InputFile], *, guidance: str = "") -> str:
+    """What a run's prompt says of its folder, its input files and the rules on its task ("" when there is nothing to
+    say)."""
     lines: list[str] = []
     if "write_file" in tools:
         folder = task_folder(task.root_id, task.n)
@@ -543,4 +561,6 @@ def render_block(task: TeamTask, tools: Sequence[str], files: Sequence[InputFile
     for number, file in enumerate(files, start=1):
         shown = [LINE_PREFIX + line for line in file.text.split("\n")]
         lines += [f'<{MARKER} name="{input_name(number)}">', *shown, f"</{MARKER}>"]
+    if guidance:
+        lines += [*([""] if lines else []), guidance]
     return "\n".join(lines)

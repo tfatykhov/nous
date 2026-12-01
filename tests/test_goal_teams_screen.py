@@ -98,7 +98,7 @@ async def test_a_goals_row_detail_and_options_have_the_fields_the_goals_screen_r
     assert detail["team_limits"] == (await get(w, f"/goals/{w.goal.id}/team"))["limits"]
     plain = await active(w, title="No team")
     without = await get(w, f"/goals/{plain.id}")
-    assert set(detail) - set(without) == only_teams | {"team_limits"}
+    assert set(detail) - set(without) == only_teams | {"team_limits", "sandbox"}
     options = await get(w, "/goals/options")
     assert set(options["team"]) == fields(goals, "TeamOptions")
     assert options["team"]["limits"] == detail["team_limits"] and options["team"]["off"] is None
@@ -178,7 +178,7 @@ async def test_the_list_says_who_waits_for_the_owner_and_nothing_is_read_with_go
     [row] = (await get(w, "/teams"))["teams"]
     assert row["awaiting_count"] == 1
     [request] = (await get(w, f"/goals/{w.goal.id}"))["awaiting"]["proposals"]
-    assert set(request) == fields(goals_source(), "AwaitingProposal") - {"line"}
+    assert set(request) == fields(goals_source(), "AwaitingProposal") - {"line", "words"}
     assert (request["tool"], request["label"]) == ("send_email", "Send mail")
     off = make_env(db, enabled=False)
     assert (await off.call("GET", "/teams")).json() == {"enabled": False, "teams": []}

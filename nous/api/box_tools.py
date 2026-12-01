@@ -1,8 +1,8 @@
-"""F125: the two tools of a team member whose goal has the separate box (docs/reference/sandbox.md): ``box_run``, one
+"""F125: the two tools of a team member whose goal may use the sandbox (docs/reference/sandbox.md): ``box_run``, one
 shell command there, and ``box_keep``, one file of it copied into the task's own folder.
 
 A call runs only in a run of a team task whose list names the tool (``ExecutionContext.box``), and the owner's switch,
-the picked goal, that goal's state, team and tools, and that the run goes on are asked at the call, not at the start:
+the goal's own setting, its state, team and tools, and that the run goes on are asked at the call, not at the start:
 ``BoxTools.access``. A command gets no more time than the run has left, less what its report needs.
 They are asked again every ``WATCH_SECONDS`` while the call is open, and a call they no longer allow is cancelled, which
 closes its connection and ends the command. A kept file is written only if they still allow it.
@@ -114,11 +114,13 @@ class _NotAllowed(Exception):
 
 
 class Access(NamedTuple):
-    """What a run has of the sandbox: its goal's name there and its id, and the seconds left of the run."""
+    """What a run has of the sandbox: its goal's name there and its id, the seconds left of the run, and whether the
+    goal has repositories."""
 
     goal: str
     goal_id: str
     left: float
+    repositories: bool = False
 
 
 def _stream(stream: protocol.Stream) -> str:
@@ -218,7 +220,8 @@ class BoxTools:
             raise _NotAllowed("this task was ended")
         limit = min(run.timeout_seconds or self._settings.subtask_default_timeout, self._settings.subtask_max_timeout)
         left = limit - (datetime.now(UTC) - run.started_at).total_seconds()
-        return Access(sandbox.folder_name(sandbox.goal_ref(goal.short_id)), str(goal.id), left)
+        name = sandbox.folder_name(sandbox.goal_ref(goal.short_id))
+        return Access(name, str(goal.id), left, bool(goal.sandbox_repositories))
 
     async def _ask(self, task: team_task.TeamTask) -> Access:
         async with asyncio.timeout(READ_SECONDS):
@@ -398,7 +401,7 @@ class BoxTools:
             inputs=len(inputs),
             minutes=int(left // 60),
             room=room,
-            repositories=bool(self._settings.box_repositories),
+            repositories=access.repositories,
         )
 
 

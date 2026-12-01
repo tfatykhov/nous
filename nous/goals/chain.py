@@ -16,10 +16,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
+from weakref import WeakValueDictionary
 
 from sqlalchemy import Text, and_, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -54,6 +55,7 @@ class GoalTurn:
     # A member of the goal's was given work that goes online (``team.online_runs``). It can be set during the turn.
     outside: OutsideMark = field(default_factory=OutsideMark)
     outside_runs: frozenset[UUID] = frozenset()  # the runs of the goal's tasks whose tools go online
+    team_tools: TeamTools | None = None  # whose ``ask_owner`` the runner binds to the turn's claim
 
 
 def _session_of_root(agent_id: str, root_id: UUID) -> Any:
@@ -82,6 +84,20 @@ async def report_channel(session: AsyncSession, agent_id: str, root_id: UUID) ->
     return f"goal:{row.goal_id}" if row is not None else None
 
 
+class _MarkOfTheTurn(OutsideMark):
+    """Sets the mark of the decision turn the root has at that moment."""
+
+    def __init__(self, marks: Mapping[UUID, OutsideMark], root_id: UUID) -> None:
+        super().__init__()
+        self._marks, self._root_id = marks, root_id
+
+    def set(self) -> None:
+        super().set()
+        mark = self._marks.get(self._root_id)
+        if mark is not None:
+            mark.set()
+
+
 class GoalChain:
     """The goals' side of a decision turn (``turn_context``). ``tool_grants`` is the runner's view of the goals' tool
     grants (F115 per-goal tools, main.py with the flag on), read again for the root at the start of each of its
@@ -105,6 +121,8 @@ class GoalChain:
         self._agent_id = store.agent_id
         self._tool_grants = tool_grants
         self._heart = heart
+        # The mark of the decision turn a root has now, for a task that is started beside it (``start_task``).
+        self._marks: WeakValueDictionary[UUID, OutsideMark] = WeakValueDictionary()
 
     async def turn_context(self, root_id: UUID) -> GoalTurn | None:
         """None unless ``root_id`` is a goal session's root. Else the goal block, built from the goal, its plan, its
@@ -142,8 +160,11 @@ class GoalChain:
             if row.team:  # the number this turn's arrival gets: the same on every try of it
                 last = select(func.max(IntentionArrival.n)).where(IntentionArrival.root_id == root_id)
                 arrival_n = int(await s.scalar(last) or 0) + 1
+            # Before the rows are read: a start they do not show yet finds the mark when it commits.
+            outside = self._marks[root_id] = OutsideMark()
             outside_runs = await online_runs(s, self._agent_id, goal.id) if row.team else frozenset()
-            outside = OutsideMark(bool(outside_runs))
+            if outside_runs:
+                outside.set()
             now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
         tools = None
         if self._tool_grants is not None:
@@ -176,6 +197,7 @@ class GoalChain:
 
         block = await self._goal_block(goal.id, render)
         tools_of_turn = make_goal_tools(self._db, self._settings, self._store, ref, tool_grants=self._tool_grants)
+        team_tools = None
         if row.team and self._heart is not None:
             team_tools = TeamTools(
                 self._db,
@@ -190,7 +212,36 @@ class GoalChain:
                 outside=outside,
             )
             tools_of_turn |= make_team_tools(team_tools)
-        return GoalTurn(block=block, tools=tools_of_turn, team=row.team, outside=outside, outside_runs=outside_runs)
+        return GoalTurn(
+            block=block,
+            tools=tools_of_turn,
+            team=row.team,
+            outside=outside,
+            outside_runs=outside_runs,
+            team_tools=team_tools,
+        )
+
+    async def start_task(self, root_id: UUID, intention_id: UUID, arguments: Mapping[str, Any]) -> tuple[str, bool]:
+        """Start the task of a team's session the owner was asked about (``TeamTools.start_asked``), below the intention
+        that asked: what came of it, and whether it was started. A turn of the root that runs meanwhile is marked as by
+        an assignment of its own."""
+        async with self._db.session() as s:
+            row = (await s.execute(_session_of_root(self._agent_id, root_id))).scalar_one_or_none()
+        if row is None or not row.team or self._heart is None:
+            return "Error: there is no session of a team to start it in. Nothing was started.", False
+        ref = GoalSessionRef(row.goal_id, row.id, row.n, root_id, row.started_at, team=True)
+        tools = TeamTools(
+            self._db,
+            self._settings,
+            self._heart,
+            self._store,
+            ref,
+            arrival_n=0,
+            deadline=time.monotonic(),
+            outside=_MarkOfTheTurn(self._marks, root_id),
+            parent=intention_id,
+        )
+        return await tools.start_asked(arguments)
 
     async def _goal_block(self, goal_id: UUID, render: Callable[[str | None], charter.Rendered]) -> str:
         """This turn's goal block, from ``render`` with the first of ``default_prompt.rungs`` (the loaded text, the
@@ -217,9 +268,10 @@ class GoalChain:
 
     async def _tool_lines(self, goal_id: UUID, root_id: UUID, *, team: bool) -> list[Any]:
         """F115 per-goal tools: what the turn is told of the goal's grants, each available when the runner would
-        offer it to a decision turn of ``root_id`` (``grants.decide``, then the guard and the MCP floor). A team's
-        decision turn is offered none of them."""
+        offer it to a decision turn of ``root_id`` (``grants.decide``, then the guard and the MCP floor). For a team
+        each that its coordinator or a member can use (``charter.TEAM_TOOLS_RULE`` says which)."""
         from nous.api.execution_context import ExecutionContext
+        from nous.api.tool_policy import TEAM_NOBODY, team_use
         from nous.brain.intentions import AUTHORITY_INTERNAL
         from nous.goals.grants import decide, offered_now, session_tool_lines
 
@@ -229,6 +281,8 @@ class GoalChain:
             kind="continuation", authority=AUTHORITY_INTERNAL, intention_id=root_id, root_intention_id=root_id
         )
         grants = await self._store.tool_grants(goal_id)
-        return session_tool_lines(
-            grants, lambda grant: offered_now(grant.tool, lifted=not team and decide(view, ctx, grant.tool).lifted)
-        )
+
+        def lifted(tool: str) -> bool:
+            return decide(view, ctx, tool).lifted and not (team and team_use(tool) == TEAM_NOBODY)
+
+        return session_tool_lines(grants, lambda grant: offered_now(grant.tool, lifted=lifted(grant.tool)))

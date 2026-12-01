@@ -41,11 +41,12 @@ from sqlalchemy import delete, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from nous.api.tool_classes import MCP_TOOL_PREFIX
-from nous.autonomy import tool_guard
+from nous.autonomy import sandbox, tool_guard
 from nous.autonomy.registry import (
     ASKING,
     ENTRIES,
     LIMITS,
+    RETIRED_ENTRIES,
     SANDBOX,
     TEAM,
     Entry,
@@ -56,6 +57,7 @@ from nous.autonomy.registry import (
     parse_ceilings,
     range_problem,
 )
+from nous.autonomy.sandbox import GoalSandbox
 from nous.autonomy.sandbox_files import SandboxFiles
 from nous.autonomy.tool_guard import HARNESS_TOOLS, ToolGuard, parse_locked_tools
 from nous.storage.models import AutonomySetting, AutonomySettingLog, ToolGuardRow
@@ -200,7 +202,14 @@ class AutonomyStore:
         self.loaded = False
         self._retry: asyncio.Task[None] | None = None
         # F125: the settings files of the separate box, written when one of its entries is applied (main.py starts it).
-        self.sandbox = SandboxFiles(settings)
+        self.sandbox = SandboxFiles(settings, self._sandbox_goals)
+
+    async def _sandbox_goals(self) -> dict[str, GoalSandbox]:
+        """What each goal that may use the sandbox has of it."""
+        if not self._settings.goals_enabled:
+            return {}
+        async with self._db.session() as session:
+            return await sandbox.allowed(session, self._agent_id)
 
     # ---- applying ------------------------------------------------------------------------------------------------
 
@@ -894,7 +903,7 @@ class AutonomyStore:
         if kind == "limits":
             where += [
                 AutonomySettingLog.key.not_like(f"{TOOL_KEY_PREFIX}%"),
-                AutonomySettingLog.key.not_in(entry_keys),
+                AutonomySettingLog.key.not_in([*entry_keys, *RETIRED_ENTRIES]),
             ]
         elif kind == "tools":
             where.append(

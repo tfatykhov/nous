@@ -88,11 +88,12 @@ def intention_proposal(
     now = now or datetime.now(UTC)
     remaining = _until(deadline, now)
     short = continuation.short_id(proposal_id)
+    words = continuation.ask_words(tool)  # a request that is no call of a tool
     shown_note = continuation.card_text(" ".join((note or "").split()), NOTE_CHARS)
     s = Surface(
         kind="intention_proposal",
         origin="continuation",
-        title=f"Approval needed {short}",
+        title=f"{words.lead if words else 'Approval needed'} {short}",
         priority=2,
         trace_id=trace_id,
         allowed_actions=["intention.approve", "intention.reject"],
@@ -108,12 +109,12 @@ def intention_proposal(
             "deadline": deadline.astimezone(UTC).isoformat(),
             "intent_text": fence(continuation.card_text(intent, INTENT_CHARS)),
             "rationale_text": fence(_whole(rationale, RATIONALE_CHARS, "rationale")),
-            "arguments_text": fence(_whole(continuation.render_arguments(arguments), ARGUMENTS_CHARS, "call")),
+            "arguments_text": fence(_whole(continuation.shown_call(tool, arguments), ARGUMENTS_CHARS, "call")),
             "note_text": fence(shown_note) if shown_note else "",
             "status": STATUS_PENDING,
         }
     )
-    body = ["header", "tool", "why_h", "why", "call_h", "call"]
+    body = ["header", *([] if words else ["tool"]), "why_h", "why", "call_h", "call"]
     if line:
         body.append("line")
     if shown_note:
@@ -121,11 +122,11 @@ def intention_proposal(
     body += ["intent_h", "intent", "deadline", "status", "acts"]
     s.add(
         Column("root", children=body, align="stretch"),
-        Text("header", f"## Approval needed {short}"),
-        Text("tool", f"Tool: `{tool}`", variant="caption"),
-        Text("why_h", "**Why**"),
+        Text("header", f"## {words.lead if words else 'Approval needed'} {short}"),
+        *([] if words else [Text("tool", f"Tool: `{tool}`", variant="caption")]),
+        Text("why_h", f"**{words.why if words else 'Why'}**"),
         Text("why", {"path": "/rationale_text"}),
-        Text("call_h", "**Call, exactly as it will run**"),
+        Text("call_h", f"**{words.call if words else 'Call, exactly as it will run'}**"),
         Text("call", {"path": "/arguments_text"}),
     )
     if line:
@@ -148,14 +149,14 @@ def intention_proposal(
             variant="primary",
             action=event("intention.approve", {"proposalId": str(proposal_id)}),
         ),
-        Text("approve_l", "Approve"),
+        Text("approve_l", words.yes if words else "Approve"),
         Button(
             "reject",
             child="reject_l",
             variant="borderless",
             action=event("intention.reject", {"proposalId": str(proposal_id)}),
         ),
-        Text("reject_l", "Reject"),
+        Text("reject_l", words.no if words else "Reject"),
     )
     return s.build()
 

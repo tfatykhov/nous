@@ -48,11 +48,28 @@ export interface TeamLimits {
 
 /** GET /goals/options `team`, sent while the owner's switch for teams is on. `off`: why none may start now; `limits`:
  * what a new one starts with; `checks_per_day` and `check`: the owner's settings of the check. */
+/** The sandbox as a goal's screens show it: whether this server has it, whether your switch is on, and the words of
+ * allowing it. */
+export interface SandboxWords {
+  installed: boolean;
+  on: boolean;
+  label: string;
+  says: string;
+}
+/** What a goal with a team has of the sandbox. */
+export interface GoalSandbox extends SandboxWords {
+  allowed: boolean;
+  home_open: boolean;
+  repositories: string[];
+  can_edit: boolean;
+}
+
 export interface TeamOptions {
   off: string | null;
   limits: TeamLimits;
   checks_per_day: number;
   check: string;
+  sandbox: SandboxWords;
 }
 
 export interface GoalSessionRow {
@@ -94,6 +111,8 @@ export interface GoalDetail extends GoalRow {
   daily_at?: string | null;
   /** A goal with a team: the numbers it was made with. */
   team_limits?: TeamLimits;
+  /** A goal with a team: what it has of the sandbox. */
+  sandbox?: GoalSandbox;
   mode_until: string | null;
   /** A goal that may run any command: the hours the owner chose (null for a contained goal). */
   mode_hours: number | null;
@@ -115,6 +134,8 @@ export interface GoalDetail extends GoalRow {
   awaiting: Awaiting | null;
 }
 
+/** The words of a request that is no call of a tool: a team's task the check stopped twice. */
+export interface AskWords { lead: string; why: string; call: string; yes: string; no: string }
 /** An approval request a goal's session waits on you for. `tool`, `arguments` (the call, exactly as it will run) and
  * `why` are the approval message's own text; `id` is what POST /intentions/proposals/{id}/decide takes. */
 export interface AwaitingProposal {
@@ -128,6 +149,8 @@ export interface AwaitingProposal {
   expires_at: string | null;
   /** What the server adds about what the call may do; sent only when there is something to add. */
   line?: string;
+  /** Sent only for a request that is no call of a tool. */
+  words?: AskWords;
 }
 /** A question a goal's session waits on you for; `id` is what POST /intentions/questions/{id}/answer takes. */
 export interface AwaitingQuestion {
@@ -247,6 +270,8 @@ export interface CreateBody {
   daily_at?: string;
   /** F124: the goal is worked on with a team. */
   team?: true;
+  /** F125: what its team has of the sandbox. */
+  sandbox?: { on: boolean; home_open: boolean; repositories: string[] };
 }
 
 export interface NewGoalTool { tool: string; confirm: true; identity?: string }
@@ -383,6 +408,8 @@ export interface GoalToolWords {
   /** An MCP client tool's identity (its server row, URL digest and remote tool name) as one opaque token; sent back
    * when it is allowed, so a server changed since the page was read is refused. */
   identity: string | null;
+  /** Who in a team uses it: "a member", "the coordinator" or "not in a team". */
+  team_use: string;
 }
 export interface GoalToolGrant extends GoalToolWords {
   granted_at: string | null;
@@ -426,6 +453,10 @@ export const TOOLS_TITLE = 'Tools this goal may use';
 /** On the create form, beside a tool that can be allowed. */
 export const TOOL_CHOOSE_LABEL = 'Allow without asking';
 export const TOOLS_NONE_TEXT = 'None yet.';
+/** Who uses a tool while the goal is worked on with a team. */
+export const teamUseText = (use: string) => (use === 'not in a team' ? 'Not used in a team' : `In a team: ${use}`);
+export const TEAM_TOOLS_NOTE =
+  "In a team, a member with a tool of a connected service has the tools of that one service and its own folder. It does not have the web: the web is another member's.";
 export const TOOLS_ADD_TITLE = 'Tools you can allow';
 export const TOOLS_NOT_USED_TEXT = 'Not used now.';
 export const TOOL_ALLOWED_TEXT = 'Allowed.';
@@ -570,6 +601,10 @@ export const ACTION_TEXT: Record<Action, { label: string; spends: boolean; ends:
 
 /** Whether an action asks for a sentence and a Yes before it is sent. */
 export const asksFirst = (action: Action) => ACTION_TEXT[action].spends || ACTION_TEXT[action].ends;
+
+/** What the page says once an action worked: a pause also ends what the goal's team runs in the sandbox. */
+export const doneText = (action: Action, goal: Pick<GoalDetail, 'sandbox'>) =>
+  ACTION_TEXT[action].done + (action === 'pause' && goal.sandbox?.allowed ? ' A command in the sandbox ends.' : '');
 
 /** The Resume button's words: for a goal waiting for the owner, resuming means its done claim is turned down. */
 export const resumeLabel = (goal: Pick<GoalRow, 'pause_reason'>) =>
@@ -1330,8 +1365,8 @@ export const ANSWER_LIMIT_TEXT = 'At most 8,000 characters.';
 export const ANSWER_UNREADABLE_TEXT = 'The answer could not be read as text. Remove any unusual characters and send it again.';
 export const NOT_RUNNING_TEXT = 'Nous is not running its follow-up work.';
 /** The tool by its label, "Nous asks to send mail"; one with no label (another server's) by its name. */
-export const proposalLead = (p: Pick<AwaitingProposal, 'tool' | 'label'>) =>
-  p.label === p.tool ? `Nous asks to run ${p.tool}` : `Nous asks to ${p.label.charAt(0).toLowerCase()}${p.label.slice(1)}`;
+export const proposalLead = (p: Pick<AwaitingProposal, 'tool' | 'label' | 'words'>) =>
+  p.words ? p.words.lead : p.label === p.tool ? `Nous asks to run ${p.tool}` : `Nous asks to ${p.label.charAt(0).toLowerCase()}${p.label.slice(1)}`;
 export const proposalExpiryText = (at: string) => `Expires ${fmtUtc(at)}. If you do nothing, it is rejected.`;
 export const questionExpiryText = (at: string) => `You can answer until ${fmtUtc(at)}.`;
 
@@ -1357,7 +1392,8 @@ export function waitingSentence(proposals: number, questions: number): string {
 export interface AskOutcome { text: string; ok: boolean; final: boolean; lost: boolean }
 
 /** The sentence of a decision the server made, by the proposal's state after it (the bot's words). */
-export function decisionText(state: unknown, shortId: string): string {
+export function decisionText(state: unknown, shortId: string, task = false): string {
+  if (task) return TASK_DECIDED[String(state)] ?? `Done (${shortId}).`;
   switch (state) {
     case 'executed': return `Approved and executed (${shortId}).`;
     case 'failed': return `Approved, but the call failed (${shortId}). Nothing was retried.`;
@@ -1367,6 +1403,14 @@ export function decisionText(state: unknown, shortId: string): string {
     default: return `Done (${shortId}).`;
   }
 }
+
+const TASK_DECIDED: Record<string, string> = {
+  executed: 'The task was started.',
+  failed: "This did not work. The team's messages say what happened.",
+  executing: 'The task is being started.',
+  approved: 'The task is being started.',
+  rejected: 'The task is not started.',
+};
 
 /** A press of Approve, Reject or Send that did not get a 200, in words. A gateway's 502 or 504 is a lost answer too:
  * the routes never send one, and an approved call may have run behind it. So is a 500: the server may have stored the
@@ -1390,11 +1434,12 @@ export function askRefusal(kind: 'proposal' | 'question', err: unknown): AskOutc
 // The page's sections fold. The viewer's choice is kept in this browser (one choice for every goal); the page works
 // without the storage (a private window, blocked site data), with the defaults.
 export const FOLD_KEY = 'nous.goals.folds';
-export const FOLD_IDS = ['journal', 'plan', 'spend', 'sessions', 'charter', 'limits', 'tools'] as const;
+export const FOLD_IDS = ['journal', 'plan', 'spend', 'sessions', 'charter', 'limits', 'tools', 'sandbox'] as const;
 export type FoldId = typeof FOLD_IDS[number];
 /** Open at first: the journal, the plan and the spend; the rest closed. */
 export const FOLD_DEFAULTS: Record<FoldId, boolean> = {
   journal: true, plan: true, spend: true, sessions: false, charter: false, limits: false, tools: false,
+  sandbox: false,
 };
 
 /** The sections the viewer chose to open or close: only known sections with a true or false; nothing on any problem. */

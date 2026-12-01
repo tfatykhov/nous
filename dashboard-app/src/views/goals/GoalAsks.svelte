@@ -16,6 +16,7 @@
   // or the item leaving the list): this browser's clock never disables a button. A line that stays in view while the
   // pane scrolls says what still waits once the card is out of view, and an always-present live region says it to a
   // screen reader. Every text an item carries is a text node. Ids are `goal-b.<ref>[.<short id>.<part>]`.
+  // A request that is no call of a tool (`words`: a team's task the check stopped twice) has its own words.
   // The Teams screen shows the same card in its own words (`title`, `yes`, `no`), in the colour of what waits for the
   // owner (`tinted`), with a line after a request's answers (`after`).
   let {
@@ -99,7 +100,7 @@
     let outcome: AskOutcome;
     try {
       const answer = await decideProposal(p.id, approve);
-      outcome = { text: decisionText(answer?.state, p.short_id), ok: true, final: true, lost: false };
+      outcome = { text: decisionText(answer?.state, p.short_id, p.words !== undefined), ok: true, final: true, lost: false };
     } catch (err) {
       outcome = askRefusal('proposal', err);
     }
@@ -185,18 +186,19 @@
             {#if s.kind === 'proposal'}
               {@const p = s.item}
               <p class="lead">{proposalLead(p)}</p>
-              <p class="label">Why</p>
+              <p class="label">{p.words?.why ?? 'Why'}</p>
               <p class="text">{p.why}</p>
-              <p class="label">Call, exactly as it will run: <code class="tool">{p.tool}</code></p>
+              {#if p.words}<p class="label">{p.words.call}</p>
+              {:else}<p class="label">Call, exactly as it will run: <code class="tool">{p.tool}</code></p>{/if}
               <pre class="call">{p.arguments}</pre>
               {#if p.line}<p class="text">{p.line}</p>{/if}
               {#if p.expires_at}<p class="hint">{proposalExpiryText(p.expires_at)}</p>{/if}
               {#if phase === 'open' || phase === 'busy'}
                 <div class="actions">
                   <Button id={partId(s, 'approve')} size="sm" class="max-md:min-h-11 max-md:px-4" disabled={pressed !== undefined}
-                    onclick={() => void decide(p, true)}>{pressed === 'approve' ? 'Approving…' : yes}</Button>
+                    onclick={() => void decide(p, true)}>{pressed === 'approve' ? (p.words ? 'Starting…' : 'Approving…') : (p.words?.yes ?? yes)}</Button>
                   <Button id={partId(s, 'reject')} size="sm" variant="outline" class="max-md:min-h-11 max-md:px-4"
-                    disabled={pressed !== undefined} onclick={() => void decide(p, false)}>{pressed === 'reject' ? 'Rejecting…' : no}</Button>
+                    disabled={pressed !== undefined} onclick={() => void decide(p, false)}>{pressed === 'reject' ? (p.words ? 'Saving…' : 'Rejecting…') : (p.words?.no ?? no)}</Button>
                 </div>
                 {@render after?.()}
               {/if}

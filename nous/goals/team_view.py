@@ -13,6 +13,7 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from nous.api.tool_classes import mcp_tool_identity
 from nous.autonomy.tool_labels import tool_label
 from nous.brain import continuation, intentions
 from nous.goals import spend, team_log
@@ -42,6 +43,12 @@ def limits_of(goal: Goal) -> dict[str, int | None]:
     }
 
 
+def _tool_label(name: str) -> str:
+    """``tool_label``; a connected service's tool by the service's own name for it, and the service."""
+    identity = mcp_tool_identity(name)
+    return tool_label(name) if identity is None else f"{identity.remote_tool} on {identity.server_name}"
+
+
 def _task(view: TaskView, files: list[str], gone: bool) -> dict[str, Any]:
     task, run = view.task, view.run
     return {
@@ -54,7 +61,7 @@ def _task(view: TaskView, files: list[str], gone: bool) -> dict[str, Any]:
         "model": task.model,
         "role": task.persona_name,
         "tools": list(task.tools),
-        "tool_labels": [tool_label(name) for name in task.tools],
+        "tool_labels": [_tool_label(name) for name in task.tools],
         "inputs": [item["path"] for item in task.inputs],
         "continues": task.continues_n,
         "state": view.state,

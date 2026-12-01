@@ -3,9 +3,9 @@ import { render, screen, fireEvent, waitFor, cleanup, within } from '@testing-li
 import Limits from '../Limits.svelte';
 import { initRouter } from '../../lib/router';
 import { change } from '../../lib/testing/autonomyFixtures';
-import { homeRow, repositoriesRow, sandboxAnswer, sandboxGoalRow, sandboxModeRow } from '../../lib/testing/sandboxFixtures';
+import { homeRow, sandboxAnswer, sandboxModeRow } from '../../lib/testing/sandboxFixtures';
 import type { EntryRow } from '../../lib/autonomy_settings';
-import { goalChoices, sinceText, typedRepository, type SandboxAnswer } from '../../lib/sandbox_settings';
+import { sinceText, typedRepositories, typedRepository, type SandboxAnswer } from '../../lib/sandbox_settings';
 
 // The Sandbox tab over the /autonomy routes: the stand-in server answers as nous/api/autonomy_routes.py does, saves what
 // it is sent, refuses a save from an older page with 409, and asks for a confirmation as the registry does.
@@ -15,14 +15,12 @@ let calls: { method: string; url: string; body: unknown }[] = [];
 let handlers: Record<string, (body: unknown) => Answer> = {};
 let sandbox: SandboxAnswer;
 const ASKS: Record<string, string> = {
-  box_mode: 'The team may then run any command.', box_goal: '', box_home_mode: '', box_repositories: 'Commands may then push to it.',
+  box_mode: 'The teams may then run any command.', box_home_mode: '',
 };
 const MOVED = 'This setting has changed since the page was read.';
 
 function loosens(row: EntryRow, value: string | string[]): boolean {
-  if (row.key === 'box_mode') return value === 'on';
-  if (row.key !== 'box_repositories') return false;
-  return (value as string[]).some((item) => !(row.value as string[]).includes(item));
+  return row.key === 'box_mode' && value === 'on';
 }
 function save(key: string) {
   return (body: unknown): Answer => {
@@ -115,29 +113,29 @@ describe('the Sandbox tab', () => {
     expect(sent()).toHaveLength(1);
   });
 
-  it('picks a goal', async () => {
+  it('lists the goals that may use it, each with a way to its page and what is known of it', async () => {
     const card = await show();
-    const select = within(card).getByRole('combobox', { name: 'Goal' }) as HTMLSelectElement;
-    expect([...select.options].map((o) => o.textContent)).toEqual(['No goal', 'G-0012 Map the snow depth', 'G-0011 Read the old logs (draft)']);
-    await fireEvent.change(select, { target: { value: 'G-0011' } });
-    await screen.findByText('G-0011 is picked.');
-    expect(select.value).toBe('G-0011');
+    const list = within(card).getByRole('list', { name: 'Goals you allowed it' });
+    const [first, second] = within(list).getAllByRole('listitem');
+    expect(within(first).getByRole('link', { name: 'G-0012' }).getAttribute('href')).toBe('#/goals/g/G-0012');
+    expect(first.textContent).toContain('Map the snow depth');
+    expect(within(first).getByText('Active')).toBeTruthy();
+    expect(within(first).getByText('Home network open. 2 repositories. Last snapshot Nov 30 09:31 UTC. A command is running.')).toBeTruthy();
+    expect(within(second).getByText('Draft')).toBeTruthy();
+    expect(within(second).getByText('Home network closed. No snapshot yet.')).toBeTruthy();
+    expect(within(list).queryByText(/No new snapshot/)).toBeNull();
   });
 
-  it("shows the server's sentence when the goal cannot be changed, and the list as it was", async () => {
-    const card = await show({ entries: [sandboxModeRow(), sandboxGoalRow({ value: 'G-0009' }), homeRow(), repositoriesRow()] });
-    handlers['PUT /autonomy/entries/box_goal'] = () => [409, { error: 'The folder belongs to G-0009. Moving it comes later.' }];
-    const select = within(card).getByRole('combobox', { name: 'Goal' }) as HTMLSelectElement;
-    expect([...select.options].map((o) => o.value)).toEqual(['', 'G-0009', 'G-0012', 'G-0011']);
-    await fireEvent.change(select, { target: { value: 'G-0012' } });
-    const told = await screen.findByText('The folder belongs to G-0009. Moving it comes later.');
-    expect(told.getAttribute('role')).toBe('alert');
-    expect(select.value).toBe('G-0009');
+  it('says why a goal has no new snapshot', async () => {
+    const goal = { ...sandboxAnswer().goals![0], repositories: 1, running: false, no_snapshot: 'the disk of the snapshots is full' };
+    const card = await show({ goals: [goal] });
+    expect(within(card).getByText('No new snapshot is made: the disk of the snapshots is full.')).toBeTruthy();
+    expect(within(card).getByText(/ 1 repository\. /)).toBeTruthy();
   });
 
-  it('says where a goal comes from when none can have it', async () => {
+  it('says where a goal is allowed it when none is', async () => {
     const card = await show({ goals: [] });
-    expect(within(card).getByText(/No goal can have the sandbox yet\./)).toBeTruthy();
+    expect(within(card).getByText(/^None yet\. You allow it on the page of a goal with a team/)).toBeTruthy();
     expect(within(card).getByRole('link', { name: 'Goals' }).getAttribute('href')).toBe('#/goals');
   });
 
@@ -162,49 +160,11 @@ describe('the Sandbox tab', () => {
     expect(radio(card, 'Home network', 'Open').checked).toBe(true);
   });
 
-  it('adds a repository after the question, with its spelling, and removes one at once', async () => {
-    const card = await show();
-    expect(within(card).getByText('No repository yet.')).toBeTruthy();
-    const input = within(card).getByRole('textbox', { name: 'Add a repository' }) as HTMLInputElement;
-    await fireEvent.input(input, { target: { value: ' https://code.example/Owner/Name.git ' } });
-    await fireEvent.click(within(card).getByRole('button', { name: 'Add' }));
-    await asking();
-    expect(input.value).not.toBe('');
-    await fireEvent.click(within(question()).getByRole('button', { name: 'Add it' }));
-    await screen.findByText('Owner/Name added.');
-    expect(input.value).toBe('');
-    await fireEvent.click(within(card).getByRole('button', { name: 'Remove Owner/Name' }));
-    await screen.findByText('Owner/Name removed.');
-    expect(sent().map(([, body]) => body)).toEqual([
-      { value: ['Owner/Name'], confirm: false, expected: null },
-      { value: ['Owner/Name'], confirm: true, expected: null },
-      { value: [], confirm: false, expected: 41 },
-    ]);
-  });
-
-  it('adds to the repositories there are', async () => {
-    const card = await show({ entries: [sandboxModeRow(), sandboxGoalRow(), homeRow(), repositoriesRow({ value: ['a/b'] })] });
-    await fireEvent.input(within(card).getByRole('textbox', { name: 'Add a repository' }), { target: { value: 'c/d' } });
-    await fireEvent.click(within(card).getByRole('button', { name: 'Add' }));
-    await asking();
-    expect(sent()).toEqual([['/autonomy/entries/box_repositories', { value: ['a/b', 'c/d'], confirm: false, expected: null }]]);
-  });
-
-  it('keeps what was typed when it is refused, and says why', async () => {
-    const card = await show();
-    handlers['PUT /autonomy/entries/box_repositories'] = () => [400, { error: 'Write each repository as owner/name' }];
-    const input = within(card).getByRole('textbox', { name: 'Add a repository' }) as HTMLInputElement;
-    await fireEvent.input(input, { target: { value: 'name' } });
-    await fireEvent.click(within(card).getByRole('button', { name: 'Add' }));
-    expect(await screen.findByText('Write each repository as owner/name.')).toBeTruthy();
-    expect(input.value).toBe('name');
-  });
-
   it('asks from the change the page showed, also when the page was read again before the answer', async () => {
     const card = await show();
     await fireEvent.click(radio(card, 'Use the sandbox', 'On'));
     await asking();
-    sandbox = sandboxAnswer({ entries: [sandboxModeRow({ last_change: change({ id: 50, key: 'box_mode' }) }), sandboxGoalRow(), homeRow(), repositoriesRow()] });
+    sandbox = sandboxAnswer({ entries: [sandboxModeRow({ last_change: change({ id: 50, key: 'box_mode' }) }), homeRow()] });
     await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     await within(card).findByText(/^Changed /);
     await fireEvent.click(within(question()).getByRole('button', { name: 'Turn on' }));
@@ -214,9 +174,9 @@ describe('the Sandbox tab', () => {
 
   it('shows markup of the server as text', async () => {
     const card = await show({
-      goals: [{ ref: 'G-0012', title: '<img src=x>', state: 'active' }], status: { tone: 'warn', text: '<b>x</b>', since: null },
+      goals: [{ ...sandboxAnswer().goals![0], title: '<img src=x>', no_snapshot: '<i>y</i>' }], status: { tone: 'warn', text: '<b>x</b>', since: null },
     });
-    expect(card.querySelector('img, b')).toBeNull();
+    expect(card.querySelector('img, b, i')).toBeNull();
     expect(within(card).getByText('<b>x</b>')).toBeTruthy();
   });
 
@@ -241,10 +201,9 @@ describe('its words', () => {
     }
     expect(typedRepository('  ')).toBe('');
   });
-  it('offers the picked goal once', () => {
-    const goals = [{ ref: 'G-0012', title: 'T', state: 'active' }];
-    expect(goalChoices('G-0012', goals).map((g) => g.ref)).toEqual(['', 'G-0012']);
-    expect(goalChoices('G-0001', goals).map((g) => g.ref)).toEqual(['', 'G-0001', 'G-0012']);
+  it('takes the repositories of a form one in a line, each once', () => {
+    expect(typedRepositories(' a/b \n\nhttps://code.example/c/d.git, a/b\n')).toEqual(['a/b', 'c/d']);
+    expect(typedRepositories('')).toEqual([]);
   });
   it('says since when only where that is known', () => {
     expect(sinceText({ text: 'A.', since: null })).toBe('A.');

@@ -1,5 +1,6 @@
 """What a coordinator (a decision turn of a team's session) may call: exactly one set of the registered tools, in every
-enforcement mode, whatever its goal's grants say; where it may write; what it may cancel and propose."""
+enforcement mode, to which its goal's grants add the two sends only; where it may write; what it may cancel and
+propose."""
 
 from __future__ import annotations
 
@@ -119,6 +120,7 @@ def test_a_coordinator_is_offered_and_may_call_exactly_one_set(runner, offered_m
     runner._settings.tool_offered_set_enforcement_mode = offered_mode
     runner._settings.tool_context_policy_mode = policy_mode
     runner._settings._owner_sends_mode = owner_sends
+    runner.set_goal_lift(lambda _ctx, name: name not in SENDS, lambda _ctx, _name: None)
     expected = COORDINATOR_TOOLS | (SENDS if owner_sends == "on" else set())
     assert offered(runner, ctx()) == expected
     arguments = {
@@ -161,15 +163,42 @@ def test_another_decision_turn_is_offered_what_it_was(runner):
     assert {"web_search", "web_fetch", "spawn_task", "dag_create", "bash", MCP} <= plain
 
 
-def test_a_goals_grants_and_its_any_command_mode_change_nothing(runner):
-    assert runner._lifted(ctx(coordinator=False), "send_email") is True
-    assert runner._lifted(ctx(), "send_email") is False
+def test_a_goals_grants_lift_the_two_sends_for_it_and_its_any_command_mode_changes_nothing(runner):
+    assert {name for name in REGISTERED if runner._lifted(ctx(), name)} == SENDS
+    assert {name for name in REGISTERED if runner._lifted(ctx(coordinator=False), name)} == set(REGISTERED)
+    assert offered(runner, ctx()) == COORDINATOR_TOOLS | SENDS
     assert runner._commands_lift(ctx(), "bash") is False
-    lapsed = runner._lift_at_dispatch(ctx(), "send_email", {"to": "a@example.com"}, lifted=True, commands=True)
-    assert lapsed[0] is not None and lapsed[1:] == (False, False)
 
 
-def test_a_send_goes_to_the_owner_only(runner):
+def test_an_allowed_send_is_held_to_the_rules_of_any_goals_and_asked_again_before_it_goes(runner, tmp_path):
+    names = frozenset(offered(runner, ctx()))
+    mail = {"to": "friend@example.com", "subject": "s", "body": "b"}
+    own = tmp_path / "intentions" / str(ROOT) / "a.md"
+    other = tmp_path / "b.md"
+    for path in (own, other):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("text")
+
+    def refusal(tool, arguments):
+        mine, _ended, _c = runner._authorize_lifted(ctx(), tool, names, None, arguments)
+        plain, _ended, _c = runner._authorize_lifted(ctx(coordinator=False), tool, names, None, arguments)
+        assert (mine and mine.code) == (plain and plain.code)  # exactly as a turn of a goal without a team
+        return mine
+
+    assert refusal("send_email", mail) is None
+    assert refusal("send_email", {**mail, "attachments": [str(own)]}) is None
+    assert refusal("send_email", {**mail, "attachments": [str(other)]}) is not None
+    assert refusal("send_file", {"file_path": str(own)}) is None
+    assert refusal("send_file", {"file_path": str(own), "cleanup": True}) is not None
+    assert runner._lift_at_dispatch(ctx(), "send_email", mail, lifted=True, commands=False)[0] is None
+    runner.set_goal_lift(lambda _ctx, _name: False, lambda _ctx, _name: None)
+    ended = runner._lift_at_dispatch(ctx(), "send_email", mail, lifted=True, commands=False)
+    assert "no longer allowed" in ended[0] and ended[1:] == (False, False)
+    assert refusal("send_email", mail) is not None
+
+
+def test_a_send_goes_to_the_owner_only_without_an_allowance_of_the_goal(runner):
+    runner.set_goal_lift(lambda _ctx, _name: False, lambda _ctx, _name: None)
     runner._settings._owner_sends_mode = "on"
     runner._settings._owner_addresses = ("me@example.com",)
     names = frozenset(offered(runner, ctx()))

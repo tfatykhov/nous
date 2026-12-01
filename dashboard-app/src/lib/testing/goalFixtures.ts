@@ -274,6 +274,7 @@ export function toolWords(tool: string, ref = 'G-0001'): GoalToolWords {
     server_host: mcp ? 'notes.example.com' : null,
     server_id: mcp ? NOTES_SERVER_ID : null,
     identity: mcp ? NOTES_IDENTITY : null,
+    team_use: mcp || tool === 'browser_task' ? 'a member' : 'the coordinator',
     tool,
   };
 }

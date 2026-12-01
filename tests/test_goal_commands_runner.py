@@ -915,6 +915,9 @@ class _Continuation:
     def set_goal_turns(self, turns) -> None:
         self.turns = turns
 
+    def set_team_start(self, start) -> None:
+        self.start = start
+
     def set_goals(self, goals) -> None:
         self.goals = goals
 

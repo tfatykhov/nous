@@ -3,12 +3,13 @@
   import { Button } from '../../lib/ui/button';
   import { fmtUtc } from '../../lib/harness';
   import GoalTools from './GoalTools.svelte';
+  import GoalSandbox from './GoalSandbox.svelte';
   import GoalActivity from './GoalActivity.svelte';
   import GoalAsks from './GoalAsks.svelte';
   import Fold from './Fold.svelte';
   import {
     FOLD_DEFAULTS, sessionsSummary,
-    ACTION_TEXT, DRIVER_OFF_TEXT, MODE_WORDS, beforeChange, changeLanded, type LostChange, HELD_TEXT, NO_CHANNEL_TEXT, PENDING_TEXT, PILL, RESUME_BLOCKED_TEXT, budgetProblem,
+    ACTION_TEXT, DRIVER_OFF_TEXT, MODE_WORDS, beforeChange, changeLanded, doneText, type LostChange, HELD_TEXT, NO_CHANNEL_TEXT, PENDING_TEXT, PILL, RESUME_BLOCKED_TEXT, budgetProblem,
     deadlineProblem, typedNumber,
     commandsMostHoursLeft, commandsProblem, commandsSentence,
     actorWord, asksFirst, confirmText, deadlineText, formatNumber, formatTokens, fromOwner, goalAction, intervalText,
@@ -19,6 +20,7 @@
     BUDGET_UNCHANGED_TEXT, SESSIONS_UNCHANGED_TEXT, STALL_HINT, zoneWords, TEAM_PILL, teamNumbers,
   } from '../../lib/goals';
   import { routeHref } from '../../lib/router';
+  import { SANDBOX_TITLE, sandboxSummary } from '../../lib/sandbox_settings';
 
   // One goal. First, what its sessions wait on the owner for (GoalAsks: approval requests and questions, answered here),
   // then its state and the owner's actions, then its charter, limits, the tools it may use without asking
@@ -28,6 +30,7 @@
   // words, Return to contained, which asks nothing first (it narrows what the goal can do), and for a contained goal
   // Allow commands, whose form takes the hours and the server's sentence typed; where the goal cannot be allowed now,
   // the server's reason.
+  // For a goal with a team, where the server has the sandbox, what it has of it follows its tools (GoalSandbox).
   // With the server's goal pacing on, Change how it works opens the goal's session settings here, as the budget form
   // does, and sends only what changed.
   // With the server's goal activity panel on (`options.activity`), what the goal is doing now comes under the header
@@ -58,6 +61,7 @@
   } = $props();
 
   let folding = $derived(options.activity === true);
+  let box = $derived(goal.sandbox && (goal.sandbox.installed || goal.sandbox.allowed) ? goal.sandbox : null);
 
   type Note = { text: string; ok: boolean; expect?: string };
   let busy = $state<Action | null>(null);
@@ -137,7 +141,7 @@
         noteResult = { text: ACTION_TEXT.note.done, ok: true };
         if (noteText === was.text) noteText = '';
       } else {
-        result = { text: ACTION_TEXT[was.action].done, ok: true, expect: state };
+        result = { text: doneText(was.action, goal), ok: true, expect: state };
       }
     });
   });
@@ -196,6 +200,7 @@
     const ref = goal.ref;
     const opener = `goal-a.${ref}.${action}`;
     const before = beforeChange(goal);
+    const done = doneText(action, goal);
     const at = Date.now();
     busy = action;
     confirming = null;
@@ -206,7 +211,7 @@
     let unanswered = false;
     try {
       const changed = await goalAction(ref, action, body);
-      outcome = { text: ACTION_TEXT[action].done, ok: true, expect: changed.state };
+      outcome = { text: done, ok: true, expect: changed.state };
     } catch (err) {
       outcome = { text: refusalText(err), ok: false };
       unanswered = answerLost(err);
@@ -649,7 +654,14 @@
       {@render limitsPart()}
     </div>
 
-    <GoalTools {goal} />
+    <GoalTools {goal} team={goal.team === true} />
+
+    {#if box}
+      <div class="card">
+        <h3>{SANDBOX_TITLE}</h3>
+        <GoalSandbox goal={{ ref: goal.ref, sandbox: box }} {onChanged} />
+      </div>
+    {/if}
 
     <div class="card">
       <h3>Spend</h3>
@@ -697,7 +709,12 @@
     </Fold>
     <Fold id="charter" refOf={goal.ref} title="Charter" defaultOpen={FOLD_DEFAULTS.charter}>{@render charterPart()}</Fold>
     <Fold id="limits" refOf={goal.ref} title="Limits" defaultOpen={FOLD_DEFAULTS.limits}>{@render limitsPart()}</Fold>
-    <GoalTools {goal} fold />
+    <GoalTools {goal} fold team={goal.team === true} />
+    {#if box}
+      <Fold id="sandbox" refOf={goal.ref} title={SANDBOX_TITLE} summary={sandboxSummary(box.allowed)} defaultOpen={FOLD_DEFAULTS.sandbox}>
+        <GoalSandbox goal={{ ref: goal.ref, sandbox: box }} {onChanged} />
+      </Fold>
+    {/if}
   {/if}
 </section>
 

@@ -2,6 +2,7 @@
   import { tick } from 'svelte';
   import { Button } from '../../lib/ui/button';
   import LimitsTab from './LimitsTab.svelte';
+  import { TEAM_TOOLS_NOTE } from '../../lib/goals';
   import { makePollStore } from '../../lib/stores/registry';
   import { usePoll } from '../../lib/poll';
   import {
@@ -11,7 +12,7 @@
     type EntryRow, type LogAnswer,
   } from '../../lib/autonomy_settings';
   import {
-    ADD_MODEL_LABEL, CHECK, CHECK_KEPT_TEXT, CHECK_MODEL, CHECK_TRY_TEXT, CHECK_WORDS, COORDINATOR, COORDINATOR_TITLE, ROLES_NEEDED_TEXT,
+    ADD_MODEL_LABEL, CHECK, CHECK_KEPT_TEXT, CHECK_MODEL, CHECK_TRY_TEXT, CHECK_WORDS, COORDINATOR, COORDINATOR_TITLE, ROLES_NEEDED_TEXT, TOOL_USE_TITLE,
     checksText, coordinatorText, DEFAULT_MODELS_LABEL, DEFAULT_MODELS_TEXT, DEFAULT_SETS_LABEL, HARDENING_OFF_TEXT, KEEP_LABEL, MODE, MODELS,
     MODELS_TITLE, NEW_SET_LABEL, NO_ROLES_TEXT, NO_TEXT, PICK_TEXT, READ_AGAIN_LABEL, ROLES, ROLES_MOVED_TEXT, ROLES_TITLE, SAVED_TEXT, SEARCH_AT,
     SERVER_MODEL_TEXT, SETS, SETS_TITLE, SET_NAME_HINT, SET_NAME_LABEL, TEAM_SUBTITLE, TEAM_TITLE, TOOL_SIDES,
@@ -363,6 +364,15 @@
       <p class="line">{coordinator.applies}</p>
       {#if coordinator.value === 'on' && mode?.value !== 'on'}<p class="warn">{ROLES_NEEDED_TEXT}</p>{/if}
       {@render changed(coordinator)}
+      {#if answer?.tool_use?.length}
+        <div class="part">
+          <h3 class="label">{TOOL_USE_TITLE}</h3>
+          <dl class="uses">
+            {#each answer.tool_use as row, i (i)}<div><dt>{row.label}</dt><dd>{row.use}</dd></div>{/each}
+          </dl>
+          <p class="line">{TEAM_TOOLS_NOTE}</p>
+        </div>
+      {/if}
       {#if check}
         <div class="part">
           <fieldset class="stack" disabled={busy !== null} aria-describedby="team-check-d">
@@ -640,6 +650,12 @@
   .stack legend { padding: 0; margin-bottom: 0.25rem; }
   .stack:disabled .pick { cursor: default; }
   .part .add { margin: 0 0 0.25rem; }
+  .part h3 { margin: 0; }
+  .uses { margin: 0.375rem 0 0; font-size: 0.8125rem; max-width: 36rem; }
+  .uses div { display: flex; justify-content: space-between; gap: 0.25rem 1rem; padding: 0.25rem 0; border-top: 1px solid var(--border); }
+  .uses div:first-child { border-top: 0; }
+  .uses dt { min-width: 0; overflow-wrap: anywhere; }
+  .uses dd { margin: 0; color: var(--muted); white-space: nowrap; }
   .rows { list-style: none; margin: 0.5rem 0 0; padding: 0; }
   /* A model, a set or a skill: what it is at the left, what can be done at the right, what is open under both. */
   .row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 0.25rem 1rem; padding: 0.625rem 0;

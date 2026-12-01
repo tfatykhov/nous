@@ -5,44 +5,39 @@
   import { usePoll } from '../../lib/poll';
   import { routeHref } from '../../lib/router';
   import {
-    ADD_LABEL, ALREADY_SETTING_TEXT, CANCEL_LABEL, FORBIDDEN_TEXT, OFF_TEXT, OFF_TITLE, READING_TEXT,
-    REFRESH_LABEL, REMOVE_LABEL, RETRY_LABEL, SWITCH_WORDS, UNSUPPORTED_TEXT,
+    ALREADY_SETTING_TEXT, CANCEL_LABEL, FORBIDDEN_TEXT, OFF_TEXT, OFF_TITLE, READING_TEXT,
+    REFRESH_LABEL, RETRY_LABEL, SWITCH_WORDS, UNSUPPORTED_TEXT,
     changedText, confirmSentence, problemText, readGate, readStateText,
     type EntryRow,
   } from '../../lib/autonomy_settings';
   import { saveTeam } from '../../lib/team_settings';
   import {
-    ADD_REPOSITORY_LABEL, CONFIRM_LABELS, GOAL, GOALS_LINK, HOME, HOME_WORDS, MODE, NO_GOALS_TEXT, NO_REPOSITORY_TEXT,
-    READ_EVERY_MS, REPOSITORIES, REPOSITORY_HINT, SANDBOX_SUBTITLE, SANDBOX_TITLE, SNAPSHOTS_TEXT, STATE_PILLS, STATE_WORDS,
-    goalChoices, goalText, homeText, modeText, readSandbox, sinceText, typedRepository,
+    CONFIRM_LABELS, GOALS_LINK, GOALS_TITLE, HOME, HOME_WORDS, MODE, NO_GOALS_TEXT,
+    READ_EVERY_MS, SANDBOX_SUBTITLE, SANDBOX_TITLE, SNAPSHOTS_TEXT, STATE_PILLS, STATE_WORDS,
+    goalStateText, homeText, modeText, noSnapshotText, readSandbox, sandboxGoalText, sinceText,
   } from '../../lib/sandbox_settings';
 
-  // F125: the sandbox (GET /autonomy/sandbox): one sentence about it now, the switch, the goal, the home network and the
-  // repositories, each with who set it last. Turning it on and adding a repository are refused with a sentence, which
-  // stands under its row with the button that confirms it. Every label, sentence, title and name the server sends is a
-  // text node.
+  // F125: the sandbox (GET /autonomy/sandbox): one sentence about it now, the switch, the home network (each with who set
+  // it last) and the goals that may use it, with what its programs say of each; a goal's own part is on its page. Turning
+  // it on is refused with a sentence, which stands under its row with the button that confirms it. Every label, sentence,
+  // title and name the server sends is a text node.
 
   const store = usePoll(makePollStore(readSandbox, READ_EVERY_MS));
 
   type Note = { text: string; ok: boolean };
-  type Value = string | string[];
   /** A change the server asked to confirm. `at`: the newest change of the setting when this one was begun (null: none). */
-  type Asked = { key: string; value: Value; sentence: string; done: string; at: number | null };
+  type Asked = { key: string; value: string; sentence: string; done: string; at: number | null };
 
   let busy = $state<string | null>(null);
   let asked = $state<Asked | null>(null);
   let notes = $state<Record<string, Note>>({});
-  let draft = $state('');
 
   let gate = $derived(readGate($store.error));
   let answer = $derived($store.data ?? null);
   let entries = $derived(answer?.entries ?? []);
   let mode = $derived(entries.find((row) => row.key === MODE));
-  let goal = $derived(entries.find((row) => row.key === GOAL));
   let home = $derived(entries.find((row) => row.key === HOME));
-  let repositories = $derived(entries.find((row) => row.key === REPOSITORIES));
   let goals = $derived(answer?.goals ?? []);
-  let list = $derived(Array.isArray(repositories?.value) ? repositories.value : []);
   let readLine = $derived(readStateText($store, 'settings'));
 
   function note(key: string, value: Note | null) {
@@ -63,11 +58,9 @@
       const radio = document.getElementById(`box-${row?.key}-${row?.value}`) as HTMLInputElement | null;
       if (radio) radio.checked = true;
     }
-    const select = document.getElementById('box-goal') as HTMLSelectElement | null;
-    if (select) select.value = String(goal?.value ?? '');
   }
 
-  async function send(row: EntryRow, value: Value, done: string, confirm = false, at: number | null = row.last_change?.id ?? null) {
+  async function send(row: EntryRow, value: string, done: string, confirm = false, at: number | null = row.last_change?.id ?? null) {
     if (busy) return;
     const key = row.key;
     busy = key;
@@ -77,7 +70,6 @@
       const saved = await saveTeam(key, value, confirm, at);
       outcome = { text: saved.changed ? done : ALREADY_SETTING_TEXT, ok: true };
       asked = null;
-      if (key === REPOSITORIES) draft = '';
     } catch (err) {
       const sentence = confirmSentence(err);
       if (sentence !== null) asked = { key, value, sentence, done, at };
@@ -101,16 +93,10 @@
   }
 
   async function cancel() {
-    const key = asked?.key;
     asked = null;
     await tick();
     recheck();
-    await focus(key === REPOSITORIES ? 'box-add' : `box-${MODE}-${mode?.value}`);
-  }
-
-  function add(row: EntryRow) {
-    const name = typedRepository(draft);
-    if (name) void send(row, [...list, name], `${name} added.`);
+    await focus(`box-${MODE}-${mode?.value}`);
   }
 </script>
 
@@ -184,20 +170,6 @@
           </div>
         </li>
       {/if}
-      {#if goal}
-        <li class="row row-goal">
-          <label class="label" for="box-goal">{goal.label}</label>
-          <select id="box-goal" value={String(goal.value)} disabled={busy !== null} aria-describedby="box-d.{goal.key}"
-            onchange={(e) => void send(goal, e.currentTarget.value, goalText(e.currentTarget.value))}>
-            {#each goalChoices(String(goal.value), goals) as item (item.ref)}<option value={item.ref}>{item.label}</option>{/each}
-          </select>
-          <div class="more">
-            <p class="description" id="box-d.{goal.key}">{goal.description}</p>
-            {#if goals.length === 0 && !goal.value}<p class="line">{NO_GOALS_TEXT} <a href={routeHref('goals')}>{GOALS_LINK}</a></p>{/if}
-            {@render after(goal)}
-          </div>
-        </li>
-      {/if}
       {#if home}
         <li class="row">
           {@render choice(home, HOME_WORDS, homeText)}
@@ -207,37 +179,25 @@
           </div>
         </li>
       {/if}
-      {#if repositories}
-        <li class="row">
-          <span class="label" id="box-l.{repositories.key}">{repositories.label}</span>
-          <div class="more">
-            <p class="description" id="box-d.{repositories.key}">{repositories.description}</p>
-            {#if list.length === 0}
-              <p class="line">{NO_REPOSITORY_TEXT}</p>
-            {:else}
-              <ul class="names" aria-labelledby="box-l.{repositories.key}">
-                {#each list as name (name)}
-                  <li class="name">
-                    <span class="value">{name}</span>
-                    <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null} aria-label="{REMOVE_LABEL} {name}"
-                      onclick={() => void send(repositories, list.filter((item) => item !== name), `${name} removed.`)}>{REMOVE_LABEL}</Button>
-                  </li>
-                {/each}
-              </ul>
-            {/if}
-            <form class="add" onsubmit={(e) => { e.preventDefault(); add(repositories); }}>
-              <label class="field-label" for="box-add">{ADD_REPOSITORY_LABEL}</label>
-              <div class="add-line">
-                <input id="box-add" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" bind:value={draft} disabled={busy !== null}
-                  aria-describedby="box-add-hint" />
-                <Button type="submit" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null || !draft.trim()}>{ADD_LABEL}</Button>
-              </div>
-              <p class="line" id="box-add-hint">{REPOSITORY_HINT}</p>
-            </form>
-            {@render after(repositories)}
-          </div>
-        </li>
-      {/if}
+      <li class="row">
+        <span class="label" id="box-goals">{GOALS_TITLE}</span>
+        <div class="more">
+          {#if goals.length === 0}
+            <p class="description">{NO_GOALS_TEXT} <a href={routeHref('goals')}>{GOALS_LINK}</a></p>
+          {:else}
+            <ul class="goals" aria-labelledby="box-goals">
+              {#each goals as goal (goal.ref)}
+                <li class="goal">
+                  <p class="goal-name"><a href={routeHref('goals', ['g', goal.ref])}>{goal.ref}</a> <span>{goal.title}</span></p>
+                  <span class="goal-state">{goalStateText(goal.state)}</span>
+                  <p class="line">{sandboxGoalText(goal)}</p>
+                  {#if goal.no_snapshot}<p class="line warn">{noSnapshotText(goal.no_snapshot)}</p>{/if}
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        </div>
+      </li>
     </ul>
     <p class="line foot">{SNAPSHOTS_TEXT}</p>
   </section>
@@ -269,12 +229,10 @@
   /* A setting: its words at the left, its control at the right, everything else under both. */
   .row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0.25rem 1rem; padding: 0.875rem 0;
     border-top: 1px solid var(--border); min-width: 0; }
-  .row-goal { grid-template-columns: minmax(4rem, 1fr) minmax(0, 28rem); }
   .label { font-size: 0.875rem; font-weight: 600; overflow-wrap: anywhere; }
   .more { grid-column: 1 / -1; min-width: 0; }
   .description { font-size: 0.8125rem; margin: 0; max-width: 72ch; }
   .line { font-size: 0.75rem; color: var(--muted); margin: 0.25rem 0 0; max-width: 72ch; overflow-wrap: anywhere; }
-  .line a { color: var(--accent-text); }
   .foot { padding-top: 0.75rem; border-top: 1px solid var(--border); margin: 0; max-width: none; }
   .choice { display: inline-flex; border: 0; margin: 0; padding: 2px; border-radius: var(--ctl-radius); background: var(--wash); min-width: 0; }
   .choice:disabled { opacity: 0.7; }
@@ -286,19 +244,16 @@
   .opt:has(input:focus-visible) { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
   .opt-on.on, .opt-open.on { background: var(--ok-bg); color: var(--ok-text); font-weight: 600; }
   .opt-off.on, .opt-closed.on { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: var(--card-shadow); }
-  select, .add input { height: 2rem; padding: 0 0.625rem; background: var(--surface); border: 1px solid var(--field-border);
-    border-radius: var(--radius-sm); color: var(--text); font: inherit; font-size: 0.875rem; min-width: 0; max-width: 100%; }
-  select { width: 100%; }
-  select:focus-visible, .add input:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
-  select:disabled, .add input:disabled { opacity: 0.6; }
-  .names { list-style: none; margin: 0.375rem 0 0; padding: 0; max-width: 28rem; }
-  .name { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding: 0.25rem 0; min-width: 0; }
-  .value { font-size: 0.875rem; min-width: 0; overflow-wrap: anywhere; }
-  .add { display: flex; flex-direction: column; gap: 0.25rem; margin: 0.5rem 0 0; max-width: 28rem; }
-  .add .line { margin: 0; }
-  .field-label { font-size: 0.75rem; font-weight: 600; color: var(--muted); }
-  .add-line { display: flex; align-items: center; gap: 0.5rem; }
-  .add input { flex: 1 1 auto; }
+  .description a, .goal a { color: var(--accent-text); }
+  .goals { list-style: none; margin: 0.25rem 0 0; padding: 0; }
+  .goal { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 0 1rem; padding: 0.5rem 0;
+    border-top: 1px solid var(--border); min-width: 0; }
+  .goal:first-child { border-top: 0; }
+  .goal-name { margin: 0; font-size: 0.875rem; min-width: 0; overflow-wrap: anywhere; }
+  .goal-name a { font-weight: 600; }
+  .goal-state { font-size: 0.8125rem; color: var(--muted); }
+  .goal .line { grid-column: 1 / -1; margin: 0.125rem 0 0; }
+  .goal .warn { color: var(--warn-text); }
   .ask { margin: 0.5rem 0; padding: 0.75rem 0.875rem; border-radius: var(--card-radius-sm); background: var(--warn-bg);
     border: 1px solid var(--warn-border); max-width: 72ch; }
   .sentence { margin: 0; font-size: 0.8125rem; overflow-wrap: anywhere; }
@@ -309,9 +264,7 @@
   .note:focus { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-radius: var(--radius-sm); }
   @media (max-width: 768px) {
     .opt { min-height: 2.75rem; padding: 0 1rem; }
-    select, .add input { height: 2.75rem; }
-    .row-goal { grid-template-columns: minmax(0, 1fr); }
     .now { flex-direction: column; gap: 0.375rem; }
-    .names, .add { max-width: none; }
+    .goal-name a { display: flex; align-items: center; width: fit-content; min-height: 2.75rem; }
   }
 </style>
