@@ -8,7 +8,8 @@ FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0
 RUN seq 1 9999 | awk '{u=20000+$1; print "g"$1":x:"u":"u"::/work/g"$1"/files/.home:/bin/bash"}' >> /etc/passwd \
     && seq 1 9999 | awk '{print "g"$1":x:"20000+$1":"}' >> /etc/group \
     && install -d -o 65534 -g 65534 /status-gate /status-relay \
-    && install -d /work /store /status /status-keeper /keeper /boxes /run/nous-box
+    && install -d -m 0700 /status-keeper \
+    && install -d /work /store /status /keeper /boxes /run/nous-box
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /srv
 

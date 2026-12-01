@@ -120,6 +120,24 @@ def test_a_command_cannot_write_what_the_gate_reads(pair):
     assert pair[1].place()["goal"] == OTHER
 
 
+def test_a_command_reads_nothing_below_the_keepers_folder(pair):
+    for box, goal in zip(pair, (GOAL, OTHER), strict=True):
+        folder = box.root / "keeper"
+        (folder / "snapshots-g12.json").write_text("{}")
+        for command in (f"ls {folder}", f"cat {folder}/status.json", f"cat {folder}/snapshots-g12.json"):
+            r = box.run(command, goal=goal)
+            assert r["exit"] != 0 and "Permission denied" in r["err"]["head"] and not r["out"]["head"], r
+
+
+def test_no_command_while_the_keepers_folder_is_not_roots(pair):
+    folder = pair[1].root / "keeper"
+    for user, group in ((2000, 2000), (20013, 20013), (0, 2000)):
+        os.chown(folder, user, group)
+        assert pair[1].run("true", goal=OTHER)["why"] == ["keeper"]
+        os.chown(folder, 0, 0)
+    assert pair[1].run("true", goal=OTHER)["exit"] == 0
+
+
 def test_a_goal_can_shut_itself_out_and_comes_back(pair):
     assert pair[1].run("chmod 000 .", goal=OTHER)["exit"] == 0
     assert pair[1].run("pwd", goal=OTHER)["exit"] == 0

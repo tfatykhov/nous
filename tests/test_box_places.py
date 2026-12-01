@@ -151,6 +151,49 @@ async def test_a_box_whose_first_checks_run_is_busy_until_its_time_is_over(monke
     assert await code(run(p)) == "closed"  # it was asked for again and again: the window does not move
 
 
+async def test_a_box_that_ended_by_itself_is_waited_for_as_one_that_starts(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(places.time, "monotonic", lambda: now[0])
+    p = of(client := Client())
+    assert await run(p) == RAN
+    now[0] += 3600
+    assert await run(p) == RAN
+    client.answers["health"], client.goal = BoxDown("x"), ""  # it ended, for want of memory
+    for _ in range(2):
+        assert await code(run(p)) == "busy"
+        now[0] += 1
+    client.answers.update(health=None, run=BoxRefused("closed", ("not_checked",)))
+    assert await code(run(p)) == "busy"
+    client.answers["run"] = None
+    assert await run(p) == RAN
+    now[0] += 3600
+    assert await run(p) == RAN
+    client.answers["health"] = BoxDown("x")  # and once more, this time for good
+    assert await code(run(p)) == "busy"
+    now[0] += places.STARTING_SECONDS - 1
+    assert await code(run(p)) == "busy"
+    now[0] += 2  # it was asked again and again: the window does not move
+    with pytest.raises(BoxDown):
+        await run(p)
+
+
+async def test_a_box_that_came_back_before_anybody_asked_is_waited_for(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(places.time, "monotonic", lambda: now[0])
+    p = of(client := Client())
+    assert await run(p) == RAN
+    now[0] += 3600
+    client.goal, client.answers["run"] = "", BoxRefused("closed", ("not_checked",))
+    assert await code(run(p)) == "busy"
+    now[0] += places.STARTING_SECONDS + 1
+    assert await code(run(p)) == "closed"
+
+
+async def test_a_box_that_never_answered_is_not_waited_for():
+    with pytest.raises(BoxDown):
+        await run(of(Client("g12", health=BoxDown("x"))))
+
+
 @pytest.mark.parametrize("word", ["wrong_goal", "switching"])
 async def test_a_box_that_was_given_up_after_the_hold_is_busy(word):
     assert await code(run(of(Client(run=BoxRefused(word))))) == "busy"

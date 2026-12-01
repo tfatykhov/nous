@@ -839,9 +839,14 @@ def _is_whole(value: object) -> bool:
 
 
 def keeper_ready(cfg: Config) -> bool:
-    """Whether a keeper stands by: it reports, and says that it is ready. Nothing here can write its folder."""
+    """Whether a keeper stands by: it reports, and says that it is ready. Nothing here can write its folder, and only
+    root reads it."""
     if not read_only(cfg.keeper):
         return False
+    with opened(cfg.keeper) as folder:
+        st = os.fstat(folder)
+        if not owned(st, ROOT, ROOT) or stat.S_IMODE(st.st_mode) != 0o700:
+            return False
     told = read_object(f"{cfg.keeper}/status.json", KEEPER_BYTES)
     if told is None or type(told.get("v")) is not int or told["v"] != 2 or not _is_whole(told.get("time")):
         return False

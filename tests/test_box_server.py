@@ -45,6 +45,7 @@ class Box:
         self.work = self.base / GOAL / "files"  # the goal's
         for name in ("sock", "status", "keeper"):
             (self.root / name).mkdir()
+        (self.root / "keeper").chmod(0o700)
         self.keeper(keeper_says())
         (self.root / "ipc").mkdir()
         for name, text in (
@@ -898,6 +899,19 @@ def test_no_command_without_a_keeper_that_is_ready(make, what):
     assert box.run("true") == {"v": 2, "refused": "closed", "why": ["keeper"]}
     box.keeper(keeper_says(time=int(time.time()) - 500))
     assert box.run("true")["exit"] == 0
+
+
+@pytest.mark.parametrize("mode", [0o755, 0o750, 0o701, 0o710, 0o704])
+def test_no_command_while_another_user_could_read_the_keepers_folder(make, mode):
+    box = make().start()
+    folder = box.root / "keeper"
+    folder.chmod(mode)
+    assert box.run("true")["why"] == ["keeper"]
+    folder.chmod(0o700)
+    assert box.run("true")["exit"] == 0
+    folder.rename(box.root / "moved")
+    folder.symlink_to(box.root / "moved")
+    assert box.run("true")["why"] == ["keeper"]
 
 
 def test_the_keepers_word_is_not_taken_through_a_link(box):

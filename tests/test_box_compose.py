@@ -263,6 +263,10 @@ def test_the_application_gains_eight_mounts_and_nothing_else_of_the_boxes():
     assert list(SERVICES["nous"]["depends_on"]) == ["postgres"]
 
 
+def test_the_keepers_folder_is_roots_alone_in_the_image():
+    assert "install -d -m 0700 /status-keeper" in (ROOT / "box" / "Dockerfile").read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize("name", SERVICES)
 def test_no_service_has_the_docker_socket_and_only_the_boxes_and_the_keeper_have_the_work_folder(name):
     if "volumes" not in SERVICES[name]:

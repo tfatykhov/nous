@@ -63,7 +63,7 @@ The formats are in the first lines of each program.
 | `/conf/keeper/<id>.json` | application | one request each: take a snapshot, restore |
 | `box.json`, `place.json` | box | open and why not, the goal, commands; for gate, relay and keeper: the box's address, the goal it holds, commands |
 | `gate.json`, `gate.log` | gate | the last round of checks, `home` (`open`, `closed_by_owner`, `closed_by_check`, `closed_by_settings`, `closed_by_host`, `closed`) and since when; one line per connection, with its box and goal |
-| `status.json`, `snapshots-g12.json` | keeper | whether it is ready, a row for each goal, answers, problem; the snapshots of a goal. Without a keeper that is ready no command runs |
+| `status.json`, `snapshots-g12.json` | keeper | whether it is ready, a row for each goal, answers, problem; the snapshots of a goal. Root's alone: the folder is 0700, its files 0600, read by the boxes' servers and the application. Without a keeper that is ready, and while its folder has another owner or mode, no command runs |
 | `relay.json`, `relay.log` | relay | the last round of checks, the state of the list; one line per request, with its box and goal |
 
 A status file stays after its container was stopped: a reader looks at its time first. The words for the settings and the list can be a minute old. The box's answer to `health` is the state of the box's checks; a command may still be refused.
@@ -128,12 +128,14 @@ then `sudo systemctl daemon-reload && sudo systemctl enable --now srv-nousbox-wo
 - `fstrim -a`, run by hand, goes by what is mounted and gives the blocks back: `sudo fallocate -l 20G /srv/nousbox/work.img` takes them again, also while it is mounted.
 - A folder that is not mounted keeps the boxes closed (`work`) and the keeper from starting. After mounting it: `docker restart nous-keeper nous-box1 nous-box2`.
 - A work file system that was exchanged on purpose: the keeper says `work_replaced`, the boxes are closed (`keeper`). Stop the keeper, set `disk` to `null` in `/srv/nousbox/store/state.json`, start it: it remembers the new one.
+- A keeper that says `state_damaged` with an empty store, while `/work` has goals' folders: put back the store, or remove the goals' folders from the work file system.
 - Undo: stop boxes and keeper, `sudo systemctl disable --now` both units, delete them and the two image files, `sudo systemctl daemon-reload`.
 
 **2. Compose and `.env`** (a backup of both first), with the next deploy of the application or at a quiet time: the application's container is made again, once, for the mounts, and that ends every run, coding job and task in it. Add the blocks of `docker-compose.yml`: `x-box-logging`, `x-box-small`, `x-box`, the eight mounts of `nous`, the five services, `networks`, `volumes`; and the values above, but for the relay's. `NOUS_BUILD_COMMIT` becomes a line of `.env` and is set nowhere else: build and start then use one commit.
 
-- Check: `docker compose config --services` lists what it listed before, `docker compose --profile box config --services` the five names more, and `docker compose --profile box config nous-box1 nous-box2 | grep -E 'mem(swap)?_limit'` says the same number four times. `docker network ls | wc -l`: two internal networks and two others are made; `docker network create` fails when no address range is free. `docker compose up -d nous`: the application starts as before, with empty folders under `/run/nous-boxes*`.
+- Check: `docker compose config --services` lists what it listed before, `docker compose --profile box config --services` the five names more, and `docker compose --profile box config nous-box1 nous-box2 | grep -E 'mem(swap)?_limit'` says one number in every line. `docker network ls | wc -l`: two internal networks and two others are made; `docker network create` fails when no address range is free. `docker compose up -d nous`: the application starts as before, with empty folders under `/run/nous-boxes*`.
 - Undo: the boxes off first (step 4), `docker compose --profile box rm -f nous-box1 nous-box2 nous-gate nous-keeper nous-relay`, then restore the two backups and `docker compose up -d nous`. With the old file in place the five would be orphans, which `up --remove-orphans` removes. What stays, to be removed by name, each with the project's name in front: the volumes `nous-box1-sock`, `nous-box1-status`, `nous-box2-sock`, `nous-box2-status`, `nous-box-conf`, `nous-gate-status`, `nous-keeper-status`, `nous-relay-status` and the networks `box1-in`, `box2-in`, `box-out`, `relay-out`.
+- A server that ran the profile of v1.5.0: before step 4, `docker rm -f nous-box` and remove its volumes `nous-box-sock` and `nous-box-status` by name. The volume `nous-keeper-status` stays: the keeper makes it root's, 0700, when it starts, and until then the boxes are closed (`keeper`).
 - Container and bridge names are the server's: a second checkout on it cannot use the profile.
 
 **3. Build.** A build without the profile does not build the boxes' images: name the profile.
@@ -149,7 +151,7 @@ docker compose --profile box build nous-box1 nous-box2 nous-gate nous-keeper nou
 
 **4. Start.** `docker compose --profile box up -d --no-build nous-box1 nous-box2 nous-gate nous-keeper` (with `--no-build` a missing image is an error, not a second build)
 
-- Check: `docker inspect -f '{{.Config.Image}} {{.HostConfig.Memory}}' nous-box1 nous-box2 nous-gate nous-keeper` names the commit of step 3 and the limits. The keeper's `status.json` says `"ready": true`. Both `box.json` say `"open": false`, the gate's `"ok": false`: the guard is not there yet. `docker inspect -f '{{.RestartCount}}'` stays 0.
+- Check: `docker inspect -f '{{.Config.Image}} {{.HostConfig.Memory}}' nous-box1 nous-box2 nous-gate nous-keeper` names the commit of step 3 and the limits. The keeper's `status.json` says `"ready": true`, and `docker exec nous-keeper ls -ldn /status-keeper` shows `drwx------` and owner 0. Both `box.json` say `"open": false`, the gate's `"ok": false`: the guard is not there yet. `docker inspect -f '{{.RestartCount}}'` stays 0.
 - Undo, the boxes off: `docker compose --profile box stop nous-box1 nous-box2 nous-gate nous-keeper nous-relay`. Without the profile, `stop`, `up` and `down` leave running containers of the boxes alone, also `up` and `down` with `--remove-orphans`.
 
 **5. The first half of the on-off check, before the guard is ever started.** What the guard has to stop must be open now; a row that is closed already proves nothing later.
@@ -187,11 +189,11 @@ sudo systemctl enable --now nous-sbx-guard.service nous-sbx-guard-check.timer
 - After a change of the file: `sudo systemctl start nous-sbx-guard-check.service`; a file that is refused is said in its journal.
 - Undo: `sudo systemctl disable --now nous-sbx-guard-check.timer nous-sbx-guard.service`, then `sudo nous-sbx-guard stop` (stopping the unit removes no rule), delete the five files (`/etc/nous-sbx-guard.conf` too), `daemon-reload`.
 
-**7. The second half.** The commands of step 5 again: every row that was open says `timeout`, the private stand-in too; the home device and the public site are open. Within a minute `gate.json` says `"ok": true` with a check `timeout` for the outward gateway, each inner gateway and each address. Until the owner turns the sandbox on, `gate.json` says `"why": "off"` and both `box.json` `"open": false` with `"why": ["gate"]` and nothing else, and that is the state to expect. After that the boxes open by themselves, with or without a goal.
+**7. The second half.** The commands of step 5 again: every row that was open says `timeout`, the private stand-in too; the home device and the public site are open. Within a minute `gate.json` says `"ok": true` with a check `timeout` for the outward gateway, each inner gateway and each address. Until the owner turns the sandbox on, `gate.json` says `"why": "off"` (`"settings"` before the application has written its settings, within a minute of the step 4) and both `box.json` `"open": false` with `"why": ["gate"]` and nothing else, and that is the state to expect. After that the boxes open by themselves, with or without a goal.
 
 - Closed for another reason: `why` in `box.json` is `work`, `shm`, `keeper`, `canary`, `public`, `name` or `place`. A box that restarts again and again cannot write its `place.json`.
 
-**8. Once on this server's kernel**, from the application's container, with two goal numbers that no goal has. It takes about twelve minutes: a goal keeps its box for two.
+**8. Once on this server's kernel**, from the application's container, with two goal numbers that no goal has. It takes about twelve minutes: a goal keeps its box for two. It needs an application that writes the settings of the boxes, with the sandbox turned on (Sandbox tab) and no goal allowed to use it; within a minute both `box.json` say `"open": true`.
 
 ```bash
 docker exec -i nous-agent python - <<'E'
@@ -254,7 +256,7 @@ E
 done; done
 ```
 
-- Undo: `docker restart nous-box1`, then `sudo rm -rf /srv/nousbox/work/g9998 /srv/nousbox/work/g9999` and, with the keeper stopped, their folders under `/srv/nousbox/store/goals`.
+- Undo: turn the sandbox off, `docker restart nous-box1`, then `sudo rm -rf /srv/nousbox/work/g9998 /srv/nousbox/work/g9999` and, with the keeper stopped, their folders under `/srv/nousbox/store/goals`.
 
 **9. The relay**, when wanted, the guard first: `BRIDGES=nous-rel0` in its file, `sudo systemctl start nous-sbx-guard-check.service`, and `nous-sbx-guard status` shows three jumps. Then `BOX_RELAY_HOST` and `BOX_RELAY_KEY` in `.env`, the key typed by the owner or as a reference (see Host values). Then `docker compose --profile box up -d --no-build nous-relay nous-box1 nous-box2`: the boxes are made again, since their git asks the relay for everything at that host from then on. A read of a repository that is not listed is sent back to the host and goes through the gate. While the relay does not run, git of the boxes reaches that host not at all. LFS, and addresses with more than two parts, are answered `not_git`.
 
@@ -270,14 +272,14 @@ docker compose up -d && docker compose --profile box up -d --no-build nous-box1 
 
 Once the relay is on, its name is in the last line too. Without the second half of each line the boxes keep the images they have. A new image of a box ends the commands that run in it.
 
-**A finished goal's files stay.** To remove them by hand: its box must not hold it (`place.json`), the keeper is stopped, then `sudo rm -rf /srv/nousbox/work/g12` and, for its snapshots too, `/srv/nousbox/store/goals/g12`; start the keeper again. With only `/work/g12` removed the snapshots stay, and another goal with that number is then refused (`other_goal`).
+**A finished goal's files stay.** To remove them by hand: its box must not hold it (`place.json`), the keeper is stopped, then `sudo rm -rf /srv/nousbox/work/g12` and, for its snapshots too, `/srv/nousbox/store/goals/g12`; start the keeper again. Both folders, or neither. With only `/work/g12` removed the snapshots stay, and the box has no id left to refuse by: another goal with that number runs its commands, while the keeper refuses it (`other_goal`), so it has no snapshots and no restore.
 
 ## After a restart
 
 | What | What happens |
 |---|---|
 | The application's container is made again | A running command is ended; the boxes stay open |
-| A box ends or is killed | Every command in it is ended, the caller is told that the outcome is not known; open again when the checks have passed, and it holds no goal until one is asked for |
+| A box ends or is killed | Every command in it is ended, the caller is told that the outcome is not known; open again when the checks have passed, and it holds no goal until one is asked for. A call of the goal it held waits, as for a box that starts |
 | A box takes another goal | It ends by itself when the first one has not been in use for two minutes, and opens again in some 6 to 15 seconds; the caller waits |
 | `nous-gate` | No network until its checks have passed; commands go on |
 | `nous-keeper` | No snapshots and no answers meanwhile; commands go on for ten minutes, then the boxes are closed (`keeper`) until it reports again |

@@ -3,7 +3,8 @@
 A box holds one goal at a time (``box/server.py``). ``Places.held`` finds the one that holds the goal, or has one take
 it: an empty one first, else the one that was idle longest, which gives up what it held and starts again. Until that is
 done the caller is told ``busy``, as while all places are taken, and asks again: in each of these cases nothing was
-started. A box that does not come back, or whose checks do not pass, is said as that after ``STARTING_SECONDS``.
+started. The same goes for a box that ended by itself, for the goal it held. A box that does not come back, or whose
+checks do not pass, is said as that after ``STARTING_SECONDS``.
 
 What a raise means is as in ``client.py``.
 """
@@ -27,15 +28,23 @@ NOT_CHECKED = ("not_checked",)
 class _Box:
     client: BoxClient
     goal: str = ""  # the last one that was held here, or for which another was given up
-    began: float = 0.0  # when that was first so
+    began: float = 0.0  # when that was first so, or when the box was last seen to start again
+    up: bool = False  # whether it answered when it was last asked
 
     def starts(self, goal: str | None = None) -> bool:
         """Whether this box may still be starting, for ``goal`` when one is named."""
         return bool(self.goal) and goal in (None, self.goal) and time.monotonic() - self.began < STARTING_SECONDS
 
-    def note(self, goal: str) -> None:
-        if self.goal != goal:
+    def note(self, goal: str, fresh: bool = False) -> None:
+        """It is ``goal``'s. ``fresh``: it held none, so it may have started just now."""
+        if fresh or self.goal != goal:
             self.goal, self.began = goal, time.monotonic()
+
+    def seen(self, up: bool) -> None:
+        """It answered, or did not: one that no longer does may be starting again."""
+        if self.up and not up:
+            self.began = time.monotonic()
+        self.up = up
 
 
 @dataclass(frozen=True)
@@ -80,7 +89,7 @@ class Places:
     async def held(self, goal: str, goal_id: str) -> Held:
         """A box that holds ``goal``. Raises BoxError; ``busy`` when the caller may ask again."""
         async with self._lock:
-            box = await self._choose(goal)
+            box, fresh = await self._choose(goal)
             try:
                 await box.client.hold(goal, goal_id)
             except BoxRefused as exc:
@@ -93,30 +102,33 @@ class Places:
                 if box.starts(goal):
                     raise BoxRefused("busy") from exc
                 raise BoxDown("hold") from exc
-            box.note(goal)
+            box.note(goal, fresh)
             return Held(box, goal)
 
-    async def _choose(self, goal: str) -> _Box:
+    async def _choose(self, goal: str) -> tuple[_Box, bool]:
+        """The box to ask, and whether it holds no goal."""
         seen = await asyncio.gather(*(self._health(box) for box in self._boxes))
         there = [(box, health) for box, health in zip(self._boxes, seen, strict=True) if health is not None]
         for box, health in there:
             if health.goal == goal:
-                return box
+                return box, False
         if any(health is None and box.starts(goal) for box, health in zip(self._boxes, seen, strict=True)):
             raise BoxRefused("busy")  # one was given up for this goal and comes back in a moment
         if not there:
             raise BoxRefused("busy") if any(box.starts() for box in self._boxes) else BoxDown("no box")
         free = [(box, health) for box, health in there if not health.goal]
         if free:
-            return min(free, key=lambda pair: not pair[1].open)[0]
+            return min(free, key=lambda pair: not pair[1].open)[0], True
         idle = [(box, health) for box, health in there if not health.commands]
         if not idle:
             raise BoxRefused("busy")
-        return max(idle, key=lambda pair: pair[1].idle)[0]
+        return max(idle, key=lambda pair: pair[1].idle)[0], False
 
     async def _health(self, box: _Box) -> protocol.Health | None:
         try:
             async with asyncio.timeout(HEALTH_SECONDS):
-                return await box.client.health()
+                health = await box.client.health()
         except (BoxDown, BoxLost, BoxRefused, TimeoutError):
-            return None
+            health = None
+        box.seen(health is not None)
+        return health
