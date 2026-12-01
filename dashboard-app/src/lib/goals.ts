@@ -117,6 +117,8 @@ export interface GoalDetail extends GoalRow {
 
 /** An approval request a goal's session waits on you for. `tool`, `arguments` (the call, exactly as it will run) and
  * `why` are the approval message's own text; `id` is what POST /intentions/proposals/{id}/decide takes. */
+/** The words of a request that is no call of a tool: a team's task the check stopped twice. */
+export interface AskWords { lead: string; why: string; call: string; yes: string; no: string }
 export interface AwaitingProposal {
   id: string;
   short_id: string;
@@ -128,6 +130,8 @@ export interface AwaitingProposal {
   expires_at: string | null;
   /** What the server adds about what the call may do; sent only when there is something to add. */
   line?: string;
+  /** Sent only for a request that is no call of a tool. */
+  words?: AskWords;
 }
 /** A question a goal's session waits on you for; `id` is what POST /intentions/questions/{id}/answer takes. */
 export interface AwaitingQuestion {
@@ -1336,8 +1340,8 @@ export const ANSWER_LIMIT_TEXT = 'At most 8,000 characters.';
 export const ANSWER_UNREADABLE_TEXT = 'The answer could not be read as text. Remove any unusual characters and send it again.';
 export const NOT_RUNNING_TEXT = 'Nous is not running its follow-up work.';
 /** The tool by its label, "Nous asks to send mail"; one with no label (another server's) by its name. */
-export const proposalLead = (p: Pick<AwaitingProposal, 'tool' | 'label'>) =>
-  p.label === p.tool ? `Nous asks to run ${p.tool}` : `Nous asks to ${p.label.charAt(0).toLowerCase()}${p.label.slice(1)}`;
+export const proposalLead = (p: Pick<AwaitingProposal, 'tool' | 'label' | 'words'>) =>
+  p.words ? p.words.lead : p.label === p.tool ? `Nous asks to run ${p.tool}` : `Nous asks to ${p.label.charAt(0).toLowerCase()}${p.label.slice(1)}`;
 export const proposalExpiryText = (at: string) => `Expires ${fmtUtc(at)}. If you do nothing, it is rejected.`;
 export const questionExpiryText = (at: string) => `You can answer until ${fmtUtc(at)}.`;
 
@@ -1363,7 +1367,8 @@ export function waitingSentence(proposals: number, questions: number): string {
 export interface AskOutcome { text: string; ok: boolean; final: boolean; lost: boolean }
 
 /** The sentence of a decision the server made, by the proposal's state after it (the bot's words). */
-export function decisionText(state: unknown, shortId: string): string {
+export function decisionText(state: unknown, shortId: string, task = false): string {
+  if (task) return TASK_DECIDED[String(state)] ?? `Done (${shortId}).`;
   switch (state) {
     case 'executed': return `Approved and executed (${shortId}).`;
     case 'failed': return `Approved, but the call failed (${shortId}). Nothing was retried.`;
@@ -1373,6 +1378,14 @@ export function decisionText(state: unknown, shortId: string): string {
     default: return `Done (${shortId}).`;
   }
 }
+
+const TASK_DECIDED: Record<string, string> = {
+  executed: 'The task was started.',
+  failed: 'The task could not be started any more. The coordinator is told why.',
+  executing: 'The task is being started.',
+  approved: 'The task is being started.',
+  rejected: 'The task is not started.',
+};
 
 /** A press of Approve, Reject or Send that did not get a 200, in words. A gateway's 502 or 504 is a lost answer too:
  * the routes never send one, and an approved call may have run behind it. So is a 500: the server may have stored the

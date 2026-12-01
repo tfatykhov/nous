@@ -141,7 +141,8 @@ describe('words', () => {
     expect(notStartedText(found, false)).toContain('once more');
     expect(waitsFor(found, true)).toBe('');
     expect(notStartedText(found, true)).toBe('The check found details it does not need. It was not tried again.');
-    expect(notStartedText({ ...found, not_started: 'found_twice' }, false)).toContain('will not be started');
+    expect(notStartedText({ ...found, not_started: 'found_twice' }, false)).toContain('It starts only if you say so.');
+    expect(notStartedText({ ...found, not_started: 'found_twice' }, true)).toContain('It was not started.');
     expect(waitsFor({ ...found, not_started: 'found_twice' }, false)).toBe('');
     expect(notStartedText(teamTask(), false)).toBeNull();
   });

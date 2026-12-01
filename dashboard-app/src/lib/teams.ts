@@ -340,7 +340,7 @@ export function waitsFor(task: TeamTask, ended: boolean): string {
 /** Why a task was not started. */
 export function notStartedText(task: TeamTask, ended: boolean): string | null {
   if (task.not_started === null) return null;
-  if (task.not_started === 'found_twice') return 'The check found details it does not need, twice. It will not be started.';
+  if (task.not_started === 'found_twice') return `The check found details it does not need, twice. ${ended ? 'It was not started.' : 'It starts only if you say so.'}`;
   return `The check found details it does not need. ${ended ? 'It was not tried again.' : 'It may be tried once more.'}`;
 }
 
