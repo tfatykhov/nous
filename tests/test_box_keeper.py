@@ -2464,14 +2464,13 @@ def program(tmp_path, own=True):
         f"spec = importlib.util.spec_from_file_location('keeper', {str(SOURCE)!r})\n"
         "k = sys.modules['keeper'] = importlib.util.module_from_spec(spec)\n"
         "spec.loader.exec_module(k)\n"
-        "k.own_file_system = lambda config: True\n"
-        "k.ROOT, k.become = os.geteuid(), lambda user, group: None\n"
+        + ("k.own_file_system = lambda config: True\n" if own else "")
+        + "k.ROOT, k.become = os.geteuid(), lambda user, group: None\n"
         "k.ids_of = lambda goal: (os.geteuid(), os.getegid())\n"
         "sys.exit(k.main())\n"
     )
-    command = ["-c", code] if own else [str(SOURCE)]
     env = {f"KEEPER_{name.upper()}": str(path) for name, path in folders.items()}
-    return subprocess.Popen([sys.executable, "-I", *command], env=env, stderr=subprocess.PIPE, text=True)
+    return subprocess.Popen([sys.executable, "-I", "-c", code], env=env, stderr=subprocess.PIPE, text=True)
 
 
 def ended(process):
@@ -2518,6 +2517,43 @@ def test_the_program_says_that_its_store_is_shared_and_ends(tmp_path):
     assert list((tmp_path / "store").iterdir()) == [], "nothing is made in such a folder"
 
 
+def test_the_status_folder_is_for_its_owner_only_also_one_that_was_there(house, tmp_path):
+    house.status_folder.chmod(0o755)
+    (house.status_folder / ".status.json.tmp").write_text("left")
+    (house.status_folder / ".status.json.tmp").chmod(0o644)
+    house.keeper.take_status_folder()
+    house.step()
+    assert stat.S_IMODE(house.status_folder.stat().st_mode) == 0o700
+    assert stat.S_IMODE((house.status_folder / "status.json").stat().st_mode) == 0o600
+
+
+@pytest.mark.parametrize("own", [True, False], ids=["serves", "ends"])
+def test_the_program_takes_its_status_folder_first(tmp_path, own):
+    (tmp_path / "status").mkdir(mode=0o755)
+    process = program(tmp_path, own)
+    try:
+        for _ in range(1200):
+            if (tmp_path / "status" / "status.json").exists():
+                break
+            time.sleep(0.1)
+    finally:
+        process.kill()
+        ended(process)
+    assert stat.S_IMODE((tmp_path / "status").stat().st_mode) == 0o700
+
+
+def test_a_status_folder_that_is_a_link_is_not_followed(house, tmp_path):
+    other = tmp_path / "other"
+    other.mkdir(mode=0o755)
+    house.status_folder.rename(tmp_path / "away")
+    os.symlink("other", house.status_folder)
+    with pytest.raises(OSError):
+        house.keeper.take_status_folder()
+    assert stat.S_IMODE(other.stat().st_mode) == 0o755
+    house.status_folder.unlink()
+    (tmp_path / "away").rename(house.status_folder)
+
+
 @not_root
 def test_the_program_says_that_its_store_cannot_be_written_and_ends(tmp_path):
     (tmp_path / "store").mkdir(mode=0o555)
@@ -2526,9 +2562,10 @@ def test_the_program_says_that_its_store_cannot_be_written_and_ends(tmp_path):
     assert told(tmp_path) == (False, "disk_error", "error")
 
 
-@not_root
-def test_the_program_ends_in_words_when_its_status_folder_cannot_be_written(tmp_path):
-    (tmp_path / "status").mkdir(mode=0o555)
+def test_the_program_ends_in_words_when_its_status_folder_cannot_be_used(tmp_path):
+    (tmp_path / "elsewhere").mkdir()
+    os.symlink("elsewhere", tmp_path / "status")
+    (tmp_path / "elsewhere").chmod(0o555)
     code, said = ended(program(tmp_path))
     assert code == 1 and "Traceback" not in said and said.endswith("keeper: disk_error\n")
 
@@ -2633,6 +2670,25 @@ def test_what_the_keeper_tells_is_for_root_only(users):
     for name in ("status.json", "snapshots-g12.json"):
         path = users.status_folder / name
         assert as_user(20012, lambda: path.read_text()) == "PermissionError" and json.loads(path.read_text())
+
+
+@as_root
+def test_a_status_folder_of_another_user_becomes_roots(users):
+    users.make("g12")
+    for name, text in (("status.json", "{}"), (".status.json.tmp", "left"), ("snapshots-g12.json", "{}")):
+        (users.status_folder / name).write_text(text)
+        (users.status_folder / name).chmod(0o644)
+        os.chown(users.status_folder / name, 2000, 2000)
+    users.status_folder.chmod(0o755)
+    os.chown(users.status_folder, 2000, 2000)
+    users.keeper.take_status_folder()
+    st = users.status_folder.stat()
+    assert (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) == (0, 0, 0o700)
+    users.snapshot("g12")
+    for name in ("status.json", "snapshots-g12.json"):
+        st = (users.status_folder / name).stat()
+        assert (st.st_uid, stat.S_IMODE(st.st_mode)) == (0, 0o600)
+    assert as_user(2000, lambda: os.listdir(users.status_folder)) == "PermissionError"
 
 
 @as_root

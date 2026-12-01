@@ -31,7 +31,7 @@ Requests: one file ``<id>.json`` each in the requests folder, at most 4096 bytes
       of the goal's files. ``folder`` is a path below them, or ``.`` for all. The answer names the new folder before it
       is made, and also when it is only partly filled (``failed``). Nothing that exists is changed.
 
-``status.json`` in the status folder (root, 0600), at most 256 KB, written at least every 30 seconds
+``status.json`` in the status folder (root's: 0700, its files 0600), at most 256 KB, written at least every 30 seconds
     * ``v`` (2), ``time``, ``doing``: ``idle``, ``snapshot``, ``restore``, ``cleaning`` (what was dropped is being
       deleted; requests go first) or ``error``.
     * ``ready``: the keeper runs, its state is whole, its store is a file system of its own and the work file system is
@@ -52,7 +52,7 @@ Requests: one file ``<id>.json`` each in the requests folder, at most 4096 bytes
       keeper ended, or the child took longer than 2 hours), ``disk_error``, ``state_damaged`` (the store's state cannot
       be read; or it has none, and there are goals' folders: put back the store, or remove them).
 
-``snapshots-g12.json`` in the status folder (root, 0600), one per goal, at most 1 MB
+``snapshots-g12.json`` beside it, one per goal, at most 1 MB
     ``{"v": 1, "goal", "time", "snapshots"}``, newest first, at most 150: ``{"id", "time", "reason", "files", "bytes",
     "opened", "skipped", "folders", "kept"}``. ``reason``: ``timer`` or ``session``. ``opened``: folders and files whose
     owner had no right to read them and was given it. ``skipped``: a count for each kind that is not in the snapshot:
@@ -225,7 +225,9 @@ def is_gone(name: str, dir_fd: int) -> bool:
 def write_small(folder: str, name: str, value: dict[str, Any]) -> None:
     """Replace a file, for its owner only: a temporary name in the same folder, made durable, then a rename."""
     temporary = os.path.join(folder, f".{name}.tmp")
-    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(temporary)  # It may be another user's, or have another mode.
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     try:
         write_all(fd, json.dumps(value, separators=(",", ":")).encode(), 0)
         os.fsync(fd)
@@ -1219,6 +1221,18 @@ class Keeper:
 
     # -- start ----------------------------------------------------------------
 
+    def take_status_folder(self) -> None:
+        """The status folder is root's alone, also one that an earlier keeper wrote as another user."""
+        fd = os.open(self.config.status, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            st, path = os.fstat(fd), f"/proc/self/fd/{fd}"
+            if (st.st_uid, st.st_gid) != (ROOT, os.getegid()):
+                os.chown(path, ROOT, os.getegid())
+            if stat.S_IMODE(st.st_mode) != 0o700:
+                os.chmod(path, 0o700)
+        finally:
+            os.close(fd)
+
     def start(self) -> None:
         """Read the state; nothing is ready before that."""
         os.umask(0)
@@ -1739,6 +1753,7 @@ def main() -> int:
     config = Config.from_env(dict(os.environ))
     keeper = Keeper(config)
     try:
+        keeper.take_status_folder()
         if own_file_system(config):
             lock = os.open(os.path.join(config.store, "lock"), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
