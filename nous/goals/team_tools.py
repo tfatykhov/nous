@@ -11,8 +11,9 @@ An assignment has a key, ``<arrival>:<position>``, so a turn that is tried again
 key is looked up before the check, so a repeat is not checked again.
 
 A task the check stopped twice is asked about: one request to the owner (``continuation.TASK_START``), staged by the
-harness under the turn's claim, so the turn ends with ``ask`` and the session waits. A yes starts that task once, with
-exactly the text that was checked (``start_asked``); nothing a model writes starts it.
+harness under the turn's claim, so the turn ends with ``ask`` and the session waits. It is asked while a yes could start
+it (``_judged``). A yes starts that task once, with exactly the text that was checked (``start_asked``); nothing a model
+writes starts it. A yes that came when it could not start leaves the task to be asked about again; a no does not.
 """
 
 from __future__ import annotations
@@ -102,6 +103,9 @@ BOX_HINT = (
     "If the owner picked this goal for the sandbox, a member with set:box runs shell commands there (box_run) and "
     "keeps files from there (box_keep)."
 )
+START_FAILED = "Error: the start failed and nothing was started. The owner can be asked again."
+NOT_ASKED = "Task {n} is not put to the owner now: {why}. Call team_status again when that has changed."
+MAY_USE_SHOWN = 8  # the tools a request to the owner names
 FAILED = "Error: {tool} failed and nothing was started. Try once more, or end this step and say what is missing."
 CHECK_OFF = (
     "members that can go online are not started: the owner has not turned on the check of their briefs (Limits and "
@@ -167,6 +171,10 @@ TEAM_STATUS_SCHEMA: dict[str, Any] = {
 }
 
 
+class StartInDoubt(Exception):
+    """A start whose outcome could not be read: the run may exist."""
+
+
 @dataclass(frozen=True)
 class Asked:
     """One assignment as it was asked for, checked as far as it can be without the goal's locks. ``tokens``: which
@@ -188,6 +196,7 @@ class Asked:
     tokens: Mapping[str, str] = field(default_factory=dict)
     guidance: str = ""
     approved: bool = False  # the owner's yes to the task ``retry`` as it stands, whatever the check found in it
+    rounds: int = 1  # the planning rounds it needs besides those counted already
 
     @property
     def out(self) -> bool:
@@ -264,6 +273,14 @@ def _member(kwargs: dict[str, Any]) -> str:
     return name
 
 
+# What an assignment is refused with, its text being the reason.
+_REFUSALS = (_Refused, team_task.PathRefused, worker_options.WorkerOptionsError)
+
+
+def _why_refused(refused: BaseException) -> str:
+    return str(refused).replace("only_tools", "tools").rstrip(".")  # an argument's name of another tool
+
+
 class TeamTools:
     """The two executors of one decision turn of a team's session (``make_team_tools``). ``arrival_n`` is the number
     this turn's arrival will have, ``deadline`` the turn's end on ``time.monotonic``'s clock, and ``outside`` the turn's
@@ -308,19 +325,19 @@ class TeamTools:
     # ---- task_assign -------------------------------------------------------------------------------------------
 
     async def task_assign(self, **kwargs: Any) -> tuple[str, bool]:
-        text, is_error = await self._answered("task_assign", self._task_assign(kwargs))
+        try:
+            text, is_error = await self._answered(self._task_assign(kwargs))
+        except Exception as exc:
+            logger.warning("F124: task_assign failed: %s", _trace(exc))
+            text, is_error = FAILED.format(tool="task_assign"), True
         return f"{text}{await self._ask_about_stopped()}", is_error
 
-    async def _answered(self, tool: str, work: Awaitable[str]) -> tuple[str, bool]:
+    async def _answered(self, work: Awaitable[str]) -> tuple[str, bool]:
+        """What ``work`` says, or why it was refused, and whether it was."""
         try:
             return await work, False
-        except (_Refused, team_task.PathRefused) as refused:
-            return f"Error: {refused}. Nothing was started.", True
-        except worker_options.WorkerOptionsError as refused:  # its argument's name is another tool's
-            return f"Error: {str(refused).replace('only_tools', 'tools')}. Nothing was started.", True
-        except Exception as exc:
-            logger.warning("F124: %s failed: %s", tool, _trace(exc))
-            return FAILED.format(tool=tool), True
+        except _REFUSALS as refused:
+            return f"Error: {_why_refused(refused)}. Nothing was started.", True
 
     async def _task_assign(self, kwargs: dict[str, Any]) -> str:
         asked = await self._asked(kwargs)
@@ -346,8 +363,6 @@ class TeamTools:
         settings = self._settings
         if not worker_options.usable(settings):
             raise _Refused(worker_options.off_reason())
-        if not getattr(settings, "stable_tool_set_enabled", False):
-            raise _Refused("a member's tools depend on its frame on this server, so no task is given out")
         member = _member(kwargs)
         title = _text(kwargs, "title", TITLE_MAX, line=True)
         brief = _text(kwargs, "brief", BRIEF_MAX)
@@ -513,7 +528,7 @@ class TeamTools:
     def _next_round(task: TeamTask) -> str:
         if task.not_started == "found":
             return f"Call again with task={task.n} and a brief without them, or with justify, once."
-        return "It will not be started unless the owner says so. Find another way."
+        return "It will not be started unless the owner says so. Keep its member for it, or give out other work."
 
     # ---- the limits --------------------------------------------------------------------------------------------
 
@@ -542,6 +557,8 @@ class TeamTools:
         under the session's and the goal's."""
         if not worker_options.usable(self._settings):
             raise _Refused(worker_options.off_reason())
+        if not getattr(self._settings, "stable_tool_set_enabled", False):
+            raise _Refused("a member's tools depend on its frame on this server, so no task is given out")
         if row.ended_at is not None:
             raise _Refused(ENDED)
         if goal.state not in WRITABLE_STATES:
@@ -566,7 +583,7 @@ class TeamTools:
         if asked.continues is not None and asked.continues not in known:
             raise _Refused(f"there is no task {asked.continues} in this session to continue")
         n = await self._numbers(s, row, goal, views)
-        if n.turns + 1 >= goal.planning_rounds:  # this one is not counted yet
+        if n.turns + asked.rounds >= goal.planning_rounds:  # this one is not counted yet
             raise _Refused(LAST_ROUND)
         if seat not in {_seat(name) for name in n.members} and len(n.members) >= goal.team_size:
             raise _Refused(f"{len(n.members)} of {goal.team_size} members are named already: {', '.join(n.members)}")
@@ -1001,36 +1018,47 @@ class TeamTools:
     # ---- a task the check stopped twice ------------------------------------------------------------------------
 
     async def _ask_about_stopped(self) -> str:
-        """Ask the owner about each task of the session the check stopped twice that nobody was asked about: what the
-        answer of the tool then adds, "" for none. A failure is logged and asks nothing: the next call tries again."""
+        """Ask the owner about each task of the session the check stopped twice, unless they were asked: what the answer
+        of the tool then adds, "" for none. One that a yes could not start now is not asked about, and the answer says
+        why; nor is one whose request fails: the next call tries again."""
         if self.ask_owner is None:
             return ""
-        said = ""
         try:
             async with self._db.session() as s:
                 stopped = await self._stopped(s)
-            for task, why in stopped:
-                arguments = {
-                    "task": task.n,
-                    "title": task.title,
-                    "member": task.member,
-                    "may_use": [tool_label(name) for name in task.tools],
-                    "text_hash": task.text_hash,
-                }
-                await self.ask_owner(arguments, why)
-                self._asked_about.add(task.id)
-                said += (
-                    f"\nThe owner is asked whether to start task {task.n} as it is: end this step with decision='ask'. "
-                    "Other members go on meanwhile."
-                )
-        except continuation.ProposalRefused:
-            pass  # too many requests in one step, or the turn is over
+        except Exception as exc:
+            logger.warning("F124: the stopped tasks were not read (%s)", type(exc).__name__)
+            return ""
+        return "".join([f"\n{await self._ask_about(task, why, found)}" for task, why, found in stopped])
+
+    async def _ask_about(self, task: TeamTask, why: str, found: int) -> str:
+        labels = [tool_label(name) for name in task.tools]
+        more = [f"and {len(labels) - MAY_USE_SHOWN} more"] if len(labels) > MAY_USE_SHOWN else []
+        arguments = {
+            "task": task.n,
+            "title": task.title,
+            "member": task.member,
+            "may_use": [*labels[:MAY_USE_SHOWN], *more],
+            "found": found,
+            "text_hash": task.text_hash,
+        }
+        try:
+            await self._judged(task, rounds=2)  # the turn that asks is one, the one that is told of the yes another
+            await self.ask_owner(arguments, why)
+        except (*_REFUSALS, continuation.ProposalRefused) as refused:
+            return NOT_ASKED.format(n=task.n, why=_why_refused(refused))
         except Exception as exc:
             logger.warning("F124: the owner was not asked about a stopped task (%s)", type(exc).__name__)
-        return said
+            return NOT_ASKED.format(n=task.n, why="it failed")
+        self._asked_about.add(task.id)
+        return (
+            f"The owner is asked whether to start task {task.n} as it is: end this step with decision='ask'. Other "
+            "members go on meanwhile."
+        )
 
-    async def _stopped(self, s: AsyncSession) -> list[tuple[TeamTask, str]]:
-        """The stopped tasks the owner was not asked about, each with what the check found in it."""
+    async def _stopped(self, s: AsyncSession) -> list[tuple[TeamTask, str, int]]:
+        """The stopped tasks the owner was not asked about, or whose yes could not start them, each with what the check
+        found in it and how many details that was."""
         was_asked = (
             select(IntentionProposal.id)
             .where(
@@ -1040,6 +1068,7 @@ class TeamTools:
                 IntentionProposal.arguments["task"].astext == cast(TeamTask.n, Text),
                 IntentionProposal.arguments["text_hash"].astext == TeamTask.text_hash,
                 IntentionProposal.arrival_id.is_not(None),
+                IntentionProposal.state != continuation.PROPOSAL_FAILED,
             )
             .exists()
         )
@@ -1054,12 +1083,13 @@ class TeamTools:
             )
             .order_by(TeamTask.n)
         )
-        return [(task, await self._why(s, task)) for task in tasks.scalars()]
+        return [(task, *await self._why(s, task)) for task in tasks.scalars()]
 
-    async def _why(self, s: AsyncSession, task: TeamTask) -> str:
-        """What the check found in ``task`` as it stands, from its line of the log, cut to what a request holds."""
-        check_id = await s.scalar(
-            select(TeamCheck.id)
+    async def _why(self, s: AsyncSession, task: TeamTask) -> tuple[str, int]:
+        """What the check found in ``task`` as it stands, from its line of the log, cut to what a request holds; and how
+        many details."""
+        query = (
+            select(TeamCheck.id, TeamCheck.found)
             .where(
                 TeamCheck.agent_id == self._agent_id,
                 TeamCheck.session_id == self._ref.session_id,
@@ -1069,46 +1099,67 @@ class TeamTools:
             .order_by(TeamCheck.at.desc())
             .limit(1)
         )
+        check = (await s.execute(query)).first()
         body = await s.scalar(
             select(TeamMessage.body).where(
-                TeamMessage.agent_id == self._agent_id, TeamMessage.source_key == f"check:{check_id}"
+                TeamMessage.agent_id == self._agent_id,
+                TeamMessage.source_key == f"check:{None if check is None else check.id}",
             )
         )
         found = (body or "").removeprefix(f"{task.member}, {task.title}: ").strip() or "What it found is not kept."
-        return continuation.clip_shown(found, continuation.PROPOSAL_RATIONALE_MAX_CHARS, marker="\u2026")
+        shown = continuation.clip_shown(found, continuation.PROPOSAL_RATIONALE_MAX_CHARS, marker="\u2026")
+        return shown, 0 if check is None else int(check.found or 0)
 
     async def start_asked(self, arguments: Mapping[str, Any]) -> tuple[str, bool]:
         """Start the task the owner said yes to, and whether it was started. The task by its number and its text's
-        hash; every limit, its tools, its role and its files are asked again, and nothing is checked for details."""
-        text, is_error = await self._answered("the start", self._start_asked(arguments))
-        return text, not is_error
+        hash; every limit, its tools, its role and its files are asked again, and nothing is checked for details. After
+        an error the run is looked up before anything is said. Raises StartInDoubt when that cannot be."""
+        try:
+            text, is_error = await self._answered(self._start_asked(arguments))
+        except Exception as exc:
+            logger.warning("F124: the start of an asked task failed: %s", _trace(exc))
+        else:
+            return text, not is_error
+        try:
+            async with self._db.session() as s:
+                await self._locked(s)  # a commit that is still on its way holds these rows
+                task = await self._task(s, arguments.get("task"))
+                run_id = None if task is None else task.run_id
+        except Exception:
+            raise StartInDoubt from None
+        if run_id is None:
+            return START_FAILED, False
+        return f"Task {task.n} was given to {task.member} and is queued (run {run_id}).", True
+
+    async def _task(self, s: AsyncSession, n: Any) -> TeamTask | None:
+        """The task of this session with the number ``n``."""
+        if type(n) is not int:
+            return None
+        query = select(TeamTask).where(
+            TeamTask.agent_id == self._agent_id, TeamTask.session_id == self._ref.session_id, TeamTask.n == n
+        )
+        return (await s.execute(query)).scalar_one_or_none()
 
     async def _start_asked(self, arguments: Mapping[str, Any]) -> str:
-        n, text_hash = arguments.get("task"), arguments.get("text_hash")
         async with self._db.session() as s:
-            task = (
-                await s.scalar(
-                    select(TeamTask).where(
-                        TeamTask.agent_id == self._agent_id,
-                        TeamTask.session_id == self._ref.session_id,
-                        TeamTask.n == n,
-                    )
-                )
-                if type(n) is int
-                else None
-            )
-        if task is None or task.text_hash != text_hash:
+            task = await self._task(s, arguments.get("task"))
+        if task is None or task.text_hash != arguments.get("text_hash"):
             raise _Refused("the task is not the one that was asked about")
         if task.not_started != "found_twice":
-            raise _Refused(f"task {n} is not one the check stopped twice any more")
-        asked = await self._stood(task)
+            raise _Refused(f"task {task.n} is not one the check stopped twice any more")
+        goal, asked, files = await self._judged(task)
+        asked = await self._gated(asked)
+        return await self._start(goal, asked, files, task.text_hash, checked=False)
+
+    async def _judged(self, task: TeamTask, *, rounds: int = 1) -> tuple[Goal, Asked, tuple[team_task.InputFile, ...]]:
+        """A stopped task as a yes would start it now; raises when none would: its tools, its model, its role, the
+        limits of the session, and its texts, files and goal, which are those it was checked with."""
+        asked = replace(await self._stood(task), rounds=rounds)
         goal, _round = await self._first_look(asked)
         files = await asyncio.to_thread(team_task.read_inputs, asked.inputs, self._settings)
-        asked = await self._gated(asked)
-        digest = self._digest(goal, asked, [file.digest for file in files])
-        if digest != task.text_hash:  # the same texts and files as were scanned for secrets and found allowed
-            raise _Refused("its text, its files, the goal, or what it may use changed since it was asked about")
-        return await self._start(goal, asked, files, digest, checked=False)
+        if self._digest(goal, asked, [file.digest for file in files]) != task.text_hash:
+            raise _Refused("its text, its files, the goal, or what it may use changed since it was checked")
+        return goal, asked, files
 
     async def _stood(self, task: TeamTask) -> Asked:
         """A task as it stands, if its tools, its model and its role may still be given."""

@@ -27,7 +27,7 @@ from nous.api.tool_classes import tool_class
 from nous.brain import continuation
 from nous.heart.result_inbox import record_subtask_result
 from nous.storage.database import Database
-from nous.storage.models import Goal, IntentionProposal, ResultInbox, Subtask, TeamMessage, TeamTask
+from nous.storage.models import Goal, IntentionProposal, Subtask, TeamMessage, TeamTask
 
 logger = logging.getLogger(__name__)
 
@@ -254,8 +254,8 @@ async def requeue_team_runs(
 
 async def clear_quotes(database: Database, agent_id: str) -> int:
     """Clear the log lines of checks older than ``QUOTE_DAYS``, which quote what was found, and the same quotes of the
-    questions to the owner about tasks a check stopped: the request, its message, and its line of the log. The rows
-    stay. Returns how many lines of checks were cleared."""
+    questions to the owner about tasks a check stopped: the request, and its line of the log. The rows stay. Returns how
+    many lines of checks were cleared."""
     old = func.clock_timestamp() - func.make_interval(0, 0, 0, QUOTE_DAYS)
     asked = select(IntentionProposal.id).where(
         IntentionProposal.agent_id == agent_id,
@@ -278,15 +278,6 @@ async def clear_quotes(database: Database, agent_id: str) -> int:
             keys = [f"ask:{proposal_id}" for proposal_id in ids]
             mine = (TeamMessage.agent_id == agent_id, TeamMessage.source_key.in_(keys))
             await s.execute(update(TeamMessage).where(*mine).values(body="", body_cleared_at=func.clock_timestamp()))
-            await s.execute(
-                update(ResultInbox)
-                .where(
-                    ResultInbox.agent_id == agent_id,
-                    ResultInbox.msg_type == continuation.MSG_PROPOSAL,
-                    ResultInbox.proposal_id.in_(ids),
-                )
-                .values(body=QUOTES_CLEARED)
-            )
             await s.execute(
                 update(IntentionProposal)
                 .where(IntentionProposal.agent_id == agent_id, IntentionProposal.id.in_(ids))

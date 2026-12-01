@@ -20,6 +20,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
+from weakref import WeakValueDictionary
 
 from sqlalchemy import Text, and_, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -106,6 +107,8 @@ class GoalChain:
         self._agent_id = store.agent_id
         self._tool_grants = tool_grants
         self._heart = heart
+        # The mark of the decision turn a root has now, for a task that is started beside it (``start_task``).
+        self._marks: WeakValueDictionary[UUID, OutsideMark] = WeakValueDictionary()
 
     async def turn_context(self, root_id: UUID) -> GoalTurn | None:
         """None unless ``root_id`` is a goal session's root. Else the goal block, built from the goal, its plan, its
@@ -144,7 +147,7 @@ class GoalChain:
                 last = select(func.max(IntentionArrival.n)).where(IntentionArrival.root_id == root_id)
                 arrival_n = int(await s.scalar(last) or 0) + 1
             outside_runs = await online_runs(s, self._agent_id, goal.id) if row.team else frozenset()
-            outside = OutsideMark(bool(outside_runs))
+            outside = self._marks[root_id] = OutsideMark(bool(outside_runs))
             now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
         tools = None
         if self._tool_grants is not None:
@@ -203,7 +206,8 @@ class GoalChain:
 
     async def start_task(self, root_id: UUID, intention_id: UUID, arguments: Mapping[str, Any]) -> tuple[str, bool]:
         """Start the task of a team's session the owner was asked about (``TeamTools.start_asked``), below the intention
-        that asked: what came of it, and whether it was started."""
+        that asked: what came of it, and whether it was started. A turn of the root that runs meanwhile is marked as by
+        an assignment of its own."""
         async with self._db.session() as s:
             row = (await s.execute(_session_of_root(self._agent_id, root_id))).scalar_one_or_none()
         if row is None or not row.team or self._heart is None:
@@ -217,6 +221,7 @@ class GoalChain:
             ref,
             arrival_n=0,
             deadline=time.monotonic(),
+            outside=self._marks.get(root_id),
             parent=intention_id,
         )
         return await tools.start_asked(arguments)

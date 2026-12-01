@@ -3106,11 +3106,19 @@ def proposal_text(proposal: IntentionProposal, note: str | None, line: str | Non
     rendered separately, escaped, by the publisher). The arguments are ``render_arguments``' text and nothing
     else, so every surface shows one rendering; the rationale and the note are ``render_text``'s."""
     words = ask_words(proposal.tool)
+    if words is not None:  # without what was quoted, and the note, which can repeat it
+        return "\n".join(
+            [
+                f"Request {short_id(proposal.id)}: {words.lead}",
+                shown_call(proposal.tool, proposal.arguments),
+                f"Details found: {proposal.arguments.get('found')}. They are on the Teams screen.",
+            ]
+        )
     parts = [
-        f"Proposal {short_id(proposal.id)}: {words.lead if words else proposal.tool}",
-        f"{words.why if words else 'Why'}: {render_text(proposal.rationale)}",
-        f"{words.call if words else 'Call, exactly as it will run'}:",
-        shown_call(proposal.tool, proposal.arguments),
+        f"Proposal {short_id(proposal.id)}: {proposal.tool}",
+        f"Why: {render_text(proposal.rationale)}",
+        "Call, exactly as it will run:",
+        render_arguments(proposal.arguments),
     ]
     if line:
         parts.append(line)

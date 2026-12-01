@@ -76,12 +76,12 @@ async def turn(w, client=None):
     return await w.cont.run_arrival(w.root.id)
 
 
-async def asked(runner_env, tmp_path, *more, inputs=(), **settings):  # noqa: F811
+async def asked(runner_env, tmp_path, *more, inputs=(), ask=ASK, **settings):  # noqa: F811
     """A world whose owner is asked about task 1."""
     steps = TWICE
     if inputs:
         steps = tuple([use("task_assign", **{**step[0]["input"], "inputs": list(inputs)})] for step in TWICE)
-    w = await world(runner_env, tmp_path, *steps, [ASK], *more, **settings)
+    w = await world(runner_env, tmp_path, *steps, [ask], *more, **settings)
     for name in inputs:
         (tmp_path / name).write_text(f"the text of {name}")
     assert await turn(w) is not None
@@ -112,6 +112,7 @@ async def test_a_task_stopped_twice_is_asked_about_and_waits(runner_env, tmp_pat
         "title": task.title,
         "member": task.member,
         "may_use": ["Read a web page", "Search the web"],
+        "found": 1,
         "text_hash": task.text_hash,
     }
     assert proposal.rationale == "'the size of the kettle': The task needs no size."
@@ -342,10 +343,10 @@ async def _private_side(w, tmp_path):
 @pytest.mark.parametrize(
     ("change", "words"),
     [
-        (_file, "changed since it was asked about"),
+        (_file, "changed since it was checked"),
         (_file_gone, "cannot be used"),
-        (_goal, "changed since it was asked about"),
-        (_brief, "changed since it was asked about"),
+        (_goal, "changed since it was checked"),
+        (_brief, "changed since it was checked"),
         (_ended, "this session has ended"),
         (_stop, "asked for this goal to stop"),
         (_done, "the goal is failed"),
@@ -608,10 +609,10 @@ async def test_what_was_quoted_to_the_owner_is_cleared_after_fourteen_days(runne
 
     await aged(13)
     await clear_quotes(w.db, w.agent)
-    assert (await texts()).count("the size of the kettle") == 3
+    assert (await texts()).count("the size of the kettle") == 2
     await aged(15)
     await clear_quotes(w.db, "another-agent")
-    assert (await texts()).count("the size of the kettle") == 3
+    assert (await texts()).count("the size of the kettle") == 2
     await clear_quotes(w.db, w.agent)
     assert "the size of the kettle" not in await texts() and team_work.QUOTES_CLEARED in await texts()
     await team_log.copy_session(w.db, w.agent, w.env.settings, w.row.id)  # and it is not copied again
