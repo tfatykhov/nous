@@ -112,10 +112,12 @@ def test_with_twenty_grants_the_largest_task_and_block_keep_their_bounds():
     plan = [{"id": f"s{i}", "text": "p" * 300, "status": "open"} for i in range(20)]
     rows = [_row(i, "n" * 1490, kind="owner_note", actor="owner") for i in range(10)]
     lines = [ToolLine(f"mcp__{'x' * 90}__{n:02d}{'y' * 100}", "does") for n in range(20)]
-    task = build_session_task(goal, plan, rows, spent=0, day_spent=0, tools=lines)
-    block = _block(goal=goal, plan=plan, journal_rows=rows, tools=lines)
-    assert len(task) <= MAX_TASK_CHARS and len(block) <= MAX_BLOCK_CHARS
-    assert TOOLS_RULE in task and TOOLS_RULE in block and "O" * 4000 in task
+    for team in (False, True):
+        task = build_session_task(goal, plan, rows, spent=0, day_spent=0, tools=lines, team=team)
+        block = _block(goal=goal, plan=plan, journal_rows=rows, tools=lines, team=team)
+        assert len(task) <= MAX_TASK_CHARS and len(block) <= MAX_BLOCK_CHARS
+        assert TOOLS_RULE in task and TOOLS_RULE in block and "O" * 4000 in task
+        assert (charter.TEAM_TOOLS_RULE in task and charter.TEAM_TOOLS_RULE in block) is team
 
 
 def test_with_no_tools_given_the_task_and_the_block_are_as_before():

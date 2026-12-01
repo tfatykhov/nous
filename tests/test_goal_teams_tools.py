@@ -13,8 +13,15 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from f099_support import ScriptedModel, env_factory, runner_env, use  # noqa: F401
-from goals_support import reset_goal_report_channel  # noqa: F401
+from f099_support import (  # noqa: F401
+    SEND_EMAIL_ARGS,
+    ScriptedModel,
+    env_factory,
+    register_send_email,
+    runner_env,
+    use,
+)
+from goals_support import first_result, reset_goal_report_channel  # noqa: F401
 from test_goal_teams_assign import (
     CLEAN,
     OUT,
@@ -30,6 +37,7 @@ from test_goal_teams_assign import (
     tools,
     world,
 )
+from test_goal_teams_carrier import DROP
 from test_goal_tool_grants_boot import GRANTS
 from test_worker_options_recall import RECALLED, stored  # noqa: F401
 
@@ -340,6 +348,49 @@ async def test_in_its_run_the_allowance_is_asked_at_each_call_and_nothing_else_i
     assert await view.refresh_goal(w.goal.id)
     assert call(MAKE) is not None
     assert "no longer allowed" in runner._lift_at_dispatch(context, MAKE, {}, lifted=True, commands=False)[0]
+
+
+async def view_bound(w) -> GoalToolGrants:
+    view = GoalToolGrants(w.db, w.env.settings)
+    w.env.runner.set_goal_lift(view.lifts, view.note_used)
+    assert await view.refresh()
+    return view
+
+
+@postgres
+async def test_a_members_run_makes_its_call_and_after_a_revoke_makes_none(runner_env, tmp_path):  # noqa: F811
+    async def revoked(_kwargs):
+        await revoke(w, MAKE)
+        assert await view.refresh_goal(w.goal.id)
+        return [use(MAKE, what="second")]
+
+    w = await allowed(runner_env, tmp_path, MAKE, steps=([use(MAKE, what="first")], revoked, [REPORT]))
+    made = []
+
+    async def make(**kwargs):
+        made.append(kwargs.get("what"))
+        return {"content": [{"type": "text", "text": "a red kettle"}]}
+
+    schema = {"type": "object", "properties": {"what": {"type": "string"}}, "description": "Make a picture."}
+    w.env.dispatcher.register(MAKE, make, schema)
+    view = await view_bound(w)
+    assert not (await assign(w, MAKES))[1]
+    _text, result = await run_it(w)
+    assert result.ok and made == ["first"]
+    assert "a red kettle" in str(w.model.calls[1]["messages"])
+    assert "is not allowed in this turn" in str(w.model.calls[2]["messages"][-1])
+
+
+@postgres
+@pytest.mark.parametrize("given", [True, False])
+async def test_a_coordinators_turn_sends_what_the_goal_was_allowed_to_send(runner_env, tmp_path, given):  # noqa: F811
+    mail = use("send_email", **SEND_EMAIL_ARGS)
+    w = await allowed(runner_env, tmp_path, *(["send_email"] if given else []), steps=([mail], [DROP]))
+    calls = register_send_email(w.env)
+    await view_bound(w)
+    await first_result(w, w.root)
+    assert await w.cont.run_arrival(w.root.id) is not None
+    assert len(calls) == (1 if given else 0)
 
 
 # ---- what Nous's own rules say of a task ----------------------------------------------------------------------------
