@@ -633,7 +633,8 @@ def _build_goals(
     inbox and subtasks are on) and a continuation runner, build the one goal driver and bind the three goal hooks: a
     goal session's REPORT goes to the goal's journal (``continuation.set_goal_report_channel``), a session with a team
     has its goal's planning rounds and tokens (``continuation.set_chain_limits``), its decision turn
-    sees its goal and gets the goal tools (``set_goal_turns``), a team task's run finds its record
+    sees its goal and gets the goal tools (``set_goal_turns``), a team's task the owner said yes to is started
+    (``set_team_start``), a team task's run finds its record
     (``team_task.set_task_loader``), a team's log is copied after each committed arrival (``TeamLog.on_arrival`` on
     ``bus``), and the runner keeps goal chains out of the owner's reserved slots
     (``set_goals``). Its loop is started by the caller, after the runner's. None otherwise: nothing of
@@ -676,9 +677,9 @@ def _build_goals(
     continuation.set_goal_report_channel(report_channel)
     continuation.set_chain_limits(chain_limits)
     team_task.set_task_loader(task_loader(database, settings.agent_id))
-    continuation_runner.set_goal_turns(
-        GoalChain(database, settings, store, tool_grants=tool_grants, heart=heart, api_client=api_client).turn_context
-    )
+    chain = GoalChain(database, settings, store, tool_grants=tool_grants, heart=heart, api_client=api_client)
+    continuation_runner.set_goal_turns(chain.turn_context)
+    continuation_runner.set_team_start(chain.start_task)
     goal_driver = GoalDriver(
         database,
         settings,
@@ -2483,6 +2484,7 @@ async def shutdown_components(components: dict) -> None:
         if components.get("goal_driver") is not None:  # F114: no goal hook outlives the driver
             continuation_runner.set_goals(None)
             continuation_runner.set_goal_turns(None)
+            continuation_runner.set_team_start(None)
     if components.get("goal_tool_grants") is not None and components.get("runner") is not None:
         components["runner"].set_goal_lift(None)  # F115: nor does the per-goal tool grant hook
         if getattr(components["goal_tool_grants"], "commands_on", False) is True:

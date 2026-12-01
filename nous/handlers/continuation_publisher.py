@@ -61,13 +61,18 @@ def _pre(value: str) -> str:
     return f"<pre>{_esc(value)}</pre>"
 
 
-def proposal_keyboard(proposal_id: UUID) -> dict[str, Any]:
-    """The inline keyboard of a PROPOSAL message: Approve and Reject, each carrying the proposal's id."""
+def proposal_keyboard(proposal_id: UUID, tool: str = "") -> dict[str, Any]:
+    """The inline keyboard of a PROPOSAL message: Approve and Reject (a request of ``tool`` with words of its own has
+    its own, ``continuation.ask_words``), each carrying the proposal's id."""
+    words = continuation.ask_words(tool)
     return {
         "inline_keyboard": [
             [
-                {"text": "Approve", "callback_data": callback_data(proposal_id, ACTION_APPROVE)},
-                {"text": "Reject", "callback_data": callback_data(proposal_id, ACTION_REJECT)},
+                {
+                    "text": words.yes if words else "Approve",
+                    "callback_data": callback_data(proposal_id, ACTION_APPROVE),
+                },
+                {"text": words.no if words else "Reject", "callback_data": callback_data(proposal_id, ACTION_REJECT)},
             ]
         ]
     }
@@ -82,13 +87,14 @@ def render_proposal_html(proposal: Any, note: str | None, line: str | None = Non
     stage-time caps, which count UTF-16 units of what is shown as Telegram does, make the longest message fit one
     Telegram message whole."""
     context = continuation.proposal_note(note)
+    words = continuation.ask_words(proposal.tool)
     lines = [
-        f"<b>Approval needed</b> <code>{proposal.id.hex[:8]}</code>",
-        f"Tool: <code>{_esc(proposal.tool)}</code>",
-        "<b>Why</b>",
+        f"<b>{_esc(words.lead) if words else 'Approval needed'}</b> <code>{proposal.id.hex[:8]}</code>",
+        *([] if words else [f"Tool: <code>{_esc(proposal.tool)}</code>"]),
+        f"<b>{_esc(words.why) if words else 'Why'}</b>",
         _pre(continuation.render_text(proposal.rationale)),
-        "<b>Call, exactly as it will run</b>",
-        _pre(continuation.render_arguments(proposal.arguments)),
+        f"<b>{_esc(words.call) if words else 'Call, exactly as it will run'}</b>",
+        _pre(continuation.shown_call(proposal.tool, proposal.arguments)),
     ]
     if line:
         lines.append(_esc(line))
@@ -270,6 +276,8 @@ class OwnerPublisher:
                     now=now,
                 )
                 notify_text = f"Approval needed {continuation.short_id(proposal.id)}: {proposal.tool}"
+                if (words := continuation.ask_words(proposal.tool)) is not None:
+                    notify_text = f"{words.lead} {continuation.short_id(proposal.id)}"
                 return built, proposal_key(proposal.id), notify_text
             if row.arrival_id is None:
                 return None
@@ -332,7 +340,7 @@ class OwnerPublisher:
                 "chat_id": chat_id,
                 "text": render_proposal_html(proposal, note, continuation.proposal_line(proposal.tool, self._settings)),
                 "parse_mode": "HTML",
-                "reply_markup": proposal_keyboard(proposal.id),
+                "reply_markup": proposal_keyboard(proposal.id, proposal.tool),
             }
         # The body gets the room the title leaves, so its [truncated] marker survives the Telegram cut.
         if row.msg_type == continuation.MSG_QUESTION:

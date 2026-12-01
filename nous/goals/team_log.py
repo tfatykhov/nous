@@ -137,14 +137,15 @@ def refusal_text(error: str) -> str:
 def _proposal_lines(p: IntentionProposal) -> list[Line]:
     """What the owner was asked to allow, and what came of it."""
     # Each text of the call is redacted before it is JSON, where its quotes are escaped (``redact_structure`` says why).
-    call = continuation.render_arguments(redact_structure(p.arguments))
-    asks = f"Asks to use: {tool_label(p.tool)}\n{p.rationale}\n{call}"
+    call = continuation.shown_call(p.tool, redact_structure(p.arguments))
+    words = continuation.ask_words(p.tool)
+    asks = f"{words.lead if words else f'Asks to use: {tool_label(p.tool)}'}\n{p.rationale}\n{call}"
     lines = [Line(f"ask:{p.id}", p.created_at, "ask_owner", COORDINATOR, YOU, asks)]
 
     def answer(state: str, at: datetime | None, sender: str, body: str) -> None:
         lines.append(Line(f"answer:{p.id}:{state}", at or p.updated_at, "answer", sender, COORDINATOR, body))
 
-    asked = f"{tool_label(p.tool)}: "
+    asked = f"{words.yes if words else tool_label(p.tool)}: "
     allowed = p.state in ("cancelled", "expired") and p.decided_by not in (None, "system")  # allowed, then not run
     if allowed or p.state in ("approved", "executing", "executed", "failed"):
         answer("approved", p.decided_at, YOU, f"{asked}Yes, once.")

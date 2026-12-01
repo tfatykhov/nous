@@ -178,7 +178,7 @@ async def test_the_list_says_who_waits_for_the_owner_and_nothing_is_read_with_go
     [row] = (await get(w, "/teams"))["teams"]
     assert row["awaiting_count"] == 1
     [request] = (await get(w, f"/goals/{w.goal.id}"))["awaiting"]["proposals"]
-    assert set(request) == fields(goals_source(), "AwaitingProposal") - {"line"}
+    assert set(request) == fields(goals_source(), "AwaitingProposal") - {"line", "words"}
     assert (request["tool"], request["label"]) == ("send_email", "Send mail")
     off = make_env(db, enabled=False)
     assert (await off.call("GET", "/teams")).json() == {"enabled": False, "teams": []}

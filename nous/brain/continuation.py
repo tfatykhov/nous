@@ -3054,6 +3054,47 @@ async def expire_staged(session: AsyncSession, agent_id: str, *, claim_token: UU
 SCHEDULE_PROPOSAL_LINE = "Its runs get the same limits and tools as this background work."
 
 
+# The tool name of a proposal the harness stages itself (F124): a team's task that the check of its brief stopped
+# twice, started as it is when the owner says so. No turn can propose it: it is never registered.
+TASK_START = "task_assign"
+
+
+@dataclass(frozen=True, slots=True)
+class AskWords:
+    """The words of a request that is no call of a tool, on every surface that shows it."""
+
+    lead: str
+    why: str
+    call: str
+    yes: str
+    no: str
+
+
+TASK_START_WORDS = AskWords(
+    lead="Start a task the check stopped twice?",
+    why="What the check found",
+    call="The task, started once and exactly as it was checked (its whole text is on the Teams screen)",
+    yes="Start it",
+    no="Do not",
+)
+
+
+def ask_words(tool: str) -> AskWords | None:
+    """The words of a request of ``tool``; None for a call of a tool, which has the usual ones."""
+    return TASK_START_WORDS if tool == TASK_START else None
+
+
+def shown_call(tool: str, arguments: Mapping[str, Any]) -> str:
+    """A request as the owner reads it: the task by name for ``TASK_START``, else ``render_arguments``."""
+    if tool != TASK_START:
+        return render_arguments(arguments)
+    task, may_use = arguments.get("task"), arguments.get("may_use")
+    lines = [f"Task {task}: {arguments.get('title')}", f"Member: {arguments.get('member')}"]
+    if isinstance(may_use, list):
+        lines.append(f"May use: {', '.join(map(str, may_use))}")
+    return render_text("\n".join(lines))
+
+
 def proposal_line(tool: str, settings: Any) -> str | None:
     """The line code writes about what an approved call of ``tool`` may do; None for a call that needs none, and while
     the owner's switch for checked requests is off."""
@@ -3064,11 +3105,12 @@ def proposal_text(proposal: IntentionProposal, note: str | None, line: str | Non
     """The plain-text body of a PROPOSAL row: what a chat turn is shown (the owner's Telegram message is
     rendered separately, escaped, by the publisher). The arguments are ``render_arguments``' text and nothing
     else, so every surface shows one rendering; the rationale and the note are ``render_text``'s."""
+    words = ask_words(proposal.tool)
     parts = [
-        f"Proposal {short_id(proposal.id)}: {proposal.tool}",
-        f"Why: {render_text(proposal.rationale)}",
-        "Call, exactly as it will run:",
-        render_arguments(proposal.arguments),
+        f"Proposal {short_id(proposal.id)}: {words.lead if words else proposal.tool}",
+        f"{words.why if words else 'Why'}: {render_text(proposal.rationale)}",
+        f"{words.call if words else 'Call, exactly as it will run'}:",
+        shown_call(proposal.tool, proposal.arguments),
     ]
     if line:
         parts.append(line)
@@ -4850,9 +4892,11 @@ async def awaiting_items(
                     "id": str(proposal.id),
                     "short_id": short_id(proposal.id),
                     "tool": render_text(proposal.tool),
-                    "arguments": render_arguments(proposal.arguments),
+                    "arguments": shown_call(proposal.tool, proposal.arguments),
                     "why": render_text(proposal.rationale),
                     "expires_at": _iso(proposal.deadline),
+                    # Of a request that is no call of a tool: its own words.
+                    **({"words": asdict(words)} if (words := ask_words(proposal.tool)) else {}),
                     # Sent only when there is one, so with the owner's switch off an item is as it was.
                     **({"line": line} if (line := proposal_line(proposal.tool, settings)) else {}),
                 }

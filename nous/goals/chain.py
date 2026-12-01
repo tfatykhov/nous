@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
@@ -54,6 +54,7 @@ class GoalTurn:
     # A member of the goal's was given work that goes online (``team.online_runs``). It can be set during the turn.
     outside: OutsideMark = field(default_factory=OutsideMark)
     outside_runs: frozenset[UUID] = frozenset()  # the runs of the goal's tasks whose tools go online
+    team_tools: TeamTools | None = None  # whose ``ask_owner`` the runner binds to the turn's claim
 
 
 def _session_of_root(agent_id: str, root_id: UUID) -> Any:
@@ -176,6 +177,7 @@ class GoalChain:
 
         block = await self._goal_block(goal.id, render)
         tools_of_turn = make_goal_tools(self._db, self._settings, self._store, ref, tool_grants=self._tool_grants)
+        team_tools = None
         if row.team and self._heart is not None:
             team_tools = TeamTools(
                 self._db,
@@ -190,7 +192,34 @@ class GoalChain:
                 outside=outside,
             )
             tools_of_turn |= make_team_tools(team_tools)
-        return GoalTurn(block=block, tools=tools_of_turn, team=row.team, outside=outside, outside_runs=outside_runs)
+        return GoalTurn(
+            block=block,
+            tools=tools_of_turn,
+            team=row.team,
+            outside=outside,
+            outside_runs=outside_runs,
+            team_tools=team_tools,
+        )
+
+    async def start_task(self, root_id: UUID, intention_id: UUID, arguments: Mapping[str, Any]) -> tuple[str, bool]:
+        """Start the task of a team's session the owner was asked about (``TeamTools.start_asked``), below the intention
+        that asked: what came of it, and whether it was started."""
+        async with self._db.session() as s:
+            row = (await s.execute(_session_of_root(self._agent_id, root_id))).scalar_one_or_none()
+        if row is None or not row.team or self._heart is None:
+            return "Error: there is no session of a team to start it in. Nothing was started.", False
+        ref = GoalSessionRef(row.goal_id, row.id, row.n, root_id, row.started_at, team=True)
+        tools = TeamTools(
+            self._db,
+            self._settings,
+            self._heart,
+            self._store,
+            ref,
+            arrival_n=0,
+            deadline=time.monotonic(),
+            parent=intention_id,
+        )
+        return await tools.start_asked(arguments)
 
     async def _goal_block(self, goal_id: UUID, render: Callable[[str | None], charter.Rendered]) -> str:
         """This turn's goal block, from ``render`` with the first of ``default_prompt.rungs`` (the loaded text, the

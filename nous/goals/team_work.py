@@ -24,9 +24,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from nous import team_task
 from nous.api.tool_classes import tool_class
+from nous.brain import continuation
 from nous.heart.result_inbox import record_subtask_result
 from nous.storage.database import Database
-from nous.storage.models import Goal, Subtask, TeamMessage, TeamTask
+from nous.storage.models import Goal, IntentionProposal, ResultInbox, Subtask, TeamMessage, TeamTask
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +36,7 @@ REPORT_GRACE_SECONDS = 300  # a cancelled run's usage is waited for this long pa
 LOST_GRACE_SECONDS = 60  # a run this long past its time limit, that no worker has, is lost
 RESTART_ERROR = "stopped by a restart"
 QUOTE_DAYS = 14
+QUOTES_CLEARED = f"Removed after {QUOTE_DAYS} days."
 CLEAR_SECONDS = 3600.0  # between two clearings of the quotes
 FILES_SHOWN = 20
 _FILE_UNSAFE = re.compile(r"[^A-Za-z0-9 _.,()/-]")
@@ -251,7 +253,15 @@ async def requeue_team_runs(
 
 
 async def clear_quotes(database: Database, agent_id: str) -> int:
-    """Clear the log lines of checks older than ``QUOTE_DAYS``: they quote what was found. The rows stay."""
+    """Clear the log lines of checks older than ``QUOTE_DAYS``, which quote what was found, and the same quotes of the
+    questions to the owner about tasks a check stopped: the request, its message, and its line of the log. The rows
+    stay. Returns how many lines of checks were cleared."""
+    old = func.clock_timestamp() - func.make_interval(0, 0, 0, QUOTE_DAYS)
+    asked = select(IntentionProposal.id).where(
+        IntentionProposal.agent_id == agent_id,
+        IntentionProposal.tool == continuation.TASK_START,
+        IntentionProposal.created_at < old,
+    )
     async with database.session() as s:
         done = await s.execute(
             update(TeamMessage)
@@ -259,10 +269,29 @@ async def clear_quotes(database: Database, agent_id: str) -> int:
                 TeamMessage.agent_id == agent_id,
                 TeamMessage.kind == "check",
                 TeamMessage.body_cleared_at.is_(None),
-                TeamMessage.at < func.clock_timestamp() - func.make_interval(0, 0, 0, QUOTE_DAYS),
+                TeamMessage.at < old,
             )
             .values(body="", body_cleared_at=func.clock_timestamp())
         )
+        ids = list((await s.execute(asked.where(IntentionProposal.rationale != QUOTES_CLEARED))).scalars())
+        if ids:
+            keys = [f"ask:{proposal_id}" for proposal_id in ids]
+            mine = (TeamMessage.agent_id == agent_id, TeamMessage.source_key.in_(keys))
+            await s.execute(update(TeamMessage).where(*mine).values(body="", body_cleared_at=func.clock_timestamp()))
+            await s.execute(
+                update(ResultInbox)
+                .where(
+                    ResultInbox.agent_id == agent_id,
+                    ResultInbox.msg_type == continuation.MSG_PROPOSAL,
+                    ResultInbox.proposal_id.in_(ids),
+                )
+                .values(body=QUOTES_CLEARED)
+            )
+            await s.execute(
+                update(IntentionProposal)
+                .where(IntentionProposal.agent_id == agent_id, IntentionProposal.id.in_(ids))
+                .values(rationale=QUOTES_CLEARED)
+            )
         await s.commit()
         return done.rowcount
 
