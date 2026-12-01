@@ -1,0 +1,130 @@
+"""A client of the separate box's command server.
+
+There is no other way for a command of the box to run: a call that does not reach the server raises, and nothing runs
+in its place. What a raise means:
+
+- ``BoxRefused``: the server answered that it did not start the command, and why; also a request that cannot be sent
+  (``bad_request``);
+- ``BoxDown``: the server was not reached; nothing was sent, so nothing was run;
+- ``BoxLost``: the request was sent and no complete answer came (the box went away, the time was up, the answer was
+  none of the server's). What the command did is not known.
+
+A call that is cancelled closes its connection at once, which ends the command.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import struct
+
+from nous.box import protocol
+
+SOCKET = "/run/nous-box/box.sock"
+CONNECT_SECONDS = 5.0
+SHORT_SECONDS = 30.0  # health and keep
+BUSY_TRIES, BUSY_SECONDS = 5, 0.1  # a call that has just answered may hold its place a moment longer
+GRACE_SECONDS = 20.0  # beyond the command's own time: ending it, and the answer's way back
+
+
+class BoxError(Exception):
+    """A call of the box that gave no result."""
+
+
+class BoxRefused(BoxError):
+    def __init__(self, code: str, why: tuple[str, ...] = ()) -> None:
+        super().__init__(code)
+        self.code = code
+        self.why = why
+
+
+class BoxDown(BoxError):
+    """The server was not reached. Nothing was run."""
+
+
+class BoxLost(BoxError):
+    """The request was sent and no complete answer came. The outcome is not known."""
+
+
+async def _frame(reader: asyncio.StreamReader, longest: int) -> bytes:
+    size = struct.unpack(">I", await reader.readexactly(4))[0]
+    if size > longest:
+        raise protocol.ProtocolError("a frame that is too large")
+    return await reader.readexactly(size)
+
+
+class BoxClient:
+    def __init__(self, path: str = SOCKET) -> None:
+        self._path = path
+
+    async def run(
+        self, command: str, *, goal: str, task: int, timeout: int, cwd: str = ".", limits: protocol.Limits | None = None
+    ) -> protocol.RunResult:
+        """Run one shell command in the box and wait for its end. Raises BoxError."""
+        try:
+            request = protocol.run_request(
+                goal=goal, task=task, command=command, cwd=cwd, timeout=timeout, limits=limits or protocol.Limits()
+            )
+        except ValueError as exc:
+            raise BoxRefused("bad_request") from exc
+
+        async def answer(reader: asyncio.StreamReader) -> protocol.RunResult | protocol.Refused:
+            return protocol.read_run(await _frame(reader, protocol.MAX_ANSWER))
+
+        return await self._call(request, answer, timeout + GRACE_SECONDS)
+
+    async def keep(self, path: str, *, goal: str, task: int) -> bytes:
+        """The bytes of one regular file of the box, at most ``protocol.MAX_KEEP``. Raises BoxError."""
+        try:
+            request = protocol.keep_request(goal=goal, task=task, path=path)
+        except ValueError as exc:
+            raise BoxRefused("bad_request") from exc
+
+        async def answer(reader: asyncio.StreamReader) -> bytes | protocol.Refused:
+            size = protocol.read_keep(await _frame(reader, protocol.MAX_ANSWER))
+            if isinstance(size, protocol.Refused):
+                return size
+            data = bytearray()
+            while len(data) < size:
+                piece = await _frame(reader, min(protocol.KEEP_PIECE, size - len(data)))
+                if not piece:
+                    raise protocol.ProtocolError("an empty piece")
+                data += piece
+            return bytes(data)
+
+        return await self._call(request, answer, SHORT_SECONDS)
+
+    async def health(self) -> protocol.Health:
+        """Whether the server takes commands now. Raises BoxError."""
+
+        async def answer(reader: asyncio.StreamReader) -> protocol.Health | protocol.Refused:
+            return protocol.read_health(await _frame(reader, protocol.MAX_ANSWER))
+
+        return await self._call(protocol.health_request(), answer, SHORT_SECONDS)
+
+    async def _call(self, request: bytes, answer, seconds: float):
+        for _ in range(BUSY_TRIES):
+            try:
+                return await self._once(request, answer, seconds)
+            except BoxRefused as exc:
+                if exc.code != "busy":
+                    raise
+            await asyncio.sleep(BUSY_SECONDS)
+        return await self._once(request, answer, seconds)
+
+    async def _once(self, request: bytes, answer, seconds: float):
+        try:
+            reader, writer = await asyncio.wait_for(asyncio.open_unix_connection(self._path), CONNECT_SECONDS)
+        except (OSError, TimeoutError) as exc:
+            raise BoxDown(type(exc).__name__) from exc
+        try:
+            async with asyncio.timeout(seconds):
+                writer.write(request)
+                await writer.drain()
+                result = await answer(reader)
+        except (OSError, TimeoutError, asyncio.IncompleteReadError, protocol.ProtocolError) as exc:
+            raise BoxLost(type(exc).__name__) from exc
+        finally:
+            writer.transport.abort()
+        if isinstance(result, protocol.Refused):
+            raise BoxLost("lost") if result.code == "lost" else BoxRefused(result.code, result.why)
+        return result
