@@ -70,7 +70,7 @@ In the host's `.env`; none has an address as default. Empty: the program that ne
 | `BOX_PROBE_NAME` | `www.example` | box: a public name; the box must not resolve it |
 | `BOX_WORK_MAX_GB` | `10` | box: the stated size of `/work` |
 | `BOX_WORK_DIR`, `BOX_STORE_DIR` | `/srv/nousbox/work` | the two file systems. Empty: plain volumes, and the box stays closed |
-| `BOX_RELAY_HOST`, `BOX_RELAY_KEY` | `code.example` | relay and box: the code host; relay: the only key in the box's containers. The key has 20 to 255 of `A-Z a-z 0-9 _ -`; empty or anything else: the relay refuses everything (`not_configured`) |
+| `BOX_RELAY_HOST`, `BOX_RELAY_KEY` | `code.example` | relay and box: the code host; relay: the only key in the box's containers. The key has 20 to 255 of `A-Z a-z 0-9 _ -`; empty or anything else: the relay forwards nothing (`not_configured`). With a good host it still sends a read of a repository that is not listed back to the host |
 
 `/etc/nous-sbx-guard.conf` (root, 0600): `HOME_SUBNET=`, and `BRIDGES=nous-rel0` for the relay. `NEVER=` is optional and left out.
 
@@ -174,5 +174,5 @@ Once the relay is on, its name is in the last line too. Without the second half 
 | `nous-box` ends or is killed | Every command is ended, the caller is told that the outcome is not known; open again when the checks have passed |
 | `nous-gate` | No network until its checks have passed; commands go on |
 | `nous-keeper` | No snapshots and no answers meanwhile; commands go on |
-| `nous-relay` | No git for listed repositories until its checks have passed. |
+| `nous-relay` | No git for listed repositories until its checks have passed, and while it does not run none of that host at all |
 | docker, the server | All of them, closed until checked; the guard and the two file systems come before docker |
