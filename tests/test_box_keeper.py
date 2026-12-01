@@ -94,6 +94,7 @@ class Rig:
             path.mkdir(parents=True, exist_ok=True)
         # Files made by a test are older than the start of the snapshots that follow.
         self.offset = 10.0
+        self.number = 0
 
     def now_ns(self):
         return time.time_ns() + int(self.offset * 10**9)
@@ -103,7 +104,7 @@ class Rig:
         if hasattr(self, "fd"):
             os.close(self.fd)
         self.fd = os.open(self.place, os.O_PATH)
-        goal = self.module.Goal(str(self.store), self.fd, lambda folder: None, self.now_ns)
+        goal = self.module.Goal(str(self.store), self.fd, self.now_ns)
         goal.load()
         return goal
 
@@ -120,7 +121,11 @@ class Rig:
             return None
 
     def restore(self, folder: Path, path: str):
-        return self.goal().restore(folder.name, path)
+        """The new folder."""
+        self.number += 1
+        name = f"restored-{self.number}"
+        self.goal().restore(folder.name, path, name)
+        return "/".join([name, *([] if path == "." else path.split("/")[-1:])])
 
     def folder(self, snapshot):
         return self.store / snapshot
@@ -640,17 +645,20 @@ def test_the_calls_that_make_files_durable_work(keeper_module, tmp_path, real_ca
 
 
 class Small:
-    """A disk of a few MB for the store, as the keeper sees it; ``other`` is what other goals have there."""
+    """A disk of a few MB for the store, as the keeper sees it; ``other`` is what other goals have there. With
+    ``inodes`` it has room for so many files."""
 
-    def __init__(self, rig, monkeypatch, size, other=0):
+    def __init__(self, rig, monkeypatch, size, other=0, inodes=None):
         real = os.statvfs
 
         def seen(path):
             if str(path) != str(rig.store):
                 return real(path)
-            free = max(0, size - other - used(rig.store)) // 4096
+            free = (size if inodes else max(0, size - other - used(rig.store))) // 4096
             found = list(real(path))
             found[0:5] = 4096, 4096, size // 4096, free, free
+            if inodes is not None:
+                found[5], found[6], found[7] = inodes, inodes, inodes
             return os.statvfs_result(found)
 
         monkeypatch.setattr(os, "statvfs", seen)
@@ -676,6 +684,45 @@ def test_those_that_may_be_dropped_take_at_most_half_of_the_store(rig, monkeypat
     (rig.work / "big").write_bytes(os.urandom(21 * MB))
     made.append(rig.timer().name)
     assert rig.ids()[-1] == made[-1], "the newest may be larger than that"
+
+
+def test_what_a_session_keeps_does_not_count_as_droppable(rig, monkeypatch):
+    Small(rig, monkeypatch, 62 * MB)
+    made = []
+    for number in range(11):
+        (rig.work / "big").write_bytes(os.urandom(5 * MB))
+        made.append(rig.snapshot().name if number < 2 else rig.timer().name)
+    assert rig.ids() == [*made[:2], *made[-7:]], "two of a session, six that may be dropped, and the newest"
+
+
+def test_those_that_may_be_dropped_take_at_most_half_of_the_inodes(rig, monkeypatch):
+    Small(rig, monkeypatch, 400 * MB, inodes=5000)
+    made = []
+    for number in range(8):
+        for name in range(600):
+            (rig.work / str(name)).write_text("x" * (number + 1))
+        made.append(rig.timer().name)
+    assert rig.ids() == made[-5:], "four of 600 and the newest"
+
+
+def test_days_of_snapshots_are_kept_though_a_session_began_before_them(rig, monkeypatch):
+    Small(rig, monkeypatch, 10 * MB)
+    start = (rig.now_ns() // 10**9 // DAY + 1) * DAY
+    for number in range(3):
+        (rig.work / str(number)).write_bytes(os.urandom(100_000))
+    rig.offset = start - time.time()
+    first = rig.snapshot()
+    moments = []
+    for number in range(1, 9 * 8):  # a third is written anew about every three hours, for nine days
+        rig.offset = start + number * (3 * 3600 + 60) - time.time()
+        (rig.work / str(number % 3)).write_bytes(os.urandom(100_000 + number))
+        rig.timer(0)
+        moments.append(rig.goal().snapshots[-1]["time"])
+    now = rig.now_ns() // 10**9
+    last_of_day = {m // DAY: m for m in moments if now - m > 48 * 3600}
+    wanted = {m for m in moments if now - m <= 48 * 3600} | set(last_of_day.values())
+    assert {m["time"] for m in rig.goal().snapshots} == wanted | {rig.manifest(first)["time"]}
+    assert len(wanted) > 20
 
 
 def test_what_the_newest_still_holds_does_not_count_as_droppable(rig, monkeypatch):
@@ -825,6 +872,16 @@ def test_kept_are_48_hours_then_one_a_day_for_14_days(rig):
     assert 11 + 10 <= len(wanted) <= 12 + 13
 
 
+def test_what_grew_old_goes_without_a_new_snapshot_two_at_a_time(rig):
+    (rig.work / "a").write_text("a")
+    for _ in range(7):
+        rig.timer()
+    rig.offset += 20 * DAY
+    for left in (5, 3, 1, 1):
+        rig.goal().prune()
+        assert len(rig.ids()) == left
+
+
 def test_the_newest_stays_however_old_it_is(rig):
     (rig.work / "a").write_text("a")
     first = rig.timer()
@@ -965,17 +1022,37 @@ def test_a_restored_folder_has_its_mode_and_times_as_what_is_in_it(rig):
         assert (stat.S_IMODE(st.st_mode), st.st_mtime_ns) == (mode, 1_600_000_000_123_456_789)
 
 
-def test_restore_makes_its_folder_new_each_time(rig):
+def test_restore_makes_its_folder_new_or_not_at_all(rig):
     (rig.work / "src").mkdir()
     folder = rig.snapshot()
-    moment = rig.now_ns()
-    rig.now_ns = lambda: moment
-    name = "restored-" + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(moment // 10**9))
-    (rig.work / name).mkdir()
     (rig.work / "elsewhere").mkdir()
-    os.symlink("elsewhere", rig.work / (name + "-2"))
-    assert rig.restore(folder, "src") == name + "-3/src"
-    assert list((rig.work / name).iterdir()) == [] == list((rig.work / "elsewhere").iterdir())
+    (rig.work / "a").mkdir()
+    os.symlink("elsewhere", rig.work / "b")
+    (rig.work / "c").write_text("")
+    for name in "abc":
+        goal = rig.goal()
+        with pytest.raises(rig.module.Stop, match="disk_error"):
+            goal.restore(folder.name, "src", name)
+        assert goal.made is False
+    assert list((rig.work / "a").iterdir()) == [] == list((rig.work / "elsewhere").iterdir())
+
+
+def test_a_folder_that_was_made_is_said_though_it_was_exchanged_at_once(rig, keeper_module, monkeypatch):
+    (rig.work / "src").mkdir()
+    folder = rig.snapshot()
+    real = keeper_module.open_folder
+
+    def exchanged(name, parent):
+        if name == "new":
+            (rig.work / "new").rename(rig.work / "away")
+            os.symlink("away", rig.work / "new")
+        return real(name, parent)
+
+    monkeypatch.setattr(keeper_module, "open_folder", exchanged)
+    goal = rig.goal()
+    with pytest.raises(rig.module.Stop, match="disk_error"):
+        goal.restore(folder.name, "src", "new")
+    assert goal.made is True and list((rig.work / "away").iterdir()) == []
 
 
 @pytest.mark.parametrize(
@@ -1017,8 +1094,8 @@ def test_a_restore_that_could_not_copy_all_says_so(rig, keeper_module, monkeypat
     monkeypatch.setattr(keeper_module.Copy, "_open_file", unreadable)
     goal = rig.goal()
     with pytest.raises(rig.module.Stop, match="unreadable"):
-        goal.restore(folder.name, "src")
-    assert (rig.work / goal.partly / "a.txt").read_text() == "alpha"
+        goal.restore(folder.name, "src", "new")
+    assert goal.made is True and (rig.work / "new" / "src" / "a.txt").read_text() == "alpha"
 
 
 def test_a_restore_leaves_room_in_the_work_file_system(rig, monkeypatch):
@@ -1035,8 +1112,8 @@ def test_a_restore_leaves_room_in_the_work_file_system(rig, monkeypatch):
     monkeypatch.setattr(os, "fstatvfs", little)
     goal = rig.goal()
     with pytest.raises(rig.module.Stop, match="no_space"):
-        goal.restore(folder.name, "src")
-    assert (rig.work / goal.partly).is_dir() and clean(rig)
+        goal.restore(folder.name, "src", "new")
+    assert goal.made is True and clean(rig)
 
 
 def test_what_a_snapshot_could_hold_a_restore_can(rig, keeper_module, monkeypatch):
@@ -1364,12 +1441,52 @@ def test_another_goal_of_the_same_number_gets_nothing_and_says_so(home):
     assert (answer["state"], answer["code"]) == ("refused", "other_goal")
     home.stamp()
     home.step(1900)
-    assert home.rows() == before and home.status()["goals"]["g1"]["problem"]["code"] == "other_goal"
+    row = home.status()["goals"]["g1"]
+    assert row.pop("problem")["code"] == "other_goal"
+    assert row == {"last": None, "snapshots": 0, "bytes": 0, "unreadable": 0} and home.rows() == []
     assert not list((home.work / "g1" / "files").glob("restored-*"))
     assert len([p for p in (home.store / "goals" / "g1").iterdir() if p.name != "trash"]) == 1
     shutil.rmtree(home.store / "goals" / "g1")
     home.snapshot()
     assert home.state()["goals"]["g1"]["id"] == GOAL_ID.format(2) and len(home.rows()) == 1
+
+
+def test_the_snapshots_of_a_goal_are_not_looked_at_for_another_one(home, keeper_module, monkeypatch):
+    store = home.store / "goals" / "g1"
+    (store / "new").mkdir()
+    (store / "trash" / "left").mkdir()
+    change_id(GOAL_ID.format(2) + "\n")(home.work / "g1")
+    started = home.root / "started"
+    monkeypatch.setattr(keeper_module.Goal, "load", lambda self: started.touch())
+    home.new()
+    home.stamp()
+    for _ in range(5):
+        home.step(90_000)
+    assert not started.exists() and (store / "new").exists() and (store / "trash" / "left").exists()
+    assert home.rows() == [] and home.status()["goals"]["g1"]["problem"]["code"] == "other_goal"
+    monkeypatch.undo()
+    change_id(GOAL_ID.format(1) + "\n")(home.work / "g1")
+
+
+def test_a_goal_that_is_itself_again_is_looked_at_again(home):
+    before = home.rows()
+    change_id(GOAL_ID.format(2) + "\n")(home.work / "g1")
+    home.step()
+    assert home.rows() == []
+    change_id(GOAL_ID.format(1) + "\n")(home.work / "g1")
+    home.step()
+    home.step()
+    assert home.rows() == before and home.status()["goals"]["g1"]["problem"] is None
+
+
+def test_what_a_child_has_left_of_another_goal_is_not_deleted(home):
+    trash = home.store / "goals" / "g1" / "trash"
+    (trash / "left").mkdir()
+    home.new()
+    home.step()
+    change_id(GOAL_ID.format(2) + "\n")(home.work / "g1")
+    home.step()
+    assert (trash / "left").exists()
 
 
 def test_a_folder_of_the_store_that_no_goal_is_known_for_is_not_taken(house):
@@ -1381,6 +1498,7 @@ def test_a_folder_of_the_store_that_no_goal_is_known_for_is_not_taken(house):
 def test_a_folder_of_the_store_with_another_mode_is_not_used(home):
     (home.store / "goals" / "g1").chmod(0o755)
     assert home.ask("session_start")["code"] == "disk_error"
+    assert home.status()["goals"]["g1"]["problem"]["code"] == "disk_error"
 
 
 def test_a_goal_whose_folder_was_removed_keeps_its_snapshots(home):
@@ -1406,7 +1524,7 @@ def test_the_entry_is_saved_before_the_folder_and_the_stamp_after_the_snapshot(h
 
     monkeypatch.setattr(keeper_module.Keeper, "_child", child)
     house.snapshot()
-    assert seen == [{"g1": {"id": GOAL_ID.format(1), "stamp": None}}]
+    assert [{k: v["g1"][k] for k in ("id", "stamp")} for v in seen] == [{"id": GOAL_ID.format(1), "stamp": None}]
     assert house.state()["goals"]["g1"]["stamp"] == (house.work / "g1").stat().st_mtime_ns
 
 
@@ -1447,7 +1565,7 @@ def where(copy):
 def good_result():
     row = {"id": "00000001-20260101T000000Z", "time": 1, "reason": "timer", "files": 1, "bytes": 1, "opened": 0}
     row |= {"skipped": {"pipe": 1}, "folders": ["src"], "kept": True}
-    result = {"code": None, "snapshot": row["id"], "folder": None, "last": 1, "count": 1, "bytes": 1}
+    result = {"code": None, "snapshot": row["id"], "made": False, "last": 1, "count": 1, "bytes": 1}
     return result | {"unreadable": 0, "more": False, "rows": [row]}
 
 
@@ -1472,6 +1590,7 @@ BAD_RESULTS = {
     "a number below nothing": spoiled(bytes=-1),
     "a time that is none": spoiled(last=-1),
     "more is a number": spoiled(more=1),
+    "made is a number": spoiled(made=0),
     "many rows": spoiled(rows=good_result()["rows"] * 151),
     "a row that is none": spoiled(rows=[[]]),
     "a row with more": spoiled_row(x=1),
@@ -1524,6 +1643,50 @@ def test_what_is_no_frame_ends_the_child(home, keeper_module, monkeypatch, data)
     while os.read(home.ended, 1):
         pass  # The end: no child holds the other side any more.
     os.close(home.ended)
+
+
+def sends(*parts, pause=0.0, then=60.0):
+    """A child's answer in so many parts, and then it stays."""
+
+    def send(fd, value):
+        for part in parts:
+            os.write(fd, part)
+            time.sleep(pause)
+        time.sleep(then)
+
+    return send
+
+
+def framed(value):
+    data = json.dumps(value).encode()
+    return struct.pack(">I", len(data)) + data
+
+
+@pytest.mark.parametrize(
+    "send",
+    [sends(), sends(struct.pack(">I", 500), b"{"), sends(*[b"\0\0\1\0", *[b" "] * 200], pause=0.1)]
+    + [sends(framed({"made": "x"}), framed({"made": "x"}))],
+    ids=["nothing", "a part", "a little at a time", "something else"],
+)
+def test_a_child_has_an_end_in_time(home, keeper_module, monkeypatch, send):
+    monkeypatch.setattr(keeper_module, "CHILD_SECONDS", 3)
+    monkeypatch.setattr(keeper_module, "send_frame", send)
+    started = time.monotonic()
+    assert home.ask("session_start")["code"] == "interrupted" and time.monotonic() - started < 12
+    home.make("g2", GOAL_ID.format(2))
+    monkeypatch.undo()
+
+
+@pytest.mark.parametrize("parts", [1, 2, 50], ids=["once", "twice", "again and again"])
+def test_after_its_result_a_child_is_not_waited_for_nor_listened_to(home, keeper_module, monkeypatch, parts):
+    row = {**good_result()["rows"][0], "id": home.rows()[0]["id"]}
+    monkeypatch.setattr(keeper_module, "send_frame", sends(*[framed(spoiled(rows=[row]))] * parts))
+    started = time.monotonic()
+    assert home.ask("session_start")["state"] == "done" and time.monotonic() - started < 12
+
+
+def test_a_child_that_takes_long_is_not_cut_short(home, keeper_module):
+    assert keeper_module.CHILD_SECONDS == 2 * 3600
 
 
 def test_a_child_holds_nothing_of_the_parent_but_its_pipes_and_the_goals_folder(home, keeper_module, monkeypatch):
@@ -1589,6 +1752,61 @@ def test_a_child_becomes_the_goals_user_before_it_looks_at_anything(home, keeper
     assert done.read_text().splitlines() == [*start, "files", *start, "files", *start]
 
 
+class Calls:
+    """The calls that change a user, as they come; ``wrong`` is what one of them answers, or raises."""
+
+    def __init__(self, keeper_module, monkeypatch, **wrong):
+        self.made = []
+        answers = {"setgroups": None, "setresgid": None, "setresuid": None}
+        answers |= {"getresuid": (20012,) * 3, "getresgid": (20012,) * 3, "getgroups": [], "prctl": 0, **wrong}
+
+        def call(name):
+            def made(*args):
+                self.made.append((name, *args))
+                answer = answers[name].pop(0) if name == "prctl" and type(answers[name]) is list else answers[name]
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+
+            return made
+
+        for name in answers:
+            if name != "prctl":
+                monkeypatch.setattr(os, name, call(name))
+        library = type("Library", (), {"prctl": staticmethod(call("prctl"))})
+        monkeypatch.setattr(keeper_module.ctypes, "CDLL", lambda *args, **more: library)
+        self.become = load("box_keeper_plain").become
+        del sys.modules["box_keeper_plain"]
+
+
+def test_the_calls_that_change_the_user(keeper_module, monkeypatch):
+    calls = Calls(keeper_module, monkeypatch)
+    calls.become(20012, 20012)
+    asked = [call for call in calls.made if call[0].startswith("get")]
+    assert [call for call in calls.made if call not in asked] == [
+        ("setgroups", []),
+        ("setresgid", 20012, 20012, 20012),
+        ("setresuid", 20012, 20012, 20012),
+        ("prctl", 38, 1, 0, 0, 0),
+        ("prctl", 1, int(signal.SIGKILL), 0, 0, 0),
+    ]
+    assert {call[0] for call in asked} == {"getresuid", "getresgid", "getgroups"}
+    assert calls.made.index(("setresuid", 20012, 20012, 20012)) < calls.made.index(asked[0])
+
+
+@pytest.mark.parametrize(
+    "wrong",
+    [{name: PermissionError(1, "not permitted")} for name in ("setgroups", "setresgid", "setresuid")]
+    + [{"getresuid": (20012, 20012, 0)}, {"getresuid": (0, 20012, 20012)}, {"getresgid": (20012, 0, 20012)}]
+    + [{"getgroups": [0]}, {"prctl": [-1, 0]}, {"prctl": [0, -1]}],
+    ids=repr,
+)
+def test_a_user_that_is_not_changed_whole_is_an_error(keeper_module, monkeypatch, wrong):
+    calls = Calls(keeper_module, monkeypatch, **wrong)
+    with pytest.raises(OSError):
+        calls.become(20012, 20012)
+
+
 def test_a_child_that_cannot_become_the_goals_user_does_nothing(home, keeper_module, monkeypatch):
     def fails(user, group):
         raise OSError(1, "not permitted")
@@ -1643,6 +1861,31 @@ def test_a_child_does_not_outlive_its_parent(house, keeper_module, monkeypatch):
 # ---- requests, status and state ---------------------------------------------------------------------------------
 
 
+def test_the_snapshots_of_a_goal_are_looked_through_each_day(home, keeper_module, monkeypatch):
+    for _ in range(6):
+        home.stamp()
+        home.step(1900)
+    assert len(home.rows()) == 7
+    home.step(15 * DAY)
+    assert len(home.rows()) == 5
+    home.step(3600)
+    assert len(home.rows()) == 5
+    home.new()
+    home.step()
+    home.step()
+    assert len(home.rows()) == 5, "not more often for a start"
+    home.step(DAY)
+    home.step()
+    assert len(home.rows()) == 3
+    shutil.rmtree(home.work / "g1")
+    home.step(DAY)
+    home.step()
+    assert len(home.rows()) == 1, "also without a work folder"
+    home.offset -= 10 * DAY
+    home.step()
+    assert len(home.rows()) == 1
+
+
 def test_a_session_start_takes_one_and_names_it(home):
     answer = home.ask("session_start")
     assert (answer["state"], answer["goal"], answer["op"]) == ("done", "g1", "session_start")
@@ -1657,8 +1900,11 @@ def test_restore_is_answered_with_the_new_folder_and_is_the_goals_only(home):
     (files / "src").mkdir()
     (files / "src" / "a").write_text("a")
     taken = home.snapshot()
-    answer = home.ask("restore", snapshot=taken.name, folder="src")
+    answer = home.ask("restore", snapshot=taken.name, folder="src", name="rest-1")
     assert answer["state"] == "done" and (files / answer["folder"] / "a").read_text() == "a"
+    when = time.strftime("%Y%m%dT", time.gmtime(home.keeper.now()))
+    assert answer["folder"].startswith(f"restored-{when}") and answer["folder"].endswith("Z-rest-1/src")
+    assert home.ask("restore", snapshot=taken.name, folder=".", name="rest-2")["folder"].endswith("Z-rest-2")
     home.make("g2", GOAL_ID.format(2))
     assert home.ask("restore", goal="g2", snapshot=taken.name, folder="src")["code"] == "no_snapshot"
     home.snapshot("g2")
@@ -1666,6 +1912,7 @@ def test_restore_is_answered_with_the_new_folder_and_is_the_goals_only(home):
     for goal, snapshot in (("g2", other), ("g1", other), ("g3", taken.name)):
         answer = home.ask("restore", goal=goal, snapshot=snapshot, folder="src")
         assert (answer["state"], answer["code"]) == ("refused", "wrong_goal" if goal == "g3" else "no_snapshot")
+        assert answer["folder"] is None and answer["snapshot"] is None, "nothing was made"
     assert home.ask("restore", snapshot=taken.name, folder="../x")["code"] == "bad_folder"
     assert home.status()["goals"]["g1"]["problem"] is None
 
@@ -1721,6 +1968,7 @@ def test_a_restore_that_is_killed_names_its_folder(home, keeper_module, monkeypa
     home.step()
     answer = home.answer(name)
     assert (answer["state"], answer["code"], answer["goal"]) == ("failed", "interrupted", "g1")
+    assert answer["snapshot"] == taken.name
     assert (home.work / "g1" / "files" / answer["folder"]).is_dir() and answer["folder"].endswith("/src")
 
 
@@ -1971,12 +2219,17 @@ def test_the_state_is_durable_and_for_root_only(home, keeper_module, monkeypatch
     home.keeper._save_state()
     assert calls == [("file", ".state.json.tmp"), ("rename", "state.json"), ("folder", "store")]
     assert stat.S_IMODE((home.store / "state.json").stat().st_mode) == 0o600
-    assert stat.S_IMODE((home.status_folder / "status.json").stat().st_mode) == 0o644
+    for path in (home.status_folder / "status.json", home.status_folder / "snapshots-g1.json"):
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert stat.S_IMODE((home.store / "goals").stat().st_mode) == 0o711
     assert stat.S_IMODE((home.store / "goals" / "g1").stat().st_mode) == 0o700
 
 
-GOOD_STATE = {"v": 2, "disk": None, "goals": {"g1": {"id": GOAL_ID.format(1), "stamp": 5}}, "answers": {}}
+GOOD_STATE = {"v": 2, "disk": None, "goals": {"g1": {"id": GOAL_ID.format(1), "stamp": 5, "pruned": 5}}, "answers": {}}
+
+
+def entry_with(**more):
+    return {**GOOD_STATE["goals"]["g1"], **more}
 
 
 def state_with(**more):
@@ -1986,10 +2239,10 @@ def state_with(**more):
 @pytest.mark.parametrize(
     "text",
     ['{"v":2}', "", None, "5", state_with(v=1), state_with(disk=5), state_with(goals=[]), state_with(answers=[])]
-    + [state_with(goals={"g01": {"id": GOAL_ID.format(1), "stamp": 5}}), state_with(goals={"g1": {"id": "x"}})]
-    + [state_with(goals={"g1": {"id": "x", "stamp": 5}}), state_with(goals={"g1": 5})]
-    + [state_with(goals={"g1": {"id": GOAL_ID.format(1), "stamp": 5, "more": 1}})]
-    + [state_with(goals={"g1": {"id": GOAL_ID.format(1), "stamp": -5}}), state_with(answers={"a": {"id": "b"}})]
+    + [state_with(goals={"g01": entry_with()}), state_with(goals={"g1": {"id": "x"}}), state_with(goals={"g1": 5})]
+    + [state_with(goals={"g1": entry_with(id="x")}), state_with(goals={"g1": entry_with(more=1)})]
+    + [state_with(goals={"g1": entry_with(stamp=-5)}), state_with(goals={"g1": entry_with(pruned=None)})]
+    + [state_with(answers={"a": {"id": "b"}})]
     + [state_with(answers={"a": {"id": "a", "state": 5}})],
     ids=lambda text: repr(text)[:60],
 )
@@ -2003,6 +2256,27 @@ def test_a_damaged_or_lost_state_stops_everything_and_says_so(home, text):
     status = home.status()
     assert (status["ready"], status["problem"]["code"], status["doing"]) == (False, "state_damaged", "error")
     assert (path.read_text() if path.exists() else None) == text and len(home.rows()) == 1
+
+
+def test_a_store_without_a_state_beside_goals_is_said(house, keeper_module, tmp_path):
+    house.make()
+    shutil.rmtree(house.store)
+    house.store.mkdir()
+    house.new()
+    house.step()
+    assert (house.status()["ready"], house.status()["problem"]["code"]) == (False, "state_damaged")
+    assert not (house.store / "state.json").exists()
+    house.new()
+    house.step()
+    assert house.status()["ready"] is False, "and not forgotten by a start"
+
+
+def test_snapshots_without_a_state_are_said_also_without_a_work_folder(home):
+    shutil.rmtree(home.work / "g1")
+    (home.store / "state.json").unlink()
+    home.new()
+    home.step()
+    assert (home.status()["ready"], home.status()["problem"]["code"]) == (False, "state_damaged")
 
 
 def test_a_state_like_the_good_one_is_taken(home):
@@ -2213,9 +2487,6 @@ def told(tmp_path):
 
 def test_the_program_serves_requests_is_alone_on_its_store_and_goes_on_after_a_kill(tmp_path, keeper_module):
     house = House(keeper_module, tmp_path)
-    (house.make() / "a").write_text("a")
-    shutil.rmtree(house.store / "goals")
-    (house.store / "state.json").unlink()
 
     def ask(name, op):
         value = {"v": 1, "id": name, "time": int(time.time()), "goal": "g1", "op": op}
@@ -2229,6 +2500,7 @@ def test_the_program_serves_requests_is_alone_on_its_store_and_goes_on_after_a_k
 
     process = program(tmp_path)
     try:
+        (house.make() / "a").write_text("a")
         assert ask("one", "session_start")["state"] == "done"
         assert ended(program(tmp_path)) == (2, "keeper: another keeper has this store\n")
         process.send_signal(signal.SIGKILL)
@@ -2351,6 +2623,16 @@ def test_each_goal_has_its_own_store_that_no_other_goal_and_not_root_reads(users
     if not os.access(copy, os.R_OK):  # without the right to read everything, as in its container
         with pytest.raises(PermissionError):
             copy.read_text()
+
+
+@as_root
+def test_what_the_keeper_tells_is_for_root_only(users):
+    users.make("g12")
+    users.snapshot("g12")
+    users.status_folder.chmod(0o755)
+    for name in ("status.json", "snapshots-g12.json"):
+        path = users.status_folder / name
+        assert as_user(20012, lambda: path.read_text()) == "PermissionError" and json.loads(path.read_text())
 
 
 @as_root
@@ -2506,7 +2788,7 @@ def test_a_child_that_ends_at_any_writing_call_loses_nothing(keeper_module, tmp_
         subprocess.run(["cp", "-a", str(tmp_path / "base"), str(root)], check=True)
         rig = Rig(keeper_module, root)
         rig.offset = base.offset + 100
-        work = (lambda: rig.goal().take("timer")) if op == "take" else (lambda: rig.goal().restore(kept[0], "src"))
+        work = (lambda: rig.goal().take("timer")) if op == "take" else (lambda: rig.restore(rig.folder(kept[0]), "src"))
         crashed = crashing(keeper_module, at, work)
         goal = rig.goal()
         assert goal.unreadable == 0 and clean(rig), at
@@ -2615,9 +2897,9 @@ def test_a_work_file_system_that_is_full(keeper_module, tmp_path, small, real_ca
     folder = rig.snapshot()
     goal = rig.goal()
     with pytest.raises(rig.module.Stop, match="no_space"):
-        goal.restore(folder.name, "a")
-    assert (rig.work / goal.partly).is_dir() and shutil.disk_usage(small).free >= MB // 2
-    shutil.rmtree(rig.work / goal.partly.split("/")[0])
+        goal.restore(folder.name, "a", "new")
+    assert goal.made is True and shutil.disk_usage(small).free >= MB // 2
+    shutil.rmtree(rig.work / "new")
     (rig.work / "a" / "big").unlink()
     rig.restore(folder, "a")
 

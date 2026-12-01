@@ -27,11 +27,11 @@ Requests: one file ``<id>.json`` each in the requests folder, at most 4096 bytes
     (``stale``) or more than a minute ahead (``ahead``) when its turn comes is refused.
 
     * ``session_start``: take a snapshot now. The answer names it.
-    * ``restore``: copy one folder of a snapshot into a new folder ``restored-<time>/<last part of the folder>`` of
-      the goal's files. ``folder`` is a path below them, or ``.`` for all. The answer names the new folder, also when
-      it is only partly filled (``failed``). Nothing that exists is changed.
+    * ``restore``: copy one folder of a snapshot into a new folder ``restored-<time>-<id>/<last part of the folder>``
+      of the goal's files. ``folder`` is a path below them, or ``.`` for all. The answer names the new folder before it
+      is made, and also when it is only partly filled (``failed``). Nothing that exists is changed.
 
-``status.json`` in the status folder, at most 256 KB, written at least every 30 seconds
+``status.json`` in the status folder (root, 0600), at most 256 KB, written at least every 30 seconds
     * ``v`` (2), ``time``, ``doing``: ``idle``, ``snapshot``, ``restore``, ``cleaning`` (what was dropped is being
       deleted; requests go first) or ``error``.
     * ``ready``: the keeper runs, its state is whole, its store is a file system of its own and the work file system is
@@ -49,9 +49,10 @@ Requests: one file ``<id>.json`` each in the requests folder, at most 4096 bytes
       another goal's id for this number), ``work_no_access``, ``work_replaced`` (another file system is there),
       ``store_shared`` (the store is not a file system of its own), ``store_full``, ``no_space`` (the work file system),
       ``no_snapshot``, ``bad_folder``, ``not_found``, ``unreadable``, ``too_large``, ``interrupted`` (the child or the
-      keeper ended), ``disk_error``, ``state_damaged``.
+      keeper ended, or the child took longer than 2 hours), ``disk_error``, ``state_damaged`` (the store's state cannot
+      be read; or it has none, and there are goals' folders: put back the store, or remove them).
 
-``snapshots-g12.json`` in the status folder, one per goal, at most 1 MB
+``snapshots-g12.json`` in the status folder (root, 0600), one per goal, at most 1 MB
     ``{"v": 1, "goal", "time", "snapshots"}``, newest first, at most 150: ``{"id", "time", "reason", "files", "bytes",
     "opened", "skipped", "folders", "kept"}``. ``reason``: ``timer`` or ``session``. ``opened``: folders and files whose
     owner had no right to read them and was given it. ``skipped``: a count for each kind that is not in the snapshot:
@@ -66,12 +67,14 @@ kept; modes too, except that the owner may always read. Extended attributes are 
 Snapshots are numbered, and the number says which is newer.
 
 Kept, for each goal alone: the last 48 hours, then the newest of each day for 14 days; always the newest, and the newest
-2 of reason ``session``. Each new snapshot drops at most two by age. When the store is full the oldest others **of the
-same goal** go, one by one, as long as that can help; and they never take more than half of the store.
+2 of reason ``session``. Each new snapshot drops at most two by age, and so does each day without one. When the store is
+full the oldest others **of the same goal** go, one by one, as long as that can help; and they never take more than half
+of the store's bytes or inodes.
 
-The store: ``/store/goals/g12`` is the goal's (0700). ``/store/state.json`` (root, 0600) holds each goal's id and stamp;
-an entry whose folder is gone is forgotten. The work file system is remembered with the first goal; after it was
-replaced on purpose, set ``disk`` there to null, keeper stopped.
+The store: ``/store/goals/g12`` is the goal's (0700). ``/store/state.json`` (root, 0600) holds each goal's id, its stamp
+and when it was last looked through for old snapshots; an entry whose folder is gone is forgotten. The work file system
+is remembered with the first goal; after it was replaced on purpose, set ``disk`` there to null, keeper stopped. When
+the work folder of a number has another id than the entry, nothing of the goal before is read, shown or written.
 
 Environment: ``KEEPER_WORK``, ``KEEPER_STORE``, ``KEEPER_STATUS``, ``KEEPER_REQUESTS``, ``KEEPER_BOXES`` (folders;
 ``/work``, ``/store``, ``/status``, ``/conf/keeper``, ``/boxes``).
@@ -119,6 +122,8 @@ BATCH = 10_000
 MAX_ENTRIES = 3_000_000
 MAX_PENDING = 20_000  # folder names of a snapshot that wait in memory; a restore's wait in its index
 CLEAN_SECONDS = 5
+CHILD_SECONDS = 2 * 3600
+PRUNE = 86400
 MAX_PATH = 4095
 MAX_SMALL = 4096
 MAX_FRAME = MB
@@ -217,10 +222,10 @@ def is_gone(name: str, dir_fd: int) -> bool:
     return False
 
 
-def write_small(folder: str, name: str, value: dict[str, Any], mode: int = 0o644) -> None:
-    """Replace a file: a temporary name in the same folder, made durable, then a rename."""
+def write_small(folder: str, name: str, value: dict[str, Any]) -> None:
+    """Replace a file, for its owner only: a temporary name in the same folder, made durable, then a rename."""
     temporary = os.path.join(folder, f".{name}.tmp")
-    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, mode)
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     try:
         write_all(fd, json.dumps(value, separators=(",", ":")).encode(), 0)
         os.fsync(fd)
@@ -791,13 +796,13 @@ SKIPPED = frozenset("pipe socket device cache not_ours unreadable gone too_deep 
 class Goal:
     """The snapshots of one goal. ``place`` is a handle of its folder in the work file system, or -1."""
 
-    def __init__(self, store: str, place: int, made: Callable[[str], None], now_ns: Callable[[], int]) -> None:
-        self.store, self.place, self.made, self.now_ns = store, place, made, now_ns
+    def __init__(self, store: str, place: int, now_ns: Callable[[], int]) -> None:
+        self.store, self.place, self.now_ns = store, place, now_ns
         self.trash = os.path.join(store, "trash")
         self.snapshots: list[dict[str, Any]] = []  # oldest first
         self.unreadable = 0
         self.next = 1
-        self.partly: str | None = None  # what a restore has made
+        self.made = False  # whether a restore has made its folder
 
     def now(self) -> int:
         return self.now_ns() // 10**9
@@ -866,7 +871,7 @@ class Goal:
         kept, total = self._kept(), "total_" + what
         took = held = 0
         for before, m in zip([None, *self.snapshots], self.snapshots):
-            took_here = m[total] - before[total] if before else m[what]
+            took_here = min(m[total] - before[total], m[what]) if before else m[what]
             held += took_here
             took += 0 if m["id"] in kept else took_here
         return min(took, held - max((m[what] for m in self.snapshots if m["id"] in kept), default=0))
@@ -891,7 +896,10 @@ class Goal:
         for manifest in old[::-1][:DROP_BY_AGE]:
             self._drop(manifest)
         disk = os.statvfs(self.store)
-        while (others := self._others()) and self._frees("bytes") > disk.f_blocks * disk.f_frsize // 2:
+        half, half_inodes = disk.f_blocks * disk.f_frsize // 2, disk.f_files // 2
+        while others := self._others():
+            if self._frees("bytes") <= half and self._frees("inodes") <= half_inodes:
+                break
             self._drop(others[0])
 
     def _room(self, made: Counts, size: int) -> None:
@@ -1016,8 +1024,8 @@ class Goal:
 
     # -- restore --------------------------------------------------------------
 
-    def restore(self, snapshot: str, folder: str) -> str:
-        """Copy one folder of a snapshot into a new folder of the files; returns that folder."""
+    def restore(self, snapshot: str, folder: str, name: str) -> None:
+        """Copy one folder of a snapshot into the new folder ``name`` of the files."""
         parts = folder_parts(folder)
         if snapshot not in {m["id"] for m in self.snapshots}:
             raise Stop("no_snapshot")
@@ -1030,30 +1038,18 @@ class Goal:
             except OSError:
                 raise Stop("not_found") from None
             source = opened[2]
-            self.partly = self._new_folder(opened[0])
-            opened.append(open_folder(self.partly, opened[0]))
+            os.mkdir(name, 0o755, dir_fd=opened[0])
+            self.made = True
+            opened.append(open_folder(name, opened[0]))
             if parts:
                 os.mkdir(parts[-1], 0o755, dir_fd=opened[-1])
                 opened.append(open_folder(parts[-1], opened[-1]))
-                self.partly += "/" + parts[-1]
-            self.made(self.partly)
             self._copy_back(source, opened[-1], opened[0], top=bool(parts))
         except (OSError, sqlite3.Error) as error:
             raise Stop(code_of(error, "no_space")) from None
         finally:
             for fd in opened:
                 os.close(fd)
-        return self.partly
-
-    def _new_folder(self, work: int) -> str:
-        base = "restored-" + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(self.now()))
-        for name in [base] + [f"{base}-{number}" for number in range(2, 100)]:
-            try:
-                os.mkdir(name, 0o755, dir_fd=work)
-                return name
-            except FileExistsError:
-                continue
-        raise Stop("disk_error")
 
     def _copy_back(self, source: int, target: int, work: int, top: bool) -> None:
         def room(made: Counts, size: int) -> None:
@@ -1079,7 +1075,7 @@ class Goal:
 RESULT: dict[str, tuple[type, ...]] = {
     "code": (str, type(None)),
     "snapshot": (str, type(None)),
-    "folder": (str, type(None)),
+    "made": (bool,),
     "last": (int, type(None)),
     "count": (int,),
     "bytes": (int,),
@@ -1193,6 +1189,7 @@ class Known:
     bytes: int = 0
     unreadable: int = 0
     more: bool = False
+    aside: bool = False  # the number is another goal's now
     listed: str | None = None  # a digest of the list that was written; the list itself is not held
     problem: dict[str, Any] | None = None
     tried: int = 0
@@ -1252,16 +1249,20 @@ class Keeper:
             data = read_small(os.path.join(self.config.store, "state.json"), 4 * MB)
         except FileNotFoundError:
             with os.scandir(self.goals) as listing:
-                if any(listing):
-                    raise Bad("the store holds snapshots but no state") from None
+                if any(listing) or self._places():
+                    raise Bad("there are goals, or snapshots of them, but no state") from None
             return
         state = parse_json(data, {"v", "disk", "goals", "answers"}, version=2)
         if not (state["disk"] is None or type(state["disk"]) is str):
             raise Bad("disk")
         for goal, entry in state["goals"].items():
-            if not is_text(goal, GOAL) or entry.keys() != {"id", "stamp"} or not is_text(entry["id"], GOAL_ID):
+            if (
+                not is_text(goal, GOAL)
+                or entry.keys() != {"id", "stamp", "pruned"}
+                or not is_text(entry["id"], GOAL_ID)
+            ):
                 raise Bad("goal")
-            if not (entry["stamp"] is None or whole(entry["stamp"])):
+            if not (entry["stamp"] is None or whole(entry["stamp"])) or not whole(entry["pruned"]):
                 raise Bad("goal")
         if any(answer["id"] != name or type(answer["state"]) is not str for name, answer in state["answers"].items()):
             raise Bad("answers")
@@ -1272,7 +1273,7 @@ class Keeper:
 
     def _save_state(self) -> None:
         self.unsaved = True
-        write_small(self.config.store, "state.json", self.state, 0o600)
+        write_small(self.config.store, "state.json", self.state)
         self.unsaved = False
 
     # -- status ---------------------------------------------------------------
@@ -1331,6 +1332,7 @@ class Keeper:
             if not self._disk_is_ours():
                 return more
             self.ready, self.problem = True, None
+            self._set_aside(places)
             request = self._next_request()
             if request is not None:
                 self._serve(request)
@@ -1340,10 +1342,14 @@ class Keeper:
             elif (goal := self._due(places)) is not None:
                 self.known.setdefault(goal, Known()).tried = self.now()
                 self._snapshot(goal, "timer")
-            elif (goal := next((g for g, k in self.known.items() if k.more), None)) is not None:
+            elif (goal := next((g for g, k in self.known.items() if k.more and not k.aside), None)) is not None:
                 self.doing = "cleaning"
                 self._write_status()
                 more = self._child(goal, "clean")["more"]
+            elif (goal := self._to_prune()) is not None:
+                self.state["goals"][goal]["pruned"] = self.now()
+                self._save_state()
+                self._child(goal, "prune")
             else:
                 worked = False
         except Stop:
@@ -1356,11 +1362,31 @@ class Keeper:
                 self._write_status()
         return more
 
+    def _set_aside(self, places: dict[str, tuple[str, int]]) -> None:
+        """A number whose folder is another goal's now: nothing of the one before is read, shown or written."""
+        for goal, (goal_id, _) in places.items():
+            entry, known = self.state["goals"].get(goal), self.known.get(goal)
+            other = entry is not None and entry["id"] != goal_id and self._has_store(goal)
+            if other and (known is None or not known.aside):
+                self.known[goal] = Known(aside=True, problem=said(None, "other_goal", self.now()))
+                self._write_list(goal, [])
+            elif not other and known is not None and known.aside:
+                self.known[goal] = Known()
+
     def _not_looked(self) -> str | None:
         """A goal whose snapshots no child has listed since the start."""
-        return next(
-            (goal for goal, known in self.known.items() if known.listed is None and self._has_store(goal)), None
-        )
+        mine = (goal for goal, known in self.known.items() if known.listed is None and not known.aside)
+        return next((goal for goal in mine if self._has_store(goal)), None)
+
+    def _to_prune(self) -> str | None:
+        """A goal whose snapshots were not looked through for old ones for a day."""
+        now = self.now()
+        for goal, entry in self.state["goals"].items():
+            known = self.known.get(goal)
+            if not 0 <= now - entry["pruned"] < PRUNE and known is not None and not known.aside:
+                if self._has_store(goal):
+                    return goal
+        return None
 
     def _disk_is_ours(self) -> bool:
         """Whether the work file system is the one that is remembered; it is, with the first goal."""
@@ -1377,9 +1403,9 @@ class Keeper:
 
     # -- the goals' folders, by handle -------------------------------------------
 
-    def _places(self) -> dict[str, int]:
-        """The goals that have a finished folder, and the stamp of each."""
-        found: dict[str, int] = {}
+    def _places(self) -> dict[str, tuple[str, int]]:
+        """The goals that have a finished folder, and the id and the stamp of each."""
+        found: dict[str, tuple[str, int]] = {}
         self.odd = 0
         try:
             with os.scandir(self.config.work) as listing:
@@ -1388,9 +1414,9 @@ class Keeper:
             return found
         for name in names:
             try:
-                fd, _, stamp = self._open_place(name)
+                fd, goal_id, stamp = self._open_place(name)
                 os.close(fd)
-                found[name] = stamp
+                found[name] = (goal_id, stamp)
             except Stop:
                 self.odd += 1
         return found
@@ -1432,7 +1458,7 @@ class Keeper:
                 raise Stop("other_goal")
         else:
             # The entry first: a folder is never without one.
-            self.state["goals"][goal] = {"id": goal_id, "stamp": None}
+            self.state["goals"][goal] = {"id": goal_id, "stamp": None, "pruned": self.now()}
             self._save_state()
             os.mkdir(path, 0o700)
             sync_folder(self.goals)
@@ -1466,13 +1492,13 @@ class Keeper:
                 found.add(value["goal"])
         return found
 
-    def _due(self, places: dict[str, int]) -> str | None:
+    def _due(self, places: dict[str, tuple[str, int]]) -> str | None:
         """The goal whose snapshot is due and whose newest is the oldest. A time that lies ahead holds nothing up."""
         now, running = self.now(), self._running()
         due: list[tuple[int, str]] = []
-        for goal, stamp in places.items():
+        for goal, (_, stamp) in places.items():
             known, entry = self.known.get(goal, Known()), self.state["goals"].get(goal)
-            if 0 <= now - known.tried < INTERVAL or 0 <= now - (known.last or 0) < INTERVAL:
+            if known.aside or 0 <= now - known.tried < INTERVAL or 0 <= now - (known.last or 0) < INTERVAL:
                 continue
             if entry is None or entry["stamp"] != stamp or goal in running:
                 due.append((known.last or 0, goal))
@@ -1482,47 +1508,39 @@ class Keeper:
 
     def _child(self, goal: str, op: str, place: int = -1, **more: Any) -> dict[str, Any]:
         """Let a child that has become the goal's user do ``op``; its result. Stop when it ended without one."""
-        made = more.pop("made", None)
         known = self.known.setdefault(goal, Known())
-        (result_r, result_w), (go_r, go_w) = os.pipe(), os.pipe()
+        r, w = os.pipe()
         parent = os.getpid()
         try:
             pid = os.fork()
         except OSError:
-            for fd in (result_r, result_w, go_r, go_w):
-                os.close(fd)
+            os.close(r)
+            os.close(w)
             raise
         if pid == 0:
             code = 1
             try:
-                keep = {result_w, go_r, place}
+                keep = {w, place}
                 for fd in set(range(3, 256)) - keep:
                     with contextlib.suppress(OSError):
                         os.close(fd)
                 become(*ids_of(goal))
                 if os.getppid() == parent:
-                    send_frame(result_w, self._in_child(goal, op, place, result_w, go_r, more))
+                    send_frame(w, self._in_child(goal, op, place, more))
                     code = 0
             finally:
                 os._exit(code)
-        os.close(result_w)
-        os.close(go_r)
+        os.close(w)
+        end = time.monotonic() + CHILD_SECONDS
         result: dict[str, Any] | None = None
         try:
-            while (frame := recv_frame(lambda size: self._read(result_r, size))) is not None and result is None:
-                if frame.keys() == {"made"} and type(frame["made"]) is str and made is not None:
-                    made(frame["made"])
-                    os.write(go_w, b"x")
-                else:
-                    result = read_result(frame)
+            frame = recv_frame(lambda size: self._read(r, size, end))
+            result = read_result(frame) if frame is not None else None
         except Bad:
-            result = None
+            pass
         finally:
-            os.close(result_r)
-            os.close(go_w)
-            with contextlib.suppress(ProcessLookupError):
-                if result is None:
-                    os.kill(pid, signal.SIGKILL)
+            os.close(r)
+            os.kill(pid, signal.SIGKILL)  # Whatever it still does: it has said all there is to say.
             os.waitpid(pid, 0)
         if result is None:
             known.problem = said(known.problem, "interrupted", self.now())
@@ -1535,33 +1553,34 @@ class Keeper:
             known.problem = said(known.problem, result["code"], self.now())
         elif op == "take":
             known.problem = None
-        if listed != known.listed:
-            value = {"v": 1, "goal": goal, "time": self.now(), "snapshots": result["rows"]}
-            with contextlib.suppress(OSError):  # What the child did is done; the next one writes the list.
-                write_small(self.config.status, f"snapshots-{goal}.json", value)
-                known.listed = listed
+        if listed != known.listed and self._write_list(goal, result["rows"]):
+            known.listed = listed
         return result
 
-    def _read(self, fd: int, size: int) -> bytes:
-        """So many bytes of a child, or fewer at its end; the status goes on meanwhile."""
+    def _write_list(self, goal: str, rows: list[dict[str, Any]]) -> bool:
+        """The list of a goal's snapshots. When it cannot be written, what was done is done all the same."""
+        value = {"v": 1, "goal": goal, "time": self.now(), "snapshots": rows}
+        try:
+            write_small(self.config.status, f"snapshots-{goal}.json", value)
+        except OSError:
+            return False
+        return True
+
+    def _read(self, fd: int, size: int, end: float) -> bytes:
+        """So many bytes of a child, or fewer at its end or when its time is up; the status goes on meanwhile."""
         data = b""
-        while len(data) < size:
-            while not select.select([fd], [], [], 1.0)[0]:
-                self.beat()
+        while len(data) < size and time.monotonic() < end:
+            self.beat()
+            if not select.select([fd], [], [], 1.0)[0]:
+                continue
             part = os.read(fd, min(65536, size - len(data)))
             if not part:
                 break
             data += part
         return data
 
-    def _in_child(
-        self, goal: str, op: str, place: int, result_w: int, go_r: int, more: dict[str, Any]
-    ) -> dict[str, Any]:
-        def made(folder: str) -> None:
-            send_frame(result_w, {"made": folder})
-            os.read(go_r, 1)  # The parent has written it down.
-
-        work = Goal(os.path.join(self.goals, goal), place, made, self.now_ns)
+    def _in_child(self, goal: str, op: str, place: int, more: dict[str, Any]) -> dict[str, Any]:
+        work = Goal(os.path.join(self.goals, goal), place, self.now_ns)
         code = snapshot = None
         left = False
         try:
@@ -1569,17 +1588,19 @@ class Keeper:
             if op == "take":
                 snapshot = work.take(more["reason"])["id"]
             elif op == "restore":
-                work.restore(more["snapshot"], more["folder"])
+                work.restore(more["snapshot"], more["folder"], more["name"])
                 snapshot = more["snapshot"]
             elif op == "clean":
                 left = work.clean(CLEAN_SECONDS)
+            elif op == "prune":
+                work.prune()
         except (Stop, OSError, sqlite3.Error) as error:
             code = code_of(error, "store_full")
         newest = work.snapshots[-1] if work.snapshots else {"time": None, "bytes": 0}
         return {
             "code": code,
             "snapshot": snapshot,
-            "folder": work.partly,
+            "made": work.made,
             "last": newest["time"],
             "count": len(work.snapshots),
             "bytes": newest["bytes"],
@@ -1671,21 +1692,20 @@ class Keeper:
             del self.state["answers"][request["id"]]  # Not begun; the next round tries again.
             raise
         work = {"session_start": self._session_start, "restore": self._restore}
-        begun: list[str] = []
+        begun: dict[str, Any] = {}
         try:
             more = work[request["op"]](request, begun)
         except (Stop, OSError) as error:
-            code = code_of(error, "no_space")
-            self._answer(request, "failed" if begun else "refused", code, folder=begun[0] if begun else None)
+            self._answer(request, "failed" if begun else "refused", code_of(error, "no_space"), **begun)
         else:
             self._answer(request, "done", **more)
 
-    def _session_start(self, request: dict[str, Any], begun: list[str]) -> dict[str, Any]:
+    def _session_start(self, request: dict[str, Any], begun: dict[str, Any]) -> dict[str, Any]:
         return {"snapshot": self._snapshot(request["goal"], "session")}
 
-    def _restore(self, request: dict[str, Any], begun: list[str]) -> dict[str, Any]:
-        goal, snapshot = request["goal"], request["snapshot"]
-        folder_parts(request["folder"])
+    def _restore(self, request: dict[str, Any], begun: dict[str, Any]) -> dict[str, Any]:
+        goal = request["goal"]
+        parts = folder_parts(request["folder"])
         place, goal_id, _ = self._open_place(goal)
         try:
             if not self._has_store(goal):
@@ -1693,17 +1713,20 @@ class Keeper:
             self._own_store(goal, goal_id)
             self.doing = "restore"
             self._write_status()
-
-            def made(folder: str) -> None:
-                begun.append(folder)
-                self._answer(request, "running", snapshot=snapshot, folder=folder)
-
-            result = self._child(goal, "restore", place, snapshot=snapshot, folder=request["folder"], made=made)
+            name = f"restored-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime(self.now()))}-{request['id']}"
+            told = {"snapshot": request["snapshot"], "folder": "/".join([name, *parts[-1:]])}
+            self._answer(request, "running", **told)
+            begun |= told
+            result = self._child(
+                goal, "restore", place, snapshot=request["snapshot"], folder=request["folder"], name=name
+            )
         finally:
             os.close(place)
         if result["code"] is not None:
+            if not result["made"]:
+                begun.clear()
             raise Stop(result["code"])
-        return {"snapshot": snapshot, "folder": result["folder"]}
+        return begun
 
 
 def said(problem: dict[str, Any] | None, code: str, now: int) -> dict[str, Any]:
