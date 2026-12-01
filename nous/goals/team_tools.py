@@ -23,7 +23,7 @@ import unicodedata
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -582,12 +582,6 @@ class TeamTools:
         async with self._db.session() as s:
             mine = (TeamCheck.agent_id == self._agent_id, TeamCheck.session_id == self._ref.session_id)
             found = await s.scalar(select(func.count()).where(*mine, TeamCheck.result == "found"))
-            day = func.date_trunc("day", func.timezone("UTC", func.clock_timestamp()))
-            today = await s.scalar(
-                select(func.coalesce(func.sum(TeamCheck.calls), 0)).where(
-                    TeamCheck.agent_id == self._agent_id, func.timezone("UTC", TeamCheck.at) >= day
-                )
-            )
         if int(found or 0) >= FOUND_PER_SESSION:
             raise _Refused(TOO_MANY_FOUND)
         base = {
@@ -600,13 +594,9 @@ class TeamTools:
             "version": instructions.BRIEF_INSTRUCTION_VERSION,
             "result": "unavailable",
         }
-        if int(today or 0) + brief_judge.MAX_REQUESTS > int(self._settings.brief_checks_per_day):
-            await self._add_check(TeamCheck(**base, reason="day_limit"))
-            raise _Refused(DAY_LIMIT)
         if self._deadline - self._clock() < CHECK_SECONDS:
             raise _Refused(NO_TIME)
-        # Written before the call, with the most it can send: a call that is cut off is counted high, never low.
-        check_id = await self._add_check(TeamCheck(**base, reason="error", calls=brief_judge.MAX_REQUESTS))
+        check_id = await self._reserved(base)
         verdict = await brief_judge.check_brief(
             self._client,
             model,
@@ -641,20 +631,44 @@ class TeamTools:
             raise _Refused(NO_ANSWER)
         return verdict
 
-    async def _add_check(self, check: TeamCheck) -> uuid.UUID:
-        check.id = uuid.uuid4()
-        check_id = check.id
+    async def _reserved(self, base: dict[str, Any]) -> uuid.UUID:
+        """The row of a check that is about to be made, within the day's limit: with the most it can send, so a call
+        that is cut off is counted high, never low. The limit is all sessions' together, so the day's total is read and
+        the row written under one lock of the agent, let go by the commit before the call. The lock is taken last, after
+        the two rows' key locks: whoever has it waits for no row."""
         async with self._db.session() as s:
             await self._key_locks(s)
-            s.add(check)
+            lock = func.hashtextextended(f"team-checks:{self._agent_id}", 0)
+            await s.execute(select(func.pg_advisory_xact_lock(lock)))
+            now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
+            day = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+            today = await s.scalar(
+                select(func.coalesce(func.sum(TeamCheck.calls), 0)).where(
+                    TeamCheck.agent_id == self._agent_id, TeamCheck.at >= day
+                )
+            )
+            full = int(today or 0) + brief_judge.MAX_REQUESTS > int(self._settings.brief_checks_per_day)
+            check_id = uuid.uuid4()
+            s.add(
+                TeamCheck(
+                    **base,
+                    id=check_id,
+                    at=now,
+                    reason="day_limit" if full else "error",
+                    calls=0 if full else brief_judge.MAX_REQUESTS,
+                )
+            )
             await s.commit()
+        if full:
+            raise _Refused(DAY_LIMIT)
         return check_id
 
     async def _key_locks(self, s: AsyncSession) -> None:
         """The key locks an insert of a check or of its line takes by its foreign keys, in the order every other writer
         takes the two rows: the session, then the goal."""
-        row = select(GoalSession.id).where(GoalSession.id == self._ref.session_id)
-        await s.execute(row.with_for_update(read=True, key_share=True))
+        for model, key in ((GoalSession, self._ref.session_id), (Goal, self._ref.goal_id)):
+            row = select(model.id).where(model.id == key)
+            await s.execute(row.with_for_update(read=True, key_share=True))
 
     async def _log_check(self, check_id: uuid.UUID, asked: Asked, verdict: brief_judge.BriefVerdict) -> None:
         """The check's line of the team's log. Best effort: an assignment does not depend on it."""
