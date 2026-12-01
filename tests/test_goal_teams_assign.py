@@ -616,6 +616,20 @@ async def test_an_input_of_a_private_task_is_not_given_to_one_that_goes_online(r
     assert not (await assign(w, on=tools(w, arrival_n=3), inputs=inputs))[1]  # a private task may read it
 
 
+@pytest.mark.parametrize(("base", "given"), [({"tools": ["write_file"]}, False), (PRIVATE, False), (OUT, True)])
+async def test_a_task_that_goes_online_is_given_files_of_such_tasks_only(runner_env, tmp_path, base, given):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    assert not (await assign(w, {**PRIVATE, **base}))[1]
+    await finish(w, (await runs(w))[0])
+    path = tmp_path / "intentions" / str(w.root.id) / "tasks/1/out.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("text")
+    over = {"inputs": [f"intentions/{w.root.id}/tasks/1/out.md"], "member": "Researcher 2"}
+    text, is_error = await assign(w, OUT, on=tools(w, arrival_n=2), **over)
+    assert is_error is not given and ("Put the part it needs in the brief, where it is checked" in text) is not given
+    assert not (await assign(w, on=tools(w, arrival_n=3), **{**over, "member": "Reader 2"}))[1]  # a private one is
+
+
 async def test_a_censor_that_refuses_is_the_result(runner_env, tmp_path, monkeypatch):  # noqa: F811
     w = await world(runner_env, tmp_path)
 

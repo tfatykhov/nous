@@ -498,8 +498,8 @@ class TeamTools:
     # ---- the texts ---------------------------------------------------------------------------------------------
 
     async def _inputs_allowed(self, asked: Asked) -> None:
-        """A task that sends things out is given no file of a private task's folder; a folder of a task that is not
-        known counts as one."""
+        """A task that sends things out is given files of the folders of such tasks only: another one's prompt can hold
+        stored memory, whatever its tools. A folder of a task that is not known counts as another one's."""
         if not asked.out:
             return
         for path in asked.inputs:
@@ -515,9 +515,9 @@ class TeamTools:
                             TeamTask.agent_id == self._agent_id, TeamTask.root_id == root_id, TeamTask.n == n
                         )
                     )
-            if side is None or side == "private":
+            if side != "out":
                 raise _Refused(
-                    f"the input {path[:120]!r} is a file of a task that reads private things. Put the part it needs in "
+                    f"the input {path[:120]!r} is a file of a task that does not go online. Put the part it needs in "
                     "the brief, where it is checked"
                 )
 
