@@ -127,7 +127,7 @@ then `sudo systemctl daemon-reload && sudo systemctl enable --now srv-nousbox-wo
 - Check, and again after the first reboot: `findmnt /srv/nousbox/work && findmnt /srv/nousbox/store` prints each; `sudo sh -c 'ls -ldn /srv/nousbox/*/ /srv/nousbox/*/lost+found'` shows owner 0 for both and for `lost+found`; `sudo ls -ls /srv/nousbox` shows both images with mode 0600 and all their blocks (20 and 30 GB in the first column). `grep nousbox /etc/fstab` prints nothing.
 - `fstrim -a`, run by hand, goes by what is mounted and gives the blocks back: `sudo fallocate -l 20G /srv/nousbox/work.img` takes them again, also while it is mounted.
 - A folder that is not mounted keeps the boxes closed (`work`) and the keeper from starting. After mounting it: `docker restart nous-keeper nous-box1 nous-box2`.
-- A work file system that was exchanged on purpose: the keeper says `work_replaced`, the boxes are closed (`keeper`), and its first lines say what to do.
+- A work file system that was exchanged on purpose: the keeper says `work_replaced`, the boxes are closed (`keeper`). Stop the keeper, set `disk` to `null` in `/srv/nousbox/store/state.json`, start it: it remembers the new one.
 - Undo: stop boxes and keeper, `sudo systemctl disable --now` both units, delete them and the two image files, `sudo systemctl daemon-reload`.
 
 **2. Compose and `.env`** (a backup of both first), with the next deploy of the application or at a quiet time: the application's container is made again, once, for the mounts, and that ends every run, coding job and task in it. Add the blocks of `docker-compose.yml`: `x-box-logging`, `x-box-small`, `x-box`, the eight mounts of `nous`, the five services, `networks`, `volumes`; and the values above, but for the relay's. `NOUS_BUILD_COMMIT` becomes a line of `.env` and is set nowhere else: build and start then use one commit.
@@ -270,7 +270,7 @@ docker compose up -d && docker compose --profile box up -d --no-build nous-box1 
 
 Once the relay is on, its name is in the last line too. Without the second half of each line the boxes keep the images they have. A new image of a box ends the commands that run in it.
 
-**A finished goal's files stay.** To remove them by hand: its box must not hold it (`place.json`), the keeper is stopped, then `sudo rm -rf /srv/nousbox/work/g12` and, for its snapshots too, `/srv/nousbox/store/goals/g12`; start the keeper again.
+**A finished goal's files stay.** To remove them by hand: its box must not hold it (`place.json`), the keeper is stopped, then `sudo rm -rf /srv/nousbox/work/g12` and, for its snapshots too, `/srv/nousbox/store/goals/g12`; start the keeper again. With only `/work/g12` removed the snapshots stay, and another goal with that number is then refused (`other_goal`).
 
 ## After a restart
 
