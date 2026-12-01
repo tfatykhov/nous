@@ -115,10 +115,10 @@ export interface GoalDetail extends GoalRow {
   awaiting: Awaiting | null;
 }
 
-/** An approval request a goal's session waits on you for. `tool`, `arguments` (the call, exactly as it will run) and
- * `why` are the approval message's own text; `id` is what POST /intentions/proposals/{id}/decide takes. */
 /** The words of a request that is no call of a tool: a team's task the check stopped twice. */
 export interface AskWords { lead: string; why: string; call: string; yes: string; no: string }
+/** An approval request a goal's session waits on you for. `tool`, `arguments` (the call, exactly as it will run) and
+ * `why` are the approval message's own text; `id` is what POST /intentions/proposals/{id}/decide takes. */
 export interface AwaitingProposal {
   id: string;
   short_id: string;
@@ -1381,7 +1381,7 @@ export function decisionText(state: unknown, shortId: string, task = false): str
 
 const TASK_DECIDED: Record<string, string> = {
   executed: 'The task was started.',
-  failed: 'The task could not be started any more. The coordinator is told why.',
+  failed: "This did not work. The team's messages say what happened.",
   executing: 'The task is being started.',
   approved: 'The task is being started.',
   rejected: 'The task is not started.',

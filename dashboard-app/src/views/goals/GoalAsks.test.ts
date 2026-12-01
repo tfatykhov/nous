@@ -83,7 +83,7 @@ describe("a team's task the check stopped twice", () => {
 
   it.each([
     ['Start it', 'approve', 'executed', 'The task was started.'],
-    ['Start it', 'approve', 'failed', 'The task could not be started any more. The coordinator is told why.'],
+    ['Start it', 'approve', 'failed', "This did not work. The team's messages say what happened."],
     ['Do not', 'reject', 'rejected', 'The task is not started.'],
   ])('%s sends %s and says what came of it (%s)', async (name, decision, state, text) => {
     reply = () => [200, decided(state)];

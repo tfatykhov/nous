@@ -114,7 +114,7 @@ export const CHECK_WORDS: Record<string, string> = {
 };
 export const CHECK_TRY_TEXT = 'Try the check on 40 made-up briefs before you use it.';
 export const CHECK_KEPT_TEXT =
-  "What a check finds is quoted to the coordinator and kept for 14 days. A brief stays with its task, as every task's text does, and Nous can look it up. Your censors' text can be part of the instructions of a member that does not go online.";
+  "What a check finds is quoted to the coordinator, and to you when it stopped a task twice, and kept for 14 days. A message on your phone and a card that was sent to you keep it. A brief stays with its task, as every task's text does, and Nous can look it up. Your censors' text can be part of the instructions of a member that does not go online.";
 export const TOOL_USE_TITLE = 'Who uses the tools you allow a goal';
 export const ROLES_NEEDED_TEXT = 'A team also needs "Give each task a role, a model and its own tools" to be on.';
 export const HARDENING_OFF_TEXT =
