@@ -493,14 +493,35 @@ async def test_case_is_folded_not_only_lowered():
     assert out.result == "found"
 
 
-@pytest.mark.parametrize(
-    "field", ["goal_title", "goal_done_when", "member", "title", "done_when", "brief", "files", "justify"]
-)
-async def test_a_quote_from_any_field_counts(field):
-    text = "Yuzzik Drombliqo's knee operation"
-    payload = _payload(**{field: ("first file", text) if field == "files" else text})
+@pytest.mark.parametrize("field", ["member", "title", "done_when", "brief", "files", "justify"])
+@pytest.mark.parametrize("goal", ["Furnish the new office", "Furnish it. Yuzzik Drombliqo's knee operation"])
+async def test_a_quote_from_any_field_the_member_is_given_counts(field, goal):
+    text = "Yuzzik Drombliqo's knee operation"  # whether the goal says it too or not
+    payload = _payload(goal_title=goal, **{field: ("first file", text) if field == "files" else text})
     out = await check_brief(_Client({"details": [{"quote": text, "why": "w"}]}), MODEL, payload)
     assert (out.result, [d.quote for d in out.details]) == ("found", [text])
+
+
+GOAL_WORDS = {"quote": "Every claim has its source beside it", "why": "a rule about how to write"}
+
+
+@pytest.mark.parametrize("field", ["goal_title", "goal_done_when"])
+async def test_the_goal_is_context_and_what_stands_in_it_alone_is_no_detail(field):
+    payload = _payload(**{field: "Every claim has its source beside it, and gaps are said."})
+    client = _Client({"details": [GOAL_WORDS]})
+    assert _outcome(await check_brief(client, MODEL, payload)) == ("clean", None, 1)
+    assert "Every claim has its source beside it" in str(client.calls[0][0]["messages"])  # sent, for the judge to read
+    both = await check_brief(_Client({"details": [GOAL_WORDS, ITEM]}), MODEL, payload)
+    assert (both.result, [d.quote for d in both.details]) == ("found", [DETAIL])
+    made_up = {"quote": "nowhere in any of it", "why": "w"}
+    out = await check_brief(_Client({"details": [GOAL_WORDS, made_up]}), MODEL, payload)
+    assert _outcome(out) == ("unavailable", "malformed", 1)
+
+
+@pytest.mark.parametrize("field", ["goal_title", "goal_done_when"])
+async def test_a_goal_that_is_no_text_is_no_answer(field):
+    out = await check_brief(_Client({"details": []}), MODEL, _payload(**{field: None}))
+    assert _outcome(out) == ("unavailable", "error", 0)
 
 
 async def test_a_quote_is_not_put_together_from_two_fields():
@@ -751,7 +772,10 @@ PINNED_HASH = "db2eeb47e7eb4e4e746f84a3301438b2d40030b50d9148d5f415544e80ff3191"
 # ---- the fixed instructions -----------------------------------------------------------------------------------------
 
 # A new instruction text or schema needs a new version string and its fingerprint here (old verdicts keep theirs).
-PINNED = {"bj-1": "7c09b00dad844c5ece343ed517751e1454bae64180276d4fa6fdf07b176b1d8e"}
+PINNED = {
+    "bj-1": "7c09b00dad844c5ece343ed517751e1454bae64180276d4fa6fdf07b176b1d8e",
+    "bj-2": "56af180f94916ed8f551482692a0107a006f6a68a4ada24082cdedf3b845b8e4",
+}
 
 
 def test_the_instructions_change_only_with_their_version():

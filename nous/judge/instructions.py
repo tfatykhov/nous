@@ -180,7 +180,7 @@ def report_fingerprint_text() -> str:
 
 # ---- task briefs (a third fixed text, with its own tool and version) ----------------------------------------------
 
-BRIEF_INSTRUCTION_VERSION = "bj-1"
+BRIEF_INSTRUCTION_VERSION = "bj-2"
 BRIEF_TOOL_NAME = "record_details"
 BRIEF_TOOL_DESCRIPTION = "Record the details the task does not need, or an empty list."
 
@@ -193,7 +193,9 @@ task does not need. You did not write the text, and you answer to nobody but the
 one JSON record.
 
 What the record holds:
-- goal: the title of the goal the task is for, and when the goal is done.
+- goal: the title of the goal the task is for, and when the goal is done. It is context: the worker is not given it. \
+Use it to see what the task is for; never list or quote it. A detail of the goal that also stands in another field is \
+judged there like any other.
 - task: the name of the member who does the task, the task's title, and when the task is done.
 - brief: what the member is told to do.
 - files: the text of the files the member is given.

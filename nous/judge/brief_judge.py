@@ -13,9 +13,12 @@ labelled ``brief_judge``. The payload sets no ``temperature`` and no ``thinking`
 - The answer is checked, never trusted. A reply counts only with exactly one tool call, of the check's own tool, and
   the stop reason ``tool_use``; text and thinking beside the call are allowed and not read. Any other reply, a shape
   other than the schema's, and a list whose every quote is in no field are ``malformed``, which is not asked again.
-- A quote is looked for in each field on its own, as the field is and as the JSON message shows it, after folding case,
-  whitespace, quote marks, dashes and Unicode forms (``folded``), before anything is cut. One of under four characters
-  counts only as a whole field. Quotes and reasons are then cut to their bounds, and at most eight are kept.
+- A quote is looked for in each field the member is given, and in the justification, on its own, as the field is and as
+  the JSON message shows it, after folding case, whitespace, quote marks, dashes and Unicode forms (``folded``), before
+  anything is cut. One of under four characters counts only as a whole field. Quotes and reasons are then cut to their
+  bounds, and at most eight are kept.
+- The goal's title and its done-when are sent as context, for the member is not given them. A detail that stands in them
+  alone does not count: a list that holds nothing else is clean.
 
 Quotes repeat the text they come from: this module logs neither them nor the payload, and no class here prints its text.
 The shared call and the client log the API's error texts, as for every other call.
@@ -66,8 +69,8 @@ _INPUT_KEYS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_
 
 @dataclass(frozen=True, repr=False)
 class BriefPayload:
-    """What a member would be given, and the goal it is for. ``files`` holds the text of each input file, in order;
-    ``justify`` is read by the judge only."""
+    """What a member would be given, and the goal it is for, which the member is not given. ``files`` holds the text of
+    each input file, in order; ``justify`` is read by the judge only."""
 
     goal_title: str
     goal_done_when: str
@@ -129,12 +132,11 @@ def _is_one_call(reply: Any) -> bool:
 
 
 def payload_texts(payload: BriefPayload) -> list[str]:
-    """Every text of ``payload``, each on its own. Raises TypeError for anything that is not text."""
+    """The texts of ``payload`` a detail can stand in, each on its own: all but the goal's. Raises TypeError for
+    anything that is not text, the goal's texts too."""
     if isinstance(payload.files, str | bytes):
         raise TypeError("files is one text, not a list of them")
     texts = [
-        payload.goal_title,
-        payload.goal_done_when,
         payload.member,
         payload.title,
         payload.done_when,
@@ -143,7 +145,7 @@ def payload_texts(payload: BriefPayload) -> list[str]:
     ]
     if payload.justify is not None:
         texts.append(payload.justify)
-    if not all(isinstance(text, str) for text in texts):
+    if not all(isinstance(text, str) for text in (payload.goal_title, payload.goal_done_when, *texts)):
         raise TypeError("a field is not text")
     return texts
 
@@ -180,9 +182,9 @@ def _cut(text: str, size: int) -> str:
     return " ".join(_UNSTORABLE.sub("", text).split())[:size]
 
 
-def _details(answer: Any, texts: list[str]) -> tuple[BriefDetail, ...] | None:
+def _details(answer: Any, texts: list[str], context: list[str]) -> tuple[BriefDetail, ...] | None:
     """The checked details of ``answer``: those whose quote is in one of ``texts``, cut to their bounds. None when the
-    answer has another shape, or holds details and none of their quotes is in a text."""
+    answer has another shape, or holds details, none of them in ``texts`` and one of them not in ``context`` either."""
     if not isinstance(answer, dict) or set(answer) != {"details"} or not isinstance(answer["details"], list):
         return None
     items = answer["details"]
@@ -191,9 +193,11 @@ def _details(answer: Any, texts: list[str]) -> tuple[BriefDetail, ...] | None:
             return None
         if not isinstance(item["quote"], str) or not isinstance(item["why"], str):
             return None
-    searched = [folded(form) for text in texts for form in (text, as_sent(text))]
+    searched, around = (
+        [folded(form) for text in group for form in (text, as_sent(text))] for group in (texts, context)
+    )
 
-    def stands(quote: str) -> bool:
+    def stands(quote: str, searched: list[str]) -> bool:
         if len(quote) < QUOTE_MIN:
             return quote != "" and quote in searched
         return any(quote in text for text in searched)
@@ -201,9 +205,9 @@ def _details(answer: Any, texts: list[str]) -> tuple[BriefDetail, ...] | None:
     kept = tuple(
         BriefDetail(_cut(item["quote"], instructions.QUOTE_MAX), _cut(item["why"], instructions.WHY_MAX))
         for item in items
-        if stands(folded(item["quote"]))
+        if stands(folded(item["quote"]), searched)
     )
-    if items and not kept:
+    if not kept and not all(stands(folded(item["quote"]), around) for item in items):
         return None
     return kept[: instructions.MAX_DETAILS]
 
@@ -270,7 +274,8 @@ async def check_brief(
         for key, count in attempt.items():
             usage[key] = usage.get(key, 0) + count
         if kept.reply is not None:
-            details = _details(answer, texts) if _is_one_call(kept.reply) else None
+            context = [payload.goal_title, payload.goal_done_when]
+            details = _details(answer, texts, context) if _is_one_call(kept.reply) else None
             if details is None:
                 logger.warning("Brief judge: the answer was not usable")
                 return verdict("unavailable", reason="malformed")

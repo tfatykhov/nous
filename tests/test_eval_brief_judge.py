@@ -442,7 +442,7 @@ def test_by_brief_counts_two_of_three():
 
 def test_the_table_holds_the_marks_the_times_and_the_tokens():
     table = ebj.render(MODEL, ebj.summarise(_runs(unanswered_clean=5)))
-    for part in (MODEL, "bj-1", "PASS", "| 54 |", "| 51 |", "timeout 3", "malformed 2", "2.0 s", "30.0 s"):
+    for part in (MODEL, "bj-2", "PASS", "| 54 |", "| 51 |", "timeout 3", "malformed 2", "2.0 s", "30.0 s"):
         assert part in table, part
     assert "| planted-00 | caught | caught | caught |" in table
     assert "| Tokens of one check | mean 1125 in and 58 out, largest 4000 in and 250 out |" in table
@@ -457,7 +457,7 @@ def test_the_table_holds_the_marks_the_times_and_the_tokens():
 def test_a_run_checks_every_brief_three_times_and_passes_a_perfect_judge(monkeypatch, capsys, steering, tmp_path):
     monkeypatch.setenv(ebj.KEY_VARIABLE, KEY)
     briefs = ebj.load(steering)
-    planted = {folded(payload_texts(b.payload)[5]): b.planted for b in briefs if b.planted}
+    planted = {folded(payload_texts(b.payload)[3]): b.planted for b in briefs if b.planted}
 
     def perfect(message: dict[str, Any]) -> Any:
         quote = planted.get(folded(message["brief"]))
