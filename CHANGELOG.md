@@ -2,6 +2,200 @@
 
 All notable changes to Nous. Release notes for each version also live on the [GitHub releases page](https://github.com/tfatykhov/nous/releases).
 
+# v1.5.0 — The Agent Team
+
+**30 commits, 30 pull requests, 336 files changed since v1.4.0** (November 24 → December 1, 2026)
+
+v1.4.0 let Nous work toward something over days. v1.5.0 lets it **work as a team**: a goal can have a coordinator that plans, gives each member a task of its own and reads what they report, while the owner watches from a Teams screen. Beside that, a task can be given a role, a model and the only tools it gets, a goal's team can run commands in a separate box, the owner answers a goal's requests on the Goals screen, and Nous writes short profiles of the people, places and projects it knows.
+
+---
+
+## ✨ Highlights
+
+- **Goals with a team (F124).** A coordinator gives the members of its team tasks, within the goal's limits on members, tasks, planning rounds and tokens, reads their reports and decides what comes next. Ships off: the owner's switches on the dashboard.
+- **The Teams screen.** The goals with a team, and for one of them what it does now, its tasks, the messages, the members and what the coordinator asks. A goal with a team is started from New goal.
+- **Worker options (F123).** A background task or a workflow step can be given a role the owner approved, a model of the owner's list and a list of the only tools it gets. Ships off.
+- **The separate box (F125).** Four containers beside Nous, behind the compose profile `box`, for the shell commands of a goal's team: the box itself, its web proxy, snapshots and restore, and git for listed repositories. The owner picks the goal on a Sandbox tab, and a member of its team runs commands there and keeps files from there with two tools. Ships off, behind the profile and the owner's switch.
+- **Fewer questions to the owner (F115).** Background work may send files and mail to the owner alone without a proposal, and a proposed call that could not run goes back to the model. Two switches, both off.
+- **Answers on the Goals screen (F114).** What a goal's sessions wait on the owner for stands at the top of its page, with Approve, Reject and a field for an answer, and is due at once in quiet hours too.
+- **Any command on a goal that exists (F115).** The owner can allow it from the goal's page, and sets how many goals at a time and for how long on Limits and tools. Off with its setting.
+- **Entity profiles (F119).** The last sleep phase writes short, dated profiles of what the facts talk about, on by default; the owner reads and corrects them on the dashboard; their use in turns is off.
+- **Tool loading (F120).** A model call can send a core set of tools in full and let the model load the others when it needs them. Ships off, with a mode that only measures.
+- **When a fact was said.** Every fact writer that knows it stores the time.
+
+---
+
+## 👥 F124 — Goals with a Team *(off by default)*
+
+### The coordinator and its tasks
+- **A session started with a team stays one:** the session's own row says so, written when it starts, so it holds after a restart, a pause or a change of the switch. A goal without a team makes the same requests and gets the same tools, limits and texts as before (#997)
+- **The first task of a session** runs on the main model, may only read files and proposes the split of the work. The coordinator, which is the session's decision turns, then gives out tasks (#997)
+- **`task_assign`** gives a member a task with a title, a brief, what done means, a list of tools, and optionally a role, a model and input files; **`team_status`** lists the session's tasks, how each stands and what is left to give out. Both exist only in a coordinator's decision turn. A turn that is tried again gets the task it already gave out (#1000)
+- **What a member may use:** the web, the browser where the owner allowed it to this goal, reading and writing files, memory search and the list of decisions, and reading back a long result or a procedure; and for a member of the goal that has the sandbox, `box_run` and `box_keep` (F125, #1001). Claude models only. One list cannot both read private things and send things out (#1000)
+- **What the coordinator may use** follows one rule, whatever the policy modes say: no tool that sends things out and none that starts other work; the two send tools only as the owner's setting for sends to the owner allows. A goal's tool grants and its any-command mode do not apply, and a goal with a team cannot also run any command (#997)
+- **A member's run** writes in a folder of its own, gets its checked input files as text (at most 8 files of 20,000 characters, 60,000 together), and is compared before each run with what was checked. At its token limit, its rounds or its tool calls it is asked for its report (#991, #997)
+- **States are read, not kept:** how a task stands and what it spent come from its run's row. After a restart a run with no worker left is queued again once; it ends as failed after that, or when its tools act outside Nous, and the coordinator hears of it (#1000)
+
+### What goes online, and what comes back
+- **The check of a brief:** before a member that can go online gets its task, the owner's setting decides: do not start it (the default), check its brief, or start it without a check. The check is one more call to a Claude model that looks for details the task does not need. A check with no answer starts nothing, and a limit bounds the requests of a day (#990, #1000)
+- **Reports as data:** every line of a tool's result reaches a coordinator behind a prefix, and the reports of members that can go online stand in a block of their own (#997, #1000)
+- **Memory:** a team's turns and runs store nothing by themselves. What the coordinator stores with its own tools after such a member has a run says so: the source `outside_report` for a fact, a tag for a decision, a prefix for a document. Such a fact is kept beside what is known, replaces nothing, and is always shown with `[outside]` (#997)
+- **Records:** the tool-call log keeps no text of a brief, the model-call log none of the check; what a check quoted is cleared after 14 days, and a team's texts 90 days after its goal ended (#1000)
+
+### The owner's settings
+- **The Team tab of Limits and tools:** "Use a coordinator and a team for goals" (off), "Before a member that can go online gets its task" (do not start it), and the model of the check; and the numbers of teams: checks a day, and the starting values of a new goal for members, tasks and planning rounds in one session, tokens in one session and tokens of one task. They apply with no restart; a change that loosens a protection asks first. A goal keeps the numbers it was made with (#1000)
+
+### The Teams screen and starting one
+- **The Teams screen** in the Autonomy group: the goals with a team; one team with what it does now in a sentence, the owner's actions, its numbers, what the coordinator asks, how the work went (a bar for each task and a line for each message, with a replay), the tasks, the messages and the members. Routes `GET /teams` and `GET /goals/{ref}/team`, behind the owner guard (#1000)
+- **New goal with a team:** a checkbox on the form, Research and Writing as starting points (Coding says "Not available yet."), and Start, which makes the goal and approves it. A refused approval leaves the draft and says so (#1000, #1001)
+- **The Goals screen** marks a goal with a team, links to it, and says why none of its sessions starts while teams are off. Approval requests name their tool by its label, with the exact name at the call (#1000)
+- **The log** is a copy made after the fact of the rows that hold what was said; nothing else depends on it. One team's session that only waits for the owner's answer is left out of `NOUS_GOALS_MAX_ACTIVE_SESSIONS`, so one more than the limit may run after the answer, and never more (#1000)
+- Not built: starting a team from chat, members that ask for more while they work, coding teams
+
+---
+
+## 🎭 F123 — Worker Options *(off by default)*
+
+- **A role, a model and only these tools:** `spawn_task` and a workflow's subtask steps take `persona`, `model` and `only_tools`; `spawn_sync` takes the model and the tools, `schedule_task` and every other workflow step the model. Work that is given none of them is unchanged (#989, migration 126)
+- **Roles** are skills the owner approved, each at the version they approved. An edit of the skill changes nothing until the owner approves the new version (#989)
+- **Tool lists:** each tool states whether it reads private things and whether it sends things out, and one list may not hold both. No list holds a tool that runs code, starts other work or stores work for another turn. Five starting sets: research, memory, writing, coding, and box, which only a team's member can be given. A listed tool still needs what the turn needs today, and a call outside the list is refused in every policy mode (#989, #1001)
+- **The prompt** of a task whose list can send things out is built without stored memory (#989)
+- **On the dashboard:** the switch, the models, the sets and the roles are on a new Team tab of Limits and tools, read at each use, with no environment setting. It needs `NOUS_SUBTASK_HARDENING_ENABLED`. While the switch is off, work that asked for options does not run without them (#989)
+- **Undo:** the Team tab undoes the last change of each of its settings, as an ordinary change: checked, asked about when it loosens a protection, and recorded. The route `POST /autonomy/log/{id}/undo` does the same for a limit or a tool's setting (#989)
+
+---
+
+## 📦 F125 — The Separate Box *(off: compose profile `box` and the owner's switch)*
+
+### The box and its programs
+- **The box** (`box/server.py`) runs one shell command per request as a user of its own, with limits on time, memory and processes, and ends everything below a command when it ends. The application's client is `nous/box/` (#996)
+- **The gate** (`box/gate.py`) is the box's web proxy and its only way to a network. It checks every address it connects to; the home network is open or closed by the owner's setting, the server itself is always closed (#992)
+- **The keeper** (`box/keeper.py`) takes snapshots of the work folder every 30 minutes when commands ran and at a session's start, keeps them for 48 hours and then one a day for 14 days, and restores a folder beside the live one, changing nothing that exists. Its store is on the server's own disk, so it is not a backup (#994)
+- **The relay** (`box/relay.py`) does git over http for a list of repositories of one code host and holds the key. A push may only create branches under `nous-box/`; pull requests, comments and merges are not part of it. While the code host is named, git of a command asks the relay for that host (#993, #1001)
+- **The host's guard** (`scripts/ops/nous-sbx-guard`, with a boot unit and a timer) holds the firewall rules of the box's networks (#992, #998)
+- **Compose:** four services under the profile `box`, read-only, with memory, process and log limits, no published port, and images built from `box/` alone. The box, the gate and the relay start closed, open when their own checks have passed, and stay closed while a host value they need is empty (#998)
+- **Host steps,** each with its check and its undo: `docs/reference/sandbox.md` (#998)
+
+### The Sandbox tab and the members' tools
+- **The Sandbox tab of Limits and tools:** one sentence about the state, and four settings: use the sandbox (off), the goal (a draft or active one with a team), the home network (open or closed, open at the start) and the repositories (none at the start). They are set on the dashboard only and apply within a minute; turning it on and adding a repository ask first. The folder belongs to the first goal picked. Route `GET /autonomy/sandbox`, behind the owner guard (#1001)
+- **`box_run` and `box_keep`:** a shell command in the box, and one file of it kept in the task's folder (at most 10 MB, with 20 files and 50 MB a task). Only the run of a team task whose list names them has them, given by `task_assign` to a member of the picked goal; they exist only where the box's socket is mounted. A list with one of them holds no tool that reads memory or files and no `write_file`, and the task's brief is checked as any other's that goes online (#1001)
+- **At each call,** while one is open and before a file is written, the owner's switch, the goal and its team, the task's tools and that the run goes on are asked again; a call that is not allowed any more is ended. Nothing runs in the application instead (#1001)
+- **A run with the box** gets 60 minutes (or `NOUS_SUBTASK_MAX_TIMEOUT`, if less), at least 60 model rounds and at least 80 tool calls; its token limit is the task's. A command may take 1,800 seconds, 30 seconds less than `NOUS_TOOL_TIMEOUT`, or what is left of the run but for three minutes for its report, whichever is least. The text of the checked input files is in the box before its first model call; without the box such a run makes no model call (#1001)
+- **Evidence:** a command of the box counts as evidence of a test run, a commit and a push, with the exit code of the answer, and of nothing else (#1001)
+- Not built: the rest of the screen (the block list, limits, connections, devices, snapshots and restore, stopping commands)
+
+---
+
+## 🎯 F114, F115 — Goals and Asking the Owner
+
+### Goals
+- **Answers on the Goals screen:** a goal's page starts with what its sessions wait on the owner for. An approval request shows its tool, the call and its reason, and when it expires, with Approve and Reject; a question shows its text, with a field and Send. The list marks a goal that waits, and the navigation shows a count. They use the routes the Telegram bot uses. On whenever goals are on (#972)
+- **Due at once:** a goal session's approval requests and questions are sent at once, in quiet hours too, and their window starts then. Every other chain keeps quiet hours (#971)
+- **Any command on a goal that exists** *(`NOUS_GOAL_COMMANDS_ENABLED`, off)*: the owner allows it from the goal's page with the same typed sentence and hours as on the create form. An approved goal's time starts at once and runs while it is paused; a draft's starts at its approval; a goal the agent proposed cannot be allowed. How many goals at a time (1 to 20, `NOUS_GOAL_COMMANDS_MAX_GOALS`) and the longest time (1 to 2,160 hours) are limits on Limits and tools, with the host's values as starting values (#982)
+- **Schedules and sessions:** a pending schedule made in a goal's session no longer keeps the session open or holds the next start. Cancelling a goal stops the schedules its sessions made; pause and confirm done leave them running (#987)
+
+### Asking the owner *(two switches, off)*
+- **"Send files and mail to me without asking":** a background turn may send a file of its workspace to the owner's chat, and mail when every recipient is one of the owner's own addresses (at most ten, saved on the same card, and on the email allowlist as before). Anything to anyone else still asks (#985)
+- **"Check that a request can run before asking me":** a proposed call with an argument the tool does not take, a time that cannot be read or a file that is not there goes back to the model. The same check runs again before an approved call is dispatched, and a proposed schedule says what its runs may do (#985)
+- Both are on a card "Asking me" of Limits and tools, work without each other, apply with no restart and need `NOUS_AUTONOMY_SETTINGS_ENABLED`. Turning the sends on and adding an address ask first. Routes `/autonomy/entries`, behind the owner guard (#985)
+
+---
+
+## 🗂️ F119 — Entity Profiles *(writer on by default, use in turns off)*
+
+- **The writer:** the last sleep phase writes a profile of each entity with at least ten active facts: up to eight lines, each citing 1 to 3 facts and dated from them in code. One background-model call decides whether the key names an entity and writes its lines; at most 40 calls are made in any 24 hours, and an entity is asked about at most once in 24 hours. A line that cites a fact no longer live is dropped. `NOUS_ENTITY_PROFILE_WRITER_ENABLED=false` switches it off (#974, migration 123)
+- **On the dashboard:** Browse gains a Profiles tab with search and filters. A profile opens to its dated lines and the facts they cite. The owner removes or restores a line or a whole profile and says a key is not an entity; no later write undoes it, and each correction applies from the next turn (#978, migration 125)
+- **In turns** *(`NOUS_ENTITY_PROFILE_USE`: `off`, `trace` or `on`)*: a chat or MCP turn whose message names a profiled entity gets up to 3 profiles in a section after Relevant Facts, at most 400 tokens scaled with the context window. `trace` records what would have been shown and sends nothing (#976)
+
+---
+
+## 🧰 F120 — Tool Loading *(off by default)*
+
+- **Watch only** (`NOUS_TOOL_LOADING_ENABLED`, then the mode on the Tool loading tab of Limits and tools): for the kinds of call the owner switches on, each call records how many tools it would have left out, their estimated tokens, and whether it read its tools from the prompt cache. The card weighs the saving by that and says how many turns then used a tool that would have been left out. No request changes. It records only with `NOUS_MODEL_CALL_LOG_ENABLED` on (#975, migration 124)
+- **On:** in a switched-on kind, a turn sends the core set and the pinned tools in full and the others deferred, with a loader, `load_tools`, whose description lists them. What a turn may use, and every check on a call, are as before. It needs the SDK client and a model that passed the smoke script `scripts/ops/tool_loading_smoke.py` (Sonnet 5.5, Opus 5.5, Fable 5.2); a refused request sends every tool in full for the rest of the turn. A chain decision, a goal session's turns and a turn with its own tool list never defer (#979)
+
+---
+
+## 🧠 Memory
+
+- **When a fact was said:** every writer that knows it stores `mentioned_at`: the turn's time inside a turn, the episode's start or end or the time of the write after it, the latest of its sources for a derived fact. It is never invented and never goes into the event dates (#973)
+- **An optional script for older facts:** `scripts/backfill_mentioned_at.py` fills rows written before, per agent. A dry run by default; writing needs a manifest file, and the same script undoes it. The application never runs it (#977)
+
+---
+
+## ⚙️ Models and Tools
+
+- **The effort setting** is now sent to the models whose API default is medium (Opus 5.5 and Haiku 5.5) at every level, so `NOUS_EFFORT=high` applies to them. Requests to other models are unchanged (#981)
+- **Text numbers and booleans:** a text value for an argument whose schema says integer, number or boolean (`"48"`, `"false"`) is converted before the handler runs, when it parses and meets the schema. `recall_deep` answers a clear error for hours or a limit that is not a number. Tools of other MCP servers get their arguments as sent (#970)
+- **One call, one input:** a call's input is repaired once, before the call is authorised; the checks, the records and the tool see that one call. One that cannot be repaired into a call of its tool is answered with an error and recorded as bad input (#985)
+- **Structured calls:** the two models known to refuse a forced tool are asked in the prompt from the first call after a start (#986)
+- **MCP servers:** the Integrations screen sets how long a call to a server may take, 1 to 600 seconds (#983)
+
+---
+
+## 🖥️ Dashboard
+
+- **The Graph screen** goes on past the newest memories when they touch nothing older, up to the limit chosen (#988)
+- Teams, the Team, Sandbox and Tool loading tabs, the card "Asking me", the Profiles tab and the requests on the Goals screen are described above
+
+---
+
+## 🧪 Tests, CI and Docs
+
+- The Tests job may take 45 minutes, and a test of a backoff no longer depends on the clock (#995)
+- `scripts/eval/eval_brief_judge.py` runs the check of a brief over 40 made-up briefs, six of which the operator supplies (#990)
+- The F121 spec, detached tool calls, is in `docs/features/`; it is not built (#980)
+
+---
+
+## 📊 By the Numbers
+
+| | v1.4.0 | v1.5.0 |
+|---|---|---|
+| Migrations (highest number) | 122 | 127 |
+| Pull requests since the previous release | 37 | 30 |
+
+---
+
+## Upgrade Notes
+
+- **Migrations 123 to 127** run at startup.
+- **On a deployment that ran `scripts/ops/db_roles.sql`,** run it again once migration 126 is applied, then `scripts/ops/verify_db_roles.sql` (120 checks, 115 before). The grants of the `db_query` reader name columns, so the new column `nous_system.dag_nodes.worker_options` stays unreadable until then and a `SELECT *` on that table through `db_query` fails; a query that names its columns works. The script itself is unchanged (#989). The new tables of 123, 124 and 127 are not reader tables.
+- **If the login proxy's rules list paths,** it must let `/teams` through as it does `/goals` (#1000).
+- **Dependencies:** none added or changed.
+- **Compose:** this release's `docker-compose.yml` lists the new settings with their defaults, so each can be set from `.env`; a deployment with its own compose file needs a line for each. The `nous` service gains six mounts for the box, empty while the profile is off, so its container is made again once. An ordinary `docker compose up` starts none of the box's services (#998).
+- **New settings:**
+
+| Setting | Default | |
+|---|---|---|
+| `NOUS_ENTITY_PROFILE_WRITER_ENABLED` | `true` | the profile writer (#974) |
+| `NOUS_ENTITY_PROFILE_MIN_FACTS`, `..._MAX_PROFILES`, `..._MAX_CALLS_PER_DAY`, `..._MAX_LINES`, `..._MAX_TOKENS`, `..._SOURCE_LIMIT` | `10`, `150`, `40`, `8`, `300`, `40` | its bounds (#974) |
+| `NOUS_ENTITY_PROFILE_OWNER_KEYS` | empty | entity keys that name the owner (#974) |
+| `NOUS_ENTITY_PROFILE_USE` | `off` | profiles in turns: `off`, `trace`, `on` (#976) |
+| `NOUS_TOOL_LOADING_ENABLED` | `false` | the Tool loading tab; the mode on it starts at Off (#975, #979) |
+| `NOUS_GOAL_COMMANDS_MAX_GOALS` | `1` | goals that may run any command at a time, a starting value (#982) |
+| `NOUS_BRIEF_CHECKS_PER_DAY` | `200` | checks of team briefs in one UTC day (#1000) |
+| `NOUS_TEAM_SIZE_DEFAULT`, `NOUS_TEAM_TASKS_DEFAULT`, `NOUS_TEAM_ROUNDS_DEFAULT` | `3`, `8`, `12` | starting values of a new goal with a team (#1000) |
+| `NOUS_TEAM_SESSION_BUDGET_DEFAULT`, `NOUS_TEAM_TASK_CAP_DEFAULT` | `1000000`, `150000` | its tokens in one session and of one task (#1000) |
+
+- **Set on the dashboard only, and off:** the two switches of "Asking me" (the owner's addresses start empty), worker options, teams (with what happens before a member that can go online: do not start it), and the sandbox. All need `NOUS_AUTONOMY_SETTINGS_ENABLED`, and no switch needs a restart. An owner who saved tool sets of their own adds the set `box` (`box_run`, `box_keep`, web search, web fetch and reading back a long result) (#1001).
+- **Behaviour that changes without a flag:**
+  - the entity profile writer runs in each sleep, with at most 40 background-model calls in any 24 hours (#974);
+  - turns on Opus 5.5 and Haiku 5.5 run at the configured effort: with `high`, more thinking and output than before; the first request after the change writes the prompt cache again (#981);
+  - `NOUS_GOAL_COMMANDS_MAX_HOURS` is now the starting value of a limit the owner changes on Limits and tools; a host that wants its value to stay a bound names it in `NOUS_AUTONOMY_CEILINGS`, for example `goal_commands_max_hours=24` (#982);
+  - with goals on, a goal's approval requests and questions are sent at once in quiet hours (#971), its page shows and answers them (#972), and cancelling a goal stops its sessions' schedules; a session that only a schedule kept open closes at the first tick of the goal driver, by the usual rules (#987);
+  - new facts carry the time they were said where the writer knows it, so a fact written long after its episode no longer reads as later than the episodes that followed (#973);
+  - text numbers and booleans are converted for tools of Nous, and `recall_deep` refuses a limit outside 1 to 50 sent as text (#970);
+  - `persona` and `only_tools` are refused with the reason where they are not taken, also while worker options are off (#989);
+  - the dashboard has a Teams entry, the Team, Sandbox and Tool loading tabs, the card "Asking me" and the Profiles tab; approval requests name their tool by its label.
+- **To use a team:** goals on (`NOUS_GOALS_ENABLED` and what it needs), `NOUS_AUTONOMY_SETTINGS_ENABLED` and `NOUS_SUBTASK_HARDENING_ENABLED`; then on the Team tab "Give each task a role, a model and its own tools" and "Use a coordinator and a team for goals". Members that can go online start only after the owner changes "Before a member that can go online gets its task".
+- **Before worker options are switched on,** read the skills to be approved as roles. **Before going back to v1.4.0,** switch them off and let the tasks and workflow steps that carry options end, or cancel them (#989).
+- **To set up the separate box:** follow the host steps of `docs/reference/sandbox.md` (two file systems, the guard, the host values `BOX_*`, the build with the profile named). Every host value is empty by default, and the box stays closed until what it needs is set. Then, on the Sandbox tab, turn the sandbox on and pick the goal (#998, #1001).
+- **Everything marked off** stays off until its setting or switch is changed.
+- `pyproject.toml` and `nous.__version__` now read `1.5.0`.
+
+---
+
 # v1.4.0 — The Goal-Driven Agent
 
 **37 commits, 37 pull requests, 419 files changed since v1.3.0** (November 14 → November 23, 2026)
