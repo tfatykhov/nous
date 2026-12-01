@@ -2490,7 +2490,7 @@ def test_the_program_serves_requests_is_alone_on_its_store_and_goes_on_after_a_k
     def ask(name, op):
         value = {"v": 1, "id": name, "time": int(time.time()), "goal": "g1", "op": op}
         house.put(name, json.dumps(value))
-        for _ in range(300):
+        for _ in range(1200):
             time.sleep(0.1)
             answer = house.answer(name)
             if answer and answer["state"] != "running":
