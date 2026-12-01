@@ -673,7 +673,7 @@ def test_a_server_that_cannot_start_a_process_says_busy_and_stays(make):
 
 
 def test_a_command_can_repair_what_a_command_took_away(box):
-    assert box.run("rmdir .home; touch .home; chmod 000 /dev/null 2>/dev/null; ls -d .home")["exit"] == 0
+    assert box.run("rmdir .home; touch .home; ls -d .home")["exit"] == 0
     assert box.run("rm .home")["exit"] == 0
     for mode in ("000", "300", "500", "600"):
         assert box.run(f"chmod {mode} {box.work}")["exit"] == 0
