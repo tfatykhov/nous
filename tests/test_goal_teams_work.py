@@ -300,7 +300,6 @@ async def test_a_run_that_ended_meanwhile_is_left_as_it_ended(runner_env):  # no
 
 @pytest.mark.postgres_only
 async def test_a_teams_run_is_not_among_the_stale_ones(runner_env):  # noqa: F811
-    """Whatever its settling came to: queued again by anything else it could act outside a second time."""
     w = await world(runner_env)
     run, _task = await run_row(w, w.root, tools=("browser_task",), age=10_000)
     plain = uuid.UUID((await make_child(w.env, w.root)).source_id)
