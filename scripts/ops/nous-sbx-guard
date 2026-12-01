@@ -13,7 +13,8 @@
 #
 # start   puts the rules in force; run it as often as you like. Exit 1: something is wrong (see stderr). A line, a home
 #         subnet or a NEVER list that is refused leaves the rules in force without a home subnet. When the rules with
-#         the values of the file cannot be set, the fixed ones are.
+#         the values of the file cannot be set, they are set without the home subnet, then also without NEVER, and at
+#         last, when no rules are in force, for the two fixed bridges alone.
 # status  prints the rules. Exit 0: exactly the rules of this script are in force. Exit 3: they are not.
 # stop    removes the rules of this script and no others.
 
@@ -145,9 +146,17 @@ jumps_in_force() { [ "$OURS" = "$(jumps)" ] && [ "$FIRST" = "$(jumps)" ]; }
 
 start() {
   apply "$1" && return 0
-  say "start: the rules with the values of the file could not be set, setting the fixed ones"
-  (HOME_SUBNET= NEVER= ALL="$INNER $OUTER"; apply "$1")
+  say "start: the rules with the values of the file could not be set, setting fewer"
+  (
+    HOME_SUBNET=; apply "$1" && exit
+    NEVER=; apply "$1" && exit
+    ALL="$INNER $OUTER"; holds "$1" || apply "$1"
+  )
   return 1
+}
+holds() {  # the chain begins with the first rule, and the jumps of the two fixed bridges are the first rules
+  read_jumps "$1" && [ "$FIRST" = "$(jumps)" ] &&
+    [ "$("$1" -w -t raw -S "$CHAIN" 2>/dev/null | sed -n 2p)" = "$(rules "$1" | head -n 1)" ]
 }
 apply() {  # one transaction: the chain is replaced whole, the jumps are touched only when they are not as they should be
   read_jumps "$1" || return 1

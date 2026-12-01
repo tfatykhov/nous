@@ -41,6 +41,7 @@ cat "$STATE/${0##*/}.$5" 2>/dev/null && exit 0
 RESTORE = r"""#!/bin/sh
 echo "${0##*/} $*" >>"$STATE/calls"
 cat >"$STATE/${0##*/}.in"
+if [ -e "$STATE/once.${0##*/}" ]; then rm "$STATE/once.${0##*/}"; exit 1; fi
 if [ -e "$STATE/refuses" ] && grep -q -f "$STATE/refuses" "$STATE/${0##*/}.in"; then exit 1; fi
 sleep "$(cat "$STATE/slow" 2>/dev/null || echo 0)"
 [ ! -e "$STATE/${0##*/}.fails" ]
@@ -371,17 +372,49 @@ def test_jumps_that_are_missing_doubled_or_not_first_are_set_in_the_same_transac
     assert stub.given("iptables-restore") == [":NOUS-BOX - [0:0]", *WITHOUT_HOME, *deletes, *INSERTS]
 
 
+OTHER = "-I PREROUTING 3 -i other0 -j NOUS-BOX"
+NEVER_ONE = ["-A NOUS-BOX -d 192.0.2.7/32 -j DROP"]
+FEWER = {
+    "once": NEVER + NEVER_ONE + INNER + REST + [*INSERTS, OTHER],
+    HOME: NEVER + NEVER_ONE + INNER + REST + [*INSERTS, OTHER],
+    "192.0.2.7/32": WITHOUT_HOME + [*INSERTS, OTHER],
+    "other0": WITHOUT_HOME + INSERTS,
+}
+
+
 @linux_only
-@pytest.mark.parametrize("refused", [HOME, "192.0.2.7/32", "other0"])
-def test_when_the_rules_with_the_values_of_the_file_cannot_be_set_the_fixed_ones_are(stub, refused):
+@pytest.mark.parametrize("refused", FEWER)
+def test_when_the_rules_with_the_values_of_the_file_cannot_be_set_as_few_as_needed_are_left_out(stub, refused):
     stub.conf.write_text(f"HOME_SUBNET={HOME}\nNEVER=192.0.2.7\nBRIDGES=other0\n")
-    (stub.state / "refuses").write_text(refused + "\n")
+    if refused == "once":
+        (stub.state / "once.iptables-restore").touch()
+    else:
+        (stub.state / "refuses").write_text(refused + "\n")
     done = stub.run("start")
     assert done.returncode == 1
     assert "start: iptables failed" in done.stderr
-    assert stub.given("iptables-restore") == [":NOUS-BOX - [0:0]", *WITHOUT_HOME, *INSERTS]
-    more = [] if refused == "other0" else ["-I PREROUTING 3 -i other0 -j NOUS-BOX"]
-    assert stub.given("ip6tables-restore") == [":NOUS-BOX - [0:0]", *V6, *INSERTS, *more]
+    assert stub.given("iptables-restore") == [":NOUS-BOX - [0:0]", *FEWER[refused]]
+    assert stub.given("ip6tables-restore")[-1] == (INSERTS[-1] if refused == "other0" else OTHER)
+
+
+@linux_only
+@pytest.mark.parametrize(
+    ("chain", "jumps", "kept"),
+    [
+        (WITH_HOME, [*JUMPS, "-A PREROUTING -i other0 -j NOUS-BOX"], True),
+        (WITH_HOME[1:], JUMPS, False),
+        ([], JUMPS, False),
+        (WITH_HOME, JUMPS[:1], False),
+        (WITH_HOME, ["-A PREROUTING -j ACCEPT", *JUMPS], False),
+    ],
+)
+def test_the_two_fixed_bridges_alone_are_set_only_when_no_rules_are_in_force(stub, chain, jumps, kept):
+    stub.conf.write_text(f"HOME_SUBNET={HOME}\nBRIDGES=other0\n")
+    stub.has(prerouting=jumps, chain=chain)
+    (stub.state / "refuses").write_text("^COMMIT\n")
+    assert stub.run("start").returncode == 1
+    tried = [c for c in stub.calls() if c.startswith("iptables-restore")]
+    assert len(tried) == (3 if kept else 4)
 
 
 @linux_only
@@ -557,15 +590,18 @@ def test_live_a_transaction_with_a_bad_line_changes_nothing(tmp_path):
 
 
 @live
-def test_live_a_home_subnet_that_the_firewall_refuses_leaves_the_fixed_rules_also_from_an_empty_table(tmp_path):
+def test_live_a_home_subnet_that_the_firewall_refuses_leaves_the_other_rules_also_from_an_empty_table(tmp_path):
     (tmp_path / "iptables-restore").write_text(
         f"#!/bin/sh\nsed 's#-d {HOME} #-d {HOME}x #' | {shutil.which('iptables-restore')} \"$@\"\n"
     )
     (tmp_path / "iptables-restore").chmod(0o755)
     out = in_namespace(
-        tmp_path, "g start 2>/dev/null; echo $?; iptables -t raw -S | grep NOUS; g status >/dev/null; echo $?"
+        tmp_path,
+        "g start 2>/dev/null; echo $?; iptables -t raw -S | grep NOUS; g status >/dev/null; echo $?",
+        more="BRIDGES=other0\n",
     )
-    assert out.splitlines() == ["1", "-N NOUS-BOX", *JUMPS, *WITHOUT_HOME, "3"]
+    jumps = [*JUMPS, "-A PREROUTING -i other0 -j NOUS-BOX"]
+    assert out.splitlines() == ["1", "-N NOUS-BOX", *jumps, *WITHOUT_HOME, "3"]
 
 
 @live
