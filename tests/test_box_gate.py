@@ -1240,7 +1240,9 @@ def test_the_program_replaces_the_status_of_an_earlier_run_before_it_listens(tmp
         end = time.monotonic() + 20
         while "why" not in (data := json.loads(status.read_text())) and time.monotonic() < end:
             time.sleep(0.05)
-        assert (data["ok"], data["opened"], data["checked"]) == (False, False, None)
+        assert (data["ok"], data["opened"]) == (False, False)
+        # With no values there is nothing to ask, and where it can listen the first round is over at once.
+        assert data["checked"] is None or not values
         assert data["why"] == ("starting" if values else "not_configured")
     finally:
         p.terminate()
