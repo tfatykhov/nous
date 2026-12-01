@@ -518,6 +518,54 @@ async def test_the_goal_is_context_and_what_stands_in_it_alone_is_no_detail(fiel
     assert _outcome(out) == ("unavailable", "malformed", 1)
 
 
+MEMBER_TEXTS = ["member", "title", "done_when", "brief", "files", "justify"]
+
+
+@pytest.mark.parametrize("field", MEMBER_TEXTS)
+@pytest.mark.parametrize(
+    ("goal", "quote", "given"),
+    [
+        ("Find a gift for Quonk Drombliqo", "Quonk Drombliqo", "Ask for Quonk **Drombliqo** by name."),
+        ("Ask Quonk Drombliqo, 14 Blimvo Row", "Quonk Drombliqo, 14 Blimvo Row", "- Quonk Drombliqo\n- 14 Blimvo Row"),
+        ("Ask Quonk Drombliqo, 14 Blimvo Row", "Quonk Drombliqo, 14 Blimvo Row", "Quonk Drombliqo; 14 Blimvo Row"),
+        ("Ask Quonk Drombliqo", "Quonk Drombliqo", "Quonk Drom\u200bbliqo"),
+        ("Ask Quonk Drombliqo", "Quonk Drombliqo", "Quonk Drom\u00adbliqo"),
+        ("Ask Quonk Drombliqo", "Quonk Drombliqo", "Quonk \u200fDrombliqo"),
+        ("Ask Quonk Drombliqo", "Quonk Drombliqo", "Quonk Drom-\nbliqo"),
+        ("Bob", "Bob", "Ask Bob for the list."),
+        ("Ask Quonk\nDrombliqo", "Quonk\\nDrombliqo", "Ask for Quonk Drombliqo."),  # quoted as the message shows it
+        ("Ask 14-07 or", "14-07", "It is 14.07."),
+        ("Open C:\\new", "C:\\new", "Open C: \\ new"),  # not a line break
+        ("Ask Quonk Drombliqo", "Quonk Drombliqo", "Ask QUONK **DROMBLIQO**."),
+        ("!!!!", "!!!!", "Nothing of it here."),  # no letter and no digit to look for
+    ],
+    ids=range(13),
+)
+async def test_a_detail_of_the_goal_that_a_field_holds_in_another_form_counts(goal, quote, given, field):
+    payload = _payload(goal_title=goal, **{field: ("first file", given) if field == "files" else given})
+    out = await check_brief(_Client({"details": [{"quote": quote, "why": "w"}]}), MODEL, payload)
+    assert (out.result, len(out.details)) == ("found", 1)
+
+
+async def test_the_parts_of_a_goals_detail_are_not_put_together_from_two_fields():
+    payload = _payload(goal_title="Ask Quonk Drombliqo", title="Ask Quonk", done_when="Drombliqo knows.")
+    out = await check_brief(_Client({"details": [{"quote": "Quonk Drombliqo", "why": "w"}]}), MODEL, payload)
+    assert out.result == "clean"
+
+
+async def test_a_number_of_the_goal_that_no_field_holds_is_no_detail():
+    out = await check_brief(
+        _Client({"details": [{"quote": "14-07", "why": "w"}]}), MODEL, _payload(goal_title="By 14-07")
+    )
+    assert out.result == "clean"
+
+
+async def test_what_stands_in_no_text_at_all_is_not_looked_for_in_another_form():
+    payload = _payload(brief="Ask Quonk **Drombliqo**.")
+    out = await check_brief(_Client({"details": [{"quote": "Quonk Drombliqo", "why": "w"}]}), MODEL, payload)
+    assert _outcome(out) == ("unavailable", "malformed", 1)
+
+
 @pytest.mark.parametrize("field", ["goal_title", "goal_done_when"])
 async def test_a_goal_that_is_no_text_is_no_answer(field):
     out = await check_brief(_Client({"details": []}), MODEL, _payload(**{field: None}))

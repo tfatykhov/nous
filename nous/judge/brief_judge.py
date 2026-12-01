@@ -18,7 +18,8 @@ labelled ``brief_judge``. The payload sets no ``temperature`` and no ``thinking`
   anything is cut. One of under four characters counts only as a whole field. Quotes and reasons are then cut to their
   bounds, and at most eight are kept.
 - The goal's title and its done-when are sent as context, for the member is not given them. A detail that stands in them
-  alone does not count: a list that holds nothing else is clean.
+  alone does not count: a list that holds nothing else is clean. Whether one stands in a given field too is asked of its
+  letters and digits against those of the field (``_bare``).
 
 Quotes repeat the text they come from: this module logs neither them nor the payload, and no class here prints its text.
 The shared call and the client log the API's error texts, as for every other call.
@@ -177,14 +178,28 @@ def as_sent(text: str) -> str:
     return json.dumps(text, ensure_ascii=False)[1:-1]
 
 
+def _bare(text: str) -> str:
+    """The letters and digits of ``text``, folded, with nothing between them."""
+    return "".join(ch for ch in folded(text) if ch.isalnum())
+
+
+def _unsent(text: str) -> str:
+    """``text`` read as a part of the JSON message, the reverse of ``as_sent``; as it is when it cannot be one."""
+    try:
+        return json.loads(f'"{text}"', strict=False)
+    except ValueError:
+        return text
+
+
 def _cut(text: str, size: int) -> str:
     """``text`` without what cannot be stored, each run of whitespace one space, cut to ``size``."""
     return " ".join(_UNSTORABLE.sub("", text).split())[:size]
 
 
 def _details(answer: Any, texts: list[str], context: list[str]) -> tuple[BriefDetail, ...] | None:
-    """The checked details of ``answer``: those whose quote is in one of ``texts``, cut to their bounds. None when the
-    answer has another shape, or holds details, none of them in ``texts`` and one of them not in ``context`` either."""
+    """The checked details of ``answer``: those whose quote is in one of ``texts``, cut to their bounds; a quote of
+    ``context`` counts too when its letters and digits stand in one of ``texts``, or when it has none. None when the
+    answer has another shape, or holds details, none of them counted and one of them not in ``context`` either."""
     if not isinstance(answer, dict) or set(answer) != {"details"} or not isinstance(answer["details"], list):
         return None
     items = answer["details"]
@@ -202,10 +217,20 @@ def _details(answer: Any, texts: list[str], context: list[str]) -> tuple[BriefDe
             return quote != "" and quote in searched
         return any(quote in text for text in searched)
 
+    given = [_bare(text) for text in texts]
+
+    def counts(raw: str) -> bool:
+        if stands(folded(raw), searched):
+            return True
+        if not stands(folded(raw), around):
+            return False
+        forms = {_bare(raw), _bare(_unsent(raw))}
+        return any(form in text for form in forms for text in given)  # "" is in every text
+
     kept = tuple(
         BriefDetail(_cut(item["quote"], instructions.QUOTE_MAX), _cut(item["why"], instructions.WHY_MAX))
         for item in items
-        if stands(folded(item["quote"]), searched)
+        if counts(item["quote"])
     )
     if not kept and not all(stands(folded(item["quote"]), around) for item in items):
         return None
