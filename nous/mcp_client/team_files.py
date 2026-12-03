@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 from typing import Any
 
 from nous.api.call_outcome import ArtifactAccess
+from nous.mcp_client.config import FILE_SLOT, FileOperation
 from nous.team_task import TeamTaskError
 
 
@@ -46,8 +48,7 @@ async def prepare_arguments(
         raise TeamTaskError("this service is no longer granted to the member")
 
     # Bound the full call including ordinary arguments, the RPC envelope and a generous request ID.
-    request = {"jsonrpc": "2.0", "id": 10**32, "method": "tools/call", "params": {"name": tool, "arguments": expanded}}
-    remaining = limit - len(json.dumps(request, ensure_ascii=True).encode("ascii"))
+    remaining = limit - _request_bytes(tool, expanded)
     if remaining < 0:
         raise TeamTaskError("the request exceeds this service's team file limit")
     paths = list(dict.fromkeys(path for _, _, path in slots))
@@ -58,3 +59,63 @@ async def prepare_arguments(
     for parent, key, path in slots:
         parent[key] = encoded[path]
     return expanded
+
+
+def _request_bytes(tool: str, arguments: dict[str, Any]) -> int:
+    """Conservative outgoing JSON size, including envelope, request ID and escaped non-ASCII text."""
+    request = {"jsonrpc": "2.0", "id": 10**32, "method": "tools/call", "params": {"name": tool, "arguments": arguments}}
+    return len(json.dumps(request, ensure_ascii=True))
+
+
+async def prepare_file_operation(
+    operation: FileOperation, arguments: dict[str, Any], access: ArtifactAccess, limit: int
+) -> tuple[dict[str, Any], str]:
+    """Fill the reviewed template with the checked bytes, and return the digest expected from its recipient."""
+    ref = arguments.get("file")
+    if set(arguments) != {"file"} or not isinstance(ref, str) or not ref.startswith("nous-artifact:"):
+        raise TeamTaskError("a file operation takes exactly one assigned file reference")
+    path = ref.removeprefix("nous-artifact:")
+    if not path:
+        raise TeamTaskError("a team file reference must name one assigned file")
+    if limit <= 0:
+        raise TeamTaskError("team file uploads are disabled for this service")
+    if not access.allowed():
+        raise TeamTaskError("this service is no longer granted to the member")
+
+    # FileOperation validated exactly one slot in a string value. JSON adds no escapes for this
+    # marker or canonical base64, so replacing it changes the wire size by precisely that difference.
+    template = json.dumps(operation.arguments, ensure_ascii=True)
+    remaining = limit - _request_bytes(operation.tool, operation.arguments) + len(FILE_SLOT)
+    if remaining < 0:
+        raise TeamTaskError("the request exceeds this service's team file limit")
+    files = await access.read([path], 3 * (remaining // 4))
+    if not access.allowed():
+        raise TeamTaskError("this service is no longer granted to the member")
+    data = files[path]
+    if 4 * ((len(data) + 2) // 3) > remaining:
+        raise TeamTaskError("the request exceeds this service's team file limit")
+    encoded = base64.b64encode(data).decode("ascii")
+    return json.loads(template.replace(FILE_SLOT, encoded)), hashlib.sha256(data).hexdigest()
+
+
+def verify_file_receipt(raw: Any, digest: str) -> bool:
+    """Accept a digest-only result. An SDK may mirror its structured receipt in a single JSON text block."""
+    if raw.isError or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+        return False
+    structured = raw.structuredContent
+    if structured is not None and structured != {"sha256": digest}:
+        return False
+    if not raw.content:
+        return structured is not None
+    if len(raw.content) != 1 or raw.content[0].type != "text":
+        return False
+    text = raw.content[0].text
+    if len(text) > 512:  # a digest and its JSON wrapper fit comfortably, even with formatting
+        return False
+    if structured is None and text.strip() == digest:
+        return True
+    try:
+        # Preserve duplicate keys so a conflicting receipt cannot pass by keeping only its last digest.
+        return json.loads(text, object_pairs_hook=list) == [("sha256", digest)]
+    except ValueError:
+        return False

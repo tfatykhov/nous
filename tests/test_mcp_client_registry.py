@@ -65,7 +65,7 @@ def _added_later(table: str) -> set[str]:
 
 def test_the_columns_match_the_orm_models():
     # Compare the original tables plus later migrations against the current models.
-    assert _added_later("nous_system.mcp_servers") == {"images", "team_artifact_max_bytes"}
+    assert _added_later("nous_system.mcp_servers") == {"images", "team_artifact_max_bytes", "file_operations"}
     assert _added_later("nous_system.mcp_server_tools") == set()
     for statement, model in zip(_split_sql_statements(_sql()), (McpServer, McpServerTool), strict=True):
         sql_columns = set(re.findall(r"^\s{4}([a-z_]+)\s+(?:UUID|TEXT|BOOLEAN|INT|JSONB|TIMESTAMPTZ)", statement, re.M))
@@ -134,6 +134,26 @@ async def test_migration_112_column_on_postgres(session):
         "WHERE table_schema = 'nous_system' AND table_name = 'mcp_servers' AND column_name = 'images'"
     )
     assert (await session.execute(count)).scalar_one() == 1
+
+
+@pytest.mark.postgres_only
+async def test_file_operation_migration_defaults_and_replays(session):
+    agent = _agent()
+    insert = text("INSERT INTO nous_system.mcp_servers (agent_id, name, url) VALUES (:a, 'alpha', :u) "
+                  "RETURNING file_operations")
+    assert (await session.execute(insert, {"a": agent, "u": "https://a.example.com/mcp"})).scalar_one() == []
+    update = text("UPDATE nous_system.mcp_servers SET file_operations = CAST(:ops AS jsonb) WHERE agent_id = :a")
+    ops = '[{"name":"checksum","tool":"run","arguments":{"file":"{{file_base64}}"}}]'
+    await session.execute(update, {"a": agent, "ops": ops})
+    migration = MIGRATION.parent / "130_mcp_file_operations.sql"
+    for statement in _split_sql_statements(migration.read_text(encoding="utf-8")):
+        await session.execute(text(statement))
+    read = text("SELECT file_operations FROM nous_system.mcp_servers WHERE agent_id = :a")
+    assert (await session.execute(read, {"a": agent})).scalar_one()[0]["name"] == "checksum"
+    for bad in ["{}", "null", "[" + ",".join(["{}"] * 17) + "]"]:
+        with pytest.raises(IntegrityError):
+            async with session.begin_nested():
+                await session.execute(update, {"a": agent, "ops": bad})
 
 
 @pytest.mark.postgres_only
@@ -221,6 +241,14 @@ TOOLS = [ToolConfig(server="alpha", tool="search", description="d", input_schema
 
 async def _images(registry: McpRegistry) -> dict[str, bool]:
     return {config.name: config.images for config, _tools in await registry.list_all()}
+
+
+async def test_file_operations_edit_cannot_follow_a_replacement(db):
+    registry = McpRegistry(db, _agent())
+    await registry.upsert_server(ServerConfig(name="alpha", url="https://a.example.com/mcp"))
+    [(old, _)] = await registry.list_all()
+    await registry.upsert_server(ServerConfig(name="alpha", url="https://b.example.com/mcp"))
+    assert not await registry.update_server("alpha", file_operations=[], expected_operations=old)
 
 
 async def test_the_images_switch_is_off_on_insert_and_set_only_by_its_own_field(db):

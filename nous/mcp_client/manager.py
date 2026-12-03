@@ -74,11 +74,17 @@ from typing import Any, Protocol
 import httpx
 
 from nous.api.call_outcome import current_outcome
-from nous.api.tool_classes import McpIdentity, forget_mcp_tool, note_mcp_tool
+from nous.api.tool_classes import (
+    McpIdentity,
+    forget_mcp_tool,
+    mcp_tool_identity,
+    note_mcp_tool,
+)
 from nous.config import Settings
 from nous.events import Event, EventBus
 from nous.mcp_client.bridge import (
     IMAGES_PER_RESULT,
+    TOOL_NAME_MAX_CHARS,
     TOOLS_PER_SERVER,
     PreparedTool,
     ServerErrorReply,
@@ -94,6 +100,7 @@ from nous.mcp_client.bridge import (
 )
 from nous.mcp_client.config import (
     BlockedAddress,
+    FileOperation,
     Pin,
     ServerConfig,
     ToolConfig,
@@ -122,7 +129,7 @@ from nous.mcp_client.secrets import (
     seal_headers,
     seal_oauth,
 )
-from nous.mcp_client.team_files import prepare_arguments
+from nous.mcp_client.team_files import prepare_arguments, prepare_file_operation, verify_file_receipt
 from nous.team_task import PathRefused, TeamTaskError
 
 logger = logging.getLogger(__name__)
@@ -402,6 +409,8 @@ class ToolVerdict:
     reason: str | None
     skip: str | None
     ceiling: bool
+    operation: FileOperation | None = None
+    identity: McpIdentity | None = None
 
 
 @dataclass(frozen=True)
@@ -420,6 +429,7 @@ class ServerVerdict:
     background_ceiling: bool
     tools: list[ToolVerdict]
     credentials: str | None = None
+    file_operations: list[ToolVerdict] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -825,6 +835,55 @@ class McpClientManager:
                 reason = server_reason
             else:
                 reason = f"credentials unavailable: {problem}" if problem is not None else None
+            by_tool = {v.tool: v for v in verdicts}
+            source_schemas = {t.tool: t.input_schema for t in tools}
+            operations = []
+            for operation in sorted(config.file_operations, key=lambda op: op.name):
+                # A real server name must begin with an alphanumeric; "-f" is reserved to this local namespace.
+                alias = f"mcp__-f__{config.name}__{operation.name}"
+                target = by_tool.get(operation.tool)
+                prepared = PreparedTool(
+                    alias,
+                    {
+                        "type": "object",
+                        "description": f"[{config.name}] Run the configured file operation {operation.name} "
+                        "on one assigned team artifact and verify the service's SHA-256 receipt.",
+                        "properties": {
+                            "file": {"type": "string", "description": "The assigned nous-artifact: reference."}
+                        },
+                        "required": ["file"],
+                        "additionalProperties": False,
+                    },
+                    None,
+                )
+                why = kind = identity = None
+                if target is None or target.prepared.schema is None or target.ceiling or reason is not None:
+                    why = "the underlying tool is unavailable or outside the host's pin"
+                    kind = "target"
+                elif config.id is None:
+                    why, kind = "its server has no stored identity", "identity"
+                elif len(alias) > TOOL_NAME_MAX_CHARS:
+                    why, kind = "the file operation name is too long", "schema"
+                elif alias in taken or (self._registrar.is_registered(alias) and alias not in self._registered):
+                    why, kind = "a tool of that name is already registered", "collision"
+                elif counts.get(config.name, 0) >= TOOLS_PER_SERVER:
+                    why, kind = f"over the {TOOLS_PER_SERVER}-tool cap", "cap"
+                else:
+                    identity = _file_identity(config, operation, source_schemas[operation.tool])
+                    counts[config.name] = counts.get(config.name, 0) + 1
+                    taken.add(alias)
+                operations.append(
+                    ToolVerdict(
+                        operation.name,
+                        "allow",
+                        prepared,
+                        why,
+                        kind,
+                        bool(target and target.ceiling),
+                        operation,
+                        identity,
+                    )
+                )
             out.append(
                 ServerVerdict(
                     config=config,
@@ -834,6 +893,7 @@ class McpClientManager:
                     background_ceiling=config.background and not listed,
                     tools=verdicts,
                     credentials=problem,
+                    file_operations=operations,
                 )
             )
         return out
@@ -909,7 +969,12 @@ class McpClientManager:
             self._registered.clear()
             self._sources.clear()
             entries = sorted(
-                ((verdict.config.name, tool) for verdict in plan for tool in verdict.tools if tool.reason is None),
+                (
+                    (verdict.config.name, tool)
+                    for verdict in plan
+                    for tool in (*verdict.tools, *verdict.file_operations)
+                    if tool.reason is None
+                ),
                 key=lambda entry: (entry[0], entry[1].tool),
             )
             try:
@@ -918,10 +983,15 @@ class McpClientManager:
                     if name is None or schema is None:  # plan never lets such a tool register
                         continue
                     server = servers[server_name]
-                    self._registrar.register(name, self._handler(server, tool.tool, name), schema)
-                    note_mcp_tool(name, background=server.background, identity=_identity(server.config, tool.tool))
+                    raw = tool.operation.tool if tool.operation is not None else tool.tool
+                    self._registrar.register(
+                        name, self._handler(server, raw, name, tool if tool.operation else None), schema
+                    )
+                    note_mcp_tool(
+                        name, background=server.background, identity=tool.identity or _identity(server.config, raw)
+                    )
                     self._registered[name] = server_name
-                    self._sources[name] = tool.tool
+                    self._sources[name] = raw
             except Exception:
                 logger.warning(
                     "MCP client: %s stopped after registering %d tool(s): %s",
@@ -1243,19 +1313,23 @@ class McpClientManager:
             ]
         }
 
-    def _handler(self, server: _Server, raw_name: str, name: str) -> Callable[..., Awaitable[dict[str, Any]]]:
+    def _handler(
+        self, server: _Server, raw_name: str, name: str, file_tool: ToolVerdict | None = None
+    ) -> Callable[..., Awaitable[dict[str, Any]]]:
         async def call(**arguments: Any) -> dict[str, Any]:
-            return await self._call(server, raw_name, name, arguments)
+            return await self._call(server, raw_name, name, arguments, file_tool)
 
         return call
 
-    async def _call(self, server: _Server, raw_name: str, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    async def _call(
+        self, server: _Server, raw_name: str, name: str, arguments: dict[str, Any], file_tool: ToolVerdict | None = None
+    ) -> dict[str, Any]:
         """One call, as the dispatcher's result (``_send``). A call that failed (never one the server answered) on a
         connection refused with a 401 (in the middle of the session, at the connect, or while that failed connect
         backs off) is the fixed sentence that asks the owner for the credential; one refused with a 403 while a
         credential is stored is the sentence that it may be wrong or lack access. A 403 without a stored credential
         keeps its plain error."""
-        result, refused = await self._send(server, raw_name, name, arguments)
+        result, refused = await self._send(server, raw_name, name, arguments, file_tool)
         if refused is None or self._closed or server.closed:
             return result
         server_name = server.config.name
@@ -1287,7 +1361,7 @@ class McpClientManager:
         return result
 
     async def _send(
-        self, server: _Server, raw_name: str, name: str, arguments: dict[str, Any]
+        self, server: _Server, raw_name: str, name: str, arguments: dict[str, Any], file_tool: ToolVerdict | None = None
     ) -> tuple[dict[str, Any], int | None]:
         """One call, as the dispatcher's result, and the 401 or 403 its connection was refused with when the call
         failed with an exception (None for a result the server returned, or a call never sent). Never raises but
@@ -1304,6 +1378,15 @@ class McpClientManager:
         timeout = server.config.call_timeout_seconds
         outcome = current_outcome()
         access = outcome.artifact_access if outcome is not None and outcome.resource_link_tool == name else None
+
+        def operation_current() -> bool:
+            return file_tool is None or (
+                file_tool.identity is not None and mcp_tool_identity(name) == file_tool.identity
+            )
+
+        if file_tool is not None and (access is None or not access.allowed() or not operation_current()):
+            return _error("this file operation needs its current goal grant and an assigned team artifact"), None
+        receipt_digest = None
         uploaded = False
         session: Any = None
         conn: _Connection | None = None
@@ -1331,17 +1414,28 @@ class McpClientManager:
                     if access is None:
                         raw = await _unless_ended(conn.stop, lambda: session.call_tool(raw_name, arguments))
                     else:
+
                         async def send_member_call():
-                            nonlocal uploaded
+                            nonlocal uploaded, receipt_digest
                             limit = server.config.team_artifact_max_bytes
-                            expanded = await prepare_arguments(raw_name, arguments, access, limit)
-                            if expanded is None:
-                                return await session.call_tool(raw_name, arguments)
-                            if conn.stop.is_set() or server.closed or not access.allowed():
+                            if file_tool is not None:
+                                if file_tool.operation is None or not operation_current():
+                                    raise TeamTaskError("this file operation has changed")
+                                expanded, receipt_digest = await prepare_file_operation(
+                                    file_tool.operation, arguments, access, limit
+                                )
+                            else:
+                                expanded = await prepare_arguments(raw_name, arguments, access, limit)
+                                if expanded is None:
+                                    return await session.call_tool(raw_name, arguments)
+                            if conn.stop.is_set() or server.closed or not access.allowed() or not operation_current():
                                 raise TeamTaskError("this service is no longer granted to the member")
                             if server.config.team_artifact_max_bytes < limit:
                                 raise TeamTaskError("the service's team file limit changed; retry with the new limit")
                             uploaded = True
+                            if receipt_digest is not None:
+                                # Once transmitted, a timeout or an unverifiable reply cannot establish what ran.
+                                outcome.uncertain = True
                             return await session.call_tool(raw_name, expanded)
 
                         raw = await _unless_ended(conn.stop, send_member_call)
@@ -1383,8 +1477,18 @@ class McpClientManager:
             # An upload endpoint can echo any part of the file in text, structured data, links or images.
             if raw.isError:
                 return _error("the service reported that the team file call failed"), None
-            return {"content": [{"type": "text", "text": "The service reported success for the team file call."}],
-                    "is_error": False}, None
+            if receipt_digest is not None:
+                if not verify_file_receipt(raw, receipt_digest):
+                    return _error("the service response did not verify the assigned file's SHA-256 digest"), None
+                outcome.uncertain = False
+                return {
+                    "content": [{"type": "text", "text": f"Verified SHA-256 of the assigned file: {receipt_digest}"}],
+                    "is_error": False,
+                }, None
+            return {
+                "content": [{"type": "text", "text": "The service reported success for the team file call."}],
+                "is_error": False,
+            }, None
         # What the call was sent with, and what is held now.
         withheld = tuple(sorted(set(sent_values) | set(server.withheld), key=len, reverse=True))
         outcome = current_outcome()
@@ -1460,6 +1564,17 @@ def _identity(config: ServerConfig, remote_tool: str) -> McpIdentity | None:
         server_name=config.name,
         server_host=pin_host(config.url),
     )
+
+
+def _file_identity(config: ServerConfig, operation: FileOperation, source_schema: dict[str, Any]) -> McpIdentity:
+    """Bind the local alias to its URL, complete template and raw remote schema in the existing grant fingerprint."""
+    assert config.id is not None
+    definition = ["nous-file-operation-v1", config.url, operation.model_dump(), source_schema]
+    digest = hashlib.sha256(json.dumps(definition, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    # The grant chooser and journal use remote_tool as the human-readable name. This local operation is
+    # distinct from a server tool with the same name; the actual remote target is bound in the definition above.
+    label = f"{operation.name} (file operation)"
+    return McpIdentity(config.id, digest, label, server_name=config.name, server_host=pin_host(config.url))
 
 
 async def _wait_ended(tasks: set[asyncio.Task[Any]], timeout: float | None = None) -> None:

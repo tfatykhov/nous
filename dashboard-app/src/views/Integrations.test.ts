@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import Integrations from './Integrations.svelte';
 import { initRouter } from '../lib/router';
+import type { FileOperation } from '../lib/integrations';
 import { markupOf, parseBlocks, styleBlocks } from '../lib/testing/css';
 
 // F112 PR 2b: the Integrations screen over the /integrations/mcp routes. The fixtures have the shapes
@@ -25,7 +26,7 @@ const LIST = () => ({
   servers: [
     {
       name: 'deepwiki', url: 'https://mcp.deepwiki.com/mcp', enabled: true, background: false, background_in_effect: false,
-      background_blocked_by_ceiling: false, images: false, call_timeout_seconds: 30, team_artifact_max_bytes: 0, connected: true, blocked_by_ceiling: false, skip_reason: null,
+      background_blocked_by_ceiling: false, images: false, call_timeout_seconds: 30, team_artifact_max_bytes: 0, file_operations: [] as FileOperation[], file_operations_revision: 'rev', file_operation_status: [], connected: true, blocked_by_ceiling: false, skip_reason: null,
       auth: NO_AUTH(),
       tools: [
         tool('ask_question', { permission: 'allow', registered: true, skip_reason: null }),
@@ -36,7 +37,7 @@ const LIST = () => ({
     },
     {
       name: 'files', url: 'https://files.example.com/mcp', enabled: false, background: true, background_in_effect: false,
-      background_blocked_by_ceiling: true, images: true, call_timeout_seconds: 30, team_artifact_max_bytes: 0, connected: false, blocked_by_ceiling: false,
+      background_blocked_by_ceiling: true, images: true, call_timeout_seconds: 30, team_artifact_max_bytes: 0, file_operations: [] as FileOperation[], file_operations_revision: 'rev', file_operation_status: [], connected: false, blocked_by_ceiling: false,
       skip_reason: 'the server is disabled', auth: NO_AUTH(),
       tools: [tool('list', { name: 'mcp__files__list', permission: 'allow', skip_reason: 'the server is disabled' })],
     },
@@ -82,10 +83,11 @@ function patching(server: string) {
   listAnswer = () => [200, JSON.parse(JSON.stringify(state))];
   handlers[`PATCH /integrations/mcp/servers/${server}`] = (body) => {
     const s = state.servers.find((x) => x.name === server)!;
-    const b = body as { enabled?: boolean; background?: boolean; images?: boolean; call_timeout_seconds?: number; team_artifact_max_bytes?: number; tools?: Record<string, string> };
+    const b = body as { enabled?: boolean; background?: boolean; images?: boolean; call_timeout_seconds?: number; team_artifact_max_bytes?: number; file_operations?: FileOperation[]; tools?: Record<string, string> };
     if (b.enabled !== undefined) s.enabled = b.enabled;
     if (b.background !== undefined) s.background = b.background;
     if (b.images !== undefined) s.images = b.images;
+    if (b.file_operations !== undefined) s.file_operations = b.file_operations;
     if (b.team_artifact_max_bytes !== undefined) s.team_artifact_max_bytes = b.team_artifact_max_bytes;
     if (b.call_timeout_seconds !== undefined) s.call_timeout_seconds = b.call_timeout_seconds;
     for (const [tool, permission] of Object.entries(b.tools ?? {})) {
@@ -486,6 +488,48 @@ describe('Integrations: changing a server', () => {
     await waitFor(() => expect(changes().map(sent)).toEqual([
       { method: 'PATCH', url: '/integrations/mcp/servers/deepwiki', body: { team_artifact_max_bytes: 16777216 } },
     ]));
+  });
+
+  it('saves the fixed file operation against the reviewed revision', async () => {
+    patching('deepwiki');
+    render(Integrations);
+    await openServer('deepwiki');
+    const controls = within(card('deepwiki'));
+    await fireEvent.click(controls.getByRole('button', {name: 'Add file operation'}));
+    await fireEvent.input(controls.getByLabelText('Operation name'), {target: {value: 'checksum'}});
+    const select = controls.getByLabelText('Service tool') as HTMLSelectElement;
+    await fireEvent.change(select, {target: {value: select.options[1].value}});
+    const args = controls.getByLabelText('Fixed arguments (JSON)') as HTMLTextAreaElement;
+    await fireEvent.input(args, {target: {value: '{bad json'}});
+    await fireEvent.submit(args.form!);
+    expect(controls.getByRole('alert').textContent).toContain('valid JSON');
+    expect(changes()).toHaveLength(0);
+    const template = {script: 'checked {{file_base64}}', options: ['fixed']};
+    await fireEvent.input(args, {target: {value: JSON.stringify(template)}});
+    await fireEvent.submit(args.form!);
+    await waitFor(() => expect(changes().map(sent)).toEqual([{
+      method: 'PATCH', url: '/integrations/mcp/servers/deepwiki', body: {
+        file_operations: [{name: 'checksum', tool: select.options[1].value, arguments: template}],
+        expected_file_operations_revision: 'rev',
+      },
+    }]));
+  });
+
+  it('can remove a saved operation while leaving the other definitions intact', async () => {
+    const ops = ['first', 'second'].map(name => ({name, tool: 'read_wiki', arguments: {file: '{{file_base64}}'}}));
+    state.servers[0].file_operations = ops;
+    patching('deepwiki');
+    render(Integrations);
+    await openServer('deepwiki');
+    const controls = within(card('deepwiki'));
+    await fireEvent.click(controls.getByRole('button', {name: 'Edit first'}));
+    expect((controls.getByLabelText('Fixed arguments (JSON)') as HTMLTextAreaElement).value).toContain('{{file_base64}}');
+    await fireEvent.click(controls.getByRole('button', {name: 'Remove file operation'}));
+    await waitFor(() => expect(changes().map(sent)).toEqual([{
+      method: 'PATCH', url: '/integrations/mcp/servers/deepwiki', body: {
+        file_operations: [ops[1]], expected_file_operations_revision: 'rev',
+      },
+    }]));
   });
 
   const limitField = () => within(card('deepwiki')).getByLabelText('Longest a call may take') as HTMLInputElement;

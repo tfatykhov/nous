@@ -416,6 +416,31 @@ async def test_the_background_switch_changes_what_the_floor_allows_at_once(make_
 PNG_ITEM = ImageContent(type="image", data="aGk=", mimeType="image/png")
 
 
+async def test_file_operations_are_owner_managed_and_reset_on_replace(make_env):
+    env = await make_env()
+    path = "/integrations/mcp/servers/alpha"
+    created = await _add(env, tools={"search": "allow"})
+    assert created.json()["server"]["file_operations"] == []
+    op = {"name": "checksum", "tool": "search", "arguments": {"code": "reviewed {{file_base64}}", "options": [1]}}
+    assert (await _req(env, "PATCH", path, {"file_operations": [op]}, secret=None)).status_code == 403
+    for bad in [None, {}, [op, op], [{**op, "name": "bad name"}], [{**op, "tool": "absent"}],
+                [{**op, "name": "a"*21}], [{**op, "arguments": {"code": "x"*16384 + "{{file_base64}}"}}],
+                [{**op, "extra": True}], [{**op, "arguments": {}}], [{**op, "arguments": {"{{file_base64}}": 1}}],
+                [{**op, "arguments": {"a": "{{file_base64}}{{file_base64}}"}}]]:
+        assert (await _req(env, "PATCH", path, {"file_operations": bad})).status_code == 400
+    saved = await _req(env, "PATCH", path, {"file_operations": [op]})
+    assert saved.status_code == 200
+    assert saved.json()["server"]["file_operations"] == [op]
+    listing = (await _req(env, "GET", "/integrations/mcp/servers")).json()
+    assert listing["servers"][0]["file_operations"] == [op]
+    assert env.manager._servers["alpha"].config.file_operations[0].model_dump() == op
+    assert "reviewed" not in str(env.bus.events[-2].data)
+    stale = {"expected_file_operations_revision": created.json()["server"]["file_operations_revision"],
+             "file_operations": []}
+    assert (await _req(env, "PATCH", path, stale)).status_code == 409
+    assert (await _add(env, tools={"search": "allow"})).json()["server"]["file_operations"] == []
+
+
 async def test_team_artifact_limit_is_per_service_and_disabled_on_replace(make_env):
     env = await make_env()
     path = "/integrations/mcp/servers/alpha"
@@ -642,7 +667,8 @@ async def test_the_change_events_carry_no_url_and_no_description(make_env):
         extra = {"added", "removed", "redefined"} if event.data["action"] == "refresh" else set()
         assert set(event.data) == base | extra
     assert changes[0].data["changed"] == [
-        "url", "enabled", "background", "images", "call_timeout_seconds", "team_artifact_max_bytes", "tools"
+        "url", "enabled", "background", "images", "call_timeout_seconds", "team_artifact_max_bytes",
+        "file_operations", "tools",
     ]
     assert changes[0].data["images"] == {"old": None, "new": False}
     assert changes[1].data["enabled"] == {"old": True, "new": False}

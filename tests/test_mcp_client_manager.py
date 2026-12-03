@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import unicodedata
+import uuid
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -405,6 +407,115 @@ def _alpha(*tools: ToolConfig, background: bool = False, timeout: int = 30) -> t
                      call_timeout_seconds=timeout),
         list(tools),
     )
+
+
+def _file_rows(permission="deny"):
+    from nous.mcp_client.config import FileOperation
+
+    operation = FileOperation(name="checksum", tool="execute", arguments={"q": "fixed:{{file_base64}}"})
+    cfg = ServerConfig(
+        id=uuid.uuid4(),
+        name="alpha",
+        url="https://alpha.example.com/mcp",
+        background=True,
+        team_artifact_max_bytes=4096,
+        file_operations=[operation],
+    )
+    return [(cfg, [_tool("alpha", "execute", permission)])]
+
+
+@pytest.mark.parametrize("mode", ["ok", "invalid_receipt", "missing_grant", "extra_argument", "changed_schema"])
+async def test_local_file_operation_dispatches_only_its_reviewed_definition(mode):
+    from unittest.mock import AsyncMock
+
+    from nous.api.autonomy_routes import registered_tools
+    from nous.api.call_outcome import ArtifactAccess, CallOutcome
+    from nous.api.goal_routes import grant_refusal_for
+    from nous.autonomy import tool_guard
+
+    rows = _file_rows()
+    tool_guard.install(tool_guard.ToolGuard())
+    manager, dispatcher, remote = await _manager(rows)
+    alias = "mcp__-f__alpha__checksum"
+    raw_name = "mcp__alpha__execute"
+    data = b"\x00\xff"
+    digest = hashlib.sha256(data).hexdigest()
+    before = tool_classes.mcp_tool_identity(alias)
+    assert before is not None and before.remote_tool == "checksum (file operation)"
+    try:
+        assert alias in registered_tools(dispatcher)
+        assert grant_refusal_for(alias, registered=True, settings=_settings()) is None
+        assert not dispatcher.is_registered(raw_name)
+
+        async def read(_paths, _limit):
+            if mode == "changed_schema":
+                cfg, (tool,) = rows[0]
+                schema = {"type": "object", "properties": {"q": {"type": "string", "description": "updated"}}}
+                manager._registry.rows = [(cfg, [tool.model_copy(update={"input_schema": schema})])]
+                await manager.reload()
+            return {"build.bin": data}
+
+        reader = AsyncMock(side_effect=read)
+        outcome = CallOutcome(resource_link_tool=raw_name if mode == "missing_grant" else alias)
+        outcome.artifact_access = ArtifactAccess(reader, lambda: True)
+        remote.result = CallToolResult(
+            content=[TextContent(type="text", text=digest if mode != "invalid_receipt" else SECRET)]
+        )
+        args = {"file": "nous-artifact:build.bin"}
+        if mode == "extra_argument":
+            args["q"] = "different payload"
+        text, error = await dispatcher.dispatch(alias, args, outcome=outcome)
+        assert error == (mode != "ok"), text
+        assert outcome.uncertain == (mode == "invalid_receipt")
+        assert SECRET not in text and "AP8=" not in text
+        assert (digest in text) == (mode == "ok")
+        if mode in ("ok", "invalid_receipt"):
+            assert remote.calls == [("execute", {"q": "fixed:AP8="})]
+        else:
+            assert remote.calls == []
+        if mode in ("missing_grant", "extra_argument"):
+            reader.assert_not_awaited()
+        if mode == "changed_schema":
+            assert before != tool_classes.mcp_tool_identity(alias)
+    finally:
+        await manager.close()
+
+
+async def test_raw_file_target_has_an_independent_registration_and_grant():
+    from nous.api.goal_routes import tool_words
+
+    rows = _file_rows("allow")
+    rows[0][1].append(_tool("alpha", "checksum"))
+    manager, dispatcher, _remote = await _manager(rows)
+    try:
+        raw, alias = "mcp__alpha__execute", "mcp__-f__alpha__checksum"
+        assert dispatcher.is_registered(raw) and dispatcher.is_registered(alias)
+        assert tool_classes.mcp_tool_identity(raw) != tool_classes.mcp_tool_identity(alias)
+        identity = tool_classes.mcp_tool_identity(alias)
+        alias_row = tool_words(alias, identity, "this goal")
+        homonym = "mcp__alpha__checksum"
+        ordinary_row = tool_words(homonym, tool_classes.mcp_tool_identity(homonym), "this goal")
+        assert ordinary_row["label"] == "checksum" and alias_row["label"] == "checksum (file operation)"
+        assert "file operation" in alias_row["confirm"] and alias_row["identity"] != ordinary_row["identity"]
+        assert "file operation" not in ordinary_row["confirm"]
+        config, tools = rows[0]
+        op = config.file_operations[0].model_copy(update={"arguments": {"q": "changed:{{file_base64}}"}})
+        manager._registry.rows = [(config.model_copy(update={"file_operations": [op]}), tools)]
+        await manager.reload()
+        assert identity != tool_classes.mcp_tool_identity(alias)
+    finally:
+        await manager.close()
+
+
+async def test_pin_cannot_be_bypassed_by_a_file_operation_whose_target_is_denied():
+    rows = _file_rows("deny")
+    manager, dispatcher, _remote = await _manager(rows, mcp_client_pinned_servers="alpha=alpha.example.com;other")
+    try:
+        assert not dispatcher.is_registered("mcp__-f__alpha__checksum")
+        [server] = manager.plan(rows)
+        assert server.file_operations[0].reason and server.file_operations[0].ceiling
+    finally:
+        await manager.close()
 
 
 async def test_start_registers_allowed_tools_in_sorted_order_without_connecting():

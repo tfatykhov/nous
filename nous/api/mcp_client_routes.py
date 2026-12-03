@@ -136,7 +136,9 @@ _SHA256_HEX_RE = re.compile(r"[0-9a-f]{64}")
 _EVENT_TOOL_UNSAFE = re.compile(r"[^A-Za-z0-9_.-]")
 _EVENT_TOOL_CHARS = 80
 _EVENT_TOOLS_MAX = 60
-_SERVER_FIELDS = ("url", "enabled", "background", "images", "call_timeout_seconds", "team_artifact_max_bytes")
+_SERVER_FIELDS = (
+    "url", "enabled", "background", "images", "call_timeout_seconds", "team_artifact_max_bytes", "file_operations"
+)
 NO_KEY_TEXT = "no key file is configured on the host (NOUS_MCP_CLIENT_KEY_FILE)"
 OAUTH_UNAVAILABLE_TEXT = "sign-in is not available: NOUS_A2UI_PUBLIC_BASE_URL is not an https address"
 HTTP_HOST_TEXT = (
@@ -210,6 +212,11 @@ def definitions_sha256(probed: list[ProbedTool]) -> str:
     ]
     canonical = json.dumps(items, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _operations_revision(config: ServerConfig) -> str:
+    data = [str(config.id), config.url, [op.model_dump() for op in config.file_operations]]
+    return hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def _digest(raw: Any) -> str:
@@ -562,6 +569,12 @@ def build_mcp_client_routes(*, database: Any, settings: Any, manager: Any, bus: 
             "background_blocked_by_ceiling": verdict.background_ceiling,
             "call_timeout_seconds": config.call_timeout_seconds,
             "team_artifact_max_bytes": config.team_artifact_max_bytes,
+            "file_operations": [op.model_dump() for op in config.file_operations],
+            "file_operations_revision": _operations_revision(config),
+            "file_operation_status": [
+                {"name": op.tool, "registered_name": op.prepared.name, "reason": op.reason}
+                for op in verdict.file_operations
+            ],
             "connected": connected.get(config.name, False),
             "blocked_by_ceiling": verdict.ceiling,
             "skip_reason": verdict.reason,
@@ -728,14 +741,15 @@ def build_mcp_client_routes(*, database: Any, settings: Any, manager: Any, bus: 
 
     async def update_server(request: Request) -> JSONResponse:
         """PATCH /integrations/mcp/servers/{name} ``{enabled?, background?, images?, call_timeout_seconds?,
-        team_artifact_max_bytes?, tools?, headers?}``: change the server's switches, its call timeout, its team file
-        request limit, the permissions of tools it already has stored, and its credential
+        team_artifact_max_bytes?, file_operations?, expected_file_operations_revision?, tools?, headers?}``:
+        change switches, call timeout, team file limits and operations, stored tools' permissions, and credentials
         (``headers``: replace it, 409 without a key on the host; ``headers: null``: remove it). The URL cannot be
         changed here."""
         name = request.path_params["name"]
         body = await _body(request)
         _only(body, {
-            "enabled", "background", "images", "call_timeout_seconds", "team_artifact_max_bytes", "tools", "headers"
+            "enabled", "background", "images", "call_timeout_seconds", "team_artifact_max_bytes", "tools", "headers",
+            "file_operations", "expected_file_operations_revision",
         })
         if not body:
             raise _Refused(400, "nothing to change")
@@ -757,28 +771,49 @@ def build_mcp_client_routes(*, database: Any, settings: Any, manager: Any, bus: 
                 raise _Refused(404, "no such server")
             old, tools = current
             old_permissions = {tool.tool: tool.permission for tool in tools}
+            operations = None
+            if "expected_file_operations_revision" in body:
+                if "file_operations" not in body:
+                    raise _Refused(400, "a file operations revision requires file_operations")
+                if body["expected_file_operations_revision"] != _operations_revision(old):
+                    raise _Refused(409, "the server or its file operations changed; review them again")
+            if "file_operations" in body:
+                try:
+                    operations = ServerConfig.model_validate(
+                        {**old.model_dump(), "file_operations": body["file_operations"]}
+                    ).file_operations
+                except ValidationError as exc:
+                    issue = exc.errors(include_input=False, include_context=False)[0]
+                    raise _Refused(400, f"invalid file operation: {issue['msg']}") from None
+                if any(op.tool not in old_permissions for op in operations):
+                    raise _Refused(400, "each file operation must use a tool stored on this server")
             unknown = sorted(set(wanted) - set(old_permissions))
             if unknown:
                 raise _Refused(400, f"the server has no stored tools named: {', '.join(unknown)}")
             old_secret = await secret_of(name)
             sealed = sealed_for(name, old.url, headers) if headers is not None else None
-            await registry.update_server(
+            updated = await registry.update_server(
                 name,
                 enabled=enabled,
                 background=background,
                 images=images,
                 call_timeout_seconds=timeout,
                 team_artifact_max_bytes=limit,
+                file_operations=operations,
+                expected_operations=old if operations is not None else None,
                 permissions=wanted,  # type: ignore[arg-type]
                 secret=sealed,
                 remove_secret=remove,
             )
+            if not updated:
+                raise _Refused(409, "the server changed during the update; review it again")
             if headers is not None:
                 credentials: str | None = "replaced" if old_secret is not None else "set"
             else:
                 credentials = "removed" if remove and old_secret is not None else None
             fields = {"enabled": enabled, "background": background, "images": images, "call_timeout_seconds": timeout}
             fields["team_artifact_max_bytes"] = limit
+            fields["file_operations"] = operations
             new = old.model_copy(update={key: value for key, value in fields.items() if value is not None})
             data = _change(
                 "update",
