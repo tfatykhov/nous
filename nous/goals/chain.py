@@ -124,6 +124,27 @@ class GoalChain:
         # The mark of the decision turn a root has now, for a task that is started beside it (``start_task``).
         self._marks: WeakValueDictionary[UUID, OutsideMark] = WeakValueDictionary()
 
+    async def outward_refusal(self, root_id: UUID) -> str | None:
+        """Read the current plan before the session sends mail, a file or a connected-service call."""
+        async with self._db.session() as s:
+            query = _session_of_root(self._agent_id, root_id).join(Goal, Goal.id == GoalSession.goal_id)
+            record = (
+                await s.execute(
+                    query.where(GoalSession.team.is_(True)).with_only_columns(GoalSession.ended_at, Goal.plan)
+                )
+            ).one_or_none()
+        if record is None:
+            return None
+        if record.ended_at is not None:
+            return "This team session has ended; nothing was sent."
+        steps = {step["id"]: step for step in record.plan or []}
+        for step in steps.values():
+            if step.get("status") == "open":
+                for dep in step.get("waits_for", []):
+                    if steps.get(dep, {}).get("status") != "closed":
+                        return f"Plan step {step['id']} waits for {dep} to close; nothing was sent."
+        return None
+
     async def turn_context(self, root_id: UUID) -> GoalTurn | None:
         """None unless ``root_id`` is a goal session's root. Else the goal block, built from the goal, its plan, its
         journal tail, its spend and the evidence the session's lineage can cite, as read now; and the goal tools,
