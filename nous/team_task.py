@@ -480,7 +480,7 @@ class CheckedTask:
     task_text: str
     bound: tuple[str, ...] | None = None
     artifacts: tuple[Artifact, ...] = ()
-    artifacts_live: bool = False
+    service_run_live: bool = False
 
 
 def bound_tools(tools: Sequence[str], tokens: Mapping[str, str]) -> tuple[str, ...]:
@@ -560,6 +560,20 @@ def _hash_of(record: CheckedTask, digests: Sequence[str]) -> str:
     )
 
 
+async def check_service_assignment(task: TeamTask, run_id: UUID, tool: str, identity_token: str) -> None:
+    """Check this running task, its live owner grant and the revision approved at assignment."""
+    record = await _task_loader(task.task_id) if _task_loader is not None else None
+    if (
+        record is None
+        or (record.run_id, record.root_id, record.n, record.cap) != (run_id, task.root_id, task.n, task.cap)
+        or not record.service_run_live
+        or record.bound is None
+        or f"{tool}#{identity_token}" not in record.bound
+        or _hash_of(record, record.input_digests) != record.text_hash
+    ):
+        raise TeamTaskError("the task or its credentialed service grant changed")
+
+
 async def read_artifacts(
     task: TeamTask, run_id: UUID, tool: str, paths: Sequence[str], workspace_dir: str, max_bytes: int
 ) -> dict[str, bytes]:
@@ -572,7 +586,7 @@ async def read_artifacts(
         record is None
         or (record.run_id, record.root_id, record.n, record.cap) != (run_id, task.root_id, task.n, task.cap)
         or tool not in record.tools
-        or not record.artifacts_live
+        or not record.service_run_live
         or record.bound is None
         or _hash_of(record, record.input_digests) != record.text_hash
     ):

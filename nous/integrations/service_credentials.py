@@ -213,7 +213,19 @@ class ServiceCredentialStore:
             return [self._descriptor(row, key is not None) for row, key in rows]
 
     async def list_active(self) -> list[ServiceDescriptor]:
-        return [svc for svc in await self.list_all() if svc.enabled and svc.has_key]
+        box = self._keys.box()
+        if box is None:
+            return []
+        async with self._db.session() as s:
+            rows = await s.scalars(
+                select(SandboxService).join(SandboxServiceKey)
+                .where(SandboxService.agent_id == self.agent_id, SandboxServiceKey.key_id == box.key_id)
+                .order_by(SandboxService.name)
+            )
+            return [self._descriptor(row, True) for row in rows if row.definition.get("enabled")]
+
+    def can_store_keys(self) -> bool:
+        return self._keys.box() is not None
 
     async def get_current(self, name: str) -> ServiceDescriptor | None:
         async with self._db.session() as s:

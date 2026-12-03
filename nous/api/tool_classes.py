@@ -44,6 +44,8 @@ _EXTERNAL = ToolClass("external")
 # server's text (and, when the owner turned its images switch on, its images as encoded again here). Every such
 # name has this class, registered or not; the server's own annotations never change it.
 MCP_TOOL_PREFIX = "mcp__"
+# Real MCP server names start with an alphanumeric. This namespace is reserved for host-run services.
+SANDBOX_SERVICE_PREFIX = "mcp__-svc__"
 _MCP = ToolClass("external", ingress="outside", reads_private=True, sends_out=True)
 
 

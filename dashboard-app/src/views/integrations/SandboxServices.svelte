@@ -12,6 +12,7 @@
   const slot = '{{input}}';
   let services = $state<Service[]>([]);
   let loaded = $state(false);
+  let canStoreKeys = $state(false);
   let busy = $state(false);
   let message = $state('');
   let editor = $state<Config | null>(null);
@@ -22,8 +23,9 @@
   let keyValue = $state('');
 
   async function refresh() {
-    const result = await apiRequest<{services: Service[]}>(base);
+    const result = await apiRequest<{services: Service[]; can_store_keys: boolean}>(base);
     services = result.services;
+    canStoreKeys = result.can_store_keys;
     loaded = true;
   }
 
@@ -101,13 +103,16 @@
   <summary class="cursor-pointer font-semibold">Sandbox services</summary>
   <p class="my-2">Configure an HTTPS operation for a granted sandbox task. Nous keeps the API key on the host and delivers the result as a file.</p>
   {#if message}<p role="status">{message}</p>{/if}
+  {#if loaded && !canStoreKeys}
+    <p>Set <code>NOUS_MCP_CLIENT_KEY_FILE</code> to the mounted host encryption key to enable key entry.</p>
+  {/if}
   <div class="grid gap-2">
     {#each services as service (service.name)}
       <div class="flex flex-wrap items-center gap-2">
         <strong>{service.name}</strong>
         <span>{service.enabled ? 'Enabled' : 'Disabled'}, {service.has_key ? 'Key stored' : 'No key'}</span>
         <Button size="sm" variant="outline" disabled={busy} onclick={() => edit(service)}>Edit {service.name}</Button>
-        <Button size="sm" variant="outline" disabled={busy} onclick={() => select(service, 'key')}>{service.has_key ? 'Replace key' : 'Set key'}</Button>
+        <Button size="sm" variant="outline" disabled={busy || !canStoreKeys} onclick={() => select(service, 'key')}>{service.has_key ? 'Replace key' : 'Set key'}</Button>
         {#if service.has_key}<Button size="sm" variant="outline" disabled={busy} onclick={() => select(service, 'clear')}>Remove key</Button>{/if}
         <Button size="sm" variant="outline" disabled={busy} onclick={() => select(service, 'delete')}>Delete {service.name}</Button>
       </div>

@@ -153,5 +153,5 @@ async def test_owner_routes_hide_keys_and_refresh_grants(credentials):
         rev = cleared.json()["service"]["revision"]
         assert cleared.json()["service"]["has_key"] is False
         assert (await client.request("DELETE", path, json={"expected_revision": rev})).status_code == 200
-        assert (await client.get(base)).json() == {"services": []}
+        assert (await client.get(base)).json() == {"services": [], "can_store_keys": True}
     assert len(mutations) == 4

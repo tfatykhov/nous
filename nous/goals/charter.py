@@ -146,6 +146,10 @@ def tools_section(tools: Sequence[ToolLine], owner_sends: Sequence[str] = (), *,
         return f"{TOOLS_HEADING} {TOOLS_NONE}\n{rule}"
     if team:
         rule = f"{TEAM_TOOLS_RULE}\n{rule}"
+        from nous.api.tool_classes import SANDBOX_SERVICE_PREFIX
+
+        if any(t.tool.startswith(SANDBOX_SERVICE_PREFIX) for t in tools):
+            rule += "\nAssign one sandbox service (mcp__-svc__...) with set:box. Its result is a file in the box."
     ordered = sorted(tools, key=lambda line: (line.does is None, line.tool))
 
     def line(item: ToolLine, *, words: bool) -> str:

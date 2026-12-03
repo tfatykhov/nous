@@ -12,7 +12,7 @@ it('sends the key only to its write-only route with the reviewed revision', asyn
   vi.stubGlobal('fetch', vi.fn(async (path: string, options: RequestInit) => {
     const body = options.body ? JSON.parse(String(options.body)) : undefined;
     calls.push({method:options.method!, path, body});
-    return new Response(JSON.stringify(options.method === 'GET' ? {services:[op]} : {service:{...op, has_key:true}}));
+    return new Response(JSON.stringify(options.method === 'GET' ? {services:[op], can_store_keys:true} : {service:{...op, has_key:true}}));
   }));
   render(SandboxServices);
   const details = screen.getByText('Sandbox services').closest('details')!;

@@ -123,6 +123,8 @@ def create_app(
     model_call_text_store: Any | None = None,
     context_view: Any | None = None,
     mcp_client: Any | None = None,
+    service_store: Any | None = None,
+    sandbox_services: Any | None = None,
     autonomy: Any | None = None,
     dispatcher: Any | None = None,
     judge_second: Any | None = None,
@@ -4605,6 +4607,16 @@ def create_app(
         routes.extend(
             build_device_routes(store=devices, desk=PairingDesk(), guard=owner_guard, settings=settings, bus=bus)
         )
+    if service_store is not None and sandbox_services is not None:
+        from nous.api.service_credential_routes import build_service_credential_routes
+
+        async def reload_services():
+            await sandbox_services.reload()
+
+        routes.extend(
+            build_service_credential_routes(store=service_store, guard=owner_guard, on_change=reload_services)
+        )
+
     # F112 PR 2a: the owner's MCP server routes, only with the MCP client on (off, nothing of it is imported).
     if settings.mcp_client_enabled:
         from nous.api.mcp_client_routes import build_mcp_client_routes

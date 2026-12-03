@@ -23,7 +23,10 @@ def build_service_credential_routes(
 ) -> list[Route]:
     async def list_services(request: Request):
         return JSONResponse(
-            {"services": [item.model_dump(mode="json") for item in await store.list_all()]},
+            {
+                "services": [item.model_dump(mode="json") for item in await store.list_all()],
+                "can_store_keys": store.can_store_keys(),
+            },
             headers={"Cache-Control": "no-store"},
         )
 
