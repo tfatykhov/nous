@@ -4735,6 +4735,8 @@ class AgentRunner:
                 keyed = send_key is not None
                 if goal_lifted:  # F115: past every check that could still refuse it
                     self._goal_note_use(ctx, tool_name)
+                    if ctx.team_task is not None and tool_name in (ctx.worker_tools or ()):
+                        outcome.resource_link_tool = tool_name
                 self._note_ingress(session_id, tool_name, tool_input)
                 # @codex P1 on e8841b2: in-flight heartbeat
                 # for tool calls that may exceed stall_timeout.

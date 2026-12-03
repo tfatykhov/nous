@@ -73,6 +73,7 @@ from typing import Any, Protocol
 
 import httpx
 
+from nous.api.call_outcome import current_outcome
 from nous.api.tool_classes import McpIdentity, forget_mcp_tool, note_mcp_tool
 from nous.config import Settings
 from nous.events import Event, EventBus
@@ -1357,6 +1358,8 @@ class McpClientManager:
             server.refusal = None
         # What the call was sent with, and what is held now.
         withheld = tuple(sorted(set(sent_values) | set(server.withheld), key=len, reverse=True))
+        outcome = current_outcome()
+        links = outcome is not None and outcome.resource_link_tool == name
         take = IMAGES_PER_RESULT if server.config.images else 0  # the owner's switch on this server's row
         images: list[OutsideImage] = []
         # An image is decoded off the event loop whatever its size in characters: a few kilobytes can unpack to tens
@@ -1373,14 +1376,16 @@ class McpClientManager:
             # dropped between the slot being taken and the thread starting.
             await self._decoding.acquire()
             decode = asyncio.ensure_future(
-                asyncio.to_thread(flatten_result, raw, self._max_chars, withheld, take, images)
+                asyncio.to_thread(flatten_result, raw, self._max_chars, withheld, take, images, resource_links=links)
             )
             decode.add_done_callback(self._decode_ended)
             text, is_error = await asyncio.shield(decode)
-        elif result_chars(raw) > OFF_LOOP_RESULT_CHARS:
-            text, is_error = await asyncio.to_thread(flatten_result, raw, self._max_chars, withheld, take, images)
+        elif result_chars(raw, resource_links=links) > OFF_LOOP_RESULT_CHARS:
+            text, is_error = await asyncio.to_thread(
+                flatten_result, raw, self._max_chars, withheld, take, images, resource_links=links
+            )
         else:
-            text, is_error = flatten_result(raw, self._max_chars, withheld, take, images)
+            text, is_error = flatten_result(raw, self._max_chars, withheld, take, images, resource_links=links)
         # The text first, always: the dispatcher reads it there. The images follow it, for the runner to send.
         content = [{"type": "text", "text": wrap_result(server_name, text)}, *(image.block() for image in images)]
         return {"content": content, "is_error": is_error}, None

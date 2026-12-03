@@ -1080,6 +1080,22 @@ NOT_TAKEN = {
 }
 
 
+async def test_resource_links_reach_only_the_granted_member_call():
+    manager, dispatcher, _fake = await _image_manager({"one": MIXED}, images=False)
+    name = "mcp__alpha__shot"
+    try:
+        for granted_tool in (None, name, "mcp__other__shot", None):
+            outcome = CallOutcome()
+            outcome.resource_link_tool = granted_tool
+            text, error = await dispatcher.dispatch(name, {"q": "one"}, outcome=outcome)
+            expected = OLD_MIXED_TEXT
+            if granted_tool == name:
+                expected = expected.replace("[resource link omitted]", "https://example.com/x")
+            assert (text, error) == (WRAPPER + expected, False)
+    finally:
+        await manager.close()
+
+
 def test_the_switch_is_off_unless_the_row_says_so():
     assert ServerConfig(name="alpha", url=ALPHA_URL).images is False
     assert ServerConfig(name="alpha", url=ALPHA_URL, images=True).images is True
@@ -1519,7 +1535,7 @@ class _Recorder:
         pass
 
 
-async def _loop_with_images(script: list[list[dict[str, Any]]], results: dict[str, Any]):
+async def _loop_with_images(script: list[list[dict[str, Any]]], results: dict[str, Any], *, member: bool = False):
     """The real _tool_loop over the real dispatcher and manager (fake server, prepare_image replaced by the caller).
     ``script`` is the tool_use blocks of each model answer; then the model ends the turn. Returns the requests the
     model got (deep copies), the turn's ToolResults, the recorder's rows and the ledger's result texts."""
@@ -1532,8 +1548,25 @@ async def _loop_with_images(script: list[list[dict[str, Any]]], results: dict[st
     from nous.api.runner import AgentRunner
 
     manager, d, _fake = await _image_manager(results)
+    context = ExecutionContext(kind="interactive", session_id="s1")
     runner = AgentRunner(_MockCognitive(), _MockBrain(), _MockHeart(), _runner_settings())
     runner.set_dispatcher(d)
+    if member:
+        from uuid import uuid4
+
+        from nous.team_task import TeamTask
+
+        root = uuid4()
+        context = ExecutionContext(
+            kind="subtask",
+            authority="internal_only",
+            root_intention_id=root,
+            intention_id=uuid4(),
+            team_task=TeamTask(uuid4(), root, 1, 1000),
+            worker_tools=frozenset({SHOT_TOOL}),
+        )
+        note_mcp_tool(SHOT_TOOL, background=True)
+        runner.set_goal_lift(lambda ctx, name: ctx == context and name == SHOT_TOOL)
     requests: list[list[dict[str, Any]]] = []
     recorder = _Recorder()
     closed: list[Any] = []
@@ -1552,12 +1585,16 @@ async def _loop_with_images(script: list[list[dict[str, Any]]], results: dict[st
     runner._ledger_close = ledger_close  # type: ignore[method-assign]
     runner._call_api = call_api
     try:
-        _text, tool_results, _usage, _thinking = await _run_loop(
-            runner, context=ExecutionContext(kind="interactive", session_id="s1")
-        )
+        _text, tool_results, _usage, _thinking = await _run_loop(runner, context=context)
     finally:
         await manager.close()
     return requests, tool_results, recorder.rows, closed
+
+
+async def test_granted_member_receives_service_uri_in_the_next_model_request():
+    raw = CallToolResult(content=[ResourceLink(type="resource_link", uri="https://example.com/video", name="video")])
+    requests, *_ = await _loop_with_images([_uses(("t1", "video"))], {"video": raw}, member=True)
+    assert _tool_results(requests[1])["t1"]["content"] == WRAPPER + "https://example.com/video"
 
 
 RUNNER_RESULTS = {
