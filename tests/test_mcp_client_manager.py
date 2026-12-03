@@ -364,8 +364,7 @@ async def test_team_artifact_is_expanded_only_at_the_service(mode):
     import base64
     from unittest.mock import AsyncMock
 
-    from nous.api.call_outcome import CallOutcome
-    from nous.mcp_client.team_files import ArtifactAccess
+    from nous.api.call_outcome import ArtifactAccess, CallOutcome
 
     name = "mcp__alpha__upload"
     cap = {"disabled": 0, "too_large": 1024}.get(mode, 8192)

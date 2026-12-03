@@ -4,17 +4,10 @@ from __future__ import annotations
 
 import base64
 import json
-from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass
 from typing import Any
 
+from nous.api.call_outcome import ArtifactAccess
 from nous.team_task import TeamTaskError
-
-
-@dataclass(frozen=True)
-class ArtifactAccess:
-    read: Callable[[Sequence[str], int], Awaitable[dict[str, bytes]]]
-    allowed: Callable[[], bool]
 
 
 async def prepare_arguments(

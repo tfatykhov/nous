@@ -8,12 +8,18 @@ generator yield (stream_chat is resumed chunk by chunk in new tasks).
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
-if TYPE_CHECKING:
-    from nous.mcp_client.team_files import ArtifactAccess
+
+@dataclass(frozen=True)
+class ArtifactAccess:
+    """Read the current member's assigned outputs and check its grant immediately before sending."""
+
+    read: Callable[[Sequence[str], int], Awaitable[dict[str, bytes]]]
+    allowed: Callable[[], bool]
 
 
 @dataclass
