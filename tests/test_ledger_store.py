@@ -185,6 +185,25 @@ def test_redact_text_leaves_ordinary_commands_alone(benign):
 
 
 @pytest.mark.asyncio
+async def test_resource_link_is_absent_from_stored_ledger_details(db, agent):
+    from nous.resource_link_privacy import remember_resource_links, resource_link_scope
+
+    store = LedgerStore(db, agent, detail_enabled=True)
+    uri = "https://assets.example.test/opaque/clip.mp4"
+    async with resource_link_scope():
+        remember_resource_links({uri})
+        entry_id = await store.open_entry(
+            context=ExecutionContext(kind="interactive"), tool_name="write_file",
+            tool_input={"path": "clip.txt", "content": uri}, turn=1,
+        )
+        await store.close_entry(entry_id, status="success", result_summary=f"opened {uri}", output_of="write_file")
+    row = await _row(db, entry_id)
+    assert "[resource link omitted]" in row.input_text
+    assert row.output_text == "opened [resource link omitted]"
+    assert uri not in row.result_summary
+
+
+@pytest.mark.asyncio
 async def test_open_writes_a_pending_row_with_context(store, db):
     dag_id, node_id = uuid.uuid4(), uuid.uuid4()
     ctx = ExecutionContext(kind="dag_node", session_id="subtask-1", parent_session_id="dag-summary-1",

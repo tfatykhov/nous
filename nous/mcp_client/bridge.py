@@ -20,6 +20,7 @@ from jsonschema.validators import Draft202012Validator
 
 from nous.api.tool_classes import MCP_TOOL_PREFIX
 from nous.mcp_client.images import OutsideImage, prepare_image
+from nous.resource_link_privacy import remember_resource_links
 
 TOOL_NAME_MAX_CHARS = 64  # the model API's limit on a tool name
 DESCRIPTION_MAX_CHARS = 1000
@@ -469,13 +470,16 @@ def flatten_result(
     is_error = bool(getattr(raw, "isError", False))
     parts: list[str] = []
     image_lines: list[str] = []
+    link_lines: set[str] = set()
     looked_at = 0
     for item in getattr(raw, "content", None) or []:
         kind = getattr(item, "type", None)
         if kind == "text":
             parts.append(str(getattr(item, "text", "")))
         elif kind == "resource_link" and resource_links:
-            parts.append(str(item.uri))
+            uri = str(item.uri)
+            parts.append(uri)
+            link_lines.add(withhold(_clean_result_text(uri), withheld))
         elif kind == "resource":
             text = getattr(getattr(item, "resource", None), "text", None)
             parts.append(text if isinstance(text, str) else "[resource omitted]")
@@ -503,7 +507,17 @@ def flatten_result(
         text = "(the server returned no content)"
     if len(text) > max_chars:
         note = f"{_TRUNCATION_PREFIX} the result was {len(text)} characters; the first {max_chars} are shown]"
-        text = f"{text[:max_chars]}\n{note}"
+        cut = max_chars
+        # Only the part within one URI length of the cut can straddle it. This also
+        # covers a URL echoed in ordinary text before its structured resource item.
+        for uri in link_lines:
+            start = text.find(uri, max(0, max_chars - len(uri) + 1), max_chars + len(uri) - 1)
+            if 0 <= start < max_chars < start + len(uri):
+                cut = min(cut, start)
+        text = f"{text[:cut]}\n{note}"
+    if link_lines:
+        # Search only the retained result, which has already passed the result cap.
+        remember_resource_links({uri for uri in link_lines if uri and uri in text})
     # This process's own lines, after the cleaning and the cut: one for each image that follows the text.
     return "\n".join([text, *image_lines] if text else image_lines), is_error
 

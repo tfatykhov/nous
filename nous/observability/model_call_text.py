@@ -34,6 +34,7 @@ from typing import Any
 from sqlalchemy import text
 
 from nous.observability.recording import BoundedWriter, RecorderStats
+from nous.resource_link_privacy import diagnostic_copy
 
 logger = logging.getLogger(__name__)
 
@@ -151,6 +152,8 @@ def split_payload(payload: dict[str, Any], response_content: list[dict] | None) 
     is one. ``is_json`` is False only for a text system block. Only ``system``, ``messages`` and ``tools`` are read
     from ``payload``."""
     parts: list[tuple[str, int, str, bool]] = []
+    payload = diagnostic_copy(payload)
+    response_content = diagnostic_copy(response_content)
     system = payload.get("system")
     if isinstance(system, str):
         if system:
