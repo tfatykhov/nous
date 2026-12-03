@@ -1597,6 +1597,51 @@ async def test_granted_member_receives_service_uri_in_the_next_model_request():
     assert _tool_results(requests[1])["t1"]["content"] == WRAPPER + "https://example.com/video"
 
 
+@pytest.mark.parametrize("uri", [
+    "https://assets.example.test/download/opaque-capability/clip.mp4",
+    "urn:example:opaque-resource-capability",
+])
+async def test_member_resource_uri_stays_out_of_tool_records(uri):
+    raw = CallToolResult(content=[_text("clip ready"), ResourceLink(type="resource_link", uri=uri, name="clip")])
+    requests, results, rows, closed = await _loop_with_images(
+        [_uses(("t1", "clip")), _uses(("t2", uri))],
+        {"clip": raw, uri: CallToolResult(content=[_text(f"opened {uri}")])},
+        member=True,
+    )
+
+    assert uri in _tool_results(requests[1])["t1"]["content"]
+    assert uri in _tool_results(requests[2])["t2"]["content"]
+    for index, caption in enumerate(("clip ready", "opened")):
+        for text in (results[index].result, rows[index].result_preview, closed[index]):
+            assert caption in text
+            assert uri not in text
+    assert uri not in str(results[1].arguments)
+    assert uri not in rows[1].input_text
+
+
+async def test_granted_uri_clipped_by_result_cap_is_omitted():
+    uri = "https://assets.example.test/opaque-path/clip.mp4"
+    raw = CallToolResult(content=[_text("ready"), ResourceLink(type="resource_link", uri=uri, name="clip")])
+    text, _ = flatten_result(raw, 42, resource_links=True)
+    assert "ready" in text and "[truncated:" in text
+    assert "https://" not in text
+
+
+@pytest.mark.parametrize("cut_inside", [False, True])
+async def test_uri_echoed_before_its_clipped_resource_item(cut_inside):
+    from nous.resource_link_privacy import diagnostic_copy, resource_link_scope
+
+    uri = "urn:example:opaque-clip-capability"
+    echo = f"Download {uri} for the clip"
+    raw = CallToolResult(content=[_text(echo), ResourceLink(type="resource_link", uri=uri, name="clip")])
+    cap = len("Download ") + len(uri) - 3 if cut_inside else len(echo)
+    async with resource_link_scope():
+        model_text, _ = flatten_result(raw, cap, resource_links=True)
+        assert (uri in model_text) == (not cut_inside)
+        retained = diagnostic_copy(model_text)
+        assert "Download " in retained and "opaque-clip" not in retained
+
+
 RUNNER_RESULTS = {
     "img": CallToolResult(content=[_text("caption"), _image("x1")]),
     "plain": CallToolResult(content=[_text("just text")]),

@@ -15,6 +15,8 @@ from uuid import uuid4
 from nous.observability.model_calls import ContextStats, analyze_sections, system_sections
 from nous.observability.model_calls import parse_system_sections as parse_system_sections
 
+from nous.resource_link_privacy import diagnostic_copy
+
 logger = logging.getLogger(__name__)
 
 # Each DB write is cut off after this long and at most this many run at once, so the
@@ -125,7 +127,7 @@ class ContextLogEntry:
             loaded_procedures=stats.loaded_procedures,
             loaded_episodes=stats.loaded_episodes,
             recent_conversations=stats.recent_conversations,
-            sections_text=sections,
+            sections_text=diagnostic_copy(sections),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -187,7 +189,7 @@ class FullPayloadStore:
             evicted = q[0]
             self._index.pop(evicted.entry_id, None)
             self._total_count -= 1
-        q.append(ContextPayload(entry_id=entry_id, session_id=session_id, payload=payload))
+        q.append(ContextPayload(entry_id=entry_id, session_id=session_id, payload=diagnostic_copy(payload)))
         self._index[entry_id] = q[-1]
         self._total_count += 1
         while self._total_count > self._max_total:

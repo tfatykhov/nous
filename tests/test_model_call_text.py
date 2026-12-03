@@ -483,6 +483,28 @@ async def test_repeated_system_prompt_is_stored_once(db):
 
 
 @pytest.mark.postgres_only
+async def test_member_resource_uri_is_absent_from_stored_request_and_response(db):
+    from nous.resource_link_privacy import remember_resource_links, resource_link_scope
+
+    agent = _agent()
+    writer, store, recorder = _stack(db, agent)
+    uri = "https://assets.example.test/download/opaque-path/clip.mp4"
+    try:
+        async with resource_link_scope():
+            remember_resource_links({uri})
+            payload = _payload([{"role": "user", "content": f"clip ready {uri}"}])
+            _record(recorder, payload, "clip", _text_reply(f"opened {uri}"))
+        await asyncio.wait_for(writer.drain(5.0), 10)
+        loaded = await store.load(await _call_id(db, agent, "clip"))
+        assert "clip ready [resource link omitted]" in loaded["messages"][0]
+        assert "opened [resource link omitted]" in loaded["response"][0]
+        assert uri not in str(await _blocks(db, agent))
+        assert uri in str(payload)
+    finally:
+        await _delete(db, agent)
+
+
+@pytest.mark.postgres_only
 async def test_a_secret_inside_a_json_string_never_reaches_a_block(db):
     agent = _agent()
     writer, store, recorder = _stack(db, agent)
