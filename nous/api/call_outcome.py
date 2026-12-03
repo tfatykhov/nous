@@ -53,6 +53,8 @@ class CallOutcome:
     # cancelled call returns before the thread finishes; the runner releases
     # write_lock only once this task is done.
     write_worker: Any = None
+    # Set after the final grant check for a team member's connected tool.
+    resource_link_tool: str | None = None
 
 
 @dataclass(frozen=True)

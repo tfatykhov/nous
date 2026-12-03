@@ -446,11 +446,14 @@ def flatten_result(
     withheld: Sequence[str] = (),
     take_images: int = 0,
     images: list[OutsideImage] | None = None,
+    *,
+    resource_links: bool = False,
 ) -> tuple[str, bool]:
     """One MCP ``CallToolResult`` as ``(text, is_error)``.
 
     Text items are joined with newlines; an embedded text resource gives its text; an image, audio or resource
-    link becomes a short placeholder. With ``take_images`` (how many image items of this result are looked at;
+    link becomes a short placeholder. With ``resource_links``, a link contributes its URI as text.
+    With ``take_images`` (how many image items of this result are looked at;
     0, the default, looks at none) a PNG or JPEG image is prepared (``images.prepare_image``: decoded and encoded
     again here, so call this off the event loop) and appended to ``images``; one that cannot be used, or is past
     the count, is a placeholder that says why. Each image taken is named by one line after the text, added after
@@ -471,6 +474,8 @@ def flatten_result(
         kind = getattr(item, "type", None)
         if kind == "text":
             parts.append(str(getattr(item, "text", "")))
+        elif kind == "resource_link" and resource_links:
+            parts.append(str(item.uri))
         elif kind == "resource":
             text = getattr(getattr(item, "resource", None), "text", None)
             parts.append(text if isinstance(text, str) else "[resource omitted]")
@@ -503,11 +508,14 @@ def flatten_result(
     return "\n".join([text, *image_lines] if text else image_lines), is_error
 
 
-def result_chars(raw: Any) -> int:
+def result_chars(raw: Any, *, resource_links: bool = False) -> int:
     """About how many characters ``flatten_result`` will read from ``raw``: its text items, or its structured
     content serialized when it has no content (the manager flattens a large result off the event loop)."""
     chars = 0
     for item in getattr(raw, "content", None) or []:
+        if resource_links and getattr(item, "type", None) == "resource_link":
+            chars += len(str(item.uri))
+            continue
         text = getattr(item, "text", None)
         if not isinstance(text, str):
             text = getattr(getattr(item, "resource", None), "text", None)
