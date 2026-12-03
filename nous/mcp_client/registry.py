@@ -79,6 +79,7 @@ class McpRegistry:
                     enabled=server.enabled,
                     background=server.background,
                     images=server.images,
+                    team_artifact_max_bytes=server.team_artifact_max_bytes,
                     call_timeout_seconds=server.call_timeout_seconds,
                     id=server.id,
                 )
@@ -175,6 +176,7 @@ class McpRegistry:
         enabled: bool | None = None,
         background: bool | None = None,
         images: bool | None = None,
+        team_artifact_max_bytes: int | None = None,
         call_timeout_seconds: int | None = None,
         permissions: Mapping[str, Permission] | None = None,
         secret: SealedSecret | None = None,
@@ -197,6 +199,8 @@ class McpRegistry:
                 row.background = background
             if images is not None:
                 row.images = images
+            if team_artifact_max_bytes is not None:
+                row.team_artifact_max_bytes = team_artifact_max_bytes
             if call_timeout_seconds is not None:
                 row.call_timeout_seconds = call_timeout_seconds
             row.updated_at = func.now()
@@ -266,6 +270,7 @@ class McpRegistry:
         row.enabled = server.enabled
         row.background = server.background
         row.images = server.images
+        row.team_artifact_max_bytes = server.team_artifact_max_bytes
         row.call_timeout_seconds = server.call_timeout_seconds
         row.updated_at = func.now()
         await session.flush()

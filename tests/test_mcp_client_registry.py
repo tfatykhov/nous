@@ -64,8 +64,8 @@ def _added_later(table: str) -> set[str]:
 
 
 def test_the_columns_match_the_orm_models():
-    # 109 creates both tables; 112 adds mcp_servers.images. What they make together is what the models hold.
-    assert _added_later("nous_system.mcp_servers") == {"images"}
+    # Compare the original tables plus later migrations against the current models.
+    assert _added_later("nous_system.mcp_servers") == {"images", "team_artifact_max_bytes"}
     assert _added_later("nous_system.mcp_server_tools") == set()
     for statement, model in zip(_split_sql_statements(_sql()), (McpServer, McpServerTool), strict=True):
         sql_columns = set(re.findall(r"^\s{4}([a-z_]+)\s+(?:UUID|TEXT|BOOLEAN|INT|JSONB|TIMESTAMPTZ)", statement, re.M))
@@ -134,6 +134,25 @@ async def test_migration_112_column_on_postgres(session):
         "WHERE table_schema = 'nous_system' AND table_name = 'mcp_servers' AND column_name = 'images'"
     )
     assert (await session.execute(count)).scalar_one() == 1
+
+
+@pytest.mark.postgres_only
+async def test_team_artifact_limit_migration_preserves_existing_limits(session):
+    agent = _agent()
+    insert = text("INSERT INTO nous_system.mcp_servers (agent_id, name, url) VALUES (:a, 'alpha', :u) "
+                  "RETURNING team_artifact_max_bytes")
+    assert (await session.execute(insert, {"a": agent, "u": "https://a.example.com/mcp"})).scalar_one() == 0
+    update = text("UPDATE nous_system.mcp_servers SET team_artifact_max_bytes = :limit WHERE agent_id = :a")
+    await session.execute(update, {"a": agent, "limit": 16777216})
+    migration = MIGRATION.parent / "129_mcp_team_artifact_limit.sql"
+    for statement in _split_sql_statements(migration.read_text(encoding="utf-8")):
+        await session.execute(text(statement))
+    value = text("SELECT team_artifact_max_bytes FROM nous_system.mcp_servers WHERE agent_id = :a")
+    assert (await session.execute(value, {"a": agent})).scalar_one() == 16777216
+    for limit in (-1, 16777217, None):
+        with pytest.raises(IntegrityError):
+            async with session.begin_nested():
+                await session.execute(update, {"a": agent, "limit": limit})
 
 
 @pytest.mark.postgres_only

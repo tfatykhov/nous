@@ -245,6 +245,9 @@ def token_ok(value: Any) -> bool:
     )
 
 
+TEAM_ARTIFACT_MAX_BYTES = 16 * 1024 * 1024
+
+
 class ServerConfig(BaseModel):
     """One external MCP server (a ``nous_system.mcp_servers`` row)."""
 
@@ -256,6 +259,7 @@ class ServerConfig(BaseModel):
     # The row's images switch: the PNG and JPEG images of this server's results go to the model (images.py). Off
     # unless the owner turns it on: an image can hold what no text check sees.
     images: bool = False
+    team_artifact_max_bytes: int = Field(default=0, strict=True, ge=0, le=TEAM_ARTIFACT_MAX_BYTES)
     call_timeout_seconds: int = Field(default=30, ge=1, le=600)
     # The row's id (None for a server not read from a row): a server deleted and added again under its name has a new
     # one. A registered tool carries it in its identity (tool_classes.McpIdentity).

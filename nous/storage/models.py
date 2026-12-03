@@ -2826,6 +2826,7 @@ class McpServer(Base):
     __table_args__ = (
         UniqueConstraint("agent_id", "name", name="mcp_servers_agent_id_name_key"),
         CheckConstraint("transport IN ('streamable_http')", name="mcp_servers_transport_check"),
+        CheckConstraint("team_artifact_max_bytes BETWEEN 0 AND 16777216", name="mcp_servers_team_artifact_limit"),
         {"schema": "nous_system"},
     )
 
@@ -2842,6 +2843,7 @@ class McpServer(Base):
     background: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     # Migration 112: the owner's "its images may reach the model" switch.
     images: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    team_artifact_max_bytes: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     call_timeout_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=30, server_default="30")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())

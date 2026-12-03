@@ -416,6 +416,22 @@ async def test_the_background_switch_changes_what_the_floor_allows_at_once(make_
 PNG_ITEM = ImageContent(type="image", data="aGk=", mimeType="image/png")
 
 
+async def test_team_artifact_limit_is_per_service_and_disabled_on_replace(make_env):
+    env = await make_env()
+    path = "/integrations/mcp/servers/alpha"
+    created = await _add(env, tools={"search": "allow"})
+    assert created.json()["server"]["team_artifact_max_bytes"] == 0
+    for value in [True, None, "1", 1.5, -1, 16777217]:
+        assert (await _req(env, "PATCH", path, {"team_artifact_max_bytes": value})).status_code == 400
+    for value in [16777216, 0, 1024]:
+        response = await _req(env, "PATCH", path, {"team_artifact_max_bytes": value})
+        assert response.status_code == 200
+        assert response.json()["server"]["team_artifact_max_bytes"] == value
+        assert env.manager._servers["alpha"].config.team_artifact_max_bytes == value
+    replaced = await _add(env, tools={"search": "allow"})
+    assert replaced.json()["server"]["team_artifact_max_bytes"] == 0
+
+
 async def test_the_images_switch_is_off_for_a_new_server_and_a_patch_turns_it_on_at_once(make_env, monkeypatch):
     from nous.mcp_client import bridge
     from nous.mcp_client.images import OutsideImage
@@ -625,7 +641,9 @@ async def test_the_change_events_carry_no_url_and_no_description(make_env):
     for event in changes:
         extra = {"added", "removed", "redefined"} if event.data["action"] == "refresh" else set()
         assert set(event.data) == base | extra
-    assert changes[0].data["changed"] == ["url", "enabled", "background", "images", "call_timeout_seconds", "tools"]
+    assert changes[0].data["changed"] == [
+        "url", "enabled", "background", "images", "call_timeout_seconds", "team_artifact_max_bytes", "tools"
+    ]
     assert changes[0].data["images"] == {"old": None, "new": False}
     assert changes[1].data["enabled"] == {"old": True, "new": False}
     assert changes[3].data["enabled"] == {"old": False, "new": None}
