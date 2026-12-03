@@ -7,8 +7,6 @@ import hashlib
 import json
 from typing import Any
 
-from mcp.types import CallToolResult
-
 from nous.api.call_outcome import ArtifactAccess
 from nous.mcp_client.config import FILE_SLOT, FileOperation
 from nous.team_task import TeamTaskError
@@ -100,7 +98,7 @@ async def prepare_file_operation(
     return json.loads(template.replace(FILE_SLOT, encoded)), hashlib.sha256(data).hexdigest()
 
 
-def verify_file_receipt(raw: CallToolResult, digest: str) -> bool:
+def verify_file_receipt(raw: Any, digest: str) -> bool:
     """Accept a digest-only result. An SDK may mirror its structured receipt in a single JSON text block."""
     if raw.isError or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
         return False
