@@ -285,3 +285,9 @@ Once the relay is on, its name is in the last line too. Without the second half 
 | `nous-keeper` | No snapshots and no answers meanwhile; commands go on for ten minutes, then the boxes are closed (`keeper`) until it reports again |
 | `nous-relay` | No git for listed repositories until its checks have passed, and while it does not run none of that host at all |
 | docker, the server | All of them, closed until checked; the guard and the two file systems come before docker |
+
+## Keeping a task's outputs
+
+A member with `box_keep` can copy files throughout the three minutes reserved for its report. On the first model request with ten minutes or less remaining, the harness reminds the member to finish its outputs.
+
+For automatic recovery, place files in `t<n>/out/` inside the sandbox. Write their filenames, one per line, into the task-specific `.list` file named in the sandbox prompt. Each name may contain up to 80 ASCII letters, digits, underscores, periods or hyphens and must start with a letter, digit or underscore. The task ID in the list name distinguishes sessions that reuse a task number. The harness reads the list when the run ends, including on timeout. It uses the same access checks, regular-file restrictions and shared limits as manual keeps (10 MB per file, 20 files and 50 MB total). The coordinator finds the kept files in the task's workspace `out/` folder.

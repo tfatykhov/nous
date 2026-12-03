@@ -93,6 +93,7 @@ from nous.cognitive.ledger_store import (
 )
 from nous.cognitive.promise_gate import PromiseGate
 from nous.cognitive.schemas import ToolResult, TurnContext, TurnResult
+from nous.resource_link_privacy import diagnostic_copy, resource_link_scope
 from nous.config import Settings, owner_sends_on
 from nous.heart.entity_profile import use_mode as entity_profile_use_mode
 from nous.heart.heart import Heart
@@ -763,7 +764,7 @@ class AgentRunner:
         keeps it: the result preview of a call that worked, the error text of one that did not. Never raises:
         recording must not change a turn. The caller checks ``self._tool_call_recorder`` first."""
         try:
-            tool_input, result_text = recorded(name, tool_input, result_text)
+            tool_input, result_text = recorded(name, diagnostic_copy(tool_input), diagnostic_copy(result_text))
             self._tool_call_recorder.record(
                 ToolCallRecord(
                     call_index=call_index,
@@ -779,7 +780,7 @@ class AgentRunner:
                     subtask_id=ctx.subtask_id,
                     dag_id=ctx.dag_id,
                     dag_node_id=ctx.dag_node_id,
-                    reason=reason,
+                    reason=diagnostic_copy(reason),
                     # The input's strings are redacted before it is serialised (redact_structure says why); the
                     # recorder redacts and clips the JSON text as well.
                     input_text=json.dumps(
@@ -846,9 +847,9 @@ class AgentRunner:
                         ),
                     },
                     critic=turn_context.critic_verdict,
-                    claim_check=claim_check,
-                    reply_text=reply,
-                    error=error,
+                    claim_check=diagnostic_copy(claim_check),
+                    reply_text=diagnostic_copy(reply),
+                    error=diagnostic_copy(error),
                     tool_call_count=next(call_indexes),
                     started_at=started_at,
                     ended_at=datetime.now(UTC),
@@ -2301,6 +2302,7 @@ class AgentRunner:
             await self._api.close()
         self._api = None
 
+    @resource_link_scope()
     async def run_turn(
         self,
         session_id: str,
@@ -4844,7 +4846,7 @@ class AgentRunner:
                 await self._ledger_close(
                     entry_id,
                     _status2,
-                    result_text,
+                    diagnostic_copy(result_text),
                     output_of=tool_name,
                     external_ref=outcome.external_ref,
                     keyed=keyed,
@@ -5030,6 +5032,7 @@ class AgentRunner:
             logger.warning("Status line: not written this round (%s)", type(exc).__name__)
             return None
 
+    @resource_link_scope(reuse=True)
     async def _tool_loop(
         self,
         system_prompt: str | dict[str, str],
@@ -5144,6 +5147,7 @@ class AgentRunner:
         # Status line: every line sent this run, as (index in messages, text). Each is sent again, unchanged and at
         # its place, on every later call of the run: the history the model saw is never edited. Never in messages.
         sent_notes: list[tuple[int, str]] = []
+        box_warn_at = ctx.box_warn_at
 
         # F061: detect whether forced tool_choice is safe for this call. Forced
         # tool_choice is incompatible with extended thinking — Anthropic only
@@ -5243,6 +5247,13 @@ class AgentRunner:
             return self._extract_text(response.content)
 
         while turns < max_turns:
+            if box_warn_at is not None and time.time() >= box_warn_at:
+                warning = "Ten minutes or less remain in this sandbox task. Finish your outputs and send your report."
+                if isinstance(system_prompt, dict):
+                    system_prompt = {**system_prompt, "dynamic": system_prompt.get("dynamic", "") + "\n\n" + warning}
+                else:
+                    system_prompt += "\n\n" + warning
+                box_warn_at = None
             if stop_check is not None and await stop_check():
                 logger.info("A team's run was stopped before its next model call (session=%s)", session_id)
                 return "Stopped.", all_tool_results, total_usage, all_thinking_blocks

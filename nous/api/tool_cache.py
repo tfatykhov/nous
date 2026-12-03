@@ -12,12 +12,12 @@ import json
 import logging
 import re
 from datetime import timedelta
-from typing import Any
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from nous.resource_link_privacy import diagnostic_copy
 from nous.storage.models import ToolCache
 
 logger = logging.getLogger(__name__)
@@ -62,6 +62,8 @@ async def cache_compressed_result(
     item_count: int | None = None,
 ) -> str:
     """Store original content before compression. Returns hash_key."""
+    original_content = diagnostic_copy(original_content)
+    tool_input = diagnostic_copy(tool_input)
     hash_key = compute_hash_key(original_content)
 
     # Rows are otherwise deleted only on session_ended, and a session that

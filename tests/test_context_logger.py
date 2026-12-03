@@ -281,6 +281,20 @@ class TestFullPayloadStore:
 # ------------------------------------------------------------------
 
 
+async def test_full_payload_hides_returned_resource_uri_and_keeps_model_payload():
+    from nous.observability.context_logger import FullPayloadStore
+    from nous.resource_link_privacy import remember_resource_links, resource_link_scope
+
+    ring = FullPayloadStore()
+    uri = "urn:example:opaque-clip"
+    payload = {"messages": [{"role": "user", "content": f"clip {uri}"}]}
+    async with resource_link_scope():
+        remember_resource_links({uri})
+        ring.capture("member", "call", payload)
+    assert ring.get("call")["messages"][0]["content"] == "clip [resource link omitted]"
+    assert uri in payload["messages"][0]["content"]
+
+
 class TestContextLogger:
     def test_entries_by_id_bounded(self):
         """Verify _entries_by_id doesn't grow beyond deque maxlen."""

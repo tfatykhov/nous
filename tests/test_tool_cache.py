@@ -26,6 +26,24 @@ from nous.config import Settings
 from nous.storage.models import ToolCache
 
 
+@pytest.mark.postgres_only
+async def test_cache_omits_resource_uris_from_input_and_original_content(session):
+    from nous.resource_link_privacy import remember_resource_links, resource_link_scope
+
+    uri = "urn:example:opaque-clip"
+    sid = f"resource-{uuid.uuid4().hex}"
+    async with resource_link_scope():
+        remember_resource_links({uri})
+        key = await cache_compressed_result(session, "test-resource", sid, "bash", {"source": uri}, f"clip {uri}")
+    row = (await session.execute(select(ToolCache).where(ToolCache.session_id == sid))).scalar_one()
+    try:
+        assert row.hash_key == key and row.tool_input == {"source": "[resource link omitted]"}
+        assert row.original_content == "clip [resource link omitted]"
+    finally:
+        await session.delete(row)
+        await session.commit()
+
+
 class TestHashKey:
     def test_deterministic(self):
         content = "some tool output"

@@ -49,6 +49,7 @@ from nous.cognitive.execution_ledger import (
     redact_error_text,
     redact_text,
 )
+from nous.resource_link_privacy import diagnostic_copy
 from nous.storage.models import LEDGER_STATUSES, CompensationSnapshot, ExecutionLedgerEntry
 
 logger = logging.getLogger(__name__)
@@ -737,6 +738,7 @@ class LedgerStore:
         if status not in _TERMINAL:
             raise ValueError(f"cannot close a ledger row as {status!r}")
         # Harness notes (output_of None) are not tool output: never in output_text.
+        result_summary = diagnostic_copy(result_summary)
         store_output = self._detail and output_of is not None and bool(result_summary)
         values: dict[str, Any] = {
             "status": status,
@@ -928,6 +930,8 @@ class LedgerStore:
             side_effect = classify_side_effect(tool_name, tool_input)
             if side_effect == "none":
                 return None
+            tool_input = diagnostic_copy(tool_input)
+            result_summary = diagnostic_copy(result_summary)
             row = ExecutionLedgerEntry(
                 id=entry_id,
                 agent_id=self._agent_id,

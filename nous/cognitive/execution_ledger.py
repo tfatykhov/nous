@@ -21,6 +21,8 @@ from nous.cognitive.bash_side_effect import command_string as _command_string
 from nous.cognitive.bash_side_effect import exec_target as _exec_target
 from nous.cognitive.bash_side_effect import simple_commands as _simple_commands
 
+from nous.resource_link_privacy import diagnostic_copy
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -321,10 +323,10 @@ class ExecutionLedger:
         action = ExecutedAction(
             turn=self._current_turn,
             tool_name=tool_name,
-            key_args=self._summarize_args(tool_name, tool_input),
+            key_args=self._summarize_args(tool_name, diagnostic_copy(tool_input)),
             status=status,
             timestamp=datetime.now(UTC),
-            result_summary=str(result)[:100],
+            result_summary=diagnostic_copy(str(result))[:100],
             side_effect_type=side_effect,
             exit_code=bash_exit_code(str(result)) if is_shell_call(tool_name) else None,
             evidence_args=evidence_args(tool_name, tool_input),

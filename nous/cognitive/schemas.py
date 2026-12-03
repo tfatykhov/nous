@@ -10,7 +10,9 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+from nous.resource_link_privacy import diagnostic_copy
 
 # Model context window sizes (tokens)
 MODEL_CONTEXT_WINDOWS: dict[str, int] = {
@@ -253,6 +255,11 @@ class ToolResult(BaseModel):
     result: str | None = None
     error: str | None = None
     duration_ms: int | None = None
+
+    @field_validator("arguments", "result", "error", mode="before")
+    @classmethod
+    def _diagnostic_copy(cls, value: Any) -> Any:
+        return diagnostic_copy(value)
 
 
 class TurnResult(BaseModel):
