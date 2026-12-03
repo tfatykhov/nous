@@ -15,7 +15,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from nous.brain import intentions
 from nous.storage.database import Database
 from nous.storage.models import Subtask
-from nous.team_task import STAMP_KEY
+from nous.team_task import PRIVATE_READ_KEY, STAMP_KEY
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -52,6 +52,21 @@ class SubtaskManager:
     def __init__(self, database: Database, agent_id: str) -> None:
         self._db = database
         self._agent_id = agent_id
+
+    async def mark_team_private_read(self, subtask_id: UUID) -> None:
+        """Record a member's private tool access before dispatch, while its run still occupies its seat."""
+        async with self._db.session() as session:
+            marked = await session.execute(
+                update(Subtask)
+                .where(
+                    Subtask.id == subtask_id, Subtask.agent_id == self._agent_id,
+                    Subtask.status == "running", Subtask.metadata_.has_key(STAMP_KEY),
+                )
+                .values(metadata_=Subtask.metadata_.op("||")(cast({PRIVATE_READ_KEY: True}, JSONB)))
+            )
+            if marked.rowcount != 1:
+                raise ValueError("the team member's run is no longer active")
+            await session.commit()
 
     async def create(
         self,

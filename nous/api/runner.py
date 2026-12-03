@@ -4743,6 +4743,8 @@ class AgentRunner:
                 # Cancels in the finally regardless of success.
                 _hb = self._start_activity_heartbeat(dag_node_id) if dag_node_id is not None else None
                 try:
+                    if ctx.team_task is not None and worker_options.reach(tool_name) == (True, False):
+                        await self._heart.subtasks.mark_team_private_read(ctx.subtask_id)
                     result_text, is_error = await self._dispatcher.dispatch(
                         tool_name,
                         tool_input,
