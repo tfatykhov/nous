@@ -19,7 +19,7 @@ from pydantic import ValidationError
 from sqlalchemy import Text, delete, func, select, type_coerce, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from nous.mcp_client.config import Permission, ServerConfig, ToolConfig
+from nous.mcp_client.config import FileOperation, Permission, ServerConfig, ToolConfig
 from nous.mcp_client.secrets import SealedSecret, StoredSecret
 from nous.storage.database import Database
 from nous.storage.models import McpServer, McpServerSecret, McpServerTool
@@ -80,6 +80,7 @@ class McpRegistry:
                     background=server.background,
                     images=server.images,
                     team_artifact_max_bytes=server.team_artifact_max_bytes,
+                    file_operations=server.file_operations,
                     call_timeout_seconds=server.call_timeout_seconds,
                     id=server.id,
                 )
@@ -177,6 +178,8 @@ class McpRegistry:
         background: bool | None = None,
         images: bool | None = None,
         team_artifact_max_bytes: int | None = None,
+        file_operations: list[FileOperation] | None = None,
+        expected_operations: ServerConfig | None = None,
         call_timeout_seconds: int | None = None,
         permissions: Mapping[str, Permission] | None = None,
         secret: SealedSecret | None = None,
@@ -186,8 +189,13 @@ class McpRegistry:
         is ignored), make ``secret`` its credential or, with ``remove_secret``, delete its credential, in one
         transaction. False when no server has that name."""
         async with self._db.session() as session:
-            row = await self._server_row(session, server_name)
+            row = await self._server_row(session, server_name, lock=expected_operations is not None)
             if row is None:
+                return False
+            if expected_operations is not None and (
+                (row.id, row.url) != (expected_operations.id, expected_operations.url)
+                or row.file_operations != [op.model_dump() for op in expected_operations.file_operations]
+            ):
                 return False
             if secret is not None:
                 await self._set_secret(session, row.id, secret)
@@ -199,6 +207,8 @@ class McpRegistry:
                 row.background = background
             if images is not None:
                 row.images = images
+            if file_operations is not None:
+                row.file_operations = [op.model_dump() for op in file_operations]
             if team_artifact_max_bytes is not None:
                 row.team_artifact_max_bytes = team_artifact_max_bytes
             if call_timeout_seconds is not None:
@@ -255,7 +265,7 @@ class McpRegistry:
 
     async def _upsert_server(self, session: AsyncSession, server: ServerConfig) -> tuple[uuid.UUID, bool, bool]:
         """``(row id, created, credential deleted)``."""
-        row = await self._server_row(session, server.name)
+        row = await self._server_row(session, server.name, lock=True)
         created = row is None
         deleted = False
         if row is None:
@@ -271,6 +281,7 @@ class McpRegistry:
         row.background = server.background
         row.images = server.images
         row.team_artifact_max_bytes = server.team_artifact_max_bytes
+        row.file_operations = [op.model_dump() for op in server.file_operations]
         row.call_timeout_seconds = server.call_timeout_seconds
         row.updated_at = func.now()
         await session.flush()
@@ -321,12 +332,11 @@ class McpRegistry:
                 row.permission = "deny"
                 row.updated_at = func.now()
 
-    async def _server_row(self, session: AsyncSession, server_name: str) -> McpServer | None:
-        return (
-            await session.execute(
-                select(McpServer).where(McpServer.agent_id == self._agent_id, McpServer.name == server_name)
-            )
-        ).scalar_one_or_none()
+    async def _server_row(self, session: AsyncSession, server_name: str, *, lock: bool = False) -> McpServer | None:
+        query = select(McpServer).where(McpServer.agent_id == self._agent_id, McpServer.name == server_name)
+        if lock:
+            query = query.with_for_update()
+        return (await session.execute(query)).scalar_one_or_none()
 
     async def set_permission(self, server_name: str, tool: str, permission: Permission) -> bool:
         """Set one tool's permission. True when the row existed."""

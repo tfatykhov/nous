@@ -11,7 +11,7 @@ type Call = { url: string; method: string; body: unknown };
 const AUTH = (over: Record<string, unknown> = {}) => ({ kind: 'none', header_names: [] as string[], updated_at: null, status: 'ok', reason: null, ...over });
 const SERVER = (name: string, auth = AUTH()) => ({
   name, url: `https://${name}.example.com/mcp`, enabled: true, background: false, background_in_effect: false,
-  background_blocked_by_ceiling: false, call_timeout_seconds: 30, team_artifact_max_bytes: 0, connected: false, blocked_by_ceiling: false, skip_reason: null,
+  background_blocked_by_ceiling: false, call_timeout_seconds: 30, team_artifact_max_bytes: 0, file_operations: [], file_operations_revision: 'rev', file_operation_status: [], connected: false, blocked_by_ceiling: false, skip_reason: null,
   auth, tools: [],
 });
 const LIST = (servers: unknown[] = [], oauth = true) => ({

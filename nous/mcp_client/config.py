@@ -7,6 +7,7 @@ may hold an http URL for any host (``row_url_problem``); opening one is refused 
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import uuid
@@ -15,7 +16,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 logger = logging.getLogger(__name__)
 
@@ -248,6 +249,50 @@ def token_ok(value: Any) -> bool:
 TEAM_ARTIFACT_MAX_BYTES = 16 * 1024 * 1024
 
 
+FILE_SLOT = "{{file_base64}}"
+FILE_OPERATIONS_MAX = 16
+FILE_ARGUMENT_BYTES = 16 * 1024
+
+
+class FileOperation(BaseModel):
+    """Owner-reviewed fixed JSON arguments with one base64 slot in a string value."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(pattern=r"^[a-z][a-z0-9_]{0,19}$")
+    tool: str = Field(min_length=1, max_length=128)
+    arguments: dict[str, Any] = Field(repr=False)
+
+    @field_validator("arguments")
+    @classmethod
+    def _one_slot(cls, arguments: dict[str, Any]) -> dict[str, Any]:
+        todo: list[tuple[Any, int]] = [(arguments, 0)]
+        count = 0
+        while todo:
+            value, depth = todo.pop()
+            if depth > 16:
+                raise ValueError("operation arguments are nested too deeply")
+            if isinstance(value, dict):
+                if any(not isinstance(k, str) or FILE_SLOT in k or "\x00" in k for k in value):
+                    raise ValueError("operation argument keys must be plain strings without a file slot")
+                todo.extend((v, depth + 1) for v in value.values())
+            elif isinstance(value, list):
+                todo.extend((v, depth + 1) for v in value)
+            elif isinstance(value, str):
+                if "\x00" in value:
+                    raise ValueError("operation arguments cannot contain NUL")
+                count += value.count(FILE_SLOT)
+        if count != 1:
+            raise ValueError("operation arguments must contain exactly one {{file_base64}} slot in a string value")
+        try:
+            size = len(json.dumps(arguments, ensure_ascii=False, allow_nan=False).encode("utf-8"))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("operation arguments must be valid JSON") from exc
+        if size > FILE_ARGUMENT_BYTES:
+            raise ValueError("operation arguments exceed 16 KiB")
+        return arguments
+
+
 class ServerConfig(BaseModel):
     """One external MCP server (a ``nous_system.mcp_servers`` row)."""
 
@@ -260,10 +305,18 @@ class ServerConfig(BaseModel):
     # unless the owner turns it on: an image can hold what no text check sees.
     images: bool = False
     team_artifact_max_bytes: int = Field(default=0, strict=True, ge=0, le=TEAM_ARTIFACT_MAX_BYTES)
+    file_operations: list[FileOperation] = Field(default_factory=list, max_length=FILE_OPERATIONS_MAX)
     call_timeout_seconds: int = Field(default=30, ge=1, le=600)
     # The row's id (None for a server not read from a row): a server deleted and added again under its name has a new
     # one. A registered tool carries it in its identity (tool_classes.McpIdentity).
     id: uuid.UUID | None = None
+
+    @field_validator("file_operations")
+    @classmethod
+    def _distinct_operations(cls, operations: list[FileOperation]) -> list[FileOperation]:
+        if len({op.name for op in operations}) != len(operations):
+            raise ValueError("file operation names must be unique on the server")
+        return operations
 
     @field_validator("name")
     @classmethod

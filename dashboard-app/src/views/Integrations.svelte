@@ -9,6 +9,7 @@
   import { currentRoute, currentSub, routeHref } from '../lib/router';
   import OAuthSignIn from './integrations/OAuthSignIn.svelte';
   import Devices from './integrations/Devices.svelte';
+  import FileOperations from './integrations/FileOperations.svelte';
   import {
     CHANGED_TEXT, HEADERS_MAX, HTTP_NOTE, KEY_HINT, NAME_RULE, NO_KEY_FILE_TEXT, OAUTH_UNAVAILABLE_TEXT, SIGN_OUT_NOTE,
     CALL_LIMIT, TOOL_FILTER_FROM, TOOL_SHOW, URL_RULE, VALUE_HINT,
@@ -920,6 +921,18 @@
                 </div>
                 <p id="mcp-artifact-hint.{s.name}" class="hint">Enter 0 to turn transfers off. The limit includes the encoded file and the rest of the request, up to 16 MiB.</p>
               </form>
+            {/key}
+
+            {#key JSON.stringify([s.name, s.url])}
+              <FileOperations server={s} disabled={!!inFlight} save={async (file_operations, revision) => {
+                let saved = false;
+                await act(s.name, 'operations', s.name, async () => {
+                  await updateServer(s.name, {file_operations, expected_file_operations_revision: revision});
+                  saved = true;
+                  return {text: 'File operations saved.', ok: true};
+                });
+                return saved;
+              }} />
             {/key}
 
             <div class="key">

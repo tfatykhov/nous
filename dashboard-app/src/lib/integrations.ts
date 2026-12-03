@@ -30,6 +30,12 @@ export interface McpAuth {
   reason: string | null;
 }
 
+export interface FileOperation {
+  name: string;
+  tool: string;
+  arguments: Record<string, unknown>;
+}
+
 export interface McpServer {
   name: string;
   url: string;
@@ -41,6 +47,9 @@ export interface McpServer {
   images: boolean;
   call_timeout_seconds: number;
   team_artifact_max_bytes: number;
+  file_operations: FileOperation[];
+  file_operations_revision: string;
+  file_operation_status: { name: string; registered_name: string; reason: string | null }[];
   connected: boolean;
   blocked_by_ceiling: boolean;
   skip_reason: string | null;
@@ -95,6 +104,8 @@ export interface ServerChange {
   images?: boolean;
   call_timeout_seconds?: number;
   team_artifact_max_bytes?: number;
+  file_operations?: FileOperation[];
+  expected_file_operations_revision?: string;
   tools?: Record<string, 'allow' | 'deny'>;
   /** Replace the stored credential, or remove it with null. */
   headers?: Record<string, string> | null;
