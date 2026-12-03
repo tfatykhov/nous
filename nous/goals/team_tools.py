@@ -90,7 +90,7 @@ LATER_TOOLS: frozenset[str] = frozenset({"bash", "run_python"})
 TITLE_MAX, BRIEF_MAX, DONE_WHEN_MAX, JUSTIFY_MAX = 120, 4000, 500, 500
 COORDINATOR_SHARE = 0.10
 COORDINATOR_MIN = 60_000
-FOUND_PER_SESSION = 6  # findings in a session: after them no task that sends things out is checked
+FOUND_PER_SESSION = 6  # briefs with standing findings before the session stops checking online work
 ROUNDS = 2  # the checks one task gets
 CHECK_SECONDS = 75  # the time one check can take, its two requests and the writes around them
 LOG_CHARS = 4000
@@ -121,10 +121,6 @@ DAY_LIMIT = (
 NO_TIME = "there is no time left for a check in this step; end it with continue or report"
 ENDED = "this session has ended: report what came back, and the next session goes on from there"
 LAST_ROUND = "this is the last planning round of this session, and no result would reach another: end it with report"
-TOO_MANY_FOUND = (
-    f"the check has found details {FOUND_PER_SESSION} times in this session, so no more work that goes online is given "
-    "out in it"
-)
 
 TASK_ASSIGN_SCHEMA: dict[str, Any] = {
     "name": "task_assign",
@@ -714,11 +710,20 @@ class TeamTools:
         if mode != "check":
             raise _Refused(CHECK_OFF)
         model = self._settings.brief_check_model
+        findings = select(func.count()).where(
+            TeamCheck.agent_id == self._agent_id,
+            TeamCheck.session_id == self._ref.session_id,
+            TeamCheck.result == "found",
+        )
+        # Only a finding allows another round. Each recorded retry therefore replaces one earlier finding,
+        # whether the new verdict was clean or found. An interrupted retry earns no credit.
+        replaced = select(func.coalesce(func.sum(TeamTask.check_rounds - 1), 0)).where(
+            TeamTask.agent_id == self._agent_id, TeamTask.session_id == self._ref.session_id, TeamTask.check_rounds > 1
+        )
         async with self._db.session() as s:
-            mine = (TeamCheck.agent_id == self._agent_id, TeamCheck.session_id == self._ref.session_id)
-            found = await s.scalar(select(func.count()).where(*mine, TeamCheck.result == "found"))
-        if int(found or 0) >= FOUND_PER_SESSION:
-            raise _Refused(TOO_MANY_FOUND)
+            standing = (await s.execute(select(findings.scalar_subquery() - replaced.scalar_subquery()))).scalar_one()
+        if standing >= FOUND_PER_SESSION:
+            raise _Refused(f"{standing} briefs still have findings in this session. No online checks are left")
         base = {
             "agent_id": self._agent_id,
             "goal_id": goal.id,
