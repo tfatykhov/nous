@@ -304,6 +304,7 @@ async def execute_hardened(
         team_run["max_rounds"] = max(settings.max_turns, team_task.BOX_ROUNDS)
     spent: dict[str, int] = {}
 
+    outputs = context.box if not_run is None and "box_keep" in (context.worker_tools or ()) else None
     cancelled = False
     try:
         for attempt in range(1, max_attempts + 1):
@@ -494,9 +495,19 @@ async def execute_hardened(
                 continue
             # Either out of attempts or non-recoverable outcome — exit.
             break
+    except (Exception, asyncio.CancelledError):
+        if outputs is not None:
+            await team_task.finish_box(outputs)
+        raise
+    else:
+        if outputs is not None:
+            try:
+                await team_task.finish_box(outputs)
+            except asyncio.CancelledError:
+                # The worker's timeout can arrive while an otherwise finished run is collecting its files.
+                cancelled = True
+                raise
     finally:
-        if not_run is None and context.box is not None and "box_keep" in (context.worker_tools or ()):
-            await team_task.finish_box(context.box)
         # Skip persist+emit on CancelledError. The outer caller wraps us in
         # asyncio.wait_for and decides the correct final_outcome:
         #   - wait_for timeout → outer catches TimeoutError → writes

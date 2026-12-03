@@ -454,13 +454,24 @@ def set_box_start(fn: BoxStart | None, *, finish: Callable[[TeamTask], Awaitable
 
 async def finish_box(task: TeamTask) -> None:
     """Collect outputs before the worker ends the row, including when its timeout interrupts the model."""
-    if _box_finish is None:
+    finish = _box_finish
+    if finish is None:
         return
+
+    async def collect() -> None:
+        try:
+            async with asyncio.timeout(60):
+                await finish(task)
+        except Exception as exc:
+            logger.warning("Team task %s: sandbox outputs could not be kept (%s)", task.task_id, type(exc).__name__)
+
+    collection = asyncio.create_task(collect())
     try:
-        async with asyncio.timeout(60):
-            await _box_finish(task)
-    except Exception as exc:
-        logger.warning("Team task %s: sandbox outputs could not be kept (%s)", task.task_id, type(exc).__name__)
+        await asyncio.shield(collection)
+    except asyncio.CancelledError:
+        # If the run times out during collection, finish before the worker marks its row ended.
+        await collection
+        raise
 
 
 def box_ready() -> bool:

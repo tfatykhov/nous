@@ -1077,6 +1077,28 @@ async def test_for_every_other_turn_the_tools_do_not_exist(runner_env, tmp_path)
             assert refusal is not None and "not available in this t" in refusal.text
 
 
+async def test_timeout_during_collection_waits_for_outputs_before_returning():
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    kept = asyncio.Event()
+
+    async def finish(_task):
+        entered.set()
+        await release.wait()
+        kept.set()
+
+    team_task.set_box_start(Checked(Box()).start, finish=finish)
+    running = asyncio.create_task(team_task.finish_box(TASK))
+    await asyncio.wait_for(entered.wait(), 2)
+    running.cancel()
+    await asyncio.sleep(0)
+    assert not running.done()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(running, 2)
+    assert kept.is_set()
+
+
 async def test_final_keep_reads_only_the_listed_names_and_rechecks_access(tmp_path, at_once):
     box = Box(b"../outside\nreport.txt\nreport.txt\nother.txt\n", b"report", b"other")
     tools_ = Checked(box, workspace_dir=str(tmp_path))
