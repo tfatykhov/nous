@@ -460,7 +460,8 @@ async def test_a_service_receives_only_the_sibling_bytes_bound_at_assignment(
         producer, stamp = await given(w)
         content = b"\x00\xff\x01artifact payload"
         if named:
-            server.result = CallToolResult(content=[], structuredContent={"sha256": hashlib.sha256(content).hexdigest()})
+            receipt = {"sha256": hashlib.sha256(content).hexdigest()}
+            server.result = CallToolResult(content=[], structuredContent=receipt)
         w.box.answers = [content]
         text, failed, _ = await call(w.tools, "box_keep", ctx=_context(w, stamp), path="build.bin")
         assert not failed, text
