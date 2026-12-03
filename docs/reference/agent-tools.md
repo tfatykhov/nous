@@ -51,6 +51,26 @@ With `NOUS_TOOL_LOADING_ENABLED` on and the mode On (F120, default off), a turn 
 | `goal_note` | the decision turn of a goal session's root only (a per-turn extra tool, never registered with a dispatcher; `NOUS_GOALS_ENABLED`) | F114: a note to the goal's journal, always as the chain: kind `progress` (what the work did or found, for the next session) or `done_claim` (the goal's done-when is met). A done claim from a session that is still open, on an active goal, pauses the goal as waiting for the owner, with one message to the owner per claim; from an ended session or on a goal that is not active it is journalled only. Only the owner confirms a goal done or resumes it. Text at most 4,000 characters, invisible and control characters removed; at most 20 progress notes and 3 done claims a session. A team waits for open member tasks and owner decisions before claiming done. Not terminal |
 | `goal_plan` | the decision turn of a goal session's root only (a per-turn extra tool, never registered with a dispatcher; `NOUS_GOALS_ENABLED`) | F114: add, change, drop and close the goal's plan steps; only the steps sent change (each one line of at most 300 characters). The plan holds 20 steps, at most 20 of them open: when a new step needs room, the oldest closed or dropped steps move to the journal, one chain row each (its id and refs stay taken), except a step closed in the session still open; with no step that may move, the plan is full. A step closes with 1 to 3 evidence refs the harness checks against the session's own chain as of the call, at least one of them a completed subtask or workflow of that chain (`subtask:<id>` or `dag:<id>`, a full id or its first 8 characters); `ledger:<id>` (a successful recorded call) and `file:intentions/<root id>/<name>` (an existing regular file there, reached with no symbolic link; one file however it is named) may only be added as support. A ref closes one step of the goal only, at most 3 steps close in one call, and a session changes the plan at most 30 times. A closed step cannot change, no step closes once the session has ended, and one refused step means nothing is written. A team step can list prerequisite step IDs in `waits_for`. Until the prerequisites of open steps have closed, the session cannot send mail, send a file or call a connected service. Not terminal |
 
+## Grant a team member a file operation
+
+In Integrations, choose the MCP service that should receive the file. Enable background work and set its team file request limit in bytes. The limit covers the base64-encoded file, fixed arguments and request envelope. For a 4,096-byte sample and the short script below, 8,192 bytes is sufficient.
+
+Save a named file operation for a tool the service advertises. For example, a service with an `execute(code)` tool that supports Web Crypto can verify a file with this definition:
+
+```json
+{
+  "name": "verify_file",
+  "tool": "execute",
+  "arguments": {
+    "code": "async () => { const bytes = Uint8Array.from(atob('{{file_base64}}'), c => c.charCodeAt(0)); const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)); return {sha256: Array.from(hash, b => b.toString(16).padStart(2, '0')).join('')}; }"
+  }
+}
+```
+
+For a service with a typed tool such as `fingerprint(payload, algorithm)`, the fixed arguments could be `{"payload":{"data":"{{file_base64}}"},"algorithm":"sha256"}`. Put the slot exactly once in a string value. Review the complete definition, including any destination. The service receives the file under its configured credentials.
+
+Grant the goal the named operation, then have the coordinator assign it and the producer's output to a member. The member calls it with `{"file":"nous-artifact:<assigned path>"}`. Nous checks the service's SHA-256 against the assigned bytes and returns the verified digest. This receipt shows the service received those bytes. A goal that also requires publication or storage needs evidence from that separate step. After changing an operation's arguments or target, review it and grant the updated operation again.
+
 ## Old tool names
 
 Renamed and retired tool names are declared once, in `nous/tool_names.py` (`CHANGED_TOOLS`), a leaf module. `register_nous_tools` builds the dispatcher's table from it (`ToolDispatcher.register_alias` / `retire` / `alias_for`), registering an alias only next to its target.
