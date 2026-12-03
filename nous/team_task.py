@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
 import os
 import re
@@ -51,6 +52,7 @@ TASKS_DIR = "tasks"
 INPUTS_DIR = "inputs"
 
 INPUTS_MAX = 8
+ARTIFACT_MAX_BYTES = 16 * 1024 * 1024
 INPUT_CHARS_MAX = 20_000
 INPUTS_CHARS_MAX = 60_000
 INPUTS_LINES_MAX = 3_000  # each line costs its prefix in the block
@@ -170,6 +172,15 @@ def _fold(name: str) -> str:
     return unicodedata.normalize("NFKC", name).casefold()
 
 
+def _check_path_part(part: str) -> None:
+    if not part or _fold(part).startswith("."):
+        raise PathRefused("it has an empty or hidden name or a '..' in it")
+    if any(ch in "\\:" or unicodedata.category(ch) in ("Cc", "Cf", "Cs") for ch in part):
+        raise PathRefused("it has a character in it that a file name here may not have")
+    if part != part.rstrip(" ."):
+        raise PathRefused("a name in it ends with a space or a dot")
+
+
 def _workspace_path(path: object, workspace_dir: str) -> tuple[Path, tuple[str, ...]]:
     """``path`` (relative to the workspace, or absolute within it) as the resolved workspace and the components below
     it, each a plain visible name. Raises PathRefused. Nothing below the workspace is looked at."""
@@ -183,12 +194,7 @@ def _workspace_path(path: object, workspace_dir: str) -> tuple[Path, tuple[str, 
             raise PathRefused("it is outside the workspace")
         given = given.relative_to(base)
     for part in given.parts:
-        if _fold(part).startswith("."):
-            raise PathRefused("it has a hidden name or a '..' in it")
-        if any(ch in "\\:" or unicodedata.category(ch) in ("Cc", "Cf", "Cs") for ch in part):
-            raise PathRefused("it has a character in it that a file name here may not have")
-        if part != part.rstrip(" ."):
-            raise PathRefused("a name in it ends with a space or a dot")
+        _check_path_part(part)
     if not given.parts:
         raise PathRefused("it is the workspace itself")
     return workspace, given.parts
@@ -267,9 +273,7 @@ def input_name(number: int) -> str:
     return f"input-{number}"
 
 
-def _read_file(workspace: Path, target: Path) -> InputFile:
-    """One regular file of UTF-8 text, opened once and reached from ``workspace`` with no link followed. Raises
-    PathRefused."""
+def _read_bytes(workspace: Path, target: Path, limit: int, *, artifact: bool = False) -> bytes:
     from nous.api.builtin_tools import (
         _NOFOLLOW,
         _NONBLOCK,
@@ -281,14 +285,23 @@ def _read_file(workspace: Path, target: Path) -> InputFile:
 
     try:
         with _parent_dir(target, workspace) as (dfd, name):
+            if artifact and (dfd is None or not _NOFOLLOW):
+                raise PathRefused("safe artifact reads are unavailable on this platform")
             fd = os.open(name, os.O_RDONLY | _NOFOLLOW | _NONBLOCK | getattr(os, "O_BINARY", 0), dir_fd=dfd)
         with os.fdopen(fd, "rb") as f:
-            _require_regular_file(os.fstat(f.fileno()), name)
-            data = f.read(_INPUT_BYTES_MAX + 1)
+            info = os.fstat(f.fileno())
+            _require_regular_file(info, name)
+            if artifact and info.st_nlink != 1:
+                raise PathRefused("an artifact cannot be a linked file")
+            return f.read(limit + 1)
     except PreconditionFailed as e:
         raise PathRefused("it is a link, or not a regular file") from e
     except (OSError, _ParentMissing) as e:
         raise PathRefused("it is missing, or cannot be read") from e
+
+
+def _read_file(workspace: Path, target: Path) -> InputFile:
+    data = _read_bytes(workspace, target, _INPUT_BYTES_MAX)
     if len(data) <= _INPUT_BYTES_MAX:
         file = InputFile(data)
         if len(file.text) <= INPUT_CHARS_MAX:
@@ -395,6 +408,53 @@ def task_of_path(path: object, workspace_dir: str) -> tuple[UUID | None, int | N
 # ---- the check of a run -----------------------------------------------------------------------------------------
 
 
+def artifact_owner(path: str) -> tuple[UUID, int]:
+    """Only a canonical, workspace-relative name beneath a task's out/ folder."""
+    if not isinstance(path, str) or len(path) > 512:
+        raise PathRefused("an artifact needs a relative task output path")
+    parts = path.split("/")
+    if len(parts) < 6 or parts[0] != ROOTS_DIR or parts[2] != TASKS_DIR or parts[4] != "out":
+        raise PathRefused("an artifact must be under intentions/<root>/tasks/<number>/out/")
+    try:
+        root, number = UUID(parts[1]), int(parts[3])
+    except ValueError as exc:
+        raise PathRefused("invalid artifact task folder") from exc
+    if str(root) != parts[1] or number < 1 or number > 2**31 - 1 or str(number) != parts[3]:
+        raise PathRefused("invalid artifact task folder")
+    for part in parts[5:]:
+        _check_path_part(part)
+    return root, number
+
+
+@dataclass(frozen=True)
+class Artifact:
+    path: str
+    digest: str
+    size: int
+
+    def binding(self) -> str:
+        return "artifact:" + json.dumps([self.path, self.digest, self.size], separators=(",", ":"))
+
+
+def _artifact_bytes(path: str, workspace_dir: str, limit: int) -> bytes:
+    artifact_owner(path)
+    workspace, parts = _workspace_path(path, workspace_dir)
+    data = _read_bytes(workspace, _unlinked(workspace, parts), limit, artifact=True)
+    if len(data) > limit:
+        raise PathRefused("the artifact exceeds the size limit")
+    return data
+
+
+def bind_artifacts(paths: Sequence[str], workspace_dir: str) -> tuple[Artifact, ...]:
+    artifacts = []
+    remaining = ARTIFACT_MAX_BYTES
+    for path in paths:
+        data = _artifact_bytes(path, workspace_dir, remaining)
+        artifacts.append(Artifact(path, hashlib.sha256(data).hexdigest(), len(data)))
+        remaining -= len(data)
+    return tuple(artifacts)
+
+
 @dataclass(frozen=True, repr=False)
 class CheckedTask:
     """A task as it was checked, as its record holds it. ``task_text`` is the run's whole task text, made from the
@@ -419,6 +479,8 @@ class CheckedTask:
     text_hash: str
     task_text: str
     bound: tuple[str, ...] | None = None
+    artifacts: tuple[Artifact, ...] = ()
+    artifacts_live: bool = False
 
 
 def bound_tools(tools: Sequence[str], tokens: Mapping[str, str]) -> tuple[str, ...]:
@@ -471,8 +533,45 @@ def _hash_of(record: CheckedTask, digests: Sequence[str]) -> str:
         role_id=record.role_id,
         role_version=record.role_version,
         model=record.model,
-        input_digests=digests,
+        input_digests=[*digests, *(artifact.binding() for artifact in record.artifacts)],
     )
+
+
+async def read_artifacts(
+    task: TeamTask, run_id: UUID, tool: str, paths: Sequence[str], workspace_dir: str, max_bytes: int
+) -> dict[str, bytes]:
+    """Read only checked bytes of outputs assigned to this service member. Never reopen after digest verification."""
+    load = _task_loader
+    if load is None or task == UNREADABLE or max_bytes < 0 or not 0 < len(paths) <= INPUTS_MAX:
+        raise TeamTaskError("this artifact request is not available")
+    record = await load(task.task_id)
+    if (
+        record is None
+        or (record.run_id, record.root_id, record.n, record.cap) != (run_id, task.root_id, task.n, task.cap)
+        or tool not in record.tools
+        or not record.artifacts_live
+        or record.bound is None
+        or _hash_of(record, record.input_digests) != record.text_hash
+    ):
+        raise TeamTaskError(CHANGED)
+    assigned = {artifact.path: artifact for artifact in record.artifacts}
+    if any(p not in assigned for p in paths):
+        raise TeamTaskError("the file was not assigned to this service member")
+    remaining = min(max_bytes, ARTIFACT_MAX_BYTES)
+    result = {}
+    for path in dict.fromkeys(paths):
+        artifact = assigned[path]
+        if not 0 <= artifact.size <= remaining:
+            raise TeamTaskError("the artifact exceeds the size limit")
+        data = await asyncio.to_thread(_artifact_bytes, path, workspace_dir, artifact.size)
+        if len(data) != artifact.size or hashlib.sha256(data).hexdigest() != artifact.digest:
+            raise TeamTaskError(CHANGED)
+        result[path] = data
+        remaining -= len(data)
+    # The file reads yielded. Recheck the run, goal, producer sides, and tool grant before releasing their bytes.
+    if await load(task.task_id) != record:
+        raise TeamTaskError("the task, its files, or its grant changed during the read")
+    return result
 
 
 def _changed(subtask: Any, task: TeamTask, record: CheckedTask) -> list[str]:
@@ -493,7 +592,7 @@ def _changed(subtask: Any, task: TeamTask, record: CheckedTask) -> list[str]:
         "format": subtask.output_format is None and getattr(subtask, "payload_schema", None) is None,
         "session": "session_id" not in meta,
         "attempts": type(meta.get("max_attempts")) is int and meta["max_attempts"] == 1,
-        "inputs": len(record.input_digests) <= INPUTS_MAX,
+        "inputs": len(record.input_digests) + len(record.artifacts) <= INPUTS_MAX,
         "guidance": GUIDANCE_KEY not in meta
         or (isinstance(meta[GUIDANCE_KEY], str) and not worker_options.sends_out(frozenset(record.tools))),
     }
@@ -532,6 +631,9 @@ async def run_block(settings: Any, subtask: Any, task: TeamTask | None) -> str:
         logger.warning("Team task %s: not run, changed: %s", task.task_id, ", ".join(changed))
         raise TeamTaskError(CHANGED if changed != ["hash or tool"] else f"{CHANGED}, or {TOOL_CHANGED}")
     block = render_block(task, record.tools, files, guidance=_metadata(subtask).get(GUIDANCE_KEY, ""))
+    if record.artifacts:
+        names = "\n".join(json.dumps(f"nous-artifact:{artifact.path}") for artifact in record.artifacts)
+        block += "\n\nAssigned binary outputs. Use the corresponding string as a service argument value:\n" + names
     from nous.api.tool_classes import BOX_TOOLS
 
     if BOX_TOOLS.isdisjoint(record.tools):

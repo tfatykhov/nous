@@ -4762,6 +4762,18 @@ class AgentRunner:
                     self._goal_note_use(ctx, tool_name)
                     if ctx.team_task is not None and tool_name in (ctx.worker_tools or ()):
                         outcome.resource_link_tool = tool_name
+                        if ctx.subtask_id is not None and tool_name.startswith("mcp__"):
+                            from nous.mcp_client.team_files import ArtifactAccess
+                            from nous.team_task import read_artifacts
+
+                            async def read_files(paths: Sequence[str], limit: int) -> dict[str, bytes]:
+                                return await read_artifacts(
+                                    ctx.team_task, ctx.subtask_id, tool_name, paths, self._settings.workspace_dir, limit
+                                )
+
+                            outcome.artifact_access = ArtifactAccess(
+                                read_files, functools.partial(self._lifted, ctx, tool_name)
+                            )
                 self._note_ingress(session_id, tool_name, tool_input)
                 # @codex P1 on e8841b2: in-flight heartbeat
                 # for tool calls that may exceed stall_timeout.

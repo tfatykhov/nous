@@ -44,7 +44,7 @@ from nous.brain.intentions import AUTHORITY_INTERNAL, IntentionSpec
 from nous.cognitive.ledger_store import redact_output
 from nous.goals import spend
 from nous.goals.store import format_short_id, grant_identity
-from nous.goals.team_work import TaskView, task_files, task_text, tasks_of
+from nous.goals.team_work import TaskView, check_artifact_sources, task_files, task_text, tasks_of
 from nous.goals.tools import WRITABLE_STATES, Executor, GoalSessionRef, _plain, _Refused
 from nous.heart.censor_actions import gate_subtask_task
 from nous.heart.subtasks import MAX_PENDING, SubtaskQueueFull
@@ -150,6 +150,13 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
                 "maxItems": team_task.INPUTS_MAX,
                 "description": "Optional. Files of the workspace whose text the member is given.",
             },
+            "artifacts": {
+                "type": "array",
+                "items": {"type": "string"},
+                "maxItems": team_task.INPUTS_MAX,
+                "description": "For a connected service member: binary files it may send, named by canonical paths "
+                "intentions/<root>/tasks/<number>/out/<file> of online tasks of this goal.",
+            },
             "continues": {"type": "integer", "description": "Optional. The number of an earlier task this one redoes."},
             "task": {"type": "integer", "description": "The number of a task that was not started, to try it again."},
             "justify": {
@@ -163,7 +170,17 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
 TEAM_STATUS_SCHEMA: dict[str, Any] = {
     "name": "team_status",
     "description": "The tasks of this session: members, how each stands, its files, and what is left to give out.",
-    "input_schema": {"type": "object", "properties": {}},
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "artifact_session": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "List assignable online task outputs from this numbered session of the goal.",
+            },
+            "artifact_offset": {"type": "integer", "minimum": 0, "description": "Skip this many output paths."},
+        },
+    },
 }
 
 
@@ -193,6 +210,8 @@ class Asked:
     guidance: str = ""
     approved: bool = False  # the owner's yes to the task ``retry`` as it stands, whatever the check found in it
     rounds: int = 1  # the planning rounds it needs besides those counted already
+    artifact_paths: tuple[str, ...] = ()
+    artifacts: tuple[team_task.Artifact, ...] = ()
 
     @property
     def out(self) -> bool:
@@ -341,9 +360,10 @@ class TeamTools:
         if repeated is not None:
             return repeated
         goal, round_n = await self._first_look(asked)
+        asked = await self._bind_artifacts(asked)
         files = await asyncio.to_thread(team_task.read_inputs, asked.inputs, self._settings)
         await self._inputs_allowed(asked)
-        self._no_secret(asked, [file.text for file in files])
+        self._no_secret(asked, [*(file.text for file in files), *(a.path for a in asked.artifacts)])
         asked = await self._gated(asked)
         digests = [file.digest for file in files]
         digest = self._digest(goal, asked, digests)
@@ -386,6 +406,15 @@ class TeamTools:
         inputs = kwargs.get("inputs") or []
         if not isinstance(inputs, list) or not all(isinstance(path, str) for path in inputs):
             raise _Refused("inputs must be a list of file paths")
+        artifacts = kwargs.get("artifacts", [])
+        if not isinstance(artifacts, list) or not all(isinstance(path, str) for path in artifacts):
+            raise _Refused("artifacts must be a list of file paths")
+        if artifacts and not connected:
+            raise _Refused("only a member with a granted connected service can receive artifacts")
+        if len(artifacts) > team_task.INPUTS_MAX or len(set(artifacts)) != len(artifacts):
+            raise _Refused(f"give at most {team_task.INPUTS_MAX} distinct artifacts to a member")
+        if artifacts and len(artifacts) + len(inputs) > team_task.INPUTS_MAX:
+            raise _Refused(f"give at most {team_task.INPUTS_MAX} input files and artifacts together")
         model = kwargs.get("model") or None
         if model is not None and not isinstance(model, str):
             raise _Refused("model must be a model id")
@@ -410,6 +439,7 @@ class TeamTools:
             model=model,
             persona=persona,
             inputs=tuple(inputs),
+            artifact_paths=tuple(artifacts),
             continues=continues,
             retry=retry,
             justify=justify,
@@ -629,6 +659,14 @@ class TeamTools:
 
     # ---- the texts ---------------------------------------------------------------------------------------------
 
+    async def _bind_artifacts(self, asked: Asked) -> Asked:
+        if not asked.artifact_paths:
+            return asked
+        async with self._db.session() as s:
+            await check_artifact_sources(s, self._agent_id, self._ref.goal_id, asked.artifact_paths)
+        files = await asyncio.to_thread(team_task.bind_artifacts, asked.artifact_paths, self._settings.workspace_dir)
+        return replace(asked, artifacts=files)
+
     async def _inputs_allowed(self, asked: Asked) -> None:
         """A task that sends things out is given files of the folders of such tasks only: another one's prompt can hold
         stored memory, whatever its tools. A folder of a task that is not known counts as another one's."""
@@ -694,7 +732,7 @@ class TeamTools:
             role_id=role_id,
             role_version=role_version,
             model=asked.model,
-            input_digests=digests,
+            input_digests=[*digests, *(a.binding() for a in asked.artifacts)],
         )
 
     # ---- the check ---------------------------------------------------------------------------------------------
@@ -747,7 +785,7 @@ class TeamTools:
                 title=asked.title,
                 done_when=asked.done_when,
                 brief=asked.brief,
-                files=[file.text for file in files],
+                files=[*(file.text for file in files), *(a.path for a in asked.artifacts)],
                 justify=asked.justify,
             ),
         )
@@ -887,7 +925,10 @@ class TeamTools:
             "persona_version": None if asked.persona is None else asked.persona.version,
             "model": asked.model,
             "tools": list(asked.tools),
-            "inputs": [{"path": p, "digest": d} for p, d in zip(asked.inputs, digests, strict=True)],
+            "inputs": [
+                *({"path": p, "digest": d} for p, d in zip(asked.inputs, digests, strict=True)),
+                *({"kind": "artifact", "path": a.path, "digest": a.digest, "size": a.size} for a in asked.artifacts),
+            ],
             "continues_n": asked.continues,
             "token_cap": int(goal.task_token_cap),
             "text_hash": digest,
@@ -1165,6 +1206,7 @@ class TeamTools:
         limits of the session, and its texts, files and goal, which are those it was checked with."""
         asked = replace(await self._stood(task), rounds=rounds)
         goal, _round = await self._first_look(asked)
+        asked = await self._bind_artifacts(asked)
         files = await asyncio.to_thread(team_task.read_inputs, asked.inputs, self._settings)
         if self._digest(goal, asked, [file.digest for file in files]) != task.text_hash:
             raise _Refused("its text, its files, the goal, or what it may use changed since it was checked")
@@ -1194,7 +1236,8 @@ class TeamTools:
             side=task.side,
             model=task.model,
             persona=persona,
-            inputs=tuple(item["path"] for item in task.inputs),
+            inputs=tuple(item["path"] for item in task.inputs if "kind" not in item),
+            artifact_paths=tuple(item["path"] for item in task.inputs if item.get("kind") == "artifact"),
             continues=task.continues_n,
             retry=task.n,
             justify=None,
@@ -1206,10 +1249,46 @@ class TeamTools:
 
     async def team_status(self, **_kwargs: Any) -> tuple[str, bool]:
         try:
+            if "artifact_session" in _kwargs or "artifact_offset" in _kwargs:
+                n = _kwargs.get("artifact_session")
+                if type(n) is not int or not 1 <= n <= 2**31 - 1:
+                    return "Choose a positive session number of this goal.", True
+                offset = _kwargs.get("artifact_offset", 0)
+                if type(offset) is not int or not 0 <= offset <= 2**31 - 1:
+                    return "Choose a nonnegative artifact offset.", True
+                return await self._artifact_status(n, offset), False
             return f"{await self._team_status()}{await self._ask_about_stopped()}", False
         except Exception as exc:
             logger.warning("F124: team_status failed: %s", _trace(exc))
             return "Error: team_status failed. Try once more.", True
+
+    async def _artifact_status(self, number: int, offset: int) -> str:
+        from nous.goals.team_outputs import output_page
+
+        async with self._db.session() as s:
+            tasks = (
+                await s.execute(
+                    select(TeamTask.root_id, TeamTask.n)
+                    .join(GoalSession, TeamTask.session_id == GoalSession.id)
+                    .where(
+                        TeamTask.agent_id == self._agent_id,
+                        TeamTask.goal_id == self._ref.goal_id,
+                        GoalSession.n == number,
+                        TeamTask.side == "out",
+                        TeamTask.run_id.is_not(None),
+                    )
+                    .order_by(TeamTask.n)
+                )
+            ).all()
+        try:
+            names = await asyncio.to_thread(output_page, self._settings.workspace_dir, tasks, offset)
+        except team_task.PathRefused as exc:
+            return str(exc)
+        if not names:
+            return f"No eligible output files were found in session {number} of this goal."
+        next_page = f" More paths: use artifact_offset={offset + 50}." if len(names) > 50 else ""
+        shown = data_lines("\n".join(names[:50]))
+        return f"Output paths available for task_assign.artifacts.{next_page} {IS_DATA}\n{shown}"
 
     async def _team_status(self) -> str:
         async with self._db.session() as s:
@@ -1241,6 +1320,11 @@ class TeamTools:
         _allowances, usable = await self._granted()
         if usable:
             lines.append(f"{self._named(usable).removeprefix('. ')}.")
+        if names and usable:
+            lines.append(
+                f"Use team_status(artifact_session={row.n}) for this session's assignable output paths, "
+                "or give an earlier session number of this goal."
+            )
         if names:  # a file's name is a member's text, and a member can go online
             lines += [f"The files they wrote. {IS_DATA}", data_lines("\n".join(names))]
         return "\n".join(lines)

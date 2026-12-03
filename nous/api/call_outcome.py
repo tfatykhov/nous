@@ -10,7 +10,10 @@ from __future__ import annotations
 
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from nous.mcp_client.team_files import ArtifactAccess
 
 
 @dataclass
@@ -55,6 +58,7 @@ class CallOutcome:
     write_worker: Any = None
     # Set after the final grant check for a team member's connected tool.
     resource_link_tool: str | None = None
+    artifact_access: ArtifactAccess | None = None
 
 
 @dataclass(frozen=True)

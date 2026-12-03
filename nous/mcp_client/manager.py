@@ -122,6 +122,8 @@ from nous.mcp_client.secrets import (
     seal_headers,
     seal_oauth,
 )
+from nous.mcp_client.team_files import prepare_arguments
+from nous.team_task import PathRefused, TeamTaskError
 
 logger = logging.getLogger(__name__)
 
@@ -1300,6 +1302,9 @@ class McpClientManager:
         if server.oauth is not None and self.needs_sign_in(server_name, server.secret_id):
             return _sign_in_error(server_name), None  # fail fast: the provider is not contacted again
         timeout = server.config.call_timeout_seconds
+        outcome = current_outcome()
+        access = outcome.artifact_access if outcome is not None and outcome.resource_link_tool == name else None
+        uploaded = False
         session: Any = None
         conn: _Connection | None = None
 
@@ -1323,7 +1328,25 @@ class McpClientManager:
                     conn = await server.connection()  # raises ClientClosed when closed meanwhile
                     session = conn.session
                     # The server's own name for the tool; the call ends with its connection.
-                    raw = await _unless_ended(conn.stop, lambda: session.call_tool(raw_name, arguments))
+                    if access is None:
+                        raw = await _unless_ended(conn.stop, lambda: session.call_tool(raw_name, arguments))
+                    else:
+                        async def send_member_call():
+                            nonlocal uploaded
+                            limit = server.config.team_artifact_max_bytes
+                            expanded = await prepare_arguments(raw_name, arguments, access, limit)
+                            if expanded is None:
+                                return await session.call_tool(raw_name, arguments)
+                            if conn.stop.is_set() or server.closed or not access.allowed():
+                                raise TeamTaskError("this service is no longer granted to the member")
+                            if server.config.team_artifact_max_bytes < limit:
+                                raise TeamTaskError("the service's team file limit changed; retry with the new limit")
+                            uploaded = True
+                            return await session.call_tool(raw_name, expanded)
+
+                        raw = await _unless_ended(conn.stop, send_member_call)
+        except (PathRefused, TeamTaskError) as exc:
+            return _error(str(exc)), None
         except ClientClosed:
             if self._closed:
                 return closed, None
@@ -1356,6 +1379,12 @@ class McpClientManager:
             return _error(f'the call to the MCP server "{server_name}" failed: {safe_error(exc)}.'), refusal()
         if conn.refused is None:  # answered on a connection that was refused nothing: the listing's status clears
             server.refusal = None
+        if uploaded:
+            # An upload endpoint can echo any part of the file in text, structured data, links or images.
+            if raw.isError:
+                return _error("the service reported that the team file call failed"), None
+            return {"content": [{"type": "text", "text": "The service reported success for the team file call."}],
+                    "is_error": False}, None
         # What the call was sent with, and what is held now.
         withheld = tuple(sorted(set(sent_values) | set(server.withheld), key=len, reverse=True))
         outcome = current_outcome()
