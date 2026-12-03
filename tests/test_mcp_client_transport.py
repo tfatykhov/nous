@@ -94,15 +94,15 @@ async def test_check_url_refuses(url):
 
 
 async def test_check_url_resolves_the_host_and_refuses_any_private_answer(monkeypatch):
-    monkeypatch.setattr(transport, "_resolve", _resolver(["93.184.216.34"]))
+    monkeypatch.setattr("nous.security.guarded_http._resolve", _resolver(["93.184.216.34"]))
     await check_url("https://mcp.example.com/mcp", NONE)
-    monkeypatch.setattr(transport, "_resolve", _resolver(["93.184.216.34", "10.0.0.5"]))
+    monkeypatch.setattr("nous.security.guarded_http._resolve", _resolver(["93.184.216.34", "10.0.0.5"]))
     with pytest.raises(BlockedAddress):
         await check_url("https://mcp.example.com/mcp", NONE)
 
 
 async def test_an_allowed_private_host_is_not_resolved(monkeypatch):
-    monkeypatch.setattr(transport, "_resolve", _resolver(["10.0.0.5"]))
+    monkeypatch.setattr("nous.security.guarded_http._resolve", _resolver(["10.0.0.5"]))
     await check_url("https://Intranet.Lan/mcp", frozenset({"intranet.lan"}))
     with pytest.raises(BlockedAddress):
         await check_url("https://other.lan/mcp", frozenset({"intranet.lan"}))
@@ -113,7 +113,7 @@ async def test_a_redirect_hop_to_a_private_address_is_refused(monkeypatch):
     # by check_url, and its connection by the backend below.
     client = guarded_client(NONE, LIMIT)
     assert client.follow_redirects is False and client.trust_env is False
-    monkeypatch.setattr(transport, "_resolve", _resolver(["192.168.1.141"]))
+    monkeypatch.setattr("nous.security.guarded_http._resolve", _resolver(["192.168.1.141"]))
     with pytest.raises(BlockedAddress):
         await check_url("https://rebind.example.com/next", NONE)
     await client.aclose()
@@ -131,9 +131,9 @@ class _Inner:
 async def test_the_backend_dials_the_address_it_checked(monkeypatch):
     inner = _Inner()
     backend = _GuardedBackend(inner, frozenset({"intranet.lan"}))  # type: ignore[arg-type]
-    monkeypatch.setattr(transport, "_resolve", _resolver(["93.184.216.34"]))
+    monkeypatch.setattr("nous.security.guarded_http._resolve", _resolver(["93.184.216.34"]))
     assert await backend.connect_tcp("mcp.example.com", 443) == "stream to 93.184.216.34"
-    monkeypatch.setattr(transport, "_resolve", _resolver(["10.1.1.1"]))
+    monkeypatch.setattr("nous.security.guarded_http._resolve", _resolver(["10.1.1.1"]))
     with pytest.raises(BlockedAddress):
         await backend.connect_tcp("rebind.example.com", 443)
     assert await backend.connect_tcp("intranet.lan", 443) == "stream to intranet.lan"

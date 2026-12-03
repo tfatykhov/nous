@@ -283,7 +283,7 @@ async def test_a_2xx_servers_metadata_address_is_refused_when_its_host_turns_pri
     async def resolve(host: str, port: int) -> list[str]:
         return next(answers)
 
-    monkeypatch.setattr(transport, "_resolve", resolve)
+    monkeypatch.setattr("nous.security.guarded_http._resolve", resolve)
     world = OptionalWorld()
     with pytest.raises(OAuthProblem) as caught:
         await _discover(world)

@@ -64,7 +64,7 @@ def _public_dns(monkeypatch):
     async def resolve(host: str, port: int) -> list[str]:
         return ["93.184.216.34"]
 
-    monkeypatch.setattr(transport, "_resolve", resolve)
+    monkeypatch.setattr("nous.security.guarded_http._resolve", resolve)
 
 
 def _record(
@@ -701,7 +701,7 @@ async def test_a_dns_lookup_that_never_returns_fails_as_transient_within_the_bou
             await answers.wait()  # a stalled lookup: it never returns until the test lets it
         return ["93.184.216.34"]
 
-    monkeypatch.setattr(transport, "_resolve", resolve)
+    monkeypatch.setattr("nous.security.guarded_http._resolve", resolve)
     rows, provider = Rows(_record(expires_in=-10)), Provider()
     manager = await _manager(tmp_path, rows, provider)
     clock = [0.0]

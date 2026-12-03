@@ -9,6 +9,8 @@ import json
 import logging
 import math
 import struct
+import subprocess
+import sys
 import wave
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -17,7 +19,7 @@ import httpx
 import pytest
 
 from nous.integrations.service_request import ServiceRequestError, request_output
-from nous.mcp_client import transport
+from nous.security import guarded_http as transport
 
 
 def descriptor(**overrides):
@@ -159,3 +161,14 @@ async def test_public_service_client_pins_origin_and_withholds_debug_response_he
             logging.getLogger("httpcore.http11").debug("provider response header %s", KEY)
         logging.getLogger("httpcore.http11").debug("outside the credentialed call")
     assert KEY not in caplog.text and "outside the credentialed call" in caplog.text
+
+
+def test_service_transport_imports_without_mcp_sdk():
+    # A fresh interpreter exercises the no-SDK installation even when the suite has imported MCP elsewhere.
+    source = (
+        "import sys; sys.modules['mcp'] = None; "
+        "from nous.security.guarded_http import public_service_client; "
+        "from nous.integrations.service_request import request_output; "
+        "assert 'nous.mcp_client' not in sys.modules"
+    )
+    subprocess.run([sys.executable, "-c", source], check=True, timeout=30)

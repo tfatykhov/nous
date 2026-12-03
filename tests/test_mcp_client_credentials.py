@@ -1166,7 +1166,7 @@ async def test_the_real_session_wiring_sends_the_credential_to_its_own_origin_on
     async def public(host: str, port: int) -> list[str]:
         return ["93.184.216.34"]
 
-    monkeypatch.setattr(transport, "_resolve", public)
+    monkeypatch.setattr("nous.security.guarded_http._resolve", public)
     monkeypatch.setattr(transport, "guarded_client", over_a_fake_network)
     monkeypatch.setattr(transport, "_session_over", two_requests)
     auth = _ServerAuth("https://mcp.example.com/mcp", lambda: {"Authorization": VALUE})
