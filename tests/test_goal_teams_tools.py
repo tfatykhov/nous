@@ -419,17 +419,23 @@ async def view_bound(w) -> GoalToolGrants:
 
 @postgres
 @pytest.mark.skipif(os.name != "posix", reason="descriptor-relative artifact reads require POSIX")
-@pytest.mark.parametrize("change", ["none", "changed", "revoked", "cancel_during_read", "pause_during_read"])
+@pytest.mark.parametrize(
+    "change", ["none", "named_operation", "changed", "revoked", "cancel_during_read", "pause_during_read"]
+)
 async def test_a_service_receives_only_the_sibling_bytes_bound_at_assignment(
     runner_env,  # noqa: F811
     tmp_path,
     monkeypatch,
     change,
 ):
+    from mcp.types import CallToolResult
     from test_box_tools import _context, boxed, call, given, set_run
     from test_mcp_client_manager import _manager, _tool
 
-    from nous.mcp_client.config import ServerConfig
+    from nous.mcp_client.config import FileOperation, ServerConfig
+
+    named = change == "named_operation"
+    member_tool = "mcp__-f__pics__verify" if named else MAKE
 
     async def upload(_kwargs):
         if change == "changed":
@@ -437,19 +443,24 @@ async def test_a_service_receives_only_the_sibling_bytes_bound_at_assignment(
         if change == "revoked":
             await revoke(w, MAKE)
             await grants.refresh_goal(w.goal.id)
-        return [use(MAKE, file=f"nous-artifact:{path}")]
+        return [use(member_tool, file=f"nous-artifact:{path}")]
 
     w = await boxed(runner_env, tmp_path, upload, [REPORT], **GRANTS)
     config = ServerConfig(
-        id=PICS, name="pics", url="https://pics.example.com/api", background=True, team_artifact_max_bytes=4096
+        id=PICS, name="pics", url="https://pics.example.com/api", background=True, team_artifact_max_bytes=4096,
+        file_operations=[FileOperation(name="verify", tool="make", arguments={"file": "{{file_base64}}"})]
+        if named else [],
     )
     schema = {"type": "object", "properties": {"file": {"type": "string"}}, "required": ["file"]}
-    manager, _, server = await _manager([(config, [_tool("pics", "make", schema=schema)])], dispatcher=w.env.dispatcher)
+    raw = _tool("pics", "make", permission="deny" if named else "allow", schema=schema)
+    manager, _, server = await _manager([(config, [raw])], dispatcher=w.env.dispatcher)
     try:
-        await allow(w, MAKE, tool_classes.mcp_tool_identity(MAKE))
+        await allow(w, member_tool, tool_classes.mcp_tool_identity(member_tool))
         grants = await view_bound(w)
         producer, stamp = await given(w)
         content = b"\x00\xff\x01artifact payload"
+        if named:
+            server.result = CallToolResult(content=[], structuredContent={"sha256": hashlib.sha256(content).hexdigest()})
         w.box.answers = [content]
         text, failed, _ = await call(w.tools, "box_keep", ctx=_context(w, stamp), path="build.bin")
         assert not failed, text
@@ -459,7 +470,9 @@ async def test_a_service_receives_only_the_sibling_bytes_bound_at_assignment(
         target = tmp_path / path
         assert path in (await tools(w).team_status(artifact_session=w.row.n))[0]
         judge = Client(CLEAN)
-        text, failed = await assign(w, MAKES, on=tools(w, arrival_n=2, client=judge), artifacts=[path])
+        text, failed = await assign(
+            w, MAKES, on=tools(w, arrival_n=2, client=judge), artifacts=[path], tools=[member_tool]
+        )
         assert not failed, text
         assert "build.bin" in judge.texts and "artifact payload" not in judge.texts
         consumer = (await runs(w))[-1]
@@ -487,12 +500,14 @@ async def test_a_service_receives_only_the_sibling_bytes_bound_at_assignment(
             consumer, "subtask-service", runner=w.env.runner, heart=w.env.heart, settings=w.env.settings
         )
         assert result.ok == (change != "cancel_during_read"), result
-        if change == "none":
+        if change in ("none", "named_operation"):
             assert server.calls, w.model.calls[-1]["messages"][-1]["content"][0]["content"]
             [(name, arguments)] = server.calls
             assert name == "make"
             received = base64.b64decode(arguments["file"], validate=True)
             assert hashlib.sha256(received).digest() == hashlib.sha256(content).digest()
+            if named:
+                assert hashlib.sha256(content).hexdigest() in str(w.model.calls[-1]["messages"])
         else:
             assert server.calls == []
             if change in ("pause_during_read", "cancel_during_read"):
