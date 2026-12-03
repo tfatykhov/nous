@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Awaitable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 
 from nous.box import protocol
@@ -64,6 +64,13 @@ class Held:
     async def keep(self, path: str, *, task: int) -> bytes:
         """``BoxClient.keep`` for the goal."""
         return await self._called(self.box.client.keep(path, goal=self.goal, task=task))
+
+    async def put(
+        self, data: bytes, *, goal_id: str, task: int, name: str, authorize: Callable[[], Awaitable[None]]
+    ) -> None:
+        await self._called(
+            self.box.client.put(data, goal=self.goal, goal_id=goal_id, task=task, name=name, authorize=authorize)
+        )
 
     async def _called[T](self, call: Awaitable[T]) -> T:
         try:

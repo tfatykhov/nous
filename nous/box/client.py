@@ -15,7 +15,9 @@ A call that is cancelled closes its connection at once, which ends the command.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import struct
+from collections.abc import Awaitable, Callable
 
 from nous.box import protocol
 
@@ -100,6 +102,51 @@ class BoxClient:
 
         await self._call(protocol.hold_request(goal=goal, goal_id=goal_id), answer, SHORT_SECONDS)
 
+    async def put(
+        self,
+        data: bytes,
+        *,
+        goal: str,
+        goal_id: str,
+        task: int,
+        name: str,
+        authorize: Callable[[], Awaitable[None]],
+        limits: protocol.Limits | None = None,
+    ) -> None:
+        """Publish only after the server confirms the upload and the caller rechecks the live grant."""
+        try:
+            request = protocol.put_request(
+                goal=goal,
+                goal_id=goal_id,
+                task=task,
+                name=name,
+                size=len(data),
+                digest=hashlib.sha256(data).hexdigest(),
+                limits=limits or protocol.Limits(),
+            )
+        except ValueError as exc:
+            raise BoxRefused("bad_request") from exc
+
+        async def upload(reader, writer):
+            if refused := protocol.read_put(await _frame(reader, 1024), "ready"):
+                return refused
+            for start in range(0, len(data), protocol.KEEP_PIECE):
+                writer.write(protocol.frame(data[start : start + protocol.KEEP_PIECE]))
+                await writer.drain()
+            if refused := protocol.read_put(await _frame(reader, 1024), "received"):
+                return refused
+            try:
+                await authorize()
+            except Exception as exc:
+                raise BoxRefused("closed") from exc
+            writer.write(protocol.frame(b"commit"))
+            await writer.drain()
+            if protocol.read_put(await _frame(reader, 1024), "stored"):
+                raise BoxLost("service file publication was not confirmed")
+            return None
+
+        await self._once(request, upload, SHORT_SECONDS, duplex=True)
+
     async def health(self) -> protocol.Health:
         """Whether the server takes commands now. Raises BoxError."""
 
@@ -118,7 +165,7 @@ class BoxClient:
             await asyncio.sleep(BUSY_SECONDS)
         return await self._once(request, answer, seconds)
 
-    async def _once(self, request: bytes, answer, seconds: float):
+    async def _once(self, request: bytes, answer, seconds: float, *, duplex: bool = False):
         try:
             reader, writer = await asyncio.wait_for(asyncio.open_unix_connection(self._path), CONNECT_SECONDS)
         except (OSError, TimeoutError) as exc:
@@ -127,7 +174,7 @@ class BoxClient:
             async with asyncio.timeout(seconds):
                 writer.write(request)
                 await writer.drain()
-                result = await answer(reader)
+                result = await (answer(reader, writer) if duplex else answer(reader))
         except (OSError, TimeoutError, asyncio.IncompleteReadError, protocol.ProtocolError) as exc:
             raise BoxLost(type(exc).__name__) from exc
         finally:

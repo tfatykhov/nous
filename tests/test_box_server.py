@@ -232,6 +232,50 @@ def living(mark: str) -> list[str]:
     return found
 
 
+async def test_service_put_real_socket_authorizes_before_publication(box):
+    from nous.box.client import BoxClient, BoxLost, BoxRefused
+    from nous.box.protocol import KEEP_PIECE, Limits
+
+    client = BoxClient(box.sock)
+    name = f"service-{uuid.uuid4().hex}-{uuid.uuid4().hex[:24]}.pptx"
+    data = os.urandom(KEEP_PIECE + 17)
+    opts = dict(goal=GOAL, goal_id=ID, task=3, name=name, limits=Limits(floor_mb=0, work_floor_mb=0))
+    file = box.work / "t3" / name
+
+    async def revoke():
+        assert not file.exists()
+        assert answer(box.start_run("pwd"))["refused"] == "busy"
+        raise PermissionError
+
+    async def allow():
+        pass
+
+    with pytest.raises(BoxRefused, match="closed"):
+        await client.put(data, **opts, authorize=revoke)
+    assert not file.exists()
+    await client.put(data, **opts, authorize=allow)
+    assert await client.keep(f"t3/{name}", goal=GOAL, task=3) == data
+    with pytest.raises(BoxLost):
+        await client.put(b"replacement", **opts, authorize=allow)
+    assert file.read_bytes() == data
+    with pytest.raises(BoxRefused, match="other_goal"):
+        await client.put(data, **{**opts, "goal_id": OTHER_ID}, authorize=allow)
+    (box.work / "t4").symlink_to(box.work / "t3", target_is_directory=True)
+    with pytest.raises(BoxLost):
+        await client.put(data, **{**opts, "task": 4}, authorize=allow)
+    assert file.read_bytes() == data
+
+
+@pytest.mark.parametrize("payload", [struct.pack(">I", 1) + b"a", struct.pack(">I", 3) + b"bad"])
+def test_service_put_requires_exact_chunk_size_and_digest(box, payload):
+    name = f"service-{uuid.uuid4().hex}-{uuid.uuid4().hex[:24]}.pdf"
+    s = box.send(op="put", goal=GOAL, id=ID, task=5, name=name, size=3, sha256="0" * 64, floor_mb=0, work_floor_mb=0)
+    assert answer(s, close=False)["phase"] == "ready"
+    s.sendall(payload)
+    assert answer(s)["refused"] == "bad_request"
+    assert not (box.work / "t5" / name).exists()
+
+
 @pytest.fixture
 def mark():
     return f"boxmark{uuid.uuid4().hex}"

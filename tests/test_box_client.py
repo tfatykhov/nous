@@ -31,7 +31,10 @@ def framed(obj) -> bytes:
 # ---- what the package may not hold ------------------------------------------------------------------------------
 
 ALLOWED_IMPORTS = set(
-    "__future__ asyncio collections.abc dataclasses json nous nous.box nous.box.client struct time typing".split()
+    (
+        "__future__ asyncio collections.abc dataclasses hashlib json nous nous.box nous.box.client re "
+        "struct time typing"
+    ).split()
 )
 ALLOWED_ASYNCIO = set(
     "IncompleteReadError Lock StreamReader gather open_unix_connection sleep timeout wait_for".split()

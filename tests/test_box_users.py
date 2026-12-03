@@ -7,6 +7,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import uuid
 
 import pytest
 
@@ -53,6 +54,29 @@ def test_the_folders_belong_to_root_and_to_their_goal(pair):
     ):
         st = os.lstat(path)
         assert (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) == (user, group, mode), path
+
+
+async def test_service_bytes_are_published_as_the_goal_user_with_container_rights(pair):
+    from nous.box.client import BoxClient
+    from nous.box.protocol import Limits
+
+    box = pair[0]
+    name = f"service-{uuid.uuid4().hex}-{uuid.uuid4().hex[:24]}.pdf"
+
+    async def allow():
+        pass
+
+    await BoxClient(box.sock).put(
+        b"%PDF-binary\xff",
+        goal=GOAL,
+        goal_id=ID,
+        task=5,
+        name=name,
+        authorize=allow,
+        limits=Limits(floor_mb=0, work_floor_mb=0),
+    )
+    assert box.keep(f"t5/{name}") == b"%PDF-binary\xff"
+    assert os.stat(box.work / "t5" / name).st_uid == 20012
 
 
 def test_a_command_is_its_goals_user_and_nobody_else(pair):
