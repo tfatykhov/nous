@@ -28,8 +28,10 @@ import logging
 import re
 import uuid
 from collections.abc import Awaitable, Callable
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime
+from graphlib import CycleError, TopologicalSorter
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
@@ -37,6 +39,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from nous.autonomy import sandbox_files
+from nous.brain import continuation
 from nous.goals import evidence, owner_message
 from nous.goals.quote import STEP_EVIDENCE_MAX, STEP_EVIDENCE_REF_MAX, STEP_TEXT_MAX, _visible
 from nous.goals.store import (
@@ -49,7 +52,7 @@ from nous.goals.store import (
     moved_steps,
 )
 from nous.storage.database import Database
-from nous.storage.models import Goal, GoalJournal, GoalSession
+from nous.storage.models import Goal, GoalJournal, GoalSession, Intention, IntentionProposal, Subtask, TeamTask
 
 if TYPE_CHECKING:
     from nous.goals.grants import GoalToolGrants
@@ -253,6 +256,36 @@ class GoalTools:
                     f"this session has claimed the goal done {DONE_CLAIMS_PER_SESSION} times, the most one session "
                     "may; the claims it made are kept for the owner"
                 )
+            if kind == "done_claim" and row.team and not ended:
+                if await s.scalar(
+                    select(IntentionProposal.id)
+                    .where(
+                        IntentionProposal.agent_id == self._agent_id,
+                        IntentionProposal.root_id == row.root_id,
+                        IntentionProposal.state.not_in(continuation.PROPOSAL_TERMINAL),
+                    )
+                    .limit(1)
+                ) or await s.scalar(
+                    select(Intention.id)
+                    .where(
+                        Intention.agent_id == self._agent_id,
+                        Intention.root_id == row.root_id,
+                        Intention.state == continuation.STATE_AWAITING_OWNER,
+                    )
+                    .limit(1)
+                ):
+                    raise _Refused("the session is waiting for an owner decision; finish it before claiming done")
+                if await s.scalar(
+                    select(TeamTask.id)
+                    .join(Subtask, Subtask.id == TeamTask.run_id)
+                    .where(
+                        TeamTask.agent_id == self._agent_id,
+                        TeamTask.session_id == row.id,
+                        Subtask.status.in_(("pending", "running")),
+                    )
+                    .limit(1)
+                ):
+                    raise _Refused("a member task is still open; wait for its result before claiming done")
             claim = self._store.add_journal_row(s, goal.id, kind, body, actor="chain", session_n=n)
             waiting = told = False
             if kind == "done_claim" and state == "active" and not ended:
@@ -339,11 +372,18 @@ class GoalTools:
                     f"this session has changed the plan {PLAN_CHANGES_PER_SESSION} times, the most one session may; "
                     "nothing was written"
                 )
+            if not row.team and any("waits_for" in entry for entry in entries):
+                raise _Refused("only a team plan can name steps it waits for")
             plan = [dict(step) for step in goal.plan or [] if isinstance(step, dict)]
+            already_closed = {step["id"] for step in plan if step.get("status") == "closed"}
             moved_rows = await moved_steps(s, self._agent_id, goal.id)
             changes, cited, problems = await self._apply(
                 s, plan, entries, ended=row.ended_at is not None, moved_rows=moved_rows
             )
+            if row.team:
+                problem = _dependency_problem(plan, already_closed)
+                if problem:
+                    problems.append(problem)
             open_steps = sum(1 for step in plan if step.get("status") not in DONE_STATUSES)
             if not problems and open_steps > MAX_OPEN_STEPS:
                 problems.append(f"the plan would have {open_steps} open steps; it holds at most {MAX_OPEN_STEPS}")
@@ -392,7 +432,11 @@ class GoalTools:
             )
         )
 
+        needed = {dep for st in plan if st.get("status") == "open" for dep in st.get("waits_for", [])}
+
         def may_move(step: dict[str, Any]) -> bool:
+            if step.get("id") in needed:
+                return False
             if step.get("status") == "dropped":
                 return True
             return step.get("status") == "closed" and (open_n is None or step.get("closed_session") != open_n)
@@ -492,6 +536,9 @@ class GoalTools:
             elif "text" in entry and entry["text"] != step.get("text"):
                 step["text"] = entry["text"]
                 changes.append(f'changed {step["id"]}: "{step["text"]}"')
+            if "waits_for" in entry and entry["waits_for"] != step.get("waits_for", []):
+                step["waits_for"] = entry["waits_for"]
+                changes.append(f"changed what {step['id']} waits for")
             if status is not None and status != step.get("status"):
                 if status == "closed":
                     step.update(status="closed", evidence=refs, closed_session=self._ref.session_n)
@@ -506,6 +553,27 @@ class GoalTools:
         return changes, cited, problems
 
 
+def _dependency_problem(plan: list[dict[str, Any]], already_closed: set[str]) -> str | None:
+    """Reject unknown prerequisites and cycles among open team steps."""
+    statuses = {step["id"]: step.get("status") for step in plan}
+    graph = TopologicalSorter()
+    for step in plan:
+        if step.get("status") == "dropped" or step["id"] in already_closed:
+            continue
+        deps = step.get("waits_for", [])
+        for dep in deps:
+            if dep not in statuses:
+                return f"step {step['id']} waits for unknown step {dep}"
+            if step.get("status") == "closed" and statuses[dep] != "closed":
+                return f"step {step['id']} waits for {dep} to close"
+        graph.add(step["id"], *deps)
+    try:
+        graph.prepare()
+    except CycleError:
+        return "the plan has a cycle: a step cannot wait for itself, even through another step"
+    return None
+
+
 def _now() -> Any:
     return func.clock_timestamp()
 
@@ -514,6 +582,8 @@ def _differs(step: dict[str, Any], entry: dict[str, Any]) -> bool:
     """Whether an entry for a closed step asks to change its text or its status (evidence sent again with it is
     not read: a closed step keeps the evidence it was closed with)."""
     if "text" in entry and entry["text"] != step.get("text"):
+        return True
+    if "waits_for" in entry and entry["waits_for"] != step.get("waits_for", []):
         return True
     return entry.get("status") not in (None, "closed")
 
@@ -572,6 +642,16 @@ def _entries(steps: Any) -> list[dict[str, Any]]:
             if len({r.strip() for r in refs}) != len(refs):
                 raise _Refused(f"step {n}: a ref is given twice")
             entry["evidence"] = [_plain(r).strip() for r in refs]
+        if "waits_for" in raw:
+            deps = raw["waits_for"]
+            if (
+                not isinstance(deps, list)
+                or len(deps) > MAX_PLAN_ENTRIES
+                or not all(isinstance(dep, str) and len(dep) <= 20 and _STEP_ID.fullmatch(dep) for dep in deps)
+                or len(set(deps)) != len(deps)
+            ):
+                raise _Refused(f"step {n}: waits_for must list distinct step ids such as s1")
+            entry["waits_for"] = deps
         if not entry:
             raise _Refused(f"step {n} says nothing: give an id, a text, a status or evidence")
         entries.append(entry)
@@ -590,9 +670,19 @@ def make_goal_tools(
     runner adds to the offered schema is removed before the call; an executor ignores any argument it does not
     know."""
     tools = GoalTools(database, settings, store, ref, tool_grants=tool_grants)
+    plan_schema = GOAL_PLAN_SCHEMA
+    if ref.team:
+        plan_schema = deepcopy(GOAL_PLAN_SCHEMA)
+        plan_schema["input_schema"]["properties"]["steps"]["items"]["properties"]["waits_for"] = {
+            "type": "array",
+            "items": {"type": "string"},
+            "maxItems": MAX_PLAN_ENTRIES,
+            "description": "Step ids to finish first. The session cannot send mail, files or connected-service calls "
+            "until the prerequisites of its open steps have closed. An empty list clears the prerequisites.",
+        }
     return {
         "goal_note": (GOAL_NOTE_SCHEMA, tools.goal_note),
-        "goal_plan": (GOAL_PLAN_SCHEMA, tools.goal_plan),
+        "goal_plan": (plan_schema, tools.goal_plan),
     }
 
 

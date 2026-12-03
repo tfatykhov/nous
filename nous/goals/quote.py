@@ -59,6 +59,8 @@ def quote_step(step: Mapping[str, Any]) -> str:
     and its evidence refs (at most three)."""
     body = neutralize(str(step.get("text", ""))[:STEP_TEXT_MAX])
     evidence = [str(ref)[:STEP_EVIDENCE_REF_MAX] for ref in list(step.get("evidence") or [])[:STEP_EVIDENCE_MAX]]
+    if waits := step.get("waits_for"):
+        body += "\nWaits for " + ", ".join(neutralize(str(dep)[:20]) for dep in waits[:20])
     if evidence:
         body += "\nEvidence: " + ", ".join(neutralize(ref) for ref in evidence)
     step_id, status = _attr(step.get("id", "")), _attr(step.get("status", ""))

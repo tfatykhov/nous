@@ -72,6 +72,11 @@ class TaskView:
         return self.state in OPEN
 
     @property
+    def read_private(self) -> bool:
+        """An explicit private read, or a private-capable run from before reads were recorded."""
+        return self.run is None or (self.run.metadata_ or {}).get(team_task.PRIVATE_READ_KEY) is not False
+
+    @property
     def spent(self) -> int | None:
         """The tokens its run reported; None while it has reported none."""
         if self.run is None or not self.run.attempts:

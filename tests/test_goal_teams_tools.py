@@ -279,7 +279,9 @@ async def test_the_service_is_the_allowances_and_not_the_names(runner_env, tmp_p
 async def test_the_member_of_a_private_task_is_not_given_one(runner_env, tmp_path):  # noqa: F811
     w = await allowed(runner_env, tmp_path, MAKE)
     assert not (await assign(w, PRIVATE))[1]
-    await finish(w, (await runs(w))[0])
+    [run] = await runs(w)
+    # A legacy private run has no durable record of which tools it called.
+    await finish(w, run, metadata_={k: v for k, v in run.metadata_.items() if k != "team_private_read"})
     await refused(w, "has worked on the private side", MAKES, on=tools(w, arrival_n=2), member=PRIVATE["member"])
 
 

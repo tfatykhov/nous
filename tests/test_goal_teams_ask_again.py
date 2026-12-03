@@ -93,13 +93,12 @@ async def _queue(w):
 
 async def _names(w):
     assert not (await assign(w, PRIVATE, on=tools(w, arrival_n=8)))[1]
-    await finish(w, (await runs(w))[-1])
     await set_goal(w, team_size=1)
 
     async def free():
         await set_goal(w, team_size=3)
 
-    return "1 of 1 members are named already", free
+    return "1 of 1 members are working", free
 
 
 MOMENTS = {"busy": _busy, "queue": _queue, "names": _names}
