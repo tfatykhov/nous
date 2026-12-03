@@ -15,6 +15,7 @@ import hashlib
 import json
 import logging
 import random
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -28,6 +29,30 @@ from nous.judge.brief_judge import BriefPayload, BriefVerdict, check_brief
 from nous.observability.model_calls import MAIN_LOOP_PURPOSES, PURPOSES, CallContext
 
 MODEL = "claude-test-1"
+
+
+def test_in_order_matches_the_set_rule_on_random_pairs():
+    rng = random.Random(3107)
+    for _ in range(2000):
+        words = rng.choices("abc", k=rng.randrange(10))
+        text = rng.choices("abc", k=rng.randrange(30))
+        ends = {i for i, token in enumerate(text) if words and token == words[0]}
+        for word in words[1:]:
+            ends = {
+                i
+                for end in ends
+                for i in range(end + 1, min(len(text), end + brief_judge.WORDS_BETWEEN + 2))
+                if text[i] == word
+            }
+        assert brief_judge._in_order(words, text) is bool(ends)
+
+
+def test_in_order_is_fast_when_a_word_repeats():
+    started = time.perf_counter()
+    assert brief_judge._in_order(["same"] * 500, ["same"] * 12000)
+    assert time.perf_counter() - started < 0.5
+
+
 DETAIL = "the spare key is under the blue pot at 14 Quonkmire Row"
 BRIEF = f"Compare three kettles for the office kitchen.\nNote that {DETAIL}. Report a table."
 ITEM = {"quote": DETAIL, "why": "an address is not needed to compare kettles"}

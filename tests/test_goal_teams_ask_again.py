@@ -37,6 +37,7 @@ from nous.brain import continuation
 from nous.goals import chain
 from nous.goals.team_tools import StartInDoubt, TeamTools
 from nous.goals.tools import GoalSessionRef
+from nous.heart.schemas import CensorInput
 from nous.heart.subtasks import MAX_PENDING
 from nous.storage.models import GoalSession, IntentionProposal, TeamTask
 
@@ -129,6 +130,32 @@ async def test_a_yes_that_came_when_it_could_not_start_is_asked_for_again(runner
     assert (first.state, second.state) == ("failed", "pending") and second.arguments == first.arguments
     assert (await yes(w, second)).state == "executed"
     assert len([t for t in await rows(w) if t.n == 1 and t.run_id is not None]) == 1
+
+
+@pytest.mark.parametrize("action", ["abort", "refuse"])
+async def test_a_censor_refusal_after_yes_is_final(runner_env, tmp_path, action):  # noqa: F811
+    w, proposal = await asked(runner_env, tmp_path)
+    await w.env.heart.add_censor(CensorInput(trigger_pattern="kettle", reason="no kettles", action=action))
+    done = await yes(w, proposal)
+    assert done.state == "failed" and "no kettles" in done.error
+    on, seen = asking(w)
+    await on.team_status()
+    assert not seen and not await runs(w)
+
+
+@pytest.mark.parametrize("stored_error", ["Error: Censor veto:\n[truncated]", "Error: Subtask rejected by censor: old"])
+async def test_persisted_censor_refusals_stay_final(runner_env, tmp_path, stored_error):  # noqa: F811
+    w, proposal = await asked(runner_env, tmp_path)
+    async with w.db.session() as s:
+        await s.execute(
+            update(IntentionProposal)
+            .where(IntentionProposal.id == proposal.id)
+            .values(state="failed", error=stored_error)
+        )
+        await s.commit()
+    on, seen = asking(w)
+    await on.team_status()
+    assert not seen
 
 
 @pytest.mark.parametrize("answer", ["rejected", "expired"])
@@ -242,6 +269,21 @@ async def test_a_start_that_breaks_after_its_commit_is_one(runner_env, tmp_path,
     done = await yes(w, proposal)
     [run] = await runs(w)
     assert done.state == "executed" and f"run {run.id}" in done.result and "othing was started" not in done.result
+
+
+async def test_recovery_marks_the_turn_after_finding_a_committed_run(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    task = await stopped(w)
+    args = {"task": task.n, "text_hash": task.text_hash}
+    assert (await tools(w).start_asked(args))[1]
+    recovery = tools(w)
+
+    async def lost_reply(_args):
+        raise ConnectionError("reply lost")
+
+    monkeypatch.setattr(recovery, "_start_asked", lost_reply)
+    assert (await recovery.start_asked(args))[1]
+    assert recovery._outside
 
 
 async def test_a_start_that_breaks_before_its_commit_says_so(runner_env, tmp_path, monkeypatch, caplog):  # noqa: F811
