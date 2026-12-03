@@ -421,10 +421,10 @@ async def view_bound(w) -> GoalToolGrants:
 @pytest.mark.skipif(os.name != "posix", reason="descriptor-relative artifact reads require POSIX")
 @pytest.mark.parametrize("change", ["none", "changed", "revoked", "cancel_during_read", "pause_during_read"])
 async def test_a_service_receives_only_the_sibling_bytes_bound_at_assignment(
-    runner_env,
+    runner_env,  # noqa: F811
     tmp_path,
     monkeypatch,
-    change,  # noqa: F811
+    change,
 ):
     from test_box_tools import _context, boxed, call, given, set_run
     from test_mcp_client_manager import _manager, _tool
