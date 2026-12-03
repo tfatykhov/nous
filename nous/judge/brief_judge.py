@@ -192,10 +192,21 @@ def _words(text: str) -> list[str]:
 
 def _in_order(words: list[str], text: list[str]) -> bool:
     """Whether ``words`` stand in ``text`` in their order, with at most ``WORDS_BETWEEN`` others between two of them."""
-    ends = {at for at, word in enumerate(text) if words and word == words[0]}
+    if not words or len(words) > len(text):
+        return False
+    positions = dict.fromkeys(words, 0)
+    for index, word in enumerate(text):
+        if word in positions:
+            positions[word] |= 1 << index
+    ends = positions[words[0]]
     for word in words[1:]:
-        near = {at for end in ends for at in range(end + 1, min(end + WORDS_BETWEEN + 2, len(text)))}
-        ends = {at for at in near if text[at] == word}
+        if not ends:
+            return False
+        # Bit i marks a possible match ending at text[i]. Expand to every allowed next position.
+        near = ends << 1
+        for _ in range(WORDS_BETWEEN):
+            near |= near << 1
+        ends = near & positions[word]
     return bool(ends)
 
 
