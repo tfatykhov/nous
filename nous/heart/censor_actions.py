@@ -18,6 +18,8 @@ from nous.heart.heart import Heart
 
 logger = logging.getLogger(__name__)
 
+CENSOR_REJECTION = "Subtask rejected by censor: "
+
 # Allowed read-only tools that censors can trigger.
 ALLOWED_TOOLS: set[str] = {
     "recall",
@@ -195,7 +197,7 @@ async def gate_subtask_task(heart: Any, task: str) -> tuple[str | None, str]:
                             pass
                 if not unblocked:
                     reason = match.reason or match.trigger_pattern
-                    msg = f"Subtask rejected by censor: {reason}"
+                    msg = f"{CENSOR_REJECTION}{reason}"
                     if match.action_instruction:
                         msg += f"\n{match.action_instruction}"
                     return msg, task

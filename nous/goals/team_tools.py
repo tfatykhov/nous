@@ -30,7 +30,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import Text, and_, cast, func, select, update
+from sqlalchemy import Text, and_, cast, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from nous import team_task, worker_options
@@ -46,7 +46,7 @@ from nous.goals import spend
 from nous.goals.store import format_short_id, grant_identity
 from nous.goals.team_work import TaskView, task_files, task_text, tasks_of
 from nous.goals.tools import WRITABLE_STATES, Executor, GoalSessionRef, _plain, _Refused
-from nous.heart.censor_actions import gate_subtask_task
+from nous.heart.censor_actions import CENSOR_REJECTION, gate_subtask_task
 from nous.heart.subtasks import MAX_PENDING, SubtaskQueueFull
 from nous.judge import brief_judge, instructions
 from nous.storage.database import Database
@@ -103,6 +103,8 @@ BOX_HINT = (
     "If the owner allowed this goal the sandbox, a member with set:box runs shell commands there (box_run) and "
     "keeps files from there (box_keep)."
 )
+# The stored proposal error keeps this prefix even at the minimum inbox clipping limit.
+CENSOR_FINAL = "Censor veto:"
 START_FAILED = "Error: the start failed and nothing was started. The owner can be asked again."
 NOT_ASKED = "Task {n} is not put to the owner now: {why}. Call team_status again when that has changed."
 MAY_USE_SHOWN = 8  # the tools a request to the owner names
@@ -672,7 +674,10 @@ class TeamTools:
         text = self._text_of(asked)
         rejection, gated = await gate_subtask_task(self._heart, text)
         if rejection is not None:
-            raise _Refused(str(rejection).rstrip("."))
+            reason = str(rejection).rstrip(".")
+            if asked.approved:
+                reason = f"{CENSOR_FINAL} {reason.removeprefix(CENSOR_REJECTION)}"
+            raise _Refused(reason)
         if not gated.startswith(text):
             raise _Refused("the guidance of a censor could not be added to this task")
         return asked if asked.out else replace(asked, guidance=gated[len(text) :].strip())
@@ -1066,8 +1071,8 @@ class TeamTools:
         )
 
     async def _stopped(self, s: AsyncSession) -> list[tuple[TeamTask, str, int]]:
-        """The stopped tasks the owner was not asked about, or whose yes could not start them, each with what the check
-        found in it and how many details that was."""
+        """Tasks that can still be put to the owner, with the findings to show. A temporary start failure permits
+        another request. A censor veto keeps the failed attempt final for that task and text hash."""
         was_asked = (
             select(IntentionProposal.id)
             .where(
@@ -1077,7 +1082,12 @@ class TeamTools:
                 IntentionProposal.arguments["task"].astext == cast(TeamTask.n, Text),
                 IntentionProposal.arguments["text_hash"].astext == TeamTask.text_hash,
                 IntentionProposal.arrival_id.is_not(None),
-                IntentionProposal.state != continuation.PROPOSAL_FAILED,
+                or_(
+                    IntentionProposal.state != continuation.PROPOSAL_FAILED,
+                    IntentionProposal.error.startswith(f"Error: {CENSOR_FINAL}"),
+                    # Failed starts recorded before the shorter veto prefix was introduced.
+                    IntentionProposal.error.startswith(f"Error: {CENSOR_REJECTION}"),
+                ),
             )
             .exists()
         )
@@ -1138,6 +1148,7 @@ class TeamTools:
             raise StartInDoubt from None
         if run_id is None:
             return START_FAILED, False
+        self._outside.set()
         return f"Task {task.n} was given to {task.member} and is queued (run {run_id}).", True
 
     async def _task(self, s: AsyncSession, n: Any) -> TeamTask | None:
