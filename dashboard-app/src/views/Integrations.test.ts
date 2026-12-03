@@ -25,7 +25,7 @@ const LIST = () => ({
   servers: [
     {
       name: 'deepwiki', url: 'https://mcp.deepwiki.com/mcp', enabled: true, background: false, background_in_effect: false,
-      background_blocked_by_ceiling: false, images: false, call_timeout_seconds: 30, connected: true, blocked_by_ceiling: false, skip_reason: null,
+      background_blocked_by_ceiling: false, images: false, call_timeout_seconds: 30, team_artifact_max_bytes: 0, connected: true, blocked_by_ceiling: false, skip_reason: null,
       auth: NO_AUTH(),
       tools: [
         tool('ask_question', { permission: 'allow', registered: true, skip_reason: null }),
@@ -36,7 +36,7 @@ const LIST = () => ({
     },
     {
       name: 'files', url: 'https://files.example.com/mcp', enabled: false, background: true, background_in_effect: false,
-      background_blocked_by_ceiling: true, images: true, call_timeout_seconds: 30, connected: false, blocked_by_ceiling: false,
+      background_blocked_by_ceiling: true, images: true, call_timeout_seconds: 30, team_artifact_max_bytes: 0, connected: false, blocked_by_ceiling: false,
       skip_reason: 'the server is disabled', auth: NO_AUTH(),
       tools: [tool('list', { name: 'mcp__files__list', permission: 'allow', skip_reason: 'the server is disabled' })],
     },
@@ -82,10 +82,11 @@ function patching(server: string) {
   listAnswer = () => [200, JSON.parse(JSON.stringify(state))];
   handlers[`PATCH /integrations/mcp/servers/${server}`] = (body) => {
     const s = state.servers.find((x) => x.name === server)!;
-    const b = body as { enabled?: boolean; background?: boolean; images?: boolean; call_timeout_seconds?: number; tools?: Record<string, string> };
+    const b = body as { enabled?: boolean; background?: boolean; images?: boolean; call_timeout_seconds?: number; team_artifact_max_bytes?: number; tools?: Record<string, string> };
     if (b.enabled !== undefined) s.enabled = b.enabled;
     if (b.background !== undefined) s.background = b.background;
     if (b.images !== undefined) s.images = b.images;
+    if (b.team_artifact_max_bytes !== undefined) s.team_artifact_max_bytes = b.team_artifact_max_bytes;
     if (b.call_timeout_seconds !== undefined) s.call_timeout_seconds = b.call_timeout_seconds;
     for (const [tool, permission] of Object.entries(b.tools ?? {})) {
       const t = s.tools.find((x) => x.tool === tool)!;
@@ -469,6 +470,22 @@ describe('Integrations: changing a server', () => {
     expect(changes().map(sent)).toEqual([{ method: 'PATCH', url: '/integrations/mcp/servers/files', body: { images: false } }]);
     expect(within(card('files')).queryByRole('group', { name: /^Confirm/ })).toBeNull();
     expect((await within(card('files')).findByRole('status')).textContent).toBe('Images in its results are no longer sent to the model.');
+  });
+
+  it('saves the team file request limit and refuses oversized requests locally', async () => {
+    patching('deepwiki');
+    render(Integrations);
+    await openServer('deepwiki');
+    const field = within(card('deepwiki')).getByLabelText('Team file request limit (bytes)') as HTMLInputElement;
+    expect(field.value).toBe('0');
+    await fireEvent.input(field, { target: { value: '16777217' } });
+    await fireEvent.submit(field.form!);
+    expect(changes()).toHaveLength(0);
+    await fireEvent.input(field, { target: { value: '16777216' } });
+    await fireEvent.submit(field.form!);
+    await waitFor(() => expect(changes().map(sent)).toEqual([
+      { method: 'PATCH', url: '/integrations/mcp/servers/deepwiki', body: { team_artifact_max_bytes: 16777216 } },
+    ]));
   });
 
   const limitField = () => within(card('deepwiki')).getByLabelText('Longest a call may take') as HTMLInputElement;

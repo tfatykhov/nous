@@ -130,6 +130,23 @@ def task_files(workspace_dir: Any, root_id: UUID, n: int) -> list[str]:
 # ---- the record of a run ------------------------------------------------------------------------------------------
 
 
+async def check_artifact_sources(session: AsyncSession, agent_id: str, goal_id: UUID, paths: Sequence[str]) -> None:
+    for path in paths:
+        root, number = team_task.artifact_owner(path)
+        producer = await session.scalar(
+            select(TeamTask.id).where(
+                TeamTask.agent_id == agent_id,
+                TeamTask.goal_id == goal_id,
+                TeamTask.root_id == root,
+                TeamTask.n == number,
+                TeamTask.side == "out",
+                TeamTask.run_id.is_not(None),
+            )
+        )
+        if producer is None:
+            raise team_task.PathRefused("the artifact must belong to an online task of this goal")
+
+
 def task_text(*, member: str, title: str, brief: str, done_when: str) -> str:
     """The whole task text of a run: a fixed frame around the texts that were checked, and nothing else."""
     return (
@@ -157,6 +174,25 @@ def task_loader(database: Database, agent_id: str) -> team_task.TaskLoader:
                 return None
             task, goal_title, goal_done_when = found
             tokens = await connected_tokens(s, agent_id, task.goal_id, task.tools)
+            artifacts = tuple(
+                team_task.Artifact(item["path"], item["digest"], item["size"])
+                for item in task.inputs
+                if item.get("kind") == "artifact"
+            )
+            if artifacts:
+                await check_artifact_sources(s, agent_id, task.goal_id, [a.path for a in artifacts])
+                active_run = await s.scalar(
+                    select(Subtask.id)
+                    .join(Goal, Goal.id == task.goal_id)
+                    .where(
+                        Subtask.id == task.run_id,
+                        Subtask.agent_id == agent_id,
+                        Subtask.status == "running",
+                        Goal.state == "active",
+                    )
+                )
+            else:
+                active_run = None
         return team_task.CheckedTask(
             run_id=task.run_id,
             root_id=task.root_id,
@@ -172,10 +208,12 @@ def task_loader(database: Database, agent_id: str) -> team_task.TaskLoader:
             role_id=None if task.persona_id is None else str(task.persona_id),
             role_version=task.persona_version,
             model=task.model,
-            input_digests=tuple(item["digest"] for item in task.inputs),
+            input_digests=tuple(item["digest"] for item in task.inputs if "kind" not in item),
             text_hash=task.text_hash,
             task_text=task_text(member=task.member, title=task.title, brief=task.brief, done_when=task.done_when),
             bound=None if tokens is None else team_task.bound_tools(task.tools, tokens),
+            artifacts=artifacts,
+            artifacts_live=active_run is not None,
         )
 
     return load

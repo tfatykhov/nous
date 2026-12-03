@@ -40,6 +40,7 @@ export interface McpServer {
   /** Whether the PNG and JPEG images of its tools' results go to the model (off: each is a line of text). */
   images: boolean;
   call_timeout_seconds: number;
+  team_artifact_max_bytes: number;
   connected: boolean;
   blocked_by_ceiling: boolean;
   skip_reason: string | null;
@@ -93,6 +94,7 @@ export interface ServerChange {
   background?: boolean;
   images?: boolean;
   call_timeout_seconds?: number;
+  team_artifact_max_bytes?: number;
   tools?: Record<string, 'allow' | 'deny'>;
   /** Replace the stored credential, or remove it with null. */
   headers?: Record<string, string> | null;

@@ -4,8 +4,12 @@ online is shown neither them nor any text of the goal."""
 
 from __future__ import annotations
 
+import asyncio
+import base64
 import dataclasses
+import hashlib
 import json
+import os
 import re
 import uuid
 from pathlib import Path
@@ -24,6 +28,7 @@ from f099_support import (  # noqa: F401
 from goals_support import first_result, reset_goal_report_channel  # noqa: F401
 from test_goal_teams_assign import (
     CLEAN,
+    FOUND,
     OUT,
     PRIVATE,
     Client,
@@ -378,11 +383,158 @@ async def test_in_its_run_the_allowance_is_asked_at_each_call_and_nothing_else_i
     assert "no longer allowed" in runner._lift_at_dispatch(context, MAKE, {}, lifted=True, commands=False)[0]
 
 
+@postgres
+@pytest.mark.skipif(os.name != "posix", reason="descriptor-relative artifact reads require POSIX")
+async def test_owner_approval_keeps_the_checked_binary_digest(runner_env, tmp_path):  # noqa: F811
+    w = await allowed(runner_env, tmp_path, MAKE)
+    text, failed = await assign(w, OUT)
+    assert not failed, text
+    [producer] = await rows(w)
+    await finish(w, (await runs(w))[0])
+    path = f"intentions/{producer.root_id}/tasks/{producer.n}/out/archive.bin"
+    target = tmp_path / path
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"first")
+    turn = tools(w, arrival_n=2, client=Client(FOUND))
+    args = {**MAKES, "brief": OUT["brief"], "artifacts": [path]}
+    assert "was not started" in (await assign(w, args, on=turn))[0]
+    await assign(w, args, on=turn, task=2, justify="The size is needed.")
+    consumer = (await rows(w))[-1]
+    assert consumer.not_started == "found_twice"
+    approval = {"task": consumer.n, "text_hash": consumer.text_hash}
+    target.write_bytes(b"other")
+    text, started = await tools(w, arrival_n=3).start_asked(approval)
+    assert not started and "changed since it was checked" in text
+    target.write_bytes(b"first")
+    text, started = await tools(w, arrival_n=3).start_asked(approval)
+    assert started, text
+
+
 async def view_bound(w) -> GoalToolGrants:
     view = GoalToolGrants(w.db, w.env.settings)
     w.env.runner.set_goal_lift(view.lifts, view.note_used)
     assert await view.refresh()
     return view
+
+
+@postgres
+@pytest.mark.skipif(os.name != "posix", reason="descriptor-relative artifact reads require POSIX")
+@pytest.mark.parametrize("change", ["none", "changed", "revoked", "cancel_during_read", "pause_during_read"])
+async def test_a_service_receives_only_the_sibling_bytes_bound_at_assignment(
+    runner_env,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+    change,
+):
+    from test_box_tools import _context, boxed, call, given, set_run
+    from test_mcp_client_manager import _manager, _tool
+
+    from nous.mcp_client.config import ServerConfig
+
+    async def upload(_kwargs):
+        if change == "changed":
+            target.write_bytes(b"replacement")
+        if change == "revoked":
+            await revoke(w, MAKE)
+            await grants.refresh_goal(w.goal.id)
+        return [use(MAKE, file=f"nous-artifact:{path}")]
+
+    w = await boxed(runner_env, tmp_path, upload, [REPORT], **GRANTS)
+    config = ServerConfig(
+        id=PICS, name="pics", url="https://pics.example.com/api", background=True, team_artifact_max_bytes=4096
+    )
+    schema = {"type": "object", "properties": {"file": {"type": "string"}}, "required": ["file"]}
+    manager, _, server = await _manager([(config, [_tool("pics", "make", schema=schema)])], dispatcher=w.env.dispatcher)
+    try:
+        await allow(w, MAKE, tool_classes.mcp_tool_identity(MAKE))
+        grants = await view_bound(w)
+        producer, stamp = await given(w)
+        content = b"\x00\xff\x01artifact payload"
+        w.box.answers = [content]
+        text, failed, _ = await call(w.tools, "box_keep", ctx=_context(w, stamp), path="build.bin")
+        assert not failed, text
+        path = f"intentions/{producer.root_id}/tasks/{producer.n}/out/kept-1-build.bin"
+        assert path in text
+        await finish(w, (await runs(w))[0])
+        target = tmp_path / path
+        assert path in (await tools(w).team_status(artifact_session=w.row.n))[0]
+        judge = Client(CLEAN)
+        text, failed = await assign(w, MAKES, on=tools(w, arrival_n=2, client=judge), artifacts=[path])
+        assert not failed, text
+        assert "build.bin" in judge.texts and "artifact payload" not in judge.texts
+        consumer = (await runs(w))[-1]
+        await set_run(w, consumer.id)
+        stopped = False
+        if change in ("pause_during_read", "cancel_during_read"):
+            read = team_task._artifact_bytes
+            loop = asyncio.get_running_loop()
+
+            def stop_after_read(*args):
+                nonlocal stopped
+                data = read(*args)
+                stop = (
+                    set_goal(w, state="paused", pause_reason="owner")
+                    if change == "pause_during_read"
+                    else set_run(w, consumer.id, status="cancelled")
+                )
+                asyncio.run_coroutine_threadsafe(stop, loop).result(timeout=8)
+                stopped = True
+                return data
+
+            monkeypatch.setattr(team_task, "_artifact_bytes", stop_after_read)
+        team_task.set_task_loader(task_loader(w.db, w.agent))
+        _text, result = await execute_hardened(
+            consumer, "subtask-service", runner=w.env.runner, heart=w.env.heart, settings=w.env.settings
+        )
+        assert result.ok == (change != "cancel_during_read"), result
+        if change == "none":
+            assert server.calls, w.model.calls[-1]["messages"][-1]["content"][0]["content"]
+            [(name, arguments)] = server.calls
+            assert name == "make"
+            received = base64.b64decode(arguments["file"], validate=True)
+            assert hashlib.sha256(received).digest() == hashlib.sha256(content).digest()
+        else:
+            assert server.calls == []
+            if change in ("pause_during_read", "cancel_during_read"):
+                assert stopped
+                if change == "pause_during_read":
+                    assert "changed during the read" in str(w.model.calls[-1]["messages"])
+        assert base64.b64encode(content).decode() not in str(w.model.calls)
+    finally:
+        team_task.set_task_loader(None)
+        team_task.set_box_start(None)
+        await manager.close()
+
+
+@postgres
+@pytest.mark.parametrize("foreign_goal", [True, False])
+async def test_a_service_refuses_an_output_of_another_goal_or_a_private_task(runner_env, tmp_path, foreign_goal):  # noqa: F811
+    from sqlalchemy import update
+
+    from nous.storage.models import TeamTask
+
+    w = await allowed(runner_env, tmp_path, MAKE)
+    assert not (await assign(w, OUT if foreign_goal else PRIVATE))[1]
+    [producer] = await rows(w)
+    if foreign_goal:
+        other = await w.store.create(
+            title="Other", objective="o", done_when="d", proposed_by="owner", origin_channel=w.goal.origin_channel
+        )
+        async with w.db.session() as s:
+            await s.execute(update(TeamTask).where(TeamTask.id == producer.id).values(goal_id=other.id))
+            await s.commit()
+    path = f"intentions/{producer.root_id}/tasks/{producer.n}/out/build.bin"
+    target = tmp_path / path
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"unavailable")
+    assert path not in (await tools(w).team_status(artifact_session=w.row.n))[0]
+    await refused(
+        w,
+        "online task of this goal",
+        MAKES,
+        on=tools(w, arrival_n=2),
+        artifacts=[path],
+    )
 
 
 @postgres

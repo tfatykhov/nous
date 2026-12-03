@@ -671,6 +671,45 @@ def test_an_input_that_is_a_link_when_it_is_opened_is_refused(workspace, monkeyp
 
 # ---- the check of a run -----------------------------------------------------------------------------------------
 
+
+@pytest.mark.parametrize("bad", ["../other", ".hidden", "/absolute", "a//b", "a\\b", ""])
+def test_artifact_paths_are_canonical(bad):
+    with pytest.raises(PathRefused):
+        team_task.artifact_owner(f"{DIR}/out/{bad}")
+
+
+@POSIX
+def test_artifacts_refuse_links_change_and_excess_bytes(workspace, monkeypatch):
+    path = f"{DIR}/out/data"
+    _put(workspace, path, b"abc")
+    with pytest.raises(PathRefused, match="size"):
+        team_task._artifact_bytes(path, str(workspace), 2)
+    other = workspace / "other"
+    other.write_bytes(b"xyz")
+    target = workspace / path
+    target.unlink()
+    target.symlink_to(other)
+    with pytest.raises(PathRefused):
+        team_task.bind_artifacts([path], str(workspace))
+    target.unlink()
+    os.link(other, target)
+    with pytest.raises(PathRefused, match="linked"):
+        team_task.bind_artifacts([path], str(workspace))
+    target.unlink()
+    target.write_bytes(b"abc")
+    resolve = team_task._unlinked
+
+    def replaced(root, parts):
+        result = resolve(root, parts)
+        result.unlink()
+        result.symlink_to(other)
+        return result
+
+    monkeypatch.setattr(team_task, "_unlinked", replaced)
+    with pytest.raises(PathRefused):
+        team_task.bind_artifacts([path], str(workspace))
+
+
 TEXTS = ("Tool A costs nothing.\r\nTool B does.\r\n", "caf\u00e9")
 
 

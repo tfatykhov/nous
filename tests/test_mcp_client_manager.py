@@ -359,6 +359,46 @@ async def _manager(rows, *, dispatcher: ToolDispatcher | None = None, bus: FakeB
     return manager, d, fake
 
 
+@pytest.mark.parametrize("mode", ["ok", "revoke", "too_large", "disabled", "service_error"])
+async def test_team_artifact_is_expanded_only_at_the_service(mode):
+    import base64
+    from unittest.mock import AsyncMock
+
+    from nous.api.call_outcome import ArtifactAccess, CallOutcome
+
+    name = "mcp__alpha__upload"
+    cap = {"disabled": 0, "too_large": 1024}.get(mode, 8192)
+    config = ServerConfig(name="alpha", url="https://example.com/mcp", team_artifact_max_bytes=cap)
+    manager, dispatcher, fake = await _manager([(config, [_tool("alpha", "upload")])])
+    payload = bytes(range(256)) * 2
+    encoded = base64.b64encode(payload).decode("ascii")
+    active = True
+
+    async def read(paths, _limit):
+        nonlocal active
+        active = mode != "revoke"
+        return {path: payload for path in paths}
+
+    reader = AsyncMock(side_effect=read)
+    outcome = CallOutcome(resource_link_tool=name)
+    outcome.artifact_access = ArtifactAccess(reader, lambda: active)
+    marker = "nous-artifact:intentions/test/tasks/1/out/site.tar"
+    args = {"q": "upload", "files": [marker, marker]}
+    fake.result = CallToolResult(content=[TextContent(type="text", text=encoded)], isError=mode == "service_error")
+    try:
+        text, error = await dispatcher.dispatch(name, args, outcome=outcome)
+        assert error == (mode != "ok")
+        assert encoded not in text and args["files"] == [marker, marker]
+        if mode in ("ok", "service_error"):
+            assert fake.calls == [("upload", {"q": "upload", "files": [encoded, encoded]})]
+        else:
+            assert not fake.calls
+        if mode == "disabled":
+            reader.assert_not_awaited()
+    finally:
+        await manager.close()
+
+
 def _alpha(*tools: ToolConfig, background: bool = False, timeout: int = 30) -> tuple[ServerConfig, list[ToolConfig]]:
     return (
         ServerConfig(name="alpha", url="https://alpha.example.com/mcp", background=background,

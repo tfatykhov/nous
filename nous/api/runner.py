@@ -43,7 +43,7 @@ from nous.api.attachments import (
 from nous.api.builtin_tools import ABSENT, bash_waits, drop_write_fence, register_write_fence
 from nous.api.cache_optimizer import CacheBreakDetector
 from nous.api.cache_optimizer import _hash as cache_hash
-from nous.api.call_outcome import CallOutcome, ReceivedCall
+from nous.api.call_outcome import ArtifactAccess, CallOutcome, ReceivedCall
 from nous.api.compaction import ConversationCompactor
 from nous.api.compensation import release_write_path_lock_after, write_path_lock, write_path_lock_is
 from nous.api.execution_context import FOREGROUND_KINDS, ExecutionContext, is_background_session, resolve_context
@@ -4764,6 +4764,17 @@ class AgentRunner:
                     self._goal_note_use(ctx, tool_name)
                     if ctx.team_task is not None and tool_name in (ctx.worker_tools or ()):
                         outcome.resource_link_tool = tool_name
+                        if ctx.subtask_id is not None and tool_name.startswith("mcp__"):
+                            from nous.team_task import read_artifacts
+
+                            async def read_files(paths: Sequence[str], limit: int) -> dict[str, bytes]:
+                                return await read_artifacts(
+                                    ctx.team_task, ctx.subtask_id, tool_name, paths, self._settings.workspace_dir, limit
+                                )
+
+                            outcome.artifact_access = ArtifactAccess(
+                                read_files, functools.partial(self._lifted, ctx, tool_name)
+                            )
                 self._note_ingress(session_id, tool_name, tool_input)
                 # @codex P1 on e8841b2: in-flight heartbeat
                 # for tool calls that may exceed stall_timeout.

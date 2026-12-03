@@ -132,8 +132,8 @@
     if (!moved || !untrack(() => narrow)) return;
     void tick().then(() => (byId('mcp-pane') ?? byId('mcp-list'))?.focus());
   });
-  const serverState = (s: Pick<McpServer, 'enabled' | 'background' | 'images' | 'call_timeout_seconds'>) =>
-    `${s.enabled} ${s.background} ${s.images} ${s.call_timeout_seconds}`;
+  const serverState = (s: Pick<McpServer, 'enabled' | 'background' | 'images' | 'call_timeout_seconds' | 'team_artifact_max_bytes'>) =>
+    `${s.enabled} ${s.background} ${s.images} ${s.call_timeout_seconds} ${s.team_artifact_max_bytes}`;
   const byId = (id: string) => document.getElementById(id);
 
   /** Drop a server's notes: its own and every tool's. */
@@ -283,6 +283,18 @@
       const text = `A call may now take up to ${secondsWords(seconds)}, from the next call.`;
       return { text, ok: true, expect: serverState({ ...s, call_timeout_seconds: seconds }) };
     }, () => byId(`mcp-l.${s.name}`));
+  }
+
+  const maxArtifactBytes = 16 * 1024 * 1024;
+  function saveArtifactLimit(s: McpServer, form: HTMLFormElement) {
+    const field = form.elements.namedItem('bytes') as HTMLInputElement;
+    const bytes = field.valueAsNumber;
+    if (!field.checkValidity() || !Number.isInteger(bytes) || bytes === s.team_artifact_max_bytes || busy.has(s.name)) return;
+    return act(s.name, 'artifact-limit', s.name, async () => {
+      await updateServer(s.name, { team_artifact_max_bytes: bytes });
+      const text = bytes === 0 ? 'Team file transfers are off.' : `Team file requests can use up to ${bytes.toLocaleString()} bytes.`;
+      return { text, ok: true, expect: serverState({ ...s, team_artifact_max_bytes: bytes }) };
+    }, () => byId(`mcp-artifact.${s.name}`));
   }
 
   /** The word on a tool's control: what pressing it does. */
@@ -897,6 +909,18 @@
                 {limit.problem ?? `A call that takes longer is stopped. From ${CALL_LIMIT.low} to ${CALL_LIMIT.high}; a new server starts at 30.`}
               </p>
             </form>
+
+            {#key JSON.stringify([s.name, s.url, s.team_artifact_max_bytes])}
+              <form class="call-limit" onsubmit={(e) => { e.preventDefault(); void saveArtifactLimit(s, e.currentTarget); }}>
+                <label for="mcp-artifact.{s.name}">Team file request limit (bytes)</label>
+                <div class="call-limit-row">
+                  <input id="mcp-artifact.{s.name}" name="bytes" type="number" min="0" max={maxArtifactBytes} step="1"
+                    required value={s.team_artifact_max_bytes} disabled={!!inFlight} aria-describedby="mcp-artifact-hint.{s.name}" />
+                  <Button type="submit" variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={!!inFlight}>Save file limit</Button>
+                </div>
+                <p id="mcp-artifact-hint.{s.name}" class="hint">Enter 0 to turn transfers off. The limit includes the encoded file and the rest of the request, up to 16 MiB.</p>
+              </form>
+            {/key}
 
             <div class="key">
               <p class="key-line">{keyLine(s.auth, oauthAvailable && secretsAvailable)}</p>

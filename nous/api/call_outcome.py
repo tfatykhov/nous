@@ -8,9 +8,18 @@ generator yield (stream_chat is resumed chunk by chunk in new tasks).
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
+
+
+@dataclass(frozen=True)
+class ArtifactAccess:
+    """Read the current member's assigned outputs and check its grant immediately before sending."""
+
+    read: Callable[[Sequence[str], int], Awaitable[dict[str, bytes]]]
+    allowed: Callable[[], bool]
 
 
 @dataclass
@@ -55,6 +64,7 @@ class CallOutcome:
     write_worker: Any = None
     # Set after the final grant check for a team member's connected tool.
     resource_link_tool: str | None = None
+    artifact_access: ArtifactAccess | None = None
 
 
 @dataclass(frozen=True)
