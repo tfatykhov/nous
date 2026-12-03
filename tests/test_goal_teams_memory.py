@@ -169,13 +169,18 @@ async def test_pruned_tool_results_of_a_team_become_no_facts(runner_env, context
     runner = w.env.runner
     runner._compactor = ConversationCompactor(w.env.settings)
     runner._compactor.prune_tool_results = lambda messages: ["https://example.com/page"]
-    runner._heart = SimpleNamespace(learn=AsyncMock(), db=w.db)
+    private_read = AsyncMock()
+    runner._heart = SimpleNamespace(
+        learn=AsyncMock(), db=w.db, subtasks=SimpleNamespace(mark_team_private_read=private_read)
+    )
     root = uuid.uuid4()
     lineage = {"authority": AUTHORITY_INTERNAL, "intention_id": root, "root_intention_id": root}
     contexts = {
         "coordinator": ExecutionContext(kind="continuation", coordinator=True, **lineage),
         "plain": ExecutionContext(kind="continuation", **lineage),
-        "member": ExecutionContext(kind="subtask", team_task=TeamTask(uuid.uuid4(), root, 1, 1000), **lineage),
+        "member": ExecutionContext(
+            kind="subtask", subtask_id=uuid.uuid4(), team_task=TeamTask(uuid.uuid4(), root, 1, 1000), **lineage
+        ),
         "planning": ExecutionContext(kind="subtask", team_planning=True, **lineage),
         "subtask": ExecutionContext(kind="subtask", **lineage),
     }
@@ -187,6 +192,10 @@ async def test_pruned_tool_results_of_a_team_become_no_facts(runner_env, context
         extra_tools={"submit_final_report": ({"name": "submit_final_report", "input_schema": report}, done)},
         context=contexts[context],
     )
+    if context == "member":
+        private_read.assert_awaited_once_with(contexts[context].subtask_id)
+    else:
+        private_read.assert_not_awaited()
     assert runner._heart.learn.await_count == (0 if context in ("coordinator", "member", "planning") else 1)
 
 
