@@ -488,11 +488,47 @@ async def test_a_goals_allowed_browser_may_be_given_to_a_member(runner_env, tmp_
     assert (await rows(w))[0].side == "out"
 
 
+@pytest.mark.parametrize("read", [False, True])
+async def test_only_an_explicit_private_read_prevents_reuse_online(runner_env, tmp_path, read):  # noqa: F811
+    report = use("submit_final_report", summary="The listed price of the kettle is 12 units. " * 2, confidence=0.8)
+    steps = [[use("read_file", path="notes.md")], [report]] if read else [[report]]
+    w = await world(runner_env, tmp_path, *steps)
+    (tmp_path / "notes.md").write_text("Price: 12")
+
+    async def read_file(path):
+        return {"content": [{"type": "text", "text": "Price: 12"}]}
+
+    w.env.dispatcher.register("read_file", read_file, {"type": "object", "properties": {"path": {"type": "string"}}})
+    assert not (await assign(w, member="Ann", inputs=["notes.md"]))[1]
+    [run] = await runs(w)
+    await finish(w, run, status="running")
+    folder.set_task_loader(task_loader(w.db, w.agent))
+    try:
+        _, result = await execute_hardened(
+            run, "subtask-1", runner=w.env.runner, heart=w.env.heart, settings=w.env.settings
+        )
+    finally:
+        folder.set_task_loader(None)
+    assert result.ok
+    assert (await runs(w))[0].metadata_[folder.PRIVATE_READ_KEY] is read
+    text, error = await assign(w, OUT, on=tools(w, arrival_n=2), member="Ann")
+    assert error is read
+    assert ("worked on the private side" if read else "was given to Ann") in text
+
+
+async def test_a_brief_names_a_tool_missing_from_its_list(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    client = Client(CLEAN)
+    await refused(w, "write_file", OUT, on=tools(w, client=client), brief="Save the price using write_file.")
+    assert not client.payloads
+
+
 async def test_a_member_is_one_seat_on_one_side_with_one_task(runner_env, tmp_path):  # noqa: F811
     w = await world(runner_env, tmp_path)
     assert not (await assign(w, member="Ann  1"))[1]
     await refused(w, "ann 1 is still on task 1", on=tools(w, arrival_n=2), member="ann 1")
-    await finish(w, (await runs(w))[0])
+    first = (await runs(w))[0]
+    await finish(w, first, metadata_={**first.metadata_, folder.PRIVATE_READ_KEY: True})
     await refused(w, "ANN 1 has worked on the private side", OUT, on=tools(w, arrival_n=2), member="ANN 1")
     assert not (await assign(w, OUT, on=tools(w, arrival_n=2), member="Bo"))[1]
     await finish(w, (await runs(w))[1])
@@ -505,10 +541,10 @@ async def test_the_numbers_of_the_session_are_named(runner_env, tmp_path):  # no
     await set_goal(w, team_size=2, tasks_per_session=3)
     for n, member in enumerate(("A", "B"), start=1):
         assert not (await assign(w, on=tools(w, arrival_n=n), member=member))[1]
-    await refused(w, "2 of 2 members are named already: A, B", on=tools(w, arrival_n=3), member="C")
+    await refused(w, "2 of 2 members are working", on=tools(w, arrival_n=3), member="C")
     first, second = await runs(w)
     await finish(w, first)
-    assert not (await assign(w, on=tools(w, arrival_n=3), member="A"))[1]
+    assert not (await assign(w, on=tools(w, arrival_n=3), member="C"))[1]
     await finish(w, second)
     await refused(w, "3 of 3 tasks of this session are given out", on=tools(w, arrival_n=4), member="B")
     await set_goal(w, tasks_per_session=4)
