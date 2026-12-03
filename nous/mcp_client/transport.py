@@ -104,6 +104,14 @@ class _WithholdServerText(logging.Filter):
         return True
 
 
+def _allow_httpcore_record(_record: logging.LogRecord) -> bool:
+    # DEBUG response traces contain all headers (a provider can echo its request credential there).
+    return not _QUIET_SCOPE.get()
+
+
+for _http_logger in ("httpcore.connection", "httpcore.http11", "httpcore.http2"):
+    logging.getLogger(_http_logger).addFilter(_allow_httpcore_record)
+
 logging.getLogger("httpx").addFilter(_QuietMcpRequests())
 logging.getLogger("mcp.client.streamable_http").setLevel(logging.WARNING)  # it logs the session id at INFO
 for _logger_name in ("mcp.client.streamable_http", "client", ""):
@@ -302,6 +310,15 @@ def guarded_client(
         headers={"Accept-Encoding": "identity"},
         auth=auth,
     )
+
+
+@asynccontextmanager
+async def public_service_client(url: str, max_response_bytes: int, timeout_seconds: float) -> AsyncIterator[httpx.AsyncClient]:
+    """Open a credentialed service client on one HTTPS origin, with no private-host exceptions."""
+    with quiet_requests():
+        await check_url(url, frozenset())
+        async with guarded_client(frozenset(), max_response_bytes, timeout=timeout_seconds, origin=url) as client:
+            yield client
 
 
 def is_server_error(exc: BaseException) -> bool:
