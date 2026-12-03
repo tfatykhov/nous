@@ -768,7 +768,7 @@ async def test_another_sessions_key_findings_and_spend_are_its_own(runner_env, t
     text, is_error = await assign(other, OUT, on=tools(other, client=Client(CLEAN)))
     assert not is_error and "Task 1 was given to Researcher 1" in text
     assert sorted((t.session_id == w.row.id, t.assign_key) for t in await rows(w)) == [(False, "1:1"), (True, "1:1")]
-    await refused(w, "the check has found details 6 times", OUT, on=tools(w, arrival_n=2))
+    await refused(w, "6 briefs still have findings", OUT, on=tools(w, arrival_n=2))
     async with w.db.session() as s:
         assert len(await online_runs(s, w.agent, other.goal.id)) == 1
         assert await online_runs(s, w.agent, w.goal.id) == frozenset()
@@ -967,13 +967,44 @@ async def test_a_second_round_that_is_clean_starts_the_same_task(runner_env, tmp
     assert "Find what Tool A costs." in run.task and "kettle" not in run.task
 
 
-async def test_six_findings_end_the_work_that_goes_online_in_the_session(runner_env, tmp_path, monkeypatch):  # noqa: F811
+async def test_fixed_briefs_leave_room_for_more_checks(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    await set_goal(w, tasks_per_session=24)
+    for n in range(1, 4):
+        turn = tools(w, arrival_n=n, client=Client(FOUND, CLEAN))
+        assert "was not started" in (await assign(w, OUT, on=turn))[0]
+        text, is_error = await assign(w, OUT, on=turn, task=n, brief="Find what Tool A costs.")
+        assert not is_error and f"Task {n} was given" in text
+        await finish(w, (await runs(w))[-1])
+
+    client = Client(FOUND)
+    for n in range(4, 10):
+        text, is_error = await assign(w, OUT, on=tools(w, arrival_n=n, client=client))
+        assert not is_error and "was not started" in text, text
+    await refused(w, "6 briefs still have findings", OUT, on=tools(w, arrival_n=10, client=client))
+    assert len(client.payloads) == 6
+
+
+async def test_two_findings_on_one_brief_count_once(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    client = Client(FOUND)
+    turn = tools(w, client=client)
+    assert "was not started" in (await assign(w, OUT, on=turn))[0]
+    assert "was not started" in (await assign(w, OUT, on=turn, task=1))[0]
+    for n in range(2, 7):
+        text, is_error = await assign(w, OUT, on=tools(w, arrival_n=n, client=client))
+        assert not is_error and "was not started" in text, text
+    await refused(w, "6 briefs still have findings", OUT, on=tools(w, arrival_n=7, client=client))
+    assert len(client.payloads) == 7
+
+
+async def test_six_findings_end_the_work_that_goes_online_in_the_session(runner_env, tmp_path):  # noqa: F811
     w = await world(runner_env, tmp_path)
     await set_goal(w, tasks_per_session=24)
     client = Client(FOUND)
     for n in range(6):
         assert "was not started" in (await assign(w, OUT, on=tools(w, arrival_n=n + 1, client=client)))[0]
-    await refused(w, "the check has found details 6 times", OUT, on=tools(w, arrival_n=9, client=client))
+    await refused(w, "6 briefs still have findings", OUT, on=tools(w, arrival_n=9, client=client))
     assert len(client.payloads) == 6
     assert not (await assign(w, on=tools(w, arrival_n=9)))[1]  # other work goes on
 
