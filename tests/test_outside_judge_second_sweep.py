@@ -418,7 +418,10 @@ async def test_a_decision_both_passes_took_is_a_pair_and_one_the_first_judge_had
     first.start()
     second.start()
     try:
-        assert await first.sweep_once() == 1  # the owner's; the agent's is already in its line
+        # Finish the live verdict before the sweep reads its candidates. Otherwise it can read the live
+        # decision just before the verdict is written and see it leave the queue just afterward.
+        await _until(lambda: first.idle)
+        assert await first.sweep_once() == 1  # only the owner's decision still needs a verdict
         assert await second.sweep_once() == 2
         await _until(lambda: first.idle and second.idle)
     finally:
