@@ -624,6 +624,7 @@ class AgentRunner:
         self._root_cancelled: Callable[[UUID], bool] = _no_cancelled_roots
         # F115 per-goal tools: whether a turn may use a tool the owner allowed its goal (``set_goal_lift``), and the
         # hook told when such a call was authorized; nothing is lifted until main.py installs them.
+        self._team_outward_check: Callable[[UUID], Awaitable[str | None]] | None = None
         self._goal_lift: Callable[[ExecutionContext, str], bool] = _no_goal_lift
         self._goal_note_use: Callable[[ExecutionContext, str], None] = _no_goal_note_use
         # A goal that may run any command: the hook that returns the entry that lets a turn run any command with bash
@@ -1488,6 +1489,12 @@ class AgentRunner:
         for fork in self._forks:
             fork.set_cancelled_roots(view)
 
+    def set_team_outward_check(self, check: Callable[[UUID], Awaitable[str | None]] | None) -> None:
+        """Bind the goal session's live plan check to team sends, including in worker forks."""
+        self._team_outward_check = check
+        for fork in self._forks:
+            fork.set_team_outward_check(check)
+
     def set_goal_lift(
         self,
         lift: Callable[[ExecutionContext, str], bool] | None,
@@ -2245,6 +2252,7 @@ class AgentRunner:
         forked._workspace_dir = self._workspace_dir
         forked._action_review_pusher = self._action_review_pusher
         forked._root_cancelled = self._root_cancelled  # F099 2e: and set_cancelled_roots propagates a later view
+        forked._team_outward_check = self._team_outward_check
         forked._goal_lift = self._goal_lift  # F115: and set_goal_lift propagates later hooks
         forked._goal_note_use = self._goal_note_use
         forked._goal_commands = self._goal_commands  # and set_goal_commands propagates a later one
@@ -4717,7 +4725,24 @@ class AgentRunner:
                             "blocked",
                         )
             lapsed: str | None = None
-            if _snap_blocked2 is None and suppressed is None and (goal_lifted or goal_commands or owner_send):
+            if (
+                _snap_blocked2 is None
+                and suppressed is None
+                and self._team_outward_check is not None
+                and ctx.root_intention_id is not None
+                and (ctx.coordinator or ctx.team_task is not None or ctx.kind == "approved_action")
+                and (tool_name in tool_policy.OWNER_SEND_TOOLS or tool_name.startswith("mcp__"))
+            ):
+                try:
+                    lapsed = await self._team_outward_check(ctx.root_intention_id)
+                except Exception:
+                    lapsed = "The session plan could not be checked; nothing was sent."
+            if (
+                _snap_blocked2 is None
+                and suppressed is None
+                and lapsed is None
+                and (goal_lifted or goal_commands or owner_send)
+            ):
                 # F115: no await from here to the dispatch below.
                 lapsed, goal_lifted, goal_commands = self._lift_at_dispatch(
                     ctx, tool_name, tool_input, lifted=goal_lifted, commands=goal_commands, owner_send=owner_send
@@ -4743,6 +4768,8 @@ class AgentRunner:
                 # Cancels in the finally regardless of success.
                 _hb = self._start_activity_heartbeat(dag_node_id) if dag_node_id is not None else None
                 try:
+                    if ctx.team_task is not None and worker_options.reach(tool_name) == (True, False):
+                        await self._heart.subtasks.mark_team_private_read(ctx.subtask_id)
                     result_text, is_error = await self._dispatcher.dispatch(
                         tool_name,
                         tool_input,

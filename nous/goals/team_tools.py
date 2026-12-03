@@ -215,7 +215,6 @@ class Numbers:
     needed: int
     goal_left: int
     open_members: tuple[str, ...]
-    members: tuple[str, ...]
     tasks: int
     pending: int
     turns: int
@@ -380,6 +379,10 @@ class TeamTools:
             await self._tools_allowed(tools)
         tokens = await self._connected(connected, tools) if connected else {}
         tools = tuple(sorted({*tools, *connected}))
+        connected_in_brief = set(re.findall(r"\bmcp__[A-Za-z0-9_-]+__[A-Za-z0-9_-]+", brief))
+        missing = sorted(set(worker_options.named_tools_outside(brief, tools)) | (connected_in_brief - set(tools)))
+        if missing:
+            raise _Refused(f"the brief names tools the member was not given: {', '.join(missing)}")
         inputs = kwargs.get("inputs") or []
         if not isinstance(inputs, list) or not all(isinstance(path, str) for path in inputs):
             raise _Refused("inputs must be a list of file paths")
@@ -567,7 +570,7 @@ class TeamTools:
         seat = _seat(asked.member)
         theirs = [v for v in views if v.task.run_id is not None and _seat(v.task.member) == seat]
         other = {"out": "private", "private": "out"}.get(asked.side)
-        if any(v.task.side == other for v in theirs):
+        if any(v.task.side == other and (other != "private" or v.read_private) for v in theirs):
             raise _Refused(
                 f"{asked.member} has worked on the {'private side' if other == 'private' else 'side that goes online'} "
                 "in this session. Use another member"
@@ -581,8 +584,6 @@ class TeamTools:
         n = await self._numbers(s, row, goal, views)
         if n.turns + asked.rounds >= goal.planning_rounds:  # this one is not counted yet
             raise _Refused(LAST_ROUND)
-        if seat not in {_seat(name) for name in n.members} and len(n.members) >= goal.team_size:
-            raise _Refused(f"{len(n.members)} of {goal.team_size} members are named already: {', '.join(n.members)}")
         if len(n.open_members) >= goal.team_size:
             raise _Refused(f"{len(n.open_members)} of {goal.team_size} members are working. Wait for a result")
         if asked.retry is None and n.tasks >= goal.tasks_per_session:
@@ -616,13 +617,11 @@ class TeamTools:
             select(func.count()).where(Subtask.agent_id == self._agent_id, Subtask.status == "pending")
         )
         limits = await continuation.root_limits(s, self._agent_id, row.root_id, settings=self._settings)
-        members = {_seat(v.task.member): v.task.member for v in views if v.task.run_id is not None}
         return Numbers(
             left=int(goal.session_budget) - spent - reserved - int(checks or 0) - share,
             needed=int(goal.task_token_cap),
             goal_left=int(goal.total_budget) - (total - int(row.spent or 0) + spent) - reserved,
             open_members=tuple(v.task.member for v in views if v.open),
-            members=tuple(members.values()),
             tasks=len(views),
             pending=int(pending or 0),
             turns=limits.turns,
@@ -982,6 +981,7 @@ class TeamTools:
                     metadata={
                         **worker_options.build_stamp(asked.persona, asked.tools),
                         **stamp,
+                        **({team_task.PRIVATE_READ_KEY: False} if asked.side == "private" else {}),
                         **({team_task.GUIDANCE_KEY: asked.guidance} if asked.guidance else {}),
                         "max_attempts": 1,
                     },

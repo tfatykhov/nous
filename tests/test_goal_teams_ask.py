@@ -337,7 +337,8 @@ async def _private_side(w, tmp_path):
     from test_goal_teams_assign import finish
 
     assert not (await assign(w, {**PRIVATE, "member": OUT["member"]}, on=tools(w, arrival_n=9)))[1]
-    await finish(w, (await runs(w))[0])
+    [run] = await runs(w)
+    await finish(w, run, metadata_={**run.metadata_, "team_private_read": True})
 
 
 @pytest.mark.parametrize(

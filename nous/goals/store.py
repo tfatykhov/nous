@@ -37,7 +37,7 @@ from nous.autonomy.sandbox import GoalSandbox
 from nous.brain import continuation, intentions
 from nous.brain.continuation import owner_channel
 from nous.goals import commands as goal_commands
-from nous.goals import pacing
+from nous.goals import pacing, spend
 from nous.goals import team as goal_team
 from nous.goals.commands import CONTAINED_VALUES, MODE_COMMANDS, MODE_CONTAINED, CommandsRequest, mode_refs
 from nous.goals.envelope import (
@@ -666,12 +666,55 @@ class GoalStore:
     async def confirm_done(self, ref: GoalRef, *, actor: str) -> Goal:
         """``paused (waiting_for_owner)`` to ``done``: only the owner's confirmation finishes a goal."""
         _owner_only(actor, "confirm a goal done")
-        async with self._locked(ref) as (s, goal, now):
-            if (goal.state, goal.pause_reason) != ("paused", "waiting_for_owner"):
-                raise GoalRefused(f"{describe(goal)}: only a goal waiting for the owner can be confirmed done")
+        key = parse_ref(ref)
+        match = Goal.id == key if isinstance(key, UUID) else Goal.short_id == key
+        async with self._db.session() as s:
+            # The driver and goal_plan also lock the session first, then its goal.
+            while True:
+                row = await s.scalar(
+                    select(GoalSession)
+                    .join(Goal, Goal.id == GoalSession.goal_id)
+                    .where(
+                        Goal.agent_id == self.agent_id,
+                        match,
+                        GoalSession.agent_id == self.agent_id,
+                        GoalSession.team.is_(True),
+                        GoalSession.ended_at.is_(None),
+                    )
+                    .with_for_update(of=GoalSession)
+                )
+                goal = await self._find(s, ref, lock=True)
+                if goal is None:
+                    raise GoalRefused(f"no goal {ref}")
+                if (goal.state, goal.pause_reason) != ("paused", "waiting_for_owner"):
+                    raise GoalRefused(f"{describe(goal)}: only a goal waiting for the owner can be confirmed done")
+                current = await self._open_session(s, goal.id)
+                if current is None or not current.team or current is row:
+                    break
+                # A new team session started and claimed done between the two selects.
+                await s.rollback()
+            now = await s.scalar(select(func.clock_timestamp()))
+            note = "Confirmed done."
+            if row is not None:
+                summary = "The owner confirmed the goal done and closed this session and its outstanding requests."
+                if row.root_id is not None:
+                    try:
+                        await continuation.cancel_root(
+                            s, self.agent_id, row.root_id, reason=summary, actor=actor
+                        )
+                    except continuation.CancelRefused:
+                        pass  # the root already finished
+                    counts = await spend.session_spent(s, self.agent_id, [row.root_id])
+                    row.spent = max(row.spent, counts[row.root_id])
+                row.steps_closed = sum(1 for step in goal.plan or [] if step.get("closed_session") == row.n)
+                row.outcome = "step_closed" if row.steps_closed else "no_step"
+                row.ended_at, row.summary = now, summary
+                note += f" Session {row.n} and its outstanding questions and requests are closed."
             ended, then = self._ending(goal, "done", actor)
             values = {"state": "done", "pause_reason": None, "finished_at": now, "next_wake_at": None, **ended}
-            return await self._apply(s, goal, ("paused",), values, actor=actor, note="Confirmed done.", then=then)
+            return await self._apply(
+                s, goal, ("paused",), values, actor=actor, note=note, session_n=row.n if row else None, then=then
+            )
 
     async def cancel(self, ref: GoalRef, *, actor: str) -> Goal:
         """A draft, active or paused goal to ``cancelled``. With a session open, the driver is also asked to stop

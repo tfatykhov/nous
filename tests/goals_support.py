@@ -102,7 +102,12 @@ def goal_tools(w: SimpleNamespace, goal: Goal, row: GoalSession) -> tuple:
     from nous.goals.tools import GoalSessionRef, make_goal_tools
 
     ref = GoalSessionRef(
-        goal_id=goal.id, session_id=row.id, session_n=row.n, root_id=row.root_id, started_at=row.started_at
+        goal_id=goal.id,
+        session_id=row.id,
+        session_n=row.n,
+        root_id=row.root_id,
+        started_at=row.started_at,
+        team=row.team,
     )
     tools = make_goal_tools(w.db, w.env.settings, w.store, ref)
     return tools["goal_note"][1], tools["goal_plan"][1]

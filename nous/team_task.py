@@ -43,6 +43,7 @@ from nous import worker_options
 logger = logging.getLogger(__name__)
 
 STAMP_KEY = "team"
+PRIVATE_READ_KEY = "team_private_read"
 PLANNING_KEY = "team_session"  # the metadata key of the first task of a team's session: it has no stamp
 GUIDANCE_KEY = "team_guidance"  # the metadata key of the guidance a run that does not go online is shown
 ROOTS_DIR = "intentions"
