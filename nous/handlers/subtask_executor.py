@@ -22,9 +22,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from dataclasses import dataclass, field
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from typing import Any, Awaitable, Callable
+from typing import Any
 
 import jsonschema
 import referencing
@@ -296,6 +297,9 @@ async def execute_hardened(
     team_run = _team_run(subtask, heart, context.team_task)
     max_tool_calls = settings.subtask_tool_call_limit
     if context.box is not None:  # F125: work in the separate box takes more rounds and calls
+        started = subtask.started_at or datetime.now(UTC)
+        limit = min(subtask.timeout_seconds or settings.subtask_default_timeout, settings.subtask_max_timeout)
+        context = replace(context, box_warn_at=started.timestamp() + limit - 600)
         max_tool_calls = max(max_tool_calls, team_task.BOX_CALLS)
         team_run["max_rounds"] = max(settings.max_turns, team_task.BOX_ROUNDS)
     spent: dict[str, int] = {}
@@ -334,7 +338,7 @@ async def execute_hardened(
                     # @codex P1 on 2399032: only the legacy _execute_legacy
                     # path was carrying dag_node_id previously.
                     dag_node_id=getattr(subtask, "dag_node_id", None),
-                    context=ExecutionContext.for_subtask(subtask, session_id),  # harness Phase 1a
+                    context=context,  # harness Phase 1a
                     **({**team_run, "usage_out": spent} if team_run else {}),
                 )
             except asyncio.CancelledError:
@@ -491,6 +495,8 @@ async def execute_hardened(
             # Either out of attempts or non-recoverable outcome — exit.
             break
     finally:
+        if not_run is None and context.box is not None and "box_keep" in (context.worker_tools or ()):
+            await team_task.finish_box(context.box)
         # Skip persist+emit on CancelledError. The outer caller wraps us in
         # asyncio.wait_for and decides the correct final_outcome:
         #   - wait_for timeout → outer catches TimeoutError → writes

@@ -168,6 +168,7 @@ class ExecutionContext:
     outside: bool | OutsideMark = False
     # The first task of a team's session (team_task.PLANNING_KEY on the row): it plans, and has no stamp of a task.
     team_planning: bool = False
+    box_warn_at: float | None = None  # UTC timestamp of the sandbox run's ten-minute notice
 
     def __post_init__(self) -> None:
         if self.kind not in CONTEXT_KINDS:
