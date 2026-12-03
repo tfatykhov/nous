@@ -444,12 +444,35 @@ def set_task_loader(fn: TaskLoader | None) -> None:
 # prompt says of the box. Raises TeamTaskError when the box is not there for it.
 BoxStart = Callable[[TeamTask, Sequence[InputFile]], Awaitable[str]]
 _box_start: BoxStart | None = None
+_box_finish: Callable[[TeamTask], Awaitable[None]] | None = None
 
 
-def set_box_start(fn: BoxStart | None) -> None:
+def set_box_start(fn: BoxStart | None, *, finish: Callable[[TeamTask], Awaitable[None]] | None = None) -> None:
     """Bind the start of a run in the box, or clear it. While None, no such run starts."""
-    global _box_start
-    _box_start = fn
+    global _box_start, _box_finish
+    _box_start, _box_finish = fn, finish
+
+
+async def finish_box(task: TeamTask) -> None:
+    """Collect outputs before the worker ends the row, including when its timeout interrupts the model."""
+    finish = _box_finish
+    if finish is None:
+        return
+
+    async def collect() -> None:
+        try:
+            async with asyncio.timeout(60):
+                await finish(task)
+        except Exception as exc:
+            logger.warning("Team task %s: sandbox outputs could not be kept (%s)", task.task_id, type(exc).__name__)
+
+    collection = asyncio.create_task(collect())
+    try:
+        await asyncio.shield(collection)
+    except asyncio.CancelledError:
+        # If the run times out during collection, finish before the worker marks its row ended.
+        await collection
+        raise
 
 
 def box_ready() -> bool:

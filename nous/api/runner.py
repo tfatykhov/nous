@@ -5133,6 +5133,7 @@ class AgentRunner:
         # Status line: every line sent this run, as (index in messages, text). Each is sent again, unchanged and at
         # its place, on every later call of the run: the history the model saw is never edited. Never in messages.
         sent_notes: list[tuple[int, str]] = []
+        box_warn_at = ctx.box_warn_at
 
         # F061: detect whether forced tool_choice is safe for this call. Forced
         # tool_choice is incompatible with extended thinking — Anthropic only
@@ -5232,6 +5233,13 @@ class AgentRunner:
             return self._extract_text(response.content)
 
         while turns < max_turns:
+            if box_warn_at is not None and time.time() >= box_warn_at:
+                warning = "Ten minutes or less remain in this sandbox task. Finish your outputs and send your report."
+                if isinstance(system_prompt, dict):
+                    system_prompt = {**system_prompt, "dynamic": system_prompt.get("dynamic", "") + "\n\n" + warning}
+                else:
+                    system_prompt += "\n\n" + warning
+                box_warn_at = None
             if stop_check is not None and await stop_check():
                 logger.info("A team's run was stopped before its next model call (session=%s)", session_id)
                 return "Stopped.", all_tool_results, total_usage, all_thinking_blocks

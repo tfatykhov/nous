@@ -560,6 +560,7 @@ async def test_a_file_waits_for_its_goals_box(tmp_path, at_once):
 async def test_a_file_is_kept(tmp_path, at_once):
     box = Box(b"bytes")
     tools_ = Checked(box, workspace_dir=str(tmp_path))
+    tools_.left = box_tools.REPORT_SECONDS / 2
     text, error, _ = await call(tools_, "box_keep", path="/work/g12/files/t3/a/report.md")
     assert not error and box.calls == [("/work/g12/files/t3/a/report.md", "g12", 3)]
     path = f"intentions/{ROOT_ID}/tasks/3/out/kept-1-report.md"
@@ -941,7 +942,7 @@ async def test_a_run_starts_in_the_box_runs_a_command_and_reports(runner_env, tm
     text, error = await assign(w, BOX, inputs=["in.md"])
     assert not error, text
     [run] = await runs(w)
-    w.box.answers = [ran(), ran(), ran(), ran(0, out="twelve")]
+    w.box.answers = [ran(), ran(), ran(), ran(0, out="twelve"), BoxRefused("no_file")]
     _text, result = await _execute(w, run)
     assert result.ok, result.reason
     assert [c[0] for c in w.box.calls][:2] == ["rm -rf t1/in", "mkdir -p t1/in"]
@@ -952,6 +953,37 @@ async def test_a_run_starts_in_the_box_runs_a_command_and_reports(runner_env, tm
     offered = {tool["name"] for tool in first["tools"]}
     assert BOX_TOOLS <= offered and not offered & {"bash", "write_file", "read_file", "recall_deep"}
     assert "twelve" in str(second) and "Exit code: 0" in str(second)
+    assert "Ten minutes or less remain" not in str(second)
+    assert w.box.calls[-1][0] == f"t1/out/{(await rows(w))[0].id.hex}.list"
+
+
+@pg
+async def test_member_sees_the_ten_minute_notice_on_its_model_request(runner_env, tmp_path, at_once):  # noqa: F811
+    w = await boxed(runner_env, tmp_path, [REPORT])
+    await given(w)
+    [run] = await runs(w)
+    run.started_at = datetime.now(UTC) - timedelta(seconds=run.timeout_seconds - 599)
+    await _execute(w, run)
+    assert "Ten minutes or less remain" in str(w.model.calls[0])
+
+
+@pg
+async def test_outputs_are_collected_when_the_model_runs_out_of_time(runner_env, tmp_path, at_once):  # noqa: F811
+    waiting = asyncio.Event()
+
+    async def wait_for_timeout(_kwargs):
+        waiting.set()
+        await forever()
+
+    w = await boxed(runner_env, tmp_path, wait_for_timeout)
+    await given(w)
+    [run] = await runs(w)
+    w.box.answers = [ran(), ran(), b"video.mp4\n", b"partial result"]
+    running = asyncio.create_task(_execute(w, run))
+    await asyncio.wait_for(waiting.wait(), 15)
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(running, 0.01)
+    assert (tmp_path / f"intentions/{w.root.id}/tasks/1/out/kept-1-video.mp4").read_bytes() == b"partial result"
 
 
 @pg
@@ -1045,6 +1077,54 @@ async def test_for_every_other_turn_the_tools_do_not_exist(runner_env, tmp_path)
             assert refusal is not None and "not available in this t" in refusal.text
 
 
+async def test_timeout_during_collection_waits_for_outputs_before_returning():
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    kept = asyncio.Event()
+
+    async def finish(_task):
+        entered.set()
+        await release.wait()
+        kept.set()
+
+    team_task.set_box_start(Checked(Box()).start, finish=finish)
+    running = asyncio.create_task(team_task.finish_box(TASK))
+    await asyncio.wait_for(entered.wait(), 2)
+    running.cancel()
+    await asyncio.sleep(0)
+    assert not running.done()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(running, 2)
+    assert kept.is_set()
+
+
+async def test_final_keep_reads_only_the_listed_names_and_rechecks_access(tmp_path, at_once):
+    box = Box(b"../outside\nreport.txt\nreport.txt\nother.txt\n", b"report", b"other")
+    tools_ = Checked(box, workspace_dir=str(tmp_path))
+    await tools_.finish(TASK)
+    assert [c[0] for c in box.calls] == [f"t3/out/{TASK.task_id.hex}.list", "t3/out/report.txt", "t3/out/other.txt"]
+    folder = tmp_path / TASK.folder.path / "out"
+    assert sorted(p.read_bytes() for p in folder.iterdir()) == [b"other", b"report"]
+    tools_.why = "this goal has stopped"
+    with pytest.raises(box_tools._NotAllowed, match="stopped"):
+        await tools_.finish(TASK)
+    assert len(box.calls) == 3
+
+
+async def test_automatic_keeps_share_the_budget_with_manual_keeps(tmp_path, at_once, monkeypatch):
+    monkeypatch.setattr(box_tools, "KEPT_FILES", 2)
+    monkeypatch.setattr(box_tools, "KEPT_BYTES", 5)
+    keep_file(TASK, "a", b"123", str(tmp_path))
+    for _ in range(2):
+        tools_ = Checked(Box(b"a\nb\n", b"123", b"12"), workspace_dir=str(tmp_path))
+        await tools_.finish(TASK)
+    tools_ = Checked(Box(b"c\n", b"3"), workspace_dir=str(tmp_path))
+    await tools_.finish(TASK)
+    folder = tmp_path / TASK.folder.path / "out"
+    assert sorted(p.name for p in folder.iterdir()) == ["kept-1-a", "kept-2-b"]
+
+
 @posix
 async def test_the_tools_and_the_server_together(tmp_path, at_once, monkeypatch):
     from nous.box import protocol
@@ -1062,6 +1142,12 @@ async def test_the_tools_and_the_server_together(tmp_path, at_once, monkeypatch)
         assert not (await call(tools_, command="echo kept > r.txt"))[1]
         text, error, _ = await call(tools_, "box_keep", path="t3/r.txt")
         assert not error and (tmp_path / f"intentions/{ROOT_ID}/tasks/3/out/kept-1-r.txt").read_bytes() == b"kept\n"
+        manifest = f"out/{TASK.task_id.hex}.list"
+        assert not (await call(tools_, command=f"mkdir -p out && cp r.txt out/result && echo result > {manifest}"))[1]
+        tools_.left = 1
+        await tools_.finish(TASK)
+        assert (tmp_path / TASK.folder.path / "out/kept-2-result").read_bytes() == b"kept\n"
+        tools_.left = 3600
         tools_.why = lambda n: "the goal is paused" if server.place()["running"] else None
         text, error, outcome = await asyncio.wait_for(call(tools_, command="sleep 60"), 10)
         assert error and outcome.uncertain and "the goal is paused" in text
