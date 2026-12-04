@@ -94,6 +94,73 @@ class BoxClient:
 
         return await self._call(request, answer, SHORT_SECONDS)
 
+    async def run_relay(
+        self,
+        command: str,
+        *,
+        goal: str,
+        task: int,
+        timeout: int,
+        cwd: str,
+        goal_id: str,
+        key_env: str,
+        base_env: str,
+        auth_header: str,
+        forward: Callable[[str, bytes], Awaitable[tuple[int, str, bytes]]],
+        limits: protocol.Limits | None = None,
+    ) -> protocol.RunResult:
+        try:
+            request = protocol.run_request(
+                goal=goal,
+                task=task,
+                command=command,
+                cwd=cwd,
+                timeout=timeout,
+                limits=limits or protocol.Limits(),
+                relay={"id": goal_id, "key_env": key_env, "base_env": base_env, "auth_header": auth_header},
+            )
+        except ValueError as exc:
+            raise BoxRefused("bad_request") from exc
+
+        async def relay(reader, writer):
+            forwarded = False
+            header = await _frame(reader, protocol.MAX_ANSWER)
+            while True:
+                args = protocol.read_relay_request(header)
+                if args is None:
+                    result = protocol.read_run(header)
+                    if forwarded and isinstance(result, protocol.Refused):
+                        raise BoxLost("relay closed after transmission")
+                    return result
+                path, size = args
+                body = await _frame(reader, size)
+                protocol.check_relay_body(body, size)
+                forwarded = True
+                # The supervisor can end the command while the provider is still answering.
+                # Watch the socket concurrently so that its end cancels the pending forward.
+                pending = asyncio.ensure_future(forward(path, body))
+                next_frame = asyncio.create_task(_frame(reader, protocol.MAX_ANSWER))
+                try:
+                    done, _ = await asyncio.wait((pending, next_frame), return_when=asyncio.FIRST_COMPLETED)
+                    if next_frame in done:
+                        header = next_frame.result()
+                        if protocol.read_relay_request(header) is not None:
+                            raise protocol.ProtocolError("overlapping relay requests")
+                    else:
+                        try:
+                            reply = protocol.relay_reply(*pending.result())
+                        except Exception:
+                            reply = protocol.relay_reply(502, "application/json", b'{"error":"request refused"}')
+                        writer.write(reply)
+                        await writer.drain()
+                        header = await next_frame
+                finally:
+                    next_frame.cancel()
+                    pending.cancel()
+                    await asyncio.gather(pending, next_frame, return_exceptions=True)
+
+        return await self._once(request, relay, timeout + GRACE_SECONDS, duplex=True)
+
     async def hold(self, goal: str, goal_id: str) -> None:
         """Have the box hold ``goal``. Raises BoxError; nothing is run by it."""
 

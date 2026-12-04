@@ -19,6 +19,12 @@ from tests.test_box_server import GOAL, ID, OTHER, OTHER_ID, Box
 RIGHTS = "-all,+setuid,+setgid,+kill,+chown"
 
 
+async def test_command_relay_with_production_capabilities(pair):
+    from tests.test_box_server import check_command_relay
+
+    await check_command_relay(pair[0], "X-Goog-Api-Key")
+
+
 @pytest.fixture(scope="module")
 def pair():
     """Box 1 holds g12 and box 2 holds g13, each run by root with the four rights of the container."""

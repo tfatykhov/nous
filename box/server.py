@@ -4,12 +4,14 @@ There are several boxes. A goal is named ``g12`` and has a user of its own, 2000
 at a time, and a goal is held when ``hold`` was answered: from then on its commands run here, as its user.
 
 One request per connection of a unix socket that only root may open (``nous/box/protocol.py`` is the other side and
-says what the frames hold). Five operations:
+says what the frames hold). Six operations:
 
 - ``hold``: take a goal. While this box holds another one that is in use, or was within ``HOLD_SECONDS``: ``taken``.
   When that one is idle the server answers ``switching`` and ends, and the container starts again without its
   processes, its ``/tmp`` and its shared memory;
 - ``run``: one shell command of the held goal, in its folder;
+- ``run_relay``: a command with a temporary loopback HTTP endpoint and a token valid only for that command.
+  A child of its supervisor forwards bounded authenticated JSON requests over the app's socket;
 - ``keep``: the bytes of one regular file of the held goal's folder;
 - ``put``: stage a bounded service result as the goal's user and publish it when the client confirms;
 - ``health``: whether the server takes commands now, which checks have not passed, and what it holds.
@@ -52,6 +54,7 @@ import contextlib
 import ctypes
 import errno
 import hashlib
+import hmac
 import ipaddress
 import json
 import os
@@ -196,6 +199,10 @@ _KEYS = {
     "put": {"goal", "id", "task", "name", "size", "sha256", "floor_mb", "work_floor_mb"},
 }
 _LIMIT_KEYS = {"commands", "floor_mb", "work_floor_mb"}
+_KEYS["run_relay"] = _KEYS["run"] | {"id", "key_env", "base_env", "auth_header"}
+_RESERVED_ENV = frozenset(
+    "LD DYLD PATH GIT SSH PYTHON NODE NPM BASH ENV HTTP HTTPS ALL NO AWS KUBERNETES DOCKER NOUS CI SSL".split()
+)
 
 
 def parse(data: bytes) -> dict:
@@ -218,6 +225,15 @@ def parse(data: bytes) -> dict:
             raise BadRequest
         return req
     _whole(req["task"], _TASK.start, _TASK.stop - 1)
+    if req["op"] == "run_relay":
+        if (
+            not _ID.fullmatch(_text(req["id"], 36))
+            or not re.fullmatch(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_(?:API_KEY|TOKEN|SECRET)", _text(req["key_env"], 64))
+            or not re.fullmatch(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_(?:BASE_URL|API_BASE)", _text(req["base_env"], 64))
+            or any(req[k].split("_", 1)[0] in _RESERVED_ENV for k in ("key_env", "base_env"))
+            or _text(req["auth_header"], 32).lower() not in ("authorization", "x-api-key", "x-goog-api-key")
+        ):
+            raise BadRequest
     if req["op"] == "put":
         if not (
             _ID.fullmatch(_text(req["id"], 36))
@@ -505,12 +521,25 @@ def finish_folders(top: int, user: int, goal_id: str, found: str | None) -> None
 class Kept:
     """The first and the last part of a stream; what lies between is counted and dropped."""
 
-    def __init__(self) -> None:
+    def __init__(self, token: bytes = b"") -> None:
         self.head = b""
         self.tail = b""
         self.size = 0
+        self.token = token
+        self.pending = b""
 
     def add(self, data: bytes) -> None:
+        if self.token:
+            data = (self.pending + data).replace(self.token, b"[relay token]")
+            self.pending = b""
+            for length in range(min(len(self.token) - 1, len(data)), 0, -1):
+                if data.endswith(self.token[:length]):
+                    self.pending = data[-length:]
+                    data = data[:-length]
+                    break
+        self._keep(data)
+
+    def _keep(self, data: bytes) -> None:
         self.size += len(data)
         room = HEAD - len(self.head)
         self.head += data[:room]
@@ -518,6 +547,8 @@ class Kept:
             self.tail = (self.tail + data[room:])[-TAIL:]
 
     def out(self) -> dict:
+        self._keep(self.pending)
+        self.pending = b""
         return {
             "head": self.head.decode("utf-8", "replace"),
             "tail": self.tail.decode("utf-8", "replace"),
@@ -638,7 +669,7 @@ def start_command(cfg: Config, req: dict, out: int, err: int) -> None:
         with contextlib.suppress(OSError):  # a file of that name, or no room: a command can still repair that
             os.mkdir(f"{files}/.home")
         os.chdir(cwd)
-        os.execve("/bin/bash", ["bash", "-c", req["command"]], command_env(cfg, req))
+        os.execve("/bin/bash", ["bash", "-c", req["command"]], command_env(cfg, req) | req.get("relay_env", {}))
     except BaseException as exc:
         os.write(2, f"box: {type(exc).__name__}: {exc}\n".encode("utf-8", "replace"))
     os._exit(127)
@@ -666,28 +697,153 @@ def drain(streams: dict[int, Kept], seconds: float) -> None:
             pass
 
 
+def local_request(peer: socket.socket, req: dict, port: int, token: str) -> tuple[str, bytes]:
+    """One POST from the command. No shell-supplied headers travel to the host."""
+    peer.settimeout(5)
+    with peer.makefile("rb") as stream:
+        line = stream.readline(2300)
+        match = re.fullmatch(rb"POST ((?:/[a-zA-Z0-9._:~-]+)+(?:\?alt=sse)?) HTTP/1\.[01]\r\n", line)
+        if not match:
+            raise BadRequest
+        path = match[1].decode("ascii")
+        if len(path) > 1024 or any(p in (".", "..") for p in path.partition("?")[0].split("/")):
+            raise BadRequest
+        headers = {}
+        used = 0
+        while (line := stream.readline(8193)) != b"\r\n":
+            used += len(line)
+            key, sep, value = line.removesuffix(b"\r\n").partition(b":")
+            key = key.lower()
+            if (
+                not sep
+                or not line.endswith(b"\r\n")
+                or used > 16384
+                or len(headers) >= 64
+                or not re.fullmatch(rb"[a-z0-9-]{1,128}", key)
+                or key in headers
+            ):
+                raise BadRequest
+            headers[key] = value.strip()
+        auth = req["auth_header"].lower().encode()
+        expected = ("Bearer " if auth == b"authorization" else "") + token
+        if (
+            headers.get(b"host") != f"127.0.0.1:{port}".encode()
+            or not hmac.compare_digest(headers.get(auth, b""), expected.encode())
+            or b"transfer-encoding" in headers
+            or b"content-encoding" in headers
+            or headers.get(b"content-type", b"").partition(b";")[0].strip().lower() != b"application/json"
+            or not re.fullmatch(rb"[1-9][0-9]{0,6}", headers.get(b"content-length", b""))
+        ):
+            raise BadRequest
+        size = _whole(int(headers[b"content-length"]), 1, MAX_REQUEST)
+        body = stream.read(size)
+        if (
+            len(body) != size
+            or token.encode() in body
+            or token in path
+            or not isinstance(json.loads(body.decode("utf-8")), dict)
+        ):
+            raise BadRequest
+        return path, body
+
+
+def relay_loop(conn: socket.socket, listener: socket.socket, req: dict, token: str) -> None:
+    """The supervisor's short-lived child. It handles one authenticated loopback request at a time."""
+    become(user_of(req["goal"]))
+    not_traceable()
+    no_tracing()
+    port = listener.getsockname()[1]
+    conn.setblocking(True)
+    with conn.makefile("rb") as replies:
+
+        def receive(maximum: int) -> bytes:
+            prefix = replies.read(4)
+            if len(prefix) != 4:
+                raise EOFError
+            size = _whole(struct.unpack(">I", prefix)[0], 0, maximum)
+            data = replies.read(size)
+            if len(data) != size:
+                raise EOFError
+            return data
+
+        while True:
+            ready, _, _ = select.select([conn, listener], [], [])
+            if conn in ready:
+                return
+            peer, _ = listener.accept()
+            with peer:
+                try:
+                    path, body = local_request(peer, req, port, token)
+                except (ValueError, OSError, RecursionError):
+                    send(peer, b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+                    continue
+                header = b"R" + json.dumps({"v": VERSION, "path": path, "size": len(body)}).encode()
+                conn.sendall(struct.pack(">I", len(header)) + header + struct.pack(">I", len(body)) + body)
+                reply = json.loads(receive(1024))
+                if not isinstance(reply, dict) or set(reply) != {"status", "media", "size"}:
+                    raise BadRequest
+                status = _whole(reply["status"], 200, 599)
+                media = _text(reply["media"], 129)
+                size = _whole(reply["size"], 0, MAX_KEEP)
+                if 300 <= status < 400 or not re.fullmatch(r"[A-Za-z0-9.+-]{1,64}/[A-Za-z0-9.+-]{1,64}", media):
+                    raise BadRequest
+                result = receive(size)
+                if len(result) != size:
+                    raise BadRequest
+                head = (
+                    f"HTTP/1.1 {status} Response\r\nContent-Type: {media}\r\n"
+                    f"Content-Length: {size}\r\nConnection: close\r\n\r\n"
+                )
+                send(peer, head.encode() + result)
+
+
 def supervise_run(cfg: Config, conn: socket.socket, req: dict) -> None:
     subreaper()
-    (out_r, out_w), (err_r, err_w) = os.pipe(), os.pipe()
+    relay_pid = None
+    token = ""
     try:
+        if req["op"] == "run_relay":
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+                listener.bind(("127.0.0.1", 0))
+                listener.listen(4)
+                token = os.urandom(32).hex()
+                req["relay_env"] = {
+                    req["key_env"]: token,
+                    req["base_env"]: f"http://127.0.0.1:{listener.getsockname()[1]}",
+                }
+                relay_pid = os.fork()
+                if relay_pid == 0:
+                    try:
+                        relay_loop(conn, listener, req, token)
+                    finally:
+                        os._exit(0)
+        (out_r, out_w), (err_r, err_w) = os.pipe(), os.pipe()
         first = os.fork()
     except OSError:
+        if relay_pid is not None:
+            kill(relay_pid)
+            os.waitpid(relay_pid, 0)
         send(conn, refusal("busy"))
         return
     if first == 0:
         start_command(cfg, req, out_w, err_w)
     os.close(out_w)
     os.close(err_w)
-    streams = {out_r: Kept(), err_r: Kept()}
+    streams = {out_r: Kept(token.encode()), err_r: Kept(token.encode())}
     reading = {out_r, err_r}
     end = time.monotonic() + req["timeout"]
     guarded = not _RM.fullmatch(req["command"])
     code: int | None = None
     ended: str | None = None
     try:
-        conn.setblocking(False)
+        if relay_pid is None:
+            conn.setblocking(False)
+        else:
+            disconnect = select.poll()
+            disconnect.register(conn, select.POLLRDHUP)
         while code is None and ended is None:
-            for fd in select.select([*reading, conn], [], [], 0.1)[0]:
+            watched = [*reading, conn] if relay_pid is None else list(reading)
+            for fd in select.select(watched, [], [], 0.1)[0]:
                 if fd is conn:
                     ended = "cancelled"
                     continue
@@ -699,6 +855,8 @@ def supervise_run(cfg: Config, conn: socket.socket, req: dict) -> None:
             dead = reap()  # every one of them: an orphan that ended would otherwise hold its place
             if first in dead:
                 code = os.waitstatus_to_exitcode(dead[first])
+            elif relay_pid is not None and (relay_pid in dead or disconnect.poll(0)):
+                ended = "cancelled"
             elif ended is None and time.monotonic() > end:
                 ended = "timeout"
             elif ended is None and guarded and below_floor(cfg, req["limits"]):
@@ -1244,6 +1402,8 @@ class Server:
                 self.start(conn, req, self.keeps, supervise_keep)
         elif why := self.problems():
             send(conn, refusal("closed", why), 1.0)
+        elif req["op"] == "run_relay" and req["id"] != self.goal_id:
+            send(conn, refusal("other_goal"), 1.0)
         elif req["op"] == "put":
             if req["id"] != self.goal_id:
                 send(conn, refusal("other_goal"), 1.0)

@@ -1587,6 +1587,9 @@ async def create_components(settings: Settings) -> dict:
         return await request_output(descriptor, key, text, client_factory=public_service_client)
 
     service_store = ServiceCredentialStore(database, settings)
+    if box_tools is not None:
+        box_tools.relay_store = service_store
+        team_task.set_relay_credentials(service_store.list_relay_credentials)
     sandbox_services = SandboxServices(dispatcher, service_store, box_tools, request_service_output)
     await sandbox_services.reload()
 
@@ -2729,6 +2732,7 @@ async def shutdown_components(components: dict) -> None:
     continuation.set_goal_report_channel(None)
     continuation.set_chain_limits(None)
     team_task.set_task_loader(None)
+    team_task.set_relay_credentials(None)
     team_task.set_box_start(None)
 
     database = components.get("database")

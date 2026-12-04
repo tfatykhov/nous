@@ -1,5 +1,6 @@
 """F125: the command server of the separate box, run as a plain process (Linux). See tests/box_server_runner.py."""
 
+import asyncio
 import contextlib
 import json
 import os
@@ -279,6 +280,133 @@ def test_service_put_requires_exact_chunk_size_and_digest(box, payload):
 @pytest.fixture
 def mark():
     return f"boxmark{uuid.uuid4().hex}"
+
+
+@pytest.mark.parametrize("auth", ["X-Goog-Api-Key", "X-Api-Key", "Authorization"])
+async def test_command_relay_is_local_authenticated_and_ends_with_the_command(box, auth):
+    await check_command_relay(box, auth)
+
+
+async def check_command_relay(box, auth):
+    from nous.box.client import BoxClient, BoxRefused
+    from nous.box.protocol import Limits
+
+    path = "/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse"
+    calls = []
+
+    async def forward(path, body):
+        calls.append((path, body))
+        return 200, "text/event-stream", b"data: received\n\n"
+
+    opts = dict(
+        goal=GOAL,
+        goal_id=ID,
+        task=1,
+        cwd=".",
+        timeout=10,
+        key_env="GEMINI_API_KEY",
+        base_env="GOOGLE_GEMINI_BASE_URL",
+        auth_header=auth,
+        forward=forward,
+        limits=Limits(floor_mb=0, work_floor_mb=0),
+    )
+    code = f"""import os, http.client, urllib.parse
+key = os.environ['GEMINI_API_KEY']
+url = urllib.parse.urlsplit(os.environ['GOOGLE_GEMINI_BASE_URL'])
+print(url.port)
+assert url.hostname == '127.0.0.1'
+for target, value, expected in [('/v1', 'wrong-token', 400), ('/../unsafe', key, 400), ('{path}', key, 200)]:
+    conn = http.client.HTTPConnection(url.hostname, url.port, timeout=5)
+    value = 'Bearer ' + value if '{auth}' == 'Authorization' else value
+    conn.request('POST', target, b'{{"request":1}}', headers={{'{auth}':value, 'Content-Type':'application/json'}})
+    response = conn.getresponse()
+    assert response.status == expected, response.status
+    print(response.read().decode())
+    conn.close()
+print(key)
+"""
+    client = BoxClient(box.sock)
+    with pytest.raises(BoxRefused, match="other_goal"):
+        await client.run_relay("true", **{**opts, "goal_id": OTHER_ID})
+    result = await client.run_relay("python3 - <<'PY'\n" + code + "\nPY", **opts)
+    assert result.exit == 0, result.err
+    assert calls == [(path, b'{"request":1}')]
+    assert "data: received" in result.out.head and "[relay token]" in result.out.head
+    with pytest.raises(OSError):
+        socket.create_connection(("127.0.0.1", int(result.out.head.splitlines()[0])), timeout=1)
+
+
+async def test_ending_the_relay_command_cancels_the_pending_provider_call(box):
+    from nous.box.client import BoxClient
+    from nous.box.protocol import Limits
+
+    cancelled = asyncio.Event()
+
+    async def forward(path, body):
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    command = """python3 - <<'PY'
+import os, urllib.request
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+opener.open(urllib.request.Request(os.environ['SDK_BASE_URL']+'/ask', data=b'{}',
+    headers={'Content-Type':'application/json', 'x-api-key':os.environ['SDK_API_KEY']}))
+PY"""
+    result = await BoxClient(box.sock).run_relay(
+        command,
+        goal=GOAL,
+        goal_id=ID,
+        task=1,
+        cwd=".",
+        timeout=2,
+        key_env="SDK_API_KEY",
+        base_env="SDK_BASE_URL",
+        auth_header="X-Api-Key",
+        forward=forward,
+        limits=Limits(floor_mb=0, work_floor_mb=0),
+    )
+    assert result.ended == "timeout" and cancelled.is_set()
+
+
+def test_relay_token_redacted_before_stream_truncation_and_across_reads(module):
+    token = b"123456789abc"
+    stream = module.Kept(token)
+    stream.add(b"x" * (module.HEAD - 3) + token[:6])
+    stream.add(token[6:] + b"!")
+    rendered = stream.out()
+    assert (rendered["head"] + rendered["tail"]).endswith("[relay token]!")
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("id", "malformed"),
+        ("key_env", "LD_API_KEY"),
+        ("base_env", "PATH"),
+        ("auth_header", "Proxy-Authorization"),
+        ("base_env", "NOUS_BASE_URL"),
+    ],
+)
+def test_relay_command_refuses_reserved_controls(module, field, value):
+    valid = dict(
+        v=2,
+        op="run_relay",
+        goal=GOAL,
+        id=ID,
+        task=1,
+        cwd=".",
+        timeout=2,
+        command="true",
+        key_env="EXAMPLE_TOKEN",
+        base_env="EXAMPLE_API_BASE",
+        auth_header="Authorization",
+        limits=LIMITS,
+    )
+    assert module.parse(json.dumps(valid)) == valid
+    with pytest.raises(module.BadRequest):
+        module.parse(json.dumps({**valid, field: value}))
 
 
 # ---- a command --------------------------------------------------------------------------------------------------

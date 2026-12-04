@@ -825,6 +825,8 @@ class ToolDispatcher:
             if name in BOX_TOOLS:
                 # F125: which task's run calls. None for any other turn, which the tool refuses.
                 args = {**args, "_box": ctx.box}
+                if name == "box_run":
+                    args = {**args, "_run_id": ctx.subtask_id}
             if name.startswith(SANDBOX_SERVICE_PREFIX):
                 args = {**args, "_box": ctx.box, "_run_id": ctx.subtask_id}
             if name == "write_file" and ctx.one_folder:
