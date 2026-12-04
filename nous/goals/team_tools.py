@@ -152,6 +152,11 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
                 "maxItems": team_task.INPUTS_MAX,
                 "description": "Optional. Files of the workspace whose text the member is given.",
             },
+            "relay": {
+                "type": "string",
+                "description": "Optional. One owner-approved service relay for this sandbox member. "
+                "team_status lists available names. Requires box_run.",
+            },
             "artifacts": {
                 "type": "array",
                 "items": {"type": "string"},
@@ -212,6 +217,7 @@ class Asked:
     guidance: str = ""
     approved: bool = False  # the owner's yes to the task ``retry`` as it stands, whatever the check found in it
     rounds: int = 1  # the planning rounds it needs besides those counted already
+    relay: team_task.RelayBinding | None = None
     artifact_paths: tuple[str, ...] = ()
     artifacts: tuple[team_task.Artifact, ...] = ()
 
@@ -290,7 +296,7 @@ def _member(kwargs: dict[str, Any]) -> str:
 
 
 # What an assignment is refused with, its text being the reason.
-_REFUSALS = (_Refused, team_task.PathRefused, worker_options.WorkerOptionsError)
+_REFUSALS = (_Refused, team_task.PathRefused, team_task.TeamTaskError, worker_options.WorkerOptionsError)
 
 
 def _why_refused(refused: BaseException) -> str:
@@ -401,6 +407,14 @@ class TeamTools:
             await self._tools_allowed(tools)
         tokens = await self._connected(connected, tools) if connected else {}
         tools = tuple(sorted({*tools, *connected}))
+        relay = None
+        if "relay" in kwargs:
+            name = kwargs["relay"]
+            if "box_run" not in tools or set(tools) - set(worker_options.DEFAULT_SETS["box"]):
+                raise _Refused("give a service relay only to a sandbox member with box_run and sandbox tools")
+            if not isinstance(name, str) or (descriptor := (await team_task.relay_credentials()).get(name)) is None:
+                raise _Refused("the owner has not allowed that relay; team_status lists the available names")
+            relay = team_task.RelayBinding(descriptor.name, descriptor.revision)
         connected_in_brief = set(re.findall(r"\bmcp__[A-Za-z0-9_-]+__[A-Za-z0-9_-]+", brief))
         missing = sorted(set(worker_options.named_tools_outside(brief, tools)) | (connected_in_brief - set(tools)))
         if missing:
@@ -441,6 +455,7 @@ class TeamTools:
             model=model,
             persona=persona,
             inputs=tuple(inputs),
+            relay=relay,
             artifact_paths=tuple(artifacts),
             continues=continues,
             retry=retry,
@@ -582,6 +597,8 @@ class TeamTools:
         view = next((v for v in views if v.task.n == asked.retry), None)
         if view is None:
             raise _Refused(f"there is no task {asked.retry} in this session")
+        if view.task.relay != self._relay_row(asked):
+            raise _Refused("a retry must keep its original relay and revision")
         if view.task.not_started != ("found_twice" if asked.approved else "found"):
             raise _Refused(f"task {asked.retry} will not be started: details were found in it twice. Find another way")
         return view.task.check_rounds + 1
@@ -740,7 +757,11 @@ class TeamTools:
             role_id=role_id,
             role_version=role_version,
             model=asked.model,
-            input_digests=[*digests, *(a.binding() for a in asked.artifacts)],
+            input_digests=[
+                *digests,
+                *(a.binding() for a in asked.artifacts),
+                *([asked.relay.digest_field()] if asked.relay else []),
+            ],
         )
 
     # ---- the check ---------------------------------------------------------------------------------------------
@@ -920,6 +941,10 @@ class TeamTools:
             raise _Refused("this goal or its session is gone")
         return rows[0], rows[1]
 
+    @staticmethod
+    def _relay_row(asked: Asked) -> dict[str, str] | None:
+        return None if asked.relay is None else {"name": asked.relay.name, "revision": asked.relay.revision}
+
     def _task_row(self, views: list[TaskView], asked: Asked, digest: str, digests: list[str], goal: Goal) -> TeamTask:
         """The row of an assignment: a new one, or the one a retry is for with the new texts, its old ones kept."""
         texts: dict[str, Any] = {
@@ -933,6 +958,7 @@ class TeamTools:
             "persona_version": None if asked.persona is None else asked.persona.version,
             "model": asked.model,
             "tools": list(asked.tools),
+            "relay": self._relay_row(asked),
             "inputs": [
                 *({"path": p, "digest": d} for p, d in zip(asked.inputs, digests, strict=True)),
                 *({"kind": "artifact", "path": a.path, "digest": a.digest, "size": a.size} for a in asked.artifacts),
@@ -984,6 +1010,8 @@ class TeamTools:
         self, goal: Goal, asked: Asked, files: tuple[team_task.InputFile, ...], digest: str, *, checked: bool
     ) -> str:
         settings = self._settings
+        if asked.relay is not None:
+            await team_task.current_relay(asked.relay)
         digests = [file.digest for file in files]
         try:
             async with self._db.session() as s:
@@ -1241,7 +1269,11 @@ class TeamTools:
             if settings.worker_personas.get(str(task.persona_id)) != task.persona_version:
                 raise _Refused("its role is no longer approved at that version")
             persona = await worker_options.load_persona(self._heart, task.persona_id, task.persona_version)
+        relay = team_task.RelayBinding.from_row(task.relay)
+        if relay is not None:
+            await team_task.current_relay(relay)
         return Asked(
+            relay=relay,
             member=task.member,
             title=task.title,
             brief=task.brief,
@@ -1339,6 +1371,8 @@ class TeamTools:
                 f"Use team_status(artifact_session={row.n}) for this session's assignable output paths, "
                 "or give an earlier session number of this goal."
             )
+        if self._box_refusal(goal, ("box_run",)) is None and (relays := await team_task.relay_credentials()):
+            lines.append("Service relay names for task_assign with box_run: " + ", ".join(sorted(relays)))
         if names:  # a file's name is a member's text, and a member can go online
             lines += [f"The files they wrote. {IS_DATA}", data_lines("\n".join(names))]
         return "\n".join(lines)

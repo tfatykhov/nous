@@ -36,7 +36,7 @@ import unicodedata
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 from uuid import UUID, uuid4
 
 from nous import worker_options
@@ -455,6 +455,55 @@ def bind_artifacts(paths: Sequence[str], workspace_dir: str) -> tuple[Artifact, 
     return tuple(artifacts)
 
 
+class RelayDescriptor(Protocol):
+    name: str
+    revision: str
+    relay_key_env: str
+    relay_base_env: str
+    relay_paths: Sequence[str]
+
+
+@dataclass(frozen=True)
+class RelayBinding:
+    name: str
+    revision: str
+
+    @classmethod
+    def from_row(cls, value: Any) -> RelayBinding | None:
+        if value is None:
+            return None
+        if not isinstance(value, dict) or set(value) != {"name", "revision"} or not all(
+            isinstance(item, str) and item for item in value.values()
+        ):
+            raise TeamTaskError("the stored relay binding is invalid")
+        return cls(value["name"], value["revision"])
+
+    def digest_field(self) -> str:
+        return "relay:" + json.dumps([self.name, self.revision], separators=(",", ":"))
+
+
+_relay_credentials: Callable[[], Awaitable[Sequence[RelayDescriptor]]] | None = None
+
+
+def set_relay_credentials(loader: Callable[[], Awaitable[Sequence[RelayDescriptor]]] | None) -> None:
+    """Bind the agent's owner-approved relay directory; it returns only public descriptors."""
+    global _relay_credentials
+    _relay_credentials = loader
+
+
+async def relay_credentials() -> dict[str, RelayDescriptor]:
+    """Public relay descriptors currently enabled for this agent."""
+    return {item.name: item for item in await _relay_credentials()} if _relay_credentials else {}
+
+
+async def current_relay(binding: RelayBinding) -> RelayDescriptor:
+    """Resolve the exact revision selected when the task was checked."""
+    current = (await relay_credentials()).get(binding.name)
+    if current is None or current.revision != binding.revision:
+        raise TeamTaskError("the task's assigned relay changed or is no longer allowed")
+    return current
+
+
 @dataclass(frozen=True, repr=False)
 class CheckedTask:
     """A task as it was checked, as its record holds it. ``task_text`` is the run's whole task text, made from the
@@ -481,6 +530,8 @@ class CheckedTask:
     bound: tuple[str, ...] | None = None
     artifacts: tuple[Artifact, ...] = ()
     service_run_live: bool = False
+    goal_id: UUID | None = None
+    relay: RelayBinding | None = None
 
 
 def bound_tools(tools: Sequence[str], tokens: Mapping[str, str]) -> tuple[str, ...]:
@@ -556,8 +607,28 @@ def _hash_of(record: CheckedTask, digests: Sequence[str]) -> str:
         role_id=record.role_id,
         role_version=record.role_version,
         model=record.model,
-        input_digests=[*digests, *(artifact.binding() for artifact in record.artifacts)],
+        input_digests=[
+            *digests,
+            *(artifact.binding() for artifact in record.artifacts),
+            *([record.relay.digest_field()] if record.relay else []),
+        ],
     )
+
+
+async def assigned_relay(task: TeamTask, run_id: UUID, goal_id: UUID) -> RelayBinding | None:
+    """Return this live member's checked relay binding, revalidating the owner's opt-in at each use."""
+    record = await _task_loader(task.task_id) if _task_loader is not None else None
+    if (
+        record is None
+        or not record.service_run_live
+        or (record.goal_id, record.run_id, record.root_id, record.n, record.cap)
+        != (goal_id, run_id, task.root_id, task.n, task.cap)
+        or _hash_of(record, record.input_digests) != record.text_hash
+    ):
+        raise TeamTaskError("the task or its assigned relay changed")
+    if record.relay is not None:
+        await current_relay(record.relay)
+    return record.relay
 
 
 async def check_service_assignment(task: TeamTask, run_id: UUID, tool: str, identity_token: str) -> None:
@@ -668,6 +739,16 @@ async def run_block(settings: Any, subtask: Any, task: TeamTask | None) -> str:
         logger.warning("Team task %s: not run, changed: %s", task.task_id, ", ".join(changed))
         raise TeamTaskError(CHANGED if changed != ["hash or tool"] else f"{CHANGED}, or {TOOL_CHANGED}")
     block = render_block(task, record.tools, files, guidance=_metadata(subtask).get(GUIDANCE_KEY, ""))
+    if record.relay is not None:
+        relay = await current_relay(record.relay)
+        block += (
+            f"\n\nAssigned service relay: {relay.name}. In box_run commands its local endpoint is in "
+            f"{relay.relay_base_env} and its per-command credential is in {relay.relay_key_env}."
+            "\nApproved POST paths on that endpoint:\n"
+            + "\n".join(json.dumps(path) for path in relay.relay_paths[:4])
+        )
+        if len(relay.relay_paths) > 4:
+            block += f"\n({len(relay.relay_paths) - 4} additional approved paths omitted.)"
     if record.artifacts:
         names = "\n".join(json.dumps(f"nous-artifact:{artifact.path}") for artifact in record.artifacts)
         block += "\n\nAssigned binary outputs. Use the corresponding string as a service argument value:\n" + names

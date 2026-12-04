@@ -882,6 +882,7 @@ class TeamTask(Base):
     model: Mapped[str] = mapped_column(Text, nullable=False)
     tools: Mapped[list] = mapped_column(JSONB, nullable=False)
     inputs: Mapped[list] = mapped_column(JSONB, nullable=False, default=list, server_default="'[]'::jsonb")
+    relay: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     continues_n: Mapped[int | None] = mapped_column(Integer)
     token_cap: Mapped[int] = mapped_column(Integer, nullable=False)
     text_hash: Mapped[str] = mapped_column(Text, nullable=False)
