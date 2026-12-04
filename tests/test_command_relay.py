@@ -92,10 +92,14 @@ async def test_refused_before_claim(relay, path, body):
 
 
 @pytest.mark.parametrize("scenario", ["ok", "quota", "redirect", "echo", "revoked", "oversize"])
-async def test_forwarding(relay, scenario):
+@pytest.mark.parametrize("method", ["POST", "GET"])
+async def test_forwarding(relay, scenario, method):
+    relay[0].relay_allow_get = method == "GET"
+    body = None if method == "GET" else b"{}"
+
     def serve(req):
         assert str(req.url) == "https://provider.example" + PATH and req.headers["x-goog-api-key"] == KEY
-        assert req.content == b"{}"
+        assert req.method == method and req.content == (body or b"")
         if scenario == "redirect":
             return httpx.Response(307, headers={"Location": "https://other.example/"})
         if scenario == "revoked":
@@ -107,7 +111,7 @@ async def test_forwarding(relay, scenario):
         )
 
     relay[1].claim_relay_call.return_value = scenario != "quota"
-    result = await forward_request(*relay, PATH, b"{}", client_factory=provider(serve))
+    result = await forward_request(*relay, PATH, body, client_factory=provider(serve))
     if scenario == "ok":
         assert result == (200, "text/event-stream", b"data: ok\n\n")
     elif scenario == "quota":
