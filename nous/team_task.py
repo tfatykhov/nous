@@ -461,6 +461,7 @@ class RelayDescriptor(Protocol):
     relay_key_env: str
     relay_base_env: str
     relay_paths: Sequence[str]
+    relay_allow_get: bool
 
 
 @dataclass(frozen=True)
@@ -744,9 +745,13 @@ async def run_block(settings: Any, subtask: Any, task: TeamTask | None) -> str:
         block += (
             f"\n\nAssigned service relay: {relay.name}. In box_run commands its local endpoint is in "
             f"{relay.relay_base_env} and its per-command credential is in {relay.relay_key_env}."
-            "\nApproved POST paths on that endpoint:\n"
-            + "\n".join(json.dumps(path) for path in relay.relay_paths[:4])
         )
+        if relay.relay_allow_get:
+            block += "\nGET is allowed on any path on this provider origin, including polling by job ID."
+        if relay.relay_paths:
+            block += "\nApproved POST paths on that endpoint:\n" + "\n".join(
+                json.dumps(path) for path in relay.relay_paths[:4]
+            )
         if len(relay.relay_paths) > 4:
             block += f"\n({len(relay.relay_paths) - 4} additional approved paths omitted.)"
     if record.artifacts:

@@ -25,7 +25,9 @@ Each target is exact, including its model and query. Choose a model your provide
 
 With Gemini CLI installed and API-key authentication selected, run `gemini -m gemini-2.5-flash -p "Reply with OK"` through `box_run`. CLI 0.72.0 requires workspace trust for a fresh headless session. In an intentionally trusted task directory, `GEMINI_CLI_TRUST_WORKSPACE=true` selects that behavior for the command. The local compatibility test sets `security.auth.selectedType` to `gemini-api-key` in a fresh CLI settings file. No provider key belongs in that file.
 
-Relay requests accept JSON objects up to 1 MiB. Each assigned run can attempt up to 32 forwarded requests for its credential, including retries. JSON and server-sent event responses are buffered up to the configured limit (at most 10 MiB). Deploy migrations 132 and 133 and rebuild the Nous app and both box images. The relay uses the existing command sockets and encryption-key setting.
+For video jobs, add `/v1beta/interactions` as a POST target and enable **Allow GET requests to any path on this provider origin**. After saving, assign the updated relay to a new task. The member can POST to start a job and GET the returned interaction path through the same loopback endpoint using the same task token. This setting authorizes reads of every resource accessible to the provider credential on that origin, including jobs created by other tasks. Existing relays start with GET disabled.
+
+POST requests accept JSON objects up to 1 MiB. GET requests have no body and may return binary files. Each assigned run can attempt up to 32 forwarded requests for its credential, including polls, downloads and retries. Responses are buffered up to the configured limit (at most 10 MiB). Requests to other origins and provider redirects are refused. Deploy migrations 132 and 133 and rebuild the Nous app and both box images. GET support uses the existing relay definition and requires no additional migration or environment setting.
 
 ### Deliver a file from a fixed operation
 

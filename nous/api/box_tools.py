@@ -357,7 +357,7 @@ class BoxTools:
                         raise _NotAllowed("the sandbox run has ended")
                     await verify()
 
-                async def forward(path: str, body: bytes):
+                async def forward(path: str, body: bytes | None):
                     return await forward_request(descriptor, store, _run_id, authorize, path, body)
 
                 await authorize()
@@ -373,6 +373,7 @@ class BoxTools:
                         key_env=descriptor.relay_key_env,
                         base_env=descriptor.relay_base_env,
                         auth_header=descriptor.auth_header,
+                        allow_get=descriptor.relay_allow_get,
                         forward=forward,
                     )
                 return await held.run(command, task=_box.n, timeout=seconds, cwd=cwd or f"t{_box.n}")

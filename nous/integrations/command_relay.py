@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections.abc import Awaitable, Callable
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 from uuid import UUID
 
+from nous.box.protocol import relay_get_path
 from nous.integrations.service_credentials import ServiceCredentialStore, ServiceDescriptor
 from nous.integrations.service_request import ClientFactory
 from nous.security.guarded_http import public_service_client
@@ -33,17 +35,24 @@ async def forward_request(
     run_id: UUID,
     authorize: Callable[[], Awaitable[None]],
     path: str,
-    body: bytes,
+    body: bytes | None,
     *,
     client_factory: ClientFactory = public_service_client,
 ) -> Reply:
-    if path not in descriptor.relay_paths or not 0 < len(body) <= MAX_INPUT:
-        return DENIED
-    try:
-        if not isinstance(json.loads(body), dict):
+    if body is None:
+        if not descriptor.relay_allow_get or not relay_get_path(path):
             return DENIED
-    except (ValueError, RecursionError):
-        return DENIED
+        reserved = {"key", "api_key", "apikey", "access_token", "authorization", descriptor.auth_header.lower()}
+        if any(name.lower() in reserved for name, _ in parse_qsl(urlsplit(path).query, keep_blank_values=True)):
+            return DENIED
+    else:
+        if path not in descriptor.relay_paths or not 0 < len(body) <= MAX_INPUT:
+            return DENIED
+        try:
+            if not isinstance(json.loads(body), dict):
+                return DENIED
+        except (ValueError, RecursionError):
+            return DENIED
 
     origin = urlsplit(descriptor.url)
     base = f"{origin.scheme}://{origin.netloc}"
@@ -56,18 +65,20 @@ async def forward_request(
                 key = await store.open_key(descriptor)
                 if not await _allowed(authorize):
                     return DENIED
-                response = await client.post(
-                    base + path,
-                    content=body,
-                    headers={"Content-Type": "application/json", descriptor.auth_header: key},
-                    follow_redirects=False,
-                )
+                headers = {descriptor.auth_header: key}
+                if body is None:
+                    response = await client.get(base + path, headers=headers, follow_redirects=False)
+                else:
+                    headers["Content-Type"] = "application/json"
+                    response = await client.post(base + path, content=body, headers=headers, follow_redirects=False)
                 if not response.is_success:
                     return UNAVAILABLE
                 media = response.headers.get("content-type", "").partition(";")[0].strip().lower()
                 data = response.content
-                if media not in {"application/json", "text/event-stream"} or len(data) > limit:
+                if len(data) > limit or (body is not None and media not in {"application/json", "text/event-stream"}):
                     return UNAVAILABLE
+                if not re.fullmatch(r"[A-Za-z0-9.+-]{1,64}/[A-Za-z0-9.+-]{1,64}", media):
+                    media = "application/octet-stream"
                 if any(value.encode() in data for value in {key, key.split()[-1]}):
                     return UNAVAILABLE
                 if not await _allowed(authorize):
