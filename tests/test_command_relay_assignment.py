@@ -20,7 +20,8 @@ from nous.integrations.service_credentials import ServiceConfig, ServiceCredenti
 
 
 @pytest.mark.postgres_only
-async def test_assigned_command_stops_forwarding_when_goal_ends(runner_env, tmp_path, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("state", ["done", "failed", "cancelled", "paused"])
+async def test_assigned_command_stops_forwarding_when_goal_ends(runner_env, tmp_path, monkeypatch, state):  # noqa: F811
     w = await boxed(runner_env, tmp_path, [REPORT])
     master = tmp_path / "master"
     master.write_bytes(base64.b64encode(b"a" * 32))
@@ -43,6 +44,7 @@ async def test_assigned_command_stops_forwarding_when_goal_ends(runner_env, tmp_
     team_task.set_relay_credentials(store.list_relay_credentials)
     team_task.set_task_loader(task_loader(w.db, w.agent))
     sent = []
+    replies = []
 
     def provider(request):
         sent.append(request.headers["X-Goog-Api-Key"])
@@ -55,9 +57,9 @@ async def test_assigned_command_stops_forwarding_when_goal_ends(runner_env, tmp_
 
     async def command(self, command, *, goal_id, key_env, base_env, forward, **kwargs):
         assert key_env == "GEMINI_API_KEY" and base_env == "GOOGLE_GEMINI_BASE_URL"
-        assert (await forward("/api/generate", b"{}"))[0] == 200
-        await set_goal(w, state="paused")
-        assert (await forward("/api/generate", b"{}"))[0] != 200
+        replies.append((await forward("/api/generate", b"{}"))[0])
+        await set_goal(w, state=state)
+        replies.append((await forward("/api/generate", b"{}"))[0])
         return ran()
 
     monkeypatch.setattr(Place, "run_relay", command, raising=False)
@@ -70,6 +72,7 @@ async def test_assigned_command_stops_forwarding_when_goal_ends(runner_env, tmp_
         context = ExecutionContext.for_subtask(run, "subtask-1")
         await call(w.tools, "box_run", ctx=context, command="gemini -p hello")
         assert sent == [owner_key]
+        assert replies == [200, 403]
     finally:
         team_task.set_relay_credentials(None)
         team_task.set_task_loader(None)

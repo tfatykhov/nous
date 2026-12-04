@@ -77,6 +77,8 @@ async def test_forwarding(relay, scenario):
     elif scenario == "quota":
         assert result == DENIED
         relay[1].open_key.assert_not_called()
+    elif scenario == "revoked":
+        assert result == DENIED
     else:
         assert result == UNAVAILABLE
 

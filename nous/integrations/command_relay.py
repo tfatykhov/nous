@@ -19,6 +19,14 @@ MAX_INPUT = 1024 * 1024
 MAX_OUTPUT = 10 * 1024 * 1024
 
 
+async def _allowed(authorize: Callable[[], Awaitable[None]]) -> bool:
+    try:
+        await authorize()
+    except Exception:
+        return False
+    return True
+
+
 async def forward_request(
     descriptor: ServiceDescriptor,
     store: ServiceCredentialStore,
@@ -43,11 +51,11 @@ async def forward_request(
     try:
         async with asyncio.timeout(descriptor.timeout_seconds):
             async with client_factory(base, limit, descriptor.timeout_seconds) as client:
-                await authorize()
-                if not await store.claim_relay_call(run_id, descriptor):
+                if not await _allowed(authorize) or not await store.claim_relay_call(run_id, descriptor):
                     return DENIED
                 key = await store.open_key(descriptor)
-                await authorize()
+                if not await _allowed(authorize):
+                    return DENIED
                 response = await client.post(
                     base + path,
                     content=body,
@@ -62,7 +70,8 @@ async def forward_request(
                     return UNAVAILABLE
                 if any(value.encode() in data for value in {key, key.split()[-1]}):
                     return UNAVAILABLE
-                await authorize()
+                if not await _allowed(authorize):
+                    return DENIED
                 return response.status_code, media, data
     except Exception:
         # Exceptions can include provider headers or request content.
