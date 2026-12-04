@@ -336,6 +336,52 @@ print(key)
         socket.create_connection(("127.0.0.1", int(result.out.head.splitlines()[0])), timeout=1)
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_real_command_polls_authenticated_get_only_when_enabled(box, enabled):
+    from nous.box.client import BoxClient
+    from nous.box.protocol import Limits
+
+    target = "/operations/job-12?cursor=a%2Fb%3D&fields=status"
+    calls = []
+
+    async def forward(path, body):
+        calls.append((path, body))
+        state = "pending" if len(calls) == 1 else "complete"
+        return 200, "application/json", json.dumps({"state": state}).encode()
+
+    code = f"""import os, http.client, urllib.parse, json
+url = urllib.parse.urlsplit(os.environ['SDK_BASE_URL'])
+key = os.environ['SDK_API_KEY']
+for path, auth, body, expected in [
+    ('{target}', 'wrong-token', None, 400), ('{target}', key, b'x', 400),
+    ('//other.invalid', key, None, 400), ('{target}', key, None, {200 if enabled else 400}),
+    ('{target}', key, None, {200 if enabled else 400})]:
+    conn = http.client.HTTPConnection(url.hostname, url.port)
+    conn.request('GET', path, body=body, headers={{'X-Api-Key': auth}})
+    response = conn.getresponse()
+    assert response.status == expected, response.status
+    if response.status == 200: print(json.loads(response.read())['state'])
+    conn.close()
+"""
+    result = await BoxClient(box.sock).run_relay(
+        "python3 - <<'PY'\n" + code + "\nPY",
+        goal=GOAL,
+        goal_id=ID,
+        task=1,
+        cwd=".",
+        timeout=10,
+        key_env="SDK_API_KEY",
+        base_env="SDK_BASE_URL",
+        auth_header="X-Api-Key",
+        allow_get=enabled,
+        forward=forward,
+        limits=Limits(floor_mb=0, work_floor_mb=0),
+    )
+    assert result.exit == 0, result.err
+    assert calls == ([(target, None)] * 2 if enabled else [])
+    assert result.out.head.splitlines() == (["pending", "complete"] if enabled else [])
+
+
 async def test_ending_the_relay_command_cancels_the_pending_provider_call(box):
     from nous.box.client import BoxClient
     from nous.box.protocol import Limits

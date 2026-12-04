@@ -76,7 +76,8 @@ class Held:
         key_env: str,
         base_env: str,
         auth_header: str,
-        forward: Callable[[str, bytes], Awaitable[tuple[int, str, bytes]]],
+        forward: Callable[[str, bytes | None], Awaitable[tuple[int, str, bytes]]],
+        allow_get: bool = False,
     ) -> protocol.RunResult:
         return await self._called(
             self.box.client.run_relay(
@@ -90,6 +91,7 @@ class Held:
                 base_env=base_env,
                 auth_header=auth_header,
                 forward=forward,
+                allow_get=allow_get,
             )
         )
 

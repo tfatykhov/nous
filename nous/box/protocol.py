@@ -11,7 +11,8 @@ answer: closing it, half of it too, or sending one more byte, cancels a command.
   ``{head, tail, dropped}``. ``ended`` says why the server ended the command (``ENDED``), and ``exit`` is then null.
 - ``run_relay``: adds the held goal's UUID, two environment variable names and a local authentication header.
   Before the ordinary run result, the supervisor may send an R-prefixed JSON frame with path and size, followed by a
-  frame containing a POST body. The client checks both and answers with a status, media type and size in a JSON frame
+  frame containing a POST body. An opt-in run also accepts G-prefixed GET metadata and an empty body frame.
+  The client checks both and answers with a status, media type and size in a JSON frame
   followed by a body frame. Requests are serial. The real provider credential stays in the host's forward callback.
 - ``keep``: ``{v, op, goal, task, path}``. Answer ``{v, size}``, then frames of raw bytes until that many have come.
 - ``put``: the held goal and its UUID, task, generated basename, size, digest, and disk floors. The client waits for
@@ -111,7 +112,14 @@ def hold_request(*, goal: str, goal_id: str) -> bytes:
 
 
 def run_request(
-    *, goal: str, task: int, command: str, cwd: str, timeout: int, limits: Limits, relay: dict[str, str] | None = None
+    *,
+    goal: str,
+    task: int,
+    command: str,
+    cwd: str,
+    timeout: int,
+    limits: Limits,
+    relay: dict[str, str | bool] | None = None,
 ) -> bytes:
     if len(command.encode()) > MAX_COMMAND:  # raises for half a character, as ValueError too
         raise ValueError("the command is too long")
@@ -139,8 +147,28 @@ def relay_path(path: object) -> bool:
     )
 
 
-def read_relay_request(data: bytes) -> tuple[str, int] | None:
-    """Relay frames begin with R. Final command results use the ordinary JSON frame."""
+def relay_get_path(path: object) -> bool:
+    """A bounded ASCII HTTP origin-form target. Keep percent-encoded query values intact."""
+    if not isinstance(path, str) or not 1 <= len(path) <= 4096 or not path.startswith("/") or path.startswith("//"):
+        return False
+    if not re.fullmatch(r"[a-zA-Z0-9._~!$&'()*+,;=:@/?%\-]+", path):
+        return False
+    if re.search(r"%(?![0-9a-f]{2})|%(?:0[0-9a-f]|1[0-9a-f]|7f|5c)", path, re.I):
+        return False
+    route = path.partition("?")[0]
+    if re.search(r"%25", route, re.I):
+        return False
+    route = re.sub(r"%2f", "/", re.sub(r"%2e", ".", route, flags=re.I), flags=re.I)
+    return not route.startswith("//") and all(part not in (".", "..") for part in route.split("/"))
+
+
+def read_relay_request(data: bytes, *, allow_get: bool = False) -> tuple[str, int] | None:
+    """R frames contain POST metadata. G frames describe a GET and must have a zero-length body frame."""
+    if data.startswith(b"G"):
+        obj = _object(data[1:], {"path", "size"})
+        if not allow_get or isinstance(obj, Refused) or not relay_get_path(obj["path"]):
+            raise ProtocolError("invalid relay GET")
+        return obj["path"], _whole(obj["size"], 0, 0)
     if not data.startswith(b"R"):
         return None
     obj = _object(data[1:], {"path", "size"})

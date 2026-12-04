@@ -67,10 +67,15 @@ def test_nothing_in_the_package_can_start_a_process():
                 assert node.func.id not in {"__import__", "eval", "exec", "compile", "open", "getattr"}, file.name
 
 
-def test_only_the_tools_import_the_package():
+def test_only_the_tools_import_the_box_and_forwarder_uses_only_path_validation():
     for file in sorted((ROOT / "nous").rglob("*.py")):
         if file.parent != ROOT / "nous" / "box" and file != ROOT / "nous" / "api" / "box_tools.py":
-            assert not any("box" in name.split(".") for name in imports_of(ast.parse(file.read_text("utf-8")))), file
+            tree = ast.parse(file.read_text("utf-8"))
+            if file == ROOT / "nous" / "integrations" / "command_relay.py":
+                imports = [n for n in tree.body if isinstance(n, ast.ImportFrom) and n.module == "nous.box.protocol"]
+                assert len(imports) == 1 and [a.name for a in imports[0].names] == ["relay_get_path"]
+                tree.body.remove(imports[0])
+            assert not any("box" in name.split(".") for name in imports_of(tree)), file
 
 
 def test_the_server_stands_alone():
@@ -200,6 +205,44 @@ def test_a_lone_surrogate_does_not_come_through():
 def test_untrusted_relay_frame_cannot_select_another_destination(path):
     with pytest.raises(protocol.ProtocolError):
         protocol.read_relay_request(b"R" + json.dumps({"v": 2, "size": 2, "path": path}).encode())
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "https://other",
+        "//other",
+        "/%2fother",
+        "/x/..%2fy",
+        "/%2e%2e/x",
+        "/x#f",
+        "/x?z=%0a",
+        "/x?z=%5c",
+        "/x\\y",
+        "/x%zz",
+        "/x\r\n",
+        "/x\u200b",
+    ],
+)
+def test_get_frame_origin_checked_on_both_sides(path):
+    assert not server().relay_get_path(path)
+    assert not protocol.relay_get_path(path)
+    with pytest.raises(protocol.ProtocolError):
+        protocol.read_relay_request(b"G" + json.dumps({"v": 2, "size": 0, "path": path}).encode(), allow_get=True)
+
+
+def test_get_frame_requires_opt_in_and_empty_body():
+    target = "/v1/operation%20name?id=a%2Fb%3D&fields=status"
+
+    def frame(size):
+        return b"G" + json.dumps({"v": 2, "size": size, "path": target}).encode()
+
+    assert protocol.relay_get_path(target) and server().relay_get_path(target)
+    assert protocol.read_relay_request(frame(0), allow_get=True) == (target, 0)
+    with pytest.raises(protocol.ProtocolError):
+        protocol.read_relay_request(frame(0))
+    with pytest.raises(protocol.ProtocolError):
+        protocol.read_relay_request(frame(1), allow_get=True)
 
 
 @pytest.mark.parametrize(

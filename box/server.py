@@ -214,6 +214,10 @@ def parse(data: bytes) -> dict:
     if not isinstance(req, dict) or req.get("v") != VERSION or not isinstance(req.get("op"), str):
         raise BadRequest
     keys = _KEYS.get(req["op"])
+    if req["op"] == "run_relay" and "allow_get" in req:
+        if req["allow_get"] is not True:
+            raise BadRequest
+        keys = keys | {"allow_get"}
     if keys is None or set(req) != keys | {"v", "op"}:
         raise BadRequest
     if req["op"] == "health":
@@ -697,16 +701,39 @@ def drain(streams: dict[int, Kept], seconds: float) -> None:
             pass
 
 
-def local_request(peer: socket.socket, req: dict, port: int, token: str) -> tuple[str, bytes]:
-    """One POST from the command. No shell-supplied headers travel to the host."""
+def relay_get_path(path: object) -> bool:
+    """Same origin-form target rules as the independently validating app in nous/box/protocol.py."""
+    if not isinstance(path, str) or not 1 <= len(path) <= 4096 or not path.startswith("/") or path.startswith("//"):
+        return False
+    if not re.fullmatch(r"[a-zA-Z0-9._~!$&'()*+,;=:@/?%\-]+", path):
+        return False
+    if re.search(r"%(?![0-9a-f]{2})|%(?:0[0-9a-f]|1[0-9a-f]|7f|5c)", path, re.I):
+        return False
+    route = path.partition("?")[0]
+    if re.search(r"%25", route, re.I):
+        return False
+    route = re.sub(r"%2f", "/", re.sub(r"%2e", ".", route, flags=re.I), flags=re.I)
+    return not route.startswith("//") and all(part not in (".", "..") for part in route.split("/"))
+
+
+def local_request(peer: socket.socket, req: dict, port: int, token: str) -> tuple[str, bytes | None]:
+    """One authenticated local request. No shell-supplied headers travel to the host."""
     peer.settimeout(5)
     with peer.makefile("rb") as stream:
-        line = stream.readline(2300)
-        match = re.fullmatch(rb"POST ((?:/[a-zA-Z0-9._:~-]+)+(?:\?alt=sse)?) HTTP/1\.[01]\r\n", line)
+        line = stream.readline(4200)
+        match = re.fullmatch(rb"(GET|POST) ([!-~]+) HTTP/1\.[01]\r\n", line)
         if not match:
             raise BadRequest
-        path = match[1].decode("ascii")
-        if len(path) > 1024 or any(p in (".", "..") for p in path.partition("?")[0].split("/")):
+        get = match[1] == b"GET"
+        path = match[2].decode("ascii")
+        if get:
+            if not req.get("allow_get") or not relay_get_path(path):
+                raise BadRequest
+        elif (
+            len(path) > 1024
+            or not re.fullmatch(r"(?:/[a-zA-Z0-9._:~-]+)+(?:\?alt=sse)?", path)
+            or any(p in (".", "..") for p in path.partition("?")[0].split("/"))
+        ):
             raise BadRequest
         headers = {}
         used = 0
@@ -731,18 +758,22 @@ def local_request(peer: socket.socket, req: dict, port: int, token: str) -> tupl
             or not hmac.compare_digest(headers.get(auth, b""), expected.encode())
             or b"transfer-encoding" in headers
             or b"content-encoding" in headers
-            or headers.get(b"content-type", b"").partition(b";")[0].strip().lower() != b"application/json"
-            or not re.fullmatch(rb"[1-9][0-9]{0,6}", headers.get(b"content-length", b""))
+            or token in path
+        ):
+            raise BadRequest
+        if get:
+            if headers.get(b"content-length", b"0") != b"0":
+                raise BadRequest
+            return path, None
+        if headers.get(b"content-type", b"").partition(b";")[
+            0
+        ].strip().lower() != b"application/json" or not re.fullmatch(
+            rb"[1-9][0-9]{0,6}", headers.get(b"content-length", b"")
         ):
             raise BadRequest
         size = _whole(int(headers[b"content-length"]), 1, MAX_REQUEST)
         body = stream.read(size)
-        if (
-            len(body) != size
-            or token.encode() in body
-            or token in path
-            or not isinstance(json.loads(body.decode("utf-8")), dict)
-        ):
+        if len(body) != size or token.encode() in body or not isinstance(json.loads(body.decode("utf-8")), dict):
             raise BadRequest
         return path, body
 
@@ -777,7 +808,9 @@ def relay_loop(conn: socket.socket, listener: socket.socket, req: dict, token: s
                 except (ValueError, OSError, RecursionError):
                     send(peer, b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
                     continue
-                header = b"R" + json.dumps({"v": VERSION, "path": path, "size": len(body)}).encode()
+                marker = b"G" if body is None else b"R"
+                body = body or b""
+                header = marker + json.dumps({"v": VERSION, "path": path, "size": len(body)}).encode()
                 conn.sendall(struct.pack(">I", len(header)) + header + struct.pack(">I", len(body)) + body)
                 reply = json.loads(receive(1024))
                 if not isinstance(reply, dict) or set(reply) != {"status", "media", "size"}:
