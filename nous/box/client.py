@@ -106,7 +106,8 @@ class BoxClient:
         key_env: str,
         base_env: str,
         auth_header: str,
-        forward: Callable[[str, bytes], Awaitable[tuple[int, str, bytes]]],
+        forward: Callable[[str, bytes | None], Awaitable[tuple[int, str, bytes]]],
+        allow_get: bool = False,
         limits: protocol.Limits | None = None,
     ) -> protocol.RunResult:
         try:
@@ -117,7 +118,13 @@ class BoxClient:
                 cwd=cwd,
                 timeout=timeout,
                 limits=limits or protocol.Limits(),
-                relay={"id": goal_id, "key_env": key_env, "base_env": base_env, "auth_header": auth_header},
+                relay={
+                    "id": goal_id,
+                    "key_env": key_env,
+                    "base_env": base_env,
+                    "auth_header": auth_header,
+                    **({"allow_get": True} if allow_get else {}),
+                },
             )
         except ValueError as exc:
             raise BoxRefused("bad_request") from exc
@@ -126,7 +133,7 @@ class BoxClient:
             forwarded = False
             header = await _frame(reader, protocol.MAX_ANSWER)
             while True:
-                args = protocol.read_relay_request(header)
+                args = protocol.read_relay_request(header, allow_get=allow_get)
                 if args is None:
                     result = protocol.read_run(header)
                     if forwarded and isinstance(result, protocol.Refused):
@@ -134,17 +141,18 @@ class BoxClient:
                     return result
                 path, size = args
                 body = await _frame(reader, size)
-                protocol.check_relay_body(body, size)
+                if size:
+                    protocol.check_relay_body(body, size)
                 forwarded = True
                 # The supervisor can end the command while the provider is still answering.
                 # Watch the socket concurrently so that its end cancels the pending forward.
-                pending = asyncio.ensure_future(forward(path, body))
+                pending = asyncio.ensure_future(forward(path, body if size else None))
                 next_frame = asyncio.create_task(_frame(reader, protocol.MAX_ANSWER))
                 try:
                     done, _ = await asyncio.wait((pending, next_frame), return_when=asyncio.FIRST_COMPLETED)
                     if next_frame in done:
                         header = next_frame.result()
-                        if protocol.read_relay_request(header) is not None:
+                        if protocol.read_relay_request(header, allow_get=allow_get) is not None:
                             raise protocol.ProtocolError("overlapping relay requests")
                     else:
                         try:

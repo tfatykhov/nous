@@ -22,6 +22,7 @@ def relay():
         url="https://provider.example",
         auth_header="x-goog-api-key",
         relay_paths=[PATH],
+        relay_allow_get=False,
         max_bytes=8192,
         timeout_seconds=10,
     )
@@ -37,6 +38,41 @@ def provider(handler):
             yield mock
 
     return client
+
+
+@pytest.mark.parametrize("path", ["/v1beta/interactions/job-42", "/v1beta/files/id:download?alt=media"])
+async def test_get_polls_or_downloads_only_after_opt_in(relay, path):
+    hits = []
+
+    def serve(req):
+        hits.append(req)
+        assert req.method == "GET" and req.content == b""
+        assert req.url.raw_path.decode() == path and req.headers["x-goog-api-key"] == KEY
+        return httpx.Response(200, content=b"sample", headers={"Content-Type": "video/mp4"})
+
+    client = provider(serve)
+    assert await forward_request(*relay, path, None, client_factory=client) == DENIED
+    relay[0].relay_allow_get = True
+    assert await forward_request(*relay, path, None, client_factory=client) == (200, "video/mp4", b"sample")
+    assert await forward_request(*relay, path, b"{}", client_factory=client) == DENIED
+    relay[1].claim_relay_call.assert_awaited_once()
+    assert len(hits) == 1
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "https://other.example/download",
+        "//other.example/a",
+        "/a#fragment",
+        "/a?%6bey=override",
+        "/a?ACCESS_TOKEN=override",
+    ],
+)
+async def test_get_cannot_override_origin_or_authentication(relay, path):
+    relay[0].relay_allow_get = True
+    assert await forward_request(*relay, path, None) == DENIED
+    relay[1].claim_relay_call.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -56,10 +92,14 @@ async def test_refused_before_claim(relay, path, body):
 
 
 @pytest.mark.parametrize("scenario", ["ok", "quota", "redirect", "echo", "revoked", "oversize"])
-async def test_forwarding(relay, scenario):
+@pytest.mark.parametrize("method", ["POST", "GET"])
+async def test_forwarding(relay, scenario, method):
+    relay[0].relay_allow_get = method == "GET"
+    body = None if method == "GET" else b"{}"
+
     def serve(req):
         assert str(req.url) == "https://provider.example" + PATH and req.headers["x-goog-api-key"] == KEY
-        assert req.content == b"{}"
+        assert req.method == method and req.content == (body or b"")
         if scenario == "redirect":
             return httpx.Response(307, headers={"Location": "https://other.example/"})
         if scenario == "revoked":
@@ -71,7 +111,7 @@ async def test_forwarding(relay, scenario):
         )
 
     relay[1].claim_relay_call.return_value = scenario != "quota"
-    result = await forward_request(*relay, PATH, b"{}", client_factory=provider(serve))
+    result = await forward_request(*relay, PATH, body, client_factory=provider(serve))
     if scenario == "ok":
         assert result == (200, "text/event-stream", b"data: ok\n\n")
     elif scenario == "quota":

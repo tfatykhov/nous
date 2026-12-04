@@ -127,6 +127,7 @@ async def test_owner_opt_in_assigns_one_relay_to_a_checked_live_sandbox_member(r
     descriptor = SimpleNamespace(
         name="media", revision="v1", relay_key_env="MEDIA_TOKEN", relay_base_env="MEDIA_URL",
         relay_paths=["/v1/media", "/v1/voice", "/v1/voices/model:generate", "/v1/clip", "/v1/other"],
+        relay_allow_get=True,
     )
     enabled = [descriptor]
     monkeypatch.setattr(team_task, "_relay_credentials", AsyncMock(side_effect=lambda: list(enabled)))
@@ -147,6 +148,7 @@ async def test_owner_opt_in_assigns_one_relay_to_a_checked_live_sandbox_member(r
         [run] = await runs(w)
         monkeypatch.setattr(team_task, "_box_start", AsyncMock(return_value=""))
         prompt = await team_task.run_block(w.env.settings, run, stamp)
+        assert "GET is allowed on any path" in prompt
         for field in ("MEDIA_TOKEN", "MEDIA_URL", *descriptor.relay_paths[:4], "1 additional approved paths omitted"):
             assert field in prompt
         assert "/v1/other" not in prompt

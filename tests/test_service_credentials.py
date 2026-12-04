@@ -245,3 +245,29 @@ async def test_relay_quota_shared_under_concurrency_and_rotation(credentials, db
     assert attempts.count(True) == 2
     rotated = await credentials.set_key(descriptor.name, KEY + "x", descriptor.revision)
     assert not await credentials.claim_relay_call(run.id, rotated)
+
+
+async def test_relay_get_is_an_explicit_revision_bound_permission(credentials, db):
+    from nous.storage.models import SandboxService
+
+    with pytest.raises(ValidationError):
+        ServiceConfig(**(CONFIG | {"relay_allow_get": True}))
+    legacy = await credentials.save(ServiceConfig(**RELAY), None)
+    legacy = await credentials.set_key(legacy.name, KEY, legacy.revision)
+    async with db.session() as session:
+        row = await session.get(SandboxService, legacy.id)
+        assert "relay_allow_get" not in row.definition
+    unchanged = await credentials.save(ServiceConfig(**(RELAY | {"relay_allow_get": False})), legacy.revision)
+    assert unchanged.revision == legacy.revision
+    assert not (await credentials.get_relay_current(legacy.name)).relay_allow_get
+
+    get_only = ServiceConfig(**(RELAY | {"relay_allow_get": True, "relay_paths": []}))
+    permitted = await credentials.save(get_only, legacy.revision)
+    assert permitted.revision != legacy.revision and permitted.has_key
+    assert (await credentials.get_relay_current(legacy.name)).relay_allow_get
+    with pytest.raises(ServiceCredentialUnavailable):
+        await credentials.open_key(legacy)
+    revoked = await credentials.save(ServiceConfig(**RELAY), permitted.revision)
+    assert revoked.has_key and not revoked.relay_allow_get
+    with pytest.raises(ServiceCredentialUnavailable):
+        await credentials.open_key(permitted)

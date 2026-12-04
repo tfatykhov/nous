@@ -38,6 +38,7 @@ async def test_assigned_command_stops_forwarding_when_goal_ends(runner_env, tmp_
         relay_key_env="GEMINI_API_KEY",
         relay_base_env="GOOGLE_GEMINI_BASE_URL",
         relay_paths=["/api/generate"],
+        relay_allow_get=True,
     )
     saved = await store.save(config, None)
     await store.set_key("gemini", owner_key, saved.revision)
@@ -55,11 +56,13 @@ async def test_assigned_command_stops_forwarding_when_goal_ends(runner_env, tmp_
         async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as client:
             yield client
 
-    async def command(self, command, *, goal_id, key_env, base_env, forward, **kwargs):
+    async def command(self, command, *, goal_id, key_env, base_env, forward, allow_get, **kwargs):
+        assert allow_get
         assert key_env == "GEMINI_API_KEY" and base_env == "GOOGLE_GEMINI_BASE_URL"
         replies.append((await forward("/api/generate", b"{}"))[0])
+        replies.append((await forward("/api/jobs/42", None))[0])
         await set_goal(w, state=state, pause_reason="owner" if state == "paused" else None)
-        replies.append((await forward("/api/generate", b"{}"))[0])
+        replies.append((await forward("/api/jobs/42", None))[0])
         return ran()
 
     monkeypatch.setattr(Place, "run_relay", command, raising=False)
@@ -71,8 +74,8 @@ async def test_assigned_command_stops_forwarding_when_goal_ends(runner_env, tmp_
         await set_run(w, run.id)
         context = ExecutionContext.for_subtask(run, "subtask-1")
         await call(w.tools, "box_run", ctx=context, command="gemini -p hello")
-        assert sent == [owner_key]
-        assert replies == [200, 403]
+        assert sent == [owner_key, owner_key]
+        assert replies == [200, 200, 403]
     finally:
         team_task.set_relay_credentials(None)
         team_task.set_task_loader(None)

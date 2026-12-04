@@ -50,6 +50,33 @@ it('saves an exact-target relay without a file request or output template', asyn
   ]) await fireEvent.input(screen.getByLabelText(label, {exact:true}), {target:{value}});
   await fireEvent.click(screen.getByRole('button', {name:'Save service'}));
   await waitFor(() => expect(writes).toHaveLength(1));
-  expect(writes[0]).toMatchObject({mode:'relay', relay_paths:['/v1/test?alt=sse'], enabled:false});
+  expect(writes[0]).toMatchObject({mode:'relay', relay_allow_get:false, relay_paths:['/v1/test?alt=sse'], enabled:false});
   expect(writes[0]).not.toHaveProperty('request_template');
+});
+
+
+it('allows GET-only relay access after the owner opts in', async () => {
+  const op = {name:'models', mode:'relay', enabled:true, revision:'rev1', url:'https://api.example.com',
+    auth_header:'Authorization', relay_key_env:'MODEL_API_KEY', relay_base_env:'MODEL_BASE_URL',
+    relay_paths:['/generate'], max_bytes:1048576, timeout_seconds:30, has_key:true};
+  const writes: unknown[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (_path: string, options: RequestInit) => {
+    if (options.method !== 'GET') writes.push(JSON.parse(String(options.body)));
+    return new Response(JSON.stringify({services:[op], can_store_keys:true}));
+  }));
+  render(SandboxServices);
+  const details = screen.getByText('Sandbox services').closest('details')!;
+  details.open = true;
+  await fireEvent(details, new Event('toggle'));
+  await fireEvent.click(await screen.findByRole('button', {name:'Edit models'}));
+  const allow = screen.getByLabelText('Allow GET requests to any path on this provider origin') as HTMLInputElement;
+  const paths = screen.getByLabelText('Allowed POST targets, one per line') as HTMLTextAreaElement;
+  expect(allow.checked).toBe(false);
+  expect(paths.required).toBe(true);
+  await fireEvent.click(allow);
+  expect(paths.required).toBe(false);
+  await fireEvent.input(paths, {target:{value:''}});
+  await fireEvent.click(screen.getByRole('button', {name:'Save service'}));
+  await waitFor(() => expect(writes).toHaveLength(1));
+  expect(writes[0]).toMatchObject({relay_allow_get:true, relay_paths:[], expected_revision:'rev1'});
 });

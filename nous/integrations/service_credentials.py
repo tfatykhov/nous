@@ -74,6 +74,7 @@ class ServiceConfig(BaseModel):
     mode: Literal["file", "relay", "file_and_relay"] = "file"
     relay_key_env: str = Field(default="", max_length=64)
     relay_base_env: str = Field(default="", max_length=64)
+    relay_allow_get: bool = False
     relay_paths: list[str] = Field(default_factory=list, max_length=32)
     request_template: dict[str, Any] | None = None
     response_path: str = Field(default="", max_length=255)
@@ -101,7 +102,7 @@ class ServiceConfig(BaseModel):
         elif any(item is None for item in file_fields):
             raise ValueError("complete the request and output settings for a file service")
         if self.mode == "file":
-            if self.relay_paths or self.relay_base_env or self.relay_key_env:
+            if self.relay_allow_get or self.relay_paths or self.relay_base_env or self.relay_key_env:
                 raise ValueError("choose a relay mode to enable relay settings")
             return self
         if self.auth_header.lower() not in {"authorization", "x-api-key", "x-goog-api-key"}:
@@ -130,7 +131,9 @@ class ServiceConfig(BaseModel):
                 "SSL",
             }:
                 raise ValueError("use a provider-specific key and base URL environment variable")
-        if not self.relay_paths or len(set(self.relay_paths)) != len(self.relay_paths):
+        if not self.relay_paths and not self.relay_allow_get:
+            raise ValueError("provide a relay POST target or enable GET requests")
+        if len(set(self.relay_paths)) != len(self.relay_paths):
             raise ValueError("provide distinct exact relay POST targets")
         for target in self.relay_paths:
             if (
@@ -390,6 +393,8 @@ class ServiceCredentialStore:
         async with self._db.session() as s:
             row, key = await self._locked(s, config.name, expected)
             definition = config.model_dump(exclude={"name"})
+            if not config.relay_allow_get:
+                definition.pop("relay_allow_get")  # Keep pre-GET definitions and their revision stable.
             if config.mode == "file":
                 # Preserve the original representation and revision on a no-op save of a legacy service.
                 for field in ("mode", "relay_paths", "relay_key_env", "relay_base_env"):

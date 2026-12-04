@@ -5,7 +5,7 @@
 
   type Config = {
     mode: 'file' | 'relay' | 'file_and_relay'; relay_key_env: string; relay_base_env: string;
-    relay_paths: string[];
+    relay_paths: string[]; relay_allow_get: boolean;
     name: string; url: string; auth_header: string; request_template: Record<string, unknown>;
     response_path: string; mime_type: string; extension: string; max_bytes: number; timeout_seconds: number; enabled: boolean;
   };
@@ -51,10 +51,10 @@
     expected = service?.revision ?? null;
     editor = service ? {
       mode: service.mode ?? 'file', relay_key_env: service.relay_key_env ?? '', relay_base_env: service.relay_base_env ?? '',
-      relay_paths: service.relay_paths ?? [], name: service.name, url: service.url, auth_header: service.auth_header, request_template: service.request_template ?? {text:slot},
+      relay_allow_get: service.relay_allow_get ?? false, relay_paths: service.relay_paths ?? [], name: service.name, url: service.url, auth_header: service.auth_header, request_template: service.request_template ?? {text:slot},
       response_path: service.response_path, mime_type: service.mime_type ?? 'image/png', extension: service.extension ?? 'png',
       max_bytes: service.max_bytes, timeout_seconds: service.timeout_seconds, enabled: service.enabled,
-    } : {mode:'file', relay_key_env:'', relay_base_env:'', relay_paths:[], name:'', url:'', auth_header:'Authorization', request_template:{text:slot}, response_path:'',
+    } : {mode:'file', relay_key_env:'', relay_base_env:'', relay_paths:[], relay_allow_get:false, name:'', url:'', auth_header:'Authorization', request_template:{text:slot}, response_path:'',
       mime_type:'image/png', extension:'png', max_bytes:1048576, timeout_seconds:30, enabled:false};
     relayTargets = editor.relay_paths.join('\n');
     template = JSON.stringify(editor.request_template, null, 2);
@@ -98,6 +98,7 @@
     if (mode !== 'file') {
       fields.relay_key_env = editor.relay_key_env;
       fields.relay_base_env = editor.relay_base_env;
+      fields.relay_allow_get = editor.relay_allow_get;
       fields.relay_paths = relayTargets.split('\n').map(path => path.trim()).filter(Boolean);
     }
     void change(() => apiRequest(servicePath(name), 'PUT', {...fields, expected_revision:expected}));
@@ -151,7 +152,8 @@
           Each member run can make up to 32 requests per credential.</p>
         <label>CLI key variable <input required bind:value={editor.relay_key_env} placeholder="GEMINI_API_KEY" /></label>
         <label>CLI base URL variable <input required bind:value={editor.relay_base_env} placeholder="GOOGLE_GEMINI_BASE_URL" /></label>
-        <label>Allowed POST targets, one per line <textarea required rows="3" bind:value={relayTargets}></textarea></label>
+        <label><input type="checkbox" bind:checked={editor.relay_allow_get} /> Allow GET requests to any path on this provider origin</label>
+        <label>Allowed POST targets, one per line <textarea required={!editor.relay_allow_get} rows="3" bind:value={relayTargets}></textarea></label>
       {/if}
       {#if editor.mode !== 'relay'}
       <label>Request template (JSON) <textarea required rows="5" class="block w-full font-mono" bind:value={template}></textarea></label>
