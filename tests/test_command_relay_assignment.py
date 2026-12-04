@@ -58,7 +58,7 @@ async def test_assigned_command_stops_forwarding_when_goal_ends(runner_env, tmp_
     async def command(self, command, *, goal_id, key_env, base_env, forward, **kwargs):
         assert key_env == "GEMINI_API_KEY" and base_env == "GOOGLE_GEMINI_BASE_URL"
         replies.append((await forward("/api/generate", b"{}"))[0])
-        await set_goal(w, state=state)
+        await set_goal(w, state=state, pause_reason="owner" if state == "paused" else None)
         replies.append((await forward("/api/generate", b"{}"))[0])
         return ran()
 
