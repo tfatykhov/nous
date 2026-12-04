@@ -12,7 +12,6 @@ from urllib.parse import urlsplit
 from nous import team_task
 from nous.api.call_outcome import current_outcome
 from nous.api.tool_classes import SANDBOX_SERVICE_PREFIX, McpIdentity, forget_mcp_tool, mcp_tool_identity, note_mcp_tool
-from nous.goals.grants import identity_token
 from nous.integrations.service_request import INPUT_MAX_BYTES, ServiceRequestError
 
 if TYPE_CHECKING:
@@ -101,7 +100,7 @@ class SandboxServices:
         async def authorize() -> None:
             if not grant.allowed() or mcp_tool_identity(name) != identity:
                 raise team_task.TeamTaskError("the credentialed service grant changed")
-            await team_task.check_service_assignment(_box, _run_id, name, identity_token(identity))
+            await team_task.check_service_assignment(_box, _run_id, name, identity.token())
             access = await self.box.access(_box)
             if access.left <= 0 or await self.store.get_current(descriptor.name) != descriptor:
                 raise team_task.TeamTaskError("the sandbox task or service changed")

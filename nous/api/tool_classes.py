@@ -8,6 +8,7 @@ fails if any ``dispatcher.register("<name>", ...)`` has no entry here.
 
 from __future__ import annotations
 
+import hashlib
 import re
 import uuid
 from collections.abc import Mapping
@@ -148,6 +149,11 @@ class McpIdentity:
     remote_tool: str
     server_name: str = field(default="", compare=False)
     server_host: str = field(default="", compare=False)
+
+    def token(self) -> str:
+        """Return the persisted grant fingerprint for this exact tool identity."""
+        raw = f"{self.server_id}\n{self.url_sha256}\n{self.remote_tool}"
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
 # The MCP client's tools that are registered now, each with its server's "available to background work" switch.
