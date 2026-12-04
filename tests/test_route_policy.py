@@ -186,6 +186,12 @@ ROUTE_RULE: dict[tuple[str, str], str] = {
     # F120: tool loading, watch only (the read included)
     ("GET", "/dashboard/tool-loading"): OWNER,
     ("PUT", "/dashboard/tool-loading"): OWNER,
+    # Sandbox service definitions and their write-only credentials
+    ("GET", "/integrations/services"): OWNER,
+    ("PUT", "/integrations/services/{name}"): OWNER,
+    ("DELETE", "/integrations/services/{name}"): OWNER,
+    ("PUT", "/integrations/services/{name}/key"): OWNER,
+    ("DELETE", "/integrations/services/{name}/key"): OWNER,
     # MCP client (mcp_client_enabled)
     ("GET", "/integrations/mcp/servers"): PROXY_SECRET,
     ("POST", "/integrations/mcp/servers"): PROXY_SECRET,

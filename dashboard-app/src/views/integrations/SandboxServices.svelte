@@ -62,12 +62,14 @@
     action = next;
   }
 
-  async function change(name: string, suffix: string, method: string, body: unknown) {
+  const servicePath = (name: string) => `${base}/${encodeURIComponent(name)}`;
+
+  async function change(send: () => Promise<unknown>) {
     if (busy) return;
     busy = true;
     message = '';
     try {
-      await apiRequest(base + '/' + encodeURIComponent(name) + suffix, method, body);
+      await send();
       closeForms();
       message = 'Saved.';
       await refresh();
@@ -83,16 +85,18 @@
     let args;
     try { args = JSON.parse(template); } catch { message = 'Enter a valid JSON request template.'; return; }
     const {name, ...fields} = editor;
-    void change(name, '', 'PUT', {...fields, request_template:args, expected_revision:expected});
+    void change(() => apiRequest(servicePath(name), 'PUT', {...fields, request_template:args, expected_revision:expected}));
   }
 
   function applyAction() {
     if (!target) return;
-    const revision = target.revision;
+    const {name, revision} = target;
     const secret = keyValue;
     keyValue = '';
-    if (action === 'key') void change(target.name, '/key', 'PUT', {key:secret, expected_revision:revision});
-    else void change(target.name, action === 'clear' ? '/key' : '', 'DELETE', {expected_revision:revision});
+    const proof = {expected_revision:revision};
+    if (action === 'key') void change(() => apiRequest(`${servicePath(name)}/key`, 'PUT', {...proof, key:secret}));
+    else if (action === 'clear') void change(() => apiRequest(`${servicePath(name)}/key`, 'DELETE', proof));
+    else void change(() => apiRequest(servicePath(name), 'DELETE', proof));
   }
 </script>
 
