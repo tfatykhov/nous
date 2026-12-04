@@ -119,6 +119,86 @@ async def revoke(w, name):
     await w.store.revoke_tool(w.goal.id, name, actor="owner", proof="owner")
 
 
+@postgres
+async def test_owner_opt_in_assigns_one_relay_to_a_checked_live_sandbox_member(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    from test_box_tools import BOX, boxed, set_run
+
+    w = await boxed(runner_env, tmp_path)
+    descriptor = SimpleNamespace(
+        name="media", revision="v1", relay_key_env="MEDIA_TOKEN", relay_base_env="MEDIA_URL",
+        relay_paths=["/v1/media", "/v1/voice", "/v1/voices/model:generate", "/v1/clip", "/v1/other"],
+    )
+    enabled = [descriptor]
+    monkeypatch.setattr(team_task, "_relay_credentials", AsyncMock(side_effect=lambda: list(enabled)))
+    monkeypatch.setattr(team_task, "_task_loader", task_loader(w.db, w.agent))
+    try:
+        status, error = await tools(w).team_status()
+        assert not error and "media" in status and "MEDIA_TOKEN" not in status
+        for args in ({**BOX, "relay": "unknown"}, {**PRIVATE, "relay": "media"}):
+            assert (await assign(w, args))[1]
+        assert not await rows(w)
+        answer, error = await assign(w, BOX, relay="media")
+        assert not error, answer
+        [row] = await rows(w)
+        assert row.side == "out" and row.relay == {"name": "media", "revision": "v1"}
+        stamp = team_task.TeamTask(row.id, w.root.id, row.n, row.token_cap)
+        await set_run(w, row.run_id)
+        assert await team_task.assigned_relay(stamp, row.run_id, w.goal.id) == team_task.RelayBinding("media", "v1")
+        [run] = await runs(w)
+        monkeypatch.setattr(team_task, "_box_start", AsyncMock(return_value=""))
+        prompt = await team_task.run_block(w.env.settings, run, stamp)
+        for field in ("MEDIA_TOKEN", "MEDIA_URL", *descriptor.relay_paths[:4], "1 additional approved paths omitted"):
+            assert field in prompt
+        assert "/v1/other" not in prompt
+        for other_stamp, run_id, goal_id in (
+            (dataclasses.replace(stamp, task_id=uuid.uuid4()), row.run_id, w.goal.id),
+            (dataclasses.replace(stamp, root_id=uuid.uuid4()), row.run_id, w.goal.id),
+            (dataclasses.replace(stamp, n=stamp.n + 1), row.run_id, w.goal.id),
+            (dataclasses.replace(stamp, cap=stamp.cap + 1), row.run_id, w.goal.id),
+            (stamp, uuid.uuid4(), w.goal.id),
+            (stamp, row.run_id, uuid.uuid4()),
+        ):
+            with pytest.raises(team_task.TeamTaskError):
+                await team_task.assigned_relay(other_stamp, run_id, goal_id)
+        descriptor.revision = "v2"
+        with pytest.raises(team_task.TeamTaskError):
+            await team_task.assigned_relay(stamp, row.run_id, w.goal.id)
+        enabled.clear()
+        with pytest.raises(team_task.TeamTaskError):
+            await team_task.assigned_relay(stamp, row.run_id, w.goal.id)
+        descriptor.revision = "v1"
+        enabled.append(descriptor)
+        async with w.db.session() as s:
+            stored_task = await s.get(type(row), row.id)
+            stored_task.relay = None
+            await s.commit()
+        with pytest.raises(team_task.TeamTaskError):  # deleting the binding must also invalidate its checked digest
+            await team_task.assigned_relay(stamp, row.run_id, w.goal.id)
+        async with w.db.session() as s:
+            stored_task = await s.get(type(row), row.id)
+            stored_task.relay = row.relay
+            await s.commit()
+        await set_run(w, row.run_id, status="pending")
+        with pytest.raises(team_task.TeamTaskError):
+            await team_task.assigned_relay(stamp, row.run_id, w.goal.id)
+    finally:
+        team_task.set_box_start(None)
+
+
+@postgres
+async def test_a_checked_live_member_without_a_relay_gets_none(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    from test_box_tools import boxed, given
+
+    w = await boxed(runner_env, tmp_path)
+    monkeypatch.setattr(team_task, "_task_loader", task_loader(w.db, w.agent))
+    try:
+        row, stamp = await given(w)
+        assert row.relay is None
+        assert await team_task.assigned_relay(stamp, row.run_id, w.goal.id) is None
+    finally:
+        team_task.set_box_start(None)
+
+
 # ---- giving a connected service's tool to a member -----------------------------------------------------------------
 
 

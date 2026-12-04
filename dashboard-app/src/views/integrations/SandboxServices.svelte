@@ -4,6 +4,8 @@
   import { problemText } from '../../lib/integrations';
 
   type Config = {
+    mode: 'file' | 'relay' | 'file_and_relay'; relay_key_env: string; relay_base_env: string;
+    relay_paths: string[];
     name: string; url: string; auth_header: string; request_template: Record<string, unknown>;
     response_path: string; mime_type: string; extension: string; max_bytes: number; timeout_seconds: number; enabled: boolean;
   };
@@ -17,6 +19,7 @@
   let message = $state('');
   let editor = $state<Config | null>(null);
   let expected = $state<string | null>(null);
+  let relayTargets = $state('');
   let template = $state('');
   let target = $state<Service | null>(null);
   let action = $state<'key' | 'clear' | 'delete'>('key');
@@ -47,11 +50,13 @@
     message = '';
     expected = service?.revision ?? null;
     editor = service ? {
-      name: service.name, url: service.url, auth_header: service.auth_header, request_template: service.request_template,
-      response_path: service.response_path, mime_type: service.mime_type, extension: service.extension,
+      mode: service.mode ?? 'file', relay_key_env: service.relay_key_env ?? '', relay_base_env: service.relay_base_env ?? '',
+      relay_paths: service.relay_paths ?? [], name: service.name, url: service.url, auth_header: service.auth_header, request_template: service.request_template ?? {text:slot},
+      response_path: service.response_path, mime_type: service.mime_type ?? 'image/png', extension: service.extension ?? 'png',
       max_bytes: service.max_bytes, timeout_seconds: service.timeout_seconds, enabled: service.enabled,
-    } : {name:'', url:'', auth_header:'Authorization', request_template:{text:slot}, response_path:'',
+    } : {mode:'file', relay_key_env:'', relay_base_env:'', relay_paths:[], name:'', url:'', auth_header:'Authorization', request_template:{text:slot}, response_path:'',
       mime_type:'image/png', extension:'png', max_bytes:1048576, timeout_seconds:30, enabled:false};
+    relayTargets = editor.relay_paths.join('\n');
     template = JSON.stringify(editor.request_template, null, 2);
   }
 
@@ -82,10 +87,20 @@
 
   function save() {
     if (!editor) return;
-    let args;
-    try { args = JSON.parse(template); } catch { message = 'Enter a valid JSON request template.'; return; }
-    const {name, ...fields} = editor;
-    void change(() => apiRequest(servicePath(name), 'PUT', {...fields, request_template:args, expected_revision:expected}));
+    const {name, mode, url, auth_header, max_bytes, timeout_seconds, enabled} = editor;
+    const fields: Record<string, unknown> = {mode, url, auth_header, max_bytes, timeout_seconds, enabled};
+    if (mode !== 'relay') {
+      try { fields.request_template = JSON.parse(template); } catch { message = 'Enter a valid JSON request template.'; return; }
+      fields.response_path = editor.response_path;
+      fields.extension = editor.extension;
+      fields.mime_type = editor.mime_type;
+    }
+    if (mode !== 'file') {
+      fields.relay_key_env = editor.relay_key_env;
+      fields.relay_base_env = editor.relay_base_env;
+      fields.relay_paths = relayTargets.split('\n').map(path => path.trim()).filter(Boolean);
+    }
+    void change(() => apiRequest(servicePath(name), 'PUT', {...fields, expected_revision:expected}));
   }
 
   function applyAction() {
@@ -105,7 +120,7 @@
   else closeForms();
 }}>
   <summary class="cursor-pointer font-semibold">Sandbox services</summary>
-  <p class="my-2">Configure an HTTPS operation for a granted sandbox task. Nous keeps the API key on the host and delivers the result as a file.</p>
+  <p class="my-2">Configure a file service or an HTTPS relay for sandbox tasks. Nous keeps the provider credential on the host.</p>
   {#if message}<p role="status">{message}</p>{/if}
   {#if loaded && !canStoreKeys}
     <p>Set <code>NOUS_MCP_CLIENT_KEY_FILE</code> to the mounted host encryption key to enable key entry.</p>
@@ -114,7 +129,7 @@
     {#each services as service (service.name)}
       <div class="flex flex-wrap items-center gap-2">
         <strong>{service.name}</strong>
-        <span>{service.enabled ? 'Enabled' : 'Disabled'}, {service.has_key ? 'Key stored' : 'No key'}</span>
+        <span>{service.enabled ? 'Enabled' : 'Disabled'}, {service.has_key ? 'Key stored' : 'No key'}{service.mode === 'relay' || service.mode === 'file_and_relay' ? ', Relay configured' : ''}</span>
         <Button size="sm" variant="outline" disabled={busy} onclick={() => edit(service)}>Edit {service.name}</Button>
         <Button size="sm" variant="outline" disabled={busy || !canStoreKeys} onclick={() => select(service, 'key')}>{service.has_key ? 'Replace key' : 'Set key'}</Button>
         {#if service.has_key}<Button size="sm" variant="outline" disabled={busy} onclick={() => select(service, 'clear')}>Remove key</Button>{/if}
@@ -125,14 +140,27 @@
   {#if editor}
     <form class="my-3 grid gap-3" onsubmit={(e) => {e.preventDefault(); save();}}>
       <label>Name <input required disabled={busy || expected !== null} pattern={'[a-z][a-z0-9_]{0,19}'} bind:value={editor.name} /></label>
-      <label>HTTPS endpoint <input required type="url" bind:value={editor.url} /></label>
+      <label>Service mode <select bind:value={editor.mode}>
+        <option value="file">File service</option><option value="relay">CLI relay</option>
+        <option value="file_and_relay">File service and CLI relay</option>
+      </select></label>
+      <label>{editor.mode === 'relay' ? 'HTTPS origin' : 'HTTPS endpoint'} <input required type="url" bind:value={editor.url} /></label>
       <label>Credential header name <input required bind:value={editor.auth_header} /></label>
+      {#if editor.mode !== 'file'}
+        <p>Relay grants allow a sandbox CLI to POST to the exact targets below on the configured HTTPS origin.
+          Each member run can make up to 32 requests per credential.</p>
+        <label>CLI key variable <input required bind:value={editor.relay_key_env} placeholder="GEMINI_API_KEY" /></label>
+        <label>CLI base URL variable <input required bind:value={editor.relay_base_env} placeholder="GOOGLE_GEMINI_BASE_URL" /></label>
+        <label>Allowed POST targets, one per line <textarea required rows="3" bind:value={relayTargets}></textarea></label>
+      {/if}
+      {#if editor.mode !== 'relay'}
       <label>Request template (JSON) <textarea required rows="5" class="block w-full font-mono" bind:value={template}></textarea></label>
       <p>Use <code>{slot}</code> once as a whole text value. Keep credentials out of the template.</p>
       <label>Base64 response field <input bind:value={editor.response_path} placeholder="images.0.data" /></label>
       <p>Leave the field empty for a raw binary response.</p>
       <label>File extension <input required bind:value={editor.extension} /></label>
       <label>Response MIME type <input required bind:value={editor.mime_type} /></label>
+      {/if}
       <label>Maximum output bytes <input required type="number" min="1" max="10485760" bind:value={editor.max_bytes} /></label>
       <label>Timeout (seconds) <input required type="number" min="1" max="120" bind:value={editor.timeout_seconds} /></label>
       <label><input type="checkbox" bind:checked={editor.enabled} /> Enabled</label>

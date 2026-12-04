@@ -24,7 +24,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from sqlalchemy import select
 
@@ -36,11 +36,13 @@ from nous.autonomy import sandbox
 from nous.box import protocol
 from nous.box.client import BoxClient, BoxDown, BoxLost, BoxRefused
 from nous.box.places import Places
+from nous.integrations.command_relay import forward_request
 from nous.storage.models import Goal, Subtask, TeamTask
 
 if TYPE_CHECKING:
     from nous.api.tools import ToolDispatcher
     from nous.events import EventBus
+    from nous.integrations.service_credentials import ServiceCredentialStore
 
 logger = logging.getLogger(__name__)
 
@@ -196,6 +198,7 @@ class BoxTools:
         self._places = places
         self._bus = bus
         self._keeping = asyncio.Lock()
+        self.relay_store: ServiceCredentialStore | None = None
 
     # ---- may it ------------------------------------------------------------------------------------------------
 
@@ -247,7 +250,9 @@ class BoxTools:
             logger.warning("F125: a call of the sandbox could not be checked (%s)", type(exc).__name__)
             raise _NotAllowed(NOT_CHECKED) from exc
 
-    async def _watched(self, task: team_task.TeamTask, call: Awaitable[Any]) -> Any:
+    async def _watched(
+        self, task: team_task.TeamTask, call: Awaitable[Any], verify: Callable[[], Awaitable[None]] | None = None
+    ) -> Any:
         """``call``'s result. It is cancelled, and _NotAllowed raised, once the run may not use the box any more."""
         running = asyncio.ensure_future(call)
         failures = 0
@@ -258,6 +263,8 @@ class BoxTools:
                     return running.result()
                 try:
                     await self._ask(task)
+                    if verify is not None:
+                        await verify()
                     failures = 0
                 except _NotAllowed:
                     if not running.done():
@@ -272,13 +279,19 @@ class BoxTools:
                 running.cancel()
                 await asyncio.wait({running})
 
-    async def _when_free(self, task: team_task.TeamTask, call: Callable[[Access], Awaitable[Any]], until: float) -> Any:
+    async def _when_free(
+        self,
+        task: team_task.TeamTask,
+        call: Callable[[Access], Awaitable[Any]],
+        until: float,
+        verify: Callable[[], Awaitable[None]] | None = None,
+    ) -> Any:
         """The result of ``call`` with what the run has of the sandbox, tried again until ``until`` (monotonic) while
         it is busy: no place is free, or a box is being given to the goal."""
         while True:
             access = await self._allowed(task)
             try:
-                return await self._watched(task, call(access))
+                return await self._watched(task, call(access), verify)
             except BoxRefused as exc:
                 if exc.code != "busy" or time.monotonic() + BUSY_PAUSE > until:
                     raise
@@ -287,7 +300,12 @@ class BoxTools:
     # ---- the tools ---------------------------------------------------------------------------------------------
 
     async def run(
-        self, command: str, timeout: int | None = None, cwd: str | None = None, _box: Any = None
+        self,
+        command: str,
+        timeout: int | None = None,
+        cwd: str | None = None,
+        _box: Any = None,
+        _run_id: UUID | None = None,
     ) -> dict[str, Any]:
         """``box_run``."""
         if _box is None:
@@ -298,9 +316,23 @@ class BoxTools:
         seconds = asked
         began = False
         outcome = current_outcome()
+        store = self.relay_store
+        binding = None
+        goal_id = None
+
+        async def assigned():
+            try:
+                async with asyncio.timeout(READ_SECONDS):
+                    return await team_task.assigned_relay(_box, _run_id, goal_id)
+            except Exception:
+                raise _NotAllowed("the credential assignment is no longer available") from None
+
+        async def verify() -> None:
+            if binding is not None and await assigned() != binding:
+                raise _NotAllowed("the credential assignment changed")
 
         async def call(access: Access) -> protocol.RunResult:
-            nonlocal began, seconds
+            nonlocal began, seconds, goal_id, binding
             seconds = min(asked, int(access.left) - REPORT_SECONDS)
             if seconds < min(asked, LEAST_SECONDS):
                 raise _NotAllowed(
@@ -308,15 +340,48 @@ class BoxTools:
                     "Send your report now"
                 )
             held = await self._places.held(access.goal, access.goal_id)
+            if store is not None and _run_id is not None:
+                goal_id = UUID(access.goal_id)
+                binding = await assigned()
+            if binding is not None:
+                try:
+                    descriptor = await store.get_relay_current(binding.name)
+                except Exception:
+                    raise _NotAllowed(NOT_CHECKED) from None
+                if descriptor is None or descriptor.revision != binding.revision:
+                    raise _NotAllowed("the credential permission changed")
+
+                async def authorize() -> None:
+                    live = await self._allowed(_box)
+                    if live.goal_id != access.goal_id or live.left <= REPORT_SECONDS:
+                        raise _NotAllowed("the sandbox run has ended")
+                    await verify()
+
+                async def forward(path: str, body: bytes):
+                    return await forward_request(descriptor, store, _run_id, authorize, path, body)
+
+                await authorize()
             began = True
             try:
+                if binding is not None:
+                    return await held.run_relay(
+                        command,
+                        task=_box.n,
+                        timeout=seconds,
+                        cwd=cwd or f"t{_box.n}",
+                        goal_id=access.goal_id,
+                        key_env=descriptor.relay_key_env,
+                        base_env=descriptor.relay_base_env,
+                        auth_header=descriptor.auth_header,
+                        forward=forward,
+                    )
                 return await held.run(command, task=_box.n, timeout=seconds, cwd=cwd or f"t{_box.n}")
             except (BoxRefused, BoxDown):
                 began = False
                 raise
 
         try:
-            result = await self._when_free(_box, call, time.monotonic() + wait)
+            result = await self._when_free(_box, call, time.monotonic() + wait, verify)
         except _NotAllowed as exc:
             if not began:
                 return _answer(f"Tool error: nothing was run: {exc}.", error=True)

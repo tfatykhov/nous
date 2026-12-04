@@ -155,3 +155,93 @@ async def test_owner_routes_hide_keys_and_refresh_grants(credentials):
         assert (await client.request("DELETE", path, json={"expected_revision": rev})).status_code == 200
         assert (await client.get(base)).json() == {"services": [], "can_store_keys": True}
     assert len(mutations) == 4
+
+
+RELAY = dict(
+    name="gemini",
+    mode="relay",
+    url="https://api.example.com",
+    auth_header="x-goog-api-key",
+    relay_key_env="GEMINI_API_KEY",
+    relay_base_env="GOOGLE_GEMINI_BASE_URL",
+    relay_paths=["/v1/models/test:generateContent", "/v1/models/test:streamGenerateContent?alt=sse"],
+    enabled=True,
+)
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"relay_paths": ["/x/../secret"]},
+        {"relay_paths": ["//external.example/x"]},
+        {"relay_paths": ["/x%2fy"]},
+        {"relay_paths": ["/x?key=value"]},
+        {"relay_paths": ["/x#y"]},
+        {"relay_paths": ["/*"]},
+        {"relay_paths": []},
+        {"relay_paths": ["/x", "/x"]},
+        {"url": "https://api.example.com/path"},
+        {"auth_header": "x-proxy-token"},
+        {"relay_key_env": "GIT_TOKEN"},
+        {"relay_base_env": "DYLD_BASE_URL"},
+        {"relay_key_env": "GEMINI_API_KEY=foo"},
+        {"relay_base_env": "PATH"},
+        {"request_template": {"text": "{{input}}"}},
+        {"mode": "file"},
+    ],
+)
+def test_invalid_relay_policy(patch):
+    with pytest.raises(ValidationError):
+        ServiceConfig(**(RELAY | patch))
+
+
+async def test_relay_discovery_rotation_and_opt_in(credentials):
+    legacy = await credentials.save(ServiceConfig(**CONFIG), None)
+    legacy = await credentials.set_key(legacy.name, KEY, legacy.revision)
+    assert await credentials.list_relay_credentials() == []
+    assert await credentials.get_relay_current(legacy.name) is None
+
+    relay = await credentials.save(ServiceConfig(**RELAY), None)
+    assert not await credentials.list_relay_credentials()
+    relay = await credentials.set_key(relay.name, KEY, relay.revision)
+    assert await credentials.list_active() == [legacy]
+    assert await credentials.get_current(relay.name) is None
+    assert await credentials.get_relay_current(relay.name) == relay
+    assert await credentials.list_relay_credentials() == [relay]
+    assert await credentials.open_key(relay) == KEY
+    assert not await credentials.claim_call(uuid.uuid4(), relay)
+    assert relay.request_template is None and relay.timeout_seconds == 60
+
+    both = ServiceConfig(
+        **(
+            CONFIG
+            | {k: RELAY[k] for k in ("relay_key_env", "relay_base_env", "relay_paths")}
+            | {"mode": "file_and_relay"}
+        )
+    )
+    combined = await credentials.save(both, legacy.revision)
+    assert await credentials.get_relay_current(legacy.name) == combined
+    assert await credentials.get_current(legacy.name) == combined
+    await credentials.save(ServiceConfig(**(RELAY | {"enabled": False})), relay.revision)
+    assert await credentials.get_relay_current(relay.name) is None
+    with pytest.raises(ServiceCredentialUnavailable):
+        await credentials.open_key(relay)
+
+
+@pytest.mark.postgres_only
+async def test_relay_quota_shared_under_concurrency_and_rotation(credentials, db):
+    import asyncio
+
+    descriptor = await credentials.save(ServiceConfig(**RELAY), None)
+    descriptor = await credentials.set_key(descriptor.name, KEY, descriptor.revision)
+    run = Subtask(id=uuid.uuid4(), agent_id=credentials.agent_id, task="relay", status="running")
+    async with db.session() as session:
+        session.add(run)
+        await session.commit()
+    assert not await credentials.claim_relay_call(uuid.uuid4(), descriptor)
+    for _ in range(30):
+        assert await credentials.claim_relay_call(run.id, descriptor)
+    attempts = await asyncio.gather(*(credentials.claim_relay_call(run.id, descriptor) for _ in range(4)))
+    assert attempts.count(True) == 2
+    rotated = await credentials.set_key(descriptor.name, KEY + "x", descriptor.revision)
+    assert not await credentials.claim_relay_call(run.id, rotated)

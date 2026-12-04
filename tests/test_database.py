@@ -96,6 +96,7 @@ async def test_all_tables_exist(db):
         ("nous_system", "sandbox_services"),
         ("nous_system", "sandbox_service_keys"),
         ("nous_system", "sandbox_service_claims"),
+        ("nous_system", "sandbox_relay_claims"),
         ("nous_system", "mcp_server_tools"),
         # F112 MCP client PR 2c: a server's stored credential, sealed (migration 110)
         ("nous_system", "mcp_server_secrets"),

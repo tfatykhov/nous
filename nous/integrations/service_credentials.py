@@ -7,17 +7,17 @@ import ipaddress
 import json
 import re
 import uuid
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 
 from nous.security.credential_cipher import KeyFile, SecretUnavailable
 from nous.security.secrets import scan_secrets
-from nous.storage.models import SandboxService, SandboxServiceClaim, SandboxServiceKey, Subtask
+from nous.storage.models import SandboxRelayClaim, SandboxService, SandboxServiceClaim, SandboxServiceKey, Subtask
 
 SLOT = "{{input}}"
 _SENSITIVE = {
@@ -71,13 +71,76 @@ class ServiceConfig(BaseModel):
     name: str = Field(pattern=r"^[a-z][a-z0-9_]{0,19}$")
     url: str = Field(max_length=2048)
     auth_header: str = Field(max_length=64)
-    request_template: dict[str, Any]
+    mode: Literal["file", "relay", "file_and_relay"] = "file"
+    relay_key_env: str = Field(default="", max_length=64)
+    relay_base_env: str = Field(default="", max_length=64)
+    relay_paths: list[str] = Field(default_factory=list, max_length=32)
+    request_template: dict[str, Any] | None = None
     response_path: str = Field(default="", max_length=255)
-    extension: str = Field(pattern=r"^[a-z0-9]{1,10}$")
-    mime_type: str = Field(pattern=r"^[a-z0-9][a-z0-9.+-]{0,63}/[a-z0-9][a-z0-9.+-]{0,63}$")
+    extension: str | None = Field(default=None, pattern=r"^[a-z0-9]{1,10}$")
+    mime_type: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9.+-]{0,63}/[a-z0-9][a-z0-9.+-]{0,63}$")
     max_bytes: int = Field(ge=1, le=10 * 1024 * 1024)
     timeout_seconds: int = Field(ge=1, le=120)
     enabled: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def _relay_limits(cls, data):
+        if isinstance(data, dict) and data.get("mode") == "relay":
+            return {"max_bytes": 1048576, "timeout_seconds": 60, **data}
+        return data
+
+    @model_validator(mode="after")
+    def _check_mode(self):
+        file_fields = (self.request_template, self.extension, self.mime_type)
+        if self.mode == "relay":
+            if any(item is not None for item in file_fields) or self.response_path:
+                raise ValueError("relay-only credentials do not have file settings")
+            if urlsplit(self.url).path not in ("", "/"):
+                raise ValueError("use an HTTPS origin for a relay-only credential")
+        elif any(item is None for item in file_fields):
+            raise ValueError("complete the request and output settings for a file service")
+        if self.mode == "file":
+            if self.relay_paths or self.relay_base_env or self.relay_key_env:
+                raise ValueError("choose a relay mode to enable relay settings")
+            return self
+        if self.auth_header.lower() not in {"authorization", "x-api-key", "x-goog-api-key"}:
+            raise ValueError("unsupported relay credential header")
+        for name, suffix in ((self.relay_key_env, "API_KEY|TOKEN|SECRET"), (self.relay_base_env, "BASE_URL|API_BASE")):
+            if not re.fullmatch(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_(?:" + suffix + ")", name) or name.split("_", 1)[0] in {
+                "LD",
+                "DYLD",
+                "PATH",
+                "GIT",
+                "SSH",
+                "PYTHON",
+                "NODE",
+                "NPM",
+                "BASH",
+                "ENV",
+                "HTTP",
+                "HTTPS",
+                "ALL",
+                "NO",
+                "AWS",
+                "KUBERNETES",
+                "DOCKER",
+                "NOUS",
+                "CI",
+                "SSL",
+            }:
+                raise ValueError("use a provider-specific key and base URL environment variable")
+        if not self.relay_paths or len(set(self.relay_paths)) != len(self.relay_paths):
+            raise ValueError("provide distinct exact relay POST targets")
+        for target in self.relay_paths:
+            if (
+                len(target) > 1024
+                or not re.fullmatch(r"(?:/[A-Za-z0-9_.:~-]+)+(?:\?alt=sse)?", target)
+                or any(part in {".", ".."} for part in target.partition("?")[0].split("/"))
+                or scan_secrets(target)
+            ):
+                raise ValueError("use exact absolute POST paths, optionally ending in ?alt=sse")
+        return self
 
     @field_validator("url")
     @classmethod
@@ -133,7 +196,9 @@ class ServiceConfig(BaseModel):
 
     @field_validator("request_template")
     @classmethod
-    def _template(cls, value: dict[str, Any]) -> dict[str, Any]:
+    def _template(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        if value is None:
+            return None
         encoded = json.dumps(value, ensure_ascii=False, allow_nan=False)
         if len(encoded.encode()) > 16384 or "\0" in encoded or scan_secrets(encoded):
             raise ValueError("use a JSON template of up to 16 KiB without secrets")
@@ -213,24 +278,43 @@ class ServiceCredentialStore:
             return [self._descriptor(row, key is not None) for row, key in rows]
 
     async def list_active(self) -> list[ServiceDescriptor]:
+        return await self._list_enabled({"file", "file_and_relay"})
+
+    async def list_relay_credentials(self) -> list[ServiceDescriptor]:
+        return await self._list_enabled({"relay", "file_and_relay"})
+
+    async def _list_enabled(self, modes: set[str]) -> list[ServiceDescriptor]:
         box = self._keys.box()
         if box is None:
             return []
         async with self._db.session() as s:
             rows = await s.scalars(
-                select(SandboxService).join(SandboxServiceKey)
+                select(SandboxService)
+                .join(SandboxServiceKey)
                 .where(SandboxService.agent_id == self.agent_id, SandboxServiceKey.key_id == box.key_id)
                 .order_by(SandboxService.name)
             )
-            return [self._descriptor(row, True) for row in rows if row.definition.get("enabled")]
+            return [
+                self._descriptor(row, True)
+                for row in rows
+                if row.definition.get("enabled") and row.definition.get("mode", "file") in modes
+            ]
 
     def can_store_keys(self) -> bool:
         return self._keys.box() is not None
 
     async def get_current(self, name: str) -> ServiceDescriptor | None:
+        return await self._current(name, {"file", "file_and_relay"})
+
+    async def get_relay_current(self, name: str) -> ServiceDescriptor | None:
+        return await self._current(name, {"relay", "file_and_relay"})
+
+    async def _current(self, name: str, modes: set[str]) -> ServiceDescriptor | None:
         async with self._db.session() as s:
             row = await s.scalar(self._query(name).join(SandboxServiceKey))
-            return self._descriptor(row, True) if row and row.definition.get("enabled") else None
+            if row and row.definition.get("enabled") and row.definition.get("mode", "file") in modes:
+                return self._descriptor(row, True)
+            return None
 
     async def open_key(self, descriptor: ServiceDescriptor) -> str:
         box = self._keys.box()
@@ -249,6 +333,15 @@ class ServiceCredentialStore:
         raise ServiceCredentialUnavailable("the service credential is unavailable")
 
     async def claim_call(self, run_id: uuid.UUID, descriptor: ServiceDescriptor) -> bool:
+        return await self._claim(run_id, descriptor, relay=False)
+
+    async def claim_relay_call(self, run_id: uuid.UUID, descriptor: ServiceDescriptor) -> bool:
+        return await self._claim(run_id, descriptor, relay=True)
+
+    async def _claim(self, run_id: uuid.UUID, descriptor: ServiceDescriptor, *, relay: bool) -> bool:
+        modes = {"relay", "file_and_relay"} if relay else {"file", "file_and_relay"}
+        if descriptor.mode not in modes:
+            return False
         async with self._db.session() as s:
             row = await s.scalar(
                 self._query(descriptor.name).join(SandboxServiceKey).with_for_update(of=SandboxService)
@@ -262,8 +355,26 @@ class ServiceCredentialStore:
             )
             if run is None:
                 return False
-            claim = insert(SandboxServiceClaim).values(agent_id=self.agent_id, run_id=run_id, name=descriptor.name)
-            got = await s.scalar(claim.on_conflict_do_nothing().returning(SandboxServiceClaim.run_id))
+            identity = dict(agent_id=self.agent_id, run_id=run_id, name=descriptor.name)
+            if relay:
+                claim = (
+                    insert(SandboxRelayClaim)
+                    .values(**identity, calls=1)
+                    .on_conflict_do_update(
+                        index_elements=["agent_id", "run_id", "name"],
+                        set_={"calls": SandboxRelayClaim.calls + 1},
+                        where=SandboxRelayClaim.calls < 32,
+                    )
+                    .returning(SandboxRelayClaim.run_id)
+                )
+            else:
+                claim = (
+                    insert(SandboxServiceClaim)
+                    .values(**identity)
+                    .on_conflict_do_nothing()
+                    .returning(SandboxServiceClaim.run_id)
+                )
+            got = await s.scalar(claim)
             await s.commit()
             return got is not None
 
@@ -279,6 +390,10 @@ class ServiceCredentialStore:
         async with self._db.session() as s:
             row, key = await self._locked(s, config.name, expected)
             definition = config.model_dump(exclude={"name"})
+            if config.mode == "file":
+                # Preserve the original representation and revision on a no-op save of a legacy service.
+                for field in ("mode", "relay_paths", "relay_key_env", "relay_base_env"):
+                    definition.pop(field)
             if row is None:
                 row = SandboxService(agent_id=self.agent_id, id=uuid.uuid4(), name=config.name)
                 s.add(row)

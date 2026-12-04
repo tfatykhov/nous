@@ -9,6 +9,10 @@ answer: closing it, half of it too, or sending one more byte, cancels a command.
 - ``hold``: ``{v, op, goal, id}``. Answer ``{v, goal}``: the box holds that goal.
 - ``run``: ``{v, op, goal, task, command, cwd, timeout, limits}``. Answer ``{v, exit, ended, out, err}``; a stream is
   ``{head, tail, dropped}``. ``ended`` says why the server ended the command (``ENDED``), and ``exit`` is then null.
+- ``run_relay``: adds the held goal's UUID, two environment variable names and a local authentication header.
+  Before the ordinary run result, the supervisor may send an R-prefixed JSON frame with path and size, followed by a
+  frame containing a POST body. The client checks both and answers with a status, media type and size in a JSON frame
+  followed by a body frame. Requests are serial. The real provider credential stays in the host's forward callback.
 - ``keep``: ``{v, op, goal, task, path}``. Answer ``{v, size}``, then frames of raw bytes until that many have come.
 - ``put``: the held goal and its UUID, task, generated basename, size, digest, and disk floors. The client waits for
   ``ready`` before sending raw frames (KEEP_PIECE bytes except the last), then waits for ``received``, rechecks access,
@@ -106,19 +110,66 @@ def hold_request(*, goal: str, goal_id: str) -> bytes:
     return _request("hold", goal=goal, id=goal_id)
 
 
-def run_request(*, goal: str, task: int, command: str, cwd: str, timeout: int, limits: Limits) -> bytes:
+def run_request(
+    *, goal: str, task: int, command: str, cwd: str, timeout: int, limits: Limits, relay: dict[str, str] | None = None
+) -> bytes:
     if len(command.encode()) > MAX_COMMAND:  # raises for half a character, as ValueError too
         raise ValueError("the command is too long")
     cwd.encode()
     return _request(
-        "run",
+        "run_relay" if relay is not None else "run",
         goal=goal,
         task=task,
         command=command,
         cwd=cwd,
         timeout=timeout,
         limits={"commands": limits.commands, "floor_mb": limits.floor_mb, "work_floor_mb": limits.work_floor_mb},
+        **(relay or {}),
     )
+
+
+def relay_path(path: object) -> bool:
+    if not isinstance(path, str) or len(path) > 1024:
+        return False
+    route, sep, query = path.partition("?")
+    return (
+        bool(re.fullmatch(r"(?:/[a-zA-Z0-9._:~-]+)+", route))
+        and all(part not in (".", "..") for part in route.split("/"))
+        and (not sep or query == "alt=sse")
+    )
+
+
+def read_relay_request(data: bytes) -> tuple[str, int] | None:
+    """Relay frames begin with R. Final command results use the ordinary JSON frame."""
+    if not data.startswith(b"R"):
+        return None
+    obj = _object(data[1:], {"path", "size"})
+    if isinstance(obj, Refused) or not relay_path(obj["path"]):
+        raise ProtocolError("invalid relay request")
+    return obj["path"], _whole(obj["size"], 1, MAX_REQUEST)
+
+
+def check_relay_body(body: bytes, size: int) -> None:
+    try:
+        valid = len(body) == size and isinstance(json.loads(body.decode("utf-8")), dict)
+    except (ValueError, RecursionError):
+        valid = False
+    if not valid:
+        raise ProtocolError("invalid relay body")
+
+
+def relay_reply(status: int, media: str, body: bytes) -> bytes:
+    if (
+        type(status) is not int
+        or not 200 <= status <= 599
+        or 300 <= status < 400
+        or not isinstance(media, str)
+        or not re.fullmatch(r"[A-Za-z0-9.+-]{1,64}/[A-Za-z0-9.+-]{1,64}", media)
+        or not isinstance(body, bytes)
+        or len(body) > MAX_KEEP
+    ):
+        raise ProtocolError("invalid relay response")
+    return frame(json.dumps({"status": status, "media": media, "size": len(body)}).encode()) + frame(body)
 
 
 def keep_request(*, goal: str, task: int, path: str) -> bytes:

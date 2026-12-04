@@ -29,3 +29,27 @@ it('sends the key only to its write-only route with the reviewed revision', asyn
   expect(input.value).toBe('');
   expect(details.textContent).not.toContain('Bearer test-only-secret');
 });
+
+
+it('saves an exact-target relay without a file request or output template', async () => {
+  const writes: unknown[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (_path: string, options: RequestInit) => {
+    if (options.method !== 'GET') writes.push(JSON.parse(String(options.body)));
+    return new Response(JSON.stringify({services:[], can_store_keys:true}));
+  }));
+  render(SandboxServices);
+  const details = screen.getByText('Sandbox services').closest('details')!;
+  details.open = true;
+  await fireEvent(details, new Event('toggle'));
+  await fireEvent.click(await screen.findByRole('button', {name:'Add sandbox service'}));
+  await fireEvent.change(screen.getByLabelText('Service mode'), {target:{value:'relay'}});
+  expect(screen.queryByLabelText('Request template (JSON)')).toBeNull();
+  for (const [label, value] of [
+    ['Name', 'gemini'], ['HTTPS origin', 'https://api.example.com'], ['CLI key variable', 'GEMINI_API_KEY'],
+    ['CLI base URL variable', 'GOOGLE_GEMINI_BASE_URL'], ['Allowed POST targets, one per line', '/v1/test?alt=sse'],
+  ]) await fireEvent.input(screen.getByLabelText(label, {exact:true}), {target:{value}});
+  await fireEvent.click(screen.getByRole('button', {name:'Save service'}));
+  await waitFor(() => expect(writes).toHaveLength(1));
+  expect(writes[0]).toMatchObject({mode:'relay', relay_paths:['/v1/test?alt=sse'], enabled:false});
+  expect(writes[0]).not.toHaveProperty('request_template');
+});

@@ -23,7 +23,7 @@ from sqlalchemy import and_, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from nous import team_task
-from nous.api.tool_classes import SANDBOX_SERVICE_PREFIX, tool_class
+from nous.api.tool_classes import tool_class
 from nous.brain import continuation
 from nous.heart.result_inbox import record_subtask_result
 from nous.storage.database import Database
@@ -165,14 +165,15 @@ def task_loader(database: Database, agent_id: str) -> team_task.TaskLoader:
         async with asyncio.timeout(RECORD_SECONDS), database.session() as s:
             found = (
                 await s.execute(
-                    select(TeamTask, Goal.title, Goal.done_when)
+                    select(TeamTask, Goal.title, Goal.done_when, Goal.state, Subtask.status)
                     .join(Goal, Goal.id == TeamTask.goal_id)
-                    .where(TeamTask.agent_id == agent_id, TeamTask.id == task_id, TeamTask.run_id.is_not(None))
+                    .join(Subtask, Subtask.id == TeamTask.run_id)
+                    .where(TeamTask.agent_id == agent_id, TeamTask.id == task_id, Subtask.agent_id == agent_id)
                 )
             ).first()
             if found is None:
                 return None
-            task, goal_title, goal_done_when = found
+            task, goal_title, goal_done_when, goal_state, run_status = found
             tokens = await connected_tokens(s, agent_id, task.goal_id, task.tools)
             artifacts = tuple(
                 team_task.Artifact(item["path"], item["digest"], item["size"])
@@ -181,19 +182,6 @@ def task_loader(database: Database, agent_id: str) -> team_task.TaskLoader:
             )
             if artifacts:
                 await check_artifact_sources(s, agent_id, task.goal_id, [a.path for a in artifacts])
-            if artifacts or any(name.startswith(SANDBOX_SERVICE_PREFIX) for name in task.tools):
-                active_run = await s.scalar(
-                    select(Subtask.id)
-                    .join(Goal, Goal.id == task.goal_id)
-                    .where(
-                        Subtask.id == task.run_id,
-                        Subtask.agent_id == agent_id,
-                        Subtask.status == "running",
-                        Goal.state == "active",
-                    )
-                )
-            else:
-                active_run = None
         return team_task.CheckedTask(
             run_id=task.run_id,
             root_id=task.root_id,
@@ -214,7 +202,9 @@ def task_loader(database: Database, agent_id: str) -> team_task.TaskLoader:
             task_text=task_text(member=task.member, title=task.title, brief=task.brief, done_when=task.done_when),
             bound=None if tokens is None else team_task.bound_tools(task.tools, tokens),
             artifacts=artifacts,
-            service_run_live=active_run is not None,
+            service_run_live=goal_state == "active" and run_status == "running",
+            goal_id=task.goal_id,
+            relay=team_task.RelayBinding.from_row(task.relay),
         )
 
     return load
@@ -246,7 +236,7 @@ async def _settle(database: Database, agent_id: str, run_id: UUID) -> bool | Non
                 select(TeamTask).where(TeamTask.agent_id == agent_id, TeamTask.run_id == run_id).with_for_update()
             )
         ).scalar_one_or_none()
-        again = task is not None and task.lost_runs == 0 and not _acts_outside(task.tools)
+        again = task is not None and task.relay is None and task.lost_runs == 0 and not _acts_outside(task.tools)
         if task is not None:
             task.lost_runs += 1
         if again:

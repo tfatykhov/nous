@@ -37,7 +37,10 @@ ALLOWED_IMPORTS = set(
     ).split()
 )
 ALLOWED_ASYNCIO = set(
-    "IncompleteReadError Lock StreamReader gather open_unix_connection sleep timeout wait_for".split()
+    (
+        "FIRST_COMPLETED IncompleteReadError Lock StreamReader create_task ensure_future gather open_unix_connection "
+        "sleep timeout wait wait_for"
+    ).split()
 )
 
 
@@ -189,6 +192,28 @@ def test_a_lone_surrogate_does_not_come_through():
 
 
 # ---- the client -------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "path", ["https://other.com/a", "//other", "/a/../b", "/foo%2fbar", "/v1#frag", "/test?\r\na=b", "/a\\b", "/./a"]
+)
+def test_untrusted_relay_frame_cannot_select_another_destination(path):
+    with pytest.raises(protocol.ProtocolError):
+        protocol.read_relay_request(b"R" + json.dumps({"v": 2, "size": 2, "path": path}).encode())
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        (301, "application/json", b"redirect"),
+        (200, "text/plain\r\nx:y", b""),
+        (200, "application/json", b"a" * (protocol.MAX_KEEP + 1)),
+    ],
+    ids=["redirect", "headers", "size"],
+)
+def test_untrusted_relay_reply_bounds_and_headers(args):
+    with pytest.raises(protocol.ProtocolError):
+        protocol.relay_reply(*args)
 
 
 class Fake:

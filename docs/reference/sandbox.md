@@ -6,6 +6,29 @@ There are two boxes. A box holds one goal at a time, and its container starts ag
 
 ## Credentialed services
 
+### Run a CLI with an assigned credential
+
+In **Integrations → Sandbox services**, choose **CLI relay**. An enabled relay is available for assignment by coordinators of sandbox-enabled team goals belonging to this Nous agent. Existing file services require an explicit mode change to enable this permission. The coordinator finds names in `team_status` and assigns one with `task_assign(relay="gemini", ...)` alongside `set:box`.
+
+For Gemini CLI, configure the following fields, then use **Set key** to enter the Google API key:
+
+| Field | Example |
+| --- | --- |
+| Name | `gemini` |
+| HTTPS origin | `https://generativelanguage.googleapis.com` |
+| Credential header | `x-goog-api-key` |
+| CLI key variable | `GEMINI_API_KEY` |
+| CLI base URL variable | `GOOGLE_GEMINI_BASE_URL` |
+| Allowed POST target | `/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse` |
+
+Each target is exact, including its model and query. Choose a model your provider account supports. The command receives a random token and a loopback address. The host checks the live task, goal, and credential revision for each request and attaches the provider key to the approved destination. Ending the command closes its listener. Pausing or ending the goal, removing the permission, or changing the key prevents subsequent forwarding. An already accepted provider request can still incur a charge.
+
+With Gemini CLI installed and API-key authentication selected, run `gemini -m gemini-2.5-flash -p "Reply with OK"` through `box_run`. CLI 0.72.0 requires workspace trust for a fresh headless session. In an intentionally trusted task directory, `GEMINI_CLI_TRUST_WORKSPACE=true` selects that behavior for the command. The local compatibility test sets `security.auth.selectedType` to `gemini-api-key` in a fresh CLI settings file. No provider key belongs in that file.
+
+Relay requests accept JSON objects up to 1 MiB. Each assigned run can attempt up to 32 forwarded requests for its credential, including retries. JSON and server-sent event responses are buffered up to the configured limit (at most 10 MiB). Deploy migrations 132 and 133 and rebuild the Nous app and both box images. The relay uses the existing command sockets and encryption-key setting.
+
+### Deliver a file from a fixed operation
+
 In **Integrations → Sandbox services**, an owner can configure a fixed HTTPS POST operation and store or replace its API key. The operation has one text input, represented by a whole JSON string value of `{{input}}`. Fix the endpoint, model and other options when saving the definition. Set the header name the provider expects, such as `x-goog-api-key` or `Authorization`. Enter the corresponding header value using **Set key**. A service can return raw bytes with the configured MIME type, or a JSON response with a base64 field selected by a path such as `candidates.0.content.parts.0.inlineData.data`. Choose the extension and MIME type for the bytes the provider actually delivers. For raw PCM, keep the PCM and use the provider's sample format when converting it in the box.
 
 The host must mount its existing credential encryption key read-only into Nous and set `NOUS_MCP_CLIENT_KEY_FILE` to that container path. It holds 32 random bytes encoded as base64. Back it up separately from the database. Migration 131 stores encrypted provider keys, operation definitions, and request claims. To move a key out of a workspace secrets folder, enter it through **Set key**, verify the intended consumer, then retire the old file according to your rotation process. Existing workspace files stay under owner control.
