@@ -10,6 +10,9 @@ answer: closing it, half of it too, or sending one more byte, cancels a command.
 - ``run``: ``{v, op, goal, task, command, cwd, timeout, limits}``. Answer ``{v, exit, ended, out, err}``; a stream is
   ``{head, tail, dropped}``. ``ended`` says why the server ended the command (``ENDED``), and ``exit`` is then null.
 - ``keep``: ``{v, op, goal, task, path}``. Answer ``{v, size}``, then frames of raw bytes until that many have come.
+- ``put``: the held goal and its UUID, task, generated basename, size, digest, and disk floors. The client waits for
+  ``ready`` before sending raw frames (KEEP_PIECE bytes except the last), then waits for ``received``, rechecks access,
+  and sends the framed word ``commit``. Only ``stored`` confirms that the file was published.
 
 Any operation may be answered ``{v, refused, why?}`` instead: nothing was started, except for ``lost``, which says a
 command's outcome is not known. The server is not trusted: every answer is bounded, and read as data with exactly
@@ -19,6 +22,7 @@ these keys. Standard library only; the server's copies of the numbers are compar
 from __future__ import annotations
 
 import json
+import re
 import struct
 from dataclasses import dataclass
 from typing import Any
@@ -120,6 +124,31 @@ def run_request(*, goal: str, task: int, command: str, cwd: str, timeout: int, l
 def keep_request(*, goal: str, task: int, path: str) -> bytes:
     path.encode()
     return _request("keep", goal=goal, task=task, path=path)
+
+
+def put_request(*, goal: str, goal_id: str, task: int, name: str, size: int, digest: str, limits: Limits) -> bytes:
+    if not re.fullmatch(r"service-[0-9a-f]{32}-[0-9a-f]{24}\.[a-z0-9]{1,12}", name) or not 0 < size <= MAX_KEEP:
+        raise ValueError("invalid service file")
+    return _request(
+        "put",
+        goal=goal,
+        id=goal_id,
+        task=task,
+        name=name,
+        size=size,
+        sha256=digest,
+        floor_mb=limits.floor_mb,
+        work_floor_mb=limits.work_floor_mb,
+    )
+
+
+def read_put(data: bytes, phase: str) -> Refused | None:
+    obj = _object(data, {"phase"})
+    if isinstance(obj, Refused):
+        return obj
+    if obj["phase"] != phase:
+        raise ProtocolError("unexpected upload phase")
+    return None
 
 
 # ---- answers ----------------------------------------------------------------------------------------------------

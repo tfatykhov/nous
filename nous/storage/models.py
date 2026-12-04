@@ -2913,6 +2913,40 @@ class McpServerSecret(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
+class SandboxService(Base):
+    __tablename__ = "sandbox_services"
+    __table_args__ = (UniqueConstraint("agent_id", "name"), {"schema": "nous_system"})
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    agent_id: Mapped[str] = mapped_column(Text, nullable=False)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    definition: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    version: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False, default=uuid.uuid4)
+
+
+class SandboxServiceKey(Base):
+    __tablename__ = "sandbox_service_keys"
+    __table_args__ = ({"schema": "nous_system"},)
+
+    service_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("nous_system.sandbox_services.id", ondelete="CASCADE"), primary_key=True
+    )
+    key_id: Mapped[str] = mapped_column(Text, nullable=False)
+    nonce: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    ciphertext: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+
+
+class SandboxServiceClaim(Base):
+    __tablename__ = "sandbox_service_claims"
+    __table_args__ = ({"schema": "nous_system"},)
+
+    agent_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    run_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("heart.subtasks.id", ondelete="CASCADE"), primary_key=True
+    )
+    name: Mapped[str] = mapped_column(Text, primary_key=True)
+
+
 class AutonomySetting(Base):
     """Migration 116 (F115): one limit the owner changed on the dashboard; ``key`` is a key of
     ``nous/autonomy/registry.py`` and ``value`` its JSON value. Written and read by ``nous/autonomy/store.py`` only.

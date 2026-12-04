@@ -78,7 +78,7 @@ def _dns(monkeypatch):
             return [host]
         return ["10.0.0.7"] if host.endswith("private.example.com") else ["93.184.216.34"]
 
-    monkeypatch.setattr(transport, "_resolve", resolve)
+    monkeypatch.setattr("nous.security.guarded_http._resolve", resolve)
 
 
 def _challenge(verifier: str) -> str:

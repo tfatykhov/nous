@@ -11,12 +11,16 @@ import json
 import logging
 import re
 import uuid
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from nous.security.guarded_http import BlockedAddress as BlockedAddress
+from nous.security.guarded_http import row_url_problem as row_url_problem
+from nous.security.guarded_http import url_chars_problem as url_chars_problem
+from nous.security.guarded_http import url_problem as url_problem
 
 logger = logging.getLogger(__name__)
 
@@ -25,71 +29,6 @@ logger = logging.getLogger(__name__)
 SERVER_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,23}")
 
 Permission = Literal["allow", "deny", "ask"]
-
-
-# Whitespace, a backslash or a control character anywhere in a URL: parsers disagree on them (a browser reads a
-# backslash as a slash), so the host one shows could differ from the host one opens.
-_UNSAFE_URL_CHARS = re.compile(r"[\s\\\x00-\x1f\x7f]")
-
-
-def url_chars_problem(url: str) -> str | None:
-    """Why ``url``'s characters cannot be used (whitespace, a backslash or a control character anywhere in it), or
-    None. Part of ``url_problem``; also applied whole to a provider's authorization endpoint, whose query
-    ``url_problem`` does not see."""
-    if _UNSAFE_URL_CHARS.search(url):
-        return "the URL may not carry whitespace, backslashes or control characters"
-    return None
-
-
-class BlockedAddress(Exception):
-    """A URL or host the client's address guard refuses (raised by ``transport``; defined here, with no SDK import,
-    so the manager can tell a refusal from a failed connection)."""
-
-
-def _url_problem(url: str, http_host_ok: Callable[[str], bool]) -> str | None:
-    if not isinstance(url, str):  # a provider's document may give anything
-        return "not a valid URL"
-    chars = url_chars_problem(url)
-    if chars is not None:
-        return chars
-    try:
-        parts = urlsplit(url)
-        _ = parts.port  # raises ValueError for a port that is not a number in range
-    except ValueError:
-        return "not a valid URL"
-    # The scheme as written, in lower case: what the table's check compares (an upper-case one would pass here and
-    # fail there, after the server had been asked for its tools).
-    if not url.startswith("https://") and not (url.startswith("http://") and http_host_ok(parts.hostname or "")):
-        return "only https URLs are accepted"
-    if not parts.hostname:
-        return "the URL has no host"
-    if parts.username is not None or parts.password is not None:
-        return "the URL may not carry a user name or password"
-    if parts.query or parts.fragment:
-        return "the URL may not carry a query string or fragment"
-    return None
-
-
-def url_problem(url: str, http_hosts: frozenset[str] = frozenset()) -> str | None:
-    """Why ``url`` cannot be an MCP server's address, or None when it can.
-
-    https, with a host, and with no user, password, query string or fragment: those are where a credential
-    would sit, and the HTTP client logs every request URL at INFO. No whitespace, backslash or control character
-    anywhere (``url_chars_problem``). The answer never repeats the URL.
-
-    http is accepted only for a host in ``http_hosts`` (lowercase host names, as ``parse_host_list`` gives them).
-    Empty by default: only the code that opens a server's session, the routes that take a server's address and the
-    manager's plan pass the host's ``NOUS_MCP_CLIENT_ALLOW_PRIVATE_HOSTS``, so every other URL (a provider's
-    endpoint, a client ID metadata document) stays https whatever that list holds.
-    """
-    return _url_problem(url, http_hosts.__contains__)
-
-
-def row_url_problem(url: str) -> str | None:
-    """Why ``url`` cannot be stored as a server's address, or None when it can: ``url_problem`` with http accepted
-    for any host. A stored http server whose host has left ``NOUS_MCP_CLIENT_ALLOW_PRIVATE_HOSTS`` must still load,
-    so the owner can see and remove it; it is refused when a session is opened."""
-    return _url_problem(url, lambda _host: True)
 
 
 def is_http(url: str) -> bool:

@@ -4,13 +4,14 @@ There are several boxes. A goal is named ``g12`` and has a user of its own, 2000
 at a time, and a goal is held when ``hold`` was answered: from then on its commands run here, as its user.
 
 One request per connection of a unix socket that only root may open (``nous/box/protocol.py`` is the other side and
-says what the frames hold). Four operations:
+says what the frames hold). Five operations:
 
 - ``hold``: take a goal. While this box holds another one that is in use, or was within ``HOLD_SECONDS``: ``taken``.
   When that one is idle the server answers ``switching`` and ends, and the container starts again without its
   processes, its ``/tmp`` and its shared memory;
 - ``run``: one shell command of the held goal, in its folder;
 - ``keep``: the bytes of one regular file of the held goal's folder;
+- ``put``: stage a bounded service result as the goal's user and publish it when the client confirms;
 - ``health``: whether the server takes commands now, which checks have not passed, and what it holds.
 
 The server process is single-threaded: it reads the requests itself and forks one **supervisor** per ``run`` and
@@ -50,6 +51,7 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import errno
+import hashlib
 import ipaddress
 import json
 import os
@@ -191,6 +193,7 @@ _KEYS = {
     "hold": {"goal", "id"},
     "run": {"goal", "task", "command", "cwd", "timeout", "limits"},
     "keep": {"goal", "task", "path"},
+    "put": {"goal", "id", "task", "name", "size", "sha256", "floor_mb", "work_floor_mb"},
 }
 _LIMIT_KEYS = {"commands", "floor_mb", "work_floor_mb"}
 
@@ -215,6 +218,17 @@ def parse(data: bytes) -> dict:
             raise BadRequest
         return req
     _whole(req["task"], _TASK.start, _TASK.stop - 1)
+    if req["op"] == "put":
+        if not (
+            _ID.fullmatch(_text(req["id"], 36))
+            and re.fullmatch(r"service-[0-9a-f]{32}-[0-9a-f]{24}\.[a-z0-9]{1,12}", _text(req["name"], 96))
+            and re.fullmatch(r"[0-9a-f]{64}", _text(req["sha256"], 64))
+        ):
+            raise BadRequest
+        _whole(req["size"], 1, MAX_KEEP)
+        _whole(req["floor_mb"], 0, 1 << 24)
+        _whole(req["work_floor_mb"], 0, 1 << 24)
+        return req
     if req["op"] == "keep":
         _text(req["path"], 1024)
         return req
@@ -767,6 +781,78 @@ def supervise_keep(cfg: Config, conn: socket.socket, req: dict) -> None:
 # ---- checks -----------------------------------------------------------------------------------------------------
 
 
+def supervise_put(cfg: Config, conn: socket.socket, req: dict) -> None:
+    """Receive into an unnamed inode, then publish it exactly once after the application authorizes commit."""
+    end = time.monotonic() + 30.0
+
+    def receive(n: int) -> bytes:
+        data = bytearray()
+        while len(data) < n:
+            left = end - time.monotonic()
+            if left <= 0:
+                raise TimeoutError
+            conn.settimeout(left)
+            piece = conn.recv(n - len(data))
+            if not piece:
+                raise EOFError
+            data.extend(piece)
+        return bytes(data)
+
+    def phase(name: str) -> None:
+        if not send(conn, frame({"v": VERSION, "phase": name})):
+            raise EOFError
+
+    try:
+        with opened_goal(cfg, req["goal"]) as top:
+            if read_id(top) != req["id"]:
+                send(conn, refusal("other_goal"))
+                return
+            size_mb = (req["size"] + (1 << 20) - 1) >> 20
+            if below_floor(cfg, req) or free_mb(cfg.work) - size_mb < req["work_floor_mb"]:
+                send(conn, refusal("disk"))
+                return
+            user = user_of(req["goal"])
+            become(user)
+            not_traceable()
+            with opened("files", top) as files:
+                fd = os.open(".", os.O_RDWR | os.O_TMPFILE, 0o600, dir_fd=files)
+                with open(fd, "wb") as output:
+                    phase("ready")
+                    digest = hashlib.sha256()
+                    remaining = req["size"]
+                    while remaining:
+                        size = struct.unpack(">I", receive(4))[0]
+                        if size != min(remaining, KEEP_PIECE):
+                            raise BadRequest
+                        piece = receive(size)
+                        digest.update(piece)
+                        output.write(piece)
+                        remaining -= size
+                    output.flush()
+                    if digest.hexdigest() != req["sha256"]:
+                        raise BadRequest
+                    os.fsync(fd)
+                    phase("received")
+                    if receive(10) != struct.pack(">I", 6) + b"commit":
+                        raise BadRequest
+                    volume = os.fstatvfs(files)
+                    if volume.f_bavail * volume.f_frsize >> 20 < req["work_floor_mb"]:
+                        send(conn, refusal("disk"))
+                        return
+                    folder = f"t{req['task']}"
+                    with contextlib.suppress(FileExistsError):
+                        os.mkdir(folder, 0o700, dir_fd=files)
+                    with opened(folder, files) as task:
+                        if not owned(os.fstat(task), user, user):
+                            raise BadRequest
+
+                        os.link(f"/proc/self/fd/{fd}", req["name"], dst_dir_fd=task, follow_symlinks=True)
+                        os.fsync(task)
+                    phase("stored")
+    except (BadRequest, OSError, EOFError):
+        send(conn, refusal("bad_request"))
+
+
 def read_only(path: str) -> bool:
     return bool(os.statvfs(path).f_flag & os.ST_RDONLY)
 
@@ -965,6 +1051,7 @@ class Server:
         self.pending: dict[socket.socket, Pending] = {}
         self.runs: set[int] = set()
         self.keeps: set[int] = set()
+        self.puts: set[int] = set()
         self.check: tuple[int, int, float] | None = None  # pid, pipe, started
         self.next_check = 0.0
         self.checked_at: float | None = None
@@ -984,7 +1071,7 @@ class Server:
         return self.network + standing_problems(self.cfg)
 
     def in_use(self) -> bool:
-        return bool(self.runs or self.keeps)
+        return bool(self.runs or self.keeps or self.puts)
 
     def health(self) -> dict:
         why = self.problems()
@@ -1123,9 +1210,10 @@ class Server:
         ended = False
         for pid, status in reap().items():
             known = pid in self.runs
-            ended = ended or known or pid in self.keeps
+            ended = ended or known or pid in self.keeps or pid in self.puts
             self.runs.discard(pid)
             self.keeps.discard(pid)
+            self.puts.discard(pid)
             if known and status != 0:
                 print("box: a command could not be ended, or its supervisor ended", file=sys.stderr, flush=True)
                 raise SystemExit(70)
@@ -1156,6 +1244,15 @@ class Server:
                 self.start(conn, req, self.keeps, supervise_keep)
         elif why := self.problems():
             send(conn, refusal("closed", why), 1.0)
+        elif req["op"] == "put":
+            if req["id"] != self.goal_id:
+                send(conn, refusal("other_goal"), 1.0)
+            elif self.runs or len(self.puts) >= KEEP_PLACES:
+                send(conn, refusal("busy"), 1.0)
+            else:
+                self.start(conn, req, self.puts, supervise_put)
+        elif self.puts:
+            send(conn, refusal("busy"), 1.0)
         elif len(self.runs) >= req["limits"]["commands"]:
             send(conn, refusal("busy"), 1.0)
         elif not _RM.fullmatch(req["command"]) and below_floor(self.cfg, req["limits"]):

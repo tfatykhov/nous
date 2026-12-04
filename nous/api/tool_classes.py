@@ -8,6 +8,7 @@ fails if any ``dispatcher.register("<name>", ...)`` has no entry here.
 
 from __future__ import annotations
 
+import hashlib
 import re
 import uuid
 from collections.abc import Mapping
@@ -44,6 +45,8 @@ _EXTERNAL = ToolClass("external")
 # server's text (and, when the owner turned its images switch on, its images as encoded again here). Every such
 # name has this class, registered or not; the server's own annotations never change it.
 MCP_TOOL_PREFIX = "mcp__"
+# Real MCP server names start with an alphanumeric. This namespace is reserved for host-run services.
+SANDBOX_SERVICE_PREFIX = "mcp__-svc__"
 _MCP = ToolClass("external", ingress="outside", reads_private=True, sends_out=True)
 
 
@@ -146,6 +149,11 @@ class McpIdentity:
     remote_tool: str
     server_name: str = field(default="", compare=False)
     server_host: str = field(default="", compare=False)
+
+    def token(self) -> str:
+        """Return the persisted grant fingerprint for this exact tool identity."""
+        raw = f"{self.server_id}\n{self.url_sha256}\n{self.remote_tool}"
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
 # The MCP client's tools that are registered now, each with its server's "available to background work" switch.

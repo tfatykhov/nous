@@ -23,7 +23,7 @@ from sqlalchemy import and_, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from nous import team_task
-from nous.api.tool_classes import tool_class
+from nous.api.tool_classes import SANDBOX_SERVICE_PREFIX, tool_class
 from nous.brain import continuation
 from nous.heart.result_inbox import record_subtask_result
 from nous.storage.database import Database
@@ -181,6 +181,7 @@ def task_loader(database: Database, agent_id: str) -> team_task.TaskLoader:
             )
             if artifacts:
                 await check_artifact_sources(s, agent_id, task.goal_id, [a.path for a in artifacts])
+            if artifacts or any(name.startswith(SANDBOX_SERVICE_PREFIX) for name in task.tools):
                 active_run = await s.scalar(
                     select(Subtask.id)
                     .join(Goal, Goal.id == task.goal_id)
@@ -213,7 +214,7 @@ def task_loader(database: Database, agent_id: str) -> team_task.TaskLoader:
             task_text=task_text(member=task.member, title=task.title, brief=task.brief, done_when=task.done_when),
             bound=None if tokens is None else team_task.bound_tools(task.tools, tokens),
             artifacts=artifacts,
-            artifacts_live=active_run is not None,
+            service_run_live=active_run is not None,
         )
 
     return load

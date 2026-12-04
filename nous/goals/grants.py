@@ -42,7 +42,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import hashlib
 import json
 import logging
 import re
@@ -58,7 +57,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from nous.api import tool_policy
 from nous.api.execution_context import ExecutionContext
-from nous.api.tool_classes import MCP_TOOL_PREFIX, McpIdentity, mcp_tool_background, mcp_tool_identity
+from nous.api.tool_classes import (
+    MCP_TOOL_PREFIX,
+    SANDBOX_SERVICE_PREFIX,
+    McpIdentity,
+    mcp_tool_background,
+    mcp_tool_identity,
+)
 from nous.autonomy import tool_guard
 from nous.brain.intentions import AUTHORITY_INTERNAL
 from nous.goals.charter import ToolLine
@@ -182,8 +187,7 @@ def identity_token(identity: McpIdentity) -> str:
     """An MCP client tool's identity as one opaque string: a SHA-256 of its server row id, its URL digest and its
     remote tool name (what ``McpIdentity`` compares). The screen sends back the one it was shown, so a server
     re-pointed since then is refused rather than granted. The URL is not in it."""
-    raw = f"{identity.server_id}\n{identity.url_sha256}\n{identity.remote_tool}"
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    return identity.token()
 
 
 def words_for(tool: str, identity: McpIdentity | None) -> tuple[str, str]:
@@ -192,6 +196,11 @@ def words_for(tool: str, identity: McpIdentity | None) -> tuple[str, str]:
     if tool.startswith(MCP_TOOL_PREFIX):
         if identity is None:
             return f"use {tool}", MCP_NOTE
+        if tool.startswith(SANDBOX_SERVICE_PREFIX):
+            return (
+                f"send input to {identity.server_name} ({identity.server_host}) and place its output in the sandbox",
+                "The service can charge for a request. Each assigned run can call it once.",
+            )
         return f"use {identity.remote_tool} on {identity.server_name} ({identity.server_host})", MCP_NOTE
     fact = GRANT_FACTS.get(tool)
     if fact is None:
@@ -235,6 +244,8 @@ def session_tool_lines(grants: Sequence[Any], available: Callable[[Any], bool]) 
     for grant in grants:
         if not available(grant):
             lines.append(ToolLine(grant.tool, None))
+        elif grant.tool.startswith(SANDBOX_SERVICE_PREFIX):
+            lines.append(ToolLine(grant.tool, "a credentialed service; assign with set:box to receive its file"))
         elif grant.tool.startswith(MCP_TOOL_PREFIX):
             server = _SAFE_SERVER.sub("", grant.server_name or "") or "unnamed"
             lines.append(ToolLine(grant.tool, f"a tool of the MCP server {server}"))

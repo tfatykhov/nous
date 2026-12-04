@@ -333,6 +333,28 @@ class Checked(BoxTools):
         return box_tools.Access("g12", GOAL_ID, self.left, self.repositories)
 
 
+async def test_stage_service_rechecks_task_and_grant_before_and_after_box_commit(monkeypatch):
+    tools = Checked(Box())
+    checks = []
+
+    async def authorize():
+        checks.append(tools.asked)
+
+    async def put(place, data, *, goal_id, task, name, authorize):
+        assert (data, place.goal, goal_id, task) == (b"binary", "g12", GOAL_ID, TASK.n)
+        assert name.startswith(f"service-{TASK.task_id.hex}-") and box_tools._KEPT_NAME.fullmatch(name)
+        await authorize()
+
+    monkeypatch.setattr(Place, "put", put, raising=False)
+    path = await tools.stage_service_output(TASK, b"binary", "abcdefghijkl", authorize=authorize)
+    assert path.startswith("t3/service-") and len(set(checks)) == 3
+    tools.why = "revoked"
+    with pytest.raises(box_tools._NotAllowed, match="revoked"):
+        await tools.stage_service_output(TASK, b"binary", "pdf", authorize=authorize)
+    with pytest.raises(BoxRefused):
+        await tools.stage_service_output(TASK, b"binary", "../dir", authorize=authorize)
+
+
 async def call(
     tools_: BoxTools,
     tool: str = "box_run",

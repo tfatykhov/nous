@@ -24,6 +24,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
+from uuid import uuid4
 
 from sqlalchemy import select
 
@@ -367,6 +368,29 @@ class BoxTools:
             logger.warning("F125: a file of the sandbox was not kept (%s)", type(exc).__name__)
             return _answer("Tool error: nothing was kept: the file could not be written.", error=True)
         return _answer(f"Kept as {kept} ({len(data):,} bytes), a file made in the sandbox.")
+
+    async def stage_service_output(
+        self, task: team_task.TeamTask, data: bytes, extension: str, *, authorize: Callable[[], Awaitable[None]]
+    ) -> str:
+        """Place a verified service result in the live task's box. Only internal service handlers call this."""
+        if not re.fullmatch(r"[a-z0-9]{1,12}", extension) or not 0 < len(data) <= protocol.MAX_KEEP:
+            raise BoxRefused("bad_request")
+        name = f"service-{task.task_id.hex}-{uuid4().hex[:24]}.{extension}"
+
+        async def put(access: Access) -> None:
+            async def check() -> None:
+                current = await self._allowed(task)
+                if current.goal_id != access.goal_id or current.left <= 0:
+                    raise _NotAllowed("this task was ended")
+                await authorize()
+
+            await check()
+            held = await self._places.held(access.goal, access.goal_id)
+            await held.put(data, goal_id=access.goal_id, task=task.n, name=name, authorize=check)
+            await check()
+
+        await self._when_free(task, put, time.monotonic() + BUSY_WAIT)
+        return f"t{task.n}/{name}"
 
     async def finish(self, task: team_task.TeamTask) -> None:
         """Keep the files explicitly listed for this task, through the same goal and run checks as box_keep."""

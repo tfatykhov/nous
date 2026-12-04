@@ -4,6 +4,16 @@ Containers beside Nous in which the teams of goals can run shell commands. They 
 
 There are two boxes. A box holds one goal at a time, and its container starts again before it takes another. Any number of goals may use them; two can run commands at the same moment, and a third waits.
 
+## Credentialed services
+
+In **Integrations → Sandbox services**, an owner can configure a fixed HTTPS POST operation and store or replace its API key. The operation has one text input, represented by a whole JSON string value of `{{input}}`. Fix the endpoint, model and other options when saving the definition. Set the header name the provider expects, such as `x-goog-api-key` or `Authorization`. Enter the corresponding header value using **Set key**. A service can return raw bytes with the configured MIME type, or a JSON response with a base64 field selected by a path such as `candidates.0.content.parts.0.inlineData.data`. Choose the extension and MIME type for the bytes the provider actually delivers. For raw PCM, keep the PCM and use the provider's sample format when converting it in the box.
+
+The host must mount its existing credential encryption key read-only into Nous and set `NOUS_MCP_CLIENT_KEY_FILE` to that container path. It holds 32 random bytes encoded as base64. Back it up separately from the database. Migration 131 stores encrypted provider keys, operation definitions, and request claims. To move a key out of a workspace secrets folder, enter it through **Set key**, verify the intended consumer, then retire the old file according to your rotation process. Existing workspace files stay under owner control.
+
+Grant the operation on the goal's page and enable its sandbox. Assign the named tool (for example `mcp__-svc__speech`) with `set:box`. The member calls it with `{"input":"Read this sample"}`. Nous attaches the credential on the host, checks the returned bytes and writes them to the box. The receipt includes the path, byte count and SHA-256. Pass the returned path to `box_keep` to keep the file in the task output. Files in a goal's box are accessible to its other members.
+
+Each run can submit one request per service. Input is limited to 4,096 UTF-8 bytes. The owner sets the output cap (up to 10 MiB) and timeout (up to 120 seconds). A sent request can incur a charge even if the provider times out or the sandbox goes away. Review the provider outcome before assigning another run. Rotating a key or changing the operation requires a fresh goal grant. Changing the endpoint or authentication header also requires a new key entry.
+
 ## The parts
 
 | Service | Program | What it does |

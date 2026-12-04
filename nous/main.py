@@ -1573,8 +1573,22 @@ async def create_components(settings: Settings) -> dict:
     # F125: the tools of the separate box, where its socket is mounted. Offered only to a team member's run.
     from nous.api.box_tools import register_box_tools
 
-    if register_box_tools(dispatcher, settings, database, bus=bus) is not None:
+    box_tools = register_box_tools(dispatcher, settings, database, bus=bus)
+    if box_tools is not None:
         logger.info("The tools of the separate box are registered (box_run, box_keep)")
+
+    from nous.integrations.sandbox_services import SandboxServices
+    from nous.integrations.service_credentials import ServiceCredentialStore
+
+    async def request_service_output(descriptor, key, text):
+        from nous.integrations.service_request import request_output
+        from nous.security.guarded_http import public_service_client
+
+        return await request_output(descriptor, key, text, client_factory=public_service_client)
+
+    service_store = ServiceCredentialStore(database, settings)
+    sandbox_services = SandboxServices(dispatcher, service_store, box_tools, request_service_output)
+    await sandbox_services.reload()
 
     # Issue #220: Register Telegram file delivery tool (gated on bot token)
     if settings.telegram_bot_token:
@@ -2458,6 +2472,8 @@ async def create_components(settings: Settings) -> dict:
         "a2ui_sweep_task": a2ui_sweep_task,
         "check_audit_task": check_audit_task,
         "mcp_client": mcp_client,
+        "sandbox_services": sandbox_services,
+        "service_store": service_store,
         "autonomy": autonomy,
         "outside_judge": outside_judge,
         "judge_second": judge_second,
@@ -2668,6 +2684,9 @@ async def shutdown_components(components: dict) -> None:
             logger.warning("F118: the outside judge did not close cleanly (%s)", type(exc).__name__)
 
     # F112: no turn runs any more: close the MCP client's connections (bounded) and unregister its tools.
+    sandbox_services = components.get("sandbox_services")
+    if sandbox_services is not None:
+        sandbox_services.close()
     mcp_client = components.get("mcp_client")
     if mcp_client is not None:
         try:
@@ -2796,6 +2815,8 @@ def build_app(settings: Settings) -> Starlette:
         model_call_text_store=_lazy_component(components, "model_call_text_store"),
         context_view=_lazy_component(components, "context_view"),
         mcp_client=_lazy_component(components, "mcp_client"),
+        service_store=_lazy_component(components, "service_store"),
+        sandbox_services=_lazy_component(components, "sandbox_services"),
         autonomy=_lazy_component(components, "autonomy"),
         dispatcher=_lazy_component(components, "dispatcher"),
         judge_second=_lazy_component(components, "judge_second"),

@@ -59,7 +59,7 @@ from nous.api.preamble import CLAUDE_CODE_PREAMBLE
 from nous.api.session_referent import ChannelLastReply
 from nous.api.smart_compress import add_cache_key, smart_compress
 from nous.api.status_line import STATUS_LINE_KINDS, render_status_line, with_tail_note
-from nous.api.tool_classes import BOX_TOOLS, refuse_denylist
+from nous.api.tool_classes import BOX_TOOLS, SANDBOX_SERVICE_PREFIX, refuse_denylist
 from nous.api.tool_data import as_tool_data
 from nous.api.tool_record import recorded
 from nous.autonomy import tool_guard
@@ -892,7 +892,9 @@ class AgentRunner:
         """
         tools = self._dispatcher.available_tools(frame_id)
         if ctx.box is None:  # F125: for no other turn do the tools of the separate box exist
-            tools = [t for t in tools if t["name"] not in BOX_TOOLS]
+            tools = [
+                t for t in tools if t["name"] not in BOX_TOOLS and not t["name"].startswith(SANDBOX_SERVICE_PREFIX)
+            ]
         if is_subtask:
             tools = [t for t in tools if t["name"] not in _SUBTASK_EXCLUDED_TOOLS]
         if ctx.kind == "heartbeat_triage":
@@ -1228,7 +1230,7 @@ class AgentRunner:
                 session_id=session_id,
             )
             return Refusal(worker_options.refusal_text(tool_name, ctx.worker_tools), "worker_tools")
-        if tool_name in BOX_TOOLS and ctx.box is None:
+        if (tool_name in BOX_TOOLS or tool_name.startswith(SANDBOX_SERVICE_PREFIX)) and ctx.box is None:
             logger.warning("F125: refused %r in a %s turn (session=%s)", tool_name, ctx.kind, session_id)
             self._log_f026_decision(
                 "harness_context_policy_violation",

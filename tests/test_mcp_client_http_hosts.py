@@ -103,7 +103,7 @@ async def test_check_url_takes_http_only_when_it_is_handed_the_hosts(monkeypatch
     async def never(host: str, port: int) -> list[str]:
         raise AssertionError("a listed host is not resolved")
 
-    monkeypatch.setattr(transport, "_resolve", never)
+    monkeypatch.setattr("nous.security.guarded_http._resolve", never)
     with pytest.raises(BlockedAddress, match="only https"):
         await check_url(LAN, HOSTS)  # how the sign-in code calls it: the address list alone
     await check_url(LAN, HOSTS, http_hosts=HOSTS)
@@ -118,7 +118,7 @@ async def test_http_hosts_do_not_lift_the_address_check(monkeypatch):
         seen.append((host, port))
         return ["10.0.0.5"]
 
-    monkeypatch.setattr(transport, "_resolve", resolve)
+    monkeypatch.setattr("nous.security.guarded_http._resolve", resolve)
     with pytest.raises(BlockedAddress, match="not public"):
         await check_url("http://mcp.lan/mcp", frozenset(), http_hosts=HOSTS)
     assert seen == [("mcp.lan", 80)]  # an http address with no port is looked up on 80

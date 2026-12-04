@@ -35,7 +35,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from nous import team_task, worker_options
 from nous.api.execution_context import OutsideMark
-from nous.api.tool_classes import BOX_TOOLS, MCP_TOOL_PREFIX, McpIdentity, mcp_tool_identity
+from nous.api.tool_classes import BOX_TOOLS, MCP_TOOL_PREFIX, SANDBOX_SERVICE_PREFIX, McpIdentity, mcp_tool_identity
 from nous.api.tool_data import IS_DATA, data_lines
 from nous.autonomy import sandbox
 from nous.autonomy.tool_labels import tool_label
@@ -453,7 +453,10 @@ class TeamTools:
         goal and it can be used now, they are of one server, and nothing but ``CONNECTED_WITH`` stands beside them."""
         from nous.goals.grants import identity_token
 
-        if beside := sorted(set(tools) - CONNECTED_WITH):
+        if any(name.startswith(SANDBOX_SERVICE_PREFIX) for name in names):
+            if len(names) != 1 or BOX_TOOLS.isdisjoint(tools) or set(tools) - set(worker_options.DEFAULT_SETS["box"]):
+                raise _Refused("give one credentialed service to a member with box_run or box_keep and sandbox tools")
+        elif beside := sorted(set(tools) - CONNECTED_WITH):
             raise _Refused(
                 f"a member with a connected service's tool has {_WITH} beside it and nothing else, and here "
                 f"{', '.join(beside)}. Give that, and the web, to another member"

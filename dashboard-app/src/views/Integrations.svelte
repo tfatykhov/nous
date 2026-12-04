@@ -9,6 +9,7 @@
   import { currentRoute, currentSub, routeHref } from '../lib/router';
   import OAuthSignIn from './integrations/OAuthSignIn.svelte';
   import Devices from './integrations/Devices.svelte';
+  import SandboxServices from './integrations/SandboxServices.svelte';
   import FileOperations from './integrations/FileOperations.svelte';
   import {
     CHANGED_TEXT, HEADERS_MAX, HTTP_NOTE, KEY_HINT, NAME_RULE, NO_KEY_FILE_TEXT, OAUTH_UNAVAILABLE_TEXT, SIGN_OUT_NOTE,
@@ -1198,6 +1199,7 @@
   <p class="empty">Loading…</p>
 {/if}
 
+<SandboxServices />
 <Devices bind:this={devices} />
 
 <style>
