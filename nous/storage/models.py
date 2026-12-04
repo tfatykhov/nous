@@ -2994,3 +2994,15 @@ class ToolGuardRow(Base):
     destructive_guard: Mapped[str] = mapped_column(Text, nullable=False, server_default="common")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_by: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+class SandboxRelayClaim(Base):
+    __tablename__ = "sandbox_relay_claims"
+    __table_args__ = (CheckConstraint("calls BETWEEN 1 AND 32"), {"schema": "nous_system"})
+
+    agent_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    run_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("heart.subtasks.id", ondelete="CASCADE"), primary_key=True
+    )
+    name: Mapped[str] = mapped_column(Text, primary_key=True)
+    calls: Mapped[int] = mapped_column(Integer, nullable=False)
