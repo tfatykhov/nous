@@ -224,6 +224,14 @@ _REVIEWED_SITES: dict[tuple[str, str, str], tuple[int, str]] = {
         "not an LLM client: the MCP client's guarded httpx client sending one OAuth request (discovery, registration, "
         "the code exchange, a refresh) to an external MCP server or its sign-in provider (F112 PR 2d)",
     ),
+    ("nous/api/service_credential_routes.py", "build_service_credential_routes.change", "request.stream"): (
+        1,
+        "Starlette reads the incoming service configuration or key update, capped at 64 KiB before JSON parsing",
+    ),
+    ("nous/integrations/service_request.py", "request_output", "client.stream"): (
+        1,
+        "a guarded httpx client posts the owner's fixed service request and reads bounded output bytes",
+    ),
     ("nous/api/safe_fetch.py", "_get_pinned", "client.stream"): (
         1,
         "not an LLM client: a fresh httpx client per request, fetching the web page or skill file a URL names for "
