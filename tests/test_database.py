@@ -137,6 +137,7 @@ async def test_all_tables_exist(db):
         ("brain", "goal_tool_grants"),
         # a goal's team: its tasks, its log and the checks of its tasks (migration 127)
         ("brain", "team_tasks"),
+        ("brain", "telegram_deliveries"),
         ("brain", "team_messages"),
         ("brain", "team_checks"),
         # heart (21)

@@ -383,6 +383,7 @@ class GoalDriver:
                 await self._sweep_modes()
             claimed = await self.claim_reports()
             stopped = await self.handle_requests()
+            await self._store.reconcile_deliveries()
             closed = await self.close_finished()
             await self._settle_lost_runs()
             stopped += await self.catch_stuck()

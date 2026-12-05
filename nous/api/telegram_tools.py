@@ -7,13 +7,15 @@ via sendPhoto (images) and sendDocument (everything else).
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import os
 from typing import Any
 
 import httpx
 
-from nous.api.call_outcome import current_outcome
+from nous.api import telegram_delivery
+from nous.api.call_outcome import CallOutcome, TelegramDelivery, current_outcome
 from nous.api.tools import _tool_error
 from nous.config import Settings
 
@@ -88,6 +90,7 @@ def create_send_file_tool(settings: Settings, http_client: httpx.AsyncClient):
         chat_id: str | None = None,
         cleanup: bool = False,
         send_label: str | None = None,  # harness 2b: read by the idempotency key, not by the send
+        step_id: str | None = None,
     ) -> dict[str, Any]:
         """Send a file to Telegram via sendPhoto or sendDocument.
 
@@ -116,6 +119,22 @@ def create_send_file_tool(settings: Settings, http_client: httpx.AsyncClient):
             and str(target_chat) != str(settings.telegram_chat_id)
         ):
             return _error("chat_id not permitted; files may only be sent to the configured chat.")
+
+        outcome = current_outcome()
+        if outcome is not None and outcome.telegram_delivery is not None:
+            return await _send_designated(
+                outcome,
+                outcome.telegram_delivery,
+                http_client,
+                token,
+                str(target_chat),
+                file_path,
+                step_id,
+                caption,
+                cleanup,
+            )
+        if step_id is not None:
+            return _error("A delivery step requires its authorized goal session.")
 
         # Validate file exists
         if not os.path.isfile(file_path):
@@ -206,6 +225,96 @@ _NEVER_SENT = (
 )
 
 
+async def _send_designated(
+    outcome: CallOutcome,
+    binding: TelegramDelivery,
+    client: httpx.AsyncClient,
+    token: str,
+    chat: str,
+    file_path: str,
+    step_id: str | None,
+    caption: str | None,
+    cleanup: bool,
+) -> dict[str, Any]:
+    if cleanup:
+        return _error("The designated artifact must be retained for verification.")
+    if file_path != binding.file_path or chat != binding.chat_id or step_id != binding.step_id:
+        return _error("The file, destination or delivery step differs from the approved binding.")
+    try:
+        await binding.authorize()
+        content = await binding.read(_MAX_FILE_SIZE)
+        if (
+            type(content) is not bytes
+            or not 0 < len(content) <= _MAX_FILE_SIZE
+            or hashlib.sha256(content).hexdigest() != binding.sha256
+        ):
+            return _error("The artifact bytes differ from the approved snapshot.")
+        attempt, prior = await telegram_delivery.claim(binding)
+    except telegram_delivery.UnconfirmedDelivery as exc:
+        outcome.uncertain = True
+        return _error(str(exc))
+    except telegram_delivery.DeliveryConflict as exc:
+        return _error(str(exc))
+    except Exception as exc:
+        logger.warning("Goal delivery authorization or reservation failed (%s)", type(exc).__name__)
+        return _error("Could not verify or reserve the designated delivery.")
+    if prior is not None:
+        outcome.external_ref = str(prior)
+        return _ok(f"Already delivered to chat {chat}, message {prior} (SHA-256 {binding.sha256}).")
+
+    try:
+        try:
+            await binding.authorize()
+        except Exception:
+            await telegram_delivery.finish(binding, attempt, None)
+            return _error("The delivery authorization changed before transmission.")
+        outcome.uncertain = True
+        try:
+            response = await client.post(
+                _TG_API.format(token=token, method="sendDocument"),
+                files={"document": (os.path.basename(file_path), content)},
+                data={"chat_id": chat, **({"caption": caption} if caption else {})},
+                follow_redirects=False,
+            )
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, httpx.UnsupportedProtocol):
+            await telegram_delivery.finish(binding, attempt, None)
+            outcome.uncertain = False
+            return _error("The connection to Telegram could not be established. Delivery can be retried.")
+        payload = response.json()
+        if (
+            400 <= response.status_code < 500
+            and isinstance(payload, dict)
+            and payload.get("ok") is False
+            and type(payload.get("error_code")) is int
+            and payload["error_code"] == response.status_code
+        ):
+            await telegram_delivery.finish(binding, attempt, None)
+            outcome.uncertain = False
+            return _error("Telegram refused the document. Delivery can be retried.")
+        result = payload.get("result") if isinstance(payload, dict) and payload.get("ok") is True else None
+        mid = result.get("message_id") if isinstance(result, dict) else None
+        peer = result.get("chat") if isinstance(result, dict) else None
+        recipient = peer.get("id") if isinstance(peer, dict) else None
+        if (
+            not 200 <= response.status_code < 300
+            or type(mid) is not int
+            or not 0 < mid < 2**63
+            or type(recipient) is not int
+            or str(recipient) != chat
+        ):
+            raise telegram_delivery.UnconfirmedDelivery
+        await telegram_delivery.finish(binding, attempt, mid)
+    except Exception as exc:
+        logger.warning("Goal delivery receipt unconfirmed (%s)", type(exc).__name__)
+        outcome.uncertain = True
+        return _error("Telegram may have received the document. Its receipt is unconfirmed.")
+    outcome.external_ref = str(mid)
+    outcome.uncertain = False
+    if binding.verify is not None:
+        await binding.verify(binding.goal_id)
+    return _ok(f"Delivered to chat {chat}, message {mid} (SHA-256 {binding.sha256}).")
+
+
 def _unconfirmed(file_path: str, why: str) -> dict[str, Any]:
     """A send that may have been delivered: never a definite failure."""
     if (outcome := current_outcome()) is not None:
@@ -236,6 +345,10 @@ _SEND_FILE_SCHEMA = {
     ),
     "type": "object",
     "properties": {
+        "step_id": {
+            "type": "string",
+            "description": "For a team goal with a delivery rule, its designated plan step ID.",
+        },
         "file_path": {
             "type": "string",
             "description": "Absolute path to the file to send.",

@@ -1,6 +1,8 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { Button } from '../../lib/ui/button';
+  import GoalDeliveryRule from './GoalDeliveryRule.svelte';
+  import type {DeliveryRule} from '../../lib/goals';
   import GoalTools from './GoalTools.svelte';
   import {
     CHANNEL_HINT, DRAFT_NOTE, LIMIT_LABEL, PRESET_LABEL, PRESET_NAMES, createBody, createGoal, createProblems, formatNumber, limitFields,
@@ -101,6 +103,7 @@
   const withTeam = $derived(teams !== null && teams.off === null && teamTicked);
   let point = $state<string | null>(null);
   const box = $derived(teams?.sandbox.installed ? teams.sandbox : null);
+  let deliveryRule = $state<DeliveryRule | null>(null);
   let boxOn = $state(false);
   let boxHome = $state(true);
   let boxRepositories = $state('');
@@ -128,6 +131,7 @@
     if (tools.length) made.tools = tools;
     if (cmd && commandsOn && !withTeam) made.commands = { hours, confirm: commandsTyped };
     if (withTeam) made.team = true;
+    if (withTeam && deliveryRule) made.delivery_rule = deliveryRule;
     if (withTeam && box && boxOn) made.sandbox = { on: true, home_open: boxHome, repositories: typedRepositories(boxRepositories) };
     return made;
   }
@@ -225,6 +229,7 @@
             <a class="hint" href={routeHref('limits', 'team')}>{TEAM_NUMBERS_NOTE}</a>
           </div>
           {#if teams.check === 'refuse'}<p class="reason">{TEAM_REFUSES_NOTE}</p>{/if}
+          {#if teams.delivery_available}<GoalDeliveryRule bind:rule={deliveryRule} />{/if}
           {#if box}
             <div class="sandbox" role="group" aria-labelledby="goal-new-sandbox-l">
               <label class="check" id="goal-new-sandbox-l">

@@ -64,7 +64,15 @@ export interface GoalSandbox extends SandboxWords {
   can_edit: boolean;
 }
 
+export interface DeliveryRule {
+  step_id: string;
+  artifact_path: string;
+  chat_id: string;
+  required_steps: string[];
+}
+
 export interface TeamOptions {
+  delivery_available?: boolean;
   off: string | null;
   limits: TeamLimits;
   checks_per_day: number;
@@ -111,6 +119,11 @@ export interface GoalDetail extends GoalRow {
   daily_at?: string | null;
   /** A goal with a team: the numbers it was made with. */
   team_limits?: TeamLimits;
+  delivery_rule?: DeliveryRule;
+  last_delivery?: {
+    state: 'unknown' | 'refused' | 'sent'; path: string; sha256: string; chat_id: string;
+    message_id: number | null; sent_at: string | null;
+  } | null;
   /** A goal with a team: what it has of the sandbox. */
   sandbox?: GoalSandbox;
   mode_until: string | null;
@@ -256,6 +269,7 @@ export interface NewGoalTools {
 export interface HaltState { halted: boolean }
 
 export interface CreateBody {
+  delivery_rule?: DeliveryRule;
   title: string;
   objective: string;
   done_when: string;

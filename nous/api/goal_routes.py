@@ -118,6 +118,7 @@ from nous.goals import awaiting as goal_awaiting
 from nous.goals import commands as goal_commands
 from nous.goals import default_prompt, pacing, team_view
 from nous.goals import team as goal_team
+from nous.goals.delivery_rule import DeliveryRule, configured_chat
 from nous.goals.driver import HELD_WORDS
 from nous.goals.envelope import _RANGES, PRESETS, STALL_RANGE
 from nous.goals.grants import CREATE_CONFIRM, identity_token, lead_sentence, never_sentence, not_ready, words_for
@@ -141,7 +142,7 @@ from nous.goals.store import (
     in_mode,
 )
 from nous.identity.manager import GoalPromptChanged, IdentityManager, goal_prompt_has_text, normalize_goal_prompt
-from nous.storage.models import Goal, GoalJournal, GoalSession, GoalToolGrant
+from nous.storage.models import Goal, GoalJournal, GoalSession, GoalToolGrant, TelegramDelivery
 
 logger = logging.getLogger(__name__)
 
@@ -298,6 +299,10 @@ class SandboxChange(SandboxState):
     confirm: StrictBool = False
 
 
+class ApproveGoal(_Body):
+    delivery_rule: DeliveryRule | None = None
+
+
 class CreateGoal(_Body):
     """``POST /goals``: a new draft. ``origin_channel`` is ``telegram:<chat id>``, or none for the owner's default.
     ``tools`` (F115 per-goal tools): the tools it may use without asking, granted with it or not at all. ``commands``:
@@ -315,6 +320,7 @@ class CreateGoal(_Body):
     daily_at: Annotated[Text | None, AfterValidator(_time_of_day)] = Field(default=None, max_length=5)
     team: StrictBool = False
     sandbox: NewSandbox | None = None
+    delivery_rule: DeliveryRule | None = None
 
 
 class BudgetChange(_Body):
@@ -994,7 +1000,7 @@ def build_goal_routes(
         assert goals is not None
         now, tally = await tallies([goal.id])
         sessions, sessions_total = await newest_sessions(goal.id)
-        return goal_detail(
+        answer = goal_detail(
             goal,
             tally.get(goal.id, Tally()),
             now=now,
@@ -1006,6 +1012,27 @@ def build_goal_routes(
             awaiting=await waiting_items(goal, now),
             mode_ended=await mode_ended(goal),
         )
+
+        if goal.delivery_rule:
+            answer["delivery_rule"] = goal.delivery_rule
+            async with database.session() as session:
+                receipt = await session.scalar(
+                    select(TelegramDelivery).where(
+                        TelegramDelivery.agent_id == agent_id, TelegramDelivery.goal_id == goal.id
+                    )
+                )
+            answer["last_delivery"] = (
+                {
+                    "state": receipt.state,
+                    "path": receipt.path,
+                    "chat_id": receipt.chat_id,
+                    "sha256": receipt.sha256,
+                    "message_id": receipt.message_id,
+                    "sent_at": _iso(receipt.sent_at),
+                }
+                if receipt else None
+            )
+        return answer
 
     async def changed_answer(changed: Goal, what: str, status: int = 200) -> JSONResponse:
         """The answer of a change the store made: the goal in full. When reading it back fails, the change still
@@ -1113,6 +1140,7 @@ def build_goal_routes(
 
     def team_options() -> dict[str, Any]:
         return {
+            **({"delivery_available": True} if configured_chat(settings) else {}),
             "off": goal_team.off(settings),
             "limits": team_view.limits_of(Goal(**goal_team.starting(settings))),
             "checks_per_day": settings.brief_checks_per_day,
@@ -1290,6 +1318,8 @@ def build_goal_routes(
             extra["commands"] = goal_commands.CommandsRequest(body.commands.hours, body.commands.confirm)
         if extra:
             extra["proof"] = guard.proof(request)
+        if body.delivery_rule is not None:
+            extra.update(delivery_rule=body.delivery_rule.model_dump(), proof=guard.proof(request))
         if body.team:
             extra["team"] = True
         if body.sandbox is not None:
@@ -1373,6 +1403,14 @@ def build_goal_routes(
         except Exception as exc:
             return failed("changing a goal's sandbox", exc)
         return await changed_answer(changed, "a change of a goal's sandbox")
+
+    def approve(store: GoalStore, goal_id: UUID, body: ApproveGoal, proof: str | None) -> Awaitable[Goal]:
+        return store.approve(
+            goal_id,
+            actor=ACTOR,
+            proof=proof,
+            delivery_rule=body.delivery_rule.model_dump() if body.delivery_rule else None,
+        )
 
     def budget(store: GoalStore, goal_id: UUID, body: BudgetChange, _proof: str | None) -> Awaitable[Goal]:
         return store.raise_budget(goal_id, total=body.total, day=body.day, actor=ACTOR)
@@ -1664,7 +1702,7 @@ def build_goal_routes(
         guard.route("/goals/{ref}/tools/{tool}", allow_tool, methods=["PUT"]),
         guard.route("/goals/{ref}/sandbox", change_sandbox, methods=["PUT"]),
         guard.route("/goals/{ref}/tools/{tool}", remove_tool, methods=["DELETE"]),
-        action("approve", NoBody, lambda store, gid, _b, proof: store.approve(gid, actor=ACTOR, proof=proof)),
+        action("approve", ApproveGoal, approve),
         action("pause", NoBody, lambda store, gid, _b, _p: store.pause(gid, actor=ACTOR)),
         action("resume", NoBody, lambda store, gid, _b, _p: store.resume(gid, actor=ACTOR)),
         action("confirm-done", NoBody, lambda store, gid, _b, _p: store.confirm_done(gid, actor=ACTOR)),

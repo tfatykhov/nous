@@ -12,6 +12,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
+from uuid import UUID
 
 
 @dataclass(frozen=True)
@@ -20,6 +21,25 @@ class ArtifactAccess:
 
     read: Callable[[Sequence[str], int], Awaitable[dict[str, bytes]]]
     allowed: Callable[[], bool]
+
+
+@dataclass(frozen=True)
+class TelegramDelivery:
+    """An authorized coordinator's designated output. The runner constructs all fields."""
+
+    agent_id: str
+    goal_id: UUID
+    step_id: str
+    path: str
+    producer_root_id: UUID
+    file_path: str
+    chat_id: str
+    sha256: str
+    db: Any
+    read: Callable[[int], Awaitable[bytes]]
+    authorize: Callable[[], Awaitable[None]]
+    replay_only: bool = False
+    verify: Callable[[UUID], Awaitable[None]] | None = None
 
 
 @dataclass
@@ -65,6 +85,7 @@ class CallOutcome:
     # Set after the final grant check for a team member's connected tool.
     resource_link_tool: str | None = None
     artifact_access: ArtifactAccess | None = None
+    telegram_delivery: TelegramDelivery | None = None
 
 
 @dataclass(frozen=True)

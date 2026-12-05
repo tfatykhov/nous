@@ -86,7 +86,8 @@ GOAL_NOTE_SCHEMA: dict[str, Any] = {
     "description": (
         "Write a note to the journal of the goal this work belongs to. kind 'progress': what this work did or found, "
         "for the next session. kind 'done_claim': the goal's done-when is met; the goal then waits for the owner, "
-        "who confirms it done or resumes it (only the owner can finish a goal). Does not end the turn."
+        "who confirms it done or resumes it. For an owner-authorized Telegram delivery the harness verifies "
+        "the receipt and outstanding work. Does not end the turn."
     ),
     "input_schema": {
         "type": "object",
@@ -288,10 +289,16 @@ class GoalTools:
                     raise _Refused("a member task is still open; wait for its result before claiming done")
             claim = self._store.add_journal_row(s, goal.id, kind, body, actor="chain", session_n=n)
             waiting = told = False
-            if kind == "done_claim" and state == "active" and not ended:
+            verify_delivery = kind == "done_claim" and state == "active" and not ended and bool(goal.delivery_rule)
+            if kind == "done_claim" and state == "active" and not ended and not verify_delivery:
                 await s.flush()  # the claim's seq keys the owner's message: one message per claim
                 waiting, told = await self._wait_for_owner(s, goal, row, claim_seq=claim.seq)
             await s.commit()
+        if verify_delivery:
+            result = await self._store.verify_delivery(goal.id)
+            if self._tool_grants is not None:
+                await self._tool_grants.refresh_goal(goal.id)
+            return result
         if waiting and self._tool_grants is not None:
             # F115: the paused goal's tools stop for the rest of this turn too; a failed read clears the view.
             await self._tool_grants.refresh_goal(goal.id)
@@ -380,6 +387,10 @@ class GoalTools:
             changes, cited, problems = await self._apply(
                 s, plan, entries, ended=row.ended_at is not None, moved_rows=moved_rows
             )
+            if row.team and goal.delivery_rule:
+                problem = delivery_edit_problem(goal.delivery_rule, goal.plan or [], plan)
+                if problem:
+                    problems.append(problem)
             if row.team:
                 problem = _dependency_problem(plan, already_closed)
                 if problem:
@@ -416,6 +427,8 @@ class GoalTools:
                     s, goal.id, "plan", _moved_note(step), actor="chain", session_n=row.n, evidence=_moved_refs(step)
                 )
             await s.commit()
+        if goal.delivery_rule:
+            await self._store.check_after_delivery_change(goal.id)
         closed = sum(1 for step in plan if step.get("status") == "closed")
         said = f"Plan updated: {'; '.join(changes)}. It has {len(plan)} steps, {closed} closed."
         if moving:
@@ -433,6 +446,9 @@ class GoalTools:
         )
 
         needed = {dep for st in plan if st.get("status") == "open" for dep in st.get("waits_for", [])}
+
+        if goal.delivery_rule:
+            needed.update(delivery_step_ids(goal.delivery_rule, plan))
 
         def may_move(step: dict[str, Any]) -> bool:
             if step.get("id") in needed:
@@ -551,6 +567,35 @@ class GoalTools:
                     verb = "dropped" if status == "dropped" else ("reopened" if was == "dropped" else "opened")
                     changes.append(f"{verb} {step['id']}")
         return changes, cited, problems
+
+
+def delivery_step_ids(rule: dict, plan: list[dict]) -> set[str]:
+    """Traverse both owner-selected steps and all of their plan prerequisites."""
+    by_id = {step["id"]: step for step in plan}
+    todo = [rule["step_id"], *rule["required_steps"]]
+    needed = set()
+    while todo:
+        step_id = todo.pop()
+        if step_id not in needed:
+            needed.add(step_id)
+            todo.extend(by_id.get(step_id, {}).get("waits_for", []))
+    return needed
+
+
+def delivery_edit_problem(rule: dict, before: list[dict], after: list[dict]) -> str | None:
+    previous = {step["id"]: step for step in before}
+    current = {step["id"]: step for step in after}
+    for step_id in sorted(delivery_step_ids(rule, before) | delivery_step_ids(rule, after)):
+        old, new = previous.get(step_id), current.get(step_id)
+        if old is None and new is None:
+            continue  # The owner may designate future step IDs.
+        if new is None or new.get("status") == "dropped":
+            return f"Delivery requires step {step_id}; it must stay in the plan."
+        if old and (old["text"] != new["text"] or set(old.get("waits_for", [])) - set(new.get("waits_for", []))):
+            return f"Delivery protects step {step_id}'s work and prerequisites."
+        if step_id == rule["step_id"] and new.get("status") == "closed" and (old or {}).get("status") != "closed":
+            return f"The confirmed Telegram receipt closes delivery step {step_id}."
+    return None
 
 
 def _dependency_problem(plan: list[dict[str, Any]], already_closed: set[str]) -> str | None:

@@ -278,7 +278,9 @@ async def test_a_card_read_error_renders_the_facts_and_is_traced(
         profile = _profile_section(result)
         assert profile is not None and "lives in Lisbon" in profile.content
         leg = traces[-1].legs["context_profile_card"]
-        assert leg["error"] == ("DBAPIError" if shared_session else "RuntimeError") and leg["n_returned"] == 0
+        # The asyncpg SQLAlchemy dialect can classify division by zero as the narrower DataError.
+        assert leg["error"] in (("DBAPIError", "DataError") if shared_session else ("RuntimeError",))
+        assert leg["n_returned"] == 0
     finally:
         await heart.close()
 

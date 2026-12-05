@@ -43,7 +43,8 @@ from nous.api.attachments import (
 from nous.api.builtin_tools import ABSENT, bash_waits, drop_write_fence, register_write_fence
 from nous.api.cache_optimizer import CacheBreakDetector
 from nous.api.cache_optimizer import _hash as cache_hash
-from nous.api.call_outcome import ArtifactAccess, CallOutcome, ReceivedCall
+from nous.api.call_outcome import ArtifactAccess, CallOutcome, ReceivedCall, TelegramDelivery
+from nous.api.execution_context import DeliveryRefused
 from nous.api.compaction import ConversationCompactor
 from nous.api.compensation import release_write_path_lock_after, write_path_lock, write_path_lock_is
 from nous.api.execution_context import FOREGROUND_KINDS, ExecutionContext, is_background_session, resolve_context
@@ -625,6 +626,7 @@ class AgentRunner:
         self._root_cancelled: Callable[[UUID], bool] = _no_cancelled_roots
         # F115 per-goal tools: whether a turn may use a tool the owner allowed its goal (``set_goal_lift``), and the
         # hook told when such a call was authorized; nothing is lifted until main.py installs them.
+        self._team_delivery_check: Callable[[ExecutionContext, dict], Awaitable[TelegramDelivery | None]] | None = None
         self._team_outward_check: Callable[[UUID], Awaitable[str | None]] | None = None
         self._goal_lift: Callable[[ExecutionContext, str], bool] = _no_goal_lift
         self._goal_note_use: Callable[[ExecutionContext, str], None] = _no_goal_note_use
@@ -1492,6 +1494,13 @@ class AgentRunner:
         for fork in self._forks:
             fork.set_cancelled_roots(view)
 
+    def set_team_delivery_check(
+        self, check: Callable[[ExecutionContext, dict], Awaitable[TelegramDelivery | None]] | None,
+    ) -> None:
+        self._team_delivery_check = check
+        for fork in self._forks:
+            fork.set_team_delivery_check(check)
+
     def set_team_outward_check(self, check: Callable[[UUID], Awaitable[str | None]] | None) -> None:
         """Bind the goal session's live plan check to team sends, including in worker forks."""
         self._team_outward_check = check
@@ -2255,6 +2264,7 @@ class AgentRunner:
         forked._workspace_dir = self._workspace_dir
         forked._action_review_pusher = self._action_review_pusher
         forked._root_cancelled = self._root_cancelled  # F099 2e: and set_cancelled_roots propagates a later view
+        forked._team_delivery_check = self._team_delivery_check
         forked._team_outward_check = self._team_outward_check
         forked._goal_lift = self._goal_lift  # F115: and set_goal_lift propagates later hooks
         forked._goal_note_use = self._goal_note_use
@@ -4681,13 +4691,24 @@ class AgentRunner:
         # Harness Phase 1b: the durable row exists BEFORE the side effect. Opened before the activity
         # heartbeat starts, so a cancellation during the insert cannot leave the heartbeat running.
         # Phase 2b: a keyed send is claimed first, or suppressed.
-        entry_id, send_key, suppressed = await self._open_for_call(
-            ctx,
-            tool_name,
-            tool_input,
-            ledger.current_turn if ledger else None,
-            keys_this_turn,
-        )
+        turn = ledger.current_turn if ledger else None
+        delivery = None
+        delivery_problem = None
+        if tool_name == "send_file" and ctx.root_intention_id is not None and self._team_delivery_check:
+            try:
+                delivery = await self._team_delivery_check(ctx, tool_input)
+            except DeliveryRefused as exc:
+                delivery_problem = str(exc)
+            except Exception:
+                delivery_problem = "The designated delivery could not be verified; nothing was sent."
+        if tool_name == "send_file" and tool_input.get("step_id") is not None and delivery is None and not delivery_problem:
+            delivery_problem = "This delivery step has no owner-authorized binding in the current team goal."
+        if delivery is not None or delivery_problem:
+            # The durable goal receipt owns replay for this slot, including across sessions.
+            entry_id = await self._ledger_open(ctx, tool_name, tool_input, turn)
+            send_key, suppressed = None, None
+        else:
+            entry_id, send_key, suppressed = await self._open_for_call(ctx, tool_name, tool_input, turn, keys_this_turn)
         # Phase 2.8: a write_file's snapshot and its write share one
         # per-path critical section (see compensation.write_path_lock).
         # Taken inside the try: a lock that cannot be had in time
@@ -4700,7 +4721,7 @@ class AgentRunner:
             # contexts, which refuse rather than proceed without a snapshot.
             _snap_blocked2: str | None = None
             _snapshotted2 = False
-            outcome = CallOutcome()
+            outcome = CallOutcome(telegram_delivery=delivery)
             try:
                 _write_lock2 = outcome.write_lock = await self._acquire_write_lock(tool_name, tool_input)
                 _snapshotted2 = await self._capture_compensation_snapshot(
@@ -4728,9 +4749,10 @@ class AgentRunner:
                             _snap_blocked2,
                             "blocked",
                         )
-            lapsed: str | None = None
+            lapsed = delivery_problem
             if (
-                _snap_blocked2 is None
+                delivery is None and lapsed is None
+                and _snap_blocked2 is None
                 and suppressed is None
                 and self._team_outward_check is not None
                 and ctx.root_intention_id is not None

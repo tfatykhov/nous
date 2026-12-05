@@ -773,7 +773,8 @@ async def test_a_failed_read_leaves_the_context_as_with_off(
             else:
                 result = await _build(engine, s, "how is orrin doing?")
         assert _content(result) == _content(off)
-        assert result.entity_profiles["error"] in ("RuntimeError", "DBAPIError")
+        # The asyncpg SQLAlchemy dialect can classify division by zero as the narrower DataError.
+        assert result.entity_profiles["error"] in ("RuntimeError", "DBAPIError", "DataError")
         assert len([r for r in caplog.records if "Entity profiles" in r.getMessage()]) == 1
     finally:
         await heart.close()
