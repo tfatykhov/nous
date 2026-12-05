@@ -34,6 +34,7 @@ import re
 import shutil
 import unicodedata
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -273,7 +274,8 @@ def input_name(number: int) -> str:
     return f"input-{number}"
 
 
-def _read_bytes(workspace: Path, target: Path, limit: int, *, artifact: bool = False) -> bytes:
+@contextmanager
+def _opened_file(workspace: Path, target: Path, *, artifact: bool = False):
     from nous.api.builtin_tools import (
         _NOFOLLOW,
         _NONBLOCK,
@@ -293,11 +295,39 @@ def _read_bytes(workspace: Path, target: Path, limit: int, *, artifact: bool = F
             _require_regular_file(info, name)
             if artifact and info.st_nlink != 1:
                 raise PathRefused("an artifact cannot be a linked file")
-            return f.read(limit + 1)
+            yield f
     except PreconditionFailed as e:
         raise PathRefused("it is a link, or not a regular file") from e
     except (OSError, _ParentMissing) as e:
         raise PathRefused("it is missing, or cannot be read") from e
+
+
+def _read_bytes(workspace: Path, target: Path, limit: int, *, artifact: bool = False) -> bytes:
+    with _opened_file(workspace, target, artifact=artifact) as stream:
+        return stream.read(limit + 1)
+
+
+def copy_artifact(path: str, workspace_dir: str, limit: int, sink=None) -> str:
+    """Hash a confined regular file, optionally copying those exact bytes into private staging."""
+    artifact_owner(path)
+    workspace, parts = _workspace_path(path, workspace_dir)
+    digest = hashlib.sha256()
+    with _opened_file(workspace, _unlinked(workspace, parts), artifact=True) as source:
+        before = os.fstat(source.fileno())
+        if before.st_size > limit:
+            raise PathRefused("the artifact exceeds the size limit")
+        size = 0
+        while chunk := source.read(min(256 * 1024, limit - size + 1)):
+            size += len(chunk)
+            if size > limit:
+                raise PathRefused("the artifact exceeds the size limit")
+            digest.update(chunk)
+            if sink is not None:
+                sink.write(chunk)
+        after = os.fstat(source.fileno())
+        if size != before.st_size or after.st_mtime_ns != before.st_mtime_ns:
+            raise PathRefused("the artifact changed while being read")
+    return digest.hexdigest()
 
 
 def _read_file(workspace: Path, target: Path) -> InputFile:

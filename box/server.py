@@ -74,7 +74,8 @@ from dataclasses import dataclass, field
 VERSION = 2
 MAX_REQUEST = 1024 * 1024
 MAX_COMMAND = 131_071  # bytes: the longest one argument of a program may be
-MAX_KEEP = 10 * 1024 * 1024
+MAX_SERVICE = 10 * 1024 * 1024
+MAX_KEEP = 50 * 1024 * 1024
 KEEP_PIECE = 1024 * 1024
 HEAD, TAIL = 40_000, 60_000  # what is kept of each stream, in bytes
 MAX_SECONDS = 1800
@@ -245,7 +246,7 @@ def parse(data: bytes) -> dict:
             and re.fullmatch(r"[0-9a-f]{64}", _text(req["sha256"], 64))
         ):
             raise BadRequest
-        _whole(req["size"], 1, MAX_KEEP)
+        _whole(req["size"], 1, MAX_SERVICE)
         _whole(req["floor_mb"], 0, 1 << 24)
         _whole(req["work_floor_mb"], 0, 1 << 24)
         return req
@@ -817,7 +818,7 @@ def relay_loop(conn: socket.socket, listener: socket.socket, req: dict, token: s
                     raise BadRequest
                 status = _whole(reply["status"], 200, 599)
                 media = _text(reply["media"], 129)
-                size = _whole(reply["size"], 0, MAX_KEEP)
+                size = _whole(reply["size"], 0, MAX_SERVICE)
                 if 300 <= status < 400 or not re.fullmatch(r"[A-Za-z0-9.+-]{1,64}/[A-Za-z0-9.+-]{1,64}", media):
                     raise BadRequest
                 result = receive(size)
@@ -953,20 +954,29 @@ def supervise_keep(cfg: Config, conn: socket.socket, req: dict) -> None:
     if isinstance(fd, str):
         send(conn, refusal(fd))
         return
-    if not stat.S_ISREG(os.fstat(fd).st_mode):
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode):
+        os.close(fd)
         send(conn, refusal("not_regular"))
         return
     with open(fd, "rb") as f:
-        data = f.read(MAX_KEEP + 1)  # one read of one handle: the file may change, the answer is one state of it
-    if len(data) > MAX_KEEP:
-        send(conn, refusal("too_large"))
-        return
-    if not send(conn, frame({"v": VERSION, "size": len(data)})):
-        return
-    for i in range(0, len(data), KEEP_PIECE):
-        piece = data[i : i + KEEP_PIECE]
-        if not send(conn, struct.pack(">I", len(piece)) + piece, 30.0):
+        if info.st_size > MAX_KEEP:
+            send(conn, refusal("too_large"))
             return
+        remaining = info.st_size
+        if not send(conn, frame({"v": VERSION, "size": remaining})):
+            return
+        while remaining:
+            piece = f.read(min(KEEP_PIECE, remaining))
+            if not piece:
+                return  # incomplete transfer; the host discards its staging file
+            remaining -= len(piece)
+            if not remaining:
+                after = os.fstat(fd)
+                if (after.st_size, after.st_mtime_ns) != (info.st_size, info.st_mtime_ns):
+                    return
+            if not send(conn, struct.pack(">I", len(piece)) + piece, 30.0):
+                return
 
 
 # ---- checks -----------------------------------------------------------------------------------------------------

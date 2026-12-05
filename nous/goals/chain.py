@@ -14,7 +14,6 @@ with ``NOUS_GOALS_ENABLED`` on:
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import logging
 import time
 from collections.abc import Callable, Mapping
@@ -206,14 +205,14 @@ class GoalChain:
             return None
         goal_id, rule, producer, absolute, path, state = identity
 
-        async def read(limit: int) -> bytes:
-            return await asyncio.to_thread(team_task._artifact_bytes, path, self._settings.workspace_dir, limit)
+        async def copy(limit, sink=None) -> str:
+            return await asyncio.to_thread(team_task.copy_artifact, path, self._settings.workspace_dir, limit, sink)
 
         async def authorize() -> None:
             if await check() != identity:
                 raise DeliveryRefused("The designated delivery changed before sending.")
 
-        digest = hashlib.sha256(await read(_MAX_FILE_SIZE)).hexdigest()
+        digest = await copy(_MAX_FILE_SIZE)
         return TelegramDelivery(
             agent_id=self._agent_id,
             goal_id=goal_id,
@@ -224,7 +223,7 @@ class GoalChain:
             chat_id=rule["chat_id"],
             sha256=digest,
             db=self._db,
-            read=read,
+            copy=copy,
             authorize=authorize,
             replay_only=state == "closed",
             verify=self._store.check_after_delivery_change,

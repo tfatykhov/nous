@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import uuid
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -36,9 +37,11 @@ async def binding(db, settings, tmp_path):
     file = tmp_path / "delivered.pdf"
     file.write_bytes(DATA)
 
-    async def read(limit):
-        assert limit >= len(DATA)
-        return file.read_bytes()
+    async def copy(limit, sink):
+        data = file.read_bytes()
+        assert limit >= len(data)
+        sink.write(data)
+        return hashlib.sha256(data).hexdigest()
 
     return TelegramDelivery(
         agent,
@@ -50,7 +53,7 @@ async def binding(db, settings, tmp_path):
         "-123",
         hashlib.sha256(DATA).hexdigest(),
         db,
-        read,
+        copy,
         AsyncMock(),
     )
 
@@ -82,7 +85,7 @@ async def test_concurrent_upload_then_cross_session_replay(binding):
 
     async def upload(url, *, files, data, follow_redirects):
         assert follow_redirects is False
-        assert files["document"][1] == DATA and data["chat_id"] == "-123"
+        assert files["document"][1].read() == DATA and data["chat_id"] == "-123"
         assert (await saved(binding)).state == "unknown"
         started.set()
         await release.wait()
@@ -193,7 +196,7 @@ async def test_closed_or_changed_artifact_and_cleanup_cannot_make_a_first_send(b
     ]:
         assert (await send(attempt, client, cleanup=cleanup))[0]["is_error"]
     assert await saved(binding) is None
-    assert await binding.read(1024) == DATA
+    assert Path(binding.file_path).read_bytes() == DATA
     client.post.assert_not_awaited()
 
 

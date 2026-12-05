@@ -93,7 +93,7 @@ def server():
 
 def test_the_two_sides_have_the_same_numbers():
     s = server()
-    for name in ("VERSION", "MAX_REQUEST", "MAX_COMMAND", "MAX_KEEP", "KEEP_PIECE", "MAX_SECONDS", "MAX_COMMANDS"):
+    for name in ("VERSION", "MAX_REQUEST", "MAX_COMMAND", "MAX_KEEP", "MAX_SERVICE", "KEEP_PIECE", "MAX_SECONDS", "MAX_COMMANDS"):
         assert getattr(s, name) == getattr(protocol, name), name
     assert protocol.STREAM_MAX == s.HEAD + s.TAIL
     text = (ROOT / "box" / "server.py").read_text(encoding="utf-8")
@@ -250,7 +250,7 @@ def test_get_frame_requires_opt_in_and_empty_body():
     [
         (301, "application/json", b"redirect"),
         (200, "text/plain\r\nx:y", b""),
-        (200, "application/json", b"a" * (protocol.MAX_KEEP + 1)),
+        (200, "application/json", b"a" * (protocol.MAX_SERVICE + 1)),
     ],
     ids=["redirect", "headers", "size"],
 )
@@ -391,11 +391,13 @@ async def test_a_cancelled_call_closes_its_connection():
 
 
 @linux
-async def test_a_kept_file_comes_in_pieces():
-    data = os.urandom(protocol.MAX_KEEP)
+async def test_a_kept_file_comes_in_pieces(tmp_path):
+    data = os.urandom(16_800_000)
     pieces = b"".join(framed(data[i : i + protocol.KEEP_PIECE]) for i in range(0, len(data), protocol.KEEP_PIECE))
     async with Fake(framed({"v": 2, "size": len(data)}) + pieces) as fake:
-        assert await BoxClient(fake.path).keep("a", goal=GOAL, task=1) == data
+        with (tmp_path / "media").open("wb") as sink:
+            assert await BoxClient(fake.path).keep("a", goal=GOAL, task=1, sink=sink) == len(data)
+        assert (tmp_path / "media").read_bytes() == data
 
 
 @linux

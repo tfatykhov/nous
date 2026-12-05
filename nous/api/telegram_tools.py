@@ -7,7 +7,7 @@ via sendPhoto (images) and sendDocument (everything else).
 from __future__ import annotations
 
 import asyncio
-import hashlib
+import tempfile
 import logging
 import os
 from typing import Any
@@ -240,15 +240,19 @@ async def _send_designated(
         return _error("The designated artifact must be retained for verification.")
     if file_path != binding.file_path or chat != binding.chat_id or step_id != binding.step_id:
         return _error("The file, destination or delivery step differs from the approved binding.")
+    with tempfile.TemporaryFile() as content:
+        return await _upload_snapshot(outcome, binding, client, token, chat, file_path, caption, content)
+
+
+async def _upload_snapshot(outcome, binding, client, token, chat, file_path, caption, content):
     try:
         await binding.authorize()
-        content = await binding.read(_MAX_FILE_SIZE)
+        digest = await binding.copy(_MAX_FILE_SIZE, content)
         if (
-            type(content) is not bytes
-            or not 0 < len(content) <= _MAX_FILE_SIZE
-            or hashlib.sha256(content).hexdigest() != binding.sha256
+            not 0 < content.tell() <= _MAX_FILE_SIZE or digest != binding.sha256
         ):
             return _error("The artifact bytes differ from the approved snapshot.")
+        content.seek(0)
         attempt, prior = await telegram_delivery.claim(binding)
     except telegram_delivery.UnconfirmedDelivery as exc:
         outcome.uncertain = True

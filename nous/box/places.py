@@ -61,9 +61,9 @@ class Held:
         call = self.box.client.run(command, goal=self.goal, task=task, timeout=timeout, cwd=cwd, limits=limits)
         return await self._called(call)
 
-    async def keep(self, path: str, *, task: int) -> bytes:
+    async def keep(self, path: str, *, task: int, sink=None) -> bytes | int:
         """``BoxClient.keep`` for the goal."""
-        return await self._called(self.box.client.keep(path, goal=self.goal, task=task))
+        return await self._called(self.box.client.keep(path, goal=self.goal, task=task, **({"sink": sink} if sink is not None else {})))
 
     async def run_relay(
         self,

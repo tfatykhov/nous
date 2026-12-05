@@ -36,7 +36,8 @@ VERSION = 2
 MAX_REQUEST = 1024 * 1024
 MAX_COMMAND = 131_071  # bytes
 MAX_ANSWER = 2 * 1024 * 1024
-MAX_KEEP = 10 * 1024 * 1024
+MAX_SERVICE = 10 * 1024 * 1024
+MAX_KEEP = 50 * 1024 * 1024
 KEEP_PIECE = 1024 * 1024
 MAX_SECONDS = 1800
 MAX_COMMANDS = 8
@@ -194,7 +195,7 @@ def relay_reply(status: int, media: str, body: bytes) -> bytes:
         or not isinstance(media, str)
         or not re.fullmatch(r"[A-Za-z0-9.+-]{1,64}/[A-Za-z0-9.+-]{1,64}", media)
         or not isinstance(body, bytes)
-        or len(body) > MAX_KEEP
+        or len(body) > MAX_SERVICE
     ):
         raise ProtocolError("invalid relay response")
     return frame(json.dumps({"status": status, "media": media, "size": len(body)}).encode()) + frame(body)
@@ -206,7 +207,7 @@ def keep_request(*, goal: str, task: int, path: str) -> bytes:
 
 
 def put_request(*, goal: str, goal_id: str, task: int, name: str, size: int, digest: str, limits: Limits) -> bytes:
-    if not re.fullmatch(r"service-[0-9a-f]{32}-[0-9a-f]{24}\.[a-z0-9]{1,12}", name) or not 0 < size <= MAX_KEEP:
+    if not re.fullmatch(r"service-[0-9a-f]{32}-[0-9a-f]{24}\.[a-z0-9]{1,12}", name) or not 0 < size <= MAX_SERVICE:
         raise ValueError("invalid service file")
     return _request(
         "put",

@@ -70,8 +70,9 @@ class Place:
     async def run(self, command, *, task, timeout, cwd=".", limits=None):
         return await self.box.run(command, goal=self.goal, task=task, timeout=timeout, cwd=cwd, limits=limits)
 
-    async def keep(self, path, *, task):
-        return await self.box.keep(path, goal=self.goal, task=task)
+    async def keep(self, path, *, task, sink=None):
+        data = await self.box.keep(path, goal=self.goal, task=task)
+        return data if sink is None else sink.write(data)
 
 
 class Box:
@@ -615,7 +616,7 @@ async def test_a_file_that_did_not_come_is_not_kept(tmp_path, at_once, answer):
 
 
 async def test_a_link_met_at_the_write_is_said_without_a_path(tmp_path, at_once, monkeypatch):
-    def met(*_):
+    def met(*_, **kwargs):
         raise PreconditionFailed(f"{tmp_path} is a link")
 
     monkeypatch.setattr(box_tools, "keep_file", met)

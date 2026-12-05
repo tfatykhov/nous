@@ -16,20 +16,23 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import io
 import logging
 import os
 import re
+import shutil
+import tempfile
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, BinaryIO, NamedTuple
 from uuid import UUID, uuid4
 
 from sqlalchemy import select
 
 from nous import team_task
-from nous.api.builtin_tools import _NOFOLLOW, PreconditionFailed, _parent_dir, _read_state
+from nous.api.builtin_tools import _NOFOLLOW, PreconditionFailed, _parent_dir
 from nous.api.call_outcome import current_outcome
 from nous.api.injection_screen import screen_tool_result
 from nous.autonomy import sandbox
@@ -156,7 +159,7 @@ def render(result: protocol.RunResult, seconds: int) -> str:
 
 
 def keep_file(
-    task: team_task.TeamTask, name: str, data: bytes, workspace_dir: str, *, deduplicate: bool = False
+    task: team_task.TeamTask, name: str, data: bytes | BinaryIO, workspace_dir: str, *, deduplicate: bool = False
 ) -> str:
     """Write a kept file into the task's ``out`` folder under a name made here, ``kept-<n>-<name>``, and return its path
     in the workspace. A new plain file that only the application reads, reached with no link followed; an earlier one
@@ -164,28 +167,35 @@ def keep_file(
     workspace = Path(workspace_dir).resolve()
     folder = team_task.file_in_folder(f"{task.folder.path}/out/x", workspace_dir, task.folder).parent
     kept = [entry for entry in folder.iterdir() if _KEPT.match(entry.name)] if folder.is_dir() else []
+    source = io.BytesIO(data) if isinstance(data, bytes) else data
+    size = source.seek(0, os.SEEK_END)
+    if size > protocol.MAX_KEEP:
+        raise team_task.PathRefused("the file exceeds the sandbox keep limit")
+    source.seek(0)
     if deduplicate:
-        digest = hashlib.sha256(data).hexdigest()
+        digest = hashlib.file_digest(source, "sha256").hexdigest()
+        source.seek(0)
         for entry in kept:
             if _KEPT.sub("", entry.name, count=1) == name:
-                with _parent_dir(entry, workspace) as (dfd, at):
-                    if _read_state(dfd, at, len(data)).digest == digest:
-                        return entry.relative_to(workspace).as_posix()
+                relative = entry.relative_to(workspace).as_posix()
+                if entry.lstat().st_size == size and team_task.copy_artifact(relative, workspace_dir, size) == digest:
+                    return relative
     if len(kept) >= KEPT_FILES:
         raise team_task.PathRefused(f"this task has kept {KEPT_FILES} files already")
-    if sum(entry.lstat().st_size for entry in kept) + len(data) > KEPT_BYTES:
+    if sum(entry.lstat().st_size for entry in kept) + size > KEPT_BYTES:
         raise team_task.PathRefused(f"the kept files of this task would be more than {KEPT_BYTES // (1024 * 1024)} MB")
     number = max((int(_KEPT.match(entry.name).group(1)) for entry in kept), default=0) + 1
     target = folder / f"kept-{number}-{name}"
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW | getattr(os, "O_BINARY", 0)
     with _parent_dir(target, workspace, create=True) as (dfd, at):
-        fd = os.open(at, flags, 0o600, dir_fd=dfd)
+        staging = f".keep-{uuid4().hex}"
+        fd = os.open(staging, flags, 0o600, dir_fd=dfd)
         try:
             with os.fdopen(fd, "wb") as f:
-                f.write(data)
-        except BaseException:
-            os.unlink(at, dir_fd=dfd)
-            raise
+                shutil.copyfileobj(source, f, length=256 * 1024)
+            os.link(staging, at, src_dir_fd=dfd, dst_dir_fd=dfd, follow_symlinks=False)
+        finally:
+            os.unlink(staging, dir_fd=dfd)
     return target.relative_to(workspace).as_posix()
 
 
@@ -416,14 +426,8 @@ class BoxTools:
             )
         wait = max(0.0, min(BUSY_WAIT, int(self._settings.tool_timeout) - 2 * TIMEOUT_MARGIN))
 
-        async def call(access: Access) -> bytes:
-            return await (await self._places.held(access.goal, access.goal_id)).keep(path, task=_box.n)
-
         try:
-            data = await self._when_free(_box, call, time.monotonic() + wait)
-            async with self._keeping:
-                await self._allowed(_box)
-                kept = await asyncio.to_thread(keep_file, _box, name, data, self._settings.workspace_dir)
+            kept, size = await self._keep_output(_box, path, name, time.monotonic() + wait)
         except (_NotAllowed, team_task.PathRefused) as exc:
             return _answer(f"Tool error: nothing was kept: {exc}.", error=True)
         except BoxRefused as exc:
@@ -433,13 +437,32 @@ class BoxTools:
         except (OSError, PreconditionFailed) as exc:
             logger.warning("F125: a file of the sandbox was not kept (%s)", type(exc).__name__)
             return _answer("Tool error: nothing was kept: the file could not be written.", error=True)
-        return _answer(f"Kept as {kept} ({len(data):,} bytes), a file made in the sandbox.")
+        return _answer(f"Kept as {kept} ({size:,} bytes), a file made in the sandbox.")
+
+    async def _keep_output(self, task, path, name, until, *, deduplicate=False):
+        with tempfile.TemporaryFile() as staged:
+            async def read(access):
+                held = await self._places.held(access.goal, access.goal_id)
+                return await held.keep(path, task=task.n, sink=staged)
+
+            size = await self._when_free(task, read, until)
+            async with self._keeping:
+                await self._allowed(task)
+                publish = asyncio.create_task(asyncio.to_thread(
+                    keep_file, task, name, staged, self._settings.workspace_dir, deduplicate=deduplicate
+                ))
+                try:
+                    kept = await asyncio.shield(publish)
+                except asyncio.CancelledError:
+                    await publish  # retain the quota lock and staging file until the local write finishes
+                    raise
+            return kept, size
 
     async def stage_service_output(
         self, task: team_task.TeamTask, data: bytes, extension: str, *, authorize: Callable[[], Awaitable[None]]
     ) -> str:
         """Place a verified service result in the live task's box. Only internal service handlers call this."""
-        if not re.fullmatch(r"[a-z0-9]{1,12}", extension) or not 0 < len(data) <= protocol.MAX_KEEP:
+        if not re.fullmatch(r"[a-z0-9]{1,12}", extension) or not 0 < len(data) <= protocol.MAX_SERVICE:
             raise BoxRefused("bad_request")
         name = f"service-{task.task_id.hex}-{uuid4().hex[:24]}.{extension}"
 
@@ -462,15 +485,19 @@ class BoxTools:
         """Keep the files explicitly listed for this task, through the same goal and run checks as box_keep."""
         until = time.monotonic() + BUSY_WAIT
 
-        async def fetch(path: str) -> bytes:
-            async def read(access: Access) -> bytes:
-                return await (await self._places.held(access.goal, access.goal_id)).keep(path, task=task.n)
+        async def manifest_prefix(path: str, limit: int) -> bytes:
+            with tempfile.TemporaryFile() as staged:
+                async def read(access: Access):
+                    held = await self._places.held(access.goal, access.goal_id)
+                    return await held.keep(path, task=task.n, sink=staged)
 
-            return await self._when_free(task, read, until)
+                await self._when_free(task, read, until)
+                staged.seek(0)
+                return staged.read(limit + 1)
 
         folder = f"t{task.n}/out"
         try:
-            manifest = await fetch(f"{folder}/{task.task_id.hex}.list")
+            manifest = await manifest_prefix(f"{folder}/{task.task_id.hex}.list", KEPT_FILES * 82)
         except BoxRefused as exc:
             if exc.code == "no_file":
                 return
@@ -483,10 +510,7 @@ class BoxTools:
         valid = [name for name in names if _KEPT_NAME.fullmatch(name) and name != f"{task.task_id.hex}.list"]
         for name in valid[:KEPT_FILES]:
             try:
-                data = await fetch(f"{folder}/{name}")
-                async with self._keeping:
-                    await self._allowed(task)
-                    await asyncio.to_thread(keep_file, task, name, data, self._settings.workspace_dir, deduplicate=True)
+                await self._keep_output(task, f"{folder}/{name}", name, until, deduplicate=True)
             except (BoxRefused, team_task.PathRefused, PreconditionFailed, OSError) as exc:
                 logger.warning("F125: a listed sandbox output was not kept (%s)", type(exc).__name__)
 
