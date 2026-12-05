@@ -17,6 +17,7 @@ import httpx
 from nous.api import telegram_delivery
 from nous.api.call_outcome import CallOutcome, TelegramDelivery, current_outcome
 from nous.api.tools import _tool_error
+from nous.api.video_inspection import VideoRefused, inspect_video
 from nous.config import Settings
 
 logger = logging.getLogger(__name__)
@@ -253,7 +254,22 @@ async def _upload_snapshot(outcome, binding, client, token, chat, file_path, cap
         ):
             return _error("The artifact bytes differ from the approved snapshot.")
         content.seek(0)
+        evidence = None
+        if binding.video:
+            inspection = asyncio.create_task(
+                asyncio.to_thread(inspect_video, content, require_audio=binding.video == "video_with_audio")
+            )
+            try:
+                evidence = await asyncio.shield(inspection)
+            except asyncio.CancelledError:
+                # FFmpeg inherits the snapshot descriptor. Keep it open until the bounded inspection exits.
+                await asyncio.gather(inspection, return_exceptions=True)
+                raise
+            evidence.update(method="sendVideo", sha256=digest)
+            content.seek(0)
         attempt, prior = await telegram_delivery.claim(binding)
+    except VideoRefused as exc:
+        return _error(str(exc))
     except telegram_delivery.UnconfirmedDelivery as exc:
         outcome.uncertain = True
         return _error(str(exc))
@@ -274,9 +290,10 @@ async def _upload_snapshot(outcome, binding, client, token, chat, file_path, cap
             return _error("The delivery authorization changed before transmission.")
         outcome.uncertain = True
         try:
+            field, method = ("video", "sendVideo") if binding.video else ("document", "sendDocument")
             response = await client.post(
-                _TG_API.format(token=token, method="sendDocument"),
-                files={"document": (os.path.basename(file_path), content)},
+                _TG_API.format(token=token, method=method),
+                files={field: (os.path.basename(file_path), content)},
                 data={"chat_id": chat, **({"caption": caption} if caption else {})},
                 follow_redirects=False,
             )
@@ -307,7 +324,12 @@ async def _upload_snapshot(outcome, binding, client, token, chat, file_path, cap
             or str(recipient) != chat
         ):
             raise telegram_delivery.UnconfirmedDelivery
-        await telegram_delivery.finish(binding, attempt, mid)
+        if evidence is not None:
+            video = result.get("video")
+            if not isinstance(video, dict) or not isinstance(video.get("file_unique_id"), str) or not video["file_unique_id"]:
+                raise telegram_delivery.UnconfirmedDelivery
+            evidence["file_unique_id"] = video["file_unique_id"]
+        await telegram_delivery.finish(binding, attempt, mid, media_evidence=evidence)
     except Exception as exc:
         logger.warning("Goal delivery receipt unconfirmed (%s)", type(exc).__name__)
         outcome.uncertain = True

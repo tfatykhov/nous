@@ -227,6 +227,7 @@ class GoalChain:
             authorize=authorize,
             replay_only=state == "closed",
             verify=self._store.check_after_delivery_change,
+            video=rule.get("video"),
         )
 
     async def outward_refusal(self, root_id: UUID) -> str | None:

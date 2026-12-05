@@ -65,6 +65,7 @@ export interface GoalSandbox extends SandboxWords {
 }
 
 export interface DeliveryRule {
+  video?: "video" | "video_with_audio";
   step_id: string;
   artifact_path: string;
   chat_id: string;
@@ -123,6 +124,7 @@ export interface GoalDetail extends GoalRow {
   last_delivery?: {
     state: 'unknown' | 'refused' | 'sent'; path: string; sha256: string; chat_id: string;
     message_id: number | null; sent_at: string | null;
+    media_evidence?: {duration_seconds:number; samples:{seconds:number; sha256:string}[]; audio_checked:boolean};
   } | null;
   /** A goal with a team: what it has of the sandbox. */
   sandbox?: GoalSandbox;

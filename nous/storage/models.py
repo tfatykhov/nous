@@ -918,6 +918,7 @@ class TelegramDelivery(Base):
     chat_id: Mapped[str] = mapped_column(Text, nullable=False)
     sha256: Mapped[str] = mapped_column(Text, nullable=False)
     attempt_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    media_evidence: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     state: Mapped[str] = mapped_column(Text, nullable=False)
     message_id: Mapped[int | None] = mapped_column(BigInteger)
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

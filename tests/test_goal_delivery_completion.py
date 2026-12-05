@@ -57,6 +57,18 @@ async def test_concurrent_recovery_finishes_once_and_closes_session(runner_env, 
     assert len(states) == 1 and states[0].actor == "harness" and "telegram:-123/27" in states[0].evidence
 
 
+@pytest.mark.parametrize("audio,expected", [(False, "active"), (True, "done")])
+async def test_video_goal_recovery_checks_required_audio(runner_env, tmp_path, audio, expected):
+    w = await world(runner_env, tmp_path)
+    await set_goal(w, delivery_rule={**RULE, "video": "video_with_audio"}, plan=PLAN)
+    await saved(w, media_evidence={
+        "method": "sendVideo", "sha256": "a" * 64, "file_unique_id": "telegram-video",
+        "duration_seconds": 3.0, "samples": [{"seconds": 0, "sha256": "b" * 64}], "audio_checked": audio,
+    })
+    await w.store.reconcile_deliveries()
+    assert (await w.store.get(w.goal.id)).state == expected
+
+
 @pytest.mark.parametrize("mismatch", ["path", "chat_id", "step_id", "producer_root_id"])
 async def test_mismatched_receipt_does_not_close_goal(runner_env, tmp_path, mismatch):  # noqa: F811
     w = await world(runner_env, tmp_path)

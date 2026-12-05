@@ -1029,6 +1029,7 @@ def build_goal_routes(
                     "sha256": receipt.sha256,
                     "message_id": receipt.message_id,
                     "sent_at": _iso(receipt.sent_at),
+                    **({"media_evidence": receipt.media_evidence} if receipt.media_evidence else {}),
                 }
                 if receipt else None
             )

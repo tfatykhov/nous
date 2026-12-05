@@ -375,7 +375,7 @@ class GoalStore:
             raise GoalRefused("Delivery must use the configured Telegram chat.")
         if not owner_sends_on(self._settings):
             raise GoalRefused("Enable background sends to the owner before authorizing automatic delivery.")
-        return checked.model_dump()
+        return checked.model_dump(exclude_none=True)
 
     async def create(
         self,
@@ -856,6 +856,12 @@ class GoalStore:
                 or not re.fullmatch(r"[0-9a-f]{64}", receipt.sha256 or "")
             ):
                 return "The recorded delivery does not match the owner's rule."
+            if rule.get("video"):
+                media = receipt.media_evidence or {}
+                if (media.get("method") != "sendVideo" or media.get("sha256") != receipt.sha256
+                        or not media.get("file_unique_id") or not media.get("samples") or not media.get("duration_seconds")
+                        or (rule["video"] == "video_with_audio" and media.get("audio_checked") is not True)):
+                    return "The receipt is missing the required video verification."
             produced_in = await s.scalar(
                 select(GoalSession.n).where(
                     GoalSession.agent_id == self.agent_id,
