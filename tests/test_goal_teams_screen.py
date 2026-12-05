@@ -100,10 +100,12 @@ async def test_a_goals_row_detail_and_options_have_the_fields_the_goals_screen_r
     without = await get(w, f"/goals/{plain.id}")
     assert set(detail) - set(without) == only_teams | {"team_limits", "sandbox"}
     options = await get(w, "/goals/options")
-    assert set(options["team"]) == fields(goals, "TeamOptions") - {"delivery_available"}
+    assert set(options["team"]) == fields(goals, "TeamOptions") - {"delivery_available", "formation_available"}
     w.env.settings.telegram_chat_id = "-123"
+    w.env.settings._team_formation_mode = "on"
     configured = (await get(w, "/goals/options"))["team"]
-    assert set(configured) == fields(goals, "TeamOptions") and configured["delivery_available"] is True
+    assert set(configured) == fields(goals, "TeamOptions")
+    assert configured["delivery_available"] and configured["formation_available"]
     assert options["team"]["limits"] == detail["team_limits"] and options["team"]["off"] is None
     w.env.settings._worker_options_mode = "off"
     assert (await get(w, "/goals/options"))["team"]["off"] == goal_team.ROLES_OFF

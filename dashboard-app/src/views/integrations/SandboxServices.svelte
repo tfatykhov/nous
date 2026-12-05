@@ -3,7 +3,12 @@
   import { apiRequest } from '../../lib/api';
   import { problemText } from '../../lib/integrations';
 
+  type JobConfig = {
+    launch_path: string; id_path: string; poll_path: string; done_path: string;
+    done_value: boolean | string; result_path: string; error_path: string;
+  };
   type Config = {
+    job?: JobConfig | null;
     mode: 'file' | 'relay' | 'file_and_relay'; relay_key_env: string; relay_base_env: string;
     relay_paths: string[]; relay_allow_get: boolean;
     name: string; url: string; auth_header: string; request_template: Record<string, unknown>;
@@ -51,6 +56,7 @@
     expected = service?.revision ?? null;
     editor = service ? {
       mode: service.mode ?? 'file', relay_key_env: service.relay_key_env ?? '', relay_base_env: service.relay_base_env ?? '',
+      job: service.job ? {...service.job} : null,
       relay_allow_get: service.relay_allow_get ?? false, relay_paths: service.relay_paths ?? [], name: service.name, url: service.url, auth_header: service.auth_header, request_template: service.request_template ?? {text:slot},
       response_path: service.response_path, mime_type: service.mime_type ?? 'image/png', extension: service.extension ?? 'png',
       max_bytes: service.max_bytes, timeout_seconds: service.timeout_seconds, enabled: service.enabled,
@@ -99,6 +105,7 @@
       fields.relay_key_env = editor.relay_key_env;
       fields.relay_base_env = editor.relay_base_env;
       fields.relay_allow_get = editor.relay_allow_get;
+      if (editor.job) fields.job = editor.job;
       fields.relay_paths = relayTargets.split('\n').map(path => path.trim()).filter(Boolean);
     }
     void change(() => apiRequest(servicePath(name), 'PUT', {...fields, expected_revision:expected}));
@@ -152,8 +159,29 @@
           Each member run can make up to 32 requests per credential.</p>
         <label>CLI key variable <input required bind:value={editor.relay_key_env} placeholder="GEMINI_API_KEY" /></label>
         <label>CLI base URL variable <input required bind:value={editor.relay_base_env} placeholder="GOOGLE_GEMINI_BASE_URL" /></label>
-        <label><input type="checkbox" bind:checked={editor.relay_allow_get} /> Allow GET requests to any path on this provider origin</label>
+        <label><input type="checkbox" bind:checked={editor.relay_allow_get} disabled={!!editor.job} /> Allow GET requests to any path on this provider origin</label>
         <label>Allowed POST targets, one per line <textarea required={!editor.relay_allow_get} rows="3" bind:value={relayTargets}></textarea></label>
+        <label><input type="checkbox" disabled={!editor.relay_allow_get} checked={!!editor.job} onchange={e => {
+          if (!editor) return;
+          editor.job = e.currentTarget.checked ? {launch_path:'', id_path:'name', poll_path:'',
+            done_path:'done', done_value:true, result_path:'response', error_path:'error'} : null;
+        }} /> Allow resumable jobs on this relay</label>
+        {#if editor.job}
+          <fieldset class="grid gap-2">
+            <legend>Provider job contract</legend>
+            <label>Launch POST path <input required bind:value={editor.job.launch_path} placeholder="/v1/render" /></label>
+            <label>Job ID field <input required bind:value={editor.job.id_path} /></label>
+            <label>Polling GET path <input required bind:value={editor.job.poll_path} placeholder={'/v1/operations/{id}'} /></label>
+            <label>Completion field <input required bind:value={editor.job.done_path} /></label>
+            <label>Completion value <input required value={String(editor.job.done_value ?? true)} oninput={e => {
+              if (editor?.job) editor.job.done_value = e.currentTarget.value === 'true' ? true :
+                e.currentTarget.value === 'false' ? false : e.currentTarget.value;
+            }} /></label>
+            <label>Result field <input required bind:value={editor.job.result_path} /></label>
+            <label>Error field <input required bind:value={editor.job.error_path} /></label>
+            <p>Use dotted field names for nested JSON. Only the selected result is returned to the member.</p>
+          </fieldset>
+        {/if}
       {/if}
       {#if editor.mode !== 'relay'}
       <label>Request template (JSON) <textarea required rows="5" class="block w-full font-mono" bind:value={template}></textarea></label>

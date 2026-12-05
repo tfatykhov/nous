@@ -666,6 +666,10 @@ class Goal(Base):
             name="chk_goals_team",
         ),
         CheckConstraint("NOT (team AND mode = 'commands')", name="chk_goals_team_mode"),
+        CheckConstraint(
+            "(team_formation IN ('eligible', 'requested') AND NOT team) OR (team_formation = 'formed' AND team)",
+            name="chk_goals_team_formation",
+        ),
         CheckConstraint("NOT sandbox OR (team AND NOT mix_private_web)", name="chk_goals_sandbox"),
         {"schema": "brain"},
     )
@@ -699,6 +703,7 @@ class Goal(Base):
     daily_at_minute: Mapped[int | None] = mapped_column(Integer)
     # A goal worked on with a team (migration 127): the five numbers are set with ``team`` when it is created.
     team: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    team_formation: Mapped[str | None] = mapped_column(Text)
     team_size: Mapped[int | None] = mapped_column(Integer)
     tasks_per_session: Mapped[int | None] = mapped_column(Integer)
     planning_rounds: Mapped[int | None] = mapped_column(Integer)
@@ -2965,6 +2970,27 @@ class SandboxServiceKey(Base):
     key_id: Mapped[str] = mapped_column(Text, nullable=False)
     nonce: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     ciphertext: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+
+
+class ProviderJob(Base):
+    """One durable asynchronous provider submission slot of a team goal."""
+
+    __tablename__ = "provider_jobs"
+    __table_args__ = (UniqueConstraint("goal_id", "slot"), {"schema": "brain"})
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    agent_id: Mapped[str] = mapped_column(Text, nullable=False)
+    goal_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("brain.goals.id", ondelete="CASCADE"))
+    run_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    slot: Mapped[str] = mapped_column(Text, nullable=False)
+    service: Mapped[str] = mapped_column(Text, nullable=False)
+    revision: Mapped[str] = mapped_column(Text, nullable=False)
+    request_hash: Mapped[str] = mapped_column(Text, nullable=False)
+    state: Mapped[str] = mapped_column(Text, nullable=False)
+    provider_id: Mapped[str | None] = mapped_column(Text)
+    result: Mapped[Any | None] = mapped_column(JSONB(none_as_null=True))
+    polls: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    deadline: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    next_poll: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class SandboxServiceClaim(Base):

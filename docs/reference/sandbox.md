@@ -321,6 +321,14 @@ Once the relay is on, its name is in the last line too. Without the second half 
 | `nous-relay` | No git for listed repositories until its checks have passed, and while it does not run none of that host at all |
 | docker, the server | All of them, closed until checked; the guard and the two file systems come before docker |
 
+## Resuming provider jobs
+
+A relay can track an asynchronous provider job across member runs. In **Sandbox services**, edit the CLI relay, allow GET on the provider origin, and select **Allow resumable jobs on this relay**. Enter an exact launch target from the allowed POST list, the response field containing the operation ID, and a polling path with one `{id}` component. Configure the completion field and value, the error field, and the result field from the provider's JSON responses. Dotted field paths can include array indexes.
+
+Assign the relay to a member with `box_run`. The member can POST its provider JSON to `/_nous/jobs/render` on the assigned local relay base URL, choosing a stable slot name for each intended operation. Repeating the same slot and inputs returns the original handle. An `unknown` submission may already have reached the provider. Reuse its slot when checking its state to avoid submitting it again.
+
+The creating member can GET `/_nous/jobs/<handle>`. A coordinator can also read the handle from `team_status` and use `task_assign` to give another member the same relay and `job_handle`. Respect the returned `retry_after` in seconds. A goal can use eight job slots and 128 provider polls in total. A job expires after 24 hours or at the goal deadline, whichever comes first. A completed job returns up to 64 KiB from the configured result field. Use a provider's download endpoint for the media itself, then keep the file with `box_keep`.
+
 ## Keeping a task's outputs
 
 A member with `box_keep` can copy files throughout the three minutes reserved for its report. On the first model request with ten minutes or less remaining, the harness reminds the member to finish its outputs.

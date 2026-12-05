@@ -1721,6 +1721,7 @@ class Settings(BaseSettings):
     _worker_personas: dict[str, int] = PrivateAttr(default_factory=dict)
     # Goals with a team (nous/goals/team.py).
     _coordinator_mode: str = PrivateAttr(default="off")
+    _team_formation_mode: str = PrivateAttr(default="off")
     # Before a task of a team whose tools go online starts: refuse | check | skip.
     _brief_check_mode: str = PrivateAttr(default="refuse")
     _brief_check_model: str = PrivateAttr(default="claude-haiku-5-5")
@@ -5037,6 +5038,11 @@ class Settings(BaseSettings):
     def coordinator_mode(self) -> str:
         """``on``: a goal may be worked on with a team; else ``off``."""
         return self._coordinator_mode
+
+    @property
+    def team_formation_mode(self) -> str:
+        """Standing owner authorization to form a team for an eligible new goal."""
+        return self._team_formation_mode
 
     @property
     def brief_check_mode(self) -> str:

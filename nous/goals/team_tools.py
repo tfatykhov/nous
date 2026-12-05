@@ -152,6 +152,10 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
                 "maxItems": team_task.INPUTS_MAX,
                 "description": "Optional. Files of the workspace whose text the member is given.",
             },
+            "job_handle": {
+                "type": "string",
+                "description": "Resume a job from team_status. Also assign its original relay.",
+            },
             "relay": {
                 "type": "string",
                 "description": "Optional. One owner-approved service relay for this sandbox member. "
@@ -415,6 +419,21 @@ class TeamTools:
             if not isinstance(name, str) or (descriptor := (await team_task.relay_credentials()).get(name)) is None:
                 raise _Refused("the owner has not allowed that relay; team_status lists the available names")
             relay = team_task.RelayBinding(descriptor.name, descriptor.revision)
+        if "job_handle" in kwargs:
+            try:
+                handle = uuid.UUID(str(kwargs["job_handle"]))
+            except ValueError:
+                raise _Refused("use the opaque job handle from team_status") from None
+            if relay is None or str(handle) != kwargs["job_handle"]:
+                raise _Refused("assign the job handle together with its original relay")
+            relay = team_task.RelayBinding(relay.name, relay.revision, handle)
+            from nous.integrations.provider_jobs import check_jobs
+
+            async with self._db.session() as session:
+                if not await check_jobs(
+                    session, self._agent_id, self._ref.goal_id, (handle,), relay.name, relay.revision
+                ):
+                    raise _Refused("this job is unavailable for the goal and relay revision")
         connected_in_brief = set(re.findall(r"\bmcp__[A-Za-z0-9_-]+__[A-Za-z0-9_-]+", brief))
         missing = sorted(set(worker_options.named_tools_outside(brief, tools)) | (connected_in_brief - set(tools)))
         if missing:
@@ -943,7 +962,12 @@ class TeamTools:
 
     @staticmethod
     def _relay_row(asked: Asked) -> dict[str, str] | None:
-        return None if asked.relay is None else {"name": asked.relay.name, "revision": asked.relay.revision}
+        if asked.relay is None:
+            return None
+        data = {"name": asked.relay.name, "revision": asked.relay.revision}
+        if asked.relay.job_handle:
+            data["job_handle"] = str(asked.relay.job_handle)
+        return data
 
     def _task_row(self, views: list[TaskView], asked: Asked, digest: str, digests: list[str], goal: Goal) -> TeamTask:
         """The row of an assignment: a new one, or the one a retry is for with the new texts, its old ones kept."""
@@ -1069,6 +1093,16 @@ class TeamTools:
                 task.run_id, task.not_started = run.id, None
                 if asked.retry is None:
                     s.add(task)
+                if goal.team_formation == "formed":
+                    self._store.add_journal_row(
+                        s,
+                        goal.id,
+                        "state",
+                        f"Assigned task {task.n} to {asked.member}: {asked.title}",
+                        actor="chain",
+                        session_n=row.n,
+                        evidence=[f"subtask:{run.id}"],
+                    )
                 numbers = await self._after(s, row, goal)
                 n, run_id = task.n, run.id
                 if asked.out:  # before the commit: cut off in it, the turn is marked
@@ -1380,6 +1414,18 @@ class TeamTools:
             )
         if self._box_refusal(goal, ("box_run",)) is None and (relays := await team_task.relay_credentials()):
             lines.append("Service relay names for task_assign with box_run: " + ", ".join(sorted(relays)))
+            if any(getattr(relay, "job", None) is not None for relay in relays.values()):
+                from nous.integrations.provider_jobs import list_jobs
+
+                async with self._db.session() as session:
+                    jobs = await list_jobs(session, self._agent_id, goal.id)
+                for job in jobs:
+                    current = relays.get(job["service"])
+                    if current is not None and current.revision == job["revision"]:
+                        lines.append(
+                            f"Job {job['handle']} ({job['state']}) from run {job['run_id']}. "
+                            f"Resume with relay {current.name} and job_handle."
+                        )
         if names:  # a file's name is a member's text, and a member can go online
             lines += [f"The files they wrote. {IS_DATA}", data_lines("\n".join(names))]
         return "\n".join(lines)
