@@ -156,11 +156,12 @@ describe('Goals: a goal with a team', () => {
     await fireEvent.click(within(form).getByLabelText('Authorize automatic Telegram delivery'));
     await type(form, 'Configured Telegram chat ID', '-4242');
     await type(form, 'Delivery step ID', 's3');
-    await type(form, 'Kept artifact path', 'tasks/2/out/kept-1-chart.png');
+    await type(form, 'Kept artifact path', 'tasks/2/out/kept-1-movie.mp4');
+    await fireEvent.change(within(form).getByLabelText('Delivery format'), {target:{value:'video_with_audio'}});
     await type(form, 'Required step IDs (comma-separated)', 's1, s2');
     await fireEvent.click(within(form).getByRole('button', {name:'Start'}));
     await waitFor(() => expect(posts()[0]?.body).toMatchObject({delivery_rule:{
-      chat_id:'-4242', step_id:'s3', artifact_path:'tasks/2/out/kept-1-chart.png', required_steps:['s1','s2'],
+      chat_id:'-4242', step_id:'s3', artifact_path:'tasks/2/out/kept-1-movie.mp4', video:'video_with_audio', required_steps:['s1','s2'],
     }}));
   });
 

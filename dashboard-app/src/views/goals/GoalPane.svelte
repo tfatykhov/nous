@@ -390,6 +390,7 @@
     {#if goal.delivery_rule}
       <dt>Telegram delivery</dt><dd>Step {goal.delivery_rule.step_id} sends <code>{goal.delivery_rule.artifact_path}</code>
         to chat {goal.delivery_rule.chat_id}{goal.delivery_rule.required_steps.length ? ' after ' + goal.delivery_rule.required_steps.join(', ') : ''}.
+        {#if goal.delivery_rule.video}Delivery requires verified MP4 frames{goal.delivery_rule.video === "video_with_audio" ? " and a decoded audio track" : ""}.{/if}
         All plan steps must be settled before automatic completion.</dd>
       <dt>Last delivery</dt><dd>
         {#if goal.last_delivery}
@@ -398,6 +399,11 @@
           Chat {goal.last_delivery.chat_id}, <code>{goal.last_delivery.path}</code>,
           SHA-256 <code>{goal.last_delivery.sha256}</code>.
           {#if goal.last_delivery.message_id}Message {goal.last_delivery.message_id}.{/if}
+          {#if goal.last_delivery.media_evidence}
+            Verified MP4, {goal.last_delivery.media_evidence.duration_seconds} seconds,
+            {goal.last_delivery.media_evidence.samples.length} frame samples.
+            {goal.last_delivery.media_evidence.audio_checked ? 'Audio sample decoded.' : ''}
+          {/if}
           {#if goal.last_delivery.sent_at}{fmtUtc(goal.last_delivery.sent_at)}.{/if}
         {:else}No delivery recorded.{/if}
       </dd>
@@ -617,6 +623,7 @@
           {#if action === 'approve' && goal.team && options.team?.delivery_available && !goal.delivery_rule}
             <GoalDeliveryRule bind:rule={deliveryRule} />
           {:else if action === 'approve' && goal.delivery_rule}
+            {#if goal.delivery_rule.video}<p>Deliver a verified MP4 video{goal.delivery_rule.video === "video_with_audio" ? " with a required audio track" : ""}.</p>{/if}
             <p>Approval authorizes step {goal.delivery_rule.step_id} to send <code>{goal.delivery_rule.artifact_path}</code> to chat {goal.delivery_rule.chat_id}
               {goal.delivery_rule.required_steps.length ? 'after ' + goal.delivery_rule.required_steps.join(', ') : ''}.</p>
           {/if}

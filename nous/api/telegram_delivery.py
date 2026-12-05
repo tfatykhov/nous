@@ -56,7 +56,7 @@ async def claim(binding: Binding) -> tuple[UUID | None, int | None]:
         raise UnconfirmedDelivery("A previous delivery may have reached Telegram. Its receipt is unconfirmed.")
 
 
-async def finish(binding: Binding, attempt: UUID, message_id: int | None) -> None:
+async def finish(binding: Binding, attempt: UUID, message_id: int | None, *, media_evidence: dict | None = None) -> None:
     """Record a definitive refusal or acknowledgement for exactly the attempt that contacted Telegram."""
     values = (
         {"state": "refused"}
@@ -65,6 +65,7 @@ async def finish(binding: Binding, attempt: UUID, message_id: int | None) -> Non
             "state": "sent",
             "message_id": message_id,
             "sent_at": func.now(),
+            "media_evidence": media_evidence,
         }
     )
     async with binding.db.session() as session:

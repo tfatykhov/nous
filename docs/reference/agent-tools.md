@@ -57,6 +57,10 @@ Enable **Send files and mail to me without asking** in **Limits and tools**. Whe
 
 The coordinator calls `send_file` with the absolute path and `step_id`, using the default chat. The goal page records the message ID and SHA-256 digest. Once Telegram accepts the file and all plan steps, member runs and owner requests are settled, Nous closes the goal. If Telegram may have accepted the upload but its reply was lost, automatic retries stop. Check the destination chat before confirming or cancelling that goal.
 
+Choose **Verified MP4 video** to send a playable Telegram video. **Verified MP4 video with required audio** also requires a decodable audio sample. Before sending, Nous measures duration and decodes sampled frames from the private upload snapshot. The goal page shows the duration, frame count and audio check, and the receipt stores the frame digests. These checks establish that media can be decoded. Use human review to judge what the viewer sees or hears.
+
+Video evidence requires migration 136. The Linux runtime image includes FFmpeg. Standard document delivery remains the default.
+
 ## Grant a team member a file operation
 
 In Integrations, choose the MCP service that should receive the file. Enable background work and set its team file request limit in bytes. The limit covers the base64-encoded file, fixed arguments and request envelope. For a 4,096-byte sample and the short script below, 8,192 bytes is sufficient.

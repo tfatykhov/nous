@@ -39,6 +39,7 @@ class TelegramDelivery:
     copy: Callable[[int, BinaryIO], Awaitable[str]]
     authorize: Callable[[], Awaitable[None]]
     replay_only: bool = False
+    video: str | None = None
     verify: Callable[[UUID], Awaitable[None]] | None = None
 
 
