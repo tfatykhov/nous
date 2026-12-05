@@ -167,7 +167,7 @@
             done_path:'done', done_value:true, result_path:'response', error_path:'error'} : null;
         }} /> Allow resumable jobs on this relay</label>
         {#if editor.job}
-          <fieldset class="grid gap-2">
+          <fieldset class="job-fields">
             <legend>Provider job contract</legend>
             <label>Launch POST path <input required bind:value={editor.job.launch_path} placeholder="/v1/render" /></label>
             <label>Job ID field <input required bind:value={editor.job.id_path} /></label>
@@ -218,3 +218,14 @@
     </div>
   {/if}
 </details>
+
+<style>
+  .job-fields { display: grid; gap: 0.75rem; min-width: 0; }
+  .job-fields legend { margin-bottom: 0.5rem; font-weight: 600; }
+  .job-fields label { display: grid; gap: 0.25rem; }
+  .job-fields input {
+    width: 100%; min-width: 0; min-height: 2.75rem; padding: 0.375rem 0.625rem;
+    color: var(--text); background: var(--surface); border: 1px solid var(--field-border); border-radius: 0.5rem;
+  }
+  .job-fields input:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+</style>
