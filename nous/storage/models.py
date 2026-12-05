@@ -677,6 +677,7 @@ class Goal(Base):
     short_id: Mapped[int] = mapped_column(BigInteger, unique=True, nullable=False, server_default=FetchedValue())
     agent_id: Mapped[str] = mapped_column(Text, nullable=False)
     title: Mapped[str] = mapped_column(Text, nullable=False)
+    delivery_rule: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     objective: Mapped[str] = mapped_column(Text, nullable=False)
     done_when: Mapped[str] = mapped_column(Text, nullable=False)
     preset: Mapped[str] = mapped_column(Text, nullable=False)
@@ -892,6 +893,34 @@ class TeamTask(Base):
     rounds: Mapped[list] = mapped_column(JSONB, nullable=False, default=list, server_default="'[]'::jsonb")
     lost_runs: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     round_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class TelegramDelivery(Base):
+    """A goal's single designated Telegram upload, across coordinator sessions and restarts."""
+
+    __tablename__ = "telegram_deliveries"
+    __table_args__ = (
+        CheckConstraint("state IN ('unknown', 'refused', 'sent')", name="telegram_delivery_state"),
+        CheckConstraint(
+            "(state = 'sent' AND message_id IS NOT NULL AND message_id > 0 AND sent_at IS NOT NULL) OR "
+            "(state <> 'sent' AND message_id IS NULL AND sent_at IS NULL)",
+            name="telegram_delivery_ack",
+        ),
+        {"schema": "brain"},
+    )
+    goal_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("brain.goals.id"), primary_key=True)
+    agent_id: Mapped[str] = mapped_column(Text, nullable=False)
+    step_id: Mapped[str] = mapped_column(Text, nullable=False)
+    path: Mapped[str] = mapped_column(Text, nullable=False)
+    producer_root_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    chat_id: Mapped[str] = mapped_column(Text, nullable=False)
+    sha256: Mapped[str] = mapped_column(Text, nullable=False)
+    attempt_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    state: Mapped[str] = mapped_column(Text, nullable=False)
+    message_id: Mapped[int | None] = mapped_column(BigInteger)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 

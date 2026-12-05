@@ -17,6 +17,7 @@ from the chain, embeddings and helper calls are not counted.
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
@@ -36,10 +37,12 @@ from nous.autonomy import sandbox_files
 from nous.autonomy.sandbox import GoalSandbox
 from nous.brain import continuation, intentions
 from nous.brain.continuation import owner_channel
+from nous.config import owner_sends_on
 from nous.goals import commands as goal_commands
 from nous.goals import pacing, spend
 from nous.goals import team as goal_team
 from nous.goals.commands import CONTAINED_VALUES, MODE_COMMANDS, MODE_CONTAINED, CommandsRequest, mode_refs
+from nous.goals.delivery_rule import DeliveryRule, configured_chat
 from nous.goals.envelope import (
     CUSTOM,
     Envelope,
@@ -51,8 +54,9 @@ from nous.goals.envelope import (
     validate,
 )
 from nous.storage.database import Database
-from nous.storage.models import Goal, GoalJournal, GoalSession, GoalToolGrant, Intention
+from nous.storage.models import Goal, GoalJournal, GoalSession, GoalToolGrant, Intention, IntentionProposal, Subtask, TeamTask
 
+logger = logging.getLogger(__name__)
 JOURNAL_MAX_CHARS = 4000
 EVIDENCE_MAX_REFS = 10
 EVIDENCE_REF_MAX_CHARS = 300
@@ -360,6 +364,19 @@ class GoalStore:
 
     # ---- creation and the owner's changes ------------------------------------------------------------------
 
+    def _delivery_rule(self, rule: dict, *, team: bool, actor: str, proof: str | None) -> dict:
+        if not team or actor != "owner" or proof not in {"owner", "proxy"}:
+            raise GoalRefused("Automatic delivery requires a team goal and owner authorization.")
+        try:
+            checked = DeliveryRule.model_validate(rule)
+        except ValueError as exc:
+            raise GoalRefused("Invalid delivery step, prerequisites, kept path or Telegram chat ID.") from exc
+        if checked.chat_id != configured_chat(self._settings):
+            raise GoalRefused("Delivery must use the configured Telegram chat.")
+        if not owner_sends_on(self._settings):
+            raise GoalRefused("Enable background sends to the owner before authorizing automatic delivery.")
+        return checked.model_dump()
+
     async def create(
         self,
         *,
@@ -376,6 +393,7 @@ class GoalStore:
         daily_at_minute: int | None = None,
         team: bool = False,
         sandbox: GoalSandbox | None = None,
+        delivery_rule: dict | None = None,
     ) -> Goal:
         """A new ``draft`` goal with a preset's limits, or custom ones when ``overrides`` are given. ``tools`` (F115
         per-goal tools, the owner's only): each ``(tool, identity)`` the goal may use without asking, granted in the
@@ -397,6 +415,8 @@ class GoalStore:
         actor = _PROPOSER_ACTOR.get(proposed_by)
         if actor is None:
             raise GoalRefused(f"proposed_by must be one of {', '.join(_PROPOSER_ACTOR)}")
+        if delivery_rule is not None:
+            delivery_rule = self._delivery_rule(delivery_rule, team=team, actor=actor, proof=proof)
         tz = pacing.zone(self._settings)
         if daily_at_minute is not None:
             if tz is None:
@@ -463,6 +483,7 @@ class GoalStore:
                 **asdict(limits),
                 proposed_by=proposed_by,
                 origin_channel=channel,
+                delivery_rule=delivery_rule,
                 **mode,
                 daily_at_minute=daily_at_minute,
                 **({"team": True, **goal_team.starting(self._settings)} if team else {}),
@@ -473,6 +494,10 @@ class GoalStore:
             self.add_journal_row(s, goal.id, "state", f"Created as a draft ({preset_name} limits).", actor=actor)
             if team:
                 self.add_journal_row(s, goal.id, "state", "It is worked on with a team.", actor=actor)
+            if delivery_rule is not None:
+                self.add_journal_row(
+                    s, goal.id, "state", "Owner designated a Telegram delivery rule.", actor=actor, evidence=_via(proof)
+                )
             if sandbox is not None and sandbox != GoalSandbox():
                 text = goal_sandbox.goal_words(GoalSandbox(), sandbox)
                 self.add_journal_row(s, goal.id, "state", text, actor=actor, evidence=_via(proof))
@@ -496,7 +521,9 @@ class GoalStore:
             await s.commit()
             return goal
 
-    async def approve(self, ref: GoalRef, *, actor: str, proof: str | None = None) -> Goal:
+    async def approve(
+        self, ref: GoalRef, *, actor: str, proof: str | None = None, delivery_rule: dict | None = None
+    ) -> Goal:
         """``draft`` to ``active``: the deadline runs from now and the first session may start now. Refused when
         the goal has nowhere to ask the owner (no origin channel and no default chat): its questions and reports
         would be dropped.
@@ -523,8 +550,13 @@ class GoalStore:
                 "deadline_at": deadline,
                 "next_wake_at": now,
             }
+            selected = delivery_rule if delivery_rule is not None else goal.delivery_rule
+            if selected is not None:
+                values["delivery_rule"] = self._delivery_rule(selected, team=goal.team, actor=actor, proof=proof)
             note = f"Approved: active until {deadline:%Y-%m-%d %H:%M} UTC."
             then: list[tuple[str, str, list[str]]] = []
+            if selected is not None:
+                then.append(("owner", "Approved the goal's Telegram delivery rule.", _via(proof)))
             if goal.mode != MODE_CONTAINED:
                 if not goal_commands.enabled(self._settings):
                     values.update(CONTAINED_VALUES)
@@ -693,28 +725,207 @@ class GoalStore:
                     break
                 # A new team session started and claimed done between the two selects.
                 await s.rollback()
-            now = await s.scalar(select(func.clock_timestamp()))
             note = "Confirmed done."
             if row is not None:
-                summary = "The owner confirmed the goal done and closed this session and its outstanding requests."
-                if row.root_id is not None:
-                    try:
-                        await continuation.cancel_root(
-                            s, self.agent_id, row.root_id, reason=summary, actor=actor
-                        )
-                    except continuation.CancelRefused:
-                        pass  # the root already finished
-                    counts = await spend.session_spent(s, self.agent_id, [row.root_id])
-                    row.spent = max(row.spent, counts[row.root_id])
-                row.steps_closed = sum(1 for step in goal.plan or [] if step.get("closed_session") == row.n)
-                row.outcome = "step_closed" if row.steps_closed else "no_step"
-                row.ended_at, row.summary = now, summary
                 note += f" Session {row.n} and its outstanding questions and requests are closed."
-            ended, then = self._ending(goal, "done", actor)
-            values = {"state": "done", "pause_reason": None, "finished_at": now, "next_wake_at": None, **ended}
-            return await self._apply(
-                s, goal, ("paused",), values, actor=actor, note=note, session_n=row.n if row else None, then=then
+            return await self._finish_locked(
+                s, goal, row, actor=actor, note=note,
+                summary="The owner confirmed the goal done and closed this session and its outstanding requests.",
             )
+
+    async def _finish_locked(
+        self,
+        s: AsyncSession,
+        goal: Goal,
+        row: GoalSession | None,
+        *,
+        actor: str,
+        note: str,
+        summary: str,
+        evidence: Sequence[str] = (),
+    ) -> Goal:
+        now = await s.scalar(select(func.clock_timestamp()))
+        if row is not None:
+            if row.root_id is not None:
+                try:
+                    await continuation.cancel_root(s, self.agent_id, row.root_id, reason=summary, actor=actor)
+                except continuation.CancelRefused:
+                    pass  # the root already finished
+                counts = await spend.session_spent(s, self.agent_id, [row.root_id])
+                row.spent = max(row.spent, counts[row.root_id])
+            row.steps_closed = sum(1 for step in goal.plan or [] if step.get("closed_session") == row.n)
+            row.outcome = "step_closed" if row.steps_closed else "no_step"
+            row.ended_at, row.summary = now, summary
+        ended, then = self._ending(goal, "done", actor)
+        values = {"state": "done", "pause_reason": None, "finished_at": now, "next_wake_at": None, **ended}
+        return await self._apply(
+            s,
+            goal,
+            (goal.state,),
+            values,
+            actor=actor,
+            note=note,
+            session_n=row.n if row else None,
+            evidence=evidence,
+            then=then,
+        )
+
+    async def reconcile_deliveries(self) -> None:
+        """Recover receipt-backed goal work, including acceptance committed just before a restart."""
+        from nous.storage.models import TelegramDelivery
+
+        async with self._db.session() as s:
+            ids = list(
+                await s.scalars(
+                    select(Goal.id)
+                    .join(TelegramDelivery, TelegramDelivery.goal_id == Goal.id)
+                    .where(
+                        Goal.agent_id == self.agent_id,
+                        Goal.team.is_(True),
+                        Goal.state == "active",
+                        TelegramDelivery.agent_id == self.agent_id,
+                        TelegramDelivery.state.in_(("sent", "unknown")),
+                    )
+                )
+            )
+        for goal_id in ids:
+            await self.check_after_delivery_change(goal_id)
+
+    async def check_after_delivery_change(self, goal_id: UUID) -> None:
+        """The receipt or plan is already committed. Recovery retries verification on the next tick."""
+        try:
+            await self.verify_delivery(goal_id)
+        except Exception:
+            logger.exception("Could not reconcile Telegram delivery for goal %s", goal_id)
+
+    async def verify_delivery(self, goal_id: UUID) -> str:
+        """Evaluate persisted evidence; lock session before goal, as for plan writes and owner confirmation."""
+        from nous.storage.models import TelegramDelivery
+
+        async with self._db.session() as s:
+            row = await s.scalar(
+                select(GoalSession)
+                .where(
+                    GoalSession.agent_id == self.agent_id,
+                    GoalSession.goal_id == goal_id,
+                    GoalSession.ended_at.is_(None),
+                )
+                .with_for_update()
+            )
+            goal = await self._find(s, goal_id, lock=True)
+            if (
+                goal is None
+                or not goal.team
+                or not goal.delivery_rule
+                or goal.state != "active"
+                or goal.pending_request
+            ):
+                return "The goal is no longer eligible for automatic completion."
+            if await self._open_session(s, goal_id) is not row:
+                return "The session changed; delivery will be checked again."
+            receipt = await s.scalar(
+                select(TelegramDelivery).where(
+                    TelegramDelivery.goal_id == goal.id, TelegramDelivery.agent_id == self.agent_id
+                )
+            )
+            if receipt is None or receipt.state == "refused":
+                return "The designated artifact still needs a confirmed Telegram delivery."
+            if receipt.state == "unknown":
+                now = await s.scalar(select(func.clock_timestamp()))
+                if receipt.updated_at < now - timedelta(seconds=max(60, self._settings.tool_timeout) + 60):
+                    await self._apply(
+                        s,
+                        goal,
+                        ("active",),
+                        {"state": "paused", "pause_reason": "waiting_for_owner", "next_wake_at": None},
+                        actor="harness",
+                        note="Telegram may have accepted the file. Automatic replay is blocked. "
+                        "Check the destination before deciding whether to confirm or cancel this goal.",
+                    )
+                return "Delivery is unconfirmed. A second send is blocked."
+
+            rule = goal.delivery_rule
+            if (
+                receipt.state != "sent"
+                or receipt.sent_at is None
+                or not receipt.message_id
+                or receipt.message_id < 1
+                or receipt.chat_id != rule["chat_id"]
+                or receipt.path != rule["artifact_path"]
+                or receipt.step_id != rule["step_id"]
+                or not re.fullmatch(r"[0-9a-f]{64}", receipt.sha256 or "")
+            ):
+                return "The recorded delivery does not match the owner's rule."
+            produced_in = await s.scalar(
+                select(GoalSession.n).where(
+                    GoalSession.agent_id == self.agent_id,
+                    GoalSession.goal_id == goal_id,
+                    GoalSession.root_id == receipt.producer_root_id,
+                )
+            )
+            if produced_in is None:
+                return "The receipt has no producing session for this goal."
+            steps = {item["id"]: item for item in goal.plan or []}
+            delivery = steps.get(rule["step_id"])
+            if delivery is None or delivery["status"] not in ("open", "closed"):
+                return "The designated delivery step is missing or inactive."
+            if any(steps.get(dep, {}).get("status") != "closed" for dep in rule["required_steps"]):
+                return "A required delivery check is still outstanding."
+            evidence = [f"telegram:{receipt.chat_id}/{receipt.message_id}", f"sha256:{receipt.sha256}"]
+            if delivery["status"] == "open":
+                closed = dict(delivery, status="closed", evidence=evidence, closed_session=produced_in)
+                goal.plan = [closed if item["id"] == delivery["id"] else item for item in goal.plan]
+                self.add_journal_row(
+                    s,
+                    goal.id,
+                    "plan",
+                    f"Closed {delivery['id']} with the verified Telegram receipt.",
+                    actor="harness",
+                    session_n=produced_in,
+                    evidence=evidence,
+                )
+            elif delivery.get("evidence") != evidence:
+                return "The closed delivery step does not cite the recorded receipt."
+            if any(item.get("status") == "open" for item in goal.plan):
+                await s.commit()
+                return "Delivery confirmed. Other plan steps remain open."
+            roots = select(GoalSession.root_id).where(
+                GoalSession.goal_id == goal_id, GoalSession.agent_id == self.agent_id
+            )
+            pending = await s.scalar(
+                select(TeamTask.id)
+                .join(Subtask, Subtask.id == TeamTask.run_id)
+                .where(
+                    TeamTask.goal_id == goal_id,
+                    TeamTask.agent_id == self.agent_id,
+                    Subtask.status.in_(("pending", "running")),
+                )
+                .limit(1)
+            )
+            waiting = await s.scalar(
+                select(Intention.id)
+                .where(
+                    Intention.agent_id == self.agent_id,
+                    Intention.root_id.in_(roots),
+                    Intention.state == continuation.STATE_AWAITING_OWNER,
+                )
+                .limit(1)
+            )
+            proposal = await s.scalar(
+                select(IntentionProposal.id)
+                .where(
+                    IntentionProposal.agent_id == self.agent_id,
+                    IntentionProposal.root_id.in_(roots),
+                    IntentionProposal.state.not_in(continuation.PROPOSAL_TERMINAL),
+                )
+                .limit(1)
+            )
+            if pending or waiting or proposal:
+                await s.commit()
+                return "Delivery confirmed. A member or owner decision is still outstanding."
+            note = "Completed automatically from the owner-authorized Telegram delivery receipt."
+            await self._finish_locked(s, goal, row, actor="harness", note=note, summary=note, evidence=evidence)
+            return note
 
     async def cancel(self, ref: GoalRef, *, actor: str) -> Goal:
         """A draft, active or paused goal to ``cancelled``. With a session open, the driver is also asked to stop

@@ -148,6 +148,22 @@ describe('Goals: a goal with a team', () => {
     expect(within(form).getByText('Not available yet.')).toBeTruthy();
   });
 
+  it('binds automatic delivery to the owner-selected file, future steps and chat', async () => {
+    options = withTeams({delivery_available:true});
+    go('#/goals/new?team=1');
+    const form = await openForm();
+    await fillTexts(form);
+    await fireEvent.click(within(form).getByLabelText('Authorize automatic Telegram delivery'));
+    await type(form, 'Configured Telegram chat ID', '-4242');
+    await type(form, 'Delivery step ID', 's3');
+    await type(form, 'Kept artifact path', 'tasks/2/out/kept-1-chart.png');
+    await type(form, 'Required step IDs (comma-separated)', 's1, s2');
+    await fireEvent.click(within(form).getByRole('button', {name:'Start'}));
+    await waitFor(() => expect(posts()[0]?.body).toMatchObject({delivery_rule:{
+      chat_id:'-4242', step_id:'s3', artifact_path:'tasks/2/out/kept-1-chart.png', required_steps:['s1','s2'],
+    }}));
+  });
+
   it('Start makes the goal and approves it, and opens its team', async () => {
     options = withTeams();
     approve = [200, goalDetail({ id: 'n', ref: 'G-0002', state: 'active' })];

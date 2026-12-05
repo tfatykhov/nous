@@ -45,7 +45,7 @@ from nous.cognitive.ledger_store import redact_output
 from nous.goals import spend
 from nous.goals.store import format_short_id, grant_identity
 from nous.goals.team_work import TaskView, check_artifact_sources, task_files, task_text, tasks_of
-from nous.goals.tools import WRITABLE_STATES, Executor, GoalSessionRef, _plain, _Refused
+from nous.goals.tools import WRITABLE_STATES, Executor, GoalSessionRef, _plain, _Refused, delivery_step_ids
 from nous.heart.censor_actions import CENSOR_REJECTION, gate_subtask_task
 from nous.heart.subtasks import MAX_PENDING, SubtaskQueueFull
 from nous.judge import brief_judge, instructions
@@ -1345,6 +1345,13 @@ class TeamTools:
             views = await tasks_of(s, self._agent_id, row.id)
             left = self._say_left(goal, await self._numbers(s, row, goal, views))
         lines = ["No task has been given out in this session." if not views else "The tasks of this session:"]
+        if goal.delivery_rule:
+            step_id = goal.delivery_rule["step_id"]
+            plan = goal.plan or []
+            completed = {step["id"] for step in plan if step.get("status") == "closed"}
+            waiting = sorted(delivery_step_ids(goal.delivery_rule, plan) - completed - {step_id})
+            if waiting:
+                lines.append(f"Delivery step {step_id} is waiting for {', '.join(waiting)}.")
         names: list[str] = []
         for view in views:
             task = view.task

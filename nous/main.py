@@ -680,6 +680,7 @@ def _build_goals(
     chain = GoalChain(database, settings, store, tool_grants=tool_grants, heart=heart, api_client=api_client)
     if runner is not None:
         runner.set_team_outward_check(chain.outward_refusal)
+        runner.set_team_delivery_check(chain.check_delivery)
     continuation_runner.set_goal_turns(chain.turn_context)
     continuation_runner.set_team_start(chain.start_task)
     goal_driver = GoalDriver(
@@ -2508,6 +2509,7 @@ async def shutdown_components(components: dict) -> None:
             continuation_runner.set_team_start(None)
             if components.get("runner") is not None:
                 components["runner"].set_team_outward_check(None)
+                components["runner"].set_team_delivery_check(None)
     if components.get("goal_tool_grants") is not None and components.get("runner") is not None:
         components["runner"].set_goal_lift(None)  # F115: nor does the per-goal tool grant hook
         if getattr(components["goal_tool_grants"], "commands_on", False) is True:

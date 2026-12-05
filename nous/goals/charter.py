@@ -456,7 +456,8 @@ RECORDING = (
     "be added as support. 1 to 3 refs a step, each ref closing one step only, at most 3 steps closed in one call. "
     "A closed step cannot change.\n"
     "- goal_note: a note for the next session (kind progress), or kind done_claim when the goal's done-when is "
-    "met: the goal then waits for the owner, who confirms it done or resumes it.\n"
+    "met: the goal then waits for the owner, who confirms it done or resumes it. When the owner selected "
+    "Telegram delivery as the completion rule, the harness checks the receipt and outstanding work.\n"
     "A session counts as progress only when it closes a plan step. A session writes at most 20 notes and changes "
     "the plan at most 30 times."
 )

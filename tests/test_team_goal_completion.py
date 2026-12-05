@@ -9,13 +9,14 @@ from f099_support import env_factory, runner_env, use  # noqa: F401
 from goals_support import goal_row, goal_tools, journal, reset_goal_report_channel  # noqa: F401
 from sqlalchemy import update
 from test_goal_teams_ask import ASK, TWICE, proposals, turn
-from test_goal_teams_assign import assign, finish, runs, world
+from test_goal_teams_assign import OUT, assign, finish, runs, world
 from test_goals_done import _turn
 
-from nous.api.execution_context import ExecutionContext
+from nous import team_task
+from nous.api.execution_context import DeliveryRefused, ExecutionContext
 from nous.brain import continuation
 from nous.goals import tools
-from nous.storage.models import GoalSession, Intention, IntentionProposal
+from nous.storage.models import Goal, GoalSession, Intention, IntentionProposal
 
 
 def test_plan_dependencies_survive_validation():
@@ -124,3 +125,119 @@ async def test_a_goal_without_a_team_keeps_its_completion_flow(runner_env):  # n
     async with w.db.session() as s:
         assert (await s.get(GoalSession, w.row.id)).ended_at is None
         assert (await s.get(IntentionProposal, request)).state == "pending"
+
+
+@pytest.mark.postgres_only
+async def test_designated_team_delivery_requires_live_claim_and_protected_steps(runner_env, tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    w = await world(runner_env, tmp_path)
+    assert not (await assign(w, OUT))[1]
+    rule = {"step_id": "s3", "required_steps": ["s2"], "artifact_path": "tasks/1/out/kept-1-final.txt", "chat_id": "14"}
+    w.env.settings._owner_sends_mode = "on"
+    token = uuid.uuid4()
+    async with w.db.session() as s:
+        await s.execute(update(Goal).where(Goal.id == w.goal.id).values(delivery_rule=rule))
+        await s.execute(update(Intention).where(Intention.id == w.root.id).values(state="deciding", claim_token=token))
+        await s.commit()
+    _, plan = goal_tools(w, w.goal, w.row)
+    assert not (await plan(steps=[{"text": "Prepare"}, {"text": "Check", "waits_for": ["s1"]}, {"text": "Send"},
+                                 {"text": "Unrelated"}, {"text": "Later", "waits_for": ["s4"]}]))[1]
+    for change in [{"id": "s1", "text": "Skip"}, {"id": "s2", "waits_for": []}, {"id": "s3", "status": "dropped"}]:
+        assert (await plan(steps=[change]))[1]
+    said, refused = await plan(steps=[{"id": "s3", "status": "closed", "evidence": [f"subtask:{w.root.source_id}"]}])
+    assert refused and "Telegram receipt" in said
+    assert "step_id=s3" in (await w.chain.turn_context(w.root.id)).block
+
+    ctx = ExecutionContext(kind="continuation", authority="internal_only", intention_id=w.root.id,
+                           root_intention_id=w.root.id, coordinator=True, claim_token=token)
+    path = tmp_path / "intentions" / str(w.root.id) / rule["artifact_path"]
+    args = {"file_path": str(path), "chat_id": "14", "step_id": "s3"}
+    w.env.runner.set_team_delivery_check(w.chain.check_delivery)
+    async def must_not_claim(*args, **kwargs):
+        pytest.fail("designated deliveries may not consult the legacy send cache")
+    monkeypatch.setattr(w.env.runner, "_open_for_call", must_not_claim)
+    result = await w.env.runner._dispatch_with_ledger(
+        ctx, "send_file", args, session_id="team", ledger=None, keys_this_turn=set(), dag_node_id=None,
+        turn_number=1, is_background=True,
+    )
+    assert result.is_error and "prerequisite s1" in result.text
+    active_plan = (await goal_row(w, w.goal)).plan
+    for step in active_plan[:2]:
+        step["status"] = "closed"
+    async with w.db.session() as s:
+        await s.execute(update(Goal).where(Goal.id == w.goal.id).values(plan=active_plan))
+        await s.commit()
+    for change in [{"step_id": None}, {"step_id": "s5"}, {"chat_id": "15"}, {"cleanup": True},
+                   {"file_path": str(path.with_name("other.txt"))},
+                   {"file_path": str(tmp_path / "intentions" / str(uuid.uuid4()) / rule["artifact_path"])}]:
+        with pytest.raises(DeliveryRefused):
+            await w.chain.check_delivery(ctx, args | change)
+    for stale in [replace(ctx, coordinator=False), replace(ctx, claim_token=uuid.uuid4())]:
+        with pytest.raises(DeliveryRefused):
+            await w.chain.check_delivery(stale, args)
+    # Filesystem no-follow behavior is covered independently by the artifact-reader suite.
+    monkeypatch.setattr(team_task, "_artifact_bytes", lambda name, workspace, limit: b"output")
+    binding = await w.chain.check_delivery(ctx, args)
+    assert not binding.replay_only and binding.producer_root_id == w.root.id and binding.path == rule["artifact_path"]
+    await binding.authorize()
+    active_plan[2]["status"] = "closed"
+    async with w.db.session() as s:
+        await s.execute(update(Goal).where(Goal.id == w.goal.id).values(plan=active_plan))
+        await s.commit()
+    with pytest.raises(DeliveryRefused):
+        await binding.authorize()
+    assert (await w.chain.check_delivery(ctx, args)).replay_only
+
+
+@pytest.mark.postgres_only
+async def test_coordinator_dispatch_receipt_completes_goal(runner_env, tmp_path):
+    from nous.api.telegram_tools import register_telegram_tools
+    from test_goal_telegram_delivery import DATA, provider
+
+    w = await world(runner_env, tmp_path, telegram_chat_id="-123", telegram_bot_token="fixture")
+    w.env.settings._owner_sends_mode = "on"
+    assert not (await assign(w, OUT))[1]
+    await finish(w, (await runs(w))[0])
+    rule = {"step_id": "s1", "required_steps": [], "artifact_path": "tasks/1/out/kept-1-final.txt", "chat_id": "-123"}
+    token = uuid.uuid4()
+    async with w.db.session() as s:
+        await s.execute(update(Goal).where(Goal.id == w.goal.id).values(delivery_rule=rule))
+        await s.execute(update(Intention).where(Intention.id == w.root.id).values(state="deciding", claim_token=token))
+        await s.commit()
+    _, plan = goal_tools(w, w.goal, w.row)
+    assert not (await plan(steps=[{"text": "Deliver the final document"}]))[1]
+    path = tmp_path / "intentions" / str(w.root.id) / rule["artifact_path"]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(DATA)
+    client = provider()
+    register_telegram_tools(w.env.dispatcher, w.env.settings, client)
+    w.env.runner.set_team_delivery_check(w.chain.check_delivery)
+    ctx = ExecutionContext(
+        kind="continuation",
+        authority="internal_only",
+        intention_id=w.root.id,
+        root_intention_id=w.root.id,
+        coordinator=True,
+        claim_token=token,
+    )
+    args = {"file_path": str(path), "step_id": "s1"}
+    assert w.env.runner.sends_to_owner(ctx, "send_file", args)
+    result = await w.env.runner._dispatch_with_ledger(
+        ctx,
+        "send_file",
+        args,
+        owner_send=True,
+        session_id="team",
+        ledger=None,
+        keys_this_turn=set(),
+        dag_node_id=None,
+        turn_number=1,
+        is_background=True,
+    )
+    assert not result.is_error, result.text
+    assert client.post.await_count == 1
+    assert client.post.await_args.kwargs["files"]["document"][1] == DATA
+    assert (await w.store.get(w.goal.id)).state == "done"
+    await w.store.reconcile_deliveries()
+    assert client.post.await_count == 1

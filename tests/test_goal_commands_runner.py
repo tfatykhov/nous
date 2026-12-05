@@ -897,6 +897,9 @@ class _Runner:
         self.lift: list = []
         self.commands: list = []
 
+    def set_team_delivery_check(self, check) -> None:
+        pass
+
     def set_team_outward_check(self, check) -> None:
         self.team_outward_check = check
 

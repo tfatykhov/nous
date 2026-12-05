@@ -325,3 +325,7 @@ def resolve_context(
     if is_background and not context.is_background:
         raise ValueError(f"is_background=True contradicts a foreground ExecutionContext ({context.kind})")
     return context
+
+
+class DeliveryRefused(Exception):
+    """A bounded, model-visible reason a designated team delivery cannot proceed."""

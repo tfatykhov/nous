@@ -2,6 +2,8 @@
   import { tick, untrack } from 'svelte';
   import { Button } from '../../lib/ui/button';
   import { fmtUtc } from '../../lib/harness';
+  import GoalDeliveryRule from './GoalDeliveryRule.svelte';
+  import type {DeliveryRule} from '../../lib/goals';
   import GoalTools from './GoalTools.svelte';
   import GoalSandbox from './GoalSandbox.svelte';
   import GoalActivity from './GoalActivity.svelte';
@@ -167,8 +169,11 @@
   let zone = $derived(options.pacing?.zone ?? '');
   const sentenceId = () => `goal-s.${goal.ref}`;
 
+  let deliveryRule = $state<DeliveryRule | null>(null);
+
   async function press(action: Action) {
     if (busy) return;
+    if (action === 'approve') deliveryRule = null;
     if (action === 'budget') {
       total = String(goal.total_budget);
       day = String(goal.day_budget);
@@ -256,6 +261,7 @@
       if (newDay !== goal.day_budget) body.day = newDay;
       return run('budget', body);
     }
+    if (action === 'approve' && deliveryRule) return run('approve', {delivery_rule:deliveryRule});
     if (action === 'deadline') return run('deadline', { days: newDays });
     if (action === 'sessions') return run('sessions', sessionsBody(sessions, sessionsStart));
     return run(action);
@@ -381,6 +387,21 @@
     <dt>What done looks like</dt><dd class="text">{goal.done_when}</dd>
     <dt>Questions and reports go to</dt>
     <dd>{goal.origin_channel ?? (options.has_default_channel ? 'The default chat' : 'Nowhere: no channel is set')}</dd>
+    {#if goal.delivery_rule}
+      <dt>Telegram delivery</dt><dd>Step {goal.delivery_rule.step_id} sends <code>{goal.delivery_rule.artifact_path}</code>
+        to chat {goal.delivery_rule.chat_id}{goal.delivery_rule.required_steps.length ? ' after ' + goal.delivery_rule.required_steps.join(', ') : ''}.
+        All plan steps must be settled before automatic completion.</dd>
+      <dt>Last delivery</dt><dd>
+        {#if goal.last_delivery}
+          {goal.last_delivery.state === 'unknown' ? 'Outcome unknown. Check the destination chat before taking further action. The goal will not retry automatically.'
+            : goal.last_delivery.state === 'refused' ? 'Telegram refused the delivery.' : 'Sent.'}
+          Chat {goal.last_delivery.chat_id}, <code>{goal.last_delivery.path}</code>,
+          SHA-256 <code>{goal.last_delivery.sha256}</code>.
+          {#if goal.last_delivery.message_id}Message {goal.last_delivery.message_id}.{/if}
+          {#if goal.last_delivery.sent_at}{fmtUtc(goal.last_delivery.sent_at)}.{/if}
+        {:else}No delivery recorded.{/if}
+      </dd>
+    {/if}
     <dt>Proposed by</dt><dd>{proposerWord(goal.proposed_by)}</dd>
   </dl>
 {/snippet}
@@ -593,6 +614,12 @@
           <p id={sentenceId()} tabindex="-1" class:wrong={!sessionsReady && sessionsWrong !== SESSIONS_UNCHANGED_TEXT}>
             {sessionsReady ? sessionsNote(sessions, sessionsStart, goal.actions.includes('run-now')) : sessionsWrong}</p>
         {:else}
+          {#if action === 'approve' && goal.team && options.team?.delivery_available && !goal.delivery_rule}
+            <GoalDeliveryRule bind:rule={deliveryRule} />
+          {:else if action === 'approve' && goal.delivery_rule}
+            <p>Approval authorizes step {goal.delivery_rule.step_id} to send <code>{goal.delivery_rule.artifact_path}</code> to chat {goal.delivery_rule.chat_id}
+              {goal.delivery_rule.required_steps.length ? 'after ' + goal.delivery_rule.required_steps.join(', ') : ''}.</p>
+          {/if}
           <p id={sentenceId()} tabindex="-1">{confirmText(action, goal, { driverRunning })}</p>
         {/if}
         <div class="actions">

@@ -627,6 +627,9 @@ class _Runner:
     def __init__(self) -> None:
         self.bound = []
 
+    def set_team_delivery_check(self, check) -> None:
+        pass
+
     def set_team_outward_check(self, check) -> None:
         self.team_outward_check = check
 

@@ -14,6 +14,7 @@ with ``NOUS_GOALS_ENABLED`` on:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import time
 from collections.abc import Callable, Mapping
@@ -25,15 +26,20 @@ from weakref import WeakValueDictionary
 from sqlalchemy import Text, and_, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from nous.api.execution_context import OutsideMark
+from nous import team_task
+from nous.api.call_outcome import TelegramDelivery
+from nous.api.execution_context import DeliveryRefused, ExecutionContext, OutsideMark
+from nous.api.telegram_tools import _MAX_FILE_SIZE
 from nous.autonomy import tool_guard
 from nous.brain import intentions
+from nous.config import owner_sends_on
 from nous.goals import charter, default_prompt, evidence, spend
 from nous.goals import commands as goal_commands
 from nous.goals.store import GoalStore, moved_steps
 from nous.goals.team import online_runs
+from nous.goals.team_work import check_artifact_sources
 from nous.goals.team_tools import TeamTools, make_team_tools
-from nous.goals.tools import Executor, GoalSessionRef, make_goal_tools
+from nous.goals.tools import Executor, GoalSessionRef, delivery_step_ids, make_goal_tools
 from nous.storage.database import Database
 from nous.storage.models import Goal, GoalSession, Intention, IntentionArrival
 
@@ -123,6 +129,106 @@ class GoalChain:
         self._heart = heart
         # The mark of the decision turn a root has now, for a task that is started beside it (``start_task``).
         self._marks: WeakValueDictionary[UUID, OutsideMark] = WeakValueDictionary()
+
+    async def check_delivery(self, ctx: ExecutionContext, args: dict) -> TelegramDelivery | None:
+        """Bind a configured goal to the artifact and producer behind the caller's exact path."""
+
+        async def check():
+            async with self._db.session() as s:
+                query = (
+                    _session_of_root(self._agent_id, ctx.root_intention_id)
+                    .join(Goal, and_(Goal.id == GoalSession.goal_id, Goal.agent_id == self._agent_id))
+                    .add_columns(Goal, Intention.root_cancelled_at, Intention.root_expired_at)
+                )
+                record = (await s.execute(query)).one_or_none()
+                if record is None:
+                    return None
+                row, goal, cancelled, expired = record
+                if not goal.delivery_rule:
+                    return None
+                if not owner_sends_on(self._settings):
+                    raise DeliveryRefused("Enable background sends to the owner before dispatching this delivery.")
+                if (
+                    not row.team
+                    or row.ended_at
+                    or goal.state != "active"
+                    or goal.pending_request in ("stop", "cancel")
+                    or cancelled
+                    or expired
+                ):
+                    raise DeliveryRefused("The designated team delivery needs an active goal and session.")
+                if (
+                    ctx.kind != "continuation"
+                    or not ctx.coordinator
+                    or ctx.team_task is not None
+                    or not ctx.claim_token
+                ):
+                    raise DeliveryRefused("Only the team's current coordinator turn may send the designated file.")
+                live = await s.scalar(
+                    select(Intention.id).where(
+                        Intention.agent_id == self._agent_id,
+                        Intention.root_id == ctx.root_intention_id,
+                        Intention.id == ctx.intention_id,
+                        Intention.claim_token == ctx.claim_token,
+                        Intention.state == "deciding",
+                    )
+                )
+                if live is None:
+                    raise DeliveryRefused("The coordinator turn's claim is no longer current.")
+                rule = goal.delivery_rule
+                step_id = rule["step_id"]
+                if args.get("step_id") != step_id:
+                    raise DeliveryRefused(f"The designated delivery requires step_id {step_id}.")
+                chat = str(args.get("chat_id") or self._settings.telegram_chat_id)
+                if chat != rule["chat_id"] or args.get("cleanup", False):
+                    raise DeliveryRefused("The designated artifact must be retained and sent to the approved chat.")
+                plan = {step["id"]: step for step in goal.plan or []}
+                state = plan.get(step_id, {}).get("status")
+                if state not in ("open", "closed"):
+                    raise DeliveryRefused(f"Designated delivery step {step_id} must exist in the plan.")
+                for dep in sorted(delivery_step_ids(rule, goal.plan or []) - {step_id}):
+                    if plan.get(dep, {}).get("status") != "closed":
+                        raise DeliveryRefused(f"Delivery step {step_id} requires closed prerequisite {dep}.")
+                try:
+                    workspace, parts = team_task._workspace_path(args.get("file_path"), self._settings.workspace_dir)
+                    path = "/".join(parts)
+                    producer, _ = team_task.artifact_owner(path)
+                    absolute = str(workspace.joinpath(*parts))
+                    if args["file_path"] != absolute or "/".join(parts[2:]) != rule["artifact_path"]:
+                        raise DeliveryRefused("The file must be the designated artifact at its exact absolute path.")
+                    await check_artifact_sources(s, self._agent_id, goal.id, [path])
+                except team_task.PathRefused:
+                    raise DeliveryRefused("The file must be the designated output of a task of this goal.") from None
+                return goal.id, rule, producer, absolute, path, state
+
+        identity = await check()
+        if identity is None:
+            return None
+        goal_id, rule, producer, absolute, path, state = identity
+
+        async def read(limit: int) -> bytes:
+            return await asyncio.to_thread(team_task._artifact_bytes, path, self._settings.workspace_dir, limit)
+
+        async def authorize() -> None:
+            if await check() != identity:
+                raise DeliveryRefused("The designated delivery changed before sending.")
+
+        digest = hashlib.sha256(await read(_MAX_FILE_SIZE)).hexdigest()
+        return TelegramDelivery(
+            agent_id=self._agent_id,
+            goal_id=goal_id,
+            step_id=rule["step_id"],
+            path=rule["artifact_path"],
+            producer_root_id=producer,
+            file_path=absolute,
+            chat_id=rule["chat_id"],
+            sha256=digest,
+            db=self._db,
+            read=read,
+            authorize=authorize,
+            replay_only=state == "closed",
+            verify=self._store.check_after_delivery_change,
+        )
 
     async def outward_refusal(self, root_id: UUID) -> str | None:
         """Read the current plan before the session sends mail, a file or a connected-service call."""
@@ -217,6 +323,15 @@ class GoalChain:
             )
 
         block = await self._goal_block(goal.id, render)
+        if row.team and goal.delivery_rule:
+            rule = goal.delivery_rule
+            block += (
+                f"\nOwner-designated Telegram delivery: step {rule['step_id']}, after "
+                f"{', '.join(rule['required_steps']) or 'no owner-selected prerequisites'} and all plan prerequisites. "
+                f"Use send_file with step_id={rule['step_id']}, the default chat (omit chat_id) and the absolute path "
+                f"to {rule['artifact_path']} beneath the producing session's intentions/<root>/ folder. "
+                "Retain the file. The confirmed Telegram receipt closes the delivery step."
+            )
         tools_of_turn = make_goal_tools(self._db, self._settings, self._store, ref, tool_grants=self._tool_grants)
         team_tools = None
         if row.team and self._heart is not None:

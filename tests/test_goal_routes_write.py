@@ -517,3 +517,55 @@ async def test_create_with_a_time_of_day_out_of_shape_is_400_naming_it(db, bad) 
     assert response.status_code == 400, response.text
     assert response.json()["error"].startswith("daily_at: ")
     assert (await env.call("GET", "/goals?state=all")).json()["goals"] == []
+
+
+async def test_delivery_rule_requires_owner_team_and_configured_chat(db):
+    from team_support import teams_on
+
+    env = make_env(db, telegram_chat_id="-4242", subtask_hardening_enabled=True)
+    teams_on(env.settings)
+    rule = {
+        "step_id": "s3",
+        "required_steps": ["s1", "s2"],
+        "artifact_path": "tasks/2/out/kept-1-chart.png",
+        "chat_id": "-4242",
+    }
+    body = NEW | {"team": True, "delivery_rule": rule}
+    assert (await env.call("POST", "/goals", json=body)).status_code == 409
+    env.settings._owner_sends_mode = "on"
+    assert (await env.call("POST", "/goals", headers={}, json=body)).status_code == 403
+    assert (await env.call("POST", "/goals", json=body | {"team": False})).status_code == 409
+    for change, status in [
+        ({"chat_id": "-4243"}, 409),
+        ({"artifact_path": "../tasks/2/out/kept-1-chart.png"}, 400),
+        ({"required_steps": ["s3"]}, 400),
+        ({"chat_id": "-04242"}, 400),
+    ]:
+        result = await env.call("POST", "/goals", json=body | {"delivery_rule": rule | change})
+        assert result.status_code == status
+    for actor, proof in [("agent", None), ("host", "owner"), ("owner", None)]:
+        with pytest.raises(GoalRefused):
+            await env.store.create(**body, proposed_by=actor, proof=proof)
+    made = await env.call("POST", "/goals", json=body)
+    assert made.status_code == 201 and made.json()["delivery_rule"] == rule and made.json()["last_delivery"] is None
+    from nous.storage.models import TelegramDelivery
+
+    async with db.session() as session:
+        session.add(TelegramDelivery(
+            goal_id=uuid.UUID(made.json()["id"]), agent_id=env.settings.agent_id, step_id=rule["step_id"],
+            path=rule["artifact_path"], chat_id=rule["chat_id"], sha256="a" * 64,
+            producer_root_id=uuid.uuid4(), attempt_id=uuid.uuid4(), state="unknown",
+        ))
+        await session.commit()
+    shown = (await env.call("GET", f"/goals/{made.json()['id']}")).json()["last_delivery"]
+    assert shown == {"state": "unknown", "path": rule["artifact_path"], "sha256": "a" * 64,
+                     "chat_id": "-4242", "message_id": None, "sent_at": None}
+    approve = f"/goals/{made.json()['id']}/approve"
+    env.settings.telegram_chat_id = "-4243"
+    assert (await env.call("POST", approve, json={})).status_code == 409
+    env.settings.telegram_chat_id = "-4242"
+    assert (await env.call("POST", approve, json={})).json()["state"] == "active"
+    draft = (await env.call("POST", "/goals", json=NEW | {"team": True})).json()
+    assert "delivery_rule" not in draft
+    approved = await env.call("POST", f"/goals/{draft['id']}/approve", json={"delivery_rule": rule})
+    assert approved.status_code == 200 and approved.json()["delivery_rule"] == rule
