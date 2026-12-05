@@ -73,7 +73,7 @@ class BoxClient:
 
         return await self._call(request, answer, timeout + GRACE_SECONDS)
 
-    async def keep(self, path: str, *, goal: str, task: int) -> bytes:
+    async def keep(self, path: str, *, goal: str, task: int, sink=None) -> bytes | int:
         """The bytes of one regular file of the box, at most ``protocol.MAX_KEEP``. Raises BoxError."""
         try:
             request = protocol.keep_request(goal=goal, task=task, path=path)
@@ -85,12 +85,17 @@ class BoxClient:
             if isinstance(size, protocol.Refused):
                 return size
             data = bytearray()
-            while len(data) < size:
-                piece = await _frame(reader, min(protocol.KEEP_PIECE, size - len(data)))
+            received = 0
+            while received < size:
+                piece = await _frame(reader, min(protocol.KEEP_PIECE, size - received))
                 if not piece:
                     raise protocol.ProtocolError("an empty piece")
-                data += piece
-            return bytes(data)
+                if sink is None:
+                    data.extend(piece)
+                else:
+                    sink.write(piece)
+                received += len(piece)
+            return bytes(data) if sink is None else received
 
         return await self._call(request, answer, SHORT_SECONDS)
 

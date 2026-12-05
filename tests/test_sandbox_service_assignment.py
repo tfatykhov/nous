@@ -91,12 +91,12 @@ async def test_audio_from_an_owner_granted_sandbox_service(runner_env, tmp_path,
         await authorize()
         staged[f"t{task}/{name}"] = data
 
-    async def keep(self, path, *, task):
+    async def keep(self, path, *, task, sink=None):
         from nous.box.client import BoxRefused
 
         if path not in staged:
             raise BoxRefused("no_file")
-        return staged[path]
+        return staged[path] if sink is None else sink.write(staged[path])
 
     monkeypatch.setattr(Place, "put", put, raising=False)
     monkeypatch.setattr(Place, "keep", keep)

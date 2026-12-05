@@ -177,7 +177,7 @@ async def test_designated_team_delivery_requires_live_claim_and_protected_steps(
         with pytest.raises(DeliveryRefused):
             await w.chain.check_delivery(stale, args)
     # Filesystem no-follow behavior is covered independently by the artifact-reader suite.
-    monkeypatch.setattr(team_task, "_artifact_bytes", lambda name, workspace, limit: b"output")
+    monkeypatch.setattr(team_task, "copy_artifact", lambda name, workspace, limit, sink: "a" * 64)
     binding = await w.chain.check_delivery(ctx, args)
     assert not binding.replay_only and binding.producer_root_id == w.root.id and binding.path == rule["artifact_path"]
     await binding.authorize()
@@ -193,7 +193,8 @@ async def test_designated_team_delivery_requires_live_claim_and_protected_steps(
 @pytest.mark.postgres_only
 async def test_coordinator_dispatch_receipt_completes_goal(runner_env, tmp_path):
     from nous.api.telegram_tools import register_telegram_tools
-    from test_goal_telegram_delivery import DATA, provider
+    import hashlib
+    from test_goal_telegram_delivery import provider
 
     w = await world(runner_env, tmp_path, telegram_chat_id="-123", telegram_bot_token="fixture")
     w.env.settings._owner_sends_mode = "on"
@@ -209,8 +210,19 @@ async def test_coordinator_dispatch_receipt_completes_goal(runner_env, tmp_path)
     assert not (await plan(steps=[{"text": "Deliver the final document"}]))[1]
     path = tmp_path / "intentions" / str(w.root.id) / rule["artifact_path"]
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(DATA)
+    media = b"media" * 3_360_000
+    path.write_bytes(media)
     client = provider()
+    ack = client.post.return_value
+
+    async def receive(*args, files, **kwargs):
+        # Replace the workspace file while the transport consumes its sealed private copy.
+        path.write_bytes(b"replaced")
+        stream = files["document"][1]
+        assert hashlib.file_digest(stream, "sha256").digest() == hashlib.sha256(media).digest()
+        return ack
+
+    client.post.side_effect = receive
     register_telegram_tools(w.env.dispatcher, w.env.settings, client)
     w.env.runner.set_team_delivery_check(w.chain.check_delivery)
     ctx = ExecutionContext(
@@ -237,7 +249,7 @@ async def test_coordinator_dispatch_receipt_completes_goal(runner_env, tmp_path)
     )
     assert not result.is_error, result.text
     assert client.post.await_count == 1
-    assert client.post.await_args.kwargs["files"]["document"][1] == DATA
+    assert client.post.await_args.kwargs["files"]["document"][1].closed
     assert (await w.store.get(w.goal.id)).state == "done"
     await w.store.reconcile_deliveries()
     assert client.post.await_count == 1

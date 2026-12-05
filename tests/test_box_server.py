@@ -1626,9 +1626,10 @@ def test_what_comes_back_tells_a_drop_from_an_answer(module, monkeypatch):
 
 
 def test_a_kept_file_comes_whole_up_to_its_limit(box):
-    most = os.urandom(10 * 1024 * 1024)
+    most = os.urandom(50 * 1024 * 1024)
     (box.work / "most").write_bytes(most)
-    (box.work / "more").write_bytes(most + b"x")
+    with (box.work / "more").open("wb") as oversized:
+        oversized.truncate(len(most) + 1)
     (box.work / "empty").write_bytes(b"")
     (box.work / "d").mkdir()
     (box.work / "d" / "f").write_text("below")

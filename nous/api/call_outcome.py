@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, BinaryIO
 from uuid import UUID
 
 
@@ -36,7 +36,7 @@ class TelegramDelivery:
     chat_id: str
     sha256: str
     db: Any
-    read: Callable[[int], Awaitable[bytes]]
+    copy: Callable[[int, BinaryIO], Awaitable[str]]
     authorize: Callable[[], Awaitable[None]]
     replay_only: bool = False
     verify: Callable[[UUID], Awaitable[None]] | None = None
