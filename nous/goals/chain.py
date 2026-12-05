@@ -330,7 +330,8 @@ class GoalChain:
                 f"{', '.join(rule['required_steps']) or 'no owner-selected prerequisites'} and all plan prerequisites. "
                 f"Use send_file with step_id={rule['step_id']}, the default chat (omit chat_id) and the absolute path "
                 f"to {rule['artifact_path']} beneath the producing session's intentions/<root>/ folder. "
-                "Retain the file. The confirmed Telegram receipt closes the delivery step."
+                "Retain the file. For this goal the confirmed Telegram receipt closes the delivery step "
+                "and the harness finishes the goal once all remaining work is settled."
             )
         tools_of_turn = make_goal_tools(self._db, self._settings, self._store, ref, tool_grants=self._tool_grants)
         team_tools = None

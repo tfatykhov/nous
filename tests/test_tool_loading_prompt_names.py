@@ -45,6 +45,7 @@ EXEMPT: dict[tuple[str, str], str] = {
     ("browser_task", "nous/goals/charter.py"): "what a goal's team uses: " + _INTERNAL,
     ("send_email", "nous/goals/charter.py"): "what a goal's team uses: " + _INTERNAL,
     ("send_file", "nous/goals/charter.py"): "what a goal's team uses: " + _INTERNAL,
+    ("send_file", "nous/goals/chain.py"): "the designated delivery of the team's coordinator: " + _INTERNAL,
     ("browser_task", "nous/browser/loop.py"): _OWN,
     ("cancel_task", "nous/api/tools.py"): _OWN,
     ("ingest_document", "nous/api/tools.py"): _OWN,

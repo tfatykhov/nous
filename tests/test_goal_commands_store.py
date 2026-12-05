@@ -509,6 +509,7 @@ async def test_the_owners_cancel_of_a_contained_goals_chain_writes_no_mode_row(d
 # Every public method of the store, and whether it may write a goal's mode. A new method fails the test below until
 # it is listed here.
 WRITES_MODE = {"create", "allow_commands", "approve", "return_to_contained", "stop", "cancel", "confirm_done"}
+WRITES_MODE.update({"verify_delivery", "reconcile_deliveries", "check_after_delivery_change"})
 NO_MODE = {
     "get",
     "list",
@@ -532,7 +533,10 @@ NO_MODE = {
     "add_journal_row",
     "stop_schedules",
 }
-_WRITES = re.compile(r"CONTAINED_VALUES|_ending\(|\"mode_until\"|\"mode\":|mode_hours|MODE_COMMANDS")
+_WRITES = re.compile(
+    r"CONTAINED_VALUES|_ending\(|_finish_locked\(|self\.verify_delivery\(|self\.check_after_delivery_change\("
+    r"|\"mode_until\"|\"mode\":|mode_hours|MODE_COMMANDS"
+)
 
 
 def test_every_public_store_method_is_classified_and_only_the_listed_ones_write_the_mode():
