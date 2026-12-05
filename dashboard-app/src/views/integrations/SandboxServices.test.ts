@@ -80,3 +80,29 @@ it('allows GET-only relay access after the owner opts in', async () => {
   await waitFor(() => expect(writes).toHaveLength(1));
   expect(writes[0]).toMatchObject({relay_allow_get:true, relay_paths:[], expected_revision:'rev1'});
 });
+
+it('saves an owner-defined job contract with the relay revision', async () => {
+  const service = {name:'render', mode:'relay', enabled:true, revision:'rev1', url:'https://api.example.com',
+    auth_header:'Authorization', relay_key_env:'MODEL_API_KEY', relay_base_env:'MODEL_BASE_URL',
+    relay_paths:['/render'], max_bytes:1048576, timeout_seconds:30, has_key:true};
+  const writes: unknown[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (_path: string, options: RequestInit) => {
+    if (options.method !== 'GET') writes.push(JSON.parse(String(options.body)));
+    return new Response(JSON.stringify({services:[service], can_store_keys:true}));
+  }));
+  render(SandboxServices);
+  const details = screen.getByText('Sandbox services').closest('details')!;
+  details.open = true;
+  await fireEvent(details, new Event('toggle'));
+  await fireEvent.click(await screen.findByRole('button', {name:'Edit render'}));
+  const jobs = screen.getByLabelText('Allow resumable jobs on this relay') as HTMLInputElement;
+  expect(jobs.disabled).toBe(true);
+  await fireEvent.click(screen.getByLabelText('Allow GET requests to any path on this provider origin'));
+  await fireEvent.click(jobs);
+  await fireEvent.input(screen.getByLabelText('Launch POST path'), {target:{value:'/render'}});
+  await fireEvent.input(screen.getByLabelText('Polling GET path'), {target:{value:'/operations/{id}'}});
+  await fireEvent.click(screen.getByRole('button', {name:'Save service'}));
+  await waitFor(() => expect(writes).toHaveLength(1));
+  expect(writes[0]).toMatchObject({expected_revision:'rev1', job:{launch_path:'/render', poll_path:'/operations/{id}',
+    id_path:'name', done_path:'done', done_value:true, result_path:'response', error_path:'error'}});
+});

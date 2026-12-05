@@ -391,7 +391,7 @@ class GoalStore:
         proof: str | None = None,
         commands: CommandsRequest | None = None,
         daily_at_minute: int | None = None,
-        team: bool = False,
+        team: bool | None = None,
         sandbox: GoalSandbox | None = None,
         delivery_rule: dict | None = None,
     ) -> Goal:
@@ -409,14 +409,15 @@ class GoalStore:
         minute of the day in the configured zone, with one more creation row saying so. Refused with pacing off.
 
         ``team`` (the owner's only): the goal is worked on with a team, with the starting numbers of a team
-        (``goal_team.starting``). Refused while teams are off, and together with ``commands``.
+        (``goal_team.starting``). Refused while teams are off, and together with ``commands``. False fixes the
+        goal as solo. An omitted choice allows later team formation when the owner has enabled it.
 
         ``sandbox`` (the owner's only, with ``team``): what the goal has of the sandbox from the start."""
         actor = _PROPOSER_ACTOR.get(proposed_by)
         if actor is None:
             raise GoalRefused(f"proposed_by must be one of {', '.join(_PROPOSER_ACTOR)}")
         if delivery_rule is not None:
-            delivery_rule = self._delivery_rule(delivery_rule, team=team, actor=actor, proof=proof)
+            delivery_rule = self._delivery_rule(delivery_rule, team=bool(team), actor=actor, proof=proof)
         tz = pacing.zone(self._settings)
         if daily_at_minute is not None:
             if tz is None:
@@ -432,7 +433,7 @@ class GoalStore:
                 raise GoalRefused(goal_team.NO_COMMANDS)
         if sandbox is not None:
             _owner_only(actor, "let a goal use the sandbox")
-            if (why := goal_sandbox.goal_problem(sandbox, team=team, mixes=False)) is not None:
+            if (why := goal_sandbox.goal_problem(sandbox, team=bool(team), mixes=False)) is not None:
                 raise GoalRefused(why)
         if commands is not None:
             if proposed_by != "owner":
@@ -486,6 +487,9 @@ class GoalStore:
                 delivery_rule=delivery_rule,
                 **mode,
                 daily_at_minute=daily_at_minute,
+                team_formation="eligible"
+                if team is None and commands is None and goal_team.formation_on(self._settings)
+                else None,
                 **({"team": True, **goal_team.starting(self._settings)} if team else {}),
                 **(sandbox.columns() if sandbox is not None else {}),
             )

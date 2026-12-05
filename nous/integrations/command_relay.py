@@ -6,7 +6,7 @@ import asyncio
 import json
 import re
 from collections.abc import Awaitable, Callable
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 from uuid import UUID
 
 from nous.box.protocol import relay_get_path
@@ -39,6 +39,18 @@ async def forward_request(
     *,
     client_factory: ClientFactory = public_service_client,
 ) -> Reply:
+    job = getattr(descriptor, "job", None)
+    route = unquote(path.partition("?")[0])
+    if route.startswith("/_nous/") or (job and body is not None and route == job.launch_path):
+        return DENIED
+    if job and body is None:
+        prefix, suffix = job.poll_path.split("{id}")
+        if route.startswith(prefix) and route.endswith(suffix):
+            identifier = route[len(prefix) : len(route) - len(suffix)]
+            if re.fullmatch(r"[A-Za-z0-9._~/-]+", identifier) and await store.owns_provider_id(
+                descriptor.name, identifier
+            ):
+                return DENIED
     if body is None:
         if not descriptor.relay_allow_get or not relay_get_path(path):
             return DENIED
@@ -54,13 +66,22 @@ async def forward_request(
         except (ValueError, RecursionError):
             return DENIED
 
+    return await provider_request(
+        descriptor, store, run_id, authorize, path, body, client_factory=client_factory, charge_run=True
+    )
+
+
+async def provider_request(descriptor, store, run_id, authorize, path, body, *, client_factory, charge_run) -> Reply:
+    """Send one already validated same-origin request. Managed operations reserve their own budgets first."""
     origin = urlsplit(descriptor.url)
     base = f"{origin.scheme}://{origin.netloc}"
     limit = min(MAX_OUTPUT, descriptor.max_bytes)
     try:
         async with asyncio.timeout(descriptor.timeout_seconds):
             async with client_factory(base, limit, descriptor.timeout_seconds) as client:
-                if not await _allowed(authorize) or not await store.claim_relay_call(run_id, descriptor):
+                if not await _allowed(authorize) or (
+                    charge_run and not await store.claim_relay_call(run_id, descriptor)
+                ):
                     return DENIED
                 key = await store.open_key(descriptor)
                 if not await _allowed(authorize):
@@ -81,6 +102,11 @@ async def forward_request(
                     media = "application/octet-stream"
                 if any(value.encode() in data for value in {key, key.split()[-1]}):
                     return UNAVAILABLE
+                if not charge_run and media == "application/json":
+                    # JSON escapes can conceal a key in the wire bytes and reveal it in a stored result.
+                    decoded = unquote(json.dumps(response.json(), ensure_ascii=False))
+                    if any(value in decoded or json.dumps(value)[1:-1] in decoded for value in {key, key.split()[-1]}):
+                        return UNAVAILABLE
                 if not await _allowed(authorize):
                     return DENIED
                 return response.status_code, media, data

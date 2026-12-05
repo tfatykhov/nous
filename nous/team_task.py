@@ -498,19 +498,31 @@ class RelayDescriptor(Protocol):
 class RelayBinding:
     name: str
     revision: str
+    job_handle: UUID | None = None
 
     @classmethod
     def from_row(cls, value: Any) -> RelayBinding | None:
         if value is None:
             return None
-        if not isinstance(value, dict) or set(value) != {"name", "revision"} or not all(
-            isinstance(item, str) and item for item in value.values()
+        if (
+            not isinstance(value, dict)
+            or set(value) not in ({"name", "revision"}, {"name", "revision", "job_handle"})
+            or not all(isinstance(item, str) and item for item in value.values())
         ):
             raise TeamTaskError("the stored relay binding is invalid")
-        return cls(value["name"], value["revision"])
+        try:
+            handle = UUID(value["job_handle"]) if "job_handle" in value else None
+        except ValueError as exc:
+            raise TeamTaskError("the stored job handle is invalid") from exc
+        if handle and str(handle) != value["job_handle"]:
+            raise TeamTaskError("the stored job handle is invalid")
+        return cls(value["name"], value["revision"], handle)
 
     def digest_field(self) -> str:
-        return "relay:" + json.dumps([self.name, self.revision], separators=(",", ":"))
+        fields = [self.name, self.revision]
+        if self.job_handle:
+            fields.append(str(self.job_handle))
+        return "relay:" + json.dumps(fields, separators=(",", ":"))
 
 
 _relay_credentials: Callable[[], Awaitable[Sequence[RelayDescriptor]]] | None = None
@@ -662,6 +674,11 @@ async def assigned_relay(task: TeamTask, run_id: UUID, goal_id: UUID) -> RelayBi
     return record.relay
 
 
+async def assigned_jobs(task: TeamTask, run_id: UUID, goal_id: UUID) -> tuple[UUID, ...]:
+    binding = await assigned_relay(task, run_id, goal_id)
+    return (binding.job_handle,) if binding and binding.job_handle else ()
+
+
 async def check_service_assignment(task: TeamTask, run_id: UUID, tool: str, identity_token: str) -> None:
     """Check this running task, its live owner grant and the revision approved at assignment."""
     record = await _task_loader(task.task_id) if _task_loader is not None else None
@@ -776,14 +793,25 @@ async def run_block(settings: Any, subtask: Any, task: TeamTask | None) -> str:
             f"\n\nAssigned service relay: {relay.name}. In box_run commands its local endpoint is in "
             f"{relay.relay_base_env} and its per-command credential is in {relay.relay_key_env}."
         )
-        if relay.relay_allow_get:
-            block += "\nGET is allowed on any path on this provider origin, including polling by job ID."
-        if relay.relay_paths:
-            block += "\nApproved POST paths on that endpoint:\n" + "\n".join(
-                json.dumps(path) for path in relay.relay_paths[:4]
+        job = getattr(relay, "job", None)
+        if record.relay.job_handle:
+            block += f"\nResume the assigned job with GET /_nous/jobs/{record.relay.job_handle}. Respect retry_after."
+        elif job is not None:
+            block += (
+                "\nFor a durable job, POST the generation JSON to /_nous/jobs/<stable-slot> on the local relay. "
+                "Poll GET /_nous/jobs/<handle> and respect retry_after. Use the same slot for retries."
             )
-        if len(relay.relay_paths) > 4:
-            block += f"\n({len(relay.relay_paths) - 4} additional approved paths omitted.)"
+        if relay.relay_allow_get:
+            block += (
+                "\nUse the local job handle for managed polling. Other provider GET paths are available."
+                if job is not None
+                else "\nGET is allowed on any path on this provider origin, including polling by job ID."
+            )
+        paths = [path for path in relay.relay_paths if job is None or path != job.launch_path]
+        if paths:
+            block += "\nApproved POST paths on that endpoint:\n" + "\n".join(json.dumps(path) for path in paths[:4])
+        if len(paths) > 4:
+            block += f"\n({len(paths) - 4} additional approved paths omitted.)"
     if record.artifacts:
         names = "\n".join(json.dumps(f"nous-artifact:{artifact.path}") for artifact in record.artifacts)
         block += "\n\nAssigned binary outputs. Use the corresponding string as a service argument value:\n" + names

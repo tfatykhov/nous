@@ -387,6 +387,10 @@
     <dt>What done looks like</dt><dd class="text">{goal.done_when}</dd>
     <dt>Questions and reports go to</dt>
     <dd>{goal.origin_channel ?? (options.has_default_channel ? 'The default chat' : 'Nowhere: no channel is set')}</dd>
+    {#if goal.team_formation}
+      <dt>Team formation</dt><dd>{goal.team_formation.state === 'eligible' ? 'Nous may form a team if needed.'
+        : goal.team_formation.state === 'requested' ? 'Nous requested a team for the next session.' : 'Nous formed a team.'}</dd>
+    {/if}
     {#if goal.delivery_rule}
       <dt>Telegram delivery</dt><dd>Step {goal.delivery_rule.step_id} sends <code>{goal.delivery_rule.artifact_path}</code>
         to chat {goal.delivery_rule.chat_id}{goal.delivery_rule.required_steps.length ? ' after ' + goal.delivery_rule.required_steps.join(', ') : ''}.

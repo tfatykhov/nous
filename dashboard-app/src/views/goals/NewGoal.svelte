@@ -100,6 +100,7 @@
   const teams = $derived(options.team ?? null);
   const askedTeam = () => team;
   let teamTicked = $state(askedTeam());
+  let keepSolo = $state(false);
   const withTeam = $derived(teams !== null && teams.off === null && teamTicked);
   let point = $state<string | null>(null);
   const box = $derived(teams?.sandbox.installed ? teams.sandbox : null);
@@ -131,6 +132,7 @@
     if (tools.length) made.tools = tools;
     if (cmd && commandsOn && !withTeam) made.commands = { hours, confirm: commandsTyped };
     if (withTeam) made.team = true;
+    else if (teams?.formation_available && (keepSolo || commandsOn)) made.team = false;
     if (withTeam && deliveryRule) made.delivery_rule = deliveryRule;
     if (withTeam && box && boxOn) made.sandbox = { on: true, home_open: boxHome, repositories: typedRepositories(boxRepositories) };
     return made;
@@ -201,11 +203,24 @@
 
     {#if teams}
       <div class="team" role="group" aria-labelledby="goal-new-team-l">
+        {#if teams.formation_available}
+          <label id="goal-new-team-l" for="goal-new-team-mode">Who should work on this goal?</label>
+          <select id="goal-new-team-mode" value={teamTicked ? 'team' : keepSolo ? 'solo' : 'auto'}
+            disabled={sending || teams.off !== null} onchange={e => {
+              teamTicked = e.currentTarget.value === 'team';
+              keepSolo = e.currentTarget.value === 'solo';
+            }}>
+            <option value="auto">Let Nous form a team if needed</option>
+            <option value="solo">Keep this goal solo</option>
+            <option value="team">Start with a team</option>
+          </select>
+        {:else}
         <label class="check" id="goal-new-team-l">
           <input id="goal-new-team" type="checkbox" checked={withTeam} onchange={(e) => { teamTicked = e.currentTarget.checked; }} disabled={sending || teams.off !== null} aria-describedby="goal-new-team-d" />
           {TEAM_LABEL}
         </label>
         <span class="hint" id="goal-new-team-d">{teams.off ?? TEAM_HINT}</span>
+        {/if}
         {#if withTeam}
           <fieldset class="sizes" disabled={sending}>
             <legend>{TEAM_START_TITLE}</legend>

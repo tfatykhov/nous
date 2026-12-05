@@ -41,6 +41,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from nous.autonomy import sandbox_files
 from nous.brain import continuation
 from nous.goals import evidence, owner_message
+from nous.goals import team as goal_team
 from nous.goals.quote import STEP_EVIDENCE_MAX, STEP_EVIDENCE_REF_MAX, STEP_TEXT_MAX, _visible
 from nous.goals.store import (
     JOURNAL_MAX_CHARS,
@@ -146,6 +147,7 @@ class GoalSessionRef:
     root_id: UUID
     started_at: datetime
     team: bool = False
+    may_request_team: bool = False
 
 
 class _Refused(Exception):
@@ -371,6 +373,10 @@ class GoalTools:
             return FAILED.format(tool="goal_plan", other="goal_note"), True
 
     async def _goal_plan(self, kwargs: dict[str, Any]) -> str:
+        if "request_team" in kwargs:
+            if "steps" in kwargs:
+                raise _Refused("request a team in a separate call from a plan edit")
+            return await self._request_team(kwargs["request_team"])
         entries = _entries(kwargs.get("steps"))
         async with self._db.session() as s:
             row, goal = await self._locked(s)
@@ -434,6 +440,44 @@ class GoalTools:
         if moving:
             said += f" Moved to the journal to make room: {', '.join(str(step.get('id')) for step in moving)}."
         return said
+
+    async def _request_team(self, reason: Any) -> str:
+        if not isinstance(reason, str) or not 1 <= len(reason) <= 300 or not (reason := _one_line(reason)):
+            raise _Refused("give a reason of 1 to 300 characters for forming a team")
+        async with self._db.session() as s:
+            row, goal = await self._locked(s)
+            if (
+                not self._ref.may_request_team
+                or row.team
+                or row.goal_id != goal.id
+                or row.root_id != self._ref.root_id
+                or row.ended_at is not None
+                or not goal_team.can_form(goal, self._settings)
+            ):
+                raise _Refused("this session cannot request a team")
+            root = await s.scalar(
+                select(Intention.id).where(
+                    Intention.agent_id == self._agent_id,
+                    Intention.id == row.root_id,
+                    Intention.root_id == row.root_id,
+                    Intention.root_cancelled_at.is_(None),
+                    Intention.root_expired_at.is_(None),
+                    (Intention.deadline.is_(None) | (Intention.deadline > func.clock_timestamp())),
+                    Intention.state.in_(continuation.OPEN_STATES),
+                )
+            )
+            if root is None:
+                raise _Refused("the session's work has ended")
+            if goal.team_formation != "requested":
+                if await self._written(s, goal, row, "plan") >= PLAN_CHANGES_PER_SESSION:
+                    raise _Refused("this session has reached its plan change limit")
+                goal.team_formation = "requested"
+                goal.updated_at = _now()
+                self._store.add_journal_row(
+                    s, goal.id, "plan", f"Requested a team: {reason}", actor="chain", session_n=row.n
+                )
+                await s.commit()
+        return "Team requested for the next scheduled session. This session continues solo."
 
     async def _make_room(self, s: AsyncSession, goal: Goal, plan: list[dict[str, Any]]) -> tuple[list[dict], bool]:
         """Move the oldest closed or dropped steps out of ``plan`` (in place) while it holds more than
@@ -716,6 +760,17 @@ def make_goal_tools(
     know."""
     tools = GoalTools(database, settings, store, ref, tool_grants=tool_grants)
     plan_schema = GOAL_PLAN_SCHEMA
+    if ref.may_request_team and not ref.team:
+        plan_schema = deepcopy(GOAL_PLAN_SCHEMA)
+        plan_schema["description"] += " Send request_team alone to request a team for the next session."
+        schema = plan_schema["input_schema"]
+        schema["required"] = []
+        schema["properties"]["request_team"] = {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300,
+            "description": "Describe the independent work and roles needed in the next session.",
+        }
     if ref.team:
         plan_schema = deepcopy(GOAL_PLAN_SCHEMA)
         plan_schema["input_schema"]["properties"]["steps"]["items"]["properties"]["waits_for"] = {
