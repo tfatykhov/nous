@@ -17,7 +17,6 @@ from typing import Any
 from sqlalchemy import ColumnElement, select
 
 from nous.goals import standing
-
 from nous.storage.models import Goal, GoalSession, Intention
 
 MODE_LABEL = "Use the sandbox"

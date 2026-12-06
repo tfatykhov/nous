@@ -700,7 +700,7 @@
     {#if box}
       <div class="card">
         <h3>{SANDBOX_TITLE}</h3>
-        <GoalSandbox goal={{ ref: goal.ref, sandbox: box }} {onChanged} />
+        <GoalSandbox goal={{ ref: goal.ref, sandbox: box }} publicOnly={!goal.team} {onChanged} />
       </div>
     {/if}
 
@@ -753,7 +753,7 @@
     <GoalTools {goal} fold team={goal.team === true} />
     {#if box}
       <Fold id="sandbox" refOf={goal.ref} title={SANDBOX_TITLE} summary={sandboxSummary(box.allowed)} defaultOpen={FOLD_DEFAULTS.sandbox}>
-        <GoalSandbox goal={{ ref: goal.ref, sandbox: box }} {onChanged} />
+        <GoalSandbox goal={{ ref: goal.ref, sandbox: box }} publicOnly={!goal.team} {onChanged} />
       </Fold>
     {/if}
   {/if}

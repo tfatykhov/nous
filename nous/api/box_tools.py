@@ -41,7 +41,7 @@ from nous.box.client import BoxClient, BoxDown, BoxLost, BoxRefused
 from nous.box.places import Places
 from nous.integrations import provider_jobs
 from nous.integrations.command_relay import DENIED, forward_request
-from nous.storage.models import Goal, Intention, Subtask, TeamTask
+from nous.storage.models import Goal, GoalSession, Intention, Subtask, TeamTask
 
 if TYPE_CHECKING:
     from nous.api.tools import ToolDispatcher
@@ -94,7 +94,7 @@ BOX_RUN_SCHEMA: dict[str, Any] = {
     ),
     "properties": {
         "command": {"type": "string", "description": "The command, run by bash."},
-        "relay": {"type": "string", "description": "Solo sandbox workers may select an approved relay for this command."},
+        "relay": {"type": "string", "description": "Approved relay for this solo sandbox command."},
         "timeout": {"type": "integer", "description": f"Seconds it may take, {RUN_SECONDS} when not given."},
         "cwd": {
             "type": "string",
@@ -161,7 +161,7 @@ def render(result: protocol.RunResult, seconds: int) -> str:
 
 
 def keep_file(
-    task: team_task.TeamTask, name: str, data: bytes | BinaryIO, workspace_dir: str, *, deduplicate: bool = False
+    task: team_task.BoxTask, name: str, data: bytes | BinaryIO, workspace_dir: str, *, deduplicate: bool = False
 ) -> str:
     """Write a kept file into the task's ``out`` folder under a name made here, ``kept-<n>-<name>``, and return its path
     in the workspace. A new plain file that only the application reads, reached with no link followed; an earlier one
@@ -214,7 +214,7 @@ class BoxTools:
 
     # ---- may it ------------------------------------------------------------------------------------------------
 
-    async def _read(self, task: team_task.TeamTask) -> tuple[Goal, Subtask] | None:
+    async def _read(self, task: team_task.BoxTask) -> tuple[Goal, Subtask] | None:
         """The goal of ``task`` and its run's row; None when one of them is not there."""
         async with self._db.session() as session:
             if isinstance(task, team_task.SoloBox):
@@ -240,9 +240,15 @@ class BoxTools:
                 await session.execute(
                     select(Goal, Subtask)
                     .join(TeamTask, TeamTask.goal_id == Goal.id)
+                    .join(GoalSession, GoalSession.id == TeamTask.session_id)
                     .join(Subtask, Subtask.id == TeamTask.run_id)
                     .where(
                         Goal.agent_id == self._settings.agent_id,
+                        GoalSession.agent_id == self._settings.agent_id,
+                        GoalSession.goal_id == Goal.id,
+                        GoalSession.root_id == task.root_id,
+                        GoalSession.team.is_(True),
+                        GoalSession.ended_at.is_(None),
                         TeamTask.agent_id == self._settings.agent_id,
                         TeamTask.id == task.task_id,
                         TeamTask.root_id == task.root_id,
@@ -252,7 +258,7 @@ class BoxTools:
             ).first()
         return None if found is None else (found[0], found[1])
 
-    async def access(self, task: team_task.TeamTask) -> Access:
+    async def access(self, task: team_task.BoxTask) -> Access:
         """What a run of ``task`` has of the box as things are now. Raises _NotAllowed when it has nothing, and anything
         else when that cannot be read."""
         found = await self._read(task)
@@ -268,11 +274,11 @@ class BoxTools:
         name = sandbox.folder_name(sandbox.goal_ref(goal.short_id))
         return Access(name, str(goal.id), left, bool(sandbox.effective(self._settings, goal).repositories))
 
-    async def _ask(self, task: team_task.TeamTask) -> Access:
+    async def _ask(self, task: team_task.BoxTask) -> Access:
         async with asyncio.timeout(READ_SECONDS):
             return await self.access(task)
 
-    async def _allowed(self, task: team_task.TeamTask) -> Access:
+    async def _allowed(self, task: team_task.BoxTask) -> Access:
         try:
             return await self._ask(task)
         except _NotAllowed:
@@ -282,7 +288,7 @@ class BoxTools:
             raise _NotAllowed(NOT_CHECKED) from exc
 
     async def _watched(
-        self, task: team_task.TeamTask, call: Awaitable[Any], verify: Callable[[], Awaitable[None]] | None = None
+        self, task: team_task.BoxTask, call: Awaitable[Any], verify: Callable[[], Awaitable[None]] | None = None
     ) -> Any:
         """``call``'s result. It is cancelled, and _NotAllowed raised, once the run may not use the box any more."""
         running = asyncio.ensure_future(call)
@@ -312,7 +318,7 @@ class BoxTools:
 
     async def _when_free(
         self,
-        task: team_task.TeamTask,
+        task: team_task.BoxTask,
         call: Callable[[Access], Awaitable[Any]],
         until: float,
         verify: Callable[[], Awaitable[None]] | None = None,
@@ -511,7 +517,7 @@ class BoxTools:
             return kept, size
 
     async def stage_service_output(
-        self, task: team_task.TeamTask, data: bytes, extension: str, *, authorize: Callable[[], Awaitable[None]]
+        self, task: team_task.BoxTask, data: bytes, extension: str, *, authorize: Callable[[], Awaitable[None]]
     ) -> str:
         """Place a verified service result in the live task's box. Only internal service handlers call this."""
         if not re.fullmatch(r"[a-z0-9]{1,12}", extension) or not 0 < len(data) <= protocol.MAX_SERVICE:
@@ -533,7 +539,7 @@ class BoxTools:
         await self._when_free(task, put, time.monotonic() + BUSY_WAIT)
         return f"t{task.n}/{name}"
 
-    async def finish(self, task: team_task.TeamTask) -> None:
+    async def finish(self, task: team_task.BoxTask) -> None:
         """Keep the files explicitly listed for this task, through the same goal and run checks as box_keep."""
         until = time.monotonic() + BUSY_WAIT
 
@@ -571,7 +577,7 @@ class BoxTools:
 
     # ---- the start of a run ------------------------------------------------------------------------------------
 
-    async def start(self, task: team_task.TeamTask, inputs: Sequence[team_task.InputFile]) -> str:
+    async def start(self, task: team_task.BoxTask, inputs: Sequence[team_task.InputFile]) -> str:
         """Make the run's folder in the box and write the text of its input files there, before its first model call.
         The prompt block about the box. Raises TeamTaskError when the box is not there for it."""
         mine = task.box_dir
@@ -616,7 +622,7 @@ class BoxTools:
         )
 
 
-def block(task: team_task.TeamTask, goal: str, *, inputs: int, minutes: int, room: bool, repositories: bool) -> str:
+def block(task: team_task.BoxTask, goal: str, *, inputs: int, minutes: int, room: bool, repositories: bool) -> str:
     """What a run's prompt says of the sandbox."""
     folder = f"/work/{goal}/files"
     mine = f"{folder}/{task.box_dir}"

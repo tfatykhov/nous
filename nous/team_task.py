@@ -624,18 +624,19 @@ def set_task_loader(fn: TaskLoader | None) -> None:
 
 # The start of a run whose list names a tool of the separate box (F125): its folder and input files there, and what its
 # prompt says of the box. Raises TeamTaskError when the box is not there for it.
-BoxStart = Callable[[TeamTask, Sequence[InputFile]], Awaitable[str]]
+BoxTask = TeamTask | SoloBox
+BoxStart = Callable[[BoxTask, Sequence[InputFile]], Awaitable[str]]
 _box_start: BoxStart | None = None
-_box_finish: Callable[[TeamTask], Awaitable[None]] | None = None
+_box_finish: Callable[[BoxTask], Awaitable[None]] | None = None
 
 
-def set_box_start(fn: BoxStart | None, *, finish: Callable[[TeamTask], Awaitable[None]] | None = None) -> None:
+def set_box_start(fn: BoxStart | None, *, finish: Callable[[BoxTask], Awaitable[None]] | None = None) -> None:
     """Bind the start of a run in the box, or clear it. While None, no such run starts."""
     global _box_start, _box_finish
     _box_start, _box_finish = fn, finish
 
 
-async def finish_box(task: TeamTask) -> None:
+async def finish_box(task: BoxTask) -> None:
     """Collect outputs before the worker ends the row, including when its timeout interrupts the model."""
     finish = _box_finish
     if finish is None:

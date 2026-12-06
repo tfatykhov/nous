@@ -17,8 +17,12 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from f099_support import env_factory, runner_env, use  # noqa: F401
-from goals_support import reset_goal_report_channel  # noqa: F401
-from goals_support import active, started, world as solo_world
+from goals_support import (
+    active,
+    reset_goal_report_channel,  # noqa: F401
+    started,
+)
+from goals_support import world as solo_world
 from sqlalchemy import update
 from test_goal_teams_assign import OUT, PRIVATE, Client, assign, refused, rows, runs, set_goal, tools, world
 
@@ -778,13 +782,16 @@ async def set_run(w, run_id, **values) -> None:
 
 
 @pg
-async def test_standing_solo_worker_is_scoped_to_its_live_session_and_public_sandbox(runner_env, tmp_path, monkeypatch):
+async def test_standing_solo_worker_is_scoped_to_its_live_session_and_public_sandbox(
+    runner_env, tmp_path, monkeypatch  # noqa: F811
+):
     import base64
     from contextlib import asynccontextmanager
     from functools import partial
 
     import httpx
     from sqlalchemy import select
+
     from nous.integrations.command_relay import forward_request
     from nous.integrations.service_credentials import ServiceConfig, ServiceCredentialStore
 
@@ -803,7 +810,8 @@ async def test_standing_solo_worker_is_scoped_to_its_live_session_and_public_san
     ctx = ExecutionContext(kind="continuation", session_id="solo", intention_id=root.id,
                            root_intention_id=root.id, authority=AUTHORITY_INTERNAL)
     answer, error = await w.env.dispatcher.dispatch(
-        "spawn_task", {"task": "Compute a public checksum", "intent": "Compute one checksum", "only_tools": ["set:box"]},
+        "spawn_task",
+        {"task": "Compute a public checksum", "intent": "Compute one checksum", "only_tools": ["set:box"]},
         context=ctx,
     )
     assert not error, answer
@@ -811,7 +819,8 @@ async def test_standing_solo_worker_is_scoped_to_its_live_session_and_public_san
         rows = (await s.scalars(select(Subtask).where(Subtask.agent_id == w.agent))).all()
         [child] = [r for r in rows if r.metadata_.get(team_task.SOLO_BOX_KEY)]
         assert ExecutionContext.for_subtask(next(r for r in rows if r.id == session.first_subtask_id), "").box is None
-        await s.execute(update(Subtask).where(Subtask.id == child.id).values(status="running", started_at=datetime.now(UTC)))
+        await s.execute(update(Subtask).where(Subtask.id == child.id)
+                        .values(status="running", started_at=datetime.now(UTC)))
         await s.commit()
     context = ExecutionContext.for_subtask(child, "child")
     assert context.worker_tools == BOX_TOOLS and context.team_task is None
@@ -859,8 +868,19 @@ async def test_standing_solo_worker_is_scoped_to_its_live_session_and_public_san
     monkeypatch.setattr(box_tools, "forward_request", partial(forward_request, client_factory=fake_client))
     assert not (await worker.run("render", _box=stamp, _run_id=child.id, relay="demo")).get("is_error")
     assert received == ["initial-test-value"]
-    calls_before_revoke = len(client.calls)
+    in_command = asyncio.Event()
+
+    async def long_command():
+        in_command.set()
+        await forever()
+
+    client.answers = [long_command]
+    monkeypatch.setattr(box_tools, "WATCH_SECONDS", 0.01)
+    running = asyncio.create_task(worker.run("sleep 15", _box=stamp, _run_id=child.id))
+    await asyncio.wait_for(in_command.wait(), 5)
     settings._goal_resource_mode = "off"
+    assert (await asyncio.wait_for(running, 5))["is_error"] and client.ended == 1
+    calls_before_revoke = len(client.calls)
     denied = await worker.run("pwd", _box=stamp, _run_id=child.id)
     assert denied["is_error"] and len(client.calls) == calls_before_revoke
     settings._goal_resource_mode = "on"

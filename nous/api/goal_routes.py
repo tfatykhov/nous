@@ -757,7 +757,7 @@ def sandbox_of(goal: Goal, settings: Any) -> dict[str, Any]:
     own = sandbox.effective(settings, goal)
     return {
         **sandbox_options(settings),
-        **({"public_only": True, "says": "This solo goal can use a box on the public network."} if not goal.team else {}),
+        **({"says": "This solo goal can use a box on the public network."} if not goal.team else {}),
         "allowed": own.on,
         "home_open": own.home_open,
         "repositories": list(own.repositories),

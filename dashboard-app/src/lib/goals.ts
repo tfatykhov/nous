@@ -58,7 +58,6 @@ export interface SandboxWords {
 }
 /** What a goal with a team has of the sandbox. */
 export interface GoalSandbox extends SandboxWords {
-  public_only?: boolean;
   allowed: boolean;
   home_open: boolean;
   repositories: string[];
