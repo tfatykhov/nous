@@ -123,7 +123,7 @@
   }
 </script>
 
-<details class="card mt-4 p-4" ontoggle={(e) => {
+<details class="services" ontoggle={(e) => {
   if (e.currentTarget.open) { if (!loaded) void load(); }
   else closeForms();
 }}>
@@ -135,7 +135,7 @@
   {/if}
   <div class="grid gap-2">
     {#each services as service (service.name)}
-      <div class="flex flex-wrap items-center gap-2">
+      <div class="service-row">
         <strong>{service.name}</strong>
         <span>{service.enabled ? 'Enabled' : 'Disabled'}, {service.has_key ? 'Key stored' : 'No key'}{service.mode === 'relay' || service.mode === 'file_and_relay' ? ', Relay configured' : ''}</span>
         <Button size="sm" variant="outline" disabled={busy} onclick={() => edit(service)}>Edit {service.name}</Button>
@@ -146,28 +146,32 @@
     {/each}
   </div>
   {#if editor}
-    <form class="my-3 grid gap-3" onsubmit={(e) => {e.preventDefault(); save();}}>
-      <label>Name <input required disabled={busy || expected !== null} pattern={'[a-z][a-z0-9_]{0,19}'} bind:value={editor.name} /></label>
-      <label>Service mode <select bind:value={editor.mode}>
-        <option value="file">File service</option><option value="relay">CLI relay</option>
-        <option value="file_and_relay">File service and CLI relay</option>
-      </select></label>
-      <label>{editor.mode === 'relay' ? 'HTTPS origin' : 'HTTPS endpoint'} <input required type="url" bind:value={editor.url} /></label>
-      <label>Credential header name <input required bind:value={editor.auth_header} /></label>
+    <form class="editor" onsubmit={(e) => {e.preventDefault(); save();}}>
+      <fieldset class="fields"><legend>Connection</legend>
+        <label>Name <input required disabled={busy || expected !== null} pattern={'[a-z][a-z0-9_]{0,19}'} bind:value={editor.name} /></label>
+        <label>Service mode <select bind:value={editor.mode}>
+          <option value="file">File service</option><option value="relay">CLI relay</option>
+          <option value="file_and_relay">File service and CLI relay</option>
+        </select></label>
+        <label>{editor.mode === 'relay' ? 'HTTPS origin' : 'HTTPS endpoint'} <input required type="url" bind:value={editor.url} /></label>
+        <label>Credential header name <input required bind:value={editor.auth_header} /></label>
+      </fieldset>
       {#if editor.mode !== 'file'}
-        <p>Relay grants allow a sandbox CLI to POST to the exact targets below on the configured HTTPS origin.
-          Each member run can make up to 32 requests per credential.</p>
-        <label>CLI key variable <input required bind:value={editor.relay_key_env} placeholder="GEMINI_API_KEY" /></label>
-        <label>CLI base URL variable <input required bind:value={editor.relay_base_env} placeholder="GOOGLE_GEMINI_BASE_URL" /></label>
-        <label><input type="checkbox" bind:checked={editor.relay_allow_get} disabled={!!editor.job} /> Allow GET requests to any path on this provider origin</label>
-        <label>Allowed POST targets, one per line <textarea required={!editor.relay_allow_get} rows="3" bind:value={relayTargets}></textarea></label>
-        <label><input type="checkbox" disabled={!editor.relay_allow_get} checked={!!editor.job} onchange={e => {
-          if (!editor) return;
-          editor.job = e.currentTarget.checked ? {launch_path:'', id_path:'name', poll_path:'',
-            done_path:'done', done_value:true, result_path:'response', error_path:'error'} : null;
-        }} /> Allow resumable jobs on this relay</label>
+        <fieldset class="fields"><legend>Relay access</legend>
+          <p>Relay grants allow a sandbox CLI to POST to the exact targets below on the configured HTTPS origin.
+            Each member run can make up to 32 requests per credential.</p>
+          <label>CLI key variable <input required bind:value={editor.relay_key_env} placeholder="GEMINI_API_KEY" /></label>
+          <label>CLI base URL variable <input required bind:value={editor.relay_base_env} placeholder="GOOGLE_GEMINI_BASE_URL" /></label>
+          <label class="check"><input type="checkbox" bind:checked={editor.relay_allow_get} disabled={!!editor.job} /> Allow GET requests to any path on this provider origin</label>
+          <label>Allowed POST targets, one per line <textarea required={!editor.relay_allow_get} rows="3" bind:value={relayTargets}></textarea></label>
+          <label class="check"><input type="checkbox" disabled={!editor.relay_allow_get} checked={!!editor.job} onchange={e => {
+            if (!editor) return;
+            editor.job = e.currentTarget.checked ? {launch_path:'', id_path:'name', poll_path:'',
+              done_path:'done', done_value:true, result_path:'response', error_path:'error'} : null;
+          }} /> Allow resumable jobs on this relay</label>
+        </fieldset>
         {#if editor.job}
-          <fieldset class="job-fields">
+          <fieldset class="fields">
             <legend>Provider job contract</legend>
             <label>Launch POST path <input required bind:value={editor.job.launch_path} placeholder="/v1/render" /></label>
             <label>Job ID field <input required bind:value={editor.job.id_path} /></label>
@@ -184,22 +188,26 @@
         {/if}
       {/if}
       {#if editor.mode !== 'relay'}
-      <label>Request template (JSON) <textarea required rows="5" class="block w-full font-mono" bind:value={template}></textarea></label>
-      <p>Use <code>{slot}</code> once as a whole text value. Keep credentials out of the template.</p>
-      <label>Base64 response field <input bind:value={editor.response_path} placeholder="images.0.data" /></label>
-      <p>Leave the field empty for a raw binary response.</p>
-      <label>File extension <input required bind:value={editor.extension} /></label>
-      <label>Response MIME type <input required bind:value={editor.mime_type} /></label>
+      <fieldset class="fields"><legend>File request and response</legend>
+        <label>Request template (JSON) <textarea required rows="5" class="block w-full font-mono" bind:value={template}></textarea></label>
+        <p>Use <code>{slot}</code> once as a whole text value. Keep credentials out of the template.</p>
+        <label>Base64 response field <input bind:value={editor.response_path} placeholder="images.0.data" /></label>
+        <p>Leave the field empty for a raw binary response.</p>
+        <label>File extension <input required bind:value={editor.extension} /></label>
+        <label>Response MIME type <input required bind:value={editor.mime_type} /></label>
+      </fieldset>
       {/if}
-      <label>Maximum output bytes <input required type="number" min="1" max="10485760" bind:value={editor.max_bytes} /></label>
-      <label>Timeout (seconds) <input required type="number" min="1" max="120" bind:value={editor.timeout_seconds} /></label>
-      <label><input type="checkbox" bind:checked={editor.enabled} /> Enabled</label>
+      <fieldset class="fields"><legend>Run limits</legend>
+        <label>Maximum output bytes <input required type="number" min="1" max="10485760" bind:value={editor.max_bytes} /></label>
+        <label>Timeout (seconds) <input required type="number" min="1" max="120" bind:value={editor.timeout_seconds} /></label>
+      </fieldset>
+      <label class="check"><input type="checkbox" bind:checked={editor.enabled} /> Enabled</label>
       <p>Changing the endpoint or header clears the stored key. Definition changes and key rotation require a new goal grant.</p>
-      <div><Button type="submit" disabled={busy}>Save service</Button>
+      <div class="actions"><Button type="submit" disabled={busy}>Save service</Button>
         <Button type="button" variant="outline" disabled={busy} onclick={closeForms}>Cancel</Button></div>
     </form>
   {:else if target}
-    <form class="my-3 grid gap-2" onsubmit={(e) => {e.preventDefault(); applyAction();}}>
+    <form class="editor" onsubmit={(e) => {e.preventDefault(); applyAction();}}>
       {#if action === 'key'}
         <label>New credential header value for {target.name}
           <input type="password" required autocomplete="new-password" bind:value={keyValue} />
@@ -208,7 +216,7 @@
       {:else}
         <p>{action === 'clear' ? 'Remove the stored key for' : 'Delete the operation and its key for'} {target.name}?</p>
       {/if}
-      <div><Button type="submit" disabled={busy}>{action === 'key' ? 'Store key' : 'Confirm removal'}</Button>
+      <div class="actions"><Button type="submit" disabled={busy}>{action === 'key' ? 'Store key' : 'Confirm removal'}</Button>
         <Button type="button" variant="outline" disabled={busy} onclick={closeForms}>Cancel</Button></div>
     </form>
   {:else}
@@ -220,12 +228,42 @@
 </details>
 
 <style>
-  .job-fields { display: grid; gap: 0.75rem; min-width: 0; }
-  .job-fields legend { margin-bottom: 0.5rem; font-weight: 600; }
-  .job-fields label { display: grid; gap: 0.25rem; }
-  .job-fields input {
-    width: 100%; min-width: 0; min-height: 2.75rem; padding: 0.375rem 0.625rem;
-    color: var(--text); background: var(--surface); border: 1px solid var(--field-border); border-radius: 0.5rem;
+  .services {
+    min-width: 0;
+    margin: 1rem 0;
+    padding: 1rem 1.25rem;
+    color: var(--text);
+    background: var(--surface);
+    border: var(--card-border);
+    border-radius: var(--card-radius);
+    box-shadow: var(--card-shadow);
   }
-  .job-fields input:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  summary { display: list-item; list-style: disclosure-closed inside; padding-block: 0.5rem; }
+  details[open] > summary { list-style-type: disclosure-open; }
+  .services p { max-width: 72ch; color: var(--muted); font-size: 0.875rem; overflow-wrap: anywhere; }
+  .service-row, .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 0.5rem; }
+  .service-row { border-top: 1px solid var(--field-border); padding-block: 0.75rem; }
+  .service-row span { font-size: 0.875rem; color: var(--muted); }
+  .editor { display: grid; gap: 1rem; max-width: 44rem; margin-block: 1rem; }
+  .fields { display: grid; min-width: 0; gap: 0.75rem 1rem; }
+  .fields legend { margin-bottom: 0.5rem; font-weight: 650; }
+  .editor label { display: grid; gap: 0.25rem; min-width: 0; font-size: 0.875rem; }
+  .editor input:not([type="checkbox"]), .editor select, .editor textarea {
+    width: 100%; min-width: 0; min-height: 2.75rem; padding: 0.5rem 0.625rem;
+    color: var(--text); background-color: var(--surface);
+    border: 1px solid var(--field-border); border-radius: 0.5rem;
+    font-size: 1rem;
+  }
+  .editor select { padding-right: 2.5rem; }
+  .editor textarea { resize: vertical; font-family: var(--font-mono); }
+  .editor label.check { display: flex; align-items: center; gap: 0.625rem; min-height: 2.75rem; }
+  .check input { width: 1.125rem; height: 1.125rem; flex: none; }
+  .editor :disabled { opacity: 0.65; cursor: not-allowed; }
+  summary:focus-visible, .editor :is(input, select, textarea):focus-visible {
+    outline: 2px solid var(--focus-ring); outline-offset: 2px;
+  }
+  @media (min-width: 48rem) {
+    .fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .fields > p, .fields > .check, .fields > label:has(textarea), .fields > label:has(input[type="url"]) { grid-column: 1 / -1; }
+  }
 </style>
