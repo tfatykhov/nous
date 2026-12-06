@@ -577,7 +577,7 @@ def test_exactly_the_owner_routes_are_guarded(tmp_path) -> None:
         | JUDGE_SECOND_ROUTE_SET
         | TOOL_LOADING_ROUTE_SET
     )
-    assert len(GOAL_ROUTE_SET) == 28
+    assert len(GOAL_ROUTE_SET) == 29
     assert len(AUTONOMY_ROUTE_SET) == 14
     assert len(JUDGE_SECOND_ROUTE_SET) == 5
     assert len(TOOL_LOADING_ROUTE_SET) == 2
