@@ -74,6 +74,7 @@ export interface DeliveryRule {
 
 export interface TeamOptions {
   delivery_available?: boolean;
+  formation_available?: boolean;
   off: string | null;
   limits: TeamLimits;
   checks_per_day: number;
@@ -120,6 +121,7 @@ export interface GoalDetail extends GoalRow {
   daily_at?: string | null;
   /** A goal with a team: the numbers it was made with. */
   team_limits?: TeamLimits;
+  team_formation?: {state: "eligible" | "requested" | "formed"};
   delivery_rule?: DeliveryRule;
   last_delivery?: {
     state: 'unknown' | 'refused' | 'sent'; path: string; sha256: string; chat_id: string;
@@ -285,7 +287,7 @@ export interface CreateBody {
   /** Goal pacing: the goal works once a day from this time ("HH:MM"). */
   daily_at?: string;
   /** F124: the goal is worked on with a team. */
-  team?: true;
+  team?: boolean;
   /** F125: what its team has of the sandbox. */
   sandbox?: { on: boolean; home_open: boolean; repositories: string[] };
 }

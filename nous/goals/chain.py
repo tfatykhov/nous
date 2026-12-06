@@ -34,6 +34,7 @@ from nous.brain import intentions
 from nous.config import owner_sends_on
 from nous.goals import charter, default_prompt, evidence, spend
 from nous.goals import commands as goal_commands
+from nous.goals import team as goal_team
 from nous.goals.store import GoalStore, moved_steps
 from nous.goals.team import online_runs
 from nous.goals.team_work import check_artifact_sources
@@ -273,6 +274,7 @@ class GoalChain:
                 root_id=root_id,
                 started_at=row.started_at,
                 team=row.team,
+                may_request_team=row.ended_at is None and goal_team.can_form(goal, self._settings),
             )
             scope = evidence.Scope(
                 agent_id=self._agent_id,

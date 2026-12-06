@@ -687,6 +687,7 @@ def goal_detail(
         **({"daily_at": _at(goal.daily_at_minute)} if pacing.zone(settings) is not None else {}),
         # A goal with a team: the numbers it was made with.
         **({"team_limits": team_view.limits_of(goal), "sandbox": sandbox_of(goal, settings)} if goal.team else {}),
+        **({"team_formation": {"state": goal.team_formation}} if goal.team_formation else {}),
         "mode_until": _iso(goal.mode_until),
         "mode_hours": goal.mode_hours,
         "commands": commands_state(goal, tally=tally, now=now, settings=settings, ended=mode_ended),
@@ -1142,6 +1143,7 @@ def build_goal_routes(
     def team_options() -> dict[str, Any]:
         return {
             **({"delivery_available": True} if configured_chat(settings) else {}),
+            **({"formation_available": True} if goal_team.formation_on(settings) else {}),
             "off": goal_team.off(settings),
             "limits": team_view.limits_of(Goal(**goal_team.starting(settings))),
             "checks_per_day": settings.brief_checks_per_day,
@@ -1321,8 +1323,8 @@ def build_goal_routes(
             extra["proof"] = guard.proof(request)
         if body.delivery_rule is not None:
             extra.update(delivery_rule=body.delivery_rule.model_dump(), proof=guard.proof(request))
-        if body.team:
-            extra["team"] = True
+        if "team" in body.model_fields_set:
+            extra["team"] = body.team
         if body.sandbox is not None:
             extra.update(sandbox=body.sandbox.sandbox(), proof=guard.proof(request))
         try:

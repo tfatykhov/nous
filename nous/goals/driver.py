@@ -626,6 +626,18 @@ class GoalDriver:
                         select(func.coalesce(func.max(GoalSession.n), 0) + 1).where(GoalSession.goal_id == goal_id)
                     )
                 ).scalar_one()
+                if goal.team_formation == "requested":
+                    if goal_team.can_form(goal, self._settings):
+                        for column, value in goal_team.starting(self._settings).items():
+                            setattr(goal, column, value)
+                        goal.team = True
+                        goal.team_formation = "formed"
+                        note = "Formed a team under the owner's standing authorization."
+                    else:
+                        goal.team_formation = "eligible"
+                        note = "The team request no longer qualifies. This session starts solo."
+                    goal.updated_at = now
+                    self._journal(s, goal_id, "state", note, actor="harness", session_n=n)
                 row = GoalSession(
                     agent_id=self._agent_id,
                     goal_id=goal_id,

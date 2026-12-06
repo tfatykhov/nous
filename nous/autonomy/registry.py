@@ -394,6 +394,16 @@ def _coordinator_loosens(old: Any, new: Any) -> str | None:
     return "A goal may then be worked on by several members at the same time, within its budget, without asking you."
 
 
+def _formation_problem(value: Any) -> str | None:
+    return None if value in _SWITCH else "Automatic team formation must be on or off."
+
+
+def _formation_loosens(old: Any, new: Any) -> str | None:
+    if old != new and new == "on":
+        return "Nous may give an eligible solo goal a team at its next session, within the goal's existing budget."
+    return None
+
+
 def _check_problem(value: Any) -> str | None:
     return None if value in _CHECK_VALUES else f"{_CHECK_LABEL} must be one of the three choices."
 
@@ -511,6 +521,18 @@ ENTRIES: tuple[Entry, ...] = (
         "At once, for the next session of a goal. A session that is open goes on as it started.",
         _coordinator_problem,
         _coordinator_loosens,
+        values=_SWITCH,
+        card=TEAM,
+    ),
+    Entry(
+        "team_formation_mode",
+        "Let Nous form a team for a goal",
+        "New goals with no fixed team choice can request a team. Goals explicitly made solo stay solo.",
+        "switch",
+        "off",
+        "Checked when a goal is created, when it requests a team, and before its next session starts.",
+        _formation_problem,
+        _formation_loosens,
         values=_SWITCH,
         card=TEAM,
     ),

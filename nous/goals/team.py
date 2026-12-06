@@ -1,6 +1,7 @@
 """A goal worked on with a team: when one may start, and what a team's chain is held to.
 
-A goal is made with a team or without one (``brain.goals.team``). A session is a team's when its row says so
+A goal can start with a team or form one at a later session under the owner's standing policy.
+A session is a team's when its row says so
 (``brain.goal_sessions.team``), written when it starts and never changed, so a session that is open keeps what it is
 whatever the owner's switch says later. A goal without a team, and a session that is not a team's, take no path of this
 module.
@@ -52,6 +53,23 @@ def held(settings: Any) -> str | None:
     """Why a start of a goal with a team is held now, as a key of the driver's ``HELD_WORDS``, or None."""
     why = off(settings)
     return None if why is None else "team_off" if why == OFF else "team_roles_off"
+
+
+def formation_on(settings: Any) -> bool:
+    return getattr(settings, "team_formation_mode", "off") == "on" and off(settings) is None
+
+
+def can_form(goal: Goal, settings: Any) -> bool:
+    return (
+        goal.team_formation in ("eligible", "requested")
+        and goal.state == "active"
+        and not goal.team
+        and goal.mode == "contained"
+        and not goal.mix_private_web
+        and not goal.sandbox
+        and goal.pending_request not in ("stop", "cancel")
+        and formation_on(settings)
+    )
 
 
 async def online_runs(session: AsyncSession, agent_id: str, goal_id: UUID) -> frozenset[UUID]:

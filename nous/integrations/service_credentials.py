@@ -17,7 +17,14 @@ from sqlalchemy.exc import IntegrityError
 
 from nous.security.credential_cipher import KeyFile, SecretUnavailable
 from nous.security.secrets import scan_secrets
-from nous.storage.models import SandboxRelayClaim, SandboxService, SandboxServiceClaim, SandboxServiceKey, Subtask
+from nous.storage.models import (
+    ProviderJob,
+    SandboxRelayClaim,
+    SandboxService,
+    SandboxServiceClaim,
+    SandboxServiceKey,
+    Subtask,
+)
 
 SLOT = "{{input}}"
 _SENSITIVE = {
@@ -65,6 +72,40 @@ class ServiceCredentialUnavailable(Exception):
     """The descriptor or the host-side key cannot be used."""
 
 
+class JobConfig(BaseModel):
+    """Owner-defined mapping of one asynchronous provider operation."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+    launch_path: str = Field(max_length=1024)
+    id_path: str
+    poll_path: str = Field(max_length=1024)
+    done_path: str
+    done_value: bool | str = True
+    error_path: str = "error"
+    result_path: str
+
+    @field_validator("id_path", "done_path", "error_path", "result_path")
+    @classmethod
+    def _selector(cls, value: str) -> str:
+        if len(value) > 255 or not re.fullmatch(
+            r"(?:[A-Za-z_][\w-]*|[0-9]{1,6})(?:\.(?:[A-Za-z_][\w-]*|[0-9]{1,6})){0,15}", value, re.ASCII
+        ):
+            raise ValueError("use a dot-separated JSON field or index")
+        return value
+
+    @model_validator(mode="after")
+    def _template(self):
+        if self.poll_path.count("{id}") != 1 or not re.fullmatch(
+            r"(?:/[A-Za-z0-9._:~-]+)*/\{id\}(?:/[A-Za-z0-9._:~-]+)*", self.poll_path
+        ):
+            raise ValueError("use a fixed poll path containing one {id} path component")
+        if any(part in {".", ".."} for part in self.poll_path.split("/")) or self.poll_path.startswith("/_nous/"):
+            raise ValueError("invalid poll path")
+        if isinstance(self.done_value, str) and not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", self.done_value):
+            raise ValueError("use a boolean or a short completion status")
+        return self
+
+
 class ServiceConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
@@ -75,6 +116,7 @@ class ServiceConfig(BaseModel):
     relay_key_env: str = Field(default="", max_length=64)
     relay_base_env: str = Field(default="", max_length=64)
     relay_allow_get: bool = False
+    job: JobConfig | None = None
     relay_paths: list[str] = Field(default_factory=list, max_length=32)
     request_template: dict[str, Any] | None = None
     response_path: str = Field(default="", max_length=255)
@@ -93,6 +135,15 @@ class ServiceConfig(BaseModel):
 
     @model_validator(mode="after")
     def _check_mode(self):
+        if self.job and (
+            not self.relay_allow_get
+            or self.mode == "file"
+            or self.job.launch_path not in self.relay_paths
+            or "?" in self.job.launch_path
+        ):
+            raise ValueError("a managed job requires relay GET and an exact approved JSON POST path")
+        if self.job and self.mode == "file_and_relay" and urlsplit(self.url).path == self.job.launch_path:
+            raise ValueError("the file service must use a different target from the managed job")
         file_fields = (self.request_template, self.extension, self.mime_type)
         if self.mode == "relay":
             if any(item is not None for item in file_fields) or self.response_path:
@@ -138,6 +189,7 @@ class ServiceConfig(BaseModel):
         for target in self.relay_paths:
             if (
                 len(target) > 1024
+                or target.startswith("/_nous/")
                 or not re.fullmatch(r"(?:/[A-Za-z0-9_.:~-]+)+(?:\?alt=sse)?", target)
                 or any(part in {".", ".."} for part in target.partition("?")[0].split("/"))
                 or scan_secrets(target)
@@ -338,6 +390,20 @@ class ServiceCredentialStore:
     async def claim_call(self, run_id: uuid.UUID, descriptor: ServiceDescriptor) -> bool:
         return await self._claim(run_id, descriptor, relay=False)
 
+    async def owns_provider_id(self, service: str, identifier: str) -> bool:
+        async with self._db.session() as session:
+            return bool(
+                await session.scalar(
+                    select(ProviderJob.id)
+                    .where(
+                        ProviderJob.agent_id == self.agent_id,
+                        ProviderJob.service == service,
+                        ProviderJob.provider_id == identifier,
+                    )
+                    .limit(1)
+                )
+            )
+
     async def claim_relay_call(self, run_id: uuid.UUID, descriptor: ServiceDescriptor) -> bool:
         return await self._claim(run_id, descriptor, relay=True)
 
@@ -393,6 +459,8 @@ class ServiceCredentialStore:
         async with self._db.session() as s:
             row, key = await self._locked(s, config.name, expected)
             definition = config.model_dump(exclude={"name"})
+            if config.job is None:
+                definition.pop("job")
             if not config.relay_allow_get:
                 definition.pop("relay_allow_get")  # Keep pre-GET definitions and their revision stable.
             if config.mode == "file":

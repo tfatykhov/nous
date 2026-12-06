@@ -13,7 +13,7 @@
   } from '../../lib/autonomy_settings';
   import {
     ADD_MODEL_LABEL, CHECK, CHECK_KEPT_TEXT, CHECK_MODEL, CHECK_TRY_TEXT, CHECK_WORDS, COORDINATOR, COORDINATOR_TITLE, ROLES_NEEDED_TEXT, TOOL_USE_TITLE,
-    checksText, coordinatorText, DEFAULT_MODELS_LABEL, DEFAULT_MODELS_TEXT, DEFAULT_SETS_LABEL, HARDENING_OFF_TEXT, KEEP_LABEL, MODE, MODELS,
+    checksText, coordinatorText, DEFAULT_MODELS_LABEL, DEFAULT_MODELS_TEXT, DEFAULT_SETS_LABEL, FORMATION, HARDENING_OFF_TEXT, KEEP_LABEL, MODE, MODELS,
     MODELS_TITLE, NEW_SET_LABEL, NO_ROLES_TEXT, NO_TEXT, PICK_TEXT, READ_AGAIN_LABEL, ROLES, ROLES_MOVED_TEXT, ROLES_TITLE, SAVED_TEXT, SEARCH_AT,
     SERVER_MODEL_TEXT, SETS, SETS_TITLE, SET_NAME_HINT, SET_NAME_LABEL, TEAM_SUBTITLE, TEAM_TITLE, TOOL_SIDES,
     UNDONE_TEXT, UNDO_LABEL,
@@ -67,6 +67,7 @@
   let setsRow = $derived(entries.find((e) => e.key === SETS));
   let rolesRow = $derived(entries.find((e) => e.key === ROLES));
   let coordinator = $derived(entries.find((e) => e.key === COORDINATOR));
+  let formation = $derived(entries.find((e) => e.key === FORMATION));
   let check = $derived(entries.find((e) => e.key === CHECK));
   let checkModel = $derived(entries.find((e) => e.key === CHECK_MODEL));
   // The server's model stays in the list when it is not offered any more.
@@ -140,7 +141,7 @@
     busy = null;
     await tick();
     // The radio the owner clicked stays checked in the page even when the change was refused.
-    for (const [name, row] of [['mode', mode], ['coordinator', coordinator], ['check', check]] as const) {
+    for (const [name, row] of [['mode', mode], ['coordinator', coordinator], ['formation', formation], ['check', check]] as const) {
       const radio = document.getElementById(`team-${name}-${row?.value}`) as HTMLInputElement | null;
       if (radio) radio.checked = true;
     }
@@ -408,6 +409,27 @@
     </section>
   {/if}
 
+  {#if formation}
+    <section class="card" aria-labelledby="team-formation">
+      <h2 id="team-formation">{formation.label}</h2>
+      <fieldset class="choice" disabled={busy !== null}>
+        <legend class="sr-only">{formation.label}</legend>
+        {#each formation.values as word (word)}
+          <label class="opt opt-{word}" class:on={formation.value === word}>
+            <input type="radio" id="team-formation-{word}" name="team-formation" value={word} checked={formation.value === word}
+              aria-describedby="team-formation-d" onchange={() => void save(FORMATION, FORMATION, word, SAVED_TEXT, 'Turn on')} />
+            <span>{SWITCH_WORDS[word] ?? word}</span>
+          </label>
+        {/each}
+      </fieldset>
+      <p class="description" id="team-formation-d">{formation.description}</p>
+      <p class="line">{formation.applies}</p>
+      {#if formation.value === 'on' && (coordinator?.value !== 'on' || mode?.value !== 'on' || !answer?.hardening)}
+        <p class="warn">Automatic formation requires the coordinator, roles and tool lists, and task hardening.</p>
+      {/if}
+      {@render changed(formation)}
+    </section>
+  {/if}
   {#if coordinator}<LimitsTab team read={$store.lastUpdated} />{/if}
 
   {#if modelsRow}

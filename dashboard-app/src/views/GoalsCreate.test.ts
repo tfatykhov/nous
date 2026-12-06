@@ -76,6 +76,19 @@ describe('Goals: a goal with a team', () => {
   const withTeams = (over = {}) => OPTIONS({ has_default_channel: true, team: { ...TEAM, ...over } });
   const box = (form: HTMLElement) => within(form).getByRole('checkbox', { name: 'With a team' }) as HTMLInputElement;
 
+  it.each(['auto', 'solo', 'team'])('persists the owner’s %s formation choice', async (choice) => {
+    options = withTeams({ formation_available: true });
+    const form = await openForm();
+    const mode = within(form).getByRole('combobox', {name: 'Who should work on this goal?'}) as HTMLSelectElement;
+    expect(mode.value).toBe('auto');
+    await fireEvent.change(mode, {target: {value: choice}});
+    await fillTexts(form);
+    await fireEvent.click(within(form).getByRole('button', {name: choice === 'team' ? 'Start' : 'Create draft'}));
+    await waitFor(() => expect(posts().length).toBeGreaterThan(0));
+    if (choice === 'auto') expect(posts()[0].body).not.toHaveProperty('team');
+    else expect(posts()[0].body).toHaveProperty('team', choice === 'team');
+  });
+
   it('is not offered while teams are off on the server', async () => {
     const form = await openForm();
     expect(within(form).queryByRole('checkbox', { name: 'With a team' })).toBeNull();
