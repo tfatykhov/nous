@@ -12,6 +12,7 @@ answer: closing it, half of it too, or sending one more byte, cancels a command.
 - ``run_relay``: adds the held goal's UUID, two environment variable names and a local authentication header.
   Before the ordinary run result, the supervisor may send an R-prefixed JSON frame with path and size, followed by a
   frame containing a POST body. An opt-in run also accepts G-prefixed GET metadata and an empty body frame.
+  A methods grant uses M-prefixed metadata with an explicit method and nullable content_type, then a raw body frame.
   The client checks both and answers with a status, media type and size in a JSON frame
   followed by a body frame. Requests are serial. The real provider credential stays in the host's forward callback.
 - ``keep``: ``{v, op, goal, task, path}``. Answer ``{v, size}``, then frames of raw bytes until that many have come.
@@ -120,7 +121,7 @@ def run_request(
     cwd: str,
     timeout: int,
     limits: Limits,
-    relay: dict[str, str | bool] | None = None,
+    relay: dict[str, object] | None = None,
 ) -> bytes:
     if len(command.encode()) > MAX_COMMAND:  # raises for half a character, as ValueError too
         raise ValueError("the command is too long")
@@ -148,6 +149,30 @@ def relay_path(path: object) -> bool:
     )
 
 
+def relay_http_method(method: object) -> bool:
+    return (
+        isinstance(method, str)
+        and bool(re.fullmatch(r"[A-Z][A-Z0-9-]{0,31}", method))
+        and method not in ("CONNECT", "TRACE", "TRACK")
+    )
+
+
+def relay_content_type(value: object) -> bool:
+    if value is None:
+        return True
+    if not isinstance(value, str) or not 1 <= len(value) <= 256:
+        return False
+    token = r"[!#$%&'*+.^_$|~0-9A-Za-z\x60-]+"
+    parameter = rf'{token}=(?:{token}|"[ !#-\[\]-~]*")'
+    return bool(re.fullmatch(rf"{token}/{token}(?: *; *{parameter})*", value))
+
+
+def relay_method_allowed(method: str, path: str, methods) -> bool:
+    return relay_http_method(method) and (
+        method in methods or "*" in methods or (method in ("GET", "POST") and path.startswith("/_nous/jobs/"))
+    )
+
+
 def relay_get_path(path: object) -> bool:
     """A bounded ASCII HTTP origin-form target. Keep percent-encoded query values intact."""
     if not isinstance(path, str) or not 1 <= len(path) <= 4096 or not path.startswith("/") or path.startswith("//"):
@@ -163,8 +188,21 @@ def relay_get_path(path: object) -> bool:
     return not route.startswith("//") and all(part not in (".", "..") for part in route.split("/"))
 
 
-def read_relay_request(data: bytes, *, allow_get: bool = False) -> tuple[str, int] | None:
-    """R frames contain POST metadata. G frames describe a GET and must have a zero-length body frame."""
+def read_relay_request(
+    data: bytes, *, allow_get: bool = False, methods=()
+) -> tuple[str, int] | tuple[str, int, str, str | None] | None:
+    """M frames carry explicit methods and media. R and G belong to legacy runs."""
+    if data.startswith(b"M"):
+        obj = _object(data[1:], {"path", "size", "method", "content_type"})
+        if not methods or isinstance(obj, Refused) or not relay_get_path(obj["path"]):
+            raise ProtocolError("invalid method-aware relay request")
+        method, path = obj["method"], obj["path"]
+        if not relay_method_allowed(method, path, methods) or not relay_content_type(obj["content_type"]):
+            raise ProtocolError("invalid relay method or media type")
+        size = _whole(obj["size"], 0, 0 if method in ("GET", "HEAD") else MAX_REQUEST)
+        return path, size, method, obj["content_type"]
+    if methods and data.startswith((b"G", b"R")):
+        raise ProtocolError("legacy request on a method-aware relay")
     if data.startswith(b"G"):
         obj = _object(data[1:], {"path", "size"})
         if not allow_get or isinstance(obj, Refused) or not relay_get_path(obj["path"]):

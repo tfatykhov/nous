@@ -67,13 +67,17 @@ def test_nothing_in_the_package_can_start_a_process():
                 assert node.func.id not in {"__import__", "eval", "exec", "compile", "open", "getattr"}, file.name
 
 
-def test_only_the_tools_import_the_box_and_forwarder_uses_only_path_validation():
+def test_only_the_tools_import_the_box_and_services_use_only_http_validation():
+    validators = {
+        "command_relay.py": {"relay_content_type", "relay_get_path"},
+        "service_credentials.py": {"relay_http_method"},
+    }
     for file in sorted((ROOT / "nous").rglob("*.py")):
         if file.parent != ROOT / "nous" / "box" and file != ROOT / "nous" / "api" / "box_tools.py":
             tree = ast.parse(file.read_text("utf-8"))
-            if file == ROOT / "nous" / "integrations" / "command_relay.py":
+            if file.parent == ROOT / "nous" / "integrations" and file.name in validators:
                 imports = [n for n in tree.body if isinstance(n, ast.ImportFrom) and n.module == "nous.box.protocol"]
-                assert len(imports) == 1 and [a.name for a in imports[0].names] == ["relay_get_path"]
+                assert len(imports) == 1 and {a.name for a in imports[0].names} == validators[file.name]
                 tree.body.remove(imports[0])
             assert not any("box" in name.split(".") for name in imports_of(tree)), file
 
@@ -93,7 +97,9 @@ def server():
 
 def test_the_two_sides_have_the_same_numbers():
     s = server()
-    for name in ("VERSION", "MAX_REQUEST", "MAX_COMMAND", "MAX_KEEP", "MAX_SERVICE", "KEEP_PIECE", "MAX_SECONDS", "MAX_COMMANDS"):
+    for name in (
+        "VERSION", "MAX_REQUEST", "MAX_COMMAND", "MAX_KEEP", "MAX_SERVICE", "KEEP_PIECE", "MAX_SECONDS", "MAX_COMMANDS",
+    ):
         assert getattr(s, name) == getattr(protocol, name), name
     assert protocol.STREAM_MAX == s.HEAD + s.TAIL
     text = (ROOT / "box" / "server.py").read_text(encoding="utf-8")
@@ -197,6 +203,49 @@ def test_a_lone_surrogate_does_not_come_through():
 
 
 # ---- the client -------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("method", ["PUT", "PATCH", "OPTIONS", "PROPFIND", "X-READ2"])
+def test_explicit_relay_frames_keep_method_size_and_media(method):
+    content_type = 'application/octet-stream; profile="sample data"'
+    frame = b"M" + json.dumps(dict(v=2, path="/a?q=v", method=method, size=2, content_type=content_type)).encode()
+    for methods in [(method,), ("*",)]:
+        assert protocol.read_relay_request(frame, methods=methods) == ("/a?q=v", 2, method, content_type)
+    with pytest.raises(protocol.ProtocolError):
+        protocol.read_relay_request(frame)
+
+
+@pytest.mark.parametrize(("methods", "fields"), [
+    (["PATCH"], {"method": "POST"}), (["*"], {"method": "CONNECT"}), (["*"], {"method": "TRACK"}),
+    (["*"], {"method": "TRACE"}), (["*"], {"method": "get"}), (["*"], {"method": "X READ"}),
+    (["*"], {"size": protocol.MAX_REQUEST + 1}), (["*"], {"method": "GET", "size": 1}),
+    (["*"], {"method": "HEAD", "size": 1}), (["*"], {"path": "//other.example/"}),
+    (["*"], {"content_type": "text/plain\r\nX-Api-Key: invalid"}), (["*"], {"content_type": "x/" + "z" * 255}),
+    (["*"], {"content_type": "bad type"}), (["*"], {"headers": {"X-Api-Key": "invalid"}}),
+])
+def test_method_aware_frame_rejects_malformed_metadata_and_ungranted_operations(methods, fields):
+    metadata = {"v": 2, "method": "PUT", "path": "/data", "size": 0, "content_type": None, **fields}
+    frame = b"M" + json.dumps(metadata).encode()
+    with pytest.raises(protocol.ProtocolError):
+        protocol.read_relay_request(frame, methods=methods)
+
+
+@pytest.mark.parametrize("marker", [b"G", b"R"])
+def test_method_aware_relay_rejects_legacy_frames(marker):
+    with pytest.raises(protocol.ProtocolError):
+        protocol.read_relay_request(marker + b'{"v":2,"path":"/a","size":2}', methods=("*",))
+
+
+@pytest.mark.parametrize("methods", [["*","GET"], ["CONNECT"], ["get"], ["PUT","PUT"], [1], "GET", []])
+def test_box_rejects_invalid_method_grant_lists(methods):
+    s = server()
+    request = protocol.run_request(
+        goal=GOAL, task=1, command="true", cwd=".", timeout=2, limits=protocol.Limits(),
+        relay={"id": ID, "key_env": "SDK_API_KEY", "base_env": "SDK_BASE_URL", "auth_header": "X-Api-Key",
+               "methods": methods},
+    )
+    with pytest.raises(s.BadRequest):
+        s.parse(request[4:])
 
 
 @pytest.mark.parametrize(

@@ -382,6 +382,50 @@ for path, auth, body, expected in [
     assert result.out.head.splitlines() == (["pending", "complete"] if enabled else [])
 
 
+@pytest.mark.parametrize("methods", [("X-SEND",), ("*",)])
+async def test_method_grants_forward_binary_and_local_jobs_over_loopback(box, methods):
+    from nous.box.client import BoxClient
+    from nous.box.protocol import Limits
+
+    calls = []
+
+    async def forward(path, body, *, method, content_type):
+        calls.append((method, path, body, content_type))
+        return 200, "application/octet-stream", b"ok"
+
+    code = f"""import http.client, os, urllib.parse
+url = urllib.parse.urlsplit(os.environ['SDK_BASE_URL'])
+key = os.environ['SDK_API_KEY']
+for method, path, body, headers, expected in [
+    ('X-SEND', '/data?a=b', bytes([0,255]), {{'Content-Type':'application/octet-stream; version=1'}}, 200),
+    ('POST', '/_nous/jobs/x', b'{{}}', {{}}, 200), ('GET', '/_nous/jobs/receipt', None, {{}}, 200),
+    ('DELETE', '/data', None, {{}}, {200 if methods == ("*",) else 400}),
+    ('CONNECT', '/data', None, {{}}, 400), ('TRACE', '/data', None, {{}}, 400),
+    ('X-SEND', '/data', None, {{'Connection':'Upgrade','Upgrade':'websocket'}}, 400),
+    ('X-SEND', '/data', None, {{'Content-Type':'text/plain; token='+key}}, 400),
+    ('X-SEND', '/data', bytes(key, 'ascii'), {{}}, 400)]:
+    conn = http.client.HTTPConnection(url.hostname, url.port)
+    conn.request(method, path, body=body, headers={{'X-Api-Key':key, **headers}})
+    reply = conn.getresponse()
+    assert reply.status == expected, (method, reply.status, expected)
+    reply.read()
+    conn.close()
+"""
+    result = await BoxClient(box.sock).run_relay(
+        "python3 - <<'PY'\n" + code + "\nPY", goal=GOAL, goal_id=ID, task=1, cwd=".", timeout=10,
+        key_env="SDK_API_KEY", base_env="SDK_BASE_URL", auth_header="X-Api-Key", methods=methods,
+        forward=forward, limits=Limits(floor_mb=0, work_floor_mb=0),
+    )
+    assert result.exit == 0, result.err
+    expected = [
+        ("X-SEND", "/data?a=b", bytes([0, 255]), "application/octet-stream; version=1"),
+        ("POST", "/_nous/jobs/x", b"{}", None), ("GET", "/_nous/jobs/receipt", None, None),
+    ]
+    if methods == ("*",):
+        expected.append(("DELETE", "/data", None, None))
+    assert calls == expected
+
+
 async def test_ending_the_relay_command_cancels_the_pending_provider_call(box):
     from nous.box.client import BoxClient
     from nous.box.protocol import Limits

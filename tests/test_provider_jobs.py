@@ -82,6 +82,47 @@ async def due(w, handle, **values):
 
 
 @pytest.mark.postgres_only
+async def test_dynamic_job_binds_method_target_and_body_to_one_launch(world):
+    w = world
+    config = w.desc.model_dump(exclude={"id", "has_key", "revision"})
+    config.update(relay_paths=[], relay_allow_get=False, relay_methods=["GET", "PUT", "PATCH"])
+    del config["job"]["launch_path"]
+    w.desc = await w.store.save(ServiceConfig(**config), w.desc.revision)
+    hits = []
+
+    def serve(req):
+        hits.append((req.method, req.url.raw_path, req.content))
+        if req.method == "GET":
+            return httpx.Response(200, json={"done": True, "out": {"files": [{"uri": "movie.mp4"}]}})
+        return httpx.Response(200, json={"name": RAW})
+
+    client = provider(serve)
+    envelope = {"method": "PUT", "path": "/v2/jobs/video?model=x", "body": [1, 2]}
+    for denied in (
+        {"method": "POST"},
+        {"path": "//other.example"},
+        {"path": "/v2?access_token=x"},
+        {"path": "/_nous/jobs/slot"},
+        {"method": "GET"},
+    ):
+        assert (await send(w, client, "video", json.dumps(envelope | denied).encode()))[0] == 403
+    assert not hits
+    first = await send(w, client, "video", json.dumps(envelope).encode())
+    handle = first[1]["handle"]
+    assert first[1]["state"] == "pending"
+    assert (await send(w, client, "video", json.dumps(dict(reversed(envelope.items()))).encode()))[1][
+        "handle"
+    ] == handle
+    for changed in ({"method": "PATCH"}, {"path": "/v2/jobs/audio"}, {"body": [3]}):
+        assert (await send(w, client, "video", json.dumps(envelope | changed).encode()))[0] == 409
+    await due(w, handle)
+    assert (await send(w, client, handle, successor=True, assigned=(UUID(handle),)))[1]["result"] == "movie.mp4"
+    assert hits == [("PUT", b"/v2/jobs/video?model=x", b"[1,2]"), ("GET", ("/v1/" + RAW).encode(), b"")]
+    assert (await send(w, client, "no-body", b'{"method":"PATCH","path":"/v2/start"}'))[1]["state"] == "pending"
+    assert hits[-1] == ("PATCH", b"/v2/start", b"")
+
+
+@pytest.mark.postgres_only
 async def test_shared_slot_handoff_and_bounded_polling(world):
     w = world
     hits = []

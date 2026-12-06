@@ -89,7 +89,8 @@ async def test_assigned_command_stops_forwarding_when_goal_ends(runner_env, tmp_
 
 
 @pytest.mark.postgres_only
-async def test_coordinator_hands_pending_job_to_another_member(runner_env, tmp_path, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("dynamic", [False, True])
+async def test_coordinator_hands_pending_job_to_another_member(runner_env, tmp_path, monkeypatch, dynamic):  # noqa: F811
     w = await boxed(runner_env, tmp_path, [REPORT])
     master = tmp_path / "master"
     master.write_bytes(base64.b64encode(b"a" * 32))
@@ -105,10 +106,17 @@ async def test_coordinator_hands_pending_job_to_another_member(runner_env, tmp_p
             auth_header="Authorization",
             relay_key_env="RENDER_API_KEY",
             relay_base_env="RENDER_BASE_URL",
-            relay_paths=["/render"],
-            relay_allow_get=True,
+            **(
+                {"relay_methods": ["GET", "PATCH"]}
+                if dynamic
+                else {"relay_paths": ["/render"], "relay_allow_get": True}
+            ),
             job=dict(
-                launch_path="/render", id_path="name", poll_path="/v1/{id}", done_path="done", result_path="output"
+                **({} if dynamic else {"launch_path": "/render"}),
+                id_path="name",
+                poll_path="/v1/{id}",
+                done_path="done",
+                result_path="output",
             ),
         ),
         None,
@@ -119,7 +127,8 @@ async def test_coordinator_hands_pending_job_to_another_member(runner_env, tmp_p
 
     def provider(request):
         requests.append((request.method, request.url.path))
-        if request.method == "POST":
+        if request.method in {"POST", "PATCH"}:
+            assert json.loads(request.content) == {"prompt": "local test"}
             return httpx.Response(200, json={"name": "operations/provider-private-id"})
         return httpx.Response(200, json={"done": True, "output": {"frames": 15}})
 
@@ -129,10 +138,19 @@ async def test_coordinator_hands_pending_job_to_another_member(runner_env, tmp_p
             yield client
 
     async def command(self, command, *, forward, **kwargs):
-        if command == "launch":
+        if dynamic:
+            assert set(kwargs["methods"]) == {"GET", "PATCH"}
+        if command == "launch" and dynamic:
+            payload = {"method": "PATCH", "path": "/renders/intro", "body": {"prompt": "local test"}}
+            endpoint = "/_nous/jobs/render"
+            assert (await forward(endpoint, b"{}", method="PUT", content_type="application/json"))[0] == 403
+            reply = await forward(
+                endpoint, json.dumps(payload).encode(), method="POST", content_type="application/json"
+            )
+        elif command == "launch":
             reply = await forward("/_nous/jobs/render", b'{"prompt":"local test"}')
         else:
-            reply = await forward("/_nous/jobs/" + replies[0]["handle"], None)
+            reply = await forward("/_nous/jobs/" + replies[0]["handle"], None, **({"method": "GET"} if dynamic else {}))
         assert reply[0] == 200
         replies.append(json.loads(reply[2]))
         return ran()
@@ -167,7 +185,8 @@ async def test_coordinator_hands_pending_job_to_another_member(runner_env, tmp_p
         await set_run(w, finisher.id)
         await call(w.tools, "box_run", ctx=ExecutionContext.for_subtask(finisher, "subtask-2"), command="resume")
         assert replies[-1] == {"handle": handle, "state": "done", "result": {"frames": 15}}
-        assert requests == [("POST", "/render"), ("GET", "/v1/operations/provider-private-id")]
+        launch = ("PATCH", "/renders/intro") if dynamic else ("POST", "/render")
+        assert requests == [launch, ("GET", "/v1/operations/provider-private-id")]
     finally:
         team_task.set_relay_credentials(None)
         team_task.set_task_loader(None)

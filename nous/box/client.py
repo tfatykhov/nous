@@ -17,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import struct
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 
 from nous.box import protocol
 
@@ -111,10 +111,21 @@ class BoxClient:
         key_env: str,
         base_env: str,
         auth_header: str,
-        forward: Callable[[str, bytes | None], Awaitable[tuple[int, str, bytes]]],
+        forward: Callable[..., Awaitable[tuple[int, str, bytes]]],
         allow_get: bool = False,
+        methods: Sequence[str] = (),
         limits: protocol.Limits | None = None,
     ) -> protocol.RunResult:
+        if isinstance(methods, (str, bytes)):
+            raise BoxRefused("bad_request")
+        methods = tuple(methods)
+        if methods and (
+            allow_get or len(methods) > 32
+            or (methods != ("*",) and (
+                not all(map(protocol.relay_http_method, methods)) or len(set(methods)) != len(methods)
+            ))
+        ):
+            raise BoxRefused("bad_request")
         try:
             request = protocol.run_request(
                 goal=goal,
@@ -129,6 +140,7 @@ class BoxClient:
                     "base_env": base_env,
                     "auth_header": auth_header,
                     **({"allow_get": True} if allow_get else {}),
+                    **({"methods": methods} if methods else {}),
                 },
             )
         except ValueError as exc:
@@ -138,26 +150,29 @@ class BoxClient:
             forwarded = False
             header = await _frame(reader, protocol.MAX_ANSWER)
             while True:
-                args = protocol.read_relay_request(header, allow_get=allow_get)
+                args = protocol.read_relay_request(header, allow_get=allow_get, methods=methods)
                 if args is None:
                     result = protocol.read_run(header)
                     if forwarded and isinstance(result, protocol.Refused):
                         raise BoxLost("relay closed after transmission")
                     return result
-                path, size = args
+                path, size = args[:2]
                 body = await _frame(reader, size)
-                if size:
+                if len(body) != size:
+                    raise protocol.ProtocolError("invalid relay body size")
+                if size and not methods:
                     protocol.check_relay_body(body, size)
                 forwarded = True
                 # The supervisor can end the command while the provider is still answering.
                 # Watch the socket concurrently so that its end cancels the pending forward.
-                pending = asyncio.ensure_future(forward(path, body if size else None))
+                metadata = {"method": args[2], "content_type": args[3]} if methods else {}
+                pending = asyncio.ensure_future(forward(path, body or None, **metadata))
                 next_frame = asyncio.create_task(_frame(reader, protocol.MAX_ANSWER))
                 try:
                     done, _ = await asyncio.wait((pending, next_frame), return_when=asyncio.FIRST_COMPLETED)
                     if next_frame in done:
                         header = next_frame.result()
-                        if protocol.read_relay_request(header, allow_get=allow_get) is not None:
+                        if protocol.read_relay_request(header, allow_get=allow_get, methods=methods) is not None:
                             raise protocol.ProtocolError("overlapping relay requests")
                     else:
                         try:
