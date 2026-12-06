@@ -29,7 +29,7 @@ import httpx
 from nous.api.attachments import classify_attachment, sanitize_filename
 from nous.api.models import Attachment
 from nous.brain.commitments import format_short_id, parse_short_id
-from nous.goals import telegram_intake
+from nous import telegram_intake
 from nous.log_redaction import configure_logging
 from nous.owner_actions import ANSWER_REFUSALS, CANCEL_REFUSALS, DECISION_REFUSALS, parse_callback
 

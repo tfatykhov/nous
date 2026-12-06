@@ -67,7 +67,7 @@ from nous.api.tool_classes import (
 )
 from nous.autonomy import tool_guard
 from nous.brain.intentions import AUTHORITY_INTERNAL
-from nous.goals import standing
+from nous.autonomy import standing
 from nous.goals.charter import ToolLine
 from nous.goals.commands import MODE_COMMANDS, CommandsEntry, decide_commands
 from nous.goals.commands import enabled as commands_enabled

@@ -306,6 +306,7 @@ AUTONOMY_ROUTE_SET = {
     ("DELETE", "/autonomy/tools/{tool}"),
 }
 GOAL_ROUTE_SET = {
+    ("POST", "/goals/telegram-intake"),
     ("GET", "/goals"),
     ("GET", "/goals/options"),
     ("GET", "/goals/commands"),

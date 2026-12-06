@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock
 import pytest
 from goal_routes_support import OWNER, PROXY, make_env
 
-from nous.goals.telegram_intake import objective, signature
+from nous.telegram_intake import objective, signature
 from nous.telegram_bot import NousTelegramBot, _RetryGoalIntake
 
 

@@ -116,7 +116,7 @@ from nous.autonomy import sandbox, tool_guard
 from nous.autonomy.sandbox import GoalSandbox
 from nous.brain.continuation import owner_channel
 from nous.goals import activity as goal_activity
-from nous.goals import telegram_intake
+from nous import telegram_intake
 from nous.goals import awaiting as goal_awaiting
 from nous.goals import commands as goal_commands
 from nous.goals import default_prompt, pacing, team_view
