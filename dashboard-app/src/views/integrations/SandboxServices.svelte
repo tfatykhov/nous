@@ -4,13 +4,13 @@
   import { problemText } from '../../lib/integrations';
 
   type JobConfig = {
-    launch_path: string; id_path: string; poll_path: string; done_path: string;
+    launch_path?: string; id_path: string; poll_path: string; done_path: string;
     done_value: boolean | string; result_path: string; error_path: string;
   };
   type Config = {
     job?: JobConfig | null;
     mode: 'file' | 'relay' | 'file_and_relay'; relay_key_env: string; relay_base_env: string;
-    relay_paths: string[]; relay_allow_get: boolean;
+    relay_paths: string[]; relay_allow_get: boolean; relay_methods?: string[];
     name: string; url: string; auth_header: string; request_template: Record<string, unknown>;
     response_path: string; mime_type: string; extension: string; max_bytes: number; timeout_seconds: number; enabled: boolean;
   };
@@ -25,6 +25,10 @@
   let editor = $state<Config | null>(null);
   let expected = $state<string | null>(null);
   let relayTargets = $state('');
+  let access = $state<'methods' | 'all' | 'paths'>('methods');
+  let methodText = $state('GET');
+  const methods = $derived(methodText.toUpperCase().split(/[\s,]+/).filter(Boolean));
+  const canPoll = $derived(access === 'all' || (access === 'methods' ? methods.includes('GET') : editor?.relay_allow_get));
   let template = $state('');
   let target = $state<Service | null>(null);
   let action = $state<'key' | 'clear' | 'delete'>('key');
@@ -62,6 +66,11 @@
       max_bytes: service.max_bytes, timeout_seconds: service.timeout_seconds, enabled: service.enabled,
     } : {mode:'file', relay_key_env:'', relay_base_env:'', relay_paths:[], relay_allow_get:false, name:'', url:'', auth_header:'Authorization', request_template:{text:slot}, response_path:'',
       mime_type:'image/png', extension:'png', max_bytes:1048576, timeout_seconds:30, enabled:false};
+    const granted = service?.relay_methods ?? [];
+    access = 'methods';
+    if (granted.includes('*')) access = 'all';
+    else if (service && (service.mode ?? 'file') !== 'file' && !granted.length) access = 'paths';
+    methodText = granted.length && access === 'methods' ? granted.join(', ') : 'GET';
     relayTargets = editor.relay_paths.join('\n');
     template = JSON.stringify(editor.request_template, null, 2);
   }
@@ -104,9 +113,21 @@
     if (mode !== 'file') {
       fields.relay_key_env = editor.relay_key_env;
       fields.relay_base_env = editor.relay_base_env;
-      fields.relay_allow_get = editor.relay_allow_get;
-      if (editor.job) fields.job = editor.job;
-      fields.relay_paths = relayTargets.split('\n').map(path => path.trim()).filter(Boolean);
+      if (access === 'paths') {
+        fields.relay_allow_get = editor.relay_allow_get;
+        fields.relay_paths = relayTargets.split('\n').map(path => path.trim()).filter(Boolean);
+      } else {
+        if (access === 'methods' && (!methods.length || methods.some(m => !/^[A-Z][A-Z0-9-]{0,31}$/.test(m) || ['CONNECT','TRACE','TRACK'].includes(m)))) {
+          message = 'Enter HTTP methods such as GET, POST or PATCH.';
+          return;
+        }
+        fields.relay_methods = access === 'all' ? ['*'] : [...new Set(methods)];
+      }
+      if (editor.job) {
+        if (!canPoll) { message = 'Allow GET to poll resumable jobs.'; return; }
+        const {launch_path, ...mapping} = editor.job;
+        fields.job = access === 'paths' ? {...mapping, launch_path} : mapping;
+      }
     }
     void change(() => apiRequest(servicePath(name), 'PUT', {...fields, expected_revision:expected}));
   }
@@ -158,22 +179,37 @@
       </fieldset>
       {#if editor.mode !== 'file'}
         <fieldset class="fields"><legend>Relay access</legend>
-          <p>Relay grants allow a sandbox CLI to POST to the exact targets below on the configured HTTPS origin.
-            Each member run can make up to 32 requests per credential.</p>
+          <p>Each member run can make up to 32 direct requests per credential.</p>
           <label>CLI key variable <input required bind:value={editor.relay_key_env} placeholder="GEMINI_API_KEY" /></label>
           <label>CLI base URL variable <input required bind:value={editor.relay_base_env} placeholder="GOOGLE_GEMINI_BASE_URL" /></label>
-          <label class="check"><input type="checkbox" bind:checked={editor.relay_allow_get} disabled={!!editor.job} /> Allow GET requests to any path on this provider origin</label>
-          <label>Allowed POST targets, one per line <textarea required={!editor.relay_allow_get} rows="3" bind:value={relayTargets}></textarea></label>
-          <label class="check"><input type="checkbox" disabled={!editor.relay_allow_get} checked={!!editor.job} onchange={e => {
+          <label>Provider access <select bind:value={access}>
+            <option value="methods">Selected HTTP methods on any path</option>
+            <option value="all">All HTTP methods on any path</option>
+            <option value="paths">Exact POST targets and optional GET</option>
+          </select></label>
+          {#if access === 'methods'}
+            <label>Allowed HTTP methods <input required bind:value={methodText} placeholder="GET, POST, PATCH" /></label>
+          {:else if access === 'all'}
+            <p>Members can read, create, change or delete resources wherever this credential permits on the provider origin.</p>
+          {:else}
+            <label class="check"><input type="checkbox" bind:checked={editor.relay_allow_get} disabled={!!editor.job} /> Allow GET requests to any path on this provider origin</label>
+            <label>Allowed POST targets, one per line <textarea required={!editor.relay_allow_get} rows="3" bind:value={relayTargets}></textarea></label>
+          {/if}
+          <label class="check"><input type="checkbox" disabled={!canPoll && !editor.job} checked={!!editor.job} onchange={e => {
             if (!editor) return;
             editor.job = e.currentTarget.checked ? {launch_path:'', id_path:'name', poll_path:'',
               done_path:'done', done_value:true, result_path:'response', error_path:'error'} : null;
           }} /> Allow resumable jobs on this relay</label>
+          {#if !canPoll}<p>Allow GET to poll resumable jobs.</p>{/if}
         </fieldset>
         {#if editor.job}
           <fieldset class="fields">
             <legend>Provider job contract</legend>
-            <label>Launch POST path <input required bind:value={editor.job.launch_path} placeholder="/v1/render" /></label>
+            {#if access === 'paths'}
+              <label>Launch POST path <input required bind:value={editor.job.launch_path} placeholder="/v1/render" /></label>
+            {:else}
+              <p>The member supplies a permitted launch method and path when starting each job.</p>
+            {/if}
             <label>Job ID field <input required bind:value={editor.job.id_path} /></label>
             <label>Polling GET path <input required bind:value={editor.job.poll_path} placeholder={'/v1/operations/{id}'} /></label>
             <label>Completion field <input required bind:value={editor.job.done_path} /></label>

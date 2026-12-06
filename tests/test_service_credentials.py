@@ -271,3 +271,21 @@ async def test_relay_get_is_an_explicit_revision_bound_permission(credentials, d
     assert revoked.has_key and not revoked.relay_allow_get
     with pytest.raises(ServiceCredentialUnavailable):
         await credentials.open_key(permitted)
+
+
+
+async def test_method_upgrade_and_narrowing_invalidate_existing_grants(credentials):
+    old = await credentials.save(ServiceConfig(**RELAY), None)
+    old = await credentials.set_key(old.name, KEY, old.revision)
+    same = await credentials.save(ServiceConfig(**RELAY, relay_methods=[]), old.revision)
+    assert same.revision == old.revision
+
+    config = RELAY | {"relay_paths": [], "relay_methods": ["*"]}
+    broad = await credentials.save(ServiceConfig(**config), old.revision)
+    assert broad.has_key and broad.revision != old.revision
+    with pytest.raises(ServiceCredentialUnavailable):
+        await credentials.open_key(old)
+    narrow = await credentials.save(ServiceConfig(**(config | {"relay_methods": ["GET"]})), broad.revision)
+    assert narrow.has_key and narrow.relay_methods == ["GET"]
+    with pytest.raises(ServiceCredentialUnavailable):
+        await credentials.open_key(broad)

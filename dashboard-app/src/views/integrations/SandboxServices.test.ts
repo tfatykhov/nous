@@ -44,6 +44,8 @@ it('saves an exact-target relay without a file request or output template', asyn
   await fireEvent.click(await screen.findByRole('button', {name:'Add sandbox service'}));
   await fireEvent.change(screen.getByLabelText('Service mode'), {target:{value:'relay'}});
   expect(screen.queryByLabelText('Request template (JSON)')).toBeNull();
+  expect(screen.queryByLabelText('Allowed POST targets, one per line')).toBeNull();
+  await fireEvent.change(screen.getByLabelText('Provider access'), {target:{value:'paths'}});
   for (const [label, value] of [
     ['Name', 'gemini'], ['HTTPS origin', 'https://api.example.com'], ['CLI key variable', 'GEMINI_API_KEY'],
     ['CLI base URL variable', 'GOOGLE_GEMINI_BASE_URL'], ['Allowed POST targets, one per line', '/v1/test?alt=sse'],
@@ -105,4 +107,36 @@ it('saves an owner-defined job contract with the relay revision', async () => {
   await waitFor(() => expect(writes).toHaveLength(1));
   expect(writes[0]).toMatchObject({expected_revision:'rev1', job:{launch_path:'/render', poll_path:'/operations/{id}',
     id_path:'name', done_path:'done', done_value:true, result_path:'response', error_path:'error'}});
+});
+
+it.each(['methods', 'all'])('upgrades an existing job relay to %s without a fixed launch path', async access => {
+  const service = {name:'render', mode:'relay', enabled:true, revision:'rev1', url:'https://api.example.com',
+    auth_header:'Authorization', relay_key_env:'MODEL_API_KEY', relay_base_env:'MODEL_BASE_URL',
+    relay_paths:['/render'], relay_allow_get:true, max_bytes:1048576, timeout_seconds:30, has_key:true,
+    job:{launch_path:'/render', id_path:'name', poll_path:'/v1/{id}', done_path:'done', done_value:true, result_path:'output', error_path:'error'}};
+  const writes: unknown[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (_path: string, options: RequestInit) => {
+    if (options.method !== 'GET') writes.push(JSON.parse(String(options.body)));
+    return new Response(JSON.stringify({services:[service], can_store_keys:true}));
+  }));
+  render(SandboxServices);
+  const details = screen.getByText('Sandbox services').closest('details')!;
+  details.open = true;
+  await fireEvent(details, new Event('toggle'));
+  await fireEvent.click(await screen.findByRole('button', {name:'Edit render'}));
+  const selector = screen.getByLabelText('Provider access') as HTMLSelectElement;
+  expect(selector.value).toBe('paths');
+  await fireEvent.change(selector, {target:{value:access}});
+  if (access === 'methods') {
+    await fireEvent.input(screen.getByLabelText('Allowed HTTP methods'), {target:{value:'GET, PATCH'}});
+  }
+  expect(screen.queryByLabelText('Launch POST path')).toBeNull();
+  expect(screen.queryByLabelText('Allowed POST targets, one per line')).toBeNull();
+  await fireEvent.click(screen.getByRole('button', {name:'Save service'}));
+  await waitFor(() => expect(writes).toHaveLength(1));
+  expect(writes[0]).toMatchObject({expected_revision:'rev1', relay_methods:access === 'methods' ? ['GET','PATCH'] : ['*'],
+    job:{poll_path:'/v1/{id}', id_path:'name'}});
+  expect(writes[0]).not.toHaveProperty('job.launch_path');
+  expect(writes[0]).not.toHaveProperty('relay_paths');
+  expect(writes[0]).not.toHaveProperty('relay_allow_get');
 });

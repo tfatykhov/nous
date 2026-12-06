@@ -12,7 +12,8 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import func, select
 
-from nous.integrations.command_relay import DENIED, MAX_INPUT, _allowed, provider_request
+from nous.integrations.command_relay import DENIED, MAX_INPUT, _allowed, allowed_target, provider_request
+from nous.integrations.service_credentials import method_granted
 from nous.security.guarded_http import public_service_client
 from nous.security.secrets import scan_secrets
 from nous.storage.models import Goal, ProviderJob
@@ -91,7 +92,7 @@ def _at(value, path):
 
 def _payload(reply):
     status, media, data = reply
-    if status < 200 or status >= 300 or media != "application/json":
+    if status < 200 or status >= 300 or not (media == "application/json" or media.endswith("+json")):
         return None
     try:
         parsed = json.loads(data)
@@ -137,6 +138,9 @@ async def managed_request(
         return DENIED
     tail = path[len(PREFIX) :]
     job = descriptor.job
+    target = job.launch_path
+    upstream_method = "GET" if body is None else "POST"
+    upstream_body = body
     if body is not None:
         if not re.fullmatch(r"[a-z][a-z0-9_-]{0,39}", tail) or not 0 < len(body) <= MAX_INPUT:
             return DENIED
@@ -145,6 +149,23 @@ async def managed_request(
             if not isinstance(payload, dict):
                 return DENIED
             canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
+            if target is None:
+                if not {"method", "path"} <= payload.keys() <= {"method", "path", "body"}:
+                    return DENIED
+                upstream_method, target = payload["method"], payload["path"]
+                if (
+                    not method_granted(descriptor.relay_methods, upstream_method)
+                    or not await allowed_target(descriptor, store, target)
+                    or (upstream_method in {"GET", "HEAD"} and "body" in payload)
+                ):
+                    return DENIED
+                upstream_body = None
+                if "body" in payload:
+                    upstream_body = json.dumps(
+                        payload["body"], ensure_ascii=False, separators=(",", ":"), allow_nan=False
+                    ).encode()
+                    if len(upstream_body) > MAX_INPUT:
+                        return DENIED
         except (UnicodeError, ValueError, RecursionError):
             return DENIED
         digest = hashlib.sha256(canonical.encode()).hexdigest()
@@ -206,7 +227,6 @@ async def managed_request(
                 polls=0,
             )
             session.add(row)
-            target = job.launch_path
         else:
             if row is None:
                 return DENIED
@@ -231,7 +251,16 @@ async def managed_request(
 
     # In particular, the unknown submission is durable before any provider POST begins.
     reply = await provider_request(
-        descriptor, store, run_id, authorize, target, body, client_factory=client_factory, charge_run=False
+        descriptor,
+        store,
+        run_id,
+        authorize,
+        target,
+        upstream_body,
+        method=upstream_method,
+        content_type="application/json" if upstream_body is not None else None,
+        client_factory=client_factory,
+        charge_run=False,
     )
     payload = _payload(reply)
     async with store._db.session() as session:

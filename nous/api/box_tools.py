@@ -40,7 +40,7 @@ from nous.box import protocol
 from nous.box.client import BoxClient, BoxDown, BoxLost, BoxRefused
 from nous.box.places import Places
 from nous.integrations import provider_jobs
-from nous.integrations.command_relay import forward_request
+from nous.integrations.command_relay import DENIED, forward_request
 from nous.storage.models import Goal, Subtask, TeamTask
 
 if TYPE_CHECKING:
@@ -368,13 +368,25 @@ class BoxTools:
                         raise _NotAllowed("the sandbox run has ended")
                     await verify()
 
-                async def forward(path: str, body: bytes | None):
+                async def forward(
+                    path: str, body: bytes | None, *, method: str | None = None, content_type: str | None = None
+                ):
                     if path.startswith(provider_jobs.PREFIX):
+                        if method is not None:
+                            if method == "GET" and not body:
+                                body = None
+                            elif (
+                                method != "POST" or not body
+                                or (content_type or "").partition(";")[0].strip().lower() != "application/json"
+                            ):
+                                return DENIED
                         handles = await team_task.assigned_jobs(_box, _run_id, goal_id)
                         return await provider_jobs.managed_request(
                             descriptor, store, goal_id, _run_id, handles, authorize, path, body,
                         )
-                    return await forward_request(descriptor, store, _run_id, authorize, path, body)
+                    return await forward_request(
+                        descriptor, store, _run_id, authorize, path, body, method=method, content_type=content_type
+                    )
 
                 await authorize()
             began = True
@@ -390,6 +402,7 @@ class BoxTools:
                         base_env=descriptor.relay_base_env,
                         auth_header=descriptor.auth_header,
                         allow_get=descriptor.relay_allow_get,
+                        **({"methods": descriptor.relay_methods} if descriptor.relay_methods else {}),
                         forward=forward,
                     )
                 return await held.run(command, task=_box.n, timeout=seconds, cwd=cwd or f"t{_box.n}")

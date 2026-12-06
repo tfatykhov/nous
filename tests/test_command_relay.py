@@ -11,6 +11,7 @@ import httpx
 import pytest
 
 from nous.integrations.command_relay import DENIED, UNAVAILABLE, forward_request
+from nous.integrations.service_credentials import ServiceConfig
 
 PATH = "/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse"
 KEY = "sample-provider-credential"
@@ -38,6 +39,96 @@ def provider(handler):
             yield mock
 
     return client
+
+
+@pytest.mark.parametrize(
+    "grants,method,body,content_type",
+    [
+        (["PATCH"], "PATCH", b"[]", "application/json; charset=utf-8"),
+        (["PUT"], "PUT", b"\x00\xff", "application/octet-stream"),
+        (["*"], "DELETE", None, None),
+        (["*"], "HEAD", None, None),
+        (["*"], "PROPFIND", None, None),
+    ],
+)
+async def test_explicit_methods_and_body_types(relay, grants, method, body, content_type):
+    relay[0].relay_methods = grants
+
+    def serve(req):
+        assert req.url.path == "/v2/items/one" and req.url.query == b"view=full"
+        assert req.method == method and req.content == (body or b"")
+        assert req.headers.get("content-type") == content_type and req.headers["x-goog-api-key"] == KEY
+        if body is None:
+            return httpx.Response(204)
+        return httpx.Response(200, content=b"\x00\xa1", headers={"content-type": "image/png"})
+
+    result = await forward_request(
+        *relay,
+        "/v2/items/one?view=full",
+        body,
+        method=method,
+        content_type=content_type,
+        client_factory=provider(serve),
+    )
+    assert result == ((200, "image/png", b"\x00\xa1") if body is not None else (204, "application/octet-stream", b""))
+    relay[1].claim_relay_call.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "method,path,content_type",
+    [
+        ("GET", "/x", None),
+        ("CONNECT", "/x", None),
+        ("TRACE", "/x", None),
+        ("TRACK", "/x", None),
+        ("PUT", "//other.example/x", None),
+        ("PUT", "/%5Fnous/jobs/a", None),
+        ("PUT", "/x?%6bey=over", None),
+        ("PUT", "/x", "text/plain\r\nAuthorization: bad"),
+    ],
+)
+async def test_explicit_policy_denies_before_claim(relay, method, path, content_type):
+    relay[0].relay_methods = ["PUT"] if method == "GET" else ["*"]
+    assert await forward_request(*relay, path, None, method=method, content_type=content_type) == DENIED
+    relay[1].claim_relay_call.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"relay_methods": ["CONNECT"]},
+        {"relay_methods": ["*", "GET"]},
+        {"relay_methods": ["GET", "GET"]},
+        {"relay_methods": ["get"]},
+        {"relay_methods": ["HEAD"], "relay_allow_get": True},
+        {"relay_methods": ["POST"], "relay_paths": ["/v1"]},
+        {
+            "relay_methods": ["GET", "POST"],
+            "job": {
+                "launch_path": "/v1",
+                "id_path": "name",
+                "poll_path": "/v1/{id}",
+                "done_path": "done",
+                "result_path": "out",
+            },
+        },
+        {
+            "relay_methods": ["PUT"],
+            "job": {"id_path": "name", "poll_path": "/v1/{id}", "done_path": "done", "result_path": "out"},
+        },
+    ],
+)
+def test_invalid_grants_rejected(options):
+    with pytest.raises(ValueError):
+        ServiceConfig(
+            name="relay",
+            url="https://provider.example",
+            auth_header="Authorization",
+            mode="relay",
+            relay_key_env="TEST_API_KEY",
+            relay_base_env="TEST_BASE_URL",
+            **options,
+        )
 
 
 @pytest.mark.parametrize("path", ["/v1beta/interactions/job-42", "/v1beta/files/id:download?alt=media"])

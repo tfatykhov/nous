@@ -219,6 +219,14 @@ def parse(data: bytes) -> dict:
         if req["allow_get"] is not True:
             raise BadRequest
         keys = keys | {"allow_get"}
+    if req["op"] == "run_relay" and "methods" in req:
+        methods = req["methods"]
+        if (
+            "allow_get" in req or not isinstance(methods, list) or not 1 <= len(methods) <= 32
+            or (methods != ["*"] and (not all(map(relay_http_method, methods)) or len(set(methods)) != len(methods)))
+        ):
+            raise BadRequest
+        keys = keys | {"methods"}
     if keys is None or set(req) != keys | {"v", "op"}:
         raise BadRequest
     if req["op"] == "health":
@@ -702,6 +710,30 @@ def drain(streams: dict[int, Kept], seconds: float) -> None:
             pass
 
 
+def relay_http_method(method: object) -> bool:
+    return (
+        isinstance(method, str)
+        and bool(re.fullmatch(r"[A-Z][A-Z0-9-]{0,31}", method))
+        and method not in ("CONNECT", "TRACE", "TRACK")
+    )
+
+
+def relay_content_type(value: object) -> bool:
+    if value is None:
+        return True
+    if not isinstance(value, str) or not 1 <= len(value) <= 256:
+        return False
+    token = r"[!#$%&'*+.^_$|~0-9A-Za-z\x60-]+"
+    parameter = rf'{token}=(?:{token}|"[ !#-\[\]-~]*")'
+    return bool(re.fullmatch(rf"{token}/{token}(?: *; *{parameter})*", value))
+
+
+def relay_method_allowed(method: str, path: str, methods) -> bool:
+    return relay_http_method(method) and (
+        method in methods or "*" in methods or (method in ("GET", "POST") and path.startswith("/_nous/jobs/"))
+    )
+
+
 def relay_get_path(path: object) -> bool:
     """Same origin-form target rules as the independently validating app in nous/box/protocol.py."""
     if not isinstance(path, str) or not 1 <= len(path) <= 4096 or not path.startswith("/") or path.startswith("//"):
@@ -717,21 +749,25 @@ def relay_get_path(path: object) -> bool:
     return not route.startswith("//") and all(part not in (".", "..") for part in route.split("/"))
 
 
-def local_request(peer: socket.socket, req: dict, port: int, token: str) -> tuple[str, bytes | None]:
+def local_request(peer: socket.socket, req: dict, port: int, token: str) -> tuple[str, str, str | None, bytes]:
     """One authenticated local request. No shell-supplied headers travel to the host."""
     peer.settimeout(5)
     with peer.makefile("rb") as stream:
         line = stream.readline(4200)
-        match = re.fullmatch(rb"(GET|POST) ([!-~]+) HTTP/1\.[01]\r\n", line)
+        match = re.fullmatch(rb"([A-Z][A-Z0-9-]{0,31}) ([!-~]+) HTTP/1\.[01]\r\n", line)
         if not match:
             raise BadRequest
-        get = match[1] == b"GET"
+        method = match[1].decode("ascii")
         path = match[2].decode("ascii")
-        if get:
+        methods = req.get("methods")
+        if methods:
+            if not relay_method_allowed(method, path, methods) or not relay_get_path(path):
+                raise BadRequest
+        elif method == "GET":
             if not req.get("allow_get") or not relay_get_path(path):
                 raise BadRequest
         elif (
-            len(path) > 1024
+            method != "POST" or len(path) > 1024
             or not re.fullmatch(r"(?:/[a-zA-Z0-9._:~-]+)+(?:\?alt=sse)?", path)
             or any(p in (".", "..") for p in path.partition("?")[0].split("/"))
         ):
@@ -759,13 +795,28 @@ def local_request(peer: socket.socket, req: dict, port: int, token: str) -> tupl
             or not hmac.compare_digest(headers.get(auth, b""), expected.encode())
             or b"transfer-encoding" in headers
             or b"content-encoding" in headers
+            or b"upgrade" in headers
+            or b"upgrade" in (part.strip().lower() for part in headers.get(b"connection", b"").split(b","))
             or token in path
         ):
             raise BadRequest
-        if get:
+        if methods:
+            media = headers[b"content-type"].decode("ascii") if b"content-type" in headers else None
+            length = headers.get(b"content-length", b"0")
+            if (
+                not relay_content_type(media) or (media and token in media)
+                or not re.fullmatch(rb"0|[1-9][0-9]{0,6}", length)
+            ):
+                raise BadRequest
+            size = _whole(int(length), 0, 0 if method in ("GET", "HEAD") else MAX_REQUEST)
+            body = stream.read(size)
+            if len(body) != size or token.encode() in body:
+                raise BadRequest
+            return method, path, media, body
+        if method == "GET":
             if headers.get(b"content-length", b"0") != b"0":
                 raise BadRequest
-            return path, None
+            return method, path, None, b""
         if headers.get(b"content-type", b"").partition(b";")[
             0
         ].strip().lower() != b"application/json" or not re.fullmatch(
@@ -776,7 +827,7 @@ def local_request(peer: socket.socket, req: dict, port: int, token: str) -> tupl
         body = stream.read(size)
         if len(body) != size or token.encode() in body or not isinstance(json.loads(body.decode("utf-8")), dict):
             raise BadRequest
-        return path, body
+        return method, path, None, body
 
 
 def relay_loop(conn: socket.socket, listener: socket.socket, req: dict, token: str) -> None:
@@ -805,13 +856,16 @@ def relay_loop(conn: socket.socket, listener: socket.socket, req: dict, token: s
             peer, _ = listener.accept()
             with peer:
                 try:
-                    path, body = local_request(peer, req, port, token)
+                    method, path, content_type, body = local_request(peer, req, port, token)
                 except (ValueError, OSError, RecursionError):
                     send(peer, b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
                     continue
-                marker = b"G" if body is None else b"R"
-                body = body or b""
-                header = marker + json.dumps({"v": VERSION, "path": path, "size": len(body)}).encode()
+                fields = {"v": VERSION, "path": path, "size": len(body)}
+                marker = b"G" if method == "GET" else b"R"
+                if req.get("methods"):
+                    marker = b"M"
+                    fields.update(method=method, content_type=content_type)
+                header = marker + json.dumps(fields).encode()
                 conn.sendall(struct.pack(">I", len(header)) + header + struct.pack(">I", len(body)) + body)
                 reply = json.loads(receive(1024))
                 if not isinstance(reply, dict) or set(reply) != {"status", "media", "size"}:
@@ -828,7 +882,7 @@ def relay_loop(conn: socket.socket, listener: socket.socket, req: dict, token: s
                     f"HTTP/1.1 {status} Response\r\nContent-Type: {media}\r\n"
                     f"Content-Length: {size}\r\nConnection: close\r\n\r\n"
                 )
-                send(peer, head.encode() + result)
+                send(peer, head.encode() + (b"" if method == "HEAD" else result))
 
 
 def supervise_run(cfg: Config, conn: socket.socket, req: dict) -> None:

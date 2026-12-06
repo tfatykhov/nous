@@ -794,8 +794,18 @@ async def run_block(settings: Any, subtask: Any, task: TeamTask | None) -> str:
             f"{relay.relay_base_env} and its per-command credential is in {relay.relay_key_env}."
         )
         job = getattr(relay, "job", None)
+        methods = getattr(relay, "relay_methods", ())
+        if methods:
+            allowed = "All provider HTTP methods" if "*" in methods else ", ".join(methods)
+            block += f"\n{allowed} permitted on paths of this provider origin. Use origin-relative request targets."
         if record.relay.job_handle:
             block += f"\nResume the assigned job with GET /_nous/jobs/{record.relay.job_handle}. Respect retry_after."
+        elif job is not None and methods:
+            block += (
+                "\nStart a tracked job with a JSON object containing method, path, and an optional JSON body. "
+                "POST it as application/json to /_nous/jobs/<stable-slot> on the local relay. "
+                "Poll GET /_nous/jobs/<handle> and respect retry_after. Reuse the slot for retries."
+            )
         elif job is not None:
             block += (
                 "\nFor a durable job, POST the generation JSON to /_nous/jobs/<stable-slot> on the local relay. "

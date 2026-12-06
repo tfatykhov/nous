@@ -15,6 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 
+from nous.box.protocol import relay_http_method
 from nous.security.credential_cipher import KeyFile, SecretUnavailable
 from nous.security.secrets import scan_secrets
 from nous.storage.models import (
@@ -72,11 +73,15 @@ class ServiceCredentialUnavailable(Exception):
     """The descriptor or the host-side key cannot be used."""
 
 
+def method_granted(methods: list[str], method: object) -> bool:
+    return relay_http_method(method) and ("*" in methods or method in methods)
+
+
 class JobConfig(BaseModel):
     """Owner-defined mapping of one asynchronous provider operation."""
 
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-    launch_path: str = Field(max_length=1024)
+    launch_path: str | None = Field(default=None, max_length=1024)
     id_path: str
     poll_path: str = Field(max_length=1024)
     done_path: str
@@ -116,6 +121,7 @@ class ServiceConfig(BaseModel):
     relay_key_env: str = Field(default="", max_length=64)
     relay_base_env: str = Field(default="", max_length=64)
     relay_allow_get: bool = False
+    relay_methods: list[str] = Field(default_factory=list, max_length=32)
     job: JobConfig | None = None
     relay_paths: list[str] = Field(default_factory=list, max_length=32)
     request_template: dict[str, Any] | None = None
@@ -135,13 +141,22 @@ class ServiceConfig(BaseModel):
 
     @model_validator(mode="after")
     def _check_mode(self):
-        if self.job and (
-            not self.relay_allow_get
-            or self.mode == "file"
-            or self.job.launch_path not in self.relay_paths
-            or "?" in self.job.launch_path
+        if self.relay_methods != ["*"] and (
+            len(set(self.relay_methods)) != len(self.relay_methods)
+            or not all(map(relay_http_method, self.relay_methods))
         ):
-            raise ValueError("a managed job requires relay GET and an exact approved JSON POST path")
+            raise ValueError("select distinct uppercase HTTP methods or *")
+        if self.relay_methods and (self.relay_allow_get or self.relay_paths):
+            raise ValueError("choose HTTP method grants or the legacy GET and exact POST grants")
+        if self.job:
+            launch = self.job.launch_path
+            if self.relay_methods:
+                if not method_granted(self.relay_methods, "GET"):
+                    raise ValueError("a managed job requires GET for polling")
+                if launch is not None:
+                    raise ValueError("method-based relays supply the launch path with each job")
+            elif not self.relay_allow_get or launch not in self.relay_paths or "?" in launch:
+                raise ValueError("a managed job requires relay GET and an exact approved JSON POST path")
         if self.job and self.mode == "file_and_relay" and urlsplit(self.url).path == self.job.launch_path:
             raise ValueError("the file service must use a different target from the managed job")
         file_fields = (self.request_template, self.extension, self.mime_type)
@@ -153,7 +168,13 @@ class ServiceConfig(BaseModel):
         elif any(item is None for item in file_fields):
             raise ValueError("complete the request and output settings for a file service")
         if self.mode == "file":
-            if self.relay_allow_get or self.relay_paths or self.relay_base_env or self.relay_key_env:
+            if (
+                self.relay_methods
+                or self.relay_allow_get
+                or self.relay_paths
+                or self.relay_base_env
+                or self.relay_key_env
+            ):
                 raise ValueError("choose a relay mode to enable relay settings")
             return self
         if self.auth_header.lower() not in {"authorization", "x-api-key", "x-goog-api-key"}:
@@ -182,7 +203,7 @@ class ServiceConfig(BaseModel):
                 "SSL",
             }:
                 raise ValueError("use a provider-specific key and base URL environment variable")
-        if not self.relay_paths and not self.relay_allow_get:
+        if not self.relay_methods and not self.relay_paths and not self.relay_allow_get:
             raise ValueError("provide a relay POST target or enable GET requests")
         if len(set(self.relay_paths)) != len(self.relay_paths):
             raise ValueError("provide distinct exact relay POST targets")
@@ -459,6 +480,8 @@ class ServiceCredentialStore:
         async with self._db.session() as s:
             row, key = await self._locked(s, config.name, expected)
             definition = config.model_dump(exclude={"name"})
+            if not config.relay_methods:
+                definition.pop("relay_methods")
             if config.job is None:
                 definition.pop("job")
             if not config.relay_allow_get:

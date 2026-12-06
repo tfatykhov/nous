@@ -63,7 +63,9 @@ class Held:
 
     async def keep(self, path: str, *, task: int, sink=None) -> bytes | int:
         """``BoxClient.keep`` for the goal."""
-        return await self._called(self.box.client.keep(path, goal=self.goal, task=task, **({"sink": sink} if sink is not None else {})))
+        return await self._called(
+            self.box.client.keep(path, goal=self.goal, task=task, **({"sink": sink} if sink is not None else {}))
+        )
 
     async def run_relay(
         self,
@@ -76,8 +78,9 @@ class Held:
         key_env: str,
         base_env: str,
         auth_header: str,
-        forward: Callable[[str, bytes | None], Awaitable[tuple[int, str, bytes]]],
+        forward: Callable[..., Awaitable[tuple[int, str, bytes]]],
         allow_get: bool = False,
+        methods: Sequence[str] = (),
     ) -> protocol.RunResult:
         return await self._called(
             self.box.client.run_relay(
@@ -92,6 +95,7 @@ class Held:
                 auth_header=auth_header,
                 forward=forward,
                 allow_get=allow_get,
+                **({"methods": methods} if methods else {}),
             )
         )
 
