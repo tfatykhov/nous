@@ -123,6 +123,30 @@ class TeamTask:
         """Where the run writes; None for a stamp that could not be read: nowhere."""
         return None if self == UNREADABLE else task_folder(self.root_id, self.n)
 
+    @property
+    def box_dir(self) -> str:
+        return f"t{self.n}"
+
+
+SOLO_BOX_KEY = "solo_goal_box"
+
+
+@dataclass(frozen=True)
+class SoloBox:
+    """A sandbox-only child of a solo session. Slot 999 is outside the team's 1–24 slots."""
+
+    task_id: UUID
+    root_id: UUID
+    n = 999
+
+    @property
+    def box_dir(self) -> str:
+        return f"t{self.n}/{self.task_id.hex}"
+
+    @property
+    def folder(self) -> WriteFolder:
+        return WriteFolder((*task_folder(self.root_id, self.n).parts, "out", self.task_id.hex), INPUTS_DIR)
+
 
 UNREADABLE = TeamTask(UUID(int=0), UUID(int=0), 0, 0)
 
@@ -160,7 +184,9 @@ def _metadata(subtask: Any) -> dict[str, Any]:
 
 def run_problem(settings: Any, subtask: Any) -> str | None:
     """Why this row may not run as things are, or None. A row with no stamp always may."""
-    if STAMP_KEY in _metadata(subtask) and getattr(settings, "subtask_hardening_enabled", False) is not True:
+    if {STAMP_KEY, SOLO_BOX_KEY}.intersection(_metadata(subtask)) and not getattr(
+        settings, "subtask_hardening_enabled", False
+    ):
         return "team task: not run, the server needs NOUS_SUBTASK_HARDENING_ENABLED=true"
     return None
 
@@ -598,18 +624,19 @@ def set_task_loader(fn: TaskLoader | None) -> None:
 
 # The start of a run whose list names a tool of the separate box (F125): its folder and input files there, and what its
 # prompt says of the box. Raises TeamTaskError when the box is not there for it.
-BoxStart = Callable[[TeamTask, Sequence[InputFile]], Awaitable[str]]
+BoxTask = TeamTask | SoloBox
+BoxStart = Callable[[BoxTask, Sequence[InputFile]], Awaitable[str]]
 _box_start: BoxStart | None = None
-_box_finish: Callable[[TeamTask], Awaitable[None]] | None = None
+_box_finish: Callable[[BoxTask], Awaitable[None]] | None = None
 
 
-def set_box_start(fn: BoxStart | None, *, finish: Callable[[TeamTask], Awaitable[None]] | None = None) -> None:
+def set_box_start(fn: BoxStart | None, *, finish: Callable[[BoxTask], Awaitable[None]] | None = None) -> None:
     """Bind the start of a run in the box, or clear it. While None, no such run starts."""
     global _box_start, _box_finish
     _box_start, _box_finish = fn, finish
 
 
-async def finish_box(task: TeamTask) -> None:
+async def finish_box(task: BoxTask) -> None:
     """Collect outputs before the worker ends the row, including when its timeout interrupts the model."""
     finish = _box_finish
     if finish is None:
@@ -634,6 +661,20 @@ async def finish_box(task: TeamTask) -> None:
 def box_ready() -> bool:
     """Whether this server has the box's tools."""
     return _box_start is not None
+
+
+async def start_solo_box(task: SoloBox) -> str:
+    if _box_start is None:
+        raise TeamTaskError("not run: this server has no sandbox")
+    block = await _box_start(task, ())
+    relays = await relay_credentials()
+    if relays:
+        block += "\nFor one box_run command, choose its relay by name: " + ", ".join(sorted(relays)) + "."
+        for relay in relays.values():
+            block += (
+                f"\n{relay.name}: local endpoint in {relay.relay_base_env}, temporary key in {relay.relay_key_env}."
+            )
+    return block
 
 
 def _hash_of(record: CheckedTask, digests: Sequence[str]) -> str:

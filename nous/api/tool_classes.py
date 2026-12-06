@@ -190,6 +190,11 @@ def forget_mcp_tool(name: str) -> None:
     _MCP_IDENTITIES.pop(name, None)
 
 
+def background_mcp_names() -> tuple[str, ...]:
+    """Currently registered background tools with a verifiable server identity."""
+    return tuple(name for name in _MCP_IDENTITIES if _MCP_TOOLS.get(name))
+
+
 def mcp_tool_background(name: str) -> bool | None:
     """The background switch of a registered MCP client tool, or None when ``name`` is not one."""
     return _MCP_TOOLS.get(name)

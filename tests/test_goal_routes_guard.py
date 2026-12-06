@@ -40,6 +40,7 @@ READS = {
 GOAL_ROUTE_SET = {
     ("GET", "/goals"),
     ("POST", "/goals"),
+    ("POST", "/goals/telegram-intake"),
     ("GET", "/goals/options"),
     ("GET", "/goals/commands"),
     ("GET", "/goals/prompt"),

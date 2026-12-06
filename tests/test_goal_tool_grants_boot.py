@@ -31,6 +31,7 @@ import nous.main as main
 from nous.api import runner as runner_module
 from nous.api.execution_context import ExecutionContext
 from nous.api.runner import AgentRunner
+from nous.api.tool_classes import McpIdentity, forget_mcp_tool, note_mcp_tool
 from nous.api.tools import ToolDispatcher
 from nous.autonomy import tool_guard
 from nous.autonomy.tool_guard import ToolGuard
@@ -302,6 +303,60 @@ async def test_a_start_whose_grant_reads_raise_still_starts_and_its_first_task_h
         subtask = (await s.execute(select(Subtask).where(Subtask.id == session.first_subtask_id))).scalar_one()
     first_task = ExecutionContext.for_subtask(subtask, f"subtask-{subtask.id}")
     assert "send_email" not in _offered(runner, first_task)
+
+
+async def test_standing_access_is_owner_scoped_and_live(env_factory):  # noqa: F811
+    w = await _world(env_factory, **GRANTS)
+    earlier = await _active(w, proposed_by="owner")
+    w.env.settings._goal_resource_mode = "on"
+    host = await _active(w)
+    goal = await _active(w, proposed_by="owner")
+    assert goal.standing_resources and not earlier.standing_resources and not host.standing_resources
+    tool_guard.install(ToolGuard())
+    view = GoalToolGrants(w.db, w.env.settings)
+    assert await view.refresh()
+    w.driver.tool_grants = view
+    root, _ = await _started(w, goal)
+    assert view.grant(root.id, "browser_task").standing
+    assert view.grant(root.id, "bash") is None
+    assert view.grant(root.id, "send_email") is None
+    assert not await w.store.tool_grants(goal.id)
+    w.env.settings._goal_resource_mode = "off"
+    assert view.grant(root.id, "browser_task") is None
+    assert not await w.store.tool_grants(goal.id, include_standing=True)
+
+
+async def test_standing_mcp_respects_identity_holds_and_explicit_revocation(env_factory):  # noqa: F811
+    w = await _world(env_factory, **GRANTS)
+    w.env.settings._goal_resource_mode = "on"
+    goal = await _active(w, proposed_by="owner")
+    tool_guard.install(ToolGuard())
+    name = "mcp__example__read"
+    identity = McpIdentity(uuid.uuid4(), "1" * 64, "read")
+    note_mcp_tool(name, background=True, identity=identity)
+    try:
+        view = GoalToolGrants(w.db, w.env.settings)
+        assert await view.refresh()
+        w.driver.tool_grants = view
+        root, _ = await _started(w, goal)
+        ctx = ExecutionContext(
+            kind="continuation", authority="internal_only", intention_id=root.id, root_intention_id=root.id
+        )
+        assert view.lifts(ctx, name)
+        tool_guard.install(ToolGuard(denied={name}))
+        assert not view.lifts(ctx, name)
+        tool_guard.install(ToolGuard())
+        note_mcp_tool(name, background=False, identity=identity)
+        assert not view.lifts(ctx, name)
+        note_mcp_tool(name, background=True, identity=McpIdentity(uuid.uuid4(), "2" * 64, "read"))
+        assert not view.lifts(ctx, name)
+        assert view.lifts(ctx, "browser_task")
+        await w.store.grant_tool(goal.id, "browser_task", None, actor="owner", proof="owner")
+        await w.store.revoke_tool(goal.id, "browser_task", actor="owner", proof="owner")
+        assert await view.refresh()
+        assert not view.lifts(ctx, "browser_task")
+    finally:
+        forget_mcp_tool(name)
 
 
 async def test_the_first_task_of_a_goal_created_with_a_grant_is_offered_it(env_factory):  # noqa: F811

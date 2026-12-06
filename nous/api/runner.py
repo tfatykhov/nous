@@ -2437,7 +2437,9 @@ class AgentRunner:
                 # F124: such a run of a team's member is not shown the list of rules either; passed only then.
                 **(
                     {"without_rules": True}
-                    if _ctx.team_task is not None and worker_options.sends_out(_ctx.worker_tools)
+                    if _ctx.solo_box is not None or (
+                        _ctx.team_task is not None and worker_options.sends_out(_ctx.worker_tools)
+                    )
                     else {}
                 ),
                 # A turn of a team: nothing is stored from it by itself; passed only then.
@@ -5991,6 +5993,10 @@ class AgentRunner:
     # Platform-specific formatting instructions
     _TELEGRAM_FORMAT_INSTRUCTIONS = """## Output Formatting (Telegram)
 You are responding in Telegram. Format accordingly:
+
+Report background work as started or scheduled only when a successful tool result or goal receipt confirms it.
+An ordinary chat reply cannot start a durable goal. When the owner asks how to delegate one, explain that
+they can send /goal followed by the objective in their private owner chat when goal intake is enabled.
 
 For structured information, use this style:
 

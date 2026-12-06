@@ -160,6 +160,7 @@ class ExecutionContext:
     # The stamp of a team task's run on its subtask's row (team_task.task_of), team_task.UNREADABLE for one that cannot
     # be read. None: any other turn.
     team_task: team_task.TeamTask | None = None
+    solo_box: team_task.SoloBox | None = None
     # A decision turn of a goal session that was started with a team: its tools and calls are held to
     # tool_policy.coordinator_allows. Set by the continuation runner from the session's row.
     coordinator: bool = False
@@ -198,7 +199,7 @@ class ExecutionContext:
     def writes_no_memory(self) -> bool:
         """A turn of a team: nothing is stored from it by itself (facts, episodes, chunks, procedures, decisions,
         censors). A coordinator's own memory tools still write."""
-        return self.coordinator or self.team_task is not None or self.team_planning
+        return self.coordinator or self.team_task is not None or self.team_planning or self.solo_box is not None
 
     @property
     def one_folder(self) -> bool:
@@ -214,9 +215,11 @@ class ExecutionContext:
         return self.team_task.folder if self.team_task is not None else None
 
     @property
-    def box(self) -> team_task.TeamTask | None:
+    def box(self) -> team_task.TeamTask | team_task.SoloBox | None:
         """The team task whose run may call the tools of the separate box (F125): one whose stamp could be read and
         whose list names one. None: any other turn."""
+        if self.solo_box is not None:
+            return self.solo_box
         if self.team_task in (None, team_task.UNREADABLE) or not BOX_TOOLS.intersection(self.worker_tools or ()):
             return None
         return self.team_task
@@ -263,6 +266,24 @@ class ExecutionContext:
         )
         if team is not None and (team == team_task.UNREADABLE or worker_tools is None):
             worker_tools = worker_options.LOCKED
+        solo = None
+        if team_task.SOLO_BOX_KEY in meta:
+            run_id = _as_uuid(getattr(subtask, "id", None))
+            options = meta.get(worker_options.STAMP_KEY)
+            if (
+                meta[team_task.SOLO_BOX_KEY] is True
+                and team is None
+                and kind == "subtask"
+                and root_intention_id
+                and run_id
+                and authority == AUTHORITY_INTERNAL
+                and isinstance(options, dict)
+                and set(options) == {"tools"}
+                and worker_tools == BOX_TOOLS
+            ):
+                solo = team_task.SoloBox(run_id, root_intention_id)
+            else:
+                worker_tools = worker_options.LOCKED
         return cls(
             kind=kind,
             session_id=session_id,
@@ -281,6 +302,7 @@ class ExecutionContext:
             turn_timeout=getattr(subtask, "timeout_seconds", None) or None,
             worker_tools=worker_tools,
             team_task=team,
+            solo_box=solo,
             team_planning=team_task.PLANNING_KEY in meta,
         )
 

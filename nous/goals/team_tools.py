@@ -519,7 +519,7 @@ class TeamTools:
 
         if not getattr(self._settings, "goal_tool_grants_enabled", False):
             return {}, []
-        found = {grant.tool: grant_identity(grant) for grant in await self._store.tool_grants(self._ref.goal_id)}
+        found = {grant.tool: grant_identity(grant) for grant in await self._store.tool_grants(self._ref.goal_id, include_standing=True)}
         granted = {name: identity for name, identity in found.items() if identity is not None}
         usable = [n for n, identity in granted.items() if offered_now(n, lifted=mcp_tool_identity(n) == identity)]
         return granted, sorted(usable)
@@ -542,7 +542,7 @@ class TeamTools:
                     f"{self._named(usable)}"
                 )
         if BROWSER_TOOL in tools:
-            granted = {grant.tool for grant in await self._store.tool_grants(self._ref.goal_id)}
+            granted = {grant.tool for grant in await self._store.tool_grants(self._ref.goal_id, include_standing=True)}
             if BROWSER_TOOL not in granted:
                 raise _Refused(f"{BROWSER_TOOL} can be given to a member only when the owner allowed it to this goal")
 

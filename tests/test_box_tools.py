@@ -17,7 +17,12 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from f099_support import env_factory, runner_env, use  # noqa: F401
-from goals_support import reset_goal_report_channel  # noqa: F401
+from goals_support import (
+    active,
+    reset_goal_report_channel,  # noqa: F401
+    started,
+)
+from goals_support import world as solo_world
 from sqlalchemy import update
 from test_goal_teams_assign import OUT, PRIVATE, Client, assign, refused, rows, runs, set_goal, tools, world
 
@@ -774,6 +779,119 @@ async def set_run(w, run_id, **values) -> None:
         values = {"status": "running", "started_at": datetime.now(UTC), **values}
         await s.execute(update(Subtask).where(Subtask.id == run_id).values(**values))
         await s.commit()
+
+
+@pg
+async def test_standing_solo_worker_is_scoped_to_its_live_session_and_public_sandbox(
+    runner_env, tmp_path, monkeypatch  # noqa: F811
+):
+    import base64
+    from contextlib import asynccontextmanager
+    from functools import partial
+
+    import httpx
+    from sqlalchemy import select
+
+    from nous.integrations.command_relay import forward_request
+    from nous.integrations.service_credentials import ServiceConfig, ServiceCredentialStore
+
+    for binding in ("_box_start", "_box_finish", "_relay_credentials"):
+        monkeypatch.setattr(team_task, binding, None)
+    w = await solo_world(runner_env, workspace_dir=str(tmp_path))
+    settings = w.env.settings
+    settings._box_mode = "on"
+    settings._goal_resource_mode = "on"
+    object.__setattr__(settings, "subtask_hardening_enabled", True)
+    settings._worker_options_mode = "on"
+    client = Box()
+    worker = register_box_tools(w.env.dispatcher, settings, w.db, places=client)
+    goal = await active(w)
+    root, session = await started(w, goal)
+    ctx = ExecutionContext(kind="continuation", session_id="solo", intention_id=root.id,
+                           root_intention_id=root.id, authority=AUTHORITY_INTERNAL)
+    answer, error = await w.env.dispatcher.dispatch(
+        "spawn_task",
+        {"task": "Compute a public checksum", "intent": "Compute one checksum", "only_tools": ["set:box"]},
+        context=ctx,
+    )
+    assert not error, answer
+    async with w.db.session() as s:
+        rows = (await s.scalars(select(Subtask).where(Subtask.agent_id == w.agent))).all()
+        [child] = [r for r in rows if r.metadata_.get(team_task.SOLO_BOX_KEY)]
+        assert ExecutionContext.for_subtask(next(r for r in rows if r.id == session.first_subtask_id), "").box is None
+        await s.execute(update(Subtask).where(Subtask.id == child.id)
+                        .values(status="running", started_at=datetime.now(UTC)))
+        await s.commit()
+    context = ExecutionContext.for_subtask(child, "child")
+    assert context.worker_tools == BOX_TOOLS and context.team_task is None
+    stamp = context.box
+    assert stamp == team_task.SoloBox(child.id, root.id)
+    assert (await worker.access(stamp)).goal_id == str(goal.id)
+    assert not (await worker.access(stamp)).repositories
+    assert (await w.chain.turn_context(root.id)).block.count('only_tools=["set:box"]') == 1
+    assert not (await worker.run("pwd", _box=stamp, _run_id=child.id)).get("is_error")
+    assert client.calls[-1][-1] == stamp.box_dir
+
+    master = tmp_path / "master"
+    master.write_bytes(base64.b64encode(b"z" * 32))
+    settings.mcp_client_key_file = str(master)
+    services = ServiceCredentialStore(w.db, settings)
+    worker.relay_store = services
+    saved = await services.save(ServiceConfig(
+        name="demo", mode="relay", enabled=True, url="https://provider.example", auth_header="X-Api-Key",
+        relay_key_env="DEMO_API_KEY", relay_base_env="DEMO_BASE_URL", relay_paths=["/render"],
+    ), None)
+    await services.set_key("demo", "initial-test-value", saved.revision)
+    team_task.set_relay_credentials(services.list_relay_credentials)
+    block = await team_task.start_solo_box(stamp)
+    for word in ("demo", "DEMO_BASE_URL", "DEMO_API_KEY"):
+        assert word in block
+    received = []
+
+    def provider(request):
+        received.append(request.headers["X-Api-Key"])
+        return httpx.Response(200, json={"ok": True})
+
+    @asynccontextmanager
+    async def fake_client(*_):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as http:
+            yield http
+
+    async def rotate_during_command(self, command, *, forward, **kwargs):
+        assert (await forward("/render", b"{}"))[0] == 200
+        descriptor = await services.get_relay_current("demo")
+        await services.set_key("demo", "rotated-test-value", descriptor.revision)
+        assert (await forward("/render", b"{}"))[0] == 403
+        return ran()
+
+    monkeypatch.setattr(Place, "run_relay", rotate_during_command, raising=False)
+    monkeypatch.setattr(box_tools, "forward_request", partial(forward_request, client_factory=fake_client))
+    assert not (await worker.run("render", _box=stamp, _run_id=child.id, relay="demo")).get("is_error")
+    assert received == ["initial-test-value"]
+    in_command = asyncio.Event()
+
+    async def long_command():
+        in_command.set()
+        await forever()
+
+    client.answers = [long_command]
+    monkeypatch.setattr(box_tools, "WATCH_SECONDS", 0.01)
+    running = asyncio.create_task(worker.run("sleep 15", _box=stamp, _run_id=child.id))
+    await asyncio.wait_for(in_command.wait(), 5)
+    settings._goal_resource_mode = "off"
+    assert (await asyncio.wait_for(running, 5))["is_error"] and client.ended == 1
+    calls_before_revoke = len(client.calls)
+    denied = await worker.run("pwd", _box=stamp, _run_id=child.id)
+    assert denied["is_error"] and len(client.calls) == calls_before_revoke
+    settings._goal_resource_mode = "on"
+    async with w.db.session() as s:
+        from nous.storage.models import GoalSession
+
+        await s.execute(update(GoalSession).where(GoalSession.id == session.id)
+                        .values(ended_at=datetime.now(UTC), outcome="interrupted"))
+        await s.commit()
+    assert (await worker.run("pwd", _box=stamp, _run_id=child.id))["is_error"]
+    assert len(client.calls) == calls_before_revoke
 
 
 @pg

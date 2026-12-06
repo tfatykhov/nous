@@ -986,7 +986,7 @@ class GoalDriver:
         def lifted(grant: Any) -> bool:
             return lifted_for_a_new_session(goal, grant) and not (goal.team and team_use(grant.tool) == TEAM_NOBODY)
 
-        grants = await self._store.tool_grants(goal.id)
+        grants = await self._store.tool_grants(goal.id, include_standing=True)
         return session_tool_lines(grants, lambda grant: offered_now(grant.tool, lifted=lifted(grant)))
 
     async def _has_open_session(self, s: AsyncSession, goal_id: UUID) -> bool:

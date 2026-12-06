@@ -387,6 +387,9 @@
     <dt>What done looks like</dt><dd class="text">{goal.done_when}</dd>
     <dt>Questions and reports go to</dt>
     <dd>{goal.origin_channel ?? (options.has_default_channel ? 'The default chat' : 'Nowhere: no channel is set')}</dd>
+    {#if goal.standing_resources}
+      <dt>Resource access</dt><dd>Follows the standing access setting under Team in Limits.</dd>
+    {/if}
     {#if goal.team_formation}
       <dt>Team formation</dt><dd>{goal.team_formation.state === 'eligible' ? 'Nous may form a team if needed.'
         : goal.team_formation.state === 'requested' ? 'Nous requested a team for the next session.' : 'Nous formed a team.'}</dd>
@@ -697,7 +700,7 @@
     {#if box}
       <div class="card">
         <h3>{SANDBOX_TITLE}</h3>
-        <GoalSandbox goal={{ ref: goal.ref, sandbox: box }} {onChanged} />
+        <GoalSandbox goal={{ ref: goal.ref, sandbox: box }} publicOnly={!goal.team} {onChanged} />
       </div>
     {/if}
 
@@ -750,7 +753,7 @@
     <GoalTools {goal} fold team={goal.team === true} />
     {#if box}
       <Fold id="sandbox" refOf={goal.ref} title={SANDBOX_TITLE} summary={sandboxSummary(box.allowed)} defaultOpen={FOLD_DEFAULTS.sandbox}>
-        <GoalSandbox goal={{ ref: goal.ref, sandbox: box }} {onChanged} />
+        <GoalSandbox goal={{ ref: goal.ref, sandbox: box }} publicOnly={!goal.team} {onChanged} />
       </Fold>
     {/if}
   {/if}

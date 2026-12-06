@@ -34,6 +34,7 @@ _OWN = "the tool's own result or refusal: the model has called it already"
 EXEMPT: dict[tuple[str, str], str] = {
     ("heartbeat_check_create", "nous/heartbeat/dynamic.py"): "a dynamic check names its own tools (a tool_filter)",
     ("heartbeat_check_manage", "nous/heartbeat/dynamic.py"): "a dynamic check names its own tools (a tool_filter)",
+    ("spawn_task", "nous/goals/chain.py"): _INTERNAL,
     ("spawn_task", "nous/goals/default_prompt.py"): _INTERNAL,
     ("dag_create", "nous/goals/default_prompt.py"): _INTERNAL,
     ("spawn_task", "nous/handlers/continuation_runner.py"): _INTERNAL,

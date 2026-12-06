@@ -121,6 +121,7 @@ export interface GoalDetail extends GoalRow {
   daily_at?: string | null;
   /** A goal with a team: the numbers it was made with. */
   team_limits?: TeamLimits;
+  standing_resources?: boolean;
   team_formation?: {state: "eligible" | "requested" | "formed"};
   delivery_rule?: DeliveryRule;
   last_delivery?: {

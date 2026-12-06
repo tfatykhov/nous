@@ -3942,7 +3942,25 @@ def create_subtask_tools(
             if problem is not None:
                 return _tool_error(f"Cannot spawn subtask: {problem}")
             worker_tools = None
-            if only_tools is not None:
+            solo_box = only_tools == ["set:box"] and _origin_kind == "continuation"
+            if solo_box:
+                from nous import team_task
+                from nous.autonomy import sandbox
+                from nous.storage.models import Intention
+
+                if persona is not None or await_result or not _intention_id or not team_task.box_ready():
+                    return _tool_error("A solo sandbox worker requires a queued goal continuation with no persona.")
+                configured = worker_options.resolve_tools(only_tools, settings.worker_tool_sets, box=True)
+                if not {"box_keep", "box_run"}.issubset(configured):
+                    return _tool_error("The sandbox tool set must include box_run and box_keep.")
+                async with heart.db.session() as session:
+                    goal = await session.scalar(
+                        sandbox.solo_session(settings.agent_id).where(Intention.id == UUID(_intention_id))
+                    )
+                if goal is None or sandbox.goal_refusal(settings, goal) is not None:
+                    return _tool_error("This solo goal has no standing sandbox permission.")
+                worker_tools = ("box_keep", "box_run")
+            elif only_tools is not None:
                 worker_tools = worker_options.resolve_tools(only_tools, settings.worker_tool_sets)
             # F099 I2: the intention behind this spawn, built first, so a
             # refused intent creates nothing.
@@ -4021,6 +4039,8 @@ def create_subtask_tools(
             worker_stamp = worker_options.build_stamp(worker_persona, worker_tools)
             if worker_stamp:
                 _metadata = {**(_metadata or {}), **worker_stamp}
+            if solo_box:
+                _metadata[team_task.SOLO_BOX_KEY] = True
             notes = [
                 worker_options.persona_note(worker_persona, worker_tools),
                 worker_options.frame_note(worker_tools, frame_type, settings),

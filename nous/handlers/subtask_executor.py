@@ -239,9 +239,11 @@ async def execute_hardened(
     try:
         options_block = await worker_options.worker_block(heart, settings, subtask)
         # A team task's run: unless what it was given is what was checked, it runs no attempt either.
-        team_block = await team_task.run_block(
-            settings, subtask, ExecutionContext.for_subtask(subtask, session_id).team_task
-        )
+        stamp = ExecutionContext.for_subtask(subtask, session_id)
+        if stamp.solo_box is not None:
+            team_block = await team_task.start_solo_box(stamp.solo_box)
+        else:
+            team_block = await team_task.run_block(settings, subtask, stamp.team_task)
     except (worker_options.WorkerOptionsError, team_task.TeamTaskError) as exc:
         not_run = str(exc)
         logger.warning("Subtask %s: %s", subtask.id.hex[:8], exc)

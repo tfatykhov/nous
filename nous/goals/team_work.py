@@ -156,7 +156,7 @@ def task_text(*, member: str, title: str, brief: str, done_when: str) -> str:
     )
 
 
-def task_loader(database: Database, agent_id: str) -> team_task.TaskLoader:
+def task_loader(database: Database, agent_id: str, settings: Any = None) -> team_task.TaskLoader:
     """The lookup of a task's record for ``team_task.set_task_loader``: this agent's tasks that have a run. A read that
     takes longer than ``RECORD_SECONDS`` raises."""
     from nous.goals.grants import connected_tokens
@@ -174,7 +174,7 @@ def task_loader(database: Database, agent_id: str) -> team_task.TaskLoader:
             if found is None:
                 return None
             task, goal_title, goal_done_when, goal_state, run_status = found
-            tokens = await connected_tokens(s, agent_id, task.goal_id, task.tools)
+            tokens = await connected_tokens(s, agent_id, task.goal_id, task.tools, settings)
             artifacts = tuple(
                 team_task.Artifact(item["path"], item["digest"], item["size"])
                 for item in task.inputs

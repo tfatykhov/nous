@@ -16,8 +16,9 @@
   // button that confirms it. Every sentence is a text node.
   let {
     goal,
+    publicOnly = false,
     onChanged,
-  }: { goal: { ref: string; sandbox: GoalSandbox }; onChanged: () => Promise<void> } = $props();
+  }: { goal: { ref: string; sandbox: GoalSandbox }; publicOnly?: boolean; onChanged: () => Promise<void> } = $props();
 
   type Row = 'allowed' | 'home' | 'repositories';
   type Note = { text: string; ok: boolean };
@@ -148,7 +149,7 @@
           {@render after('allowed')}
         </div>
       </li>
-      {#if own.allowed}
+      {#if own.allowed && !publicOnly}
         <li class="row">
           {@render choice('home', 'Home network', [['open', HOME_WORDS.open], ['closed', HOME_WORDS.closed]], own.home_open ? 'open' : 'closed',
             (word) => void send('home', { ...now, home_open: word === 'open' }, homeText(word)))}
