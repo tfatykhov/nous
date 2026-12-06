@@ -80,7 +80,9 @@ written and ``reload: true``. With the goals flag off the read answers ``enabled
 
 from __future__ import annotations
 
+import hmac
 import json
+import re
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
@@ -114,6 +116,7 @@ from nous.autonomy import sandbox, tool_guard
 from nous.autonomy.sandbox import GoalSandbox
 from nous.brain.continuation import owner_channel
 from nous.goals import activity as goal_activity
+from nous.goals import telegram_intake
 from nous.goals import awaiting as goal_awaiting
 from nous.goals import commands as goal_commands
 from nous.goals import default_prompt, pacing, team_view
@@ -240,6 +243,13 @@ class _Body(BaseModel):
 
 class NoBody(_Body):
     """The body of an action that takes nothing: empty, or ``{}``."""
+
+
+class TelegramIntake(_Body):
+    chat_id: StrictInt = Field(gt=0, le=2**63 - 1)
+    sender_id: StrictInt = Field(gt=0, le=2**63 - 1)
+    message_id: StrictInt = Field(gt=0, le=2**63 - 1)
+    text: StrictStr = Field(min_length=1, max_length=4096)
 
 
 class Limits(_Body):
@@ -686,7 +696,9 @@ def goal_detail(
         # Goal pacing, with its flag on: the time of day of a goal that works once a day, or None.
         **({"daily_at": _at(goal.daily_at_minute)} if pacing.zone(settings) is not None else {}),
         # A goal with a team: the numbers it was made with.
-        **({"team_limits": team_view.limits_of(goal), "sandbox": sandbox_of(goal, settings)} if goal.team else {}),
+        **({"team_limits": team_view.limits_of(goal)} if goal.team else {}),
+        **({"sandbox": sandbox_of(goal, settings)} if goal.team or getattr(goal, "standing_resources", False) else {}),
+        **({"standing_resources": True} if goal.standing_resources else {}),
         **({"team_formation": {"state": goal.team_formation}} if goal.team_formation else {}),
         "mode_until": _iso(goal.mode_until),
         "mode_hours": goal.mode_hours,
@@ -742,9 +754,10 @@ def sandbox_options(settings: Any) -> dict[str, Any]:
 
 def sandbox_of(goal: Goal, settings: Any) -> dict[str, Any]:
     """What a goal with a team has of the sandbox (F125)."""
-    own = GoalSandbox.of(goal)
+    own = sandbox.effective(settings, goal)
     return {
         **sandbox_options(settings),
+        **({"public_only": True, "says": "This solo goal can use a box on the public network."} if not goal.team else {}),
         "allowed": own.on,
         "home_open": own.home_open,
         "repositories": list(own.repositories),
@@ -1295,6 +1308,48 @@ def build_goal_routes(
         except Exception as exc:
             return failed("reading a goal", exc)
 
+    async def telegram_goal(request: Request) -> Response:
+        if guard.proof(request) != "owner":
+            return _error(403, "Telegram owner proof required")
+        try:
+            body = await _parse(request, TelegramIntake)
+        except _BadRequest as exc:
+            return _error(400, str(exc))
+        token = getattr(settings, "telegram_bot_token", None)
+        proof = request.headers.get("X-Nous-Telegram-Proof", "")
+        if (
+            not token
+            or body.sender_id != body.chat_id
+            or str(body.chat_id) != str(settings.telegram_chat_id)
+            or not re.fullmatch(r"[0-9a-f]{64}", proof)
+            or not hmac.compare_digest(
+                proof, telegram_intake.signature(token, body.chat_id, body.sender_id, body.message_id, body.text)
+            )
+        ):
+            return _error(403, "Telegram owner proof required")
+        if not goals or getattr(settings, "goal_resource_mode", "off") != "on":
+            return JSONResponse({"disposition": "chat"})
+        task = telegram_intake.objective(body.text)
+        if task is None:
+            return JSONResponse({"disposition": "chat"})
+        if not task or len(task) > 4000:
+            return JSONResponse({"disposition": "clarify"})
+        try:
+            goal = await goals.create(
+                title=" ".join(task.split())[:200],
+                objective=task,
+                done_when="Complete the owner's requested work and report the result in the originating Telegram chat.",
+                proposed_by="owner",
+                origin_channel=f"telegram:{body.chat_id}",
+                proof="telegram_owner",
+                telegram_message_id=body.message_id,
+            )
+        except GoalRefused as exc:
+            return _error(409, str(exc))
+        except Exception as exc:
+            return failed("accepting a Telegram goal", exc)
+        return JSONResponse({"disposition": "goal", "goal": format_short_id(goal.short_id), "state": goal.state})
+
     async def create(request: Request) -> Response:
         """POST /goals"""
         if not goals:
@@ -1690,6 +1745,7 @@ def build_goal_routes(
         return await tools_answer(goal, changed)
 
     return [
+        guard.route("/goals/telegram-intake", telegram_goal, methods=["POST"]),
         guard.route("/goals", list_goals, methods=["GET"]),
         guard.route("/goals", create, methods=["POST"]),
         guard.route("/goals/options", options, methods=["GET"]),

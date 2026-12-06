@@ -404,6 +404,19 @@ def _formation_loosens(old: Any, new: Any) -> str | None:
     return None
 
 
+def _resource_problem(value: Any) -> str | None:
+    return None if value in _SWITCH else "Goal resource access must be on or off."
+
+
+def _resource_loosens(old: Any, new: Any) -> str | None:
+    if old != new and new == "on":
+        return (
+            "Owner requests on Telegram may start goals. Enrolled goals may use enabled sandbox relays and "
+            "background tools, including tools that send data or change external services."
+        )
+    return None
+
+
 def _check_problem(value: Any) -> str | None:
     return None if value in _CHECK_VALUES else f"{_CHECK_LABEL} must be one of the three choices."
 
@@ -521,6 +534,19 @@ ENTRIES: tuple[Entry, ...] = (
         "At once, for the next session of a goal. A session that is open goes on as it started.",
         _coordinator_problem,
         _coordinator_loosens,
+        values=_SWITCH,
+        card=TEAM,
+    ),
+    Entry(
+        "goal_resource_mode",
+        "Let goals use configured resources",
+        "New owner goals can use the sandbox, its enabled relays, and tools allowed for background work. "
+        "You can also start a goal by messaging Nous in your private Telegram chat.",
+        "switch",
+        "off",
+        "Turn off to withdraw standing access from enrolled goals.",
+        _resource_problem,
+        _resource_loosens,
         values=_SWITCH,
         card=TEAM,
     ),

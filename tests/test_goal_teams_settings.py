@@ -36,6 +36,7 @@ def test_both_switches_start_off_and_no_environment_variable_sets_one():
     for key, start in (
         ("coordinator_mode", "off"),
         ("team_formation_mode", "off"),
+        ("goal_resource_mode", "off"),
         ("brief_check_mode", "refuse"),
         ("brief_check_model", "claude-haiku-5-5"),
     ):
@@ -50,6 +51,7 @@ def test_both_switches_start_off_and_no_environment_variable_sets_one():
     [
         ("coordinator_mode", ["off", "on"], ["", "yes", None, True, ["on"]]),
         ("team_formation_mode", ["off", "on"], ["", "yes", None, True, ["on"]]),
+        ("goal_resource_mode", ["off", "on"], ["", "yes", None, True, ["on"]]),
         ("brief_check_mode", ["refuse", "check", "skip"], ["off", "on", None, 1, ["check"]]),
         (
             "brief_check_model",
@@ -112,6 +114,7 @@ async def test_each_is_saved_and_read_at_its_next_use(rig):  # noqa: F811
     for key, value, confirm in (
         ("coordinator_mode", "on", True),
         ("team_formation_mode", "on", True),
+        ("goal_resource_mode", "on", True),
         ("brief_check_mode", "skip", True),
         ("brief_check_model", "claude-opus-5-5", False),
     ):
@@ -156,7 +159,7 @@ async def test_a_stored_value_that_cannot_stand_is_the_default(rig):  # noqa: F8
 def test_none_is_read_when_the_app_is_built():
     """Each is read where it is used, so a change holds from the next use on."""
     names = {
-        "coordinator_mode", "team_formation_mode", "brief_check_mode", "brief_check_model", "brief_checks_per_day", *NUMBERS
+        "coordinator_mode", "team_formation_mode", "goal_resource_mode", "brief_check_mode", "brief_check_model", "brief_checks_per_day", *NUMBERS
     }
     for path in (ROOT / "nous").rglob("*.py"):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):

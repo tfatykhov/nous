@@ -58,6 +58,7 @@ export interface SandboxWords {
 }
 /** What a goal with a team has of the sandbox. */
 export interface GoalSandbox extends SandboxWords {
+  public_only?: boolean;
   allowed: boolean;
   home_open: boolean;
   repositories: string[];
@@ -121,6 +122,7 @@ export interface GoalDetail extends GoalRow {
   daily_at?: string | null;
   /** A goal with a team: the numbers it was made with. */
   team_limits?: TeamLimits;
+  standing_resources?: boolean;
   team_formation?: {state: "eligible" | "requested" | "formed"};
   delivery_rule?: DeliveryRule;
   last_delivery?: {

@@ -25,7 +25,7 @@ from weakref import WeakValueDictionary
 from sqlalchemy import Text, and_, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from nous import team_task
+from nous import team_task, worker_options
 from nous.api.call_outcome import TelegramDelivery
 from nous.api.execution_context import DeliveryRefused, ExecutionContext, OutsideMark
 from nous.api.telegram_tools import _MAX_FILE_SIZE
@@ -325,6 +325,15 @@ class GoalChain:
             )
 
         block = await self._goal_block(goal.id, render)
+        if not ended and not row.team and team_task.box_ready() and worker_options.usable(self._settings):
+            from nous.autonomy import sandbox
+
+            if sandbox.goal_refusal(self._settings, goal) is None:
+                block += (
+                    '\nYou may spawn a dedicated sandbox worker with spawn_task(only_tools=["set:box"]). '
+                    "Give it a self-contained brief suitable for the public internet. It can run shell commands, "
+                    "select an approved service relay, and return kept files."
+                )
         if row.team and goal.delivery_rule:
             rule = goal.delivery_rule
             block += (
@@ -419,7 +428,7 @@ class GoalChain:
         ctx = ExecutionContext(
             kind="continuation", authority=AUTHORITY_INTERNAL, intention_id=root_id, root_intention_id=root_id
         )
-        grants = await self._store.tool_grants(goal_id)
+        grants = await self._store.tool_grants(goal_id, include_standing=True)
 
         def lifted(tool: str) -> bool:
             return decide(view, ctx, tool).lifted and not (team and team_use(tool) == TEAM_NOBODY)

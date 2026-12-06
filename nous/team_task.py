@@ -123,6 +123,30 @@ class TeamTask:
         """Where the run writes; None for a stamp that could not be read: nowhere."""
         return None if self == UNREADABLE else task_folder(self.root_id, self.n)
 
+    @property
+    def box_dir(self) -> str:
+        return f"t{self.n}"
+
+
+SOLO_BOX_KEY = "solo_goal_box"
+
+
+@dataclass(frozen=True)
+class SoloBox:
+    """A sandbox-only child of a solo session. Slot 999 is outside the team's 1–24 slots."""
+
+    task_id: UUID
+    root_id: UUID
+    n = 999
+
+    @property
+    def box_dir(self) -> str:
+        return f"t{self.n}/{self.task_id.hex}"
+
+    @property
+    def folder(self) -> WriteFolder:
+        return WriteFolder((*task_folder(self.root_id, self.n).parts, "out", self.task_id.hex), INPUTS_DIR)
+
 
 UNREADABLE = TeamTask(UUID(int=0), UUID(int=0), 0, 0)
 
@@ -160,7 +184,9 @@ def _metadata(subtask: Any) -> dict[str, Any]:
 
 def run_problem(settings: Any, subtask: Any) -> str | None:
     """Why this row may not run as things are, or None. A row with no stamp always may."""
-    if STAMP_KEY in _metadata(subtask) and getattr(settings, "subtask_hardening_enabled", False) is not True:
+    if {STAMP_KEY, SOLO_BOX_KEY}.intersection(_metadata(subtask)) and not getattr(
+        settings, "subtask_hardening_enabled", False
+    ):
         return "team task: not run, the server needs NOUS_SUBTASK_HARDENING_ENABLED=true"
     return None
 
@@ -634,6 +660,20 @@ async def finish_box(task: TeamTask) -> None:
 def box_ready() -> bool:
     """Whether this server has the box's tools."""
     return _box_start is not None
+
+
+async def start_solo_box(task: SoloBox) -> str:
+    if _box_start is None:
+        raise TeamTaskError("not run: this server has no sandbox")
+    block = await _box_start(task, ())
+    relays = await relay_credentials()
+    if relays:
+        block += "\nFor one box_run command, choose its relay by name: " + ", ".join(sorted(relays)) + "."
+        for relay in relays.values():
+            block += (
+                f"\n{relay.name}: local endpoint in {relay.relay_base_env}, temporary key in {relay.relay_key_env}."
+            )
+    return block
 
 
 def _hash_of(record: CheckedTask, digests: Sequence[str]) -> str:

@@ -29,10 +29,16 @@ import httpx
 from nous.api.attachments import classify_attachment, sanitize_filename
 from nous.api.models import Attachment
 from nous.brain.commitments import format_short_id, parse_short_id
+from nous.goals import telegram_intake
 from nous.log_redaction import configure_logging
 from nous.owner_actions import ANSWER_REFUSALS, CANCEL_REFUSALS, DECISION_REFUSALS, parse_callback
 
 logger = logging.getLogger(__name__)
+
+
+class _RetryGoalIntake(Exception):
+    """Keep this update pending when the API may have committed its goal."""
+
 
 # Telegram Bot API base
 TG_API = "https://api.telegram.org/bot{token}/{method}"
@@ -747,7 +753,11 @@ class NousTelegramBot:
                 )
                 for update in updates:
                     self._offset = update["update_id"] + 1
-                    await self._handle_update(update)
+                    try:
+                        await self._handle_update(update)
+                    except _RetryGoalIntake:
+                        self._offset = update["update_id"]
+                        raise
             except httpx.ReadTimeout:
                 continue  # Normal for long polling
             except Exception as e:
@@ -832,6 +842,8 @@ class NousTelegramBot:
         # F099 2d: /approve, /reject, /answer and a reply to one of our messages, from the owner chat only.
         if await self._handle_owner_text(message, chat_id, user_id, text):
             return
+        if await self._handle_goal_request(message):
+            return
 
         # Download inbound attachments (photos/documents/stickers).
         attachments: list[Attachment] = []
@@ -914,6 +926,53 @@ class NousTelegramBot:
     # ------------------------------------------------------------------
     # F099 Phase 2d: the owner's actions
     # ------------------------------------------------------------------
+
+    async def _handle_goal_request(self, message: dict) -> bool:
+        chat = message["chat"]
+        sender = message.get("from") or {}
+        chat_id, sender_id = chat["id"], sender.get("id")
+        text = message.get("text", "").strip()
+        message_id = message.get("message_id")
+        if (
+            not self._is_owner(chat_id, sender_id)
+            or chat.get("type") != "private"
+            or chat_id != sender_id
+            or sender.get("is_bot")
+            or not isinstance(message_id, int)
+            or message_id <= 0
+            or any(
+                key in message for key in ("forward_origin", "forward_from", "forward_date", "sender_chat", "via_bot")
+            )
+            or telegram_intake.objective(text) is None
+        ):
+            return False
+        headers = self._owner_headers()
+        if headers is None:
+            return False
+        headers["X-Nous-Telegram-Proof"] = telegram_intake.signature(
+            self.bot_token, chat_id, sender_id, message_id, text
+        )
+        status, result = await self._owner_post(
+            "/goals/telegram-intake",
+            {"chat_id": chat_id, "sender_id": sender_id, "message_id": message_id, "text": text},
+            headers,
+        )
+        if status == 0 or status == 429 or status >= 500:
+            raise _RetryGoalIntake("waiting for the goal intake receipt")
+        if status == 200 and result.get("disposition") == "chat":
+            return False
+        if status == 200 and result.get("disposition") == "goal":
+            await self._send(chat_id, f"Goal {result['goal']} is {result['state']}.")
+        elif status == 200 and result.get("disposition") == "clarify":
+            await self._send(
+                chat_id,
+                "What should I complete? Send /goal followed by the task and the result you want, in up to 4,000 characters.",
+            )
+        else:
+            await self._send(
+                chat_id, "I could not confirm a goal for this message. Check the Goals screen for its status."
+            )
+        return True
 
     def _is_owner(self, chat_id: Any, user_id: Any) -> bool:
         """An owner action is accepted only from the owner chat (``telegram_chat_id``) and, when

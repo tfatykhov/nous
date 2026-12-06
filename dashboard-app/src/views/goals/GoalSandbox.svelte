@@ -148,7 +148,7 @@
           {@render after('allowed')}
         </div>
       </li>
-      {#if own.allowed}
+      {#if own.allowed && !own.public_only}
         <li class="row">
           {@render choice('home', 'Home network', [['open', HOME_WORDS.open], ['closed', HOME_WORDS.closed]], own.home_open ? 'open' : 'closed',
             (word) => void send('home', { ...now, home_open: word === 'open' }, homeText(word)))}

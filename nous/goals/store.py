@@ -239,6 +239,20 @@ def in_mode(agent_id: str, now: datetime) -> tuple[ColumnElement[bool], ...]:
     )
 
 
+def tool_grant_row(agent_id: str, goal_id: UUID, tool: str, identity: McpIdentity | None, proof: str) -> GoalToolGrant:
+    return GoalToolGrant(
+        agent_id=agent_id,
+        goal_id=goal_id,
+        tool=tool,
+        granted_by=proof,
+        server_name=identity.server_name if identity else None,
+        server_host=identity.server_host if identity else None,
+        server_id=identity.server_id if identity else None,
+        url_sha256=identity.url_sha256 if identity else None,
+        remote_tool=identity.remote_tool if identity else None,
+    )
+
+
 def grant_identity(grant: GoalToolGrant) -> McpIdentity | None:
     """The MCP identity a grant was given with (its server's row id, URL digest and remote tool), or None for a
     grant of any other tool."""
@@ -311,7 +325,7 @@ class GoalStore:
         async with self._db.session() as s:
             return await self._spent(s, goal_id)
 
-    async def tool_grants(self, goal_id: UUID) -> list[GoalToolGrant]:
+    async def tool_grants(self, goal_id: UUID, *, include_standing: bool = False) -> list[GoalToolGrant]:
         """The goal's active tool grants (not revoked), oldest first."""
         query = (
             select(GoalToolGrant)
@@ -323,7 +337,14 @@ class GoalStore:
             .order_by(GoalToolGrant.granted_at, GoalToolGrant.tool)
         )
         async with self._db.session() as s:
-            return list((await s.execute(query)).scalars())
+            rows = list((await s.execute(query)).scalars())
+            if include_standing and getattr(self._settings, "goal_resource_mode", "off") == "on":
+                from nous.goals.grants import standing_grants
+
+                goal = await s.scalar(select(Goal).where(Goal.agent_id == self.agent_id, Goal.id == goal_id))
+                if goal:
+                    rows.extend(await standing_grants(s, self._settings, goal))
+            return rows
 
     async def journal(self, goal_id: UUID, *, limit: int = 10) -> list[GoalJournal]:
         """The goal's newest ``limit`` journal rows, newest first."""
@@ -394,6 +415,7 @@ class GoalStore:
         team: bool | None = None,
         sandbox: GoalSandbox | None = None,
         delivery_rule: dict | None = None,
+        telegram_message_id: int | None = None,
     ) -> Goal:
         """A new ``draft`` goal with a preset's limits, or custom ones when ``overrides`` are given. ``tools`` (F115
         per-goal tools, the owner's only): each ``(tool, identity)`` the goal may use without asking, granted in the
@@ -477,16 +499,45 @@ class GoalStore:
                     f"({', '.join(f'{k}:<chat id>' for k in DELIVERED_CHANNEL_KINDS)}), not {channel!r}"
                 )
         async with self._db.session() as s:
+            if telegram_message_id is not None:
+                # Serialize duplicate webhook/poll deliveries before creating the goal and its journal.
+                if (
+                    proposed_by != "owner"
+                    or proof != "telegram_owner"
+                    or channel != f"telegram:{self._settings.telegram_chat_id}"
+                ):
+                    raise GoalRefused("Telegram intake needs the verified owner's message")
+                key = func.hashtextextended(f"telegram-goal:{self.agent_id}:{channel}:{telegram_message_id}", 0)
+                await s.execute(select(func.pg_advisory_xact_lock(key)))
+                existing = await s.scalar(
+                    select(Goal).where(
+                        Goal.agent_id == self.agent_id,
+                        Goal.origin_channel == channel,
+                        Goal.telegram_message_id == telegram_message_id,
+                    )
+                )
+                if existing is not None:
+                    return existing
+                if commands or delivery_rule:
+                    raise GoalRefused("Telegram intake uses the owner's standing goal settings")
+                now = await s.scalar(select(func.now()))
             goal = Goal(
                 agent_id=self.agent_id,
                 **texts,
                 preset=preset_name,
                 **asdict(limits),
                 proposed_by=proposed_by,
+                telegram_message_id=telegram_message_id,
                 origin_channel=channel,
                 delivery_rule=delivery_rule,
                 **mode,
                 daily_at_minute=daily_at_minute,
+                standing_resources=(
+                    actor == "owner"
+                    and commands is None
+                    and getattr(self._settings, "goal_resource_mode", "off") == "on"
+                ),
+                standing_sandbox_denied=sandbox is not None and not sandbox.on,
                 team_formation="eligible"
                 if team is None and commands is None and goal_team.formation_on(self._settings)
                 else None,
@@ -521,6 +572,18 @@ class GoalStore:
                     goal_commands.armed_text(mode["mode_hours"]),
                     actor=actor,
                     evidence=mode_refs("armed", via=proof),
+                )
+            if telegram_message_id is not None:
+                goal.state = "active"
+                goal.approved_at = goal.next_wake_at = now
+                goal.deadline_at = now + timedelta(days=goal.deadline_days)
+                self.add_journal_row(
+                    s,
+                    goal.id,
+                    "state",
+                    "Approved from the owner's Telegram message; ready for its first session.",
+                    actor="owner",
+                    evidence=_via(proof),
                 )
             await s.commit()
             return goal
@@ -1158,18 +1221,28 @@ class GoalStore:
                 raise GoalRefused(
                     f"{format_short_id(goal.short_id)} is finished; its sandbox can no longer be changed."
                 )
-            if (why := goal_sandbox.goal_problem(new, team=goal.team, mixes=goal.mix_private_web)) is not None:
+            enrolled = getattr(goal, "standing_resources", False)
+            if new.on and enrolled and not goal.team and self._settings.goal_resource_mode != "on":
+                raise GoalRefused("Enable standing goal access in Limits > Team to allow a solo sandbox worker.")
+            if new.on and enrolled and not goal.team and (new.home_open or new.repositories):
+                raise GoalRefused("A solo sandbox worker can only use the public network.")
+            if (why := goal_sandbox.goal_problem(new, team=goal.team or enrolled, mixes=goal.mix_private_web)) is not None:
                 raise GoalRefused(why)
-            old = GoalSandbox.of(goal)
+            old = goal_sandbox.effective(self._settings, goal)
             if was != old:
                 raise GoalRefused("This goal's sandbox has changed since the page was read. Look at it and try again.")
-            if new == old:
+            if new == old and not (enrolled and not new.on and not goal.standing_sandbox_denied):
                 return goal
             asks = goal_sandbox.goal_loosens(old, new)
             if asks is not None and not confirm:
                 raise SandboxAsks(asks)
             note = goal_sandbox.goal_words(old, new)
-            return await self._apply(s, goal, LIVE_STATES, new.columns(), actor=actor, note=note, evidence=_via(proof))
+            values = new.columns()
+            if enrolled:
+                values["standing_sandbox_denied"] = not new.on
+                if not goal.team:
+                    values.update(sandbox=False, sandbox_home=False, sandbox_repositories=[])
+            return await self._apply(s, goal, LIVE_STATES, values, actor=actor, note=note, evidence=_via(proof))
 
     async def _after_gap(self, s: AsyncSession, goal_id: UUID, now: datetime, seconds: int) -> datetime:
         """``now``, or the end of a gap of ``seconds`` after the goal's newest session ended when that is later."""
@@ -1289,20 +1362,10 @@ class GoalStore:
         at: datetime | None = None,
     ) -> None:
         """One grant row in the caller's transaction (``at`` None: the database's time)."""
-        s.add(
-            GoalToolGrant(
-                agent_id=self.agent_id,
-                goal_id=goal_id,
-                tool=tool,
-                server_name=identity.server_name if identity else None,
-                server_host=identity.server_host if identity else None,
-                server_id=identity.server_id if identity else None,
-                url_sha256=identity.url_sha256 if identity else None,
-                remote_tool=identity.remote_tool if identity else None,
-                granted_by=proof,
-                **({"granted_at": at} if at is not None else {}),
-            )
-        )
+        row = tool_grant_row(self.agent_id, goal_id, tool, identity, proof)
+        if at is not None:
+            row.granted_at = at
+        s.add(row)
 
     async def _active_grant(self, s: AsyncSession, goal_id: UUID, tool: str) -> GoalToolGrant | None:
         query = select(GoalToolGrant).where(

@@ -676,7 +676,7 @@ def _build_goals(
     store = GoalStore(database, settings.agent_id, settings)
     continuation.set_goal_report_channel(report_channel)
     continuation.set_chain_limits(chain_limits)
-    team_task.set_task_loader(task_loader(database, settings.agent_id))
+    team_task.set_task_loader(task_loader(database, settings.agent_id, settings))
     chain = GoalChain(database, settings, store, tool_grants=tool_grants, heart=heart, api_client=api_client)
     if runner is not None:
         runner.set_team_outward_check(chain.outward_refusal)

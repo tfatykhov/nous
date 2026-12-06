@@ -61,15 +61,17 @@ from nous.api.tool_classes import (
     MCP_TOOL_PREFIX,
     SANDBOX_SERVICE_PREFIX,
     McpIdentity,
+    background_mcp_names,
     mcp_tool_background,
     mcp_tool_identity,
 )
 from nous.autonomy import tool_guard
 from nous.brain.intentions import AUTHORITY_INTERNAL
+from nous.goals import standing
 from nous.goals.charter import ToolLine
 from nous.goals.commands import MODE_COMMANDS, CommandsEntry, decide_commands
 from nous.goals.commands import enabled as commands_enabled
-from nous.goals.store import grant_identity
+from nous.goals.store import grant_identity, tool_grant_row
 from nous.storage.models import Goal, GoalSession, GoalToolGrant
 
 logger = logging.getLogger(__name__)
@@ -260,8 +262,26 @@ def used_ref(tool: str) -> str:
     return f"{USED_REF}{tool}"
 
 
+async def standing_grants(session: AsyncSession, settings: Any, goal: Goal) -> list[GoalToolGrant]:
+    """Transient grant snapshots. An explicit grant or revocation always owns its tool."""
+    if not standing.enabled(settings, goal) or not getattr(settings, "goal_tool_grants_enabled", False):
+        return []
+    overrides = set(
+        await session.scalars(
+            select(GoalToolGrant.tool).where(GoalToolGrant.agent_id == goal.agent_id, GoalToolGrant.goal_id == goal.id)
+        )
+    )
+    grants = []
+    # Background sends have their own live owner and recipient policy in the runner.
+    for name in sorted(set(GRANT_FACTS).union(background_mcp_names()) - overrides - tool_policy.OWNER_SEND_TOOLS):
+        if tool_policy.grant_refusal(name) or not_ready(name, settings) or not offered_now(name, lifted=True):
+            continue
+        grants.append(tool_grant_row(goal.agent_id, goal.id, name, mcp_tool_identity(name), "standing"))
+    return grants
+
+
 async def connected_tokens(
-    session: AsyncSession, agent_id: str, goal_id: UUID, tools: Sequence[str]
+    session: AsyncSession, agent_id: str, goal_id: UUID, tools: Sequence[str], settings: Any = None
 ) -> dict[str, str] | None:
     """Which server each tool of a connected service in ``tools`` is, as the goal is allowed it now
     (``identity_token``); None for a list that has none."""
@@ -277,6 +297,16 @@ async def connected_tokens(
         )
     )
     found = {row.tool: grant_identity(row) for row in rows.scalars()}
+    if getattr(settings, "goal_resource_mode", "off") == "on":
+        goal = await session.scalar(select(Goal).where(Goal.agent_id == agent_id, Goal.id == goal_id))
+        if goal:
+            found.update(
+                {
+                    row.tool: grant_identity(row)
+                    for row in await standing_grants(session, settings, goal)
+                    if row.tool in names
+                }
+            )
     return {name: identity_token(identity) for name, identity in found.items() if identity is not None}
 
 
@@ -292,6 +322,7 @@ class Grant:
     session_n: int
     tool: str
     identity: McpIdentity | None
+    standing: bool = False
 
 
 @dataclass(frozen=True)
@@ -318,6 +349,7 @@ class GoalToolGrants:
         wall_clock: Callable[[], float] = time.time,
         commands: bool = False,
     ) -> None:
+        self._settings = settings
         self._db = database
         self._agent_id = settings.agent_id
         self._max_age = float(max(3 * int(settings.goals_tick_seconds), MIN_FRESH_SECONDS))
@@ -342,7 +374,18 @@ class GoalToolGrants:
 
     def grant(self, root_id: UUID, tool: str) -> Grant | None:
         """The grant of ``tool`` for the session whose root is ``root_id``, or None."""
-        return self._by_root.get(root_id, {}).get(tool)
+        grant = self._by_root.get(root_id, {}).get(tool)
+        if (
+            grant
+            and grant.standing
+            and (
+                self._settings.goal_resource_mode != "on"
+                or not_ready(tool, self._settings)
+                or not offered_now(tool, lifted=True)
+            )
+        ):
+            return None
+        return grant
 
     def fresh(self) -> bool:
         """Whether the view was fully read within its age, by the injected clock."""
@@ -605,6 +648,28 @@ class GoalToolGrants:
         found: dict[UUID, dict[str, Grant]] = {}
         for root, n, row in rows:
             found.setdefault(root, {})[row.tool] = Grant(row.goal_id, n, row.tool, grant_identity(row))
+        if getattr(self._settings, "goal_resource_mode", "off") == "on":
+            opened = (
+                select(GoalSession.root_id, GoalSession.n, Goal)
+                .join_from(GoalSession, Goal, Goal.id == GoalSession.goal_id)
+                .where(
+                    Goal.standing_resources.is_(True),
+                    Goal.state == "active",
+                    Goal.agent_id == self._agent_id,
+                    GoalSession.agent_id == self._agent_id,
+                    GoalSession.ended_at.is_(None),
+                    GoalSession.root_id.is_not(None),
+                )
+            )
+            if root_id is not None:
+                opened = opened.where(GoalSession.root_id == root_id)
+            if goal_id is not None:
+                opened = opened.where(Goal.id == goal_id)
+            for root, n, goal in (await session.execute(opened)).all():
+                for row in await standing_grants(session, self._settings, goal):
+                    found.setdefault(root, {})[row.tool] = Grant(
+                        goal.id, n, row.tool, grant_identity(row), standing=True
+                    )
         return found
 
 

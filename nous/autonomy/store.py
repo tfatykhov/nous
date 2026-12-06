@@ -209,7 +209,7 @@ class AutonomyStore:
         if not self._settings.goals_enabled:
             return {}
         async with self._db.session() as session:
-            return await sandbox.allowed(session, self._agent_id)
+            return await sandbox.allowed(session, self._agent_id, self._settings)
 
     # ---- applying ------------------------------------------------------------------------------------------------
 
@@ -262,7 +262,7 @@ class AutonomyStore:
         elif isinstance(applied, list):
             applied = tuple(applied)
         setattr(self._settings, f"_{entry.key}", applied)
-        if entry.card == SANDBOX:
+        if entry.card == SANDBOX or entry.key == "goal_resource_mode":
             self.sandbox.changed()
 
     def effective(self) -> dict[str, Any]:

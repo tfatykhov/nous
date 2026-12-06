@@ -125,7 +125,7 @@ SENDING_SIDE = {
     "web_search": {"query", "count", "freshness"},
     "web_fetch": {"url", "max_chars"},
     "browser_task": {"goal", "allowed_domains", "start_url", "max_steps"},
-    "box_run": {"command", "timeout", "cwd"},  # run in the sandbox, which holds no file of the workspace
+    "box_run": {"command", "timeout", "cwd", "relay"},  # relay selects a public service name, never a workspace file
     "box_keep": {"path", "name"},  # a file of the sandbox
 }
 
@@ -580,7 +580,7 @@ KEYS = ("worker_options_mode", "worker_models", "worker_tool_sets", "worker_pers
 
 def test_no_setting_of_the_team_is_read_in_a_constructor_or_in_start_up_wiring():
     # The three of goals with a team are held to the same rule by tests/test_goal_teams_settings.py.
-    teams = {"coordinator_mode", "team_formation_mode", "brief_check_mode", "brief_check_model"}
+    teams = {"coordinator_mode", "team_formation_mode", "goal_resource_mode", "brief_check_mode", "brief_check_model"}
     assert {entry.key for entry in ENTRIES if entry.card == TEAM} == set(KEYS) | teams
     readers = {*KEYS, "usable", "model_list", "model_choices"}
     for path in (ROOT / "nous").rglob("*.py"):

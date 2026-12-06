@@ -671,6 +671,14 @@ class Goal(Base):
             name="chk_goals_team_formation",
         ),
         CheckConstraint("NOT sandbox OR (team AND NOT mix_private_web)", name="chk_goals_sandbox"),
+        Index(
+            "goals_telegram_receipt",
+            "agent_id",
+            "origin_channel",
+            "telegram_message_id",
+            unique=True,
+            postgresql_where=text("telegram_message_id IS NOT NULL"),
+        ),
         {"schema": "brain"},
     )
     __mapper_args__ = {"eager_defaults": True}  # short_id comes back in the INSERT's RETURNING
@@ -703,6 +711,8 @@ class Goal(Base):
     daily_at_minute: Mapped[int | None] = mapped_column(Integer)
     # A goal worked on with a team (migration 127): the five numbers are set with ``team`` when it is created.
     team: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    standing_resources: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    standing_sandbox_denied: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     team_formation: Mapped[str | None] = mapped_column(Text)
     team_size: Mapped[int | None] = mapped_column(Integer)
     tasks_per_session: Mapped[int | None] = mapped_column(Integer)
@@ -721,6 +731,7 @@ class Goal(Base):
     plan: Mapped[list] = mapped_column(JSONB, nullable=False, default=list, server_default="'[]'::jsonb")
     proposed_by: Mapped[str] = mapped_column(Text, nullable=False)
     origin_channel: Mapped[str | None] = mapped_column(Text)
+    telegram_message_id: Mapped[int | None] = mapped_column(BigInteger)
     pending_request: Mapped[str | None] = mapped_column(Text)
     pending_request_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

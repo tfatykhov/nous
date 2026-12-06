@@ -283,6 +283,44 @@ async def test_a_new_goal_can_have_it_from_the_start(teams, folders):
 
 
 @pg
+async def test_standing_network_is_public_only_and_owner_denial_survives_setting_changes(teams, folders):
+    w = teams
+    settings = w.env.settings
+    settings._goal_resource_mode = "on"
+    settings._box_mode = "on"
+    solo = await active(w)
+    team = await active(w, team=True)
+    for goal in (solo, team):
+        await set_goal(w, goal, sandbox_home=True, sandbox_repositories=["owner/private"])
+    public = GoalSandbox(True, False, ())
+    off = GoalSandbox(False, False, ())
+    async with w.db.session() as s:
+        grants = await sandbox.allowed(s, w.agent, settings)
+    for goal in (solo, team):
+        assert grants[f"g{goal.short_id}"] == public
+        assert sandbox.goal_refusal(settings, await w.store.get(goal.id)) is None
+
+    await w.store.change_sandbox(solo.id, off, was=public, actor="owner")
+    settings._goal_resource_mode = "off"
+    settings._goal_resource_mode = "on"
+    assert not sandbox.effective(settings, await w.store.get(solo.id)).on
+    async with w.db.session() as s:
+        assert f"g{solo.short_id}" not in await sandbox.allowed(s, w.agent, settings)
+    with pytest.raises(GoalRefused, match="public network"):
+        await w.store.change_sandbox(solo.id, GoalSandbox(True, True, ()), was=off, actor="owner", confirm=True)
+    await w.store.change_sandbox(solo.id, public, was=off, actor="owner", confirm=True)
+    assert sandbox.effective(settings, await w.store.get(solo.id)) == public
+    await w.store.change_sandbox(
+        team.id, GoalSandbox(True, True, ("owner/explicit",)), was=public, actor="owner", confirm=True
+    )
+    settings._goal_resource_mode = "off"
+    assert sandbox.effective(settings, await w.store.get(team.id)) == GoalSandbox(True, True, ("owner/explicit",))
+    assert sandbox.goal_refusal(settings, await w.store.get(solo.id)) is not None
+    settings._box_mode = "off"
+    assert sandbox.goal_refusal(settings, await w.store.get(team.id)) == sandbox.OFF
+
+
+@pg
 async def test_the_goals_that_may_use_it_are_those_no_rule_refuses(teams, folders):
     """``sandbox.allowed`` (a query) and ``sandbox.goal_refusal`` (a row) say the same."""
     w = teams

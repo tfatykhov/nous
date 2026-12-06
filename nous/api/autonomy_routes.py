@@ -414,7 +414,7 @@ def build_autonomy_routes(
     def sandbox_goal(goal: Any, parts: sandbox_files.Parts, now: float) -> dict[str, Any]:
         """A goal the owner allowed the sandbox, as its tab shows it."""
         ref = sandbox.goal_ref(goal.short_id)
-        own = sandbox.GoalSandbox.of(goal)
+        own = sandbox.effective(settings, goal)
         return {
             "ref": ref,
             "title": goal.title,
@@ -434,8 +434,8 @@ def build_autonomy_routes(
         try:
             rows = await card_rows(current, SANDBOX)
             async with database.session() as session:
-                listed = await sandbox.goal_rows(session, agent_id) if settings.goals_enabled else []
-                may = await sandbox.allowed(session, agent_id) if settings.goals_enabled else {}
+                listed = await sandbox.goal_rows(session, agent_id, settings) if settings.goals_enabled else []
+                may = await sandbox.allowed(session, agent_id, settings) if settings.goals_enabled else {}
             parts, now = await asyncio.to_thread(sandbox_files.read_parts), time.time()
         except Exception as exc:
             return failed("reading the sandbox's settings", exc)

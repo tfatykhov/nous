@@ -387,6 +387,9 @@
     <dt>What done looks like</dt><dd class="text">{goal.done_when}</dd>
     <dt>Questions and reports go to</dt>
     <dd>{goal.origin_channel ?? (options.has_default_channel ? 'The default chat' : 'Nowhere: no channel is set')}</dd>
+    {#if goal.standing_resources}
+      <dt>Resource access</dt><dd>Follows the standing access setting under Team in Limits.</dd>
+    {/if}
     {#if goal.team_formation}
       <dt>Team formation</dt><dd>{goal.team_formation.state === 'eligible' ? 'Nous may form a team if needed.'
         : goal.team_formation.state === 'requested' ? 'Nous requested a team for the next session.' : 'Nous formed a team.'}</dd>

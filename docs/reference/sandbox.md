@@ -1,5 +1,21 @@
 # The separate boxes (F125)
 
+## Standing access for new goals
+
+In **Limits > Team**, turn on **Let goals use configured resources** and confirm once.
+New contained goals created by the owner can use an enabled box and keyed relays on the public network.
+The goal tool grants feature and tool guard must also be enabled for goals to inherit background tools.
+Sends to the owner follow the existing background-send setting and recipient checks.
+Each MCP server must allow background work and the individual tool must be allowed.
+Turning the setting off withdraws inherited access. Existing explicit grants keep their own controls.
+Goals created before enrollment keep their original permissions.
+
+In the configured private Telegram owner chat, try "Start a goal to research this week's releases"
+or "Make a narrated video about Saturn and send it here." Use `/goal` followed by an objective
+when you want to delegate explicitly. Keep **Let Nous form a team for a goal** enabled if Nous
+should also decide when to form a team. Solo goals can delegate a box-only task without forming one.
+Provider credentials stay on the host.
+
 Containers beside Nous in which the teams of goals can run shell commands. They are off: their services run only with the compose profile `box`, the owner's switch is on the Sandbox tab of Limits and tools, each goal with a team has its own on its page (with its home network and its repositories), and the boxes, the gate and the relay refuse everything while a host value that they need is empty.
 
 There are two boxes. A box holds one goal at a time, and its container starts again before it takes another. Any number of goals may use them; two can run commands at the same moment, and a third waits.

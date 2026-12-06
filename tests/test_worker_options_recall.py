@@ -8,13 +8,14 @@ import re
 from functools import partial
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
 import worker_options_baseline as baseline
 from f099_support import ScriptedModel, env_factory, use  # noqa: F401
 from sqlalchemy import select, text
 
-from nous import worker_options
+from nous import team_task, worker_options
 from nous.api.execution_context import ExecutionContext
 from nous.api.runner import AgentRunner
 from nous.api.tools import ToolDispatcher, register_dag_tools, register_subtask_tools
@@ -380,6 +381,22 @@ async def _run(env, ctx) -> str:
     _build(env, silent=9)
     await env.runner.run_turn("subtask-9", ASK, is_background=True, is_subtask=True, context=ctx)
     return str(env.model.calls[0])
+
+
+async def test_solo_sandbox_worker_prompt_has_no_private_memory_or_rules(stored):
+    run, root = uuid4(), uuid4()
+    row = SimpleNamespace(id=run, metadata_={
+        "intention": {"id": str(uuid4()), "root_id": str(root), "authority": "internal_only"},
+        team_task.SOLO_BOX_KEY: True,
+        **worker_options.build_stamp(None, ("box_run", "box_keep")),
+    })
+    ctx = ExecutionContext.for_subtask(row, "subtask-9")
+    assert ctx.solo_box is not None
+    sent = await _run(stored, ctx)
+    assert ASK in sent and "kestrel-character" in sent
+    for private in ("kestrelrule", "kestrelprofile", "kestrelfact", "kestrelskill", "kestrel-environment"):
+        assert private not in sent
+    assert stored.runner._entity_profile_kwargs(ctx, "subtask-9") == {}
 
 
 async def test_the_recorded_list_decides_not_the_switch(stored):

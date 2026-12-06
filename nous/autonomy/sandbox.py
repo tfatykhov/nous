@@ -16,7 +16,9 @@ from typing import Any
 
 from sqlalchemy import ColumnElement, select
 
-from nous.storage.models import Goal
+from nous.goals import standing
+
+from nous.storage.models import Goal, GoalSession, Intention
 
 MODE_LABEL = "Use the sandbox"
 HOME_LABEL = "Home network"
@@ -154,44 +156,78 @@ def goal_words(old: GoalSandbox, new: GoalSandbox) -> str:
 OFF = "the owner has the sandbox off"
 
 
+def solo_session(agent_id: str):
+    """A goal's open solo session and one intention in its root, scoped to this agent."""
+    return (
+        select(Goal)
+        .join(GoalSession, GoalSession.goal_id == Goal.id)
+        .join(Intention, Intention.root_id == GoalSession.root_id)
+        .where(
+            Goal.agent_id == agent_id,
+            GoalSession.agent_id == agent_id,
+            Intention.agent_id == agent_id,
+            GoalSession.ended_at.is_(None),
+            GoalSession.team.is_(False),
+            Goal.team.is_(False),
+        )
+    )
+
+
+def effective(settings: Any, goal: Any) -> GoalSandbox:
+    """An explicit team grant takes precedence. Standing access only reaches the public network."""
+    if not goal.sandbox and standing.enabled(settings, goal) and not getattr(goal, "standing_sandbox_denied", False):
+        return GoalSandbox(True, False, ())
+    return GoalSandbox.of(goal)
+
+
 def goal_refusal(settings: Any, goal: Any) -> str | None:
     """Why the team of ``goal`` (its row) may not use the sandbox as things are now, or None."""
     if settings.box_mode != "on":
         return OFF
-    if not goal.sandbox:
+    if not goal.sandbox and (not standing.enabled(settings, goal) or getattr(goal, "standing_sandbox_denied", False)):
         return "the owner has not allowed this goal the sandbox"
     if goal.state != "active":
         return f"the goal is {goal.state}"
-    if not goal.team or goal.mix_private_web:
+    if (goal.sandbox and not goal.team) or goal.mix_private_web:
         return "this goal's team cannot use the sandbox"
     if goal.short_id > MAX_GOAL:
         return f"the sandbox takes goals up to {goal_ref(MAX_GOAL)}"
     return None
 
 
-def may_use(agent_id: str) -> tuple[ColumnElement[bool], ...]:
-    """The agent's goals that may use the sandbox while its switch is on: ``goal_refusal`` in the words of a query."""
+def _has_grant(settings: Any) -> ColumnElement[bool]:
+    grant = Goal.sandbox.is_(True) & Goal.team.is_(True)
+    if getattr(settings, "goal_resource_mode", "off") == "on":
+        grant |= (
+            Goal.standing_resources.is_(True) & Goal.standing_sandbox_denied.is_(False) & (Goal.mode == "contained")
+        )
+    return grant
+
+
+def may_use(agent_id: str, settings: Any = None) -> tuple[ColumnElement[bool], ...]:
+    """Goals the keeper may serve while the sandbox is on."""
     return (
         Goal.agent_id == agent_id,
-        Goal.sandbox == True,  # noqa: E712
+        _has_grant(settings),
         Goal.state == "active",
-        Goal.team == True,  # noqa: E712
         Goal.mix_private_web == False,  # noqa: E712
         Goal.short_id <= MAX_GOAL,
     )
 
 
-async def allowed(session: Any, agent_id: str) -> dict[str, GoalSandbox]:
+async def allowed(session: Any, agent_id: str, settings: Any = None) -> dict[str, GoalSandbox]:
     """Each goal that may use the sandbox, by its name there."""
-    rows = await session.execute(select(Goal).where(*may_use(agent_id)).order_by(Goal.short_id.desc()).limit(1000))
-    return {folder_name(goal_ref(goal.short_id)): GoalSandbox.of(goal) for goal in rows.scalars()}
+    rows = await session.execute(
+        select(Goal).where(*may_use(agent_id, settings)).order_by(Goal.short_id.desc()).limit(1000)
+    )
+    return {folder_name(goal_ref(goal.short_id)): effective(settings, goal) for goal in rows.scalars()}
 
 
-async def goal_rows(session: Any, agent_id: str) -> Sequence[Goal]:
+async def goal_rows(session: Any, agent_id: str, settings: Any = None) -> Sequence[Goal]:
     """The goals the owner allowed the sandbox that are not finished, the newest first, at most 100."""
     rows = await session.execute(
         select(Goal)
-        .where(Goal.agent_id == agent_id, Goal.sandbox == True, Goal.state.in_(LIVE))  # noqa: E712
+        .where(Goal.agent_id == agent_id, _has_grant(settings), Goal.mix_private_web.is_(False), Goal.state.in_(LIVE))
         .order_by(Goal.short_id.desc())
         .limit(100)
     )

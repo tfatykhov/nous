@@ -34,6 +34,7 @@ function save(key: string) {
     const row = team.entries!.find((r) => r.key === key) as TeamRow;
     if (expected !== (row.last_change?.id ?? null)) return [409, { error: MOVED }];
     if (key === 'coordinator_mode' && value === 'on' && !confirm) return [409, { error: TEAM_ASK, needs_confirm: true }];
+    if (key === 'goal_resource_mode' && value === 'on' && !confirm) return [409, { error: 'Authorize standing access?', needs_confirm: true }];
     if (key === 'team_formation_mode' && value === 'on' && !confirm) return [409, { error: 'Authorize automatic formation?', needs_confirm: true }];
     if (key === 'brief_check_mode' && value === 'skip' && !confirm) return [409, { error: SKIP_ASK, needs_confirm: true }];
     if (key === 'worker_personas') {
@@ -55,7 +56,7 @@ beforeEach(() => {
     'GET /autonomy/log?kind=team': () => [200, { enabled: true, changes: [] }],
     'GET /autonomy/limits': () => [200, limitsAnswer(NUMBERS)],
     [`GET /autonomy/team/roles/${READER}`]: () => [200, roleText()],
-    ...Object.fromEntries(['worker_options_mode', 'worker_models', 'worker_tool_sets', 'worker_personas', 'coordinator_mode', 'team_formation_mode', 'brief_check_mode', 'brief_check_model'].map((k) => [`PUT /autonomy/entries/${k}`, save(k)])),
+    ...Object.fromEntries(['worker_options_mode', 'worker_models', 'worker_tool_sets', 'worker_personas', 'coordinator_mode', 'team_formation_mode', 'goal_resource_mode', 'brief_check_mode', 'brief_check_model'].map((k) => [`PUT /autonomy/entries/${k}`, save(k)])),
   };
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
     const method = init.method ?? 'GET';
@@ -856,19 +857,21 @@ describe('goals with a team', () => {
     expect((card.getByRole('radio', { name: 'On' }) as HTMLInputElement).checked).toBe(true);
   });
 
-  it('enables automatic formation only after the owner confirms and can switch it off again', async () => {
-    const label = 'Let Nous form a team for a goal';
-    entries(coordinatorRow({value: 'on'}), coordinatorRow({key: 'team_formation_mode', label}));
+  it.each([
+    ['team_formation_mode', 'Let Nous form a team for a goal', 'Authorize automatic formation?'],
+    ['goal_resource_mode', 'Let goals use configured resources', 'Authorize standing access?'],
+  ])('confirms enabling %s and can turn it off again', async (key, label, confirmation) => {
+    entries(coordinatorRow({value: 'on'}), coordinatorRow({key, label}));
     await show();
     const panel = within(screen.getByRole('region', {name: label}));
     await fireEvent.click(panel.getByRole('radio', {name: 'On'}));
-    expect(await panel.findByText('Authorize automatic formation?')).toBeTruthy();
+    expect(await panel.findByText(confirmation)).toBeTruthy();
     await waitFor(() => expect((panel.getByRole('radio', {name: 'Off'}) as HTMLInputElement).checked).toBe(true));
     await fireEvent.click(panel.getByRole('button', {name: 'Turn on'}));
     await waitFor(() => expect((panel.getByRole('radio', {name: 'On'}) as HTMLInputElement).checked).toBe(true));
-    expect(puts()[1]).toMatchObject({url: '/autonomy/entries/team_formation_mode', body: {value: 'on', confirm: true}});
+    expect(puts()[1]).toMatchObject({url: `/autonomy/entries/${key}`, body: {value: 'on', confirm: true}});
     await fireEvent.click(panel.getByRole('radio', {name: 'Off'}));
-    await waitFor(() => expect(puts()[2]).toMatchObject({url: '/autonomy/entries/team_formation_mode', body: {value: 'off', confirm: false, expected: 41}}));
+    await waitFor(() => expect(puts()[2]).toMatchObject({url: `/autonomy/entries/${key}`, body: {value: 'off', confirm: false, expected: 41}}));
   });
 
   it('lists who uses the tools a goal is allowed, and that the web is another member\'s', async () => {
