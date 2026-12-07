@@ -2490,6 +2490,9 @@ class Settings(BaseSettings):
     # cancelled the await - the thread could still deliver afterwards.
     email_smtp_timeout_seconds: float = Field(default=30.0, gt=0)
     email_max_attachment_mb: int = 25  # F078.1.2: total attachment size cap for send_email (Gmail ~25MB)
+    # Hard ceiling on a send_email body_file / html_body_file (files inside workspace_dir only). A guard against
+    # reading a huge file into memory, not a style limit: Gmail clips at about 102 KB, which only warns.
+    email_max_body_file_mb: int = Field(default=2, gt=0)
     tim_chat_id: str = ""  # Tim's Telegram chat ID
     emerson_hook_url: str = ""  # Emerson presence hook URL
     emerson_hook_token: str = ""  # Emerson presence hook token

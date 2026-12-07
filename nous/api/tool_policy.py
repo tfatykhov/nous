@@ -1843,22 +1843,41 @@ def _attachment_paths(value: object) -> list[str] | None:
     return paths
 
 
+def _send_email_paths(tool_input: Mapping[str, Any]) -> list[str] | None:
+    """Every file send_email reads, read the way it reads them: its attachments, then ``body_file`` and
+    ``html_body_file`` (a blank one is not given; the tool strips the path), or None for a value it would read some
+    other way."""
+    paths = _attachment_paths(tool_input.get("attachments"))
+    if paths is None:
+        return None
+    for key in ("body_file", "html_body_file"):
+        value = tool_input.get(key)
+        if value is None:
+            continue
+        if not isinstance(value, str):
+            return None
+        if value.strip():
+            paths.append(value.strip())
+    return paths
+
+
 def granted_call_violation(
     ctx: ExecutionContext, name: str, tool_input: Mapping[str, Any], workspace_dir: str
 ) -> str | None:
     """The per-call rules of a call a goal's grant lifted (``internal_only_call_violation`` asks only then): the
-    files send_file sends and send_email attaches are files under the turn's root's own directory.
+    files send_file sends and send_email attaches or reads as its body are files under the turn's root's own
+    directory.
 
     ``"grant_cleanup"``: send_file with ``cleanup`` set (it would delete the file). ``"grant_file"``: send_file's
-    ``file_path``, or any of send_email's ``attachments``, is not such a file (``_root_file``). The other tools a goal
-    may be given read no file of the server's: browser_task cannot upload one, and an MCP tool's arguments go to
-    its server."""
+    ``file_path``, or any of send_email's ``attachments``, ``body_file`` or ``html_body_file``, is not such a file
+    (``_root_file``). The other tools a goal may be given read no file of the server's: browser_task cannot upload
+    one, and an MCP tool's arguments go to its server."""
     if name == "send_file":
         if tool_input.get("cleanup") not in (None, False):
             return "grant_cleanup"
         paths: Sequence[object] | None = (tool_input.get("file_path"),)
     elif name == "send_email":
-        paths = _attachment_paths(tool_input.get("attachments"))
+        paths = _send_email_paths(tool_input)
         if paths == []:
             return None
     else:
@@ -1886,8 +1905,8 @@ def granted_call_hint(ctx: ExecutionContext, name: str, workspace_dir: str, code
         return f"With this goal's grant, {name} may send no file in this turn: it has no root intention."
     if name == "send_email":
         return (
-            f"With this goal's grant, send_email attaches only regular files under {root_dir}/, each named by its "
-            "full path, with no symbolic link and no '..' in it."
+            f"With this goal's grant, send_email attaches, or reads as its body, only regular files under "
+            f"{root_dir}/, each named by its full path, with no symbolic link and no '..' in it."
         )
     return (
         f"With this goal's grant, send_file sends only a regular file under {root_dir}/, named by its full path, "
@@ -1903,15 +1922,15 @@ def owner_send_violation(
     ``"owner_recipient"``: a recipient of send_email (``OWNER_SEND_RECIPIENTS``, read as the tool reads them) is not
     one of ``owner_addresses``, or it names none. ``"owner_chat"``: send_file names a chat (with none it goes to the
     configured one). ``"owner_cleanup"``: send_file would delete the file. ``"owner_file"``: the file of send_file, or
-    an attachment, is not a regular file in the workspace named by its full path (``_root_file``) with no hidden
-    component below the workspace."""
+    an attachment or body file of send_email, is not a regular file in the workspace named by its full path
+    (``_root_file``) with no hidden component below the workspace."""
     if name == "send_email":
         own = {address.lower() for address in owner_addresses}
         to = canonical_recipients(tool_input.get("to"))
         named = [address for field in OWNER_SEND_RECIPIENTS for address in canonical_recipients(tool_input.get(field))]
         if not to or not own.issuperset(named):
             return "owner_recipient"
-        paths: Sequence[object] | None = _attachment_paths(tool_input.get("attachments"))
+        paths: Sequence[object] | None = _send_email_paths(tool_input)
     else:
         if tool_input.get("chat_id"):
             return "owner_chat"

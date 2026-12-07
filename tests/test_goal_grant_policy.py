@@ -415,8 +415,8 @@ def test_the_refusal_sentences(tree):
         "symbolic link and no '..' in it."
     )
     assert tool_policy.granted_call_hint(_cont(), "send_email", tree.ws, "grant_file") == (
-        f"With this goal's grant, send_email attaches only regular files under {root}/, each named by its full path, "
-        "with no symbolic link and no '..' in it."
+        f"With this goal's grant, send_email attaches, or reads as its body, only regular files under {root}/, each "
+        "named by its full path, with no symbolic link and no '..' in it."
     )
     assert tool_policy.granted_call_hint(_cont(), "send_file", tree.ws, "grant_cleanup") == (
         "With this goal's grant, send_file may not delete the file it sends: leave cleanup out."

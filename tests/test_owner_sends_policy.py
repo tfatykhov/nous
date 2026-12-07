@@ -118,6 +118,8 @@ def test_every_field_of_the_two_tools_is_judged_or_known_to_name_nobody():
         "subject",
         "body",
         "html_body",
+        "body_file",
+        "html_body_file",
         "attachments",
         "send_label",
     }
@@ -162,6 +164,22 @@ def test_an_attachment_of_any_other_path_is_not_either(ws, where):
     other = _paths(ws)[where]
     for attachments in (other, [other], [ws.report, other]):
         assert _verdict(ws, "send_email", {**EMAIL, "attachments": attachments}) == "owner_file"
+
+
+@pytest.mark.parametrize("key", ["body_file", "html_body_file"])
+@pytest.mark.parametrize(
+    "where",
+    ["relative", "outside", "dotdot out", "dotdot in", "a folder", "missing", "a hidden file", "a hidden folder",
+     "a number", "a list"],
+)
+def test_a_body_file_of_any_other_path_is_not_either(ws, key, where):
+    assert _verdict(ws, "send_email", {**EMAIL, key: _paths(ws)[where]}) == "owner_file"
+
+
+@pytest.mark.parametrize("key", ["body_file", "html_body_file"])
+def test_a_body_file_in_the_workspace_is(ws, key):
+    for path in (ws.report, f" {ws.report} ", None, ""):
+        assert _verdict(ws, "send_email", {**EMAIL, key: path}) is None
 
 
 @pytest.mark.parametrize("value", [7, {"a": 1}, [7]])
@@ -245,6 +263,9 @@ def test_a_goals_grant_still_decides_a_send_to_someone_else(ws):
     assert _call(ws, "send_email", other, lifted=True) is None
     assert _call(ws, "send_email", {**other, "attachments": [str(own / "a.txt")]}, lifted=True) is None
     assert _call(ws, "send_email", {**other, "attachments": [ws.report]}, lifted=True) == "grant_file"
+    for key in ("body_file", "html_body_file"):
+        assert _call(ws, "send_email", {**other, key: str(own / "a.txt")}, lifted=True) is None
+        assert _call(ws, "send_email", {**other, key: ws.report}, lifted=True) == "grant_file"
     # A send to the owner needs only the owner's rule, granted or not.
     assert _call(ws, "send_email", {**EMAIL, "attachments": [ws.report]}, lifted=True) is None
     assert _call(ws, "send_file", {"file_path": ws.report, "cleanup": True}, lifted=True) == "grant_cleanup"
