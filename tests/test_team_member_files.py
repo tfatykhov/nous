@@ -38,8 +38,12 @@ def test_a_sandbox_list_may_hold_write_file_and_read_goal_file():
 
 
 def test_beside_a_relay_or_a_service_stand_member_tools_that_read_nothing_private():
-    assert team_tools.beside_relay(("box_keep", "box_run", "cache_retrieve", "read_goal_file", "write_file"))
-    for other in ("browser_task", "read_file", "recall_deep", "list_decisions", "mcp__mail__send", "bash"):
+    # Pinned: a tool added to TEAM_TOOLS reaches a relay member only by changing this set.
+    assert {name for name in team_tools.TEAM_TOOLS if team_tools.beside_relay((name,))} == {
+        "box_keep", "box_run", "cache_retrieve", "read_goal_file", "web_fetch", "web_search", "write_file"
+    }
+    # Fails closed: a name nobody classified, and any tool of a connected service, is refused.
+    for other in ("not_a_tool", "browser_task", "read_file", "recall_deep", "mcp__mail__send", "mcp__-svc__x", "bash"):
         assert not team_tools.beside_relay(("box_run", other)), other
 
 
