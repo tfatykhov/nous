@@ -58,8 +58,8 @@ async def test_the_session_its_tasks_and_its_log(runner_env):  # noqa: F811
         "members": 3,
         "tasks": 8,
         "rounds": 12,
-        "session_tokens": 1_000_000,
-        "task_tokens": 150_000,
+        "session_tokens": 2_000_000,
+        "task_tokens": 300_000,
     }
     [shown] = got["tasks"]
     assert (shown["n"], shown["state"], shown["tokens"], shown["run_id"]) == (1, "done", 100, str(run.id))

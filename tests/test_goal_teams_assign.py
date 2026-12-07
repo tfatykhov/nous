@@ -608,7 +608,7 @@ async def test_the_goals_own_budget_is_asked_too(runner_env, tmp_path):  # noqa:
             )
         )
         await s.commit()
-    await refused(w, "140,000 of 200,000 tokens of the goal are left, 150,000 needed")
+    await refused(w, "140,000 of 200,000 tokens of the goal are left, 300,000 needed")
 
 
 async def test_a_full_queue_a_stopped_goal_and_an_ended_root_refuse(runner_env, tmp_path):  # noqa: F811
@@ -815,7 +815,7 @@ async def test_the_goals_tokens_left_are_without_what_is_held_back_and_with_this
     tmp_path,
 ):
     w = await world(runner_env, tmp_path, goals_queue_headroom=0)
-    await set_goal(w, total_budget=400_000, day_budget=400_000)
+    await set_goal(w, total_budget=400_000, day_budget=400_000, task_token_cap=150_000)
     async with w.db.session() as s:
         await s.execute(update(GoalSession).where(GoalSession.id == w.row.id).values(spent=50_000))
         await s.execute(
@@ -1318,7 +1318,7 @@ async def test_the_status_names_each_task_and_what_is_left(runner_env, tmp_path)
     assert not is_error
     first, second = [line for line in text.splitlines() if line[:3] in ("1. ", "2. ")]
     files = text.splitlines()[-2:]
-    assert first.startswith("1. Read the notes (Reader 1): done, tokens 1,000 of 150,000, run " + str(run.id))
+    assert first.startswith("1. Read the notes (Reader 1): done, tokens 1,000 of 300,000, run " + str(run.id))
     assert files == [f"The files they wrote. {IS_DATA}", "| Task 1: out/prices x.md"] and "input-1" not in text
     assert second.startswith("2. Find the price (Researcher 1): not started") and "continues task 1" in second
     assert "task=2" in second and "6 of 8 tasks" in text
@@ -1344,8 +1344,8 @@ async def test_the_tokens_of_a_run_cut_off_are_said_not_to_be_known(runner_env, 
     settled = await requeue_team_runs(w.db, w.agent, w.env.settings, w.env.heart, alive=(), at_start=True)
     assert settled == 1
     text = (await tools(w).team_status())[0]
-    assert "failed, tokens not known of 150,000" in text and "540,000" not in text
-    assert f"Left in this session: {1_000_000 - 300_000 - 100_000:,} tokens" in text  # both its runs stay held back
+    assert "failed, tokens not known of 300,000" in text and "540,000" not in text
+    assert f"Left in this session: {2_000_000 - 600_000 - 200_000:,} tokens" in text  # both its runs stay held back
 
 
 async def test_a_file_name_that_asks_for_something_is_shown_as_data(runner_env, tmp_path):  # noqa: F811
