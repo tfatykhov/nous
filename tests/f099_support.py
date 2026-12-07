@@ -338,6 +338,7 @@ class ScriptedModel:
         self._steps = list(steps)
         self.calls: list[dict] = []
         self.overrun = False
+        self.usage = {"input_tokens": 100, "output_tokens": 10}  # what every call reports; a test may add cache counts
 
     async def __call__(self, *args, **kwargs):
         from nous.api.models import ApiResponse
@@ -353,7 +354,7 @@ class ScriptedModel:
         return ApiResponse(
             content=list(blocks),
             stop_reason="tool_use" if any(b.get("type") == "tool_use" for b in blocks) else "end_turn",
-            usage={"input_tokens": 100, "output_tokens": 10},
+            usage=dict(self.usage),
         )
 
 

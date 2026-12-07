@@ -75,7 +75,7 @@ GOLDEN = "\n".join(
         "</result_message>",
         "",
         "## Limits",
-        "Depth 1 of 3; spawned 2 of 12; follow-up turns used 1 of 8; tokens 5000 of 400000.",
+        "Depth 1 of 3; spawned 2 of 12; follow-up turns used 1 of 8; tokens 5000 of 1000000.",
         "You may spawn more work (spawn_task, dag_create) if the result calls for a next step.",
         "",
         "## How to finish",

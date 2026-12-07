@@ -17,7 +17,7 @@ def test_defaults_are_the_contract_values():
     s = Settings(_env_file=None)
     assert s.continuation_enabled is False
     assert (s.continuation_max_depth, s.continuation_max_spawns_per_root) == (3, 12)
-    assert (s.continuation_max_turns_per_root, s.continuation_max_tokens_per_root) == (8, 400000)
+    assert (s.continuation_max_turns_per_root, s.continuation_max_tokens_per_root) == (8, 1_000_000)
     assert (s.continuation_stall_limit, s.intention_root_ttl_hours) == (2, 72)
     assert (s.continuation_max_concurrent, s.continuation_debounce_seconds) == (2, 20)
     assert (s.continuation_max_wait_seconds, s.continuation_lease_seconds) == (120, 900)
@@ -97,7 +97,7 @@ PHASE2_ENV = {
     "NOUS_CONTINUATION_MAX_DEPTH": "3",
     "NOUS_CONTINUATION_MAX_SPAWNS_PER_ROOT": "12",
     "NOUS_CONTINUATION_MAX_TURNS_PER_ROOT": "8",
-    "NOUS_CONTINUATION_MAX_TOKENS_PER_ROOT": "400000",
+    "NOUS_CONTINUATION_MAX_TOKENS_PER_ROOT": "1000000",
     "NOUS_CONTINUATION_STALL_LIMIT": "2",
     "NOUS_INTENTION_ROOT_TTL_HOURS": "72",
     "NOUS_CONTINUATION_MAX_CONCURRENT": "2",

@@ -9,8 +9,9 @@ Three units, shown side by side and never added up:
 - ``goal_sessions``: ended ``brain.goal_sessions`` rows. A session's ``spent`` includes its tasks and workflows, so the
   same tokens appear in more than one unit.
 
-Tokens are ``tokens_in + tokens_out`` as the runner counts them (``usage.input_tokens`` plus ``output_tokens``): input
-read from or written to the prompt cache is not in them, the way goal budgets count. A task is done or not by the
+Tokens are ``tokens_in + tokens_out`` as the runner counts them (``runner.billed_input`` plus ``output_tokens``):
+input written to the prompt cache is in them since T7 (older rows lack it), input read from the cache is not, the way
+goal budgets count. A task is done or not by the
 scorer's own rule (``task_scoring.raw_outcome``); a cancelled one is left out, as the scorer leaves it out.
 
 The second number reads ``scoring.task_scores`` (written only by the scoring job): of the finished tasks and workflow

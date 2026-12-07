@@ -2,7 +2,8 @@
 
 A session's spend is its root's token budget exactly as the continuation counts it (``continuation.root_limits``):
 the root's arrivals (input plus output), what its failed attempts spent, its lineage's subtasks outside a DAG and
-its lineage's DAGs. Not counted: cache reads and writes, jobs launched from the chain, embeddings and helper calls
+its lineage's DAGs. Input counts what was written to the prompt cache (since T7, ``runner.billed_input``; older rows
+lack it). Not counted: cache reads, jobs launched from the chain, embeddings and helper calls
 such as compaction, and a model call that failed before it returned its usage.
 
 A session's spend belongs to the UTC day it started, however late its tokens come: two of the five sources (a

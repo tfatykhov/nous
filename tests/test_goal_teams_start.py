@@ -22,8 +22,8 @@ STARTING = {
     "team_size": 3,
     "tasks_per_session": 8,
     "planning_rounds": 12,
-    "session_budget": 1_000_000,
-    "task_token_cap": 150_000,
+    "session_budget": 2_000_000,
+    "task_token_cap": 300_000,
 }
 
 

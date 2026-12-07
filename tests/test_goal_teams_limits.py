@@ -54,7 +54,7 @@ async def test_a_teams_chain_is_held_to_its_goals_rounds_and_tokens(runner_env):
     limits = await _both(w, root.id)
     assert (limits.depth, limits.spawns, limits.turns, limits.tokens, limits.stalls) == (4, 4, 4, 2800, 2)
     assert limits.escalate is None and limits.spawn_blocked is False
-    assert limits.own == ChainLimits(turns=12, tokens=1_000_000)
+    assert limits.own == ChainLimits(turns=12, tokens=2_000_000)
 
 
 @pytest.mark.postgres_only

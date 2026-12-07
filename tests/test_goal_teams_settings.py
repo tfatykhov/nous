@@ -26,8 +26,8 @@ NUMBERS = {
     "team_size_default": (1, 6, 3, "team_size"),
     "team_tasks_default": (1, 24, 8, "tasks_per_session"),
     "team_rounds_default": (2, 40, 12, "planning_rounds"),
-    "team_session_budget_default": (100_000, 5_000_000, 1_000_000, "session_budget"),
-    "team_task_cap_default": (20_000, 500_000, 150_000, "task_token_cap"),
+    "team_session_budget_default": (100_000, 5_000_000, 2_000_000, "session_budget"),
+    "team_task_cap_default": (20_000, 500_000, 300_000, "task_token_cap"),
 }
 
 
