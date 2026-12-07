@@ -42,6 +42,10 @@ from sqlalchemy.exc import IntegrityError
 
 from nous.api.execution_context import ExecutionContext
 from nous.cognitive.execution_ledger import (
+    _B64_BLOB,
+    _ERROR_REDACT_PATTERNS,
+    _REDACT_PATTERNS,
+    _mask_blob,
     bash_exit_code,
     classify_side_effect,
     is_shell_call,
@@ -384,6 +388,16 @@ def redact_output(text: str) -> str:
     text; a caller that cuts it uses ``redaction_scan_pad`` as ``detail_text`` does.
     """
     return _redact_detail(text)
+
+
+def secret_matches(text: str) -> list[re.Match[str] | None]:
+    """What ``redact_output`` would mask in ``text``, each rule run on the text as given: None for a value of this
+    process's own secrets, else the match of the pattern that masks it (a base64 run that reads as a path is none).
+    For a caller that must judge each match (the team's brief check)."""
+    found: list[re.Match[str] | None] = [None] if _own_secret_spans(text) else []
+    for pattern, _ in (*_REDACT_PATTERNS, *_ERROR_REDACT_PATTERNS):
+        found += pattern.finditer(text)
+    return found + [m for m in _B64_BLOB.finditer(text) if _mask_blob(m) != m.group(0)]
 
 
 def redact_structure(value: Any, cap: int | None = None) -> Any:
