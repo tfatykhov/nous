@@ -1,4 +1,5 @@
-"""Durable claims and provider receipts for a goal's designated Telegram delivery."""
+"""Durable claims and provider receipts for a goal's designated Telegram delivery: one per goal, or one per session
+root (each day) for a goal that runs every day."""
 
 from __future__ import annotations
 
@@ -36,15 +37,27 @@ async def claim(binding: Binding) -> tuple[UUID | None, int | None]:
     attempt = uuid4()
     insert_row = insert(Row).values(goal_id=binding.goal_id, **identity, state="unknown", attempt_id=attempt)
     stmt = insert_row.on_conflict_do_update(
-        index_elements=[Row.goal_id],
+        index_elements=[Row.goal_id, Row.producer_root_id],
         set_={"attempt_id": attempt, "state": "unknown", "updated_at": func.now()},
         where=and_(Row.state == "refused", *(getattr(Row, key) == value for key, value in identity.items())),
     ).returning(Row.attempt_id)
     async with binding.db.session() as session:
+        if not binding.recurring:  # one delivery per goal: another root's receipt owns it
+            other = await session.scalar(
+                select(Row.goal_id).where(
+                    Row.goal_id == binding.goal_id, Row.producer_root_id != binding.producer_root_id
+                )
+            )
+            if other is not None:
+                raise DeliveryConflict("This goal already has a different delivery binding.")
         if not binding.replay_only and (await session.execute(stmt)).scalar_one_or_none() == attempt:
             await session.commit()
             return attempt, None
-        row = (await session.execute(select(Row).where(Row.goal_id == binding.goal_id))).scalar_one_or_none()
+        row = (
+            await session.execute(
+                select(Row).where(Row.goal_id == binding.goal_id, Row.producer_root_id == binding.producer_root_id)
+            )
+        ).scalar_one_or_none()
         if row is None:
             raise DeliveryConflict("The closed delivery step has no confirmed receipt.")
         if any(getattr(row, key) != value for key, value in identity.items()):

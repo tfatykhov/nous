@@ -199,12 +199,12 @@ class GoalChain:
                     await check_artifact_sources(s, self._agent_id, goal.id, [path])
                 except team_task.PathRefused:
                     raise DeliveryRefused("The file must be the designated output of a task of this goal.") from None
-                return goal.id, rule, producer, absolute, path, state
+                return goal.id, rule, producer, absolute, path, state, goal.daily_at_minute is not None
 
         identity = await check()
         if identity is None:
             return None
-        goal_id, rule, producer, absolute, path, state = identity
+        goal_id, rule, producer, absolute, path, state, recurring = identity
 
         async def copy(limit, sink=None) -> str:
             return await asyncio.to_thread(team_task.copy_artifact, path, self._settings.workspace_dir, limit, sink)
@@ -227,6 +227,7 @@ class GoalChain:
             copy=copy,
             authorize=authorize,
             replay_only=state == "closed",
+            recurring=recurring,
             verify=self._store.check_after_delivery_change,
             video=rule.get("video"),
         )

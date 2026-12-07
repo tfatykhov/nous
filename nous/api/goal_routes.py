@@ -1036,9 +1036,10 @@ def build_goal_routes(
             answer["delivery_rule"] = goal.delivery_rule
             async with database.session() as session:
                 receipt = await session.scalar(
-                    select(TelegramDelivery).where(
-                        TelegramDelivery.agent_id == agent_id, TelegramDelivery.goal_id == goal.id
-                    )
+                    select(TelegramDelivery)
+                    .where(TelegramDelivery.agent_id == agent_id, TelegramDelivery.goal_id == goal.id)
+                    .order_by(TelegramDelivery.created_at.desc())
+                    .limit(1)
                 )
             answer["last_delivery"] = (
                 {

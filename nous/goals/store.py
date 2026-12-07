@@ -908,7 +908,8 @@ class GoalStore:
     ) -> Goal:
         """A day of a goal that runs every day is over: the goal is ``active`` again, its mode and grants kept, woken at
         its time on the day after the day's session started (``pacing.wake_after_close``), or after its shortest gap
-        with pacing off."""
+        with pacing off. The owner's delivery steps open again, for the next day's file and its receipt."""
+        from nous.goals.tools import delivery_step_ids  # tools imports this module
         started = row.started_at if row is not None else await s.scalar(
             select(func.max(GoalSession.started_at)).where(
                 GoalSession.agent_id == self.agent_id, GoalSession.goal_id == goal.id
@@ -924,6 +925,17 @@ class GoalStore:
             date, when = day.date(), f"{wake:%Y-%m-%d %H:%M} UTC"
         values = {"state": "active", "pause_reason": None, "next_wake_at": wake, **_NO_REQUEST}
         note = f"Day {date:%Y-%m-%d} {how}. The goal runs again at {when}."
+        plan = goal.plan or []
+        needed = delivery_step_ids(goal.delivery_rule, plan) if goal.delivery_rule else set()
+        reopen = sorted(step["id"] for step in plan if step["id"] in needed and step.get("status") == "closed")
+        if reopen:
+            values["plan"] = [
+                {**{k: v for k, v in step.items() if k != "closed_session"}, "status": "open", "evidence": []}
+                if step["id"] in reopen
+                else step
+                for step in plan
+            ]
+            note += f" Delivery steps {', '.join(reopen)} are open again."
         return await self._apply(
             s, goal, (goal.state,), values, actor=actor, note=note, session_n=row.n if row else None, evidence=evidence
         )
@@ -1002,6 +1014,7 @@ class GoalStore:
             ids = list(
                 await s.scalars(
                     select(Goal.id)
+                    .distinct()
                     .join(TelegramDelivery, TelegramDelivery.goal_id == Goal.id)
                     .where(
                         Goal.agent_id == self.agent_id,
@@ -1051,13 +1064,14 @@ class GoalStore:
                 return "No session of this goal is open; delivery is checked in the next one."
             receipt = await s.scalar(
                 select(TelegramDelivery).where(
-                    TelegramDelivery.goal_id == goal.id, TelegramDelivery.agent_id == self.agent_id
+                    TelegramDelivery.goal_id == goal.id,
+                    TelegramDelivery.agent_id == self.agent_id,
+                    # A goal that runs every day has one receipt per day: only the open session's counts.
+                    *([TelegramDelivery.producer_root_id == row.root_id] if _is_recurring(goal) else []),
                 )
             )
             if receipt is None or receipt.state == "refused":
                 return "The designated artifact still needs a confirmed Telegram delivery."
-            if _is_recurring(goal) and receipt.producer_root_id != row.root_id:
-                return "The recorded delivery is from an earlier day's session."
             if receipt.state == "unknown":
                 now = await s.scalar(select(func.clock_timestamp()))
                 if receipt.updated_at < now - timedelta(seconds=max(60, self._settings.tool_timeout) + 60):
