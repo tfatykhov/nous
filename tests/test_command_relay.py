@@ -214,6 +214,24 @@ async def test_forwarding(relay, scenario, method):
         assert result == UNAVAILABLE
 
 
+@pytest.mark.parametrize("status,expected", [(400, 400), (404, 404), (429, 429), (500, 502), (503, 502)])
+async def test_a_provider_refusal_reaches_the_command_and_its_failure_does_not(relay, status, expected):
+    error = json.dumps({"error": {"code": status, "message": "each text part needs speech_metadata.speaker"}})
+
+    def serve(req):
+        return httpx.Response(status, text=error, headers={"Content-Type": "application/json"})
+
+    result = await forward_request(*relay, PATH, b'{"contents": []}', client_factory=provider(serve))
+    assert result == ((status, "application/json", error.encode()) if expected == status else UNAVAILABLE)
+
+
+async def test_a_provider_refusal_that_echoes_the_key_is_withheld(relay):
+    def serve(req):
+        return httpx.Response(400, text=f"bad key {KEY}", headers={"Content-Type": "application/json"})
+
+    assert await forward_request(*relay, PATH, b'{"contents": []}', client_factory=provider(serve)) == UNAVAILABLE
+
+
 @pytest.mark.skipif(os.environ.get("NOUS_TEST_GEMINI_CLI") != "1", reason="requires the isolated CLI fixture")
 async def test_gemini_cli_with_local_provider(relay):
     import shutil
