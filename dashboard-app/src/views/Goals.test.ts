@@ -630,7 +630,7 @@ describe('Goals: the bare address keeps its goal', () => {
     await fireEvent.click(within(region).getByRole('button', { name: 'Today is done' }));
     expect(within(region).getByText("This closes today's run. The goal keeps running once a day until you finish it.")).toBeTruthy();
     await fireEvent.click(within(region).getByRole('button', { name: 'Yes, today is done' }));
-    expect(await within(region).findByText("Today's run is confirmed. The goal runs again tomorrow at 09:00.")).toBeTruthy();
+    expect(await within(region).findByText("Today's run is confirmed. The goal keeps running once a day.")).toBeTruthy();
     await fireEvent.click(within(region).getByRole('button', { name: 'Finish goal' }));
     await fireEvent.click(within(region).getByRole('button', { name: 'Yes, finish the goal' }));
     expect(await within(region).findByText('Finished. Nothing more runs for it.')).toBeTruthy();

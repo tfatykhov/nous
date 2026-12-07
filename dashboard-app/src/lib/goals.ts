@@ -625,11 +625,9 @@ export const ACTION_TEXT: Record<Action, { label: string; spends: boolean; ends:
 export const asksFirst = (action: Action) => ACTION_TEXT[action].spends || ACTION_TEXT[action].ends;
 
 /** What the page says once an action worked: a pause also ends what the goal's team runs in the sandbox, and a
- * goal that runs every day is told its day is closed, not the goal. */
-export const doneText = (action: Action, goal: Pick<GoalDetail, 'sandbox' | 'recurring' | 'daily_at'>) => {
-  if (action === 'confirm-done' && goal.recurring) {
-    return `Today's run is confirmed. The goal runs again ${goal.daily_at ? `tomorrow at ${goal.daily_at}` : 'at its next time'}.`;
-  }
+ * goal that runs every day is told its day is closed, not the goal (the next session's time is in the header). */
+export const doneText = (action: Action, goal: Pick<GoalDetail, 'sandbox' | 'recurring'>) => {
+  if (action === 'confirm-done' && goal.recurring) return "Today's run is confirmed. The goal keeps running once a day.";
   return ACTION_TEXT[action].done + (action === 'pause' && goal.sandbox?.allowed ? ' A command in the sandbox ends.' : '');
 };
 
@@ -680,7 +678,7 @@ export function confirmText(
         ? "This closes today's run. The goal keeps running once a day until you finish it."
         : 'This closes the goal as done. Nothing more runs for it.';
     case 'finish':
-      return `This ends the goal for good. It no longer runs each day.${goal.open_session !== null ? ` Session ${goal.open_session}, which is running, is closed too.` : ''}`;
+      return `This closes the goal as done. It no longer runs each day.${goal.open_session !== null ? ` Session ${goal.open_session}, which is running, is closed too.` : ''}`;
     case 'sessions':
       return SESSIONS_NOTE;
     default:

@@ -367,10 +367,10 @@ describe('a lost answer is replaced only on evidence of that change', () => {
     expect(changeLanded(lost, { ...after, journal: [{ ...waiting.journal[0], ...day }, ...waiting.journal] })).toBe(true);
     expect(goals.confirmDoneLabel(waiting)).toBe('Today is done');
     expect(goals.confirmDoneLabel(goalDetail())).toBe('Confirm done');
-    expect(goals.doneText('confirm-done', waiting)).toBe("Today's run is confirmed. The goal runs again tomorrow at 09:00.");
+    expect(goals.doneText('confirm-done', waiting)).toBe("Today's run is confirmed. The goal keeps running once a day.");
     expect(goals.doneText('confirm-done', goalDetail())).toBe('Closed as done.');
     expect(confirmText('confirm-done', waiting)).toBe("This closes today's run. The goal keeps running once a day until you finish it.");
-    expect(confirmText('finish', waiting)).toBe('This ends the goal for good. It no longer runs each day. Session 3, which is running, is closed too.');
+    expect(confirmText('finish', waiting)).toBe('This closes the goal as done. It no longer runs each day. Session 3, which is running, is closed too.');
   });
 
   it('run now: the pending request, or a newer session with the owner\'s trigger', () => {

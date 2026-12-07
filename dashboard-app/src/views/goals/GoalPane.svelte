@@ -546,7 +546,7 @@
         {#each buttons as action (action)}
           <Button id={buttonId(action)} data-action={action} size="sm"
             variant={primary(action) ? 'default' : 'outline'}
-            class="max-md:min-h-11 max-md:px-4 {action === 'cancel' ? 'hover:border-[var(--err-text)] hover:text-[var(--err-text)]' : ''}"
+            class="max-md:min-h-11 max-md:px-4 {action === 'cancel' || action === 'finish' ? 'hover:border-[var(--err-text)] hover:text-[var(--err-text)]' : ''}"
             disabled={busy !== null} aria-expanded={asksFirst(action) ? confirming === action : undefined}
             onclick={() => void press(action)}>
             {busy === action ? 'Working…' : label(action)}
