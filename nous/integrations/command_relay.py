@@ -137,7 +137,8 @@ async def provider_request(
                 response = await client.request(
                     method, base + path, headers=headers, content=body, follow_redirects=False
                 )
-                if not response.is_success:
+                # A provider's own refusal (4xx) reaches the command, so it can see what to change in its request.
+                if not (response.is_success or response.is_client_error):
                     return UNAVAILABLE
                 media = response.headers.get("content-type", "").partition(";")[0].strip().lower()
                 data = response.content
