@@ -291,9 +291,9 @@ def test_without_a_pace_line_the_charter_is_as_before():
 def test_the_pace_line_follows_the_budget_once():
     text = build_session_task(_goal(), [], [], spent=10, day_spent=5, pace_line=PACE)
     assert text.count(PACE) == 1
-    assert text.startswith(f"{CHARTER_TODAY}\n{PACE}\n\n")
+    assert text.startswith(f"{CHARTER_TODAY}\n{PACE} {charter.EACH_DAY}\n\n")
     with_commands = charter._charter(_goal(), spent=10, day_spent=5, pace_line=PACE, commands_until=_UNTIL)
-    assert with_commands == f"{CHARTER_TODAY}\n{PACE}\n{charter.commands_line(_UNTIL)}"
+    assert with_commands == f"{CHARTER_TODAY}\n{PACE} {charter.EACH_DAY}\n{charter.commands_line(_UNTIL)}"
 
 
 def test_a_task_with_the_longest_pace_line_stays_bounded_and_keeps_its_charter():

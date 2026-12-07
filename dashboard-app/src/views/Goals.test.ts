@@ -619,6 +619,24 @@ describe('Goals: the bare address keeps its goal', () => {
     expect(screen.queryByRole('region', { name: 'New goal' })).toBeNull();
   });
 
+  it('a goal that runs every day confirms today, keeps running, and is ended by Finish goal', async () => {
+    const daily = { id: 'd', ref: 'G-0005', title: 'Send the daily brief', state: 'paused' as const, pause_reason: 'waiting_for_owner' as const, recurring: true, daily_at: '09:00' };
+    install([goalDetail({ ...daily, actions: ['resume', 'confirm-done', 'finish', 'cancel'] })]);
+    acting('G-0005', 'confirm-done', { state: 'active', pause_reason: null, actions: ['finish', 'pause', 'cancel'] });
+    acting('G-0005', 'finish', { state: 'done', actions: [] });
+    render(Goals);
+    const region = await pane('Send the daily brief');
+    expect(within(region).queryByRole('button', { name: 'Confirm done' })).toBeNull();
+    await fireEvent.click(within(region).getByRole('button', { name: 'Today is done' }));
+    expect(within(region).getByText("This closes today's run. The goal keeps running once a day until you finish it.")).toBeTruthy();
+    await fireEvent.click(within(region).getByRole('button', { name: 'Yes, today is done' }));
+    expect(await within(region).findByText("Today's run is confirmed. The goal runs again tomorrow at 09:00.")).toBeTruthy();
+    await fireEvent.click(within(region).getByRole('button', { name: 'Finish goal' }));
+    await fireEvent.click(within(region).getByRole('button', { name: 'Yes, finish the goal' }));
+    expect(await within(region).findByText('Finished. Nothing more runs for it.')).toBeTruthy();
+    expect(posts().map((c) => c.url)).toEqual(['/goals/G-0005/confirm-done', '/goals/G-0005/finish']);
+  });
+
   it('with one open goal, a cancel never turns the pane into the New goal form', async () => {
     install([A]);
     acting('G-0001', 'cancel', { state: 'cancelled', actions: [] });

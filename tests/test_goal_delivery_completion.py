@@ -108,3 +108,21 @@ async def test_stale_unknown_send_requires_attention_and_never_autocompletes(run
     goal = await w.store.get(w.goal.id)
     assert (goal.state, goal.pause_reason) == ("paused", "waiting_for_owner")
     assert goal.plan[1]["status"] == "open"
+
+
+async def test_a_recurring_goals_delivery_closes_the_day_and_an_old_receipt_closes_no_later_day(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    await set_goal(w, delivery_rule=RULE, plan=PLAN, daily_at_minute=540)
+    await saved(w)
+    await w.store.reconcile_deliveries()
+    goal = await w.store.get(w.goal.id)
+    assert (goal.state, goal.finished_at) == ("active", None) and goal.next_wake_at is not None
+    assert (await w.store.sessions(goal.id))[-1].ended_at
+    days = [r for r in await journal(w, goal, "state") if r.text.startswith("Day ")]
+    assert len(days) == 1 and days[0].actor == "harness" and "telegram:-123/27" in days[0].evidence
+    await w.store.reconcile_deliveries()  # no session is open: nothing more is closed
+    assert (await w.store.get(goal.id)).next_wake_at == goal.next_wake_at
+    assert await w.driver.start_session(goal.id, trigger="run_now")  # the next day's session
+    await w.store.reconcile_deliveries()
+    assert (await w.store.sessions(goal.id))[-1].ended_at is None  # day 1's receipt is not day 2's delivery
+    assert len([r for r in await journal(w, goal, "state") if r.text.startswith("Day ")]) == 1

@@ -509,6 +509,7 @@ async def test_the_owners_cancel_of_a_contained_goals_chain_writes_no_mode_row(d
 # Every public method of the store, and whether it may write a goal's mode. A new method fails the test below until
 # it is listed here.
 WRITES_MODE = {"create", "allow_commands", "approve", "return_to_contained", "stop", "cancel", "confirm_done"}
+WRITES_MODE.add("finish_goal")
 WRITES_MODE.update({"verify_delivery", "reconcile_deliveries", "check_after_delivery_change"})
 NO_MODE = {
     "get",

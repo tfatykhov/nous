@@ -967,3 +967,81 @@ async def test_a_change_of_other_session_settings_leaves_an_active_goals_wake(db
     changes = {"sessions_per_day": 1, "min_interval_seconds": 600, "jobs_per_day": 0, "quiet_hours_ok": True}
     changed = await store.change_sessions(goal.id, changes={**changes, "stall_limit": 4}, actor="owner")
     assert changed.next_wake_at == later
+
+
+# ---- a goal that runs every day: the owner's confirmation closes the day, "finish" ends the goal ------------------
+
+
+async def _waiting_day(store: GoalStore, **over) -> tuple[Goal, GoalSession]:
+    """A goal that runs every day, its day's team session open since an hour ago and waiting for the owner."""
+    goal = await _active(store, **over)
+    await _set(store, goal, daily_at_minute=540)  # set directly: with pacing off the store refuses it at create
+    session = await _open_session(store, goal)
+    async with store._db.session() as s:
+        started = (await s.execute(select(func.clock_timestamp()))).scalar_one() - timedelta(hours=1)
+        await s.execute(update(GoalSession).where(GoalSession.id == session.id).values(team=True, started_at=started))
+        await s.commit()
+    await _set(store, goal, state="paused", pause_reason="waiting_for_owner", next_wake_at=None)
+    return goal, await _session(store, session.id)
+
+
+async def _session(store: GoalStore, session_id: uuid.UUID) -> GoalSession:
+    async with store._db.session() as s:
+        return (await s.execute(select(GoalSession).where(GoalSession.id == session_id))).scalar_one()
+
+
+async def test_confirming_a_day_closes_the_day_and_the_goal_runs_again_at_its_next_time(db):
+    from nous.goals import pacing
+
+    store = _store(db, **PACED)
+    goal, session = await _waiting_day(store)
+    await _set(store, goal, mode="commands", mode_hours=5, mode_until=datetime.now(UTC) + timedelta(hours=5))
+    day = await store.confirm_done(goal.id, actor="owner")
+    tz = pacing.zone(store._settings)
+    wake = pacing.wake_after_close(session.started_at, tz, 540)
+    assert (day.state, day.pause_reason, day.finished_at, day.next_wake_at) == ("active", None, None, wake)
+    assert day.mode == "commands"  # the goal's own grants outlive a day
+    closed = await _session(store, session.id)
+    assert closed.ended_at is not None and closed.outcome == "no_step"
+    last = (await _journal(store, goal))[-1]
+    local = f"{pacing.local_date(session.started_at, tz):%Y-%m-%d}"
+    assert (last.actor, last.session_n) == ("owner", 1)
+    at = f"{wake.astimezone(tz):%Y-%m-%d %H:%M} ({tz.key})"
+    assert last.text == f"Day {local} confirmed. The goal runs again at {at}."
+
+
+async def test_with_pacing_off_a_confirmed_day_waits_the_shortest_gap(db):
+    store = _store(db)
+    goal, _session_row = await _waiting_day(store)
+    before = datetime.now(UTC)
+    day = await store.confirm_done(goal.id, actor="owner")
+    assert (day.state, day.finished_at) == ("active", None)
+    assert day.next_wake_at >= before + timedelta(seconds=goal.min_interval_seconds - 60)
+    assert (await _journal(store, goal))[-1].text.endswith(" UTC.")
+
+
+async def test_finish_ends_a_goal_that_runs_every_day_and_closes_its_session(db):
+    store = _store(db, **PACED)
+    goal, session = await _waiting_day(store)
+    for actor in ("chain", "harness"):
+        with pytest.raises(GoalRefused, match="only the owner"):
+            await store.finish_goal(goal.id, actor=actor)
+    done = await store.finish_goal(goal.id, actor="owner")
+    assert (done.state, done.pause_reason, done.next_wake_at) == ("done", None, None) and done.finished_at
+    assert (await _session(store, session.id)).ended_at is not None
+    assert (await _journal(store, goal))[-1].text == "Finished by the owner. Session 1 is closed."
+    with pytest.raises(GoalRefused, match="only an active or paused goal"):
+        await store.finish_goal(goal.id, actor="owner")
+    running = await _active(store)
+    await _set(store, running, daily_at_minute=540)
+    assert (await store.finish_goal(running.id, actor="owner")).state == "done"  # from active, with no session
+
+
+async def test_finish_is_refused_for_a_one_off_goal_which_confirm_done_still_ends(db):
+    store = _store(db)
+    goal = await _active(store)
+    with pytest.raises(GoalRefused, match="confirm"):
+        await store.finish_goal(goal.id, actor="owner")
+    assert (await store.get(goal.id)).state == "active"
+    await _set(store, goal, state="paused", pause_reason="waiting_for_owner", next_wake_at=None)
+    assert (await store.confirm_done(goal.id, actor="owner")).state == "done"

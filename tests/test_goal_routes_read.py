@@ -338,7 +338,7 @@ async def test_with_pacing_on_the_detail_has_the_time_and_the_options_the_zone(d
     paced = await draft(env.store, daily_at_minute=540)
     plain = await draft(env.store)
     body = (await env.call("GET", f"/goals/{paced.id}")).json()
-    assert set(body) == DETAIL_KEYS | {"daily_at"} and body["daily_at"] == "09:00"
+    assert set(body) == DETAIL_KEYS | {"daily_at", "recurring"} and body["daily_at"] == "09:00"
     assert list(body).index("daily_at") == list(body).index("stall_limit") + 1
     assert (await env.call("GET", f"/goals/{plain.id}")).json()["daily_at"] is None
     options = (await env.call("GET", "/goals/options")).json()
@@ -373,6 +373,8 @@ async def test_with_pacing_off_the_answers_are_as_before(db) -> None:
         if state == "draft":
             goal = await draft(env.store)
         body = (await env.call("GET", f"/goals/{goal.id}")).json()
-        assert set(body) == DETAIL_KEYS and "sessions" not in body["actions"], state
+        # Only that it runs every day is: its confirmed days close the day either way.
+        recurring = {"recurring"} if state == "active" else set()
+        assert set(body) == DETAIL_KEYS | recurring and "sessions" not in body["actions"], state
     options = (await env.call("GET", "/goals/options")).json()
     assert set(options) == OPTION_KEYS

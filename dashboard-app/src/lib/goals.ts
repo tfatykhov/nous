@@ -8,7 +8,7 @@ import { fmtUtc } from './harness';
 export type GoalState = 'draft' | 'active' | 'paused' | 'done' | 'failed' | 'cancelled';
 export type PauseReason = 'owner' | 'budget' | 'stalled' | 'waiting_for_owner' | 'error' | 'deadline';
 /** The owner's actions on a goal, in the order the server lists them: each is the last segment of its route. */
-export const ACTIONS = ['approve', 'run-now', 'resume', 'confirm-done', 'pause', 'stop', 'budget', 'sessions', 'deadline', 'note', 'cancel', 'contained', 'commands'] as const;
+export const ACTIONS = ['approve', 'run-now', 'resume', 'confirm-done', 'finish', 'pause', 'stop', 'budget', 'sessions', 'deadline', 'note', 'cancel', 'contained', 'commands'] as const;
 export type Action = typeof ACTIONS[number];
 export type Tone = 'ok' | 'warn' | 'bad' | 'info' | 'neutral';
 
@@ -119,6 +119,8 @@ export interface GoalDetail extends GoalRow {
   stall_limit: number;
   /** Goal pacing, sent only with its flag on: "HH:MM" for a goal that works once a day, else null. */
   daily_at?: string | null;
+  /** A goal that runs every day: confirming it done closes the day, and only Finish goal ends it. */
+  recurring?: boolean;
   /** A goal with a team: the numbers it was made with. */
   team_limits?: TeamLimits;
   standing_resources?: boolean;
@@ -607,6 +609,7 @@ export const ACTION_TEXT: Record<Action, { label: string; spends: boolean; ends:
   'run-now': { label: 'Run a session now', spends: true, ends: false, done: 'Asked for a session now.' },
   resume: { label: 'Resume', spends: true, ends: false, done: 'Resumed.' },
   'confirm-done': { label: 'Confirm done', spends: false, ends: true, done: 'Closed as done.' },
+  finish: { label: 'Finish goal', spends: false, ends: true, done: 'Finished. Nothing more runs for it.' },
   pause: { label: 'Pause', spends: false, ends: false, done: 'Paused: no new session starts. A session already running finishes.' },
   stop: { label: 'Stop now', spends: false, ends: true, done: 'Stopped.' },
   budget: { label: 'Change budget', spends: true, ends: false, done: 'Budget changed.' },
@@ -621,13 +624,22 @@ export const ACTION_TEXT: Record<Action, { label: string; spends: boolean; ends:
 /** Whether an action asks for a sentence and a Yes before it is sent. */
 export const asksFirst = (action: Action) => ACTION_TEXT[action].spends || ACTION_TEXT[action].ends;
 
-/** What the page says once an action worked: a pause also ends what the goal's team runs in the sandbox. */
-export const doneText = (action: Action, goal: Pick<GoalDetail, 'sandbox'>) =>
-  ACTION_TEXT[action].done + (action === 'pause' && goal.sandbox?.allowed ? ' A command in the sandbox ends.' : '');
+/** What the page says once an action worked: a pause also ends what the goal's team runs in the sandbox, and a
+ * goal that runs every day is told its day is closed, not the goal. */
+export const doneText = (action: Action, goal: Pick<GoalDetail, 'sandbox' | 'recurring' | 'daily_at'>) => {
+  if (action === 'confirm-done' && goal.recurring) {
+    return `Today's run is confirmed. The goal runs again ${goal.daily_at ? `tomorrow at ${goal.daily_at}` : 'at its next time'}.`;
+  }
+  return ACTION_TEXT[action].done + (action === 'pause' && goal.sandbox?.allowed ? ' A command in the sandbox ends.' : '');
+};
 
 /** The Resume button's words: for a goal waiting for the owner, resuming means its done claim is turned down. */
 export const resumeLabel = (goal: Pick<GoalRow, 'pause_reason'>) =>
   goal.pause_reason === 'waiting_for_owner' ? 'Not done yet, keep working' : ACTION_TEXT.resume.label;
+
+/** The Confirm done button's words: a goal that runs every day confirms one day. */
+export const confirmDoneLabel = (goal: Pick<GoalDetail, 'recurring'>) =>
+  goal.recurring ? 'Today is done' : ACTION_TEXT['confirm-done'].label;
 
 /** "2,000,000 tokens". */
 export const formatTokens = (n: number) => `${formatNumber(n)} tokens`;
@@ -636,7 +648,7 @@ export const formatNumber = (n: number) => n.toLocaleString('en-US');
 /** What the owner is told before an action, with the goal's own numbers. `input` holds a budget or deadline change. */
 export function confirmText(
   action: Action,
-  goal: Pick<GoalDetail, 'total_budget' | 'day_budget' | 'deadline_days' | 'deadline_at' | 'open_session' | 'state'> & {
+  goal: Pick<GoalDetail, 'total_budget' | 'day_budget' | 'deadline_days' | 'deadline_at' | 'open_session' | 'state' | 'recurring'> & {
     commands?: Pick<GoalCommands, 'approve'>;
   },
   opts: { driverRunning: boolean; total?: number; day?: number; days?: number; now?: number } = { driverRunning: false },
@@ -664,7 +676,11 @@ export function confirmText(
     case 'cancel':
       return `This ends the goal for good. It cannot be reopened.${goal.open_session !== null ? ` Session ${goal.open_session}, which is running, is cancelled too.` : ''}`;
     case 'confirm-done':
-      return 'This closes the goal as done. Nothing more runs for it.';
+      return goal.recurring
+        ? "This closes today's run. The goal keeps running once a day until you finish it."
+        : 'This closes the goal as done. Nothing more runs for it.';
+    case 'finish':
+      return `This ends the goal for good. It no longer runs each day.${goal.open_session !== null ? ` Session ${goal.open_session}, which is running, is closed too.` : ''}`;
     case 'sessions':
       return SESSIONS_NOTE;
     default:
@@ -783,6 +799,11 @@ export function changeLanded(lost: LostChange, goal: GoalDetail): boolean {
     case 'cancel':
       return b.state !== 'cancelled' && goal.state === 'cancelled';
     case 'confirm-done':
+      // A goal that runs every day stays active: the owner's row closing the day is the evidence.
+      return goal.recurring
+        ? goal.journal.some((row) => row.seq > b.top && row.kind === 'state' && row.actor === 'owner' && row.text.startsWith('Day '))
+        : b.state !== 'done' && goal.state === 'done';
+    case 'finish':
       return b.state !== 'done' && goal.state === 'done';
     case 'contained':
       return b.mode !== 'contained' && goal.mode === 'contained';

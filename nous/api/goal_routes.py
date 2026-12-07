@@ -174,6 +174,7 @@ ACTIONS: tuple[str, ...] = (
     "run-now",
     "resume",
     "confirm-done",
+    "finish",
     "pause",
     "stop",
     "budget",
@@ -188,7 +189,7 @@ ACTOR = "owner"
 # The actions that can change whether a goal is active, or whether it may run any command: after each, its tool grants
 # are read again (F115).
 STATE_ACTIONS: frozenset[str] = frozenset(
-    {"approve", "pause", "resume", "stop", "cancel", "confirm-done", "contained", "commands"}
+    {"approve", "pause", "resume", "stop", "cancel", "confirm-done", "finish", "contained", "commands"}
 )
 JOURNAL_DEFAULT = 50
 JOURNAL_MAX = 200
@@ -524,6 +525,8 @@ def available_actions(goal: Goal, *, tally: Tally, now: datetime, settings: Any)
             offered.add("confirm-done")
         if session_open:
             offered.add("stop")
+    if goal.state in ("active", "paused") and goal.daily_at_minute is not None:
+        offered.add("finish")  # a goal that runs every day: confirm-done closes a day, only this ends it
     if _can_extend(goal, now):
         offered.add("deadline")
     return [action for action in ACTIONS if action in offered]
@@ -695,6 +698,8 @@ def goal_detail(
         "stall_limit": goal.stall_limit,
         # Goal pacing, with its flag on: the time of day of a goal that works once a day, or None.
         **({"daily_at": _at(goal.daily_at_minute)} if pacing.zone(settings) is not None else {}),
+        # A goal that runs every day, with goal pacing on or off: confirm-done closes a day and finish ends the goal.
+        **({"recurring": True} if goal.daily_at_minute is not None else {}),
         # A goal with a team: the numbers it was made with.
         **({"team_limits": team_view.limits_of(goal)} if goal.team else {}),
         **({"sandbox": sandbox_of(goal, settings)} if goal.team or getattr(goal, "standing_resources", False) else {}),
@@ -1765,6 +1770,7 @@ def build_goal_routes(
         action("pause", NoBody, lambda store, gid, _b, _p: store.pause(gid, actor=ACTOR)),
         action("resume", NoBody, lambda store, gid, _b, _p: store.resume(gid, actor=ACTOR)),
         action("confirm-done", NoBody, lambda store, gid, _b, _p: store.confirm_done(gid, actor=ACTOR)),
+        action("finish", NoBody, lambda store, gid, _b, _p: store.finish_goal(gid, actor=ACTOR)),
         action("stop", NoBody, lambda store, gid, _b, _p: store.stop(gid, actor=ACTOR)),
         action("cancel", NoBody, lambda store, gid, _b, _p: store.cancel(gid, actor=ACTOR)),
         action("run-now", NoBody, lambda store, gid, _b, _p: store.request_run_now(gid, actor=ACTOR)),

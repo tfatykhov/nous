@@ -8,8 +8,9 @@ Every query is scoped to the store's agent.
 
 A goal's ``mode`` (``nous.goals.commands``): ``create`` and ``allow_commands`` may set ``commands`` with its hours, on
 the owner's word only; ``approve`` sets its end, and for an approved goal ``allow_commands`` does;
-``return_to_contained`` clears it, and so do ``stop``, ``cancel`` and ``confirm_done`` in the same transaction as their
-change.
+``return_to_contained`` clears it, and so do ``stop``, ``cancel``, ``finish_goal`` and ``confirm_done`` in the same
+transaction as their change. A goal that runs every day (``daily_at_minute`` set) keeps it when a day is confirmed: only
+the day ends then (``_close_day_locked``).
 
 A session's ``spent`` is the uncached input plus output tokens of its chain. Cache reads and writes, jobs launched
 from the chain, embeddings and helper calls are not counted.
@@ -225,6 +226,11 @@ def _session_words(name: str, old: Any, new: Any, tz: Any) -> str:
 def _owner_only(actor: str, what: str) -> None:
     if actor not in OWNER_ACTORS:
         raise GoalRefused(f"only the owner can {what}")
+
+
+def _is_recurring(goal: Goal) -> bool:
+    """A goal that runs every day (its time of day set): a confirmed day closes the day; ``finish_goal`` ends it."""
+    return goal.daily_at_minute is not None
 
 
 def in_mode(agent_id: str, now: datetime) -> tuple[ColumnElement[bool], ...]:
@@ -763,7 +769,8 @@ class GoalStore:
             return await self._apply(s, goal, ("paused",), values, actor=actor, note=note)
 
     async def confirm_done(self, ref: GoalRef, *, actor: str) -> Goal:
-        """``paused (waiting_for_owner)`` to ``done``: only the owner's confirmation finishes a goal."""
+        """``paused (waiting_for_owner)`` to ``done``: only the owner's confirmation finishes a goal. A goal that runs
+        every day goes back to ``active`` instead, its day closed (``_close_day_locked``); ``finish_goal`` ends it."""
         _owner_only(actor, "confirm a goal done")
         key = parse_ref(ref)
         match = Goal.id == key if isinstance(key, UUID) else Goal.short_id == key
@@ -795,9 +802,47 @@ class GoalStore:
             note = "Confirmed done."
             if row is not None:
                 note += f" Session {row.n} and its outstanding questions and requests are closed."
+            what = "day" if _is_recurring(goal) else "goal"
             return await self._finish_locked(
                 s, goal, row, actor=actor, note=note,
-                summary="The owner confirmed the goal done and closed this session and its outstanding requests.",
+                summary=f"The owner confirmed the {what} done and closed this session and its outstanding requests.",
+            )
+
+    async def finish_goal(self, ref: GoalRef, *, actor: str) -> Goal:
+        """An active or paused goal that runs every day to ``done``, by the owner only: its open session, if any, is
+        closed with it. A one-off goal is refused: it finishes when the owner confirms it done."""
+        _owner_only(actor, "finish a goal")
+        key = parse_ref(ref)
+        match = Goal.id == key if isinstance(key, UUID) else Goal.short_id == key
+        async with self._db.session() as s:
+            # The driver and goal_plan also lock the session first, then its goal.
+            while True:
+                row = await s.scalar(
+                    select(GoalSession)
+                    .join(Goal, Goal.id == GoalSession.goal_id)
+                    .where(
+                        Goal.agent_id == self.agent_id,
+                        match,
+                        GoalSession.agent_id == self.agent_id,
+                        GoalSession.ended_at.is_(None),
+                    )
+                    .with_for_update(of=GoalSession)
+                )
+                goal = await self._find(s, ref, lock=True)
+                if goal is None:
+                    raise GoalRefused(f"no goal {ref}")
+                if not _is_recurring(goal):
+                    raise GoalRefused(f"{describe(goal)}: a one-off goal finishes when the owner confirms it done")
+                if goal.state not in ("active", "paused"):
+                    raise GoalRefused(f"{describe(goal)}: only an active or paused goal can be finished")
+                if await self._open_session(s, goal.id) is row:
+                    break
+                # A session started between the two selects.
+                await s.rollback()
+            note = "Finished by the owner." + (f" Session {row.n} is closed." if row is not None else "")
+            return await self._finish_locked(
+                s, goal, row, actor=actor, note=note, summary="The owner finished the goal and closed this session.",
+                end_goal=True,
             )
 
     async def _finish_locked(
@@ -810,19 +855,14 @@ class GoalStore:
         note: str,
         summary: str,
         evidence: Sequence[str] = (),
+        end_goal: bool = False,
     ) -> Goal:
+        """``row`` closed and ``goal`` done. A goal that runs every day only has its day closed (``note`` unused),
+        unless ``end_goal``."""
         now = await s.scalar(select(func.clock_timestamp()))
-        if row is not None:
-            if row.root_id is not None:
-                try:
-                    await continuation.cancel_root(s, self.agent_id, row.root_id, reason=summary, actor=actor)
-                except continuation.CancelRefused:
-                    pass  # the root already finished
-                counts = await spend.session_spent(s, self.agent_id, [row.root_id])
-                row.spent = max(row.spent, counts[row.root_id])
-            row.steps_closed = sum(1 for step in goal.plan or [] if step.get("closed_session") == row.n)
-            row.outcome = "step_closed" if row.steps_closed else "no_step"
-            row.ended_at, row.summary = now, summary
+        await self._close_session_locked(s, goal, row, actor=actor, summary=summary, now=now)
+        if _is_recurring(goal) and not end_goal:
+            return await self._close_day_locked(s, goal, row, actor=actor, now=now, evidence=evidence)
         ended, then = self._ending(goal, "done", actor)
         values = {"state": "done", "pause_reason": None, "finished_at": now, "next_wake_at": None, **ended}
         return await self._apply(
@@ -835,6 +875,57 @@ class GoalStore:
             session_n=row.n if row else None,
             evidence=evidence,
             then=then,
+        )
+
+    async def _close_session_locked(
+        self, s: AsyncSession, goal: Goal, row: GoalSession | None, *, actor: str, summary: str, now: datetime
+    ) -> None:
+        """``row`` (when given) ended at ``now``: its root cancelled, its spend read again, its outcome from its plan
+        steps."""
+        if row is None:
+            return
+        if row.root_id is not None:
+            try:
+                await continuation.cancel_root(s, self.agent_id, row.root_id, reason=summary, actor=actor)
+            except continuation.CancelRefused:
+                pass  # the root already finished
+            counts = await spend.session_spent(s, self.agent_id, [row.root_id])
+            row.spent = max(row.spent, counts[row.root_id])
+        row.steps_closed = sum(1 for step in goal.plan or [] if step.get("closed_session") == row.n)
+        row.outcome = "step_closed" if row.steps_closed else "no_step"
+        row.ended_at, row.summary = now, summary
+
+    async def _close_day_locked(
+        self,
+        s: AsyncSession,
+        goal: Goal,
+        row: GoalSession | None,
+        *,
+        actor: str,
+        now: datetime,
+        evidence: Sequence[str] = (),
+        how: str = "confirmed",
+    ) -> Goal:
+        """A day of a goal that runs every day is over: the goal is ``active`` again, its mode and grants kept, woken at
+        its time on the day after the day's session started (``pacing.wake_after_close``), or after its shortest gap
+        with pacing off."""
+        started = row.started_at if row is not None else await s.scalar(
+            select(func.max(GoalSession.started_at)).where(
+                GoalSession.agent_id == self.agent_id, GoalSession.goal_id == goal.id
+            )
+        )
+        day = started or now
+        tz = pacing.zone(self._settings)
+        if tz is not None:
+            wake = max(now, pacing.wake_after_close(day, tz, goal.daily_at_minute))
+            date, when = pacing.local_date(day, tz), f"{wake.astimezone(tz):%Y-%m-%d %H:%M} ({tz.key})"
+        else:
+            wake = now + timedelta(seconds=goal.min_interval_seconds)
+            date, when = day.date(), f"{wake:%Y-%m-%d %H:%M} UTC"
+        values = {"state": "active", "pause_reason": None, "next_wake_at": wake, **_NO_REQUEST}
+        note = f"Day {date:%Y-%m-%d} {how}. The goal runs again at {when}."
+        return await self._apply(
+            s, goal, (goal.state,), values, actor=actor, note=note, session_n=row.n if row else None, evidence=evidence
         )
 
     async def reconcile_deliveries(self) -> None:
@@ -890,6 +981,8 @@ class GoalStore:
                 return "The goal is no longer eligible for automatic completion."
             if await self._open_session(s, goal_id) is not row:
                 return "The session changed; delivery will be checked again."
+            if _is_recurring(goal) and row is None:  # the day is closed already: its receipt must not close the next
+                return "No session of this goal is open; delivery is checked in the next one."
             receipt = await s.scalar(
                 select(TelegramDelivery).where(
                     TelegramDelivery.goal_id == goal.id, TelegramDelivery.agent_id == self.agent_id
@@ -923,6 +1016,8 @@ class GoalStore:
                 or not re.fullmatch(r"[0-9a-f]{64}", receipt.sha256 or "")
             ):
                 return "The recorded delivery does not match the owner's rule."
+            if _is_recurring(goal) and receipt.producer_root_id != row.root_id:
+                return "The recorded delivery is from an earlier day's session."
             if rule.get("video"):
                 media = receipt.media_evidence or {}
                 if (media.get("method") != "sendVideo" or media.get("sha256") != receipt.sha256

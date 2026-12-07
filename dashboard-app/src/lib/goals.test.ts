@@ -62,7 +62,7 @@ describe('state words', () => {
 
 describe('actions', () => {
   it('the list of actions is the server order', () => {
-    expect([...ACTIONS]).toEqual(['approve', 'run-now', 'resume', 'confirm-done', 'pause', 'stop', 'budget', 'sessions', 'deadline', 'note', 'cancel', 'contained', 'commands']);
+    expect([...ACTIONS]).toEqual(['approve', 'run-now', 'resume', 'confirm-done', 'finish', 'pause', 'stop', 'budget', 'sessions', 'deadline', 'note', 'cancel', 'contained', 'commands']);
   });
 
   it('spending and ending actions say so before they act; pause and note ask nothing', () => {
@@ -72,7 +72,7 @@ describe('actions', () => {
       const text = confirmText(action, goal, { driverRunning: true, total: 20_000_000, days: 3, now: NOW });
       expect(text, action).toMatch(/spend|tokens/);
     }
-    for (const action of ['stop', 'cancel', 'confirm-done'] as Action[]) {
+    for (const action of ['stop', 'cancel', 'confirm-done', 'finish'] as Action[]) {
       expect(ACTION_TEXT[action].ends, action).toBe(true);
       expect(confirmText(action, goal, { driverRunning: true }), action).toMatch(/ends|cancels|closes/);
     }
@@ -354,6 +354,23 @@ describe('a lost answer is replaced only on evidence of that change', () => {
     const waiting = goalDetail({ state: 'paused', pause_reason: 'waiting_for_owner' });
     expect(changeLanded(lostOf('confirm-done', waiting), { ...waiting, state: 'done', pause_reason: null })).toBe(true);
     expect(changeLanded(lostOf('confirm-done', waiting), { ...waiting, state: 'active', pause_reason: null })).toBe(false);
+    expect(changeLanded(lostOf('finish', active), { ...active, state: 'done' })).toBe(true);
+    expect(changeLanded(lostOf('finish', active), active)).toBe(false);
+  });
+
+  it('a goal that runs every day: confirm done closes the day, and its row is what shows it landed', () => {
+    const waiting = goalDetail({ state: 'paused', pause_reason: 'waiting_for_owner', recurring: true, daily_at: '09:00', open_session: 3 });
+    const lost = lostOf('confirm-done', waiting);
+    const day = { seq: lost.before.top + 1, kind: 'state', actor: 'owner', text: 'Day 2026-12-07 confirmed. The goal runs again at 2026-12-08 09:00 (America/New_York).' };
+    const after = { ...waiting, state: 'active', pause_reason: null } as GoalDetail;
+    expect(changeLanded(lost, after)).toBe(false);
+    expect(changeLanded(lost, { ...after, journal: [{ ...waiting.journal[0], ...day }, ...waiting.journal] })).toBe(true);
+    expect(goals.confirmDoneLabel(waiting)).toBe('Today is done');
+    expect(goals.confirmDoneLabel(goalDetail())).toBe('Confirm done');
+    expect(goals.doneText('confirm-done', waiting)).toBe("Today's run is confirmed. The goal runs again tomorrow at 09:00.");
+    expect(goals.doneText('confirm-done', goalDetail())).toBe('Closed as done.');
+    expect(confirmText('confirm-done', waiting)).toBe("This closes today's run. The goal keeps running once a day until you finish it.");
+    expect(confirmText('finish', waiting)).toBe('This ends the goal for good. It no longer runs each day. Session 3, which is running, is closed too.');
   });
 
   it('run now: the pending request, or a newer session with the owner\'s trigger', () => {

@@ -253,3 +253,21 @@ async def test_coordinator_dispatch_receipt_completes_goal(runner_env, tmp_path)
     assert (await w.store.get(w.goal.id)).state == "done"
     await w.store.reconcile_deliveries()
     assert client.post.await_count == 1
+
+
+@pytest.mark.postgres_only
+async def test_confirming_a_recurring_team_goals_day_closes_the_session_and_keeps_the_goal(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    async with w.db.session() as s:
+        await s.execute(update(Goal).where(Goal.id == w.goal.id).values(daily_at_minute=540))
+        await s.commit()
+    note, _plan = goal_tools(w, w.goal, w.row)
+    assert not (await note(kind="done_claim", text="Today's report is sent"))[1]
+    request = await _request(w)
+    day = await w.store.confirm_done(w.goal.id, actor="owner")
+    assert (day.state, day.pause_reason, day.finished_at) == ("active", None, None) and day.next_wake_at
+    async with w.db.session() as s:
+        closed = await s.get(GoalSession, w.row.id)
+        assert closed.ended_at and "confirmed the day" in closed.summary
+        assert (await s.get(IntentionProposal, request)).state == "cancelled"
+    assert (await journal(w, w.goal, "state"))[-1].text.startswith("Day ")
