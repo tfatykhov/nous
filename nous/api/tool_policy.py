@@ -22,7 +22,14 @@ from typing import Any
 from nous import team_task
 from nous.api.execution_context import FOREGROUND_KINDS, ExecutionContext
 from nous.api.idempotency import canonical_recipients
-from nous.api.tool_classes import BOX_TOOLS, MCP_TOOL_PREFIX, is_compensable_call, mcp_tool_background, tool_class
+from nous.api.tool_classes import (
+    BOX_TOOLS,
+    MCP_TOOL_PREFIX,
+    READ_GOAL_FILE,
+    is_compensable_call,
+    mcp_tool_background,
+    tool_class,
+)
 from nous.brain.intentions import AUTHORITY_INTERNAL
 from nous.cognitive.bash_side_effect import (
     GlobWord,
@@ -535,6 +542,8 @@ def internal_only_allowed(
     if name == "bash" and (lineage_shell or _commands(name, ctx, commands)):
         return True
     if name in BOX_TOOLS and ctx.box is None:  # F125: for a team member's run that has the box
+        return False
+    if name == READ_GOAL_FILE and ctx.team_task is None:  # F124: for a team member's run
         return False
     if name in INTERNAL_ONLY_DENYLIST or name in INTERNAL_ONLY_EXTRA_TOOLS:
         return False

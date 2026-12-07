@@ -31,7 +31,7 @@ from nous.api.tools import ToolDispatcher, _tool_error
 from nous.cancel_provenance import describe_job_cancellation, parse_runner_call, write_job_cancelled_by
 from nous.cognitive.execution_ledger import observed_status
 from nous.config import Settings
-from nous.team_task import PathRefused, WriteFolder, file_in_folder
+from nous.team_task import PathRefused, WriteFolder, check_room, file_in_folder
 from nous.utils import kill_process_group
 
 logger = logging.getLogger(__name__)
@@ -833,6 +833,8 @@ async def write_file_tool(
         target = (
             _validate_path(path, _workspace_dir) if _folder is None else file_in_folder(path, _workspace_dir, _folder)
         )
+        if _folder is not None and _folder.max_bytes is not None and isinstance(content, str):
+            check_room(_folder, target, len(content.encode("utf-8")), _workspace_dir)
         journal = undo_journal.get_journal()
         outcome = current_outcome()
         if journal is not None:
