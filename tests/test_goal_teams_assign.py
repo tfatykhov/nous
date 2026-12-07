@@ -4,6 +4,7 @@ a turn tried again gets the task it already gave out, and that nothing is starte
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import uuid
 from datetime import UTC, datetime
@@ -1630,7 +1631,7 @@ async def test_a_waiting_task_asks_every_limit_again_and_stays_waiting_when_a_re
     assert not (await assign(w, member="Ann", after=[1], on=t, tools=["write_file"]))[1]
     await finish(w, (await runs(w))[0])
     await set_goal(w, team_size=1)  # Bo is still working: no free seat
-    assert await tools(w, arrival_n=2).start_ready() == ""
+    assert "Task 3 (Ann) is ready but waits: 1 of 1 members are working" in await tools(w, arrival_n=2).start_ready()
     assert (await rows(w))[2].not_started == "waiting"
     await set_goal(w, team_size=2)
     assert "Task 3 (Ann) was started" in await tools(w, arrival_n=3).start_ready()
@@ -1663,3 +1664,23 @@ async def test_tasks_that_wait_are_not_findings_of_the_check(runner_env, tmp_pat
         assert not is_error, text
     assert not (await assign(w, OUT, member="Dee", on=tools(w, arrival_n=2)))[1]  # still checked and started
     assert len(await checks(w)) == 1
+
+
+async def test_a_waiting_task_starts_by_itself_in_the_last_planning_round_and_past_the_queue_headroom(  # noqa: F811
+    runner_env, tmp_path, monkeypatch
+):
+    w = await waiting_world(runner_env, tmp_path, goals_queue_headroom=2)
+    await set_goal(w, planning_rounds=2)
+    for _ in range(MAX_PENDING - 2 - 1):  # one place left, which is the headroom's
+        await w.env.heart.subtasks.create("other work")
+    real = continuation.root_limits
+
+    async def one_turn_counted(*args, **kwargs):
+        return dataclasses.replace(await real(*args, **kwargs), turns=1)
+
+    monkeypatch.setattr(continuation, "root_limits", one_turn_counted)
+    await finish(w, (await runs(w))[0])
+    said = await tools(w, arrival_n=2).start_ready()
+    assert "Task 2 (Bo) was started" in said and "will not be started" not in said, said
+    assert [r.not_started for r in await rows(w)] == [None, None, None]
+    await refused(w, "last planning round", member="Di", on=tools(w, arrival_n=3))  # a new task is still refused

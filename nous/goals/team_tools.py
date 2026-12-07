@@ -785,7 +785,8 @@ class TeamTools:
             raise _Refused(
                 f"{max(0, n.goal_left):,} of {goal.total_budget:,} tokens of the goal are left, {n.needed:,} needed"
             )
-        if n.pending >= MAX_PENDING - int(self._settings.goals_queue_headroom):
+        # A task admitted already is not held to the headroom kept for the owner's chains: nothing would start it later.
+        if n.pending >= MAX_PENDING - int(self._settings.goals_queue_headroom) and not asked.waited:
             raise _Busy("the queue is full. Wait for a result, or end this step")
         return views
 
@@ -1431,7 +1432,8 @@ class TeamTools:
         """A stopped task as a yes would start it now, or a ``waited`` one as it starts; raises when it would not: its
         tools, its model, its role, the limits of the session, and its texts, files and goal, which are those it was
         checked with."""
-        asked = replace(await self._stood(task), rounds=rounds, approved=not waited, waited=waited)
+        # A waiting task starting by itself is no planning round: its turn is not counted either (``planning`` false).
+        asked = replace(await self._stood(task), rounds=0 if waited else rounds, approved=not waited, waited=waited)
         goal, _round = await self._first_look(asked)
         asked = await self._bind_artifacts(asked)
         files = await asyncio.to_thread(team_task.read_inputs, asked.inputs, self._settings)
@@ -1532,8 +1534,8 @@ class TeamTools:
                 goal, asked, files = await self._judged(task, waited=True)
                 asked = await self._gated(asked)
                 await self._start(goal, asked, files, task.text_hash, checked=False)
-            except _Busy:
-                return ""
+            except _Busy as busy:  # a result may lift it: it stays waiting, and the coordinator is told why
+                return f"Task {n} ({task.member}) is ready but waits: {_why_refused(busy)}."
             except _REFUSALS as refused:
                 stopped = _why_refused(refused)
             else:
