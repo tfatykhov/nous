@@ -835,7 +835,7 @@ class AgentRunner:
                     frame_reason=turn_context.frame.match_method,
                     critic_frame=turn_context.critic_frame,
                     had_error=error is not None,
-                    trigger_text=trigger,
+                    trigger_text=diagnostic_copy(trigger),
                     memory_context={
                         "decision": turn_context.recalled_decision_ids,
                         "fact": turn_context.recalled_fact_ids,

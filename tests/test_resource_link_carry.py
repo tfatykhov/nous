@@ -54,6 +54,39 @@ async def test_a_turn_joins_the_scope_of_the_work_that_runs_it(monkeypatch):
         assert links_in(OTHER) == [OTHER]  # still known once the turn is over
 
 
+async def test_the_turn_record_masks_a_link_in_what_the_turn_was_given():
+    recorded: list[object] = []
+    runner = AgentRunner.__new__(AgentRunner)
+    runner._tool_call_recorder = SimpleNamespace(record_turn=recorded.append)
+    frame = SimpleNamespace(frame_id="task", match_method="default")
+    turn = SimpleNamespace(
+        frame=frame,
+        critic_frame=None,
+        critic_verdict=None,
+        entity_profiles=None,
+        **dict.fromkeys(("recalled_decision_ids", "recalled_fact_ids", "recalled_procedure_ids"), []),
+        recalled_episode_ids=[],
+    )
+    ctx = SimpleNamespace(kind="continuation", parent_session_id=None)
+    async with resource_link_scope():
+        remember_resource_links({LINK})
+        runner._note_turn(
+            ctx,
+            turn_id=uuid.uuid4(),
+            session_id="s",
+            turn_number=1,
+            turn_context=turn,
+            trigger=f"A member reported: {LINK}",
+            reply="ok",
+            error=None,
+            claim_check=None,
+            call_indexes=iter([0]),
+            started_at=None,
+        )
+    [record] = recorded
+    assert record.trigger_text == f"A member reported: {OMITTED}"
+
+
 async def test_a_member_run_keeps_the_links_its_report_repeats_and_no_others():
     async def run_turn(**kwargs):
         remember_resource_links({LINK, OTHER})
@@ -88,13 +121,13 @@ async def test_a_coordinators_turn_masks_the_links_its_members_kept(runner_env, 
     run, _task = await run_row(w, w.root)
     await end_run(w, run, result=f"Ready: {LINK}", metadata_={**run.metadata_, "resource_links": [LINK]})
     seen: list[object] = []
-    real = w.env.runner.run_turn
+    real = runner_module.resolve_context
 
-    async def run_turn(*args, **kwargs):
+    def resolve_context(*args, **kwargs):  # inside the turn: what its diagnostic copies mask
         seen.append(diagnostic_copy(LINK))
-        return await real(*args, **kwargs)
+        return real(*args, **kwargs)
 
-    monkeypatch.setattr(w.env.runner, "run_turn", run_turn)
+    monkeypatch.setattr(runner_module, "resolve_context", resolve_context)
     await first_result(w, w.root)
     assert await w.cont.run_arrival(w.root.id) is not None
     assert seen and set(seen) == {OMITTED}
