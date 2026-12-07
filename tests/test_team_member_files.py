@@ -23,6 +23,7 @@ from nous.api.tools import ToolDispatcher
 from nous.brain.intentions import AUTHORITY_INTERNAL
 from nous.goals import team_tools
 from nous.goals.team_work import register_goal_file_tool
+from nous.heart.subtasks import SubtaskQueueFull
 from nous.storage.models import TeamTask
 
 pg = pytest.mark.postgres_only
@@ -167,18 +168,33 @@ async def test_read_goal_file_follows_no_link(runner_env, tmp_path):  # noqa: F8
     assert error and "text of task" not in text, text
 
 
+_LINEAGE = {"intention_id": ROOT_ID, "root_intention_id": ROOT_ID, "authority": AUTHORITY_INTERNAL}
+OTHER_TURNS = {
+    "chat": lambda: ExecutionContext(kind="interactive"),
+    "coordinator": lambda: ExecutionContext(kind="continuation", coordinator=True, **_LINEAGE),
+    "dag_node": lambda: ExecutionContext(kind="dag_node", session_id="dag-1", dag_id=uuid.uuid4()),
+    "scheduled": lambda: ExecutionContext(kind="scheduled", session_id="schedule-1"),
+    "solo_box": lambda: ExecutionContext(
+        kind="subtask",
+        session_id="subtask-1",
+        worker_tools=frozenset({"box_keep", "box_run", "read_goal_file"}),
+        solo_box=team_task.SoloBox(uuid.uuid4(), ROOT_ID),
+        **_LINEAGE,
+    ),
+}
+
+
 @pg
-async def test_only_a_team_tasks_run_is_offered_read_goal_file(runner_env, tmp_path):  # noqa: F811
+@pytest.mark.parametrize("turn", [*OTHER_TURNS, "member"])
+async def test_only_a_team_tasks_run_is_offered_read_goal_file(runner_env, tmp_path, turn):  # noqa: F811
     w = await world(runner_env, tmp_path)
     register_goal_file_tool(w.env.dispatcher, w.env.settings, w.db)
     runner = w.env.runner
-    member_ctx = member(("read_goal_file",))
-    for ctx, offered in ((ExecutionContext(kind="interactive"), False), (member_ctx, True)):
-        given = runner._offered_tools(ctx, "task", is_subtask=False, tool_filter=None, refuse_active=False)
-        names = {t["name"] for t in given}
-        assert ("read_goal_file" in names) is offered, ctx.kind
-    refusal = runner._authorize_tool_call(ExecutionContext(kind="interactive"), "read_goal_file", frozenset(), "s", {})
-    assert refusal is not None and "not available in this t" in refusal.text
+    ctx = member(("read_goal_file",)) if turn == "member" else OTHER_TURNS[turn]()
+    given = runner._offered_tools(ctx, "task", is_subtask=False, tool_filter=None, refuse_active=False)
+    assert ("read_goal_file" in {t["name"] for t in given}) is (turn == "member")
+    refusal = runner._authorize_tool_call(ctx, "read_goal_file", frozenset({"read_goal_file"}), "s", {})
+    assert (refusal is None) is (turn == "member"), refusal
 
 
 @pg
@@ -197,3 +213,52 @@ async def test_a_relay_member_has_its_notes_and_read_goal_file_but_nothing_priva
     assert {"read_goal_file", "write_file"} <= set(row.tools)
     text, error = await assign(w, {**BOX, "member": "Researcher 2"}, relay="media", tools=["box_run", "recall_deep"])
     assert error and "read private things" in text, text
+
+
+async def test_the_notes_of_a_task_hold_at_most_so_many_files(tmp_path, monkeypatch):
+    monkeypatch.setattr(team_task, "NOTES_FILES", 2)
+    folder = member(("box_run", "write_file")).write_folder
+    for name, refused in (("a.md", False), ("b.md", False), ("a.md", False), ("c.md", True)):
+        answer = await write_file_tool(f"{folder.path}/{name}", "x", _workspace_dir=str(tmp_path), _folder=folder)
+        assert bool(answer.get("is_error")) is refused, (name, answer)
+
+
+@pg
+async def test_read_goal_file_refuses_a_hard_linked_file(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    dispatcher, ctx, (own, _private, _other) = await _three_tasks(w, tmp_path)
+    secret = tmp_path / "secret.md"
+    secret.write_text("text of the owner", encoding="utf-8")
+    os.link(secret, tmp_path / TASKS.format(root=w.root.id) / str(own.n) / "notes" / "l.md")
+    text, error = await _read(dispatcher, ctx, f"{TASKS.format(root=w.root.id)}/{own.n}/notes/l.md")
+    assert error and "text of the owner" not in text, text
+
+
+@pg
+async def test_a_start_that_failed_leaves_no_input_for_the_next_task_of_its_number(
+    runner_env, tmp_path, monkeypatch  # noqa: F811
+):
+    w = await world(runner_env, tmp_path)
+    (tmp_path / "private.md").write_text("text of the owner", encoding="utf-8")
+    queue_full = AsyncMock(side_effect=SubtaskQueueFull("full"))
+    with monkeypatch.context() as patched:
+        patched.setattr(w.env.heart.subtasks, "create", queue_full)
+        text, error = await assign(w, PRIVATE, inputs=["private.md"])
+    assert error and "queue is full" in text and queue_full.await_count == 1, text
+    text, error = await assign(w, OUT, on=tools(w, arrival_n=2))
+    assert not error, text
+    [row] = await rows(w)
+    assert row.side == "out"
+    dispatcher = ToolDispatcher()
+    register_goal_file_tool(dispatcher, w.env.settings, w.db)
+    ctx = ExecutionContext(
+        kind="subtask",
+        session_id="subtask-1",
+        intention_id=w.root.id,
+        root_intention_id=w.root.id,
+        authority=AUTHORITY_INTERNAL,
+        worker_tools=frozenset({"read_goal_file"}),
+        team_task=team_task.TeamTask(row.id, w.root.id, row.n, row.token_cap),
+    )
+    text, error = await _read(dispatcher, ctx, f"{TASKS.format(root=w.root.id)}/{row.n}/inputs/input-1")
+    assert error and "text of the owner" not in text, text

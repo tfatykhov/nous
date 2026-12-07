@@ -1106,10 +1106,9 @@ class TeamTools:
                 if checked:
                     task.check_rounds = round_n
                 stamp = team_task.build_stamp(team_task.TeamTask(task.id, self._ref.root_id, task.n, task.token_cap))
-                if files:
-                    await asyncio.to_thread(
-                        team_task.write_copies, self._ref.root_id, task.n, files, settings.workspace_dir
-                    )
+                # Always: an empty list replaces what a start of this n that failed after its copy left in inputs/.
+                root_id = self._ref.root_id
+                await asyncio.to_thread(team_task.write_copies, root_id, task.n, files, settings.workspace_dir)
                 spec = intentions.with_bounds(
                     IntentionSpec(
                         intent=intentions.intent_line(
@@ -1173,7 +1172,8 @@ class TeamTools:
             raise _Refused("this work was cancelled or has ended") from None
         if asked.retry is None:
             self._position += 1
-        folder = team_task.task_folder(self._ref.root_id, n).path
+        writes = team_task.task_folder if BOX_TOOLS.isdisjoint(asked.tools) else team_task.notes_folder
+        folder = writes(self._ref.root_id, n).path
         return f"Task {n} was given to {asked.member} and is queued (run {run_id}). It writes in {folder}/. {numbers}"
 
     async def _after(self, s: AsyncSession, row: GoalSession, goal: Goal) -> str:

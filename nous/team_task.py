@@ -53,6 +53,7 @@ TASKS_DIR = "tasks"
 INPUTS_DIR = "inputs"
 NOTES_DIR = "notes"  # where a member with the sandbox writes: what it makes there reaches out/ through box_keep
 NOTES_BYTES = 2 * 1024 * 1024  # what the notes of one task hold together
+NOTES_FILES = 100
 
 INPUTS_MAX = 8
 ARTIFACT_MAX_BYTES = 16 * 1024 * 1024
@@ -277,19 +278,22 @@ def may_write(folder: WriteFolder | None, path: object, workspace_dir: str) -> b
 
 def check_room(folder: WriteFolder, target: Path, size: int, workspace_dir: str) -> None:
     """Raises PathRefused when ``size`` bytes written to ``target``, in place of what is there, would put more than
-    ``folder.max_bytes`` in ``folder``."""
+    ``folder.max_bytes`` or more than ``NOTES_FILES`` files in ``folder``."""
     if folder.max_bytes is None:
         return
     # shortcut: two writes at the same time can each pass, so the folder can pass its cap by one write; a lock if needed
-    used = size
+    used, files = size, 1
     for current, _dirs, names in os.walk(Path(workspace_dir).resolve().joinpath(*folder.parts)):
         for name in names:
             entry = Path(current, name)
             if entry != target:
                 try:
                     used += entry.lstat().st_size
+                    files += 1
                 except FileNotFoundError:
                     pass
+    if files > NOTES_FILES:
+        raise PathRefused(f"there would be more than {NOTES_FILES} files under {folder.path}/")
     if used > folder.max_bytes:
         raise PathRefused(f"the files under {folder.path}/ would be more than {folder.max_bytes:,} bytes together")
 
@@ -301,7 +305,7 @@ def read_task_file(path: object, workspace_dir: str, root_id: UUID, n: int) -> I
     folder = task_folder(root_id, n)
     if len(parts) <= len(folder.parts) or parts[: len(folder.parts)] != folder.parts:
         raise PathRefused(f"it is not under {folder.path}/")
-    return _read_file(workspace, _unlinked(workspace, parts))
+    return _read_file(workspace, _unlinked(workspace, parts), single=True)
 
 
 # ---- input files ------------------------------------------------------------------------------------------------
@@ -344,7 +348,7 @@ def input_name(number: int) -> str:
 
 
 @contextmanager
-def _opened_file(workspace: Path, target: Path, *, artifact: bool = False):
+def _opened_file(workspace: Path, target: Path, *, artifact: bool = False, single: bool = False):
     from nous.api.builtin_tools import (
         _NOFOLLOW,
         _NONBLOCK,
@@ -362,8 +366,8 @@ def _opened_file(workspace: Path, target: Path, *, artifact: bool = False):
         with os.fdopen(fd, "rb") as f:
             info = os.fstat(f.fileno())
             _require_regular_file(info, name)
-            if artifact and info.st_nlink != 1:
-                raise PathRefused("an artifact cannot be a linked file")
+            if (artifact or single) and info.st_nlink != 1:
+                raise PathRefused("an artifact cannot be a linked file" if artifact else "it is a linked file")
             yield f
     except PreconditionFailed as e:
         raise PathRefused("it is a link, or not a regular file") from e
@@ -371,8 +375,8 @@ def _opened_file(workspace: Path, target: Path, *, artifact: bool = False):
         raise PathRefused("it is missing, or cannot be read") from e
 
 
-def _read_bytes(workspace: Path, target: Path, limit: int, *, artifact: bool = False) -> bytes:
-    with _opened_file(workspace, target, artifact=artifact) as stream:
+def _read_bytes(workspace: Path, target: Path, limit: int, *, artifact: bool = False, single: bool = False) -> bytes:
+    with _opened_file(workspace, target, artifact=artifact, single=single) as stream:
         return stream.read(limit + 1)
 
 
@@ -399,8 +403,8 @@ def copy_artifact(path: str, workspace_dir: str, limit: int, sink=None) -> str:
     return digest.hexdigest()
 
 
-def _read_file(workspace: Path, target: Path) -> InputFile:
-    data = _read_bytes(workspace, target, _INPUT_BYTES_MAX)
+def _read_file(workspace: Path, target: Path, *, single: bool = False) -> InputFile:
+    data = _read_bytes(workspace, target, _INPUT_BYTES_MAX, single=single)
     if len(data) <= _INPUT_BYTES_MAX:
         file = InputFile(data)
         if len(file.text) <= INPUT_CHARS_MAX:
