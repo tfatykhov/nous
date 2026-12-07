@@ -1400,3 +1400,215 @@ def test_outside_dispatch_there_is_no_outcome_and_no_crash(no_real_send):
     resp = asyncio.run(create_send_email_tool(_make_settings())(
         to="tim@example.com", subject="hi", body="hello"))
     assert not resp.get("is_error")
+
+
+# ---------------------------------------------------------------------------
+# body_file / html_body_file: the body read from a workspace file
+# ---------------------------------------------------------------------------
+
+
+def _file_tool(ws, **overrides):
+    return create_send_email_tool(_make_settings(workspace_dir=str(ws), **overrides))
+
+
+def _html_part(msg):
+    return next(p for p in msg.walk() if p.get_content_type() == "text/html")
+
+
+def _padded_html(size: int) -> str:
+    """A gate-passing HTML email of about ``size`` bytes (non-ASCII included)."""
+    para = "<p>Weekly notes — café prices, résumé tips and more detail for the reader.</p>"
+    head, tail = _GOOD_HTML.split("</td>", 1)
+    filler = para * max(0, (size - len(_GOOD_HTML.encode())) // len(para.encode()))
+    return f"{head}{filler}</td>{tail}"
+
+
+def test_html_body_file_sends_the_identical_bytes(no_real_send, tmp_path):
+    html_text = _padded_html(30 * 1024)
+    f = tmp_path / "newsletter.html"
+    f.write_bytes(html_text.encode("utf-8"))
+    resp = asyncio.run(_file_tool(tmp_path)(
+        to="tim@example.com", subject="Weekly", body="See HTML version.", html_body_file=str(f)))
+    assert "Email sent" in _text(resp) and not resp.get("is_error")
+    msg = no_real_send[0][1][2]
+    assert _html_part(msg).get_payload(decode=True) == f.read_bytes()
+
+
+def test_body_file_replaces_the_required_body(no_real_send, tmp_path):
+    f = tmp_path / "body.txt"
+    f.write_text("Hello Tim,\nthe report is below.\n", encoding="utf-8")
+    resp = asyncio.run(_file_tool(tmp_path)(to="tim@example.com", subject="hi", body_file=str(f)))
+    assert "Email sent" in _text(resp)
+    msg = no_real_send[0][1][2]
+    assert msg.get_payload(decode=True) == f.read_bytes()
+
+
+def test_no_body_and_no_body_file_is_refused(no_real_send, tmp_path):
+    resp = asyncio.run(_file_tool(tmp_path)(to="tim@example.com", subject="hi"))
+    assert resp.get("is_error") and "body or body_file" in _text(resp)
+    assert no_real_send == []
+
+
+@pytest.mark.parametrize("field", ["body", "html_body"])
+def test_inline_and_file_together_are_refused(no_real_send, tmp_path, field):
+    f = tmp_path / "x.txt"
+    f.write_text(_GOOD_HTML, encoding="utf-8")
+    kwargs = {"to": "tim@example.com", "subject": "hi", "body": "plain", field: _GOOD_HTML, f"{field}_file": str(f)}
+    resp = asyncio.run(_file_tool(tmp_path)(**kwargs))
+    assert resp.get("is_error") and f"either {field} or {field}_file, not both" in _text(resp)
+    assert no_real_send == []
+
+
+def test_a_file_outside_the_workspace_is_refused(no_real_send, tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    outside = tmp_path / "secret.html"
+    outside.write_text(_GOOD_HTML, encoding="utf-8")
+    for path in (str(outside), str(ws / ".." / "secret.html")):
+        resp = asyncio.run(_file_tool(ws)(to="tim@example.com", subject="hi", body="x", html_body_file=path))
+        assert resp.get("is_error") and "inside the workspace" in _text(resp)
+    assert no_real_send == []
+
+
+def test_a_symlink_escaping_the_workspace_is_refused(no_real_send, tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    outside = tmp_path / "secret.html"
+    outside.write_text(_GOOD_HTML, encoding="utf-8")
+    try:
+        (ws / "link.html").symlink_to(outside)
+        (ws / "dir").symlink_to(tmp_path, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"cannot make a symbolic link here ({type(exc).__name__})")
+    for path in (ws / "link.html", ws / "dir" / "secret.html"):
+        resp = asyncio.run(_file_tool(ws)(to="tim@example.com", subject="hi", body="x", html_body_file=str(path)))
+        assert resp.get("is_error") and "inside the workspace" in _text(resp)
+    assert no_real_send == []
+
+
+def test_a_symlink_inside_the_workspace_is_followed(no_real_send, tmp_path):
+    real = tmp_path / "real.html"
+    real.write_text(_GOOD_HTML, encoding="utf-8")
+    try:
+        (tmp_path / "link.html").symlink_to(real)
+    except OSError as exc:
+        pytest.skip(f"cannot make a symbolic link here ({type(exc).__name__})")
+    resp = asyncio.run(_file_tool(tmp_path)(
+        to="tim@example.com", subject="hi", body="x", html_body_file=str(tmp_path / "link.html")))
+    assert "Email sent" in _text(resp)
+
+
+def test_missing_folder_empty_and_non_utf8_files_are_refused(no_real_send, tmp_path):
+    (tmp_path / "latin1.html").write_bytes(_GOOD_HTML.replace("—", "\xe9").encode("latin-1"))
+    (tmp_path / "empty.html").write_bytes(b"")
+    (tmp_path / "folder").mkdir()
+    cases = {
+        "nothing.html": "not found",
+        "latin1.html": "not valid UTF-8",
+        "empty.html": "is empty",
+        "folder": "not a regular file",
+    }
+    tool = _file_tool(tmp_path)
+    for name, expected in cases.items():
+        resp = asyncio.run(tool(to="tim@example.com", subject="hi", body="x", html_body_file=str(tmp_path / name)))
+        assert resp.get("is_error") and expected in _text(resp), (name, _text(resp))
+    assert no_real_send == []
+
+
+def test_a_fifo_is_refused_without_blocking(no_real_send, tmp_path):
+    import os
+
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("no FIFOs here")
+    os.mkfifo(tmp_path / "pipe")
+    resp = asyncio.run(_file_tool(tmp_path)(
+        to="tim@example.com", subject="hi", body="x", html_body_file=str(tmp_path / "pipe")))
+    assert resp.get("is_error") and "not a regular file" in _text(resp)
+
+
+def test_a_file_over_the_ceiling_is_refused(no_real_send, tmp_path):
+    f = tmp_path / "big.html"
+    f.write_bytes(b"a" * (1024 * 1024 + 1))
+    resp = asyncio.run(_file_tool(tmp_path, email_max_body_file_mb=1)(
+        to="tim@example.com", subject="hi", body="x", html_body_file=str(f)))
+    assert resp.get("is_error") and "exceeds the 1MB limit" in _text(resp)
+    assert no_real_send == []
+
+
+def test_the_content_gate_still_fires_on_a_file(no_real_send, tmp_path):
+    f = tmp_path / "stub.html"
+    f.write_text(_GOOD_HTML.replace("Here is a detailed summary", "PLACEHOLDER summary"), encoding="utf-8")
+    resp = asyncio.run(_file_tool(tmp_path)(
+        to="tim@example.com", subject="hi", body="See HTML.", html_body_file=str(f)))
+    assert resp.get("is_error") and "placeholder" in _text(resp).lower() and "html_body" in _text(resp)
+    assert no_real_send == []
+
+
+@pytest.mark.parametrize("key", ["body_file", "html_body_file"])
+def test_the_secret_scan_still_fires_on_a_file(no_real_send, tmp_path, key):
+    f = tmp_path / "leak.txt"
+    f.write_text(_GOOD_HTML.replace("Key highlights", "Key sk-abcdEFGH1234567890zz"), encoding="utf-8")
+    kwargs = {"to": "tim@example.com", "subject": "hi", key: str(f)}
+    if key == "html_body_file":
+        kwargs["body"] = "See HTML."
+    resp = asyncio.run(_file_tool(tmp_path)(**kwargs))
+    assert resp.get("is_error") and "secret" in _text(resp).lower()
+    assert no_real_send == []
+
+
+def test_the_allowlist_still_applies_to_a_file_send(no_real_send, tmp_path):
+    f = tmp_path / "n.html"
+    f.write_text(_GOOD_HTML, encoding="utf-8")
+    resp = asyncio.run(_file_tool(tmp_path)(
+        to="stranger@evil.com", subject="hi", body="x", html_body_file=str(f)))
+    assert "not on the email allowlist" in _text(resp)
+    assert no_real_send == []
+
+
+def test_a_60_kb_file_sends_with_no_note(no_real_send, tmp_path):
+    f = tmp_path / "n.html"
+    f.write_text(_padded_html(60 * 1024), encoding="utf-8")
+    assert 55 * 1024 < f.stat().st_size < 100 * 1024
+    resp = asyncio.run(_file_tool(tmp_path)(
+        to="tim@example.com", subject="hi", body="See HTML.", html_body_file=str(f)))
+    assert not resp.get("is_error") and "Email sent" in _text(resp) and "Gmail" not in _text(resp)
+
+
+def test_over_100_kb_sends_with_a_clipping_note(no_real_send, tmp_path):
+    f = tmp_path / "n.html"
+    f.write_text(_padded_html(150 * 1024), encoding="utf-8")
+    assert f.stat().st_size > 100 * 1024
+    tool = _file_tool(tmp_path)
+    resp = asyncio.run(tool(to="tim@example.com", subject="hi", body="See HTML.", html_body_file=str(f)))
+    assert not resp.get("is_error") and "Email sent" in _text(resp) and "Gmail clips" in _text(resp)
+    # The note is about the HTML, however it arrived.
+    resp = asyncio.run(tool(to="tim@example.com", subject="hi", body="See HTML.", html_body=f.read_text()))
+    assert "Gmail clips" in _text(resp)
+    assert len(no_real_send) == 2
+
+
+def test_the_schema_makes_body_optional_and_offers_the_files():
+    from nous.api.email_tools import _SEND_EMAIL_SCHEMA
+
+    assert _SEND_EMAIL_SCHEMA["required"] == ["to", "subject"]
+    assert {"body_file", "html_body_file"} <= set(_SEND_EMAIL_SCHEMA["properties"])
+    assert "html_body_file" in _SEND_EMAIL_SCHEMA["description"]
+
+
+def test_the_dry_check_catches_bad_body_files(tmp_path):
+    from nous.api.email_tools import register_email_tools
+
+    class _Dispatcher:
+        def register(self, name, handler, schema, dry_check=None):
+            self.dry_check = dry_check
+
+    d = _Dispatcher()
+    register_email_tools(d, _make_settings(workspace_dir=str(tmp_path)))
+    good = tmp_path / "n.html"
+    good.write_text(_GOOD_HTML, encoding="utf-8")
+    base = {"to": "tim@example.com", "subject": "hi", "body": "x"}
+    assert d.dry_check({**base, "html_body_file": str(good)}) is None
+    assert "not found" in d.dry_check({**base, "html_body_file": str(tmp_path / "nope.html")})
+    assert "not both" in d.dry_check({**base, "html_body": "<p>x</p>", "html_body_file": str(good)})
+    assert "body or body_file" in d.dry_check({"to": "tim@example.com", "subject": "hi"})
+    assert "attachment not found" in d.dry_check({**base, "attachments": [str(tmp_path / "nope.pdf")]})

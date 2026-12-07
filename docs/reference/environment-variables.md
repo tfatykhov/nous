@@ -489,6 +489,7 @@ DB connection vars are **unprefixed** (shared with docker-compose). All others u
 | `NOUS_HEARTBEAT_EMAIL_INTERVAL` | `180` | Seconds between email checks |
 | `NOUS_HEARTBEAT_EMAIL_IMAP_HOST` | `imap.gmail.com` | IMAP server host |
 | `NOUS_EMAIL_SMTP_TIMEOUT_SECONDS` | `30` | Harness Phase 0: timeout (seconds) on every SMTP socket operation of the guarded `send_email` tool. Before it `smtplib.SMTP` had none and nothing set a default socket timeout, so a hung SMTP server held the `to_thread` worker forever — and a caller-side timeout only cancelled the await, while the thread could still deliver afterwards. |
+| `NOUS_EMAIL_MAX_BODY_FILE_MB` | `2` | Hard ceiling on the file `send_email` reads for `body_file` or `html_body_file` (inside `NOUS_WORKSPACE_DIR` only). It only bounds what is read into memory; there is no smaller cap on a body. Gmail clips HTML over about 102 KB, so a body over 100 KB sends with a note, never a refusal. |
 | `NOUS_HEARTBEAT_HEALTH_INTERVAL` | `3600` | Seconds between health checks |
 | `NOUS_HEARTBEAT_SELF_INITIATED_INTERVAL` | `1800` | Seconds between self-initiated checks |
 | `NOUS_HEARTBEAT_ESCALATION_LOW_TO_NORMAL_HOURS` | `72` | Hours before low→normal finding escalation |

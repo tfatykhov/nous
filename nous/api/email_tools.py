@@ -21,6 +21,7 @@ import logging
 import os
 import re
 import smtplib
+import stat
 import time
 from collections.abc import Sequence
 from email.mime.application import MIMEApplication
@@ -28,6 +29,7 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.utils import make_msgid
 from html.parser import HTMLParser
+from pathlib import Path
 from typing import Any
 
 from nous.api.call_outcome import current_outcome
@@ -616,6 +618,73 @@ def _validate_attachments(settings: Settings, attachments: list[str]) -> str | N
     return None
 
 
+# Gmail clips an HTML part larger than about 102 KB behind a "View entire message" link. Past this size the send
+# still goes out; the success result only warns.
+_GMAIL_CLIP_WARN_BYTES = 100 * 1024
+
+
+def _read_body_file(settings: Settings, path: str) -> tuple[str | None, str | None]:
+    """The text of a body file as ``(text, None)``, or ``(None, error)``.
+
+    The file must resolve (symlinks followed) inside ``settings.workspace_dir``, be a regular file no larger than
+    ``email_max_body_file_mb`` and decode as strict UTF-8. The resolved path is opened with O_NOFOLLOW and
+    O_NONBLOCK (a FIFO must not hang the handler), and its type and size are judged on the open descriptor, so the
+    file checked is the file read.
+    """
+    cap = settings.email_max_body_file_mb * 1024 * 1024
+    try:
+        workspace = Path(settings.workspace_dir).resolve()
+        real = Path(path).resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):  # missing, a link loop, a NUL
+        return None, f"body file not found: {path}"
+    if not real.is_relative_to(workspace):
+        return None, f"body file must be inside the workspace ({workspace}): {path}"
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(real, flags)
+    except OSError:
+        return None, f"body file unreadable: {path}"
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None, f"body file is not a regular file: {path}"
+        with os.fdopen(os.dup(fd), "rb") as fh:
+            data = fh.read(cap + 1)
+    except OSError:
+        return None, f"body file unreadable: {path}"
+    finally:
+        os.close(fd)
+    if not data:
+        return None, f"body file is empty: {path}"
+    if len(data) > cap:
+        return None, f"body file exceeds the {settings.email_max_body_file_mb}MB limit: {path}"
+    try:
+        return data.decode("utf-8"), None
+    except UnicodeDecodeError:
+        return None, f"body file is not valid UTF-8: {path}"
+
+
+def _resolve_bodies(
+    settings: Settings, body: Any, html_body: Any, body_file: Any, html_body_file: Any
+) -> tuple[str, str | None, str | None]:
+    """``(body, html_body, None)`` with any body file read in place of its inline counterpart, or ``("", None,
+    error)``. An empty inline value or path counts as not given, as an empty ``html_body`` always has."""
+    resolved: dict[str, str | None] = {"body": body or None, "html_body": html_body or None}
+    for field, path in (("body", body_file), ("html_body", html_body_file)):
+        if path is None or (isinstance(path, str) and not path.strip()):
+            continue
+        if not isinstance(path, str):
+            return "", None, f"{field}_file must be a path string"
+        if resolved[field] is not None:
+            return "", None, f"give either {field} or {field}_file, not both"
+        text, err = _read_body_file(settings, path.strip())
+        if err:
+            return "", None, err
+        resolved[field] = text
+    if resolved["body"] is None and body is None:
+        return "", None, "a plain-text body is required: give body or body_file"
+    return resolved["body"] or "", resolved["html_body"], None
+
+
 def _send_email_sync(
     settings: Settings,
     recipients: list[str],
@@ -668,10 +737,12 @@ def create_send_email_tool(settings: Settings):
     async def send_email(
         to: Any,
         subject: str,
-        body: str,
+        body: str | None = None,
         cc: Any = None,
         attachments: Any = None,
         html_body: Any = None,
+        body_file: Any = None,
+        html_body_file: Any = None,
         send_label: str | None = None,  # harness 2b: read by the idempotency key, not by the send
     ) -> dict[str, Any]:
         """Send an email to allowlisted recipient(s).
@@ -679,7 +750,7 @@ def create_send_email_tool(settings: Settings):
         Args:
             to: Recipient address(es) — string or list. Each must be allowlisted.
             subject: Email subject line.
-            body: Plain-text email body.
+            body: Plain-text email body. Required unless ``body_file`` is given.
             cc: Optional CC address(es) — string or list. Each must be allowlisted.
             attachments: Optional file path(s) — string or list — to attach (e.g. a
                 generated .docx/.pdf report). Each must be a readable file; the total
@@ -687,6 +758,10 @@ def create_send_email_tool(settings: Settings):
             html_body: Optional HTML body. When provided, the email is sent as
                 multipart/alternative with the plain ``body`` as the fallback part.
                 Use this for styled newsletter-format emails.
+            body_file: Optional path to a UTF-8 file inside the workspace whose
+                contents become ``body``. Exclusive with ``body``.
+            html_body_file: Optional path to a UTF-8 file inside the workspace whose
+                contents become ``html_body``. Exclusive with ``html_body``.
 
         Returns:
             MCP-compliant response confirming the send or naming the rejection reason.
@@ -699,6 +774,13 @@ def create_send_email_tool(settings: Settings):
                 "Email credentials not configured. Set NOUS_EMAIL_USER and "
                 "NOUS_EMAIL_PASSWORD."
             )
+
+        # Body files are read here, before every guard below, so their text goes through
+        # exactly the checks an inline body does: allowlist, secret scan, content gate,
+        # rate limit.
+        body, html_body, body_err = _resolve_bodies(settings, body, html_body, body_file, html_body_file)
+        if body_err:
+            return _error(body_err)
 
         to_list = _normalize_recipients(to)
         cc_list = _normalize_recipients(cc)
@@ -821,7 +903,13 @@ def create_send_email_tool(settings: Settings):
             return _error(f"email sent to some recipients but refused for: {', '.join(sorted(refused))}")
         cc_note = f" (cc: {', '.join(cc_list)})" if cc_list else ""
         att_note = f" with {len(attach_list)} attachment(s)" if attach_list else ""
-        return _ok(f"Email sent to {', '.join(to_list)}{cc_note}{att_note}.")
+        clip_note = ""
+        if html_body and len(html_body.encode("utf-8")) > _GMAIL_CLIP_WARN_BYTES:
+            clip_note = (
+                f" Note: the HTML body is {len(html_body.encode('utf-8')) // 1024} KB; Gmail clips messages "
+                "over about 102 KB, so the recipient may need to click \"View entire message\"."
+            )
+        return _ok(f"Email sent to {', '.join(to_list)}{cc_note}{att_note}.{clip_note}")
 
     return send_email
 
@@ -835,7 +923,10 @@ _SEND_EMAIL_SCHEMA = {
         "Send an email (optionally with file attachments) to an allowlisted recipient. "
         "The recipient must be on the configured allowlist or the send is refused. "
         "Prefer this tool over ad-hoc bash+smtplib for sending email — it is the safe, "
-        "guarded path. The message is scanned for secrets and rate-limited."
+        "guarded path. The message is scanned for secrets and rate-limited. "
+        "For any HTML body over a few KB, write it to a file in the workspace and pass "
+        "html_body_file instead of html_body: a long inline body can be cut off or altered "
+        "on the way into the call. body_file does the same for the plain-text body."
     ),
     "type": "object",
     "properties": {
@@ -850,14 +941,30 @@ _SEND_EMAIL_SCHEMA = {
         },
         "body": {
             "type": "string",
-            "description": "Plain-text email body.",
+            "description": "Plain-text email body. Required unless body_file is given.",
+        },
+        "body_file": {
+            "type": "string",
+            "description": (
+                "Path to a UTF-8 file inside the workspace whose contents are the plain-text body. "
+                "Use instead of body, not with it."
+            ),
         },
         "html_body": {
             "type": "string",
             "description": (
                 "Optional rich-HTML email body. When provided, the email is sent as "
                 "multipart/alternative with the plain-text `body` as the fallback part "
-                "— use this for styled newsletter-format emails."
+                "— use this for styled newsletter-format emails. For anything over a few KB "
+                "use html_body_file instead."
+            ),
+        },
+        "html_body_file": {
+            "type": "string",
+            "description": (
+                "Path to a UTF-8 file inside the workspace (e.g. a rendered newsletter) whose "
+                "contents are the HTML body, sent exactly as stored. Use instead of html_body, "
+                "not with it. Preferred for any HTML over a few KB."
             ),
         },
         "cc": {
@@ -881,7 +988,7 @@ _SEND_EMAIL_SCHEMA = {
             ),
         },
     },
-    "required": ["to", "subject", "body"],
+    "required": ["to", "subject"],
 }
 
 
@@ -889,7 +996,10 @@ def register_email_tools(dispatcher, settings: Settings) -> None:
     """Register the guarded send_email tool with the dispatcher."""
     handler = create_send_email_tool(settings)
 
-    def attachments_problem(args: dict[str, Any]) -> str | None:
-        return _validate_attachments(settings, _normalize_paths(args.get("attachments")))
+    def files_problem(args: dict[str, Any]) -> str | None:
+        _, _, body_err = _resolve_bodies(
+            settings, args.get("body"), args.get("html_body"), args.get("body_file"), args.get("html_body_file")
+        )
+        return body_err or _validate_attachments(settings, _normalize_paths(args.get("attachments")))
 
-    dispatcher.register("send_email", handler, _SEND_EMAIL_SCHEMA, dry_check=attachments_problem)
+    dispatcher.register("send_email", handler, _SEND_EMAIL_SCHEMA, dry_check=files_problem)
