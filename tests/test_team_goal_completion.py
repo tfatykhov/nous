@@ -271,3 +271,27 @@ async def test_confirming_a_recurring_team_goals_day_closes_the_session_and_keep
         assert closed.ended_at and "confirmed the day" in closed.summary
         assert (await s.get(IntentionProposal, request)).state == "cancelled"
     assert (await journal(w, w.goal, "state"))[-1].text.startswith("Day ")
+
+
+@pytest.mark.postgres_only
+async def test_a_confirmed_day_starts_the_next_days_session_once(runner_env, tmp_path):  # noqa: F811
+    from datetime import UTC, datetime, timedelta
+
+    from nous.goals import pacing
+
+    w = await world(runner_env, tmp_path, goals_pacing_enabled=True, goals_timezone="America/New_York")
+    midnight = pacing.day_start(datetime.now(UTC), pacing.zone(w.env.settings))
+    async with w.db.session() as s:  # day 1's session started yesterday; the goal's time, 00:00, has come today
+        await s.execute(update(Goal).where(Goal.id == w.goal.id).values(daily_at_minute=0))
+        await s.execute(
+            update(GoalSession).where(GoalSession.id == w.row.id).values(started_at=midnight - timedelta(hours=2))
+        )
+        await s.commit()
+    note, _plan = goal_tools(w, w.goal, w.row)
+    assert not (await note(kind="done_claim", text="Yesterday's report is sent"))[1]
+    await w.store.confirm_done(w.goal.id, actor="owner")
+    await w.driver.tick()
+    sessions = await w.store.sessions(w.goal.id)
+    assert len(sessions) == 2 and sessions[-1].ended_at is None
+    await w.driver.tick()
+    assert len(await w.store.sessions(w.goal.id)) == 2  # one session a day

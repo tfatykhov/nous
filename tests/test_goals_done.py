@@ -347,3 +347,12 @@ async def test_claims_on_a_goal_that_was_not_active_and_a_refused_claim_take_not
         await s.commit()
     assert await w.driver.apply_stop_conditions() == 1
     assert (await goal_row(w, w.goal)).pause_reason == "stalled"
+
+
+async def test_confirming_a_day_of_a_daily_goal_without_a_team_leaves_it_active(runner_env):  # noqa: F811
+    w = await _turn(runner_env)
+    await set_goal(w, w.goal, daily_at_minute=540)
+    await w.note(kind="done_claim", text=CLAIM)
+    day = await w.store.confirm_done(w.goal.id, actor="owner")
+    assert (day.state, day.pause_reason, day.finished_at) == ("active", None, None) and day.next_wake_at is not None
+    assert (await journal(w, w.goal, "state"))[-1].text.startswith("Day ")

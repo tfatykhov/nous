@@ -126,3 +126,12 @@ async def test_a_recurring_goals_delivery_closes_the_day_and_an_old_receipt_clos
     await w.store.reconcile_deliveries()
     assert (await w.store.sessions(goal.id))[-1].ended_at is None  # day 1's receipt is not day 2's delivery
     assert len([r for r in await journal(w, goal, "state") if r.text.startswith("Day ")]) == 1
+    async with w.db.session() as s:  # day 1's send left unknown does not pause day 2
+        await s.execute(
+            update(TelegramDelivery)
+            .where(TelegramDelivery.goal_id == goal.id)
+            .values(state="unknown", message_id=None, sent_at=None, updated_at=datetime.now(UTC) - timedelta(days=1))
+        )
+        await s.commit()
+    await w.store.reconcile_deliveries()
+    assert (await w.store.get(goal.id)).state == "active"

@@ -990,6 +990,8 @@ class GoalStore:
             )
             if receipt is None or receipt.state == "refused":
                 return "The designated artifact still needs a confirmed Telegram delivery."
+            if _is_recurring(goal) and receipt.producer_root_id != row.root_id:
+                return "The recorded delivery is from an earlier day's session."
             if receipt.state == "unknown":
                 now = await s.scalar(select(func.clock_timestamp()))
                 if receipt.updated_at < now - timedelta(seconds=max(60, self._settings.tool_timeout) + 60):
@@ -1016,8 +1018,6 @@ class GoalStore:
                 or not re.fullmatch(r"[0-9a-f]{64}", receipt.sha256 or "")
             ):
                 return "The recorded delivery does not match the owner's rule."
-            if _is_recurring(goal) and receipt.producer_root_id != row.root_id:
-                return "The recorded delivery is from an earlier day's session."
             if rule.get("video"):
                 media = receipt.media_evidence or {}
                 if (media.get("method") != "sendVideo" or media.get("sha256") != receipt.sha256
