@@ -2314,7 +2314,7 @@ class AgentRunner:
             await self._api.close()
         self._api = None
 
-    @resource_link_scope()
+    @resource_link_scope(reuse=True)
     async def run_turn(
         self,
         session_id: str,
