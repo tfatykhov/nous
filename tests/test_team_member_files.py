@@ -11,7 +11,8 @@ from unittest.mock import AsyncMock
 import pytest
 from f099_support import env_factory, runner_env  # noqa: F401
 from goals_support import reset_goal_report_channel  # noqa: F401
-from test_box_tools import BOX, NO_LISTS, ROOT_ID, TASK, boxed, member
+from sqlalchemy import update
+from test_box_tools import BOX, NO_LISTS, ROOT_ID, TASK, boxed, member, posix
 from test_goal_teams_assign import OUT, PRIVATE, assign, rows, tools, world
 
 from nous import team_task, worker_options
@@ -22,6 +23,7 @@ from nous.api.tools import ToolDispatcher
 from nous.brain.intentions import AUTHORITY_INTERNAL
 from nous.goals import team_tools
 from nous.goals.team_work import register_goal_file_tool
+from nous.storage.models import TeamTask
 
 pg = pytest.mark.postgres_only
 
@@ -90,23 +92,19 @@ async def _read(dispatcher, ctx, path):
     return await dispatcher.dispatch("read_goal_file", {"path": path}, context=ctx)
 
 
-@pg
-async def test_read_goal_file_reads_its_own_folder_and_online_tasks_folders_only(runner_env, tmp_path):  # noqa: F811
-    w = await world(runner_env, tmp_path)
+async def _three_tasks(w, tmp_path):
+    """Tasks 1 and 3 go online, task 2 is private; each has a note. The dispatcher, and the context of task 1's run."""
     for n, (base, member_name) in enumerate(((OUT, "Researcher 1"), (PRIVATE, "Reader 1"), (OUT, "Researcher 2"))):
         text, error = await assign(w, {**base, "member": member_name}, on=tools(w, arrival_n=n + 1))
         assert not error, text
     own, private, other = await rows(w)
     assert (own.side, private.side, other.side) == ("out", "private", "out")
-    tasks = f"intentions/{w.root.id}/tasks"
     for row in (own, private, other):
-        notes = tmp_path / tasks / str(row.n) / "notes"
+        notes = tmp_path / TASKS.format(root=w.root.id) / str(row.n) / "notes"
         notes.mkdir(parents=True)
         (notes / "a.md").write_text(f"text of task {row.n}", encoding="utf-8")
-    (tmp_path / f"intentions/{w.root.id}/plan.md").write_text("the coordinator's", encoding="utf-8")
     dispatcher = ToolDispatcher()
     register_goal_file_tool(dispatcher, w.env.settings, w.db)
-    stamp = team_task.TeamTask(own.id, w.root.id, own.n, own.token_cap)
     ctx = ExecutionContext(
         kind="subtask",
         session_id="subtask-1",
@@ -114,8 +112,20 @@ async def test_read_goal_file_reads_its_own_folder_and_online_tasks_folders_only
         root_intention_id=w.root.id,
         authority=AUTHORITY_INTERNAL,
         worker_tools=frozenset({"read_goal_file"}),
-        team_task=stamp,
+        team_task=team_task.TeamTask(own.id, w.root.id, own.n, own.token_cap),
     )
+    return dispatcher, ctx, (own, private, other)
+
+
+TASKS = "intentions/{root}/tasks"
+
+
+@pg
+async def test_read_goal_file_reads_its_own_folder_and_online_tasks_folders_only(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    dispatcher, ctx, (own, private, other) = await _three_tasks(w, tmp_path)
+    tasks = TASKS.format(root=w.root.id)
+    (tmp_path / f"intentions/{w.root.id}/plan.md").write_text("the coordinator's", encoding="utf-8")
     for row in (own, other):
         text, error = await _read(dispatcher, ctx, f"{tasks}/{row.n}/notes/a.md")
         assert not error and f"text of task {row.n}" in text, text
@@ -123,6 +133,7 @@ async def test_read_goal_file_reads_its_own_folder_and_online_tasks_folders_only
         f"{tasks}/{private.n}/notes/a.md",
         f"{tasks}/{own.n}/../{private.n}/notes/a.md",
         f"{tasks}/0{other.n}/notes/a.md",
+        f"{tasks}/9/notes/a.md",
         f"intentions/{uuid.uuid4()}/tasks/{own.n}/notes/a.md",
         f"intentions/{w.root.id}/plan.md",
         str(tmp_path / tasks / str(private.n) / "notes" / "a.md"),
@@ -133,13 +144,37 @@ async def test_read_goal_file_reads_its_own_folder_and_online_tasks_folders_only
     nobody = ExecutionContext(kind="subtask", session_id="s", worker_tools=frozenset({"read_goal_file"}))
     text, error = await _read(dispatcher, nobody, f"{tasks}/{own.n}/notes/a.md")
     assert error and "text of task" not in text
-    try:
-        folder = tmp_path / tasks
-        os.symlink(folder / str(private.n) / "notes" / "a.md", folder / str(own.n) / "notes" / "l.md")
-    except OSError:
-        return  # no symlinks on this machine
-    text, error = await _read(dispatcher, ctx, f"{tasks}/{own.n}/notes/l.md")
+    # A connected service's member goes online and reads the owner's account: its folder is as private as task 2's.
+    async with w.db.session() as s:
+        await s.execute(update(TeamTask).where(TeamTask.id == other.id).values(tools=["mcp__mail__read", "write_file"]))
+        await s.commit()
+    text, error = await _read(dispatcher, ctx, f"{tasks}/{other.n}/notes/a.md")
     assert error and "text of task" not in text, text
+
+
+@posix
+@pg
+async def test_read_goal_file_follows_no_link(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    dispatcher, ctx, (own, private, _other) = await _three_tasks(w, tmp_path)
+    folder = tmp_path / TASKS.format(root=w.root.id)
+    os.symlink(folder / str(private.n) / "notes" / "a.md", folder / str(own.n) / "notes" / "l.md")
+    text, error = await _read(dispatcher, ctx, f"{TASKS.format(root=w.root.id)}/{own.n}/notes/l.md")
+    assert error and "text of task" not in text, text
+
+
+@pg
+async def test_only_a_team_tasks_run_is_offered_read_goal_file(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    register_goal_file_tool(w.env.dispatcher, w.env.settings, w.db)
+    runner = w.env.runner
+    member_ctx = member(("read_goal_file",))
+    for ctx, offered in ((ExecutionContext(kind="interactive"), False), (member_ctx, True)):
+        given = runner._offered_tools(ctx, "task", is_subtask=False, tool_filter=None, refuse_active=False)
+        names = {t["name"] for t in given}
+        assert ("read_goal_file" in names) is offered, ctx.kind
+    refusal = runner._authorize_tool_call(ExecutionContext(kind="interactive"), "read_goal_file", frozenset(), "s", {})
+    assert refusal is not None and "not available in this t" in refusal.text
 
 
 @pg

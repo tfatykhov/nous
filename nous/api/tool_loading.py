@@ -83,8 +83,8 @@ FORCED_TOOLS: frozenset[str] = frozenset({"submit_final_report"})
 # Tools the prompts tell the model to call by name: the frame instructions (AgentRunner._get_frame_instructions), the
 # procedure lines of the system prompt (cognitive/context.py), the identity prompt (create_censor), the companion tap's
 # prompt (compose_surface), the marker of a compressed tool result (cache_retrieve), the result inbox's line on
-# older results (list_tasks, dag_manage) and a team member's block (box_run, box_keep). Two tests read every prompt
-# string in nous/ and fail when a tool named there is not pinned (test_tool_loading.py in backticks,
+# older results (list_tasks, dag_manage) and a team member's block (box_run, box_keep, read_goal_file). Two tests read
+# every prompt string in nous/ and fail when a tool named there is not pinned (test_tool_loading.py in backticks,
 # test_tool_loading_prompt_names.py with or without).
 PROMPT_TOOLS: frozenset[str] = frozenset(
     {
@@ -99,6 +99,7 @@ PROMPT_TOOLS: frozenset[str] = frozenset(
         "learn_fact",
         "list_tasks",
         "read_file",
+        "read_goal_file",
         "recall_deep",
         "record_decision",
         "run_python",
