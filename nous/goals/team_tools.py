@@ -41,7 +41,7 @@ from nous.autonomy import sandbox
 from nous.autonomy.tool_labels import tool_label
 from nous.brain import continuation, intentions
 from nous.brain.intentions import AUTHORITY_INTERNAL, IntentionSpec
-from nous.cognitive.ledger_store import redact_output
+from nous.cognitive.ledger_store import redact_output, secret_matches
 from nous.goals import spend
 from nous.goals.store import format_short_id, grant_identity
 from nous.goals.team_work import TaskView, check_artifact_sources, task_files, task_text, tasks_of
@@ -137,12 +137,17 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
         "properties": {
             "member": {"type": "string", "description": "The member's name, such as 'Researcher 1'."},
             "title": {"type": "string", "description": f"At most {TITLE_MAX} characters."},
-            "brief": {"type": "string", "description": f"What to do and all it needs to know, at most {BRIEF_MAX}."},
+            "brief": {
+                "type": "string",
+                "description": f"What to do and all it needs to know, at most {BRIEF_MAX} characters. Name only tools "
+                "the member is given; a variable as $NAME, never a key's value.",
+            },
             "done_when": {"type": "string", "description": f"When it is done, at most {DONE_WHEN_MAX} characters."},
             "tools": {
                 "type": "array",
                 "items": {"type": "string"},
-                "description": "The member's tools: names, and set:<name> for one of the owner's sets.",
+                "description": "The member's tools: names, and set:<name> for one of the owner's sets. A sandbox "
+                "member keeps its files with box_keep, never write_file.",
             },
             "persona": {"type": "string", "description": "Optional. The name of a skill the owner approved as a role."},
             "model": {"type": "string", "description": "Optional. A Claude model of the owner's list."},
@@ -159,7 +164,7 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
             "relay": {
                 "type": "string",
                 "description": "Optional. One owner-approved service relay for this sandbox member. "
-                "team_status lists available names. Requires box_run.",
+                "team_status lists available names. The member then has sandbox tools only (set:box).",
             },
             "artifacts": {
                 "type": "array",
@@ -301,6 +306,37 @@ def _member(kwargs: dict[str, Any]) -> str:
 
 # What an assignment is refused with, its text being the reason.
 _REFUSALS = (_Refused, team_task.PathRefused, team_task.TeamTaskError, worker_options.WorkerOptionsError)
+
+
+# What the log redaction masks that a team's text may hold (T1): a variable named, not its value ($NAME, ${NAME},
+# <placeholder>), a NAME=value whose value is not random-looking, a git commit hash and a labelled SHA-256 digest.
+_REFERENCE = re.compile(r"[\"'`]?(?:\$\{?[A-Za-z_]\w*\}?|<[^<>\s]{1,40}>)[\"'`]?[.,;:)]*")
+_RANDOM = re.compile(r"(?=\S*\d)(?=\S*[A-Za-z])\S{16,}")
+_DIGEST_LABEL = re.compile(r"(?i)\b(?:sha-?256|digest)\W{1,4}$")
+
+
+def _not_a_secret(match: re.Match[str] | None, text: str) -> bool:
+    """Whether one stretch the redaction would mask (``secret_matches``) is no secret in a team's text. None (a value
+    of this process's own secrets) never is."""
+    if match is None:
+        return False
+    whole = match.group(0)
+    if re.fullmatch(r"[0-9a-f]{40}", whole):
+        return True
+    if re.fullmatch(r"[0-9a-f]{64}", whole):
+        return bool(_DIGEST_LABEL.search(text[max(0, match.start() - 12) : match.start()]))
+    if match.re.groups:  # label: value, the value after the label group
+        return bool(_REFERENCE.fullmatch(whole[match.end(1) - match.start() :]))
+    if re.match(r"[A-Z_]{2,}=", whole):  # NAME=value; a secret's name (PASSWORD=, TOKEN=) has a rule of its own
+        value = whole.split("=", 1)[1]
+        return bool(_REFERENCE.fullmatch(value)) or not _RANDOM.match(value)
+    return bool(_REFERENCE.fullmatch(re.sub(r"(?i)^bearer\s+", "", whole)))
+
+
+def holds_secret(text: str) -> bool:
+    """Whether a team's text (a brief, an input file) holds what looks like a password or a key: what the log
+    redaction would mask, but for the stretches ``_not_a_secret`` lets through."""
+    return not all(_not_a_secret(match, text) for match in secret_matches(text))
 
 
 def _why_refused(refused: BaseException) -> str:
@@ -742,8 +778,11 @@ class TeamTools:
         }
         fields |= {f"input {k}": text for k, text in enumerate(inputs, start=1)}
         for name, text in fields.items():
-            if redact_output(text) != text:
-                raise _Refused(f"{name} holds what looks like a password or a key; a task is never given one")
+            if holds_secret(text):
+                raise _Refused(
+                    f"{name} holds what looks like a password or a key; a task is never given one. Name a variable "
+                    "as $NAME, never its value; give a provider job by its handle from team_status"
+                )
 
     async def _gated(self, asked: Asked) -> Asked:
         """The assignment the spawn gate lets through, with what the gate adds to its text kept apart as guidance; a
