@@ -203,3 +203,17 @@ async def test_an_unconfirmed_upload_of_a_day_the_driver_closes_waits_for_the_ow
     await w.store.confirm_done(goal.id, actor="owner")  # the owner checked: the day closes, the upload is resolved
     await w.store.reconcile_deliveries()
     assert (await w.store.get(goal.id)).state == "active"
+
+
+async def test_a_task_that_waits_on_another_holds_the_goal_open(runner_env, tmp_path):  # noqa: F811
+    from test_goal_teams_assign import assign, finish, runs, tools
+
+    w = await world(runner_env, tmp_path)
+    await set_goal(w, delivery_rule=RULE, plan=PLAN)
+    await assign(w)
+    await assign(w, member="Bo", after=[1], on=tools(w, arrival_n=2))
+    await finish(w, (await runs(w))[0])  # task 1 is done, task 2 has not started
+    await saved(w)
+    await w.store.reconcile_deliveries()
+    goal = await w.store.get(w.goal.id)
+    assert goal.state == "active" and goal.plan[1]["status"] == "closed"

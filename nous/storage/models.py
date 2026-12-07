@@ -558,6 +558,8 @@ class IntentionArrival(Base):
     progress: Mapped[bool | None] = mapped_column(Boolean)
     confidence: Mapped[float | None] = mapped_column(Float)
     gate_reason: Mapped[str | None] = mapped_column(String(40))
+    # False: waiting tasks started by themselves in this turn and the coordinator gave out none (migration 142).
+    planning: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
     tokens_in: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     tokens_out: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     decision_record_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))

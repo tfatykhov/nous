@@ -1585,6 +1585,8 @@ class ContinuationRunner:
                 model_decision=True,
                 arrival_id=arrival_id,
                 outside=bool(context.outside),
+                # A turn in which only waiting tasks started by themselves is not a planning round.
+                planning=not (team and goal_turn.team_tools is not None and goal_turn.team_tools.only_auto_started),
             )
         # Spec 4.5.5: no decision after the follow-up. A report of what there is, so nothing is lost.
         raw = continuation.raw_results_text(claim.inbox_rows)
@@ -1974,6 +1976,7 @@ class ContinuationRunner:
         arrival_id: UUID | None = None,
         model_decision: bool = False,
         outside: bool = False,
+        planning: bool = True,
     ) -> continuation.ArrivalCommit | None:
         """The fenced commit. None when the fence rejected it: the claim was released or the root was
         cancelled or expired under the turn, so nothing is written and no attempt is charged. A commit that
@@ -1996,6 +1999,7 @@ class ContinuationRunner:
                     wrote_memory=wrote_memory,
                     unverified_claims=unverified_claims,
                     arrival_id=arrival_id,
+                    planning=planning,
                     **({"brain_tags": (OUTSIDE_TAG,)} if outside else {}),
                 )
                 if done is None:

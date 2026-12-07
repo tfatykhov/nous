@@ -660,7 +660,7 @@ async def root_limits(session: AsyncSession, agent_id: str, root_id: UUID, *, se
         await session.execute(
             select(
                 func.coalesce(func.sum(IntentionArrival.tokens_in + IntentionArrival.tokens_out), 0),
-                func.count(IntentionArrival.id).filter(IntentionArrival.gate_reason.is_(None)),
+                func.count(IntentionArrival.id).filter(IntentionArrival.gate_reason.is_(None), IntentionArrival.planning),
             ).where(IntentionArrival.agent_id == agent_id, IntentionArrival.root_id == root_id)
         )
     ).one()
@@ -785,7 +785,7 @@ async def _root_tallies(session: AsyncSession, agent_id: str, root_ids: Iterable
                     IntentionArrival.root_id,
                     func.coalesce(func.sum(IntentionArrival.tokens_in), 0),
                     func.coalesce(func.sum(IntentionArrival.tokens_out), 0),
-                    func.count(IntentionArrival.id).filter(IntentionArrival.gate_reason.is_(None)),
+                    func.count(IntentionArrival.id).filter(IntentionArrival.gate_reason.is_(None), IntentionArrival.planning),
                 )
                 .where(IntentionArrival.agent_id == agent_id, IntentionArrival.root_id.in_(ids))
                 .group_by(IntentionArrival.root_id)
@@ -1239,6 +1239,7 @@ async def commit_arrival(
     arrival_id: UUID | None = None,
     now: datetime | None = None,
     brain_tags: Sequence[str] = (),
+    planning: bool = True,
 ) -> ArrivalCommit | None:
     """T9, T10, T11: the one fenced commit of an arrival (spec 4.5.6, contract 4.14), in the caller's
     transaction. None when the fence rejected it (the claim was released, or the root was cancelled
@@ -1286,6 +1287,7 @@ async def commit_arrival(
                 arrival_id=arrival_id or uuid.uuid4(),
                 now=now or datetime.now(UTC),
                 brain_tags=brain_tags,
+                planning=planning,
             )
     except _FenceLost:
         logger.warning(
@@ -1313,6 +1315,7 @@ async def _commit_arrival(
     now: datetime,
     unverified_claims: bool = False,
     brain_tags: Sequence[str] = (),
+    planning: bool = True,
 ) -> ArrivalCommit:
     ids = sorted(i.id for i in claim.intentions)
     root_id, deepest = claim.root_id, claim.deepest
@@ -1490,6 +1493,7 @@ async def _commit_arrival(
             progress=progress,
             confidence=resolution.confidence,
             gate_reason=gate_reason,
+            planning=planning,
             tokens_in=tokens[0],
             tokens_out=tokens[1],
             decision_record_id=decision_record_id,

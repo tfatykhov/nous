@@ -415,6 +415,8 @@ class TeamTools:
         self._parent_id = parent  # of a start outside a turn: the intention that asked for it
         self._position = 0  # the assignments this attempt has been answered with a row for
         # Stages a request to the owner under the turn's claim (the continuation runner's); None: nobody is asked.
+        self.started_by_itself = 0  # waiting tasks this turn started
+        self.gave_out = 0  # tasks this turn's coordinator gave out, waiting or started
         self.ask_owner: Callable[[dict[str, Any], str], Awaitable[Any]] | None = None
         self._asked_about: set[uuid.UUID] = set()
 
@@ -1240,6 +1242,10 @@ class TeamTools:
             raise _Refused("this work was cancelled or has ended") from None
         if asked.retry is None:
             self._position += 1
+        if asked.waited:
+            self.started_by_itself += 1
+        else:
+            self.gave_out += 1
         writes = team_task.task_folder if BOX_TOOLS.isdisjoint(asked.tools) else team_task.notes_folder
         folder = writes(self._ref.root_id, n).path
         return f"Task {n} was given to {asked.member} and is queued (run {run_id}). It writes in {folder}/. {numbers}"
@@ -1256,6 +1262,7 @@ class TeamTools:
         await s.commit()
         if asked.retry is None:
             self._position += 1
+        self.gave_out += 1
         waits = f"task {pending[0]}" if len(pending) == 1 else f"tasks {', '.join(map(str, pending))}"
         return (
             f"Task {n} was given to {asked.member} and waits for {waits}: it starts by itself when they are done, "
@@ -1468,6 +1475,11 @@ class TeamTools:
             tokens=tokens,
             approved=True,
         )
+
+    @property
+    def only_auto_started(self) -> bool:
+        """Waiting tasks started by themselves in this turn and the coordinator gave out none: not a planning round."""
+        return self.started_by_itself > 0 and self.gave_out == 0
 
     # ---- tasks that wait on tasks ------------------------------------------------------------------------------
 
