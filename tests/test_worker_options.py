@@ -191,6 +191,7 @@ NEITHER = {
     "list_decisions",
     "list_tasks",
     "read_file",
+    "read_goal_file",  # a file of a task's folder of the goal, for a team member
     "recall_deep",
     "record_decision",
     "resolve_decisions",
@@ -235,7 +236,7 @@ def test_what_a_list_may_name():
 
 def test_every_pair_of_tools_that_mixes_private_and_out_is_refused_and_no_other():
     for a, b in combinations(_listable(), 2):
-        mixes = ({a, b} & PRIVATE and {a, b} & OUT) or ("write_file" in (a, b) and {a, b} & BOX)
+        mixes = {a, b} & PRIVATE and {a, b} & OUT
         problem = worker_options.list_problem([a, b])
         assert bool(problem) is bool(mixes), (a, b, problem)
 

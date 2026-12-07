@@ -169,7 +169,9 @@ def test_what_the_two_tools_are():
         assert classify_ingress(name, {"command": "ls"}) == "outside"
         assert not tool_policy.coordinator_allows(name)
         assert tool_policy.team_proposal_refusal(name) == tool_policy.TEAM_MEMBER_TEXT.format(tool=name)
-    assert worker_options.DEFAULT_SETS["box"] == ("box_keep", "box_run", "cache_retrieve", "web_fetch", "web_search")
+    assert worker_options.DEFAULT_SETS["box"] == (
+        "box_keep", "box_run", "cache_retrieve", "read_goal_file", "web_fetch", "web_search", "write_file"
+    )
     assert worker_options.sets_problem(worker_options.DEFAULT_SETS) is None
 
 
@@ -178,7 +180,7 @@ def test_what_the_two_tools_are():
 def test_no_list_holds_a_tool_of_the_box_and_one_that_reads_private_things(box, name):
     problem = worker_options.list_problem([box, name])
     private = worker_options.reach(name)[0]
-    if worker_options.unlistable(name) is not None or private or name == "write_file":
+    if worker_options.unlistable(name) is not None or private:
         assert problem is not None
     else:
         assert problem is None, (box, name, problem)
@@ -189,7 +191,7 @@ def test_only_a_team_member_is_given_one():
     for entries in (["set:box"], ["box_run"], ["box_keep", "web_fetch"]):
         with pytest.raises(worker_options.WorkerOptionsError, match="only a member of a team"):
             worker_options.resolve_tools(entries, NO_LISTS)
-    for entries in (["box_run", "write_file"], ["set:box", "read_file"], ["box_keep", "recall_deep"]):
+    for entries in (["set:box", "read_file"], ["box_keep", "recall_deep"]):
         with pytest.raises(worker_options.WorkerOptionsError):
             worker_options.resolve_tools(entries, NO_LISTS, box=True)
 

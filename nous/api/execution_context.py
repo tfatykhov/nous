@@ -208,11 +208,14 @@ class ExecutionContext:
 
     @property
     def write_folder(self) -> team_task.WriteFolder | None:
-        """Where a ``one_folder`` turn writes: a coordinator in its session's folder, a team task's run in its task's.
-        None: nowhere."""
+        """Where a ``one_folder`` turn writes: a coordinator in its session's folder, a team task's run in its task's,
+        and one with the sandbox (a relay and a credentialed service need it) in its task's notes only. None:
+        nowhere."""
         if self.coordinator:
             return team_task.session_folder(self.root_intention_id)
-        return self.team_task.folder if self.team_task is not None else None
+        if self.team_task is None:
+            return None
+        return self.team_task.notes if self.box is not None else self.team_task.folder
 
     @property
     def box(self) -> team_task.TeamTask | team_task.SoloBox | None:

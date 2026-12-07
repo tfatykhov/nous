@@ -76,6 +76,7 @@ TEAM_TOOLS: frozenset[str] = frozenset(
         "get_procedure",
         "list_decisions",
         "read_file",
+        "read_goal_file",
         "recall_deep",
         "web_fetch",
         "web_search",
@@ -83,6 +84,13 @@ TEAM_TOOLS: frozenset[str] = frozenset(
     }
 )
 BROWSER_TOOL = "browser_task"
+
+
+def beside_relay(tools: Sequence[str]) -> bool:
+    """Whether ``tools`` may stand beside a relay or a credentialed service of the sandbox: tools of members but
+    browser_task, none of which reads private things."""
+    return all(name in TEAM_TOOLS and name != BROWSER_TOOL and not worker_options.reach(name)[0] for name in tools)
+
 CONNECTED_WITH: frozenset[str] = frozenset({"cache_retrieve", "write_file"})
 _WITH = " and ".join(sorted(CONNECTED_WITH))
 LATER_TOOLS: frozenset[str] = frozenset({"bash", "run_python"})
@@ -147,7 +155,8 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
                 "type": "array",
                 "items": {"type": "string"},
                 "description": "The member's tools: names, and set:<name> for one of the owner's sets. A sandbox "
-                "member keeps its files with box_keep, never write_file.",
+                "member (set:box) may have box_run, box_keep, the web, cache_retrieve, read_goal_file and write_file, "
+                "which writes its notes only; never read_file or recall_deep. It keeps its files with box_keep.",
             },
             "persona": {"type": "string", "description": "Optional. The name of a skill the owner approved as a role."},
             "model": {"type": "string", "description": "Optional. A Claude model of the owner's list."},
@@ -164,7 +173,8 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
             "relay": {
                 "type": "string",
                 "description": "Optional. One owner-approved service relay for this sandbox member. "
-                "team_status lists available names. The member then has sandbox tools only (set:box).",
+                "team_status lists available names. The member then has box_run and only tools that read nothing "
+                "private (as set:box).",
             },
             "artifacts": {
                 "type": "array",
@@ -450,8 +460,11 @@ class TeamTools:
         relay = None
         if "relay" in kwargs:
             name = kwargs["relay"]
-            if "box_run" not in tools or set(tools) - set(worker_options.DEFAULT_SETS["box"]):
-                raise _Refused("give a service relay only to a sandbox member with box_run and sandbox tools")
+            if "box_run" not in tools or not beside_relay(tools):
+                raise _Refused(
+                    "give a service relay only to a sandbox member with box_run and tools that read nothing private "
+                    "(as set:box)"
+                )
             if not isinstance(name, str) or (descriptor := (await team_task.relay_credentials()).get(name)) is None:
                 raise _Refused("the owner has not allowed that relay; team_status lists the available names")
             relay = team_task.RelayBinding(descriptor.name, descriptor.revision)
@@ -524,8 +537,11 @@ class TeamTools:
         from nous.goals.grants import identity_token
 
         if any(name.startswith(SANDBOX_SERVICE_PREFIX) for name in names):
-            if len(names) != 1 or BOX_TOOLS.isdisjoint(tools) or set(tools) - set(worker_options.DEFAULT_SETS["box"]):
-                raise _Refused("give one credentialed service to a member with box_run or box_keep and sandbox tools")
+            if len(names) != 1 or BOX_TOOLS.isdisjoint(tools) or not beside_relay(tools):
+                raise _Refused(
+                    "give one credentialed service to a member with box_run or box_keep and tools that read nothing "
+                    "private (as set:box)"
+                )
         elif beside := sorted(set(tools) - CONNECTED_WITH):
             raise _Refused(
                 f"a member with a connected service's tool has {_WITH} beside it and nothing else, and here "
@@ -1090,10 +1106,9 @@ class TeamTools:
                 if checked:
                     task.check_rounds = round_n
                 stamp = team_task.build_stamp(team_task.TeamTask(task.id, self._ref.root_id, task.n, task.token_cap))
-                if files:
-                    await asyncio.to_thread(
-                        team_task.write_copies, self._ref.root_id, task.n, files, settings.workspace_dir
-                    )
+                # Always: an empty list replaces what a start of this n that failed after its copy left in inputs/.
+                root_id = self._ref.root_id
+                await asyncio.to_thread(team_task.write_copies, root_id, task.n, files, settings.workspace_dir)
                 spec = intentions.with_bounds(
                     IntentionSpec(
                         intent=intentions.intent_line(
@@ -1157,7 +1172,8 @@ class TeamTools:
             raise _Refused("this work was cancelled or has ended") from None
         if asked.retry is None:
             self._position += 1
-        folder = team_task.task_folder(self._ref.root_id, n).path
+        writes = team_task.task_folder if BOX_TOOLS.isdisjoint(asked.tools) else team_task.notes_folder
+        folder = writes(self._ref.root_id, n).path
         return f"Task {n} was given to {asked.member} and is queued (run {run_id}). It writes in {folder}/. {numbers}"
 
     async def _after(self, s: AsyncSession, row: GoalSession, goal: Goal) -> str:

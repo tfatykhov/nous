@@ -52,7 +52,7 @@ DEFAULT_SETS: dict[str, tuple[str, ...]] = {
     "memory": ("list_decisions", "read_file", "recall_deep"),
     "writing": ("cache_retrieve", "read_file", "write_file"),
     "coding": ("read_file", "write_file"),
-    "box": ("box_keep", "box_run", "cache_retrieve", "web_fetch", "web_search"),
+    "box": ("box_keep", "box_run", "cache_retrieve", "read_goal_file", "web_fetch", "web_search", "write_file"),
 }
 # The models the owner can pick besides the two configured ones, and what each is for.
 MODEL_NOTES: dict[str, str] = {
@@ -190,10 +190,6 @@ def list_problem(names: Sequence[str], words: Callable[[str], str] = str) -> str
         why = unlistable(name)
         if why is not None:
             return f"{words(name[:_NAME_ECHO_CHARS])} cannot be listed: {why}"
-    if "write_file" in names and (box := [words(name) for name in names if name in _box_tools()]):
-        return (
-            f"{words('write_file')} does not go with {', '.join(box)}: what is made in the sandbox is kept from there"
-        )
     private = [words(name) for name in names if reach(name)[0]]
     out = [words(name) for name in names if reach(name)[1]]
     if private and out:
@@ -201,16 +197,16 @@ def list_problem(names: Sequence[str], words: Callable[[str], str] = str) -> str
     return None
 
 
-def _box_tools() -> frozenset[str]:
-    from nous.api.tool_classes import BOX_TOOLS
+def _member_tools() -> frozenset[str]:
+    from nous.api.tool_classes import BOX_TOOLS, READ_GOAL_FILE
 
-    return BOX_TOOLS
+    return BOX_TOOLS | {READ_GOAL_FILE}
 
 
 def resolve_tools(entries: Any, sets: Mapping[str, Sequence[str]], *, box: bool = False) -> tuple[str, ...]:
     """The tools a list names, sorted, each once: tool names, and ``set:<name>`` for a set of ``sets``. Raises
-    WorkerOptionsError for a list that may not stand. ``box``: the list may name the tools of the sandbox, which only
-    a member of a team gets."""
+    WorkerOptionsError for a list that may not stand. ``box``: the list may name the tools of the sandbox and
+    read_goal_file, which only a member of a team gets."""
     if not isinstance(entries, (list, tuple)) or not all(isinstance(entry, str) for entry in entries):
         raise WorkerOptionsError('only_tools must be a list of tool names and sets, such as ["set:research"]')
     names: list[str] = []
@@ -226,8 +222,8 @@ def resolve_tools(entries: Any, sets: Mapping[str, Sequence[str]], *, box: bool 
     problem = list_problem(resolved)
     if problem is not None:
         raise WorkerOptionsError(f"only_tools: {problem}")
-    if not box and (named := _box_tools().intersection(resolved)):
-        raise WorkerOptionsError(f"only_tools: {', '.join(sorted(named))}: only a member of a team can use the sandbox")
+    if not box and (named := _member_tools().intersection(resolved)):
+        raise WorkerOptionsError(f"only_tools: {', '.join(sorted(named))}: only a member of a team gets it")
     return resolved
 
 

@@ -34,6 +34,7 @@ TOOL_LABELS: Mapping[str, str] = MappingProxyType(
         "propose_action": "Propose an action",
         "push_surface": "Show a companion card",
         "read_file": "Read files",
+        "read_goal_file": "Read a file of a goal's task",
         "recall_deep": "Read memory",
         "record_decision": "Record a decision",
         "resolve_decisions": "Resolve decisions",
