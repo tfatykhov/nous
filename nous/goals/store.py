@@ -928,6 +928,72 @@ class GoalStore:
             s, goal, (goal.state,), values, actor=actor, note=note, session_n=row.n if row else None, evidence=evidence
         )
 
+    async def close_unconfirmed_days(self) -> int:
+        """The driver's, each tick with goal pacing on: a goal that runs every day and still waits for the owner's
+        confirmation of a day before today (its newest session started before local midnight) has that day closed
+        unconfirmed and runs again, so an unanswered day does not stop the next one. Returns the days closed."""
+        tz = pacing.zone(self._settings)
+        if tz is None:
+            return 0
+        newest = (
+            select(func.max(GoalSession.started_at))
+            .where(GoalSession.agent_id == self.agent_id, GoalSession.goal_id == Goal.id)
+            .scalar_subquery()
+        )
+        newest_n = (
+            select(func.max(GoalSession.n))
+            .where(GoalSession.agent_id == self.agent_id, GoalSession.goal_id == Goal.id)
+            .scalar_subquery()
+        )
+        # Only a wait for a done claim of the newest session: an unconfirmed delivery's pause stays for the owner.
+        claimed = exists().where(
+            GoalJournal.agent_id == self.agent_id,
+            GoalJournal.goal_id == Goal.id,
+            GoalJournal.kind == "state",
+            GoalJournal.actor == "harness",
+            GoalJournal.evidence.contains(func.jsonb_build_array(func.concat(WAITING_REF, newest_n))),
+        )
+        waiting = (
+            Goal.state == "paused",
+            Goal.pause_reason == "waiting_for_owner",
+            Goal.daily_at_minute.is_not(None),
+            claimed,
+        )
+        async with self._db.session() as s:
+            now = await s.scalar(select(func.clock_timestamp()))
+            query = select(Goal.id).where(Goal.agent_id == self.agent_id, *waiting, newest < pacing.day_start(now, tz))
+            ids = list(await s.scalars(query))
+        closed = 0
+        for goal_id in ids:
+            try:
+                async with self._db.session() as s:
+                    # The session's lock first, then the goal's, as everywhere else.
+                    row = await s.scalar(
+                        select(GoalSession)
+                        .where(
+                            GoalSession.agent_id == self.agent_id,
+                            GoalSession.goal_id == goal_id,
+                            GoalSession.ended_at.is_(None),
+                        )
+                        .with_for_update()
+                    )
+                    goal = await self._find(s, goal_id, lock=True)
+                    now = await s.scalar(select(func.clock_timestamp()))
+                    still = await s.scalar(
+                        select(Goal.id).where(Goal.id == goal_id, *waiting, newest < pacing.day_start(now, tz))
+                    )
+                    if goal is None or still is None or await self._open_session(s, goal_id) is not row:
+                        continue
+                    summary = "Day not confirmed; closed when the next day came."
+                    await self._close_session_locked(s, goal, row, actor="harness", summary=summary, now=now)
+                    await self._close_day_locked(
+                        s, goal, row, actor="harness", now=now, how="not confirmed; closed when the next day came"
+                    )
+                    closed += 1
+            except Exception:
+                logger.exception("Could not close the unconfirmed day of goal %s", goal_id)
+        return closed
+
     async def reconcile_deliveries(self) -> None:
         """Recover receipt-backed goal work, including acceptance committed just before a restart."""
         from nous.storage.models import TelegramDelivery

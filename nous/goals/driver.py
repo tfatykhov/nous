@@ -365,7 +365,8 @@ class GoalDriver:
 
     async def tick(self) -> TickReport:
         """One pass, in order: claim the goal channels into the journals (first, so a session the owner stops
-        has its reports journalled before its close), act on the owner's stop and cancel requests, close the
+        has its reports journalled before its close), act on the owner's stop and cancel requests, close the day a goal
+        that runs every day still waits on from before today (``GoalStore.close_unconfirmed_days``), close the
         sessions whose chain has ended, settle the team runs no worker has, end the chains with a task stuck past its
         time limit, read again what open and recently closed sessions spent (and journal what a resumed chain of a
         closed one asked the owner and how it ended), pause the goals a stop condition holds, then
@@ -384,6 +385,7 @@ class GoalDriver:
             claimed = await self.claim_reports()
             stopped = await self.handle_requests()
             await self._store.reconcile_deliveries()
+            await self._store.close_unconfirmed_days()  # before the starts, so pacing can start today's session
             closed = await self.close_finished()
             await self._settle_lost_runs()
             stopped += await self.catch_stuck()

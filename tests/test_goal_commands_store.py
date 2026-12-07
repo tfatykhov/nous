@@ -533,6 +533,7 @@ NO_MODE = {
     "append_journal",
     "add_journal_row",
     "stop_schedules",
+    "close_unconfirmed_days",
 }
 _WRITES = re.compile(
     r"CONTAINED_VALUES|_ending\(|_finish_locked\(|self\.verify_delivery\(|self\.check_after_delivery_change\("

@@ -1045,3 +1045,51 @@ async def test_finish_is_refused_for_a_one_off_goal_which_confirm_done_still_end
     assert (await store.get(goal.id)).state == "active"
     await _set(store, goal, state="paused", pause_reason="waiting_for_owner", next_wake_at=None)
     assert (await store.confirm_done(goal.id, actor="owner")).state == "done"
+
+
+async def _claimed(store: GoalStore, goal: Goal, n: int = 1) -> None:
+    """The harness row a done claim of session ``n`` writes when it makes the goal wait for the owner."""
+    async with store._db.session() as s:
+        store.add_journal_row(s, goal.id, "state", "Waiting for the owner.", actor="harness", session_n=n,
+                              evidence=[f"waiting:{n}"])
+        await s.commit()
+
+
+async def _started(store: GoalStore, session: GoalSession, at: datetime) -> None:
+    async with store._db.session() as s:
+        await s.execute(update(GoalSession).where(GoalSession.id == session.id).values(started_at=at))
+        await s.commit()
+
+
+async def test_a_day_left_unconfirmed_is_closed_when_the_next_day_comes_and_the_goal_runs_again(db):
+    from nous.goals import pacing
+
+    store = _store(db, **PACED)
+    tz = pacing.zone(store._settings)
+    yesterday, session = await _waiting_day(store)
+    now = datetime.now(UTC)
+    await _started(store, session, pacing.day_start(now, tz) - timedelta(hours=2))  # before local midnight
+    today, today_session = await _waiting_day(store)  # its session started an hour ago: today, or the test waits
+    one_off = await _active(store)
+    await _set(store, one_off, state="paused", pause_reason="waiting_for_owner", next_wake_at=None)
+    late = await _open_session(store, one_off)
+    await _started(store, late, now - timedelta(days=2))
+    unsent, unsent_session = await _waiting_day(store)  # paused for an unconfirmed delivery, not a done claim
+    await _started(store, unsent_session, now - timedelta(days=2))
+    for goal in (yesterday, today, one_off):
+        await _claimed(store, goal)
+    if pacing.day_start(now, tz) > now - timedelta(hours=1):
+        pytest.skip("local midnight is less than an hour ago")
+    assert await store.close_unconfirmed_days() == 1
+    goal = await store.get(yesterday.id)
+    assert (goal.state, goal.pause_reason, goal.finished_at) == ("active", None, None)
+    closed = await _session(store, session.id)
+    assert closed.ended_at is not None and closed.summary == "Day not confirmed; closed when the next day came."
+    last = (await _journal(store, goal))[-1]
+    assert last.actor == "harness" and "not confirmed; closed when the next day came. The goal runs again" in last.text
+    assert (await store.get(today.id)).pause_reason == "waiting_for_owner"
+    assert (await _session(store, today_session.id)).ended_at is None
+    assert (await store.get(one_off.id)).pause_reason == "waiting_for_owner"  # a one-off goal waits for the owner
+    assert (await store.get(unsent.id)).pause_reason == "waiting_for_owner"
+    assert await store.close_unconfirmed_days() == 0
+    assert await _store(db).close_unconfirmed_days() == 0  # pacing off: nothing is read
