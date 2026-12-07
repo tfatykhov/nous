@@ -39,7 +39,7 @@ RANGES = {
     "continuation_max_turns_per_root": (1, 20),
     "continuation_max_spawns_per_root": (1, 30),
     "continuation_max_depth": (1, 6),
-    "continuation_max_tokens_per_root": (10_000, 1_000_000),
+    "continuation_max_tokens_per_root": (10_000, 3_000_000),
     "continuation_stall_limit": (1, 5),
     "intention_root_ttl_hours": (1, 168),
     "intention_proposal_ttl_hours": (1, 72),

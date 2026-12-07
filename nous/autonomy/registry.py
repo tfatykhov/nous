@@ -122,7 +122,7 @@ LIMITS: tuple[Limit, ...] = (
         "Tokens per chain",
         "tokens",
         10_000,
-        1_000_000,
+        3_000_000,
         f"How many model tokens one chain may spend in all, its tasks and its decisions together. {_STOPS}",
         _CHAIN_NOW,
     ),
@@ -248,8 +248,8 @@ LIMITS: tuple[Limit, ...] = (
         "tokens",
         100_000,
         5_000_000,
-        "Starting value for new goals with a team. New input and output of the coordinator and the members "
-        "together in one session. What is read from the cache is not counted.",
+        "Starting value for new goals with a team. New input (with what is written to the prompt cache) and output "
+        "of the coordinator and the members together in one session. What is read from the cache is not counted.",
         _NEW_TEAMS,
     ),
     Limit(
@@ -258,7 +258,7 @@ LIMITS: tuple[Limit, ...] = (
         "tokens",
         20_000,
         500_000,
-        "Starting value for new goals with a team. New input and output of one member's task. At the limit "
+        "Starting value for new goals with a team. New input (with cache writes) and output of one member's task. At the limit "
         "it is asked for its report.",
         _NEW_TEAMS,
     ),

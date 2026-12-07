@@ -113,6 +113,18 @@ async def test_at_the_cap_the_run_is_asked_for_its_report_and_gives_it(runner_en
     assert row.tokens_in + row.tokens_out == 3 * COST  # the overrun is that one call
 
 
+async def test_cache_writes_count_toward_the_cap_and_cache_reads_do_not(runner_env):  # noqa: F811
+    w, root = await world(runner_env, [LOOK], [LOOK], [REPORT])
+    w.model.usage = {"input_tokens": 100, "output_tokens": 10, "cache_creation_input_tokens": 1000,
+                     "cache_read_input_tokens": 50_000}
+    run = await run_of(w, root, cap=1500)
+    text, result = await go(w, run)
+    assert result.ok and text == SUMMARY
+    assert [note_in(c) for c in w.model.calls] == [False, False, True]  # the second call's writes reach the cap
+    row = await w.env.heart.subtasks.get(run.id)
+    assert (row.tokens_in, row.tokens_out) == (3 * 1100, 3 * 10)  # uncached input plus writes, never reads
+
+
 async def test_below_the_cap_the_run_is_asked_for_nothing(runner_env):  # noqa: F811
     w, root = await world(runner_env, [LOOK], [REPORT])
     run = await run_of(w, root, cap=2 * COST)

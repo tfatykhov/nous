@@ -226,6 +226,12 @@ def _close_status(is_error: bool, uncertain: bool) -> str:
 IMAGES_PER_TURN = 12
 
 
+def billed_input(usage: dict[str, Any]) -> int:
+    """The input tokens of one reply as a run counts them: uncached input plus what was written to the prompt cache
+    (billed above input). What is read from the cache is not counted: it is in the model-call log."""
+    return (usage.get("input_tokens") or 0) + (usage.get("cache_creation_input_tokens") or 0)
+
+
 def _result_content(text: str, images: list[dict] | None, sent: int) -> tuple[str | list[dict], int]:
     """A tool result's ``content`` and how many images it carries: ``text`` alone (a string, as ever), or the text
     and the images the turn still has room for (``sent`` are already in it), with a line for those left out."""
@@ -5213,7 +5219,7 @@ class AgentRunner:
             else:
                 response = await self._call_tool_api(window, kwargs, loop_call_context)
             if response.usage:
-                total_usage["input_tokens"] += response.usage.get("input_tokens", 0)
+                total_usage["input_tokens"] += billed_input(response.usage)
                 total_usage["output_tokens"] += response.usage.get("output_tokens", 0)
             errors = response.input_errors or {}
             for block in response.content:
@@ -5391,7 +5397,7 @@ class AgentRunner:
 
             # Accumulate usage + calibrate token estimator
             if api_response.usage:
-                total_usage["input_tokens"] += api_response.usage.get("input_tokens", 0)
+                total_usage["input_tokens"] += billed_input(api_response.usage)
                 total_usage["output_tokens"] += api_response.usage.get("output_tokens", 0)
                 # The estimator learns characters of text per token. A request that carries an image teaches it
                 # nothing true: an image's base64 is not text, and its tokens are not those of the text beside it.
@@ -5927,7 +5933,7 @@ class AgentRunner:
                     **({"tail_notes": list(sent_notes)} if sent_notes else {}),  # the lines sent, no new one
                 )
                 if final.usage:
-                    total_usage["input_tokens"] += final.usage.get("input_tokens", 0)
+                    total_usage["input_tokens"] += billed_input(final.usage)
                     total_usage["output_tokens"] += final.usage.get("output_tokens", 0)
                 return self._extract_text(final.content), all_tool_results, total_usage, all_thinking_blocks
 
@@ -5967,7 +5973,7 @@ class AgentRunner:
                 **({"tail_notes": list(sent_notes)} if sent_notes else {}),  # the lines sent, no new one
             )
             if final_response.usage:
-                total_usage["input_tokens"] += final_response.usage.get("input_tokens", 0)
+                total_usage["input_tokens"] += billed_input(final_response.usage)
                 total_usage["output_tokens"] += final_response.usage.get("output_tokens", 0)
             _rt = self._extract_text(final_response.content)
             logger.debug(

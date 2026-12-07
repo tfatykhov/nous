@@ -1601,7 +1601,7 @@ class Settings(BaseSettings):
     continuation_max_depth: int = Field(default=3, ge=1)
     continuation_max_spawns_per_root: int = Field(default=12, ge=1)
     continuation_max_turns_per_root: int = Field(default=8, ge=1)
-    continuation_max_tokens_per_root: int = Field(default=400000, ge=1000)
+    continuation_max_tokens_per_root: int = Field(default=1_000_000, ge=1000)
     continuation_stall_limit: int = Field(default=2, ge=1)
     # A root's TTL; a child's deadline is min(parent deadline, created + this).
     intention_root_ttl_hours: float = Field(default=72, gt=0)
@@ -1734,8 +1734,8 @@ class Settings(BaseSettings):
     team_size_default: int = Field(default=3, ge=1, le=6)
     team_tasks_default: int = Field(default=8, ge=1, le=24)
     team_rounds_default: int = Field(default=12, ge=2, le=40)
-    team_session_budget_default: int = Field(default=1_000_000, ge=100_000, le=5_000_000)
-    team_task_cap_default: int = Field(default=150_000, ge=20_000, le=500_000)
+    team_session_budget_default: int = Field(default=2_000_000, ge=100_000, le=5_000_000)
+    team_task_cap_default: int = Field(default=300_000, ge=20_000, le=500_000)
 
     # F098 Phase C: result memory — a finished background subtask result
     # becomes an episode (+ document chunks), so recall_deep can find it.
@@ -2508,7 +2508,7 @@ class Settings(BaseSettings):
     # within this many minutes (0: held until the quiet hours end). A goal session's question or approval request
     # is due at once whatever this is (continuation.ask_push_after).
     f099_quiet_hours_active_grace_minutes: int = Field(default=60, ge=0)
-    heartbeat_daily_token_budget: int = 50_000
+    heartbeat_daily_token_budget: int = 500_000
     heartbeat_email_enabled: bool = False  # disabled by default — needs IMAP creds
     heartbeat_email_interval: int = 180
     heartbeat_email_imap_host: str = "imap.gmail.com"
