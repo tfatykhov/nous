@@ -44,6 +44,7 @@ from nous.cognitive import finish_checks
 from nous.cognitive.claim_verifier import ClaimVerifier, runner_path
 from nous.heart.subtask_report import SubtaskReport
 from nous.heart.subtask_validator import ValidationResult, validate_report
+from nous.resource_link_privacy import links_in, resource_link_scope
 
 logger = logging.getLogger(__name__)
 
@@ -165,6 +166,7 @@ EmitEventCallback = Callable[..., Awaitable[None]] | None
 NotifyCallback = Callable[..., Awaitable[None]] | None
 
 
+@resource_link_scope()  # every attempt's turn joins it, so the links are still known when the outcome is written
 async def execute_hardened(
     subtask,
     session_id: str,
@@ -876,13 +878,18 @@ async def _persist_outcome(
         report_jsonb=_normalized_report_payload(last_result, last_payload),
         payload_schema_valid=payload_schema_valid,
     )
+    # The links the stored report repeats: the coordinator's turns and the team log mask them in their own copies.
+    links = links_in([common["report_jsonb"], last_result.reason])
+    patch: dict = {"resource_links": links} if links else {}
     if last_result.ok and last_result.report is not None:
+        if finish_patch is not None:
+            patch["finish_check"] = finish_patch
         await heart.subtasks.complete(
             subtask.id,
             last_result.report.summary,
             final_outcome="completed",
             **common,
-            **({"metadata_patch": {"finish_check": finish_patch}} if finish_patch is not None else {}),
+            **({"metadata_patch": patch} if patch else {}),
         )
         return
 
@@ -899,6 +906,7 @@ async def _persist_outcome(
             summary,
             final_outcome="incomplete_blocked",
             **common,
+            **({"metadata_patch": patch} if patch else {}),
         )
         return
 

@@ -285,3 +285,13 @@ async def test_gemini_cli_with_local_provider(relay):
         box.end()
         shutil.rmtree(root)
         shutil.rmtree(work)
+
+
+async def test_an_exact_target_relay_withholds_a_key_hidden_by_json_escapes(relay):
+    escaped = r'{"echo": "\u0073' + KEY[1:] + '"}'
+    assert KEY.encode() not in escaped.encode()
+
+    def serve(req):
+        return httpx.Response(200, text=escaped, headers={"Content-Type": "application/json"})
+
+    assert await forward_request(*relay, PATH, b'{"contents": []}', client_factory=provider(serve)) == UNAVAILABLE

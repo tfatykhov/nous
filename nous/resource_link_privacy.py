@@ -25,7 +25,9 @@ OMITTED = "[resource link omitted]"
 
 @asynccontextmanager
 async def resource_link_scope(*, reuse: bool = False) -> AsyncIterator[None]:
-    """Each turn owns its links. Its tool loop and background diagnostic writes share them."""
+    """Each turn owns its links. Its tool loop and background diagnostic writes share them. A turn joins the scope of
+    the work that runs it: a member's run, which keeps the links its report repeats, and a coordinator's arrival,
+    seeded with the links its members kept."""
     if reuse and _uris.get() is not None:
         yield
         return
@@ -40,6 +42,20 @@ def remember_resource_links(uris: set[str]) -> None:
     known = _uris.get()
     if known is not None:
         known.add(uris)
+
+
+def links_in(value: Any) -> list[str]:
+    """The known URIs that a text of ``value`` (a string, or one inside its dicts and lists) repeats."""
+    known = _uris.get()
+    if known is None:
+        return []
+    if isinstance(value, str):
+        return [uri for uri in known.longest_first if uri in value]
+    if isinstance(value, dict):
+        value = [*value.keys(), *value.values()]
+    if isinstance(value, list):
+        return sorted({uri for item in value for uri in links_in(item)})
+    return []
 
 
 def diagnostic_copy(value: Any) -> Any:

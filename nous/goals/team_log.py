@@ -34,6 +34,7 @@ from nous.brain import continuation
 from nous.cognitive.ledger_store import redact_output, redact_structure
 from nous.goals.team_work import RESTART_ERROR, TaskView, task_files, tasks_of
 from nous.heart.result_inbox import subtask_envelope
+from nous.resource_link_privacy import diagnostic_copy, remember_resource_links, resource_link_scope
 from nous.storage.database import Database
 from nous.storage.models import (
     Goal,
@@ -279,6 +280,7 @@ def kept(goal: Any = Goal) -> Any:
     return or_(goal.finished_at.is_(None), goal.finished_at > since)
 
 
+@resource_link_scope()
 async def copy_session(database: Database, agent_id: str, settings: Any, session_id: UUID) -> int:
     """Write the lines of one team's session that its log does not have yet, in one transaction. Returns how many."""
     async with database.session() as s:
@@ -298,6 +300,9 @@ async def copy_session(database: Database, agent_id: str, settings: Any, session
             return 0
         row, goal = found
         views = await tasks_of(s, agent_id, row.id)
+        # The log is a record, not the members' results: it masks the links they kept, in every line that repeats one.
+        kept_by = [v.run.metadata_ for v in views if v.run is not None and isinstance(v.run.metadata_, dict)]
+        remember_resource_links({uri for meta in kept_by for uri in meta.get("resource_links", [])})
         lines = await lines_of(s, agent_id, goal, row, views, int(settings.result_inbox_body_max_chars))
         known = set(
             (
@@ -328,7 +333,7 @@ async def copy_session(database: Database, agent_id: str, settings: Any, session
                     "sender": line.sender,
                     "recipient": line.recipient,
                     "kind": line.kind,
-                    "body": redact_output(line.body)[:BODY_MAX],
+                    "body": redact_output(diagnostic_copy(line.body))[:BODY_MAX],
                     "files": files,
                     "source_key": line.key,
                 }

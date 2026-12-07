@@ -151,7 +151,7 @@ async def provider_request(
                     media = "application/octet-stream"
                 if any(value.encode() in data for value in {key, key.split()[-1]}):
                     return UNAVAILABLE
-                if (not charge_run or generic) and data and (media == "application/json" or media.endswith("+json")):
+                if data and (media == "application/json" or media.endswith("+json")):
                     # JSON escapes can conceal a key in the wire bytes and reveal it in a stored result.
                     decoded = unquote(json.dumps(response.json(), ensure_ascii=False))
                     if any(value in decoded or json.dumps(value)[1:-1] in decoded for value in {key, key.split()[-1]}):

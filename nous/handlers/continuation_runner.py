@@ -40,6 +40,7 @@ from nous.config import request_checks_on
 from nous.events import Event
 from nous.heart.result_inbox import format_inbox_messages, neutralize_delimiters
 from nous.heart.schemas import OUTSIDE_TAG
+from nous.resource_link_privacy import remember_resource_links, resource_link_scope
 from nous.storage.models import (
     ExecutionDAG,
     ExecutionLedgerEntry,
@@ -48,6 +49,7 @@ from nous.storage.models import (
     IntentionArrival,
     IntentionProposal,
     Subtask,
+    TeamTask,
 )
 
 logger = logging.getLogger(__name__)
@@ -1446,6 +1448,16 @@ class ContinuationRunner:
         async with self._db.session() as session:
             earlier, spawned, root_intent, root_decision = await self._lineage_context(session, claim)
             observed = await self._observed_state(session, claim, spawned)
+            member_links = await session.scalars(
+                select(Subtask.metadata_["resource_links"])
+                .join(TeamTask, TeamTask.run_id == Subtask.id)
+                .where(
+                    TeamTask.agent_id == self._agent_id,
+                    TeamTask.root_id == claim.root_id,
+                    Subtask.metadata_.has_key("resource_links"),
+                )
+            )
+            member_links = {uri for links in member_links if isinstance(links, list) for uri in links}
             if mode is not None:
                 try:
                     lineage = await self._lineage_calls(session, claim.root_id)
@@ -1515,10 +1527,13 @@ class ContinuationRunner:
             goal_turn.team_tools.ask_owner = self._task_asker(claim, state)
         try:
             try:
-                text = await asyncio.wait_for(
-                    self._run_turns(session_id, prompt, extra_tools, context, state),
-                    timeout=settings.continuation_turn_timeout_seconds,
-                )
+                # The turn joins this scope: its diagnostic copies mask the links its members' results repeat.
+                async with resource_link_scope():
+                    remember_resource_links(member_links)
+                    text = await asyncio.wait_for(
+                        self._run_turns(session_id, prompt, extra_tools, context, state),
+                        timeout=settings.continuation_turn_timeout_seconds,
+                    )
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # includes the TimeoutError of wait_for
