@@ -135,3 +135,17 @@ async def test_a_recurring_goals_delivery_closes_the_day_and_an_old_receipt_clos
         await s.commit()
     await w.store.reconcile_deliveries()
     assert (await w.store.get(goal.id)).state == "active"
+
+
+async def test_a_closed_days_receipt_stays_used_when_the_goal_stops_running_daily(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    plan = [{"id": "s2", "text": "Deliver", "status": "open"}]
+    await set_goal(w, delivery_rule={**RULE, "required_steps": []}, plan=plan, daily_at_minute=540)
+    await saved(w)
+    await w.store.reconcile_deliveries()
+    goal = await w.store.get(w.goal.id)
+    assert goal.state == "active" and goal.plan[0]["status"] == "open"  # the day is closed
+    await set_goal(w, daily_at_minute=None)  # the owner turns "once a day" off
+    await w.store.reconcile_deliveries()
+    goal = await w.store.get(w.goal.id)
+    assert (goal.state, goal.plan[0]["status"]) == ("active", "open")  # day 1's file does not finish the goal

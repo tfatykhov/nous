@@ -45,7 +45,9 @@ async def claim(binding: Binding) -> tuple[UUID | None, int | None]:
         if not binding.recurring:  # one delivery per goal: another root's receipt owns it
             other = await session.scalar(
                 select(Row.goal_id).where(
-                    Row.goal_id == binding.goal_id, Row.producer_root_id != binding.producer_root_id
+                    Row.goal_id == binding.goal_id,
+                    Row.producer_root_id != binding.producer_root_id,
+                    Row.day_closed.is_(False),  # a closed day's receipt: the goal ran every day then
                 )
             )
             if other is not None:

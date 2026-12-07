@@ -910,6 +910,7 @@ class GoalStore:
         its time on the day after the day's session started (``pacing.wake_after_close``), or after its shortest gap
         with pacing off. The owner's delivery steps open again, for the next day's file and its receipt."""
         from nous.goals.tools import delivery_step_ids  # tools imports this module
+        from nous.storage.models import TelegramDelivery
         started = row.started_at if row is not None else await s.scalar(
             select(func.max(GoalSession.started_at)).where(
                 GoalSession.agent_id == self.agent_id, GoalSession.goal_id == goal.id
@@ -936,6 +937,11 @@ class GoalStore:
                 for step in plan
             ]
             note += f" Delivery steps {', '.join(reopen)} are open again."
+        await s.execute(  # the day's receipts are used, whatever the schedule says later
+            update(TelegramDelivery)
+            .where(TelegramDelivery.goal_id == goal.id, TelegramDelivery.agent_id == self.agent_id)
+            .values(day_closed=True)
+        )
         return await self._apply(
             s, goal, (goal.state,), values, actor=actor, note=note, session_n=row.n if row else None, evidence=evidence
         )
@@ -1066,6 +1072,7 @@ class GoalStore:
                 select(TelegramDelivery).where(
                     TelegramDelivery.goal_id == goal.id,
                     TelegramDelivery.agent_id == self.agent_id,
+                    TelegramDelivery.day_closed.is_(False),
                     # A goal that runs every day has one receipt per day: only the open session's counts.
                     *([TelegramDelivery.producer_root_id == row.root_id] if _is_recurring(goal) else []),
                 )
