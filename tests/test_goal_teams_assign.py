@@ -1684,3 +1684,12 @@ async def test_a_waiting_task_starts_by_itself_in_the_last_planning_round_and_pa
     assert "Task 2 (Bo) was started" in said and "will not be started" not in said, said
     assert [r.not_started for r in await rows(w)] == [None, None, None]
     await refused(w, "last planning round", member="Di", on=tools(w, arrival_n=3))  # a new task is still refused
+
+
+async def test_a_waiting_task_is_not_held_to_the_queue_headroom_a_new_task_is(runner_env, tmp_path):  # noqa: F811
+    w = await waiting_world(runner_env, tmp_path, goals_queue_headroom=2)
+    for _ in range(MAX_PENDING - 2 - 1):  # one place left, which is the headroom's
+        await w.env.heart.subtasks.create("other work")
+    await refused(w, "the queue is full", member="Di", on=tools(w, arrival_n=2))
+    await finish(w, (await runs(w))[0])
+    assert "Task 2 (Bo) was started" in await tools(w, arrival_n=3).start_ready()

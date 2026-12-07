@@ -1534,6 +1534,9 @@ class TeamTools:
                 goal, asked, files = await self._judged(task, waited=True)
                 asked = await self._gated(asked)
                 await self._start(goal, asked, files, task.text_hash, checked=False)
+            # shortcut: only a result of this session wakes the coordinator, so a task refused for a full agent-wide queue
+            # with no member of its own session still working is blocked when the session closes. Upgrade: the goal
+            # driver retries start_ready before it closes a session that has ready waiting tasks.
             except _Busy as busy:  # a result may lift it: it stays waiting, and the coordinator is told why
                 return f"Task {n} ({task.member}) is ready but waits: {_why_refused(busy)}."
             except _REFUSALS as refused:
