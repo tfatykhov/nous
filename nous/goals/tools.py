@@ -35,7 +35,7 @@ from graphlib import CycleError, TopologicalSorter
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from nous.autonomy import sandbox_files
@@ -280,15 +280,17 @@ class GoalTools:
                     raise _Refused("the session is waiting for an owner decision; finish it before claiming done")
                 if await s.scalar(
                     select(TeamTask.id)
-                    .join(Subtask, Subtask.id == TeamTask.run_id)
+                    .outerjoin(Subtask, Subtask.id == TeamTask.run_id)
                     .where(
                         TeamTask.agent_id == self._agent_id,
                         TeamTask.session_id == row.id,
-                        Subtask.status.in_(("pending", "running")),
+                        or_(Subtask.status.in_(("pending", "running")), TeamTask.not_started == "waiting"),
                     )
                     .limit(1)
                 ):
-                    raise _Refused("a member task is still open; wait for its result before claiming done")
+                    raise _Refused(
+                        "a member task is still open or waits for other tasks; wait for its result before claiming done"
+                    )
             claim = self._store.add_journal_row(s, goal.id, kind, body, actor="chain", session_n=n)
             waiting = told = False
             verify_delivery = kind == "done_claim" and state == "active" and not ended and bool(goal.delivery_rule)

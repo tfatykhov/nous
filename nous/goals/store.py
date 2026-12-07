@@ -27,7 +27,7 @@ from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, and_, exists, func, select, update
+from sqlalchemy import ColumnElement, and_, exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -54,8 +54,18 @@ from nous.goals.envelope import (
     stall_problem,
     validate,
 )
+from nous.goals.team_work import block_waiting
 from nous.storage.database import Database
-from nous.storage.models import Goal, GoalJournal, GoalSession, GoalToolGrant, Intention, IntentionProposal, Subtask, TeamTask
+from nous.storage.models import (
+    Goal,
+    GoalJournal,
+    GoalSession,
+    GoalToolGrant,
+    Intention,
+    IntentionProposal,
+    Subtask,
+    TeamTask,
+)
 
 logger = logging.getLogger(__name__)
 JOURNAL_MAX_CHARS = 4000
@@ -935,6 +945,7 @@ class GoalStore:
         row.steps_closed = sum(1 for step in goal.plan or [] if step.get("closed_session") == row.n)
         row.outcome = "step_closed" if row.steps_closed else "no_step"
         row.ended_at, row.summary = now, summary
+        await block_waiting(s, row.id)
 
     async def _close_day_locked(
         self,
@@ -1178,13 +1189,18 @@ class GoalStore:
             roots = select(GoalSession.root_id).where(
                 GoalSession.goal_id == goal_id, GoalSession.agent_id == self.agent_id
             )
+            # A task that waits in an ended session never starts: only an open session's counts.
+            open_sessions = select(GoalSession.id).where(GoalSession.goal_id == goal_id, GoalSession.ended_at.is_(None))
             pending = await s.scalar(
                 select(TeamTask.id)
-                .join(Subtask, Subtask.id == TeamTask.run_id)
+                .outerjoin(Subtask, Subtask.id == TeamTask.run_id)
                 .where(
                     TeamTask.goal_id == goal_id,
                     TeamTask.agent_id == self.agent_id,
-                    Subtask.status.in_(("pending", "running")),
+                    or_(
+                        Subtask.status.in_(("pending", "running")),
+                        and_(TeamTask.not_started == "waiting", TeamTask.session_id.in_(open_sessions)),
+                    ),
                 )
                 .limit(1)
             )

@@ -66,6 +66,7 @@ def _task(view: TaskView, files: list[str], gone: bool) -> dict[str, Any]:
         "continues": task.continues_n,
         "state": view.state,
         "not_started": task.not_started,
+        "after": list(task.after),
         "check_rounds": task.check_rounds,
         "tokens": view.spent,
         "token_cap": task.token_cap,

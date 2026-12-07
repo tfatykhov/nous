@@ -44,7 +44,17 @@ from nous.brain.intentions import AUTHORITY_INTERNAL, IntentionSpec
 from nous.cognitive.ledger_store import redact_output, secret_matches
 from nous.goals import spend
 from nous.goals.store import format_short_id, grant_identity
-from nous.goals.team_work import TaskView, check_artifact_sources, task_files, task_text, tasks_of
+from nous.goals.team_work import (
+    BLOCKED,
+    WAITING,
+    TaskView,
+    check_artifact_sources,
+    task_files,
+    task_text,
+    tasks_of,
+    waiting_words,
+    waits_on,
+)
 from nous.goals.tools import WRITABLE_STATES, Executor, GoalSessionRef, _plain, _Refused, delivery_step_ids
 from nous.heart.censor_actions import CENSOR_REJECTION, gate_subtask_task
 from nous.heart.subtasks import MAX_PENDING, SubtaskQueueFull
@@ -96,6 +106,7 @@ _WITH = " and ".join(sorted(CONNECTED_WITH))
 LATER_TOOLS: frozenset[str] = frozenset({"bash", "run_python"})
 
 TITLE_MAX, BRIEF_MAX, DONE_WHEN_MAX, JUSTIFY_MAX = 120, 4000, 500, 500
+AFTER_MAX = 4  # the tasks one task may wait on
 COORDINATOR_SHARE = 0.10
 COORDINATOR_MIN = 60_000
 FOUND_PER_SESSION = 6  # briefs with standing findings before the session stops checking online work
@@ -138,7 +149,8 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
         "Give one member of the team a task, which starts in the background; its report comes back to you as a result. "
         "The member knows only the title, the brief, done_when and the input files: put what it needs in the brief, "
         "and nothing else. One task cannot both read private things and go online. A task that goes online is checked "
-        "first for details it does not need."
+        "first for details it does not need. With after, it waits for earlier tasks and starts by itself when they "
+        "are all done, so you can lay out several steps in one turn."
     ),
     "input_schema": {
         "type": "object",
@@ -184,6 +196,15 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
                 "intentions/<root>/tasks/<number>/out/<file> of online tasks of this goal.",
             },
             "continues": {"type": "integer", "description": "Optional. The number of an earlier task this one redoes."},
+            "after": {
+                "type": "array",
+                "items": {"type": "integer"},
+                "maxItems": AFTER_MAX,
+                "description": "Optional. The numbers of earlier tasks of this session it waits for. It starts by "
+                "itself, at the start of your next turn, once they are all done; if one of them fails or is "
+                "cancelled it is not started, and you decide what to do instead. Its tokens are held back while it "
+                "waits. A task that goes online waits only on tasks that go online.",
+            },
             "task": {"type": "integer", "description": "The number of a task that was not started, to try it again."},
             "justify": {
                 "type": "string",
@@ -214,6 +235,11 @@ class StartInDoubt(Exception):
     """A start whose outcome could not be read: the run may exist."""
 
 
+class _Busy(_Refused):
+    """A refusal that a result can lift: a member or a seat is taken, the queue is full, or a task waited on is not
+    done. A waiting task it stops goes on waiting; any other refusal of its start blocks it."""
+
+
 @dataclass(frozen=True)
 class Asked:
     """One assignment as it was asked for, checked as far as it can be without the goal's locks. ``tokens``: which
@@ -239,6 +265,8 @@ class Asked:
     relay: team_task.RelayBinding | None = None
     artifact_paths: tuple[str, ...] = ()
     artifacts: tuple[team_task.Artifact, ...] = ()
+    after: tuple[int, ...] = ()  # of a new task: the tasks it waits on (a retry keeps its row's)
+    waited: bool = False  # the waiting task ``retry`` as it stands, started now that its tasks are done
 
     @property
     def out(self) -> bool:
@@ -444,6 +472,16 @@ class TeamTools:
         justify = None
         if kwargs.get("justify") is not None:
             justify = _text(kwargs, "justify", JUSTIFY_MAX)
+        after = kwargs.get("after") or []
+        if (
+            not isinstance(after, list)
+            or not all(type(n) is int for n in after)
+            or len(after) > AFTER_MAX
+            or len(set(after)) != len(after)
+        ):
+            raise _Refused(f"after must be a list of at most {AFTER_MAX} different task numbers")
+        if after and retry is not None:
+            raise _Refused("after is for a new task: a task tried again waits on what it waited on before")
         asked_for = kwargs.get("tools")
         named = asked_for if isinstance(asked_for, list) else []
         later = next((name for name in named if isinstance(name, str) and name in LATER_TOOLS), None)
@@ -529,6 +567,7 @@ class TeamTools:
             retry=retry,
             justify=justify,
             tokens=tokens,
+            after=tuple(after),
         )
 
     async def _connected(self, names: Sequence[str], tools: tuple[str, ...]) -> dict[str, str]:
@@ -634,6 +673,11 @@ class TeamTools:
     def _say_repeated(self, task: TeamTask, asked: Asked) -> str:
         if asked.retry is None:
             self._position += 1
+        if task.not_started in (WAITING, BLOCKED):
+            return (
+                f"Task {task.n}, {task.title!r}, was already given out by an earlier try of this step, to wait for "
+                "other tasks. Nothing new was started. team_status says how it stands."
+            )
         if task.run_id is None:
             return (
                 f"Task {task.n}, {task.title!r}, was not started by an earlier try of this step: the check found "
@@ -670,7 +714,10 @@ class TeamTools:
             raise _Refused(f"there is no task {asked.retry} in this session")
         if view.task.relay != self._relay_row(asked):
             raise _Refused("a retry must keep its original relay and revision")
-        if view.task.not_started != ("found_twice" if asked.approved else "found"):
+        if asked.waited:
+            if view.task.not_started != WAITING:
+                raise _Refused(f"task {asked.retry} is not waiting any more")
+        elif view.task.not_started != ("found_twice" if asked.approved else "found"):
             raise _Refused(f"task {asked.retry} will not be started: details were found in it twice. Find another way")
         return view.task.check_rounds + 1
 
@@ -691,24 +738,41 @@ class TeamTools:
             raise _Refused(why)
         views = await tasks_of(s, self._agent_id, row.id)
         seat = _seat(asked.member)
-        theirs = [v for v in views if v.task.run_id is not None and _seat(v.task.member) == seat]
+        theirs = [
+            v
+            for v in views
+            if (v.task.run_id is not None or v.task.not_started == WAITING) and _seat(v.task.member) == seat
+        ]
         other = {"out": "private", "private": "out"}.get(asked.side)
         if any(v.task.side == other and (other != "private" or v.read_private) for v in theirs):
             raise _Refused(
                 f"{asked.member} has worked on the {'private side' if other == 'private' else 'side that goes online'} "
                 "in this session. Use another member"
             )
-        working = next((v for v in theirs if v.open), None)
-        if working is not None:
-            raise _Refused(f"{asked.member} is still on task {working.task.n}")
-        known = {v.task.n for v in views}
+        known = {v.task.n: v.task for v in views}
         if asked.continues is not None and asked.continues not in known:
             raise _Refused(f"there is no task {asked.continues} in this session to continue")
-        n = await self._numbers(s, row, goal, views)
+        for d in asked.after:
+            if d not in known:
+                raise _Refused(f"there is no task {d} in this session to wait for")
+            if asked.out and known[d].side != "out":
+                raise _Refused(f"task {d} does not go online, and a task that goes online waits only on such tasks")
+        after = asked.after if asked.retry is None else (known[asked.retry].after if asked.retry in known else [])
+        stopped, pending = waits_on(views, after)
+        if stopped is not None:
+            raise _Refused(f"{stopped}, so no task can wait for it")
+        if pending and asked.waited:
+            raise _Busy("the tasks it waits for are not done")
+        working = next((v for v in theirs if v.open), None)
+        if working is not None and not pending:  # a task that waits needs its member only when it starts
+            raise _Busy(f"{asked.member} is still on task {working.task.n}")
+        # A waiting task's own cap is held back already: it is not asked for twice when it starts.
+        own = [v for v in views if not (asked.waited and v.task.n == asked.retry)]
+        n = await self._numbers(s, row, goal, own)
         if n.turns + asked.rounds >= goal.planning_rounds:  # this one is not counted yet
             raise _Refused(LAST_ROUND)
-        if len(n.open_members) >= goal.team_size:
-            raise _Refused(f"{len(n.open_members)} of {goal.team_size} members are working. Wait for a result")
+        if len(n.open_members) >= goal.team_size and not pending:
+            raise _Busy(f"{len(n.open_members)} of {goal.team_size} members are working. Wait for a result")
         if asked.retry is None and n.tasks >= goal.tasks_per_session:
             raise _Refused(f"{n.tasks} of {goal.tasks_per_session} tasks of this session are given out")
         if n.left < n.needed:
@@ -720,7 +784,7 @@ class TeamTools:
                 f"{max(0, n.goal_left):,} of {goal.total_budget:,} tokens of the goal are left, {n.needed:,} needed"
             )
         if n.pending >= MAX_PENDING - int(self._settings.goals_queue_headroom):
-            raise _Refused("the queue is full. Wait for a result, or end this step")
+            raise _Busy("the queue is full. Wait for a result, or end this step")
         return views
 
     async def _numbers(self, s: AsyncSession, row: GoalSession, goal: Goal, views: list[TaskView]) -> Numbers:
@@ -1055,10 +1119,11 @@ class TeamTools:
                 root_id=self._ref.root_id,
                 n=max((v.task.n for v in views), default=0) + 1,
                 assign_key=self._key,
+                after=list(asked.after),
                 **texts,
             )
         task = next(v.task for v in views if v.task.n == asked.retry)
-        if asked.approved:
+        if asked.approved or asked.waited:
             return task
         earlier = {
             name: getattr(task, name) for name in ("member", "title", "brief", "done_when", "tools", "inputs", "side")
@@ -1105,6 +1170,9 @@ class TeamTools:
                 task = self._task_row(views, asked, digest, digests, goal)
                 if checked:
                     task.check_rounds = round_n
+                _stopped, pending = waits_on(views, task.after)
+                if pending:  # decided under the locks, from the rows they hold
+                    return await self._waiting(s, row, goal, asked, task, pending)
                 stamp = team_task.build_stamp(team_task.TeamTask(task.id, self._ref.root_id, task.n, task.token_cap))
                 # Always: an empty list replaces what a start of this n that failed after its copy left in inputs/.
                 root_id = self._ref.root_id
@@ -1167,7 +1235,7 @@ class TeamTools:
                     if asked.out:
                         self._outside.set()
         except SubtaskQueueFull:
-            raise _Refused("the queue is full. Wait for a result, or end this step") from None
+            raise _Busy("the queue is full. Wait for a result, or end this step") from None
         except intentions.IntentionRootClosed:
             raise _Refused("this work was cancelled or has ended") from None
         if asked.retry is None:
@@ -1175,6 +1243,24 @@ class TeamTools:
         writes = team_task.task_folder if BOX_TOOLS.isdisjoint(asked.tools) else team_task.notes_folder
         folder = writes(self._ref.root_id, n).path
         return f"Task {n} was given to {asked.member} and is queued (run {run_id}). It writes in {folder}/. {numbers}"
+
+    async def _waiting(
+        self, s: AsyncSession, row: GoalSession, goal: Goal, asked: Asked, task: TeamTask, pending: list[int]
+    ) -> str:
+        """Write ``task`` as waiting for ``pending``, with no run, and commit: ``start_ready`` starts it."""
+        task.not_started = WAITING
+        if asked.retry is None:
+            s.add(task)
+        numbers = await self._after(s, row, goal)
+        n = task.n
+        await s.commit()
+        if asked.retry is None:
+            self._position += 1
+        waits = f"task {pending[0]}" if len(pending) == 1 else f"tasks {', '.join(map(str, pending))}"
+        return (
+            f"Task {n} was given to {asked.member} and waits for {waits}: it starts by itself when they are done, "
+            f"and it is not started if one of them fails. {numbers}"
+        )
 
     async def _after(self, s: AsyncSession, row: GoalSession, goal: Goal) -> str:
         await s.flush()
@@ -1332,10 +1418,13 @@ class TeamTools:
         asked = await self._gated(asked)
         return await self._start(goal, asked, files, task.text_hash, checked=False)
 
-    async def _judged(self, task: TeamTask, *, rounds: int = 1) -> tuple[Goal, Asked, tuple[team_task.InputFile, ...]]:
-        """A stopped task as a yes would start it now; raises when none would: its tools, its model, its role, the
-        limits of the session, and its texts, files and goal, which are those it was checked with."""
-        asked = replace(await self._stood(task), rounds=rounds)
+    async def _judged(
+        self, task: TeamTask, *, rounds: int = 1, waited: bool = False
+    ) -> tuple[Goal, Asked, tuple[team_task.InputFile, ...]]:
+        """A stopped task as a yes would start it now, or a ``waited`` one as it starts; raises when it would not: its
+        tools, its model, its role, the limits of the session, and its texts, files and goal, which are those it was
+        checked with."""
+        asked = replace(await self._stood(task), rounds=rounds, approved=not waited, waited=waited)
         goal, _round = await self._first_look(asked)
         asked = await self._bind_artifacts(asked)
         files = await asyncio.to_thread(team_task.read_inputs, asked.inputs, self._settings)
@@ -1379,6 +1468,78 @@ class TeamTools:
             tokens=tokens,
             approved=True,
         )
+
+    # ---- tasks that wait on tasks ------------------------------------------------------------------------------
+
+    async def start_ready(self) -> str:
+        """As a decision turn of the coordinator begins: start each waiting task whose tasks are all done, in their
+        order, every limit asked again; block each one that a task it waits on will never be done for, or whose start
+        is refused for good. A refusal a result can lift (``_Busy``) leaves it waiting. What it did, as lines for the
+        turn's prompt; "" for nothing. Never raises."""
+        said: list[str] = []
+        try:
+            async with self._db.session() as s:
+                numbers = (
+                    await s.execute(
+                        select(TeamTask.n)
+                        .where(
+                            TeamTask.agent_id == self._agent_id,
+                            TeamTask.session_id == self._ref.session_id,
+                            TeamTask.not_started == WAITING,
+                        )
+                        .order_by(TeamTask.n)
+                    )
+                ).scalars().all()
+        except Exception as exc:
+            logger.warning("F124: the waiting tasks were not read: %s", _trace(exc))
+            return ""
+        for n in numbers:
+            try:
+                line = await self._start_waiting(n)
+            except Exception as exc:  # it goes on waiting, and the next turn tries again
+                logger.warning("F124: waiting task %s was not started: %s", n, _trace(exc))
+                continue
+            if line:
+                said.append(line)
+        if not said:
+            return ""
+        lines = "\n".join(said)
+        return f"\nTasks that waited for other tasks, as this turn began:\n{lines}\nteam_status shows them all."
+
+    async def _start_waiting(self, n: int) -> str:
+        """Start or block the waiting task ``n`` if its tasks allow; what to say of it, "" for nothing."""
+        async with self._db.session() as s:
+            views = await tasks_of(s, self._agent_id, self._ref.session_id)
+        task = next(v.task for v in views if v.task.n == n)
+        stopped, pending = waits_on(views, task.after)
+        if stopped is None:
+            if pending:
+                return ""
+            try:
+                # Step 4 hands the done tasks' files on here, before _judged compares the digest.
+                goal, asked, files = await self._judged(task, waited=True)
+                asked = await self._gated(asked)
+                await self._start(goal, asked, files, task.text_hash, checked=False)
+            except _Busy:
+                return ""
+            except _REFUSALS as refused:
+                stopped = _why_refused(refused)
+            else:
+                return f"Task {n} ({task.member}) was started: the tasks it waited for are done."
+        if not await self._block(task):
+            return ""
+        return f"Task {n} ({task.member}) will not be started: {stopped}."
+
+    async def _block(self, task: TeamTask) -> bool:
+        """Mark a waiting task blocked, if it still waits; whether it did."""
+        async with self._db.session() as s:
+            done = await s.execute(
+                update(TeamTask)
+                .where(TeamTask.id == task.id, TeamTask.not_started == WAITING)
+                .values(not_started=BLOCKED, updated_at=func.clock_timestamp())
+            )
+            await s.commit()
+        return bool(done.rowcount)
 
     # ---- team_status -------------------------------------------------------------------------------------------
 
@@ -1445,12 +1606,18 @@ class TeamTools:
         for view in views:
             task = view.task
             spent = "not known" if view.spent is None else f"{view.spent:,}"
-            line = f"{task.n}. {task.title} ({task.member}): {view.state}, tokens {spent} of {task.token_cap:,}"
+            state = view.state
+            if task.not_started == WAITING:
+                state = waiting_words(views, task.after)
+            elif task.not_started == BLOCKED:
+                stopped = waits_on(views, task.after)[0] or "its start was refused when its tasks were done"
+                state = f"not started: {stopped}"
+            line = f"{task.n}. {task.title} ({task.member}): {state}, tokens {spent} of {task.token_cap:,}"
             if task.run_id is not None:
                 line += f", run {task.run_id}"
             if task.continues_n is not None:
                 line += f", continues task {task.continues_n}"
-            if task.run_id is None:
+            if task.not_started in ("found", "found_twice"):
                 line += f". {self._next_round(task)}"
             if view.state == "cancelled":
                 line += ". No result comes for it"

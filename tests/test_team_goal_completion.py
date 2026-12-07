@@ -10,6 +10,7 @@ from goals_support import goal_row, goal_tools, journal, reset_goal_report_chann
 from sqlalchemy import update
 from test_goal_teams_ask import ASK, TWICE, proposals, turn
 from test_goal_teams_assign import OUT, assign, finish, runs, world
+from test_goal_teams_assign import tools as assign_tools
 from test_goals_done import _turn
 
 from nous import team_task
@@ -53,6 +54,18 @@ async def test_team_claim_waits_for_member_and_owner(runner_env, tmp_path):  # n
     said, error = await note(kind="done_claim", text="All finished")
     assert error and "owner" in said
     assert (await goal_row(w, w.goal)).state == "active" and not await journal(w, w.goal, "done_claim")
+
+
+@pytest.mark.postgres_only
+async def test_team_claim_waits_for_a_task_that_waits_on_another(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    note, _plan = goal_tools(w, w.goal, w.row)
+    assert not (await assign(w))[1]
+    assert not (await assign(w, member="Bo", after=[1], on=assign_tools(w, arrival_n=2)))[1]
+    await finish(w, (await runs(w))[0])  # task 1 is done, task 2 has not started: it is still open
+    said, error = await note(kind="done_claim", text="All finished")
+    assert error and "waits for other tasks" in said
+    assert not await journal(w, w.goal, "done_claim")
 
 
 @pytest.mark.postgres_only

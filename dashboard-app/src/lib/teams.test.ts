@@ -145,6 +145,11 @@ describe('words', () => {
     expect(notStartedText({ ...found, not_started: 'found_twice' }, true)).toContain('It was not started.');
     expect(waitsFor({ ...found, not_started: 'found_twice' }, false)).toBe('');
     expect(notStartedText(teamTask(), false)).toBeNull();
+    const waiting = { ...found, not_started: 'waiting' as const, after: [2, 3] };
+    expect(waitsFor(waiting, false)).toBe('tasks 2, 3');
+    expect(waitsFor({ ...waiting, after: [2] }, false)).toBe('task 2');
+    expect(notStartedText(waiting, false)).toBe('It waits for tasks 2, 3. It starts by itself when they are done.');
+    expect(notStartedText({ ...waiting, not_started: 'blocked' }, false)).toContain('did not finish');
   });
 
   it('a text that was removed says when', () => {

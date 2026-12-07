@@ -102,7 +102,7 @@ def task_lines(task: TeamTask) -> list[Line]:
         body = f"Task {task.n}{redoes}: {texts['title']}\n{texts['brief']}\nDone when: {texts['done_when']}"
         at = datetime.fromisoformat(texts["at"])
         lines.append(Line(f"task:{task.id}:{number}", at, "task", COORDINATOR, CHECK, body, task))
-    recipient = CHECK if task.run_id is None else task.member
+    recipient = CHECK if task.not_started in ("found", "found_twice") else task.member
     body = f"Task {task.n}{redoes}: {task.title}\n{task.brief}\nDone when: {task.done_when}"
     key = f"task:{task.id}:{len(task.rounds) + 1}"
     return [*lines, Line(key, task.round_at, "task", COORDINATOR, recipient, body, task)]

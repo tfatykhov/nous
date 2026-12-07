@@ -862,7 +862,8 @@ class TeamTask(Base):
     """One task of a team's session (migration 127).
 
     What the task costs and how it ended are read from its run (``run_id``, a ``heart.subtasks`` row), never stored
-    here. ``run_id`` is NULL only while ``not_started`` says why there is none. The texts of a task with a run are never
+    here. ``run_id`` is NULL only while ``not_started`` says why there is none: the check found details in it, it waits
+    on the tasks ``after`` names, or one of those ended without being done (migration 141). The texts of a task with a run are never
     changed; ``rounds`` keeps the texts of the earlier rounds of a task that was not started. The migration's length and
     JSON-shape CHECKs are not repeated here: the SQLite test schema cannot create them.
     """
@@ -872,7 +873,9 @@ class TeamTask(Base):
         UniqueConstraint("session_id", "n", name="uq_team_tasks_n"),
         UniqueConstraint("session_id", "assign_key", name="uq_team_tasks_key"),
         CheckConstraint("side IN ('out', 'private', 'neither')", name="team_tasks_side_check"),
-        CheckConstraint("not_started IN ('found', 'found_twice')", name="team_tasks_not_started_check"),
+        CheckConstraint(
+            "not_started IN ('found', 'found_twice', 'waiting', 'blocked')", name="team_tasks_not_started_check"
+        ),
         CheckConstraint("(run_id IS NULL) = (not_started IS NOT NULL)", name="chk_team_tasks_run"),
         {"schema": "brain"},
     )
@@ -901,6 +904,7 @@ class TeamTask(Base):
     inputs: Mapped[list] = mapped_column(JSONB, nullable=False, default=list, server_default="'[]'::jsonb")
     relay: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     continues_n: Mapped[int | None] = mapped_column(Integer)
+    after: Mapped[list] = mapped_column(ARRAY(Integer), nullable=False, default=list, server_default="{}")
     token_cap: Mapped[int] = mapped_column(Integer, nullable=False)
     text_hash: Mapped[str] = mapped_column(Text, nullable=False)
     run_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), unique=True)

@@ -131,7 +131,7 @@ async def check_counts(session: Any, agent_id: str) -> dict[str, int]:
     not_started = await session.scalar(
         select(func.count()).where(
             TeamTask.agent_id == agent_id,
-            TeamTask.not_started.is_not(None),
+            TeamTask.not_started.in_(("found", "found_twice")),
             func.timezone("UTC", TeamTask.round_at) >= day,
         )
     )
