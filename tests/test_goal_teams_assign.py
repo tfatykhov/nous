@@ -1246,8 +1246,8 @@ def test_the_record_of_an_assignment_holds_no_text_of_it():
     assert recorded("task_assign", "not an object", None) == ({}, None)
     words = "what the notes say " * 50
     odd = {"member": words, "task": words, "tools": [words, {"a": words}] * 30, "persona": words, "model": {"a": words}}
-    kept = recorded("task_assign", {**odd, "continues": 10**900}, None)[0]
-    assert (kept["member"], kept["task"], kept["persona"]) == (words[:30], "str", words[:80])
+    kept = recorded("task_assign", {**odd, "continues": 10**900, "type": words}, None)[0]
+    assert (kept["member"], kept["task"], kept["persona"], kept["type"]) == (words[:30], "str", words[:80], words[:30])
     assert kept["tools"] == [words[:60]] * 10 and (kept["model"], kept["continues"]) == ("dict", "int")
     other = {"brief": "x"}
     assert recorded("spawn_task", other, "a\nb") == (other, "a\nb")
