@@ -481,8 +481,7 @@ describe('Team: member types', () => {
     await show({ entries: [modeRow(), modelsRow(), setsRow(), rolesRow({ value: { [READER]: 1 } }), typesRow()], roles: [role({ approved_version: 1 })] });
     const section = await card('Member types');
     expect(within(section).getByText('Finds and reads pages on the web.')).toBeTruthy();
-    expect(within(section).getByText('Read a web page, Search the web')).toBeTruthy();
-    expect(within(section).getByText('Model claude-sonnet-5-5.')).toBeTruthy();
+    expect(within(section).getByText('Tools: Read a web page, Search the web. Model claude-sonnet-5-5.')).toBeTruthy();
     expect(section.textContent).not.toContain('web_fetch');
     await fireEvent.click(button(section, 'Edit the type scout'));
     const form = within(section).getByRole('form', { name: 'Edit the type scout' });
@@ -497,7 +496,7 @@ describe('Team: member types', () => {
       value: { scout: { about: 'Searches the web.', tools: ['web_search'], role: READER } }, confirm: false, expected: null,
     }]]);
     await waitFor(() => expect(within(section).queryByRole('form')).toBeNull());
-    expect(within(section).getByText('Role snow-reader.')).toBeTruthy();
+    expect(within(section).getByText('Tools: Search the web. Role snow-reader.')).toBeTruthy();
   });
   it('makes a new type from a tool set, says when it needs the sandbox, and refuses a mixed list before a save', async () => {
     await show();

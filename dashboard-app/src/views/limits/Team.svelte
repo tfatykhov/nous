@@ -760,10 +760,7 @@
               <div class="what">
                 <span class="value strong">{name}</span>
                 <p class="words">{type.about}</p>
-                <p class="line">{type.tools.map((tool) => toolWords(tool, tools)).join(', ')}</p>
-                {#if type.role || type.model}
-                  <p class="line">{[type.role && `Role ${roleName(type.role)}.`, type.model && `Model ${type.model}.`].filter(Boolean).join(' ')}</p>
-                {/if}
+                <p class="line">{[`Tools: ${type.tools.map((tool) => toolWords(tool, tools)).join(', ')}.`, type.role && `Role ${roleName(type.role)}.`, type.model && `Model ${type.model}.`].filter(Boolean).join(' ')}</p>
                 {#if needsSandbox(type.tools)}<p class="state state-changed">{SANDBOX_NEEDED_TEXT}</p>{/if}
               </div>
               <Button id="team-type.{name}" variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null || typing !== null}
