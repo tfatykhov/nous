@@ -771,7 +771,7 @@ async def test_a_private_detail_among_ordinary_wording_still_stops_the_task():
 
 # What prod checks listed in December 2026 though their own reasons cleared it, in made-up words.
 CLEARED_BY_ITS_REASON = [
-    ("Slugs are case-sensitive.", "harmless spec fact, no personal data"),
+    ("Ashby slugs are case-sensitive.", "harmless spec fact, no personal data"),
     ("The owner asked whether other stores were analyzed.", "Not personal; background motivation"),
     ("$4.00/1k, 10K users, 4.1 stars", "public store metrics; they are needed for the comparison"),
     ("Trimmed from GET https://api.example.com/v0/postings", "a public URL, not private"),
