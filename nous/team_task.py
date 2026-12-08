@@ -57,6 +57,7 @@ NOTES_BYTES = 2 * 1024 * 1024  # what the notes of one task hold together
 NOTES_FILES = 100
 
 INPUTS_MAX = 8
+ARTIFACTS_MAX = 32  # binary files a connected-service member may send (a site's files), bound by ARTIFACT_MAX_BYTES
 ARTIFACT_MAX_BYTES = 16 * 1024 * 1024
 INPUT_CHARS_MAX = 20_000
 INPUTS_CHARS_MAX = 60_000
@@ -614,7 +615,10 @@ def bind_artifacts(paths: Sequence[str], workspace_dir: str) -> tuple[Artifact, 
     artifacts = []
     remaining = ARTIFACT_MAX_BYTES
     for path in paths:
-        data = _artifact_bytes(path, workspace_dir, remaining)
+        try:
+            data = _artifact_bytes(path, workspace_dir, remaining)
+        except PathRefused as refused:
+            raise PathRefused(f"{path[:200]}: {refused}") from None
         artifacts.append(Artifact(path, hashlib.sha256(data).hexdigest(), len(data)))
         remaining -= len(data)
     return tuple(artifacts)
@@ -849,7 +853,7 @@ async def read_artifacts(
 ) -> dict[str, bytes]:
     """Read only checked bytes of outputs assigned to this service member. Never reopen after digest verification."""
     load = _task_loader
-    if load is None or task == UNREADABLE or max_bytes < 0 or not 0 < len(paths) <= INPUTS_MAX:
+    if load is None or task == UNREADABLE or max_bytes < 0 or not 0 < len(paths) <= ARTIFACTS_MAX:
         raise TeamTaskError("this artifact request is not available")
     record = await load(task.task_id)
     if (
@@ -862,8 +866,9 @@ async def read_artifacts(
     ):
         raise TeamTaskError(CHANGED)
     assigned = {artifact.path: artifact for artifact in record.artifacts}
-    if any(p not in assigned for p in paths):
-        raise TeamTaskError("the file was not assigned to this service member")
+    missing = next((p for p in paths if p not in assigned), None)
+    if missing is not None:
+        raise TeamTaskError(f"the file {missing[:200]!r} was not assigned to this service member")
     remaining = min(max_bytes, ARTIFACT_MAX_BYTES)
     result = {}
     for path in dict.fromkeys(paths):
@@ -899,7 +904,7 @@ def _changed(subtask: Any, task: TeamTask, record: CheckedTask) -> list[str]:
         "format": subtask.output_format is None and getattr(subtask, "payload_schema", None) is None,
         "session": "session_id" not in meta,
         "attempts": type(meta.get("max_attempts")) is int and meta["max_attempts"] == 1,
-        "inputs": len(record.input_digests) + len(record.artifacts) <= INPUTS_MAX,
+        "inputs": len(record.input_digests) <= INPUTS_MAX and len(record.artifacts) <= ARTIFACTS_MAX,
         "guidance": GUIDANCE_KEY not in meta
         or (isinstance(meta[GUIDANCE_KEY], str) and not worker_options.sends_out(frozenset(record.tools))),
     }
@@ -988,7 +993,11 @@ async def run_block(settings: Any, subtask: Any, task: TeamTask | None) -> str:
             block += f"\n({len(paths) - 4} additional approved paths omitted.)"
     if record.artifacts:
         names = "\n".join(json.dumps(f"nous-artifact:{artifact.path}") for artifact in record.artifacts)
-        block += "\n\nAssigned binary outputs. Use the corresponding string as a service argument value:\n" + names
+        block += (
+            "\n\nAssigned binary outputs. Put a file's string where its content goes in a service argument, as the "
+            "whole value or inside a longer text such as code: the service gets the file's bytes there as base64, "
+            "which code that runs on the service's side decodes. The strings:\n" + names
+        )
     from nous.api.tool_classes import BOX_TOOLS
 
     if BOX_TOOLS.isdisjoint(record.tools):
