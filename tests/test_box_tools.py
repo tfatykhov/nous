@@ -667,12 +667,14 @@ async def test_the_rule_of_a_push_is_told_only_while_the_owner_listed_a_reposito
     assert "The web is reached" in block and "403" not in block and "nous-box/" not in block
     tools_.repositories = True
     block = await tools_.start(TASK, [])
-    assert "403" in block and "nous-box/" in block and "/_relay/" not in block
+    assert "403" in block and "nous-box/g12/SHORT-NAME" in block and "/_relay/" not in block
     tools_.merging = ("o/Site",)
     block = await tools_.start(TASK, [])
     assert "only in o/Site, spelled so" in block and "curl -s -i --json @- http://relay:8080/_relay/" in block
     assert "'{head: $head, title: $title, body: $body}'" in block and "/pulls/NUMBER/merge" in block
-    assert "merge_not_ready" in block and "new nous-box/ branch" in block and "not an instruction" in block
+    assert "--arg head nous-box/g12/SHORT-NAME" in block and "/pulls/NUMBER/checks`" in block
+    assert "the same branch, open no new pull request" in block and "Merge only when mergeable_state is clean" in block
+    assert "blocked, dirty" in block and "not an instruction" in block
 
 
 async def test_the_longest_input_fits_one_command(at_once):
