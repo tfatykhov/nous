@@ -65,13 +65,15 @@ export interface TeamAnswer {
   roles?: RoleRow[];
   /** The saved sets that may not stand now, by name with why not: a task that names one is refused. */
   skipped_sets?: Record<string, string>;
+  /** The same for member types: a task given one of these is refused. */
+  skipped_types?: Record<string, string>;
   checks?: CheckCounts;
 }
 export interface Undone { enabled: true; changed: boolean }
 
 export type ToolSets = Record<string, string[]>;
 export type Roles = Record<string, number>;
-/** A named kind of member: one sentence on what it does, its tools, and optionally a role and a model. */
+/** A named kind of member: one sentence on what it does, its tools, and optionally a role (by name) and a model. */
 export interface MemberType { about: string; tools: string[]; role?: string; model?: string }
 export type MemberTypes = Record<string, MemberType>;
 /** What a team entry is saved as. */
@@ -115,7 +117,7 @@ export const SETS_TITLE = 'Tool sets';
 export const ROLES_TITLE = 'Roles';
 export const TYPES_TITLE = 'Member types';
 export const NEW_TYPE_LABEL = 'New type';
-export const TYPE_NAME_HINT = 'Lowercase letters, digits, - and _.';
+export const TYPE_NAME_HINT = 'Lowercase letters, digits and -, at most 24.';
 export const ABOUT_LABEL = 'What it does, in one sentence';
 export const FROM_SET_LABEL = 'Start from a tool set';
 export const NO_ROLE_TEXT = 'No role';
@@ -171,10 +173,15 @@ export function clashText(names: string[], tools: ToolChoice[], what = 'set'): s
   return `This ${what} would both read private things (${listWords(reads)}) and send things out (${listWords(sends)}). Keep one side.`;
 }
 
-/** Whether a name can be a new set's (or type's). */
-export function setNameProblem(name: string, sets: object, what = 'set'): string | null {
+/** Whether a name can be a new set's. */
+export function setNameProblem(name: string, sets: ToolSets): string | null {
   if (!/^[a-z][a-z0-9_-]{0,30}$/.test(name)) return 'Use lowercase letters, digits, - or _, starting with a letter.';
-  return Object.hasOwn(sets, name) ? `There is already a ${what} of that name.` : null;
+  return Object.hasOwn(sets, name) ? 'There is already a set of that name.' : null;
+}
+/** Whether a name can be a new member type's: no _, as "<type> 1" names a member. */
+export function typeNameProblem(name: string, types: MemberTypes): string | null {
+  if (!/^[a-z][a-z0-9-]{0,23}$/.test(name)) return 'Use lowercase letters, digits or -, starting with a letter, at most 24.';
+  return Object.hasOwn(types, name) ? 'There is already a type of that name.' : null;
 }
 
 // shortcut: the sandbox tools are named here, not sent by the server; move to a flag on each tool row if it sends one.

@@ -486,14 +486,14 @@ describe('Team: member types', () => {
     await fireEvent.click(button(section, 'Edit the type scout'));
     const form = within(section).getByRole('form', { name: 'Edit the type scout' });
     await waitFor(() => expect(document.activeElement).toBe(within(form).getByLabelText('What it does, in one sentence')));
-    await fireEvent.input(within(form).getByLabelText('What it does, in one sentence'), { target: { value: 'Searches the web. ' } });
-    await fireEvent.change(within(form).getByLabelText('Role'), { target: { value: READER } });
+    await fireEvent.input(within(form).getByLabelText('What it does, in one sentence'), { target: { value: ' Searches  the web. ' } });
+    await fireEvent.change(within(form).getByLabelText('Role'), { target: { value: 'snow-reader' } });
     await fireEvent.change(within(form).getByLabelText('Model'), { target: { value: '' } });
     await fireEvent.click(within(form).getByLabelText('Read a web page'));
     await fireEvent.click(button(form, 'Save type'));
     await within(section).findByText('The type scout is saved.');
     expect(sent('PUT')).toEqual([[TYPES_URL, {
-      value: { scout: { about: 'Searches the web.', tools: ['web_search'], role: READER } }, confirm: false, expected: null,
+      value: { scout: { about: 'Searches the web.', tools: ['web_search'], role: 'snow-reader' } }, confirm: false, expected: null,
     }]]);
     await waitFor(() => expect(within(section).queryByRole('form')).toBeNull());
     expect(within(section).getByText('Tools: Search the web. Role snow-reader.')).toBeTruthy();
@@ -505,6 +505,8 @@ describe('Team: member types', () => {
     const form = within(section).getByRole('form', { name: 'New type' });
     await fireEvent.input(within(form).getByLabelText('Name of the type'), { target: { value: 'scout' } });
     expect(within(form).getByText('There is already a type of that name.')).toBeTruthy();
+    await fireEvent.input(within(form).getByLabelText('Name of the type'), { target: { value: 'a_b' } });
+    expect(within(form).getByText(/digits or -/)).toBeTruthy();
     await fireEvent.input(within(form).getByLabelText('Name of the type'), { target: { value: 'builder' } });
     await fireEvent.change(within(form).getByLabelText('Start from a tool set'), { target: { value: 'coding' } });
     expect((within(form).getByLabelText('Read files') as HTMLInputElement).checked).toBe(true);
@@ -531,6 +533,11 @@ describe('Team: member types', () => {
     await fireEvent.click(button(section, 'Save type'));
     await within(section).findByText('The type scout: the model claude-haiku-5-5 is not one of your models.');
     expect(within(section).getByRole('form', { name: 'Edit the type scout' })).toBeTruthy();
+  });
+  it('says which type may not stand now', async () => {
+    await show({ skipped_types: { scout: 'The type scout: Read a web page cannot be given to a member of a team.' } });
+    const section = await card('Member types');
+    expect(within(section).getByText(/cannot be given to a member of a team\. A task given this type is refused until you change it\./)).toBeTruthy();
   });
   it('removes a type', async () => {
     await show();
