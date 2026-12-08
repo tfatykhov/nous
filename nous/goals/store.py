@@ -80,6 +80,7 @@ REQUEST_REF = "request:"  # + kind@time: the owner's stop or cancel an ending ro
 ENDINGS = {
     "stop": ("goal stopped by the owner", "goal:owner"),
     "cancel": ("goal cancelled by the owner", "goal:owner"),
+    "finish": ("goal finished by the owner", "goal:owner"),
     "stuck": ("goal session stuck", "goal:harness"),
 }
 # How the owner's ``state`` row of a resume begins (``resume``): goal pacing reads when a goal was last resumed from it.
@@ -139,6 +140,7 @@ def ending_text(why: str, n: int, *, resumed: bool = False) -> str:
     because = {
         "stop": "the owner asked to stop it",
         "cancel": "the owner cancelled the goal",
+        "finish": "the owner finished the goal",
         "stuck": "a task of its chain ran past its time limit",
     }[why]
     return f"Session {n} is being stopped: {because}."
@@ -863,6 +865,8 @@ class GoalStore:
         await self._close_session_locked(s, goal, row, actor=actor, summary=summary, now=now)
         if _is_recurring(goal) and not end_goal:
             return await self._close_day_locked(s, goal, row, actor=actor, now=now, evidence=evidence)
+        if end_goal:  # as a cancel: what earlier days' sessions scheduled stops with the goal
+            await self._stop_schedules(s, goal.id, now, why="finish")
         ended, then = self._ending(goal, "done", actor)
         values = {"state": "done", "pause_reason": None, "finished_at": now, "next_wake_at": None, **ended}
         return await self._apply(
@@ -1215,7 +1219,7 @@ class GoalStore:
                 await self._stop_schedules(s, goal.id, at)
                 await s.commit()
 
-    async def _stop_schedules(self, s: AsyncSession, goal_id: UUID, at: datetime) -> None:
+    async def _stop_schedules(self, s: AsyncSession, goal_id: UUID, at: datetime, *, why: str = "cancel") -> None:
         """In the cancel's transaction: cancel the root of every session of the goal that has an open schedule
         container, as the driver cancels an open session's (``continuation.cancel_root``: the schedule is deactivated
         and the open work of the root and of the schedule's fires ends), with the driver's row for each. An open
@@ -1241,7 +1245,7 @@ class GoalStore:
         ).all()
         if not sessions:
             return
-        reason, actor = ENDINGS["cancel"]
+        reason, actor = ENDINGS[why]
         also = [(row.created_at, row.root_id) for row in sessions[1:]]
         try:
             outcome = await continuation.cancel_root(
@@ -1251,8 +1255,8 @@ class GoalStore:
             return  # every schedule ended between the read and the locks
         for row in sessions:
             if row.root_id in outcome.root_ids:
-                refs = [f"{ENDING_REF}{row.id}", request_ref("cancel", at)]
-                text = ending_text("cancel", row.n)
+                refs = [f"{ENDING_REF}{row.id}", request_ref(why, at)]
+                text = ending_text(why, row.n)
                 self.add_journal_row(s, goal_id, "state", text, actor="harness", session_n=row.n, evidence=refs)
 
     async def stop(self, ref: GoalRef, *, actor: str) -> Goal:
