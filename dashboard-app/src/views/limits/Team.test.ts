@@ -5,7 +5,7 @@ import { initRouter } from '../../lib/router';
 import { change, limitRow, limitsAnswer } from '../../lib/testing/autonomyFixtures';
 import { TEAM_LIMIT_KEYS, TEAM_LIMITS_HINT, TEAM_LIMITS_TITLE } from '../../lib/autonomy_settings';
 import {
-  CRITIC, MODELS, READER, SCOUT, STARTING_SETS, TOOLS, typesRow, checkModelRow, checkRow, coordinatorRow, modeRow, modelsRow, role, roleText, rolesRow, setsRow, teamAnswer,
+  BUILTIN_TYPES, CRITIC, MODELS, READER, SCOUT, STARTING_SETS, TOOLS, typesRow, checkModelRow, checkRow, coordinatorRow, modeRow, modelsRow, role, roleText, rolesRow, setsRow, teamAnswer,
 } from '../../lib/testing/teamFixtures';
 import {
   TOOL_USE_TITLE, checksText, clashText, diffLines, modelsInUse, roleText as roleWords, rolesSorted, setNameProblem, teamChangeLine,
@@ -507,7 +507,7 @@ describe('Team: member types', () => {
     expect(within(form).getByText('There is already a type of that name.')).toBeTruthy();
     await fireEvent.input(within(form).getByLabelText('Name of the type'), { target: { value: 'a_b' } });
     expect(within(form).getByText(/digits or -/)).toBeTruthy();
-    await fireEvent.input(within(form).getByLabelText('Name of the type'), { target: { value: 'builder' } });
+    await fireEvent.input(within(form).getByLabelText('Name of the type'), { target: { value: 'coder' } });
     await fireEvent.change(within(form).getByLabelText('Start from a tool set'), { target: { value: 'coding' } });
     expect((within(form).getByLabelText('Read files') as HTMLInputElement).checked).toBe(true);
     expect(button(form, 'Save type').hasAttribute('disabled')).toBe(true); // no sentence yet
@@ -519,11 +519,11 @@ describe('Team: member types', () => {
     await fireEvent.click(within(form).getByLabelText('Run a program in the sandbox'));
     expect(within(form).getByText(/only a goal that has the sandbox/)).toBeTruthy();
     await fireEvent.click(button(form, 'Save type'));
-    await within(section).findByText('The type builder is saved.');
+    await within(section).findByText('The type coder is saved.');
     expect((sent('PUT')[0][1] as { value: object }).value).toEqual({
-      ...SCOUT, builder: { about: 'Builds and runs code.', tools: ['box_run', 'read_file', 'write_file'] },
+      ...SCOUT, coder: { about: 'Builds and runs code.', tools: ['box_run', 'read_file', 'write_file'] },
     });
-    expect(within(section).getByText(/only a goal that has the sandbox/)).toBeTruthy();
+    expect(within(section).getAllByText(/only a goal that has the sandbox/)).toHaveLength(2); // coder and the built-in builder
   });
   it("keeps the edit open with the server's reason when it refuses", async () => {
     await show();
@@ -558,6 +558,45 @@ describe('Team: member types', () => {
     await within(section).findByText('The type scout is saved.');
     expect(sent('PUT')[0][1]).toEqual({ value: SCOUT, confirm: false, expected: 7 });
     await waitFor(() => expect(button(section, 'New type').hasAttribute('disabled')).toBe(false));
+  });
+  it('a built-in type is marked, keeps its name, and an edit saves only the change over it', async () => {
+    await show();
+    const section = await card('Member types');
+    const row = within(section).getByText('Finds and reads sources on the web.').closest('li') as HTMLElement;
+    expect(within(row).getByText('Built in')).toBeTruthy();
+    await fireEvent.click(button(section, 'Edit the type researcher'));
+    const form = within(section).getByRole('form', { name: 'Edit the type researcher' });
+    expect(within(form).queryByLabelText('Name of the type')).toBeNull();
+    expect(within(form).queryByLabelText('List tasks and their results')).toBeNull(); // not a member's tool
+    await fireEvent.click(within(form).getByLabelText('Read a web page'));
+    await fireEvent.click(button(form, 'Save type'));
+    await within(section).findByText('The type researcher is saved.');
+    expect((sent('PUT')[0][1] as { value: object }).value).toEqual({ ...SCOUT, researcher: { about: BUILTIN_TYPES.researcher!.about, tools: ['web_search'] } });
+    expect(await within(section).findByText('Built in, changed by you')).toBeTruthy();
+    await fireEvent.click(button(section, 'Back to built-in: researcher'));
+    await within(section).findByText('The type researcher is as built in again.');
+    expect((sent('PUT')[1][1] as { value: object }).value).toEqual(SCOUT);
+  });
+  it('a built-in saved as it comes is no change, so a later version can still update it', async () => {
+    await show();
+    const section = await card('Member types');
+    await fireEvent.click(button(section, 'Edit the type builder'));
+    await fireEvent.click(button(section, 'Save type'));
+    await within(section).findByText('The type builder is saved.');
+    expect((sent('PUT')[0][1] as { value: object }).value).toEqual(SCOUT);
+  });
+  it('hiding a built-in type saves null, and it can be shown again', async () => {
+    await show();
+    const section = await card('Member types');
+    await fireEvent.click(button(section, 'Edit the type builder'));
+    await fireEvent.click(button(section, 'Hide this type'));
+    await within(section).findByText('The type builder is hidden.');
+    expect((sent('PUT')[0][1] as { value: object }).value).toEqual({ ...SCOUT, builder: null });
+    expect(await within(section).findByText(/Built in, hidden/)).toBeTruthy();
+    await fireEvent.click(button(section, 'Show again: builder'));
+    await within(section).findByText('The type builder is shown again.');
+    expect((sent('PUT')[1][1] as { value: object }).value).toEqual(SCOUT);
+    expect(within(section).getByText('Writes and runs code in the sandbox.')).toBeTruthy();
   });
   it('says which type may not stand now', async () => {
     await show({ skipped_types: { scout: 'The type scout: Read a web page cannot be given to a member of a team.' } });
@@ -923,7 +962,11 @@ describe('the words', () => {
     expect(teamChangeLine(change({ ...at, old: null, new: { a: ['z'] } }), [])).toMatch(/^Tool sets: the starting sets to 1 set,/);
     expect(teamChangeLine(change({ key: 'worker_personas', label: 'Roles', old: {}, new: { [READER]: 1 } }), [role()])).toMatch(/^Roles: snow-reader added,/);
     expect(teamChangeLine(change({ key: 'worker_member_types', label: 'Member types', old: SCOUT, new: {} }), [])).toMatch(/^Member types: scout removed,/);
-    expect(teamChangeLine(change({ key: 'worker_member_types', label: 'Member types', old: null, new: SCOUT }), [])).toMatch(/^Member types: none to 1 type,/);
+    expect(teamChangeLine(change({ key: 'worker_member_types', label: 'Member types', old: null, new: SCOUT }), [])).toMatch(/^Member types: the built-in types to 1 change,/);
+    const types = { key: 'worker_member_types', label: 'Member types' };
+    expect(teamChangeLine(change({ ...types, old: { builder: null, researcher: SCOUT.scout }, new: { scout: SCOUT.scout } }), [], BUILTIN_TYPES))
+      .toMatch(/^Member types: scout added, builder shown again, and researcher back to built-in,/);
+    expect(teamChangeLine(change({ ...types, old: {}, new: { builder: null } }), [], BUILTIN_TYPES)).toMatch(/^Member types: builder hidden,/);
     expect(teamChangeLine(change({ key: 'worker_options_mode', label: 'Mode', old: null, new: 'on' }), [])).toMatch(/^Mode: Off to On,/);
     expect(teamChangeLine(change({ key: 'worker_models', label: 'Models', old: ['a'], new: null }), [])).toMatch(/^Models: a to the server's two,/);
   });
