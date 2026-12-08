@@ -5,13 +5,13 @@
   import { ADD_LABEL, ALREADY_SETTING_TEXT, CANCEL_LABEL, REMOVE_LABEL, SWITCH_WORDS, confirmSentence } from '../../lib/autonomy_settings';
   import { refusalText, type GoalSandbox } from '../../lib/goals';
   import {
-    ADD_REPOSITORY_LABEL, GOAL_CONFIRM_LABEL, HOME_WORDS, NO_REPOSITORY_TEXT, REPOSITORY_HINT,
-    SANDBOX_HOME_TEXT, SANDBOX_OFF_DONE, SANDBOX_OFF_TEXT, SANDBOX_ON_DONE, SANDBOX_REPOSITORIES_TEXT, SANDBOX_TAB_LINK,
+    ADD_REPOSITORY_LABEL, GOAL_CONFIRM_LABEL, HOME_WORDS, MERGE_LABELS, MERGE_ON_TEXT, NO_REPOSITORY_TEXT, REPOSITORY_HINT,
+    SANDBOX_HOME_TEXT, SANDBOX_MERGE_TEXT, SANDBOX_OFF_DONE, SANDBOX_OFF_TEXT, SANDBOX_ON_DONE, SANDBOX_REPOSITORIES_TEXT, SANDBOX_TAB_LINK,
     homeText, sandboxFinishedText, saveGoalSandbox, typedRepository, type GoalSandboxBody,
   } from '../../lib/sandbox_settings';
 
   // F125: what a goal with a team has of the sandbox (its detail's `sandbox`): whether its team may use it, the home
-  // network and its repositories. A change sends all of it, and what the page showed: it is refused when that has changed
+  // network, its repositories and where it may merge. A change sends all of it, and what the page showed: it is refused when that has changed
   // since. The server answers a change that lets its commands do more with a sentence, which stands under the row with the
   // button that confirms it. Every sentence is a text node.
   let {
@@ -20,7 +20,7 @@
     onChanged,
   }: { goal: { ref: string; sandbox: GoalSandbox }; publicOnly?: boolean; onChanged: () => Promise<void> } = $props();
 
-  type Row = 'allowed' | 'home' | 'repositories';
+  type Row = 'allowed' | 'home' | 'repositories' | 'merge';
   type Note = { text: string; ok: boolean };
   type Asked = { row: Row; body: GoalSandboxBody; was: GoalSandboxBody; sentence: string; done: string };
 
@@ -30,7 +30,7 @@
   let draft = $state('');
 
   let own = $derived(goal.sandbox);
-  let now = $derived<GoalSandboxBody>({ on: own.allowed, home_open: own.home_open, repositories: own.repositories });
+  let now = $derived<GoalSandboxBody>({ on: own.allowed, home_open: own.home_open, repositories: own.repositories, merge: own.merge });
   const id = (part: string) => `goal-x.${goal.ref}.${part}`;
 
   // For another goal, nothing of this one's carries over.
@@ -93,12 +93,23 @@
     asked = null;
     await tick();
     recheck();
-    await focus(row === 'repositories' ? 'add' : `allowed.${own.allowed ? 'on' : 'off'}`);
+    await focus(row === 'repositories' || row === 'merge' ? 'add' : `allowed.${own.allowed ? 'on' : 'off'}`);
   }
 
   function add() {
     const name = typedRepository(draft);
     if (name) void send('repositories', { ...now, repositories: [...own.repositories, name] }, `${name} added.`);
+  }
+
+  /** Removing a repository takes its merging away with it: merging is only allowed in a listed one. */
+  function remove(name: string) {
+    const without = (items: string[]) => items.filter((item) => item !== name);
+    void send('repositories', { ...now, repositories: without(own.repositories), merge: without(own.merge) }, `${name} removed.`);
+  }
+
+  function toggleMerge(name: string) {
+    if (own.merge.includes(name)) void send('merge', { ...now, merge: own.merge.filter((item) => item !== name) }, `${name}: merging stopped.`);
+    else void send('merge', { ...now, merge: [...own.merge, name] }, `${name}: may merge.`);
   }
 </script>
 
@@ -110,7 +121,7 @@
       <p id={id('sentence')} class="sentence">{question.sentence}</p>
       <div class="actions">
         <Button size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null}
-          onclick={() => void send(row, question.body, question.done, question)}>{busy === row ? 'Saving…' : row === 'allowed' ? GOAL_CONFIRM_LABEL.on : GOAL_CONFIRM_LABEL.repository}</Button>
+          onclick={() => void send(row, question.body, question.done, question)}>{busy === row ? 'Saving…' : row === 'allowed' ? GOAL_CONFIRM_LABEL.on : row === 'merge' ? GOAL_CONFIRM_LABEL.merge : GOAL_CONFIRM_LABEL.repository}</Button>
         <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null} onclick={() => void cancel()}>{CANCEL_LABEL}</Button>
       </div>
     </div>
@@ -162,15 +173,22 @@
           <span class="label" id={id('l.repositories')}>Repositories</span>
           <div class="more">
             <p class="description">{SANDBOX_REPOSITORIES_TEXT}</p>
+            <p class="description">{SANDBOX_MERGE_TEXT}</p>
             {#if own.repositories.length === 0}
               <p class="line">{NO_REPOSITORY_TEXT}</p>
             {:else}
               <ul class="names" aria-labelledby={id('l.repositories')}>
                 {#each own.repositories as name (name)}
+                  {@const merging = own.merge.includes(name)}
                   <li class="name">
-                    <span class="value">{name}</span>
-                    <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null} aria-label="{REMOVE_LABEL} {name}"
-                      onclick={() => void send('repositories', { ...now, repositories: own.repositories.filter((item) => item !== name) }, `${name} removed.`)}>{REMOVE_LABEL}</Button>
+                    <span class="value">{name}{#if merging} <span class="status-pill status-pill--ok merging">{MERGE_ON_TEXT}</span>{/if}</span>
+                    <span class="buttons">
+                      <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null}
+                        aria-label="{merging ? MERGE_LABELS.stop : MERGE_LABELS.allow} in {name}"
+                        onclick={() => toggleMerge(name)}>{merging ? MERGE_LABELS.stop : MERGE_LABELS.allow}</Button>
+                      <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null} aria-label="{REMOVE_LABEL} {name}"
+                        onclick={() => remove(name)}>{REMOVE_LABEL}</Button>
+                    </span>
                   </li>
                 {/each}
               </ul>
@@ -184,6 +202,7 @@
               </div>
               <p class="line" id={id('add-hint')}>{REPOSITORY_HINT}</p>
             </form>
+            {@render after('merge')}
             {@render after('repositories')}
           </div>
         </li>
@@ -217,6 +236,8 @@
   .names { list-style: none; margin: 0.375rem 0 0; padding: 0; max-width: 28rem; }
   .name { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding: 0.25rem 0; min-width: 0; }
   .value { font-size: 0.875rem; min-width: 0; overflow-wrap: anywhere; }
+  .merging { margin-left: 0.375rem; }
+  .buttons { display: flex; gap: 0.5rem; flex-wrap: wrap; justify-content: flex-end; }
   .add { display: flex; flex-direction: column; gap: 0.25rem; margin: 0.5rem 0 0; max-width: 28rem; }
   .add .line { margin: 0; }
   .field-label { font-size: 0.75rem; font-weight: 600; color: var(--muted); }
@@ -237,5 +258,6 @@
     .opt { min-height: 2.75rem; padding: 0 1rem; }
     .add input { height: 2.75rem; }
     .names, .add { max-width: none; }
+    .name { flex-wrap: wrap; }
   }
 </style>
