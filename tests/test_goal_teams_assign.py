@@ -1667,13 +1667,9 @@ async def test_tasks_that_wait_are_not_findings_of_the_check(runner_env, tmp_pat
     assert len(await checks(w)) == 1
 
 
-async def test_a_waiting_task_starts_by_itself_in_the_last_planning_round_and_past_the_queue_headroom(  # noqa: F811
-    runner_env, tmp_path, monkeypatch
-):
-    w = await waiting_world(runner_env, tmp_path, goals_queue_headroom=2)
+async def test_a_waiting_task_starts_by_itself_in_the_last_planning_round(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    w = await waiting_world(runner_env, tmp_path)
     await set_goal(w, planning_rounds=2)
-    for _ in range(MAX_PENDING - 2 - 1):  # one place left, which is the headroom's
-        await w.env.heart.subtasks.create("other work")
     real = continuation.root_limits
 
     async def one_turn_counted(*args, **kwargs):
@@ -1687,13 +1683,28 @@ async def test_a_waiting_task_starts_by_itself_in_the_last_planning_round_and_pa
     await refused(w, "last planning round", member="Di", on=tools(w, arrival_n=3))  # a new task is still refused
 
 
-async def test_a_waiting_task_is_not_held_to_the_queue_headroom_a_new_task_is(runner_env, tmp_path):  # noqa: F811
+async def test_a_ready_task_waits_out_the_queue_headroom_and_is_tried_again_before_its_session_closes(
+    runner_env,  # noqa: F811
+    tmp_path,
+):
     w = await waiting_world(runner_env, tmp_path, goals_queue_headroom=2)
-    for _ in range(MAX_PENDING - 2 - 1):  # one place left, which is the headroom's
-        await w.env.heart.subtasks.create("other work")
-    await refused(w, "the queue is full", member="Di", on=tools(w, arrival_n=2))
-    await finish(w, (await runs(w))[0])
-    assert "Task 2 (Bo) was started" in await tools(w, arrival_n=3).start_ready()
+    others = [await w.env.heart.subtasks.create("other work") for _ in range(MAX_PENDING - 2)]
+    await finish(w, (await runs(w))[0])  # the places left in the queue are the headroom's
+    said = await tools(w, arrival_n=2).start_ready()
+    assert "Task 2 (Bo) is ready but waits: the queue is full" in said, said
+    assert [r.not_started for r in await rows(w)] == [None, "waiting", "waiting"]
+    async with w.db.session() as s:  # the queue empties, and the coordinator's turn ended: no result is to come
+        await s.execute(update(Subtask).where(Subtask.id.in_([o.id for o in others])).values(status="cancelled"))
+        await s.execute(
+            update(Intention)
+            .where(Intention.agent_id == w.agent, Intention.root_id == w.root.id)
+            .values(state="closed", close_reason="resolved")
+        )
+        await s.commit()
+    assert await w.driver.close_finished() == 0
+    assert [r.not_started for r in await rows(w)] == [None, None, None] and len(await runs(w)) == 3
+    async with w.db.session() as s:
+        assert (await s.get(GoalSession, w.row.id)).ended_at is None
 
 
 async def test_a_task_that_was_not_started_is_not_tried_again_for_the_right_reason(runner_env, tmp_path):  # noqa: F811

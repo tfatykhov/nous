@@ -785,7 +785,9 @@ class TeamTools:
         # A waiting task's own cap is held back already: it is not asked for twice when it starts.
         own = [v for v in views if not (asked.waited and v.task.n == asked.retry)]
         n = await self._numbers(s, row, goal, own)
-        if n.turns + asked.rounds >= goal.planning_rounds:  # this one is not counted yet
+        # This turn is not counted yet. A waiting task (rounds 0) is refused only before a session's close: no turn runs
+        # once the turns are used up (``continuation.gate``, budget_turns), so none would read its result.
+        if n.turns + asked.rounds >= goal.planning_rounds:
             raise _Refused(LAST_ROUND)
         if len(n.open_members) >= goal.team_size and not pending:
             raise _Busy(f"{len(n.open_members)} of {goal.team_size} members are working. Wait for a result")
@@ -799,8 +801,8 @@ class TeamTools:
             raise _Refused(
                 f"{max(0, n.goal_left):,} of {goal.total_budget:,} tokens of the goal are left, {n.needed:,} needed"
             )
-        # A task admitted already is not held to the headroom kept for the owner's chains: nothing would start it later.
-        if n.pending >= MAX_PENDING - int(self._settings.goals_queue_headroom) and not asked.waited:
+        # Also a waiting task: it waits on (``_Busy``), and the driver tries it once more before its session closes.
+        if n.pending >= MAX_PENDING - int(self._settings.goals_queue_headroom):
             raise _Busy("the queue is full. Wait for a result, or end this step")
         return views
 
@@ -1591,9 +1593,7 @@ class TeamTools:
                 goal, asked, files = await self._judged(task, waited=True)
                 asked = await self._gated(asked)
                 await self._start(goal, asked, files, task.text_hash, checked=False)
-            # shortcut: only a result of this session wakes the coordinator, so a task refused for a full agent-wide queue
-            # with no member of its own session still working is blocked when the session closes. Upgrade: the goal
-            # driver retries start_ready before it closes a session that has ready waiting tasks.
+            # When no result of its session is still to come, the driver tries it once more before the session closes.
             except _Busy as busy:  # a result may lift it: it stays waiting, and the coordinator is told why
                 return f"Task {n} ({task.member}) is ready but waits: {_why_refused(busy)}."
             except _REFUSALS as refused:
