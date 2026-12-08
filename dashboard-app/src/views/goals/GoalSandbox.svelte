@@ -90,10 +90,13 @@
 
   async function cancel() {
     const row = asked?.row;
+    // Only allowing asks a question, so the one repository it was about is the one added to the merge list.
+    const merged = asked?.body.merge.find((name) => !asked?.was.merge.includes(name));
     asked = null;
     await tick();
     recheck();
-    await focus(row === 'repositories' || row === 'merge' ? 'add' : `allowed.${own.allowed ? 'on' : 'off'}`);
+    if (row === 'merge' && merged && own.repositories.includes(merged)) await focus(`merge.${merged}`);
+    else await focus(row === 'repositories' || row === 'merge' ? 'add' : `allowed.${own.allowed ? 'on' : 'off'}`);
   }
 
   function add() {
@@ -183,7 +186,7 @@
                   <li class="name">
                     <span class="value">{name}{#if merging} <span class="status-pill status-pill--ok merging">{MERGE_ON_TEXT}</span>{/if}</span>
                     <span class="buttons">
-                      <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null}
+                      <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null} id={id(`merge.${name}`)}
                         aria-label="{merging ? MERGE_LABELS.stop : MERGE_LABELS.allow} in {name}"
                         onclick={() => toggleMerge(name)}>{merging ? MERGE_LABELS.stop : MERGE_LABELS.allow}</Button>
                       <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null} aria-label="{REMOVE_LABEL} {name}"
@@ -193,6 +196,7 @@
                 {/each}
               </ul>
             {/if}
+            {@render after('merge')}
             <form class="add" onsubmit={(e) => { e.preventDefault(); add(); }}>
               <label class="field-label" for={id('add')}>{ADD_REPOSITORY_LABEL}</label>
               <div class="add-line">
@@ -202,7 +206,6 @@
               </div>
               <p class="line" id={id('add-hint')}>{REPOSITORY_HINT}</p>
             </form>
-            {@render after('merge')}
             {@render after('repositories')}
           </div>
         </li>

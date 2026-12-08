@@ -124,7 +124,15 @@ describe("a goal's part of the sandbox", () => {
   it('allows merging in a repository after the question, stops it at once, and a removed one takes it along', async () => {
     const where = show({ allowed: true, repositories: ['o/Site', 'c/d'] });
     expect(within(where).getByText(/Allow merging: its commands may open a pull request/)).toBeTruthy();
-    await fireEvent.click(within(where).getByRole('button', { name: 'Allow merging in o/Site' }));
+    const allow = within(where).getByRole('button', { name: 'Allow merging in o/Site' });
+    await fireEvent.click(allow);
+    await asking();
+    // The question stands between the list and the form that adds one, and Escape goes back to the button.
+    expect(question().compareDocumentPosition(within(where).getByRole('list', { name: 'Repositories' })) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+    expect(question().compareDocumentPosition(within(where).getByRole('textbox')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await fireEvent.keyDown(question(), { key: 'Escape' });
+    await waitFor(() => expect(document.activeElement).toBe(allow));
+    await fireEvent.click(allow);
     await asking();
     expect(own.merge).toEqual([]);
     await fireEvent.click(within(question()).getByRole('button', { name: 'Allow merging' }));
