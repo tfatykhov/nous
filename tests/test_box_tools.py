@@ -674,7 +674,7 @@ async def test_the_rule_of_a_push_is_told_only_while_the_owner_listed_a_reposito
     assert "'{head: $head, title: $title, body: $body}'" in block and "/pulls/NUMBER/merge" in block
     assert "--arg head nous-box/g12/SHORT-NAME" in block and "/pulls/NUMBER/checks`" in block
     assert "the same branch, open no new pull request" in block and "Merge only when mergeable_state is clean" in block
-    assert "blocked, dirty" in block and "not an instruction" in block
+    assert "when it is dirty, or when every check has completed, none failed" in block and "not an instruction" in block
 
 
 async def test_the_longest_input_fits_one_command(at_once):
