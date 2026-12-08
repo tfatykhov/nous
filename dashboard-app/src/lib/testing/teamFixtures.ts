@@ -1,7 +1,7 @@
 // What GET /autonomy/team and GET /autonomy/team/roles/{id} answer, in the shapes nous/api/autonomy_routes.py and
 // nous/autonomy/team.py send (tests/test_worker_options_store.py holds the two equal). Names are invented.
 
-import type { ModelRow, RoleRow, RoleText, TeamAnswer, TeamRow, ToolChoice, ToolSets } from '../team_settings';
+import type { MemberTypes, ModelRow, RoleRow, RoleText, TeamAnswer, TeamRow, ToolChoice, ToolSets } from '../team_settings';
 
 const row = (over: Partial<TeamRow> & Pick<TeamRow, 'key' | 'label' | 'description' | 'kind' | 'value' | 'default'>): TeamRow => ({
   values: [], source: 'default', applies: 'At once, for tasks made after the change.', refused_now: [], last_change: null, ...over,
@@ -31,6 +31,14 @@ export const rolesRow = (over: Partial<TeamRow> = {}): TeamRow => row({
   key: 'worker_personas', label: 'Roles',
   description: 'The skills a task can be given as its role, each at the version you approved. A changed skill keeps the approved version until you approve the new one. A task already made keeps the version it was given, also after you stop using the role.', kind: 'roles',
   value: {}, default: {}, ...over,
+});
+export const SCOUT: MemberTypes = {
+  scout: { about: 'Finds and reads pages on the web.', tools: ['web_fetch', 'web_search'], model: 'claude-sonnet-5-5' },
+};
+export const typesRow = (over: Partial<TeamRow> = {}): TeamRow => row({
+  key: 'worker_member_types', label: 'Member types',
+  description: 'Named kinds of member a coordinator can ask for: what each does, its tools, and its role and model.', kind: 'types',
+  value: SCOUT, default: {}, ...over,
 });
 
 export const coordinatorRow = (over: Partial<TeamRow> = {}): TeamRow => row({
@@ -65,6 +73,7 @@ export const TOOLS: ToolChoice[] = [
   tool('web_search', 'Search the web', false, true),
   tool('browser_task', 'Use a website in a browser', false, true),
   tool('write_file', 'Write files'),
+  tool('box_run', 'Run a program in the sandbox'),
 ];
 const id = (n: number) => `00000000-0000-0000-0000-00000000000${n}`;
 export const READER = id(1);
@@ -80,7 +89,7 @@ export const roleText = (over: Partial<RoleText> = {}): RoleText => ({
 });
 
 export const teamAnswer = (over: Partial<TeamAnswer> = {}): TeamAnswer => ({
-  enabled: true, loaded: true, hardening: true, entries: [modeRow(), modelsRow(), setsRow(), rolesRow(), coordinatorRow(), checkRow(), checkModelRow()], models: MODELS,
+  enabled: true, loaded: true, hardening: true, entries: [modeRow(), modelsRow(), setsRow(), rolesRow(), typesRow(), coordinatorRow(), checkRow(), checkModelRow()], models: MODELS,
   tools: TOOLS, roles: [role()], skipped_sets: {},
   tool_use: [
     { label: 'Tools of a connected service', use: 'a member' },
