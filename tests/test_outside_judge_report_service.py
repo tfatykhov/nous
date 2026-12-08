@@ -552,6 +552,21 @@ async def test_on_a_sure_not_supported_report_is_flagged_and_the_owner_told_once
     assert row["evidence"]["finish_check"] == "clean"  # the comparison keeps the fixed checks' own verdict
 
 
+async def test_a_flag_that_fails_leaves_no_final_verdict_so_the_report_is_judged_again(db, agent, monkeypatch):
+    """The flag is written before the verdict: when it fails, the row is an error the sweep tries again, never a
+    final verdict without its flag."""
+
+    async def broken(*_args, **_kwargs):
+        raise RuntimeError("the database went away")
+
+    monkeypatch.setattr(service_module, "_flag_report", broken)
+    judge = StubJudge(confidence=0.95, labels=("files_unverified",))
+    task_id, before = await _judged_once(db, agent, judge, mode="on")
+    [row] = await _rows(db, agent)
+    assert (row["status"], row["calls"]) == ("error", 1)  # not final; its request still counts
+    assert await _task_row(db, task_id) == before and await _inbox(db, agent) == []
+
+
 async def test_off_the_same_verdict_is_only_recorded(db, agent):
     task_id, before = await _judged_once(db, agent, StubJudge(confidence=0.95), mode="off")
     assert [row["verdict"] for row in await _rows(db, agent)] == ["not_supported"]

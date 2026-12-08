@@ -67,6 +67,11 @@ def test_the_four_entries_and_their_safe_defaults():
         if entry.key == "goal_auto_finish_mode":
             assert entry.default == "on" and entry.loosens("off", "on") is not None  # turning it on still confirms
             continue
+        # Off is its safe value for tasks, yet turning it off lets a team's goal finish on a report the judge would
+        # flag: that direction confirms.
+        if entry.key == "outside_judge_reports_mode":
+            assert entry.loosens("on", "off") is not None and entry.loosens("off", "on") is None
+            continue
         assert entry.loosens("on", entry.default) is None and entry.loosens([DANA], entry.default) is None
 
 
@@ -117,6 +122,9 @@ def test_what_loosens_is_turning_on_and_adding_never_the_reverse():
     assert mode.loosens("on", "off") is mode.loosens("on", "on") is mode.loosens("off", "off") is None
     checks = entry_by_key(CHECKS)  # the owner is asked either way: neither direction needs a confirmation
     assert checks.loosens("off", "on") is checks.loosens("on", "off") is None
+    judge = entry_by_key("outside_judge_reports_mode")  # off lifts the hold of a team's goal on a flagged report
+    assert "goal" in judge.loosens("on", "off") and judge.loosens("off", "on") is None
+    assert judge.loosens("off", "off") is judge.loosens("on", "on") is None
     sentence = addresses.loosens((DANA,), [DANA, WORK])
     assert WORK in sentence and DANA not in sentence
     assert addresses.loosens((DANA, WORK), [DANA]) is None
@@ -212,7 +220,8 @@ async def test_the_two_switches_are_saved_and_applied_apart(db, agent_id, cleanu
 
 @pg
 async def test_the_outside_judge_reports_switch_is_saved_applied_at_once_and_read_again(db, agent_id, cleanup):  # noqa: F811
-    """The switch of the outside judge's report verdicts is on the "Asking me" card, starts off and asks nothing."""
+    """The switch of the outside judge's report verdicts is on the "Asking me" card and starts off. Turning it on asks
+    nothing; turning it off is confirmed, since a team's goal may then finish on a report the judge would flag."""
     assert entry_by_key("outside_judge_reports_mode").card == ASKING
     store, settings = await _store(db, agent_id)
     assert settings.outside_judge_reports_mode == "off"
@@ -220,7 +229,10 @@ async def test_the_outside_judge_reports_switch_is_saved_applied_at_once_and_rea
     assert settings.outside_judge_reports_mode == "on"
     _, again = await _store(db, agent_id)
     assert again.outside_judge_reports_mode == "on"
-    assert await store.set_entry("outside_judge_reports_mode", "off", "owner") is True
+    with pytest.raises(NeedsConfirm, match="goal with a team"):
+        await store.set_entry("outside_judge_reports_mode", "off", "owner")
+    assert settings.outside_judge_reports_mode == "on"
+    assert await store.set_entry("outside_judge_reports_mode", "off", "owner", confirm=True) is True
     assert settings.outside_judge_reports_mode == "off"
 
 

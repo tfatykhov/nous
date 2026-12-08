@@ -481,8 +481,11 @@ class OutsideJudge:
                 row["calls"] = _calls_reported(output)
             row["latency_ms"] = round((time.monotonic() - started) * 1000)
             checked = _checked(output, item.kind)
-            if await self._write(row, checked) and item.kind == TASK_REPORT:
+            if item.kind == TASK_REPORT:
+                # Before the verdict: a flag that fails raises, an error row is written and the report is tried again
+                # (the flag and its message are written once, however often).
                 await self._act_on_report(item.subject_id, checked)
+            await self._write(row, checked)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -636,14 +639,12 @@ class OutsideJudge:
 
     async def _act_on_report(self, task_id: UUID, output: JudgeOutput) -> None:
         """With ``outside_judge_reports_mode`` on, a verdict that ``flags_report`` flags the task (``_flag_report``).
-        Off, nothing: the verdict is only recorded. Never raises (a failure is one WARNING with the class name)."""
+        Off, nothing: the verdict is only recorded. A failure raises, so no final verdict is written without its
+        flag."""
         if getattr(self._settings, "outside_judge_reports_mode", "off") != "on" or not flags_report(output):
             return
-        try:
-            async with self._database.session() as session:
-                await _flag_report(session, self._agent_id, self._settings, task_id, output)
-        except Exception as exc:
-            logger.warning("F118: report %s was not flagged (%s)", task_id, type(exc).__name__)
+        async with self._database.session() as session:
+            await _flag_report(session, self._agent_id, self._settings, task_id, output)
 
     async def _write(self, row: dict[str, Any], output: JudgeOutput) -> bool:
         values = {

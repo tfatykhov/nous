@@ -334,7 +334,7 @@ _SUBTASK_WINDOW = (
 _SUBTASK_COUNTS = f"SELECT count(*), 0 {_SUBTASK_WINDOW}"
 _SUBTASK_ROWS = (
     "SELECT COALESCE(final_outcome, status) AS status, report_jsonb ->> 'summary' AS summary, "
-    "metadata -> 'finish_check' ->> 'verdict' AS finish_check, created_at, completed_at "
+    "metadata -> 'finish_check' AS finish_check, created_at, completed_at "
     f"{_SUBTASK_WINDOW} ORDER BY created_at DESC LIMIT :limit"
 )
 
@@ -492,7 +492,7 @@ def _decision_item(key: str, row: Any, resolved_at: datetime) -> dict[str, Any]:
     return {
         "source": "spawned_task",
         "status": row.status if finished else NOT_FINISHED,
-        "finish_check": row.finish_check if finished else None,
+        "finish_check": _fixed_check_verdict(row.finish_check) if finished else None,
         "report": row.summary if finished else None,
         "at": row.created_at.timestamp(),
     }
@@ -539,8 +539,9 @@ async def build_decision_evidence(
     # dj-3: the later work of the same goal and the calls and reports that name the decision, in a shorter window.
     wide = window | {"until": min(resolved_at, row.created_at + LINKED_WINDOW), "mark": f"%{decision_id}%"}
     wide |= await _goal_lineage(session, wide)
-    for via in (VIA_SAME_GOAL, VIA_NAMES_DECISION):
-        items += await _read_tie(session, via, wide, resolved_at, counts)
+    if wide["sessions"] or wide["subtasks"] or wide["dags"]:
+        items += await _read_tie(session, VIA_SAME_GOAL, wide, resolved_at, counts)
+    items += await _read_tie(session, VIA_NAMES_DECISION, wide, resolved_at, counts)
     if not items:
         return DecisionEvidence(None, counts)
 
@@ -750,7 +751,7 @@ async def build_report_evidence(session: AsyncSession, agent_id: str, task_id: U
                 {
                     "source": "spawned_task",
                     "status": task.status if finished else NOT_FINISHED,
-                    "finish_check": task.finish_check if finished else None,
+                    "finish_check": _fixed_check_verdict(task.finish_check) if finished else None,
                     "report": task.summary if finished else None,
                     "at": task.created_at.timestamp(),
                 }

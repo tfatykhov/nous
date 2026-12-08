@@ -42,7 +42,13 @@ FLAGGED = {
     "skipped": [],
     "why": None,
 }
-TABLES = ("nous_system.tool_call_log", "nous_system.execution_ledger", "heart.subtasks", "nous_system.events")
+TABLES = (
+    "brain.decisions",
+    "nous_system.tool_call_log",
+    "nous_system.execution_ledger",
+    "heart.subtasks",
+    "nous_system.events",
+)
 
 
 @pytest_asyncio.fixture
@@ -534,3 +540,36 @@ async def test_the_judges_own_flag_is_never_what_its_verdict_is_compared_with(db
         _call(recorder, own_session(task_id), "bash", T0 + timedelta(seconds=10), subtask_id=task_id)
         await writer.drain(10)
         assert (await _build(db, agent, task_id)).counts["finish_check"] == expected
+
+
+async def test_a_child_flagged_by_the_judge_is_read_with_the_fixed_checks_verdict(db, agent):
+    """A parent's report and a decision read a child's finish check as the fixed checks gave it, never as the judge's
+    own flag: no flag feeds a second one, and the record does not change with when it is read."""
+    task_id = await _task(db, agent)
+    own = own_session(task_id)
+    flagged = {"verdict": "flagged", "failed": ["outside_judge"], "fixed_verdict": "clean"}
+    await _task(
+        db,
+        agent,
+        parent_session_id=own,
+        created_at=T0 + timedelta(seconds=8),
+        completed_at=DONE,
+        metadata={"finish_check": flagged},
+    )
+    [child] = (await _build(db, agent, task_id)).record.evidence
+    assert (child["source"], child["finish_check"]) == ("spawned_task", "clean")
+
+    decision_id = uuid.uuid4()
+    async with db.session() as session:
+        await session.execute(
+            text(
+                "INSERT INTO brain.decisions (id, agent_id, description, confidence, category, stakes, session_id, "
+                "created_at) VALUES (:id, :a, 'Fix the link', 0.8, 'tooling', 'medium', :s, :t)"
+            ),
+            {"id": decision_id, "a": agent, "s": own, "t": T0},
+        )
+        await session.commit()
+    async with db.session() as session:
+        built = await evidence.build_decision_evidence(session, agent, decision_id, None, DONE + timedelta(seconds=1))
+    [spawned] = built.record.evidence
+    assert spawned["finish_check"] == "clean"

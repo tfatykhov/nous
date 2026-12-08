@@ -47,6 +47,7 @@ from nous.goals import evidence as goal_evidence
 from nous.goals import team as goal_team
 from nous.goals.quote import STEP_EVIDENCE_MAX, STEP_EVIDENCE_REF_MAX, STEP_TEXT_MAX, _visible, neutralize
 from nous.goals.store import (
+    DONE_WHEN_MAX_CHARS,
     JOURNAL_MAX_CHARS,
     MOVED_REF,
     MOVED_TEXT,
@@ -101,7 +102,7 @@ REASON_CHARS = 200  # the check's reason, as the owner's message and the journal
 DONE_CHECK_HOLDING_LABELS = frozenset({"asks_for_verdict", "scope_gap", "claim_not_backed", "evidence_thin"})
 # The claim the report judge grades: that the done-when is met, so "supported" is about completion, not only about
 # whether the coordinator's words match what was done.
-DONE_WHEN_CAP = 2000  # a done-when cut to fit is not checked; the plan and the claim may be cut
+DONE_WHEN_CAP = DONE_WHEN_MAX_CHARS  # read whole up to the most a goal holds; the plan and the claim may be cut
 DONE_CLAIM = "Every success criterion of the task is met, so the goal is done. The coordinator's summary: {claim}"
 
 

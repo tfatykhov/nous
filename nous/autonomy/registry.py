@@ -330,6 +330,12 @@ def _checks_loosens(old: Any, new: Any) -> str | None:
     return None  # the owner is asked the same things either way: nothing runs that they did not approve
 
 
+def _judge_reports_loosens(old: Any, new: Any) -> str | None:
+    if old != new and new == "off":
+        return "A goal with a team may then finish on a member's report the outside judge finds not backed."
+    return None
+
+
 def _sends_loosens(old: Any, new: Any) -> str | None:
     if old == new or new != "on":
         return None
@@ -502,13 +508,14 @@ ENTRIES: tuple[Entry, ...] = (
         _JUDGE_REPORTS_LABEL,
         "When the outside judge is sure (90 in 100 or more) that a background task's report is not backed by what the "
         "task ran, because a call it depends on failed or a file it names is not shown, the report's finish check is "
-        "marked flagged and you get one message. The task is not reopened or stopped. Off: the verdicts are only "
-        "recorded. It matters only while the server has the outside judge on for task reports.",
+        "marked flagged and you get one message. The task is not reopened or stopped, but a goal with a team waits for "
+        "you instead of finishing on that report. Off: the verdicts are only recorded. It matters only while the "
+        "server has the outside judge on for task reports.",
         "switch",
         "off",
         "At once, for the next report the judge finds not backed.",
         _judge_reports_problem,
-        _checks_loosens,
+        _judge_reports_loosens,
         values=_SWITCH,
     ),
     Entry(

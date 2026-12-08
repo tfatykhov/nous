@@ -234,7 +234,7 @@ const SWITCH_TEXTS: Record<string, Record<string, string>> = {
     off: 'Off. A request that cannot run may reach you.',
   },
   outside_judge_reports_mode: {
-    on: 'On. A report the outside judge is sure is not backed is flagged and sent to you.',
+    on: 'On. A report the outside judge is sure is not backed is flagged and sent to you, and a goal with a team waits for you instead of finishing on it.',
     off: 'Off. The outside judge only records its verdicts on reports.',
   },
 };
