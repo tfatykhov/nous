@@ -410,6 +410,19 @@ def _formation_loosens(old: Any, new: Any) -> str | None:
     return None
 
 
+_AUTO_FINISH_LABEL = "Finish a team's goal when a check confirms it is done"
+
+
+def _auto_finish_problem(value: Any) -> str | None:
+    return None if value in _SWITCH else f"{_AUTO_FINISH_LABEL} must be on or off."
+
+
+def _auto_finish_loosens(old: Any, new: Any) -> str | None:
+    if old != new and new == "on":
+        return "A goal with a team may then finish without your confirmation when the check confirms its done-when."
+    return None
+
+
 def _resource_problem(value: Any) -> str | None:
     return None if value in _SWITCH else "Goal resource access must be on or off."
 
@@ -609,6 +622,21 @@ ENTRIES: tuple[Entry, ...] = (
         _loosens_nothing,
         card=TEAM,
         choices=_claude_models,
+    ),
+    Entry(
+        "goal_auto_finish_mode",
+        _AUTO_FINISH_LABEL,
+        "When the coordinator says a goal with a team is done, one more model call checks what the members reported "
+        "and what was sent against the goal's done-when. Confirmed: the goal finishes and you are told. Not confirmed, "
+        "or no answer: the goal waits for you, as when this is off. A goal that runs every day, or one with a Telegram "
+        "delivery, keeps its own rules.",
+        "switch",
+        "on",
+        "At once, for the next claim that a goal is done.",
+        _auto_finish_problem,
+        _auto_finish_loosens,
+        values=_SWITCH,
+        card=TEAM,
     ),
     Entry(
         "box_mode",

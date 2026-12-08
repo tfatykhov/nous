@@ -160,7 +160,8 @@ async def test_a_stored_value_that_cannot_stand_is_the_default(rig):  # noqa: F8
 def test_none_is_read_when_the_app_is_built():
     """Each is read where it is used, so a change holds from the next use on."""
     names = {
-        "coordinator_mode", "team_formation_mode", "goal_resource_mode", "brief_check_mode", "brief_check_model", "brief_checks_per_day", *NUMBERS
+        "coordinator_mode", "team_formation_mode", "goal_resource_mode", "brief_check_mode", "brief_check_model", "brief_checks_per_day",
+        "goal_auto_finish_mode", *NUMBERS
     }
     for path in (ROOT / "nous").rglob("*.py"):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):

@@ -28,7 +28,10 @@ pytestmark = pg
 ROOT = Path(__file__).resolve().parents[1]
 MODE, MODELS, SETS, ROLES = "worker_options_mode", "worker_models", "worker_tool_sets", "worker_personas"
 TYPES = "worker_member_types"
-TEAMS = ("coordinator_mode", "goal_resource_mode", "team_formation_mode", "brief_check_mode", "brief_check_model")
+TEAMS = (
+    "coordinator_mode", "goal_resource_mode", "team_formation_mode", "brief_check_mode", "brief_check_model",
+    "goal_auto_finish_mode",
+)
 HAIKU = "claude-haiku-5-5"
 
 

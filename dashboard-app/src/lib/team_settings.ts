@@ -96,6 +96,7 @@ export const RESOURCES = 'goal_resource_mode';
 export const FORMATION = 'team_formation_mode';
 export const CHECK = 'brief_check_mode';
 export const CHECK_MODEL = 'brief_check_model';
+export const AUTO_FINISH = 'goal_auto_finish_mode';
 
 // ── Requests ────────────────────────────────────────────────────────────────
 
@@ -273,6 +274,7 @@ export function diffLines(before: string, after: string): DiffLine[] {
 const DEFAULT_WORDS: Record<string, string> = {
   [MODE]: 'Off', [MODELS]: "the server's two", [SETS]: 'the starting sets', [ROLES]: 'none', [TYPES]: 'the built-in types',
   [COORDINATOR]: 'Off', [FORMATION]: 'Off', [RESOURCES]: 'Off', [CHECK]: CHECK_WORDS.refuse, [CHECK_MODEL]: 'claude-haiku-5-5',
+  [AUTO_FINISH]: 'On',
 };
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
@@ -288,7 +290,7 @@ export const coordinatorText = (word: string) =>
 
 function valueWords(key: string, value: unknown): string {
   if (value === null || value === undefined) return DEFAULT_WORDS[key] ?? 'the default';
-  if (key === MODE || key === COORDINATOR || key === FORMATION || key === RESOURCES) return SWITCH_WORDS[String(value)] ?? String(value);
+  if (key === MODE || key === COORDINATOR || key === FORMATION || key === RESOURCES || key === AUTO_FINISH) return SWITCH_WORDS[String(value)] ?? String(value);
   if (key === CHECK) return CHECK_WORDS[String(value)] ?? String(value);
   if (key === MODELS) return Array.isArray(value) && value.length ? listWords(value.map(String)) : DEFAULT_WORDS[MODELS];
   const size = typeof value === 'object' ? Object.keys(value as object).length : 0;

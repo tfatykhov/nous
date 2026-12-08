@@ -36,6 +36,7 @@ function save(key: string) {
     if (key === 'coordinator_mode' && value === 'on' && !confirm) return [409, { error: TEAM_ASK, needs_confirm: true }];
     if (key === 'goal_resource_mode' && value === 'on' && !confirm) return [409, { error: 'Authorize standing access?', needs_confirm: true }];
     if (key === 'team_formation_mode' && value === 'on' && !confirm) return [409, { error: 'Authorize automatic formation?', needs_confirm: true }];
+    if (key === 'goal_auto_finish_mode' && value === 'on' && !confirm) return [409, { error: 'Authorize finishing without you?', needs_confirm: true }];
     if (key === 'brief_check_mode' && value === 'skip' && !confirm) return [409, { error: SKIP_ASK, needs_confirm: true }];
     if (key === 'worker_personas') {
       const was = row.value as Roles;
@@ -56,7 +57,7 @@ beforeEach(() => {
     'GET /autonomy/log?kind=team': () => [200, { enabled: true, changes: [] }],
     'GET /autonomy/limits': () => [200, limitsAnswer(NUMBERS)],
     [`GET /autonomy/team/roles/${READER}`]: () => [200, roleText()],
-    ...Object.fromEntries(['worker_options_mode', 'worker_models', 'worker_tool_sets', 'worker_personas', 'worker_member_types', 'coordinator_mode', 'team_formation_mode', 'goal_resource_mode', 'brief_check_mode', 'brief_check_model'].map((k) => [`PUT /autonomy/entries/${k}`, save(k)])),
+    ...Object.fromEntries(['worker_options_mode', 'worker_models', 'worker_tool_sets', 'worker_personas', 'worker_member_types', 'coordinator_mode', 'team_formation_mode', 'goal_resource_mode', 'brief_check_mode', 'brief_check_model', 'goal_auto_finish_mode'].map((k) => [`PUT /autonomy/entries/${k}`, save(k)])),
   };
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
     const method = init.method ?? 'GET';
@@ -1005,6 +1006,7 @@ describe('goals with a team', () => {
   it.each([
     ['team_formation_mode', 'Let Nous form a team for a goal', 'Authorize automatic formation?'],
     ['goal_resource_mode', 'Let goals use configured resources', 'Authorize standing access?'],
+    ['goal_auto_finish_mode', "Finish a team's goal when a check confirms it is done", 'Authorize finishing without you?'],
   ])('confirms enabling %s and can turn it off again', async (key, label, confirmation) => {
     entries(coordinatorRow({value: 'on'}), coordinatorRow({key, label}));
     await show();

@@ -12,7 +12,7 @@
     type EntryRow, type LogAnswer,
   } from '../../lib/autonomy_settings';
   import {
-    ADD_MODEL_LABEL, CHECK, CHECK_KEPT_TEXT, CHECK_MODEL, CHECK_TRY_TEXT, CHECK_WORDS, COORDINATOR, COORDINATOR_TITLE, ROLES_NEEDED_TEXT, TOOL_USE_TITLE,
+    ADD_MODEL_LABEL, AUTO_FINISH, CHECK, CHECK_KEPT_TEXT, CHECK_MODEL, CHECK_TRY_TEXT, CHECK_WORDS, COORDINATOR, COORDINATOR_TITLE, ROLES_NEEDED_TEXT, TOOL_USE_TITLE,
     checksText, coordinatorText, DEFAULT_MODELS_LABEL, DEFAULT_MODELS_TEXT, DEFAULT_SETS_LABEL, FORMATION, RESOURCES, HARDENING_OFF_TEXT, KEEP_LABEL, MODE, MODELS,
     MODELS_TITLE, NEW_SET_LABEL, NO_ROLES_TEXT, NO_TEXT, PICK_TEXT, READ_AGAIN_LABEL, ROLES, ROLES_MOVED_TEXT, ROLES_TITLE, SAVED_TEXT, SEARCH_AT,
     SERVER_MODEL_TEXT, SETS, SETS_TITLE, SET_NAME_HINT, SET_NAME_LABEL, TEAM_SUBTITLE, TEAM_TITLE, TOOL_SIDES,
@@ -71,6 +71,7 @@
   let coordinator = $derived(entries.find((e) => e.key === COORDINATOR));
   let resources = $derived(entries.find((e) => e.key === RESOURCES));
   let formation = $derived(entries.find((e) => e.key === FORMATION));
+  let autoFinish = $derived(entries.find((e) => e.key === AUTO_FINISH));
   let check = $derived(entries.find((e) => e.key === CHECK));
   let checkModel = $derived(entries.find((e) => e.key === CHECK_MODEL));
   // The server's model stays in the list when it is not offered any more.
@@ -163,7 +164,7 @@
     busy = null;
     await tick();
     // The radio the owner clicked stays checked in the page even when the change was refused.
-    for (const [name, row] of [['mode', mode], ['coordinator', coordinator], ['formation', formation], ['resources', resources], ['check', check]] as const) {
+    for (const [name, row] of [['mode', mode], ['coordinator', coordinator], ['formation', formation], ['resources', resources], ['check', check], ['auto-finish', autoFinish]] as const) {
       const radio = document.getElementById(`team-${name}-${row?.value}`) as HTMLInputElement | null;
       if (radio) radio.checked = true;
     }
@@ -521,6 +522,24 @@
       <p class="description" id="team-resources-d">{resources.description}</p>
       <p class="line">{resources.applies}</p>
       {@render changed(resources)}
+    </section>
+  {/if}
+  {#if autoFinish}
+    <section class="card" aria-labelledby="team-auto-finish">
+      <h2 id="team-auto-finish">{autoFinish.label}</h2>
+      <fieldset class="choice" disabled={busy !== null}>
+        <legend class="sr-only">{autoFinish.label}</legend>
+        {#each autoFinish.values as word (word)}
+          <label class="opt opt-{word}" class:on={autoFinish.value === word}>
+            <input type="radio" id="team-auto-finish-{word}" name="team-auto-finish" value={word} checked={autoFinish.value === word}
+              aria-describedby="team-auto-finish-d" onchange={() => void save(AUTO_FINISH, AUTO_FINISH, word, SAVED_TEXT, 'Turn on')} />
+            <span>{SWITCH_WORDS[word] ?? word}</span>
+          </label>
+        {/each}
+      </fieldset>
+      <p class="description" id="team-auto-finish-d">{autoFinish.description}</p>
+      <p class="line">{autoFinish.applies}</p>
+      {@render changed(autoFinish)}
     </section>
   {/if}
   {#if coordinator}<LimitsTab team read={$store.lastUpdated} />{/if}
