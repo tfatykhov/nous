@@ -177,3 +177,29 @@ async def test_a_one_off_goal_reads_its_newest_receipt(runner_env, tmp_path):  #
     await saved(w)
     await w.store.reconcile_deliveries()
     assert (await w.store.get(w.goal.id)).state == "done"
+
+
+async def test_an_unconfirmed_upload_of_a_day_the_driver_closes_waits_for_the_owner(runner_env, tmp_path):  # noqa: F811
+    from test_goals_driver import _finish
+
+    w = await world(runner_env, tmp_path)
+    await set_goal(w, delivery_rule=RULE, plan=PLAN, daily_at_minute=540)
+    await saved(w, state="unknown")  # Telegram may have the file
+    await _finish(w, w.root)  # the chain ends within the grace period
+    await w.driver.tick()
+    assert (await w.store.sessions(w.goal.id))[-1].ended_at
+    async with w.db.session() as s:
+        await s.execute(
+            update(TelegramDelivery)
+            .where(TelegramDelivery.goal_id == w.goal.id)
+            .values(updated_at=datetime.now(UTC) - timedelta(days=1))
+        )
+        await s.commit()
+    await set_goal(w, next_wake_at=datetime.now(UTC))  # the next day is due
+    await w.driver.tick()
+    goal = await w.store.get(w.goal.id)
+    assert (goal.state, goal.pause_reason) == ("paused", "waiting_for_owner")
+    assert len(await w.store.sessions(goal.id)) == 1  # no next day before the owner checks the destination
+    await w.store.confirm_done(goal.id, actor="owner")  # the owner checked: the day closes, the upload is resolved
+    await w.store.reconcile_deliveries()
+    assert (await w.store.get(goal.id)).state == "active"

@@ -235,16 +235,21 @@ def _is_recurring(goal: Goal) -> bool:
     return goal.daily_at_minute is not None
 
 
-async def open_next_day(s: AsyncSession, agent_id: str, goal: Goal) -> list[str]:
+async def open_next_day(s: AsyncSession, agent_id: str, goal: Goal, *, unknown_too: bool = False) -> list[str]:
     """A day of ``goal`` (one that runs every day) is over, in the caller's transaction: its Telegram receipts are used,
     whatever the schedule says later, and the owner's closed delivery steps open again for the next day's file and
-    receipt. Returns the steps opened."""
+    receipt. An ``unknown`` receipt stays unused (``verify_delivery`` asks the owner about it) unless ``unknown_too``:
+    the owner closed the day. Returns the steps opened."""
     from nous.goals.tools import delivery_step_ids  # tools imports this module
     from nous.storage.models import TelegramDelivery
 
     await s.execute(
         update(TelegramDelivery)
-        .where(TelegramDelivery.goal_id == goal.id, TelegramDelivery.agent_id == agent_id)
+        .where(
+            TelegramDelivery.goal_id == goal.id,
+            TelegramDelivery.agent_id == agent_id,
+            *([] if unknown_too else [TelegramDelivery.state != "unknown"]),
+        )
         .values(day_closed=True)
     )
     plan = goal.plan or []
@@ -960,7 +965,7 @@ class GoalStore:
             date, when = day.date(), f"{wake:%Y-%m-%d %H:%M} UTC"
         values = {"state": "active", "pause_reason": None, "next_wake_at": wake, **_NO_REQUEST}
         note = f"Day {date:%Y-%m-%d} {how}. The goal runs again at {when}."
-        if opened := await open_next_day(s, self.agent_id, goal):
+        if opened := await open_next_day(s, self.agent_id, goal, unknown_too=actor in OWNER_ACTORS):
             note += f" Delivery steps {', '.join(opened)} are open again."
         return await self._apply(
             s, goal, (goal.state,), values, actor=actor, note=note, session_n=row.n if row else None, evidence=evidence
@@ -1087,6 +1092,20 @@ class GoalStore:
                 return "The goal is no longer eligible for automatic completion."
             if await self._open_session(s, goal_id) is not row:
                 return "The session changed; delivery will be checked again."
+            if _is_recurring(goal):  # an upload of any day that may have reached Telegram waits for the owner
+                receipt = await s.scalar(
+                    select(TelegramDelivery)
+                    .where(
+                        TelegramDelivery.goal_id == goal.id,
+                        TelegramDelivery.agent_id == self.agent_id,
+                        TelegramDelivery.day_closed.is_(False),
+                        TelegramDelivery.state == "unknown",
+                    )
+                    .order_by(TelegramDelivery.updated_at)
+                    .limit(1)
+                )
+                if receipt is not None:
+                    return await self._unconfirmed(s, goal, receipt)
             if _is_recurring(goal) and row is None:  # the day is closed already: its receipt must not close the next
                 return "No session of this goal is open; delivery is checked in the next one."
             receipt = await s.scalar(
@@ -1103,18 +1122,7 @@ class GoalStore:
             if receipt is None or receipt.state == "refused":
                 return "The designated artifact still needs a confirmed Telegram delivery."
             if receipt.state == "unknown":
-                now = await s.scalar(select(func.clock_timestamp()))
-                if receipt.updated_at < now - timedelta(seconds=max(60, self._settings.tool_timeout) + 60):
-                    await self._apply(
-                        s,
-                        goal,
-                        ("active",),
-                        {"state": "paused", "pause_reason": "waiting_for_owner", "next_wake_at": None},
-                        actor="harness",
-                        note="Telegram may have accepted the file. Automatic replay is blocked. "
-                        "Check the destination before deciding whether to confirm or cancel this goal.",
-                    )
-                return "Delivery is unconfirmed. A second send is blocked."
+                return await self._unconfirmed(s, goal, receipt)
 
             rule = goal.delivery_rule
             if (
@@ -1204,6 +1212,21 @@ class GoalStore:
             note = "Completed automatically from the owner-authorized Telegram delivery receipt."
             await self._finish_locked(s, goal, row, actor="harness", note=note, summary=note, evidence=evidence)
             return note
+
+    async def _unconfirmed(self, s: AsyncSession, goal: Goal, receipt: Any) -> str:
+        """An ``unknown`` receipt: past its grace period the goal is paused for the owner."""
+        now = await s.scalar(select(func.clock_timestamp()))
+        if receipt.updated_at < now - timedelta(seconds=max(60, self._settings.tool_timeout) + 60):
+            await self._apply(
+                s,
+                goal,
+                ("active",),
+                {"state": "paused", "pause_reason": "waiting_for_owner", "next_wake_at": None},
+                actor="harness",
+                note="Telegram may have accepted the file. Automatic replay is blocked. "
+                "Check the destination before deciding whether to confirm or cancel this goal.",
+            )
+        return "Delivery is unconfirmed. A second send is blocked."
 
     async def cancel(self, ref: GoalRef, *, actor: str) -> Goal:
         """A draft, active or paused goal to ``cancelled``. With a session open, the driver is also asked to stop
