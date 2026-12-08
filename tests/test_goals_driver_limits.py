@@ -281,6 +281,19 @@ async def test_cancelling_a_goal_ends_a_fire_under_way_of_a_closed_sessions_sche
     assert (await intention_of(w.env, "subtask", fire.id)).root_cancelled_at is not None
 
 
+async def test_finishing_a_daily_goal_stops_the_schedule_of_a_closed_session(env_factory):  # noqa: F811
+    w = await _cont_world(env_factory)
+    goal = await _active(w)
+    root, _closed, schedule = await _closed_with_schedule(w, goal)
+    fire = await create_fire(w.env.heart, w.env.settings, await w.env.heart.schedules.get(schedule.id))
+    await _set_goal(w, goal, daily_at_minute=540)
+    await w.store.finish_goal(goal.id, actor="owner")
+    assert (await w.env.heart.schedules.get(schedule.id)).active is False
+    assert (await w.env.heart.subtasks.get(fire.id)).status == "cancelled"
+    assert (await _intention(w, root.id)).root_cancelled_at is not None
+    assert any(r.text == "Session 1 is being stopped: the owner finished the goal." for r in await _harness(w, goal))
+    assert (await _goal(w, goal)).state == "done"
+
 async def test_cancelling_a_goal_with_an_open_session_that_made_a_schedule_journals_its_end_once(env_factory):  # noqa: F811
     w = await _cont_world(env_factory)
     goal = await _active(w)

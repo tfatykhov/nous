@@ -141,6 +141,7 @@ ROUTE_RULE: dict[tuple[str, str], str] = {
     ("POST", "/goals/{ref}/pause"): OWNER,
     ("POST", "/goals/{ref}/resume"): OWNER,
     ("POST", "/goals/{ref}/confirm-done"): OWNER,
+    ("POST", "/goals/{ref}/finish"): OWNER,
     ("POST", "/goals/{ref}/stop"): OWNER,
     ("POST", "/goals/{ref}/cancel"): OWNER,
     ("POST", "/goals/{ref}/run-now"): OWNER,

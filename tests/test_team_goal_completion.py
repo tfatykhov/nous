@@ -253,3 +253,118 @@ async def test_coordinator_dispatch_receipt_completes_goal(runner_env, tmp_path)
     assert (await w.store.get(w.goal.id)).state == "done"
     await w.store.reconcile_deliveries()
     assert client.post.await_count == 1
+
+
+@pytest.mark.postgres_only
+async def test_confirming_a_recurring_team_goals_day_closes_the_session_and_keeps_the_goal(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    async with w.db.session() as s:
+        await s.execute(update(Goal).where(Goal.id == w.goal.id).values(daily_at_minute=540))
+        await s.commit()
+    note, _plan = goal_tools(w, w.goal, w.row)
+    assert not (await note(kind="done_claim", text="Today's report is sent"))[1]
+    request = await _request(w)
+    day = await w.store.confirm_done(w.goal.id, actor="owner")
+    assert (day.state, day.pause_reason, day.finished_at) == ("active", None, None) and day.next_wake_at
+    async with w.db.session() as s:
+        closed = await s.get(GoalSession, w.row.id)
+        assert closed.ended_at and "confirmed the day" in closed.summary
+        assert (await s.get(IntentionProposal, request)).state == "cancelled"
+    assert (await journal(w, w.goal, "state"))[-1].text.startswith("Day ")
+
+
+@pytest.mark.postgres_only
+async def test_a_confirmed_day_starts_the_next_days_session_once(runner_env, tmp_path):  # noqa: F811
+    from datetime import UTC, datetime, timedelta
+
+    from nous.goals import pacing
+
+    w = await world(runner_env, tmp_path, goals_pacing_enabled=True, goals_timezone="America/New_York")
+    midnight = pacing.day_start(datetime.now(UTC), pacing.zone(w.env.settings))
+    async with w.db.session() as s:  # day 1's session started yesterday; the goal's time, 00:00, has come today
+        await s.execute(update(Goal).where(Goal.id == w.goal.id).values(daily_at_minute=0))
+        await s.execute(
+            update(GoalSession).where(GoalSession.id == w.row.id).values(started_at=midnight - timedelta(hours=2))
+        )
+        await s.commit()
+    note, _plan = goal_tools(w, w.goal, w.row)
+    assert not (await note(kind="done_claim", text="Yesterday's report is sent"))[1]
+    await w.store.confirm_done(w.goal.id, actor="owner")
+    await w.driver.tick()
+    sessions = await w.store.sessions(w.goal.id)
+    assert len(sessions) == 2 and sessions[-1].ended_at is None
+    await w.driver.tick()
+    assert len(await w.store.sessions(w.goal.id)) == 2  # one session a day
+
+
+@pytest.mark.postgres_only
+async def test_a_recurring_team_goal_delivers_once_each_day(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    import hashlib
+    from dataclasses import replace
+
+    from test_goal_telegram_delivery import provider, send
+
+    from nous.api import telegram_delivery
+    from nous.goals import chain
+
+    w = await world(runner_env, tmp_path, telegram_chat_id="-123")
+    w.env.settings._owner_sends_mode = "on"
+    rule = {"step_id": "s1", "required_steps": [], "artifact_path": "tasks/1/out/kept-1-final.txt", "chat_id": "-123"}
+    async with w.db.session() as s:
+        await s.execute(update(Goal).where(Goal.id == w.goal.id).values(delivery_rule=rule, daily_at_minute=540))
+        await s.commit()
+    _, plan = goal_tools(w, w.goal, w.row)
+    assert not (await plan(steps=[{"text": "Send today's report"}]))[1]
+
+    def copy(name, workspace, limit, sink=None):  # each day's session writes its own report
+        data = f"report of {name.split('/')[1]}".encode()
+        if sink is not None:
+            sink.write(data)
+        return hashlib.sha256(data).hexdigest()
+
+    async def no_sources_check(*args):  # the artifact-source check has its own tests
+        return None
+
+    monkeypatch.setattr(team_task, "copy_artifact", copy)
+    monkeypatch.setattr(chain, "check_artifact_sources", no_sources_check)
+    client = provider()
+
+    async def deliver(root_id, *, as_root=None):  # the file of root_id, sent by the coordinator of as_root
+        session_root = as_root or root_id
+        token = uuid.uuid4()
+        async with w.db.session() as s:
+            await s.execute(
+                update(Intention).where(Intention.id == session_root).values(state="deciding", claim_token=token)
+            )
+            await s.commit()
+        ctx = ExecutionContext(kind="continuation", authority="internal_only", intention_id=session_root,
+                               root_intention_id=session_root, coordinator=True, claim_token=token)
+        path = tmp_path / "intentions" / str(root_id) / rule["artifact_path"]
+        binding = await w.chain.check_delivery(ctx, {"file_path": str(path), "step_id": "s1"})
+        result, _ = await send(binding, client)
+        assert not result.get("is_error"), result
+        return binding
+
+    def days():
+        return [r.text for r in journal_rows if r.text.startswith("Day ")]
+
+    day1 = await deliver(w.root.id)
+    journal_rows = await journal(w, w.goal, "state")
+    assert len(days()) == 1 and (await w.store.sessions(w.goal.id))[-1].ended_at
+    goal = await w.store.get(w.goal.id)
+    assert goal.state == "active" and goal.plan[0]["status"] == "open"  # the delivery step is open for day 2
+
+    assert await w.driver.start_session(w.goal.id, trigger="run_now")
+    root2 = (await w.store.sessions(w.goal.id))[-1].root_id
+    with pytest.raises(DeliveryRefused, match="made today"):  # day 1's file is not day 2's delivery
+        await deliver(w.root.id, as_root=root2)
+    day2 = await deliver(root2)
+    assert day2.sha256 != day1.sha256 and client.post.await_count == 2
+    journal_rows = await journal(w, w.goal, "state")
+    assert len(days()) == 2 and (await w.store.sessions(w.goal.id))[-1].ended_at
+    assert (await w.store.get(w.goal.id)).state == "active"
+
+    assert await telegram_delivery.claim(day2) == (None, 51)  # a second send of day 2's file replays its receipt
+    with pytest.raises(telegram_delivery.DeliveryConflict):  # another file for day 2 is refused
+        await telegram_delivery.claim(replace(day2, sha256="0" * 64))
+    assert client.post.await_count == 2

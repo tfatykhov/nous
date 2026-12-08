@@ -174,7 +174,7 @@ OWNER_ROUTES: dict[tuple[str, str], tuple[bytes, int, dict[str, object] | None]]
             *(
                 f"/goals/G-0001/{action}"
                 for action in (
-                    "approve", "pause", "resume", "confirm-done", "stop", "cancel", "run-now", "budget", "sessions",
+                    "approve", "pause", "resume", "confirm-done", "finish", "stop", "cancel", "run-now", "budget", "sessions",
                     "deadline", "note", "contained", "commands",
                 )
             ),
@@ -577,7 +577,7 @@ def test_exactly_the_owner_routes_are_guarded(tmp_path) -> None:
         | JUDGE_SECOND_ROUTE_SET
         | TOOL_LOADING_ROUTE_SET
     )
-    assert len(GOAL_ROUTE_SET) == 29
+    assert len(GOAL_ROUTE_SET) == 30
     assert len(AUTONOMY_ROUTE_SET) == 14
     assert len(JUDGE_SECOND_ROUTE_SET) == 5
     assert len(TOOL_LOADING_ROUTE_SET) == 2

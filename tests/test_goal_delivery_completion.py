@@ -108,3 +108,98 @@ async def test_stale_unknown_send_requires_attention_and_never_autocompletes(run
     goal = await w.store.get(w.goal.id)
     assert (goal.state, goal.pause_reason) == ("paused", "waiting_for_owner")
     assert goal.plan[1]["status"] == "open"
+
+
+async def test_a_recurring_goals_delivery_closes_the_day_and_an_old_receipt_closes_no_later_day(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    await set_goal(w, delivery_rule=RULE, plan=PLAN, daily_at_minute=540)
+    await saved(w)
+    await w.store.reconcile_deliveries()
+    goal = await w.store.get(w.goal.id)
+    assert (goal.state, goal.finished_at) == ("active", None) and goal.next_wake_at is not None
+    assert (await w.store.sessions(goal.id))[-1].ended_at
+    days = [r for r in await journal(w, goal, "state") if r.text.startswith("Day ")]
+    assert len(days) == 1 and days[0].actor == "harness" and "telegram:-123/27" in days[0].evidence
+    await w.store.reconcile_deliveries()  # no session is open: nothing more is closed
+    assert (await w.store.get(goal.id)).next_wake_at == goal.next_wake_at
+    assert await w.driver.start_session(goal.id, trigger="run_now")  # the next day's session
+    await w.store.reconcile_deliveries()
+    assert (await w.store.sessions(goal.id))[-1].ended_at is None  # day 1's receipt is not day 2's delivery
+    assert len([r for r in await journal(w, goal, "state") if r.text.startswith("Day ")]) == 1
+    async with w.db.session() as s:  # day 1's send left unknown does not pause day 2
+        await s.execute(
+            update(TelegramDelivery)
+            .where(TelegramDelivery.goal_id == goal.id)
+            .values(state="unknown", message_id=None, sent_at=None, updated_at=datetime.now(UTC) - timedelta(days=1))
+        )
+        await s.commit()
+    await w.store.reconcile_deliveries()
+    assert (await w.store.get(goal.id)).state == "active"
+
+
+async def test_a_closed_days_receipt_stays_used_when_the_goal_stops_running_daily(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    plan = [{"id": "s2", "text": "Deliver", "status": "open"}]
+    await set_goal(w, delivery_rule={**RULE, "required_steps": []}, plan=plan, daily_at_minute=540)
+    await saved(w)
+    await w.store.reconcile_deliveries()
+    goal = await w.store.get(w.goal.id)
+    assert goal.state == "active" and goal.plan[0]["status"] == "open"  # the day is closed
+    await set_goal(w, daily_at_minute=None)  # the owner turns "once a day" off
+    await w.store.reconcile_deliveries()
+    goal = await w.store.get(w.goal.id)
+    assert (goal.state, goal.plan[0]["status"]) == ("active", "open")  # day 1's file does not finish the goal
+
+
+async def test_a_daily_session_the_driver_closes_ends_its_day_for_delivery(runner_env, tmp_path):  # noqa: F811
+    from sqlalchemy import select
+    from test_goals_driver import _finish
+
+    w = await world(runner_env, tmp_path)
+    plan = [*PLAN, {"id": "s3", "text": "Review", "status": "open"}]
+    await set_goal(w, delivery_rule=RULE, plan=plan, daily_at_minute=540)
+    await saved(w)
+    await w.store.reconcile_deliveries()
+    assert (await w.store.get(w.goal.id)).plan[1]["status"] == "closed"  # Other plan steps remain open.
+    await _finish(w, w.root)  # the chain ends with the day unconfirmed
+    await w.driver.tick()
+    assert (await w.store.sessions(w.goal.id))[-1].ended_at
+    goal = await w.store.get(w.goal.id)
+    assert [step["status"] for step in goal.plan] == ["open", "open", "open"]  # the next day delivers its own file
+    async with w.db.session() as s:
+        assert (await s.scalar(select(TelegramDelivery.day_closed).where(TelegramDelivery.goal_id == goal.id)))
+
+
+async def test_a_one_off_goal_reads_its_newest_receipt(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    await set_goal(w, delivery_rule=RULE, plan=PLAN)
+    await saved(w, state="refused", producer_root_id=uuid4())  # an older attempt, refused
+    await saved(w)
+    await w.store.reconcile_deliveries()
+    assert (await w.store.get(w.goal.id)).state == "done"
+
+
+async def test_an_unconfirmed_upload_of_a_day_the_driver_closes_waits_for_the_owner(runner_env, tmp_path):  # noqa: F811
+    from test_goals_driver import _finish
+
+    w = await world(runner_env, tmp_path)
+    await set_goal(w, delivery_rule=RULE, plan=PLAN, daily_at_minute=540)
+    await saved(w, state="unknown")  # Telegram may have the file
+    await _finish(w, w.root)  # the chain ends within the grace period
+    await w.driver.tick()
+    assert (await w.store.sessions(w.goal.id))[-1].ended_at
+    async with w.db.session() as s:
+        await s.execute(
+            update(TelegramDelivery)
+            .where(TelegramDelivery.goal_id == w.goal.id)
+            .values(updated_at=datetime.now(UTC) - timedelta(days=1))
+        )
+        await s.commit()
+    await set_goal(w, next_wake_at=datetime.now(UTC))  # the next day is due
+    await w.driver.tick()
+    goal = await w.store.get(w.goal.id)
+    assert (goal.state, goal.pause_reason) == ("paused", "waiting_for_owner")
+    assert len(await w.store.sessions(goal.id)) == 1  # no next day before the owner checks the destination
+    await w.store.confirm_done(goal.id, actor="owner")  # the owner checked: the day closes, the upload is resolved
+    await w.store.reconcile_deliveries()
+    assert (await w.store.get(goal.id)).state == "active"

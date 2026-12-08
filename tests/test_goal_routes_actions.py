@@ -64,6 +64,7 @@ CALLS: dict[str, Callable[[GoalStore, Goal], Awaitable[Any]]] = {
     "run-now": lambda s, g: s.request_run_now(g.id, actor="owner"),
     "resume": lambda s, g: s.resume(g.id, actor="owner"),
     "confirm-done": lambda s, g: s.confirm_done(g.id, actor="owner"),
+    "finish": lambda s, g: s.finish_goal(g.id, actor="owner"),
     "pause": lambda s, g: s.pause(g.id, actor="owner"),
     "stop": lambda s, g: s.stop(g.id, actor="owner"),
     "budget": lambda s, g: s.raise_budget(g.id, total=g.total_budget + 1, actor="owner"),
@@ -80,7 +81,7 @@ CALLS: dict[str, Callable[[GoalStore, Goal], Awaitable[Any]]] = {
 # (state, options) per case. Options: reason, session (an open session), request (a pending one), spent ("all": the
 # total budget), deadline (days from now), channel (False: none), default_chat, deadline_days (a draft's length),
 # proposed_by, commands (in the mode), sibling (another goal is in it), no_allow (it cannot be allowed to run any
-# command).
+# command), daily (it runs every day).
 CASES: dict[str, dict[str, Any]] = {
     "draft": {"state": "draft"},
     "draft-no-channel": {"state": "draft", "channel": False},
@@ -122,6 +123,15 @@ CASES: dict[str, dict[str, Any]] = {
     "draft-sibling-in-the-mode": {"state": "draft", "sibling": True},
     "active-sibling-in-the-mode": {"state": "active", "sibling": True, "no_allow": True},
     "paused-sibling-in-the-mode": {"state": "paused", "reason": "owner", "sibling": True, "no_allow": True},
+    # A goal that runs every day: it is finished by the owner, not by a confirmed day
+    "draft-daily": {"state": "draft", "daily": True},
+    "active-daily": {"state": "active", "daily": True},
+    "active-daily-session-open": {"state": "active", "daily": True, "session": True},
+    "paused-owner-daily": {"state": "paused", "reason": "owner", "daily": True},
+    "paused-waiting-daily-session-open": {
+        "state": "paused", "reason": "waiting_for_owner", "daily": True, "session": True,
+    },
+    "done-daily": {"state": "done", "daily": True},
 }
 SETTINGS: dict[str, dict[str, Any]] = {"plain": {}, "pacing_on": PACING_ON, "commands_on": COMMANDS_ON}
 
@@ -156,6 +166,8 @@ async def _goal(env: Env, case: dict[str, Any]) -> Goal:
         goal = await paused(store, case["reason"], **over)
     else:
         goal = await active(store, **over)
+    if case.get("daily"):
+        await set_values(store, goal, daily_at_minute=540)
     if case.get("spent") == "all":
         await add_session(store, goal, n=1, spent=goal.total_budget)
     if case.get("session"):
@@ -213,6 +225,8 @@ async def test_actions_equal_what_the_real_store_accepts(db, name: str, settings
     assert ("sessions" in listed) is (settings == "pacing_on" and live)
     allowed = live and not case.get("commands") and not case.get("no_allow")
     assert ("commands" in listed) is (settings == "commands_on" and allowed)
+    assert ("finish" in listed) is (bool(case.get("daily")) and case["state"] in ("active", "paused"))
+    assert detail.get("recurring", False) is bool(case.get("daily"))
 
 
 def test_the_cases_reach_every_state_and_pause_reason_and_every_action_has_a_call() -> None:

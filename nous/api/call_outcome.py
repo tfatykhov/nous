@@ -39,6 +39,7 @@ class TelegramDelivery:
     copy: Callable[[int, BinaryIO], Awaitable[str]]
     authorize: Callable[[], Awaitable[None]]
     replay_only: bool = False
+    recurring: bool = False  # a goal that runs every day: one delivery per session root, not one per goal
     video: str | None = None
     verify: Callable[[UUID], Awaitable[None]] | None = None
 

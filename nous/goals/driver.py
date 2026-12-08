@@ -58,6 +58,7 @@ from nous.goals.store import (
     clip,
     ending_text,
     moved_steps,
+    open_next_day,
     request_ref,
 )
 from nous.heart.censor_actions import gate_subtask_task
@@ -365,7 +366,8 @@ class GoalDriver:
 
     async def tick(self) -> TickReport:
         """One pass, in order: claim the goal channels into the journals (first, so a session the owner stops
-        has its reports journalled before its close), act on the owner's stop and cancel requests, close the
+        has its reports journalled before its close), act on the owner's stop and cancel requests, close the day a goal
+        that runs every day still waits on from before today (``GoalStore.close_unconfirmed_days``), close the
         sessions whose chain has ended, settle the team runs no worker has, end the chains with a task stuck past its
         time limit, read again what open and recently closed sessions spent (and journal what a resumed chain of a
         closed one asked the owner and how it ended), pause the goals a stop condition holds, then
@@ -384,6 +386,7 @@ class GoalDriver:
             claimed = await self.claim_reports()
             stopped = await self.handle_requests()
             await self._store.reconcile_deliveries()
+            await self._store.close_unconfirmed_days()  # before the starts, so pacing can start today's session
             closed = await self.close_finished()
             await self._settle_lost_runs()
             stopped += await self.catch_stuck()
@@ -1399,7 +1402,7 @@ class GoalDriver:
                 await s.commit()
                 return root_id
             now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
-            goal = (await s.execute(select(Goal).where(Goal.id == row.goal_id))).scalar_one()
+            goal = (await s.execute(select(Goal).where(Goal.id == row.goal_id).with_for_update())).scalar_one()
             await self._end(
                 s,
                 goal,
@@ -2009,6 +2012,8 @@ class GoalDriver:
                 .execution_options(synchronize_session=False)
             )
         note = f"Session {row.n} ended: {outcome}, {spent} tokens."
+        if goal.daily_at_minute is not None and (opened := await open_next_day(s, self._agent_id, goal)):
+            note += f" Delivery steps {', '.join(opened)} are open again for the next day."
         if detail:
             note += f"\n{detail}"
         # The chain's note on one line after the label (line breaks and runs of whitespace become one space), so no

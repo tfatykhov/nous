@@ -347,3 +347,34 @@ async def test_claims_on_a_goal_that_was_not_active_and_a_refused_claim_take_not
         await s.commit()
     assert await w.driver.apply_stop_conditions() == 1
     assert (await goal_row(w, w.goal)).pause_reason == "stalled"
+
+
+async def test_the_tick_closes_a_day_of_a_daily_goal_left_unconfirmed_since_yesterday(runner_env):  # noqa: F811
+    from nous.goals import pacing
+
+    w = await _turn(runner_env, goals_pacing_enabled=True, goals_timezone="America/New_York")
+    await set_goal(w, w.goal, daily_at_minute=540)
+    await w.note(kind="done_claim", text=CLAIM)
+    assert (await goal_row(w, w.goal)).pause_reason == "waiting_for_owner"
+    midnight = pacing.day_start(datetime.now(UTC), pacing.zone(w.env.settings))
+    async with w.db.session() as s:
+        await s.execute(
+            update(GoalSession).where(GoalSession.id == w.row.id).values(started_at=midnight - timedelta(hours=2))
+        )
+        await s.commit()
+    await w.driver.tick()
+    assert (await goal_row(w, w.goal)).pause_reason != "waiting_for_owner"
+    async with w.db.session() as s:
+        closed = (await s.execute(select(GoalSession).where(GoalSession.id == w.row.id))).scalar_one()
+    assert closed.ended_at is not None and closed.summary == "Day not confirmed; closed when the next day came."
+
+
+async def test_confirming_a_day_of_a_daily_goal_without_a_team_leaves_it_active(runner_env):  # noqa: F811
+    w = await _turn(runner_env)
+    await set_goal(w, w.goal, daily_at_minute=540)
+    await w.note(kind="done_claim", text=CLAIM)
+    day = await w.store.confirm_done(w.goal.id, actor="owner")
+    assert (day.state, day.pause_reason, day.finished_at) == ("active", None, None) and day.next_wake_at is not None
+    assert (await journal(w, w.goal, "state"))[-1].text.startswith("Day ")
+    async with w.db.session() as s:  # the day's session closes with it: the goal cannot claim done again today
+        assert (await s.get(GoalSession, w.row.id)).ended_at is not None

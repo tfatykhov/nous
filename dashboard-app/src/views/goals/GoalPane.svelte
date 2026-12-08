@@ -15,7 +15,7 @@
     deadlineProblem, typedNumber,
     commandsMostHoursLeft, commandsProblem, commandsSentence,
     actorWord, asksFirst, confirmText, deadlineText, formatNumber, formatTokens, fromOwner, goalAction, intervalText,
-    journalKindWord, nextSessionText, proposerWord, refusalText, resumeLabel, sessionOutcomeWord, spanText, spentPercent,
+    journalKindWord, nextSessionText, proposerWord, refusalText, resumeLabel, confirmDoneLabel, sessionOutcomeWord, spanText, spentPercent,
     stateWord, type Action, type GoalDetail, type GoalOptions, type PlanStep,
     ONCE_A_DAY_SESSIONS_NOTE, dailyHint, howOftenText, sessionsBody, sessionsForm, sessionsNote, sessionsPerDayText,
     sessionsProblem, type SessionsBody, type SessionsForm,
@@ -298,6 +298,7 @@
     'run-now': 'Yes, run a session now',
     resume: 'Yes, resume',
     'confirm-done': 'Yes, it is done',
+    finish: 'Yes, finish the goal',
     pause: 'Yes, pause',
     stop: 'Yes, stop now',
     budget: 'Yes, change the budget',
@@ -313,7 +314,14 @@
    * done, not "Not done yet". */
   const primary = (action: Action) =>
     action === 'approve' || action === 'confirm-done' || (action === 'resume' && goal.pause_reason !== 'waiting_for_owner');
-  const label = (action: Action) => (action === 'resume' ? resumeLabel(goal) : ACTION_TEXT[action].label);
+  const label = (action: Action) =>
+    action === 'resume' ? resumeLabel(goal) : action === 'confirm-done' ? confirmDoneLabel(goal) : ACTION_TEXT[action].label;
+  /** The confirmation's Yes: a goal that runs every day confirms today, and a goal waiting for the owner keeps working. */
+  const yesLabel = (action: Action) =>
+    action === 'resume' && goal.pause_reason === 'waiting_for_owner' ? 'Yes, keep working'
+      : action === 'confirm-done' && goal.recurring ? 'Yes, today is done' : YES[action];
+  /** Drawn as a warning when it ends something for good; closing one day of a daily goal does not. */
+  const ends = (action: Action) => ACTION_TEXT[action].ends && !(action === 'confirm-done' && goal.recurring);
   const sessionLength = (start: string | null, end: string | null) =>
     start && end ? spanText(new Date(end).getTime() - new Date(start).getTime()) : start ? 'running' : '';
 </script>
@@ -538,7 +546,7 @@
         {#each buttons as action (action)}
           <Button id={buttonId(action)} data-action={action} size="sm"
             variant={primary(action) ? 'default' : 'outline'}
-            class="max-md:min-h-11 max-md:px-4 {action === 'cancel' ? 'hover:border-[var(--err-text)] hover:text-[var(--err-text)]' : ''}"
+            class="max-md:min-h-11 max-md:px-4 {action === 'cancel' || action === 'finish' ? 'hover:border-[var(--err-text)] hover:text-[var(--err-text)]' : ''}"
             disabled={busy !== null} aria-expanded={asksFirst(action) ? confirming === action : undefined}
             onclick={() => void press(action)}>
             {busy === action ? 'Working…' : label(action)}
@@ -637,9 +645,9 @@
           <p id={sentenceId()} tabindex="-1">{confirmText(action, goal, { driverRunning })}</p>
         {/if}
         <div class="actions">
-          <Button size="sm" class="max-md:min-h-11 max-md:px-4" variant={ACTION_TEXT[action].ends ? 'destructive' : 'default'}
+          <Button size="sm" class="max-md:min-h-11 max-md:px-4" variant={ends(action) ? 'destructive' : 'default'}
             disabled={busy !== null || (action === 'budget' && !budgetReady) || (action === 'deadline' && !deadlineReady) || (action === 'sessions' && !sessionsReady)}
-            onclick={() => void yes(action)}>{action === 'resume' && goal.pause_reason === 'waiting_for_owner' ? 'Yes, keep working' : YES[action]}</Button>
+            onclick={() => void yes(action)}>{yesLabel(action)}</Button>
           <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" onclick={() => void no()}>No</Button>
         </div>
       </div>

@@ -914,7 +914,8 @@ class TeamTask(Base):
 
 
 class TelegramDelivery(Base):
-    """A goal's single designated Telegram upload, across coordinator sessions and restarts."""
+    """A goal's designated Telegram upload, across coordinator sessions and restarts: one per goal, or one per
+    session root (each day) for a goal that runs every day (migration 143)."""
 
     __tablename__ = "telegram_deliveries"
     __table_args__ = (
@@ -930,11 +931,12 @@ class TelegramDelivery(Base):
     agent_id: Mapped[str] = mapped_column(Text, nullable=False)
     step_id: Mapped[str] = mapped_column(Text, nullable=False)
     path: Mapped[str] = mapped_column(Text, nullable=False)
-    producer_root_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    producer_root_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     chat_id: Mapped[str] = mapped_column(Text, nullable=False)
     sha256: Mapped[str] = mapped_column(Text, nullable=False)
     attempt_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     media_evidence: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    day_closed: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
     state: Mapped[str] = mapped_column(Text, nullable=False)
     message_id: Mapped[int | None] = mapped_column(BigInteger)
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
