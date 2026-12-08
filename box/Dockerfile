@@ -18,7 +18,7 @@ COPY *.py /srv/
 
 FROM base AS box
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    bash ca-certificates curl file git jq less make patch procps ripgrep sqlite3 tree unzip xz-utils zip \
+    bash ca-certificates curl ffmpeg file git jq less make patch procps ripgrep sqlite3 tesseract-ocr tree unzip xz-utils zip \
     gcc g++ libc6-dev pkg-config \
     postgresql-17 postgresql-17-pgvector \
     && rm -rf /var/lib/apt/lists/* \
