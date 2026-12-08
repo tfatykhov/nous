@@ -137,8 +137,8 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
         "and nothing else. Give the member a type from team_status, or its tools. One task cannot both read private "
         "things and go online. A task that goes online is checked first for details it does not need. With after, it "
         "waits for earlier tasks and starts by itself when they are all done, so you can lay out several steps in one "
-        "turn. To deploy what a member built through a connected service, list the built files in artifacts and give "
-        "the deploy task after on the build task."
+        "turn. To deploy what a member built through a connected service, give the deploy task after on the build "
+        "task and the build task's out/ folder in artifacts."
     ),
     "input_schema": {
         "type": "object",
@@ -190,12 +190,12 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
                 "type": "array",
                 "items": {"type": "string"},
                 "maxItems": team_task.ARTIFACTS_MAX,
-                "description": "For a connected service member: binary files it may send, named by canonical paths "
-                "intentions/<root>/tasks/<number>/out/<file> of online tasks of this goal. A file of a task in after "
-                "need not exist yet: the files are read when the task starts (a sandbox member's kept files are "
-                "out/kept-<n>-<name>, n counting from 1 in the order it keeps them). The member puts each file's "
-                "nous-artifact: reference where the content goes in its call, even inside code, and the service "
-                "decodes it from base64.",
+                "description": "For a connected service member: files it may send, of online tasks of this goal. "
+                "Best a task's whole folder, intentions/<root>/tasks/<number>/out/ (with the slash): every file it "
+                "has there, so no name is guessed; or one file, intentions/<root>/tasks/<number>/out/<file>. The "
+                "files of a task in after are read when this task starts, and need not exist before. The member is "
+                "given each file's nous-artifact: reference, puts it where the content goes in its call, even inside "
+                "code, and the service decodes it from base64.",
             },
             "continues": {"type": "integer", "description": "Optional. The number of an earlier task this one redoes."},
             "after": {

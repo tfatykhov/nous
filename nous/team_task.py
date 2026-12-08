@@ -575,7 +575,7 @@ def task_of_path(path: object, workspace_dir: str) -> tuple[UUID | None, int | N
 
 
 def artifact_owner(path: str) -> tuple[UUID, int]:
-    """Only a canonical, workspace-relative name beneath a task's out/ folder."""
+    """Only a canonical, workspace-relative name beneath a task's out/ folder, or that folder as ``.../out/``."""
     if not isinstance(path, str) or len(path) > 512:
         raise PathRefused("an artifact needs a relative task output path")
     parts = path.split("/")
@@ -587,8 +587,9 @@ def artifact_owner(path: str) -> tuple[UUID, int]:
         raise PathRefused("invalid artifact task folder") from exc
     if str(root) != parts[1] or number < 1 or number > 2**31 - 1 or str(number) != parts[3]:
         raise PathRefused("invalid artifact task folder")
-    for part in parts[5:]:
-        _check_path_part(part)
+    if parts[5:] != [""]:  # "" alone: the folder, every file of it (``artifact_files``)
+        for part in parts[5:]:
+            _check_path_part(part)
     return root, number
 
 
@@ -611,10 +612,45 @@ def _artifact_bytes(path: str, workspace_dir: str, limit: int) -> bytes:
     return data
 
 
+def _plain_name(name: str) -> bool:
+    try:
+        _check_path_part(name)
+    except PathRefused:
+        return False
+    return True
+
+
+def artifact_files(paths: Sequence[str], workspace_dir: str) -> list[str]:
+    """``paths`` with each folder ``.../out/`` as the files below it as they are now, by name; hidden names and links
+    left out. Raises PathRefused for a folder with no file, or for more than ARTIFACTS_MAX files in all."""
+    files = []
+    for path in paths:
+        artifact_owner(path)
+        if not path.endswith("/"):
+            files.append(path)
+            continue
+        workspace, parts = _workspace_path(path, workspace_dir)
+        found = []
+        for at, folders, names in os.walk(_unlinked(workspace, parts)):  # a link to a folder is not followed
+            folders[:] = [name for name in folders if _plain_name(name)]
+            found += [
+                Path(at, name).relative_to(workspace).as_posix()
+                for name in names
+                if _plain_name(name) and not os.path.islink(os.path.join(at, name))
+            ]
+        if not found:
+            raise PathRefused(f"{path[:200]}: the folder has no files")
+        files += sorted(found)
+    files = list(dict.fromkeys(files))
+    if len(files) > ARTIFACTS_MAX:
+        raise PathRefused(f"the artifacts are {len(files)} files, more than {ARTIFACTS_MAX}")
+    return files
+
+
 def bind_artifacts(paths: Sequence[str], workspace_dir: str) -> tuple[Artifact, ...]:
     artifacts = []
     remaining = ARTIFACT_MAX_BYTES
-    for path in paths:
+    for path in artifact_files(paths, workspace_dir):
         try:
             data = _artifact_bytes(path, workspace_dir, remaining)
         except PathRefused as refused:

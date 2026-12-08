@@ -672,10 +672,27 @@ def test_an_input_that_is_a_link_when_it_is_opened_is_refused(workspace, monkeyp
 # ---- the check of a run -----------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("bad", ["../other", ".hidden", "/absolute", "a//b", "a\\b", ""])
+@pytest.mark.parametrize("bad", ["../other", ".hidden", "/absolute", "a//b", "a\\b", "a/", "/"])
 def test_artifact_paths_are_canonical(bad):
     with pytest.raises(PathRefused):
         team_task.artifact_owner(f"{DIR}/out/{bad}")
+    assert team_task.artifact_owner(f"{DIR}/out/")[1] == 2  # the folder: every file of it
+
+
+def test_a_folder_is_its_files_by_name_without_hidden_ones(workspace):
+    for name in ("b.js", "a/c.css", ".env", ".git/config"):
+        _put(workspace, f"{DIR}/out/{name}", b"x")
+    folder = f"{DIR}/out/"
+    assert team_task.artifact_files([folder, f"{DIR}/out/b.js"], str(workspace)) == [
+        f"{DIR}/out/a/c.css",
+        f"{DIR}/out/b.js",
+    ]
+    with pytest.raises(PathRefused, match="no files"):
+        team_task.artifact_files([f"intentions/{RID}/tasks/3/out/"], str(workspace))
+    for i in range(team_task.ARTIFACTS_MAX):
+        _put(workspace, f"{DIR}/out/many/{i}", b"x")
+    with pytest.raises(PathRefused, match="more than 32"):
+        team_task.artifact_files([folder], str(workspace))
 
 
 @POSIX
