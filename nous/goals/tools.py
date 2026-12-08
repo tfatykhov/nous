@@ -45,13 +45,14 @@ from nous.brain import continuation
 from nous.goals import evidence, owner_message
 from nous.goals import evidence as goal_evidence
 from nous.goals import team as goal_team
-from nous.goals.quote import STEP_EVIDENCE_MAX, STEP_EVIDENCE_REF_MAX, STEP_TEXT_MAX, _visible
+from nous.goals.quote import STEP_EVIDENCE_MAX, STEP_EVIDENCE_REF_MAX, STEP_TEXT_MAX, _visible, neutralize
 from nous.goals.store import (
     JOURNAL_MAX_CHARS,
     MOVED_REF,
     MOVED_TEXT,
     WAITING_REF,
     GoalStore,
+    clip,
     moved_row,
     moved_steps,
 )
@@ -94,6 +95,7 @@ DONE_CLAIMS_PER_SESSION = 3  # done claims one session may write
 DONE_CHECK_SECONDS = 60.0
 DONE_CHECK_REQUESTS = 2
 DONE_CHECK_ITEMS = 50  # member runs, and recorded calls of the session, each read at most
+REASON_CHARS = 200  # the check's reason, as the owner's message quotes it
 PLAN_CHANGES_PER_SESSION = 30  # goal_plan calls that change the plan, per session
 # The kinds of ref that close a step: work of the session that completed. Files and recorded calls only support one.
 CLOSING_KINDS = ("subtask:", "dag:")
@@ -394,9 +396,13 @@ class GoalTools:
         verdict, why, finished = None, "no answer", False
         try:
             try:
-                record, why = await self._done_record(goal_id, claim)
+                # What the members made may hold private data: only a Claude model, through the app's own client.
+                models = (self._settings.outside_judge_model, self._settings.background_model)
+                model = next((m for m in models if isinstance(m, str) and m.startswith("claude-")), None)
+                record, why = None, "no Claude model for the check"
+                if model is not None:
+                    record, why = await self._done_record(goal_id, claim)
                 if record is not None:
-                    model = self._settings.outside_judge_model or self._settings.background_model
                     judge = BackgroundModelReportJudge(self._client, model)
                     verdict = await judge.grade(record, timeout=DONE_CHECK_SECONDS, max_calls=DONE_CHECK_REQUESTS)
                     why = verdict.verdict if verdict.status == "ok" else "no answer"
@@ -434,7 +440,8 @@ class GoalTools:
             async with self._db.session() as s:
                 if finished:
                     goal = await s.get(Goal, goal_id)
-                    told = goal is not None and await self._tell_finished(s, goal, claim_seq)
+                    reason = verdict.reason if verdict is not None else None
+                    told = goal is not None and await self._tell_finished(s, goal, claim_seq, reason)
                 else:
                     row, goal = await self._locked(s)
                     if (goal.state, goal.pause_reason) != ("paused", "waiting_for_owner"):
@@ -524,14 +531,16 @@ class GoalTools:
         record = await asyncio.to_thread(judge_evidence.assemble, "goal_done", goal_id, subject, said, items)
         return record, ""
 
-    async def _tell_finished(self, s: AsyncSession, goal: Goal, claim_seq: int) -> bool:
-        """The owner's message of a goal the check finished: fixed words, the goal by its ref and title, no text the
-        chain or the check wrote."""
+    async def _tell_finished(self, s: AsyncSession, goal: Goal, claim_seq: int, reason: str | None) -> bool:
+        """The owner's message of a goal the check finished: fixed words, the goal by its ref and title, and the check's
+        one-line reason (the judge's own words, cut and neutralized like a title), never text the chain wrote."""
         ref = owner_message.label(goal)
         body = (
-            f"Goal {ref} {owner_message.quoted_title(goal)} is done: a check confirmed its done-when against what the "
-            "team reported and sent. Its journal on the Goals screen says what was done."
+            f"Goal {ref} {owner_message.quoted_title(goal)} was finished by the check: it confirmed the done-when "
+            "against what the team reported and sent. Its journal on the Goals screen says what was done."
         )
+        if reason:
+            body += f" The check's reason: {clip(neutralize(' '.join(_visible(reason).split())), REASON_CHARS)}"
         return await owner_message.tell_owner(
             s,
             self._agent_id,

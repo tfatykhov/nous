@@ -84,6 +84,7 @@ async def test_a_confirmed_claim_finishes_the_goal_and_tells_the_owner(runner_en
         assert (await s.get(GoalSession, w.row.id)).ended_at is not None
     [message] = await inbox(w)
     assert message.title.endswith("is done") and "The kettle table" not in message.body
+    assert "finished by the check" in message.body and "The check's reason: The table is there." in message.body
     assert any("The table is there." in row.text for row in await journal(w, w.goal, "state"))
 
 
@@ -181,3 +182,27 @@ async def test_a_turn_cut_off_during_the_check_still_tells_the_owner(runner_env,
     [message] = await inbox(w)
     assert "may be done" in message.title
     assert any("cut off" in row.text for row in await journal(w, w.goal, "state"))
+
+
+async def _not_claude(w) -> None:
+    w.env.settings.outside_judge_model = "gpt-example"
+
+
+async def _no_claude_at_all(w) -> None:
+    w.env.settings.outside_judge_model = "gpt-example"
+    w.env.settings.background_model = "gemini-example"
+
+
+async def test_a_judge_model_that_is_not_claude_falls_back_to_the_background_model(runner_env, tmp_path):  # noqa: F811
+    judge = Judge(SUPPORTED)
+    w, _said = await _claimed(runner_env, tmp_path, judge, setup=_not_claude)
+    assert [call["model"] for call in judge.calls] == ["claude-background"]
+    assert (await goal_row(w, w.goal)).state == "done"
+
+
+async def test_without_a_claude_model_nothing_is_sent_and_the_claim_waits(runner_env, tmp_path):  # noqa: F811
+    judge = Judge(SUPPORTED)
+    w, said = await _claimed(runner_env, tmp_path, judge, setup=_no_claude_at_all)
+    assert judge.calls == []
+    await _waits(w, said)
+    assert any("no Claude model" in row.text for row in await journal(w, w.goal, "state"))
