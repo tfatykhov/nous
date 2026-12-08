@@ -112,6 +112,11 @@ async def _daily(w) -> None:
     await set_goal(w, daily_at_minute=9 * 60)
 
 
+async def _delivers(w) -> None:
+    rule = {"step_id": "s1", "required_steps": [], "chat_id": "-100", "artifact_path": "a.txt"}
+    await set_goal(w, delivery_rule=rule)
+
+
 async def _open_step(w) -> None:
     await set_goal(w, plan=[{"id": "s1", "text": "Send the table", "status": "open"}])
 
@@ -124,6 +129,13 @@ async def test_without_the_check_the_claim_waits_and_no_model_is_asked(runner_en
     goal = await goal_row(w, w.goal)
     assert (goal.state, goal.pause_reason) == ("paused", "waiting_for_owner")
     assert "waits for the owner" in said
+
+
+async def test_a_goal_with_a_delivery_rule_has_its_send_checked_and_no_model_is_asked(runner_env, tmp_path):  # noqa: F811
+    judge = Judge(SUPPORTED)
+    w, said = await _claimed(runner_env, tmp_path, judge, setup=_delivers)
+    assert judge.calls == []  # its claim goes to GoalStore.verify_delivery, which finish_confirmed would refuse anyway
+    assert "waits for the owner" not in said
 
 
 async def test_an_open_plan_step_is_not_checked_and_waits(runner_env, tmp_path):  # noqa: F811
