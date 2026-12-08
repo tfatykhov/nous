@@ -182,6 +182,9 @@ def test_the_prompt_of_a_coordinators_turn_names_its_own_budgets_and_its_members
     prompt = _fixed_prompt(team=True)
     assert "This is planning round 3 of 12; tokens 9000 of 1000000." in prompt
     assert "task_assign" in prompt
+    assert "preferring a built-in one, or give it tools yourself" in prompt
+    assert "the second joined to the first with after" in prompt
+    assert "ask the owner only before destroying data, spending money or sending anything to anyone but" in prompt
     for word in ("spawn_task", "dag_create", "Depth 5", "spawn the work", "then spawn"):
         assert word not in prompt
     assert LIMITS.own is None

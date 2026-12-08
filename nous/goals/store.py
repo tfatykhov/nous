@@ -857,6 +857,38 @@ class GoalStore:
                 summary=f"The owner confirmed the {what} done and closed this session and its outstanding requests.",
             )
 
+    async def finish_confirmed(self, goal_id: UUID, session_id: UUID, *, note: str) -> bool:
+        """A team's one-off goal that waits for the owner after a done claim of session ``session_id``, finished by the
+        harness because the check confirmed the claim. False, and nothing written, when anything changed since the
+        claim: another state, another open session, a request of the owner's, or outstanding work."""
+        async with self._db.session() as s:
+            # The driver and goal_plan also lock the session first, then its goal.
+            row = await s.scalar(
+                select(GoalSession)
+                .where(
+                    GoalSession.agent_id == self.agent_id,
+                    GoalSession.id == session_id,
+                    GoalSession.ended_at.is_(None),
+                )
+                .with_for_update()
+            )
+            goal = await self._find(s, goal_id, lock=True)
+            if (
+                row is None
+                or goal is None
+                or not row.team
+                or _is_recurring(goal)
+                or goal.delivery_rule
+                or goal.pending_request
+                or (goal.state, goal.pause_reason) != ("paused", "waiting_for_owner")
+                or await self._open_session(s, goal_id) is not row
+                or await self._outstanding(s, goal_id)
+            ):
+                return False
+            summary = "A check confirmed the done claim; the harness closed this session and finished the goal."
+            await self._finish_locked(s, goal, row, actor="harness", note=note, summary=summary)
+            return True
+
     async def finish_goal(self, ref: GoalRef, *, actor: str) -> Goal:
         """An active or paused goal that runs every day to ``done``, by the owner only: its open session, if any, is
         closed with it. A one-off goal is refused: it finishes when the owner confirms it done."""
@@ -1195,48 +1227,53 @@ class GoalStore:
             if any(item.get("status") == "open" for item in goal.plan):
                 await s.commit()
                 return "Delivery confirmed. Other plan steps remain open."
-            roots = select(GoalSession.root_id).where(
-                GoalSession.goal_id == goal_id, GoalSession.agent_id == self.agent_id
-            )
-            # A task that waits in an ended session never starts: only an open session's counts.
-            open_sessions = select(GoalSession.id).where(GoalSession.goal_id == goal_id, GoalSession.ended_at.is_(None))
-            pending = await s.scalar(
-                select(TeamTask.id)
-                .outerjoin(Subtask, Subtask.id == TeamTask.run_id)
-                .where(
-                    TeamTask.goal_id == goal_id,
-                    TeamTask.agent_id == self.agent_id,
-                    or_(
-                        Subtask.status.in_(("pending", "running")),
-                        and_(TeamTask.not_started == "waiting", TeamTask.session_id.in_(open_sessions)),
-                    ),
-                )
-                .limit(1)
-            )
-            waiting = await s.scalar(
-                select(Intention.id)
-                .where(
-                    Intention.agent_id == self.agent_id,
-                    Intention.root_id.in_(roots),
-                    Intention.state == continuation.STATE_AWAITING_OWNER,
-                )
-                .limit(1)
-            )
-            proposal = await s.scalar(
-                select(IntentionProposal.id)
-                .where(
-                    IntentionProposal.agent_id == self.agent_id,
-                    IntentionProposal.root_id.in_(roots),
-                    IntentionProposal.state.not_in(continuation.PROPOSAL_TERMINAL),
-                )
-                .limit(1)
-            )
-            if pending or waiting or proposal:
+            if await self._outstanding(s, goal_id):
                 await s.commit()
                 return "Delivery confirmed. A member or owner decision is still outstanding."
             note = "Completed automatically from the owner-authorized Telegram delivery receipt."
             await self._finish_locked(s, goal, row, actor="harness", note=note, summary=note, evidence=evidence)
             return note
+
+    async def _outstanding(self, s: AsyncSession, goal_id: UUID) -> bool:
+        """Whether a member task of the goal is still open (or waits in an open session), or a question or request
+        of any of its sessions still waits for the owner."""
+        roots = select(GoalSession.root_id).where(
+            GoalSession.goal_id == goal_id, GoalSession.agent_id == self.agent_id
+        )
+        # A task that waits in an ended session never starts: only an open session's counts.
+        open_sessions = select(GoalSession.id).where(GoalSession.goal_id == goal_id, GoalSession.ended_at.is_(None))
+        pending = await s.scalar(
+            select(TeamTask.id)
+            .outerjoin(Subtask, Subtask.id == TeamTask.run_id)
+            .where(
+                TeamTask.goal_id == goal_id,
+                TeamTask.agent_id == self.agent_id,
+                or_(
+                    Subtask.status.in_(("pending", "running")),
+                    and_(TeamTask.not_started == "waiting", TeamTask.session_id.in_(open_sessions)),
+                ),
+            )
+            .limit(1)
+        )
+        waiting = await s.scalar(
+            select(Intention.id)
+            .where(
+                Intention.agent_id == self.agent_id,
+                Intention.root_id.in_(roots),
+                Intention.state == continuation.STATE_AWAITING_OWNER,
+            )
+            .limit(1)
+        )
+        proposal = await s.scalar(
+            select(IntentionProposal.id)
+            .where(
+                IntentionProposal.agent_id == self.agent_id,
+                IntentionProposal.root_id.in_(roots),
+                IntentionProposal.state.not_in(continuation.PROPOSAL_TERMINAL),
+            )
+            .limit(1)
+        )
+        return bool(pending or waiting or proposal)
 
     async def _unconfirmed(self, s: AsyncSession, goal: Goal, receipt: Any) -> str:
         """An ``unknown`` receipt: past its grace period the goal is paused for the owner."""

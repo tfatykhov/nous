@@ -42,6 +42,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
+from nous import worker_options
 from nous.api.execution_context import FOREGROUND_KINDS
 from nous.api.owner_guard import OwnerGuard
 from nous.api.tool_classes import MCP_TOOL_PREFIX, tool_class
@@ -407,6 +408,8 @@ def build_autonomy_routes(
                 "tool_use": team.tool_use_rows(),
                 "roles": roles,
                 "skipped_sets": current.skipped.get("worker_tool_sets", {}),
+                "skipped_types": current.skipped.get("worker_member_types", {}),
+                "builtin_types": worker_options.BUILTIN_TYPES,
                 "checks": checks,
             }
         )

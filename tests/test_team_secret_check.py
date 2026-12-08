@@ -58,3 +58,18 @@ def test_every_secret_form_is_still_refused(text):
 def test_a_digest_without_its_label_is_refused_and_with_it_passes():
     assert holds_secret(f"see {DIGEST}")
     assert not holds_secret(f"see sha256 {DIGEST}")
+
+
+def test_a_key_the_cut_of_what_is_handed_on_would_split_is_seen_whole(tmp_path):
+    from uuid import uuid4
+
+    from nous import team_task
+
+    root = uuid4()
+    out = tmp_path / "intentions" / str(root) / "tasks" / "1" / "out"
+    out.mkdir(parents=True)
+    key = "sk-" + "a" * 24
+    (out / "a.md").write_text("x" * 990 + " " + key)
+    read = team_task.outputs_of(str(tmp_path), root, 1, "", 1000)
+    [cut] = (file.text for file in team_task.handed_files(read, 1, 1000, 100))
+    assert key not in cut and holds_secret(read)

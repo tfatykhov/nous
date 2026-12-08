@@ -11,7 +11,7 @@ from uuid import UUID
 from sqlalchemy import func, or_, select
 
 from nous import worker_options
-from nous.api.tool_classes import MCP_TOOL_PREFIX, TOOL_CLASSES
+from nous.api.tool_classes import BOX_TOOLS, MCP_TOOL_PREFIX, TOOL_CLASSES
 from nous.autonomy.tool_labels import tool_label
 from nous.storage.models import Procedure, ProcedureVersion, TeamCheck, TeamTask
 
@@ -26,12 +26,22 @@ def model_rows(settings: Any) -> list[dict[str, Any]]:
 
 
 def tool_rows() -> list[dict[str, Any]]:
-    """The tools a set can name, by label, with what the web-and-private rule reads of each."""
+    """The tools a set can name, by label, with what the web-and-private rule reads of each, whether a member type may
+    name it (``member``) and whether it needs a goal with the sandbox (``sandbox``)."""
     rows = []
     for name in TOOL_CLASSES:
         if worker_options.unlistable(name) is None:
             private, out = worker_options.reach(name)
-            rows.append({"name": name, "label": tool_label(name), "reads_private": private, "sends_out": out})
+            rows.append(
+                {
+                    "name": name,
+                    "label": tool_label(name),
+                    "reads_private": private,
+                    "sends_out": out,
+                    "member": name in worker_options.TEAM_TOOLS,
+                    "sandbox": name in BOX_TOOLS,
+                }
+            )
     return sorted(rows, key=lambda row: row["label"])
 
 
@@ -114,6 +124,28 @@ async def roles_stored_problem(
             return "That skill is not there any more."
         if row["problem"] is not None:
             return f"{row['name']} {row['problem']}."
+    return None
+
+
+async def types_stored_problem(
+    session: Any, settings: Any, old: Mapping[str, Any], new: Mapping[str, Any]
+) -> str | None:
+    """Why the member types ``new`` adds or changes cannot be saved, or None: a role must be one of the owner's roles
+    that can be used now, by its name, and a model a Claude model of the models for tasks. A task given a type is asked
+    the same again."""
+    changed = {name: item for name, item in new.items() if old.get(name) != item}
+    if not changed:
+        return None
+    rows = await role_rows(session, settings.agent_id, settings.worker_personas)
+    roles = {row["name"] for row in rows if row["approved_version"] is not None and row["problem"] is None}
+    models = worker_options.model_list(settings)
+    for name, item in changed.items():
+        if item is None:  # a built-in type hidden
+            continue
+        if "role" in item and item["role"] not in roles:
+            return f"The type {name}: {item['role']} is not one of your roles that can be used now."
+        if "model" in item and (item["model"] not in models or not item["model"].startswith("claude-")):
+            return f"The type {name}: the model must be a Claude model of Models for tasks."
     return None
 
 

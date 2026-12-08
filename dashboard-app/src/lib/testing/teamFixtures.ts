@@ -1,7 +1,7 @@
 // What GET /autonomy/team and GET /autonomy/team/roles/{id} answer, in the shapes nous/api/autonomy_routes.py and
 // nous/autonomy/team.py send (tests/test_worker_options_store.py holds the two equal). Names are invented.
 
-import type { ModelRow, RoleRow, RoleText, TeamAnswer, TeamRow, ToolChoice, ToolSets } from '../team_settings';
+import type { MemberTypes, ModelRow, RoleRow, RoleText, TeamAnswer, TeamRow, ToolChoice, ToolSets } from '../team_settings';
 
 const row = (over: Partial<TeamRow> & Pick<TeamRow, 'key' | 'label' | 'description' | 'kind' | 'value' | 'default'>): TeamRow => ({
   values: [], source: 'default', applies: 'At once, for tasks made after the change.', refused_now: [], last_change: null, ...over,
@@ -32,6 +32,19 @@ export const rolesRow = (over: Partial<TeamRow> = {}): TeamRow => row({
   description: 'The skills a task can be given as its role, each at the version you approved. A changed skill keeps the approved version until you approve the new one. A task already made keeps the version it was given, also after you stop using the role.', kind: 'roles',
   value: {}, default: {}, ...over,
 });
+export const SCOUT: MemberTypes = {
+  scout: { about: 'Finds and reads pages on the web.', tools: ['web_fetch', 'web_search'], model: 'claude-sonnet-5-5' },
+};
+/** The types that come with Nous (GET /autonomy/team `builtin_types`). */
+export const BUILTIN_TYPES: MemberTypes = {
+  researcher: { about: 'Finds and reads sources on the web.', tools: ['web_fetch', 'web_search'] },
+  builder: { about: 'Writes and runs code in the sandbox.', tools: ['box_run', 'write_file'] },
+};
+export const typesRow = (over: Partial<TeamRow> = {}): TeamRow => row({
+  key: 'worker_member_types', label: 'Member types',
+  description: 'Named kinds of member a coordinator can ask for: what each does, its tools, and its role and model.', kind: 'types',
+  value: SCOUT, default: {}, ...over,
+});
 
 export const coordinatorRow = (over: Partial<TeamRow> = {}): TeamRow => row({
   key: 'coordinator_mode', label: 'Use a coordinator and a team for goals',
@@ -54,9 +67,11 @@ export const MODELS: ModelRow[] = [
   { id: 'claude-opus-5-5', note: 'Strongest: hard reasoning, long synthesis, review. Slowest and costliest.', configured: true },
   { id: 'claude-haiku-5-5', note: 'Fastest and cheapest: lookups, extraction, simple summaries.', configured: false },
 ];
-const tool = (name: string, label: string, reads_private = false, sends_out = false): ToolChoice => ({ name, label, reads_private, sends_out });
+const tool = (name: string, label: string, reads_private = false, sends_out = false, member = true, sandbox = false): ToolChoice => ({
+  name, label, reads_private, sends_out, member, sandbox,
+});
 export const TOOLS: ToolChoice[] = [
-  tool('list_tasks', 'List tasks and their results', true),
+  tool('list_tasks', 'List tasks and their results', true, false, false),
   tool('web_fetch', 'Read a web page', false, true),
   tool('cache_retrieve', 'Read back a long result'),
   tool('list_decisions', 'Read decisions', true),
@@ -65,6 +80,7 @@ export const TOOLS: ToolChoice[] = [
   tool('web_search', 'Search the web', false, true),
   tool('browser_task', 'Use a website in a browser', false, true),
   tool('write_file', 'Write files'),
+  tool('box_run', 'Run a program in the sandbox', false, false, true, true),
 ];
 const id = (n: number) => `00000000-0000-0000-0000-00000000000${n}`;
 export const READER = id(1);
@@ -80,8 +96,8 @@ export const roleText = (over: Partial<RoleText> = {}): RoleText => ({
 });
 
 export const teamAnswer = (over: Partial<TeamAnswer> = {}): TeamAnswer => ({
-  enabled: true, loaded: true, hardening: true, entries: [modeRow(), modelsRow(), setsRow(), rolesRow(), coordinatorRow(), checkRow(), checkModelRow()], models: MODELS,
-  tools: TOOLS, roles: [role()], skipped_sets: {},
+  enabled: true, loaded: true, hardening: true, entries: [modeRow(), modelsRow(), setsRow(), rolesRow(), typesRow(), coordinatorRow(), checkRow(), checkModelRow()], models: MODELS,
+  tools: TOOLS, roles: [role()], skipped_sets: {}, builtin_types: BUILTIN_TYPES as TeamAnswer['builtin_types'],
   tool_use: [
     { label: 'Tools of a connected service', use: 'a member' },
     { label: 'Use a website in a browser', use: 'a member' },

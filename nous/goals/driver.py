@@ -61,7 +61,9 @@ from nous.goals.store import (
     open_next_day,
     request_ref,
 )
-from nous.goals.team_work import block_waiting
+from nous.goals.team_tools import TeamTools
+from nous.goals.team_work import WAITING, block_waiting
+from nous.goals.tools import GoalSessionRef
 from nous.heart.censor_actions import gate_subtask_task
 from nous.heart.subtasks import MAX_PENDING, SubtaskQueueFull
 from nous.storage.database import Database
@@ -76,6 +78,7 @@ from nous.storage.models import (
     IntentionArrival,
     ResultInbox,
     Subtask,
+    TeamTask,
 )
 
 if TYPE_CHECKING:
@@ -1511,11 +1514,32 @@ class GoalDriver:
         closed = 0
         for session_id in await self._sessions_to_close():
             try:
+                await self._start_ready(session_id)
                 if await self._close(session_id):
                     closed += 1
             except Exception:
                 logger.exception("Goal session %s could not be closed; it is tried again next tick", session_id)
         return closed
+
+    async def _start_ready(self, session_id: UUID) -> None:
+        """A session about to close may hold a waiting task that was ready but refused for a reason a result could lift
+        (``TeamTools.start_ready``): no result will come now, so it is tried once more here. One that starts keeps the
+        session open; one that still cannot is blocked by the close."""
+        waiting = select(TeamTask.id).where(
+            TeamTask.agent_id == self._agent_id, TeamTask.session_id == session_id, TeamTask.not_started == WAITING
+        )
+        async with self._db.session() as s:
+            row = await s.get(GoalSession, session_id)
+            if row is None or row.agent_id != self._agent_id or row.root_id is None or self._heart is None:
+                return
+            if await s.scalar(waiting.limit(1)) is None:
+                return
+        ref = GoalSessionRef(row.goal_id, row.id, row.n, row.root_id, row.started_at, team=True)
+        # arrival_n and deadline name a turn's own assignments and checks; a waiting task's start has neither
+        tools = TeamTools(self._db, self._settings, self._heart, self._store, ref, arrival_n=0, deadline=0.0)
+        said = await tools.start_ready()
+        if said:
+            logger.info("Goal session %s, before its close: %s", session_id, " ".join(said.split()))
 
     async def _sessions_to_close(self) -> list[UUID]:
         """The first, unlocked read: open sessions with no root id yet, or whose root is marked or has no open

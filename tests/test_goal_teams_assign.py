@@ -8,6 +8,7 @@ import dataclasses
 import json
 import uuid
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -1245,8 +1246,8 @@ def test_the_record_of_an_assignment_holds_no_text_of_it():
     assert recorded("task_assign", "not an object", None) == ({}, None)
     words = "what the notes say " * 50
     odd = {"member": words, "task": words, "tools": [words, {"a": words}] * 30, "persona": words, "model": {"a": words}}
-    kept = recorded("task_assign", {**odd, "continues": 10**900}, None)[0]
-    assert (kept["member"], kept["task"], kept["persona"]) == (words[:30], "str", words[:80])
+    kept = recorded("task_assign", {**odd, "continues": 10**900, "type": words}, None)[0]
+    assert (kept["member"], kept["task"], kept["persona"], kept["type"]) == (words[:30], "str", words[:80], words[:30])
     assert kept["tools"] == [words[:60]] * 10 and (kept["model"], kept["continues"]) == ("dict", "int")
     other = {"brief": "x"}
     assert recorded("spawn_task", other, "a\nb") == (other, "a\nb")
@@ -1666,13 +1667,9 @@ async def test_tasks_that_wait_are_not_findings_of_the_check(runner_env, tmp_pat
     assert len(await checks(w)) == 1
 
 
-async def test_a_waiting_task_starts_by_itself_in_the_last_planning_round_and_past_the_queue_headroom(  # noqa: F811
-    runner_env, tmp_path, monkeypatch
-):
-    w = await waiting_world(runner_env, tmp_path, goals_queue_headroom=2)
+async def test_a_waiting_task_starts_by_itself_in_the_last_planning_round(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    w = await waiting_world(runner_env, tmp_path)
     await set_goal(w, planning_rounds=2)
-    for _ in range(MAX_PENDING - 2 - 1):  # one place left, which is the headroom's
-        await w.env.heart.subtasks.create("other work")
     real = continuation.root_limits
 
     async def one_turn_counted(*args, **kwargs):
@@ -1686,13 +1683,28 @@ async def test_a_waiting_task_starts_by_itself_in_the_last_planning_round_and_pa
     await refused(w, "last planning round", member="Di", on=tools(w, arrival_n=3))  # a new task is still refused
 
 
-async def test_a_waiting_task_is_not_held_to_the_queue_headroom_a_new_task_is(runner_env, tmp_path):  # noqa: F811
+async def test_a_ready_task_waits_out_the_queue_headroom_and_is_tried_again_before_its_session_closes(
+    runner_env,  # noqa: F811
+    tmp_path,
+):
     w = await waiting_world(runner_env, tmp_path, goals_queue_headroom=2)
-    for _ in range(MAX_PENDING - 2 - 1):  # one place left, which is the headroom's
-        await w.env.heart.subtasks.create("other work")
-    await refused(w, "the queue is full", member="Di", on=tools(w, arrival_n=2))
-    await finish(w, (await runs(w))[0])
-    assert "Task 2 (Bo) was started" in await tools(w, arrival_n=3).start_ready()
+    others = [await w.env.heart.subtasks.create("other work") for _ in range(MAX_PENDING - 2)]
+    await finish(w, (await runs(w))[0])  # the places left in the queue are the headroom's
+    said = await tools(w, arrival_n=2).start_ready()
+    assert "Task 2 (Bo) is ready but waits: the queue is full" in said, said
+    assert [r.not_started for r in await rows(w)] == [None, "waiting", "waiting"]
+    async with w.db.session() as s:  # the queue empties, and the coordinator's turn ended: no result is to come
+        await s.execute(update(Subtask).where(Subtask.id.in_([o.id for o in others])).values(status="cancelled"))
+        await s.execute(
+            update(Intention)
+            .where(Intention.agent_id == w.agent, Intention.root_id == w.root.id)
+            .values(state="closed", close_reason="resolved")
+        )
+        await s.commit()
+    assert await w.driver.close_finished() == 0
+    assert [r.not_started for r in await rows(w)] == [None, None, None] and len(await runs(w)) == 3
+    async with w.db.session() as s:
+        assert (await s.get(GoalSession, w.row.id)).ended_at is None
 
 
 async def test_a_task_that_was_not_started_is_not_tried_again_for_the_right_reason(runner_env, tmp_path):  # noqa: F811
@@ -1701,3 +1713,169 @@ async def test_a_task_that_was_not_started_is_not_tried_again_for_the_right_reas
     await finish(w, (await runs(w))[0], status="failed", final_outcome="errored")
     await tools(w, arrival_n=3).start_ready()
     await refused(w, "a task it waited for did not finish", task=2, on=tools(w, arrival_n=4))
+
+
+# ---- what a task it waited for hands on ----------------------------------------------------------------------------
+
+
+def task_path(w, n: int, name: str) -> Path:
+    return Path(w.env.settings.workspace_dir, "intentions", str(w.root.id), "tasks", str(n), name)
+
+
+def put(w, n: int, name: str, text: str) -> None:
+    task_path(w, n, name).parent.mkdir(parents=True, exist_ok=True)
+    task_path(w, n, name).write_text(text)
+
+
+async def test_a_task_that_waited_is_handed_its_tasks_report_and_files_never_their_inputs(runner_env, tmp_path):  # noqa: F811
+    report = use(
+        "submit_final_report", summary="The page is written from the prices it was handed. " * 2, confidence=0.8
+    )
+    w = await world(runner_env, tmp_path, [report])
+    (tmp_path / "notes.md").write_text("THE NOTES ANN WAS GIVEN")
+    t = tools(w)
+    assert not (await assign(w, member="Ann", inputs=["notes.md"], on=t))[1]
+    assert not (await assign(w, member="Bo", after=[1], on=t))[1]
+    put(w, 1, "out/prices.md", "Kettle: 12")
+    await finish(w, (await runs(w))[0], result="The prices are in out/prices.md.")
+    assert "Task 2 (Bo) was started" in await tools(w, arrival_n=2).start_ready()
+    two = (await rows(w))[1]
+    [handed] = [item for item in two.inputs if item.get("kind") == "handed"]
+    assert (handed["from"], handed["path"]) == (1, f"intentions/{w.root.id}/tasks/1/")
+    copy = task_path(w, 2, "inputs/input-1").read_text()
+    assert "The prices are in out/prices.md." in copy and "Kettle: 12" in copy and "THE NOTES" not in copy
+    assert "handed what task 1 wrote" in (await tools(w, arrival_n=2).team_status())[0]
+    folder.set_task_loader(task_loader(w.db, w.agent))
+    try:
+        _text, result = await execute_hardened(
+            (await runs(w))[1], "subtask-2", runner=w.env.runner, heart=w.env.heart, settings=w.env.settings
+        )
+    finally:
+        folder.set_task_loader(None)
+    prompt = str(w.model.calls[0])
+    assert result.ok and '<task_input name="input-1" from="task 1">' in prompt and "| Kettle: 12" in prompt
+
+
+async def test_a_secret_in_what_a_task_wrote_blocks_the_tasks_that_waited_for_it(runner_env, tmp_path):  # noqa: F811
+    w = await waiting_world(runner_env, tmp_path)
+    put(w, 1, "notes/env.txt", "token ghp_" + "A1b2C3d4E5" * 4)
+    await finish(w, (await runs(w))[0])
+    said = await tools(w, arrival_n=2).start_ready()
+    assert "Task 2 (Bo) will not be started: what task 1 wrote holds what looks like a password or a key" in said
+    assert [r.not_started for r in await rows(w)][1:] == ["blocked", "blocked"] and len(await runs(w)) == 1
+    assert not task_path(w, 2, "inputs/input-1").exists()
+
+
+@pytest.mark.parametrize("change", [{"side": "private"}, {"tools": ["web_search", "read_file"]}])
+async def test_a_task_that_goes_online_is_handed_nothing_of_a_task_that_reads_private_things(
+    runner_env,  # noqa: F811
+    tmp_path,
+    change,
+):
+    w = await world(runner_env, tmp_path)
+    t = tools(w)
+    assert not (await assign(w, OUT, member="Dee", on=t))[1]
+    assert not (await assign(w, OUT, member="Eve", after=[1], on=t))[1]
+    async with w.db.session() as s:  # as if task 1 had read private things
+        await s.execute(update(TeamTask).where(TeamTask.agent_id == w.agent, TeamTask.n == 1).values(**change))
+        await s.commit()
+    put(w, 1, "out/private.md", "PRIVATE")
+    await finish(w, (await runs(w))[0], result="PRIVATE REPORT")
+    assert "Task 2 (Eve) was started" in await tools(w, arrival_n=2).start_ready()
+    assert [item for item in (await rows(w))[1].inputs if item.get("kind") == "handed"] == []
+    assert not task_path(w, 2, "inputs/input-1").exists()
+
+
+async def test_a_task_given_out_after_its_tasks_are_done_is_handed_what_they_wrote(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    assert not (await assign(w, member="Ann"))[1]
+    put(w, 1, "out/prices.md", "Kettle: 12")
+    await finish(w, (await runs(w))[0], result="Done.")
+    text, is_error = await assign(w, member="Bo", after=[1], on=tools(w, arrival_n=2))
+    assert not is_error and "Task 2 was given to Bo and is queued" in text, text
+    assert "Kettle: 12" in task_path(w, 2, "inputs/input-1").read_text()
+
+
+# ---- member types ------------------------------------------------------------------------------------------------
+
+READER = {"about": "Reads the notes.", "tools": ["read_file", "write_file"]}
+CODER = {"about": "Runs code.", "tools": ["box_run", "write_file"]}
+UNNAMED = {key: value for key, value in PRIVATE.items() if key not in ("member", "tools")}
+
+
+async def test_a_member_type_gives_its_tools_role_model_and_a_name(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    schema = team_tools.TASK_ASSIGN_SCHEMA["input_schema"]
+    assert "type" in schema["properties"] and not {"member", "tools"} & set(schema["required"])
+    skill = await w.env.heart.store_procedure(
+        ProcedureInput(name="Price reader", description="Reads prices.", core_patterns=["Read"], tags=["skill"])
+    )
+    w.env.settings._worker_personas = {str(skill.id): skill.version}
+    w.env.settings._worker_models = ("claude-x", "claude-y")
+    w.env.settings._worker_member_types = {"reader": {**READER, "role": "Price reader", "model": "claude-x"}}
+    text, is_error = await assign(w, UNNAMED, type="reader")
+    assert not is_error, text
+    [task] = await rows(w)
+    assert (task.member, task.tools, task.persona_name, task.model) == (
+        "Reader 1",
+        ["read_file", "write_file"],
+        "Price reader",
+        "claude-x",
+    )
+    text, is_error = await assign(w, UNNAMED, type="reader")  # the same step tried again keeps its member
+    assert "Nothing new was started." in text and "call again" not in text, text
+    text, is_error = await assign(w, UNNAMED, on=tools(w, arrival_n=2), type="reader", model="claude-y")
+    assert not is_error, text
+    second = (await rows(w))[1]
+    assert (second.member, second.model, second.persona_name) == ("Reader 2", "claude-y", "Price reader")
+    text, is_error = await assign(w, UNNAMED, on=tools(w, arrival_n=3), type="reader", member="Ann")
+    assert not is_error and (await rows(w))[2].member == "Ann", text
+
+
+async def test_a_default_name_is_not_one_a_waiting_task_holds(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    w.env.settings._worker_member_types = {"reader": READER}
+    assert not (await assign(w, UNNAMED, type="reader"))[1]
+    text, is_error = await assign(w, UNNAMED, on=tools(w, arrival_n=2), type="reader", after=[1])
+    assert not is_error and "waits for task 1" in text, text
+    text, is_error = await assign(w, UNNAMED, on=tools(w, arrival_n=3), type="reader")
+    assert not is_error, text
+    assert [task.member for task in await rows(w)] == ["Reader 1", "Reader 2", "Reader 3"]
+
+
+async def test_a_member_type_is_refused_as_its_tools_would_be(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    w.env.settings._worker_member_types = {"reader": READER, "coder": CODER}
+    await refused(w, "give a member a type or tools, not both", UNNAMED, type="reader", tools=["read_file"])
+    known = "there is no member type 'tester'. The types: analyst, builder, coder, data-worker, reader, researcher"
+    await refused(w, known, UNNAMED, type="tester")
+    await refused(w, "box_run cannot be given to a member", UNNAMED, type="coder")
+    w.env.settings._worker_member_types = {"reader": {**READER, "model": "claude-gone"}}  # changed after it was saved
+    await refused(w, "'claude-gone' is not on the owner's model list", UNNAMED, type="reader")
+    w.env.settings._worker_member_types = {"reader": {**READER, "role": "Nobody"}}
+    await refused(w, "no active skill has this name", UNNAMED, type="reader")
+    w.env.settings._worker_member_types = {"reader": {**READER, "tools": ["read_file", "web_search"]}}
+    await refused(w, "cannot both read private things", UNNAMED, type="reader")
+
+
+async def test_a_built_in_type_needs_no_setup_and_a_hidden_one_is_not_given(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    online = {key: value for key, value in OUT.items() if key not in ("member", "tools")}
+    text, is_error = await assign(w, online, type="researcher")
+    assert not is_error, text
+    [task] = await rows(w)
+    assert (task.member, task.tools) == ("Researcher 1", ["cache_retrieve", "web_fetch", "web_search"])
+    w.env.settings._worker_member_types = {"researcher": None}
+    await refused(w, "there is no member type 'researcher'", online, on=tools(w, arrival_n=2), type="researcher")
+
+
+async def test_team_status_lists_the_member_types(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    text, _error = await tools(w).team_status()
+    assert "- researcher (cache_retrieve, web_fetch, web_search): Finds and reads sources on the web." in text
+    assert "- builder (box_keep, box_run, " in text and "the sandbox. Not usable for this goal" in text
+    w.env.settings._worker_member_types = {"reader": READER, "coder": CODER, "builder": None}
+    text, _error = await tools(w).team_status()
+    assert "- reader (read_file, write_file): Reads the notes." in text.splitlines(), text
+    assert "- coder (box_run, write_file): Runs code. Not usable for this goal: it needs the sandbox." in text
+    assert "- builder" not in text and "- researcher (" in text

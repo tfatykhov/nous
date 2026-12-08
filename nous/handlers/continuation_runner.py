@@ -612,7 +612,11 @@ def build_arrival_prompt(
         budget = [
             f"This is planning round {limits.turns + 1} of {limits.own.turns}; tokens {limits.tokens} of "
             f"{limits.own.tokens}.",
-            "You give work to members with task_assign if the result calls for a next step.",
+            "You give work to members with task_assign if the result calls for a next step. For each member choose a "
+            "type that team_status lists, preferring a built-in one, or give it tools yourself. Work that needs both "
+            "private data and the internet goes to two members, the second joined to the first with after. Decide for "
+            "yourself: ask the owner only before destroying data, spending money or sending anything to anyone but "
+            "the owner.",
         ]
     else:
         budget = [

@@ -806,6 +806,84 @@ async def test_a_run_that_goes_online_has_no_guidance_and_one_that_is_no_text_is
         await _block(workspace, row)
 
 
+# ---- what a task it waited for hands on ---------------------------------------------------------------------------
+
+
+DEP = f"intentions/{RID}/tasks/1"
+
+
+def test_a_task_hands_on_its_report_and_what_it_wrote_in_out_and_notes_never_its_inputs(workspace):
+    _put(workspace, f"{DEP}/out/b.md", b"Price: 12\r\n")
+    _put(workspace, f"{DEP}/out/bin.dat", b"\xff\xfe")
+    _put(workspace, f"{DEP}/notes/a.txt", "café".encode())
+    _put(workspace, f"{DEP}/inputs/input-1", b"ITS OWN INPUT")
+    _put(workspace, f"{DEP}/.inputs-0a1b/input-1", b"A COPY LEFT OVER")
+    _put(workspace, f"{DEP}/out/.cache/x", b"HIDDEN")
+    _put(workspace, f"{DEP}/top.md", b"NOT IN OUT")
+    text = team_task.outputs_of(str(workspace), RID, 1, "Done: the price is 12.", 1000)
+    assert text == (
+        "The final report of task 1:\nDone: the price is 12.\nFile out/b.md:\nPrice: 12\n\n"
+        "File out/bin.dat: not handed on, it is not UTF-8 text.\nFile notes/a.txt:\ncafé"
+    )
+    assert team_task.outputs_of(str(workspace), RID, 9, "", 1000) == "The final report of task 9:\n"
+
+
+def test_a_file_that_is_a_link_is_named_and_not_handed_on(workspace, tmp_path):
+    other = tmp_path / "private.md"
+    other.write_bytes(b"PRIVATE")
+    (workspace / DEP / "out").mkdir(parents=True)
+    os.link(other, workspace / DEP / "out" / "hard.md")
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "elsewhere" / "x.md").write_bytes(b"PRIVATE TOO")
+    _link(workspace / DEP / "notes", tmp_path / "elsewhere")
+    text = team_task.outputs_of(str(workspace), RID, 1, "", 1000)
+    assert "PRIVATE" not in text and "x.md" not in text  # a linked notes/ is not walked
+    assert "File out/hard.md: not handed on, it is a linked file." in text
+
+
+def test_a_long_output_is_read_a_little_past_its_share_and_cut_with_a_marker(workspace):
+    _put(workspace, f"{DEP}/out/a.md", ("x" * 99 + "\n").encode() * 1000)  # 100,000 characters
+    _put(workspace, f"{DEP}/out/b.md", b"NEVER READ")
+    text = team_task.outputs_of(str(workspace), RID, 1, "", 2_000)
+    assert 2_000 < len(text) <= 2_000 + 600 and "NEVER READ" not in text
+    [file] = team_task.handed_files(text, 1, 2_000, 10)
+    lines = file.text.split("\n")
+    assert len(lines) == 10 and len(file.text) <= 2_000
+    assert lines[-1] == "[cut here: what task 1 handed on is longer than 2,000 characters or 10 lines]"
+    [file] = team_task.handed_files(text, 1, 500, 3_000)
+    assert len(file.text) == 500 and file.text.endswith("lines]")
+    assert [file.text for file in team_task.handed_files("short", 1, 500, 10)] == ["short"]
+
+
+def test_what_is_handed_on_comes_in_files_no_longer_than_an_input_and_within_the_lines(workspace):
+    # a box writes each copy with one command, which holds one input file's worth at most
+    pieces = team_task.handed_files("中" * 45_000, 1, 60_000, 3_000)
+    assert [len(piece.text) for piece in pieces] == [20_000, 20_000, 5_000]
+    for text in ("\n".join(["b" * 9] * 3_100), "\n" * 5_000):  # each file's end makes a line two
+        pieces = team_task.handed_files(text, 1, 60_000, 3_000)
+        assert len(pieces) == (2 if text.startswith("b") else 1)
+        team_task._check_size(pieces)  # the run's own check of the copies
+
+
+def _handed_record(texts=TEXTS, handed=(), **over) -> CheckedTask:
+    return _record(texts, handed=tuple((n, hashlib.sha256(t.encode()).hexdigest()) for n, t in handed), **over)
+
+
+async def test_what_was_handed_on_follows_the_inputs_marked_with_its_task(copies):
+    parts = ["y" * 20_000, "z" * 10_000]  # what task 1 handed on, in two files
+    for number, part in enumerate(parts, start=3):
+        _put(copies, f"{DIR}/inputs/input-{number}", part.encode())
+    _load(_handed_record(handed=[(1, part) for part in parts]))
+    block = await _block(copies)
+    assert "this task's input files (4)" in block
+    assert "The last 2 were handed on from the tasks this one waited for (task 1)" in block
+    assert block.index('<task_input name="input-2">') < block.index('<task_input name="input-3" from="task 1">')
+    assert '<task_input name="input-4" from="task 1">' in block
+    _put(copies, f"{DIR}/inputs/input-3", b"changed")
+    with pytest.raises(TeamTaskError, match=CHANGED):
+        await _block(copies)
+
+
 # ---- the tools of a connected service -----------------------------------------------------------------------------
 
 PICS = ("mcp__pics__make", "write_file")

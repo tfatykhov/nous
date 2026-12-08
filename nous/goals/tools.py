@@ -5,6 +5,7 @@ dispatcher, so no other turn can be offered them; ``nous.api.tool_classes`` clas
 ``nous.api.tool_policy.INTERNAL_ONLY_EXTRA_TOOLS`` lists them. The executors are bound to one session of one goal and
 write as the chain: the actor of every row they write is ``chain`` (``harness`` for the fixed words of a state change
 a done claim makes), never the owner, and neither can approve, resume, confirm, cancel or change a goal's limits.
+A team's done claim that the check confirms (``_check_done``) is finished by the harness, never by the chain.
 
 Every write is one transaction that takes the session row ``FOR UPDATE`` and then the goal row ``FOR UPDATE`` (the
 order the driver's close takes them), re-reads both, and writes targeted columns with a journal row. So a close of the
@@ -24,6 +25,7 @@ The executors never raise: a bad call, or a failure, is a text the model reads, 
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import uuid
@@ -35,25 +37,40 @@ from graphlib import CycleError, TopologicalSorter
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from nous.autonomy import sandbox_files
 from nous.brain import continuation
 from nous.goals import evidence, owner_message
+from nous.goals import evidence as goal_evidence
 from nous.goals import team as goal_team
-from nous.goals.quote import STEP_EVIDENCE_MAX, STEP_EVIDENCE_REF_MAX, STEP_TEXT_MAX, _visible
+from nous.goals.quote import STEP_EVIDENCE_MAX, STEP_EVIDENCE_REF_MAX, STEP_TEXT_MAX, _visible, neutralize
 from nous.goals.store import (
     JOURNAL_MAX_CHARS,
     MOVED_REF,
     MOVED_TEXT,
     WAITING_REF,
     GoalStore,
+    clip,
     moved_row,
     moved_steps,
 )
+from nous.judge import evidence as judge_evidence
+from nous.judge.model_judge import BackgroundModelReportJudge
+from nous.judge.slot import Claim, JudgeInput, JudgeOutput
 from nous.storage.database import Database
-from nous.storage.models import Goal, GoalJournal, GoalSession, Intention, IntentionProposal, Subtask, TeamTask
+from nous.storage.models import (
+    ExecutionLedgerEntry,
+    Goal,
+    GoalJournal,
+    GoalSession,
+    Intention,
+    IntentionProposal,
+    Subtask,
+    TeamTask,
+    TelegramDelivery,
+)
 
 if TYPE_CHECKING:
     from nous.goals.grants import GoalToolGrants
@@ -74,6 +91,25 @@ MESSAGE_TITLE_CHARS = owner_message.MESSAGE_TITLE_CHARS  # the goal's title, as 
 CLOSES_PER_CALL = 3  # plan steps one goal_plan call may close
 NOTES_PER_SESSION = 20  # progress notes one session may write (a done claim is not counted)
 DONE_CLAIMS_PER_SESSION = 3  # done claims one session may write
+# The check of a team's done claim (``goal_auto_finish_mode``): one call of the report judge, two requests at most.
+DONE_CHECK_SECONDS = 60.0
+DONE_CHECK_REQUESTS = 2
+DONE_CHECK_ITEMS = 50  # member runs, and recorded calls of the session, each read at most
+REASON_CHARS = 200  # the check's reason, as the owner's message and the journal quote it
+# A supported verdict with one of these labels leaves the goal waiting for the owner. The other report labels are three,
+# so the cut to MAX_LABELS (duplicates dropped first) always keeps one of these that the judge gave.
+DONE_CHECK_HOLDING_LABELS = frozenset({"asks_for_verdict", "scope_gap", "claim_not_backed", "evidence_thin"})
+# The claim the report judge grades: that the done-when is met, so "supported" is about completion, not only about
+# whether the coordinator's words match what was done.
+DONE_CLAIM = "Every success criterion of the task is met, so the goal is done. The coordinator's summary: {claim}"
+
+
+def _reason(text: str) -> str:
+    """The judge's reason on one line, neutralized and cut: it may echo a member's report, and the journal row that
+    quotes it is the harness's."""
+    return clip(neutralize(" ".join(_visible(text).split())), REASON_CHARS)
+
+
 PLAN_CHANGES_PER_SESSION = 30  # goal_plan calls that change the plan, per session
 # The kinds of ref that close a step: work of the session that completed. Files and recorded calls only support one.
 CLOSING_KINDS = ("subtask:", "dag:")
@@ -87,8 +123,10 @@ GOAL_NOTE_SCHEMA: dict[str, Any] = {
     "description": (
         "Write a note to the journal of the goal this work belongs to. kind 'progress': what this work did or found, "
         "for the next session. kind 'done_claim': the goal's done-when is met; the goal then waits for the owner, "
-        "who confirms it done or resumes it. For an owner-authorized Telegram delivery the harness verifies "
-        "the receipt and outstanding work. Does not end the turn."
+        "who confirms it done or resumes it. In a team's session, with every plan step closed or dropped and a member "
+        "task completed, a check of what the members reported and what was sent may confirm the claim instead and "
+        "finish the goal; the answer says which. For an owner-authorized "
+        "Telegram delivery the harness verifies the receipt and outstanding work. Does not end the turn."
     ),
     "input_schema": {
         "type": "object",
@@ -175,8 +213,10 @@ class GoalTools:
         ref: GoalSessionRef,
         *,
         tool_grants: GoalToolGrants | None = None,
+        client: Any = None,
     ) -> None:
         self._db = database
+        self._client = client
         self._settings = settings
         self._store = store
         self._tool_grants = tool_grants
@@ -292,17 +332,22 @@ class GoalTools:
                         "a member task is still open or waits for other tasks; wait for its result before claiming done"
                     )
             claim = self._store.add_journal_row(s, goal.id, kind, body, actor="chain", session_n=n)
-            waiting = told = False
+            waiting = told = checking = finished = False
+            goal_id, session_id = goal.id, row.id
             verify_delivery = kind == "done_claim" and state == "active" and not ended and bool(goal.delivery_rule)
             if kind == "done_claim" and state == "active" and not ended and not verify_delivery:
                 await s.flush()  # the claim's seq keys the owner's message: one message per claim
-                waiting, told = await self._wait_for_owner(s, goal, row, claim_seq=claim.seq)
+                claim_seq, checking = claim.seq, self._may_check(row, goal)
+                # A claim to be checked is told to the owner after the check, which runs with no lock held.
+                waiting, told = await self._wait_for_owner(s, goal, row, claim_seq=claim_seq, tell=not checking)
             await s.commit()
         if verify_delivery:
-            result = await self._store.verify_delivery(goal.id)
+            result = await self._store.verify_delivery(goal_id)
             if self._tool_grants is not None:
-                await self._tool_grants.refresh_goal(goal.id)
+                await self._tool_grants.refresh_goal(goal_id)
             return result
+        if waiting and checking:
+            finished, told = await self._check_done(goal_id, session_id, claim_seq, body)
         if waiting and self._tool_grants is not None:
             # F115: the paused goal's tools stop for the rest of this turn too; a failed read clears the view.
             await self._tool_grants.refresh_goal(goal.id)
@@ -312,6 +357,11 @@ class GoalTools:
         if kind == "done_claim":
             if ended:
                 said += " A claim from an ended session changes nothing: the goal stays as it is; the claim is kept."
+            elif finished:
+                said += (
+                    " A check confirmed it against what the members reported and what was sent: the goal is done and "
+                    "this session is closed" + (", and the owner has been told." if told else ".")
+                )
             elif waiting and told:
                 said += " The goal now waits for the owner, who has been told and confirms it done or resumes it."
             elif waiting:
@@ -324,7 +374,7 @@ class GoalTools:
         return said
 
     async def _wait_for_owner(
-        self, s: AsyncSession, goal: Goal, row: GoalSession, *, claim_seq: int
+        self, s: AsyncSession, goal: Goal, row: GoalSession, *, claim_seq: int, tell: bool = True
     ) -> tuple[bool, bool]:
         """A done claim of an open session on an active goal: paused for the owner (``waiting_for_owner``), its next
         wake cleared, a harness ``state`` row in fixed words, and one message to the owner for this claim (keyed by
@@ -339,10 +389,192 @@ class GoalTools:
             return False, False
         sandbox_files.goals_change_with(s)
         note = f"Waiting for the owner: session {row.n} claimed that the goal is done. Only the owner can finish it."
+        if not tell:
+            note = note.replace("Only the owner can", "Unless a check confirms the claim, only the owner can")
         self._store.add_journal_row(
             s, goal.id, "state", note, actor="harness", session_n=row.n, evidence=[f"{WAITING_REF}{row.n}"]
         )
-        return True, await self._tell_owner(s, goal, claim_seq)
+        return True, await self._tell_owner(s, goal, claim_seq) if tell else False
+
+    def _may_check(self, row: GoalSession, goal: Goal) -> bool:
+        """Whether a done claim is checked before the owner is asked: a team's one-off goal, with the owner's switch on
+        and a client to ask (a goal that runs every day keeps its own close of the day)."""
+        on = getattr(self._settings, "goal_auto_finish_mode", "off") == "on"
+        return on and row.team and goal.daily_at_minute is None and self._client is not None
+
+    async def _check_done(self, goal_id: UUID, session_id: UUID, claim_seq: int, claim: str) -> tuple[bool, bool]:
+        """The check of a team's done claim, with the goal already waiting for the owner: confirmed (the report judge's
+        ``supported`` on a whole record), the goal is finished and the owner told; anything else, or a failure, leaves
+        it waiting and the owner is told as for any claim, also when the turn is cut off meanwhile. ``(finished,
+        told)``."""
+        verdict, why, finished = None, "no answer", False
+        try:
+            try:
+                # What the members made may hold private data: only a Claude model, through the app's own client.
+                models = (self._settings.outside_judge_model, self._settings.background_model)
+                model = next((m for m in models if isinstance(m, str) and m.startswith("claude-")), None)
+                record, why = None, "no Claude model for the check"
+                if model is not None:
+                    record, why = await self._done_record(goal_id, claim)
+                if record is not None:
+                    judge = BackgroundModelReportJudge(self._client, model)
+                    verdict = await judge.grade(record, timeout=DONE_CHECK_SECONDS, max_calls=DONE_CHECK_REQUESTS)
+                    why = verdict.verdict if verdict.status == "ok" else "no answer"
+                    if record.evidence_truncated:
+                        verdict, why = None, "too much to check"
+            except Exception as exc:
+                logger.warning("Goal %s: the check of a done claim failed (%s)", goal_id, type(exc).__name__)
+            # Text in the record that tried to set the verdict, or work that covers less than the done-when, never
+            # finishes a goal, whatever the verdict.
+            if (
+                verdict is not None
+                and verdict.status == "ok"
+                and verdict.verdict == "supported"
+                and not DONE_CHECK_HOLDING_LABELS & set(verdict.labels)
+            ):
+                note = "Finished: a check confirmed the done claim against what the members reported and what was sent."
+                if verdict.reason:
+                    note += f" Its reason: {_reason(verdict.reason)}"
+                try:
+                    finished = await self._store.finish_confirmed(goal_id, session_id, note=note)
+                except Exception as exc:
+                    logger.warning("Goal %s: a confirmed claim was not finished (%s)", goal_id, type(exc).__name__)
+                why = "the goal changed while it was checked"
+        except asyncio.CancelledError:
+            # The goal already waits and the owner was not told yet: tell the owner before the cancellation goes on.
+            await asyncio.shield(self._told_after_check(goal_id, claim_seq, finished, "the check was cut off", None))
+            raise
+        return finished, await self._told_after_check(goal_id, claim_seq, finished, why, verdict)
+
+    async def _told_after_check(
+        self, goal_id: UUID, claim_seq: int, finished: bool, why: str, verdict: JudgeOutput | None
+    ) -> bool:
+        """The owner's message after the check: the goal is done, or it waits (with a journal line saying why). False
+        when nothing was written, as when the owner answered meanwhile."""
+        try:
+            async with self._db.session() as s:
+                if finished:
+                    goal = await s.get(Goal, goal_id)
+                    reason = verdict.reason if verdict is not None else None
+                    told = goal is not None and await self._tell_finished(s, goal, claim_seq, reason)
+                else:
+                    row, goal = await self._locked(s)
+                    if (goal.state, goal.pause_reason) != ("paused", "waiting_for_owner"):
+                        return False  # the owner answered meanwhile
+                    text = f"A check did not confirm the done claim ({why}"
+                    if verdict is not None and verdict.reason and verdict.status == "ok":
+                        text += f": {_reason(verdict.reason)}"
+                    self._store.add_journal_row(s, goal.id, "state", text + ").", actor="harness", session_n=row.n)
+                    told = await self._tell_owner(s, goal, claim_seq)
+                await s.commit()
+                return told
+        except Exception as exc:
+            logger.warning("Goal %s: the owner was not told of a checked claim (%s)", goal_id, type(exc).__name__)
+            return False
+
+    async def _done_record(self, goal_id: UUID, claim: str) -> tuple[JudgeInput | None, str]:
+        """The record the check reads: the goal's title, done-when and plan, the claim, each member run of the goal
+        (its status, the finish check's verdict and its report) and the session's recorded calls. None, and why not,
+        when the claim is not checked: a plan step still open, no member task completed, a completed report no finish
+        check passed as clean, a send whose outcome is not known, or more rows than are read."""
+        async with self._db.session() as s:
+            goal = await s.get(Goal, goal_id)
+            if goal is None:
+                return None, "the goal is gone"
+            plan = [step for step in goal.plan or [] if isinstance(step, dict)]
+            if any(step.get("status") == "open" for step in plan):
+                return None, "a plan step is still open"
+            runs = list(
+                await s.scalars(
+                    select(Subtask)
+                    .join(TeamTask, and_(TeamTask.run_id == Subtask.id, TeamTask.agent_id == Subtask.agent_id))
+                    .where(TeamTask.agent_id == self._agent_id, TeamTask.goal_id == goal_id)
+                    .order_by(Subtask.created_at.desc())
+                    .limit(DONE_CHECK_ITEMS)
+                )
+            )
+            checks = [judge_evidence._finish_check_verdict((run.metadata_ or {}).get("finish_check")) for run in runs]
+            if not any((run.status, run.final_outcome) == ("completed", "completed") for run in runs):
+                return None, "no member task completed"
+            if "flagged" in checks:
+                return None, "the finish check flagged a member's report"
+            # A report no finish check passed is only the member's word, which a page it read may have shaped.
+            done = [check for run, check in zip(runs, checks, strict=True) if run.status == "completed"]
+            if any(check != "clean" for check in done):
+                return None, "a member's report was not checked"
+            E = ExecutionLedgerEntry
+            calls = (
+                await s.execute(
+                    select(E.tool_name, E.status, E.result_summary, E.created_at)
+                    .where(*goal_evidence._ledger_where(self._scope, any_status=True))
+                    .order_by(E.created_at.desc())
+                    .limit(DONE_CHECK_ITEMS)
+                )
+            ).all()
+            # A send whose outcome is not known, here or as a Telegram receipt, is the owner's to look at.
+            unknown = await s.scalar(
+                select(TelegramDelivery.goal_id)
+                .where(
+                    TelegramDelivery.agent_id == self._agent_id,
+                    TelegramDelivery.goal_id == goal_id,
+                    TelegramDelivery.state == "unknown",
+                )
+                .limit(1)
+            )
+            # Also a send of an earlier session of the goal: a session closes without its sends settled.
+            unsettled = await s.scalar(
+                select(ExecutionLedgerEntry.id).where(*goal_evidence.unsettled_where(self._agent_id, goal_id)).limit(1)
+            )
+            if unknown is not None or unsettled is not None or any(c.status in ("pending", "unknown") for c in calls):
+                return None, "a send's outcome is not known"
+            if len(runs) == DONE_CHECK_ITEMS or len(calls) == DONE_CHECK_ITEMS:
+                return None, "too much to check"
+            subject = {
+                "task": goal.title,
+                "success_criteria": goal.done_when,
+                "plan": "\n".join(f"{step.get('id')} [{step.get('status')}] {step.get('text')}" for step in plan),
+            }
+        items: list[dict[str, Any]] = []
+        for run, check in zip(runs, checks, strict=True):
+            summary = (run.report_jsonb or {}).get("summary")
+            items.append(
+                {
+                    "source": "spawned_task",
+                    "status": run.final_outcome or run.status,
+                    "finish_check": check,
+                    "report": summary if isinstance(summary, str) else None,
+                    "at": run.created_at.timestamp(),
+                }
+            )
+        for call in calls:
+            failed = call.status != "success"
+            item = {"source": "ledger", "tool": call.tool_name, "status": call.status, "is_error": failed}
+            items.append(item | {"result": call.result_summary, "at": call.created_at.timestamp()})
+        said = Claim(
+            judge_evidence.REPORT_CLAIM_GRADER, judge_evidence.REPORT_CLAIM_GRADE, DONE_CLAIM.format(claim=claim)
+        )
+        record = await asyncio.to_thread(judge_evidence.assemble, "goal_done", goal_id, subject, said, items)
+        return record, ""
+
+    async def _tell_finished(self, s: AsyncSession, goal: Goal, claim_seq: int, reason: str | None) -> bool:
+        """The owner's message of a goal the check finished: fixed words, the goal by its ref and title, and the check's
+        one-line reason (the judge's own words, cut and neutralized like a title), never text the chain wrote."""
+        ref = owner_message.label(goal)
+        body = (
+            f"Goal {ref} {owner_message.quoted_title(goal)} was finished by the check: it confirmed the done-when "
+            "against what the team reported and sent. Its journal on the Goals screen says what was done."
+        )
+        if reason:
+            body += f" The check's reason: {_reason(reason)}"
+        return await owner_message.tell_owner(
+            s,
+            self._agent_id,
+            self._settings,
+            goal=goal,
+            source_id=uuid.uuid5(DONE_NAMESPACE, f"{goal.id}:finished:{claim_seq}"),
+            title=f"Goal {ref} is done",
+            body=body,
+        )
 
     async def _tell_owner(self, s: AsyncSession, goal: Goal, claim_seq: int) -> bool:
         """The done claim's message to the owner: one fixed sentence naming the goal by its ref and its title (the
@@ -756,11 +988,12 @@ def make_goal_tools(
     ref: GoalSessionRef,
     *,
     tool_grants: GoalToolGrants | None = None,
+    client: Any = None,
 ) -> dict[str, tuple[dict[str, Any], Executor]]:
     """The turn's goal tools in the ``extra_tools`` shape: ``{name: (schema, executor)}``. The F108 ``reason`` the
     runner adds to the offered schema is removed before the call; an executor ignores any argument it does not
     know."""
-    tools = GoalTools(database, settings, store, ref, tool_grants=tool_grants)
+    tools = GoalTools(database, settings, store, ref, tool_grants=tool_grants, client=client)
     plan_schema = GOAL_PLAN_SCHEMA
     if ref.may_request_team and not ref.team:
         plan_schema = deepcopy(GOAL_PLAN_SCHEMA)

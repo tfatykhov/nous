@@ -347,7 +347,9 @@ class GoalChain:
                 "Retain the file. For this goal the confirmed Telegram receipt closes the delivery step "
                 "and the harness finishes the goal once all remaining work is settled."
             )
-        tools_of_turn = make_goal_tools(self._db, self._settings, self._store, ref, tool_grants=self._tool_grants)
+        tools_of_turn = make_goal_tools(
+            self._db, self._settings, self._store, ref, tool_grants=self._tool_grants, client=self._api_client
+        )
         team_tools = None
         if row.team and self._heart is not None:
             team_tools = TeamTools(

@@ -586,7 +586,7 @@ class AutonomyStore:
                         await session.rollback()
                         return False
                     if entry.stored is not None:
-                        problem = await entry.stored(session, self._agent_id, self.entry_value(key), value)
+                        problem = await entry.stored(session, self._settings, self.entry_value(key), value)
                         if problem is not None:
                             raise AutonomyRefused(409, problem)
                     await session.execute(

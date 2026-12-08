@@ -442,7 +442,17 @@ def test_by_brief_counts_two_of_three():
 
 def test_the_table_holds_the_marks_the_times_and_the_tokens():
     table = ebj.render(MODEL, ebj.summarise(_runs(unanswered_clean=5)))
-    for part in (MODEL, "bj-2", "PASS", "| 54 |", "| 51 |", "timeout 3", "malformed 2", "2.0 s", "30.0 s"):
+    for part in (
+        MODEL,
+        instructions.BRIEF_INSTRUCTION_VERSION,
+        "PASS",
+        "| 54 |",
+        "| 51 |",
+        "timeout 3",
+        "malformed 2",
+        "2.0 s",
+        "30.0 s",
+    ):
         assert part in table, part
     assert "| planted-00 | caught | caught | caught |" in table
     assert "| Tokens of one check | mean 1125 in and 58 out, largest 4000 in and 250 out |" in table

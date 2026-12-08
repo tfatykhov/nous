@@ -21,6 +21,10 @@ export interface ToolChoice {
   label: string;
   reads_private: boolean;
   sends_out: boolean;
+  /** A member of a team may have it: only these can be a member type's. */
+  member: boolean;
+  /** One of the sandbox's: a member with it needs a goal that has the sandbox. */
+  sandbox: boolean;
 }
 /** A skill that can be a role. `approved_version` null: not a role. `problem`: why an approved one cannot be used now. */
 export interface RoleRow {
@@ -65,24 +69,34 @@ export interface TeamAnswer {
   roles?: RoleRow[];
   /** The saved sets that may not stand now, by name with why not: a task that names one is refused. */
   skipped_sets?: Record<string, string>;
+  /** The same for member types: a task given one of these is refused. */
+  skipped_types?: Record<string, string>;
+  /** The member types that come with Nous. The saved value holds only the owner's changes over them. */
+  builtin_types?: Record<string, MemberType>;
   checks?: CheckCounts;
 }
 export interface Undone { enabled: true; changed: boolean }
 
 export type ToolSets = Record<string, string[]>;
 export type Roles = Record<string, number>;
+/** A named kind of member: one sentence on what it does, its tools, and optionally a role (by name) and a model. */
+export interface MemberType { about: string; tools: string[]; role?: string; model?: string }
+/** The owner's types and changes: a type under a built-in name replaces it, null hides it, no key keeps it as built. */
+export type MemberTypes = Record<string, MemberType | null>;
 /** What a team entry is saved as. */
-export type TeamValue = string | string[] | ToolSets | Roles;
+export type TeamValue = string | string[] | ToolSets | Roles | MemberTypes;
 
 export const MODE = 'worker_options_mode';
 export const MODELS = 'worker_models';
 export const SETS = 'worker_tool_sets';
 export const ROLES = 'worker_personas';
+export const TYPES = 'worker_member_types';
 export const COORDINATOR = 'coordinator_mode';
 export const RESOURCES = 'goal_resource_mode';
 export const FORMATION = 'team_formation_mode';
 export const CHECK = 'brief_check_mode';
 export const CHECK_MODEL = 'brief_check_model';
+export const AUTO_FINISH = 'goal_auto_finish_mode';
 
 // ── Requests ────────────────────────────────────────────────────────────────
 
@@ -109,6 +123,19 @@ export const TEAM_TITLE = 'Tasks';
 export const MODELS_TITLE = 'Models for tasks';
 export const SETS_TITLE = 'Tool sets';
 export const ROLES_TITLE = 'Roles';
+export const TYPES_TITLE = 'Member types';
+export const NEW_TYPE_LABEL = 'New type';
+export const TYPE_NAME_HINT = 'Lowercase letters, digits and -, at most 24.';
+export const ABOUT_LABEL = 'What it does, in one sentence';
+export const FROM_SET_LABEL = 'Start from a tool set';
+export const NO_ROLE_TEXT = 'No role';
+export const ANY_MODEL_TEXT = "The task's usual model";
+export const BUILT_IN_TEXT = 'Built in';
+export const EDITED_TEXT = 'Built in, changed';
+export const HIDDEN_TEXT = 'Built in, hidden. A coordinator cannot give a task this type.';
+export const BACK_LABEL = 'Back to built-in';
+export const SHOW_LABEL = 'Show again';
+export const SANDBOX_NEEDED_TEXT = 'Uses the sandbox: only a goal that has the sandbox can have this member.';
 export const COORDINATOR_TITLE = 'Goals with a team';
 /** The three answers to what happens before a member that can go online gets its task. */
 export const CHECK_WORDS: Record<string, string> = {
@@ -150,13 +177,13 @@ export const modeText = (word: string) =>
 /** A tool's label, or its name for one the server did not list. */
 export const toolWords = (name: string, tools: ToolChoice[]) => tools.find((t) => t.name === name)?.label ?? name;
 
-/** Why these tools cannot be one set, in plain words; null when they can. */
-export function clashText(names: string[], tools: ToolChoice[]): string | null {
+/** Why these tools cannot be one set (or type), in plain words; null when they can. */
+export function clashText(names: string[], tools: ToolChoice[], what = 'set'): string | null {
   const chosen = tools.filter((t) => names.includes(t.name));
   const reads = chosen.filter((t) => t.reads_private).map((t) => t.label);
   const sends = chosen.filter((t) => t.sends_out).map((t) => t.label);
   if (!reads.length || !sends.length) return null;
-  return `This set would both read private things (${listWords(reads)}) and send things out (${listWords(sends)}). Keep one side.`;
+  return `This ${what} would both read private things (${listWords(reads)}) and send things out (${listWords(sends)}). Keep one side.`;
 }
 
 /** Whether a name can be a new set's. */
@@ -164,6 +191,13 @@ export function setNameProblem(name: string, sets: ToolSets): string | null {
   if (!/^[a-z][a-z0-9_-]{0,30}$/.test(name)) return 'Use lowercase letters, digits, - or _, starting with a letter.';
   return Object.hasOwn(sets, name) ? 'There is already a set of that name.' : null;
 }
+/** Whether a name can be a new member type's: no _, as "<type> 1" names a member. */
+export function typeNameProblem(name: string, types: MemberTypes): string | null {
+  if (!/^[a-z][a-z0-9-]{0,23}$/.test(name)) return 'Use lowercase letters, digits or -, starting with a letter, at most 24.';
+  return Object.hasOwn(types, name) ? 'There is already a type of that name.' : null;
+}
+/** Whether a type's tools need a goal that has the sandbox. */
+export const needsSandbox = (names: string[], tools: ToolChoice[]) => tools.some((t) => t.sandbox && names.includes(t.name));
 
 /** The models in use: the owner's list, or the server's two. */
 export function modelsInUse(row: TeamRow | undefined, models: ModelRow[]): string[] {
@@ -238,8 +272,9 @@ export function diffLines(before: string, after: string): DiffLine[] {
 }
 
 const DEFAULT_WORDS: Record<string, string> = {
-  [MODE]: 'Off', [MODELS]: "the server's two", [SETS]: 'the starting sets', [ROLES]: 'none',
+  [MODE]: 'Off', [MODELS]: "the server's two", [SETS]: 'the starting sets', [ROLES]: 'none', [TYPES]: 'the built-in types',
   [COORDINATOR]: 'Off', [FORMATION]: 'Off', [RESOURCES]: 'Off', [CHECK]: CHECK_WORDS.refuse, [CHECK_MODEL]: 'claude-haiku-5-5',
+  [AUTO_FINISH]: 'On',
 };
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
@@ -255,34 +290,37 @@ export const coordinatorText = (word: string) =>
 
 function valueWords(key: string, value: unknown): string {
   if (value === null || value === undefined) return DEFAULT_WORDS[key] ?? 'the default';
-  if (key === MODE || key === COORDINATOR || key === FORMATION || key === RESOURCES) return SWITCH_WORDS[String(value)] ?? String(value);
+  if (key === MODE || key === COORDINATOR || key === FORMATION || key === RESOURCES || key === AUTO_FINISH) return SWITCH_WORDS[String(value)] ?? String(value);
   if (key === CHECK) return CHECK_WORDS[String(value)] ?? String(value);
   if (key === MODELS) return Array.isArray(value) && value.length ? listWords(value.map(String)) : DEFAULT_WORDS[MODELS];
   const size = typeof value === 'object' ? Object.keys(value as object).length : 0;
   if (key === SETS) return count(size, 'set', 'sets');
   if (key === ROLES) return size ? count(size, 'role', 'roles') : 'none';
+  if (key === TYPES) return size ? count(size, 'change', 'changes') : DEFAULT_WORDS[TYPES];
   return String(value);
 }
 
 /** What a change of the sets or the roles did, by name; null for any other change. */
-function objectChange(change: Change, roles: RoleRow[]): string | null {
-  if (change.key !== SETS && change.key !== ROLES) return null;
+function objectChange(change: Change, roles: RoleRow[], builtins: object): string | null {
+  if (change.key !== SETS && change.key !== ROLES && change.key !== TYPES) return null;
   const was = (change.old ?? {}) as Record<string, unknown>;
   const is = (change.new ?? {}) as Record<string, unknown>;
-  if (change.old === null && change.key === SETS) return null;
+  if (change.old === null && change.key !== ROLES) return null;
   if (change.new === null) return null;
-  const named = (key: string) => (change.key === SETS ? key : (roles.find((r) => r.id === key)?.name ?? 'a skill'));
+  const named = (key: string) => (change.key !== ROLES ? key : (roles.find((r) => r.id === key)?.name ?? 'a skill'));
+  // A member type saved as null hides a built-in; one whose key goes is a built-in again (or, if it had none, removed).
+  const gone = (key: string) => (was[key] === null ? 'shown again' : change.key === TYPES && Object.hasOwn(builtins, key) ? 'back to built-in' : 'removed');
   const parts = [
-    ...Object.keys(is).filter((key) => !Object.hasOwn(was, key)).map((key) => `${named(key)} added`),
-    ...Object.keys(was).filter((key) => !Object.hasOwn(is, key)).map((key) => `${named(key)} removed`),
-    ...Object.keys(is).filter((key) => Object.hasOwn(was, key) && JSON.stringify(was[key]) !== JSON.stringify(is[key])).map((key) => `${named(key)} changed`),
+    ...Object.keys(is).filter((key) => !Object.hasOwn(was, key)).map((key) => `${named(key)} ${is[key] === null ? 'hidden' : 'added'}`),
+    ...Object.keys(was).filter((key) => !Object.hasOwn(is, key)).map((key) => `${named(key)} ${gone(key)}`),
+    ...Object.keys(is).filter((key) => Object.hasOwn(was, key) && JSON.stringify(was[key]) !== JSON.stringify(is[key])).map((key) => `${named(key)} ${is[key] === null ? 'hidden' : 'changed'}`),
   ];
   return parts.length ? listWords(parts) : null;
 }
 
 /** A change of the team's settings as the list says it. */
-export function teamChangeLine(change: Change, roles: RoleRow[]): string {
+export function teamChangeLine(change: Change, roles: RoleRow[], builtins: object = {}): string {
   const who = `${ACTOR_WORDS[change.actor] ?? change.actor}, ${fmtUtc(change.at)}`;
-  const what = objectChange(change, roles) ?? `${valueWords(change.key, change.old)} to ${valueWords(change.key, change.new)}`;
+  const what = objectChange(change, roles, builtins) ?? `${valueWords(change.key, change.old)} to ${valueWords(change.key, change.new)}`;
   return `${change.label ?? change.key}: ${what}, ${who}`;
 }

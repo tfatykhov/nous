@@ -12,7 +12,7 @@ import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 from types import MappingProxyType
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import Field, PrivateAttr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -1719,6 +1719,7 @@ class Settings(BaseSettings):
     _worker_models: tuple[str, ...] = PrivateAttr(default=())
     _worker_tool_sets: dict[str, tuple[str, ...]] = PrivateAttr(default_factory=lambda: dict(DEFAULT_SETS))
     _worker_personas: dict[str, int] = PrivateAttr(default_factory=dict)
+    _worker_member_types: dict[str, dict[str, Any]] = PrivateAttr(default_factory=dict)
     # Goals with a team (nous/goals/team.py).
     _coordinator_mode: str = PrivateAttr(default="off")
     _goal_resource_mode: str = PrivateAttr(default="off")
@@ -1726,6 +1727,8 @@ class Settings(BaseSettings):
     # Before a task of a team whose tools go online starts: refuse | check | skip.
     _brief_check_mode: str = PrivateAttr(default="refuse")
     _brief_check_model: str = PrivateAttr(default="claude-haiku-5-5")
+    # A team's done claim the check confirms finishes the goal: on | off.
+    _goal_auto_finish_mode: str = PrivateAttr(default="on")
     # F125 the separate box (nous/autonomy/sandbox.py).
     _box_mode: str = PrivateAttr(default="off")
     _box_home_mode: str = PrivateAttr(default="open")
@@ -5039,6 +5042,12 @@ class Settings(BaseSettings):
         return MappingProxyType(self._worker_personas)
 
     @property
+    def worker_member_types(self) -> Mapping[str, Mapping[str, Any]]:
+        """The owner's member types by name: ``about``, ``tools``, and optionally ``role`` (a role's name) and
+        ``model``; null hides a built-in type. ``worker_options.member_types`` lays them over the built-in ones."""
+        return MappingProxyType(self._worker_member_types)
+
+    @property
     def coordinator_mode(self) -> str:
         """``on``: a goal may be worked on with a team; else ``off``."""
         return self._coordinator_mode
@@ -5061,6 +5070,11 @@ class Settings(BaseSettings):
     def brief_check_model(self) -> str:
         """The Claude model of that check."""
         return self._brief_check_model
+
+    @property
+    def goal_auto_finish_mode(self) -> str:
+        """``on``: a team's done claim that the check confirms finishes its goal; else it waits for the owner."""
+        return self._goal_auto_finish_mode
 
     @property
     def box_mode(self) -> str:

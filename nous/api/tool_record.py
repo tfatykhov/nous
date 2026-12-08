@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-_KEPT = {"member": 30, "task": 0, "continues": 0, "tools": 60, "persona": 80, "model": 80}
+_KEPT = {"member": 30, "type": 30, "task": 0, "continues": 0, "tools": 60, "persona": 80, "model": 80}
 _TOOLS_KEPT = 20
 _LENGTHS = ("title", "brief", "done_when", "justify")
 

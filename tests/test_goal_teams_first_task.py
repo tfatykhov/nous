@@ -200,4 +200,16 @@ def test_with_a_team_only_the_closing_words_and_one_line_differ():
     assert team == plain.replace(charter.CLOSING, charter.TEAM_CLOSING) != plain
     block = {**task, "session_n": 1, "session_ended": False, "citeable": []}
     plain, team = charter.goal_block(GOAL, **block).text, charter.goal_block(GOAL, **block, team=True).text
-    assert team.replace(f"\n{charter.TEAM_LINE}", "", 1) == plain != team
+    # A team's one-off goal is told that its done claim may be confirmed by the check and finish the goal.
+    assert charter.RECORDING_CHECKED in team and charter.RECORDING not in team
+    unchecked = team.replace(charter.RECORDING_CHECKED, charter.RECORDING, 1)
+    assert unchecked.replace(f"\n{charter.TEAM_LINE}", "", 1) == plain != team
+
+
+def test_a_team_goal_that_runs_every_day_or_delivers_to_telegram_keeps_the_owners_confirmation_line():
+    block = {"plan": [], "journal_rows": [], "spent": 0, "day_spent": 0, "session_n": 1, "session_ended": False}
+    daily = SimpleNamespace(**vars(GOAL), daily_at_minute=540)
+    delivers = SimpleNamespace(**vars(GOAL), delivery_rule={"step_id": "s1"})
+    for goal in (daily, delivers):  # GoalStore.finish_confirmed refuses both, so the words must not promise it
+        text = charter.goal_block(goal, **block, citeable=[], team=True).text
+        assert charter.RECORDING in text and charter.RECORDING_CHECKED not in text

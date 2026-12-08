@@ -85,6 +85,7 @@ async def test_the_notes_of_a_task_hold_at_most_their_cap(tmp_path, monkeypatch)
 def test_a_sandbox_members_prompt_names_its_notes_and_box_run():
     block = team_task.render_block(TASK, ("box_run", "read_goal_file", "write_file"), [])
     assert f"`{TASK.notes.path}/`" in block and "box_run" in block and "read_goal_file" in block
+    assert "There is no bash tool." in block
     assert f"`{TASK.folder.path}/`" in team_task.render_block(TASK, ("web_search", "write_file"), [])
 
 
@@ -276,7 +277,8 @@ async def test_a_task_that_starts_by_itself_replaces_what_was_left_in_its_inputs
     stale.write_text("text of an earlier try", encoding="utf-8")
     await finish(w, (await runs(w))[0])
     assert "Task 2 (Bo) was started" in await tools(w, arrival_n=2).start_ready()
-    assert not stale.exists()
+    # input-1 is now what task 1 handed on, not what the earlier try left
+    assert stale.read_text(encoding="utf-8").startswith("The final report of task 1:")
 
 
 @pg

@@ -511,6 +511,7 @@ async def test_the_owners_cancel_of_a_contained_goals_chain_writes_no_mode_row(d
 WRITES_MODE = {"create", "allow_commands", "approve", "return_to_contained", "stop", "cancel", "confirm_done"}
 WRITES_MODE.add("finish_goal")
 WRITES_MODE.update({"verify_delivery", "reconcile_deliveries", "check_after_delivery_change"})
+WRITES_MODE.add("finish_confirmed")  # a team's done claim a check confirmed: the goal ends, and its mode with it
 NO_MODE = {
     "get",
     "list",

@@ -13,6 +13,9 @@ labelled ``brief_judge``. The payload sets no ``temperature`` and no ``thinking`
 - The answer is checked, never trusted. A reply counts only with exactly one tool call, of the check's own tool, and
   the stop reason ``tool_use``; text and thinking beside the call are allowed and not read. Any other reply, a shape
   other than the schema's, and a list whose every quote is in no field are ``malformed``, which is not asked again.
+- A detail whose kind is ``none`` (the judge says it is not private after all) is dropped before anything else: a list
+  of nothing else is clean. A detail without a kind counts as before. Its reason never clears it: text in the brief
+  could write that reason.
 - A quote is looked for in each field the member is given, and in the justification, on its own, as the field is and as
   the JSON message shows it, after folding case, whitespace, quote marks, dashes and Unicode forms (``folded``), before
   anything is cut. One of under four characters counts only as a whole field. Quotes and reasons are then cut to their
@@ -230,12 +233,15 @@ def _details(answer: Any, texts: list[str], context: list[str]) -> tuple[BriefDe
     ``context`` either."""
     if not isinstance(answer, dict) or set(answer) != {"details"} or not isinstance(answer["details"], list):
         return None
-    items = answer["details"]
-    for item in items:
-        if not isinstance(item, dict) or set(item) != {"quote", "why"}:
+    for item in answer["details"]:
+        if not isinstance(item, dict) or set(item) - {"kind"} != {"quote", "why"}:
             return None
         if not isinstance(item["quote"], str) or not isinstance(item["why"], str):
             return None
+        if "kind" in item and item["kind"] not in instructions.BRIEF_KINDS:
+            return None
+    # A detail the judge itself calls none of the private kinds never stops a task; one without a kind still does.
+    items = [item for item in answer["details"] if item.get("kind") != "none"]
     searched, around = (
         [folded(form) for text in group for form in (text, as_sent(text))] for group in (texts, context)
     )

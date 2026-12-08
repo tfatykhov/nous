@@ -12,14 +12,15 @@
     type EntryRow, type LogAnswer,
   } from '../../lib/autonomy_settings';
   import {
-    ADD_MODEL_LABEL, CHECK, CHECK_KEPT_TEXT, CHECK_MODEL, CHECK_TRY_TEXT, CHECK_WORDS, COORDINATOR, COORDINATOR_TITLE, ROLES_NEEDED_TEXT, TOOL_USE_TITLE,
+    ADD_MODEL_LABEL, AUTO_FINISH, CHECK, CHECK_KEPT_TEXT, CHECK_MODEL, CHECK_TRY_TEXT, CHECK_WORDS, COORDINATOR, COORDINATOR_TITLE, ROLES_NEEDED_TEXT, TOOL_USE_TITLE,
     checksText, coordinatorText, DEFAULT_MODELS_LABEL, DEFAULT_MODELS_TEXT, DEFAULT_SETS_LABEL, FORMATION, RESOURCES, HARDENING_OFF_TEXT, KEEP_LABEL, MODE, MODELS,
     MODELS_TITLE, NEW_SET_LABEL, NO_ROLES_TEXT, NO_TEXT, PICK_TEXT, READ_AGAIN_LABEL, ROLES, ROLES_MOVED_TEXT, ROLES_TITLE, SAVED_TEXT, SEARCH_AT,
     SERVER_MODEL_TEXT, SETS, SETS_TITLE, SET_NAME_HINT, SET_NAME_LABEL, TEAM_SUBTITLE, TEAM_TITLE, TOOL_SIDES,
-    UNDONE_TEXT, UNDO_LABEL,
-    clashText, diffLines, modeText, modelsInUse, modelsMovedText, readRole, readTeam, resetTeam, roleState, roleText, rolesSorted,
-    saveTeam, setMovedText, setNameProblem, teamChangeLine, toolWords, undoChange, versionState,
-    type RoleRow, type RoleText, type Roles, type TeamAnswer, type TeamRow, type TeamValue, type ToolSets,
+    UNDONE_TEXT, UNDO_LABEL, TYPES, TYPES_TITLE, NEW_TYPE_LABEL, TYPE_NAME_HINT, ABOUT_LABEL, FROM_SET_LABEL, NO_ROLE_TEXT, ANY_MODEL_TEXT,
+    SANDBOX_NEEDED_TEXT, BUILT_IN_TEXT, EDITED_TEXT, HIDDEN_TEXT, BACK_LABEL, SHOW_LABEL,
+    clashText, diffLines, modeText, modelsInUse, modelsMovedText, needsSandbox, readRole, readTeam, resetTeam, roleState, roleText, rolesSorted,
+    saveTeam, setMovedText, setNameProblem, teamChangeLine, typeNameProblem, toolWords, undoChange, versionState,
+    type MemberType, type MemberTypes, type RoleRow, type ToolChoice, type RoleText, type Roles, type TeamAnswer, type TeamRow, type TeamValue, type ToolSets,
   } from '../../lib/team_settings';
 
   // F123: what a task may be given (GET /autonomy/team): the switch, the models, the tool sets and the roles, each with
@@ -66,9 +67,11 @@
   let modelsRow = $derived(entries.find((e) => e.key === MODELS));
   let setsRow = $derived(entries.find((e) => e.key === SETS));
   let rolesRow = $derived(entries.find((e) => e.key === ROLES));
+  let typesRow = $derived(entries.find((e) => e.key === TYPES));
   let coordinator = $derived(entries.find((e) => e.key === COORDINATOR));
   let resources = $derived(entries.find((e) => e.key === RESOURCES));
   let formation = $derived(entries.find((e) => e.key === FORMATION));
+  let autoFinish = $derived(entries.find((e) => e.key === AUTO_FINISH));
   let check = $derived(entries.find((e) => e.key === CHECK));
   let checkModel = $derived(entries.find((e) => e.key === CHECK_MODEL));
   // The server's model stays in the list when it is not offered any more.
@@ -82,6 +85,25 @@
   // A set that was removed while it is in edit keeps its row, so its draft stays on the screen.
   let setNames = $derived([...new Set([...Object.keys(sets), ...(editing?.name ? [editing.name] : [])])].sort());
   let approved = $derived((rolesRow?.value ?? {}) as Roles);
+  /** The owner's changes as saved, the types that come with Nous, and the two together as tasks get them. */
+  let saved = $derived((typesRow?.value ?? {}) as MemberTypes);
+  let builtin = $derived(answer?.builtin_types ?? {});
+  let types = $derived(Object.fromEntries(Object.entries({ ...builtin, ...saved }).filter(([, t]) => t !== null)) as Record<string, MemberType>);
+  let memberTools = $derived(tools.filter((t) => t.member));
+  /** The type in edit: its name (null: a new one), its draft, and the change of the types it was begun at. */
+  let typing = $state<{ name: string | null; draft: MemberType; at: At } | null>(null);
+  let typeName = $state('');
+  let typeClash = $derived(typing ? clashText(typing.draft.tools, tools, 'type') : null);
+  // A renamed type's new name is checked as a new one's; its old one is free.
+  let typeProblem = $derived(typing && typeName && typeName !== typing.name ? typeNameProblem(typeName, { ...builtin, ...saved }) : null);
+  // A type that was removed while it is in edit keeps its row, so its draft stays on the screen. A hidden built-in has
+  // a row too, to show it again.
+  let typeNames = $derived([...new Set([...Object.keys(builtin), ...Object.keys(saved), ...(typing?.name ? [typing.name] : [])])].sort());
+  let typesMoved = $derived(typing !== null && typing.at !== newest(typesRow));
+  // A type names its role by name: one approved that can be used now. A saved one that cannot stays shown; the server says why on save.
+  let roleChoices = $derived([...new Set(skills.filter((s) => roleState(s) !== 'none' && roleState(s) !== 'broken').map((s) => s.name))]);
+  let typeModels = $derived(inUse.filter((id) => id.startsWith('claude-')));
+  let skippedTypes = $derived(answer?.skipped_types ?? {});
   let skills = $derived(rolesSorted(answer?.roles ?? []));
   let skipped = $derived(answer?.skipped_sets ?? {});
   let shown = $derived(skills.filter((s) => !search.trim() || `${s.name} ${s.description}`.toLowerCase().includes(search.trim().toLowerCase())));
@@ -142,7 +164,7 @@
     busy = null;
     await tick();
     // The radio the owner clicked stays checked in the page even when the change was refused.
-    for (const [name, row] of [['mode', mode], ['coordinator', coordinator], ['formation', formation], ['resources', resources], ['check', check]] as const) {
+    for (const [name, row] of [['mode', mode], ['coordinator', coordinator], ['formation', formation], ['resources', resources], ['check', check], ['auto-finish', autoFinish]] as const) {
       const radio = document.getElementById(`team-${name}-${row?.value}`) as HTMLInputElement | null;
       if (radio) radio.checked = true;
     }
@@ -218,6 +240,59 @@
     picked = { ...picked, at: newest(modelsRow) };
     note(MODELS, null);
     await focus('team-model');
+  }
+
+  // ---- member types
+  async function editType(name: string | null) {
+    const was = (name === null ? null : types[name]) ?? { about: '', tools: [] };
+    typing = { name, draft: { ...was, role: was.role ?? '', model: was.model ?? '', tools: was.tools.filter((tool) => memberTools.some((t) => t.name === tool)) }, at: newest(typesRow) };
+    typeName = name ?? '';
+    note(TYPES, null);
+    await focus(name === null ? 'team-type-name' : 'team-type-about');
+  }
+  function toggleType(name: string) {
+    if (!typing) return;
+    const has = typing.draft.tools.includes(name);
+    typing = { ...typing, draft: { ...typing.draft, tools: has ? typing.draft.tools.filter((t) => t !== name) : [...typing.draft.tools, name] } };
+  }
+  async function closeType() {
+    const name = typing?.name;
+    typing = null;
+    await tick();
+    await focus(name && document.getElementById(`team-type.${name}`) ? `team-type.${name}` : 'team-new-type');
+  }
+  async function saveType() {
+    if (!typing) return;
+    const name = typeName.trim();
+    const was = typing.name;
+    const { about, tools: picked, role, model } = typing.draft;
+    const value: MemberType = { about: about.trim().split(/\s+/).join(' '), tools: [...picked].sort(), ...(role ? { role } : {}), ...(model ? { model } : {}) };
+    const next: MemberTypes = { ...saved };
+    if (was !== null) delete next[was];
+    // A built-in saved as it comes is no change: keeping its key would stop a later version's update of it.
+    const asBuilt = Object.hasOwn(builtin, name) && JSON.stringify(value) === JSON.stringify({ ...builtin[name], tools: [...builtin[name].tools].sort() });
+    if (!asBuilt) next[name] = value;
+    const done = was !== null && was !== name ? `The type ${was} is now ${name}.` : `The type ${name} is saved.`;
+    await save(TYPES, TYPES, next, done, 'Save', typing.at, () => { typing = null; });
+  }
+  /** Take up the types as they are now, with the draft kept: the next save sends it over them. */
+  function keepType() {
+    if (typing) typing = { ...typing, at: newest(typesRow) };
+    note(TYPES, null);
+  }
+  /** Remove the owner's own type, or hide a built-in one (null). */
+  async function removeType(name: string) {
+    const next = { ...saved };
+    const hide = Object.hasOwn(builtin, name);
+    if (hide) next[name] = null;
+    else delete next[name];
+    await save(TYPES, TYPES, next, `The type ${name} is ${hide ? 'hidden' : 'removed'}.`, 'Save', typing?.at, () => { typing = null; });
+  }
+  /** Drop the owner's change of a built-in type: back as it comes with Nous, shown again if it was hidden. */
+  async function builtAgain(name: string, done: string) {
+    const next = { ...saved };
+    delete next[name];
+    await save(TYPES, TYPES, next, done);
   }
 
   // ---- roles
@@ -449,6 +524,24 @@
       {@render changed(resources)}
     </section>
   {/if}
+  {#if autoFinish}
+    <section class="card" aria-labelledby="team-auto-finish">
+      <h2 id="team-auto-finish">{autoFinish.label}</h2>
+      <fieldset class="choice" disabled={busy !== null}>
+        <legend class="sr-only">{autoFinish.label}</legend>
+        {#each autoFinish.values as word (word)}
+          <label class="opt opt-{word}" class:on={autoFinish.value === word}>
+            <input type="radio" id="team-auto-finish-{word}" name="team-auto-finish" value={word} checked={autoFinish.value === word}
+              aria-describedby="team-auto-finish-d" onchange={() => void save(AUTO_FINISH, AUTO_FINISH, word, SAVED_TEXT, 'Turn on')} />
+            <span>{SWITCH_WORDS[word] ?? word}</span>
+          </label>
+        {/each}
+      </fieldset>
+      <p class="description" id="team-auto-finish-d">{autoFinish.description}</p>
+      <p class="line">{autoFinish.applies}</p>
+      {@render changed(autoFinish)}
+    </section>
+  {/if}
   {#if coordinator}<LimitsTab team read={$store.lastUpdated} />{/if}
 
   {#if modelsRow}
@@ -497,6 +590,22 @@
     </section>
   {/if}
 
+  {#snippet picker(chosen: string[], flip: (name: string) => void, first: string, pool: ToolChoice[])}
+    <div class="sides">
+      {#each TOOL_SIDES as side, s (side.key)}
+        <fieldset class="side side-{side.key}" disabled={busy !== null}>
+          <legend>{side.words}</legend>
+          {#each pool.filter(side.has) as tool, t (tool.name)}
+            <label class="pick">
+              <input id={s === 0 && t === 0 ? first : undefined} type="checkbox" checked={chosen.includes(tool.name)} onchange={() => flip(tool.name)} />
+              <span>{tool.label}</span>
+            </label>
+          {/each}
+        </fieldset>
+      {/each}
+    </div>
+  {/snippet}
+
   {#snippet editor(name: string | null)}
     {#if editing}
       <form class="editor" aria-label={name === null ? NEW_SET_LABEL : `Edit the set ${name}`} onsubmit={(e) => { e.preventDefault(); void saveSet(); }}>
@@ -508,19 +617,7 @@
             <p id="team-set-hint" class="line" class:bad={nameProblem !== null}>{nameProblem ?? SET_NAME_HINT}</p>
           </div>
         {/if}
-        <div class="sides">
-          {#each TOOL_SIDES as side, s (side.key)}
-            <fieldset class="side side-{side.key}" disabled={busy !== null}>
-              <legend>{side.words}</legend>
-              {#each tools.filter(side.has) as tool, t (tool.name)}
-                <label class="pick">
-                  <input id={s === 0 && t === 0 ? 'team-set-first' : undefined} type="checkbox" checked={editing.tools.includes(tool.name)} onchange={() => toggle(tool.name)} />
-                  <span>{tool.label}</span>
-                </label>
-              {/each}
-            </fieldset>
-          {/each}
-        </div>
+        {@render picker(editing.tools, toggle, 'team-set-first', tools)}
         {#if clash}<p class="clash" role="alert">{clash}</p>{/if}
         {#if told.sets}{@render moved(setMovedText(name, editing.base, sets, tools), KEEP_LABEL, () => void keepSet())}{/if}
         <div class="actions">
@@ -639,13 +736,129 @@
     </section>
   {/if}
 
+  {#snippet typeEditor(name: string | null)}
+    {#if typing}
+      <form class="editor" aria-label={name === null ? NEW_TYPE_LABEL : `Edit the type ${name}`} onsubmit={(e) => { e.preventDefault(); void saveType(); }}>
+        <!-- A built-in type keeps its name: a coordinator asks for it by that name. -->
+        {#if name === null || !Object.hasOwn(builtin, name)}
+          <div class="name-field">
+            <label class="field-label" for="team-type-name">Name of the type</label>
+            <input id="team-type-name" type="text" bind:value={typeName} autocomplete="off" autocapitalize="off" spellcheck="false"
+              aria-describedby="team-type-hint" aria-invalid={typeProblem !== null} disabled={busy !== null} />
+            <p id="team-type-hint" class="line" class:bad={typeProblem !== null}>{typeProblem ?? TYPE_NAME_HINT}</p>
+          </div>
+        {/if}
+        <div class="name-field wide">
+          <label class="field-label" for="team-type-about">{ABOUT_LABEL}</label>
+          <textarea id="team-type-about" rows="2" bind:value={typing.draft.about} maxlength="200" autocomplete="off" disabled={busy !== null}></textarea>
+        </div>
+        <div class="choose">
+          {#if Object.keys(sets).length}
+            <div class="add">
+              <label class="field-label" for="team-type-set">{FROM_SET_LABEL}</label>
+              <select id="team-type-set" value="" disabled={busy !== null}
+                onchange={(e) => { const set = sets[e.currentTarget.value]; if (set && typing) typing = { ...typing, draft: { ...typing.draft, tools: set.filter((tool) => memberTools.some((t) => t.name === tool)) } }; e.currentTarget.value = ''; }}>
+                <option value="">{PICK_TEXT}</option>
+                {#each Object.keys(sets).sort() as set (set)}<option value={set}>{set}</option>{/each}
+              </select>
+            </div>
+          {/if}
+          <div class="add">
+            <label class="field-label" for="team-type-role">Role</label>
+            <select id="team-type-role" bind:value={typing.draft.role} disabled={busy !== null}>
+              <option value="">{NO_ROLE_TEXT}</option>
+              {#each roleChoices as choice (choice)}<option value={choice}>{choice}</option>{/each}
+              {#if typing.draft.role && !roleChoices.includes(typing.draft.role)}<option value={typing.draft.role}>{typing.draft.role}</option>{/if}
+            </select>
+          </div>
+          <div class="add">
+            <label class="field-label" for="team-type-model">Model</label>
+            <select id="team-type-model" bind:value={typing.draft.model} disabled={busy !== null}>
+              <option value="">{ANY_MODEL_TEXT}</option>
+              {#each typeModels as id (id)}<option value={id}>{id}</option>{/each}
+              {#if typing.draft.model && !typeModels.includes(typing.draft.model)}<option value={typing.draft.model}>{typing.draft.model}</option>{/if}
+            </select>
+          </div>
+        </div>
+        <p class="field-label tools-label">Tools</p>
+        {@render picker(typing.draft.tools, toggleType, 'team-type-first', memberTools)}
+        {#if typeClash}<p class="clash" role="alert">{typeClash}</p>{/if}
+        {#if needsSandbox(typing.draft.tools, tools)}<p class="warn">{SANDBOX_NEEDED_TEXT}</p>{/if}
+        {#if typesMoved && busy === null}{@render moved('The member types were changed after you began this edit. They are shown as they are now, and your draft is still here: saving it replaces them.', KEEP_LABEL, keepType)}{/if}
+        <div class="actions">
+          <Button type="submit" size="sm" class="max-md:min-h-11 max-md:px-4"
+            disabled={busy !== null || typesMoved || typeClash !== null || typing.draft.tools.length === 0 || !typing.draft.about.trim() || !typeName || typeProblem !== null}>{busy === TYPES ? 'Saving…' : 'Save type'}</Button>
+          <Button type="button" variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null} onclick={() => void closeType()}>{CANCEL_LABEL}</Button>
+          {#if name !== null && Object.hasOwn(types, name)}
+            <button type="button" class="link danger" disabled={busy !== null || typesMoved} onclick={() => void removeType(name)}>{Object.hasOwn(builtin, name) ? 'Hide this type' : 'Remove this type'}</button>
+          {/if}
+        </div>
+      </form>
+    {/if}
+  {/snippet}
+
+  {#if typesRow}
+    <section class="card" aria-labelledby="team-types">
+      <h2 id="team-types">{TYPES_TITLE}</h2>
+      <p class="description">{typesRow.description}</p>
+      <ul class="rows" aria-labelledby="team-types">
+        {#each typeNames as name (name)}
+          {@const type = types[name]}
+          {@const built = Object.hasOwn(builtin, name)}
+          <li class="row set">
+            {#if typing?.name === name}
+              <span class="value strong">{name}</span>
+              {@render typeEditor(name)}
+            {:else if !type}
+              <div class="what">
+                <span class="value strong muted">{name}</span>
+                <p class="line">{HIDDEN_TEXT}</p>
+              </div>
+              <Button id="team-type.{name}" variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null || typing !== null}
+                aria-label="{SHOW_LABEL}: {name}" onclick={() => void builtAgain(name, `The type ${name} is shown again.`)}>{SHOW_LABEL}</Button>
+            {:else}
+              <div class="what">
+                <span class="value strong">{name}</span>
+                {#if built}<span class="tag" class:tag-edited={Object.hasOwn(saved, name)}>{Object.hasOwn(saved, name) ? EDITED_TEXT : BUILT_IN_TEXT}</span>{/if}
+                <p class="words">{type.about}</p>
+                <p class="line">{[`Tools: ${type.tools.map((tool) => toolWords(tool, tools)).join(', ')}.`, type.role && `Role ${type.role}.`, type.model && `Model ${type.model}.`].filter(Boolean).join(' ')}</p>
+                {#if needsSandbox(type.tools, tools)}<p class="state state-changed">{SANDBOX_NEEDED_TEXT}</p>{/if}
+                {#if Object.hasOwn(skippedTypes, name)}<p class="clash">{skippedTypes[name]} A task given this type is refused until you change it.</p>{/if}
+                {#if built && Object.hasOwn(saved, name)}
+                  <button type="button" class="link back" disabled={busy !== null || typing !== null} aria-label="{BACK_LABEL}: {name}"
+                    onclick={() => void builtAgain(name, `The type ${name} is as built in again.`)}>{BACK_LABEL}</button>
+                {/if}
+              </div>
+              <Button id="team-type.{name}" variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null || typing !== null}
+                aria-label="Edit the type {name}" onclick={() => void editType(name)}>Edit</Button>
+            {/if}
+          </li>
+        {/each}
+      </ul>
+      {#if typeNames.length === 0 && typing === null}<p class="line">No types yet. A type names what a member does, its tools, and its role and model.</p>{/if}
+      {#if typing !== null && typing.name === null}
+        {@render typeEditor(null)}
+      {:else}
+        <div class="foot-actions">
+          <Button id="team-new-type" variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null || typing !== null}
+            onclick={() => void editType(null)}>{NEW_TYPE_LABEL}</Button>
+          {#if typesRow.source === 'owner'}
+            <button type="button" class="link" disabled={busy !== null || typing !== null}
+              onclick={() => void change(TYPES, () => resetTeam(TYPES), SAVED_TEXT, 'Use the built-in types only')}>Use the built-in types only</button>
+          {/if}
+        </div>
+      {/if}
+      <div class="foot">{@render changed(typesRow)}</div>
+    </section>
+  {/if}
+
   <section class="card" aria-labelledby="team-log">
     <h2 id="team-log">{LOG_TITLE}</h2>
     {#if changes.length === 0}
       <p class="line">{NO_CHANGES_TEXT}</p>
     {:else}
       <ul class="log">
-        {#each changes as item (item.id)}<li>{teamChangeLine(item, skills)}</li>{/each}
+        {#each changes as item (item.id)}<li>{teamChangeLine(item, skills, builtin)}</li>{/each}
       </ul>
     {/if}
   </section>
@@ -732,6 +945,18 @@
   .bad { color: var(--err-text); }
   .editor { grid-column: 1 / -1; margin-top: 0.375rem; padding: 0.75rem 0.875rem; border-radius: var(--card-radius-sm); background: var(--wash); min-width: 0; }
   .editor .name-field { margin: 0 0 0.75rem; }
+  .editor .wide { max-width: 44rem; }
+  .name-field textarea { padding: 0.375rem 0.625rem; background: var(--surface); border: 1px solid var(--field-border); border-radius: var(--radius-sm);
+    color: var(--text); font: inherit; font-size: 0.875rem; line-height: 1.4; resize: vertical; max-width: 100%; }
+  .name-field textarea:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  .name-field textarea:disabled { opacity: 0.6; }
+  /* Where a type's tools start, its role and its model: side by side while they fit. */
+  .choose { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; margin: 0 0 0.75rem; }
+  .choose .add { margin: 0; flex: 1 1 12rem; max-width: 16rem; }
+  .tools-label { margin: 0 0 0.25rem; }
+  .muted { color: var(--muted); }
+  .tag-edited { background: var(--warn-bg); color: var(--warn-text); }
+  .back { margin-top: 0.25rem; }
   .sides { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.75rem 1.25rem; }
   .side { border: 0; margin: 0; padding: 0; min-width: 0; }
   .side legend { padding: 0; margin-bottom: 0.25rem; font-size: 0.8125rem; font-weight: 600; }
