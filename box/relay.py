@@ -550,6 +550,8 @@ def host_json(status: int, remaining: str | None, raw: bytes, secrets: list[byte
         data = json.loads(raw, object_pairs_hook=unique_keys) if len(raw) <= API_ANSWER_BYTES else None
     except (ValueError, RecursionError):
         data = None
+    if data is not None and any(secret in json.dumps(data).encode() for secret in secrets):
+        data = None  # the key spelled in escapes
     if declinable and status in (405, 409, 422):
         raise Refused("host_declined", 409, {"outside_text": outside_text(data)})
     if not 200 <= status < 300 or type(data) is not dict:

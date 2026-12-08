@@ -744,6 +744,10 @@ def test_a_declined_call_passes_on_the_hosts_words_and_nothing_else(status):
     )
     assert declined(json.dumps({"message": f"key {KEY}"}).encode()) == {"outside_text": ""}
     assert declined(json.dumps({"message": BASIC}).encode()) == {"outside_text": ""}
+    escaped = f'{{"message": "\\u{ord(KEY[0]):04x}{KEY[1:]}"}}'  # the key spelled with an escape
+    assert declined(escaped.encode()) == {"outside_text": ""}
+    with pytest.raises(relay.Refused, match="^host_answer$"):
+        relay.host_json(200, None, escaped.encode(), list(SECRETS), False)
     assert declined(b"not json") == {"outside_text": ""}
     assert relay.refusal(relay.Refused("host_declined", 409, {"outside_text": 'a"b'})).endswith(
         b'{"error": "host_declined", "outside_text": "a\\"b"}'

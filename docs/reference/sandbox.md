@@ -353,7 +353,7 @@ A refusal names its code in `X-Relay`. When the host declines (`host_declined`),
 The owner's part:
 
 - The relay's key decides what a merge can do. Give its account the **Write** role, not Admin, on the repositories it may merge in, so that the branch rules bind it too; it needs to write contents and pull requests. A merge to a main branch without rules is live at once wherever that branch is published or deployed from.
-- `RELAY_NO_MERGE` is a backstop that holds even when a list says otherwise. Set empty in the relay's environment, it keeps no repository out; compose sets `tfatykhov/nous` when `BOX_RELAY_NO_MERGE` is empty.
+- `RELAY_NO_MERGE` is a backstop that holds even when a list says otherwise. Set empty in the relay's environment, it keeps no repository out; compose sets `tfatykhov/nous` when `BOX_RELAY_NO_MERGE` is empty. A value there replaces it, so list `tfatykhov/nous` in it too.
 - Deploy: migration 144, then the relay's image (it reads list versions 2 and 3), then the application. The application writes version 3 only once a goal may merge, and a relay that reads only version 2 then forwards nothing. Rollback: turn **May merge** off on every goal, or roll the application back, before the relay.
 
 ## Relay HTTP operations
