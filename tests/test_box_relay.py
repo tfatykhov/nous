@@ -7,6 +7,7 @@ sandbox's web proxy. Every address is from a documentation range, every name und
 
 import ast
 import base64
+import http.client
 import io
 import ipaddress
 import json
@@ -345,6 +346,18 @@ LISTS = {
     "too long": (lambda: json.dumps(listing()) + " " * (1 << 20), "broken"),
     "deep": (lambda: "[" * 60000, "broken"),
     "not utf-8": (lambda: "\xff\xfe", "broken"),
+    "version 3": (row(v=3, merge={"g12": ["o/listed"]}), "ok"),
+    "version 3, no goal may merge": (row(v=3, merge={}), "ok"),
+    "version 3 without merge": (row(v=3), "broken"),
+    "version 2 with merge": (row(merge={"g12": ["o/listed"]}), "broken"),
+    "merge of a repository not listed": (row(v=3, merge={"g12": ["o/other"]}), "broken"),
+    "merge spelled otherwise": (row(v=3, merge={"g12": ["O/listed"]}), "broken"),
+    "merge of another goal's repository": (row(v=3, merge={"g13": ["o/listed"]}), "broken"),
+    "merge of a goal not listed": (row(v=3, merge={"g14": []}), "broken"),
+    "merge a string": (row(v=3, merge={"g12": "o/listed"}), "broken"),
+    "merge a list": (row(v=3, merge=["g12"]), "broken"),
+    "merge a number": (row(v=3, merge={"g12": [1]}), "broken"),
+    "201 merge rows": (row(v=3, merge={"g12": ["o/listed"] * 201}), "broken"),
 }
 
 
@@ -356,6 +369,15 @@ def test_the_list_file(tmp_path, name):
     got = relay.read_list(path, time.time())
     assert got.state == state
     assert bool(got.goals) <= (state == "ok")
+
+
+def test_a_list_of_version_3_says_where_each_goal_may_merge(tmp_path):
+    path = tmp_path / "list.json"
+    path.write_text(json.dumps(listing(v=3, merge={"g12": ["o/listed"]})))
+    got = relay.read_list(path, time.time())
+    assert (got.goals["g12"], got.merge) == ({"o/listed"}, {"g12": {"o/listed"}})
+    path.write_text(json.dumps(listing()))
+    assert relay.read_list(path, time.time()).merge == {}
 
 
 def test_no_list_file(tmp_path):
@@ -402,6 +424,15 @@ def test_host_values():
 def test_a_host_value_that_is_empty_or_malformed(values):
     with pytest.raises(ValueError):
         relay.Config.parse(*values)
+
+
+def test_the_two_values_of_pull_requests():
+    assert (relay.Config.parse(*GOOD).api_host, relay.Config.parse(*GOOD).no_merge) == ("", frozenset())
+    told = relay.Config.parse(*GOOD, "api.code.example", " O/Nous , o/x.y ,")
+    assert (told.api_host, told.no_merge) == ("api.code.example", {"o/nous", "o/x.y"})
+    for api_host, no_merge in (("Api.code.example", ""), ("api", ""), ("", "o"), ("", "o/x/y"), ("", "o/x.git")):
+        with pytest.raises(ValueError):
+            relay.Config.parse(*GOOD, api_host, no_merge)
 
 
 def test_the_key_is_not_in_the_text_of_the_host_values():
@@ -481,6 +512,290 @@ def test_a_list_that_is_not_ok_closes_it(tmp_path):
     r.list_path.unlink()
     with pytest.raises(relay.Refused, match="^list$"):
         r.open_list(g12)
+
+
+# -- pull requests, without a process --
+
+G12 = relay.Place(1, ipaddress.IPv4Interface("192.0.2.2/24"), "g12")
+PULL = {
+    "number": 7,
+    "state": "open",
+    "merged": False,
+    "mergeable_state": "clean",
+    "head": {"ref": "nous-box/x", "sha": A, "repo": {"full_name": "o/listed"}},
+    "base": {"ref": "main", "repo": {"full_name": "o/listed", "default_branch": "main"}},
+}
+HOST_SAYS = {
+    ("GET", "/repos/o/listed"): {"full_name": "o/listed", "default_branch": "main"},
+    ("POST", "/repos/o/listed/pulls"): PULL,
+    ("GET", "/repos/o/listed/pulls/7"): PULL,
+    ("PUT", "/repos/o/listed/pulls/7/merge"): {"merged": True, "sha": B, "message": "Pull Request successfully merged"},
+}
+OPEN = {"head": "nous-box/x", "title": "T"}
+
+
+def pull_with(change) -> dict:
+    made = json.loads(json.dumps(PULL))
+    change(made)
+    return made
+
+
+def rest_call(tmp_path, target, given=OPEN, *, method="POST", headers=None, says=None, during=None, **values):
+    """``(code, answer, what the host was asked, the connection)`` of one REST request to a relay that is open, with
+    o/listed and o/other listed for g12 and o/listed of them allowed to merge. The host's API is a stand-in."""
+    r = make_relay(tmp_path)
+    r.config = relay.Config.parse(*GOOD, values.get("api_host", HOST), values.get("no_merge", ""))
+    r.opened, r.ok, r.checked = True, True, time.monotonic()
+    merge = {"g12": values.get("merge", ["o/listed"])}
+    r.list_path.write_text(json.dumps(listing(repositories=["o/listed", "o/other"], v=3, merge=merge)))
+    asked = []
+
+    def api(c, made, method, path, body=None):
+        asked.append((method, path, body))
+        if during:
+            during(r, method, path)
+        return {**HOST_SAYS, **(says or {})}[method, path]
+
+    raw = given if isinstance(given, bytes) else json.dumps(given).encode()
+    lines = ["Content-Type: application/json", f"Content-Length: {len(raw)}"] if headers is None else headers
+    h = relay.Handler.__new__(relay.Handler)
+    h.rfile, h.wfile, h.api = io.BytesIO(raw), io.BytesIO(), api
+    c = relay.Connection(None, 0, 0, place=G12)
+    try:
+        h.rest(c, r, method, target, http.client.parse_headers(io.BytesIO(("\r\n".join([*lines, "", ""])).encode())))
+        out = h.wfile.getvalue()
+    except relay.Refused as e:
+        out = relay.refusal(e)
+    head, _, data = out.partition(b"\r\n\r\n")
+    code = re.search(rb"X-Relay: ([a-z_]+)", head)[1].decode()
+    return code, json.loads(data) if b"application/json" in head else data, asked, c
+
+
+def test_a_pull_request_is_opened_and_merged(tmp_path):
+    code, told, asked, c = rest_call(tmp_path, "/_relay/o/listed/pulls", {**OPEN, "body": "why"})
+    assert (code, told) == ("ok", {"number": 7, "head_sha": A, "base": "main", "state": "open"})
+    made = {"title": "T", "body": "why", "head": "nous-box/x", "base": "main", "draft": False}
+    assert asked == [("GET", "/repos/o/listed", None), ("POST", "/repos/o/listed/pulls", made)]
+    assert (c.op, c.pr, c.sha, c.branches) == ("pr_open", 7, "", ["nous-box/x"])
+    code, told, asked, c = rest_call(tmp_path, "/_relay/o/listed/pulls/7/merge", {"sha": A})
+    assert (code, told) == ("ok", {"merged": True, "sha": B})
+    # The body of the merge is exactly this: never an admin, bypass or other field.
+    put = ("PUT", "/repos/o/listed/pulls/7/merge", {"sha": A, "merge_method": "squash"})
+    assert asked == [("GET", "/repos/o/listed/pulls/7", None), put]
+    assert (c.op, c.pr, c.sha, c.branches) == ("pr_merge", 7, A, ["nous-box/x"])
+
+
+MERGE = "/_relay/o/listed/pulls/7/merge"
+GOT = [("GET", "/repos/o/listed/pulls/7", None)]  # read, and no merge sent
+REST_REFUSALS = {
+    "a repository not listed": ({"target": "/_relay/o/unlisted/pulls"}, "not_listed", []),
+    "a listed one spelled otherwise": ({"target": "/_relay/O/Listed/pulls"}, "not_listed", []),
+    "opened where it may not merge": ({"target": "/_relay/o/other/pulls"}, "merge_not_listed", []),
+    "merged where it may not": (
+        {"target": "/_relay/o/other/pulls/7/merge", "given": {"sha": A}},
+        "merge_not_listed",
+        [],
+    ),
+    "never, in any spelling": ({"target": "/_relay/o/listed/pulls", "no_merge": "O/LISTED"}, "merge_never", []),
+    "never a merge either": ({"target": MERGE, "given": {"sha": A}, "no_merge": "x/y,o/listed"}, "merge_never", []),
+    "no API host": ({"target": "/_relay/o/listed/pulls", "api_host": ""}, "api_off", []),
+    "a read": ({"target": "/_relay/o/listed/pulls/7", "method": "GET"}, "not_git", []),
+    "another path": ({"target": "/_relay/o/listed/issues"}, "not_git", []),
+    "a number with a zero first": ({"target": "/_relay/o/listed/pulls/07/merge", "given": {"sha": A}}, "not_git", []),
+    "a head not under nous-box/": ({"given": {**OPEN, "head": "main"}}, "pr_head", []),
+    "a head of another owner": ({"given": {**OPEN, "head": "x:nous-box/a"}}, "pr_head", []),
+    "a head with two dots": ({"given": {**OPEN, "head": "nous-box/a..b"}}, "pr_head", []),
+    "a key more": ({"given": {**OPEN, "draft": True}}, "bad_json", []),
+    "no title": ({"given": {"head": "nous-box/x"}}, "bad_json", []),
+    "an empty title": ({"given": {**OPEN, "title": ""}}, "bad_json", []),
+    "a title over 200": ({"given": {**OPEN, "title": "t" * 201}}, "bad_json", []),
+    "a body over 4000": ({"given": {**OPEN, "body": "b" * 4001}}, "bad_json", []),
+    "a number as title": ({"given": {**OPEN, "title": 5}}, "bad_json", []),
+    "not json": ({"given": b"{"}, "bad_json", []),
+    "a list": ({"given": b"[]"}, "bad_json", []),
+    "a key twice": ({"given": b'{"head": "nous-box/x", "title": "T", "title": "U"}'}, "bad_json", []),
+    "another type": ({"headers": ["Content-Type: text/plain", "Content-Length: 37"]}, "bad_json", []),
+    "chunked": ({"headers": ["Content-Type: application/json", "Transfer-Encoding: chunked"]}, "bad_request", []),
+    "chunked and a length": (
+        {"headers": ["Content-Type: application/json", "Content-Length: 37", "Transfer-Encoding: chunked"]},
+        "bad_request",
+        [],
+    ),
+    "no length": ({"headers": ["Content-Type: application/json"]}, "bad_request", []),
+    "two lengths": ({"headers": ["Content-Type: application/json", "Content-Length: 37"] * 2}, "bad_request", []),
+    "shorter than its length": (
+        {"headers": ["Content-Type: application/json", "Content-Length: 99"]},
+        "bad_request",
+        [],
+    ),
+    "over 8 KB": ({"headers": ["Content-Type: application/json", "Content-Length: 8193"]}, "too_large", []),
+    "gzip": (
+        {"headers": ["Content-Type: application/json", "Content-Length: 37", "Content-Encoding: gzip"]},
+        "bad_request",
+        [],
+    ),
+    "a merge without its sha": ({"target": MERGE, "given": {}}, "bad_json", []),
+    "a short sha": ({"target": MERGE, "given": {"sha": A[:39]}}, "bad_json", []),
+    "a sha in capitals": ({"target": MERGE, "given": {"sha": A.upper()}}, "bad_json", []),
+    "a renamed repository": (
+        {"says": {("GET", "/repos/o/listed"): {"full_name": "o/renamed", "default_branch": "main"}}},
+        "moved",
+        [("GET", "/repos/o/listed", None)],
+    ),
+    "a default branch with two dots": (
+        {"says": {("GET", "/repos/o/listed"): {"full_name": "o/listed", "default_branch": "a..b"}}},
+        "host_answer",
+        [("GET", "/repos/o/listed", None)],
+    ),
+}
+
+
+def merge_of(change) -> dict:
+    return {"target": MERGE, "given": {"sha": A}, "says": {("GET", "/repos/o/listed/pulls/7"): pull_with(change)}}
+
+
+REST_REFUSALS |= {
+    "its branch not under nous-box/": (merge_of(lambda p: p["head"].update(ref="feature")), "pr_head", GOT),
+    "from a fork": (merge_of(lambda p: p["head"]["repo"].update(full_name="x/listed")), "pr_fork", GOT),
+    "from a fork that is gone": (merge_of(lambda p: p["head"].update(repo=None)), "pr_fork", GOT),
+    "to another repository": (merge_of(lambda p: p["base"]["repo"].update(full_name="o/other")), "pr_fork", GOT),
+    "to another branch": (merge_of(lambda p: p["base"].update(ref="dev")), "pr_base", GOT),
+    "closed": (merge_of(lambda p: p.update(state="closed")), "pr_closed", GOT),
+    "merged": (merge_of(lambda p: p.update(merged=True)), "pr_closed", GOT),
+    "not ready": (merge_of(lambda p: p.update(mergeable_state="blocked")), "merge_not_ready", GOT),
+    "not worked out yet": (merge_of(lambda p: p.update(mergeable_state="unknown")), "merge_not_ready", GOT),
+    "no word yet": (merge_of(lambda p: p.update(mergeable_state=None)), "merge_not_ready", GOT),
+    "no number": (merge_of(lambda p: p.pop("head")), "host_answer", GOT),
+    "a number as merged": (merge_of(lambda p: p.update(merged=0)), "host_answer", GOT),
+    "a short head": (merge_of(lambda p: p["head"].update(sha="a")), "host_answer", GOT),
+}
+
+
+@pytest.mark.parametrize("name", REST_REFUSALS)
+def test_what_a_pull_request_is_refused_for(tmp_path, name):
+    how, expected, asked_for = REST_REFUSALS[name]
+    how = dict(how)
+    code, told, asked, c = rest_call(tmp_path, how.pop("target", "/_relay/o/listed/pulls"), **how)
+    assert (code, asked) == (expected, asked_for)
+
+
+def test_a_moved_head_or_one_not_ready_is_told_in_json(tmp_path):
+    moved = merge_of(lambda p: p["head"].update(sha=B))
+    code, told, asked, c = rest_call(tmp_path, moved.pop("target"), **moved)
+    assert (code, told, asked) == ("merge_sha", {"error": "merge_sha", "head_sha": B}, GOT)
+    for word, said in (("behind", "behind"), ("Blocked!", "unknown")):
+        ready = merge_of(lambda p, w=word: p.update(mergeable_state=w))
+        code, told, asked, c = rest_call(tmp_path, ready.pop("target"), **ready)
+        assert (code, told) == ("merge_not_ready", {"error": "merge_not_ready", "mergeable_state": said})
+    code, told, asked, c = rest_call(tmp_path, "/_relay/o/unlisted/pulls")
+    assert told == b"relay: not_listed\n"  # the shared refusals stay text
+
+
+def test_the_lists_are_read_again_before_the_merge(tmp_path):
+    def unlist(r, method, path):
+        r.list_path.write_text(json.dumps(listing(repositories=["o/listed"], v=3, merge={"g12": []})))
+
+    code, told, asked, c = rest_call(tmp_path, MERGE, {"sha": A}, during=unlist)
+    assert (code, asked) == ("merge_not_listed", GOT)
+
+
+HOST_ANSWERS = {
+    "ok": ((200, None, b'{"a": 1}', False), {"a": 1}),
+    "made": ((201, None, b'{"a": 1}', True), {"a": 1}),
+    "the key's rights": ((403, "4999", b"{}", True), "host_refused"),
+    "no key": ((401, None, b"{}", False), "host_refused"),
+    "the rate, 403": ((403, "0", b"{}", True), "host_rate_limited"),
+    "the rate, 429": ((429, None, b"{}", False), "host_rate_limited"),
+    "not there": ((404, None, b"{}", True), "not_found"),
+    "moved": ((301, None, b"", False), "moved"),
+    "a read is not declined": ((422, None, b'{"message": "x"}', False), "host_answer"),
+    "a failure": ((500, None, b"{}", True), "host_answer"),
+    "a list": ((200, None, b"[]", False), "host_answer"),
+    "not json": ((200, None, b"<html>", False), "host_answer"),
+    "too long": ((200, None, b'{"a": "' + b"x" * (1 << 20) + b'"}', False), "host_answer"),
+    "the key in it": ((200, None, b'{"a": "' + KEY.encode() + b'"}', False), "host_answer"),
+}
+
+
+@pytest.mark.parametrize("name", HOST_ANSWERS)
+def test_what_an_answer_of_the_host_becomes(name):
+    given, expected = HOST_ANSWERS[name]
+    if isinstance(expected, dict):
+        assert relay.host_json(*given[:3], list(SECRETS), given[3]) == expected
+        return
+    with pytest.raises(relay.Refused) as e:
+        relay.host_json(*given[:3], list(SECRETS), given[3])
+    assert e.value.code == expected and e.value.data is None
+
+
+@pytest.mark.parametrize("status", [405, 409, 422])
+def test_a_declined_call_passes_on_the_hosts_words_and_nothing_else(status):
+    def declined(raw: bytes) -> dict:
+        with pytest.raises(relay.Refused) as e:
+            relay.host_json(status, None, raw, list(SECRETS), True)
+        assert (e.value.code, e.value.status) == ("host_declined", 409)
+        return e.value.data
+
+    errors = [{"message": "A pull request already exists for o:nous-box/x."}, {"code": "custom"}, "odd"]
+    said = declined(json.dumps({"message": "Validation Failed", "errors": errors, "x": KEY[:5]}).encode())
+    assert said == {"outside_text": "Validation Failed A pull request already exists for o:nous-box/x."}
+    assert declined(json.dumps({"message": "caf\u00e9\n\x00" + "m" * 400}).encode())["outside_text"] == (
+        "caf???" + "m" * 294
+    )
+    assert declined(json.dumps({"message": f"key {KEY}"}).encode()) == {"outside_text": ""}
+    assert declined(json.dumps({"message": BASIC}).encode()) == {"outside_text": ""}
+    assert declined(b"not json") == {"outside_text": ""}
+    assert relay.refusal(relay.Refused("host_declined", 409, {"outside_text": 'a"b'})).endswith(
+        b'{"error": "host_declined", "outside_text": "a\\"b"}'
+    )
+
+
+class FakeConnection:
+    def __init__(self, fail=False):
+        self.fail = fail
+        self.sent = []
+
+    def putrequest(self, method, path):
+        self.sent.append((method, path))
+
+    def putheader(self, name, value):
+        self.sent.append((name, value))
+
+    def endheaders(self, data=None):
+        self.sent.append(data)
+
+    def getresponse(self):
+        if self.fail:
+            raise ConnectionResetError
+        return SimpleNamespace(status=200, read=lambda n: b'{"a": 1}', getheader=lambda name: None)
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_each_call_of_the_api_has_its_own_socket_closed_before_it_returns(tmp_path, fail):
+    r = make_relay(tmp_path)
+    r.config = relay.Config.parse(*GOOD, "api.code.example")
+    mine, other = socket.socketpair()
+    conn = FakeConnection(fail)
+
+    def connect(c, host):
+        assert host == "api.code.example"
+        c.upstream = mine
+        return conn
+
+    r.connect = connect
+    c = relay.Connection(None, 0, 0)
+    h = relay.Handler.__new__(relay.Handler)
+    try:
+        if fail:
+            with pytest.raises(relay.Refused, match="^host_answer$"):
+                h.api(c, r, "PUT", "/repos/o/x/pulls/7/merge", {"sha": A, "merge_method": "squash"})
+        else:
+            assert h.api(c, r, "PUT", "/repos/o/x/pulls/7/merge", {"sha": A, "merge_method": "squash"}) == {"a": 1}
+        assert c.upstream is None and mine.fileno() == -1
+        assert ("Authorization", f"Bearer {KEY}") in conn.sent and ("X-GitHub-Api-Version", "2022-11-28") in conn.sent
+        assert conn.sent[-1] == json.dumps({"sha": A, "merge_method": "squash"}).encode()
+    finally:
+        other.close()
 
 
 def test_without_host_values_it_is_closed_and_checks_nothing(tmp_path):
@@ -671,7 +986,7 @@ class StandIn:
                     return outer.say(self)
                 outer.backend(self)
 
-            do_GET = do_POST = go
+            do_GET = do_POST = do_PUT = go
 
         class S(ThreadingHTTPServer):
             daemon_threads = True
@@ -1988,6 +2303,100 @@ def test_the_status_file(world):
     assert status["api"] == "off"
     assert datetime.fromisoformat(status["checked"]).tzinfo is not None
     assert not (world.folder / "status.json.tmp").exists() or world.status()
+
+
+class Api:
+    """The code host's REST API: answers by method and path from ``says``, and keeps what it was sent."""
+
+    def __init__(self, **says):
+        self.says = {key: (200 if key[0] != "POST" else 201, value) for key, value in HOST_SAYS.items()} | says
+        self.sent = []
+
+    def __call__(self, h):
+        self.sent.append((h.command, h.path, h.rfile.read(int(h.headers.get("Content-Length") or 0))))
+        status, data, *headers = self.says[h.command, h.path]
+        plain(h, status, json.dumps(data).encode(), {"Content-Type": "application/json", **(headers or [{}])[0]})
+
+
+def api_world(world, **env):
+    world.list("o/listed", "o/other", v=3, merge={"g12": ["o/listed"]})
+    world.start(env={"RELAY_API_HOST": HOST, **env})
+    world.host.say = Api()
+    return world.host.say
+
+
+def post(world, path, given, *headers):
+    raw = given if isinstance(given, bytes) else json.dumps(given).encode()
+    kind = "Content-Type: application/json"
+    status, code, data = world.ask("POST", f"/_relay/{path}", [kind, *headers], raw)
+    return status, code, json.loads(data) if data.startswith(b"{") else data
+
+
+@linux_only
+def test_a_pull_request_is_opened_and_merged_through_the_relay(world):
+    api = api_world(world)
+    assert world.status()["api"] == "on"
+    told = post(world, "o/listed/pulls", {**OPEN, "body": "why"})
+    assert told == (201, "ok", {"number": 7, "head_sha": A, "base": "main", "state": "open"})
+    assert post(world, "o/listed/pulls/7/merge", {"sha": A}) == (200, "ok", {"merged": True, "sha": B})
+    paths = [("GET", "/repos/o/listed"), ("POST", "/repos/o/listed/pulls"), ("GET", "/repos/o/listed/pulls/7")]
+    assert [(m, p) for m, p, _ in api.sent] == [*paths, ("PUT", "/repos/o/listed/pulls/7/merge")]
+    assert api.sent[-1][2] == json.dumps({"sha": A, "merge_method": "squash"}).encode()
+    for _, _, headers in world.host.requests:
+        assert headers["Authorization"] == f"Bearer {KEY}" and headers["Host"] == HOST
+        assert (headers["Accept"], headers["X-GitHub-Api-Version"]) == ("application/vnd.github+json", "2022-11-28")
+    assert world.host.connections == 4  # a connection of its own for each call
+    rows = [(r["op"], r["repo"], r["pr"], r["sha"], r["branches"], r["verdict"]) for r in world.log(2)]
+    assert rows == [
+        ("pr_open", "o/listed", 7, "", ["nous-box/x"], "ok"),
+        ("pr_merge", "o/listed", 7, A, ["nous-box/x"], "ok"),
+    ]
+    assert b"why" not in (world.folder / "relay.log").read_bytes()
+
+
+@linux_only
+def test_what_the_relay_refuses_of_a_pull_request_before_it_asks_the_host(world):
+    api = api_world(world, RELAY_NO_MERGE="O/Other")
+    assert post(world, "o/other/pulls", OPEN)[:2] == (403, "merge_never")
+    assert post(world, "o/unlisted/pulls", OPEN)[:2] == (403, "not_listed")
+    assert post(world, "o/listed/pulls", {**OPEN, "head": "main"})[:2] == (403, "pr_head")
+    assert post(world, "o/listed/pulls", b"x" * 8193)[:2] == (413, "too_large")
+    assert world.ask("GET", "/_relay/o/listed/pulls/7")[:2] == (403, "not_git")
+    chunked = b"POST /_relay/o/listed/pulls HTTP/1.1\r\nContent-Type: application/json\r\n"
+    chunked += b"Transfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n"
+    assert b"X-Relay: bad_request" in world.raw(chunked)
+    assert api.sent == []
+
+
+@linux_only
+def test_the_hosts_refusals_reach_the_member_as_codes(world):
+    api = api_world(world)
+    words = {"message": "Validation Failed", "errors": [{"message": f"exists {KEY}"}]}
+    api.says[("POST", "/repos/o/listed/pulls")] = (422, words)
+    assert post(world, "o/listed/pulls", OPEN) == (409, "host_declined", {"error": "host_declined", "outside_text": ""})
+    api.says[("POST", "/repos/o/listed/pulls")] = (422, {"message": "No commits between main and nous-box/x"})
+    said = {"error": "host_declined", "outside_text": "No commits between main and nous-box/x"}
+    assert post(world, "o/listed/pulls", OPEN) == (409, "host_declined", said)
+    api.says[("GET", "/repos/o/listed/pulls/7")] = (403, {}, {"X-RateLimit-Remaining": "0"})
+    assert post(world, "o/listed/pulls/7/merge", {"sha": A})[:2] == (429, "host_rate_limited")
+    api.says[("GET", "/repos/o/listed/pulls/7")] = (200, pull_with(lambda p: p.update(mergeable_state="dirty")))
+    said = {"error": "merge_not_ready", "mergeable_state": "dirty"}
+    assert post(world, "o/listed/pulls/7/merge", {"sha": A}) == (409, "merge_not_ready", said)
+    api.says[("GET", "/repos/o/listed/pulls/7")] = (200, PULL)
+    api.says[("PUT", "/repos/o/listed/pulls/7/merge")] = (409, {"message": "Head branch was modified."})
+    said = {"error": "host_declined", "outside_text": "Head branch was modified."}
+    assert post(world, "o/listed/pulls/7/merge", {"sha": A}) == (409, "host_declined", said)
+    assert [r["verdict"] for r in world.log(5)][-3:] == ["host_rate_limited", "merge_not_ready", "host_declined"]
+    assert not any(b"Validation" in world.written() or b"modified" in world.written() for _ in "x")
+
+
+@linux_only
+def test_without_an_api_host_no_pull_request(world):
+    world.list("o/listed", v=3, merge={"g12": ["o/listed"]})
+    world.start()
+    assert world.status()["api"] == "off"
+    assert post(world, "o/listed/pulls", OPEN)[:2] == (403, "api_off")
+    assert world.host.requests == []
 
 
 @linux_only
