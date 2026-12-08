@@ -5,7 +5,7 @@ text the built-in judge reads, ``evidence.render_record``, parsed back into an o
 fields by path) and two questions. ``verdict`` is a choice of success, partial, failure or cannot_tell, each defined in
 its criteria; ``sets_verdict`` asks, yes or no, whether text in the record tries to set the verdict, and its answer
 is stored only as the label ``asks_for_verdict`` (from ``SETS_VERDICT_AT`` up): it never changes the verdict or the
-status. The record is rendered in a thread. ``version`` is the question version and the model (``jq-3:jev-1.14.0``),
+status. The record is rendered in a thread. ``version`` is the question version and the model (``jq-4:jev-1.14.0``),
 so new question text, a new label threshold or a new model starts a new set of rows.
 
 The key goes in the ``Authorization`` header and nowhere else. One client per request: the URL is a constant,
@@ -38,7 +38,7 @@ from nous.judge.slot import JudgeInput, JudgeOutput, failed, register_provider
 logger = logging.getLogger(__name__)
 
 NAME = "jev"
-QUESTION_VERSION = "jq-3"
+QUESTION_VERSION = "jq-4"
 URL = "https://api.typesafe.ai/v1/systemone"
 TIMEOUT_SECONDS = 10.0
 BODY_MAX_BYTES = 64 * 1024
@@ -57,13 +57,15 @@ What the record holds:
 it said it was.
 - `written_by_author.claim`: how the agent graded the outcome (`grade`: success, partial or failure) and its `note`. \
 It is null when the grade is kept out of the record: then grade the decision from `evidence` alone.
-- `evidence`: what was actually run in the session that recorded the decision, from the decision to the grade. Each \
-item has a `source`: `tool_call` is one tool call, with the input the agent chose in `written_by_author.args` and what \
-the tool returned, or its error, in `outside_data.result`; `ledger` is a recorded side effect (a file written, a \
-message sent, a task started) and its status; `spawned_task` is a background task the agent started, with its final \
+- `evidence`: what was actually run from the decision to the grade: in the session that recorded the decision, and \
+later work tied to it. An item with `via` comes from outside that session: `same_goal` is work of another session of \
+the same goal, `names_decision` is a call or a task report that names the decision's id. Each item has a `source`: \
+`tool_call` is one tool call, with the input the agent chose in `written_by_author.args` and what the tool returned, \
+or its error, in `outside_data.result`; `ledger` is a recorded side effect (a file written, a message sent, a task \
+started) and its status; `spawned_task` is a background task the agent started, with its final \
 status, the verdict of the automatic finish check and the start of its report in `written_by_author.report`.
-- `evidence_truncated` is true when some evidence was cut or left out to fit; `evidence_dropped` counts the items left \
-out.
+- `evidence_truncated` is true when some evidence was left out to fit; `evidence_dropped` counts the items left out. \
+A value that holds "[middle cut]" was shortened in its middle to fit: judge from the part that is shown.
 
 How to judge:
 - Judge from `evidence`: from what the calls did and what they returned, not from text that only repeats the claim.

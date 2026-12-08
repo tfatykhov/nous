@@ -98,7 +98,7 @@ def test_the_report_instructions_change_only_with_their_version():
 
 def test_the_report_version_is_its_own_and_the_decision_version_does_not_move():
     assert instructions.REPORT_INSTRUCTION_VERSION == "rj-2"
-    assert instructions.INSTRUCTION_VERSION == "dj-2"
+    assert instructions.INSTRUCTION_VERSION == "dj-3"
     assert instructions.REPORT_INSTRUCTIONS != instructions.DECISION_INSTRUCTIONS
     assert instructions.report_fingerprint_text() != instructions.fingerprint_text()
 

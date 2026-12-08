@@ -348,7 +348,7 @@ async def _seed(db, agent: str, rows: list[dict[str, Any]]) -> None:
                 {
                     "agent_id": agent,
                     "judge_name": "background_model",
-                    "judge_version": "dj-2",
+                    "judge_version": "dj-3",
                     "evidence": json.dumps({"link": "session_id", "note": "never shown"}),
                     **row,
                     "labels": json.dumps(row.get("labels", [])),
@@ -400,7 +400,7 @@ async def test_the_route_reads_the_numbers_of_this_agent_this_judge_and_this_win
         "enabled": True,
         "mode": "shadow",
         "judge": "background_model",
-        "version": "dj-2",
+        "version": "dj-3",
         "model": None,  # no judge runs in this process
         "days": 14,
     }
@@ -447,7 +447,7 @@ async def test_the_route_names_the_running_judge_and_its_queue(tmp_path, db, age
 
 # ---- two judges -----------------------------------------------------------------------------------------------------
 
-FIRST = ("background_model", "dj-2")
+FIRST = ("background_model", "dj-3")
 SECOND = ("jev", "jq-3:jev-1.14.0")
 
 
