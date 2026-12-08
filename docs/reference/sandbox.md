@@ -62,7 +62,7 @@ Each run can submit one request per service. Input is limited to 4,096 UTF-8 byt
 | `nous-box1`, `nous-box2` | `box/server.py` | Runs one command per request as the goal's user in the goal's folder, and ends everything below it. Takes requests on a unix socket that only root may open; the application's side is `nous/box/` |
 | `nous-gate` | `box/gate.py` | The web proxy of the boxes, their only way to a network. Looks names up itself and connects to the address it checked. Never the server itself, docker's networks, private networks other than the home subnet, link-local addresses or the never list; the home subnet when the owner's settings say open |
 | `nous-keeper` | `box/keeper.py` | Snapshots of each goal's files into its store, and restore into a new folder. No network |
-| `nous-relay` | `box/relay.py` | git over http for the repositories a goal has at one code host. It holds the key; a push may only create branches under `nous-box/`. Where the owner allowed it, it also opens and merges a goal's pull requests (see Pull requests) |
+| `nous-relay` | `box/relay.py` | git over http for the repositories a goal has at one code host. It holds the key; a push may only create branches under `nous-box/`, and change, also by force, those under `nous-box/<goal>/` of the box's own goal (`g12`); no branch is deleted. Where the owner allowed it, it also opens and merges a goal's pull requests (see Pull requests) |
 | host | `scripts/ops/nous-sbx-guard` | Firewall rules for the bridges, put in force before docker and again each minute |
 
 The images (`box/Dockerfile`) are built from the folder `box/` alone and hold neither Nous nor its data. The boxes' image has the tools a command may use, the other three are one small image under three names. They are tagged with `NOUS_BUILD_COMMIT` and are never pulled from a registry. The services are ordinary compose services, never swarm services.
@@ -341,14 +341,15 @@ Once the relay is on, its name is in the last line too. Without the second half 
 
 ## Pull requests
 
-On a goal's page each repository has **May merge**. Where it is on, the goal's commands may open a pull request of a `nous-box/` branch to the repository's default branch and squash-merge it, with no person's step. Turning it on asks to be confirmed. Nous's own repository (`NOUS_GITHUB_DEFAULT_REPO`, and `tfatykhov/nous`) is refused in any spelling. A new goal starts without it.
+On a goal's page each repository has **May merge**. Where it is on, the goal's commands may open a pull request of a `nous-box/<goal>/` branch of that goal to the repository's default branch and squash-merge it, with no person's step. Turning it on asks to be confirmed. Nous's own repository (`NOUS_GITHUB_DEFAULT_REPO`, and `tfatykhov/nous`) is refused in any spelling. A new goal starts without it.
 
-The relay takes two calls, both POST with a JSON body of at most 8 KB sent with `Content-Length`; anything else under `/_relay/` is refused:
+The relay takes three calls, two POST with a JSON body of at most 8 KB sent with `Content-Length` and a GET with no body; anything else under `/_relay/` is refused:
 
-- `/_relay/<owner>/<name>/pulls`, `{"head": "nous-box/...", "title": "...", "body": "..."}`: 201 `{"number", "head_sha", "base", "state"}`.
-- `/_relay/<owner>/<name>/pulls/<number>/merge`, `{"sha": "<head_sha>"}`: 200 `{"merged": true, "sha"}`. Only when the branch is under `nous-box/` in the same repository (`pr_head`, `pr_fork`), its base is the default branch (`pr_base`), it is open (`pr_closed`), its head is that sha (`merge_sha`, with the head now) and the code host says `clean`, that is its checks and reviews allow it (`merge_not_ready`, with the host's word). The merge itself names that sha, so a head that moved meanwhile is refused by the host.
+- `/_relay/<owner>/<name>/pulls`, `{"head": "nous-box/<goal>/...", "title": "...", "body": "..."}`: 201 `{"number", "head_sha", "base", "state"}`.
+- `/_relay/<owner>/<name>/pulls/<number>/merge`, `{"sha": "<head_sha>"}`: 200 `{"merged": true, "sha"}`. Only when the branch is under `nous-box/<goal>/` of the box's goal in the same repository (`pr_head`, `pr_fork`), its base is the default branch (`pr_base`), it is open (`pr_closed`), its head is that sha (`merge_sha`, with the head now) and the code host says `clean`, that is its checks and reviews allow it (`merge_not_ready`, with the host's word). The merge itself names that sha, so a head that moved meanwhile is refused by the host.
+- GET `/_relay/<owner>/<name>/pulls/<number>/checks`: 200 `{"head_sha", "mergeable_state", "checks": [{"name", "status", "conclusion"}]}`, at most 50 checks: the head's check runs, then its commit statuses while there is room. The pull request passes the same checks of branch, repository and base as a merge, open or not. A name is the host's text, clipped to 100 printable ASCII characters; no log, link or other field is passed on. A fix of a failing check is pushed to the same branch, and the pull request takes it.
 
-A refusal names its code in `X-Relay`. When the host declines (`host_declined`), `outside_text` holds its own words, clipped; `host_rate_limited` is its rate limit. `relay.log` has one line per call: `op` `pr_open` or `pr_merge`, `pr`, `sha`.
+A refusal names its code in `X-Relay`. When the host declines (`host_declined`), `outside_text` holds its own words, clipped; `host_rate_limited` is its rate limit. `relay.log` has one line per call: `op` `pr_open`, `pr_merge` or `pr_checks`, `pr`, `sha`.
 
 The owner's part:
 
