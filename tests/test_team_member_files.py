@@ -85,6 +85,7 @@ async def test_the_notes_of_a_task_hold_at_most_their_cap(tmp_path, monkeypatch)
 def test_a_sandbox_members_prompt_names_its_notes_and_box_run():
     block = team_task.render_block(TASK, ("box_run", "read_goal_file", "write_file"), [])
     assert f"`{TASK.notes.path}/`" in block and "box_run" in block and "read_goal_file" in block
+    assert "There is no bash tool." in block
     assert f"`{TASK.folder.path}/`" in team_task.render_block(TASK, ("web_search", "write_file"), [])
 
 
