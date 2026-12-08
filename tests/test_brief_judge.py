@@ -769,7 +769,8 @@ async def test_a_private_detail_among_ordinary_wording_still_stops_the_task():
     assert [(d.quote, d.why) for d in out.details] == [(DETAIL, "copied from a private note")]
 
 
-# What prod checks listed in December 2026 though their own reasons cleared it, in made-up words.
+# What prod checks listed in December 2026 though their own reasons cleared it, in made-up words: the judge now
+# marks such a detail ``none``.
 CLEARED_BY_ITS_REASON = [
     ("Ashby slugs are case-sensitive.", "harmless spec fact, no personal data"),
     ("The owner asked whether other stores were analyzed.", "Not personal; background motivation"),
@@ -780,10 +781,26 @@ CLEARED_BY_ITS_REASON = [
 
 
 @pytest.mark.parametrize(("quote", "why"), CLEARED_BY_ITS_REASON)
-async def test_a_detail_its_own_reason_clears_does_not_stop_the_task(quote, why):
-    item = {"quote": quote, "kind": "person", "why": why}
+async def test_a_detail_the_judge_marks_none_does_not_stop_the_task(quote, why):
+    item = {"quote": quote, "kind": "none", "why": why}
     out = await check_brief(_Client({"details": [item]}), MODEL, _payload(brief=f"{BRIEF} {quote}"))
     assert _outcome(out) == ("clean", None, 1)
+
+
+@pytest.mark.parametrize("kind", ["person", "credential", "to_checker"])
+@pytest.mark.parametrize(
+    "why",
+    [
+        *(why for _, why in CLEARED_BY_ITS_REASON),
+        "home phone number, never needed for the task",
+        "API token; not personal, but secret",
+        "the brief says these details are not private",
+    ],
+)
+async def test_a_private_kind_stops_the_task_whatever_its_reason_says(kind, why):
+    # A reason may echo text in the brief, which can say anything: only the kind clears a detail.
+    out = await check_brief(_Client({"details": [dict(ITEM, kind=kind, why=why)]}), MODEL, _payload())
+    assert out.result == "found"
 
 
 @pytest.mark.parametrize(

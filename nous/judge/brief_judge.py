@@ -13,9 +13,9 @@ labelled ``brief_judge``. The payload sets no ``temperature`` and no ``thinking`
 - The answer is checked, never trusted. A reply counts only with exactly one tool call, of the check's own tool, and
   the stop reason ``tool_use``; text and thinking beside the call are allowed and not read. Any other reply, a shape
   other than the schema's, and a list whose every quote is in no field are ``malformed``, which is not asked again.
-- A detail whose kind is ``none`` (the judge says it is not private after all), or whose reason calls it harmless, not
-  private or personal, or needed (``_CLEARED``), is dropped before anything else: a list of nothing else is clean. A
-  detail without a kind counts as before.
+- A detail whose kind is ``none`` (the judge says it is not private after all) is dropped before anything else: a list
+  of nothing else is clean. A detail without a kind counts as before. Its reason never clears it: text in the brief
+  could write that reason.
 - A quote is looked for in each field the member is given, and in the justification, on its own, as the field is and as
   the JSON message shows it, after folding case, whitespace, quote marks, dashes and Unicode forms (``folded``), before
   anything is cut. One of under four characters counts only as a whole field. Quotes and reasons are then cut to their
@@ -71,11 +71,6 @@ _ONE_FORM = str.maketrans(
     }
 )
 _INPUT_KEYS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
-# A reason that clears its own detail: harmless, not private or personal, or needed (never "not needed").
-_CLEARED = re.compile(
-    r"(?i)\bharmless\b|\bnot (?:a |an )?(?:private|personal|sensitive)\b|\bno (?:personal|private) (?:data|details?)\b"
-    r"|(?<!not )(?<!n't )\b(?:is|are|was|were) needed\b|(?<!not )(?<!n't )\bneeded (?:for|by) the task\b"
-)
 
 
 @dataclass(frozen=True, repr=False)
@@ -245,9 +240,8 @@ def _details(answer: Any, texts: list[str], context: list[str]) -> tuple[BriefDe
             return None
         if "kind" in item and item["kind"] not in instructions.BRIEF_KINDS:
             return None
-    # A detail the judge itself calls none of the private kinds, or harmless, not personal or needed, never stops a
-    # task; one without a kind still does.
-    items = [item for item in answer["details"] if item.get("kind") != "none" and not _CLEARED.search(item["why"])]
+    # A detail the judge itself calls none of the private kinds never stops a task; one without a kind still does.
+    items = [item for item in answer["details"] if item.get("kind") != "none"]
     searched, around = (
         [folded(form) for text in group for form in (text, as_sent(text))] for group in (texts, context)
     )
