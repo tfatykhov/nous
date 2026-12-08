@@ -664,9 +664,9 @@ def block(
     if repositories:
         lines.append(
             "- To a repository the owner listed, a push can only make a new branch whose name begins with nous-box/, "
-            f"or change one whose name begins with nous-box/{goal}/, also by force: name yours "
-            f"nous-box/{goal}/SHORT-NAME. No branch is deleted. A push that ends with 403 was refused by that rule and "
-            "did not happen, also when git then says that everything is up to date."
+            f"or change one whose name begins with nous-box/{goal}/, also by force ({goal} is your goal's key): name "
+            f"yours nous-box/{goal}/SHORT-NAME. No branch is deleted. A push that ends with 403 was refused by that "
+            "rule and did not happen, also when git then says that everything is up to date."
         )
     if merging:
         relay = "http://relay:8080/_relay/OWNER/NAME/pulls"

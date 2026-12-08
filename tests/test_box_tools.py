@@ -668,6 +668,7 @@ async def test_the_rule_of_a_push_is_told_only_while_the_owner_listed_a_reposito
     tools_.repositories = True
     block = await tools_.start(TASK, [])
     assert "403" in block and "nous-box/g12/SHORT-NAME" in block and "/_relay/" not in block
+    assert "(g12 is your goal's key)" in block
     tools_.merging = ("o/Site",)
     block = await tools_.start(TASK, [])
     assert "only in o/Site, spelled so" in block and "curl -s -i --json @- http://relay:8080/_relay/" in block
