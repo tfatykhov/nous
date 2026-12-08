@@ -217,3 +217,15 @@ async def test_a_task_that_waits_on_another_holds_the_goal_open(runner_env, tmp_
     await w.store.reconcile_deliveries()
     goal = await w.store.get(w.goal.id)
     assert goal.state == "active" and goal.plan[1]["status"] == "closed"
+
+
+async def test_a_finished_daily_goal_blocks_the_waiting_tasks_of_its_session(runner_env, tmp_path):  # noqa: F811
+    from test_goal_teams_assign import assign, rows, tools
+
+    w = await world(runner_env, tmp_path)
+    await set_goal(w, daily_at_minute=540)
+    await assign(w)
+    await assign(w, member="Bo", after=[1], on=tools(w, arrival_n=2))
+    assert [r.not_started for r in await rows(w)] == [None, "waiting"]
+    await w.store.finish_goal(w.goal.id, actor="owner")
+    assert [r.not_started for r in await rows(w)] == [None, "blocked"]

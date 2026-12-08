@@ -262,3 +262,18 @@ async def test_a_start_that_failed_leaves_no_input_for_the_next_task_of_its_numb
     )
     text, error = await _read(dispatcher, ctx, f"{TASKS.format(root=w.root.id)}/{row.n}/inputs/input-1")
     assert error and "text of the owner" not in text, text
+
+
+async def test_a_task_that_starts_by_itself_replaces_what_was_left_in_its_inputs(runner_env, tmp_path):  # noqa: F811
+    from test_goal_teams_assign import finish, runs
+
+    w = await world(runner_env, tmp_path)
+    t = tools(w)
+    assert not (await assign(w, PRIVATE, on=t))[1]
+    assert not (await assign(w, PRIVATE, member="Bo", after=[1], on=t))[1]
+    stale = tmp_path / "intentions" / str(w.root.id) / "tasks/2/inputs/input-1"
+    stale.parent.mkdir(parents=True)
+    stale.write_text("text of an earlier try", encoding="utf-8")
+    await finish(w, (await runs(w))[0])
+    assert "Task 2 (Bo) was started" in await tools(w, arrival_n=2).start_ready()
+    assert not stale.exists()
