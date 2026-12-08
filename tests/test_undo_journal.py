@@ -374,13 +374,14 @@ class TestScheduleKind:
 
     async def test_deactivate_snapshot_leaves_out_the_check_and_fix_record(self, db, schedules, journal):
         sched = await schedules.create(task="Water plants", schedule_type="recurring", interval_seconds=3600)
-        record = {"state": "running", "baseline": {"bad": 7919, "scored": 7927}}
+        # Sentinels with q and z: a uuid or a timestamp in the entry never holds them (bare digits once matched one).
+        record = {"state": "running", "baseline": {"bad": "bad-sentinel-qz", "scored": "scored-sentinel-qz"}}
         await schedules.set_metadata(sched.id, "job_fix", record)
         await schedules.set_metadata(sched.id, "other_key", {"keep": "me"})
         await schedules.deactivate(sched.id)
         entry = await journal.get((await _only(journal, "schedule", "deactivate"))["id"])
         text = json.dumps(entry)
-        assert "job_fix" not in text and "7919" not in text and "7927" not in text
+        assert "job_fix" not in text and "sentinel-qz" not in text
         assert undo_journal.decode_row(entry["before"])["metadata"] == {
             "other_key": {"keep": "me"}
         }
