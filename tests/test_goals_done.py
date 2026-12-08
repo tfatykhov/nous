@@ -369,6 +369,27 @@ async def test_the_tick_closes_a_day_of_a_daily_goal_left_unconfirmed_since_yest
     assert closed.ended_at is not None and closed.summary == "Day not confirmed; closed when the next day came."
 
 
+async def test_the_tick_leaves_a_daily_goal_paused_for_an_unconfirmed_upload(runner_env):  # noqa: F811
+    from nous.goals import pacing
+    from nous.storage.models import TelegramDelivery
+
+    w = await _turn(runner_env, goals_pacing_enabled=True, goals_timezone="America/New_York")
+    await set_goal(w, w.goal, daily_at_minute=540)
+    await w.note(kind="done_claim", text=CLAIM)  # a waiting row for this session
+    midnight = pacing.day_start(datetime.now(UTC), pacing.zone(w.env.settings))
+    async with w.db.session() as s:
+        await s.execute(
+            update(GoalSession).where(GoalSession.id == w.row.id).values(started_at=midnight - timedelta(hours=2))
+        )
+        s.add(TelegramDelivery(  # the session's upload may have reached Telegram
+            goal_id=w.goal.id, agent_id=w.agent, producer_root_id=w.row.root_id, step_id="s1", path="tasks/1/out/a.pdf",
+            chat_id="-123", sha256="a" * 64, attempt_id=uuid.uuid4(), state="unknown",
+        ))
+        await s.commit()
+    await w.driver.tick()
+    goal = await goal_row(w, w.goal)
+    assert (goal.state, goal.pause_reason) == ("paused", "waiting_for_owner")  # the owner still checks the upload
+
 async def test_confirming_a_day_of_a_daily_goal_without_a_team_leaves_it_active(runner_env):  # noqa: F811
     w = await _turn(runner_env)
     await set_goal(w, w.goal, daily_at_minute=540)

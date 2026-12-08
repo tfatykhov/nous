@@ -986,6 +986,8 @@ class GoalStore:
         """The driver's, each tick with goal pacing on: a goal that runs every day and still waits for the owner's
         confirmation of a day before today (its newest session started before local midnight) has that day closed
         unconfirmed and runs again, so an unanswered day does not stop the next one. Returns the days closed."""
+        from nous.storage.models import TelegramDelivery
+
         tz = pacing.zone(self._settings)
         if tz is None:
             return 0
@@ -1007,11 +1009,18 @@ class GoalStore:
             GoalJournal.actor == "harness",
             GoalJournal.evidence.contains(func.jsonb_build_array(func.concat(WAITING_REF, newest_n))),
         )
+        uncertain = exists().where(
+            TelegramDelivery.agent_id == self.agent_id,
+            TelegramDelivery.goal_id == Goal.id,
+            TelegramDelivery.day_closed.is_(False),
+            TelegramDelivery.state == "unknown",
+        )
         waiting = (
             Goal.state == "paused",
             Goal.pause_reason == "waiting_for_owner",
             Goal.daily_at_minute.is_not(None),
             claimed,
+            ~uncertain,  # an upload that may have reached Telegram is the owner's to check
         )
         async with self._db.session() as s:
             now = await s.scalar(select(func.clock_timestamp()))
@@ -1437,6 +1446,24 @@ class GoalStore:
             values = dict(changed)
             if _SIZE_FIELDS & set(changed):
                 values["preset"] = CUSTOM
+            if "daily_at_minute" in changed and changed["daily_at_minute"] is None:
+                # An earlier day's receipt (a late answer after its day closed) is used, so the one-delivery rule
+                # neither refuses every later send nor finishes the goal with that file. The open session's receipt
+                # and an unconfirmed one stay.
+                from nous.storage.models import TelegramDelivery
+
+                session = await self._open_session(s, goal.id)
+                today = session.root_id if session else None
+                await s.execute(
+                    update(TelegramDelivery)
+                    .where(
+                        TelegramDelivery.goal_id == goal.id,
+                        TelegramDelivery.agent_id == self.agent_id,
+                        TelegramDelivery.state != "unknown",
+                        *([TelegramDelivery.producer_root_id != today] if today else []),
+                    )
+                    .values(day_closed=True)
+                )
             if "daily_at_minute" in changed and goal.state == "active" and await self._open_session(s, goal.id) is None:
                 gap = changed.get("min_interval_seconds", goal.min_interval_seconds)
                 values["next_wake_at"] = await self._after_gap(s, goal.id, now, gap)
