@@ -22,7 +22,9 @@ What it answers, for ``/<owner>/<name>`` or ``/<owner>/<name>.git``:
   POST git-upload-pack                    listed: forwarded
   GET info/refs?service=git-receive-pack  listed: forwarded
   POST git-receive-pack                   listed: forwarded when every change creates a branch under nous-box/ or
-                                          updates one, also by force, under nous-box/<goal>/ of the box's goal
+                                          updates one, also by force, under nous-box/<goal>/ of the box's goal; a
+                                          name whose second part reads as a goal's key (g12, G7) must be the box's
+                                          goal's own
 and, for ``/_relay/<owner>/<name>`` of a repository the goal may merge in (its "merge" list), a POST with a JSON body
 of at most 8 KB sent with Content-Length, a GET with none:
   POST pulls                {"head": "nous-box/<goal>/...", "title": "...", "body": "..."}: opens a pull request of
@@ -151,6 +153,7 @@ _API = re.compile(rf"/_relay/({_NAME})/pulls(?:/([1-9][0-9]{{0,9}})/(merge|check
 _SHA = re.compile(r"[0-9a-f]{40}")
 _REF = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}")
 _WORD = re.compile(r"[a-z_]{1,20}")
+_GOAL_LIKE = re.compile(r"g[0-9]+", re.IGNORECASE)  # a part of a branch name that reads as some goal's key
 _BRANCH = re.compile(r"refs/heads/(nous-box/(?:[A-Za-z0-9_][A-Za-z0-9._-]*/)*[A-Za-z0-9_][A-Za-z0-9._-]*)")
 _CAPABILITY = re.compile(
     r"report-status|report-status-v2|side-band-64k|quiet|atomic|ofs-delta|"
@@ -430,9 +433,9 @@ def goal_branch(name: str, goal: str | None) -> bool:
 
 
 def check_change(line: bytes, first: bool, goal: str | None = None) -> tuple[str, int]:
-    """(branch, length of its ids) of one change; Refused unless it creates a branch of ours, or updates one of
-    ``goal``'s own. Whether an update is a fast-forward is not known here: on the goal's own branches a force is
-    taken."""
+    """(branch, length of its ids) of one change; Refused unless it creates a branch of ours, not under another
+    goal's prefix, or updates one of ``goal``'s own. Whether an update is a fast-forward is not known here: on the
+    goal's own branches a force is taken."""
     m = _CHANGE.fullmatch(line)
     if not m or len(m[1]) != len(m[2]) or (m[4] is not None) != first:
         raise Refused("push_list")
@@ -453,6 +456,10 @@ def check_change(line: bytes, first: bool, goal: str | None = None) -> tuple[str
         raise Refused("push_branch")
     if set(old) != {0x30} and not goal_branch(branch, goal):
         raise Refused("push_update")
+    # Another goal's prefix, in any spelling, is that goal's to make: else it could merge what this box wrote. A bare
+    # nous-box/g12 would block every nous-box/g12/... branch.
+    if _GOAL_LIKE.fullmatch(branch.split("/")[1]) and not goal_branch(branch, goal):
+        raise Refused("push_branch")
     return branch, len(old)
 
 

@@ -228,7 +228,15 @@ def test_the_list_is_read_the_same_in_chunks_of_any_size(size):
 GOAL_PUSHES = {
     "an update of its own": (change(old=A, ref="refs/heads/nous-box/g12/x"), ["nous-box/g12/x"]),
     "an update deeper down": (change(old=A, ref="refs/heads/nous-box/g12/a/b"), ["nous-box/g12/a/b"]),
-    "a creation of another goal's": (change(ref="refs/heads/nous-box/g7/x"), ["nous-box/g7/x"]),
+    "a creation of its own": (change(ref="refs/heads/nous-box/g12/x"), ["nous-box/g12/x"]),
+    "a creation of another goal's": (change(ref="refs/heads/nous-box/g7/x"), "push_branch"),
+    "a creation of its own in capitals": (change(ref="refs/heads/nous-box/G12/x"), "push_branch"),
+    "a creation of its own with a zero": (change(ref="refs/heads/nous-box/g012/x"), "push_branch"),
+    "a creation of a goal whose name it begins": (change(ref="refs/heads/nous-box/g1/x"), "push_branch"),
+    "a creation of its goal's name alone": (change(ref="refs/heads/nous-box/g12"), "push_branch"),
+    "a creation of another's name alone": (change(ref="refs/heads/nous-box/G7"), "push_branch"),
+    "a creation that only looks like a goal": (change(ref="refs/heads/nous-box/g12x/y"), ["nous-box/g12x/y"]),
+    "a creation deeper with a goal's name": (change(ref="refs/heads/nous-box/x/g7"), ["nous-box/x/g7"]),
     "an update of another goal's": (change(old=A, ref="refs/heads/nous-box/g7/x"), "push_update"),
     "an update of a goal whose name it begins": (change(old=A, ref="refs/heads/nous-box/g1/x"), "push_update"),
     "an update of a plain one": (change(old=A), "push_update"),
@@ -249,6 +257,8 @@ def test_a_box_updates_only_the_branches_of_its_own_goal(name):
 
 def test_a_box_with_no_goal_updates_nothing():
     assert push_code(change(old=A, ref="refs/heads/nous-box/g12/x") + b"0000PACK") == "push_update"
+    assert push_code(change(ref="refs/heads/nous-box/g12/x") + b"0000PACK") == "push_branch"
+    assert push_code(change(ref="refs/heads/nous-box/x") + b"0000PACK") == ["nous-box/x"]
 
 
 # -- the framing of a request body --
@@ -1663,8 +1673,13 @@ def test_a_creation_of_a_branch_that_exists_is_refused_by_the_host(world):
 def test_a_box_updates_and_forces_the_branches_of_its_own_goal(world):
     world.repos("o/listed").start()
     world.git("clone", "-q", f"https://{HOST}/o/listed", "c")
-    for name in ("nous-box/g12/fix", "nous-box/g13/fix", "nous-box/fix"):
+    for name in ("nous-box/g12/fix", "nous-box/fix"):
         world.git("push", "origin", f"HEAD:refs/heads/{name}", cwd="w/c")
+    world.git("push", "origin", "HEAD:refs/heads/nous-box/g13/fix", cwd="w/c", ok=False)
+    assert world.log(1)[-1]["verdict"] == "push_branch"
+    bare = str(world.folder / "srv" / "o/listed.git")
+    head = world.git("rev-parse", "HEAD", cwd="w/c").strip()
+    world.git("--git-dir", bare, "update-ref", "refs/heads/nous-box/g13/fix", head, cwd=".")  # g13's box made it
     (world.folder / "w" / "c" / "f").write_text("3\n")
     world.git("commit", "-qam", "3", cwd="w/c")
     world.git("push", "origin", "HEAD:refs/heads/nous-box/g12/fix", cwd="w/c")  # a fix on the same branch
