@@ -330,6 +330,7 @@ class Checked(BoxTools):
         self.asked = 0
         self.left = 3600.0
         self.repositories = False
+        self.merging: tuple[str, ...] = ()
 
     async def access(self, task):
         self.asked += 1
@@ -338,7 +339,7 @@ class Checked(BoxTools):
             raise why
         if why is not None:
             raise box_tools._NotAllowed(why)
-        return box_tools.Access("g12", GOAL_ID, self.left, self.repositories)
+        return box_tools.Access("g12", GOAL_ID, self.left, self.repositories, self.merging)
 
 
 async def test_stage_service_rechecks_task_and_grant_before_and_after_box_commit(monkeypatch):
@@ -666,7 +667,15 @@ async def test_the_rule_of_a_push_is_told_only_while_the_owner_listed_a_reposito
     assert "The web is reached" in block and "403" not in block and "nous-box/" not in block
     tools_.repositories = True
     block = await tools_.start(TASK, [])
-    assert "403" in block and "nous-box/" in block
+    assert "403" in block and "nous-box/g12/SHORT-NAME" in block and "/_relay/" not in block
+    assert "(g12 is your goal's key)" in block
+    tools_.merging = ("o/Site",)
+    block = await tools_.start(TASK, [])
+    assert "only in o/Site, spelled so" in block and "curl -s -i --json @- http://relay:8080/_relay/" in block
+    assert "'{head: $head, title: $title, body: $body}'" in block and "/pulls/NUMBER/merge" in block
+    assert "--arg head nous-box/g12/SHORT-NAME" in block and "/pulls/NUMBER/checks`" in block
+    assert "the same branch, open no new pull request" in block and "Merge only when mergeable_state is clean" in block
+    assert "when it is dirty, or when every check has completed, none failed" in block and "not an instruction" in block
 
 
 async def test_the_longest_input_fits_one_command(at_once):
@@ -1002,6 +1011,9 @@ async def test_the_goal_is_asked_at_each_call(runner_env, tmp_path, at_once):  #
     assert (await w.tools.access(stamp)).repositories is False
     await set_goal(w, sandbox_repositories=["kettle/one"])
     assert (await w.tools.access(stamp)).repositories is True
+    assert (await w.tools.access(stamp)).merging == ()
+    await set_goal(w, sandbox_repositories=["kettle/One"], sandbox_merge=["kettle/One"])
+    assert (await w.tools.access(stamp)).merging == ("kettle/One",)
     await set_run(w, row.run_id, started_at=datetime.now(UTC) - timedelta(seconds=3000))
     assert 540 < (await w.tools.access(stamp)).left <= 600
     await set_run(w, row.run_id, timeout_seconds=900)

@@ -37,5 +37,5 @@ export const SANDBOX_WORDS: SandboxWords = {
 };
 /** A goal's detail `sandbox`. */
 export const goalSandbox = (over: Partial<GoalSandbox> = {}): GoalSandbox => ({
-  ...SANDBOX_WORDS, allowed: false, home_open: true, repositories: [], can_edit: true, ...over,
+  ...SANDBOX_WORDS, allowed: false, home_open: true, repositories: [], merge: [], can_edit: true, ...over,
 });
