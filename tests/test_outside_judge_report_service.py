@@ -4,7 +4,9 @@
 worker judges a report with the report judge only, as it stood at the task's completion (the claim's time is the
 completion, whenever it was handed in), and writes one ``task_report`` row under the report judge's name and version.
 A task that did not finish as completed with a report is never judged. The daily limit is per judge name, decisions
-and reports together. ``JudgeSet`` hands a report to the first judge only. No task row is ever changed.
+and reports together. ``JudgeSet`` hands a report to the first judge only. With the owner's switch
+``outside_judge_reports_mode`` off no task row is ever changed; on, a sure ``not_supported`` verdict flags the task's
+finish check and tells the owner once.
 """
 
 from __future__ import annotations
