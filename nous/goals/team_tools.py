@@ -192,7 +192,8 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
                 "maxItems": team_task.ARTIFACTS_MAX,
                 "description": "For a connected service member: binary files it may send, named by canonical paths "
                 "intentions/<root>/tasks/<number>/out/<file> of online tasks of this goal. A file of a task in after "
-                "need not exist yet: the files are read when the task starts. The member puts each file's "
+                "need not exist yet: the files are read when the task starts (a sandbox member's kept files are "
+                "out/kept-<n>-<name>, n counting from 1 in the order it keeps them). The member puts each file's "
                 "nous-artifact: reference where the content goes in its call, even inside code, and the service "
                 "decodes it from base64.",
             },

@@ -679,6 +679,8 @@ async def test_a_deploy_task_names_files_its_build_has_not_written_and_binds_the
     assert [item for item in deploy.inputs if item.get("kind") == "artifact"] == [
         {"kind": "artifact", "path": path} for path in w.paths
     ]
+    status, failed = await later.team_status()
+    assert not failed and "waiting for task 1" in status, status
     for i, path in enumerate(w.paths):
         (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / path).write_bytes(f"file {i}".encode())
