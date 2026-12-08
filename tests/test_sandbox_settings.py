@@ -103,6 +103,24 @@ def test_only_turning_it_on_and_adding_a_repository_ask():
     assert both.startswith(sandbox.ON_SENTENCE) and "a/b" in both
 
 
+def test_merging_is_asked_once_for_each_repository_and_also_when_it_is_turned_on():
+    asks = sandbox.goal_loosens
+    listed = GoalSandbox(True, True, ("a/b", "c/d"))
+    one = asks(listed, GoalSandbox(True, True, ("a/b", "c/d"), ("c/d",)))
+    assert "pull request in c/d" in one and "a/b" not in one and "at once" in one
+    assert asks(GoalSandbox(True, True, ("a/b",), ("a/b",)), GoalSandbox(True, True, ("a/b",))) is None
+    assert asks(GoalSandbox(True, True, ("a/b",), ("a/b",)), GoalSandbox(True, True, ("a/b",), ("a/b",))) is None
+    back = asks(GoalSandbox(False, True, ("a/b",), ("a/b",)), GoalSandbox(True, True, ("a/b",), ("a/b",)))
+    assert back.startswith(sandbox.ON_SENTENCE) and "pull request in a/b" in back
+
+
+def test_merging_only_in_a_listed_repository_spelled_the_same():
+    problem = sandbox.goal_problem
+    assert problem(GoalSandbox(True, True, ("o/Site",), ("o/Site",)), team=True, mixes=False) is None
+    for merge in (("o/site",), ("o/other",), ("o/Site", "o/Site"), ("bad",)):
+        assert problem(GoalSandbox(True, True, ("o/Site",), merge), team=True, mixes=False), merge
+
+
 def test_what_the_journal_says():
     words = sandbox.goal_words
     assert words(GoalSandbox(), GoalSandbox(True, False, ("a/b",))) == (
@@ -110,6 +128,9 @@ def test_what_the_journal_says():
     )
     assert words(GoalSandbox(True, False, ("a/b",)), GoalSandbox()) == (
         "Sandbox: its team may not use it any more, home network open, repository a/b removed."
+    )
+    assert words(GoalSandbox(True, True, ("a/b",), ("a/b",)), GoalSandbox(True, True, ("a/b", "c/d"), ("c/d",))) == (
+        "Sandbox: repository c/d added, merge allowed in c/d, merge no longer allowed in a/b."
     )
 
 
@@ -208,7 +229,7 @@ async def teams(runner_env, db):  # noqa: F811
 async def _allow(w, goal, body=None, **over):
     """The owner's change of a goal's sandbox."""
     given = {"on": True, "home_open": True, "repositories": [], "confirm": True, **(body or {}), **over}
-    own = GoalSandbox(given["on"], given["home_open"], tuple(given["repositories"]))
+    own = GoalSandbox(given["on"], given["home_open"], tuple(given["repositories"]), tuple(given.get("merge", ())))
     was = given.get("was") or GoalSandbox.of(await w.store.get(goal.id))
     return await w.store.change_sandbox(goal.id, own, was=was, actor="owner", confirm=given["confirm"])
 
@@ -280,6 +301,27 @@ async def test_a_new_goal_can_have_it_from_the_start(teams, folders):
     assert not [row for row in await w.store.journal(plain.id) if "Sandbox" in row.text]
     with pytest.raises(GoalRefused, match="with a team"):
         await w.store.create(**made, sandbox=GoalSandbox(True))
+    with pytest.raises(GoalRefused, match=re.escape(sandbox.MERGE_LATER)):
+        await w.store.create(**made, team=True, sandbox=GoalSandbox(True, True, ("a/b",), ("a/b",)))
+
+
+@pg
+async def test_merging_is_saved_and_never_to_nous_own_repository(teams, folders):
+    w = teams
+    goal = await active(w, team=True, title="Good")
+    own = w.env.settings.github_default_repo
+    for name in (own, own.upper(), "tfatykhov/NOUS"):
+        with pytest.raises(GoalRefused, match=re.escape(sandbox.OWN_REPOSITORY)):
+            await _allow(w, goal, repositories=[name], merge=[name])
+    with pytest.raises(SandboxAsks, match="pull request in o/site"):
+        await _allow(w, goal, repositories=["o/site"], merge=["o/site"], confirm=False)
+    changed = await _allow(w, goal, repositories=["o/site"], merge=["o/site"])
+    assert (changed.sandbox_repositories, changed.sandbox_merge) == (["o/site"], ["o/site"])
+    assert (await w.store.journal(goal.id))[0].text == (
+        "Sandbox: its team may use it, repository o/site added, merge allowed in o/site."
+    )
+    gone = await _allow(w, goal, repositories=[], merge=[], confirm=False)
+    assert (gone.sandbox_repositories, gone.sandbox_merge) == ([], [])
 
 
 @pg
@@ -308,6 +350,10 @@ async def test_standing_network_is_public_only_and_owner_denial_survives_setting
         assert f"g{solo.short_id}" not in await sandbox.allowed(s, w.agent, settings)
     with pytest.raises(GoalRefused, match="public network"):
         await w.store.change_sandbox(solo.id, GoalSandbox(True, True, ()), was=off, actor="owner", confirm=True)
+    with pytest.raises(GoalRefused, match="public network"):
+        await w.store.change_sandbox(
+            solo.id, GoalSandbox(True, False, ("o/a",), ("o/a",)), was=off, actor="owner", confirm=True
+        )
     await w.store.change_sandbox(solo.id, public, was=off, actor="owner", confirm=True)
     assert sandbox.effective(settings, await w.store.get(solo.id)) == public
     await w.store.change_sandbox(

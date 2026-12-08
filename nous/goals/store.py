@@ -38,7 +38,7 @@ from nous.autonomy import sandbox_files
 from nous.autonomy.sandbox import GoalSandbox
 from nous.brain import continuation, intentions
 from nous.brain.continuation import owner_channel
-from nous.config import owner_sends_on
+from nous.config import DEFAULT_GITHUB_REPO, owner_sends_on
 from nous.goals import commands as goal_commands
 from nous.goals import pacing, spend
 from nous.goals import team as goal_team
@@ -512,6 +512,8 @@ class GoalStore:
             _owner_only(actor, "let a goal use the sandbox")
             if (why := goal_sandbox.goal_problem(sandbox, team=bool(team), mixes=False)) is not None:
                 raise GoalRefused(why)
+            if sandbox.merge:  # it asks to be confirmed, which a new goal's form does not do
+                raise GoalRefused(goal_sandbox.MERGE_LATER)
         if commands is not None:
             if proposed_by != "owner":
                 raise GoalRefused(goal_commands.PROPOSER)
@@ -1532,10 +1534,11 @@ class GoalStore:
             enrolled = getattr(goal, "standing_resources", False)
             if new.on and enrolled and not goal.team and self._settings.goal_resource_mode != "on":
                 raise GoalRefused("Enable standing goal access in Limits > Team to allow a solo sandbox worker.")
-            if new.on and enrolled and not goal.team and (new.home_open or new.repositories):
+            if new.on and enrolled and not goal.team and (new.home_open or new.repositories or new.merge):
                 raise GoalRefused("A solo sandbox worker can only use the public network.")
             if (why := goal_sandbox.goal_problem(new, team=goal.team or enrolled, mixes=goal.mix_private_web)) is not None:
                 raise GoalRefused(why)
+            self._not_own_repository(new)
             old = goal_sandbox.effective(self._settings, goal)
             if was != old:
                 raise GoalRefused("This goal's sandbox has changed since the page was read. Look at it and try again.")
@@ -1549,8 +1552,14 @@ class GoalStore:
             if enrolled:
                 values["standing_sandbox_denied"] = not new.on
                 if not goal.team:
-                    values.update(sandbox=False, sandbox_home=False, sandbox_repositories=[])
+                    values.update(sandbox=False, sandbox_home=False, sandbox_repositories=[], sandbox_merge=[])
             return await self._apply(s, goal, LIVE_STATES, values, actor=actor, note=note, evidence=_via(proof))
+
+    def _not_own_repository(self, sandbox: GoalSandbox) -> None:
+        """Refused when ``sandbox`` may merge to Nous's own repository, in any spelling."""
+        own = {DEFAULT_GITHUB_REPO.lower(), str(self._settings.github_default_repo).lower()}
+        if any(item.lower() in own for item in sandbox.merge):
+            raise GoalRefused(goal_sandbox.OWN_REPOSITORY)
 
     async def _after_gap(self, s: AsyncSession, goal_id: UUID, now: datetime, seconds: int) -> datetime:
         """``now``, or the end of a gap of ``seconds`` after the goal's newest session ended when that is later."""

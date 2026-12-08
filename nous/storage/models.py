@@ -728,6 +728,7 @@ class Goal(Base):
     sandbox_repositories: Mapped[list] = mapped_column(
         JSONB, nullable=False, default=list, server_default="'[]'::jsonb"
     )
+    sandbox_merge: Mapped[list] = mapped_column(JSONB, nullable=False, default=list, server_default="'[]'::jsonb")
     state: Mapped[str] = mapped_column(Text, nullable=False, default="draft", server_default="draft")
     pause_reason: Mapped[str | None] = mapped_column(Text)
     plan: Mapped[list] = mapped_column(JSONB, nullable=False, default=list, server_default="'[]'::jsonb")

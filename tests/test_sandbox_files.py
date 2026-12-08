@@ -392,6 +392,12 @@ async def test_the_relay_takes_its_list_and_the_same_names(folders):  # noqa: F8
     taken = relay.parse_list((folders.conf / "relay.json").read_bytes(), time.time())
     assert (taken.state, taken.goals) == ("ok", {"g1": frozenset({"owner/Name"}), "g2": frozenset()})
     assert relay.LIST_ROWS == sandbox_files.sandbox.MAX_REPOSITORIES
+    merging = {**GOALS, "g3": GoalSandbox(True, True, ("o/Site", "o/b"), ("o/Site",))}
+    await files_of(merging).sync()
+    told = written(folders, "relay.json")
+    assert (told["v"], told["merge"]) == (3, {"g3": ["o/Site"]})
+    taken = relay.parse_list((folders.conf / "relay.json").read_bytes(), time.time())
+    assert (taken.state, taken.merge) == ("ok", {"g3": frozenset({"o/Site"})})
     for name in ("a/b", "a/b.git", "a/.", "a/..", "a/...", "-a/b", "a/b/c", "a/b\n", "A_-9/x._-", "a/" + "b" * 101):
         assert relay.is_repository(name) == sandbox_files.sandbox.is_repository(name), name
 

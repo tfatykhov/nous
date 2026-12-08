@@ -64,9 +64,9 @@ sent while the owner's switch is on). ``GET /teams`` lists these goals with thei
 (``nous.goals.team_view``).
 
 A goal with a team may use the sandbox (F125, ``nous.autonomy.sandbox``): its detail says what it has of it
-(``sandbox``), ``POST /goals`` takes it for a new one, and ``PUT /goals/{ref}/sandbox`` (all of ``on``, ``home_open``
-and ``repositories``, and the same three as the page showed them in ``was``) changes it; a change that lets its commands
-do more is answered 409 with ``needs_confirm`` and the sentence until it is sent with ``confirm: true``.
+(``sandbox``), ``POST /goals`` takes it for a new one, and ``PUT /goals/{ref}/sandbox`` (all of ``on``, ``home_open``,
+``repositories`` and ``merge``, and the same as the page showed them in ``was``) changes it; a change that lets its
+commands do more is answered 409 with ``needs_confirm`` and the sentence until it is sent with ``confirm: true``.
 
 The default goal prompt (``nous.goals.default_prompt``), which goal sessions read in their first task and their
 follow-up turns: ``GET /goals/prompt`` (the text the builders start from, whether it is the built-in one, the built-in
@@ -289,10 +289,11 @@ class SandboxState(_Body):
     on: StrictBool
     home_open: StrictBool
     repositories: list[Annotated[Text, Field(max_length=200)]] = Field(max_length=1000)
+    merge: list[Annotated[Text, Field(max_length=200)]] = Field(default=[], max_length=1000)
 
     def sandbox(self) -> GoalSandbox:
         """What the store takes."""
-        return GoalSandbox(self.on, self.home_open, tuple(self.repositories))
+        return GoalSandbox(self.on, self.home_open, tuple(self.repositories), tuple(self.merge))
 
 
 class NewSandbox(SandboxState):
@@ -766,6 +767,7 @@ def sandbox_of(goal: Goal, settings: Any) -> dict[str, Any]:
         "allowed": own.on,
         "home_open": own.home_open,
         "repositories": list(own.repositories),
+        "merge": list(own.merge),
         "can_edit": goal.state in LIVE_STATES,
     }
 
