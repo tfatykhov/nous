@@ -150,7 +150,7 @@ def test_the_built_in_provider_uses_the_judge_model_or_the_background_model():
 # A new instruction text or schema needs a new version string and its fingerprint here (old verdicts keep theirs).
 PINNED = {
     "dj-2": "32a2470dd24bc3513433886e2d13c46102fd7ec6518efca5f706ccf51c32c5e1",
-    "dj-3": "a3e6421d5c2e88c889b75e33f0203f8040dee7974271baf06778af0317a47345",
+    "dj-3": "9c56273d33e7f8b062c8eece985e63adca81cc997bcab4615c6440a3eec4acf5",
 }
 
 

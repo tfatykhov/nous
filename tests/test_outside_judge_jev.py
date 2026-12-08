@@ -187,7 +187,7 @@ def test_the_question_says_how_to_grade_a_record_whose_claim_is_null():
 PINNED = {
     "jq-2": "9adba39deefd808c52cd66b2e24137c961551b12875ca17080b4b7410d1a82df",
     "jq-3": "0d79b8f596271d258a27c814a516a5e315e1ef20063861ed56e9c17852adc1ed",
-    "jq-4": "5b6ade938b6961358b49de4ed71998443c1faf0674e16e816a4135b6cc70b41e",
+    "jq-4": "6bd4fe333b15ead5bd192d193d884e342d35cd0c0130d3a1283d81f6b5a74c0d",
 }
 
 

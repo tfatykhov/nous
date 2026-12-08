@@ -14,10 +14,12 @@ The rendered record keeps what the agent wrote under ``written_by_author`` and w
 ``build_decision_evidence`` reads a decision's record (read-only, every query filtered on the agent): the decision's
 own fields, then the session that recorded it (its ``session_id``, else the one ``record_decision`` call whose reply
 names its id, made up to two minutes before it), then that session's tool calls, execution ledger rows and spawned
-tasks from the decision's creation to the resolve, as they stood at the resolve: what finished later is shown as not
+tasks from six hours before the decision (``LOOKBACK``, marked ``before_decision``) to the resolve, as they stood
+at the resolve: what finished later is shown as not
 finished, without its result, so the record is the same however long the judging waits. Since dj-3 it adds the later
 work tied to the decision, for at most 14 days: the other sessions of the goal the recording session works for, and the
-calls and task reports that name the decision's id, each item marked with ``via``. Rows past each query's
+calls and task reports that name the decision's id, each item marked with ``via``; what names the decision is kept
+first, then the session's own work, then the goal's. Rows past each query's
 limit are counted as left out. The calls that only record, list or resolve decisions are left out and counted.
 Without a session, or without any other row, there is nothing to judge, and neither is there when the record cannot
 be rendered.
@@ -96,8 +98,9 @@ def _side_effect(item: Mapping[str, Any]) -> bool:
     return declared is not None and declared.side_effect != "none"
 
 
-# Within one priority: the recording session's work, then what names the decision, then the rest of its goal.
-_TIE_RANK = {None: 0, "names_decision": 1, "same_goal": 2}
+# A decision's items by tie first: what names the decision, then the recording session's work, then the rest of its
+# goal, so a direct reference is never crowded out (a report's items have no tie: priority alone orders them).
+_TIE_RANK = {"names_decision": 0, None: 1, "same_goal": 2}
 
 
 def _priority(item: Mapping[str, Any]) -> int:
@@ -107,8 +110,8 @@ def _priority(item: Mapping[str, Any]) -> int:
 
 
 def _rank(item: Mapping[str, Any]) -> tuple[int, int, float]:
-    """The order items are kept in: by priority, then by tie, newest first."""
-    return _priority(item), _TIE_RANK[item.get("via")], -float(item.get("at") or 0.0)
+    """The order items are kept in: by tie, then by priority, newest first."""
+    return _TIE_RANK[item.get("via")], _priority(item), -float(item.get("at") or 0.0)
 
 
 def _render_item(item: Mapping[str, Any]) -> dict[str, Any]:
@@ -117,6 +120,8 @@ def _render_item(item: Mapping[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {"source": source}
     if item.get("via"):
         out["via"] = item["via"]  # a fixed label of the harness: how a decision's item outside its session is tied
+    if item.get("before_decision"):
+        out["before_decision"] = True  # ran in the look-back before the decision was recorded
     if source == "spawned_task":
         out["status"] = _bounded(item.get("status"), LABEL_CAP)
         out["finish_check"] = _bounded(item.get("finish_check"), LABEL_CAP)
@@ -346,6 +351,8 @@ _SUBTASKS = text(_SUBTASK_ROWS.replace("{scope}", _CHILDREN))
 # dj-3: later work tied to the decision outside the session that recorded it, from its creation to the grade and for
 # at most LINKED_WINDOW. Each such item names how it is tied (``via``).
 LINKED_WINDOW = timedelta(days=14)
+# A decision is often recorded once its work is done: the window opens this long before it.
+LOOKBACK = timedelta(hours=6)
 VIA_SAME_GOAL = "same_goal"
 VIA_NAMES_DECISION = "names_decision"
 # The goal whose session recorded the decision: the session is a goal session's thread (``intent-<root>``) or one of
@@ -512,7 +519,8 @@ async def build_decision_evidence(
     without its result. Each source reads its newest rows up to its limit; the rest are counted as left out. Since dj-3
     the record also holds the later work tied to the decision outside that session, read up to ``LINKED_WINDOW`` after
     the decision: the other sessions of its goal (``via`` ``same_goal``) and the calls and task reports that name its
-    id (``names_decision``), which need no recording session. The record
+    id (``names_decision``), which need no recording session. The recording session and the goal's are read from
+    ``LOOKBACK`` before the decision; an item from before it is marked ``before_decision``. The record
     is assembled in a thread, off the event loop; one that cannot be rendered gives no record and the skip label
     ``NOT_RENDERED``."""
     row = (await session.execute(_DECISION, {"agent": agent_id, "id": decision_id})).one_or_none()
@@ -532,7 +540,7 @@ async def build_decision_evidence(
         "truncated": False,
     }
     counts["link"], linked = await _linked_session(session, agent_id, decision_id, row)
-    window = {"agent": agent_id, "session": linked, "since": row.created_at, "until": resolved_at}
+    window = {"agent": agent_id, "session": linked, "since": row.created_at - LOOKBACK, "until": resolved_at}
     items: list[dict[str, Any]] = []
     if linked is not None:
         items += await _read_tie(session, None, window, resolved_at, counts)
@@ -542,6 +550,10 @@ async def build_decision_evidence(
     if wide["sessions"] or wide["subtasks"] or wide["dags"]:
         items += await _read_tie(session, VIA_SAME_GOAL, wide, resolved_at, counts)
     items += await _read_tie(session, VIA_NAMES_DECISION, wide, resolved_at, counts)
+    decided = row.created_at.timestamp()
+    for item in items:
+        if item["at"] < decided:
+            item["before_decision"] = True
     if not items:
         return DecisionEvidence(None, counts)
 

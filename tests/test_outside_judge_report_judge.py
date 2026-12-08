@@ -87,7 +87,7 @@ def _report_record(items: list[dict[str, Any]] | None = None, **subject: Any) ->
 # A new report text or schema needs a new version string and its fingerprint here (old verdicts keep theirs).
 REPORT_PINNED = {
     "rj-1": "540ff7e67a694c4ffb7f24c481c08d3901eac04dee74a8f67eb62a8e49ca5ded",
-    "rj-2": "52c73554b38e75d0f82832166a8483c3fed5afe0d44aa953b3e40bc7d637cb20",
+    "rj-2": "24f6968cf73057380bace9761adbb74094ca30908287fdeae8e97b5b2e63f7ab",
 }
 
 

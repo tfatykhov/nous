@@ -76,14 +76,18 @@ async def test_a_decisions_proof_in_a_later_session_of_its_goal_is_read(runner_e
         await writer.drain(10)
 
         built = await _build(w.db, w.agent, decision_id, t0 + timedelta(days=20))
-        got = sorted((item.get("tool"), item.get("via")) for item in built.record.evidence)
+        calls = [item for item in built.record.evidence if item["source"] == "tool_call"]
+        got = sorted((item["tool"], item.get("via")) for item in calls)
         assert got == [
             ("bash", "same_goal"),
             ("read_file", None),
             ("web_fetch", "names_decision"),
             ("write_file", "same_goal"),
         ]
-        assert (built.counts["same_goal"], built.counts["names_decision"], built.counts["tool_calls"]) == (2, 1, 1)
+        # Session 2's two calls, and its first task, started just before the decision (in the look-back).
+        assert (built.counts["same_goal"], built.counts["names_decision"], built.counts["tool_calls"]) == (3, 1, 1)
+        [task] = [item for item in built.record.evidence if item["source"] == "spawned_task"]
+        assert (task["via"], task["before_decision"]) == ("same_goal", True)
         assert '"via": "same_goal"' in evidence.render_record(built.record)
     finally:
         await _clean(w)
@@ -107,7 +111,7 @@ async def test_a_decision_without_a_session_is_judged_on_the_calls_that_name_it(
         await _clean(w)
 
 
-def test_own_work_ranks_before_named_work_before_the_goals_and_the_label_is_rendered():
+def test_named_work_ranks_first_then_own_work_then_the_goals_and_the_label_is_rendered():
     items = [
         {"source": "tool_call", "tool": "a", "status": "ok", "via": "same_goal", "at": 3.0},
         {"source": "tool_call", "tool": "b", "status": "ok", "via": "names_decision", "at": 2.0},
@@ -115,7 +119,8 @@ def test_own_work_ranks_before_named_work_before_the_goals_and_the_label_is_rend
         {"source": "tool_call", "tool": "d", "status": "error", "is_error": True, "via": "same_goal", "at": 0.5},
     ]
     ranked = sorted(items, key=evidence._rank)
-    assert [item["tool"] for item in ranked] == ["d", "c", "b", "a"]
+    # By tie first, so a direct reference is never crowded out by the goal's errors or side effects.
+    assert [item["tool"] for item in ranked] == ["b", "c", "d", "a"]
     assert "via" not in evidence._render_item(items[2]) and evidence._render_item(items[0])["via"] == "same_goal"
 
 

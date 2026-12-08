@@ -183,7 +183,7 @@ def _tools(built) -> list[str]:
 async def test_the_session_of_the_decision_links_its_calls_and_the_window_ends_at_the_resolve(db, agent):
     decision_id = await _decision(db, agent, session_id="sess-a")
     writer, recorder = _recorder(db, agent)
-    _call(recorder, "sess-a", "read_file", T0 - timedelta(seconds=5), index=0)  # before the decision
+    _call(recorder, "sess-a", "read_file", T0 - timedelta(seconds=5), index=0)  # just before: in the look-back
     _call(recorder, "sess-a", "bash", T0 + timedelta(seconds=1), result="backup moved", index=1)
     _call(recorder, "sess-a", "write_file", T0 + timedelta(seconds=2), index=2)
     _call(recorder, "sess-other", "web_fetch", T0 + timedelta(seconds=3), index=3)  # another session
@@ -192,8 +192,9 @@ async def test_the_session_of_the_decision_links_its_calls_and_the_window_ends_a
 
     built = await _build(db, agent, decision_id, T0 + timedelta(seconds=10))
     assert built.counts["link"] == "session_id"
-    assert _tools(built) == ["bash", "write_file"]
-    assert built.counts["tool_calls"] == 2 and built.counts["ledger_rows"] == 0 and built.counts["subtasks"] == 0
+    assert _tools(built) == ["read_file", "bash", "write_file"]
+    assert built.record.evidence[0]["before_decision"] is True and "before_decision" not in built.record.evidence[1]
+    assert built.counts["tool_calls"] == 3 and built.counts["ledger_rows"] == 0 and built.counts["subtasks"] == 0
     record = built.record
     assert record.subject["description"] == "Move the backup to 03:00"
     assert record.subject["stated_confidence"] == 0.8  # the raw confidence the author stated
@@ -212,6 +213,23 @@ async def test_the_session_of_the_decision_links_its_calls_and_the_window_ends_a
         "chars",
         "truncated",
     }
+
+
+async def test_a_decision_recorded_after_its_work_gets_that_work_marked_as_before_it(db, agent):
+    """An agent often records a decision once the work is done: the session's work of the six hours before it is read
+    and marked, older work is not."""
+    decision_id = await _decision(db, agent, session_id="sess-late")
+    writer, recorder = _recorder(db, agent)
+    _call(recorder, "sess-late", "web_fetch", T0 - timedelta(hours=7), index=0)  # before the look-back
+    _call(recorder, "sess-late", "bash", T0 - timedelta(hours=2), result="backup moved to 03:00", index=1)
+    _call(recorder, "sess-late", "write_file", T0 + timedelta(seconds=1), index=2)
+    await writer.drain(10)
+    built = await _build(db, agent, decision_id, T0 + timedelta(seconds=10))
+    assert [(item["tool"], item.get("before_decision", False)) for item in built.record.evidence] == [
+        ("bash", True),
+        ("write_file", False),
+    ]
+    assert '"before_decision": true' in evidence.render_record(built.record)
 
 
 async def test_the_record_decision_call_links_a_decision_without_a_session(db, agent, mock_embeddings):
@@ -259,7 +277,7 @@ async def test_the_record_decision_call_links_a_decision_without_a_session(db, a
     built = await _build(db, agent, decision_id, created_at + timedelta(seconds=5))
     assert built.counts["link"] == "record_call"
     assert _tools(built) == ["bash"]
-    assert built.counts["bookkeeping"] == 0  # the record_decision call is before the window
+    assert built.counts["bookkeeping"] == 1  # the record_decision call is in the look-back: counted, never read
 
 
 async def test_two_record_decision_calls_naming_the_decision_give_no_link(db, agent):
