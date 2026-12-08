@@ -9,6 +9,7 @@ from sqlalchemy import and_, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from nous.api.call_outcome import TelegramDelivery as Binding
+from nous.storage.models import Goal
 from nous.storage.models import TelegramDelivery as Row
 
 
@@ -42,6 +43,8 @@ async def claim(binding: Binding) -> tuple[UUID | None, int | None]:
         where=and_(Row.state == "refused", *(getattr(Row, key) == value for key, value in identity.items())),
     ).returning(Row.attempt_id)
     async with binding.db.session() as session:
+        # Held to the commit: two claims of one goal take turns, so its one-delivery check and insert are one step.
+        await session.execute(select(Goal.id).where(Goal.id == binding.goal_id).with_for_update())
         if not binding.recurring:  # one delivery per goal: another root's receipt owns it
             other = await session.scalar(
                 select(Row.goal_id).where(

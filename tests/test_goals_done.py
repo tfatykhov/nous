@@ -376,3 +376,5 @@ async def test_confirming_a_day_of_a_daily_goal_without_a_team_leaves_it_active(
     day = await w.store.confirm_done(w.goal.id, actor="owner")
     assert (day.state, day.pause_reason, day.finished_at) == ("active", None, None) and day.next_wake_at is not None
     assert (await journal(w, w.goal, "state"))[-1].text.startswith("Day ")
+    async with w.db.session() as s:  # the day's session closes with it: the goal cannot claim done again today
+        assert (await s.get(GoalSession, w.row.id)).ended_at is not None

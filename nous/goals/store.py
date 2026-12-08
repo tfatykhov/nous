@@ -818,7 +818,6 @@ class GoalStore:
                         Goal.agent_id == self.agent_id,
                         match,
                         GoalSession.agent_id == self.agent_id,
-                        GoalSession.team.is_(True),
                         GoalSession.ended_at.is_(None),
                     )
                     .with_for_update(of=GoalSession)
@@ -828,11 +827,12 @@ class GoalStore:
                     raise GoalRefused(f"no goal {ref}")
                 if (goal.state, goal.pause_reason) != ("paused", "waiting_for_owner"):
                     raise GoalRefused(f"{describe(goal)}: only a goal waiting for the owner can be confirmed done")
-                current = await self._open_session(s, goal.id)
-                if current is None or not current.team or current is row:
+                if await self._open_session(s, goal.id) is row:
                     break
-                # A new team session started and claimed done between the two selects.
+                # A new session started and claimed done between the two selects.
                 await s.rollback()
+            if row is not None and not row.team and not _is_recurring(goal):
+                row = None  # a one-off goal's solo session is closed by the driver, as before
             note = "Confirmed done."
             if row is not None:
                 note += f" Session {row.n} and its outstanding questions and requests are closed."
@@ -1047,6 +1047,7 @@ class GoalStore:
                         Goal.team.is_(True),
                         Goal.state == "active",
                         TelegramDelivery.agent_id == self.agent_id,
+                        TelegramDelivery.day_closed.is_(False),
                         TelegramDelivery.state.in_(("sent", "unknown")),
                     )
                 )
@@ -1096,6 +1097,8 @@ class GoalStore:
                     # A goal that runs every day has one receipt per day: only the open session's counts.
                     *([TelegramDelivery.producer_root_id == row.root_id] if _is_recurring(goal) else []),
                 )
+                .order_by(TelegramDelivery.created_at.desc())
+                .limit(1)
             )
             if receipt is None or receipt.state == "refused":
                 return "The designated artifact still needs a confirmed Telegram delivery."

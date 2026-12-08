@@ -193,6 +193,8 @@ class GoalChain:
                     workspace, parts = team_task._workspace_path(args.get("file_path"), self._settings.workspace_dir)
                     path = "/".join(parts)
                     producer, _ = team_task.artifact_owner(path)
+                    if goal.daily_at_minute is not None and producer != ctx.root_intention_id:
+                        raise DeliveryRefused("A goal that runs every day sends the file this session made today.")
                     absolute = str(workspace.joinpath(*parts))
                     if args["file_path"] != absolute or "/".join(parts[2:]) != rule["artifact_path"]:
                         raise DeliveryRefused("The file must be the designated artifact at its exact absolute path.")

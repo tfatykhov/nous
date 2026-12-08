@@ -168,3 +168,12 @@ async def test_a_daily_session_the_driver_closes_ends_its_day_for_delivery(runne
     assert [step["status"] for step in goal.plan] == ["open", "open", "open"]  # the next day delivers its own file
     async with w.db.session() as s:
         assert (await s.scalar(select(TelegramDelivery.day_closed).where(TelegramDelivery.goal_id == goal.id)))
+
+
+async def test_a_one_off_goal_reads_its_newest_receipt(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    await set_goal(w, delivery_rule=RULE, plan=PLAN)
+    await saved(w, state="refused", producer_root_id=uuid4())  # an older attempt, refused
+    await saved(w)
+    await w.store.reconcile_deliveries()
+    assert (await w.store.get(w.goal.id)).state == "done"

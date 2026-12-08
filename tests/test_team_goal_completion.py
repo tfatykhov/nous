@@ -329,15 +329,16 @@ async def test_a_recurring_team_goal_delivers_once_each_day(runner_env, tmp_path
     monkeypatch.setattr(chain, "check_artifact_sources", no_sources_check)
     client = provider()
 
-    async def deliver(root_id):
+    async def deliver(root_id, *, as_root=None):  # the file of root_id, sent by the coordinator of as_root
+        session_root = as_root or root_id
         token = uuid.uuid4()
         async with w.db.session() as s:
             await s.execute(
-                update(Intention).where(Intention.id == root_id).values(state="deciding", claim_token=token)
+                update(Intention).where(Intention.id == session_root).values(state="deciding", claim_token=token)
             )
             await s.commit()
-        ctx = ExecutionContext(kind="continuation", authority="internal_only", intention_id=root_id,
-                               root_intention_id=root_id, coordinator=True, claim_token=token)
+        ctx = ExecutionContext(kind="continuation", authority="internal_only", intention_id=session_root,
+                               root_intention_id=session_root, coordinator=True, claim_token=token)
         path = tmp_path / "intentions" / str(root_id) / rule["artifact_path"]
         binding = await w.chain.check_delivery(ctx, {"file_path": str(path), "step_id": "s1"})
         result, _ = await send(binding, client)
@@ -354,7 +355,10 @@ async def test_a_recurring_team_goal_delivers_once_each_day(runner_env, tmp_path
     assert goal.state == "active" and goal.plan[0]["status"] == "open"  # the delivery step is open for day 2
 
     assert await w.driver.start_session(w.goal.id, trigger="run_now")
-    day2 = await deliver((await w.store.sessions(w.goal.id))[-1].root_id)
+    root2 = (await w.store.sessions(w.goal.id))[-1].root_id
+    with pytest.raises(DeliveryRefused, match="made today"):  # day 1's file is not day 2's delivery
+        await deliver(w.root.id, as_root=root2)
+    day2 = await deliver(root2)
     assert day2.sha256 != day1.sha256 and client.post.await_count == 2
     journal_rows = await journal(w, w.goal, "state")
     assert len(days()) == 2 and (await w.store.sessions(w.goal.id))[-1].ended_at
