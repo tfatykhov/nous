@@ -515,7 +515,10 @@ def _handed_paths(workspace: Path, folder: Sequence[str]):
     """The files under a task's ``HANDED_DIRS``, as parts below its folder, in order; no hidden or linked folder is
     entered."""
     for top in HANDED_DIRS:
-        base = workspace.joinpath(*folder, top)
+        try:  # os.walk follows a top folder that is a link: not even its names are listed
+            base = _unlinked(workspace, (*folder, top))
+        except PathRefused:
+            continue
         for current, dirs, names in os.walk(base):
             dirs[:] = sorted(d for d in dirs if not _fold(d).startswith("."))
             for name in sorted(names):

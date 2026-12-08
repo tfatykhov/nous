@@ -837,7 +837,7 @@ def test_a_file_that_is_a_link_is_named_and_not_handed_on(workspace, tmp_path):
     (tmp_path / "elsewhere" / "x.md").write_bytes(b"PRIVATE TOO")
     _link(workspace / DEP / "notes", tmp_path / "elsewhere")
     text = team_task.outputs_of(str(workspace), RID, 1, "", 1000)
-    assert "PRIVATE" not in text
+    assert "PRIVATE" not in text and "x.md" not in text  # a linked notes/ is not walked
     assert "File out/hard.md: not handed on, it is a linked file." in text
 
 
