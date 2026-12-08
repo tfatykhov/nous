@@ -40,7 +40,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from nous.api.tool_classes import tool_class
-from nous.cognitive.ledger_store import redact_output, redact_structure
+from nous.cognitive.ledger_store import redact_output, redact_structure, redacted_head
 from nous.judge.slot import Claim, JudgeInput
 from nous.observability.tool_patterns import NOT_LOADER_SQL
 
@@ -51,18 +51,36 @@ ARGS_CAP = 300
 RESULT_CAP = 800
 REPORT_CAP = 300
 LABEL_CAP = 100  # a tool name, a status, a finish check verdict
-# The marker ``detail_text`` puts where it cut a text: a string that holds it was cut (here or by its writer).
+# The marker ``detail_text`` puts where it cut a text: a string that holds it was cut (here or by its writer). A cut
+# string does not make the record truncated (only an item left out does); the instructions tell the judge what it is.
 CUT_MARKER = "[middle cut]"
 # What stands in for a string that the second redaction of the serialised record would break.
 LEFT_OUT = "[text left out]"
 # The label of a skipped verdict whose record could not be rendered.
 NOT_RENDERED = "record_not_rendered"
+# The label of a skipped report whose run recorded no call of its own but ran its schedule's guard command before the
+# turn: the guard's record keeps its exit code and byte counts, not its output, so there is nothing to judge.
+GUARD_RAN = "guard_ran"
 # The top-level keys of a rendered record.
 RECORD_KEYS = frozenset({"subject_kind", "written_by_author", "evidence", "evidence_truncated", "evidence_dropped"})
 
 
 class RenderError(Exception):
     """The record could not be rendered within its bounds as valid JSON: nothing is sent."""
+
+
+def reason_text(value: Any, cap: int) -> str | None:
+    """A judge's reason as it is stored: whitespace collapsed, redacted, and at most ``cap`` characters; a longer one is
+    cut at a word and ends with an ellipsis (within ``cap``). None for a blank or non-string reason. The same on a
+    second pass."""
+    if not isinstance(value, str):
+        return None
+    head = redacted_head(" ".join(value.split()), cap + 1)
+    if len(head) <= cap:
+        return head or None
+    cut = head[: cap - 1]
+    space = cut.rfind(" ")
+    return (cut[:space] if space > 0 else cut).rstrip() + "…"
 
 
 def _bounded(value: Any, cap: int) -> Any:
@@ -98,17 +116,6 @@ def _render_item(item: Mapping[str, Any]) -> dict[str, Any]:
         out["written_by_author"] = {"args": _bounded(item.get("args"), ARGS_CAP)}
     out["outside_data"] = {"result": _bounded(item.get("result"), RESULT_CAP)}
     return out
-
-
-def _strings(value: Any) -> Iterable[str]:
-    if isinstance(value, str):
-        yield value
-    elif isinstance(value, Mapping):
-        for leaf in value.values():
-            yield from _strings(leaf)
-    elif isinstance(value, list | tuple):
-        for leaf in value:
-            yield from _strings(leaf)
 
 
 def _document(record: JudgeInput) -> dict[str, Any]:
@@ -209,7 +216,8 @@ def assemble(
     ``spawned_task``), ``at`` (a number that orders them in time) and its fields; any order. ``not_read`` counts items
     the caller could not read (past a query's limit): they are counted as dropped and mark the record truncated. Every
     string is kept as the second redaction leaves it where it sits; one that pass would break is replaced by
-    ``LEFT_OUT`` and the record is marked truncated. The kept items are returned in the order they ran. When the whole
+    ``LEFT_OUT`` and the record is marked truncated. A string cut to its cap (``CUT_MARKER``) does not mark it: the
+    record is truncated only when something is missing from it. The kept items are returned in the order they ran. When the whole
     record still does not render, the last-kept item is dropped and it is tried again; ``RenderError`` is raised only
     when the record without any evidence does not render. CPU-bound: callers in the event loop run it in a thread."""
     bounded_subject, left_out = _settled({key: _bounded(value, SUBJECT_CAP) for key, value in subject.items()})
@@ -238,10 +246,7 @@ def assemble(
     while True:
         dropped = len(rendered) - len(kept) + not_read
         ordered = tuple(item for _at, item in sorted(kept, key=lambda pair: pair[0]))
-        cut = any(
-            CUT_MARKER in leaf for leaf in _strings([bounded_subject, bounded_claim and bounded_claim.note, ordered])
-        )
-        truncated = dropped > 0 or cut or left_out
+        truncated = dropped > 0 or left_out
         record = JudgeInput(kind, subject_id, bounded_subject, bounded_claim, ordered, truncated, dropped)
         try:
             render_record(record)
@@ -458,8 +463,9 @@ async def build_decision_evidence(
 
 # ---- a finished task's report ------------------------------------------------------------------------------------
 
-# The calls that only hand in the report, or record, list or resolve decisions: they show nothing about the work.
-REPORT_BOOKKEEPING_TOOLS = BOOKKEEPING_TOOLS | frozenset({"submit_final_report"})
+# The call that only hands in the report: it shows nothing about the work. The decision tools are kept: recording,
+# listing or resolving decisions is the work of a task such as the daily self-reflection.
+REPORT_BOOKKEEPING_TOOLS = frozenset({"submit_final_report"})
 _REPORT_BOOKKEEPING_SQL = "(" + ", ".join(f"'{name}'" for name in sorted(REPORT_BOOKKEEPING_TOOLS)) + ")"
 # The characters a blank report summary is made of; the sweep's query trims the same ones (``BLANK_SQL``).
 BLANK = " \t\n\r\x0b\x0c"
@@ -499,6 +505,11 @@ _TASK_LEDGER = text(
     "SELECT tool_name, status, result_summary, created_at, completed_at "
     f"{_TASK_LEDGER_WINDOW} AND tool_name NOT IN {_REPORT_BOOKKEEPING_SQL} ORDER BY created_at DESC LIMIT :limit"
 )
+# The record the subtask worker leaves when the schedule's guard ran before the run's turn (``subtask_guard_ran``).
+_GUARD_RAN = text(
+    "SELECT 1 FROM nous_system.events WHERE agent_id = :agent AND event_type = 'subtask_guard_ran' "
+    "AND data ->> 'subtask_id' = :hex AND created_at >= :since AND created_at <= :until LIMIT 1"
+)
 
 
 @dataclass(frozen=True)
@@ -526,6 +537,10 @@ def _assemble_report(
 
 # The verdicts a finish check gives (nous/cognitive/finish_checks.py).
 FINISH_CHECK_VERDICTS = frozenset({"clean", "flagged", "not_checked"})
+# The name the outside judge's flag (``on``) adds to a finish check record's ``failed``; the record then keeps the
+# fixed checks' own verdict under ``FIXED_VERDICT`` (None when they left no record).
+OUTSIDE_JUDGE_CHECK = "outside_judge"
+FIXED_VERDICT = "fixed_verdict"
 
 
 def _finish_check_verdict(value: Any) -> str | None:
@@ -535,6 +550,15 @@ def _finish_check_verdict(value: Any) -> str | None:
     return verdict if isinstance(verdict, str) and verdict in FINISH_CHECK_VERDICTS else None
 
 
+def _fixed_check_verdict(value: Any) -> str | None:
+    """The fixed finish checks' own verdict, without the outside judge's flag: what the judge's verdict is compared
+    with, so a report judged again is never compared with the judge's own earlier flag."""
+    if isinstance(value, Mapping) and OUTSIDE_JUDGE_CHECK in (value.get("failed") or []):
+        verdict = value.get(FIXED_VERDICT)
+        return verdict if isinstance(verdict, str) and verdict in FINISH_CHECK_VERDICTS else None
+    return _finish_check_verdict(value)
+
+
 async def build_report_evidence(session: AsyncSession, agent_id: str, task_id: UUID) -> ReportEvidence | None:
     """The record of one finished task's report as it stood when the task was completed, read from the start of the
     run that reported (``started_at``; the task's creation when it has none), or None when the task is
@@ -542,9 +566,10 @@ async def build_report_evidence(session: AsyncSession, agent_id: str, task_id: U
     cancelled or blocked task is never judged. Read-only, and the same whenever it is read: a call counts once it had
     ended by the completion, a ledger row or a child task once it had started, and one that finished later is shown
     as ``NOT_FINISHED`` without its result. The task's own rows are read (``_TASK_ROWS``); the calls that only hand in
-    the report or record decisions are left out and counted. The finish checks' verdict on the task is kept in the
+    the report are left out and counted. The finish checks' verdict on the task is kept in the
     counts only, never in the record. Without a call, a ledger row or a child task there is nothing to judge, and
-    neither is there when the record cannot be rendered (``NOT_RENDERED``)."""
+    neither is there when the record cannot be rendered (``NOT_RENDERED``); a run without one whose schedule's guard
+    command ran before its turn is labelled ``GUARD_RAN``."""
     row = (await session.execute(_TASK, {"agent": agent_id, "id": task_id})).one_or_none()
     if row is None or row.status != "completed" or row.final_outcome != "completed" or row.completed_at is None:
         return None
@@ -565,7 +590,7 @@ async def build_report_evidence(session: AsyncSession, agent_id: str, task_id: U
         "dropped": 0,
         "chars": 0,
         "truncated": False,
-        "finish_check": _finish_check_verdict(row.finish_check),
+        "finish_check": _fixed_check_verdict(row.finish_check),
     }
     # The run that reported started at started_at; a task put back in the queue and run again did earlier work that
     # is not this report's. A row without a start is read from its creation.
@@ -585,7 +610,9 @@ async def build_report_evidence(session: AsyncSession, agent_id: str, task_id: U
         over_limit=max(0, calls - MAX_CALLS) + max(0, ledger_rows - MAX_LEDGER_ROWS) + max(0, children - MAX_SUBTASKS),
     )
     if calls + ledger_rows + children == 0:
-        return ReportEvidence(None, counts, claim, claim_at)
+        guard = {"agent": agent_id, "hex": task_id.hex, "since": since, "until": claim_at}
+        ran = (await session.execute(_GUARD_RAN, guard)).first() is not None
+        return ReportEvidence(None, counts, claim, claim_at, GUARD_RAN if ran else "evidence_missing")
 
     items: list[dict[str, Any]] = []
     for call in (await session.execute(_TASK_CALLS, {**window, "limit": MAX_CALLS})).all():

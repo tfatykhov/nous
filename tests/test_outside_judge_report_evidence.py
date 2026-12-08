@@ -42,7 +42,7 @@ FLAGGED = {
     "skipped": [],
     "why": None,
 }
-TABLES = ("nous_system.tool_call_log", "nous_system.execution_ledger", "heart.subtasks")
+TABLES = ("nous_system.tool_call_log", "nous_system.execution_ledger", "heart.subtasks", "nous_system.events")
 
 
 @pytest_asyncio.fixture
@@ -486,3 +486,51 @@ async def test_reading_the_record_changes_no_row(db, agent):
     before = await snapshot()
     await _build(db, agent, task_id)
     assert await snapshot() == before
+
+
+async def test_the_decision_tools_are_evidence_of_a_report(db, agent):
+    """A daily self-reflection's work is recording, listing and resolving decisions: those calls are read."""
+    task_id = await _task(db, agent)
+    own = own_session(task_id)
+    writer, recorder = _recorder(db, agent)
+    for index, tool in enumerate(("list_decisions", "resolve_decisions", "record_decision")):
+        _call(recorder, own, tool, T0 + timedelta(seconds=10 * (index + 1)), subtask_id=task_id, index=index)
+    _call(recorder, own, "submit_final_report", DONE - timedelta(seconds=1), subtask_id=task_id, index=3)
+    await writer.drain(10)
+    built = await _build(db, agent, task_id)
+    assert _sources(built) == ["list_decisions", "resolve_decisions", "record_decision"]
+    assert (built.counts["tool_calls"], built.counts["bookkeeping"]) == (3, 1)
+
+
+async def _guard_event(db, agent: str, task_id: uuid.UUID, at: datetime) -> None:
+    async with db.session() as session:
+        await session.execute(
+            text(
+                "INSERT INTO nous_system.events (agent_id, session_id, event_type, data, created_at) "
+                "VALUES (:a, :s, 'subtask_guard_ran', CAST(:d AS jsonb), :at)"
+            ),
+            {"a": agent, "s": own_session(task_id), "d": json.dumps({"subtask_id": task_id.hex}), "at": at},
+        )
+        await session.commit()
+
+
+async def test_a_run_whose_guard_did_the_work_is_labelled_guard_ran(db, agent):
+    task_id = await _task(db, agent)
+    other = await _task(db, agent)
+    await _guard_event(db, agent, task_id, T0 + timedelta(seconds=5))
+    await _guard_event(db, agent, other, DONE + timedelta(minutes=1))  # after its completion: not its run's
+    built = await _build(db, agent, task_id)
+    assert built.record is None and built.skip_label == evidence.GUARD_RAN
+    assert (await _build(db, agent, other)).skip_label == "evidence_missing"
+    assert (await _build(db, f"{agent}-other", task_id)) is None
+
+
+async def test_the_judges_own_flag_is_never_what_its_verdict_is_compared_with(db, agent):
+    flagged = {"verdict": "flagged", "failed": ["outside_judge"], "fixed_verdict": "clean"}
+    alone = {"verdict": "flagged", "failed": ["outside_judge"], "fixed_verdict": None}
+    for record, expected in ((flagged, "clean"), (alone, None)):
+        task_id = await _task(db, agent, metadata={"finish_check": record})
+        writer, recorder = _recorder(db, agent)
+        _call(recorder, own_session(task_id), "bash", T0 + timedelta(seconds=10), subtask_id=task_id)
+        await writer.drain(10)
+        assert (await _build(db, agent, task_id)).counts["finish_check"] == expected

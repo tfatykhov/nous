@@ -50,14 +50,14 @@ async def _ready(
     *,
     setup=None,
     finish_check: bool = True,  # noqa: F811
+    summary: str = "A table of three kettles for Jane Example.",
 ) -> tuple[SimpleNamespace, Any]:
     """A team's session whose one member task completed with a report the finish check passed (unless
     ``finish_check`` is False), and its goal_note with ``judge`` as the check's model."""
     w = await world(runner_env, tmp_path)
     assert not (await assign(w))[1]
     clean = {"finish_check": {"verdict": "clean"}}
-    summary = {"summary": "A table of three kettles for Jane Example."}
-    await finish(w, (await runs(w))[0], report_jsonb=summary, metadata_=clean if finish_check else {})
+    await finish(w, (await runs(w))[0], report_jsonb={"summary": summary}, metadata_=clean if finish_check else {})
     if setup is not None:
         await setup(w)
     ref = GoalSessionRef(w.goal.id, w.row.id, w.row.n, w.root.id, w.row.started_at, team=True)
@@ -128,6 +128,28 @@ async def test_a_claim_the_check_does_not_confirm_waits_for_the_owner(runner_env
     w, said = await _claimed(runner_env, tmp_path, Judge(answer))
     await _waits(w, said)
     assert any("did not confirm" in row.text for row in await journal(w, w.goal, "state"))
+
+
+async def test_a_members_long_report_cut_to_fit_is_still_confirmed(runner_env, tmp_path):  # noqa: F811
+    """A member's summary over the record's cap is cut in its middle; that is not "too much to check"."""
+    judge = Judge(SUPPORTED)
+    summary = "A table of three kettles for Jane Example. " + "Each row has a price and a link. " * 12
+    assert len(summary) > 300
+    w, note = await _ready(runner_env, tmp_path, judge, summary=summary)
+    said, error = await note(kind="done_claim", text="The kettle table is done.")
+    assert not error, said
+    assert len(judge.calls) == 1 and "[middle cut]" in str(judge.calls[0]["messages"][0]["content"])
+    goal = await goal_row(w, w.goal)
+    assert (goal.state, goal.pause_reason) == ("done", None)
+
+
+async def test_a_claim_cut_to_fit_is_too_much_to_check(runner_env, tmp_path):  # noqa: F811
+    """The goal, its plan and the claim must be read whole: a cut claim waits for the owner."""
+    w, note = await _ready(runner_env, tmp_path, Judge(SUPPORTED))
+    said, error = await note(kind="done_claim", text="The kettle table is done. " + "Every row was checked. " * 30)
+    assert not error, said
+    await _waits(w, said)
+    assert any("too much to check" in row.text for row in await journal(w, w.goal, "state"))
 
 
 async def _switch_off(w) -> None:

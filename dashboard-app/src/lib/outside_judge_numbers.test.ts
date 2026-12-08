@@ -9,7 +9,7 @@ import {
   notJudgedLines, notJudgedText, otherClaimText, outcomeTile, pairLine, pairsShownText, readJudge, reportCostText, reportSegments,
   reportsSub, scopeText, secondText, showAllText, statedConfidenceText, statusTitle, stripRows, sweepText, tiles,
   titleOrId, verdictSegments, verdictSummary, workerText,
-  type Between, type GraderGroup, type JudgeData, type SecondNumbers, type Sweep, type SweepRuntime,
+  type Between, type GraderGroup, type JudgeData, type ReportNumbers, type SecondNumbers, type Sweep, type SweepRuntime,
 } from './outside_judge_numbers';
 
 // F118: the words of the panel "The outside judge". Every sentence is pinned here; the fixtures are made up, in the
@@ -81,6 +81,9 @@ describe('the status strip', () => {
   it('says shadow mode in words, the scope of the numbers, and each value beside its label', () => {
     expect(statusTitle(THIN())).toBe('Shadow mode: it records verdicts and changes nothing');
     expect(statusTitle({ mode: 'other' })).toBe('Mode: other');
+    expect(statusTitle(THIN({ reports: { acts: true } as ReportNumbers }))).toBe(
+      'Reports on: a report it is sure is not backed is flagged and sent to you. Decisions are only recorded');
+    expect(statusTitle(THIN({ reports: { acts: false } as ReportNumbers }))).toBe('Shadow mode: it records verdicts and changes nothing');
     expect(workerText(true)).toBe('Running');
     expect(workerText(false)).toBe('Not running');
     expect(scopeText(THIN())).toBe(

@@ -2699,7 +2699,12 @@ def create_app(
             second_numbers = getattr(service, "second_sweep_numbers", None)
             second_sweep = second_numbers() if callable(second_numbers) else None
             return {
-                "reports": {"judge": name, "version": version, **reports},
+                "reports": {
+                    "judge": name,
+                    "version": version,
+                    **reports,
+                    "acts": getattr(settings, "outside_judge_reports_mode", "off") == "on",
+                },
                 "sweep": {
                     "agreement": judge_store.outcome_agreement(numbers["decisions"]["by_grader"]),
                     "runtime": sweep_numbers() if callable(sweep_numbers) else None,

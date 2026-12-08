@@ -319,6 +319,13 @@ def _checks_problem(value: Any) -> str | None:
     return None if value in _SWITCH else f"{_REQUEST_CHECKS_LABEL} must be on or off."
 
 
+_JUDGE_REPORTS_LABEL = "Tell me when the outside judge finds a task's report not backed"
+
+
+def _judge_reports_problem(value: Any) -> str | None:
+    return None if value in _SWITCH else f"{_JUDGE_REPORTS_LABEL} must be on or off."
+
+
 def _checks_loosens(old: Any, new: Any) -> str | None:
     return None  # the owner is asked the same things either way: nothing runs that they did not approve
 
@@ -487,6 +494,20 @@ ENTRIES: tuple[Entry, ...] = (
         "off",
         "At once, for the next proposal.",
         _checks_problem,
+        _checks_loosens,
+        values=_SWITCH,
+    ),
+    Entry(
+        "outside_judge_reports_mode",
+        _JUDGE_REPORTS_LABEL,
+        "When the outside judge is sure (90 in 100 or more) that a background task's report is not backed by what the "
+        "task ran, because a call it depends on failed or a file it names is not shown, the report's finish check is "
+        "marked flagged and you get one message. The task is not reopened or stopped. Off: the verdicts are only "
+        "recorded. It matters only while the server has the outside judge on for task reports.",
+        "switch",
+        "off",
+        "At once, for the next report the judge finds not backed.",
+        _judge_reports_problem,
         _checks_loosens,
         values=_SWITCH,
     ),

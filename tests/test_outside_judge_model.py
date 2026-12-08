@@ -403,9 +403,11 @@ def test_a_small_record_is_whole_and_not_truncated():
     assert document["written_by_author"]["subject"]["stated_confidence"] == 0.8
 
 
-def test_a_result_cut_to_its_cap_marks_the_record_truncated():
+def test_a_result_cut_to_its_cap_does_not_mark_the_record_truncated():
+    """Truncated means an item was left out; a string cut to its cap shows its marker instead."""
     record = _record([_call(1, result="y" * 5000)])
-    assert record.evidence_dropped == 0 and record.evidence_truncated is True
+    assert record.evidence_dropped == 0 and record.evidence_truncated is False
+    assert evidence.CUT_MARKER in record.evidence[0]["outside_data"]["result"]
 
 
 def test_a_final_text_that_no_longer_parses_is_refused(monkeypatch):

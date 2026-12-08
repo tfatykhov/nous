@@ -29,6 +29,8 @@ export interface NotSupported {
 export interface ReportNumbers {
   judge: string; version: string; judged: number; by_verdict: Record<string, number>; skipped_by_label: Record<string, number>;
   errors: number; vs_finish_check: Against; vs_audit: Against; cost: Cost; not_supported: NotSupported[];
+  /** The owner's switch on the Limits tab: a report the judge is sure is not backed is flagged and sent to the owner. */
+  acts?: boolean;
 }
 export interface SweepRuntime {
   passes: number; queued_decisions: Record<string, number>; queued_reports: number; held_at_half_limit: number; failed: number;
@@ -103,8 +105,12 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 /** A rate as a share, or the words when there was nothing to divide (never 0% or NaN). */
 export const rateOr = (rate: number | null, words: string) => (rate == null ? words : pct(rate));
 
-export const statusTitle = (d: Pick<JudgeData, 'mode'>) =>
-  d.mode === 'shadow' ? 'Shadow mode: it records verdicts and changes nothing' : `Mode: ${d.mode}`;
+export const statusTitle = (d: Pick<JudgeData, 'mode' | 'reports'>) =>
+  d.mode !== 'shadow'
+    ? `Mode: ${d.mode}`
+    : d.reports?.acts
+      ? 'Reports on: a report it is sure is not backed is flagged and sent to you. Decisions are only recorded'
+      : 'Shadow mode: it records verdicts and changes nothing';
 export const workerText = (alive: boolean) => (alive ? 'Running' : 'Not running');
 export const scopeText = (d: Pick<JudgeData, 'judge' | 'version' | 'days'>) =>
   `These numbers cover only judge ${d.judge}, instructions ${d.version}, over the last ${d.days} days. A new instruction version starts them again from zero.`;
@@ -283,7 +289,10 @@ export const auditWord = (value: string | null) =>
 
 // ── Skipped or failed ──────────────────────────────────────────────────────────────
 
-const SKIP_WORDS: Record<string, string> = { evidence_missing: 'no record of what happened was found' };
+const SKIP_WORDS: Record<string, string> = {
+  evidence_missing: 'no record of what happened was found',
+  guard_ran: "the job's own guard command did the work before the turn",
+};
 const skipWord = (label: string) => own(SKIP_WORDS, label) ?? labelWord(label);
 
 /** What was skipped (by its label) and how many judgements failed or ran out of time: the verdict rows say only this,

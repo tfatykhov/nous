@@ -420,7 +420,10 @@ class GoalTools:
                     judge = BackgroundModelReportJudge(self._client, model)
                     verdict = await judge.grade(record, timeout=DONE_CHECK_SECONDS, max_calls=DONE_CHECK_REQUESTS)
                     why = verdict.verdict if verdict.status == "ok" else "no answer"
-                    if record.evidence_truncated:
+                    # A member's report may be cut to fit; the goal, its plan and the claim must be read whole.
+                    own = [*record.subject.values(), record.claim.note if record.claim else None]
+                    cut = any(isinstance(v, str) and judge_evidence.CUT_MARKER in v for v in own)
+                    if record.evidence_truncated or cut:
                         verdict, why = None, "too much to check"
             except Exception as exc:
                 logger.warning("Goal %s: the check of a done claim failed (%s)", goal_id, type(exc).__name__)

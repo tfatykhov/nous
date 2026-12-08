@@ -336,7 +336,7 @@ async def test_ledger_rows_and_spawned_tasks_are_evidence(db, agent):
     assert (task["source"], task["status"], task["finish_check"]) == ("spawned_task", "completed", "clean")
     report = task["written_by_author"]["report"]
     assert report.startswith("Checked: the job ran at 03:00.") and len(report) < 400
-    assert built.record.evidence_truncated is True  # the report was cut to its cap
+    assert built.record.evidence_truncated is False  # the report was cut to its cap: no item was left out
 
 
 async def test_errors_and_calls_with_a_side_effect_survive_the_cap(db, agent):

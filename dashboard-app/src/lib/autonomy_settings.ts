@@ -233,12 +233,16 @@ const SWITCH_TEXTS: Record<string, Record<string, string>> = {
     on: 'On. A request that cannot run goes back to Nous.',
     off: 'Off. A request that cannot run may reach you.',
   },
+  outside_judge_reports_mode: {
+    on: 'On. A report the outside judge is sure is not backed is flagged and sent to you.',
+    off: 'Off. The outside judge only records its verdicts on reports.',
+  },
 };
 /** A switch's two words. */
 export const SWITCH_WORDS: Record<string, string> = { off: 'Off', on: 'On' };
 /** What an entry's default is, in the list of changes. */
 export const ENTRY_DEFAULTS: Record<string, string> = {
-  owner_sends_mode: 'Off', owner_addresses: 'none', request_checks_mode: 'Off',
+  owner_sends_mode: 'Off', owner_addresses: 'none', request_checks_mode: 'Off', outside_judge_reports_mode: 'Off',
 };
 export const switchText = (key: string, word: string) =>
   SWITCH_TEXTS[key]?.[word] ?? `${SWITCH_WORDS[word] ?? word}.`;
