@@ -235,6 +235,38 @@ def _is_recurring(goal: Goal) -> bool:
     return goal.daily_at_minute is not None
 
 
+async def open_next_day(s: AsyncSession, agent_id: str, goal: Goal) -> list[str]:
+    """A day of ``goal`` (one that runs every day) is over, in the caller's transaction: its Telegram receipts are used,
+    whatever the schedule says later, and the owner's closed delivery steps open again for the next day's file and
+    receipt. Returns the steps opened."""
+    from nous.goals.tools import delivery_step_ids  # tools imports this module
+    from nous.storage.models import TelegramDelivery
+
+    await s.execute(
+        update(TelegramDelivery)
+        .where(TelegramDelivery.goal_id == goal.id, TelegramDelivery.agent_id == agent_id)
+        .values(day_closed=True)
+    )
+    plan = goal.plan or []
+    needed = delivery_step_ids(goal.delivery_rule, plan) if goal.delivery_rule else set()
+    opened = sorted(step["id"] for step in plan if step["id"] in needed and step.get("status") == "closed")
+    if opened:
+        await s.execute(
+            update(Goal)
+            .where(Goal.id == goal.id, Goal.agent_id == agent_id)
+            .values(
+                plan=[
+                    {**{k: v for k, v in step.items() if k != "closed_session"}, "status": "open", "evidence": []}
+                    if step["id"] in opened
+                    else step
+                    for step in plan
+                ]
+            )
+            .execution_options(synchronize_session=False)
+        )
+    return opened
+
+
 def in_mode(agent_id: str, now: datetime) -> tuple[ColumnElement[bool], ...]:
     """The agent's goals that count to the limit of goals that may run any command: active or paused, in the mode,
     with an end after ``now``."""
@@ -912,9 +944,7 @@ class GoalStore:
     ) -> Goal:
         """A day of a goal that runs every day is over: the goal is ``active`` again, its mode and grants kept, woken at
         its time on the day after the day's session started (``pacing.wake_after_close``), or after its shortest gap
-        with pacing off. The owner's delivery steps open again, for the next day's file and its receipt."""
-        from nous.goals.tools import delivery_step_ids  # tools imports this module
-        from nous.storage.models import TelegramDelivery
+        with pacing off. Its receipts are used and the owner's delivery steps open again (``open_next_day``)."""
         started = row.started_at if row is not None else await s.scalar(
             select(func.max(GoalSession.started_at)).where(
                 GoalSession.agent_id == self.agent_id, GoalSession.goal_id == goal.id
@@ -930,22 +960,8 @@ class GoalStore:
             date, when = day.date(), f"{wake:%Y-%m-%d %H:%M} UTC"
         values = {"state": "active", "pause_reason": None, "next_wake_at": wake, **_NO_REQUEST}
         note = f"Day {date:%Y-%m-%d} {how}. The goal runs again at {when}."
-        plan = goal.plan or []
-        needed = delivery_step_ids(goal.delivery_rule, plan) if goal.delivery_rule else set()
-        reopen = sorted(step["id"] for step in plan if step["id"] in needed and step.get("status") == "closed")
-        if reopen:
-            values["plan"] = [
-                {**{k: v for k, v in step.items() if k != "closed_session"}, "status": "open", "evidence": []}
-                if step["id"] in reopen
-                else step
-                for step in plan
-            ]
-            note += f" Delivery steps {', '.join(reopen)} are open again."
-        await s.execute(  # the day's receipts are used, whatever the schedule says later
-            update(TelegramDelivery)
-            .where(TelegramDelivery.goal_id == goal.id, TelegramDelivery.agent_id == self.agent_id)
-            .values(day_closed=True)
-        )
+        if opened := await open_next_day(s, self.agent_id, goal):
+            note += f" Delivery steps {', '.join(opened)} are open again."
         return await self._apply(
             s, goal, (goal.state,), values, actor=actor, note=note, session_n=row.n if row else None, evidence=evidence
         )

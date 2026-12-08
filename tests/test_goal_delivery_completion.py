@@ -149,3 +149,22 @@ async def test_a_closed_days_receipt_stays_used_when_the_goal_stops_running_dail
     await w.store.reconcile_deliveries()
     goal = await w.store.get(w.goal.id)
     assert (goal.state, goal.plan[0]["status"]) == ("active", "open")  # day 1's file does not finish the goal
+
+
+async def test_a_daily_session_the_driver_closes_ends_its_day_for_delivery(runner_env, tmp_path):  # noqa: F811
+    from sqlalchemy import select
+    from test_goals_driver import _finish
+
+    w = await world(runner_env, tmp_path)
+    plan = [*PLAN, {"id": "s3", "text": "Review", "status": "open"}]
+    await set_goal(w, delivery_rule=RULE, plan=plan, daily_at_minute=540)
+    await saved(w)
+    await w.store.reconcile_deliveries()
+    assert (await w.store.get(w.goal.id)).plan[1]["status"] == "closed"  # Other plan steps remain open.
+    await _finish(w, w.root)  # the chain ends with the day unconfirmed
+    await w.driver.tick()
+    assert (await w.store.sessions(w.goal.id))[-1].ended_at
+    goal = await w.store.get(w.goal.id)
+    assert [step["status"] for step in goal.plan] == ["open", "open", "open"]  # the next day delivers its own file
+    async with w.db.session() as s:
+        assert (await s.scalar(select(TelegramDelivery.day_closed).where(TelegramDelivery.goal_id == goal.id)))

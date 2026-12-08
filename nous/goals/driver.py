@@ -58,6 +58,7 @@ from nous.goals.store import (
     clip,
     ending_text,
     moved_steps,
+    open_next_day,
     request_ref,
 )
 from nous.heart.censor_actions import gate_subtask_task
@@ -2011,6 +2012,8 @@ class GoalDriver:
                 .execution_options(synchronize_session=False)
             )
         note = f"Session {row.n} ended: {outcome}, {spent} tokens."
+        if goal.daily_at_minute is not None and (opened := await open_next_day(s, self._agent_id, goal)):
+            note += f" Delivery steps {', '.join(opened)} are open again for the next day."
         if detail:
             note += f"\n{detail}"
         # The chain's note on one line after the label (line breaks and runs of whitespace become one space), so no
