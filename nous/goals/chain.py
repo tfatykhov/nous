@@ -363,6 +363,8 @@ class GoalChain:
                 outside=outside,
             )
             tools_of_turn |= make_team_tools(team_tools)
+            if not ended:
+                block += await team_tools.start_ready()
         return GoalTurn(
             block=block,
             tools=tools_of_turn,

@@ -4,6 +4,7 @@ a turn tried again gets the task it already gave out, and that nothing is starte
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import uuid
 from datetime import UTC, datetime
@@ -1525,3 +1526,178 @@ def inbox_row(source_id):
 async def intention_of(w, run) -> Intention:
     async with w.db.session() as s:
         return (await s.execute(select(Intention).where(Intention.source_id == str(run.id)))).scalar_one()
+
+
+# ---- a task waits on tasks -----------------------------------------------------------------------------------------
+
+
+async def waiting_world(runner_env, tmp_path, **settings):  # noqa: F811
+    """Task 1 (Ann, private) is working; tasks 2 (Bo) and 3 (Cy) wait for it."""
+    w = await world(runner_env, tmp_path, **settings)
+    t = tools(w)
+    assert not (await assign(w, member="Ann", on=t))[1]
+    for member in ("Bo", "Cy"):
+        text, is_error = await assign(w, member=member, after=[1], on=t)
+        assert not is_error and "waits for task 1" in text, text
+    return w
+
+
+async def test_a_task_that_waits_has_no_run_and_starts_by_itself_in_order(runner_env, tmp_path):  # noqa: F811
+    w = await waiting_world(runner_env, tmp_path)
+    one, two, three = await rows(w)
+    assert (two.not_started, two.after, two.run_id, three.not_started) == ("waiting", [1], None, "waiting")
+    assert len(await runs(w)) == 1
+    later = tools(w, arrival_n=2)
+    assert await later.start_ready() == ""  # task 1 is still working
+    await finish(w, (await runs(w))[0])
+    said = await later.start_ready()
+    assert "Task 2 (Bo) was started" in said and said.index("Task 2") < said.index("Task 3")
+    _, two, three = await rows(w)
+    assert two.run_id is not None and three.run_id is not None and two.not_started is None
+    assert [r.id for r in (await runs(w))[1:]] == [two.run_id, three.run_id]
+    assert await later.start_ready() == ""
+
+
+async def test_the_same_call_again_leaves_the_waiting_task_as_it_is(runner_env, tmp_path):  # noqa: F811
+    w = await waiting_world(runner_env, tmp_path)
+    t = tools(w)
+    await assign(w, member="Ann", on=t)
+    text, is_error = await assign(w, member="Bo", after=[1], on=t)
+    assert not is_error and "already given out" in text and "Nothing new was started" in text
+    assert len(await rows(w)) == 3 and len(await runs(w)) == 1
+
+
+async def test_an_online_task_waits_only_on_online_tasks(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    assert not (await assign(w))[1]  # task 1 stays on the private side
+    await refused(w, "task 1 does not go online", OUT, after=[1], on=tools(w, arrival_n=2))
+    await refused(w, "there is no task 9", after=[9], on=tools(w, arrival_n=2))
+    await refused(w, "at most 4 different task numbers", after=[1, 1], on=tools(w, arrival_n=2))
+    await refused(w, "at most 4 different task numbers", after=[1, 2, 3, 4, 5], on=tools(w, arrival_n=2))
+    assert not (await assign(w, OUT, member="Dee", on=tools(w, arrival_n=2)))[1]  # task 2 goes online
+    await refused(w, "task 1 does not go online", OUT, after=[1], member="Eve", on=tools(w, arrival_n=3))
+    text, is_error = await assign(w, OUT, member="Eve", after=[2], on=tools(w, arrival_n=3))
+    assert not is_error and "waits for task 2" in text
+    assert (await rows(w))[2].not_started == "waiting" and (await rows(w))[2].after == [2]
+
+
+async def test_a_task_whose_task_failed_or_was_cancelled_is_blocked_and_the_coordinator_is_told(runner_env, tmp_path):  # noqa: F811
+    w = await waiting_world(runner_env, tmp_path)
+    await finish(w, (await runs(w))[0], status="failed", final_outcome="errored")
+    t = tools(w, arrival_n=2)
+    said = await t.start_ready()
+    assert "Task 2 (Bo) will not be started: task 1 failed" in said and "Task 3 (Cy)" in said
+    assert [r.not_started for r in await rows(w)][1:] == ["blocked", "blocked"] and len(await runs(w)) == 1
+    status, _ = await t.team_status()
+    assert "not started: task 1 failed" in status
+    await refused(w, "task 1 failed, so no task can wait for it", after=[1], member="Di", on=tools(w, arrival_n=3))
+    assert await t.start_ready() == ""
+    (tmp_path / "c").mkdir()
+    cancelled = await waiting_world(runner_env, tmp_path / "c")
+    await finish(cancelled, (await runs(cancelled))[0], status="cancelled", final_outcome="cancelled")
+    assert "task 1 was cancelled" in await tools(cancelled, arrival_n=2).start_ready()
+
+
+async def test_a_waiting_task_counts_as_a_task_but_not_as_a_working_member(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path, goals_queue_headroom=0)
+    await set_goal(w, team_size=1, tasks_per_session=3)
+    t = tools(w)
+    assert not (await assign(w, member="Ann", on=t))[1]
+    text, _ = await assign(w, member="Bo", after=[1], on=t)
+    assert "2 of 3 tasks" not in text and "1 of 3 tasks" in text and "0 of 1 members free" in text
+    assert not (await assign(w, member="Cy", after=[1, 2], on=t))[1]
+    await refused(w, "3 of 3 tasks of this session are given out", member="Di", after=[1], on=tools(w, arrival_n=2))
+    await refused(w, "1 of 1 members are working", member="Di", on=tools(w, arrival_n=3))
+
+
+async def test_a_waiting_task_holds_its_whole_cap_back(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    t = tools(w)
+    left = []
+    for member, after in (("Ann", []), ("Bo", [1])):
+        text, _ = await assign(w, member=member, after=after, on=t)
+        left.append(int(text.split("Left in this session: ")[1].split(" tokens")[0].replace(",", "")))
+    assert left[0] - left[1] == (await rows(w))[0].token_cap
+    # and the cap it holds is not asked for twice when it starts
+    await finish(w, (await runs(w))[0])
+    assert "Task 2 (Bo) was started" in await tools(w, arrival_n=2).start_ready()
+
+
+async def test_a_waiting_task_asks_every_limit_again_and_stays_waiting_when_a_result_can_lift_it(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    t = tools(w)
+    assert not (await assign(w, member="Ann", on=t))[1]
+    assert not (await assign(w, member="Bo", on=t))[1]
+    assert not (await assign(w, member="Ann", after=[1], on=t, tools=["write_file"]))[1]
+    await finish(w, (await runs(w))[0])
+    await set_goal(w, team_size=1)  # Bo is still working: no free seat
+    assert "Task 3 (Ann) is ready but waits: 1 of 1 members are working" in await tools(w, arrival_n=2).start_ready()
+    assert (await rows(w))[2].not_started == "waiting"
+    await set_goal(w, team_size=2)
+    assert "Task 3 (Ann) was started" in await tools(w, arrival_n=3).start_ready()
+
+
+async def test_a_closed_session_blocks_its_waiting_tasks_and_a_restart_leaves_them_alone(runner_env, tmp_path):  # noqa: F811
+    w = await waiting_world(runner_env, tmp_path)
+    await finish(w, (await runs(w))[0], status="running", final_outcome=None, attempts=0, started_at=datetime.now(UTC))
+    await requeue_team_runs(w.db, w.agent, w.env.settings, w.env.heart, alive=(), at_start=True)
+    assert [r.not_started for r in await rows(w)] == [None, "waiting", "waiting"]
+    await finish(w, (await runs(w))[0])
+    async with w.db.session() as s:
+        await s.execute(
+            update(Intention)
+            .where(Intention.agent_id == w.agent, Intention.root_id == w.root.id)
+            .values(state="closed", close_reason="resolved")
+        )
+        await s.commit()
+    assert await w.driver._close(w.row.id)
+    assert [r.not_started for r in await rows(w)] == [None, "blocked", "blocked"]
+
+
+async def test_tasks_that_wait_are_not_findings_of_the_check(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    await set_goal(w, tasks_per_session=10, team_size=6, session_budget=5_000_000, task_token_cap=20_000, total_budget=40_000_000)
+    t = tools(w)
+    assert not (await assign(w, member="Ann", on=t))[1]
+    for n in range(team_tools.FOUND_PER_SESSION + 1):
+        text, is_error = await assign(w, member=f"W{n}", after=[1], on=t)
+        assert not is_error, text
+    assert not (await assign(w, OUT, member="Dee", on=tools(w, arrival_n=2)))[1]  # still checked and started
+    assert len(await checks(w)) == 1
+
+
+async def test_a_waiting_task_starts_by_itself_in_the_last_planning_round_and_past_the_queue_headroom(  # noqa: F811
+    runner_env, tmp_path, monkeypatch
+):
+    w = await waiting_world(runner_env, tmp_path, goals_queue_headroom=2)
+    await set_goal(w, planning_rounds=2)
+    for _ in range(MAX_PENDING - 2 - 1):  # one place left, which is the headroom's
+        await w.env.heart.subtasks.create("other work")
+    real = continuation.root_limits
+
+    async def one_turn_counted(*args, **kwargs):
+        return dataclasses.replace(await real(*args, **kwargs), turns=1)
+
+    monkeypatch.setattr(continuation, "root_limits", one_turn_counted)
+    await finish(w, (await runs(w))[0])
+    said = await tools(w, arrival_n=2).start_ready()
+    assert "Task 2 (Bo) was started" in said and "will not be started" not in said, said
+    assert [r.not_started for r in await rows(w)] == [None, None, None]
+    await refused(w, "last planning round", member="Di", on=tools(w, arrival_n=3))  # a new task is still refused
+
+
+async def test_a_waiting_task_is_not_held_to_the_queue_headroom_a_new_task_is(runner_env, tmp_path):  # noqa: F811
+    w = await waiting_world(runner_env, tmp_path, goals_queue_headroom=2)
+    for _ in range(MAX_PENDING - 2 - 1):  # one place left, which is the headroom's
+        await w.env.heart.subtasks.create("other work")
+    await refused(w, "the queue is full", member="Di", on=tools(w, arrival_n=2))
+    await finish(w, (await runs(w))[0])
+    assert "Task 2 (Bo) was started" in await tools(w, arrival_n=3).start_ready()
+
+
+async def test_a_task_that_was_not_started_is_not_tried_again_for_the_right_reason(runner_env, tmp_path):  # noqa: F811
+    w = await waiting_world(runner_env, tmp_path)
+    await refused(w, "waits for other tasks and starts by itself", task=2, on=tools(w, arrival_n=2))
+    await finish(w, (await runs(w))[0], status="failed", final_outcome="errored")
+    await tools(w, arrival_n=3).start_ready()
+    await refused(w, "a task it waited for did not finish", task=2, on=tools(w, arrival_n=4))

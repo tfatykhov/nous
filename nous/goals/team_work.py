@@ -44,6 +44,8 @@ _FILE_UNSAFE = re.compile(r"[^A-Za-z0-9 _.,()/-]")
 NOT_STARTED, QUEUED, WORKING, DONE = "not started", "queued", "working", "done"
 COULD_NOT, FAILED, CANCELLED = "could not finish", "failed", "cancelled"
 OPEN = frozenset({QUEUED, WORKING})
+WAITING, BLOCKED = "waiting", "blocked"  # two of the reasons a task has no run (``TeamTask.not_started``)
+_ENDED = {FAILED: "failed", CANCELLED: "was cancelled", COULD_NOT: "could not finish"}
 
 
 @dataclass(frozen=True)
@@ -84,9 +86,10 @@ class TaskView:
         return (self.run.tokens_in or 0) + (self.run.tokens_out or 0)
 
     def reserved(self, now: datetime) -> int:
-        """The tokens held back for it: its cap while its run can still report, and for each run a restart cut off."""
+        """The tokens held back for it: its cap while it waits or its run can still report, and for each run a restart
+        cut off."""
         held = self.task.lost_runs
-        if self.open or self._unreported(now):
+        if self.open or self._unreported(now) or self.task.not_started == WAITING:
             held += 1
         return held * self.task.token_cap
 
@@ -96,6 +99,41 @@ class TaskView:
         if run is None or run.status != "cancelled" or run.attempts or run.started_at is None:
             return False
         return now < run.started_at + timedelta(seconds=(run.timeout_seconds or 0) + REPORT_GRACE_SECONDS)
+
+
+def waits_on(views: Sequence[TaskView], after: Sequence[int]) -> tuple[str | None, list[int]]:
+    """Of the tasks ``after`` names: why one will never be done ("task 2 failed"), or None; and those not done yet."""
+    by_n = {view.task.n: view for view in views}
+    pending: list[int] = []
+    for n in after:
+        view = by_n[n]
+        if view.open or view.task.not_started == WAITING:
+            pending.append(n)
+        elif view.state != DONE:
+            return f"task {n} {_ENDED.get(view.state, 'was not started')}", pending
+    return None, pending
+
+
+def waiting_words(views: Sequence[TaskView], after: Sequence[int]) -> str:
+    """How a waiting task stands: "waiting for tasks 2, 3 (task 2 working)"."""
+    by_n = {view.task.n: view for view in views}
+    named = f"task {after[0]}" if len(after) == 1 else f"tasks {', '.join(map(str, after))}"
+    not_done = [
+        f"task {n} {WAITING if by_n[n].task.not_started == WAITING else by_n[n].state}"
+        for n in after
+        if by_n[n].state != DONE
+    ]
+    return f"waiting for {named}" + (f" ({', '.join(not_done)})" if not_done else "")
+
+
+async def block_waiting(s: AsyncSession, session_id: UUID) -> None:
+    """A session ends: its waiting tasks will never start, so they are blocked (a closed session holds no open work)."""
+    await s.execute(
+        update(TeamTask)
+        .where(TeamTask.session_id == session_id, TeamTask.not_started == WAITING)
+        .values(not_started=BLOCKED, updated_at=func.clock_timestamp())
+        .execution_options(synchronize_session=False)
+    )
 
 
 async def tasks_of(s: AsyncSession, agent_id: str, session_id: UUID) -> list[TaskView]:
@@ -165,6 +203,7 @@ def register_goal_file_tool(dispatcher: Any, settings: Any, database: Database) 
                                 TeamTask.agent_id == settings.agent_id,
                                 TeamTask.root_id == _task.root_id,
                                 TeamTask.n == n,
+                                TeamTask.run_id.is_not(None),  # a task that never ran has nothing to read
                             )
                         )
                     ).first()

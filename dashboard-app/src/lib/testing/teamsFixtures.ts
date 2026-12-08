@@ -71,6 +71,7 @@ export function teamTask(over: Partial<TeamTask> = {}): TeamTask {
     continues: null,
     state: 'done',
     not_started: null,
+    after: [],
     check_rounds: 1,
     tokens: 96_000,
     token_cap: 150_000,

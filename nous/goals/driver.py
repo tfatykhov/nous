@@ -61,6 +61,7 @@ from nous.goals.store import (
     open_next_day,
     request_ref,
 )
+from nous.goals.team_work import block_waiting
 from nous.heart.censor_actions import gate_subtask_task
 from nous.heart.subtasks import MAX_PENDING, SubtaskQueueFull
 from nous.storage.database import Database
@@ -1972,6 +1973,7 @@ class GoalDriver:
         )
         if result.rowcount != 1:
             return False
+        await block_waiting(s, row.id)
         active = [Goal.id == goal.id, Goal.agent_id == self._agent_id, Goal.state == "active"]
         paused = False
         ended = False

@@ -33,8 +33,8 @@ REPORT = use("submit_final_report", summary="The team plan costs 12 units per se
 # ---- states and numbers --------------------------------------------------------------------------------------------
 
 
-def view(status=None, outcome=None, *, lost=0, attempts=0, age=0, run=True, **over) -> TaskView:
-    task = SimpleNamespace(run_id=uuid.uuid4() if run else None, token_cap=1000, lost_runs=lost)
+def view(status=None, outcome=None, *, lost=0, attempts=0, age=0, run=True, waits=False, **over) -> TaskView:
+    task = SimpleNamespace(run_id=uuid.uuid4() if run else None, token_cap=1000, lost_runs=lost, not_started="waiting" if waits else None)
     if status is None:
         return TaskView(task, None)
     row = {
@@ -74,6 +74,7 @@ def test_the_state_of_a_task_is_its_runs(shown, state, is_open):
     ("shown", "reserved"),
     [
         (view(run=False), 0),
+        (view(run=False, waits=True), 1000),  # a waiting task holds its full cap
         (view("pending"), 1000),
         (view("running"), 1000),
         (view("completed", "completed", attempts=1), 0),
