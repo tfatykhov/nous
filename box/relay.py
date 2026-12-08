@@ -67,7 +67,8 @@ Every refusal carries its code in the ``X-Relay`` header: not_configured, starti
 not_git, not_listed, no_place, no_goal, too_large, push_encoded, push_list, push_capability, push_branch, push_delete,
 push_update, no_name, private, connect, tls, host_refused, not_found, moved, host_answer, api_off, bad_json, pr_head,
 pr_base, pr_fork, pr_closed, merge_not_listed, merge_never, merge_sha, merge_not_ready, host_declined,
-host_rate_limited.
+host_rate_limited, goal_rate_limited (429: a goal opened 10 pull requests, merged 10 or read checks 120 times in the
+last hour).
 
 Memory: bodies pass in both directions in pieces of 64 KB and are never held whole. A connection holds at most a 16 KB
 request head, a 64 KB list of changes, a 32 KB head of the host's answer, one piece per direction and the buffers of
@@ -92,6 +93,7 @@ import struct
 import sys
 import threading
 import time
+from collections import deque
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -129,6 +131,8 @@ API_ANSWER_BYTES = 1024 * 1024
 OUTSIDE_TEXT = 300
 CHECKS = 50  # told of one pull request
 CHECK_NAME = 100
+RATE_S = 3600
+RATES = {"pr_open": 10, "pr_merge": 10, "pr_checks": 120}  # a goal's calls of each in a rolling hour
 
 _NAME = r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}/[A-Za-z0-9_.-]{1,100}"
 _REPOSITORY = re.compile(_NAME)
@@ -796,8 +800,21 @@ class Relay:
         self.checked_at: float | None = None  # the same, wall time
         self.results: dict[str, str] = {}
         self.started_at = time.time()
+        # shortcut: counted in memory, so a restart of the relay forgets them; keep a file if restarts get common
+        self.spent: dict[tuple[str, str], deque[float]] = {}
 
     # -- decisions --
+
+    def spend(self, goal: str, op: str) -> None:
+        """Counts one REST call of ``goal``; Refused when it has made RATES[op] of them in the last hour."""
+        now = time.monotonic()
+        with self.lock:
+            times = self.spent.setdefault((goal, op), deque())
+            while times and now - times[0] >= RATE_S:
+                times.popleft()
+            if len(times) >= RATES[op]:
+                raise Refused("goal_rate_limited", 429)
+            times.append(now)
 
     def why_closed(self, listed: Listed) -> str | None:
         """The code everything but the redirect is refused with now; None when the relay is open."""
@@ -1140,6 +1157,7 @@ class Handler(socketserver.StreamRequestHandler):
         if not goal_branch(head, c.place.goal):
             raise Refused("pr_head")
         c.branches = [head]
+        relay.spend(c.place.goal, c.op)
         base = default_branch(self.api(c, relay, "GET", f"/repos/{c.repo}"), c.repo)
         made = {"title": title, "body": text, "head": head, "base": base, "draft": False}
         pull = opened(self.api(c, relay, "POST", f"/repos/{c.repo}/pulls", made))
@@ -1150,6 +1168,7 @@ class Handler(socketserver.StreamRequestHandler):
         if set(given) != {"sha"} or type(given["sha"]) is not str or not _SHA.fullmatch(given["sha"]):
             raise Refused("bad_json", 400)
         c.sha = given["sha"]
+        relay.spend(c.place.goal, c.op)
         pull = self.api(c, relay, "GET", f"/repos/{c.repo}/pulls/{c.pr}")
         c.branches = [check_pull(pull, c.repo, c.place.goal, c.sha)]
         if c.repo not in relay.open_list(c.place, merge=True):  # the host's answer may have taken a while
@@ -1166,6 +1185,7 @@ class Handler(socketserver.StreamRequestHandler):
         """The checks of a pull request's head, and whether the host would merge it."""
         if headers.get_all("Transfer-Encoding") or headers.get_all("Content-Length", ["0"]) != ["0"]:
             raise Refused("bad_request", 400)
+        relay.spend(c.place.goal, c.op)
         ref, c.sha, _, _, ready = read_pull(
             self.api(c, relay, "GET", f"/repos/{c.repo}/pulls/{c.pr}"), c.repo, c.place.goal
         )

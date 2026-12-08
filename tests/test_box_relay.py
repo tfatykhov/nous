@@ -20,6 +20,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections import deque
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from email.message import Message
@@ -600,6 +601,7 @@ def rest_call(tmp_path, target, given=OPEN, *, method="POST", headers=None, says
     r.opened, r.ok, r.checked = True, True, time.monotonic()
     merge = {"g12": values.get("merge", ["o/listed"])}
     r.list_path.write_text(json.dumps(listing(repositories=["o/listed", "o/other"], v=3, merge=merge)))
+    r.spent = values.get("spent", {})
     asked = []
 
     def api(c, made, method, path, body=None):
@@ -746,6 +748,39 @@ def test_a_moved_head_or_one_not_ready_is_told_in_json(tmp_path):
         assert (code, told) == ("merge_not_ready", {"error": "merge_not_ready", "mergeable_state": said})
     code, told, asked, c = rest_call(tmp_path, "/_relay/o/unlisted/pulls")
     assert told == b"relay: not_listed\n"  # the shared refusals stay text
+
+
+CALLS = {
+    "pr_open": ("/_relay/o/listed/pulls", OPEN, "POST", None),
+    "pr_merge": (MERGE, {"sha": A}, "POST", None),
+    "pr_checks": ("/_relay/o/listed/pulls/7/checks", b"", "GET", []),
+}
+
+
+@pytest.mark.parametrize(("op", "most"), [("pr_open", 10), ("pr_merge", 10), ("pr_checks", 120)])
+def test_a_goal_makes_so_many_calls_of_each_an_hour(tmp_path, op, most):
+    target, given, method, headers = CALLS[op]
+    now = time.monotonic()
+
+    def call(times, other=()):
+        spent = {("g12", op): deque(times), ("g13", op): deque(other)}
+        code, told, asked, c = rest_call(tmp_path, target, given, method=method, headers=headers, spent=spent)
+        return code, told, asked, spent
+
+    code, told, asked, spent = call([now - 3600] + [now] * (most - 1), other=[now] * most)  # an hour ago: gone
+    assert code == "ok" and len(spent["g12", op]) == most and len(spent["g13", op]) == most
+    code, told, asked, spent = call([now] * most)
+    assert (code, told, asked) == ("goal_rate_limited", b"relay: goal_rate_limited\n", [])
+    assert len(spent["g12", op]) == most  # a refused call is not counted
+    for other in set(CALLS) - {op}:  # each kind is counted apart
+        assert call([now] * most)[3].get(("g12", other)) is None
+
+
+def test_a_call_refused_before_the_host_is_asked_is_not_counted(tmp_path):
+    spent = {}
+    rest_call(tmp_path, "/_relay/o/listed/pulls", {**OPEN, "head": "nous-box/g7/x"}, spent=spent)
+    rest_call(tmp_path, MERGE, {"sha": "x"}, spent=spent)
+    assert spent == {}
 
 
 def test_the_lists_are_read_again_before_the_merge(tmp_path):
