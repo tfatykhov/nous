@@ -10,7 +10,8 @@ the second is not sent and the answer is an ``error``). The model is
 
 The answer is checked, never trusted: a verdict outside the set or not a string is an ``error``, unknown labels are
 dropped, a confidence that is not a number from 0 to 1 is stored as none, and the reason is whitespace-collapsed,
-redacted and cut to 200 characters at a word, with an ellipsis (``evidence.reason_text``). ``grade`` never raises; a cancellation passes through.
+redacted and cut to 200 characters at a word, with an ellipsis (``evidence.reason_text``). ``grade`` never raises;
+a cancellation passes through.
 
 ``BackgroundModelReportJudge`` is the same judge for finished task reports: the report instructions, verdicts and
 labels of ``instructions.py``, under the report version.

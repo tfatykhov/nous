@@ -26,10 +26,10 @@ long instead, so a request it has sent ends with its row. A judging that has not
 sends none and writes nothing. The worker reads the decision and the session's records and writes
 ``nous_system.judge_verdicts``; decisions are never acted on.
 
-With the owner's switch for report verdicts on (an autonomy entry, read live, off by default), a report verdict newly written
-as ``not_supported`` with a confidence of at least ``FLAG_CONFIDENCE`` and a label of ``FLAG_LABELS`` also marks the
-task's finish check ``flagged`` and writes one owner-facing message in fixed words (``_flag_report``). The task is
-not reopened or stopped. Off, a report verdict is only recorded, as before.
+With the owner's switch for report verdicts on (an autonomy entry, read live, off by default), a report verdict newly
+written as ``not_supported`` with a confidence of at least ``FLAG_CONFIDENCE`` and a label of ``FLAG_LABELS`` also
+marks the task's finish check ``flagged`` and writes one owner-facing message in fixed words (``_flag_report``). The
+task is not reopened or stopped. Off, a report verdict is only recorded, as before.
 
 ``JudgeSet`` puts two such services side by side, a second judge on the same decisions: a submit hands both the same
 claim, and neither one's failure, time or limit changes the other's.
