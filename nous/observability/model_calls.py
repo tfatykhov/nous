@@ -435,6 +435,10 @@ class CallContext:
     # F120 On: why the turn's calls do not defer, when the runner knew it at the turn's start (opening its window
     # failed: nous.api.tool_loading.WHY_FAULT); the call's record carries it. Not a column.
     tool_loading_why: str | None = None
+    # The prompt cache's time to live on every breakpoint of the call: "1h" for a sandbox run's calls (its commands
+    # outlast the API's 5 minutes), set by the runner from the turn's ExecutionContext.box; None: 5 minutes. Not a
+    # column.
+    cache_ttl: str | None = None
 
 
 def context_kwargs(client: Any, ctx: CallContext) -> dict[str, Any]:

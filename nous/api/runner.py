@@ -2160,7 +2160,7 @@ class AgentRunner:
             model_override=self._settings.action_gating_model,
             call_context=CallContext(purpose="action_gate")
             if turn is None
-            else dataclasses.replace(turn, purpose="action_gate", stats=None),
+            else dataclasses.replace(turn, purpose="action_gate", stats=None, cache_ttl=None),
         )
         return self._extract_text(resp.content)
 
@@ -2187,6 +2187,7 @@ class AgentRunner:
             subtask_id=ctx.subtask_id,
             dag_id=ctx.dag_id,
             trace_id=trace_id,
+            cache_ttl="1h" if ctx.box is not None else None,
         )
 
     @staticmethod
@@ -3007,6 +3008,9 @@ class AgentRunner:
         """
         messages = tool_loading.references_outside(messages, tools)
         full_tools = tool_loading.sent_in_full(tools)
+        # One time to live for every breakpoint: the API refuses a 1h breakpoint after a 5m one.
+        ttl = call_context.cache_ttl if call_context is not None else None
+        cache: dict[str, str] = {"type": "ephemeral", "ttl": ttl} if ttl else {"type": "ephemeral"}
         # Add cache_control to last user message for prompt caching
         cached_messages = list(messages)
         for i in range(len(cached_messages) - 1, -1, -1):
@@ -3020,12 +3024,12 @@ class AgentRunner:
                             {
                                 "type": "text",
                                 "text": content,
-                                "cache_control": {"type": "ephemeral"},
+                                "cache_control": cache,
                             }
                         ],
                     }
                 elif isinstance(content, list) and content:
-                    last_block = {**content[-1], "cache_control": {"type": "ephemeral"}}
+                    last_block = {**content[-1], "cache_control": cache}
                     cached_messages[i] = {
                         **msg,
                         "content": content[:-1] + [last_block],
@@ -3047,7 +3051,7 @@ class AgentRunner:
                 {
                     "type": "text",
                     "text": CLAUDE_CODE_PREAMBLE,
-                    "cache_control": {"type": "ephemeral"},
+                    "cache_control": cache,
                 }
             )
 
@@ -3057,7 +3061,7 @@ class AgentRunner:
                     {
                         "type": "text",
                         "text": static_text,
-                        "cache_control": {"type": "ephemeral"},
+                        "cache_control": cache,
                     }
                 )
 
@@ -3072,12 +3076,12 @@ class AgentRunner:
                     )
                     if prev_hash is not None:
                         if cache_hash(semi_stable_text) == prev_hash:
-                            block1["cache_control"] = {"type": "ephemeral"}
+                            block1["cache_control"] = cache
                     else:
                         # First call or no detector — cache it
-                        block1["cache_control"] = {"type": "ephemeral"}
+                        block1["cache_control"] = cache
                 else:
-                    block1["cache_control"] = {"type": "ephemeral"}
+                    block1["cache_control"] = cache
                 system_blocks.append(block1)
 
             # Block 2: Dynamic context — never cached (changes every turn)
@@ -3104,12 +3108,12 @@ class AgentRunner:
                 {
                     "type": "text",
                     "text": CLAUDE_CODE_PREAMBLE,
-                    "cache_control": {"type": "ephemeral"},
+                    "cache_control": cache,
                 },
                 {
                     "type": "text",
                     "text": system_prompt,
-                    "cache_control": {"type": "ephemeral"},
+                    "cache_control": cache,
                 },
             ]
             cache_break = None
