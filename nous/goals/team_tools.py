@@ -719,6 +719,13 @@ class TeamTools:
         if asked.waited:
             if view.task.not_started != WAITING:
                 raise _Refused(f"task {asked.retry} is not waiting any more")
+        elif view.task.not_started == WAITING:
+            raise _Refused(f"task {asked.retry} waits for other tasks and starts by itself when they are done")
+        elif view.task.not_started == BLOCKED:
+            raise _Refused(
+                f"task {asked.retry} was not started because a task it waited for did not finish. Give its work out as "
+                "a new task"
+            )
         elif view.task.not_started != ("found_twice" if asked.approved else "found"):
             raise _Refused(f"task {asked.retry} will not be started: details were found in it twice. Find another way")
         return view.task.check_rounds + 1
@@ -759,7 +766,9 @@ class TeamTools:
                 raise _Refused(f"there is no task {d} in this session to wait for")
             if asked.out and known[d].side != "out":
                 raise _Refused(f"task {d} does not go online, and a task that goes online waits only on such tasks")
-        after = asked.after if asked.retry is None else (known[asked.retry].after if asked.retry in known else [])
+        after = asked.after
+        if asked.retry in known and (asked.waited or known[asked.retry].not_started not in (WAITING, BLOCKED)):
+            after = known[asked.retry].after  # a retry of a waiting or blocked row is refused by ``_round``
         stopped, pending = waits_on(views, after)
         if stopped is not None:
             raise _Refused(f"{stopped}, so no task can wait for it")
@@ -842,7 +851,10 @@ class TeamTools:
                 async with self._db.session() as s:
                     side = await s.scalar(
                         select(TeamTask.side).where(
-                            TeamTask.agent_id == self._agent_id, TeamTask.root_id == root_id, TeamTask.n == n
+                            TeamTask.agent_id == self._agent_id,
+                            TeamTask.root_id == root_id,
+                            TeamTask.n == n,
+                            TeamTask.run_id.is_not(None),  # a task that never ran has nothing to read
                         )
                     )
             if side != "out":
@@ -1174,12 +1186,13 @@ class TeamTools:
                 if checked:
                     task.check_rounds = round_n
                 _stopped, pending = waits_on(views, task.after)
+                # Always, also for a task that waits: an empty list replaces what a start of this n that failed after
+                # its copy left in inputs/.
+                root_id = self._ref.root_id
+                await asyncio.to_thread(team_task.write_copies, root_id, task.n, files, settings.workspace_dir)
                 if pending:  # decided under the locks, from the rows they hold
                     return await self._waiting(s, row, goal, asked, task, pending)
                 stamp = team_task.build_stamp(team_task.TeamTask(task.id, self._ref.root_id, task.n, task.token_cap))
-                # Always: an empty list replaces what a start of this n that failed after its copy left in inputs/.
-                root_id = self._ref.root_id
-                await asyncio.to_thread(team_task.write_copies, root_id, task.n, files, settings.workspace_dir)
                 spec = intentions.with_bounds(
                     IntentionSpec(
                         intent=intentions.intent_line(

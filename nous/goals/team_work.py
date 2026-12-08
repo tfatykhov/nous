@@ -203,6 +203,7 @@ def register_goal_file_tool(dispatcher: Any, settings: Any, database: Database) 
                                 TeamTask.agent_id == settings.agent_id,
                                 TeamTask.root_id == _task.root_id,
                                 TeamTask.n == n,
+                                TeamTask.run_id.is_not(None),  # a task that never ran has nothing to read
                             )
                         )
                     ).first()

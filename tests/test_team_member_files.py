@@ -272,8 +272,44 @@ async def test_a_task_that_starts_by_itself_replaces_what_was_left_in_its_inputs
     assert not (await assign(w, PRIVATE, on=t))[1]
     assert not (await assign(w, PRIVATE, member="Bo", after=[1], on=t))[1]
     stale = tmp_path / "intentions" / str(w.root.id) / "tasks/2/inputs/input-1"
-    stale.parent.mkdir(parents=True)
+    stale.parent.mkdir(parents=True, exist_ok=True)
     stale.write_text("text of an earlier try", encoding="utf-8")
     await finish(w, (await runs(w))[0])
     assert "Task 2 (Bo) was started" in await tools(w, arrival_n=2).start_ready()
     assert not stale.exists()
+
+
+@pg
+async def test_a_waiting_online_task_leaves_nothing_to_read_of_a_failed_start_and_none_of_its_own(  # noqa: F811
+    runner_env, tmp_path, monkeypatch
+):
+    w = await world(runner_env, tmp_path)
+    (tmp_path / "private.md").write_text("text of the owner", encoding="utf-8")
+    assert not (await assign(w, OUT))[1]  # task 1 goes online and works
+    queue_full = AsyncMock(side_effect=SubtaskQueueFull("full"))
+    with monkeypatch.context() as patched:
+        patched.setattr(w.env.heart.subtasks, "create", queue_full)
+        text, error = await assign(w, PRIVATE, inputs=["private.md"], on=tools(w, arrival_n=2))
+    assert error and "queue is full" in text and queue_full.await_count == 1, text
+    text, error = await assign(w, OUT, member="Dee", after=[1], on=tools(w, arrival_n=3))
+    assert not error and "waits for task 1" in text, text
+    one, two = await rows(w)
+    assert (two.n, two.side, two.not_started) == (2, "out", "waiting")
+    dispatcher = ToolDispatcher()
+    register_goal_file_tool(dispatcher, w.env.settings, w.db)
+    ctx = ExecutionContext(
+        kind="subtask",
+        session_id="subtask-1",
+        intention_id=w.root.id,
+        root_intention_id=w.root.id,
+        authority=AUTHORITY_INTERNAL,
+        worker_tools=frozenset({"read_goal_file"}),
+        team_task=team_task.TeamTask(one.id, w.root.id, one.n, one.token_cap),
+    )
+    folder = tmp_path / TASKS.format(root=w.root.id) / "2"
+    (folder / "out").mkdir(parents=True, exist_ok=True)
+    (folder / "out" / "draft.md").write_text("never run", encoding="utf-8")
+    for name in ("inputs/input-1", "out/draft.md"):
+        text, error = await _read(dispatcher, ctx, f"{TASKS.format(root=w.root.id)}/2/{name}")
+        assert error and "text of the owner" not in text and "never run" not in text, text
+    assert not (folder / "inputs" / "input-1").exists()  # the waiting task's own start replaced the copies

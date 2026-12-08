@@ -1693,3 +1693,11 @@ async def test_a_waiting_task_is_not_held_to_the_queue_headroom_a_new_task_is(ru
     await refused(w, "the queue is full", member="Di", on=tools(w, arrival_n=2))
     await finish(w, (await runs(w))[0])
     assert "Task 2 (Bo) was started" in await tools(w, arrival_n=3).start_ready()
+
+
+async def test_a_task_that_was_not_started_is_not_tried_again_for_the_right_reason(runner_env, tmp_path):  # noqa: F811
+    w = await waiting_world(runner_env, tmp_path)
+    await refused(w, "waits for other tasks and starts by itself", task=2, on=tools(w, arrival_n=2))
+    await finish(w, (await runs(w))[0], status="failed", final_outcome="errored")
+    await tools(w, arrival_n=3).start_ready()
+    await refused(w, "a task it waited for did not finish", task=2, on=tools(w, arrival_n=4))
