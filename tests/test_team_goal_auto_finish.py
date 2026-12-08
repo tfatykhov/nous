@@ -15,6 +15,7 @@ from sqlalchemy import func
 from test_goal_teams_assign import assign, finish, runs, set_goal, world
 
 from nous.brain.continuation import INTENT_SESSION_PREFIX
+from nous.goals import tools as goal_tools
 from nous.goals.tools import GoalSessionRef, make_goal_tools
 from nous.storage.models import ExecutionLedgerEntry, GoalSession
 
@@ -143,10 +144,49 @@ async def test_a_members_long_report_cut_to_fit_is_still_confirmed(runner_env, t
     assert (goal.state, goal.pause_reason) == ("done", None)
 
 
-async def test_a_claim_cut_to_fit_is_too_much_to_check(runner_env, tmp_path):  # noqa: F811
-    """The goal, its plan and the claim must be read whole: a cut claim waits for the owner."""
-    w, note = await _ready(runner_env, tmp_path, Judge(SUPPORTED))
+async def _long_plan(w) -> None:
+    steps = [{"id": f"s{i}", "text": "Price one kettle and link its page. " * 3, "status": "done"} for i in range(12)]
+    await set_goal(w, plan=steps)
+
+
+async def test_a_long_plan_and_a_long_claim_are_cut_and_still_checked(runner_env, tmp_path):  # noqa: F811
+    """Only the done-when must be read whole: a plan and a claim over their caps are cut and the claim is confirmed."""
+    judge = Judge(SUPPORTED)
+    w, note = await _ready(runner_env, tmp_path, judge, setup=_long_plan)
     said, error = await note(kind="done_claim", text="The kettle table is done. " + "Every row was checked. " * 30)
+    assert not error, said
+    assert len(judge.calls) == 1
+    sent = str(judge.calls[0]["messages"][0]["content"])
+    assert sent.count("[middle cut]") >= 2  # the plan and the claim
+    goal = await goal_row(w, w.goal)
+    assert (goal.state, goal.pause_reason) == ("done", None)
+
+
+async def test_a_done_when_within_its_cap_is_read_whole(runner_env, tmp_path):  # noqa: F811
+    judge = Judge(SUPPORTED)
+    done_when = "A table of three kettles, each with a price and a link. " * 30
+    assert 600 < len(done_when) <= 2000
+
+    async def long_done_when(w) -> None:
+        await set_goal(w, done_when=done_when)
+
+    w, note = await _ready(runner_env, tmp_path, judge, setup=long_done_when)
+    said, error = await note(kind="done_claim", text="The kettle table is done.")
+    assert not error, said
+    assert "[middle cut]" not in str(judge.calls[0]["messages"][0]["content"])
+    assert (await goal_row(w, w.goal)).state == "done"
+
+
+async def test_a_done_when_over_its_cap_is_too_much_to_check(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    """A done-when cut to fit is not checked: the claim waits for the owner, whatever the verdict. (The table holds
+    at most 2000 characters, the cap itself, so the cap is lowered here.)"""
+    monkeypatch.setattr(goal_tools, "DONE_WHEN_CAP", 600)
+
+    async def long_done_when(w) -> None:
+        await set_goal(w, done_when="A table of three kettles, each with a price and a link. " * 20)
+
+    w, note = await _ready(runner_env, tmp_path, Judge(SUPPORTED), setup=long_done_when)
+    said, error = await note(kind="done_claim", text="The kettle table is done.")
     assert not error, said
     await _waits(w, said)
     assert any("too much to check" in row.text for row in await journal(w, w.goal, "state"))

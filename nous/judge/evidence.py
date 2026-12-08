@@ -211,16 +211,21 @@ def assemble(
     items: Iterable[Mapping[str, Any]],
     *,
     not_read: int = 0,
+    subject_caps: Mapping[str, int] | None = None,
 ) -> JudgeInput:
     """The bounded record. ``items`` are raw evidence items, each with ``source`` (``tool_call``, ``ledger`` or
     ``spawned_task``), ``at`` (a number that orders them in time) and its fields; any order. ``not_read`` counts items
-    the caller could not read (past a query's limit): they are counted as dropped and mark the record truncated. Every
-    string is kept as the second redaction leaves it where it sits; one that pass would break is replaced by
-    ``LEFT_OUT`` and the record is marked truncated. A string cut to its cap (``CUT_MARKER``) does not mark it: the
-    record is truncated only when something is missing from it. The kept items are returned in the order they ran. When the whole
-    record still does not render, the last-kept item is dropped and it is tried again; ``RenderError`` is raised only
-    when the record without any evidence does not render. CPU-bound: callers in the event loop run it in a thread."""
-    bounded_subject, left_out = _settled({key: _bounded(value, SUBJECT_CAP) for key, value in subject.items()})
+    the caller could not read (past a query's limit): they are counted as dropped and mark the record truncated.
+    ``subject_caps`` sets another cap than ``SUBJECT_CAP`` for a named subject field. Every string is kept as the
+    second redaction leaves it where it sits; one that pass would break is replaced by ``LEFT_OUT`` and the record is
+    marked truncated. A string cut to its cap (``CUT_MARKER``) does not mark it: the record is truncated only when
+    something is missing from it. The kept items are returned in the order they ran. When the whole record still does
+    not render, the last-kept item is dropped and it is tried again; ``RenderError`` is raised only when the record
+    without any evidence does not render. CPU-bound: callers in the event loop run it in a thread."""
+    caps = subject_caps or {}
+    bounded_subject, left_out = _settled(
+        {key: _bounded(value, caps.get(key, SUBJECT_CAP)) for key, value in subject.items()}
+    )
     bounded_claim = None
     if claim is not None:
         note, note_left_out = _settled(_bounded(claim.note, NOTE_CAP))
