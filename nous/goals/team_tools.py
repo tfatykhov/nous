@@ -151,14 +151,24 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
     "description": (
         "Give one member of the team a task, which starts in the background; its report comes back to you as a result. "
         "The member knows only the title, the brief, done_when and the input files: put what it needs in the brief, "
-        "and nothing else. One task cannot both read private things and go online. A task that goes online is checked "
-        "first for details it does not need. With after, it waits for earlier tasks and starts by itself when they "
-        "are all done, so you can lay out several steps in one turn."
+        "and nothing else. Give the member a type from team_status, or its tools. One task cannot both read private "
+        "things and go online. A task that goes online is checked first for details it does not need. With after, it "
+        "waits for earlier tasks and starts by itself when they are all done, so you can lay out several steps in one "
+        "turn."
     ),
     "input_schema": {
         "type": "object",
         "properties": {
-            "member": {"type": "string", "description": "The member's name, such as 'Researcher 1'."},
+            "member": {
+                "type": "string",
+                "description": "The member's name, such as 'Researcher 1'. With type it may be left out: the member is "
+                "then named after the type.",
+            },
+            "type": {
+                "type": "string",
+                "description": "Optional. One of the owner's member types that team_status lists: the member gets its "
+                "tools, and its role and model unless you name them. Give type or tools, not both.",
+            },
             "title": {"type": "string", "description": f"At most {TITLE_MAX} characters."},
             "brief": {
                 "type": "string",
@@ -169,9 +179,10 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
             "tools": {
                 "type": "array",
                 "items": {"type": "string"},
-                "description": "The member's tools: names, and set:<name> for one of the owner's sets. A sandbox "
-                "member (set:box) may have box_run, box_keep, the web, cache_retrieve, read_goal_file and write_file, "
-                "which writes its notes only; never read_file or recall_deep. It keeps its files with box_keep.",
+                "description": "Without type, the member's tools: names, and set:<name> for one of the owner's sets. "
+                "A sandbox member (set:box) may have box_run, box_keep, the web, cache_retrieve, read_goal_file and "
+                "write_file, which writes its notes only; never read_file or recall_deep. It keeps its files with "
+                "box_keep.",
             },
             "persona": {"type": "string", "description": "Optional. The name of a skill the owner approved as a role."},
             "model": {"type": "string", "description": "Optional. A Claude model of the owner's list."},
@@ -216,7 +227,7 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
                 "description": f"With task: why a detail is needed, at most {JUSTIFY_MAX}. The check reads it.",
             },
         },
-        "required": ["member", "title", "brief", "done_when", "tools"],
+        "required": ["title", "brief", "done_when"],
     },
 }
 TEAM_STATUS_SCHEMA: dict[str, Any] = {
@@ -471,6 +482,7 @@ class TeamTools:
         settings = self._settings
         if not worker_options.usable(settings):
             raise _Refused(worker_options.off_reason())
+        kwargs = await self._typed(kwargs)
         member = _member(kwargs)
         title = _text(kwargs, "title", TITLE_MAX, line=True)
         brief = _text(kwargs, "brief", BRIEF_MAX)
@@ -576,6 +588,41 @@ class TeamTools:
             tokens=tokens,
             after=tuple(after),
         )
+
+    async def _typed(self, kwargs: dict[str, Any]) -> dict[str, Any]:
+        """The call with what its member type gives: the type's tools, and its role, its model and a member's name where
+        the call names none. Everything is then checked as if the call had named it."""
+        if kwargs.get("type") is None:
+            return kwargs
+        if kwargs.get("tools") is not None:
+            raise _Refused("give a member a type or tools, not both")
+        name, types = kwargs["type"], self._settings.worker_member_types
+        member_type = types.get(name) if isinstance(name, str) else None
+        if member_type is None:
+            known = ", ".join(sorted(types)) or "none yet"
+            raise _Refused(f"there is no member type {str(name)[:80]!r}. The owner's types: {known}")
+        typed = {**kwargs, "tools": list(member_type["tools"])}
+        for arg, key in (("persona", "role"), ("model", "model")):
+            if not kwargs.get(arg) and key in member_type:
+                typed[arg] = member_type[key]
+        if not kwargs.get("member"):
+            typed["member"] = await self._next_member(name.capitalize(), kwargs.get("task"))
+        return typed
+
+    async def _next_member(self, label: str, retry: Any) -> str:
+        """``<label> k`` for the first k whose member has no open task; on a step tried again, or for a task tried
+        again, the member it was given."""
+        same = TeamTask.n == retry if type(retry) is int else TeamTask.assign_key == self._key
+        async with self._db.session() as s:
+            query = select(TeamTask.member).where(
+                TeamTask.agent_id == self._agent_id, TeamTask.session_id == self._ref.session_id, same
+            )
+            given = (await s.execute(query)).scalar_one_or_none()
+            if given is not None:
+                return given
+            views = await tasks_of(s, self._agent_id, self._ref.session_id)
+        busy = {_seat(view.task.member) for view in views if view.open}
+        return next(f"{label} {k}" for k in range(1, len(busy) + 2) if _seat(f"{label} {k}") not in busy)
 
     async def _connected(self, names: Sequence[str], tools: tuple[str, ...]) -> dict[str, str]:
         """Which server each of ``names``, tools of a connected service, is. Raises unless the owner allowed each to the
@@ -1724,6 +1771,13 @@ class TeamTools:
                             f"Job {job['handle']} ({job['state']}) from run {job['run_id']}. "
                             f"Resume with relay {current.name} and job_handle."
                         )
+        if types := self._settings.worker_member_types:
+            lines.append("The owner's member types, for task_assign type (each: its tools, then what it is for):")
+            for name, member_type in sorted(types.items()):
+                line = f"- {name} ({', '.join(member_type['tools'])}): {member_type['about']}"
+                if self._box_refusal(goal, tuple(member_type["tools"])) is not None:
+                    line += " Not usable for this goal: it needs the sandbox."
+                lines.append(line)
         if names:  # a file's name is a member's text, and a member can go online
             lines += [f"The files they wrote. {IS_DATA}", data_lines("\n".join(names))]
         return "\n".join(lines)

@@ -13,7 +13,7 @@ from f099_support import env_factory, runner_env  # noqa: F401
 from goals_support import active, reset_goal_report_channel  # noqa: F401
 from team_support import team_session, team_task, team_world
 from test_autonomy_routes import OWNER, _send, agent_id, rig  # noqa: F401
-from test_worker_options_store import _get
+from test_worker_options_store import _get, skill  # noqa: F401
 
 from nous.autonomy import team as team_tab
 from nous.autonomy.registry import LIMITS, TEAM, entry_by_key
@@ -201,3 +201,76 @@ async def test_the_tab_is_told_the_checks_of_today(runner_env):  # noqa: F811
             "not_started": 1,
         }
         assert sum((await team_tab.check_counts(s, "nobody")).values()) == 0
+
+
+# ---- member types ------------------------------------------------------------------------------------------------
+
+TYPE = {"about": "Finds prices on the web.", "tools": ["web_search", "web_fetch"]}
+
+
+def test_member_types_are_a_team_setting_held_to_the_rule_of_one_list():
+    entry = entry_by_key("worker_member_types")
+    assert (entry.card, entry.kind, entry.default) == (TEAM, "types", {})
+    assert dict(Settings(_env_file=None, agent_id="a").worker_member_types) == {}
+    good = {"researcher": TYPE, "web-2": {**TYPE, "role": "Price reader", "model": "claude-x"}}
+    assert entry.check({}) is None and entry.check(good) is None
+    assert entry.loosens({}, good) is None
+    for bad, words in [
+        ({"r": {"about": "Reads and posts.", "tools": ["read_file", "web_search"]}}, "cannot both read private things"),
+        ({"r": {**TYPE, "tools": ["no_such_tool"]}}, "there is no such tool"),
+        ({"r": {**TYPE, "tools": ["db_query"]}}, "cannot be given to a member of a team"),
+        ({"r": {**TYPE, "tools": []}}, "a tool list needs at least one tool"),
+        ({"web_r": TYPE}, "lowercase letters, digits or -"),
+        ({"Researcher": TYPE}, "lowercase letters, digits or -"),
+        ({"r" * 25: TYPE}, "at most 24"),
+        ({"r": {**TYPE, "about": "Two\nlines."}}, "one plain sentence"),
+        ({"r": {**TYPE, "about": ""}}, "one plain sentence"),
+        ({"r": {"tools": ["web_search"]}}, "needs about and tools"),
+        ({"r": {**TYPE, "persona": "x"}}, "needs about and tools"),
+        ({"r": {**TYPE, "model": 5}}, "its model must be a name"),
+        ([TYPE], "must be named types"),
+    ]:
+        assert words in (entry.check(bad) or ""), bad
+
+
+@pytest.mark.postgres_only
+async def test_a_member_type_is_saved_with_a_role_and_a_model_the_owner_has(rig, skill):  # noqa: F811
+    r = await rig()
+    row = await skill("Price reader")
+    r.settings._worker_personas = {str(row.id): 1}
+    r.settings._worker_models = ("claude-own", "other-model")
+    good = {"pricer": {**TYPE, "role": "Price reader", "model": "claude-own"}}
+
+    async def put(value):
+        body = {"value": value}
+        return await _send(r.app, "PUT", "/autonomy/entries/worker_member_types", headers=OWNER, json=body)
+
+    done = await put(good)
+    assert done.status_code == 200, done.text
+    assert dict(r.settings.worker_member_types) == good
+    for value, status, words in [
+        ({"pricer": {**TYPE, "role": "Nobody"}}, 409, "Nobody is not one of your roles"),
+        ({"pricer": {**TYPE, "model": "claude-other"}}, 409, "a Claude model of Models for tasks"),
+        ({"pricer": {**TYPE, "model": "other-model"}}, 409, "a Claude model of Models for tasks"),
+        ({"pricer": {**TYPE, "tools": ["read_file", "web_search"]}}, 400, "cannot both read private things"),
+        ({"pricer": {**TYPE, "tools": ["no_such_tool"]}}, 400, "there is no such tool"),
+    ]:
+        answer = await put(value)
+        assert answer.status_code == status and words in answer.json()["error"], answer.text
+        assert dict(r.settings.worker_member_types) == good
+    r.settings._worker_personas = {}  # a type saved before its role was withdrawn stays, and another can be added
+    more = {**good, "finder": TYPE}
+    assert (await put(more)).status_code == 200 and set(r.settings.worker_member_types) == {"pricer", "finder"}
+    body = await _get(r, "/autonomy/team")
+    [shown] = [e for e in body["entries"] if e["key"] == "worker_member_types"]
+    assert (shown["kind"], shown["value"], shown["default"], body["skipped_types"]) == ("types", more, {}, {})
+
+
+@pytest.mark.postgres_only
+async def test_a_saved_type_that_cannot_stand_now_is_skipped_alone(rig):  # noqa: F811
+    r = await rig()
+    entry = entry_by_key("worker_member_types")
+    r.store._apply_entry(entry, {"finder": TYPE, "old": {**TYPE, "tools": ["no_such_tool"]}}, stored=True)
+    assert dict(r.settings.worker_member_types) == {"finder": TYPE}
+    body = await _get(r, "/autonomy/team")
+    assert list(body["skipped_types"]) == ["old"] and "there is no such tool" in body["skipped_types"]["old"]

@@ -27,6 +27,7 @@ pg = pytest.mark.postgres_only
 pytestmark = pg
 ROOT = Path(__file__).resolve().parents[1]
 MODE, MODELS, SETS, ROLES = "worker_options_mode", "worker_models", "worker_tool_sets", "worker_personas"
+TYPES = "worker_member_types"
 TEAMS = ("coordinator_mode", "goal_resource_mode", "team_formation_mode", "brief_check_mode", "brief_check_model")
 HAIKU = "claude-haiku-5-5"
 
@@ -61,7 +62,7 @@ async def skill(db, agent_id, mock_embeddings):  # noqa: F811
 
 async def test_the_team_entries_are_the_defaults_until_the_owner_sets_one(rig):  # noqa: F811
     r = await rig()
-    assert [entry.key for entry in ENTRIES if entry.card == TEAM] == [MODE, MODELS, SETS, ROLES, *TEAMS]
+    assert [entry.key for entry in ENTRIES if entry.card == TEAM] == [MODE, MODELS, SETS, ROLES, TYPES, *TEAMS]
     s = r.settings
     assert (s.worker_options_mode, s.worker_models, dict(s.worker_personas)) == ("off", (), {})
     assert dict(s.worker_tool_sets) == DEFAULT_SETS
@@ -363,7 +364,8 @@ async def test_the_team_is_on_its_own_card_and_its_own_list_of_changes(rig):  # 
     await r.store.set_entry("request_checks_mode", "on", "owner")
     asking = {entry.key for entry in ENTRIES if entry.card == ASKING}
     assert {row["key"] for row in (await _get(r, "/autonomy/entries"))["entries"]} == asking
-    assert [row["key"] for row in (await _get(r, "/autonomy/team"))["entries"]] == [MODE, MODELS, SETS, ROLES, *TEAMS]
+    team_keys = [MODE, MODELS, SETS, ROLES, TYPES, *TEAMS]
+    assert [row["key"] for row in (await _get(r, "/autonomy/team"))["entries"]] == team_keys
     assert [c["key"] for c in (await _get(r, "/autonomy/log?kind=team"))["changes"]] == [MODE]
     assert [c["key"] for c in (await _get(r, "/autonomy/log?kind=tools"))["changes"]] == ["request_checks_mode"]
     assert (await _get(r, "/autonomy/log?kind=limits"))["changes"] == []

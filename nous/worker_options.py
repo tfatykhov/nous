@@ -43,6 +43,13 @@ SET_TOOLS_MAX = 40
 MODELS_MAX = 10
 ROLES_MAX = 30
 _SET_NAME = re.compile(r"[a-z][a-z0-9_-]{0,30}")
+TYPES_MAX = 12
+TYPE_NAME_MAX = 24
+TYPE_ABOUT_MAX = 200
+# No underscore and short: "<Type> 1" is a member's name (``team_tools._MEMBER``).
+_TYPE_NAME = re.compile(rf"[a-z][a-z0-9-]{{0,{TYPE_NAME_MAX - 1}}}")
+_TYPE_KEYS = frozenset({"about", "tools", "role", "model"})
+_TYPE_TEXT = re.compile(r"\S(?:[^\x00-\x1f]{0,118}\S)?")
 # Any model id; that it is one of the choices offered is asked when the list is saved.
 _MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,80}")
 
@@ -251,11 +258,62 @@ def sets_problem(value: Any, words: Callable[[str], str] = str) -> str | None:
 def usable_sets(value: Any, words: Callable[[str], str] = str) -> tuple[dict[str, Any], dict[str, str]]:
     """The saved sets that may stand now, and the others by name with why not: a set saved before a tool was judged
     differently. A task that names one of the others is refused."""
+    return _usable(value, lambda name, tools: _set_problem(name, tools, words))
+
+
+def _usable(value: Any, problem: Callable[[Any, Any], str | None]) -> tuple[dict[str, Any], dict[str, str]]:
     if not isinstance(value, Mapping):
         return {}, {}
-    problems = {str(name): _set_problem(name, tools, words) for name, tools in value.items()}
-    kept = {name: tools for name, tools in value.items() if problems[str(name)] is None}
-    return kept, {name: problem for name, problem in problems.items() if problem is not None}
+    problems = {str(name): problem(name, item) for name, item in value.items()}
+    kept = {name: item for name, item in value.items() if problems[str(name)] is None}
+    return kept, {name: why for name, why in problems.items() if why is not None}
+
+
+def _type_problem(name: Any, member_type: Any, words: Callable[[str], str]) -> str | None:
+    """Why one member type may not stand, or None. Its role and model are checked against the other settings when it is
+    saved (``nous.autonomy.team.types_stored_problem``) and again when a task is given out."""
+    from nous.goals.team_tools import TEAM_TOOLS
+
+    if not isinstance(name, str) or not _TYPE_NAME.fullmatch(name):
+        return (
+            f"A type's name must be lowercase letters, digits or -, starting with a letter, at most {TYPE_NAME_MAX} "
+            "characters."
+        )
+    if not isinstance(member_type, Mapping) or not {"about", "tools"} <= member_type.keys() <= _TYPE_KEYS:
+        return f"The type {name} needs about and tools, and may have a role and a model."
+    about = member_type["about"]
+    if not isinstance(about, str) or not about or " ".join(about.split()) != about or len(about) > TYPE_ABOUT_MAX:
+        return f"The type {name}: about must be one plain sentence of at most {TYPE_ABOUT_MAX} characters."
+    for key in ("role", "model"):
+        if key in member_type and not (isinstance(member_type[key], str) and _TYPE_TEXT.fullmatch(member_type[key])):
+            return f"The type {name}: its {key} must be a name, or left out."
+    tools = member_type["tools"]
+    if not isinstance(tools, (list, tuple)) or not all(isinstance(tool, str) for tool in tools):
+        return f"The type {name} must name a list of tools."
+    if len(tools) > SET_TOOLS_MAX or len(set(tools)) != len(tools):
+        return f"The type {name} can name at most {SET_TOOLS_MAX} tools, each once."
+    problem = list_problem(tools, words)
+    if problem is not None:
+        return f"The type {name}: {problem}."
+    if outside := [words(tool) for tool in tools if tool not in TEAM_TOOLS]:
+        return f"The type {name}: {', '.join(outside)} cannot be given to a member of a team."
+    return None
+
+
+def types_problem(value: Any, words: Callable[[str], str] = str) -> str | None:
+    """Why ``value`` is not member types the owner may save, or None: each has a sentence on what it is for and tools
+    that obey the rule of one list and that a member may have."""
+    if not isinstance(value, Mapping):
+        return "Member types must be named types."
+    if len(value) > TYPES_MAX:
+        return f"There can be at most {TYPES_MAX} member types."
+    return next((p for name, item in value.items() if (p := _type_problem(name, item, words)) is not None), None)
+
+
+def usable_types(value: Any, words: Callable[[str], str] = str) -> tuple[dict[str, Any], dict[str, str]]:
+    """The saved member types that may stand now, and the others by name with why not. A task given one of the others
+    is refused as a type there is not."""
+    return _usable(value, lambda name, item: _type_problem(name, item, words))
 
 
 def sends_out(worker_tools: frozenset[str] | None) -> bool:

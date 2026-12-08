@@ -1794,3 +1794,63 @@ async def test_a_task_given_out_after_its_tasks_are_done_is_handed_what_they_wro
     text, is_error = await assign(w, member="Bo", after=[1], on=tools(w, arrival_n=2))
     assert not is_error and "Task 2 was given to Bo and is queued" in text, text
     assert "Kettle: 12" in task_path(w, 2, "inputs/input-1").read_text()
+
+
+# ---- member types ------------------------------------------------------------------------------------------------
+
+READER = {"about": "Reads the notes.", "tools": ["read_file", "write_file"]}
+CODER = {"about": "Runs code.", "tools": ["box_run", "write_file"]}
+UNNAMED = {key: value for key, value in PRIVATE.items() if key not in ("member", "tools")}
+
+
+async def test_a_member_type_gives_its_tools_role_model_and_a_name(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    schema = team_tools.TASK_ASSIGN_SCHEMA["input_schema"]
+    assert "type" in schema["properties"] and not {"member", "tools"} & set(schema["required"])
+    skill = await w.env.heart.store_procedure(
+        ProcedureInput(name="Price reader", description="Reads prices.", core_patterns=["Read"], tags=["skill"])
+    )
+    w.env.settings._worker_personas = {str(skill.id): skill.version}
+    w.env.settings._worker_models = ("claude-x", "claude-y")
+    w.env.settings._worker_member_types = {"reader": {**READER, "role": "Price reader", "model": "claude-x"}}
+    text, is_error = await assign(w, UNNAMED, type="reader")
+    assert not is_error, text
+    [task] = await rows(w)
+    assert (task.member, task.tools, task.persona_name, task.model) == (
+        "Reader 1",
+        ["read_file", "write_file"],
+        "Price reader",
+        "claude-x",
+    )
+    text, is_error = await assign(w, UNNAMED, type="reader")  # the same step tried again keeps its member
+    assert "Nothing new was started." in text and "call again" not in text, text
+    text, is_error = await assign(w, UNNAMED, on=tools(w, arrival_n=2), type="reader", model="claude-y")
+    assert not is_error, text
+    second = (await rows(w))[1]
+    assert (second.member, second.model, second.persona_name) == ("Reader 2", "claude-y", "Price reader")
+    text, is_error = await assign(w, UNNAMED, on=tools(w, arrival_n=3), type="reader", member="Ann")
+    assert not is_error and (await rows(w))[2].member == "Ann", text
+
+
+async def test_a_member_type_is_refused_as_its_tools_would_be(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    w.env.settings._worker_member_types = {"reader": READER, "coder": CODER}
+    await refused(w, "give a member a type or tools, not both", UNNAMED, type="reader", tools=["read_file"])
+    await refused(w, "there is no member type 'writer'. The owner's types: coder, reader", UNNAMED, type="writer")
+    await refused(w, "box_run cannot be given to a member", UNNAMED, type="coder")
+    w.env.settings._worker_member_types = {"reader": {**READER, "model": "claude-gone"}}  # changed after it was saved
+    await refused(w, "'claude-gone' is not on the owner's model list", UNNAMED, type="reader")
+    w.env.settings._worker_member_types = {"reader": {**READER, "role": "Nobody"}}
+    await refused(w, "no active skill has this name", UNNAMED, type="reader")
+    w.env.settings._worker_member_types = {"reader": {**READER, "tools": ["read_file", "web_search"]}}
+    await refused(w, "cannot both read private things", UNNAMED, type="reader")
+
+
+async def test_team_status_lists_the_member_types(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    text, _error = await tools(w).team_status()
+    assert "member types" not in text
+    w.env.settings._worker_member_types = {"reader": READER, "coder": CODER}
+    text, _error = await tools(w).team_status()
+    assert "- reader (read_file, write_file): Reads the notes." in text.splitlines(), text
+    assert "- coder (box_run, write_file): Runs code. Not usable for this goal: it needs the sandbox." in text

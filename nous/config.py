@@ -12,7 +12,7 @@ import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 from types import MappingProxyType
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import Field, PrivateAttr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -1719,6 +1719,7 @@ class Settings(BaseSettings):
     _worker_models: tuple[str, ...] = PrivateAttr(default=())
     _worker_tool_sets: dict[str, tuple[str, ...]] = PrivateAttr(default_factory=lambda: dict(DEFAULT_SETS))
     _worker_personas: dict[str, int] = PrivateAttr(default_factory=dict)
+    _worker_member_types: dict[str, dict[str, Any]] = PrivateAttr(default_factory=dict)
     # Goals with a team (nous/goals/team.py).
     _coordinator_mode: str = PrivateAttr(default="off")
     _goal_resource_mode: str = PrivateAttr(default="off")
@@ -5037,6 +5038,12 @@ class Settings(BaseSettings):
     def worker_personas(self) -> Mapping[str, int]:
         """The skills the owner approved as roles: the skill's id and the approved version."""
         return MappingProxyType(self._worker_personas)
+
+    @property
+    def worker_member_types(self) -> Mapping[str, Mapping[str, Any]]:
+        """The owner's member types by name: ``about``, ``tools``, and optionally ``role`` (a role's name) and
+        ``model``."""
+        return MappingProxyType(self._worker_member_types)
 
     @property
     def coordinator_mode(self) -> str:

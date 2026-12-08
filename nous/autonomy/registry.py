@@ -274,15 +274,15 @@ SANDBOX = "sandbox"
 @dataclass(frozen=True)
 class Entry:
     """One setting of another kind than a number: its key, its words on the screen, its ``kind`` (``switch`` with its
-    ``values``, ``list``, ``choice``, ``sets`` or ``roles``), the value it has when the owner set none (``default``),
-    when a change takes effect, why a value cannot be saved (``check``, else None), and the sentence the owner confirms
-    when a change loosens a protection (``loosens(old, new)``, else None). A list and a choice are saved as a JSON list
-    and set as a tuple; sets and roles are saved as a JSON object.
+    ``values``, ``list``, ``choice``, ``sets``, ``roles`` or ``types``), the value it has when the owner set none
+    (``default``), when a change takes effect, why a value cannot be saved (``check``, else None), and the sentence the
+    owner confirms when a change loosens a protection (``loosens(old, new)``, else None). A list and a choice are saved
+    as a JSON list and set as a tuple; sets, roles and types are saved as a JSON object.
 
     ``card`` is the card of the screen it is on. ``choices(settings)`` are the values a choice may hold when it is
-    saved, or the words of a switch whose values are not fixed. ``stored(session, agent_id, old, new)`` is a check
-    against the database when it is saved. ``salvage(value)`` are the parts of a saved value that may stand now, and the
-    others by name with why not."""
+    saved, or the words of a switch whose values are not fixed. ``stored(session, settings, old, new)`` is a check
+    against the database and the other settings when it is saved. ``salvage(value)`` are the parts of a saved value
+    that may stand now, and the others by name with why not."""
 
     key: str
     label: str
@@ -295,7 +295,7 @@ class Entry:
     values: tuple[str, ...] = ()
     card: str = ASKING
     choices: Callable[[Any], Mapping[str, str]] | None = None
-    stored: Callable[[Any, str, Any, Any], Awaitable[str | None]] | None = None
+    stored: Callable[[Any, Any, Any, Any], Awaitable[str | None]] | None = None
     salvage: Callable[[Any], tuple[Any, dict[str, str]]] | None = None
 
 
@@ -372,10 +372,16 @@ def _roles_loosen(old: Any, new: Any) -> str | None:
     return f"A task may then be given {what}: the version you approve becomes its instructions."
 
 
-async def _roles_stored(session: Any, agent_id: str, old: Any, new: Any) -> str | None:
+async def _roles_stored(session: Any, settings: Any, old: Any, new: Any) -> str | None:
     from nous.autonomy.team import roles_stored_problem
 
-    return await roles_stored_problem(session, agent_id, old, new)
+    return await roles_stored_problem(session, settings.agent_id, old, new)
+
+
+async def _types_stored(session: Any, settings: Any, old: Any, new: Any) -> str | None:
+    from nous.autonomy.team import types_stored_problem
+
+    return await types_stored_problem(session, settings, old, new)
 
 
 _COORDINATOR_LABEL = "Use a coordinator and a team for goals"
@@ -523,6 +529,21 @@ ENTRIES: tuple[Entry, ...] = (
         _roles_loosen,
         card=TEAM,
         stored=_roles_stored,
+    ),
+    Entry(
+        "worker_member_types",
+        "Member types",
+        "Named kinds of team member the coordinator can give a task to, each with one plain sentence on what it is "
+        "for, its tools, and if you like a role and a model. Its tools follow the rule of one list. A type with the "
+        "sandbox's tools is only for goals that have the sandbox.",
+        "types",
+        {},
+        _NEW_TASKS,
+        lambda value: worker_options.types_problem(value, tool_label),
+        _loosens_nothing,
+        card=TEAM,
+        stored=_types_stored,
+        salvage=lambda value: worker_options.usable_types(value, tool_label),
     ),
     Entry(
         "coordinator_mode",

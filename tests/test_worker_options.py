@@ -576,7 +576,7 @@ def test_the_copies_change_no_registered_schema_and_no_other_tool():
 
 # ---- read at each use -------------------------------------------------------------------------------------------
 
-KEYS = ("worker_options_mode", "worker_models", "worker_tool_sets", "worker_personas")
+KEYS = ("worker_options_mode", "worker_models", "worker_tool_sets", "worker_personas", "worker_member_types")
 
 
 def test_no_setting_of_the_team_is_read_in_a_constructor_or_in_start_up_wiring():

@@ -117,6 +117,26 @@ async def roles_stored_problem(
     return None
 
 
+async def types_stored_problem(
+    session: Any, settings: Any, old: Mapping[str, Any], new: Mapping[str, Any]
+) -> str | None:
+    """Why the member types ``new`` adds or changes cannot be saved, or None: a role must be one of the owner's roles
+    that can be used now, by its name, and a model a Claude model of the models for tasks. A task given a type is asked
+    the same again."""
+    changed = {name: item for name, item in new.items() if old.get(name) != item}
+    if not changed:
+        return None
+    rows = await role_rows(session, settings.agent_id, settings.worker_personas)
+    roles = {row["name"] for row in rows if row["approved_version"] is not None and row["problem"] is None}
+    models = worker_options.model_list(settings)
+    for name, item in changed.items():
+        if "role" in item and item["role"] not in roles:
+            return f"The type {name}: {item['role']} is not one of your roles that can be used now."
+        if "model" in item and (item["model"] not in models or not item["model"].startswith("claude-")):
+            return f"The type {name}: the model must be a Claude model of Models for tasks."
+    return None
+
+
 async def check_counts(session: Any, agent_id: str) -> dict[str, int]:
     """The checks of team briefs since the start of the UTC day, by their outcome, the requests they made, and the tasks
     of today that were not started because of one. A check the day's limit stopped was never made and is in none."""
