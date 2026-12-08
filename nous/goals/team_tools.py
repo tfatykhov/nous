@@ -46,6 +46,8 @@ from nous.goals import spend
 from nous.goals.store import format_short_id, grant_identity
 from nous.goals.team_work import (
     BLOCKED,
+    DONE,
+    HANDED,
     WAITING,
     TaskView,
     check_artifact_sources,
@@ -100,6 +102,7 @@ def beside_relay(tools: Sequence[str]) -> bool:
     """Whether ``tools`` may stand beside a relay or a credentialed service of the sandbox: tools of members but
     browser_task, none of which reads private things."""
     return all(name in TEAM_TOOLS and name != BROWSER_TOOL and not worker_options.reach(name)[0] for name in tools)
+
 
 CONNECTED_WITH: frozenset[str] = frozenset({"cache_retrieve", "write_file"})
 _WITH = " and ".join(sorted(CONNECTED_WITH))
@@ -1186,12 +1189,27 @@ class TeamTools:
                 if checked:
                     task.check_rounds = round_n
                 _stopped, pending = waits_on(views, task.after)
+                handed = [] if pending else await self._handed(views, task.after, asked)
                 # Always, also for a task that waits: an empty list replaces what a start of this n that failed after
                 # its copy left in inputs/.
                 root_id = self._ref.root_id
-                await asyncio.to_thread(team_task.write_copies, root_id, task.n, files, settings.workspace_dir)
+                copies = [*files, *(file for _n, file in handed)]
+                await asyncio.to_thread(team_task.write_copies, root_id, task.n, copies, settings.workspace_dir)
                 if pending:  # decided under the locks, from the rows they hold
                     return await self._waiting(s, row, goal, asked, task, pending)
+                if handed:  # bound by these digests; the text hash binds the files it was given
+                    task.inputs = [
+                        *(item for item in task.inputs if item.get("kind") != HANDED),
+                        *(
+                            {
+                                "kind": HANDED,
+                                "from": n,
+                                "path": f"{team_task.task_folder(root_id, n).path}/",
+                                "digest": file.digest,
+                            }
+                            for n, file in handed
+                        ),
+                    ]
                 stamp = team_task.build_stamp(team_task.TeamTask(task.id, self._ref.root_id, task.n, task.token_cap))
                 spec = intentions.with_bounds(
                     IntentionSpec(
@@ -1282,6 +1300,31 @@ class TeamTools:
             f"Task {n} was given to {asked.member} and waits for {waits}: it starts by itself when they are done, "
             f"and it is not started if one of them fails. {numbers}"
         )
+
+    async def _handed(
+        self, views: list[TaskView], after: Sequence[int], asked: Asked
+    ) -> list[tuple[int, team_task.InputFile]]:
+        """What each task of ``after``, all done, hands on to the task that waited for them, by its number: an equal
+        share each (``team_task.outputs_of``). A task that goes online is handed nothing of a task that is not done or
+        whose folder ``read_goal_file`` would not read to it. Raises when what one wrote seems to hold a secret."""
+        by_n = {view.task.n: view for view in views}
+        chars, lines = (
+            limit // max(1, len(after)) for limit in (team_task.HANDED_CHARS_MAX, team_task.INPUTS_LINES_MAX)
+        )
+        handed = []
+        for d in after:
+            view = by_n[d]
+            if view.task.run_id is None or view.run is None or view.state != DONE:
+                continue
+            if asked.out and (view.task.side != "out" or any(worker_options.reach(t)[0] for t in view.task.tools)):
+                continue
+            text = await asyncio.to_thread(
+                team_task.outputs_of, self._settings.workspace_dir, self._ref.root_id, d, view.run.result or "", chars
+            )
+            if holds_secret(text):  # before the cut: a secret the cut splits would slip by
+                raise _Refused(f"what task {d} wrote holds what looks like a password or a key, so it is not handed on")
+            handed.append((d, team_task.handed_file(text, d, chars, lines)))
+        return handed
 
     async def _after(self, s: AsyncSession, row: GoalSession, goal: Goal) -> str:
         await s.flush()
@@ -1543,7 +1586,6 @@ class TeamTools:
             if pending:
                 return ""
             try:
-                # Step 4 hands the done tasks' files on here, before _judged compares the digest.
                 goal, asked, files = await self._judged(task, waited=True)
                 asked = await self._gated(asked)
                 await self._start(goal, asked, files, task.text_hash, checked=False)
@@ -1647,6 +1689,8 @@ class TeamTools:
                 line += f", run {task.run_id}"
             if task.continues_n is not None:
                 line += f", continues task {task.continues_n}"
+            if given := [str(item["from"]) for item in task.inputs if item.get("kind") == HANDED]:
+                line += f", handed what task{'s' if len(given) > 1 else ''} {', '.join(given)} wrote"
             if task.not_started in ("found", "found_twice"):
                 line += f". {self._next_round(task)}"
             if view.state == "cancelled":

@@ -276,7 +276,8 @@ async def test_a_task_that_starts_by_itself_replaces_what_was_left_in_its_inputs
     stale.write_text("text of an earlier try", encoding="utf-8")
     await finish(w, (await runs(w))[0])
     assert "Task 2 (Bo) was started" in await tools(w, arrival_n=2).start_ready()
-    assert not stale.exists()
+    # input-1 is now what task 1 handed on, not what the earlier try left
+    assert stale.read_text(encoding="utf-8").startswith("The final report of task 1:")
 
 
 @pg

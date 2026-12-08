@@ -45,6 +45,7 @@ NOT_STARTED, QUEUED, WORKING, DONE = "not started", "queued", "working", "done"
 COULD_NOT, FAILED, CANCELLED = "could not finish", "failed", "cancelled"
 OPEN = frozenset({QUEUED, WORKING})
 WAITING, BLOCKED = "waiting", "blocked"  # two of the reasons a task has no run (``TeamTask.not_started``)
+HANDED = "handed"  # the kind of an item of ``TeamTask.inputs`` that a task it waited for handed on at its start
 _ENDED = {FAILED: "failed", CANCELLED: "was cancelled", COULD_NOT: "could not finish"}
 
 
@@ -298,6 +299,7 @@ def task_loader(database: Database, agent_id: str, settings: Any = None) -> team
             service_run_live=goal_state == "active" and run_status == "running",
             goal_id=task.goal_id,
             relay=team_task.RelayBinding.from_row(task.relay),
+            handed=tuple((item["from"], item["digest"]) for item in task.inputs if item.get("kind") == HANDED),
         )
 
     return load

@@ -8,6 +8,7 @@ import dataclasses
 import json
 import uuid
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -1701,3 +1702,74 @@ async def test_a_task_that_was_not_started_is_not_tried_again_for_the_right_reas
     await finish(w, (await runs(w))[0], status="failed", final_outcome="errored")
     await tools(w, arrival_n=3).start_ready()
     await refused(w, "a task it waited for did not finish", task=2, on=tools(w, arrival_n=4))
+
+
+# ---- what a task it waited for hands on ----------------------------------------------------------------------------
+
+
+def task_path(w, n: int, name: str) -> Path:
+    return Path(w.env.settings.workspace_dir, "intentions", str(w.root.id), "tasks", str(n), name)
+
+
+def put(w, n: int, name: str, text: str) -> None:
+    task_path(w, n, name).parent.mkdir(parents=True, exist_ok=True)
+    task_path(w, n, name).write_text(text)
+
+
+async def test_a_task_that_waited_is_handed_its_tasks_report_and_files_never_their_inputs(runner_env, tmp_path):  # noqa: F811
+    report = use(
+        "submit_final_report", summary="The page is written from the prices it was handed. " * 2, confidence=0.8
+    )
+    w = await world(runner_env, tmp_path, [report])
+    (tmp_path / "notes.md").write_text("THE NOTES ANN WAS GIVEN")
+    t = tools(w)
+    assert not (await assign(w, member="Ann", inputs=["notes.md"], on=t))[1]
+    assert not (await assign(w, member="Bo", after=[1], on=t))[1]
+    put(w, 1, "out/prices.md", "Kettle: 12")
+    await finish(w, (await runs(w))[0], result="The prices are in out/prices.md.")
+    assert "Task 2 (Bo) was started" in await tools(w, arrival_n=2).start_ready()
+    two = (await rows(w))[1]
+    [handed] = [item for item in two.inputs if item.get("kind") == "handed"]
+    assert (handed["from"], handed["path"]) == (1, f"intentions/{w.root.id}/tasks/1/")
+    copy = task_path(w, 2, "inputs/input-1").read_text()
+    assert "The prices are in out/prices.md." in copy and "Kettle: 12" in copy and "THE NOTES" not in copy
+    assert "handed what task 1 wrote" in (await tools(w, arrival_n=2).team_status())[0]
+    folder.set_task_loader(task_loader(w.db, w.agent))
+    try:
+        _text, result = await execute_hardened(
+            (await runs(w))[1], "subtask-2", runner=w.env.runner, heart=w.env.heart, settings=w.env.settings
+        )
+    finally:
+        folder.set_task_loader(None)
+    prompt = str(w.model.calls[0])
+    assert result.ok and '<task_input name="input-1" from="task 1">' in prompt and "| Kettle: 12" in prompt
+
+
+async def test_a_secret_in_what_a_task_wrote_blocks_the_tasks_that_waited_for_it(runner_env, tmp_path):  # noqa: F811
+    w = await waiting_world(runner_env, tmp_path)
+    put(w, 1, "notes/env.txt", "token ghp_" + "A1b2C3d4E5" * 4)
+    await finish(w, (await runs(w))[0])
+    said = await tools(w, arrival_n=2).start_ready()
+    assert "Task 2 (Bo) will not be started: what task 1 wrote holds what looks like a password or a key" in said
+    assert [r.not_started for r in await rows(w)][1:] == ["blocked", "blocked"] and len(await runs(w)) == 1
+    assert not task_path(w, 2, "inputs/input-1").exists()
+
+
+@pytest.mark.parametrize("change", [{"side": "private"}, {"tools": ["web_search", "read_file"]}])
+async def test_a_task_that_goes_online_is_handed_nothing_of_a_task_that_reads_private_things(
+    runner_env,  # noqa: F811
+    tmp_path,
+    change,
+):
+    w = await world(runner_env, tmp_path)
+    t = tools(w)
+    assert not (await assign(w, OUT, member="Dee", on=t))[1]
+    assert not (await assign(w, OUT, member="Eve", after=[1], on=t))[1]
+    async with w.db.session() as s:  # as if task 1 had read private things
+        await s.execute(update(TeamTask).where(TeamTask.agent_id == w.agent, TeamTask.n == 1).values(**change))
+        await s.commit()
+    put(w, 1, "out/private.md", "PRIVATE")
+    await finish(w, (await runs(w))[0], result="PRIVATE REPORT")
+    assert "Task 2 (Eve) was started" in await tools(w, arrival_n=2).start_ready()
+    assert [item for item in (await rows(w))[1].inputs if item.get("kind") == "handed"] == []
+    assert not task_path(w, 2, "inputs/input-1").exists()
