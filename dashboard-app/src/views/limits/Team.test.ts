@@ -528,10 +528,10 @@ describe('Team: member types', () => {
   it("keeps the edit open with the server's reason when it refuses", async () => {
     await show();
     const section = await card('Member types');
-    handlers[`PUT ${TYPES_URL}`] = () => [400, { error: 'The type scout: the model claude-haiku-5-5 is not one of your models.' }];
+    handlers[`PUT ${TYPES_URL}`] = () => [409, { error: 'The type scout: the model must be a Claude model of Models for tasks.' }];
     await fireEvent.click(button(section, 'Edit the type scout'));
     await fireEvent.click(button(section, 'Save type'));
-    await within(section).findByText('The type scout: the model claude-haiku-5-5 is not one of your models.');
+    await within(section).findByText('The type scout: the model must be a Claude model of Models for tasks.');
     expect(within(section).getByRole('form', { name: 'Edit the type scout' })).toBeTruthy();
   });
   it('renames a type: the old name goes, the type keeps what it had', async () => {
