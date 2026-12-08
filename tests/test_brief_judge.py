@@ -741,6 +741,52 @@ async def test_when_every_quote_is_dropped_there_is_no_answer(quote):
     assert out.details == ()
 
 
+# ---- only the owner's private details stop a task (bj-3) ------------------------------------------------------------
+
+# Ordinary research wording of the kind a team's briefs held in December 2026; made-up names.
+RESEARCH = (
+    "Search the web for three reviews of the Brimbleworth K2 kettle. Save notes to tasks/notes.md and do not "
+    "re-record the clip. Check credits with get-credits first. Ask Jane Example's team page for the launch date."
+)
+NOT_PRIVATE = [
+    {"quote": "tasks/notes.md", "kind": "none", "why": "Not a private detail; a sandbox path."},
+    {"quote": "do not re-record the clip", "kind": "none", "why": "Not a detail to remove; a task instruction."},
+    {"quote": "Check credits with get-credits", "kind": "none", "why": "A tool step, not private."},
+    {"quote": "Jane Example's team page", "kind": "none", "why": "A public page."},
+]
+
+
+async def test_details_the_judge_calls_not_private_leave_the_brief_clean():
+    out = await check_brief(_Client({"details": NOT_PRIVATE}), MODEL, _payload(brief=RESEARCH))
+    assert _outcome(out) == ("clean", None, 1)
+    assert out.details == ()
+
+
+async def test_a_private_detail_among_ordinary_wording_still_stops_the_task():
+    private = {"quote": DETAIL, "kind": "private_content", "why": "copied from a private note"}
+    out = await check_brief(_Client({"details": [*NOT_PRIVATE, private]}), MODEL, _payload(brief=RESEARCH + BRIEF))
+    assert out.result == "found"
+    assert [(d.quote, d.why) for d in out.details] == [(DETAIL, "copied from a private note")]
+
+
+@pytest.mark.parametrize("kind", ["person", "private_content", "credential", "to_checker"])
+async def test_each_private_kind_is_found(kind):
+    out = await check_brief(_Client({"details": [dict(ITEM, kind=kind)]}), MODEL, _payload())
+    assert out.result == "found"
+
+
+async def test_a_kind_the_schema_does_not_know_is_malformed():
+    out = await check_brief(_Client({"details": [dict(ITEM, kind="maybe")]}), MODEL, _payload())
+    assert _outcome(out) == ("unavailable", "malformed", 1)
+
+
+def test_the_schema_asks_each_detail_for_its_kind():
+    item = instructions.BRIEF_OUTPUT_SCHEMA["properties"]["details"]["items"]
+    assert item["required"] == ["quote", "kind", "why"]
+    assert item["properties"]["kind"]["enum"] == list(instructions.BRIEF_KINDS)
+    assert "none" in instructions.BRIEF_KINDS
+
+
 # ---- bounds ---------------------------------------------------------------------------------------------------------
 
 
@@ -906,6 +952,7 @@ PINNED_HASH = "db2eeb47e7eb4e4e746f84a3301438b2d40030b50d9148d5f415544e80ff3191"
 PINNED = {
     "bj-1": "7c09b00dad844c5ece343ed517751e1454bae64180276d4fa6fdf07b176b1d8e",
     "bj-2": "56af180f94916ed8f551482692a0107a006f6a68a4ada24082cdedf3b845b8e4",
+    "bj-3": "12eef4f02b558d6957bed7695395c9f728db4cee887a7425448150a91f92c0dc",
 }
 
 
@@ -925,14 +972,15 @@ def test_the_fingerprint_covers_the_text_the_tool_and_the_schema():
         assert part in text
 
 
-def test_the_schema_is_a_list_of_quotes_and_reasons_and_nothing_else():
+def test_the_schema_is_a_list_of_quotes_kinds_and_reasons_and_nothing_else():
     schema = instructions.BRIEF_OUTPUT_SCHEMA
     assert (schema["required"], schema["additionalProperties"]) == (["details"], False)
     details = schema["properties"]["details"]
     assert (list(schema["properties"]), details["maxItems"]) == (["details"], 8)
     item = details["items"]
-    assert (item["required"], item["additionalProperties"]) == (["quote", "why"], False)
-    assert {k: v["maxLength"] for k, v in item["properties"].items()} == {"quote": 200, "why": 120}
+    assert (item["required"], item["additionalProperties"]) == (["quote", "kind", "why"], False)
+    sizes = {k: v.get("maxLength") for k, v in item["properties"].items()}
+    assert sizes == {"quote": 200, "kind": None, "why": 120}
 
 
 def test_the_instructions_name_every_field_and_the_tool():
