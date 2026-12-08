@@ -10,8 +10,10 @@ import pytest
 
 from nous import team_task
 from nous.api.execution_context import AUTHORITY_INTERNAL, ExecutionContext
+from nous.api.runner import AgentRunner
 from nous.cognitive.execution_ledger import ExecutionLedger
 from nous.observability.model_calls import CallContext
+from tests.test_box_tools import member
 from tests.test_status_line_loop import SESSION, FakeApi, _conversation, _reply, _runner, _tool_round
 
 ROOT = uuid.uuid4()
@@ -66,6 +68,14 @@ async def test_a_sandbox_runs_requests_have_one_hour_on_every_breakpoint():
 async def test_any_other_runs_requests_keep_the_five_minutes():
     payloads = await _payloads(ExecutionContext(kind="subtask", session_id=SESSION))
     assert all(_marks(p) and all(m == FIVE_MINUTES for m in _marks(p)) for p in payloads)
+
+
+@pytest.mark.parametrize(("tools", "ttl"), [(("box_run", "write_file"), "1h"), (("web_search", "write_file"), None)])
+def test_a_team_member_has_the_hour_only_with_a_tool_of_the_sandbox(tools, ttl):
+    call_context = AgentRunner._call_context(
+        member(tools), purpose="task", session_id=SESSION, turn_id=None, turn_number=None, frame_id="task"
+    )
+    assert call_context.cache_ttl == ttl
 
 
 @pytest.mark.parametrize("split", [True, False])
