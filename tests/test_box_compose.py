@@ -190,6 +190,8 @@ def test_the_environment_is_exactly_this_and_only_the_relay_has_a_key():
         "RELAY_HOST": "${BOX_RELAY_HOST:-}",
         "RELAY_KEY": "${BOX_RELAY_KEY:-}",
         "RELAY_CANARY": "${BOX_CANARY:-}",
+        "RELAY_API_HOST": "${BOX_RELAY_API_HOST:-}",
+        "RELAY_NO_MERGE": "${BOX_RELAY_NO_MERGE:-tfatykhov/nous}",
         "RELAY_STATUS": "/status-relay/relay.json",
         "RELAY_LOG": "/status-relay/relay.log",
     }
@@ -202,6 +204,7 @@ def test_no_value_of_the_box_is_required_and_none_but_a_size_and_a_folder_has_a_
     assert {op for _, op, _ in used} == {":-"}
     assert {(n, d) for n, _, d in used if d} == {
         ("BOX_MEMORY", "768m"),
+        ("BOX_RELAY_NO_MERGE", "tfatykhov/nous"),  # also when it is empty: the relay's backstop
         ("BOX_SERVER_ALL", "${BOX_SERVER:-"),
         ("BOX_WORK_DIR", "nous-box-work"),
         ("BOX_STORE_DIR", "nous-box-store"),

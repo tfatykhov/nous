@@ -563,6 +563,8 @@ services:
       - RELAY_HOST=${BOX_RELAY_HOST:-}
       - RELAY_KEY=${BOX_RELAY_KEY:-}
       - RELAY_CANARY=${BOX_CANARY:-}
+      - RELAY_API_HOST=${BOX_RELAY_API_HOST:-}
+      - RELAY_NO_MERGE=${BOX_RELAY_NO_MERGE:-tfatykhov/nous}
       - RELAY_STATUS=/status-relay/relay.json
       - RELAY_LOG=/status-relay/relay.log
     volumes:

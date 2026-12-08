@@ -575,7 +575,7 @@ def test_a_log_line_is_bounded(tmp_path):
     row = json.loads(raw)
     assert row.pop("t")
     told = {"op": "push", "repo": "o/x", "branches": names, "out": 1, "in": 2, "s": 1.2, "verdict": "ok"}
-    assert row == {"box": 0, "goal": "", **told}
+    assert row == {"box": 0, "goal": "", "pr": 0, "sha": "", **told}
 
 
 def test_the_log_is_two_bounded_files(tmp_path, monkeypatch):
@@ -1981,10 +1981,11 @@ def test_the_status_file(world):
     world.repos("o/listed").start()
     status = world.status()
     assert set(status) == {
-        "v", "written", "started", "checked", "ok", "opened", "why", "list", "goals", "checks", "connections",
+        "v", "written", "started", "checked", "ok", "opened", "why", "list", "goals", "checks", "connections", "api",
     }  # fmt: skip
     assert (status["v"], status["ok"], status["opened"], status["why"]) == (1, True, True, None)
     assert (status["list"], status["goals"], status["checks"]) == ("ok", 2, {"outward_gateway": "timeout"})
+    assert status["api"] == "off"
     assert datetime.fromisoformat(status["checked"]).tzinfo is not None
     assert not (world.folder / "status.json.tmp").exists() or world.status()
 
