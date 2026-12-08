@@ -1402,7 +1402,7 @@ class GoalDriver:
                 await s.commit()
                 return root_id
             now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
-            goal = (await s.execute(select(Goal).where(Goal.id == row.goal_id))).scalar_one()
+            goal = (await s.execute(select(Goal).where(Goal.id == row.goal_id).with_for_update())).scalar_one()
             await self._end(
                 s,
                 goal,
