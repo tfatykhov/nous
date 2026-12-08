@@ -96,7 +96,7 @@ export interface ToolsAnswer {
   tools?: ToolRow[];
 }
 
-export type EntryKind = 'switch' | 'list' | 'choice' | 'sets' | 'roles';
+export type EntryKind = 'switch' | 'list' | 'choice' | 'sets' | 'roles' | 'types';
 /** A setting of another kind than a number, in the server's words. */
 export interface EntryRow {
   key: string;
