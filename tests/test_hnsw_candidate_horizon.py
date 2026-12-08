@@ -134,6 +134,12 @@ async def _hnsw_settings(session) -> tuple[str, str, str]:
     return tuple([(await session.execute(text(f"SHOW {n}"))).scalar() for n in names])
 
 
+async def _default_scan(session) -> str:
+    """pgvector's own default of hnsw.iterative_scan: off before 1.0.0, strict_order since."""
+    query = text("SELECT boot_val FROM pg_settings WHERE name = 'hnsw.iterative_scan'")
+    return (await session.execute(query)).scalar_one()
+
+
 @pytest.mark.postgres_only
 @pytest.mark.asyncio
 async def test_retrieval_leg_caps_max_scan_tuples_for_the_rest_of_the_transaction(session):
@@ -151,7 +157,7 @@ async def test_retrieval_leg_caps_max_scan_tuples_for_the_rest_of_the_transactio
     )
 
     await reset_local_ef_search(session)
-    assert await _hnsw_settings(session) == ("40", "off", "20000")
+    assert await _hnsw_settings(session) == ("40", await _default_scan(session), "20000")
 
     # An uncapped caller (fact dedup, contradiction probes) after a capped
     # retrieval leg in the same transaction scans to the default again.
@@ -201,4 +207,6 @@ async def test_densifier_cross_type_query_runs_at_default_horizon_after_hybrid_s
                 await s.execute(delete(model).where(model.agent_id == agent))
             await s.commit()
 
-    assert seen == [("40", "off", "20000")]
+    async with db.session() as s:
+        default_scan = await _default_scan(s)
+    assert seen == [("40", default_scan, "20000")]

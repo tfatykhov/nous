@@ -3057,13 +3057,17 @@ async def test_cross_episode_queries_keep_default_ef_search_and_reset(
         await d._link_chunk_to_cross_episode_facts(c_a, ep, 0.99, 10, spy)
         ef = (await s.execute(text("SELECT current_setting('hnsw.ef_search')"))).scalar_one()
         it = (await s.execute(text("SELECT current_setting('hnsw.iterative_scan')"))).scalar_one()
+        # pgvector's own default: off before 1.0.0, strict_order since.
+        default_scan = (await s.execute(text(
+            "SELECT boot_val FROM pg_settings WHERE name = 'hnsw.iterative_scan'"
+        ))).scalar_one()
         await s.rollback()
 
     sets = [q for q, _ in spy.statements if q.startswith("SET LOCAL hnsw.")]
     assert "SET LOCAL hnsw.ef_search = 40" in sets
     assert "SET LOCAL hnsw.iterative_scan = strict_order" in sets
     assert not any("ef_search = " in q and not q.endswith("= 40") for q in sets)
-    assert (ef, it) == ("40", "off")
+    assert (ef, it) == ("40", default_scan)
 
 
 @pytest.mark.postgres_only
