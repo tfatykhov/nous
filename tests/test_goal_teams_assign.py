@@ -1832,6 +1832,17 @@ async def test_a_member_type_gives_its_tools_role_model_and_a_name(runner_env, t
     assert not is_error and (await rows(w))[2].member == "Ann", text
 
 
+async def test_a_default_name_is_not_one_a_waiting_task_holds(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    w.env.settings._worker_member_types = {"reader": READER}
+    assert not (await assign(w, UNNAMED, type="reader"))[1]
+    text, is_error = await assign(w, UNNAMED, on=tools(w, arrival_n=2), type="reader", after=[1])
+    assert not is_error and "waits for task 1" in text, text
+    text, is_error = await assign(w, UNNAMED, on=tools(w, arrival_n=3), type="reader")
+    assert not is_error, text
+    assert [task.member for task in await rows(w)] == ["Reader 1", "Reader 2", "Reader 3"]
+
+
 async def test_a_member_type_is_refused_as_its_tools_would_be(runner_env, tmp_path):  # noqa: F811
     w = await world(runner_env, tmp_path)
     w.env.settings._worker_member_types = {"reader": READER, "coder": CODER}

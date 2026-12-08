@@ -612,8 +612,8 @@ class TeamTools:
         return typed
 
     async def _next_member(self, label: str, retry: Any) -> str:
-        """``<label> k`` for the first k whose member has no open task; on a step tried again, or for a task tried
-        again, the member it was given."""
+        """``<label> k`` for the first k whose member has no open or waiting task; on a step or a task tried again, the
+        member it was given."""
         same = TeamTask.n == retry if type(retry) is int else TeamTask.assign_key == self._key
         async with self._db.session() as s:
             query = select(TeamTask.member).where(
@@ -623,7 +623,7 @@ class TeamTools:
             if given is not None:
                 return given
             views = await tasks_of(s, self._agent_id, self._ref.session_id)
-        busy = {_seat(view.task.member) for view in views if view.open}
+        busy = {_seat(view.task.member) for view in views if view.open or view.task.not_started == WAITING}
         return next(f"{label} {k}" for k in range(1, len(busy) + 2) if _seat(f"{label} {k}") not in busy)
 
     async def _connected(self, names: Sequence[str], tools: tuple[str, ...]) -> dict[str, str]:
