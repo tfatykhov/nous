@@ -50,6 +50,30 @@ TYPE_ABOUT_MAX = 200
 _TYPE_NAME = re.compile(rf"[a-z][a-z0-9-]{{0,{TYPE_NAME_MAX - 1}}}")
 _TYPE_KEYS = frozenset({"about", "tools", "role", "model"})
 _TYPE_TEXT = re.compile(r"\S(?:[^\x00-\x1f]{0,118}\S)?")
+# The member types every coordinator has with no setup. The owner's saved value is laid over them (``member_types``):
+# a saved type of the same name replaces one, a saved null hides one, and one added here later appears by itself.
+BUILTIN_TYPES: dict[str, dict[str, Any]] = {
+    "researcher": {
+        "about": "Finds and reads sources on the web.",
+        "tools": ["cache_retrieve", "web_fetch", "web_search"],
+    },
+    "builder": {
+        "about": "Writes and runs code in the goal's sandbox, so only for a goal that has the sandbox.",
+        "tools": ["box_keep", "box_run", "cache_retrieve", "read_goal_file", "web_fetch", "web_search", "write_file"],
+    },
+    "analyst": {
+        "about": "Studies what Nous already knows (its files, memory and decisions) and never goes online.",
+        "tools": ["list_decisions", "read_file", "recall_deep"],
+    },
+    "writer": {
+        "about": "Writes documents from Nous's files and memory and never goes online.",
+        "tools": ["cache_retrieve", "read_file", "recall_deep", "write_file"],
+    },
+    "data-worker": {
+        "about": "Fetches data from the web and works on it with scripts in the goal's sandbox.",
+        "tools": ["box_keep", "box_run", "read_goal_file", "web_fetch", "write_file"],
+    },
+}
 # Any model id; that it is one of the choices offered is asked when the list is saved.
 _MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,80}")
 
@@ -279,6 +303,8 @@ def _type_problem(name: Any, member_type: Any, words: Callable[[str], str]) -> s
             f"A type's name must be lowercase letters, digits or -, starting with a letter, at most {TYPE_NAME_MAX} "
             "characters."
         )
+    if member_type is None:  # hides a built-in type
+        return None if name in BUILTIN_TYPES else f"Only a built-in type can be hidden, and {name} is not one."
     if not isinstance(member_type, Mapping) or not {"about", "tools"} <= member_type.keys() <= _TYPE_KEYS:
         return f"The type {name} needs about and tools, and may have a role and a model."
     about = member_type["about"]
@@ -302,12 +328,18 @@ def _type_problem(name: Any, member_type: Any, words: Callable[[str], str]) -> s
 
 def types_problem(value: Any, words: Callable[[str], str] = str) -> str | None:
     """Why ``value`` is not member types the owner may save, or None: each has a sentence on what it is for and tools
-    that obey the rule of one list and that a member may have."""
+    that obey the rule of one list and that a member may have, or is null to hide the built-in type of its name."""
     if not isinstance(value, Mapping):
         return "Member types must be named types."
     if len(value) > TYPES_MAX:
         return f"There can be at most {TYPES_MAX} member types."
     return next((p for name, item in value.items() if (p := _type_problem(name, item, words)) is not None), None)
+
+
+def member_types(settings: Any) -> dict[str, Mapping[str, Any]]:
+    """The member types a coordinator may give now: the built-in ones with the owner's saved value laid over them."""
+    merged = {**BUILTIN_TYPES, **settings.worker_member_types}
+    return {name: member_type for name, member_type in merged.items() if member_type is not None}
 
 
 def usable_types(value: Any, words: Callable[[str], str] = str) -> tuple[dict[str, Any], dict[str, str]]:

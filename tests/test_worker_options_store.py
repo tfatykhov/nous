@@ -21,7 +21,7 @@ from nous.autonomy.store import CHANGED_SINCE_TEXT, AutonomyRefused, AutonomySto
 from nous.heart.heart import Heart
 from nous.heart.schemas import ProcedureInput
 from nous.storage.models import Procedure
-from nous.worker_options import DEFAULT_SETS
+from nous.worker_options import BUILTIN_TYPES, DEFAULT_SETS
 
 pg = pytest.mark.postgres_only
 pytestmark = pg
@@ -390,7 +390,11 @@ async def test_what_the_team_tab_offers(rig, skill):  # noqa: F811
         "label": "Read memory",
         "reads_private": True,
         "sends_out": False,
+        "member": True,
+        "sandbox": False,
     }
+    assert (tools["box_run"]["member"], tools["box_run"]["sandbox"], tools["db_query"]["member"]) == (True, True, False)
+    assert body["builtin_types"] == BUILTIN_TYPES
     assert "bash" not in tools and "spawn_task" not in tools and "submit_final_report" not in tools
     rows = {row["name"]: row for row in body["roles"]}
     assert set(rows) == {"Snow reader", "Snow critic"}

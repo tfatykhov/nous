@@ -1836,7 +1836,8 @@ async def test_a_member_type_is_refused_as_its_tools_would_be(runner_env, tmp_pa
     w = await world(runner_env, tmp_path)
     w.env.settings._worker_member_types = {"reader": READER, "coder": CODER}
     await refused(w, "give a member a type or tools, not both", UNNAMED, type="reader", tools=["read_file"])
-    await refused(w, "there is no member type 'writer'. The owner's types: coder, reader", UNNAMED, type="writer")
+    known = "there is no member type 'tester'. The types: analyst, builder, coder, data-worker, reader, researcher"
+    await refused(w, known, UNNAMED, type="tester")
     await refused(w, "box_run cannot be given to a member", UNNAMED, type="coder")
     w.env.settings._worker_member_types = {"reader": {**READER, "model": "claude-gone"}}  # changed after it was saved
     await refused(w, "'claude-gone' is not on the owner's model list", UNNAMED, type="reader")
@@ -1846,11 +1847,24 @@ async def test_a_member_type_is_refused_as_its_tools_would_be(runner_env, tmp_pa
     await refused(w, "cannot both read private things", UNNAMED, type="reader")
 
 
+async def test_a_built_in_type_needs_no_setup_and_a_hidden_one_is_not_given(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    online = {key: value for key, value in OUT.items() if key not in ("member", "tools")}
+    text, is_error = await assign(w, online, type="researcher")
+    assert not is_error, text
+    [task] = await rows(w)
+    assert (task.member, task.tools) == ("Researcher 1", ["cache_retrieve", "web_fetch", "web_search"])
+    w.env.settings._worker_member_types = {"researcher": None}
+    await refused(w, "there is no member type 'researcher'", online, on=tools(w, arrival_n=2), type="researcher")
+
+
 async def test_team_status_lists_the_member_types(runner_env, tmp_path):  # noqa: F811
     w = await world(runner_env, tmp_path)
     text, _error = await tools(w).team_status()
-    assert "member types" not in text
-    w.env.settings._worker_member_types = {"reader": READER, "coder": CODER}
+    assert "- researcher (cache_retrieve, web_fetch, web_search): Finds and reads sources on the web." in text
+    assert "- builder (box_keep, box_run, " in text and "the sandbox. Not usable for this goal" in text
+    w.env.settings._worker_member_types = {"reader": READER, "coder": CODER, "builder": None}
     text, _error = await tools(w).team_status()
     assert "- reader (read_file, write_file): Reads the notes." in text.splitlines(), text
     assert "- coder (box_run, write_file): Runs code. Not usable for this goal: it needs the sandbox." in text
+    assert "- builder" not in text and "- researcher (" in text

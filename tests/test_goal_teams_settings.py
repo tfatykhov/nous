@@ -15,6 +15,7 @@ from team_support import team_session, team_task, team_world
 from test_autonomy_routes import OWNER, _send, agent_id, rig  # noqa: F401
 from test_worker_options_store import _get, skill  # noqa: F401
 
+from nous import worker_options
 from nous.autonomy import team as team_tab
 from nous.autonomy.registry import LIMITS, TEAM, entry_by_key
 from nous.config import Settings
@@ -264,6 +265,24 @@ async def test_a_member_type_is_saved_with_a_role_and_a_model_the_owner_has(rig,
     body = await _get(r, "/autonomy/team")
     [shown] = [e for e in body["entries"] if e["key"] == "worker_member_types"]
     assert (shown["kind"], shown["value"], shown["default"], body["skipped_types"]) == ("types", more, {}, {})
+    assert (await put({**more, "researcher": None})).status_code == 200  # a built-in type hidden
+    assert "researcher" not in worker_options.member_types(r.settings) and "finder" in r.settings.worker_member_types
+
+
+def test_the_built_in_types_stand_and_the_saved_value_lies_over_them(monkeypatch):
+    entry = entry_by_key("worker_member_types")
+    builtin = worker_options.BUILTIN_TYPES
+    assert set(builtin) == {"researcher", "builder", "analyst", "writer", "data-worker"}
+    assert entry.check(builtin) is None and all("role" not in t and "model" not in t for t in builtin.values())
+    settings = Settings(_env_file=None, agent_id="a")
+    assert worker_options.member_types(settings) == builtin
+    settings._worker_member_types = {"researcher": None, "writer": TYPE, "pricer": TYPE}
+    assert entry.check(dict(settings.worker_member_types)) is None
+    assert "Only a built-in type can be hidden" in entry.check({"pricer": None})
+    monkeypatch.setattr(worker_options, "BUILTIN_TYPES", {**builtin, "tester": TYPE})  # built in by a later version
+    shown = worker_options.member_types(settings)
+    assert set(shown) == {"builder", "analyst", "writer", "data-worker", "tester", "pricer"}
+    assert shown["writer"] == TYPE
 
 
 @pytest.mark.postgres_only

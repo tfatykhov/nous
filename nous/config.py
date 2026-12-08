@@ -5042,7 +5042,7 @@ class Settings(BaseSettings):
     @property
     def worker_member_types(self) -> Mapping[str, Mapping[str, Any]]:
         """The owner's member types by name: ``about``, ``tools``, and optionally ``role`` (a role's name) and
-        ``model``."""
+        ``model``; null hides a built-in type. ``worker_options.member_types`` lays them over the built-in ones."""
         return MappingProxyType(self._worker_member_types)
 
     @property

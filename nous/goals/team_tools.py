@@ -122,8 +122,9 @@ _MEMBER = re.compile(r"[A-Za-z0-9][A-Za-z0-9 -]{0,29}")
 _RESERVED = ("Coordinator", "Check", "Nous", "First task", "You", "owner", "system")
 
 BOX_HINT = (
-    "If the owner allowed this goal the sandbox, a member with set:box runs shell commands there (box_run) and "
-    "keeps files from there (box_keep)."
+    "A member whose tools, or whose type's tools, include box_run or box_keep works in the goal's sandbox, if the "
+    "owner allowed this goal one: it runs shell commands there with box_run (there is no bash) and keeps files from "
+    "there with box_keep."
 )
 # The stored proposal error keeps this prefix even at the minimum inbox clipping limit.
 CENSOR_FINAL = "Censor veto:"
@@ -232,7 +233,8 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
 }
 TEAM_STATUS_SCHEMA: dict[str, Any] = {
     "name": "team_status",
-    "description": "The tasks of this session: members, how each stands, its files, and what is left to give out.",
+    "description": "The tasks of this session: members, how each stands, its files, what is left to give out, and "
+    "the member types task_assign takes.",
     "input_schema": {
         "type": "object",
         "properties": {
@@ -596,11 +598,11 @@ class TeamTools:
             return kwargs
         if kwargs.get("tools") is not None:
             raise _Refused("give a member a type or tools, not both")
-        name, types = kwargs["type"], self._settings.worker_member_types
+        name, types = kwargs["type"], worker_options.member_types(self._settings)
         member_type = types.get(name) if isinstance(name, str) else None
         if member_type is None:
             known = ", ".join(sorted(types)) or "none yet"
-            raise _Refused(f"there is no member type {str(name)[:80]!r}. The owner's types: {known}")
+            raise _Refused(f"there is no member type {str(name)[:80]!r}. The types: {known}")
         typed = {**kwargs, "tools": list(member_type["tools"])}
         for arg, key in (("persona", "role"), ("model", "model")):
             if not kwargs.get(arg) and key in member_type:
@@ -1749,6 +1751,13 @@ class TeamTools:
                 names.append(f"Task {task.n}: {', '.join(files)}")
             lines.append(line)
         lines.append(left)
+        if types := worker_options.member_types(self._settings):
+            lines.append("Member types, for task_assign type (each: its tools, then what it is for):")
+            for name, member_type in sorted(types.items()):
+                line = f"- {name} ({', '.join(member_type['tools'])}): {member_type['about']}"
+                if self._box_refusal(goal, tuple(member_type["tools"])) is not None:
+                    line += " Not usable for this goal: it needs the sandbox."
+                lines.append(line)
         _allowances, usable = await self._granted()
         if usable:
             lines.append(f"{self._named(usable).removeprefix('. ')}.")
@@ -1771,13 +1780,6 @@ class TeamTools:
                             f"Job {job['handle']} ({job['state']}) from run {job['run_id']}. "
                             f"Resume with relay {current.name} and job_handle."
                         )
-        if types := self._settings.worker_member_types:
-            lines.append("The owner's member types, for task_assign type (each: its tools, then what it is for):")
-            for name, member_type in sorted(types.items()):
-                line = f"- {name} ({', '.join(member_type['tools'])}): {member_type['about']}"
-                if self._box_refusal(goal, tuple(member_type["tools"])) is not None:
-                    line += " Not usable for this goal: it needs the sandbox."
-                lines.append(line)
         if names:  # a file's name is a member's text, and a member can go online
             lines += [f"The files they wrote. {IS_DATA}", data_lines("\n".join(names))]
         return "\n".join(lines)

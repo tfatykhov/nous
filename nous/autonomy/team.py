@@ -11,7 +11,7 @@ from uuid import UUID
 from sqlalchemy import func, or_, select
 
 from nous import worker_options
-from nous.api.tool_classes import MCP_TOOL_PREFIX, TOOL_CLASSES
+from nous.api.tool_classes import BOX_TOOLS, MCP_TOOL_PREFIX, TOOL_CLASSES
 from nous.autonomy.tool_labels import tool_label
 from nous.storage.models import Procedure, ProcedureVersion, TeamCheck, TeamTask
 
@@ -26,12 +26,24 @@ def model_rows(settings: Any) -> list[dict[str, Any]]:
 
 
 def tool_rows() -> list[dict[str, Any]]:
-    """The tools a set can name, by label, with what the web-and-private rule reads of each."""
+    """The tools a set can name, by label, with what the web-and-private rule reads of each, whether a member type may
+    name it (``member``) and whether it needs a goal with the sandbox (``sandbox``)."""
+    from nous.goals.team_tools import TEAM_TOOLS
+
     rows = []
     for name in TOOL_CLASSES:
         if worker_options.unlistable(name) is None:
             private, out = worker_options.reach(name)
-            rows.append({"name": name, "label": tool_label(name), "reads_private": private, "sends_out": out})
+            rows.append(
+                {
+                    "name": name,
+                    "label": tool_label(name),
+                    "reads_private": private,
+                    "sends_out": out,
+                    "member": name in TEAM_TOOLS,
+                    "sandbox": name in BOX_TOOLS,
+                }
+            )
     return sorted(rows, key=lambda row: row["label"])
 
 
@@ -130,6 +142,8 @@ async def types_stored_problem(
     roles = {row["name"] for row in rows if row["approved_version"] is not None and row["problem"] is None}
     models = worker_options.model_list(settings)
     for name, item in changed.items():
+        if item is None:  # a built-in type hidden
+            continue
         if "role" in item and item["role"] not in roles:
             return f"The type {name}: {item['role']} is not one of your roles that can be used now."
         if "model" in item and (item["model"] not in models or not item["model"].startswith("claude-")):

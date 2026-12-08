@@ -533,9 +533,11 @@ ENTRIES: tuple[Entry, ...] = (
     Entry(
         "worker_member_types",
         "Member types",
-        "Named kinds of team member the coordinator can give a task to, each with one plain sentence on what it is "
-        "for, its tools, and if you like a role and a model. Its tools follow the rule of one list. A type with the "
-        "sandbox's tools is only for goals that have the sandbox.",
+        "Kinds of team member the coordinator can give a task to, each with one plain sentence on what it is for, its "
+        "tools, and if you like a role and a model. Five are built in: researcher, builder, analyst, writer and "
+        "data-worker. A type you save under the name of a built-in one replaces it, a removed built-in type stays "
+        "hidden, and a type built in by a later version appears by itself. Its tools follow the rule of one list. A "
+        "type with the sandbox's tools is only for goals that have the sandbox.",
         "types",
         {},
         _NEW_TASKS,
