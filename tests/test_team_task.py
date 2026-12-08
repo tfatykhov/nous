@@ -846,13 +846,23 @@ def test_a_long_output_is_read_a_little_past_its_share_and_cut_with_a_marker(wor
     _put(workspace, f"{DEP}/out/b.md", b"NEVER READ")
     text = team_task.outputs_of(str(workspace), RID, 1, "", 2_000)
     assert 2_000 < len(text) <= 2_000 + 600 and "NEVER READ" not in text
-    file = team_task.handed_file(text, 1, 2_000, 10)
+    [file] = team_task.handed_files(text, 1, 2_000, 10)
     lines = file.text.split("\n")
     assert len(lines) == 10 and len(file.text) <= 2_000
     assert lines[-1] == "[cut here: what task 1 handed on is longer than 2,000 characters or 10 lines]"
-    file = team_task.handed_file(text, 1, 500, 3_000)
+    [file] = team_task.handed_files(text, 1, 500, 3_000)
     assert len(file.text) == 500 and file.text.endswith("lines]")
-    assert team_task.handed_file("short", 1, 500, 10).text == "short"
+    assert [file.text for file in team_task.handed_files("short", 1, 500, 10)] == ["short"]
+
+
+def test_what_is_handed_on_comes_in_files_no_longer_than_an_input_and_within_the_lines(workspace):
+    # a box writes each copy with one command, which holds one input file's worth at most
+    pieces = team_task.handed_files("中" * 45_000, 1, 60_000, 3_000)
+    assert [len(piece.text) for piece in pieces] == [20_000, 20_000, 5_000]
+    for text in ("\n".join(["b" * 9] * 3_100), "\n" * 5_000):  # each file's end makes a line two
+        pieces = team_task.handed_files(text, 1, 60_000, 3_000)
+        assert len(pieces) == (2 if text.startswith("b") else 1)
+        team_task._check_size(pieces)  # the run's own check of the copies
 
 
 def _handed_record(texts=TEXTS, handed=(), **over) -> CheckedTask:
@@ -860,13 +870,15 @@ def _handed_record(texts=TEXTS, handed=(), **over) -> CheckedTask:
 
 
 async def test_what_was_handed_on_follows_the_inputs_marked_with_its_task(copies):
-    big = "y" * 50_000  # longer than an input file may be: what is handed on has a limit of its own
-    _put(copies, f"{DIR}/inputs/input-3", big.encode())
-    _load(_handed_record(handed=[(1, big)]))
+    parts = ["y" * 20_000, "z" * 10_000]  # what task 1 handed on, in two files
+    for number, part in enumerate(parts, start=3):
+        _put(copies, f"{DIR}/inputs/input-{number}", part.encode())
+    _load(_handed_record(handed=[(1, part) for part in parts]))
     block = await _block(copies)
-    assert "this task's input files (3)" in block
-    assert "The last 1 were handed on from the tasks this one waited for (task 1)" in block
+    assert "this task's input files (4)" in block
+    assert "The last 2 were handed on from the tasks this one waited for (task 1)" in block
     assert block.index('<task_input name="input-2">') < block.index('<task_input name="input-3" from="task 1">')
+    assert '<task_input name="input-4" from="task 1">' in block
     _put(copies, f"{DIR}/inputs/input-3", b"changed")
     with pytest.raises(TeamTaskError, match=CHANGED):
         await _block(copies)

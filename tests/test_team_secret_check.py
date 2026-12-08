@@ -71,5 +71,5 @@ def test_a_key_the_cut_of_what_is_handed_on_would_split_is_seen_whole(tmp_path):
     key = "sk-" + "a" * 24
     (out / "a.md").write_text("x" * 990 + " " + key)
     read = team_task.outputs_of(str(tmp_path), root, 1, "", 1000)
-    cut = team_task.handed_file(read, 1, 1000, 100).text
+    [cut] = (file.text for file in team_task.handed_files(read, 1, 1000, 100))
     assert key not in cut and holds_secret(read)

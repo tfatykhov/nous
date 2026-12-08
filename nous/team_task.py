@@ -61,9 +61,9 @@ ARTIFACT_MAX_BYTES = 16 * 1024 * 1024
 INPUT_CHARS_MAX = 20_000
 INPUTS_CHARS_MAX = 60_000
 INPUTS_LINES_MAX = 3_000  # each line costs its prefix in the block
-# What the tasks a task waited for hand on to it, together: an equal share each, of these and of INPUTS_LINES_MAX. One
-# file each, after its own input files, which do not count toward INPUTS_MAX: a task waits on at most four.
-HANDED_CHARS_MAX = 60_000
+_INPUT_BYTES_MAX = INPUT_CHARS_MAX * 4  # UTF-8 takes at most four bytes a character
+# What the tasks a task waited for hand on to it is held to INPUTS_CHARS_MAX and INPUTS_LINES_MAX of its own, an equal
+# share each, in files of at most INPUT_CHARS_MAX after the task's own; at most four, not counted in INPUTS_MAX.
 HANDED_DIRS = ("out", NOTES_DIR)  # what a task wrote that is handed on; never its inputs/
 _SECRET_MARGIN = 512  # read past the cut, so the secret check sees whole what the cut would split
 _PATH_ECHO_CHARS = 120
@@ -408,19 +408,19 @@ def copy_artifact(path: str, workspace_dir: str, limit: int, sink=None) -> str:
     return digest.hexdigest()
 
 
-def _read_file(workspace: Path, target: Path, *, single: bool = False, chars: int = INPUT_CHARS_MAX) -> InputFile:
-    data = _read_bytes(workspace, target, chars * 4, single=single)  # UTF-8 takes at most four bytes a character
-    if len(data) <= chars * 4:
+def _read_file(workspace: Path, target: Path, *, single: bool = False) -> InputFile:
+    data = _read_bytes(workspace, target, _INPUT_BYTES_MAX, single=single)
+    if len(data) <= _INPUT_BYTES_MAX:
         file = InputFile(data)
-        if len(file.text) <= chars:
+        if len(file.text) <= INPUT_CHARS_MAX:
             return file
-    raise PathRefused(f"it is longer than {chars:,} characters")
+    raise PathRefused(f"it is longer than {INPUT_CHARS_MAX:,} characters")
 
 
-def _check_size(files: Sequence[InputFile], chars: int = INPUTS_CHARS_MAX) -> None:
+def _check_size(files: Sequence[InputFile]) -> None:
     """Raises PathRefused for files that are too long together, in characters or in lines."""
-    if sum(len(file.text) for file in files) > chars:
-        raise PathRefused(f"the input files are longer than {chars:,} characters together")
+    if sum(len(file.text) for file in files) > INPUTS_CHARS_MAX:
+        raise PathRefused(f"the input files are longer than {INPUTS_CHARS_MAX:,} characters together")
     if sum(file.text.count("\n") + 1 for file in files) > INPUTS_LINES_MAX:
         raise PathRefused(f"the input files have more than {INPUTS_LINES_MAX:,} lines together")
 
@@ -468,30 +468,22 @@ def read_inputs(paths: Sequence[object], settings: Any) -> tuple[InputFile, ...]
     return tuple(files)
 
 
-def _read_copies(
-    task: TeamTask,
-    count: int,
-    workspace_dir: str,
-    *,
-    first: int = 1,
-    chars: int = INPUT_CHARS_MAX,
-    total: int = INPUTS_CHARS_MAX,
-) -> list[InputFile]:
+def _read_copies(task: TeamTask, count: int, workspace_dir: str, *, first: int = 1) -> list[InputFile]:
     """The copies of a task's input files from number ``first``, in order. Raises PathRefused."""
     workspace = Path(workspace_dir).resolve()
     folder = (*task_folder(task.root_id, task.n).parts, INPUTS_DIR)
     files = [
-        _read_file(workspace, _unlinked(workspace, (*folder, input_name(number))), chars=chars)
+        _read_file(workspace, _unlinked(workspace, (*folder, input_name(number))))
         for number in range(first, first + count)
     ]
-    _check_size(files, total)
+    _check_size(files)
     return files
 
 
 def outputs_of(workspace_dir: str, root_id: UUID, n: int, report: str, chars: int) -> str:
     """What task ``n`` hands on to a task that waited for it, as one text: its final report, then each UTF-8 text file
     under its ``HANDED_DIRS``, in order, read until a little more than ``chars`` characters are there. A file that is
-    hidden, a link or not UTF-8 text is named and left out. The text is as long as was read: ``handed_file`` cuts it."""
+    hidden, a link or not UTF-8 text is named and left out. ``handed_files`` cuts the text."""
     workspace = Path(workspace_dir).resolve()
     folder = task_folder(root_id, n).parts
     budget = chars + _SECRET_MARGIN
@@ -530,14 +522,15 @@ def _handed_paths(workspace: Path, folder: Sequence[str]):
                 yield (top, *Path(current, name).relative_to(base).parts)
 
 
-def handed_file(text: str, n: int, chars: int, lines: int) -> InputFile:
-    """``outputs_of`` as the input file handed on: at most ``chars`` characters and ``lines`` lines, a marker where it
-    was cut."""
+def handed_files(text: str, n: int, chars: int, lines: int) -> list[InputFile]:
+    """``outputs_of`` as the input files handed on, each of at most ``INPUT_CHARS_MAX`` characters (as every copy, and
+    a box's command of one), together at most ``chars`` characters and ``lines`` lines, a marker where it was cut."""
+    lines -= -(-chars // INPUT_CHARS_MAX) - 1  # a file's end within a line makes that line two
     kept = text.split("\n")
     if len(text) > chars or len(kept) > lines:
         marker = f"[cut here: what task {n} handed on is longer than {chars:,} characters or {lines:,} lines]"
         text = "\n".join(kept[: lines - 1])[: chars - len(marker) - 1] + "\n" + marker
-    return InputFile(text.encode("utf-8"))
+    return [InputFile(text[i : i + INPUT_CHARS_MAX].encode("utf-8")) for i in range(0, len(text), INPUT_CHARS_MAX)]
 
 
 def write_copies(root_id: UUID, n: int, files: Sequence[InputFile], workspace_dir: str) -> None:
@@ -934,13 +927,7 @@ async def run_block(settings: Any, subtask: Any, task: TeamTask | None) -> str:
             files = await asyncio.to_thread(_read_copies, task, len(record.input_digests), settings.workspace_dir)
             # The text hash binds the files it was given; what was handed on at its start is bound by its row's digests.
             handed = await asyncio.to_thread(
-                _read_copies,
-                task,
-                len(record.handed),
-                settings.workspace_dir,
-                first=len(files) + 1,
-                chars=HANDED_CHARS_MAX,
-                total=HANDED_CHARS_MAX,
+                _read_copies, task, len(record.handed), settings.workspace_dir, first=len(files) + 1
             )
             digests = [file.digest for file in files]
             if digests != list(record.input_digests):
@@ -1053,10 +1040,11 @@ def render_block(
             f'every line of its text begins with "{LINE_PREFIX}", which is not part of the text.',
         ]
     if handed:
-        named = ", ".join(f"task {n}" for n, _file in handed)
+        named = ", ".join(f"task {n}" for n in dict.fromkeys(n for n, _file in handed))
         lines.append(
-            f"The last {len(handed)} were handed on from the tasks this one waited for ({named}), one each, as its "
-            f'{MARKER} line says (from="task N"): that task\'s final report and the text files it wrote.'
+            f"The last {len(handed)} were handed on from the tasks this one waited for ({named}), as each one's "
+            f'{MARKER} line says (from="task N"): that task\'s final report and the text files it wrote, in one '
+            "text that goes on from one of its files to the next."
         )
     shown_files = [(None, file) for file in files] + list(handed)
     for number, (source, file) in enumerate(shown_files, start=1):

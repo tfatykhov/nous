@@ -1773,3 +1773,13 @@ async def test_a_task_that_goes_online_is_handed_nothing_of_a_task_that_reads_pr
     assert "Task 2 (Eve) was started" in await tools(w, arrival_n=2).start_ready()
     assert [item for item in (await rows(w))[1].inputs if item.get("kind") == "handed"] == []
     assert not task_path(w, 2, "inputs/input-1").exists()
+
+
+async def test_a_task_given_out_after_its_tasks_are_done_is_handed_what_they_wrote(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    assert not (await assign(w, member="Ann"))[1]
+    put(w, 1, "out/prices.md", "Kettle: 12")
+    await finish(w, (await runs(w))[0], result="Done.")
+    text, is_error = await assign(w, member="Bo", after=[1], on=tools(w, arrival_n=2))
+    assert not is_error and "Task 2 was given to Bo and is queued" in text, text
+    assert "Kettle: 12" in task_path(w, 2, "inputs/input-1").read_text()

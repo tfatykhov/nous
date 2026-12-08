@@ -206,7 +206,9 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
                 "description": "Optional. The numbers of earlier tasks of this session it waits for. It starts by "
                 "itself, at the start of your next turn, once they are all done; if one of them fails or is "
                 "cancelled it is not started, and you decide what to do instead. Its tokens are held back while it "
-                "waits. A task that goes online waits only on tasks that go online.",
+                "waits. A task that goes online waits only on tasks that go online. When it starts it is given each "
+                "one's final report and the text files it wrote in out/ and notes/, cut to a share of 60,000 "
+                "characters.",
             },
             "task": {"type": "integer", "description": "The number of a task that was not started, to try it again."},
             "justify": {
@@ -1309,7 +1311,7 @@ class TeamTools:
         whose folder ``read_goal_file`` would not read to it. Raises when what one wrote seems to hold a secret."""
         by_n = {view.task.n: view for view in views}
         chars, lines = (
-            limit // max(1, len(after)) for limit in (team_task.HANDED_CHARS_MAX, team_task.INPUTS_LINES_MAX)
+            limit // max(1, len(after)) for limit in (team_task.INPUTS_CHARS_MAX, team_task.INPUTS_LINES_MAX)
         )
         handed = []
         for d in after:
@@ -1323,7 +1325,7 @@ class TeamTools:
             )
             if holds_secret(text):  # before the cut: a secret the cut splits would slip by
                 raise _Refused(f"what task {d} wrote holds what looks like a password or a key, so it is not handed on")
-            handed.append((d, team_task.handed_file(text, d, chars, lines)))
+            handed += [(d, file) for file in team_task.handed_files(text, d, chars, lines)]
         return handed
 
     async def _after(self, s: AsyncSession, row: GoalSession, goal: Goal) -> str:
@@ -1689,7 +1691,7 @@ class TeamTools:
                 line += f", run {task.run_id}"
             if task.continues_n is not None:
                 line += f", continues task {task.continues_n}"
-            if given := [str(item["from"]) for item in task.inputs if item.get("kind") == HANDED]:
+            if given := list(dict.fromkeys(str(item["from"]) for item in task.inputs if item.get("kind") == HANDED)):
                 line += f", handed what task{'s' if len(given) > 1 else ''} {', '.join(given)} wrote"
             if task.not_started in ("found", "found_twice"):
                 line += f". {self._next_round(task)}"
