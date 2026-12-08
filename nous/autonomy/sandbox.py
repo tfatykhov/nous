@@ -143,8 +143,9 @@ def goal_loosens(old: GoalSandbox, new: GoalSandbox) -> str | None:
     if added:
         said.append(
             f"Commands may then read {', '.join(added)} and push to it. A push can only make a new branch under "
-            "nous-box/. It is public at once where the repository is, and a text in it such as owner/name#12 makes a "
-            "reference there. Make sure that nothing is published or deployed when it receives a push."
+            "nous-box/, or change one of this goal's own there, also by force. It is public at once where the "
+            "repository is, and a text in it such as owner/name#12 makes a reference there. Make sure that nothing "
+            "is published or deployed when it receives a push."
         )
     merged = [item for item in new.merge if not old.on or item not in old.merge]
     if merged:

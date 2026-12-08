@@ -106,9 +106,9 @@ export const SANDBOX_TAB_LINK = 'Limits and tools, Sandbox';
 export const SANDBOX_HOME_CHECK = 'Its commands reach the home network';
 export const SANDBOX_REPOSITORIES_LABEL = 'Repositories (optional)';
 export const SANDBOX_REPOSITORIES_HINT =
-  'One in a line: owner/name, spelled as its host spells it. Commands may read each and push a new branch under nous-box/. Others can be read as anyone can.';
+  "One in a line: owner/name, spelled as its host spells it. Commands may read each, push a new branch under nous-box/ and change this goal's own there. Others can be read as anyone can.";
 export const SANDBOX_REPOSITORIES_TEXT =
-  "The repositories its commands may read and push to with the server's key. A push can only make a new branch under nous-box/. Others can be read as anyone can.";
+  "The repositories its commands may read and push to with the server's key. A push can only make a new branch under nous-box/ or change this goal's own there. Others can be read as anyone can.";
 export const SANDBOX_MERGE_TEXT =
   'Allow merging: its commands may open a pull request there and merge it into the main branch, with no one asking you. Allow it only where you can undo a change of the main branch.';
 export const MERGE_ON_TEXT = 'May merge';
