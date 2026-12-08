@@ -29,6 +29,8 @@
 
 Most agents are brilliant for one conversation and blank the next. Nous is built to live for months: one agent, one database, and a growing memory of what it saw, what it decided, what worked and what didn't. It works on its own schedule, carries long jobs in the background, and is held to account by records of what it actually did.
 
+Give it a goal and it works toward it over days, alone or with a team it forms itself: a coordinator hands tasks to specialist members, a sandbox member writes and tests code in an isolated box and opens pull requests, and a member with a connected service deploys the result. You set the limits; Nous asks only when it must.
+
 ## Why Nous
 
 | | Most agents and harnesses | Nous |
@@ -39,6 +41,8 @@ Most agents are brilliant for one conversation and blank the next. Nous is built
 | **"Done!"** | Taken on trust | Checked against a durable ledger of the tool calls that really ran |
 | **Rules** | Prompt instructions it may ignore | Censors and guardrails that block the action in code |
 | **Initiative** | Waits for your message | Heartbeat checks, schedules, background tasks and multi-step plans |
+| **Long work** | One prompt, one run | Goals that run in sessions over days, under limits the owner sets, with a team when the work needs one |
+| **Code** | Runs commands on your machine | Runs them in a separate sandbox with its own network rules, pushes to its own branches and merges only where you allow |
 | **Getting better** | Only when you edit its prompt | Learns procedures from what worked; every new lesson must pass a gate first |
 | **Grading** | Grades itself | Background work is scored by a separate, deterministic scorer |
 
@@ -103,6 +107,34 @@ Streaming chat over REST, an MCP server for other agents and tools, and a stream
 
 </td>
 </tr>
+<tr>
+<td valign="top">
+
+### 🎯 Works toward goals
+The owner sets a goal and what done means; Nous works on it in sessions of its own, daily or until it is done, within the tools, tokens and time the goal allows. What it waits on the owner for stands at the top of the goal's page.
+
+</td>
+<td valign="top">
+
+### 👥 Works as a team
+A goal's coordinator forms a team from built-in member types (researcher, builder, analyst, writer, data worker), gives each a task, lets tasks wait on each other, and checks the result before the goal finishes.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+### 📦 Builds and delivers code
+A separate sandbox runs a team's commands with its own users, network rules and snapshots. Members push to their goal's own branches, open pull requests, read the checks and merge where the owner allows, then deploy through a connected service.
+
+</td>
+<td valign="top">
+
+### 🔗 Uses your services
+Tools of external MCP servers the owner adds and allows, with stored keys and sign-in. Keys stay outside the sandbox: a relay adds them on the host, and each grant names the goal it is for.
+
+</td>
+</tr>
 </table>
 
 ### Everything Nous can do
@@ -121,6 +153,8 @@ Capabilities that change behavior sit behind documented flags. Items marked *opt
 - **Working memory** — the state of the current task, with a timed cleanup.
 - **Safe extraction** — conversation text reaches the extractor fenced off as data, not as instructions.
 - **Dense documents** *(opt-in)* — enumerative extraction into atomic keyed facts, exact-key retrieval and exemplar-based recall for classification-style questions.
+- **When a fact was said** — every fact writer that knows it stores the time it was said, never invented.
+- **Entity profiles** — the sleep cycle writes short, dated profiles of the people, places and projects the facts talk about, each line citing its facts. The owner reads and corrects them on the dashboard; their use in turns is a setting (`off`, `trace`, `on`).
 
 </details>
 
@@ -132,7 +166,9 @@ Capabilities that change behavior sit behind documented flags. Items marked *opt
 - **Re-ranking** *(opt-in)* — MMR diversity and a cross-encoder in `recall_deep`, plus multi-query expansion.
 - **Context engine** — frame-adaptive, token-budgeted context assembly with deduplication and an anti-hallucination prompt.
 - **Long sessions** — tool output compressed at ingestion with the full text one `cache_retrieve` away, four-tier pruning of old tool results, and history compaction with a hallucination guard.
-- **Prompt caching** — a three-tier system prompt and a stable tool set keep most of each request cached.
+- **Prompt caching** — a three-tier system prompt and a stable tool set keep most of each request cached. Sandbox runs, whose commands can outlast five minutes, use a one-hour cache; cache writes count in every run's tokens and caps.
+- **Tool loading** *(opt-in)* — a call can send a core set of tools in full and let the model load the rest when it needs them, with a watch-only mode that measures the saving first.
+- **Frame continuity** *(opt-in)* — short replies keep the frame of the conversation they answer, and a new session's first turn sees the channel's last reply.
 
 </details>
 
@@ -192,21 +228,71 @@ Capabilities that change behavior sit behind documented flags. Items marked *opt
 </details>
 
 <details>
+<summary><b>🎯 Goals</b></summary>
+
+- **A goal** has a title, what done means, a plan and limits: sessions, tokens, time and the tools it may use. The owner sets goals or approves the ones Nous proposes. A goal can also be started from the owner's Telegram chat (`/goal` or a clear request).
+- **Sessions** run on their own, paced so a goal does not crowd out the rest. A daily goal runs once a day and closes the day when its delivery is confirmed; a one-off goal runs until it is done.
+- **Asking the owner** — approval requests and questions stand at the top of the goal's page with Approve, Reject and an answer field, and reach Telegram at once, in quiet hours too. Permissions are given when the goal is made, not asked for mid-run.
+- **Standing access** *(owner's switch)* — the owner allows the sandbox, keyed services and background tools once, and new goals use them without asking again.
+- **Any command on a goal** *(opt-in)* — the owner can allow a goal to run any command for a set number of hours.
+- **Done means checked** — a done claim waits for open tasks and owner decisions, and a team's goal finishes on its own only when a separate check finds every success criterion met.
+
+</details>
+
+<details>
+<summary><b>👥 Teams</b> <i>(owner's switches)</i></summary>
+
+- **The coordinator** is a goal session's decision turn. It plans, gives tasks with `task_assign` (a title, a brief, what done means, tools, a model and input files) and follows them with `team_status`. It cannot send things out or start other work itself.
+- **Member types** — built-in researcher, builder, analyst, writer and data worker, each with its own tools; the owner can edit them or add more, and later built-ins still arrive.
+- **Tasks wait on tasks** — `after: [n]` lays out the work in one turn; each member starts when the tasks it needs are done, and their outputs are handed on.
+- **What goes online is checked** — before a member that can reach the internet starts, its brief is checked for private details it does not need.
+- **Limits per goal** — members, tasks, planning rounds and tokens per session and per task, set on the dashboard with no restart.
+- **The Teams screen** shows what a team does now, its tasks, messages and members, and a replay of how the work went.
+
+</details>
+
+<details>
+<summary><b>📦 Sandbox and code delivery</b> <i>(compose profile <code>box</code>, owner's switch)</i></summary>
+
+- **The box** — two sandbox containers beside Nous run a team's shell commands as each goal's own user, with time, memory and process limits. A gate is their only network path and closes the server and, if the owner chooses, the home network. A keeper takes snapshots and restores a folder beside the live one. The image carries git, Python, Node, ripgrep, ffmpeg and tesseract.
+- **Members' tools** — `box_run` runs a command, `box_keep` keeps a file in the task's folder, and sandbox members can read the team's files and keep notes.
+- **Git through a relay** — the relay holds the code host's key, so the box never sees it. A member pushes to its goal's own `nous-box/<goal>/` branches, opens a pull request, reads its checks, fixes it on the same branch and squash-merges it when the host says it is clean. Merging works only in repositories on that goal's merge list, never in Nous's own repository, and within hourly limits.
+- **Credentialed services** — the owner registers a service's key once; a sandbox command gets a local address and a one-run token, and the relay adds the real key on the host. Grants can name HTTP methods on one provider origin and can resume long provider jobs across runs.
+- **Deploying** — a member with a connected service, such as Cloudflare's, puts the build member's files into its call by reference (`nous-artifact:<path>`, inside code too); up to 32 files, bound when its task starts.
+- **Delivery evidence** — a box command counts as evidence of a test run, a commit or a push; a Telegram delivery (video included) is verified and recorded as a receipt.
+
+Host setup, each step with its check and undo: [sandbox reference](docs/reference/sandbox.md).
+
+</details>
+
+<details>
+<summary><b>🔗 Connected services</b> <i>(opt-in)</i></summary>
+
+- **MCP client** — Nous uses the tools of external MCP servers the owner adds on the Integrations screen, with stored keys, sign-in, a call timeout and a switch for images.
+- **Grants per goal** — a goal is allowed the services and tools it needs; outside content is marked as such wherever it lands.
+- **Named file operations** — the owner can register a fixed call that sends one file and must return its checksum, so an upload is verified, not assumed.
+
+</details>
+
+<details>
 <summary><b>📏 Measurement and evaluation</b></summary>
 
 - **Task scores** — one deterministic score per finished background subtask from a separate scorer job (cancelled ones are recorded as not scored; DAG runs and intention chains get count-only roll-ups), with an autonomy scoreboard on the dashboard.
 - **Retrieval eval harness** — per-source relevance labels, paired A/B configurations and a persistent eval database.
 - **Retrieval telemetry** — recalls are logged with drop attribution: what was found, and where each candidate was lost.
+- **Outside judge** *(shadow, opt-in)* — a separate model grades Nous's decisions and finished task reports, with an optional second judge; its verdicts are recorded, never acted on.
+- **Work view** — every turn, tool call and model call is recorded with its numbers (and, where allowed, its redacted text), so the owner can follow what Nous did, call by call.
 
 </details>
 
 <details>
 <summary><b>🛠️ Tools</b></summary>
 
-- **Memory** — `record_decision`, `recall_deep` (by topic, or the latest conversations), `learn_fact`, `learn_skill`, `ingest_document`, `get_procedure`, `create_censor`, `cache_retrieve`.
-- **Work** — `bash`, `read_file`, `write_file`, `run_python`, `send_file`.
+- **Memory** — `record_decision`, `recall_deep` (by topic, or the latest conversations), `recall_recent`, `learn_fact`, `learn_skill`, `ingest_document`, `get_procedure`, `create_censor`, `cache_retrieve`, `db_query` (read-only, over the agent's own records).
+- **Work** — `bash`, `read_file`, `write_file`, `run_python`, `send_file`, `send_email` (to an allowlist; the body can come from a file).
 - **Web** — `web_search` (routed by query type across Tavily, Exa and Brave), `web_fetch`, and `browser_task` *(opt-in)*, an isolated agent loop on headless Chromium.
-- **Delegation** — `spawn_task`, `spawn_sync`, `schedule_task`, `dag_create`, `list_tasks`, `cancel_task`, `heartbeat_check_create`, `heartbeat_check_manage`.
+- **Delegation** — `spawn_task`, `spawn_sync`, `schedule_task`, `dag_create`, `dag_manage`, `list_tasks`, `cancel_task`, `heartbeat_check_create`, `heartbeat_check_manage`.
+- **Goals and teams** — `goal_plan`, `goal_note`, `task_assign`, `team_status`, `read_goal_file`, and for sandbox members `box_run` and `box_keep`.
 - **Companion** — `push_surface` and `propose_action`.
 
 The [agent tools reference](docs/reference/agent-tools.md) lists every tool and which frames can use it.
@@ -218,8 +304,8 @@ The [agent tools reference](docs/reference/agent-tools.md) lists every tool and 
 
 - **REST API** — chat (plain and streaming), memory, decisions, identity, heartbeat, DAGs and dashboard routes ([reference](docs/reference/rest-api.md)).
 - **MCP server** — `nous_chat`, `nous_recall`, `nous_status`, `nous_teach`, `nous_decide`.
-- **Telegram** — a streaming bot with attachments and file delivery.
-- **Dashboard** — a Svelte 5 app for memory, the graph, decisions and calibration, retrieval telemetry, consolidation, prompt-cache efficiency, the ledger, the heartbeat, DAGs, identity and autonomy.
+- **Telegram** — a streaming bot with attachments and file delivery; the owner can start a goal and answer its requests from the chat.
+- **Dashboard** — a Svelte 5 app for memory, the graph, entity profiles, decisions and calibration, retrieval telemetry, consolidation, prompt-cache efficiency, the ledger, the heartbeat, DAGs, identity and autonomy, plus the Goals, Teams, Work and Integrations screens. Limits and tools sets every autonomy, team and sandbox setting live, with no restart; a change that loosens a protection asks first.
 - **Companion app** — the agent answers with interactive UI: approval gates, findings cards and self-built micro-apps with charts, metric cards and tables that refresh live. It installs as a web app, and a native Android beta adds push notifications.
 
 </details>
@@ -250,12 +336,19 @@ graph TB
     BR["Brain<br/>decisions · calibration · guardrails · graph"]
     HE["Heart<br/>episodes · facts · procedures · censors · working memory"]
     BG["Background organs<br/>heartbeat · schedules · subtasks · DAGs · sleep"]
+    GT["Goals and teams<br/>sessions · coordinator · members"]
+    BX["Sandbox (compose profile box)<br/>boxes · gate · keeper · relay"]
+    EXT["Connected services<br/>MCP servers · code host · providers"]
     BUS(("Event bus"))
     DB[("PostgreSQL 17 + pgvector")]
     IF --> CL
     CL <--> BR
     CL <--> HE
     BG --> CL
+    GT --> CL
+    GT --> BX
+    BX -->|"keys added on the host"| EXT
+    CL --> EXT
     CL --> BUS --> HE
     BR --- DB
     HE --- DB
@@ -263,6 +356,8 @@ graph TB
 
 - **One process, one database.** Brain and Heart are in-process Python modules sharing one connection pool: no network hop between the parts of the mind. Everything lives in one PostgreSQL database with pgvector, in four schemas: `brain`, `heart`, `nous_system` and `scoring`.
 - **Multi-agent ready.** Every row is scoped by `agent_id`, so one database can host several agents.
+- **A separate sandbox.** A team's commands never run in the application's container: they run in the box services, which hold no keys and reach the network only through their gate and relay.
+- **Roles in the database.** The agent's own read tool, the application and the scorer log in as separate Postgres roles, so the agent reads only what it is granted and cannot change its scores.
 - **Direct API.** Nous talks to the Anthropic API over httpx with its own tool-dispatch loop, and supports API keys and subscription tokens.
 - **Async everywhere.** SQLAlchemy 2.0 with asyncpg, Starlette, pydantic v2.
 
@@ -300,6 +395,8 @@ The secret header is required when `NOUS_OWNER_ENTRY_MODE=enforce` (see [environ
 
 The dashboard is at `http://localhost:8000/dashboard`. Opened directly, without the login proxy, it can read most screens; its edits, the Goals and Integrations screens, the Work screen's sessions and change details, and a model call's text require the proxy's secret, which the login proxy adds. Migrations run on startup. The [Quickstart guide](docs/quickstart.md) covers Telegram, local development and verification.
 
+The sandbox for teams is optional: its services start only with `docker compose --profile box up -d` after the host steps in the [sandbox reference](docs/reference/sandbox.md), and the owner turns it on from the dashboard.
+
 ## Documentation
 
 | | |
@@ -309,6 +406,8 @@ The dashboard is at `http://localhost:8000/dashboard`. Opened directly, without 
 | [What's shipped](docs/reference/shipped-features.md) | Ship notes, design rationale and invariants |
 | [Environment variables](docs/reference/environment-variables.md) | Settings and feature flags |
 | [REST API](docs/reference/rest-api.md) · [Agent tools](docs/reference/agent-tools.md) | The interfaces |
+| [Sandbox](docs/reference/sandbox.md) | The box, its host steps, the relay, pull requests and credentialed services |
+| [Database roles](docs/reference/database-roles.md) · [Repository rules](docs/reference/repository-rules.md) | Postgres roles of a deployment; the default-branch ruleset |
 | [Project structure](docs/reference/project-structure.md) | A map of the code |
 | [Research](docs/research/) | Design rationale, from the [Minsky mapping](docs/research/002-minsky-mapping.md) to [storage](docs/research/004-storage-architecture.md) |
 
