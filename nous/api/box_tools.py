@@ -88,9 +88,11 @@ BOX_RUN_SCHEMA: dict[str, Any] = {
     "type": "object",
     "description": (
         "Run one shell command in the sandbox, a separate container with the internet, git, Python, Node, a C "
-        "compiler, PostgreSQL and ripgrep. This goal has a folder there, which its members share; yours in it is "
-        "t<number of your task>, where a command starts. When the command ends, everything it started is ended: a "
-        "server it starts in the background is gone with it. The answer ends with its exit code."
+        "compiler, PostgreSQL, ripgrep, ffmpeg and tesseract. This goal has a folder there, which its members share; "
+        "yours in it is t<number of your task>, where a command starts. When the command ends, everything it started "
+        "is ended: a server it starts in the background is gone with it. The answer ends with its exit code. A command "
+        "is ended when its timeout has passed, so split long work into commands that each finish within it and write "
+        "what they find to files as they go: then a command that is ended loses little."
     ),
     "properties": {
         "command": {"type": "string", "description": "The command, run by bash."},
