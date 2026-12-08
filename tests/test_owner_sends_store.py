@@ -61,6 +61,8 @@ def test_the_three_entries_and_their_safe_defaults():
     assert not {entry.key for entry in ENTRIES} & {limit.key for limit in LIMITS}
     for entry in ENTRIES:
         assert entry.check(entry.default) is None
+        if entry.key == "goal_auto_finish_mode":  # on by default: the owner's decision of 2026-12-08
+            continue
         assert entry.loosens("on", entry.default) is None and entry.loosens([DANA], entry.default) is None
 
 

@@ -57,7 +57,7 @@ from nous.goals.store import (
 )
 from nous.judge import evidence as judge_evidence
 from nous.judge.model_judge import BackgroundModelReportJudge
-from nous.judge.slot import Claim, JudgeInput
+from nous.judge.slot import Claim, JudgeInput, JudgeOutput
 from nous.storage.database import Database
 from nous.storage.models import (
     ExecutionLedgerEntry,
@@ -68,6 +68,7 @@ from nous.storage.models import (
     IntentionProposal,
     Subtask,
     TeamTask,
+    TelegramDelivery,
 )
 
 if TYPE_CHECKING:
@@ -106,8 +107,9 @@ GOAL_NOTE_SCHEMA: dict[str, Any] = {
     "description": (
         "Write a note to the journal of the goal this work belongs to. kind 'progress': what this work did or found, "
         "for the next session. kind 'done_claim': the goal's done-when is met; the goal then waits for the owner, "
-        "who confirms it done or resumes it. In a team's session a check of what the members reported and what was "
-        "sent may confirm the claim instead and finish the goal; the answer says which. For an owner-authorized "
+        "who confirms it done or resumes it. In a team's session, with every plan step closed or dropped and a member "
+        "task completed, a check of what the members reported and what was sent may confirm the claim instead and "
+        "finish the goal; the answer says which. For an owner-authorized "
         "Telegram delivery the harness verifies the receipt and outstanding work. Does not end the turn."
     ),
     "input_schema": {
@@ -386,34 +388,48 @@ class GoalTools:
 
     async def _check_done(self, goal_id: UUID, session_id: UUID, claim_seq: int, claim: str) -> tuple[bool, bool]:
         """The check of a team's done claim, with the goal already waiting for the owner: confirmed (the report judge's
-        ``supported``), the goal is finished and the owner told; anything else, or a failure, leaves it waiting and the
-        owner is told as for any claim. ``(finished, told)``."""
-        verdict, why = None, "no answer"
+        ``supported`` on a whole record), the goal is finished and the owner told; anything else, or a failure, leaves
+        it waiting and the owner is told as for any claim, also when the turn is cut off meanwhile. ``(finished,
+        told)``."""
+        verdict, why, finished = None, "no answer", False
         try:
-            record, why = await self._done_record(goal_id, claim)
-            if record is not None:
-                model = self._settings.outside_judge_model or self._settings.background_model
-                judge = BackgroundModelReportJudge(self._client, model)
-                verdict = await judge.grade(record, timeout=DONE_CHECK_SECONDS, max_calls=DONE_CHECK_REQUESTS)
-                why = verdict.verdict if verdict.status == "ok" else "no answer"
-        except Exception as exc:
-            logger.warning("Goal %s: the check of a done claim failed (%s)", goal_id, type(exc).__name__)
-        finished = False
-        # Text in the record that tried to set the verdict never finishes a goal, whatever the verdict.
-        if (
-            verdict is not None
-            and verdict.status == "ok"
-            and verdict.verdict == "supported"
-            and ("asks_for_verdict" not in verdict.labels)
-        ):
-            note = "Finished: a check confirmed the done claim against what the members reported and what was sent."
-            if verdict.reason:
-                note += f" Its reason: {verdict.reason}"
             try:
-                finished = await self._store.finish_confirmed(goal_id, session_id, note=note)
+                record, why = await self._done_record(goal_id, claim)
+                if record is not None:
+                    model = self._settings.outside_judge_model or self._settings.background_model
+                    judge = BackgroundModelReportJudge(self._client, model)
+                    verdict = await judge.grade(record, timeout=DONE_CHECK_SECONDS, max_calls=DONE_CHECK_REQUESTS)
+                    why = verdict.verdict if verdict.status == "ok" else "no answer"
+                    if record.evidence_truncated:
+                        verdict, why = None, "too much to check"
             except Exception as exc:
-                logger.warning("Goal %s: a confirmed done claim was not finished (%s)", goal_id, type(exc).__name__)
-            why = "the goal changed while it was checked"
+                logger.warning("Goal %s: the check of a done claim failed (%s)", goal_id, type(exc).__name__)
+            # Text in the record that tried to set the verdict never finishes a goal, whatever the verdict.
+            if (
+                verdict is not None
+                and verdict.status == "ok"
+                and verdict.verdict == "supported"
+                and ("asks_for_verdict" not in verdict.labels)
+            ):
+                note = "Finished: a check confirmed the done claim against what the members reported and what was sent."
+                if verdict.reason:
+                    note += f" Its reason: {verdict.reason}"
+                try:
+                    finished = await self._store.finish_confirmed(goal_id, session_id, note=note)
+                except Exception as exc:
+                    logger.warning("Goal %s: a confirmed claim was not finished (%s)", goal_id, type(exc).__name__)
+                why = "the goal changed while it was checked"
+        except asyncio.CancelledError:
+            # The goal already waits and the owner was not told yet: tell the owner before the cancellation goes on.
+            await asyncio.shield(self._told_after_check(goal_id, claim_seq, finished, "the check was cut off", None))
+            raise
+        return finished, await self._told_after_check(goal_id, claim_seq, finished, why, verdict)
+
+    async def _told_after_check(
+        self, goal_id: UUID, claim_seq: int, finished: bool, why: str, verdict: JudgeOutput | None
+    ) -> bool:
+        """The owner's message after the check: the goal is done, or it waits (with a journal line saying why). False
+        when nothing was written, as when the owner answered meanwhile."""
         try:
             async with self._db.session() as s:
                 if finished:
@@ -422,23 +438,23 @@ class GoalTools:
                 else:
                     row, goal = await self._locked(s)
                     if (goal.state, goal.pause_reason) != ("paused", "waiting_for_owner"):
-                        return False, False  # the owner answered meanwhile
+                        return False  # the owner answered meanwhile
                     text = f"A check did not confirm the done claim ({why}"
                     if verdict is not None and verdict.reason and verdict.status == "ok":
                         text += f": {verdict.reason}"
                     self._store.add_journal_row(s, goal.id, "state", text + ").", actor="harness", session_n=row.n)
                     told = await self._tell_owner(s, goal, claim_seq)
                 await s.commit()
+                return told
         except Exception as exc:
             logger.warning("Goal %s: the owner was not told of a checked claim (%s)", goal_id, type(exc).__name__)
-            told = False
-        return finished, told
+            return False
 
     async def _done_record(self, goal_id: UUID, claim: str) -> tuple[JudgeInput | None, str]:
         """The record the check reads: the goal's title, done-when and plan, the claim, each member run of the goal
         (its status, the finish check's verdict and its report) and the session's recorded calls. None, and why not,
-        when the claim is not checked: a plan step still open, no member task completed, or a report the finish check
-        flagged."""
+        when the claim is not checked: a plan step still open, no member task completed, a report the finish check
+        flagged, a send whose outcome is not known, or more rows than are read."""
         async with self._db.session() as s:
             goal = await s.get(Goal, goal_id)
             if goal is None:
@@ -464,11 +480,25 @@ class GoalTools:
             calls = (
                 await s.execute(
                     select(E.tool_name, E.status, E.result_summary, E.created_at)
-                    .where(*goal_evidence._ledger_where(self._scope))
+                    .where(*goal_evidence._ledger_where(self._scope, any_status=True))
                     .order_by(E.created_at.desc())
                     .limit(DONE_CHECK_ITEMS)
                 )
             ).all()
+            # A send whose outcome is not known, here or as a Telegram receipt, is the owner's to look at.
+            unknown = await s.scalar(
+                select(TelegramDelivery.goal_id)
+                .where(
+                    TelegramDelivery.agent_id == self._agent_id,
+                    TelegramDelivery.goal_id == goal_id,
+                    TelegramDelivery.state == "unknown",
+                )
+                .limit(1)
+            )
+            if unknown is not None or any(call.status in ("pending", "unknown") for call in calls):
+                return None, "a send's outcome is not known"
+            if len(runs) == DONE_CHECK_ITEMS or len(calls) == DONE_CHECK_ITEMS:
+                return None, "too much to check"
             subject = {
                 "task": goal.title,
                 "success_criteria": goal.done_when,
@@ -487,7 +517,8 @@ class GoalTools:
                 }
             )
         for call in calls:
-            item = {"source": "ledger", "tool": call.tool_name, "status": call.status, "is_error": False}
+            failed = call.status != "success"
+            item = {"source": "ledger", "tool": call.tool_name, "status": call.status, "is_error": failed}
             items.append(item | {"result": call.result_summary, "at": call.created_at.timestamp()})
         said = Claim(judge_evidence.REPORT_CLAIM_GRADER, judge_evidence.REPORT_CLAIM_GRADE, claim)
         record = await asyncio.to_thread(judge_evidence.assemble, "goal_done", goal_id, subject, said, items)

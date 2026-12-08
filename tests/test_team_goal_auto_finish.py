@@ -3,6 +3,7 @@ owner as before."""
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from typing import Any
 
@@ -11,11 +12,13 @@ from f099_support import env_factory, runner_env  # noqa: F401
 from goals_support import goal_row, inbox, journal, reset_goal_report_channel  # noqa: F401
 from test_goal_teams_assign import assign, finish, runs, set_goal, world
 
+from nous.brain.continuation import INTENT_SESSION_PREFIX
 from nous.goals.tools import GoalSessionRef, make_goal_tools
-from nous.storage.models import GoalSession
+from nous.storage.models import ExecutionLedgerEntry, GoalSession
 
 pytestmark = pytest.mark.postgres_only
 
+HANG = object()
 SUPPORTED = {"verdict": "supported", "confidence": 0.9, "labels": ["claim_backed"], "reason": "The table is there."}
 
 
@@ -30,22 +33,29 @@ class Judge:
 
     async def call(self, payload: dict[str, Any], call_context: Any = None) -> Any:
         self.calls.append(payload)
+        if self.answer is HANG:
+            await asyncio.sleep(3600)
         if isinstance(self.answer, BaseException):
             raise self.answer
         block = {"type": "tool_use", "id": "t1", "name": payload["tools"][0]["name"], "input": self.answer}
         return SimpleNamespace(content=[block], stop_reason="tool_use", usage={"input_tokens": 9, "output_tokens": 3})
 
 
-async def _claimed(runner_env, tmp_path, judge: Judge, *, setup=None) -> tuple[SimpleNamespace, str]:  # noqa: F811
-    """A team's session whose one member task completed with a report, then a done claim with ``judge`` as the
-    check's model. Returns the world and the claim's answer."""
+async def _ready(runner_env, tmp_path, judge: Judge, *, setup=None) -> tuple[SimpleNamespace, Any]:  # noqa: F811
+    """A team's session whose one member task completed with a report, and its goal_note with ``judge`` as the
+    check's model."""
     w = await world(runner_env, tmp_path)
     assert not (await assign(w))[1]
     await finish(w, (await runs(w))[0], report_jsonb={"summary": "A table of three kettles for Jane Example."})
     if setup is not None:
         await setup(w)
     ref = GoalSessionRef(w.goal.id, w.row.id, w.row.n, w.root.id, w.row.started_at, team=True)
-    note = make_goal_tools(w.db, w.env.settings, w.store, ref, client=judge)["goal_note"][1]
+    return w, make_goal_tools(w.db, w.env.settings, w.store, ref, client=judge)["goal_note"][1]
+
+
+async def _claimed(runner_env, tmp_path, judge: Judge, *, setup=None) -> tuple[SimpleNamespace, str]:  # noqa: F811
+    """``_ready``, then a done claim. Returns the world and the claim's answer."""
+    w, note = await _ready(runner_env, tmp_path, judge, setup=setup)
     said, error = await note(kind="done_claim", text="The kettle table is done.")
     assert not error, said
     return w, said
@@ -131,3 +141,43 @@ def test_the_switch_is_a_live_setting_of_the_team_card_and_starts_on():
     assert (entry.card, entry.kind, entry.default, entry.values) == (TEAM, "switch", "on", ("off", "on"))
     assert Settings(_env_file=None, agent_id="a").goal_auto_finish_mode == "on"
     assert entry.loosens("off", "on") and entry.loosens("on", "off") is None
+
+
+async def _unknown_send(w) -> None:
+    async with w.db.session() as s:
+        s.add(
+            ExecutionLedgerEntry(
+                agent_id=w.agent,
+                session_id=f"{INTENT_SESSION_PREFIX}{w.root.id}",
+                context_kind="continuation",
+                tool_name="send_email",
+                side_effect_type="external",
+                key_args={},
+                status="unknown",
+            )
+        )
+        await s.commit()
+
+
+async def test_a_send_whose_outcome_is_not_known_is_not_checked_and_waits(runner_env, tmp_path):  # noqa: F811
+    judge = Judge(SUPPORTED)
+    w, said = await _claimed(runner_env, tmp_path, judge, setup=_unknown_send)
+    assert judge.calls == []
+    await _waits(w, said)
+    assert any("outcome is not known" in row.text for row in await journal(w, w.goal, "state"))
+
+
+async def test_a_turn_cut_off_during_the_check_still_tells_the_owner(runner_env, tmp_path):  # noqa: F811
+    judge = Judge(HANG)
+    w, note = await _ready(runner_env, tmp_path, judge)
+    claim = asyncio.create_task(note(kind="done_claim", text="The kettle table is done."))
+    while not judge.calls:
+        await asyncio.sleep(0.01)
+    claim.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await claim
+    goal = await goal_row(w, w.goal)
+    assert (goal.state, goal.pause_reason) == ("paused", "waiting_for_owner")
+    [message] = await inbox(w)
+    assert "may be done" in message.title
+    assert any("cut off" in row.text for row in await journal(w, w.goal, "state"))

@@ -97,11 +97,11 @@ def _lineage(scope: Scope, kind: str, id_column: Any) -> Any:
     )
 
 
-def _ledger_where(scope: Scope) -> list[Any]:
+def _ledger_where(scope: Scope, *, any_status: bool = False) -> list[Any]:
     E = ExecutionLedgerEntry
     return [
         E.agent_id == scope.agent_id,
-        E.status == "success",
+        *([] if any_status else [E.status == "success"]),
         E.created_at >= scope.started_at,
         or_(
             E.session_id == f"{INTENT_SESSION_PREFIX}{scope.root_id}",
