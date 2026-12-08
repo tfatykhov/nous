@@ -1715,6 +1715,7 @@ class Settings(BaseSettings):
     _owner_sends_mode: str = PrivateAttr(default="off")
     _owner_addresses: tuple[str, ...] = PrivateAttr(default=())
     _request_checks_mode: str = PrivateAttr(default="off")
+    _promise_wake_mode: str = PrivateAttr(default="off")  # F111: act on overdue promises
     _worker_options_mode: str = PrivateAttr(default="off")
     _worker_models: tuple[str, ...] = PrivateAttr(default=())
     _worker_tool_sets: dict[str, tuple[str, ...]] = PrivateAttr(default_factory=lambda: dict(DEFAULT_SETS))
@@ -2354,7 +2355,7 @@ class Settings(BaseSettings):
     promise_gate_enabled: bool = True
     promise_gate_mode: Literal["off", "shadow", "warn", "enforce"] = "shadow"
     promise_gate_max_reentries: int = Field(default=2, ge=0, le=2)  # PR B (enforce); read by nothing in PR A
-    promise_gate_default_due_minutes: int = Field(default=60, ge=1)  # due_at when a promise names no time
+    promise_gate_default_due_minutes: int = Field(default=1440, ge=1)  # due_at when a promise names no time
     promise_gate_grace_seconds: int = Field(default=900, ge=0)  # stored on each row; the PR B watcher reads it
     promise_gate_classifier_enabled: bool = False  # stage 2 (nous/cognitive/promise_classifier.py), PR B1
     # F111 PR B1: stage 2 classifies each gate row's one stored sentence (Anthropic only, through
@@ -2372,6 +2373,9 @@ class Settings(BaseSettings):
     # Rows listed and claimed in one ping. At most 15: a row's line is under 200 characters, so the message stays under
     # Telegram's limit (a longer one is refused on every run, and the rows would never go out).
     promise_watcher_max_items: int = Field(default=10, ge=1, le=15)
+    # F111: the most overdue promises a day (UTC) the watcher starts work on, while the owner's switch "Act on overdue
+    # promises" (promise_wake_mode) is on. The host's value; the owner may change it on the Limits screen.
+    promise_wake_max_per_day: int = Field(default=5, ge=0, le=20)
     # F111: the hex SHA-256 of the secret the Telegram bot sends to the owner's /drop and /done routes
     # (NOUS_OWNER_ROUTE_SECRET, set on the bot only). Only the digest lives in this process: the agent's run_python
     # runs here and could read anything else. Unset, those routes refuse every call.
@@ -5010,6 +5014,11 @@ class Settings(BaseSettings):
     def owner_sends_mode(self) -> str:
         """``on``: background work may send files and mail to the owner without asking; else ``off``."""
         return self._owner_sends_mode
+
+    @property
+    def promise_wake_mode(self) -> str:
+        """``on``: the promise watcher starts work on an overdue promise (F111); else ``off``."""
+        return self._promise_wake_mode
 
     @property
     def owner_addresses(self) -> tuple[str, ...]:

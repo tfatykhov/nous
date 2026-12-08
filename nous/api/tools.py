@@ -937,6 +937,8 @@ class ToolDispatcher:
                     "_turn_id": str(turn_id) if turn_id is not None else None,
                     "_context_kind": ctx.kind,
                     "_stream": stream,  # F111 PR B1: a streamed chat turn's row is chat_stream, as the gate's
+                    # F111: the lineage root; the watcher never wakes a row a wake-up's own work recorded
+                    "_root_intention": str(ctx.root_intention_id) if ctx.root_intention_id else None,
                 }
             if session_id is not None and name in ("push_surface", "compose_surface"):
                 # F092: surfaces record the chat session that pushed them so
@@ -3454,6 +3456,7 @@ def create_commit_tool(store: Any, *, grace_seconds: int = 900) -> Callable[...,
         _turn_id: str | None = None,
         _context_kind: str | None = None,
         _stream: bool = False,
+        _root_intention: str | None = None,
     ) -> dict[str, Any]:
         try:
             due_at = parse_due(str(due))
@@ -3475,7 +3478,7 @@ def create_commit_tool(store: Any, *, grace_seconds: int = 900) -> Callable[...,
             "kind": "awaiting_user" if awaiting_owner is True else "action",
             "grace_seconds": grace_seconds,
             "consent": consent,
-            "evidence": {"due_parsed": True},
+            "evidence": {"due_parsed": True, **({"root_intention": _root_intention} if _root_intention else {})},
         }
         # A retry of the same call in the same turn is the same row. The key is the runner's id for the turn; a call
         # outside a turn falls back to the turn number, and without either there is no dedupe at all.
@@ -3516,9 +3519,64 @@ def create_commit_tool(store: Any, *, grace_seconds: int = 900) -> Callable[...,
     return commit
 
 
+_COMMITMENT_CLOSE_SCHEMA = {
+    "description": (
+        "Close one of your open commitments (C-0042): status 'done' when the work is done, with evidence that shows "
+        "it (a file, a message id, a run's result), or 'dropped' when it is no longer wanted or was not a promise, "
+        "with the reason. The owner sees the evidence."
+    ),
+    "type": "object",
+    "properties": {
+        "id": {"type": "string", "description": "The commitment's id, e.g. C-0042."},
+        "status": {"type": "string", "enum": ["done", "dropped"]},
+        "evidence": {"type": "string", "description": "What shows it is done, or why it is dropped."},
+    },
+    "required": ["id", "status", "evidence"],
+}
+EVIDENCE_MAX = 1000
+
+
+def create_commitment_close_tool(store: Any) -> Callable[..., Any]:
+    """The ``commitment_close`` handler over a ``CommitmentStore`` (this agent's rows only): moves a live row to
+    ``done`` (``close_reason='agent_done'``) or ``cancelled`` (``agent_drop``), with the evidence in the row."""
+    from nous.brain.commitments import clean_text, format_short_id, parse_short_id
+
+    async def commitment_close(id: str, status: str, evidence: str = "") -> dict[str, Any]:
+        short_id = parse_short_id(str(id))
+        if short_id is None:
+            return _tool_error("commitment_close: id must be a commitment id such as C-0042.")
+        if status not in ("done", "dropped"):
+            return _tool_error("commitment_close: status must be done or dropped.")
+        said = " ".join(clean_text(str(evidence or "")).split())[:EVIDENCE_MAX]
+        if not said:
+            return _tool_error(
+                "commitment_close: evidence is required: say what shows it is done, or why it is dropped."
+            )
+        label = format_short_id(short_id)
+        try:
+            row, changed = await store.mark(
+                short_id,
+                "done" if status == "done" else "cancelled",
+                close_reason="agent_done" if status == "done" else "agent_drop",
+                evidence={"close": {"by": "agent", "evidence": said}},
+            )
+        except Exception:
+            logger.warning("commitment_close: the ledger write failed", exc_info=True)
+            return _tool_error("commitment_close: the ledger write failed; the commitment may still be open.")
+        if row is None:
+            return _tool_error(f"commitment_close: no commitment {label}.")
+        if not changed:
+            return _tool_error(f"commitment_close: {label} is already closed ({row.status}).")
+        return {"is_error": False, "content": [{"type": "text", "text": f"Commitment {label} closed as {row.status}."}]}
+
+    return commitment_close
+
+
 def register_commit_tool(dispatcher: ToolDispatcher, store: Any, *, grace_seconds: int = 900) -> None:
-    """F111: register ``commit`` (classified ``_WRITE`` in tool_classes, so every context may call it)."""
+    """F111: register ``commit`` and ``commitment_close`` (classified ``_WRITE`` in tool_classes, so every context
+    may call them)."""
     dispatcher.register("commit", create_commit_tool(store, grace_seconds=grace_seconds), _COMMIT_SCHEMA)
+    dispatcher.register("commitment_close", create_commitment_close_tool(store), _COMMITMENT_CLOSE_SCHEMA)
 
 
 # ---------------------------------------------------------------------------

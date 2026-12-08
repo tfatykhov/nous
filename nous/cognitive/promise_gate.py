@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
@@ -26,12 +26,14 @@ from nous.brain.commitments import (
     SOURCE_KIND_BY_CONTEXT,
     CommitmentStore,
     clean_text,
+    format_short_id,
     normalise_what,
 )
 
 logger = logging.getLogger(__name__)
 
-DETECTOR_VERSION = "stage1-v2"  # v2: F111 PR B1 added the passive rule
+# v2: F111 PR B1 added the passive rule. v3: owner-gated offers are awaiting_user, a named live C-id backs a sentence.
+DETECTOR_VERSION = "stage1-v3"
 SENTENCE_MAX = 500
 # The detector reads the end of a reply's prose only (where a promise is made): it runs on the event loop, where the
 # gate's timeout cannot stop it, so its cost must not grow with NOUS_MAX_TOKENS. The code, quotes and quote blocks are
@@ -204,12 +206,27 @@ _OFFER_RE = re.compile(
 _AWAITING_USER_RE = re.compile(
     rf"\b(?:once|when|after|if|as\s+soon\s+as)\s+you(?:{_APOS}re|\s+are|{_APOS}ve|\s+have)?\s+"
     r"(?:confirm|approve|decide|ready|say|reply|answer|give|agree|ok|okay|sign|tell|let\s+me\s+know|green-?light"
-    r"|review|send|choose|pick)",
+    r"|review|send|choose|pick|merge|share|provide|upload|forward|paste|test|try"
+    r"|(?:next\s+)?(?:in|back|online|around|here|available)\b)"
+    # An imperative offer at the start of the sentence: "Say yes and I'll send them", "Send them over and I'll merge".
+    r"|^\s*(?:just\s+)?(?:reply|say|send|approve|confirm|give|tell|let\s+me\s+know|ok|okay|merge|review|pick|choose)"
+    rf"\b[^.;!?]{{0,120}}?\band\s+(?:I|we)(?:{_APOS}ll|\s+will)\b"
+    r"|\blive\s+session\b",
     re.IGNORECASE,
 )
 
 _FENCE_RE = re.compile(r"```.*?(?:```|\Z)", re.DOTALL)
 _INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
+_CID_CODE_RE = re.compile(r"`(C-\d{1,12})`")
+# A commitment id named in a promise sentence ("When it lands I'll close C-0042"): a live row of that id backs it.
+_CID_RE = re.compile(r"\bC-(\d{1,12})\b")
+
+
+def named_short_ids(text: str) -> set[int]:
+    """The commitment short ids a sentence names (``C-0042`` -> 42)."""
+    return {int(m.group(1)) for m in _CID_RE.finditer(text) if int(m.group(1)) > 0}
+
+
 # Neither quote class may contain an opening mark: "“[^”]*”" rescanned the line from every unclosed “ (quadratic).
 _QUOTED_RE = re.compile(r"\"[^\"\n]*\"|“[^“”\n]*”")
 # A sentence ends at . ! ? and a space, but not after an abbreviation ("Dr. Smith", "e.g. bash", "No. 3"): split
@@ -265,6 +282,7 @@ def _strip_non_prose(text: str) -> str:
     text = _FENCE_RE.sub(" ", text)
     lines = [ln for ln in text.splitlines() if not ln.lstrip().startswith(">")]
     text = "\n".join(lines)
+    text = _CID_CODE_RE.sub(r"\1", text)  # a commitment id in backticks is a reference, kept for the backing check
     text = _INLINE_CODE_RE.sub(" ", text)
     return _QUOTED_RE.sub(" ", text)
 
@@ -323,7 +341,7 @@ class PromiseDetector:
     """Stage 1 (spec D.4): a sentence is a promise iff it has an agent-subject future form and a deferral marker
     (a strong one, or a weak one with an action verb). Questions, offers, code, quotes and quote blocks are not."""
 
-    def __init__(self, default_due_minutes: int = 60) -> None:
+    def __init__(self, default_due_minutes: int = 1440) -> None:
         self._default_due_minutes = default_due_minutes
 
     def scan(self, response_text: str, now: datetime | None = None) -> list[Promise]:
@@ -601,8 +619,11 @@ class PromiseGate:
         turn_id: str | None,
         context_kind: str | None,
         now: datetime | None = None,
+        root_intention_id: str | None = None,
     ) -> GateOutcome:
-        """Detect, resolve and record one turn (rows and log row in one transaction); the footer in warn."""
+        """Detect, resolve and record one turn (rows and log row in one transaction); the footer in warn.
+        ``root_intention_id`` (the turn's lineage root) is stored in each row's evidence: the watcher never wakes a
+        row a promise wake-up's own lineage wrote."""
         mode = self.mode
         if mode == "off":
             return GateOutcome(outcome="off")
@@ -616,6 +637,18 @@ class PromiseGate:
             unique.setdefault(promise.what.lower(), promise)
         promises = list(unique.values())
         backed, unbacked = self.resolver.split(promises, tool_results)
+        named = {p.text: named_short_ids(p.text) for p in unbacked}
+        if any(named.values()):
+            # A sentence that names a live commitment ("When it reports I'll close C-0042") is that row's step.
+            live = await self._store.live_short_ids(set().union(*named.values()))
+            still: list[Promise] = []
+            for promise in unbacked:
+                hit = min(named[promise.text] & live, default=None)
+                if hit is None:
+                    still.append(promise)
+                else:
+                    backed.append((promise, Artifact("commit", "commitment", format_short_id(hit), frozenset())))
+            unbacked = still
         result = GateOutcome(
             detected=len(promises),
             backed=len(backed),
@@ -626,7 +659,12 @@ class PromiseGate:
             # PR A has no re-entry: enforce acts as warn (spec scope decision 8).
             logger.info("promise gate: mode enforce is handled as warn until the re-entry ships (PR B)")
         source_kind = source_kind_for(path, context_kind)
+        if source_kind == "heartbeat":
+            # Nobody reads a heartbeat turn as it is written: its "unless you object" is no consent, and what it
+            # promises waits for the owner.
+            unbacked = [replace(p, kind="awaiting_user", consent="none") for p in unbacked]
         latest = now + timedelta(days=MAX_DUE_DAYS) - timedelta(minutes=1)  # a far promise is clamped, not lost
+        evidence_extra = {"root_intention": root_intention_id} if root_intention_id else {}
         specs = [
             {
                 "source_kind": source_kind,
@@ -640,7 +678,7 @@ class PromiseGate:
                 "consent": promise.consent,
                 "grace_seconds": self._settings.promise_gate_grace_seconds,
                 "detector_version": DETECTOR_VERSION,
-                "evidence": {"due_parsed": promise.due_parsed},
+                "evidence": {"due_parsed": promise.due_parsed, **evidence_extra},
                 "now": now,
             }
             for promise in unbacked

@@ -9,7 +9,8 @@
   } from '../../lib/autonomy_settings';
 
   // The owner's entries (GET /autonomy/entries): the switch for sending to the owner without asking, the owner's
-  // addresses, and the switch for checking a request before the owner is asked. A change that loosens a protection is refused with a sentence; the sentence is shown under its
+  // addresses, the switch for checking a request before the owner is asked, and the switch for acting on overdue
+  // promises. A change that loosens a protection is refused with a sentence; the sentence is shown under its
   // row with Turn on or Add it, and only that sends the change again as confirmed. Turning off and removing an address
   // need none. Nothing is shown while the settings are off or could not be read: the tab below says why. Labels,
   // sentences and addresses the server sends are text nodes.

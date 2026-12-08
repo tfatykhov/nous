@@ -49,11 +49,12 @@ pg = pytest.mark.postgres_only
 # ---- the registry (no database) ----------------------------------------------------------------------------------
 
 
-def test_the_three_entries_and_their_safe_defaults():
+def test_the_entries_of_the_card_and_their_safe_defaults():
     assert [(entry.key, entry.kind, entry.default) for entry in ENTRIES if entry.card == ASKING] == [
         (MODE, "switch", "off"),
         (ADDRESSES, "list", ()),
         (CHECKS, "switch", "off"),
+        ("promise_wake_mode", "switch", "off"),
     ]
     assert entry_by_key(CHECKS).label == "Check that a request can run before asking me"
     assert entry_by_key(MODE).label == "Send files and mail to me without asking"
@@ -382,6 +383,7 @@ async def test_the_routes_ask_for_the_confirmation_and_then_change(rig, db, agen
         (MODE, "on"),
         (ADDRESSES, [DANA]),
         (CHECKS, "off"),
+        ("promise_wake_mode", "off"),
     ]
     back = await _send(r.app, "DELETE", path, headers=OWNER)
     assert back.json()["changed"] is True and back.json()["entry"]["value"] == "off"

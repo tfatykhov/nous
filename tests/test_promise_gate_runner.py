@@ -130,6 +130,7 @@ def _settings(mode: str) -> Settings:
         ANTHROPIC_API_KEY="test-key",
         agent_id="test-agent",
         promise_gate_mode=mode,
+        promise_gate_default_due_minutes=60,  # the footers below read "in 60 min"
         action_gating_enabled=False,
     )
 
@@ -628,6 +629,26 @@ async def test_a_background_run_turn_records_but_never_shows_a_footer():
     [row] = store.rows.values()
     assert text == NOV10["reply"] and row.source_kind == "subtask"
     assert store.logs[0]["context_kind"] == "subtask"
+
+
+async def test_a_lineage_turns_gate_rows_carry_the_lineage_root():
+    """F111 wake-ups: the watcher never wakes a row a wake-up's own work wrote, so the runner passes the root."""
+    store = FakeStore()
+    runner, _ = _runner("shadow", store)
+    runner._tool_loop = AsyncMock(return_value=(NOV10["reply"], [], {"input_tokens": 1, "output_tokens": 1}, []))
+    root = uuid.uuid4()
+    ctx = ExecutionContext(
+        kind="subtask",
+        session_id="subtask-lin",
+        authority="internal_only",
+        intention_id=uuid.uuid4(),
+        root_intention_id=root,
+    )
+    try:
+        await runner.run_turn("subtask-lin", "check the hero", context=ctx)
+    finally:
+        await runner.close()
+    assert store.calls and all(c["evidence"]["root_intention"] == str(root) for c in store.calls)
 
 
 async def test_a_subtask_ended_by_its_report_tool_is_gated_on_the_report():

@@ -416,7 +416,7 @@ def test_oct08_record_decision_does_not_back_but_a_dag_and_three_commits_do():
 
 
 def test_the_footer_is_one_line_with_the_id_and_a_relative_due():
-    [promise] = PromiseDetector().scan("I'll remove it (option A) unless you object.", now=NOW)
+    [promise] = PromiseDetector(default_due_minutes=60).scan("I'll remove it (option A) unless you object.", now=NOW)
     footer = render_footer([("C-0042", promise.due_at)], NOW)
     assert "\n" not in footer and "C-0042" in footer and "in 60 min (18:45 UTC)" in footer
     assert "/drop C-0042" in footer and "committed" not in footer.lower()
@@ -985,7 +985,7 @@ def test_promise_gate_defaults():
     assert fields["promise_gate_enabled"].default is True
     assert fields["promise_gate_mode"].default == "shadow"
     assert fields["promise_gate_max_reentries"].default == 2
-    assert fields["promise_gate_default_due_minutes"].default == 60
+    assert fields["promise_gate_default_due_minutes"].default == 1440  # 24 h: an hour pinged long before "later"
     assert fields["promise_gate_grace_seconds"].default == 900
     assert fields["promise_gate_classifier_enabled"].default is False
 
@@ -1076,10 +1076,11 @@ def test_a_200_kb_reply_ending_in_a_long_passive_sentence_scans_in_milliseconds(
 
 
 def test_the_detector_version_names_the_passive_rule():
-    """Review M8: the passive rule changed the detector, so its shadow rows must be told apart from PR A's."""
+    """Review M8: the passive rule changed the detector, so its shadow rows must be told apart from PR A's; v3 (the
+    owner-gated offers and the C-id backing) from B1's."""
     from nous.cognitive.promise_gate import DETECTOR_VERSION
 
-    assert DETECTOR_VERSION == "stage1-v2"
+    assert DETECTOR_VERSION == "stage1-v3"
 
 
 def test_the_pr_merged_by_then_stays_a_stage1_positive():

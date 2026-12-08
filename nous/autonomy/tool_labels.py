@@ -15,6 +15,7 @@ TOOL_LABELS: Mapping[str, str] = MappingProxyType(
         "cache_retrieve": "Read back a long result",
         "cancel_task": "Cancel a task",
         "commit": "Record a commitment",
+        "commitment_close": "Close a commitment",
         "complete_initiation": "Finish first-time setup",
         "compose_surface": "Build a companion app",
         "create_censor": "Create a censor",

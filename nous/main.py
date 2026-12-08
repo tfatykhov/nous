@@ -1955,6 +1955,7 @@ async def create_components(settings: Settings) -> dict:
     # F034: Heartbeat proactive monitoring
     dynamic_loader = None
     heartbeat_runner = None
+    commitment_watcher = None  # F111: built with the heartbeat, given the DAG store below
     memory_write_health_check = None  # P4: bound to the companion's surface service below, when there is one
     if settings.heartbeat_enabled:
         try:
@@ -2061,7 +2062,6 @@ async def create_components(settings: Settings) -> dict:
 
             # F111 PR B1: the overdue watcher runs as a task of the heartbeat runner and pings through its Telegram
             # send (the closure reads heartbeat_runner, bound just below, before start()).
-            commitment_watcher = None
             if settings.promise_watcher_enabled:
                 from nous.heartbeat.commitment_watcher import CommitmentWatcher
                 from nous.heartbeat.send_result import SendResult
@@ -2247,6 +2247,9 @@ async def create_components(settings: Settings) -> dict:
                 # dag_create checks this flag and refuses when it is False.
                 dag_orchestrator.clock_wired = True
                 logger.info("F038: DAG orchestrator wired to heartbeat runner")
+                if commitment_watcher is not None:
+                    # F111: an overdue promise's wake-up is a DAG (the owner's switch decides whether one is made).
+                    commitment_watcher.set_dag(dag_store, dag_orchestrator)
             else:
                 # F087: previously silent. Tools registered regardless of the
                 # tick being wired, so with the heartbeat disabled the agent

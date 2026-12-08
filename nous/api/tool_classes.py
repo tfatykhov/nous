@@ -94,6 +94,7 @@ TOOL_CLASSES: Mapping[str, ToolClass] = MappingProxyType({
     "dag_manage": _reach(_WRITE, private=True, out=False),  # other work's results
     # F111: a ledger row with a deadline. _WRITE, not _SPAWN: it starts no work, so every context may call it.
     "commit": _reach(_WRITE, private=False, out=False),
+    "commitment_close": _reach(_WRITE, private=False, out=False),
     # F099: a continuation's decision and its staged proposals, injected per turn via extra_tools (never
     # registered); classified so the ledger and the internal_only rules read one table.
     "resolve_intention": _reach(_WRITE, private=False, out=False),

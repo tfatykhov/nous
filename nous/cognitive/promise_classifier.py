@@ -6,9 +6,10 @@ sentence: does the speaker commit to specific work after this reply ends? The ve
 ``evidence.stage2`` (``promise``, ``not_promise`` or ``error``); the overdue watcher never pings a ``not_promise`` row.
 
 What it sends: only the row's stored ``promise_text`` (the one flagged sentence, already cleaned and redacted, at most
-500 characters). Never the reply, the conversation or a tool result. Anthropic only, through
-``call_background_llm_structured`` (purpose ``promise_gate_classifier``), the helper the actionability and
-contradiction calls use. Only gate rows are classified; a ``commit`` row is the agent's own explicit record.
+500 characters) and its ``source_kind`` (the kind of turn it was written in). Never the reply, the conversation or
+a tool result. Anthropic only, through ``call_background_llm_structured`` (purpose ``promise_gate_classifier``), the
+helper the actionability and contradiction calls use. Only gate rows are classified; a ``commit`` row is the agent's
+own explicit record.
 
 When it runs: ``PromiseGate.run`` hands each row it wrote to ``ClassifierScheduler.submit`` and returns; the turn
 never waits for the call. Fail-open: a timeout, an exception or a bad label stores ``error`` (best effort) with one
@@ -30,7 +31,9 @@ logger = logging.getLogger(__name__)
 
 # s2-v2: the examples are no longer fixture sentences or close paraphrases of them (review M5 on PR #906), so the
 # labelled fixtures measure the model, not whether it can read its own prompt.
-PROMPT_VERSION = "s2-v2"
+# s2-v3: the turn kind is sent with the sentence, and a plan step of running work, an owner-gated step, a conditional
+# offer and a policy are named as not_promise.
+PROMPT_VERSION = "s2-v3"
 PURPOSE = "promise_gate_classifier"
 TOOL_NAME = "classify_promise"
 MAX_TOKENS = 300
@@ -38,7 +41,9 @@ REASON_MAX = 200
 VERDICTS: frozenset[str] = frozenset({"promise", "not_promise"})
 CLOSE_TIMEOUT_SECONDS = 5.0
 
-SYSTEM_PROMPT = """You classify ONE sentence an AI assistant wrote at the end of a reply to its owner.
+SYSTEM_PROMPT = """You classify ONE sentence an AI assistant wrote at the end of a reply or a background step. You
+also see the kind of turn it was written in: chat_stream or chat_turn (a reply to the owner), subtask, dag_node,
+scheduled or continuation (background work that is still running).
 
 Answer "promise" only when the speaker commits to do specific work AFTER this reply ends: one task it will carry
 out later ("I'll rebase the migration branch after lunch and post the diff", "I'll email the supplier as soon as
@@ -53,9 +58,14 @@ Answer "not_promise" for:
 - something someone else will do, or a state of the world ("The office will be shut on the holiday.", "The finance
   team will finish the audit next quarter.");
 - a hypothetical ("with a bigger budget I'd move the cache to faster disks");
+- the next step of work that is already running, said in a background turn ("When the crawler reports back I'll
+  merge its two lists into one table", "Once step 2 lands I'll tick off item b"): the running work carries it;
+- a step that waits for the owner ("after you sign off on the draft I'll publish it", "next time you're at the
+  keyboard I'll walk you through it");
+- an offer that needs a yes ("Give me the go-ahead and I'll rotate the keys");
 - a question.
 
-You see only the sentence. Give the verdict and a reason of at most one short sentence."""
+You see only the sentence and the turn kind. Give the verdict and a reason of at most one short sentence."""
 
 OUTPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -143,7 +153,7 @@ class ClassifierScheduler:
                     self._client,
                     model,
                     SYSTEM_PROMPT,
-                    row.promise_text,
+                    f"Turn kind: {row.source_kind}\nSentence: {row.promise_text}",
                     TOOL_NAME,
                     "Record whether the sentence is a promise of later work.",
                     OUTPUT_SCHEMA,

@@ -662,6 +662,9 @@ async def test_one_failed_run_does_not_show_the_dead_man_line(caplog):
         async def list_watchable(self, **kwargs):
             return []
 
+        async def list_wake_ended(self, **kwargs):
+            return []
+
     t0 = datetime(2026, 11, 12, 9, 0, tzinfo=UTC)
     w = CommitmentWatcher(FailsOnce(), _settings(promise_watcher_since=t0.isoformat()), Send(), started_at=t0)
     assert w.start_checks()
@@ -852,9 +855,10 @@ def test_the_longest_message_fits_telegram():
             label=f"C-{100000 + i}",
             promise_text="x" * 500,
             due_at=t0,
-            evidence={"due_parsed": False},
+            evidence={"due_parsed": False, "wake": {"state": "started"}},  # every suffix: the longest line
             detected_by="gate",
             stage2={},
+            artifact_kind="dag",
         )
         for i in range(15)
     ]

@@ -412,6 +412,7 @@ FRAME_TOOLS: dict[str, list[str]] = {
     "conversation": [
         "record_decision",
         "commit",  # F111: every frame may record an obligation
+        "commitment_close",  # F111: and close one
         "resolve_decisions",
         "list_decisions",
         "learn_fact",
@@ -451,6 +452,7 @@ FRAME_TOOLS: dict[str, list[str]] = {
         "write_file",
         "record_decision",
         "commit",  # F111: every frame may record an obligation
+        "commitment_close",  # F111: and close one
         "resolve_decisions",
         "list_decisions",
         "learn_fact",
@@ -469,6 +471,7 @@ FRAME_TOOLS: dict[str, list[str]] = {
     "decision": [
         "record_decision",
         "commit",  # F111: every frame may record an obligation
+        "commitment_close",  # F111: and close one
         "resolve_decisions",
         "list_decisions",
         "recall_deep",
@@ -489,6 +492,7 @@ FRAME_TOOLS: dict[str, list[str]] = {
     "creative": [
         "learn_fact",
         "commit",  # F111
+        "commitment_close",  # F111: and close one
         "recall_deep",
         "get_procedure",
         "write_file",
@@ -499,6 +503,7 @@ FRAME_TOOLS: dict[str, list[str]] = {
     "debug": [
         "record_decision",
         "commit",  # F111: every frame may record an obligation
+        "commitment_close",  # F111: and close one
         "recall_deep",
         "get_procedure",
         "bash",
@@ -6476,7 +6481,9 @@ Rules:
         if mode == "off":
             return None
         task = self._track_promise_gate_task(
-            self._run_promise_gate(gate, response_text, tool_results, path, session_id, turn_id, ctx.kind)
+            self._run_promise_gate(
+                gate, response_text, tool_results, path, session_id, turn_id, ctx.kind, ctx.root_intention_id
+            )
         )
         if mode == "shadow":
             return None
@@ -6491,6 +6498,7 @@ Rules:
         session_id: str | None,
         turn_id: str,
         context_kind: str | None,
+        root_intention_id: Any = None,
     ) -> str | None:
         """One bounded gate run: the footer, or None. Never raises (cancellation still propagates)."""
         try:
@@ -6502,6 +6510,7 @@ Rules:
                     session_id=session_id,
                     turn_id=turn_id,
                     context_kind=context_kind,
+                    root_intention_id=str(root_intention_id) if root_intention_id else None,
                 )
             )
         except TimeoutError:

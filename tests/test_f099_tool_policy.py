@@ -47,6 +47,7 @@ LINEAGE_ALLOWED = frozenset(
         "cancel_task",
         "ingest_document",
         "commit",  # F111: an obligation ledger row; a write that starts no work, so every lineage may record one
+        "commitment_close",  # F111: closes the agent's own ledger row with evidence; a promise wake-up must close it
     }
 )
 

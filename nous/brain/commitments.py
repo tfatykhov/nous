@@ -308,6 +308,20 @@ class CommitmentStore:
             row = result.first()
         return _row(row) if row is not None else None
 
+    async def live_short_ids(self, short_ids: set[int]) -> set[int]:
+        """Those of ``short_ids`` that name a live row of this agent."""
+        if not short_ids:
+            return set()
+        async with self._db.session() as session:
+            result = await session.execute(
+                text(
+                    "SELECT short_id FROM brain.commitments WHERE agent_id = :agent_id AND short_id = ANY(:ids) "
+                    "AND status IN ('open', 'backed', 'proposed')"
+                ),
+                {"agent_id": self._agent_id, "ids": sorted(short_ids)},
+            )
+            return {int(r[0]) for r in result.all()}
+
     async def link_artifact(self, short_id: int, artifact_kind: str, artifact_id: str) -> Commitment | None:
         """Link an artifact to a live row and mark it ``backed``. None when no live row has that id."""
         async with self._db.session() as session:
@@ -382,6 +396,78 @@ class CommitmentStore:
         ``list_watchable`` no longer returns it."""
         return await self._merge_evidence(row_id, "watch", {"suppressed_by": tool_call_id, "at": now.isoformat()})
 
+    async def wakes_since(self, since: datetime) -> int:
+        """How many rows of this agent were claimed for a wake-up at or after ``since`` (the daily cap's count)."""
+        async with self._db.session() as session:
+            result = await session.execute(
+                text(
+                    "SELECT count(*) FROM brain.commitments WHERE agent_id = :agent_id "
+                    "AND CAST(evidence -> 'wake' ->> 'at' AS TIMESTAMPTZ) >= :since"
+                ),
+                {"agent_id": self._agent_id, "since": since},
+            )
+            return int(result.scalar_one())
+
+    async def from_wake_lineage(self, row_ids: list[UUID], origin_kind: str) -> set[UUID]:
+        """Those of ``row_ids`` written in a turn whose lineage root (``evidence.root_intention``) has
+        ``origin_kind``: a wake-up's own rows."""
+        if not row_ids:
+            return set()
+        async with self._db.session() as session:
+            result = await session.execute(
+                text(
+                    "SELECT c.id FROM brain.commitments c JOIN brain.intentions i ON i.agent_id = c.agent_id "
+                    "AND CAST(i.id AS TEXT) = c.evidence ->> 'root_intention' "
+                    "WHERE c.agent_id = :agent_id AND c.id = ANY(:ids) AND i.origin_kind = :origin_kind"
+                ),
+                {"agent_id": self._agent_id, "ids": list(row_ids), "origin_kind": origin_kind},
+            )
+            return {r[0] for r in result.all()}
+
+    async def claim_wake(self, row_id: UUID, now: datetime) -> bool:
+        """``evidence.wake = {state: claimed, at}`` on an open row with no artifact that was never woken or pinged.
+        True when this call claimed it: a row is woken at most once."""
+        async with self._db.session() as session:
+            result = await session.execute(
+                text(
+                    "UPDATE brain.commitments SET updated_at = now(), evidence = coalesce(evidence, '{}'::jsonb) || "
+                    "jsonb_build_object('wake', jsonb_build_object('state', 'claimed', 'at', CAST(:now AS TEXT))) "
+                    "WHERE agent_id = :agent_id AND id = :id AND status = 'open' AND artifact_id IS NULL "
+                    "AND notify_count = 0 AND (evidence -> 'wake') IS NULL"
+                ),
+                {"agent_id": self._agent_id, "id": row_id, "now": now.isoformat()},
+            )
+            await session.commit()
+        return bool(result.rowcount)
+
+    async def set_wake(self, row_id: UUID, doc: dict[str, Any]) -> bool:
+        """Replace ``evidence.wake`` (the wake-up's outcome: its DAG, or why there is none)."""
+        return await self._merge_evidence(row_id, "wake", doc)
+
+    async def list_wake_ended(self, limit: int = 100) -> list[Commitment]:
+        """Rows a wake-up DAG backs whose work is over and that are still not closed, never pinged: the DAG's
+        lineage has no intention still running or waiting (pending, result_ready, deciding, awaiting_owner), or its
+        root was cancelled or expired. The continuation that follows the DAG counts as its work."""
+        async with self._db.session() as session:
+            result = await session.execute(
+                text(
+                    f"SELECT {_COLUMNS} FROM brain.commitments WHERE agent_id = :agent_id AND id IN ("
+                    "SELECT c.id FROM brain.commitments c "
+                    "JOIN brain.intentions d ON d.agent_id = c.agent_id AND d.source_kind = 'dag' "
+                    "AND d.source_id = c.artifact_id "
+                    "JOIN brain.intentions r ON r.agent_id = c.agent_id AND r.id = d.root_id "
+                    "WHERE c.agent_id = :agent_id AND c.status = 'backed' AND c.artifact_kind = 'dag' "
+                    "AND c.notify_count = 0 AND (c.evidence -> 'wake') IS NOT NULL "
+                    "AND (r.root_cancelled_at IS NOT NULL OR r.root_expired_at IS NOT NULL OR NOT EXISTS ("
+                    "SELECT 1 FROM brain.intentions i WHERE i.agent_id = c.agent_id AND i.root_id = d.root_id "
+                    "AND i.state IN ('pending', 'result_ready', 'deciding', 'awaiting_owner')))) "
+                    "ORDER BY due_at, id LIMIT :limit"
+                ),
+                {"agent_id": self._agent_id, "limit": limit},
+            )
+            rows = result.all()
+        return [_row(r) for r in rows]
+
     async def find_suppressors(self, rows: list[Commitment]) -> dict[UUID, str]:
         """For each row with a session, the first successful ``schedule_task``, ``spawn_task``, ``dag_create`` or
         ``heartbeat_check_create`` call recorded in ``nous_system.tool_call_log`` in the same session, on a later
@@ -414,7 +500,8 @@ class CommitmentStore:
 
     async def claim_for_ping(self, row_ids: list[UUID], run_id: str, now: datetime) -> list[Commitment]:
         """Claim rows for one ping: ``notify_count = 1`` and ``evidence.ping = {state: claimed, run_id, claimed_at,
-        unknown_sends}``, only where ``notify_count = 0`` and the row is still open or proposed. Returns the rows this
+        unknown_sends}``, only where ``notify_count = 0`` and the row is still open, proposed or backed (a wake-up's
+        row whose work ended unclosed: ``list_wake_ended``). Returns the rows this
         call claimed: a concurrent run, or a second process, claims none of them again. ``unknown_sends`` is carried
         over from the row as it is at the claim (a set, never an increment)."""
         if not row_ids:
@@ -427,7 +514,7 @@ class CommitmentStore:
                     "'state', 'claimed', 'run_id', CAST(:run_id AS TEXT), 'claimed_at', CAST(:now AS TIMESTAMPTZ), "
                     "'unknown_sends', coalesce(CAST(evidence -> 'ping' ->> 'unknown_sends' AS INT), 0))) "
                     "WHERE agent_id = :agent_id AND id = ANY(:ids) AND notify_count = 0 "
-                    f"AND status IN ('open', 'proposed') RETURNING {_COLUMNS}"
+                    f"AND status IN ('open', 'proposed', 'backed') RETURNING {_COLUMNS}"
                 ),
                 {"agent_id": self._agent_id, "ids": list(row_ids), "run_id": run_id, "now": now},
             )
