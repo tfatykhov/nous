@@ -203,3 +203,25 @@ async def test_an_unconfirmed_upload_of_a_day_the_driver_closes_waits_for_the_ow
     await w.store.confirm_done(goal.id, actor="owner")  # the owner checked: the day closes, the upload is resolved
     await w.store.reconcile_deliveries()
     assert (await w.store.get(goal.id)).state == "active"
+
+
+async def test_a_late_outcome_of_a_closed_day_is_used_once_the_goal_stops_daily(runner_env, tmp_path):  # noqa: F811
+    from test_goals_driver import _finish
+
+    w = await world(runner_env, tmp_path, goals_pacing_enabled=True, goals_timezone="UTC")
+    plan = [{"id": "s2", "text": "Deliver", "status": "open"}]
+    await set_goal(w, delivery_rule={**RULE, "required_steps": []}, plan=plan, daily_at_minute=540)
+    await saved(w, state="unknown")
+    await _finish(w, w.root)
+    await w.driver.tick()  # the driver closes the day: the unknown receipt waits, unused
+    async with w.db.session() as s:  # Telegram's answer arrives late: the file was sent
+        await s.execute(
+            update(TelegramDelivery)
+            .where(TelegramDelivery.goal_id == w.goal.id)
+            .values(state="sent", message_id=27, sent_at=datetime.now(UTC))
+        )
+        await s.commit()
+    await w.store.change_sessions(w.goal.id, changes={"daily_at_minute": None}, actor="owner")
+    await w.store.reconcile_deliveries()
+    goal = await w.store.get(w.goal.id)
+    assert (goal.state, goal.plan[0]["status"]) == ("active", "open")  # the old day's file does not finish the goal
