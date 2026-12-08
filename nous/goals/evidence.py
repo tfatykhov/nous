@@ -34,7 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from nous.brain import intentions
 from nous.brain.continuation import INTENT_SESSION_PREFIX
-from nous.storage.models import ExecutionDAG, ExecutionLedgerEntry, Intention, Subtask
+from nous.storage.models import ExecutionDAG, ExecutionLedgerEntry, GoalSession, Intention, Subtask
 
 PREFIX_CHARS = 8
 FILES_LISTED = 30  # the files under the root's directory the citeable list gives at most
@@ -107,6 +107,33 @@ def _ledger_where(scope: Scope, *, any_status: bool = False) -> list[Any]:
             E.session_id == f"{INTENT_SESSION_PREFIX}{scope.root_id}",
             _lineage(scope, intentions.SOURCE_SUBTASK, E.subtask_id),
             _lineage(scope, intentions.SOURCE_DAG, E.dag_id),
+        ),
+    ]
+
+
+def unsettled_where(agent_id: str, goal_id: UUID) -> list[Any]:
+    """Ledger rows whose outcome is not known yet (``pending`` or ``unknown``) of any session of the goal, by the same
+    lineage as ``_ledger_where`` and at any time."""
+    E = ExecutionLedgerEntry
+    of_goal = (GoalSession.agent_id == agent_id, GoalSession.goal_id == goal_id)
+    roots = select(GoalSession.root_id).where(*of_goal)
+    sessions = select(INTENT_SESSION_PREFIX + cast(GoalSession.root_id, Text)).where(*of_goal)
+
+    def lineage(kind: str, id_column: Any) -> Any:
+        return exists().where(
+            Intention.agent_id == agent_id,
+            Intention.root_id.in_(roots),
+            Intention.source_kind == kind,
+            Intention.source_id == cast(id_column, Text),
+        )
+
+    return [
+        E.agent_id == agent_id,
+        E.status.in_(("pending", "unknown")),
+        or_(
+            E.session_id.in_(sessions),
+            lineage(intentions.SOURCE_SUBTASK, E.subtask_id),
+            lineage(intentions.SOURCE_DAG, E.dag_id),
         ),
     ]
 
