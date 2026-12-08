@@ -101,7 +101,7 @@ def test_the_users_and_limits():
     }
     for name in ("nous-gate", "nous-relay"):  # an address of one network is not answered for on another
         assert SERVICES[name]["sysctls"] == {"net.ipv4.conf.all.arp_ignore": 1, "net.ipv4.ip_forward": 0}
-    assert box["tmpfs"] == ["/tmp:size=192m,mode=1777,exec"]
+    assert box["tmpfs"] == ["/tmp:size=512m,mode=1777,exec"]
     assert [SERVICES[n].get("command") for n in SMALL] == [["python", f"/srv/{n[5:]}.py"] for n in SMALL]
     assert "command" not in box
 

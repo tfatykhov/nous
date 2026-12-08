@@ -39,7 +39,7 @@ x-box: &box
     kernel.shmmax: 1048576
     kernel.msgmni: 16
     kernel.sem: "32 1024 32 32"
-  tmpfs: ["/tmp:size=192m,mode=1777,exec"]
+  tmpfs: ["/tmp:size=512m,mode=1777,exec"]
   restart: unless-stopped
   logging: *box-logging
 

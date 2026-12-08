@@ -133,7 +133,7 @@ In the host's `.env`; none has an address as default. Empty: the program that ne
 | `BOX_PROBE_PUBLIC` | `203.0.113.10:443` | boxes: a public IPv4 address (a name fails) and port that answers; a box must not reach it directly |
 | `BOX_PROBE_NAME` | `www.example` | boxes: a public name; a box must not resolve it |
 | `BOX_WORK_MAX_GB` | `20` | boxes: the stated size of `/work` |
-| `BOX_MEMORY` | `1024m` | boxes: the memory of each, swap included; empty: 768 MB, of which `/tmp` has 192 at most |
+| `BOX_MEMORY` | `1024m` | boxes: the memory of each, swap included; empty: 768 MB, of which `/tmp` has 512 at most |
 | `BOX_WORK_DIR`, `BOX_STORE_DIR` | `/srv/nousbox/work` | the two file systems. Empty: plain volumes, and the boxes stay closed |
 | `BOX_RELAY_HOST`, `BOX_RELAY_KEY` | `code.example` | relay and boxes: the code host; relay: the only key in the boxes' containers. The key has 20 to 255 of `A-Z a-z 0-9 _ -`; empty or anything else: the relay forwards nothing (`not_configured`). With a good host it still sends a read of a repository that is not listed back to the host |
 | `BOX_RELAY_API_HOST` | `api.github.com` | relay: the code host's REST API, for pull requests. Empty: every `/_relay/` call is refused (`api_off`); malformed: the relay forwards nothing |
