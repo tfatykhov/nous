@@ -28,8 +28,6 @@ def model_rows(settings: Any) -> list[dict[str, Any]]:
 def tool_rows() -> list[dict[str, Any]]:
     """The tools a set can name, by label, with what the web-and-private rule reads of each, whether a member type may
     name it (``member``) and whether it needs a goal with the sandbox (``sandbox``)."""
-    from nous.goals.team_tools import TEAM_TOOLS
-
     rows = []
     for name in TOOL_CLASSES:
         if worker_options.unlistable(name) is None:
@@ -40,7 +38,7 @@ def tool_rows() -> list[dict[str, Any]]:
                     "label": tool_label(name),
                     "reads_private": private,
                     "sends_out": out,
-                    "member": name in TEAM_TOOLS,
+                    "member": name in worker_options.TEAM_TOOLS,
                     "sandbox": name in BOX_TOOLS,
                 }
             )

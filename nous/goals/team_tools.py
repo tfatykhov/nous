@@ -75,26 +75,8 @@ from nous.storage.models import (
 
 logger = logging.getLogger(__name__)
 
-# The tools a member's task may be given: reading, the web and its own folder. Nothing that writes memory, cancels,
-# sends, schedules, starts work or runs code on the server. browser_task only for a goal it is allowed to, the tools of
-# the sandbox only for a goal the owner allowed it. Besides these, the tools of one connected service that the
-# owner allowed to the goal, with CONNECTED_WITH and nothing else.
-TEAM_TOOLS: frozenset[str] = frozenset(
-    {
-        "box_keep",
-        "box_run",
-        "browser_task",
-        "cache_retrieve",
-        "get_procedure",
-        "list_decisions",
-        "read_file",
-        "read_goal_file",
-        "recall_deep",
-        "web_fetch",
-        "web_search",
-        "write_file",
-    }
-)
+# Defined beside the sets and member types checked against it, which import nothing of the goal package.
+TEAM_TOOLS = worker_options.TEAM_TOOLS
 BROWSER_TOOL = "browser_task"
 
 

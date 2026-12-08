@@ -43,6 +43,26 @@ SET_TOOLS_MAX = 40
 MODELS_MAX = 10
 ROLES_MAX = 30
 _SET_NAME = re.compile(r"[a-z][a-z0-9_-]{0,30}")
+# The tools a member's task may be given: reading, the web and its own folder. Nothing that writes memory, cancels,
+# sends, schedules, starts work or runs code on the server. browser_task only for a goal it is allowed to, the tools of
+# the sandbox only for a goal the owner allowed it. Besides these, the tools of one connected service that the
+# owner allowed to the goal, with team_tools.CONNECTED_WITH and nothing else.
+TEAM_TOOLS: frozenset[str] = frozenset(
+    {
+        "box_keep",
+        "box_run",
+        "browser_task",
+        "cache_retrieve",
+        "get_procedure",
+        "list_decisions",
+        "read_file",
+        "read_goal_file",
+        "recall_deep",
+        "web_fetch",
+        "web_search",
+        "write_file",
+    }
+)
 TYPES_MAX = 12
 TYPE_NAME_MAX = 24
 TYPE_ABOUT_MAX = 200
@@ -296,8 +316,6 @@ def _usable(value: Any, problem: Callable[[Any, Any], str | None]) -> tuple[dict
 def _type_problem(name: Any, member_type: Any, words: Callable[[str], str]) -> str | None:
     """Why one member type may not stand, or None. Its role and model are checked against the other settings when it is
     saved (``nous.autonomy.team.types_stored_problem``) and again when a task is given out."""
-    from nous.goals.team_tools import TEAM_TOOLS
-
     if not isinstance(name, str) or not _TYPE_NAME.fullmatch(name):
         return (
             f"A type's name must be lowercase letters, digits or -, starting with a letter, at most {TYPE_NAME_MAX} "
