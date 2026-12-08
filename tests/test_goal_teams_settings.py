@@ -294,3 +294,14 @@ async def test_a_saved_type_that_cannot_stand_now_is_skipped_alone(rig):  # noqa
     assert dict(r.settings.worker_member_types) == {"finder": TYPE}
     body = await _get(r, "/autonomy/team")
     assert list(body["skipped_types"]) == ["old"] and "there is no such tool" in body["skipped_types"]["old"]
+
+
+@pytest.mark.postgres_only
+async def test_a_changed_built_in_type_that_cannot_stand_now_is_hidden_not_restored(rig):  # noqa: F811
+    r = await rig()
+    entry = entry_by_key("worker_member_types")
+    r.store._apply_entry(entry, {"researcher": {**TYPE, "tools": ["no_such_tool"]}}, stored=True)
+    assert dict(r.settings.worker_member_types) == {"researcher": None}
+    assert "researcher" not in worker_options.member_types(r.settings)
+    body = await _get(r, "/autonomy/team")
+    assert list(body["skipped_types"]) == ["researcher"]

@@ -344,8 +344,10 @@ def member_types(settings: Any) -> dict[str, Mapping[str, Any]]:
 
 def usable_types(value: Any, words: Callable[[str], str] = str) -> tuple[dict[str, Any], dict[str, str]]:
     """The saved member types that may stand now, and the others by name with why not. A task given one of the others
-    is refused as a type there is not."""
-    return _usable(value, lambda name, item: _type_problem(name, item, words))
+    is refused as a type there is not. One of them that changed a built-in type hides it (null): the owner changed
+    that type, so the built-in tools do not come back in its place."""
+    kept, skipped = _usable(value, lambda name, item: _type_problem(name, item, words))
+    return {**kept, **{name: None for name in skipped if name in BUILTIN_TYPES}}, skipped
 
 
 def sends_out(worker_tools: frozenset[str] | None) -> bool:
