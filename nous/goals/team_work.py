@@ -225,20 +225,34 @@ def register_goal_file_tool(dispatcher: Any, settings: Any, database: Database) 
 
 
 async def check_artifact_sources(session: AsyncSession, agent_id: str, goal_id: UUID, paths: Sequence[str]) -> None:
+    """Each path's task, read once: an online task of this goal that ran; for its whole folder (``.../out/``), one
+    whose run has ended too, for the folder is what it holds when it is read."""
+    folders: dict[tuple[UUID, int], bool] = {}
     for path in paths:
-        root, number = team_task.artifact_owner(path)
-        producer = await session.scalar(
-            select(TeamTask.id).where(
-                TeamTask.agent_id == agent_id,
-                TeamTask.goal_id == goal_id,
-                TeamTask.root_id == root,
-                TeamTask.n == number,
-                TeamTask.side == "out",
-                TeamTask.run_id.is_not(None),
+        owner = team_task.artifact_owner(path)
+        folders[owner] = folders.get(owner, False) or path.endswith("/")
+    for (root, number), folder in folders.items():
+        found = (
+            await session.execute(
+                select(Subtask.status)
+                .select_from(TeamTask)
+                .outerjoin(Subtask, and_(Subtask.id == TeamTask.run_id, Subtask.agent_id == agent_id))
+                .where(
+                    TeamTask.agent_id == agent_id,
+                    TeamTask.goal_id == goal_id,
+                    TeamTask.root_id == root,
+                    TeamTask.n == number,
+                    TeamTask.side == "out",
+                    TeamTask.run_id.is_not(None),
+                )
             )
-        )
-        if producer is None:
+        ).first()
+        if found is None:
             raise team_task.PathRefused("the artifact must belong to an online task of this goal")
+        if folder and found.status in ("pending", "running"):
+            raise team_task.PathRefused(
+                f"task {number} is still working: give its whole out/ folder to a task that waits for it (after)"
+            )
 
 
 def task_text(*, member: str, title: str, brief: str, done_when: str) -> str:

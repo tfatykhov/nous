@@ -465,7 +465,8 @@ class TeamTools:
         asked = await self._bind_artifacts(asked, after or None)
         files = await asyncio.to_thread(team_task.read_inputs, asked.inputs, self._settings)
         await self._inputs_allowed(asked)
-        self._no_secret(asked, [*(file.text for file in files), *asked.artifact_paths])
+        names = [*asked.artifact_paths, *(a.path for a in asked.artifacts)]  # a folder's files too
+        self._no_secret(asked, [*(file.text for file in files), *names])
         asked = await self._gated(asked)
         digests = [file.digest for file in files]
         digest = self._digest(goal, asked, digests)
@@ -904,6 +905,7 @@ class TeamTools:
             )
         except team_task.PathRefused as refused:
             raise _Refused(f"a file it is to send could not be read as it started: {refused}") from None
+        self._no_secret(asked, [a.path for a in files])  # a folder's files are named only now
         asked = replace(asked, artifacts=files)
         task.inputs = [
             *(item for item in task.inputs if item.get("kind") != "artifact"),

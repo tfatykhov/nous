@@ -129,12 +129,27 @@ async def test_the_limit_counts_each_reference_in_a_text_at_its_wire_size():
         ("run(nous-artifact:)", "must name one assigned file"),
         (f"run('nous-artifact:{PATH}', 'nous-artifact:')", "must name one assigned file"),
         ("run('nous-artifact:intentions/test/tasks/1/out/other.bin')", "other.bin' was not assigned"),
-        (f"run('nous-artifact:{PATH}.')", "was not assigned"),  # a reference ends where a path cannot
+        (f"run('nous-artifact:{PATH}x')", "clip.binx' was not assigned"),
     ],
 )
 async def test_a_reference_in_a_text_to_no_assigned_file_refuses_the_call(text, words):
     with pytest.raises(TeamTaskError, match=re.escape(words)):
         await prepare_arguments("execute", {"code": text}, assigned(), 1 << 20)
+
+
+@pytest.mark.parametrize("after", [".", "/", ".\n", "\n", " and more."])
+async def test_a_reference_ends_with_the_files_name_whatever_follows(after):
+    wire = await prepare_arguments("execute", {"code": f"nous-artifact:{PATH}{after}"}, assigned(), 1 << 20)
+    assert wire == {"code": f"{b64(DATA)}{after}"}
+
+
+async def test_a_service_that_takes_no_files_gets_text_naming_the_scheme_as_it_is():
+    access = assigned()
+    args = {"body": f"Write nous-artifact:{PATH} where the file goes.", "list": ["a nous-artifact: b"]}
+    assert await prepare_arguments("create_file", args, access, 0) is None
+    access.read.assert_not_awaited()
+    with pytest.raises(TeamTaskError, match="disabled"):  # a value that is a reference is refused, as before
+        await prepare_arguments("create_file", {"body": f"nous-artifact:{PATH}"}, access, 0)
 
 
 def receipt(*texts, structured=None, error=False):

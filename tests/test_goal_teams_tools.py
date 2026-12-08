@@ -775,6 +775,46 @@ async def test_a_folder_of_more_files_than_a_member_may_send_is_refused(runner_e
 
 
 @postgres
+async def test_the_folder_of_a_task_still_at_work_goes_only_to_a_task_that_waits_for_it(  # noqa: F811
+    runner_env,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+):
+    w = await deploy_world(runner_env, tmp_path, monkeypatch, ["index.html"])
+    folder = f"intentions/{(await rows(w))[0].root_id}/tasks/1/out/"
+    write_out(tmp_path, folder, ["index.html"])
+    later = tools(w, arrival_n=2)
+    await refused(w, "task 1 is still working: give its whole out/ folder to a task that waits for it", MAKES,
+                  on=later, artifacts=[folder])
+    assert not (await assign(w, MAKES, on=later, artifacts=w.paths))[1]  # a file of it, named, as before
+
+
+GITHUB_TOKEN_NAME = "ghp_" + "a1B2" * 9 + ".txt"
+
+
+@postgres
+@pytest.mark.parametrize("waits", [False, True])
+async def test_a_folder_file_whose_name_looks_like_a_key_is_not_sent(runner_env, tmp_path, monkeypatch, waits):  # noqa: F811
+    w = await deploy_world(runner_env, tmp_path, monkeypatch, [])
+    folder = f"intentions/{(await rows(w))[0].root_id}/tasks/1/out/"
+    write_out(tmp_path, folder, ["index.html", GITHUB_TOKEN_NAME])
+    await finish(w, (await runs(w))[0])
+    words = "holds what looks like a password or a key; a task is never given one"
+    if not waits:
+        await refused(w, words, MAKES, on=tools(w, arrival_n=2), artifacts=[folder])
+        return
+    # It waits on another task, so the folder is read only as it starts, and nothing of task 1 is handed on to it.
+    turn = tools(w, arrival_n=2)
+    assert not (await assign(w, OUT, member="Dee", on=turn))[1]
+    text, failed = await assign(w, MAKES, on=turn, after=[2], artifacts=[folder])
+    assert not failed and "waits for task 2" in text, text
+    await finish(w, (await runs(w))[-1])
+    said = await tools(w, arrival_n=3).start_ready()
+    assert "Task 3 (Maker 1) will not be started" in said and words in said, said
+    assert (await rows(w))[2].not_started == "blocked"
+
+
+@postgres
 async def test_a_deploy_task_whose_builds_folder_is_empty_at_its_start_is_not_started(  # noqa: F811
     runner_env,  # noqa: F811
     tmp_path,

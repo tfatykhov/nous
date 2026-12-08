@@ -574,6 +574,11 @@ def task_of_path(path: object, workspace_dir: str) -> tuple[UUID | None, int | N
 # ---- the check of a run -----------------------------------------------------------------------------------------
 
 
+# What a reference to a file spells (``mcp_client.team_files``): a sent file's path is only this, and it never ends in
+# "." or "/", so a reference that a sentence or a path goes on from ends with the file's name.
+ARTIFACT_PATH = r"[A-Za-z0-9._/-]*[A-Za-z0-9_-]"
+
+
 def artifact_owner(path: str) -> tuple[UUID, int]:
     """Only a canonical, workspace-relative name beneath a task's out/ folder, or that folder as ``.../out/``."""
     if not isinstance(path, str) or len(path) > 512:
@@ -644,6 +649,11 @@ def artifact_files(paths: Sequence[str], workspace_dir: str) -> list[str]:
     files = list(dict.fromkeys(files))
     if len(files) > ARTIFACTS_MAX:
         raise PathRefused(f"the artifacts are {len(files)} files, more than {ARTIFACTS_MAX}")
+    for path in files:
+        if not re.fullmatch(ARTIFACT_PATH, path):
+            raise PathRefused(
+                f"{path[:200]}: a file sent by reference needs a name of letters, digits, '.', '_' and '-' only"
+            )
     return files
 
 

@@ -10,11 +10,10 @@ from typing import Any
 
 from nous.api.call_outcome import ArtifactAccess
 from nous.mcp_client.config import FILE_SLOT, FileOperation
-from nous.team_task import TeamTaskError
+from nous.team_task import ARTIFACT_PATH, TeamTaskError
 
 PREFIX = "nous-artifact:"
-# Inside a longer text a reference ends at the first character no canonical path is spelled with.
-_IN_TEXT = re.compile(r"nous-artifact:([A-Za-z0-9._/-]*)")
+_REFERENCE = re.compile(f"{PREFIX}((?:{ARTIFACT_PATH})?)")
 
 
 async def prepare_arguments(
@@ -22,12 +21,13 @@ async def prepare_arguments(
 ) -> dict[str, Any] | None:
     """Return a fresh argument tree, or None for an ordinary call. A reference is a whole string value, or a token
     inside a longer one (code that decodes the file, for one). Count repeated references at wire size."""
-    # Each slot's pieces alternate text and paths: ["", path, ""] for a whole value.
+    # Each slot's pieces alternate text and paths. With uploads off (no limit), only a value that begins with a
+    # reference is one, as before: other text may name the scheme (Nous's own docs, for one) and goes out as it is.
     slots: list[tuple[dict | list, str | int, list[str]]] = []
 
     def copy_value(value: Any, parent: dict | list, key: str | int) -> Any:
-        if isinstance(value, str) and PREFIX in value:
-            pieces = ["", value.removeprefix(PREFIX), ""] if value.startswith(PREFIX) else _IN_TEXT.split(value)
+        if isinstance(value, str) and (value.startswith(PREFIX) or (limit and PREFIX in value)):
+            pieces = _REFERENCE.split(value)
             if not all(pieces[1::2]):
                 raise TeamTaskError("a team file reference must name one assigned file")
             slots.append((parent, key, pieces))
