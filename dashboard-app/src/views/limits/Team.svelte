@@ -89,9 +89,13 @@
   let typing = $state<{ name: string | null; draft: MemberType; at: At } | null>(null);
   let typeName = $state('');
   let typeClash = $derived(typing ? clashText(typing.draft.tools, tools, 'type') : null);
-  let typeProblem = $derived(typing?.name === null && typeName ? typeNameProblem(typeName, types) : null);
+  // A renamed type's new name is checked as a new one's; its old one is free.
+  let typeProblem = $derived(typing && typeName && typeName !== typing.name ? typeNameProblem(typeName, types) : null);
+  // A type that was removed while it is in edit keeps its row, so its draft stays on the screen.
+  let typeNames = $derived([...new Set([...Object.keys(types), ...(typing?.name ? [typing.name] : [])])].sort());
+  let typesMoved = $derived(typing !== null && typing.at !== newest(typesRow));
   // A type names its role by name: one approved that can be used now. A saved one that cannot stays shown; the server says why on save.
-  let roleChoices = $derived(skills.filter((s) => roleState(s) !== 'none' && roleState(s) !== 'broken').map((s) => s.name));
+  let roleChoices = $derived([...new Set(skills.filter((s) => roleState(s) !== 'none' && roleState(s) !== 'broken').map((s) => s.name))]);
   let typeModels = $derived(inUse.filter((id) => id.startsWith('claude-')));
   let skippedTypes = $derived(answer?.skipped_types ?? {});
   let skills = $derived(rolesSorted(answer?.roles ?? []));
@@ -236,7 +240,7 @@
   async function editType(name: string | null) {
     const was = name === null ? { about: '', tools: [] } : types[name];
     typing = { name, draft: { ...was, role: was.role ?? '', model: was.model ?? '', tools: was.tools.filter((tool) => tools.some((t) => t.name === tool)) }, at: newest(typesRow) };
-    typeName = '';
+    typeName = name ?? '';
     note(TYPES, null);
     await focus(name === null ? 'team-type-name' : 'team-type-about');
   }
@@ -253,10 +257,19 @@
   }
   async function saveType() {
     if (!typing) return;
-    const name = typing.name ?? typeName.trim();
+    const name = typeName.trim();
+    const was = typing.name;
     const { about, tools: picked, role, model } = typing.draft;
     const value: MemberType = { about: about.trim().split(/\s+/).join(' '), tools: [...picked].sort(), ...(role ? { role } : {}), ...(model ? { model } : {}) };
-    await save(TYPES, TYPES, { ...types, [name]: value }, `The type ${name} is saved.`, 'Save', typing.at, () => { typing = null; });
+    const next = { ...types };
+    if (was !== null) delete next[was];
+    const done = was !== null && was !== name ? `The type ${was} is now ${name}.` : `The type ${name} is saved.`;
+    await save(TYPES, TYPES, { ...next, [name]: value }, done, 'Save', typing.at, () => { typing = null; });
+  }
+  /** Take up the types as they are now, with the draft kept: the next save sends it over them. */
+  function keepType() {
+    if (typing) typing = { ...typing, at: newest(typesRow) };
+    note(TYPES, null);
   }
   async function removeType(name: string) {
     const next = { ...types };
@@ -690,17 +703,15 @@
   {#snippet typeEditor(name: string | null)}
     {#if typing}
       <form class="editor" aria-label={name === null ? NEW_TYPE_LABEL : `Edit the type ${name}`} onsubmit={(e) => { e.preventDefault(); void saveType(); }}>
-        {#if name === null}
-          <div class="name-field">
-            <label class="field-label" for="team-type-name">Name of the type</label>
-            <input id="team-type-name" type="text" bind:value={typeName} autocomplete="off" autocapitalize="off" spellcheck="false"
-              aria-describedby="team-type-hint" aria-invalid={typeProblem !== null} disabled={busy !== null} />
-            <p id="team-type-hint" class="line" class:bad={typeProblem !== null}>{typeProblem ?? TYPE_NAME_HINT}</p>
-          </div>
-        {/if}
+        <div class="name-field">
+          <label class="field-label" for="team-type-name">Name of the type</label>
+          <input id="team-type-name" type="text" bind:value={typeName} autocomplete="off" autocapitalize="off" spellcheck="false"
+            aria-describedby="team-type-hint" aria-invalid={typeProblem !== null} disabled={busy !== null} />
+          <p id="team-type-hint" class="line" class:bad={typeProblem !== null}>{typeProblem ?? TYPE_NAME_HINT}</p>
+        </div>
         <div class="name-field wide">
           <label class="field-label" for="team-type-about">{ABOUT_LABEL}</label>
-          <input id="team-type-about" type="text" bind:value={typing.draft.about} maxlength="200" autocomplete="off" disabled={busy !== null} />
+          <textarea id="team-type-about" rows="2" bind:value={typing.draft.about} maxlength="200" autocomplete="off" disabled={busy !== null}></textarea>
         </div>
         <div class="choose">
           {#if Object.keys(sets).length}
@@ -734,12 +745,13 @@
         {@render picker(typing.draft.tools, toggleType, 'team-type-first')}
         {#if typeClash}<p class="clash" role="alert">{typeClash}</p>{/if}
         {#if needsSandbox(typing.draft.tools)}<p class="warn">{SANDBOX_NEEDED_TEXT}</p>{/if}
+        {#if typesMoved && busy === null}{@render moved('The member types were changed after you began this edit. They are shown as they are now, and your draft is still here: saving it replaces them.', KEEP_LABEL, keepType)}{/if}
         <div class="actions">
           <Button type="submit" size="sm" class="max-md:min-h-11 max-md:px-4"
-            disabled={busy !== null || typeClash !== null || typing.draft.tools.length === 0 || !typing.draft.about.trim() || (name === null && (!typeName || typeProblem !== null))}>{busy === TYPES ? 'Saving…' : 'Save type'}</Button>
+            disabled={busy !== null || typesMoved || typeClash !== null || typing.draft.tools.length === 0 || !typing.draft.about.trim() || !typeName || typeProblem !== null}>{busy === TYPES ? 'Saving…' : 'Save type'}</Button>
           <Button type="button" variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null} onclick={() => void closeType()}>{CANCEL_LABEL}</Button>
           {#if name !== null && Object.hasOwn(types, name)}
-            <button type="button" class="link danger" disabled={busy !== null} onclick={() => void removeType(name)}>Remove this type</button>
+            <button type="button" class="link danger" disabled={busy !== null || typesMoved} onclick={() => void removeType(name)}>Remove this type</button>
           {/if}
         </div>
       </form>
@@ -751,7 +763,7 @@
       <h2 id="team-types">{TYPES_TITLE}</h2>
       <p class="description">{typesRow.description}</p>
       <ul class="rows" aria-labelledby="team-types">
-        {#each Object.keys(types).sort() as name (name)}
+        {#each typeNames as name (name)}
           {@const type = types[name]}
           <li class="row set">
             {#if typing?.name === name}
@@ -878,6 +890,10 @@
   .editor { grid-column: 1 / -1; margin-top: 0.375rem; padding: 0.75rem 0.875rem; border-radius: var(--card-radius-sm); background: var(--wash); min-width: 0; }
   .editor .name-field { margin: 0 0 0.75rem; }
   .editor .wide { max-width: 44rem; }
+  .name-field textarea { padding: 0.375rem 0.625rem; background: var(--surface); border: 1px solid var(--field-border); border-radius: var(--radius-sm);
+    color: var(--text); font: inherit; font-size: 0.875rem; line-height: 1.4; resize: vertical; max-width: 100%; }
+  .name-field textarea:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  .name-field textarea:disabled { opacity: 0.6; }
   /* Where a type's tools start, its role and its model: side by side while they fit. */
   .choose { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; margin: 0 0 0.75rem; }
   .choose .add { margin: 0; flex: 1 1 12rem; max-width: 16rem; }

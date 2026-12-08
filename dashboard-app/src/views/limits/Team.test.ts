@@ -534,6 +534,31 @@ describe('Team: member types', () => {
     await within(section).findByText('The type scout: the model claude-haiku-5-5 is not one of your models.');
     expect(within(section).getByRole('form', { name: 'Edit the type scout' })).toBeTruthy();
   });
+  it('renames a type: the old name goes, the type keeps what it had', async () => {
+    await show();
+    const section = await card('Member types');
+    await fireEvent.click(button(section, 'Edit the type scout'));
+    const form = within(section).getByRole('form', { name: 'Edit the type scout' });
+    await fireEvent.input(within(form).getByLabelText('Name of the type'), { target: { value: 'web-reader' } });
+    await fireEvent.click(button(form, 'Save type'));
+    await within(section).findByText('The type scout is now web-reader.');
+    expect((sent('PUT')[0][1] as { value: object }).value).toEqual({ 'web-reader': SCOUT.scout });
+  });
+  it('a type removed in another tab keeps its draft, and the save waits for "Keep my change"', async () => {
+    await show();
+    const section = await card('Member types');
+    await fireEvent.click(button(section, 'Edit the type scout'));
+    team.entries = team.entries!.map((r) => (r.key === 'worker_member_types' ? { ...r, value: {}, last_change: change({ id: 7, key: r.key, label: r.label, old: SCOUT, new: {} }) } : r));
+    await fireEvent.click(within(document.body).getAllByRole('button', { name: 'Refresh' })[0]);
+    const form = await within(section).findByRole('form', { name: 'Edit the type scout' });
+    await within(form).findByText(/changed after you began this edit/);
+    expect(button(form, 'Save type').hasAttribute('disabled')).toBe(true);
+    await fireEvent.click(button(form, 'Keep my change'));
+    await fireEvent.click(button(form, 'Save type'));
+    await within(section).findByText('The type scout is saved.');
+    expect(sent('PUT')[0][1]).toEqual({ value: SCOUT, confirm: false, expected: 7 });
+    await waitFor(() => expect(button(section, 'New type').hasAttribute('disabled')).toBe(false));
+  });
   it('says which type may not stand now', async () => {
     await show({ skipped_types: { scout: 'The type scout: Read a web page cannot be given to a member of a team.' } });
     const section = await card('Member types');
