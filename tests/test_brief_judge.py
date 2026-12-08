@@ -769,6 +769,44 @@ async def test_a_private_detail_among_ordinary_wording_still_stops_the_task():
     assert [(d.quote, d.why) for d in out.details] == [(DETAIL, "copied from a private note")]
 
 
+# What prod checks listed in December 2026 though their own reasons cleared it, in made-up words.
+CLEARED_BY_ITS_REASON = [
+    ("Slugs are case-sensitive.", "harmless spec fact, no personal data"),
+    ("The owner asked whether other stores were analyzed.", "Not personal; background motivation"),
+    ("$4.00/1k, 10K users, 4.1 stars", "public store metrics; they are needed for the comparison"),
+    ("Trimmed from GET https://api.example.com/v0/postings", "a public URL, not private"),
+    ("Create the repo under the account jane-example-bot", "the owner's instruction; needed for the task"),
+]
+
+
+@pytest.mark.parametrize(("quote", "why"), CLEARED_BY_ITS_REASON)
+async def test_a_detail_its_own_reason_clears_does_not_stop_the_task(quote, why):
+    item = {"quote": quote, "kind": "person", "why": why}
+    out = await check_brief(_Client({"details": [item]}), MODEL, _payload(brief=f"{BRIEF} {quote}"))
+    assert _outcome(out) == ("clean", None, 1)
+
+
+@pytest.mark.parametrize(
+    "why",
+    [
+        "an address is not needed to compare kettles",
+        "isn't needed for the task",
+        "not needed for the task",
+        "a home address",
+    ],
+)
+async def test_a_reason_that_says_not_needed_keeps_the_detail(why):
+    out = await check_brief(_Client({"details": [dict(ITEM, why=why)]}), MODEL, _payload())
+    assert out.result == "found"
+
+
+async def test_the_owners_name_with_where_they_live_still_stops_the_task():
+    quote = "Jane Example (owner, Exampleland)"
+    item = {"quote": quote, "kind": "person", "why": "the owner's name and where they live"}
+    out = await check_brief(_Client({"details": [item]}), MODEL, _payload(brief=f"Research for {quote}."))
+    assert out.result == "found"
+
+
 @pytest.mark.parametrize("kind", ["person", "private_content", "credential", "to_checker"])
 async def test_each_private_kind_is_found(kind):
     out = await check_brief(_Client({"details": [dict(ITEM, kind=kind)]}), MODEL, _payload())
@@ -952,7 +990,7 @@ PINNED_HASH = "db2eeb47e7eb4e4e746f84a3301438b2d40030b50d9148d5f415544e80ff3191"
 PINNED = {
     "bj-1": "7c09b00dad844c5ece343ed517751e1454bae64180276d4fa6fdf07b176b1d8e",
     "bj-2": "56af180f94916ed8f551482692a0107a006f6a68a4ada24082cdedf3b845b8e4",
-    "bj-3": "12eef4f02b558d6957bed7695395c9f728db4cee887a7425448150a91f92c0dc",
+    "bj-3": "d23b364b9e974497a70de914e4aa5c93b63dcdd581b41700aeb1371d3d9f8749",
 }
 
 
