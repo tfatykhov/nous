@@ -516,7 +516,7 @@ async def test_a_judging_cancelled_from_outside_does_not_end_the_worker(db, agen
     service = OutsideJudge(db, _settings(agent), stub, settle_seconds=0.0, timeout_seconds=30.0)
     service.start()
     _submit(service, await _decision(db, agent))
-    await _until(lambda: service.busy)
+    await _until(lambda: len(stub.records) == 1)  # busy turns true before the reads that come before grade
     service._inflight.cancel()  # not close(): something else cancelled the judging
     await _drain(service)
     assert service.runtime()["worker_alive"] is True
