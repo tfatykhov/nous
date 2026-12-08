@@ -96,6 +96,11 @@ DONE_CHECK_SECONDS = 60.0
 DONE_CHECK_REQUESTS = 2
 DONE_CHECK_ITEMS = 50  # member runs, and recorded calls of the session, each read at most
 REASON_CHARS = 200  # the check's reason, as the owner's message and the journal quote it
+# A supported verdict with one of these labels leaves the goal waiting for the owner.
+DONE_CHECK_HOLDING_LABELS = frozenset({"asks_for_verdict", "scope_gap", "claim_not_backed", "evidence_thin"})
+# The claim the report judge grades: that the done-when is met, so "supported" is about completion, not only about
+# whether the coordinator's words match what was done.
+DONE_CLAIM = "Every success criterion of the task is met, so the goal is done. The coordinator's summary: {claim}"
 
 
 def _reason(text: str) -> str:
@@ -418,12 +423,13 @@ class GoalTools:
                         verdict, why = None, "too much to check"
             except Exception as exc:
                 logger.warning("Goal %s: the check of a done claim failed (%s)", goal_id, type(exc).__name__)
-            # Text in the record that tried to set the verdict never finishes a goal, whatever the verdict.
+            # Text in the record that tried to set the verdict, or work that covers less than the done-when, never
+            # finishes a goal, whatever the verdict.
             if (
                 verdict is not None
                 and verdict.status == "ok"
                 and verdict.verdict == "supported"
-                and ("asks_for_verdict" not in verdict.labels)
+                and not DONE_CHECK_HOLDING_LABELS & set(verdict.labels)
             ):
                 note = "Finished: a check confirmed the done claim against what the members reported and what was sent."
                 if verdict.reason:
@@ -514,7 +520,11 @@ class GoalTools:
                 )
                 .limit(1)
             )
-            if unknown is not None or any(call.status in ("pending", "unknown") for call in calls):
+            # Also a send of an earlier session of the goal: a session closes without its sends settled.
+            unsettled = await s.scalar(
+                select(ExecutionLedgerEntry.id).where(*goal_evidence.unsettled_where(self._agent_id, goal_id)).limit(1)
+            )
+            if unknown is not None or unsettled is not None or any(c.status in ("pending", "unknown") for c in calls):
                 return None, "a send's outcome is not known"
             if len(runs) == DONE_CHECK_ITEMS or len(calls) == DONE_CHECK_ITEMS:
                 return None, "too much to check"
@@ -539,7 +549,9 @@ class GoalTools:
             failed = call.status != "success"
             item = {"source": "ledger", "tool": call.tool_name, "status": call.status, "is_error": failed}
             items.append(item | {"result": call.result_summary, "at": call.created_at.timestamp()})
-        said = Claim(judge_evidence.REPORT_CLAIM_GRADER, judge_evidence.REPORT_CLAIM_GRADE, claim)
+        said = Claim(
+            judge_evidence.REPORT_CLAIM_GRADER, judge_evidence.REPORT_CLAIM_GRADE, DONE_CLAIM.format(claim=claim)
+        )
         record = await asyncio.to_thread(judge_evidence.assemble, "goal_done", goal_id, subject, said, items)
         return record, ""
 

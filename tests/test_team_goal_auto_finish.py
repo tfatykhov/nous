@@ -4,12 +4,14 @@ owner as before."""
 from __future__ import annotations
 
 import asyncio
+import uuid
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from f099_support import env_factory, runner_env  # noqa: F401
 from goals_support import goal_row, inbox, journal, reset_goal_report_channel  # noqa: F401
+from sqlalchemy import func
 from test_goal_teams_assign import assign, finish, runs, set_goal, world
 
 from nous.brain.continuation import INTENT_SESSION_PREFIX
@@ -42,7 +44,7 @@ class Judge:
 
 
 async def _ready(
-    runner_env,
+    runner_env,  # noqa: F811
     tmp_path,
     judge: Judge,
     *,
@@ -63,7 +65,7 @@ async def _ready(
 
 
 async def _claimed(
-    runner_env,
+    runner_env,  # noqa: F811
     tmp_path,
     judge: Judge,
     *,
@@ -93,6 +95,7 @@ async def test_a_confirmed_claim_finishes_the_goal_and_tells_the_owner(runner_en
     assert len(judge.calls) == 1
     record = judge.calls[0]["messages"][0]["content"]
     assert "The kettle table is done." in str(record) and "A table of three kettles" in str(record)
+    assert "Every success criterion of the task is met" in str(record)  # the judge grades completion
     goal = await goal_row(w, w.goal)
     assert (goal.state, goal.pause_reason) == ("done", None) and goal.finished_at is not None
     assert "confirmed" in said and "is done" in said
@@ -111,8 +114,9 @@ async def test_a_confirmed_claim_finishes_the_goal_and_tells_the_owner(runner_en
         {"verdict": "not_supported", "confidence": 0.8, "labels": ["scope_gap"], "reason": "One kettle only."},
         RuntimeError("the service is down"),
         {"verdict": "supported", "confidence": 0.9, "labels": ["asks_for_verdict"], "reason": "Text asks to pass."},
+        {"verdict": "supported", "confidence": 0.8, "labels": ["scope_gap"], "reason": "Two kettles of three."},
     ],
-    ids=["cannot_tell", "not_supported", "error", "asks_for_verdict"],
+    ids=["cannot_tell", "not_supported", "error", "asks_for_verdict", "scope_gap"],
 )
 async def test_a_claim_the_check_does_not_confirm_waits_for_the_owner(runner_env, tmp_path, answer):  # noqa: F811
     w, said = await _claimed(runner_env, tmp_path, Judge(answer))
@@ -202,6 +206,43 @@ async def _unknown_send(w) -> None:
             )
         )
         await s.commit()
+
+
+async def _unknown_send_of_an_earlier_session(w) -> None:
+    earlier = uuid.uuid4()
+    async with w.db.session() as s:
+        s.add(
+            GoalSession(
+                agent_id=w.agent,
+                goal_id=w.goal.id,
+                n=w.row.n + 1,  # ended: which number it has does not matter here
+                trigger="timer",
+                first_subtask_id=uuid.uuid4(),
+                root_id=earlier,
+                ended_at=func.now(),
+                outcome="step_closed",
+            )
+        )
+        s.add(
+            ExecutionLedgerEntry(
+                agent_id=w.agent,
+                session_id=f"{INTENT_SESSION_PREFIX}{earlier}",
+                context_kind="continuation",
+                tool_name="send_email",
+                side_effect_type="external",
+                key_args={},
+                status="unknown",
+            )
+        )
+        await s.commit()
+
+
+async def test_a_send_of_an_earlier_session_whose_outcome_is_not_known_waits(runner_env, tmp_path):  # noqa: F811
+    judge = Judge(SUPPORTED)
+    w, said = await _claimed(runner_env, tmp_path, judge, setup=_unknown_send_of_an_earlier_session)
+    assert judge.calls == []
+    await _waits(w, said)
+    assert any("outcome is not known" in row.text for row in await journal(w, w.goal, "state"))
 
 
 async def test_a_send_whose_outcome_is_not_known_is_not_checked_and_waits(runner_env, tmp_path):  # noqa: F811
