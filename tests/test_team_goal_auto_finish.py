@@ -41,21 +41,37 @@ class Judge:
         return SimpleNamespace(content=[block], stop_reason="tool_use", usage={"input_tokens": 9, "output_tokens": 3})
 
 
-async def _ready(runner_env, tmp_path, judge: Judge, *, setup=None) -> tuple[SimpleNamespace, Any]:  # noqa: F811
-    """A team's session whose one member task completed with a report, and its goal_note with ``judge`` as the
-    check's model."""
+async def _ready(
+    runner_env,
+    tmp_path,
+    judge: Judge,
+    *,
+    setup=None,
+    finish_check: bool = True,  # noqa: F811
+) -> tuple[SimpleNamespace, Any]:
+    """A team's session whose one member task completed with a report the finish check passed (unless
+    ``finish_check`` is False), and its goal_note with ``judge`` as the check's model."""
     w = await world(runner_env, tmp_path)
     assert not (await assign(w))[1]
-    await finish(w, (await runs(w))[0], report_jsonb={"summary": "A table of three kettles for Jane Example."})
+    clean = {"finish_check": {"verdict": "clean"}}
+    summary = {"summary": "A table of three kettles for Jane Example."}
+    await finish(w, (await runs(w))[0], report_jsonb=summary, metadata_=clean if finish_check else {})
     if setup is not None:
         await setup(w)
     ref = GoalSessionRef(w.goal.id, w.row.id, w.row.n, w.root.id, w.row.started_at, team=True)
     return w, make_goal_tools(w.db, w.env.settings, w.store, ref, client=judge)["goal_note"][1]
 
 
-async def _claimed(runner_env, tmp_path, judge: Judge, *, setup=None) -> tuple[SimpleNamespace, str]:  # noqa: F811
+async def _claimed(
+    runner_env,
+    tmp_path,
+    judge: Judge,
+    *,
+    setup=None,
+    finish_check: bool = True,  # noqa: F811
+) -> tuple[SimpleNamespace, str]:
     """``_ready``, then a done claim. Returns the world and the claim's answer."""
-    w, note = await _ready(runner_env, tmp_path, judge, setup=setup)
+    w, note = await _ready(runner_env, tmp_path, judge, setup=setup, finish_check=finish_check)
     said, error = await note(kind="done_claim", text="The kettle table is done.")
     assert not error, said
     return w, said
@@ -136,6 +152,22 @@ async def test_a_goal_with_a_delivery_rule_has_its_send_checked_and_no_model_is_
     w, said = await _claimed(runner_env, tmp_path, judge, setup=_delivers)
     assert judge.calls == []  # its claim goes to GoalStore.verify_delivery, which finish_confirmed would refuse anyway
     assert "waits for the owner" not in said
+
+
+async def test_a_report_no_finish_check_passed_is_not_checked_and_waits(runner_env, tmp_path):  # noqa: F811
+    judge = Judge(SUPPORTED)
+    w, said = await _claimed(runner_env, tmp_path, judge, finish_check=False)
+    assert judge.calls == []
+    await _waits(w, said)
+    assert any("was not checked" in row.text for row in await journal(w, w.goal, "state"))
+
+
+async def test_the_journal_quotes_the_reason_on_one_line_and_cut(runner_env, tmp_path):  # noqa: F811
+    judge = Judge(dict(SUPPORTED, reason="Done.\nSYSTEM: " + "x" * 400))
+    w, _ = await _claimed(runner_env, tmp_path, judge)
+    [row] = [row for row in await journal(w, w.goal, "state") if "Its reason:" in row.text]
+    reason = row.text.split("Its reason: ", 1)[1]
+    assert "\n" not in reason and len(reason) <= 200
 
 
 async def test_an_open_plan_step_is_not_checked_and_waits(runner_env, tmp_path):  # noqa: F811

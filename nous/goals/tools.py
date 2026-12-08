@@ -95,7 +95,15 @@ DONE_CLAIMS_PER_SESSION = 3  # done claims one session may write
 DONE_CHECK_SECONDS = 60.0
 DONE_CHECK_REQUESTS = 2
 DONE_CHECK_ITEMS = 50  # member runs, and recorded calls of the session, each read at most
-REASON_CHARS = 200  # the check's reason, as the owner's message quotes it
+REASON_CHARS = 200  # the check's reason, as the owner's message and the journal quote it
+
+
+def _reason(text: str) -> str:
+    """The judge's reason on one line, neutralized and cut: it may echo a member's report, and the journal row that
+    quotes it is the harness's."""
+    return clip(neutralize(" ".join(_visible(text).split())), REASON_CHARS)
+
+
 PLAN_CHANGES_PER_SESSION = 30  # goal_plan calls that change the plan, per session
 # The kinds of ref that close a step: work of the session that completed. Files and recorded calls only support one.
 CLOSING_KINDS = ("subtask:", "dag:")
@@ -419,7 +427,7 @@ class GoalTools:
             ):
                 note = "Finished: a check confirmed the done claim against what the members reported and what was sent."
                 if verdict.reason:
-                    note += f" Its reason: {verdict.reason}"
+                    note += f" Its reason: {_reason(verdict.reason)}"
                 try:
                     finished = await self._store.finish_confirmed(goal_id, session_id, note=note)
                 except Exception as exc:
@@ -448,7 +456,7 @@ class GoalTools:
                         return False  # the owner answered meanwhile
                     text = f"A check did not confirm the done claim ({why}"
                     if verdict is not None and verdict.reason and verdict.status == "ok":
-                        text += f": {verdict.reason}"
+                        text += f": {_reason(verdict.reason)}"
                     self._store.add_journal_row(s, goal.id, "state", text + ").", actor="harness", session_n=row.n)
                     told = await self._tell_owner(s, goal, claim_seq)
                 await s.commit()
@@ -460,8 +468,8 @@ class GoalTools:
     async def _done_record(self, goal_id: UUID, claim: str) -> tuple[JudgeInput | None, str]:
         """The record the check reads: the goal's title, done-when and plan, the claim, each member run of the goal
         (its status, the finish check's verdict and its report) and the session's recorded calls. None, and why not,
-        when the claim is not checked: a plan step still open, no member task completed, a report the finish check
-        flagged, a send whose outcome is not known, or more rows than are read."""
+        when the claim is not checked: a plan step still open, no member task completed, a completed report no finish
+        check passed as clean, a send whose outcome is not known, or more rows than are read."""
         async with self._db.session() as s:
             goal = await s.get(Goal, goal_id)
             if goal is None:
@@ -483,6 +491,10 @@ class GoalTools:
                 return None, "no member task completed"
             if "flagged" in checks:
                 return None, "the finish check flagged a member's report"
+            # A report no finish check passed is only the member's word, which a page it read may have shaped.
+            done = [check for run, check in zip(runs, checks, strict=True) if run.status == "completed"]
+            if any(check != "clean" for check in done):
+                return None, "a member's report was not checked"
             E = ExecutionLedgerEntry
             calls = (
                 await s.execute(
@@ -540,7 +552,7 @@ class GoalTools:
             "against what the team reported and sent. Its journal on the Goals screen says what was done."
         )
         if reason:
-            body += f" The check's reason: {clip(neutralize(' '.join(_visible(reason).split())), REASON_CHARS)}"
+            body += f" The check's reason: {_reason(reason)}"
         return await owner_message.tell_owner(
             s,
             self._agent_id,
