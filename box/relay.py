@@ -21,20 +21,25 @@ What it answers, for ``/<owner>/<name>`` or ``/<owner>/<name>.git``:
   GET info/refs?service=git-upload-pack   listed: forwarded; not listed: a redirect to the same path of the code host
   POST git-upload-pack                    listed: forwarded
   GET info/refs?service=git-receive-pack  listed: forwarded
-  POST git-receive-pack                   listed: forwarded when every change creates a branch under nous-box/
-and, for ``/_relay/<owner>/<name>`` of a repository the goal may merge in (its "merge" list), with a JSON body of at
-most 8 KB sent with Content-Length:
-  POST pulls                {"head": "nous-box/...", "title": "...", "body": "..."}: opens a pull request of that
-                            branch to the repository's default branch; 201 {"number", "head_sha", "base", "state"}
-  POST pulls/<n>/merge      {"sha": "<head sha>"}: squash-merges it, only when its branch is under nous-box/ in the same
-                            repository, its base is the default branch, it is open, its head is that sha and the host
-                            says it is ready ("clean"); 200 {"merged": true, "sha"}
+  POST git-receive-pack                   listed: forwarded when every change creates a branch under nous-box/ or
+                                          updates one, also by force, under nous-box/<goal>/ of the box's goal
+and, for ``/_relay/<owner>/<name>`` of a repository the goal may merge in (its "merge" list), a POST with a JSON body
+of at most 8 KB sent with Content-Length, a GET with none:
+  POST pulls                {"head": "nous-box/<goal>/...", "title": "...", "body": "..."}: opens a pull request of
+                            that branch to the repository's default branch; 201 {"number", "head_sha", "base", "state"}
+  POST pulls/<n>/merge      {"sha": "<head sha>"}: squash-merges it, only when its branch is under nous-box/<goal>/ in
+                            the same repository, its base is the default branch, it is open, its head is that sha and
+                            the host says it is ready ("clean"); 200 {"merged": true, "sha"}
+  GET pulls/<n>/checks      of such a pull request (open or not): 200 {"head_sha", "mergeable_state", "checks": [at
+                            most 50 of {"name", "status", "conclusion"}]}, from its head's check runs and then its
+                            commit statuses; a name is outside text
   anything else                           refused
 The redirect needs the host's name and a good list only: it is also given while the checks have not passed or the key
 is missing.
 Forwarded answers hold the host's body alone; every header and every error text is the relay's own. A redirect of the
 code host is neither followed nor passed on. Of a REST answer only the fields named above are passed on, and when the
-host declines a merge or a new pull request, its message, at most 300 printable ASCII characters, as "outside_text".
+host declines a merge or a new pull request, its message, at most 300 printable ASCII characters, as "outside_text"
+(a check's name: at most 100, in "name").
 A refusal is text; merge_sha, merge_not_ready and host_declined are JSON with the detail.
 
 List file (RELAY_LIST, read again for every request and every second):
@@ -52,9 +57,9 @@ Status file (RELAY_STATUS, replaced whole, at the start and at least once a minu
 
 Log (RELAY_LOG, one JSON line per connection, two files of at most 8 MB):
   {"t", "box", "goal", "op", "repo", "branches", "pr", "sha", "out", "in", "s", "verdict"}
-  "op" of a REST call is pr_open or pr_merge, "pr" its number (else 0) and "sha" the head it was to merge (else
-  empty). "repo" and "branches" are names that passed their pattern, else empty. "ok" means that the host answered the
-  request, not that it accepted every branch of a push.
+  "op" of a REST call is pr_open, pr_merge or pr_checks, "pr" its number (else 0) and "sha" the head it was to merge
+  or whose checks were read (else empty). "repo" and "branches" are names that passed their pattern, else empty. "ok"
+  means that the host answered the request, not that it accepted every branch of a push.
 
 Every refusal carries its code in the ``X-Relay`` header: not_configured, starting, checks, list, busy, bad_request,
 not_git, not_listed, no_place, no_goal, too_large, push_encoded, push_list, push_capability, push_branch, push_delete,
@@ -120,6 +125,8 @@ LOG_FILE_BYTES = 8 * 1024 * 1024
 API_BODY_BYTES = 8 * 1024
 API_ANSWER_BYTES = 1024 * 1024
 OUTSIDE_TEXT = 300
+CHECKS = 50  # told of one pull request
+CHECK_NAME = 100
 
 _NAME = r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}/[A-Za-z0-9_.-]{1,100}"
 _REPOSITORY = re.compile(_NAME)
@@ -140,7 +147,7 @@ _SHALLOW = re.compile(rb"shallow (?:[0-9a-f]{40}|[0-9a-f]{64})\n?")
 _CHANGE = re.compile(
     rb"([0-9a-f]{40}|[0-9a-f]{64}) ([0-9a-f]{40}|[0-9a-f]{64}) ([!-~]{1,1000})(?:\x00([ -~]{0,4000}))?\n?"
 )
-_API = re.compile(rf"/_relay/({_NAME})/pulls(?:/([1-9][0-9]{{0,9}})/merge)?")
+_API = re.compile(rf"/_relay/({_NAME})/pulls(?:/([1-9][0-9]{{0,9}})/(merge|checks))?")
 _SHA = re.compile(r"[0-9a-f]{40}")
 _REF = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}")
 _WORD = re.compile(r"[a-z_]{1,20}")
@@ -417,8 +424,15 @@ def box_branch(ref: str) -> str | None:
     return branch[1]
 
 
-def check_change(line: bytes, first: bool) -> tuple[str, int]:
-    """(branch, length of its ids) of one change; Refused unless it creates a branch of ours."""
+def goal_branch(name: str, goal: str | None) -> bool:
+    """Whether ``name`` is a branch of ours under the goal's own prefix, nous-box/<goal>/."""
+    return goal is not None and box_branch(f"refs/heads/{name}") is not None and name.startswith(f"nous-box/{goal}/")
+
+
+def check_change(line: bytes, first: bool, goal: str | None = None) -> tuple[str, int]:
+    """(branch, length of its ids) of one change; Refused unless it creates a branch of ours, or updates one of
+    ``goal``'s own. Whether an update is a fast-forward is not known here: on the goal's own branches a force is
+    taken."""
     m = _CHANGE.fullmatch(line)
     if not m or len(m[1]) != len(m[2]) or (m[4] is not None) != first:
         raise Refused("push_list")
@@ -437,12 +451,12 @@ def check_change(line: bytes, first: bool) -> tuple[str, int]:
     branch = box_branch(ref)
     if branch is None:
         raise Refused("push_branch")
-    if set(old) != {0x30}:
+    if set(old) != {0x30} and not goal_branch(branch, goal):
         raise Refused("push_update")
     return branch, len(old)
 
 
-def read_push(body: Body) -> tuple[bytes, list[str]]:
+def read_push(body: Body, goal: str | None = None) -> tuple[bytes, list[str]]:
     """The list of changes as sent, and its branches. No branch: the empty request with which git tries the way."""
     sent = b""
     branches: list[str] = []
@@ -461,7 +475,7 @@ def read_push(body: Body) -> tuple[bytes, list[str]]:
         sent += line
         if not branches and _SHALLOW.fullmatch(line):
             continue
-        branch, ids = check_change(line, first=not branches)
+        branch, ids = check_change(line, first=not branches, goal=goal)
         sizes.add(ids)
         if branch in branches or len(sizes) > 1:
             raise Refused("push_list")
@@ -565,8 +579,12 @@ def outside_text(data: object) -> str:
         return ""
     errors = data.get("errors") if type(data.get("errors")) is list else []
     said = [data.get("message")] + [e.get("message") for e in errors if type(e) is dict]
-    text = " ".join(part for part in said if type(part) is str)[:OUTSIDE_TEXT]
-    return "".join(ch if " " <= ch <= "~" else "?" for ch in text)
+    return clipped(" ".join(part for part in said if type(part) is str), OUTSIDE_TEXT)
+
+
+def clipped(text: str, most: int) -> str:
+    """``text`` as at most ``most`` printable ASCII characters."""
+    return "".join(ch if " " <= ch <= "~" else "?" for ch in text[:most])
 
 
 def default_branch(repository: dict, repo: str) -> str:
@@ -592,8 +610,9 @@ def opened(pull: dict) -> dict:
     return {"number": number, "head_sha": sha, "base": base, "state": state}
 
 
-def check_pull(pull: dict, repo: str, sha: str) -> str:
-    """The branch of a pull request that may be merged as it is now; Refused with the reason otherwise."""
+def read_pull(pull: dict, repo: str, goal: str | None) -> tuple[str, str, str, bool, str | None]:
+    """(branch, head sha, state, merged, mergeable_state) of a pull request of the goal's own branch in ``repo`` to
+    its default branch; Refused with the reason otherwise."""
     try:
         head, base = pull["head"], pull["base"]
         ref, at, head_repo = head["ref"], head["sha"], head["repo"]
@@ -605,21 +624,54 @@ def check_pull(pull: dict, repo: str, sha: str) -> str:
         raise Refused("host_answer", 502)
     if not _SHA.fullmatch(at) or (ready is not None and type(ready) is not str):
         raise Refused("host_answer", 502)
-    if box_branch(f"refs/heads/{ref}") is None:
+    if not goal_branch(ref, goal):
         raise Refused("pr_head")
     name = head_repo.get("full_name") if type(head_repo) is dict else None  # null: the fork is gone
     if type(name) is not str or not name.lower() == base_name.lower() == repo.lower():
         raise Refused("pr_fork")
     if base_ref != default:
         raise Refused("pr_base")
+    return ref, at, state, merged, ready
+
+
+def state_word(ready: str | None) -> str:
+    """The host's mergeable_state as a word of ours; null and anything odd: unknown."""
+    return ready if ready is not None and _WORD.fullmatch(ready) else "unknown"
+
+
+def check_pull(pull: dict, repo: str, goal: str | None, sha: str) -> str:
+    """The branch of a pull request that may be merged as it is now; Refused with the reason otherwise."""
+    ref, at, state, merged, ready = read_pull(pull, repo, goal)
     if state != "open" or merged:
         raise Refused("pr_closed")
     if at != sha:
         raise Refused("merge_sha", 409, {"head_sha": at})
     if ready != "clean":  # null and unknown: the host has not worked it out yet
-        word = ready if ready is not None and _WORD.fullmatch(ready) else "unknown"
-        raise Refused("merge_not_ready", 409, {"mergeable_state": word})
+        raise Refused("merge_not_ready", 409, {"mergeable_state": state_word(ready)})
     return ref
+
+
+def checks_of(runs: dict, statuses: dict | None) -> list[dict]:
+    """At most CHECKS of {"name", "status", "conclusion"}: the check runs, then the commit statuses."""
+    try:
+        found = [(r["name"], r["status"], r["conclusion"]) for r in runs["check_runs"]]
+        if statuses is not None:  # a commit status is done unless pending, and its state is how it ended
+            found += [
+                (
+                    x["context"],
+                    "pending" if x["state"] == "pending" else "completed",
+                    None if x["state"] == "pending" else x["state"],
+                )
+                for x in statuses["statuses"]
+            ]
+    except (KeyError, TypeError):
+        raise Refused("host_answer", 502) from None
+    for name, status, end in found:
+        if type(name) is not str or type(status) is not str or not _WORD.fullmatch(status):
+            raise Refused("host_answer", 502)
+        if end is not None and (type(end) is not str or not _WORD.fullmatch(end)):
+            raise Refused("host_answer", 502)
+    return [{"name": clipped(n, CHECK_NAME), "status": st, "conclusion": e} for n, st, e in found[:CHECKS]]
 
 
 def stamp(t: float) -> str:
@@ -1043,7 +1095,7 @@ class Handler(socketserver.StreamRequestHandler):
             raise Refused("bad_request", 400)
         if c.op == "push":
             c.deadline = min(c.deadline, time.monotonic() + PUSH_LIST_S)
-            first, c.branches = read_push(body)
+            first, c.branches = read_push(body, c.place.goal)
             c.deadline = c.started + TOTAL_S
             if not c.branches:
                 return self.answer_empty(service)
@@ -1055,10 +1107,10 @@ class Handler(socketserver.StreamRequestHandler):
     def rest(self, c: Connection, relay: Relay, method: str, target: str, headers) -> None:
         """A pull request opened or merged through the code host's REST API."""
         m = _API.fullmatch(target)
-        if method != "POST" or not m or not is_repository(m[1]):
+        if not m or method != ("GET" if m[3] == "checks" else "POST") or not is_repository(m[1]):
             relay.open_list(c.place)
             raise Refused("not_git")
-        c.op, c.repo, c.pr = "pr_merge" if m[2] else "pr_open", m[1], int(m[2] or 0)
+        c.op, c.repo, c.pr = {"merge": "pr_merge", "checks": "pr_checks"}.get(m[3], "pr_open"), m[1], int(m[2] or 0)
         listed = relay.open_list(c.place)
         if not relay.config.api_host:
             raise Refused("api_off")
@@ -1068,6 +1120,8 @@ class Handler(socketserver.StreamRequestHandler):
             raise Refused("not_listed")
         if c.repo not in relay.open_list(c.place, merge=True):
             raise Refused("merge_not_listed")
+        if c.op == "pr_checks":
+            return self.checks(c, relay, headers)
         given = self.read_json(headers)
         if c.pr:
             return self.merge(c, relay, given)
@@ -1076,7 +1130,7 @@ class Handler(socketserver.StreamRequestHandler):
         head, title, text = given["head"], given["title"], given.get("body", "")
         if not all(type(x) is str for x in (head, title, text)) or not 1 <= len(title) <= 200 or len(text) > 4000:
             raise Refused("bad_json", 400)
-        if box_branch(f"refs/heads/{head}") is None:
+        if not goal_branch(head, c.place.goal):
             raise Refused("pr_head")
         c.branches = [head]
         base = default_branch(self.api(c, relay, "GET", f"/repos/{c.repo}"), c.repo)
@@ -1089,7 +1143,8 @@ class Handler(socketserver.StreamRequestHandler):
         if set(given) != {"sha"} or type(given["sha"]) is not str or not _SHA.fullmatch(given["sha"]):
             raise Refused("bad_json", 400)
         c.sha = given["sha"]
-        c.branches = [check_pull(self.api(c, relay, "GET", f"/repos/{c.repo}/pulls/{c.pr}"), c.repo, c.sha)]
+        pull = self.api(c, relay, "GET", f"/repos/{c.repo}/pulls/{c.pr}")
+        c.branches = [check_pull(pull, c.repo, c.place.goal, c.sha)]
         if c.repo not in relay.open_list(c.place, merge=True):  # the host's answer may have taken a while
             raise Refused("merge_not_listed")
         # The host refuses it when the head moved since it was read: no admin or bypass field, ever.
@@ -1099,6 +1154,22 @@ class Handler(socketserver.StreamRequestHandler):
         if done.get("merged") is not True or type(done.get("sha")) is not str or not _SHA.fullmatch(done["sha"]):
             raise Refused("host_answer", 502)
         self.wfile.write(reply(200, "ok", "application/json", json.dumps({"merged": True, "sha": done["sha"]})))
+
+    def checks(self, c: Connection, relay: Relay, headers) -> None:
+        """The checks of a pull request's head, and whether the host would merge it."""
+        if headers.get_all("Transfer-Encoding") or headers.get_all("Content-Length", ["0"]) != ["0"]:
+            raise Refused("bad_request", 400)
+        ref, c.sha, _, _, ready = read_pull(
+            self.api(c, relay, "GET", f"/repos/{c.repo}/pulls/{c.pr}"), c.repo, c.place.goal
+        )
+        c.branches = [ref]
+        runs = self.api(c, relay, "GET", f"/repos/{c.repo}/commits/{c.sha}/check-runs?per_page={CHECKS}")
+        small = type(runs.get("check_runs")) is list and len(runs["check_runs"]) < CHECKS
+        statuses = (
+            self.api(c, relay, "GET", f"/repos/{c.repo}/commits/{c.sha}/status?per_page={CHECKS}") if small else None
+        )
+        told = {"head_sha": c.sha, "mergeable_state": state_word(ready), "checks": checks_of(runs, statuses)}
+        self.wfile.write(reply(200, "ok", "application/json", json.dumps(told)))
 
     def read_json(self, headers) -> dict:
         """The JSON object of a REST request: Content-Length alone, at most 8 KB."""

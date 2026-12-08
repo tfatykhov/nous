@@ -225,6 +225,32 @@ def test_the_list_is_read_the_same_in_chunks_of_any_size(size):
     assert sent + b"".join(body.rest()) == raw  # what goes on is what came in
 
 
+GOAL_PUSHES = {
+    "an update of its own": (change(old=A, ref="refs/heads/nous-box/g12/x"), ["nous-box/g12/x"]),
+    "an update deeper down": (change(old=A, ref="refs/heads/nous-box/g12/a/b"), ["nous-box/g12/a/b"]),
+    "a creation of another goal's": (change(ref="refs/heads/nous-box/g7/x"), ["nous-box/g7/x"]),
+    "an update of another goal's": (change(old=A, ref="refs/heads/nous-box/g7/x"), "push_update"),
+    "an update of a goal whose name it begins": (change(old=A, ref="refs/heads/nous-box/g1/x"), "push_update"),
+    "an update of a plain one": (change(old=A), "push_update"),
+    "an update of the goal's name alone": (change(old=A, ref="refs/heads/nous-box/g12"), "push_update"),
+    "a deletion of its own": (change(new=Z, old=A, ref="refs/heads/nous-box/g12/x"), "push_delete"),
+}
+
+
+@pytest.mark.parametrize("name", GOAL_PUSHES)
+def test_a_box_updates_only_the_branches_of_its_own_goal(name):
+    raw, expected = GOAL_PUSHES[name]
+    try:
+        got = relay.read_push(body_of(raw + b"0000PACK"), "g12")[1]
+    except relay.Refused as e:
+        got = e.code
+    assert got == expected
+
+
+def test_a_box_with_no_goal_updates_nothing():
+    assert push_code(change(old=A, ref="refs/heads/nous-box/g12/x") + b"0000PACK") == "push_update"
+
+
 # -- the framing of a request body --
 
 
@@ -522,16 +548,32 @@ PULL = {
     "state": "open",
     "merged": False,
     "mergeable_state": "clean",
-    "head": {"ref": "nous-box/x", "sha": A, "repo": {"full_name": "o/listed"}},
+    "head": {"ref": "nous-box/g12/x", "sha": A, "repo": {"full_name": "o/listed"}},
     "base": {"ref": "main", "repo": {"full_name": "o/listed", "default_branch": "main"}},
 }
+RUNS = f"/repos/o/listed/commits/{A}/check-runs?per_page=50"
+STATUSES = f"/repos/o/listed/commits/{A}/status?per_page=50"
 HOST_SAYS = {
     ("GET", "/repos/o/listed"): {"full_name": "o/listed", "default_branch": "main"},
     ("POST", "/repos/o/listed/pulls"): PULL,
     ("GET", "/repos/o/listed/pulls/7"): PULL,
     ("PUT", "/repos/o/listed/pulls/7/merge"): {"merged": True, "sha": B, "message": "Pull Request successfully merged"},
+    ("GET", RUNS): {
+        "total_count": 2,
+        "check_runs": [
+            {"name": "test", "status": "completed", "conclusion": "failure", "output": {"text": "a log"}},
+            {"name": "lint", "status": "in_progress", "conclusion": None, "html_url": "https://x"},
+        ],
+    },
+    ("GET", STATUSES): {
+        "state": "pending",
+        "statuses": [
+            {"context": "ci/x", "state": "pending", "description": "words", "target_url": "https://x"},
+            {"context": "ci/y", "state": "success"},
+        ],
+    },
 }
-OPEN = {"head": "nous-box/x", "title": "T"}
+OPEN = {"head": "nous-box/g12/x", "title": "T"}
 
 
 def pull_with(change) -> dict:
@@ -574,15 +616,15 @@ def rest_call(tmp_path, target, given=OPEN, *, method="POST", headers=None, says
 def test_a_pull_request_is_opened_and_merged(tmp_path):
     code, told, asked, c = rest_call(tmp_path, "/_relay/o/listed/pulls", {**OPEN, "body": "why"})
     assert (code, told) == ("ok", {"number": 7, "head_sha": A, "base": "main", "state": "open"})
-    made = {"title": "T", "body": "why", "head": "nous-box/x", "base": "main", "draft": False}
+    made = {"title": "T", "body": "why", "head": "nous-box/g12/x", "base": "main", "draft": False}
     assert asked == [("GET", "/repos/o/listed", None), ("POST", "/repos/o/listed/pulls", made)]
-    assert (c.op, c.pr, c.sha, c.branches) == ("pr_open", 7, "", ["nous-box/x"])
+    assert (c.op, c.pr, c.sha, c.branches) == ("pr_open", 7, "", ["nous-box/g12/x"])
     code, told, asked, c = rest_call(tmp_path, "/_relay/o/listed/pulls/7/merge", {"sha": A})
     assert (code, told) == ("ok", {"merged": True, "sha": B})
     # The body of the merge is exactly this: never an admin, bypass or other field.
     put = ("PUT", "/repos/o/listed/pulls/7/merge", {"sha": A, "merge_method": "squash"})
     assert asked == [("GET", "/repos/o/listed/pulls/7", None), put]
-    assert (c.op, c.pr, c.sha, c.branches) == ("pr_merge", 7, A, ["nous-box/x"])
+    assert (c.op, c.pr, c.sha, c.branches) == ("pr_merge", 7, A, ["nous-box/g12/x"])
 
 
 MERGE = "/_relay/o/listed/pulls/7/merge"
@@ -604,16 +646,19 @@ REST_REFUSALS = {
     "a number with a zero first": ({"target": "/_relay/o/listed/pulls/07/merge", "given": {"sha": A}}, "not_git", []),
     "a head not under nous-box/": ({"given": {**OPEN, "head": "main"}}, "pr_head", []),
     "a head of another owner": ({"given": {**OPEN, "head": "x:nous-box/a"}}, "pr_head", []),
-    "a head with two dots": ({"given": {**OPEN, "head": "nous-box/a..b"}}, "pr_head", []),
+    "a head with two dots": ({"given": {**OPEN, "head": "nous-box/g12/a..b"}}, "pr_head", []),
+    "a head of another goal": ({"given": {**OPEN, "head": "nous-box/g7/x"}}, "pr_head", []),
+    "a head of a goal whose name it begins": ({"given": {**OPEN, "head": "nous-box/g1/x"}}, "pr_head", []),
+    "a head under nous-box/ alone": ({"given": {**OPEN, "head": "nous-box/x"}}, "pr_head", []),
     "a key more": ({"given": {**OPEN, "draft": True}}, "bad_json", []),
-    "no title": ({"given": {"head": "nous-box/x"}}, "bad_json", []),
+    "no title": ({"given": {"head": "nous-box/g12/x"}}, "bad_json", []),
     "an empty title": ({"given": {**OPEN, "title": ""}}, "bad_json", []),
     "a title over 200": ({"given": {**OPEN, "title": "t" * 201}}, "bad_json", []),
     "a body over 4000": ({"given": {**OPEN, "body": "b" * 4001}}, "bad_json", []),
     "a number as title": ({"given": {**OPEN, "title": 5}}, "bad_json", []),
     "not json": ({"given": b"{"}, "bad_json", []),
     "a list": ({"given": b"[]"}, "bad_json", []),
-    "a key twice": ({"given": b'{"head": "nous-box/x", "title": "T", "title": "U"}'}, "bad_json", []),
+    "a key twice": ({"given": b'{"head": "nous-box/g12/x", "title": "T", "title": "U"}'}, "bad_json", []),
     "another type": ({"headers": ["Content-Type: text/plain", "Content-Length: 37"]}, "bad_json", []),
     "chunked": ({"headers": ["Content-Type: application/json", "Transfer-Encoding: chunked"]}, "bad_request", []),
     "chunked and a length": (
@@ -656,6 +701,8 @@ def merge_of(change) -> dict:
 
 REST_REFUSALS |= {
     "its branch not under nous-box/": (merge_of(lambda p: p["head"].update(ref="feature")), "pr_head", GOT),
+    "its branch of another goal": (merge_of(lambda p: p["head"].update(ref="nous-box/g7/x")), "pr_head", GOT),
+    "its branch under nous-box/ alone": (merge_of(lambda p: p["head"].update(ref="nous-box/x")), "pr_head", GOT),
     "from a fork": (merge_of(lambda p: p["head"]["repo"].update(full_name="x/listed")), "pr_fork", GOT),
     "from a fork that is gone": (merge_of(lambda p: p["head"].update(repo=None)), "pr_fork", GOT),
     "to another repository": (merge_of(lambda p: p["base"]["repo"].update(full_name="o/other")), "pr_fork", GOT),
@@ -697,6 +744,89 @@ def test_the_lists_are_read_again_before_the_merge(tmp_path):
 
     code, told, asked, c = rest_call(tmp_path, MERGE, {"sha": A}, during=unlist)
     assert (code, asked) == ("merge_not_listed", GOT)
+
+
+CHECKS_AT = "/_relay/o/listed/pulls/7/checks"
+TOLD_CHECKS = [
+    {"name": "test", "status": "completed", "conclusion": "failure"},
+    {"name": "lint", "status": "in_progress", "conclusion": None},
+    {"name": "ci/x", "status": "pending", "conclusion": None},
+    {"name": "ci/y", "status": "completed", "conclusion": "success"},
+]
+
+
+def checks_call(tmp_path, **how):
+    return rest_call(tmp_path, how.pop("target", CHECKS_AT), b"", method="GET", headers=[], **how)
+
+
+def test_the_checks_of_a_pull_request_are_read(tmp_path):
+    code, told, asked, c = checks_call(tmp_path)
+    assert (code, told) == ("ok", {"head_sha": A, "mergeable_state": "clean", "checks": TOLD_CHECKS})
+    assert asked == [*GOT, ("GET", RUNS, None), ("GET", STATUSES, None)]
+    assert (c.op, c.pr, c.sha, c.branches) == ("pr_checks", 7, A, ["nous-box/g12/x"])
+    # Closed or not ready, it is still read: the member learns why it may not merge.
+    done = pull_with(lambda p: p.update(state="closed", mergeable_state="dirty"))
+    code, told, asked, c = checks_call(tmp_path, says={("GET", "/repos/o/listed/pulls/7"): done})
+    assert (code, told["mergeable_state"]) == ("ok", "dirty")
+
+
+def test_at_most_50_checks_with_their_names_clipped(tmp_path):
+    runs = [{"name": f"café\n{i}" + "n" * 200, "status": "queued", "conclusion": None} for i in range(60)]
+    code, told, asked, c = checks_call(tmp_path, says={("GET", RUNS): {"check_runs": runs}})
+    assert code == "ok" and len(told["checks"]) == 50
+    assert told["checks"][3] == {"name": "caf??3" + "n" * 94, "status": "queued", "conclusion": None}
+    assert asked == [*GOT, ("GET", RUNS, None)]  # no room for the commit statuses
+
+
+def check_runs(*runs) -> dict:
+    return {("GET", RUNS): {"check_runs": list(runs)}}
+
+
+READ = [*GOT, ("GET", RUNS, None)]
+BOTH = [*READ, ("GET", STATUSES, None)]  # few runs: the statuses are read before either is looked at
+CHECKS_REFUSALS = {
+    "where it may not merge": ({"target": "/_relay/o/other/pulls/7/checks"}, "merge_not_listed", []),
+    "of a repository not listed": ({"target": "/_relay/o/unlisted/pulls/7/checks"}, "not_listed", []),
+    "of a head of another goal": (
+        {"says": {("GET", "/repos/o/listed/pulls/7"): pull_with(lambda p: p["head"].update(ref="nous-box/g7/x"))}},
+        "pr_head",
+        GOT,
+    ),
+    "of a fork": (
+        {"says": {("GET", "/repos/o/listed/pulls/7"): pull_with(lambda p: p["head"].update(repo=None))}},
+        "pr_fork",
+        GOT,
+    ),
+    "posted": ({"method": "POST"}, "not_git", []),
+    "with a body": ({"headers": ["Content-Length: 2"]}, "bad_request", []),
+    "chunked": ({"headers": ["Transfer-Encoding: chunked"]}, "bad_request", []),
+    "a run without its status": ({"says": check_runs({"name": "x", "conclusion": None})}, "host_answer", BOTH),
+    "a status that is not a word": (
+        {"says": check_runs({"name": "x", "status": "In Progress", "conclusion": None})},
+        "host_answer",
+        BOTH,
+    ),
+    "a name that is a number": (
+        {"says": check_runs({"name": 5, "status": "queued", "conclusion": None})},
+        "host_answer",
+        BOTH,
+    ),
+    "runs that are not a list": ({"says": {("GET", RUNS): {"check_runs": {"a": 1}}}}, "host_answer", READ),
+    "a commit status of another shape": (
+        {"says": {("GET", STATUSES): {"statuses": [{"context": "x", "state": 1}]}}},
+        "host_answer",
+        BOTH,
+    ),
+}
+
+
+@pytest.mark.parametrize("name", CHECKS_REFUSALS)
+def test_what_a_read_of_checks_is_refused_for(tmp_path, name):
+    how, expected, asked_for = CHECKS_REFUSALS[name]
+    how = dict(how)
+    method, headers = how.pop("method", "GET"), how.pop("headers", [])
+    code, told, asked, c = rest_call(tmp_path, how.pop("target", CHECKS_AT), b"", method=method, headers=headers, **how)
+    assert (code, asked) == (expected, asked_for)
 
 
 HOST_ANSWERS = {
@@ -1529,6 +1659,26 @@ def test_a_creation_of_a_branch_that_exists_is_refused_by_the_host(world):
     assert b"ok refs/heads/nous-box/two" in world.push(raw)[2]
 
 
+@linux_only
+def test_a_box_updates_and_forces_the_branches_of_its_own_goal(world):
+    world.repos("o/listed").start()
+    world.git("clone", "-q", f"https://{HOST}/o/listed", "c")
+    for name in ("nous-box/g12/fix", "nous-box/g13/fix", "nous-box/fix"):
+        world.git("push", "origin", f"HEAD:refs/heads/{name}", cwd="w/c")
+    (world.folder / "w" / "c" / "f").write_text("3\n")
+    world.git("commit", "-qam", "3", cwd="w/c")
+    world.git("push", "origin", "HEAD:refs/heads/nous-box/g12/fix", cwd="w/c")  # a fix on the same branch
+    world.git("push", "-f", "origin", "HEAD~2:refs/heads/nous-box/g12/fix", cwd="w/c")
+    first = world.git("rev-parse", "HEAD~2", cwd="w/c").strip()
+    assert world.branches()["refs/heads/nous-box/g12/fix"] == first
+    for name in ("nous-box/g13/fix", "nous-box/fix"):
+        world.git("push", "origin", f"HEAD:refs/heads/{name}", cwd="w/c", ok=False)
+        assert world.log(1)[-1]["verdict"] == "push_update"
+    world.git("push", "origin", ":refs/heads/nous-box/g12/fix", cwd="w/c", ok=False)
+    assert world.log(1)[-1]["verdict"] == "push_delete"
+    assert world.branches()["refs/heads/nous-box/g12/fix"] == first
+
+
 TARGETS = {
     ("GET", "/o/listed/pulls"): "not_git",
     ("GET", "/o/listed.git/HEAD"): "not_git",
@@ -2352,10 +2502,28 @@ def test_a_pull_request_is_opened_and_merged_through_the_relay(world):
     assert world.host.connections == 4  # a connection of its own for each call
     rows = [(r["op"], r["repo"], r["pr"], r["sha"], r["branches"], r["verdict"]) for r in world.log(2)]
     assert rows == [
-        ("pr_open", "o/listed", 7, "", ["nous-box/x"], "ok"),
-        ("pr_merge", "o/listed", 7, A, ["nous-box/x"], "ok"),
+        ("pr_open", "o/listed", 7, "", ["nous-box/g12/x"], "ok"),
+        ("pr_merge", "o/listed", 7, A, ["nous-box/g12/x"], "ok"),
     ]
     assert b"why" not in (world.folder / "relay.log").read_bytes()
+
+
+@linux_only
+def test_the_checks_are_read_through_the_relay(world):
+    api = api_world(world)
+    status, code, data = world.ask("GET", "/_relay/o/listed/pulls/7/checks")
+    told = {"head_sha": A, "mergeable_state": "clean", "checks": TOLD_CHECKS}
+    assert (status, code, json.loads(data)) == (200, "ok", told)
+    assert [(m, p) for m, p, _ in api.sent] == [("GET", "/repos/o/listed/pulls/7"), ("GET", RUNS), ("GET", STATUSES)]
+    assert world.host.connections == 3
+    row = world.log(1)[-1]
+    assert (row["op"], row["pr"], row["sha"], row["branches"], row["verdict"]) == (
+        "pr_checks", 7, A, ["nous-box/g12/x"], "ok",
+    )  # fmt: skip
+    api.says[("GET", "/repos/o/listed/pulls/7")] = (200, pull_with(lambda p: p["head"].update(ref="nous-box/g7/x")))
+    assert world.ask("GET", "/_relay/o/listed/pulls/7/checks")[:2] == (403, "pr_head")
+    assert world.ask("GET", "/_relay/o/other/pulls/7/checks")[:2] == (403, "merge_not_listed")
+    assert b"a log" not in world.written()
 
 
 @linux_only
