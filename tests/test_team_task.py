@@ -672,10 +672,54 @@ def test_an_input_that_is_a_link_when_it_is_opened_is_refused(workspace, monkeyp
 # ---- the check of a run -----------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("bad", ["../other", ".hidden", "/absolute", "a//b", "a\\b", ""])
+@pytest.mark.parametrize("bad", ["../other", ".hidden", "/absolute", "a//b", "a\\b", "a/", "/"])
 def test_artifact_paths_are_canonical(bad):
     with pytest.raises(PathRefused):
         team_task.artifact_owner(f"{DIR}/out/{bad}")
+    assert team_task.artifact_owner(f"{DIR}/out/")[1] == 2  # the folder: every file of it
+
+
+def test_a_folder_is_its_files_by_name_without_hidden_ones(workspace):
+    for name in ("b.js", "a/c.css", ".env", ".git/config"):
+        _put(workspace, f"{DIR}/out/{name}", b"x")
+    folder = f"{DIR}/out/"
+    assert team_task.artifact_files([folder, f"{DIR}/out/b.js"], str(workspace)) == [
+        f"{DIR}/out/a/c.css",
+        f"{DIR}/out/b.js",
+    ]
+    with pytest.raises(PathRefused, match="no files"):
+        team_task.artifact_files([f"intentions/{RID}/tasks/3/out/"], str(workspace))
+    for i in range(team_task.ARTIFACTS_MAX):
+        _put(workspace, f"{DIR}/out/many/{i}", b"x")
+    with pytest.raises(PathRefused, match="more than 32"):
+        team_task.artifact_files([folder], str(workspace))
+
+
+@pytest.mark.parametrize("name", ["my page.html", "page(1).html", "café.css", "notes.txt~"])
+def test_a_file_whose_name_a_reference_cannot_spell_is_refused_by_name(workspace, name):
+    _put(workspace, f"{DIR}/out/site/{name}", b"x")
+    _put(workspace, f"{DIR}/out/site/index.html", b"x")
+    with pytest.raises(PathRefused, match=re.escape(f"{DIR}/out/site/{name}: a file sent by reference")):
+        team_task.artifact_files([f"{DIR}/out/"], str(workspace))
+    assert team_task.artifact_files([f"{DIR}/out/site/index.html"], str(workspace)) == [f"{DIR}/out/site/index.html"]
+
+
+async def test_the_sources_of_the_files_are_read_once_a_task():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    from nous.goals.team_work import check_artifact_sources
+
+    result = MagicMock()
+    result.first.return_value = SimpleNamespace(status="completed")
+    session = SimpleNamespace(execute=AsyncMock(return_value=result))
+    paths = [f"{DIR}/out/a", f"{DIR}/out/b", f"{DIR}/out/", f"intentions/{RID}/tasks/3/out/c"]
+    await check_artifact_sources(session, "agent", uuid.uuid4(), paths)
+    assert session.execute.await_count == 2
+    result.first.return_value = SimpleNamespace(status="running")  # a folder of a task at work: not yet
+    with pytest.raises(PathRefused, match="task 2 is still working"):
+        await check_artifact_sources(session, "agent", uuid.uuid4(), paths)
+    await check_artifact_sources(session, "agent", uuid.uuid4(), paths[:2])  # its files, named: as before
 
 
 @POSIX

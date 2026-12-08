@@ -635,6 +635,227 @@ async def test_a_service_refuses_an_output_of_another_goal_or_a_private_task(run
     )
 
 
+def plain_artifact_reads(monkeypatch):
+    """The file's bytes without the confined read, which needs POSIX: what is bound and checked around it runs as is."""
+
+    def read(path, workspace_dir, limit):
+        team_task.artifact_owner(path)
+        try:
+            data = (Path(workspace_dir) / path).read_bytes()
+        except OSError:
+            raise team_task.PathRefused("it is missing, or cannot be read") from None
+        if len(data) > limit:
+            raise team_task.PathRefused("the artifact exceeds the size limit")
+        return data
+
+    monkeypatch.setattr(team_task, "_artifact_bytes", read)
+
+
+async def deploy_world(runner_env, tmp_path, monkeypatch, names):  # noqa: F811
+    """Task 1 builds online; task 2, a member of a connected service, waits for it to send ``names`` of its out/."""
+    plain_artifact_reads(monkeypatch)
+    w = await allowed(runner_env, tmp_path, MAKE)
+    assert not (await assign(w, OUT))[1]
+    [build] = await rows(w)
+    w.paths = [f"intentions/{build.root_id}/tasks/{build.n}/out/{name}" for name in names]
+    return w
+
+
+@postgres
+async def test_a_deploy_task_names_files_its_build_has_not_written_and_binds_them_as_it_starts(  # noqa: F811
+    runner_env,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+):
+    w = await deploy_world(runner_env, tmp_path, monkeypatch, [f"f{i}.js" for i in range(team_task.ARTIFACTS_MAX)])
+    later = tools(w, arrival_n=2)
+    await refused(w, f"at most {team_task.ARTIFACTS_MAX} distinct", MAKES, on=later, after=[1],
+                  artifacts=[*w.paths, w.paths[0].replace("f0", "f99")])
+    stray = w.paths[0].replace("/tasks/1/", "/tasks/9/")
+    await refused(w, "online task of this goal", MAKES, on=later, after=[1], artifacts=[stray])
+    text, failed = await assign(w, MAKES, on=later, after=[1], artifacts=w.paths)
+    assert not failed and "waits for task 1" in text, text
+    deploy = (await rows(w))[1]
+    assert [item for item in deploy.inputs if item.get("kind") == "artifact"] == [
+        {"kind": "artifact", "path": path} for path in w.paths
+    ]
+    status, failed = await later.team_status()
+    assert not failed and "waiting for task 1" in status, status
+    for i, path in enumerate(w.paths):
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_bytes(f"file {i}".encode())
+    await finish(w, (await runs(w))[0])
+    said = await tools(w, arrival_n=3).start_ready()
+    assert "Task 2 (Maker 1) was started" in said, said
+    deploy = (await rows(w))[1]
+    bound = [item for item in deploy.inputs if item.get("kind") == "artifact"]
+    assert [(item["path"], item["digest"]) for item in bound] == [
+        (path, hashlib.sha256(f"file {i}".encode()).hexdigest()) for i, path in enumerate(w.paths)
+    ]
+    # The run's record is bound to those bytes, and a run of 32 files passes the check of a run.
+    record = await task_loader(w.db, w.agent, w.env.settings)(deploy.id)
+    assert len(record.artifacts) == team_task.ARTIFACTS_MAX
+    assert team_task._hash_of(record, record.input_digests) == record.text_hash == deploy.text_hash
+    run = next(r for r in await runs(w) if r.id == deploy.run_id)
+    stamp = team_task.TeamTask(deploy.id, deploy.root_id, deploy.n, deploy.token_cap)
+    assert team_task._changed(run, stamp, record) == []
+
+
+@postgres
+async def test_a_deploy_task_whose_file_was_not_written_is_not_started_and_says_which(  # noqa: F811
+    runner_env,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+):
+    w = await deploy_world(runner_env, tmp_path, monkeypatch, ["index.html", "app.js"])
+    text, failed = await assign(w, MAKES, on=tools(w, arrival_n=2), after=[1], artifacts=w.paths)
+    assert not failed, text
+    (tmp_path / w.paths[0]).parent.mkdir(parents=True)
+    (tmp_path / w.paths[0]).write_bytes(b"<html></html>")
+    await finish(w, (await runs(w))[0])
+    said = await tools(w, arrival_n=3).start_ready()
+    assert "Task 2 (Maker 1) will not be started: a file it is to send could not be read" in said, said
+    assert f"{w.paths[1]}: it is missing" in said
+    deploy = (await rows(w))[1]
+    assert deploy.not_started == "blocked" and deploy.run_id is None
+    assert len(await runs(w)) == 1
+
+
+def write_out(tmp_path, folder, names):
+    for name in names:
+        (tmp_path / folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / folder / name).write_bytes(name.encode())
+
+
+async def started_deploy(w, tmp_path):
+    """Task 1 done, and task 2 started by itself; its row and the block of its run's prompt."""
+    await finish(w, (await runs(w))[0])
+    said = await tools(w, arrival_n=3).start_ready()
+    assert "Task 2 (Maker 1) was started" in said, said
+    deploy = (await rows(w))[1]
+    run = next(r for r in await runs(w) if r.id == deploy.run_id)
+    team_task.set_task_loader(task_loader(w.db, w.agent, w.env.settings))
+    try:
+        stamp = team_task.TeamTask(deploy.id, deploy.root_id, deploy.n, deploy.token_cap)
+        block = await team_task.run_block(w.env.settings, run, stamp)
+    finally:
+        team_task.set_task_loader(None)
+    return deploy, block
+
+
+@postgres
+async def test_a_deploy_task_given_its_builds_folder_sends_every_file_written_there_by_the_start(  # noqa: F811
+    runner_env,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+):
+    w = await deploy_world(runner_env, tmp_path, monkeypatch, [])
+    folder = f"intentions/{(await rows(w))[0].root_id}/tasks/1/out/"
+    text, failed = await assign(w, MAKES, on=tools(w, arrival_n=2), after=[1], artifacts=[folder])
+    assert not failed and "waits for task 1" in text, text
+    write_out(tmp_path, folder, ["kept-2-app.js", "kept-1-index.html", "css/site.css", ".hidden", ".git/config"])
+    deploy, block = await started_deploy(w, tmp_path)
+    expanded = [f"{folder}{name}" for name in ("css/site.css", "kept-1-index.html", "kept-2-app.js")]
+    assert [(i["path"], i["size"]) for i in deploy.inputs if i.get("kind") == "artifact"] == [
+        (path, len(path.rpartition("/out/")[2])) for path in expanded
+    ]
+    # The member is shown each file's reference exactly as it writes it.
+    listed = block.partition("Assigned binary outputs")[2]
+    assert listed.splitlines()[1:] == [json.dumps(f"nous-artifact:{path}") for path in expanded], block
+
+
+@postgres
+async def test_a_folder_of_more_files_than_a_member_may_send_is_refused(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    w = await deploy_world(runner_env, tmp_path, monkeypatch, [])
+    folder = f"intentions/{(await rows(w))[0].root_id}/tasks/1/out/"
+    write_out(tmp_path, folder, [f"f{i}.js" for i in range(team_task.ARTIFACTS_MAX + 1)])
+    await finish(w, (await runs(w))[0])
+    await refused(w, f"33 files, more than {team_task.ARTIFACTS_MAX}", MAKES, on=tools(w, arrival_n=2),
+                  artifacts=[folder])
+
+
+@postgres
+async def test_the_folder_of_a_task_still_at_work_goes_only_to_a_task_that_waits_for_it(  # noqa: F811
+    runner_env,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+):
+    w = await deploy_world(runner_env, tmp_path, monkeypatch, ["index.html"])
+    folder = f"intentions/{(await rows(w))[0].root_id}/tasks/1/out/"
+    write_out(tmp_path, folder, ["index.html"])
+    later = tools(w, arrival_n=2)
+    await refused(w, "task 1 is still working: give its whole out/ folder to a task that waits for it", MAKES,
+                  on=later, artifacts=[folder])
+    assert not (await assign(w, MAKES, on=later, artifacts=w.paths))[1]  # a file of it, named, as before
+
+
+GITHUB_TOKEN_NAME = "ghp_" + "a1B2" * 9 + ".txt"
+
+
+@postgres
+@pytest.mark.parametrize("waits", [False, True])
+async def test_a_folder_file_whose_name_looks_like_a_key_is_not_sent(runner_env, tmp_path, monkeypatch, waits):  # noqa: F811
+    w = await deploy_world(runner_env, tmp_path, monkeypatch, [])
+    folder = f"intentions/{(await rows(w))[0].root_id}/tasks/1/out/"
+    write_out(tmp_path, folder, ["index.html", GITHUB_TOKEN_NAME])
+    await finish(w, (await runs(w))[0])
+    words = "holds what looks like a password or a key; a task is never given one"
+    if not waits:
+        await refused(w, words, MAKES, on=tools(w, arrival_n=2), artifacts=[folder])
+        return
+    # It waits on another task, so the folder is read only as it starts, and nothing of task 1 is handed on to it.
+    turn = tools(w, arrival_n=2)
+    assert not (await assign(w, OUT, member="Dee", on=turn))[1]
+    text, failed = await assign(w, MAKES, on=turn, after=[2], artifacts=[folder])
+    assert not failed and "waits for task 2" in text, text
+    await finish(w, (await runs(w))[-1])
+    said = await tools(w, arrival_n=3).start_ready()
+    assert "Task 3 (Maker 1) will not be started" in said and words in said, said
+    assert (await rows(w))[2].not_started == "blocked"
+
+
+@postgres
+async def test_a_deploy_task_whose_builds_folder_is_empty_at_its_start_is_not_started(  # noqa: F811
+    runner_env,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+):
+    w = await deploy_world(runner_env, tmp_path, monkeypatch, [])
+    folder = f"intentions/{(await rows(w))[0].root_id}/tasks/1/out/"
+    assert not (await assign(w, MAKES, on=tools(w, arrival_n=2), after=[1], artifacts=[folder]))[1]
+    await finish(w, (await runs(w))[0])
+    said = await tools(w, arrival_n=3).start_ready()
+    assert f"will not be started: a file it is to send could not be read as it started: {folder}: the folder has " \
+        "no files" in said, said
+    assert (await rows(w))[1].not_started == "blocked"
+
+
+@postgres
+async def test_a_waiting_task_whose_files_were_read_when_it_was_given_out_starts_with_them(  # noqa: F811
+    runner_env,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+):
+    """A row given out before files were left to the start: its files read and hashed then, its hash bound to them."""
+    from nous.goals.team_tools import TeamTools
+
+    w = await deploy_world(runner_env, tmp_path, monkeypatch, ["index.html"])
+    write_out(tmp_path, w.paths[0].rpartition("/")[0], ["index.html"])
+    now = TeamTools._bind_artifacts
+    monkeypatch.setattr(TeamTools, "_bind_artifacts", lambda self, asked, _after: now(self, asked, None))
+    assert not (await assign(w, MAKES, on=tools(w, arrival_n=2), after=[1], artifacts=w.paths))[1]
+    monkeypatch.setattr(TeamTools, "_bind_artifacts", now)
+    old = (await rows(w))[1]
+    digest = hashlib.sha256(b"index.html").hexdigest()
+    assert old.not_started == "waiting" and old.inputs[-1] == {
+        "kind": "artifact", "path": w.paths[0], "digest": digest, "size": 10
+    }
+    deploy, block = await started_deploy(w, tmp_path)
+    artifacts = [item for item in deploy.inputs if item.get("kind") == "artifact"]
+    assert artifacts == [old.inputs[-1]] and deploy.text_hash == old.text_hash
+    assert json.dumps(f"nous-artifact:{w.paths[0]}") in block
+
+
 @postgres
 async def test_a_members_run_makes_its_call_and_after_a_revoke_makes_none(runner_env, tmp_path):  # noqa: F811
     async def revoked(_kwargs):

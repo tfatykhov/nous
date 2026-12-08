@@ -137,7 +137,8 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
         "and nothing else. Give the member a type from team_status, or its tools. One task cannot both read private "
         "things and go online. A task that goes online is checked first for details it does not need. With after, it "
         "waits for earlier tasks and starts by itself when they are all done, so you can lay out several steps in one "
-        "turn."
+        "turn. To deploy what a member built through a connected service, give the deploy task after on the build "
+        "task and the build task's out/ folder in artifacts."
     ),
     "input_schema": {
         "type": "object",
@@ -188,9 +189,13 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
             "artifacts": {
                 "type": "array",
                 "items": {"type": "string"},
-                "maxItems": team_task.INPUTS_MAX,
-                "description": "For a connected service member: binary files it may send, named by canonical paths "
-                "intentions/<root>/tasks/<number>/out/<file> of online tasks of this goal.",
+                "maxItems": team_task.ARTIFACTS_MAX,
+                "description": "For a connected service member: files it may send, of online tasks of this goal. "
+                "Best a task's whole folder, intentions/<root>/tasks/<number>/out/ (with the slash): every file it "
+                "has there, so no name is guessed; or one file, intentions/<root>/tasks/<number>/out/<file>. The "
+                "files of a task in after are read when this task starts, and need not exist before. The member is "
+                "given each file's nous-artifact: reference, puts it where the content goes in its call, even inside "
+                "code, and the service decodes it from base64.",
             },
             "continues": {"type": "integer", "description": "Optional. The number of an earlier task this one redoes."},
             "after": {
@@ -381,6 +386,13 @@ def _why_refused(refused: BaseException) -> str:
     return str(refused).replace("only_tools", "tools").rstrip(".")  # an argument's name of another tool
 
 
+def _artifact_items(asked: Asked) -> list[dict[str, Any]]:
+    """The artifacts of a task's row: bound, or by name only until the task starts."""
+    if asked.artifacts:
+        return [{"kind": "artifact", "path": a.path, "digest": a.digest, "size": a.size} for a in asked.artifacts]
+    return [{"kind": "artifact", "path": path} for path in asked.artifact_paths]
+
+
 class TeamTools:
     """The two executors of one decision turn of a team's session (``make_team_tools``). ``arrival_n`` is the number
     this turn's arrival will have, ``deadline`` the turn's end on ``time.monotonic``'s clock, and ``outside`` the turn's
@@ -445,13 +457,16 @@ class TeamTools:
         asked = await self._asked(kwargs)
         async with self._db.session() as s:
             repeated = await self._repeated(s, asked)
+            earlier = await self._task(s, asked.retry)  # a task tried again waits on what it waited on before
         if repeated is not None:
             return repeated
         goal, round_n = await self._first_look(asked)
-        asked = await self._bind_artifacts(asked)
+        after = asked.after or (() if earlier is None else tuple(earlier.after))
+        asked = await self._bind_artifacts(asked, after or None)
         files = await asyncio.to_thread(team_task.read_inputs, asked.inputs, self._settings)
         await self._inputs_allowed(asked)
-        self._no_secret(asked, [*(file.text for file in files), *(a.path for a in asked.artifacts)])
+        names = [*asked.artifact_paths, *(a.path for a in asked.artifacts)]  # a folder's files too
+        self._no_secret(asked, [*(file.text for file in files), *names])
         asked = await self._gated(asked)
         digests = [file.digest for file in files]
         digest = self._digest(goal, asked, digests)
@@ -536,10 +551,8 @@ class TeamTools:
             raise _Refused("artifacts must be a list of file paths")
         if artifacts and not connected:
             raise _Refused("only a member with a granted connected service can receive artifacts")
-        if len(artifacts) > team_task.INPUTS_MAX or len(set(artifacts)) != len(artifacts):
-            raise _Refused(f"give at most {team_task.INPUTS_MAX} distinct artifacts to a member")
-        if artifacts and len(artifacts) + len(inputs) > team_task.INPUTS_MAX:
-            raise _Refused(f"give at most {team_task.INPUTS_MAX} input files and artifacts together")
+        if len(artifacts) > team_task.ARTIFACTS_MAX or len(set(artifacts)) != len(artifacts):
+            raise _Refused(f"give at most {team_task.ARTIFACTS_MAX} distinct artifacts to a member")
         model = kwargs.get("model") or None
         if model is not None and not isinstance(model, str):
             raise _Refused("model must be a model id")
@@ -866,13 +879,40 @@ class TeamTools:
 
     # ---- the texts ---------------------------------------------------------------------------------------------
 
-    async def _bind_artifacts(self, asked: Asked) -> Asked:
+    async def _bind_artifacts(self, asked: Asked, after: Sequence[int] | None) -> Asked:
+        """The files a connected service member may send, read and hashed now. With ``after``, the tasks it waits for,
+        they are read as it starts (``_start``), for those tasks may not have written them yet: here only where each
+        comes from is checked, one of those tasks or an online task of this goal that ran."""
         if not asked.artifact_paths:
             return asked
+        waited = {(self._ref.root_id, d) for d in after or ()}
+        others = [path for path in asked.artifact_paths if team_task.artifact_owner(path) not in waited]
         async with self._db.session() as s:
-            await check_artifact_sources(s, self._agent_id, self._ref.goal_id, asked.artifact_paths)
+            await check_artifact_sources(s, self._agent_id, self._ref.goal_id, others)
+        if after is not None:
+            return asked
         files = await asyncio.to_thread(team_task.bind_artifacts, asked.artifact_paths, self._settings.workspace_dir)
         return replace(asked, artifacts=files)
+
+    async def _bind_started(
+        self, s: AsyncSession, goal: Goal, asked: Asked, task: TeamTask, digests: list[str]
+    ) -> Asked:
+        """A task whose files were left to its start, with them read and hashed, and its row bound to them."""
+        try:
+            await check_artifact_sources(s, self._agent_id, self._ref.goal_id, asked.artifact_paths)
+            files = await asyncio.to_thread(
+                team_task.bind_artifacts, asked.artifact_paths, self._settings.workspace_dir
+            )
+        except team_task.PathRefused as refused:
+            raise _Refused(f"a file it is to send could not be read as it started: {refused}") from None
+        self._no_secret(asked, [a.path for a in files])  # a folder's files are named only now
+        asked = replace(asked, artifacts=files)
+        task.inputs = [
+            *(item for item in task.inputs if item.get("kind") != "artifact"),
+            *_artifact_items(asked),
+        ]
+        task.text_hash = self._digest(goal, asked, digests)
+        return asked
 
     async def _inputs_allowed(self, asked: Asked) -> None:
         """A task that sends things out is given files of the folders of such tasks only: another one's prompt can hold
@@ -951,6 +991,8 @@ class TeamTools:
             input_digests=[
                 *digests,
                 *(a.binding() for a in asked.artifacts),
+                # Files left to the task's start: their names until then, their bytes from then (``_bind_started``).
+                *(() if asked.artifacts else (f"artifact-path:{path}" for path in asked.artifact_paths)),
                 *([asked.relay.digest_field()] if asked.relay else []),
             ],
         )
@@ -1005,7 +1047,7 @@ class TeamTools:
                 title=asked.title,
                 done_when=asked.done_when,
                 brief=asked.brief,
-                files=[*(file.text for file in files), *(a.path for a in asked.artifacts)],
+                files=[*(file.text for file in files), *asked.artifact_paths],
                 justify=asked.justify,
             ),
         )
@@ -1157,7 +1199,7 @@ class TeamTools:
             "relay": self._relay_row(asked),
             "inputs": [
                 *({"path": p, "digest": d} for p, d in zip(asked.inputs, digests, strict=True)),
-                *({"kind": "artifact", "path": a.path, "digest": a.digest, "size": a.size} for a in asked.artifacts),
+                *_artifact_items(asked),
             ],
             "continues_n": asked.continues,
             "token_cap": int(goal.task_token_cap),
@@ -1232,6 +1274,8 @@ class TeamTools:
                 await asyncio.to_thread(team_task.write_copies, root_id, task.n, copies, settings.workspace_dir)
                 if pending:  # decided under the locks, from the rows they hold
                     return await self._waiting(s, row, goal, asked, task, pending)
+                if asked.artifact_paths and not asked.artifacts:
+                    asked = await self._bind_started(s, goal, asked, task, digests)
                 if handed:  # bound by these digests; the text hash binds the files it was given
                     task.inputs = [
                         *(item for item in task.inputs if item.get("kind") != HANDED),
@@ -1526,7 +1570,8 @@ class TeamTools:
         # A waiting task starting by itself is no planning round: its turn is not counted either (``planning`` false).
         asked = replace(await self._stood(task), rounds=0 if waited else rounds, approved=not waited, waited=waited)
         goal, _round = await self._first_look(asked)
-        asked = await self._bind_artifacts(asked)
+        later = any(item.get("kind") == "artifact" and "digest" not in item for item in task.inputs)
+        asked = await self._bind_artifacts(asked, tuple(task.after) if later else None)
         files = await asyncio.to_thread(team_task.read_inputs, asked.inputs, self._settings)
         if self._digest(goal, asked, [file.digest for file in files]) != task.text_hash:
             raise _Refused("its text, its files, the goal, or what it may use changed since it was checked")

@@ -5,26 +5,33 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import re
 from typing import Any
 
 from nous.api.call_outcome import ArtifactAccess
 from nous.mcp_client.config import FILE_SLOT, FileOperation
-from nous.team_task import TeamTaskError
+from nous.team_task import ARTIFACT_PATH, TeamTaskError
+
+PREFIX = "nous-artifact:"
+_REFERENCE = re.compile(f"{PREFIX}((?:{ARTIFACT_PATH})?)")
 
 
 async def prepare_arguments(
     tool: str, arguments: dict[str, Any], access: ArtifactAccess, limit: int
 ) -> dict[str, Any] | None:
-    """Return a fresh argument tree, or None for an ordinary call. Count repeated references at wire size."""
-    slots: list[tuple[dict | list, str | int, str]] = []
+    """Return a fresh argument tree, or None for an ordinary call. A reference is a whole string value, or a token
+    inside a longer one (code that decodes the file, for one). Count repeated references at wire size."""
+    # Each slot's pieces alternate text and paths. With uploads off (no limit), only a value that begins with a
+    # reference is one, as before: other text may name the scheme (Nous's own docs, for one) and goes out as it is.
+    slots: list[tuple[dict | list, str | int, list[str]]] = []
 
     def copy_value(value: Any, parent: dict | list, key: str | int) -> Any:
-        if isinstance(value, str) and value.startswith("nous-artifact:"):
-            path = value.removeprefix("nous-artifact:")
-            if not path:
+        if isinstance(value, str) and (value.startswith(PREFIX) or (limit and PREFIX in value)):
+            pieces = _REFERENCE.split(value)
+            if not all(pieces[1::2]):
                 raise TeamTaskError("a team file reference must name one assigned file")
-            slots.append((parent, key, path))
-            return ""
+            slots.append((parent, key, pieces))
+            return "".join(pieces[::2])
         if isinstance(value, dict):
             copied: dict = {}
             for field, item in value.items():
@@ -47,17 +54,19 @@ async def prepare_arguments(
     if not access.allowed():
         raise TeamTaskError("this service is no longer granted to the member")
 
-    # Bound the full call including ordinary arguments, the RPC envelope and a generous request ID.
+    # Bound the full call including ordinary arguments, the RPC envelope and a generous request ID. JSON escapes text
+    # character by character and base64 needs no escape, so each occurrence adds exactly its encoded length.
     remaining = limit - _request_bytes(tool, expanded)
     if remaining < 0:
         raise TeamTaskError("the request exceeds this service's team file limit")
-    paths = list(dict.fromkeys(path for _, _, path in slots))
+    occurrences = [path for _, _, pieces in slots for path in pieces[1::2]]
+    paths = list(dict.fromkeys(occurrences))
     files = await access.read(paths, 3 * (remaining // 4))
-    if sum(4 * ((len(files[path]) + 2) // 3) for _, _, path in slots) > remaining:
+    if sum(4 * ((len(files[path]) + 2) // 3) for path in occurrences) > remaining:
         raise TeamTaskError("the request exceeds this service's team file limit")
     encoded = {path: base64.b64encode(files[path]).decode("ascii") for path in paths}
-    for parent, key, path in slots:
-        parent[key] = encoded[path]
+    for parent, key, pieces in slots:
+        parent[key] = "".join(encoded[piece] if i % 2 else piece for i, piece in enumerate(pieces))
     return expanded
 
 

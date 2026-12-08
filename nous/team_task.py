@@ -57,6 +57,7 @@ NOTES_BYTES = 2 * 1024 * 1024  # what the notes of one task hold together
 NOTES_FILES = 100
 
 INPUTS_MAX = 8
+ARTIFACTS_MAX = 32  # binary files a connected-service member may send (a site's files), bound by ARTIFACT_MAX_BYTES
 ARTIFACT_MAX_BYTES = 16 * 1024 * 1024
 INPUT_CHARS_MAX = 20_000
 INPUTS_CHARS_MAX = 60_000
@@ -573,8 +574,13 @@ def task_of_path(path: object, workspace_dir: str) -> tuple[UUID | None, int | N
 # ---- the check of a run -----------------------------------------------------------------------------------------
 
 
+# What a reference to a file spells (``mcp_client.team_files``): a sent file's path is only this, and it never ends in
+# "." or "/", so a reference that a sentence or a path goes on from ends with the file's name.
+ARTIFACT_PATH = r"[A-Za-z0-9._/-]*[A-Za-z0-9_-]"
+
+
 def artifact_owner(path: str) -> tuple[UUID, int]:
-    """Only a canonical, workspace-relative name beneath a task's out/ folder."""
+    """Only a canonical, workspace-relative name beneath a task's out/ folder, or that folder as ``.../out/``."""
     if not isinstance(path, str) or len(path) > 512:
         raise PathRefused("an artifact needs a relative task output path")
     parts = path.split("/")
@@ -586,8 +592,9 @@ def artifact_owner(path: str) -> tuple[UUID, int]:
         raise PathRefused("invalid artifact task folder") from exc
     if str(root) != parts[1] or number < 1 or number > 2**31 - 1 or str(number) != parts[3]:
         raise PathRefused("invalid artifact task folder")
-    for part in parts[5:]:
-        _check_path_part(part)
+    if parts[5:] != [""]:  # "" alone: the folder, every file of it (``artifact_files``)
+        for part in parts[5:]:
+            _check_path_part(part)
     return root, number
 
 
@@ -610,11 +617,54 @@ def _artifact_bytes(path: str, workspace_dir: str, limit: int) -> bytes:
     return data
 
 
+def _plain_name(name: str) -> bool:
+    try:
+        _check_path_part(name)
+    except PathRefused:
+        return False
+    return True
+
+
+def artifact_files(paths: Sequence[str], workspace_dir: str) -> list[str]:
+    """``paths`` with each folder ``.../out/`` as the files below it as they are now, by name; hidden names and links
+    left out. Raises PathRefused for a folder with no file, or for more than ARTIFACTS_MAX files in all."""
+    files = []
+    for path in paths:
+        artifact_owner(path)
+        if not path.endswith("/"):
+            files.append(path)
+            continue
+        workspace, parts = _workspace_path(path, workspace_dir)
+        found = []
+        for at, folders, names in os.walk(_unlinked(workspace, parts)):  # a link to a folder is not followed
+            folders[:] = [name for name in folders if _plain_name(name)]
+            found += [
+                Path(at, name).relative_to(workspace).as_posix()
+                for name in names
+                if _plain_name(name) and not os.path.islink(os.path.join(at, name))
+            ]
+        if not found:
+            raise PathRefused(f"{path[:200]}: the folder has no files")
+        files += sorted(found)
+    files = list(dict.fromkeys(files))
+    if len(files) > ARTIFACTS_MAX:
+        raise PathRefused(f"the artifacts are {len(files)} files, more than {ARTIFACTS_MAX}")
+    for path in files:
+        if not re.fullmatch(ARTIFACT_PATH, path):
+            raise PathRefused(
+                f"{path[:200]}: a file sent by reference needs a name of letters, digits, '.', '_' and '-' only"
+            )
+    return files
+
+
 def bind_artifacts(paths: Sequence[str], workspace_dir: str) -> tuple[Artifact, ...]:
     artifacts = []
     remaining = ARTIFACT_MAX_BYTES
-    for path in paths:
-        data = _artifact_bytes(path, workspace_dir, remaining)
+    for path in artifact_files(paths, workspace_dir):
+        try:
+            data = _artifact_bytes(path, workspace_dir, remaining)
+        except PathRefused as refused:
+            raise PathRefused(f"{path[:200]}: {refused}") from None
         artifacts.append(Artifact(path, hashlib.sha256(data).hexdigest(), len(data)))
         remaining -= len(data)
     return tuple(artifacts)
@@ -849,7 +899,7 @@ async def read_artifacts(
 ) -> dict[str, bytes]:
     """Read only checked bytes of outputs assigned to this service member. Never reopen after digest verification."""
     load = _task_loader
-    if load is None or task == UNREADABLE or max_bytes < 0 or not 0 < len(paths) <= INPUTS_MAX:
+    if load is None or task == UNREADABLE or max_bytes < 0 or not 0 < len(paths) <= ARTIFACTS_MAX:
         raise TeamTaskError("this artifact request is not available")
     record = await load(task.task_id)
     if (
@@ -862,8 +912,9 @@ async def read_artifacts(
     ):
         raise TeamTaskError(CHANGED)
     assigned = {artifact.path: artifact for artifact in record.artifacts}
-    if any(p not in assigned for p in paths):
-        raise TeamTaskError("the file was not assigned to this service member")
+    missing = next((p for p in paths if p not in assigned), None)
+    if missing is not None:
+        raise TeamTaskError(f"the file {missing[:200]!r} was not assigned to this service member")
     remaining = min(max_bytes, ARTIFACT_MAX_BYTES)
     result = {}
     for path in dict.fromkeys(paths):
@@ -899,7 +950,7 @@ def _changed(subtask: Any, task: TeamTask, record: CheckedTask) -> list[str]:
         "format": subtask.output_format is None and getattr(subtask, "payload_schema", None) is None,
         "session": "session_id" not in meta,
         "attempts": type(meta.get("max_attempts")) is int and meta["max_attempts"] == 1,
-        "inputs": len(record.input_digests) + len(record.artifacts) <= INPUTS_MAX,
+        "inputs": len(record.input_digests) <= INPUTS_MAX and len(record.artifacts) <= ARTIFACTS_MAX,
         "guidance": GUIDANCE_KEY not in meta
         or (isinstance(meta[GUIDANCE_KEY], str) and not worker_options.sends_out(frozenset(record.tools))),
     }
@@ -988,7 +1039,11 @@ async def run_block(settings: Any, subtask: Any, task: TeamTask | None) -> str:
             block += f"\n({len(paths) - 4} additional approved paths omitted.)"
     if record.artifacts:
         names = "\n".join(json.dumps(f"nous-artifact:{artifact.path}") for artifact in record.artifacts)
-        block += "\n\nAssigned binary outputs. Use the corresponding string as a service argument value:\n" + names
+        block += (
+            "\n\nAssigned binary outputs. Put a file's string where its content goes in a service argument, as the "
+            "whole value or inside a longer text such as code: the service gets the file's bytes there as base64, "
+            "which code that runs on the service's side decodes. The strings:\n" + names
+        )
     from nous.api.tool_classes import BOX_TOOLS
 
     if BOX_TOOLS.isdisjoint(record.tools):
