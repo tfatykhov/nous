@@ -805,15 +805,13 @@
                 <p class="line">{[`Tools: ${type.tools.map((tool) => toolWords(tool, tools)).join(', ')}.`, type.role && `Role ${type.role}.`, type.model && `Model ${type.model}.`].filter(Boolean).join(' ')}</p>
                 {#if needsSandbox(type.tools, tools)}<p class="state state-changed">{SANDBOX_NEEDED_TEXT}</p>{/if}
                 {#if Object.hasOwn(skippedTypes, name)}<p class="clash">{skippedTypes[name]} A task given this type is refused until you change it.</p>{/if}
-              </div>
-              <div class="buttons">
                 {#if built && Object.hasOwn(saved, name)}
-                  <button type="button" class="link" disabled={busy !== null || typing !== null} aria-label="{BACK_LABEL}: {name}"
+                  <button type="button" class="link back" disabled={busy !== null || typing !== null} aria-label="{BACK_LABEL}: {name}"
                     onclick={() => void builtAgain(name, `The type ${name} is as built in again.`)}>{BACK_LABEL}</button>
                 {/if}
-                <Button id="team-type.{name}" variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null || typing !== null}
-                  aria-label="Edit the type {name}" onclick={() => void editType(name)}>Edit</Button>
               </div>
+              <Button id="team-type.{name}" variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null || typing !== null}
+                aria-label="Edit the type {name}" onclick={() => void editType(name)}>Edit</Button>
             {/if}
           </li>
         {/each}
@@ -939,7 +937,7 @@
   .tools-label { margin: 0 0 0.25rem; }
   .muted { color: var(--muted); }
   .tag-edited { background: var(--warn-bg); color: var(--warn-text); }
-  .buttons .link { align-self: center; }
+  .back { margin-top: 0.25rem; }
   .sides { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.75rem 1.25rem; }
   .side { border: 0; margin: 0; padding: 0; min-width: 0; }
   .side legend { padding: 0; margin-bottom: 0.25rem; font-size: 0.8125rem; font-weight: 600; }

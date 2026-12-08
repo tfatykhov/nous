@@ -572,7 +572,7 @@ describe('Team: member types', () => {
     await fireEvent.click(button(form, 'Save type'));
     await within(section).findByText('The type researcher is saved.');
     expect((sent('PUT')[0][1] as { value: object }).value).toEqual({ ...SCOUT, researcher: { about: BUILTIN_TYPES.researcher!.about, tools: ['web_search'] } });
-    expect(await within(section).findByText('Built in, changed by you')).toBeTruthy();
+    expect(await within(section).findByText('Built in, changed')).toBeTruthy();
     await fireEvent.click(button(section, 'Back to built-in: researcher'));
     await within(section).findByText('The type researcher is as built in again.');
     expect((sent('PUT')[1][1] as { value: object }).value).toEqual(SCOUT);
