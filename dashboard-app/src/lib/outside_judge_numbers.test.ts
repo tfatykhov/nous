@@ -51,7 +51,7 @@ const THIN = (over: Partial<JudgeData> = {}): JudgeData => ({
 describe('fixed sentences', () => {
   it('pins every constant the owner reads', () => {
     expect(TITLE).toBe('The outside judge');
-    expect(INTRO).toBe('The outside judge only records its own verdicts beside the grades Nous already has, and changes no grade.');
+    expect(INTRO).toBe('The outside judge records its own verdicts beside the grades Nous already has, and changes no grade.');
     expect(LOAD_FAILED).toBe("The outside judge's numbers could not be read. Use Refresh at the top of the page to try again.");
     expect(NONE_GRADED).toBe('Nothing graded yet');
     expect(NONE_COMPARED).toBe('Nothing compared yet');

@@ -49,11 +49,12 @@ pg = pytest.mark.postgres_only
 # ---- the registry (no database) ----------------------------------------------------------------------------------
 
 
-def test_the_three_entries_and_their_safe_defaults():
+def test_the_four_entries_and_their_safe_defaults():
     assert [(entry.key, entry.kind, entry.default) for entry in ENTRIES if entry.card == ASKING] == [
         (MODE, "switch", "off"),
         (ADDRESSES, "list", ()),
         (CHECKS, "switch", "off"),
+        ("outside_judge_reports_mode", "switch", "off"),
     ]
     assert entry_by_key(CHECKS).label == "Check that a request can run before asking me"
     assert entry_by_key(MODE).label == "Send files and mail to me without asking"
@@ -70,7 +71,7 @@ def test_the_three_entries_and_their_safe_defaults():
 
 
 @pytest.mark.parametrize("value", ["ON", "true", True, 1, None, [], {}, ""])
-@pytest.mark.parametrize("key", ["owner_sends_mode", "request_checks_mode"])
+@pytest.mark.parametrize("key", ["owner_sends_mode", "request_checks_mode", "outside_judge_reports_mode"])
 def test_a_switch_takes_two_words_only(key, value):
     assert entry_by_key(key).check(value) == f"{entry_by_key(key).label} must be on or off."
     assert entry_by_key(key).check("on") is entry_by_key(key).check("off") is None
@@ -207,6 +208,20 @@ async def test_the_two_switches_are_saved_and_applied_apart(db, agent_id, cleanu
         assert await store.set_entry(CHECKS, "off", "owner") is True
         assert (owner_sends_on(settings), request_checks_on(settings)) == (sends, False)
         assert (await _log(db, agent_id))[-1] == (CHECKS, "on", "off", "owner")
+
+
+@pg
+async def test_the_outside_judge_reports_switch_is_saved_applied_at_once_and_read_again(db, agent_id, cleanup):  # noqa: F811
+    """The switch of the outside judge's report verdicts is on the "Asking me" card, starts off and asks nothing."""
+    assert entry_by_key("outside_judge_reports_mode").card == ASKING
+    store, settings = await _store(db, agent_id)
+    assert settings.outside_judge_reports_mode == "off"
+    assert await store.set_entry("outside_judge_reports_mode", "on", "owner") is True  # no confirmation asked
+    assert settings.outside_judge_reports_mode == "on"
+    _, again = await _store(db, agent_id)
+    assert again.outside_judge_reports_mode == "on"
+    assert await store.set_entry("outside_judge_reports_mode", "off", "owner") is True
+    assert settings.outside_judge_reports_mode == "off"
 
 
 @pg
@@ -382,6 +397,7 @@ async def test_the_routes_ask_for_the_confirmation_and_then_change(rig, db, agen
         (MODE, "on"),
         (ADDRESSES, [DANA]),
         (CHECKS, "off"),
+        ("outside_judge_reports_mode", "off"),
     ]
     back = await _send(r.app, "DELETE", path, headers=OWNER)
     assert back.json()["changed"] is True and back.json()["entry"]["value"] == "off"

@@ -83,7 +83,7 @@ const found = async () => (await screen.findByRole('heading', { name: 'The outsi
 const panel = async () => { render(OutsideJudge, props()); return found(); };
 const settle = () => new Promise((r) => setTimeout(r, 20));
 const LOAD_FAILED = "The outside judge's numbers could not be read. Use Refresh at the top of the page to try again.";
-const INTRO = 'The outside judge only records its own verdicts beside the grades Nous already has, and changes no grade.';
+const INTRO = 'The outside judge records its own verdicts beside the grades Nous already has, and changes no grade.';
 /** A tile's value and its sub line, by its label. */
 const tile = (section: HTMLElement, label: string) => {
   const dt = Array.from(section.querySelectorAll('.tiles dt')).find((el) => el.textContent === label)!;

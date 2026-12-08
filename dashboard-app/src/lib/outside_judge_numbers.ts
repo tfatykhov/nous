@@ -74,7 +74,7 @@ export const PAIRS_SHOWN = 5;
 // ── Words ───────────────────────────────────────────────────────────────────
 
 export const TITLE = 'The outside judge';
-export const INTRO = 'The outside judge only records its own verdicts beside the grades Nous already has, and changes no grade.';
+export const INTRO = 'The outside judge records its own verdicts beside the grades Nous already has, and changes no grade.';
 export const LOAD_FAILED = "The outside judge's numbers could not be read. Use Refresh at the top of the page to try again.";
 /** A rate with nothing to divide: no verdict was graded (or compared) apart from "could not tell". */
 export const NONE_GRADED = 'Nothing graded yet';

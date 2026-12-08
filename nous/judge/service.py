@@ -26,7 +26,7 @@ long instead, so a request it has sent ends with its row. A judging that has not
 sends none and writes nothing. The worker reads the decision and the session's records and writes
 ``nous_system.judge_verdicts``; decisions are never acted on.
 
-With the owner's switch ``outside_judge_reports_mode`` on (read live, off by default), a report verdict newly written
+With the owner's switch for report verdicts on (an autonomy entry, read live, off by default), a report verdict newly written
 as ``not_supported`` with a confidence of at least ``FLAG_CONFIDENCE`` and a label of ``FLAG_LABELS`` also marks the
 task's finish check ``flagged`` and writes one owner-facing message in fixed words (``_flag_report``). The task is
 not reopened or stopped. Off, a report verdict is only recorded, as before.
@@ -258,7 +258,7 @@ class OutsideJudge:
         close_timeout: float | None = None,
     ) -> None:
         self._database = database
-        self._settings = settings  # read when a report verdict is written: outside_judge_reports_mode applies live
+        self._settings = settings  # the owner's switch is read from it when a report verdict is written (live)
         # How long close waits for the subject being judged (None: CLOSE_TIMEOUT_SECONDS).
         self._close_timeout = CLOSE_TIMEOUT_SECONDS if close_timeout is None else close_timeout
         self._agent_id = settings.agent_id
