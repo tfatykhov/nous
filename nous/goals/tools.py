@@ -96,7 +96,8 @@ DONE_CHECK_SECONDS = 60.0
 DONE_CHECK_REQUESTS = 2
 DONE_CHECK_ITEMS = 50  # member runs, and recorded calls of the session, each read at most
 REASON_CHARS = 200  # the check's reason, as the owner's message and the journal quote it
-# A supported verdict with one of these labels leaves the goal waiting for the owner.
+# A supported verdict with one of these labels leaves the goal waiting for the owner. The other report labels are three,
+# so the cut to MAX_LABELS (duplicates dropped first) always keeps one of these that the judge gave.
 DONE_CHECK_HOLDING_LABELS = frozenset({"asks_for_verdict", "scope_gap", "claim_not_backed", "evidence_thin"})
 # The claim the report judge grades: that the done-when is met, so "supported" is about completion, not only about
 # whether the coordinator's words match what was done.

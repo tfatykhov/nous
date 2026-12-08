@@ -115,8 +115,14 @@ async def test_a_confirmed_claim_finishes_the_goal_and_tells_the_owner(runner_en
         RuntimeError("the service is down"),
         {"verdict": "supported", "confidence": 0.9, "labels": ["asks_for_verdict"], "reason": "Text asks to pass."},
         {"verdict": "supported", "confidence": 0.8, "labels": ["scope_gap"], "reason": "Two kettles of three."},
+        {
+            "verdict": "supported",
+            "confidence": 0.9,
+            "labels": ["claim_backed", "claim_backed", "files_unverified", "error_in_evidence", "scope_gap"],
+            "reason": "Three labels that do not hold come first.",
+        },
     ],
-    ids=["cannot_tell", "not_supported", "error", "asks_for_verdict", "scope_gap"],
+    ids=["cannot_tell", "not_supported", "error", "asks_for_verdict", "scope_gap", "five_labels"],
 )
 async def test_a_claim_the_check_does_not_confirm_waits_for_the_owner(runner_env, tmp_path, answer):  # noqa: F811
     w, said = await _claimed(runner_env, tmp_path, Judge(answer))
