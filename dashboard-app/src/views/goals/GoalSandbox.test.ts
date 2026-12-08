@@ -7,9 +7,9 @@ import type { GoalSandbox as Own } from '../../lib/goals';
 // F125: what a goal has of the sandbox, over PUT /goals/{ref}/sandbox. The stand-in server keeps what it is sent, refuses
 // one that was made for something else, and asks for a confirmation, as nous/goals/store.py does.
 
-type Part = { on: boolean; home_open: boolean; repositories: string[] };
+type Part = { on: boolean; home_open: boolean; repositories: string[]; merge: string[] };
 const CHANGED = "This goal's sandbox has changed since the page was read. Look at it and try again.";
-const partOf = (o: Own): Part => ({ on: o.allowed, home_open: o.home_open, repositories: o.repositories });
+const partOf = (o: Own): Part => ({ on: o.allowed, home_open: o.home_open, repositories: o.repositories, merge: o.merge });
 
 let calls: { method: string; url: string; body: unknown }[] = [];
 let own: Own;
@@ -26,11 +26,12 @@ beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
     const body = JSON.parse(String(init.body)) as Part & { was: Part; confirm: boolean };
     calls.push({ method: init.method ?? 'GET', url, body });
-    const loosens = (body.on && !own.allowed) || body.repositories.some((r) => !own.repositories.includes(r));
+    const loosens = (body.on && !own.allowed) || body.repositories.some((r) => !own.repositories.includes(r))
+      || body.merge.some((r) => !own.merge.includes(r));
     let [status, payload]: [number, unknown] = answer ?? [200, { enabled: true }];
     if (!answer && JSON.stringify(body.was) !== JSON.stringify(partOf(own))) [status, payload] = [409, { error: CHANGED }];
     else if (!answer && loosens && !body.confirm) [status, payload] = [409, { error: ASKS, needs_confirm: true }];
-    else if (!answer) own = { ...own, allowed: body.on, home_open: body.home_open, repositories: body.repositories };
+    else if (!answer) own = { ...own, allowed: body.on, home_open: body.home_open, repositories: body.repositories, merge: body.merge };
     return new Response(JSON.stringify(payload), { status });
   }));
 });
@@ -69,9 +70,9 @@ describe("a goal's part of the sandbox", () => {
     const said = await screen.findByText('The team may use the sandbox.');
     await waitFor(() => expect(document.activeElement).toBe(said));
     expect(radio(SANDBOX_WORDS.label, 'On').checked).toBe(true);
-    const body = { on: true, home_open: true, repositories: [] };
+    const body = { on: true, home_open: true, repositories: [], merge: [] };
     expect(calls.map((c) => [c.method, c.url])).toEqual([['PUT', '/goals/G-0012/sandbox'], ['PUT', '/goals/G-0012/sandbox']]);
-    const was = { on: false, home_open: true, repositories: [] };
+    const was = { on: false, home_open: true, repositories: [], merge: [] };
     expect(bodies()).toEqual([{ ...body, was, confirm: false }, { ...body, was, confirm: true }]);
     expect(onChanged).toHaveBeenCalledTimes(1);
   });
@@ -96,7 +97,7 @@ describe("a goal's part of the sandbox", () => {
     await screen.findByText('Open.');
     await fireEvent.click(radio(SANDBOX_WORDS.label, 'Off'));
     await screen.findByText('The team may not use the sandbox any more.');
-    const [open, closed] = [true, false].map((home_open) => ({ on: true, home_open, repositories: ['a/b'] }));
+    const [open, closed] = [true, false].map((home_open) => ({ on: true, home_open, repositories: ['a/b'], merge: [] }));
     expect(bodies()).toEqual([
       { ...closed, was: open, confirm: false },
       { ...open, was: closed, confirm: false },
@@ -120,6 +121,36 @@ describe("a goal's part of the sandbox", () => {
     expect(own.repositories).toEqual(['Owner/Name']);
   });
 
+  it('allows merging in a repository after the question, stops it at once, and a removed one takes it along', async () => {
+    const where = show({ allowed: true, repositories: ['o/Site', 'c/d'] });
+    expect(within(where).getByText(/Allow merging: its commands may open a pull request/)).toBeTruthy();
+    const allow = within(where).getByRole('button', { name: 'Allow merging in o/Site' });
+    await fireEvent.click(allow);
+    await asking();
+    // The question stands between the list and the form that adds one, and Escape goes back to the button.
+    expect(question().compareDocumentPosition(within(where).getByRole('list', { name: 'Repositories' })) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+    expect(question().compareDocumentPosition(within(where).getByRole('textbox')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await fireEvent.keyDown(question(), { key: 'Escape' });
+    await waitFor(() => expect(document.activeElement).toBe(allow));
+    await fireEvent.click(allow);
+    await asking();
+    expect(own.merge).toEqual([]);
+    await fireEvent.click(within(question()).getByRole('button', { name: 'Allow merging' }));
+    await screen.findByText('o/Site: may merge.');
+    expect(own.merge).toEqual(['o/Site']);
+    expect(within(where).getByText('May merge')).toBeTruthy();
+    await fireEvent.click(within(where).getByRole('button', { name: 'Stop merging in o/Site' }));
+    await screen.findByText('o/Site: merging stopped.');
+    expect(own.merge).toEqual([]);
+    own = { ...own, merge: ['o/Site'] };
+    await view.rerender({ goal: { ref: 'G-0012', sandbox: own }, onChanged });
+    await fireEvent.click(within(where).getByRole('button', { name: 'Remove o/Site' }));
+    await screen.findByText('o/Site removed.');
+    expect([own.repositories, own.merge]).toEqual([['c/d'], []]);
+    const last = calls[calls.length - 1].body as Part & { was: Part };
+    expect(last.was.merge).toEqual(['o/Site']);
+  });
+
   it.each([
     ['its sandbox was turned off', { allowed: false }, false],
     ['its home network was closed', { home_open: false }, false],
@@ -135,7 +166,7 @@ describe("a goal's part of the sandbox", () => {
     const said = await screen.findByText(CHANGED);
     expect(said.getAttribute('role')).toBe('alert');
     await waitFor(() => expect(document.activeElement).toBe(said));
-    expect(wasOf(1)).toEqual({ on: true, home_open: true, repositories: [] });
+    expect(wasOf(1)).toEqual({ on: true, home_open: true, repositories: [], merge: [] });
     expect(own).toMatchObject({ ...meanwhile, repositories: [] });
     expect(radio(SANDBOX_WORDS.label, own.allowed ? 'On' : 'Off').checked).toBe(true);
     expect(question()).toBeNull();
@@ -181,6 +212,10 @@ describe("a goal's part of the sandbox", () => {
     expect(where.querySelector('input, button')).toBeNull();
     expect(where.textContent?.trim()).toBe(
       'This goal is finished. Its team was allowed the sandbox. Home network closed. Repositories: a/b, c/d. Its files there stay.',
+    );
+    cleanup();
+    expect(show({ allowed: true, can_edit: false, repositories: ['a/b'], merge: ['a/b'] }).textContent).toContain(
+      'Repositories: a/b. It could merge in a/b. Its files there stay.',
     );
     cleanup();
     expect(show({ allowed: true, can_edit: false }).textContent).toContain('Home network open. No repository. Its files there stay.');

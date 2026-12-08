@@ -3,8 +3,9 @@ to confirm, and whether a goal's team may use it.
 
 The master switch and the home network are entries of the settings store. The rest is a goal's own (three columns of
 ``brain.goals``, migration 128): whether its team may use the sandbox, whether its commands reach the home network, and
-its repositories. A goal is named as the owner reads it (``G-0012``) and, in the files the sandbox's programs share, by
-its ``folder_name`` (``g12``).
+its repositories; and, migration 144, those of them where its commands may open a pull request and merge it. A goal
+is named as the owner reads it (``G-0012``) and, in the files the sandbox's programs share, by its ``folder_name``
+(``g12``).
 """
 
 from __future__ import annotations
@@ -68,17 +69,21 @@ class GoalSandbox:
     on: bool = False
     home_open: bool = True
     repositories: tuple[str, ...] = ()
+    merge: tuple[str, ...] = ()  # of ``repositories``: where its commands may open a pull request and merge it
 
     @classmethod
     def of(cls, goal: Any) -> GoalSandbox:
         """What ``goal``'s row holds."""
-        return cls(goal.sandbox, goal.sandbox_home, tuple(goal.sandbox_repositories or ()))
+        return cls(
+            goal.sandbox, goal.sandbox_home, tuple(goal.sandbox_repositories or ()), tuple(goal.sandbox_merge or ())
+        )
 
     def columns(self) -> dict[str, Any]:
         return {
             "sandbox": self.on,
             "sandbox_home": self.home_open,
             "sandbox_repositories": list(self.repositories),
+            "sandbox_merge": list(self.merge),
         }
 
 
@@ -89,6 +94,9 @@ ON_SENTENCE = (
 )
 NO_TEAM = "Only a goal with a team can use the sandbox."
 MIXED = "The members of this goal may read private things and go online. Such a team cannot use the sandbox."
+MERGE_OUTSIDE = "Allow merging only in a repository of the list above."
+OWN_REPOSITORY = "Nous's own repository cannot be merged to from the sandbox."
+MERGE_LATER = "Allow merging on the goal's page once it is made."
 
 
 def is_repository(name: Any) -> bool:
@@ -118,12 +126,16 @@ def goal_problem(new: GoalSandbox, *, team: bool, mixes: bool) -> str | None:
         return NO_TEAM
     if new.on and mixes:
         return MIXED
-    return repositories_problem(new.repositories)
+    if why := repositories_problem(new.repositories) or repositories_problem(new.merge):
+        return why
+    # Exact spelling, as the relay compares: an entry it does not find in the goal's list closes it for all.
+    return MERGE_OUTSIDE if any(item not in new.repositories for item in new.merge) else None
 
 
 def goal_loosens(old: GoalSandbox, new: GoalSandbox) -> str | None:
     """What the owner is asked to confirm before ``old`` becomes ``new``, or None: more commands, and repositories that
-    are added. Opening the home network is not asked about, as on the Sandbox tab, and nothing while it is off."""
+    are added or may be merged to. Opening the home network is not asked about, as on the Sandbox tab, and nothing while
+    it is off."""
     if not new.on:
         return None
     said = [] if old.on else [ON_SENTENCE]
@@ -131,8 +143,15 @@ def goal_loosens(old: GoalSandbox, new: GoalSandbox) -> str | None:
     if added:
         said.append(
             f"Commands may then read {', '.join(added)} and push to it. A push can only make a new branch under "
-            "nous-box/. It is public at once where the repository is, and a text in it such as owner/name#12 makes a "
-            "reference there. Make sure that nothing is published or deployed when it receives a push."
+            "nous-box/, or change one of this goal's own there, also by force. It is public at once where the "
+            "repository is, and a text in it such as owner/name#12 makes a reference there. Make sure that nothing "
+            "is published or deployed when it receives a push."
+        )
+    merged = [item for item in new.merge if not old.on or item not in old.merge]
+    if merged:
+        said.append(
+            f"Commands may then open a pull request in {', '.join(merged)} and merge it to its main branch with no "
+            "person's step. If anything is published or deployed from that branch, it will be, at once."
         )
     return " ".join(said) or None
 
@@ -147,6 +166,8 @@ def goal_words(old: GoalSandbox, new: GoalSandbox) -> str:
     added = [item for item in new.repositories if item not in old.repositories]
     gone = [item for item in old.repositories if item not in new.repositories]
     said += [f"repository {item} added" for item in added] + [f"repository {item} removed" for item in gone]
+    said += [f"merge allowed in {item}" for item in new.merge if item not in old.merge]
+    said += [f"merge no longer allowed in {item}" for item in old.merge if item not in new.merge]
     return f"Sandbox: {', '.join(said) or 'the order of its repositories'}."
 
 

@@ -386,12 +386,27 @@ async def test_a_file_that_gets_old_closes_the_home_network_and_not_the_gate(fol
     assert g.closed() is None and g.home_closed() == "settings"
 
 
+MERGING = {**GOALS, "g3": GoalSandbox(True, True, ("o/Site", "o/b"), ("o/Site",))}
+
+
+async def test_the_relays_list_is_of_version_3_only_while_a_goal_may_merge(folders):  # noqa: F811
+    await files_of().sync()
+    assert written(folders, "relay.json")["v"] == 2 and "merge" not in written(folders, "relay.json")
+    await files_of(MERGING).sync()
+    told = written(folders, "relay.json")
+    assert (told["v"], told["merge"]) == (3, {"g3": ["o/Site"]})
+    assert told["goals"]["g3"] == ["o/Site", "o/b"]
+
+
 async def test_the_relay_takes_its_list_and_the_same_names(folders):  # noqa: F811
     relay = _program("relay")
     await files_of().sync()
     taken = relay.parse_list((folders.conf / "relay.json").read_bytes(), time.time())
     assert (taken.state, taken.goals) == ("ok", {"g1": frozenset({"owner/Name"}), "g2": frozenset()})
     assert relay.LIST_ROWS == sandbox_files.sandbox.MAX_REPOSITORIES
+    await files_of(MERGING).sync()
+    taken = relay.parse_list((folders.conf / "relay.json").read_bytes(), time.time())
+    assert (taken.state, taken.merge) == ("ok", {"g3": frozenset({"o/Site"})})
     for name in ("a/b", "a/b.git", "a/.", "a/..", "a/...", "-a/b", "a/b/c", "a/b\n", "A_-9/x._-", "a/" + "b" * 101):
         assert relay.is_repository(name) == sandbox_files.sandbox.is_repository(name), name
 

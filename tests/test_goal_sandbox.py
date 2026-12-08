@@ -54,6 +54,8 @@ async def test_it_applies_twice_and_every_goal_has_it_off(db):
         {**TEAM, "sandbox": True, "mix_private_web": True},
         {"sandbox_repositories": {"a": 1}},
         {"sandbox_repositories": [f"a/b{n}" for n in range(201)]},
+        {"sandbox_repositories": ["o/a"], "sandbox_merge": ["o/b"]},
+        {"sandbox_repositories": ["o/a"], "sandbox_merge": "o/a"},
     ],
 )
 async def test_what_the_database_refuses(db, values):
@@ -62,6 +64,25 @@ async def test_what_the_database_refuses(db, values):
     with pytest.raises(IntegrityError, match="chk_goals_sandbox"):
         async with db.session() as s:
             await s.execute(Goal.__table__.update().where(Goal.agent_id == agent).values(**values))
+
+
+async def test_migration_144_applies_twice(db):
+    merge = MIGRATION.with_name("144_goal_sandbox_merge.sql").read_text(encoding="utf-8")
+    async with db.session() as s:
+        for _ in range(2):
+            for statement in _split_sql_statements(merge):
+                await s.execute(text(statement))
+        await s.commit()
+    agent = _agent()
+    await _insert_goal(db, agent)
+    async with db.session() as s:
+        await s.execute(
+            Goal.__table__.update()
+            .where(Goal.agent_id == agent)
+            .values(sandbox_repositories=["o/a", "o/b"], sandbox_merge=["o/a"])
+        )
+        row = await s.execute(text("SELECT sandbox_merge FROM brain.goals WHERE agent_id = :a"), {"a": agent})
+        assert row.scalar_one() == ["o/a"]
 
 
 def test_the_model_names_the_check():
@@ -110,6 +131,7 @@ async def test_a_goal_with_a_team_says_what_it_has_and_one_without_says_nothing(
         "allowed": False,
         "home_open": True,
         "repositories": [],
+        "merge": [],
         "can_edit": True,
     }
     plain = await env.call("POST", "/goals", json=NEW)
@@ -152,6 +174,23 @@ async def test_a_change_is_asked_about_then_made_and_answered_with_the_goal(env)
     assert "needs_confirm" not in late.json()
     off = await _change(env, ref, was=BODY, **{**BODY, "on": False})
     assert off.status_code == 200 and off.json()["sandbox"]["repositories"] == ["a/b"]
+
+
+async def test_merging_is_part_of_the_body_and_of_what_the_page_saw(env):
+    ref = (await _made(env))["ref"]
+    merging = {**BODY, "merge": ["a/b"]}
+    asked = await _change(env, ref, **merging)
+    assert asked.status_code == 409 and "pull request in a/b" in asked.json()["error"]
+    done = await _change(env, ref, **merging, confirm=True)
+    assert done.status_code == 200 and done.json()["sandbox"]["merge"] == ["a/b"]
+    stale = await _change(env, ref, was=BODY, **BODY)  # a page that did not see the merge entry
+    assert stale.status_code == 409 and "changed since the page was read" in stale.json()["error"]
+    gone = await _change(env, ref, was=merging, **BODY)
+    assert gone.status_code == 200 and gone.json()["sandbox"]["merge"] == []
+    outside = await _change(env, ref, was=BODY, **{**BODY, "merge": ["c/d"]}, confirm=True)
+    assert outside.status_code == 409 and outside.json()["error"] == sandbox.MERGE_OUTSIDE
+    new = await env.call("POST", "/goals", json={**NEW, "team": True, "sandbox": merging})
+    assert new.status_code == 409 and new.json()["error"] == sandbox.MERGE_LATER
 
 
 async def test_a_body_is_whole_or_refused(env):

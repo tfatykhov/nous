@@ -267,7 +267,10 @@ class SandboxFiles:
             },
         )
         listed = {name: list(goal.repositories) for name, goal in goals.items()}
-        _write(CONF / "relay.json", {"v": 2, "goals": listed, "written": written})
+        merge = {name: list(goal.merge) for name, goal in goals.items() if goal.merge}
+        # Version 2 while no goal may merge, so that a relay that reads only version 2 goes on working until then.
+        relay = {"v": 3, "goals": listed, "merge": merge} if merge else {"v": 2, "goals": listed}
+        _write(CONF / "relay.json", {**relay, "written": written})
         self._clean(parts)
 
     def _clean(self, parts: Parts) -> None:

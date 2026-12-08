@@ -52,6 +52,8 @@ export interface GoalSandboxBody {
   on: boolean;
   home_open: boolean;
   repositories: string[];
+  /** Of `repositories`: where its commands may open a pull request and merge it. */
+  merge: string[];
 }
 /** `was`: what the page showed when the change was made. The server refuses it when that is something else by now. */
 export const saveGoalSandbox = (ref: string, body: GoalSandboxBody, was: GoalSandboxBody, confirm: boolean) =>
@@ -104,21 +106,26 @@ export const SANDBOX_TAB_LINK = 'Limits and tools, Sandbox';
 export const SANDBOX_HOME_CHECK = 'Its commands reach the home network';
 export const SANDBOX_REPOSITORIES_LABEL = 'Repositories (optional)';
 export const SANDBOX_REPOSITORIES_HINT =
-  'One in a line: owner/name, spelled as its host spells it. Commands may read each and push a new branch under nous-box/. Others can be read as anyone can.';
+  "One in a line: owner/name, spelled as its host spells it. Commands may read each, push a new branch under nous-box/ and change this goal's own there. Others can be read as anyone can.";
 export const SANDBOX_REPOSITORIES_TEXT =
-  "The repositories its commands may read and push to with the server's key. A push can only make a new branch under nous-box/. Others can be read as anyone can.";
+  "The repositories its commands may read and push to with the server's key. A push can only make a new branch under nous-box/ or change this goal's own there. Others can be read as anyone can.";
+export const SANDBOX_MERGE_TEXT =
+  'Allow merging: its commands may open a pull request there and merge it into the main branch, with no one asking you. Allow it only where you can undo a change of the main branch.';
+export const MERGE_ON_TEXT = 'May merge';
+export const MERGE_LABELS = { allow: 'Allow merging', stop: 'Stop merging' };
 export const SANDBOX_HOME_TEXT = 'Open: its commands reach the devices of your home network, while the home network is open on the Sandbox tab too.';
 export const SANDBOX_ON_DONE = 'The team may use the sandbox.';
 export const SANDBOX_OFF_DONE = 'The team may not use the sandbox any more.';
 /** A finished goal's part, which can no longer be changed: what it had, and that its files stay. */
-export function sandboxFinishedText(own: { allowed: boolean; home_open: boolean; repositories: string[] }): string {
+export function sandboxFinishedText(own: { allowed: boolean; home_open: boolean; repositories: string[]; merge: string[] }): string {
   if (!own.allowed) return 'This goal is finished. Its team was not allowed the sandbox when it ended.';
-  const names = own.repositories.length ? `Repositories: ${own.repositories.join(', ')}.` : 'No repository.';
+  let names = own.repositories.length ? `Repositories: ${own.repositories.join(', ')}.` : 'No repository.';
+  if (own.merge.length) names += ` It could merge in ${own.merge.join(', ')}.`;
   return `This goal is finished. Its team was allowed the sandbox. ${homeWords(own.home_open)} ${names} Its files there stay.`;
 }
 export const sandboxSummary = (allowed: boolean) => (allowed ? 'Allowed' : 'Not allowed');
 /** The button that confirms a change of a goal's part. */
-export const GOAL_CONFIRM_LABEL = { on: 'Allow it', repository: 'Add it' };
+export const GOAL_CONFIRM_LABEL = { on: 'Allow it', repository: 'Add it', merge: 'Allow merging' };
 
 /** The repositories typed one in a line, without empty lines and repeats. */
 export const typedRepositories = (text: string): string[] => [

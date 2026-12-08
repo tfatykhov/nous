@@ -39,7 +39,7 @@ x-box: &box
     kernel.shmmax: 1048576
     kernel.msgmni: 16
     kernel.sem: "32 1024 32 32"
-  tmpfs: ["/tmp:size=192m,mode=1777,exec"]
+  tmpfs: ["/tmp:size=512m,mode=1777,exec"]
   restart: unless-stopped
   logging: *box-logging
 
@@ -563,6 +563,8 @@ services:
       - RELAY_HOST=${BOX_RELAY_HOST:-}
       - RELAY_KEY=${BOX_RELAY_KEY:-}
       - RELAY_CANARY=${BOX_CANARY:-}
+      - RELAY_API_HOST=${BOX_RELAY_API_HOST:-}
+      - RELAY_NO_MERGE=${BOX_RELAY_NO_MERGE:-tfatykhov/nous}
       - RELAY_STATUS=/status-relay/relay.json
       - RELAY_LOG=/status-relay/relay.log
     volumes:

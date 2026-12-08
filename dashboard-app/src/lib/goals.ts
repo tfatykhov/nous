@@ -61,6 +61,8 @@ export interface GoalSandbox extends SandboxWords {
   allowed: boolean;
   home_open: boolean;
   repositories: string[];
+  /** Of `repositories`: where its commands may open a pull request and merge it. */
+  merge: string[];
   can_edit: boolean;
 }
 
