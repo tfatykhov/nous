@@ -937,8 +937,6 @@ class ToolDispatcher:
                     "_turn_id": str(turn_id) if turn_id is not None else None,
                     "_context_kind": ctx.kind,
                     "_stream": stream,  # F111 PR B1: a streamed chat turn's row is chat_stream, as the gate's
-                    # F111: the lineage root; the watcher never wakes a row a wake-up's own work recorded
-                    "_root_intention": str(ctx.root_intention_id) if ctx.root_intention_id else None,
                 }
             if session_id is not None and name in ("push_surface", "compose_surface"):
                 # F092: surfaces record the chat session that pushed them so
@@ -3456,7 +3454,6 @@ def create_commit_tool(store: Any, *, grace_seconds: int = 900) -> Callable[...,
         _turn_id: str | None = None,
         _context_kind: str | None = None,
         _stream: bool = False,
-        _root_intention: str | None = None,
     ) -> dict[str, Any]:
         try:
             due_at = parse_due(str(due))
@@ -3478,7 +3475,8 @@ def create_commit_tool(store: Any, *, grace_seconds: int = 900) -> Callable[...,
             "kind": "awaiting_user" if awaiting_owner is True else "action",
             "grace_seconds": grace_seconds,
             "consent": consent,
-            "evidence": {"due_parsed": True, **({"root_intention": _root_intention} if _root_intention else {})},
+            # F111: the turn's kind (ExecutionContext.kind): only a row of an interactive turn may be woken
+            "evidence": {"due_parsed": True, **({"turn_kind": _context_kind} if _context_kind else {})},
         }
         # A retry of the same call in the same turn is the same row. The key is the runner's id for the turn; a call
         # outside a turn falls back to the turn number, and without either there is no dedupe at all.

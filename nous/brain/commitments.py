@@ -408,22 +408,6 @@ class CommitmentStore:
             )
             return int(result.scalar_one())
 
-    async def from_wake_lineage(self, row_ids: list[UUID], origin_kind: str) -> set[UUID]:
-        """Those of ``row_ids`` written in a turn whose lineage root (``evidence.root_intention``) has
-        ``origin_kind``: a wake-up's own rows."""
-        if not row_ids:
-            return set()
-        async with self._db.session() as session:
-            result = await session.execute(
-                text(
-                    "SELECT c.id FROM brain.commitments c JOIN brain.intentions i ON i.agent_id = c.agent_id "
-                    "AND CAST(i.id AS TEXT) = c.evidence ->> 'root_intention' "
-                    "WHERE c.agent_id = :agent_id AND c.id = ANY(:ids) AND i.origin_kind = :origin_kind"
-                ),
-                {"agent_id": self._agent_id, "ids": list(row_ids), "origin_kind": origin_kind},
-            )
-            return {r[0] for r in result.all()}
-
     async def claim_wake(self, row_id: UUID, now: datetime) -> bool:
         """``evidence.wake = {state: claimed, at}`` on an open row with no artifact that was never woken or pinged.
         True when this call claimed it: a row is woken at most once."""

@@ -110,7 +110,7 @@ async def _commit_row(store, name: str, *, due: datetime, now: datetime, **over:
         session_id="s1",
         turn_id=f"turn-{name}",
         grace_seconds=GRACE,
-        evidence={"due_parsed": True},
+        evidence={"due_parsed": True, "turn_kind": "interactive"},
         now=now,
     )
     spec.update(over)
@@ -149,19 +149,12 @@ async def test_a_heartbeat_promise_waits_for_the_owner_and_silence_is_no_consent
 
 
 @pytest.mark.postgres_only
-async def test_the_gate_stores_the_turns_lineage_root(store):
-    root = str(uuid.uuid4())
+async def test_the_gate_stores_the_turns_kind(store):
     outcome = await _gate(store).run(
-        "I'll rerun the import tomorrow.",
-        [],
-        path="run_turn",
-        session_id="s",
-        turn_id="t",
-        context_kind="dag_node",
-        root_intention_id=root,
+        "I'll rerun the import tomorrow.", [], path="run_turn", session_id="s", turn_id="t", context_kind="dag_summary"
     )
     row = await store.get(int(outcome.labels[0].split("-")[1]))
-    assert row.evidence["root_intention"] == root
+    assert (row.evidence["turn_kind"], row.source_kind) == ("dag_summary", "chat_turn")
 
 
 # ---- 2. the watcher's wake-ups ---------------------------------------------------------------------------------
@@ -290,7 +283,7 @@ async def test_a_wake_up_still_waiting_on_the_owner_is_not_pinged(store):
 @pytest.mark.postgres_only
 @pytest.mark.parametrize(
     "case",
-    ["switch_off", "cap_zero", "intentions_off", "continuation_off", "unclassified_gate_row", "not_promise_kind"],
+    ["switch_off", "cap_zero", "intentions_off", "continuation_off", "not_promise_kind"],
 )
 async def test_without_a_wake_up_the_row_gets_the_ping(store, case, caplog):
     t0 = datetime.now(UTC)
@@ -302,8 +295,6 @@ async def test_without_a_wake_up_the_row_gets_the_ping(store, case, caplog):
         over["intentions_enabled"] = False
     elif case == "continuation_off":
         over["continuation_enabled"] = False
-    elif case == "unclassified_gate_row":
-        row_over["detected_by"] = "gate"  # stage 2 off here: no verdict, so not a known promise
     elif case == "not_promise_kind":
         row_over["kind"] = "follow_up"
     settings = _settings(store._agent_id, **over)
@@ -321,11 +312,14 @@ async def test_without_a_wake_up_the_row_gets_the_ping(store, case, caplog):
 
 
 @pytest.mark.postgres_only
-async def test_a_gate_row_stage_2_called_a_promise_is_woken(store):
+@pytest.mark.parametrize("verdict", [None, "promise", "error"])
+async def test_a_gate_row_of_a_chat_turn_is_woken_whatever_stage_2_said_but_not_promise(store, verdict):
+    """Eligibility is where the row was made; stage 2 only filters (a not_promise row is not even listed)."""
     t0 = datetime.now(UTC)
-    await _due_row(
-        store, "orders", t0, detected_by="gate", evidence={"due_parsed": False, "stage2": {"verdict": "promise"}}
-    )
+    evidence: dict[str, Any] = {"due_parsed": False, "turn_kind": "interactive"}
+    if verdict:
+        evidence["stage2"] = {"verdict": verdict, "attempts": 2}
+    await _due_row(store, "orders", t0, detected_by="gate", evidence=evidence)
     w, orchestrator = _watcher(store, _settings(store._agent_id), t0)
     await w.run_once(_past(t0))
     assert len(await _dag_intentions(store)) == 1 and orchestrator.start_dag.await_count == 1
@@ -351,18 +345,37 @@ async def test_the_daily_cap_is_counted_from_the_ledger(store):
 
 
 @pytest.mark.postgres_only
-async def test_a_row_its_own_wake_up_wrote_is_never_woken(store):
+@pytest.mark.parametrize("detected_by", ["tool", "gate"])
+@pytest.mark.parametrize("turn_kind", ["continuation", "dag_node", "dag_summary", "heartbeat_triage", "mcp", None])
+async def test_a_background_turns_row_is_neither_woken_nor_pinged(store, turn_kind, detected_by):
+    """Only a chat turn with the owner makes a row that may wake: a continuation's plan step, a workflow step's (a
+    wake-up's own work runs as dag_node and continuation) or a summary's is never woken, and gets no ping either."""
+    t0 = datetime.now(UTC)
+    evidence: dict[str, Any] = {"due_parsed": True, "stage2": {"verdict": "promise", "attempts": 1}}
+    if turn_kind:
+        evidence["turn_kind"] = turn_kind
+    await _due_row(store, "orders", t0, detected_by=detected_by, evidence=evidence)
+    send = Send()
+    w, orchestrator = _watcher(store, _settings(store._agent_id), t0, send)
+    await w.run_once(_past(t0))
+    assert await _dag_intentions(store) == [] and orchestrator.start_dag.await_count == 0 and send.messages == []
+
+
+@pytest.mark.postgres_only
+async def test_with_no_cutoff_nothing_is_woken_or_pinged(store):
+    """Fail closed: promise_watcher_since unset means no wake-up and no ping, even when run_once is called."""
     t0 = datetime.now(UTC)
     await _due_row(store, "orders", t0)
-    w, _ = _watcher(store, _settings(store._agent_id), t0)
-    await w.run_once(_past(t0))
-    [wake] = await _dag_intentions(store)
-    later = t0 + timedelta(minutes=30)
-    own = await _due_row(store, "follow-up", later, evidence={"due_parsed": True, "root_intention": str(wake.root_id)})
+    settings = _settings(store._agent_id)
     send = Send()
-    w2, _ = _watcher(store, _settings(store._agent_id), t0, send)  # the cutoff before both rows
-    await w2.run_once(_past(later))
-    assert len(await _dag_intentions(store)) == 1 and own.label in send.messages[0]
+    w = CommitmentWatcher(store, settings, send, started_at=t0)
+    assert not w.start_checks()
+    orchestrator = AsyncMock()
+    from nous.dag.store import DAGStore
+
+    w.set_dag(DAGStore(store._db, store._agent_id, settings), orchestrator)
+    await w.run_once(_past(t0))
+    assert await _dag_intentions(store) == [] and send.messages == [] and orchestrator.start_dag.await_count == 0
 
 
 @pytest.mark.postgres_only
@@ -381,13 +394,12 @@ async def test_a_wake_up_whose_link_fails_is_cancelled_and_the_row_pinged(store,
 
 def test_only_real_promises_are_woken():
     def row(**over):
-        base = dict(kind="action", source_kind="chat_stream", detected_by="tool", stage2={})
+        base = dict(kind="action", detected_by="tool", stage2={})
         return SimpleNamespace(**{**base, **over})
 
     real = CommitmentWatcher._real_promise
-    assert real(row()) and real(row(detected_by="gate", stage2={"verdict": "promise"}))
-    assert not real(row(detected_by="gate", stage2={"verdict": "error"}))
-    assert not real(row(source_kind="heartbeat"))
+    assert real(row()) and real(row(detected_by="gate")) and real(row(detected_by="gate", stage2={"verdict": "error"}))
+    assert not real(row(detected_by="gate", stage2={"verdict": "not_promise"}))
     assert not real(row(kind="awaiting_user"))
 
 
@@ -462,23 +474,22 @@ def test_the_wake_origin_is_a_code_path_origin():
 
 
 @pytest.mark.postgres_only
-async def test_a_commit_row_stores_its_turns_lineage_root(store):
+async def test_a_commit_row_stores_its_turns_kind(store):
     from nous.api.tools import create_commit_tool
 
     commit = create_commit_tool(store)
-    root = str(uuid.uuid4())
-    await commit(what="Rebuild the orders index", due="in 2 hours", _turn_id="t1", _root_intention=root)
+    await commit(what="Rebuild the orders index", due="in 2 hours", _turn_id="t1", _context_kind="interactive")
     await commit(what="Rebuild the users index", due="in 2 hours", _turn_id="t2")
     async with store._db.session() as s:
-        roots = dict(
+        kinds = dict(
             (
                 await s.execute(
-                    text("SELECT what, evidence ->> 'root_intention' FROM brain.commitments WHERE agent_id = :a"),
+                    text("SELECT what, evidence ->> 'turn_kind' FROM brain.commitments WHERE agent_id = :a"),
                     {"a": store._agent_id},
                 )
             ).all()
         )
-    assert roots == {"Rebuild the orders index": root, "Rebuild the users index": None}
+    assert kinds == {"Rebuild the orders index": "interactive", "Rebuild the users index": None}
 
 
 @pytest.mark.postgres_only
@@ -509,16 +520,15 @@ async def test_a_wake_up_with_the_real_orchestrator(store, monkeypatch, link_fai
 
 
 @pytest.mark.postgres_only
-async def test_the_commit_call_is_given_its_turns_lineage_root(store):
-    """The dispatcher fills _root_intention from the execution context, so a wake-up's own rows can be told apart."""
+async def test_the_commit_call_is_given_its_turns_kind(store):
+    """The dispatcher fills _context_kind from the execution context, so a wake-up's own rows are never woken."""
     from nous.api.execution_context import ExecutionContext
     from nous.api.tools import ToolDispatcher, register_commit_tool
 
     d = ToolDispatcher()
     register_commit_tool(d, store)
-    root = uuid.uuid4()
     ctx = ExecutionContext(
-        kind="dag_node", authority="internal_only", intention_id=uuid.uuid4(), root_intention_id=root
+        kind="dag_node", authority="internal_only", intention_id=uuid.uuid4(), root_intention_id=uuid.uuid4()
     )
     text_, is_error = await d.dispatch(
         "commit", {"what": "Rebuild the orders index", "due": "in 2 hours"}, session_id="s", context=ctx
@@ -527,8 +537,46 @@ async def test_the_commit_call_is_given_its_turns_lineage_root(store):
     async with store._db.session() as s:
         stored = (
             await s.execute(
-                text("SELECT evidence ->> 'root_intention' FROM brain.commitments WHERE agent_id = :a"),
+                text("SELECT evidence ->> 'turn_kind' FROM brain.commitments WHERE agent_id = :a"),
                 {"a": store._agent_id},
             )
         ).scalar_one()
-    assert stored == str(root)
+    assert stored == "dag_node"
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("modes", [("off", "off"), ("enforce", "enforce")])
+async def test_an_outward_action_of_the_wake_ups_work_is_never_run_and_goes_to_the_owner_as_a_proposal(store, modes):
+    """The wake-up's node runs under its intention (internal_only): a send_email it calls is refused whatever the
+    modes say and never reaches the tool; its result goes to a continuation (wake policy 'continue'), the turn that
+    is offered propose_action, which stages the call for the owner's yes instead of running it."""
+    from test_runner_authorization import _run_loop, _runner, _tool_calls_then_done_with
+
+    from nous.api import tool_policy
+    from nous.api.execution_context import ExecutionContext
+
+    t0 = datetime.now(UTC)
+    await _due_row(store, "orders", t0)
+    w, _ = _watcher(store, _settings(store._agent_id), t0)
+    await w.run_once(_past(t0))
+    [wake] = await _dag_intentions(store)
+    node = ExecutionContext(
+        kind="dag_node",
+        session_id="wake-node",
+        authority=wake.authority,
+        intention_id=wake.id,
+        root_intention_id=wake.root_id,
+    )
+    r, d = _runner(
+        ["recall_deep", "send_email", "commitment_close"],
+        tool_offered_set_enforcement_mode=modes[0],
+        tool_context_policy_mode=modes[1],
+    )
+    r._call_api = _tool_calls_then_done_with(
+        "send_email", {"to": "a@example.com", "subject": "s", "body": "b"}, times=1
+    )
+    _text, results, _usage, _thinking = await _run_loop(r, is_background=True, context=node)
+    assert d.calls == [] and "is not allowed in this turn" in (results[0].error or "")
+    assert wake.wake_policy == "continue" and "propose_action" in tool_policy.INTERNAL_ONLY_EXTRA_TOOLS
+    assert not tool_policy.internal_only_allowed("send_email", ctx=node)
+    assert tool_policy.internal_only_allowed("commitment_close", ctx=node)

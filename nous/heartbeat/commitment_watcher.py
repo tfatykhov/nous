@@ -178,6 +178,8 @@ class CommitmentWatcher:
         )
 
     async def _run(self, now: datetime) -> None:
+        if self._since is None:
+            return  # fail closed: without a cutoff no row is woken or pinged (start_checks also refuses to start)
         stale_before = now - timedelta(seconds=STALL_INTERVALS * self.interval_seconds)
         orphaned = await self._store.expire_stale_claims(stale_before)
         if orphaned:
@@ -191,6 +193,9 @@ class CommitmentWatcher:
         if not candidates and not ended:
             return
         eligible = await self._unsuppressed(candidates, now) if candidates else []
+        # Only a row of a chat turn with the owner is woken or pinged: a background turn's (continuation, workflow,
+        # heartbeat, a wake-up's own work) is a plan step far more often than a promise (prod, 2026-12-08).
+        eligible = [r for r in eligible if (r.evidence or {}).get("turn_kind") == "interactive"]
         if eligible and self._wake_on():
             eligible = await self._wake(eligible, now)
         elif eligible and getattr(self._settings, "promise_wake_mode", "off") == "on" and not self._wake_blocked_logged:
@@ -214,15 +219,13 @@ class CommitmentWatcher:
 
     @staticmethod
     def _real_promise(row: Commitment) -> bool:
-        """A promise of work worth waking for: an action the agent recorded itself (``commit``), or a gate row stage
-        2 called a promise; never one a heartbeat turn made."""
-        if row.kind != "action" or row.source_kind == "heartbeat":
-            return False
-        return row.detected_by == "tool" or row.stage2.get("verdict") == "promise"
+        """Of the rows of chat turns with the owner (``_run`` keeps no other), the actions: said, or recorded with
+        ``commit``. Stage 2 does not make a row eligible; it only filters (a ``not_promise`` verdict blocks it)."""
+        return row.kind == "action" and row.stage2.get("verdict") != "not_promise"
 
     async def _wake(self, rows: list[Commitment], now: datetime) -> list[Commitment]:
         """Start the work of up to the day's remaining wake-ups (UTC day) on the real promises among ``rows``; the
-        rows left (not real promises, a wake-up's own rows, past the cap, or a wake-up that failed) are returned for
+        rows left (not real promises, past the cap, or a wake-up that failed) are returned for
         the ping. Never raises: a failure leaves the row to the ping."""
         try:
             day_start = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
@@ -230,7 +233,6 @@ class CommitmentWatcher:
             wanted = [r for r in rows if self._real_promise(r)]
             if left <= 0 or not wanted:
                 return rows
-            own = await self._store.from_wake_lineage([r.id for r in wanted], intentions.ORIGIN_PROMISE_WAKE)
         except Exception:
             logger.warning("F111 promise watcher: could not choose the rows to wake; they are pinged", exc_info=True)
             return rows
@@ -238,8 +240,6 @@ class CommitmentWatcher:
         for row in wanted:
             if left <= 0:
                 break
-            if row.id in own:
-                continue  # the wake-up's own work promised it: never woken again
             try:
                 if await self._wake_one(row, now):
                     woken.add(row.id)

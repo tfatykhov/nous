@@ -619,11 +619,8 @@ class PromiseGate:
         turn_id: str | None,
         context_kind: str | None,
         now: datetime | None = None,
-        root_intention_id: str | None = None,
     ) -> GateOutcome:
-        """Detect, resolve and record one turn (rows and log row in one transaction); the footer in warn.
-        ``root_intention_id`` (the turn's lineage root) is stored in each row's evidence: the watcher never wakes a
-        row a promise wake-up's own lineage wrote."""
+        """Detect, resolve and record one turn (rows and log row in one transaction); the footer in warn."""
         mode = self.mode
         if mode == "off":
             return GateOutcome(outcome="off")
@@ -664,7 +661,8 @@ class PromiseGate:
             # promises waits for the owner.
             unbacked = [replace(p, kind="awaiting_user", consent="none") for p in unbacked]
         latest = now + timedelta(days=MAX_DUE_DAYS) - timedelta(minutes=1)  # a far promise is clamped, not lost
-        evidence_extra = {"root_intention": root_intention_id} if root_intention_id else {}
+        # The turn's kind (ExecutionContext.kind): only a row of an interactive turn may be woken.
+        evidence_extra = {"turn_kind": context_kind} if context_kind else {}
         specs = [
             {
                 "source_kind": source_kind,

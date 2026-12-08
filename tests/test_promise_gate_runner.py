@@ -631,24 +631,20 @@ async def test_a_background_run_turn_records_but_never_shows_a_footer():
     assert store.logs[0]["context_kind"] == "subtask"
 
 
-async def test_a_lineage_turns_gate_rows_carry_the_lineage_root():
-    """F111 wake-ups: the watcher never wakes a row a wake-up's own work wrote, so the runner passes the root."""
+@pytest.mark.parametrize("kind", ["interactive", "continuation", "dag_summary"])
+async def test_a_turns_gate_rows_carry_its_kind(kind):
+    """F111 wake-ups: only a row of an interactive turn may be woken, so the runner passes the turn's kind
+    (dag_summary is a chat_turn row by source_kind, and must still not wake)."""
     store = FakeStore()
     runner, _ = _runner("shadow", store)
     runner._tool_loop = AsyncMock(return_value=(NOV10["reply"], [], {"input_tokens": 1, "output_tokens": 1}, []))
-    root = uuid.uuid4()
-    ctx = ExecutionContext(
-        kind="subtask",
-        session_id="subtask-lin",
-        authority="internal_only",
-        intention_id=uuid.uuid4(),
-        root_intention_id=root,
-    )
+    lineage = {"authority": "internal_only", "intention_id": uuid.uuid4(), "root_intention_id": uuid.uuid4()}
+    ctx = ExecutionContext(kind=kind, session_id="s-kind", **(lineage if kind == "continuation" else {}))
     try:
-        await runner.run_turn("subtask-lin", "check the hero", context=ctx)
+        await runner.run_turn("s-kind", "check the hero", context=ctx)
     finally:
         await runner.close()
-    assert store.calls and all(c["evidence"]["root_intention"] == str(root) for c in store.calls)
+    assert store.calls and all(c["evidence"]["turn_kind"] == kind for c in store.calls)
 
 
 async def test_a_subtask_ended_by_its_report_tool_is_gated_on_the_report():

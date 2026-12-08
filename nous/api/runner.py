@@ -6481,9 +6481,7 @@ Rules:
         if mode == "off":
             return None
         task = self._track_promise_gate_task(
-            self._run_promise_gate(
-                gate, response_text, tool_results, path, session_id, turn_id, ctx.kind, ctx.root_intention_id
-            )
+            self._run_promise_gate(gate, response_text, tool_results, path, session_id, turn_id, ctx.kind)
         )
         if mode == "shadow":
             return None
@@ -6498,7 +6496,6 @@ Rules:
         session_id: str | None,
         turn_id: str,
         context_kind: str | None,
-        root_intention_id: Any = None,
     ) -> str | None:
         """One bounded gate run: the footer, or None. Never raises (cancellation still propagates)."""
         try:
@@ -6510,7 +6507,6 @@ Rules:
                     session_id=session_id,
                     turn_id=turn_id,
                     context_kind=context_kind,
-                    root_intention_id=str(root_intention_id) if root_intention_id else None,
                 )
             )
         except TimeoutError:
