@@ -495,6 +495,10 @@ def _attachment_file(workspace: Path, target: Path) -> InputFile:
         raise PathRefused(f"a PDF may be at most {PDF_BYTES_MAX // (1024 * 1024)} MB")
     from nous.api.attachment_store import _extract_pdf_text  # here: this module imports the standard library only
 
+    try:
+        import pypdf  # noqa: F401  (the extractor answers "" without it, which would read as a scanned PDF)
+    except ImportError as e:
+        raise PathRefused("a PDF cannot be read here: the PDF reader (pypdf) is not installed") from e
     text = _extract_pdf_text(data).replace("\x00", "")
     if not text.strip():
         raise PathRefused("no text could be read from the PDF (a scanned page has none)")

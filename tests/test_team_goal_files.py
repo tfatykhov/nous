@@ -6,6 +6,9 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import re
+import sys
+import types
 import uuid
 
 import pytest
@@ -133,10 +136,34 @@ async def test_a_text_file_of_this_goal_too_long_for_a_member_is_refused_saying_
     assert "20,001 bytes" in text and "20,000 characters" in text and "Split it or summarise it" in text, text
 
 
-async def test_a_pdf_of_this_goal_is_given_as_its_text(runner_env, tmp_path):  # noqa: F811
+@pytest.fixture
+def pdf_reader(monkeypatch):
+    """pypdf as installed, or a stand-in that reads the one line ``_pdf`` writes: CI installs ``.[dev,runtime]``, and
+    pypdf is in the ``[agent]`` extra the image installs (as ``test_read_file_media`` does for read_file)."""
+    try:
+        import pypdf  # noqa: F401
+    except ImportError:
+
+        class Page:
+            def __init__(self, raw: bytes) -> None:
+                self.raw = raw
+
+            def extract_text(self) -> str:
+                found = re.search(rb"\((.*)\) Tj", self.raw)
+                return found.group(1).decode() if found else ""
+
+        class Reader:
+            def __init__(self, stream) -> None:
+                self.pages = [Page(stream.read())]
+
+        monkeypatch.setitem(sys.modules, "pypdf", types.SimpleNamespace(PdfReader=Reader))
+
+
+async def test_a_pdf_of_this_goal_is_given_as_its_text(runner_env, tmp_path, pdf_reader):  # noqa: F811
     w = await world(runner_env, tmp_path, [REPORT])
     item = await _attach(w, "prices.pdf", _pdf("Kettle costs 12 units"))
-    assert not (await assign(w, inputs=[item["path"]]))[1]
+    text_, is_error = await assign(w, inputs=[item["path"]])
+    assert not is_error, text_
     [task] = await rows(w)
     copy = (tmp_path / "intentions" / str(w.root.id) / "tasks/1/inputs/input-1").read_bytes()
     assert b"Kettle costs 12 units" in copy and not copy.startswith(b"%PDF")
@@ -144,10 +171,17 @@ async def test_a_pdf_of_this_goal_is_given_as_its_text(runner_env, tmp_path):  #
     assert "| Kettle costs 12 units" in str(await _first_call(w))
 
 
-async def test_a_pdf_with_no_text_is_refused(runner_env, tmp_path):  # noqa: F811
+async def test_a_pdf_with_no_text_is_refused(runner_env, tmp_path, pdf_reader):  # noqa: F811
     w = await world(runner_env, tmp_path)
     item = await _attach(w, "scan.pdf", _pdf(""))
     await refused(w, "no text could be read from the PDF", inputs=[item["path"]])
+
+
+async def test_without_the_pdf_reader_a_pdf_is_refused_saying_so(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    monkeypatch.setitem(sys.modules, "pypdf", None)  # import pypdf raises ImportError
+    w = await world(runner_env, tmp_path)
+    item = await _attach(w, "prices.pdf", _pdf("Kettle costs 12 units"))
+    await refused(w, "the PDF reader (pypdf) is not installed", inputs=[item["path"]])
 
 
 async def test_a_file_of_another_goals_folder_or_one_this_goal_does_not_list_is_refused(runner_env, tmp_path):  # noqa: F811
