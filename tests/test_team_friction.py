@@ -22,6 +22,7 @@ from test_goal_teams_assign import (
     Client,
     assign,
     finish,
+    put,
     refused,
     rows,
     runs,
@@ -62,6 +63,7 @@ def shared(side: str) -> str:
         (("web_search", "write_file"), None),  # online: only by the owner's switch
         (("box_run", "write_file"), None),  # a sandbox member writes its notes only
         (("mcp__mail__read", "write_file"), None),  # a connected service's member reads the owner's account
+        (("read_file", "web_search", "write_file"), None),  # a list that breaks the rule of one list shares nothing
     ],
 )
 def test_the_shared_folder_of_a_member_follows_its_side(tools_, side):
@@ -74,7 +76,8 @@ def test_the_shared_folder_of_a_member_follows_its_side(tools_, side):
 def test_the_owners_switch_gives_an_online_member_shared_out_only():
     ctx = dataclasses.replace(member(("web_search", "write_file")), shared_out=True)
     assert [folder.path for folder in ctx.write_folders][1:] == [shared("out")]
-    for tools_ in (("box_run", "write_file"), ("mcp__mail__read", "write_file"), ("read_file", "write_file")):
+    mixed = ("read_file", "web_search", "write_file")
+    for tools_ in (("box_run", "write_file"), ("mcp__mail__read", "write_file"), ("read_file", "write_file"), mixed):
         on = dataclasses.replace(member(tools_), shared_out=True)
         assert shared("out") not in [folder.path for folder in on.write_folders], tools_
 
@@ -193,6 +196,17 @@ def test_a_handed_file_fits_one_box_command_whatever_its_characters():
     files = team_task.handed_files(text, 1, team_task.INPUTS_CHARS_MAX, team_task.INPUTS_LINES_MAX)
     assert all(len(file.text.encode()) <= team_task.BOX_INPUT_BYTES_MAX for file in files)
     assert "".join(file.text for file in files) == text
+
+
+def test_a_pdfs_text_is_cut_to_what_one_box_command_holds_for_a_sandbox_member(tmp_path, monkeypatch):
+    from nous.api import attachment_store
+
+    monkeypatch.setattr(attachment_store, "_extract_pdf_text", lambda data: "\u00e9t\u00e9 " * 40_000)  # 160,000 chars
+    (tmp_path / "a.pdf").write_bytes(b"%PDF-1.4 a page")
+    plain = team_task.read_inputs(["a.pdf"], _settings(tmp_path), ["a.pdf"])[0].text
+    boxed = team_task.read_inputs(["a.pdf"], _settings(tmp_path), ["a.pdf"], box=True)[0].text
+    assert len(plain) <= team_task.INPUT_CHARS_MAX and plain.endswith(team_task.PDF_CUT)
+    assert len(boxed.encode()) <= team_task.BOX_INPUT_BYTES_MAX and boxed.endswith(team_task.PDF_CUT)
 
 
 def test_read_goal_file_still_stops_at_20000_characters(tmp_path):
@@ -454,6 +468,23 @@ async def test_the_check_log_line_names_each_kind(runner_env, tmp_path):  # noqa
             )
         ).scalars()
     assert body.endswith("[private_content] 'the size of the kettle': Not needed.")
+
+
+@pg
+async def test_a_task_after_one_that_wrote_150k_characters_is_handed_it_in_box_sized_files(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    assert not (await assign(w, member="Ann"))[1]
+    put(w, 1, "out/big.md", ("y" * 99 + "\n") * 1_500)  # 150,000 characters
+    await finish(w, (await runs(w))[0], result="Done.")
+    text, error = await assign(w, member="Bo", after=[1], on=tools(w, arrival_n=2))
+    assert not error, text
+    folder = tmp_path / "intentions" / str(w.root.id) / "tasks" / "2" / "inputs"
+    copies = sorted(folder.iterdir(), key=lambda path: int(path.name.rsplit("-", 1)[1]))
+    assert len(copies) >= 7 and all(len(path.read_bytes()) <= team_task.BOX_INPUT_BYTES_MAX for path in copies)
+    handed = "".join(path.read_text(encoding="utf-8") for path in copies)
+    assert handed.count("y" * 99) == 1_500
+    [row] = [task for task in await rows(w) if task.n == 2]
+    assert [item["from"] for item in row.inputs if item.get("kind") == "handed"] == [1] * len(copies)
 
 
 # ---- plan-step holds -----------------------------------------------------------------------------------------------

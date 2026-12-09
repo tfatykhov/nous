@@ -158,8 +158,10 @@ def shared_of(root_id: UUID, tools: Sequence[str], shared_out: bool) -> WriteFol
 
     if not BOX_TOOLS.isdisjoint(tools) or any(name.startswith(MCP_TOOL_PREFIX) for name in tools):
         return None
+    reads = any(worker_options.reach(name)[0] for name in tools)
     if worker_options.sends_out(frozenset(tools)):
-        return shared_folder(root_id, "out") if shared_out else None
+        # A list that also reads private things never stands (list_problem); were one to, it shares nothing.
+        return shared_folder(root_id, "out") if shared_out and not reads else None
     return shared_folder(root_id, "private")
 
 
@@ -522,9 +524,9 @@ def image_block(file: InputFile) -> dict[str, Any]:
     return prepared.block()
 
 
-def _attachment_file(workspace: Path, target: Path) -> InputFile:
-    """A file the owner attached to the task's goal: an image (checked as it will be shown), a PDF as its text, or text
-    as any input."""
+def _attachment_file(workspace: Path, target: Path, cut: int = INPUT_CHARS_MAX) -> InputFile:
+    """A file the owner attached to the task's goal: an image (checked as it will be shown), a PDF as its text cut to
+    ``cut`` characters, or text as any input."""
     data = _read_bytes(workspace, target, PDF_BYTES_MAX, single=True)
     image = image_type(data)
     if image is not None:
@@ -546,8 +548,8 @@ def _attachment_file(workspace: Path, target: Path) -> InputFile:
     text = _extract_pdf_text(data).replace("\x00", "")
     if not text.strip():
         raise PathRefused("no text could be read from the PDF (a scanned page has none)")
-    if len(text) > INPUT_CHARS_MAX:  # cut at a space, so the secret check sees each word it gives whole
-        text = text[: INPUT_CHARS_MAX - len(PDF_CUT)].rsplit(None, 1)[0] + PDF_CUT
+    if len(text) > cut:  # cut at a space, so the secret check sees each word it gives whole
+        text = text[: cut - len(PDF_CUT)].rsplit(None, 1)[0] + PDF_CUT
     return InputFile(text.encode("utf-8", errors="replace"))
 
 
@@ -577,7 +579,7 @@ def _is_below(target: Path, folder: Path) -> bool:
     return parts[: len(above)] == above
 
 
-def _read_input(path: object, settings: Any, attachments: Sequence[str]) -> InputFile:
+def _read_input(path: object, settings: Any, attachments: Sequence[str], *, box: bool = False) -> InputFile:
     workspace, parts = _workspace_path(path, settings.workspace_dir)
     listed = "/".join(parts) in attachments
     if not listed and len(parts) > 2 and (_fold(parts[0]), _fold(parts[2])) == ("goals", "attachments"):
@@ -585,7 +587,9 @@ def _read_input(path: object, settings: Any, attachments: Sequence[str]) -> Inpu
     target = _unlinked(workspace, parts)
     if any(_is_below(target, folder) for folder in _protected(settings)):
         raise PathRefused("its folder is not read for a task")
-    return _attachment_file(workspace, target) if listed else _read_file(workspace, target)
+    if not listed:
+        return _read_file(workspace, target)
+    return _attachment_file(workspace, target, HANDED_CHARS if box else INPUT_CHARS_MAX)  # a box command holds one
 
 
 def as_listed(paths: Sequence[str], workspace_dir: str, attachments: Sequence[str]) -> tuple[str, ...]:
@@ -615,7 +619,7 @@ def read_inputs(
     files: list[InputFile] = []
     for path in paths:
         try:
-            file = _read_input(path, settings, attachments)
+            file = _read_input(path, settings, attachments, box=box)
             if box and len(file.text.encode("utf-8")) > BOX_INPUT_BYTES_MAX:
                 raise PathRefused(
                     f"a sandbox member is given at most {BOX_INPUT_BYTES_MAX:,} bytes of one file, and its text has "

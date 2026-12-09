@@ -89,6 +89,21 @@ async def test_each_kind_is_applied_in_place_and_read_again_at_start(rig, db, sk
     assert r.settings.worker_tool_sets["reading"] == ("cache_retrieve", "web_fetch")
 
 
+async def test_the_two_team_permission_settings_ask_when_they_loosen_and_hold_after_a_restart(rig):  # noqa: F811
+    r = await rig()
+    for key, value in (("team_online_shared_mode", "on"), ("team_read_only_tools", ["mcp__docs__search"])):
+        with pytest.raises(NeedsConfirm):
+            await r.store.set_entry(key, value, "owner")
+        await r.store.set_entry(key, value, "owner", confirm=True)
+    await r.store.set_entry("team_read_only_tools", [], "owner")  # removing one asks nothing
+    await r.store.set_entry("team_read_only_tools", ["mcp__docs__search", "mcp__cf__whoami"], "owner", confirm=True)
+    for settings in (r.settings, (await rig()).settings):
+        assert settings.team_online_shared_mode == "on"
+        assert settings.team_read_only_tools == ("mcp__docs__search", "mcp__cf__whoami")
+    with pytest.raises(AutonomyRefused):
+        await r.store.set_entry("team_read_only_tools", ["send_email"], "owner", confirm=True)
+
+
 @pytest.mark.parametrize(
     ("key", "value"),
     [
