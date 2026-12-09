@@ -1,17 +1,19 @@
 """F124/F125: a sandbox member's files. Its write_file writes its notes only, within a cap; read_goal_file reads its own
-task's folder and the folders of this session's tasks that go online, and nothing else."""
+task's folder and the folders of its goal's tasks that go online, of any of its sessions, and nothing else."""
 
 from __future__ import annotations
 
 import os
 import uuid
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 from f099_support import env_factory, runner_env  # noqa: F401
-from goals_support import reset_goal_report_channel  # noqa: F401
+from goals_support import active, reset_goal_report_channel  # noqa: F401
 from sqlalchemy import update
+from team_support import team_task as task_row
 from test_box_tools import BOX, NO_LISTS, ROOT_ID, TASK, boxed, member, posix
 from test_goal_teams_assign import OUT, PRIVATE, assign, rows, tools, world
 
@@ -24,7 +26,7 @@ from nous.brain.intentions import AUTHORITY_INTERNAL
 from nous.goals import team_tools
 from nous.goals.team_work import register_goal_file_tool
 from nous.heart.subtasks import SubtaskQueueFull
-from nous.storage.models import TeamTask
+from nous.storage.models import GoalSession, TeamTask
 
 pg = pytest.mark.postgres_only
 
@@ -156,6 +158,61 @@ async def test_read_goal_file_reads_its_own_folder_and_online_tasks_folders_only
         await s.commit()
     text, error = await _read(dispatcher, ctx, f"{tasks}/{other.n}/notes/a.md")
     assert error and "text of task" not in text, text
+
+
+async def _ended_session(w, goal, n: int) -> GoalSession:
+    """A session of ``goal`` that ended, with a root of its own."""
+    row = GoalSession(
+        agent_id=w.agent,
+        goal_id=goal.id,
+        n=n,
+        trigger="timer",
+        first_subtask_id=uuid.uuid4(),
+        root_id=uuid.uuid4(),
+        ended_at=datetime.now(UTC),
+        outcome="no_step",
+    )
+    async with w.db.session() as s:
+        s.add(row)
+        await s.commit()
+    return row
+
+
+@pg
+async def test_read_goal_file_reads_earlier_sessions_of_its_goal_only(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    dispatcher, ctx, (own, _private, _other) = await _three_tasks(w, tmp_path)
+    earlier = await _ended_session(w, w.goal, w.row.n + 1)
+    elsewhere = await _ended_session(w, await active(w, team=True, title="Another goal"), 1)
+    # The earlier session's private task has the reader's own number: numbers restart in each session.
+    found = {
+        "earlier out": task_row(w, w.goal, earlier, uuid.uuid4(), 2),
+        "earlier private": task_row(w, w.goal, earlier, uuid.uuid4(), own.n, side="private", tools=["read_file"]),
+        "earlier service": task_row(w, w.goal, earlier, uuid.uuid4(), 3, tools=["mcp__mail__read"]),
+        "earlier never ran": task_row(w, w.goal, earlier, None, 4, not_started="waiting"),
+        "other goal": task_row(w, w.goal, elsewhere, uuid.uuid4(), own.n, goal_id=elsewhere.goal_id),
+    }
+    async with w.db.session() as s:
+        s.add_all(found.values())
+        await s.commit()
+    for name, row in found.items():
+        notes = tmp_path / TASKS.format(root=row.root_id) / str(row.n) / "notes"
+        notes.mkdir(parents=True)
+        (notes / "a.md").write_text(f"text of {name}", encoding="utf-8")
+    for name, row in found.items():
+        text, error = await _read(dispatcher, ctx, f"{TASKS.format(root=row.root_id)}/{row.n}/notes/a.md")
+        if name == "earlier out":
+            assert not error and "text of earlier out" in text, text
+        else:
+            assert error and "text of" not in text, (name, text)
+    text, error = await _read(dispatcher, ctx, f"{TASKS.format(root=w.root.id)}/{own.n}/notes/a.md")
+    assert not error and f"text of task {own.n}" in text, text
+    # The reader's own row gone: its goal is not known, so no other task's folder is read.
+    async with w.db.session() as s:
+        await s.execute(update(TeamTask).where(TeamTask.id == own.id).values(agent_id="someone-else"))
+        await s.commit()
+    text, error = await _read(dispatcher, ctx, f"{TASKS.format(root=earlier.root_id)}/2/notes/a.md")
+    assert error and "text of" not in text, text
 
 
 @posix
