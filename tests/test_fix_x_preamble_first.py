@@ -286,6 +286,11 @@ _REVIEWED_SITES: dict[tuple[str, str, str], tuple[int, str]] = {
         "not a request: the body of an incoming request to the tool-loading route (F120), read from Starlette's "
         "stream and refused past 16384 bytes",
     ),
+    ("nous/api/goal_routes.py", "_bounded_body", "request.stream"): (
+        1,
+        "not a request: the body of an owner's upload of a goal attachment (F114), read from Starlette's stream and "
+        "refused past its base64 size",
+    ),
 }
 _REQUEST_METHODS = frozenset({"call", "stream", "call_streaming_aggregated"})
 
