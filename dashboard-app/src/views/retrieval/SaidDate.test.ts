@@ -88,6 +88,20 @@ describe('SaidDate', () => {
     expect((screen.getByRole('radio', { name: 'On' }) as HTMLInputElement).checked).toBe(true);
   });
 
+  it('Save again sends the same value once more and goes away once it is stored', async () => {
+    notStored = true;
+    render(SaidDate);
+    expect(screen.queryByRole('button', { name: 'Save again' })).toBeNull();
+    await fireEvent.click(await screen.findByRole('radio', { name: 'On' }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Save again' }));
+    expect(calls.filter((c) => c.method === 'POST').map((c) => c.body)).toEqual([{ enabled: true }, { enabled: true }]);
+    await screen.findByRole('button', { name: 'Save again' }); // still not stored: it stays
+    notStored = false;
+    await fireEvent.click(screen.getByRole('button', { name: 'Save again' }));
+    expect((await screen.findByRole('status')).textContent).toBe('On. The next recall shows said dates.');
+    expect(screen.queryByRole('button', { name: 'Save again' })).toBeNull();
+  });
+
   it('a failed read says so and shows no switch', async () => {
     refuseGet = true;
     render(SaidDate);

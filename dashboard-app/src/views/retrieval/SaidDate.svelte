@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { apiRequest, type ApiAnswerError } from '../../lib/api';
   import { problemText } from '../../lib/autonomy_settings';
+  import { Button } from '../../lib/ui/button';
 
   // The owner's switch for said dates (GET and POST /admin/said-date, nous/api/rest.py). It applies from the next recall,
   // with no restart; the dashboard sends no secret, the login proxy adds it.
@@ -15,6 +16,8 @@
   // The radios' value: set back to the saved one when a change is refused.
   let chosen = $state(false);
   let note = $state<{ text: string; ok: boolean } | null>(null);
+  // The live value was set but the server could not store it: "Save again" sends it once more.
+  let unsaved = $state(false);
 
   onMount(async () => {
     try {
@@ -25,13 +28,14 @@
     }
   });
 
-  async function choose(on: boolean) {
-    if (!answer || answer.enabled === on || busy) return;
+  async function choose(on: boolean, again = false) {
+    if (!answer || busy || (answer.enabled === on && !again)) return;
     busy = true;
     note = null;
     try {
       answer = await apiRequest<Answer>('/admin/said-date', 'POST', { enabled: on });
       chosen = answer.enabled;
+      unsaved = answer.persisted === false;
       const word = on ? 'On' : 'Off';
       note = answer.persisted === false
         ? { text: `${word} now, but not saved for the next restart. Try again.`, ok: false }
@@ -72,6 +76,10 @@
             nothing until they are.</p>
         {/if}
         {#if note}<p class="note" class:note-err={!note.ok} role="status">{note.text}</p>{/if}
+        {#if unsaved}
+          <Button variant="outline" size="sm" class="mt-2 max-md:min-h-11 max-md:px-4" disabled={busy}
+            onclick={() => void choose(chosen, true)}>{busy ? 'Saving…' : 'Save again'}</Button>
+        {/if}
       </div>
     </div>
   </section>

@@ -1804,22 +1804,26 @@ def create_app(
         if not isinstance(enabled, bool):
             return JSONResponse({"error": "enabled must be true or false"}, status_code=400)
         rc = RuntimeConfig.get()
-        rc.set_said_date_enabled(enabled)
-        # The live change applies either way; ``persisted`` says whether it also holds after a restart.
-        persisted = True
-        try:
-            async with database.session() as session:
-                await rc.persist_to_db(session, "temporal_said_date_enabled", enabled)
-        except Exception as e:
-            persisted = False
-            logger.error("Failed to persist temporal_said_date_enabled: %s", e)
+        # One change at a time, live set and store together: two overlapping changes could otherwise finish their
+        # writes out of order and leave the live value and the stored row different.
+        async with _said_date_lock:
+            rc.set_said_date_enabled(enabled)
+            # The live change applies either way; ``persisted`` says whether it also holds after a restart.
+            persisted = True
+            try:
+                async with database.session() as session:
+                    await rc.persist_to_db(session, "temporal_said_date_enabled", enabled)
+            except Exception as e:
+                persisted = False
+                logger.error("Failed to persist temporal_said_date_enabled: %s", e)
+            now = rc.get_said_date_enabled(settings)
         logger.info("temporal_said_date_enabled set to %s", enabled)
-        return JSONResponse(
-            {"enabled": rc.get_said_date_enabled(settings), "persisted": persisted, **_said_date_needs()}
-        )
+        return JSONResponse({"enabled": now, "persisted": persisted, **_said_date_needs()})
 
     def _said_date_needs() -> dict[str, bool]:
         return {"render_enabled": getattr(settings, "temporal_render_enabled", False) is True}
+
+    _said_date_lock = asyncio.Lock()
 
     # ------------------------------------------------------------------
     # F021: Dashboard endpoints (route registration in Task 10)

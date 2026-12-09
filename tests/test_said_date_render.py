@@ -394,3 +394,49 @@ async def test_post_says_when_the_change_was_not_stored(tmp_path):
     assert ok.status_code == 200
     assert ok.json() == {"enabled": True, "persisted": False, "render_enabled": True}
     assert RuntimeConfig.get().get_said_date_enabled(settings) is True  # the live change applied
+
+
+@pytest.mark.asyncio
+async def test_overlapping_posts_leave_the_live_and_stored_values_equal(tmp_path, monkeypatch):
+    import asyncio
+    import contextlib
+    import hashlib
+    from types import SimpleNamespace
+
+    import httpx
+
+    from nous.api.rest import create_app
+
+    class _Database:
+        @contextlib.asynccontextmanager
+        async def session(self):
+            yield None
+
+    stored: list[bool] = []
+    first_started = asyncio.Event()
+
+    async def slow_first_persist(self, session, key, value):
+        if not stored and not first_started.is_set():
+            first_started.set()
+            await asyncio.sleep(0.2)  # the first change's write finishes last without the lock
+        stored.append(value)
+
+    monkeypatch.setattr(RuntimeConfig, "persist_to_db", slow_first_persist)
+    secret = "said-date-owner-secret"
+    settings = Settings(
+        _env_file=None,
+        workspace_dir=str(tmp_path),
+        owner_route_secret_sha256=hashlib.sha256(secret.encode()).hexdigest(),
+    )
+    ns = SimpleNamespace
+    app = create_app(
+        ns(), ns(), ns(schedules=None), ns(), _Database(), settings, heartbeat_runner=ns(finding_store=None)
+    )
+    headers = {"X-Nous-Owner-Secret": secret}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://nous") as client:
+        first = asyncio.create_task(client.post("/admin/said-date", json={"enabled": True}, headers=headers))
+        await first_started.wait()
+        second = await client.post("/admin/said-date", json={"enabled": False}, headers=headers)
+        await first
+    assert second.json()["enabled"] is False
+    assert stored[-1] == RuntimeConfig.get().get_said_date_enabled(settings) is False
