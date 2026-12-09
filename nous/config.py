@@ -3700,8 +3700,8 @@ class Settings(BaseSettings):
         description=(
             "Said-date rendering: with temporal_render_enabled, a fact with no date of its own (no event_date, "
             "valid_from or valid_to) shows the day its conversation was said, ' [said 2026-11-03]', from mentioned_at. "
-            "A fact's own date always wins; no mentioned_at, no tag; the order is unchanged. A runtime override "
-            "(nous_system.config key temporal_said_date_enabled, read at start) beats this value."
+            "A fact's own date always wins; no mentioned_at, no tag; the order is unchanged. POST /admin/said-date "
+            "changes it live and stores it in nous_system.config, which beats this value at start."
         ),
     )
     candidate_facts_event_limit: int = Field(

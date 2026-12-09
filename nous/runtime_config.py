@@ -133,6 +133,10 @@ class RuntimeConfig:
             return bool(self._overrides[_KEY_SAID_DATE])
         return getattr(settings, "temporal_said_date_enabled", False) is True
 
+    def set_said_date_enabled(self, value: bool) -> None:
+        """Set runtime override (call persist_to_db separately)."""
+        self._overrides[_KEY_SAID_DATE] = bool(value)
+
     # -- Tool loading (F120) --------------------------------------------------
 
     def get_tool_loading(self, agent_id: str) -> ToolLoadingConfig:
