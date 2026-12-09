@@ -351,7 +351,7 @@ def _text_of(data: bytes) -> str:
 class InputFile:
     """One input file: its bytes, as read, and the one text of them. ``text`` is what is checked and what the run is
     shown: every kind of line break is one line feed, and no other control or format character but the tab stands in it.
-    ``digest`` is of the bytes. Raises PathRefused for bytes that are not UTF-8 text."""
+    ``digest`` is of the bytes. Raises PathRefused for bytes that are not UTF-8 text, unless it is an ``image``."""
 
     data: bytes
     image: str | None = None  # the media type of an image (a goal's attachment): its text is IMAGE_TEXT
@@ -494,8 +494,8 @@ def _attachment_file(workspace: Path, target: Path) -> InputFile:
     text = _extract_pdf_text(data).replace("\x00", "")
     if not text.strip():
         raise PathRefused("no text could be read from the PDF (a scanned page has none)")
-    if len(text) > INPUT_CHARS_MAX:
-        text = text[: INPUT_CHARS_MAX - len(PDF_CUT)] + PDF_CUT
+    if len(text) > INPUT_CHARS_MAX:  # cut at a space, so the secret check sees each word it gives whole
+        text = text[: INPUT_CHARS_MAX - len(PDF_CUT)].rsplit(None, 1)[0] + PDF_CUT
     return InputFile(text.encode("utf-8", errors="replace"))
 
 
