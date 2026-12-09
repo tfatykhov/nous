@@ -506,6 +506,17 @@ async def test_a_question_about_a_scanned_pdf_sends_the_pages_and_the_answer_hol
     ]
 
 
+async def test_a_scanned_pdf_over_the_page_cap_is_not_sent(tmp_path, monkeypatch):
+    _fake_pypdf(monkeypatch, [""] * (_READ_FILE_PDF_MAX_PAGES + 1))
+    reader = _Reader()
+    result = await _ask(tmp_path, "scan.pdf", b"%PDF-1.4 scanned", reader, question="What does it say?")
+    assert result["is_error"] and reader.sent == []
+    assert f"scanned PDF of {_READ_FILE_PDF_MAX_PAGES + 1} pages" in result["content"][0]["text"]
+    _fake_pypdf(monkeypatch, [""] * _READ_FILE_PDF_MAX_PAGES)
+    assert not (await _ask(tmp_path, "scan.pdf", b"%PDF-1.4 scanned", reader, question="What?")).get("is_error")
+    assert len(reader.sent) == 1
+
+
 async def test_an_answer_cut_at_its_length_says_so(tmp_path):
     result = await _ask(tmp_path, "shot.png", _png(), _Reader(stop="max_tokens"), question="What?")
     assert "answered, cut at its length limit:]" in result["content"][0]["text"]
@@ -518,8 +529,11 @@ async def test_registration_hands_the_settings_and_the_client_to_read_file(tmp_p
     settings.workspace_dir = str(tmp_path)
     builtin_tools.register_builtin_tools(dispatcher, settings, reader)
     (tmp_path / "notes.txt").write_text("hello", encoding="utf-8")
-    _text, is_error = await dispatcher.dispatch("read_file", {"path": "notes.txt", "question": "What?"})
-    assert not is_error and reader.sent[0][0]["model"] == "claude-sonnet-5-5"
+    args = {"path": "notes.txt", "question": "What?", "_session_id": "forged"}
+    _text, is_error = await dispatcher.dispatch("read_file", args, session_id="s-7")
+    [(payload, kwargs)] = reader.sent
+    assert not is_error and payload["model"] == "claude-sonnet-5-5"
+    assert kwargs["call_context"].session_id == "s-7"  # the turn's session, never one the model sent
 
 
 @pytest.mark.postgres_only

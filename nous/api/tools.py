@@ -888,6 +888,9 @@ class ToolDispatcher:
                 # Every foreground kind (interactive, MCP): an MCP turn has no
                 # channel, so its session is the DAG's only routing key.
                 args = {**args, "_session_id": session_id}
+            if session_id is not None and name == "read_file":
+                # its question's model call is logged under the turn's session
+                args = {**args, "_session_id": session_id}
             if session_id is not None and name == "cache_retrieve":
                 args = {**args, "session_id": session_id}
             if session_id is not None and name == "run_python":

@@ -349,10 +349,10 @@ def _image_result(target: Path, media_type: str) -> dict[str, Any]:
     return {"content": [{"type": "text", "text": prepared.line()}, prepared.block()]}
 
 
-def _pdf_text(target: Path) -> tuple[str, bool]:
-    """The text of a PDF's first pages after one line saying what was read, and whether it has too little text to be
-    anything but scanned. Raises ValueError (the tool's error) when the file cannot be read as a PDF. Runs in a
-    thread."""
+def _pdf_text(target: Path) -> tuple[str, bool, int]:
+    """The text of a PDF's first pages after one line saying what was read, whether it has too little text to be
+    anything but scanned, and its number of pages. Raises ValueError (the tool's error) when the file cannot be read
+    as a PDF. Runs in a thread."""
     try:
         from pypdf import PdfReader
     except ImportError:
@@ -379,7 +379,7 @@ def _pdf_text(target: Path) -> tuple[str, bool]:
             "probably scanned, its pages pictures, which read_file does not transcribe. Ask a question about it "
             "(question=...) to have a model read the pages.]"
         )
-    return (f"{head}\n{text}" if text else head), scanned
+    return (f"{head}\n{text}" if text else head), scanned, total
 
 
 def _analysis_model(settings: Any, model: str) -> str:
@@ -399,7 +399,9 @@ def _analysis_model(settings: Any, model: str) -> str:
     return chosen
 
 
-async def _analysed(client: Any, model: str, blocks: list[dict[str, Any]], path: str, question: str) -> dict[str, Any]:
+async def _analysed(
+    client: Any, model: str, blocks: list[dict[str, Any]], path: str, question: str, session_id: str | None
+) -> dict[str, Any]:
     """``model``'s text answer to ``question`` about the file in ``blocks``: one call, logged as ``file_analysis`` in
     model_call_log with its tokens. The file's data stays in that call: the result is the answer alone, so no image
     or PDF data reaches the caller's context, the tool-call log or the ledger."""
@@ -419,7 +421,8 @@ async def _analysed(client: Any, model: str, blocks: list[dict[str, Any]], path:
         ],
     }
     try:
-        response = await client.call(payload, **context_kwargs(client, CallContext(purpose="file_analysis")))
+        context = CallContext(purpose="file_analysis", session_id=session_id)
+        response = await client.call(payload, **context_kwargs(client, context))
     except Exception as e:
         return _tool_error(f"{model} could not read the file: {type(e).__name__}: {str(e)[:300]}")
     answer = "\n".join(
@@ -443,6 +446,7 @@ async def read_file_tool(
     _workspace_dir: str = "/tmp/nous-workspace",
     _settings: Any = None,
     _client: Any = None,
+    _session_id: str | None = None,
 ) -> dict[str, Any]:
     """Read a file from the workspace directory.
 
@@ -462,6 +466,7 @@ async def read_file_tool(
         model: The model that reads it, one of the owner's list; else the owner's file_analysis_model
         _workspace_dir: Internal param set by registration closure
         _settings, _client: Set by the registration closure: the settings and the model client of an analysis
+        _session_id: The turn's session, set by the dispatcher: the analysis call's model_call_log row names it
 
     Returns:
         MCP-format response with file contents
@@ -472,6 +477,9 @@ async def read_file_tool(
         if asked and (_settings is None or _client is None):
             return _tool_error("No model is set up here to read files: call read_file without question and model.")
         chosen = _analysis_model(_settings, model.strip()) if asked else ""
+
+        async def ask(blocks: list[dict[str, Any]]) -> dict[str, Any]:
+            return await _analysed(_client, chosen, blocks, path, question, _session_id)
 
         if not target.exists():
             return _tool_error(f"File not found: {path}")
@@ -497,17 +505,22 @@ async def read_file_tool(
                 )
             shown = await asyncio.to_thread(_image_result, target, kind)
             if asked and not shown.get("is_error"):
-                return await _analysed(_client, chosen, shown["content"][1:], path, question)
+                return await ask(shown["content"][1:])
             return shown
         if kind == "application/pdf":
             if file_size > _READ_FILE_PDF_MAX_BYTES:
                 return _tool_error(f"PDF too large: {file_size:,} bytes (limit: {_READ_FILE_PDF_MAX_BYTES:,} bytes).")
-            content, scanned = await asyncio.to_thread(_pdf_text, target)
+            content, scanned, pages = await asyncio.to_thread(_pdf_text, target)
+            if asked and scanned and pages > _READ_FILE_PDF_MAX_PAGES:
+                return _tool_error(
+                    f"{path} is a scanned PDF of {pages} pages: a question is sent with at most "
+                    f"{_READ_FILE_PDF_MAX_PAGES}. Split it (pypdf is installed) and ask about each part."
+                )
             if asked and scanned:
-                # No text to send: the model reads the pages themselves (the API's own PDF limits apply).
+                # No text to send: the model reads the pages themselves (all of them: under the page cap above).
                 data = base64.b64encode(await asyncio.to_thread(target.read_bytes)).decode("ascii")
                 document = {"type": "document", "source": {"type": "base64", "media_type": kind, "data": data}}
-                return await _analysed(_client, chosen, [document], path, question)
+                return await ask([document])
         else:
             # Check size
             if file_size > _MAX_FILE_SIZE:
@@ -522,7 +535,7 @@ async def read_file_tool(
             sent = content[:_ANALYSIS_MAX_CHARS]
             if len(content) > _ANALYSIS_MAX_CHARS:
                 sent += f"\n[read_file: the file goes on; only its first {_ANALYSIS_MAX_CHARS:,} characters are here.]"
-            return await _analysed(_client, chosen, [{"type": "text", "text": sent or "(empty file)"}], path, question)
+            return await ask([{"type": "text", "text": sent or "(empty file)"}])
 
         if not content:
             return _mcp_response("(empty file)")
@@ -1267,10 +1280,23 @@ def register_builtin_tools(dispatcher: ToolDispatcher, settings: Settings, llm_c
         )
 
     async def _read_file(
-        path: str, offset: int = 0, limit: int = 0, question: str = "", model: str = ""
+        path: str,
+        offset: int = 0,
+        limit: int = 0,
+        question: str = "",
+        model: str = "",
+        _session_id: str | None = None,
     ) -> dict[str, Any]:
         return await read_file_tool(
-            path, offset, limit, question, model, _workspace_dir=workspace, _settings=settings, _client=llm_client
+            path,
+            offset,
+            limit,
+            question,
+            model,
+            _workspace_dir=workspace,
+            _settings=settings,
+            _client=llm_client,
+            _session_id=_session_id,
         )
 
     async def _write_file(path: str, content: str, _folder: WriteFolder | None = None) -> dict[str, Any]:
