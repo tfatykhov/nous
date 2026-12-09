@@ -1883,7 +1883,8 @@ class GoalDriver:
             )
             if not ended:
                 return False
-            blocked = None if by_owner or steps else await self._blocked(s, row, state)
+            # The reason the chain ended decides, not what it closed before: a step closed earlier pushes all the same.
+            blocked = None if by_owner else await self._blocked(s, row, state)
             if blocked is not None:
                 await self._tell_blocked(s, goal, row, blocked)
             await s.commit()

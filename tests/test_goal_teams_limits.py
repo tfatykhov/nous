@@ -397,16 +397,19 @@ async def test_an_answer_while_the_goal_is_paused_closes_the_spent_session_and_t
 
 @pytest.mark.postgres_only
 @pytest.mark.parametrize(
-    ("arrivals", "close_reason", "expired", "words"),
+    ("arrivals", "close_reason", "expired", "stepped", "words"),
     [
-        ([{"gate_reason": "budget_turns"}], "resolved", False, "planning rounds are used up"),
-        ([{}, {"outcome": "failed_report"}], "failed_report", False, "its last turn failed"),
-        ([{}], "resolved", False, None),  # a normal close: the journal only
-        ([{"gate_reason": "expired"}], "resolved", False, None),  # an expiry: the journal only
+        ([{"gate_reason": "budget_turns"}], "resolved", False, False, "planning rounds are used up"),
+        ([{}, {"outcome": "failed_report"}], "failed_report", False, False, "its last turn failed"),
+        # A step closed, then the last turn failed: the reason the chain ended decides.
+        ([{}, {"outcome": "failed_report"}], "failed_report", False, True, "its last turn failed"),
+        ([{}], "resolved", False, False, None),  # a normal close: the journal only
+        ([{}], "resolved", False, True, None),  # a step closed, and a normal close
+        ([{"gate_reason": "expired"}], "resolved", False, False, None),  # an expiry: the journal only
         # A turn that failed and was worked around, then a report: the session's outcome is error, and not blocked.
-        ([{"outcome": "failed_report"}, {}], "failed_report", False, None),
+        ([{"outcome": "failed_report"}, {}], "failed_report", False, False, None),
         # A limit stopped a turn, then the root expired: an expiry all the same.
-        ([{"gate_reason": "budget_turns"}], "resolved", True, None),
+        ([{"gate_reason": "budget_turns"}], "resolved", True, False, None),
     ],
 )
 async def test_a_close_that_could_not_go_on_is_pushed_once_and_a_normal_one_is_not(
@@ -414,10 +417,13 @@ async def test_a_close_that_could_not_go_on_is_pushed_once_and_a_normal_one_is_n
     arrivals,
     close_reason,
     expired,
+    stepped,
     words,
 ):
     w = await team_world(runner_env)
     goal, root, row = await team_session(w)
+    if stepped:
+        await _close_a_step(w, goal, row)
     await put_arrivals(w.env, root, [{"decision": "report", **spec} for spec in arrivals])
     async with w.db.session() as s:
         await continuation.insert_report(
@@ -462,14 +468,25 @@ async def test_the_owners_stop_is_never_pushed_as_a_blocked_close_even_after_a_l
     assert await _stopped_messages(w) == []
 
 
+async def _close_a_step(w, goal: Goal, row: GoalSession) -> None:
+    from goals_support import set_goal
+
+    step = {"id": "s1", "text": "List the notes", "status": "closed", "closed_session": row.n, "evidence": ["x"]}
+    await set_goal(w, goal, plan=[step])
+
+
 @pytest.mark.postgres_only
-async def test_a_chain_ended_for_a_stuck_task_is_pushed_once(runner_env):  # noqa: F811
+@pytest.mark.parametrize("stepped", [False, True])
+async def test_a_chain_ended_for_a_stuck_task_is_pushed_once(runner_env, stepped):  # noqa: F811
     w = await team_world(runner_env)
     goal, root, row = await team_session(w)
+    if stepped:  # a step closed before a later task got stuck: pushed all the same
+        await _close_a_step(w, goal, row)
     assert await w.driver._end_chain(row, "stuck")
     await w.driver.tick()
     (told,) = await _stopped_messages(w)
     assert "a task of its chain ran past its time limit" in told.body
+    assert (await _rows(w, GoalSession, GoalSession.id == row.id))[0].steps_closed == int(stepped)
 
 
 @pytest.mark.postgres_only
