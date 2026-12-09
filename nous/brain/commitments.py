@@ -350,7 +350,8 @@ class CommitmentStore:
         ``goal`` or ``awaiting_user`` row, and never a backed, closed, deferred or superseded one. Ordered by
         ``due_at``, then ``id``. ``due_at < :now`` lets migration 108's index apply. Never a row stage 2 called
         ``not_promise``, whatever the classifier flag says now (they stay open and are never pinged, so they must not
-        fill ``limit``; owner ruling I3 on PR #906)."""
+        fill ``limit``; owner ruling I3 on PR #906). Only a row of an interactive turn (``evidence.turn_kind``): the
+        watcher acts on no other, and they must not fill ``limit`` either (Codex P2 on PR #1039)."""
         params: dict[str, Any] = {"agent_id": self._agent_id, "now": now or datetime.now(UTC), "limit": limit}
         extra_where = ""
         if since is not None:
@@ -365,6 +366,7 @@ class CommitmentStore:
                     "AND (evidence -> 'watch' -> 'suppressed_by') IS NULL "
                     "AND due_at < :now AND due_at + make_interval(secs => grace_seconds) < :now "
                     "AND (evidence -> 'stage2' ->> 'verdict') IS DISTINCT FROM 'not_promise' "
+                    "AND evidence ->> 'turn_kind' = 'interactive' "
                     f"{extra_where}ORDER BY due_at, id LIMIT :limit"
                 ),
                 params,

@@ -195,6 +195,7 @@ class CommitmentWatcher:
         eligible = await self._unsuppressed(candidates, now) if candidates else []
         # Only a row of a chat turn with the owner is woken or pinged: a background turn's (continuation, workflow,
         # heartbeat, a wake-up's own work) is a plan step far more often than a promise (prod, 2026-12-08).
+        # list_watchable already selects only these in SQL (so they cannot fill its limit); this is a guard.
         eligible = [r for r in eligible if (r.evidence or {}).get("turn_kind") == "interactive"]
         quiet = in_quiet_hours(self._settings, now)  # a wake-up waits for the end of quiet hours, as a ping does
         if eligible and not quiet:

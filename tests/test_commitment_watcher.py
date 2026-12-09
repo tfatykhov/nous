@@ -628,6 +628,17 @@ async def test_not_promise_rows_do_not_fill_the_selection(store, t0):
     assert [r.id for r in watchable] == [real.id]
 
 
+@pytest.mark.postgres_only
+async def test_background_rows_do_not_fill_the_selection(store, t0):
+    """Codex P2 on PR #1039: overdue rows of background turns, first by deadline, filled the limit and were then
+    dropped unconsumed in Python, so an interactive row behind 500 of them was never reached."""
+    for i in range(3):
+        await _row(store, t0, f"bg{i}", due_in=60 + i, evidence={"due_parsed": True, "turn_kind": "background"})
+    chat = await _row(store, t0, "chat", due_in=90)
+    watchable = await store.list_watchable(now=_past(t0, 100), limit=2)
+    assert [r.id for r in watchable] == [chat.id]
+
+
 # ---- 15. the dead-man line (the watcher's part; the runner's part is in test_promise_gate_runner) ---------------
 
 

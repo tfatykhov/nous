@@ -934,7 +934,9 @@ async def test_store_refuses_a_past_or_far_due_at(store):
 @pytest.mark.postgres_only
 async def test_store_link_mark_and_watchable(store):
     now = datetime.now(UTC)
-    late = await store.create_idempotent(**_new(turn_id="late", due_at=now + timedelta(minutes=1)))
+    late = await store.create_idempotent(
+        **_new(turn_id="late", due_at=now + timedelta(minutes=1), evidence={"turn_kind": "interactive"})
+    )
     linked = await store.create_idempotent(**_new(turn_id="linked", due_at=now + timedelta(minutes=1)))
     awaiting = await store.create_idempotent(
         **_new(turn_id="awaiting", kind="awaiting_user", due_at=now + timedelta(minutes=1))
