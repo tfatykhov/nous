@@ -2635,6 +2635,9 @@ def create_app(
         body = {
             "enabled": True,
             "mode": settings.outside_judge_mode,
+            # Only when the owner's switch has calibration read the judge's sure grades (nous/brain/calibration.py):
+            # with it off the answer stays the same, key for key.
+            **({"decisions_acts": True} if getattr(settings, "outside_judge_decisions_mode", "off") == "on" else {}),
             "judge": name,
             "version": version,
             "model": model if isinstance(model, str) else None,

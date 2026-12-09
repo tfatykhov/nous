@@ -51,6 +51,8 @@ export interface Between {
 }
 export interface JudgeData {
   enabled: true; mode: string; judge: string; version: string; model: string | null; days: number;
+  /** The owner's switch: calibration counts the judge's sure grades of decisions. */
+  decisions_acts?: boolean;
   decisions: DecisionNumbers; cost: TodayCost; disagreements: Disagreement[]; runtime: Runtime;
   /** Arrive together; absent when no second judge runs or its numbers could not be read. */
   second?: SecondNumbers; between_judges?: Between;
@@ -105,12 +107,17 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 /** A rate as a share, or the words when there was nothing to divide (never 0% or NaN). */
 export const rateOr = (rate: number | null, words: string) => (rate == null ? words : pct(rate));
 
-export const statusTitle = (d: Pick<JudgeData, 'mode' | 'reports'>) =>
-  d.mode !== 'shadow'
-    ? `Mode: ${d.mode}`
-    : d.reports?.acts
-      ? 'Reports on: a report it is sure is not backed is flagged and sent to you. Decisions are only recorded'
-      : 'Shadow mode: it records verdicts and changes nothing';
+const REPORTS_ON = 'a report it is sure is not backed is flagged and sent to you';
+const DECISIONS_ON = 'calibration counts its sure grades of decisions';
+export const statusTitle = (d: Pick<JudgeData, 'mode' | 'reports' | 'decisions_acts'>) => {
+  if (d.mode !== 'shadow') return `Mode: ${d.mode}`;
+  const reports = d.reports?.acts === true;
+  const decisions = d.decisions_acts === true;
+  if (reports && decisions) return `Reports and decisions on: ${REPORTS_ON}, and ${DECISIONS_ON}`;
+  if (reports) return `Reports on: ${REPORTS_ON}. Decisions are only recorded`;
+  if (decisions) return `Decisions on: ${DECISIONS_ON}. Reports are only recorded`;
+  return 'Shadow mode: it records verdicts and changes nothing';
+};
 export const workerText = (alive: boolean) => (alive ? 'Running' : 'Not running');
 export const scopeText = (d: Pick<JudgeData, 'judge' | 'version' | 'days'>) =>
   `These numbers cover only judge ${d.judge}, instructions ${d.version}, over the last ${d.days} days. A new instruction version starts them again from zero.`;

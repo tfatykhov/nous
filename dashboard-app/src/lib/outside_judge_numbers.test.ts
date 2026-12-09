@@ -84,6 +84,10 @@ describe('the status strip', () => {
     expect(statusTitle(THIN({ reports: { acts: true } as ReportNumbers }))).toBe(
       'Reports on: a report it is sure is not backed is flagged and sent to you. Decisions are only recorded');
     expect(statusTitle(THIN({ reports: { acts: false } as ReportNumbers }))).toBe('Shadow mode: it records verdicts and changes nothing');
+    expect(statusTitle(THIN({ decisions_acts: true }))).toBe(
+      'Decisions on: calibration counts its sure grades of decisions. Reports are only recorded');
+    expect(statusTitle(THIN({ decisions_acts: true, reports: { acts: true } as ReportNumbers }))).toBe(
+      'Reports and decisions on: a report it is sure is not backed is flagged and sent to you, and calibration counts its sure grades of decisions');
     expect(workerText(true)).toBe('Running');
     expect(workerText(false)).toBe('Not running');
     expect(scopeText(THIN())).toBe(

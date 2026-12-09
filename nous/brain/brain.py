@@ -170,7 +170,7 @@ class Brain:
         self.embeddings = embedding_provider
         self.quality = QualityScorer()
         self.guardrails = GuardrailEngine()
-        self.calibration = CalibrationEngine()
+        self.calibration = CalibrationEngine(settings)
         self.bridge_extractor = BridgeExtractor()
         self.agent_id = settings.agent_id
 

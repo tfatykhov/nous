@@ -288,7 +288,7 @@ class RefusingDatabase:
         raise AssertionError("a database session was opened")
 
 
-def _app(tmp_path, database: Any, **over: Any):
+def _app(tmp_path, database: Any, *, decisions_mode: str = "off", **over: Any):
     from nous.api.rest import create_app
 
     settings = Settings(
@@ -297,6 +297,7 @@ def _app(tmp_path, database: Any, **over: Any):
         owner_route_secret_sha256=hashlib.sha256(OWNER_VALUE.encode()).hexdigest(),
         **over,
     )
+    settings._outside_judge_decisions_mode = decisions_mode
     stand_in = SimpleNamespace()
     return create_app(stand_in, stand_in, SimpleNamespace(schedules=None), stand_in, database, settings)
 
@@ -753,3 +754,13 @@ async def test_pair_numbers_list_the_latest_twenty_disagreements(db, agent):
         numbers = await store.pair_numbers(session, agent, days=14, first=FIRST, second=SECOND)
     assert numbers["pairs"] == 25 and len(numbers["disagreements"]) == 20
     assert numbers["disagreements"][0]["claim_at"] == at.isoformat()
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("mode", ["off", "on"])
+async def test_the_answer_says_when_calibration_reads_the_judges_grades(tmp_path, db, agent, mode):
+    """Only with the owner's switch on: the key is absent when off, so the answer stays the same."""
+    judge_slot.set_current(None)
+    app = _app(tmp_path, db, decisions_mode=mode, agent_id=agent, outside_judge_mode="shadow")
+    body = (await _get(app, "/dashboard/outside-judge", OWNER)).json()
+    assert body.get("decisions_acts") is (True if mode == "on" else None)

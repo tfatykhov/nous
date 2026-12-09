@@ -5,15 +5,71 @@ All metrics are computed via SQL aggregation — no row-level loading into Pytho
 
 from __future__ import annotations
 
-from sqlalchemy import case, func, select
+from typing import Any
+
+from sqlalchemy import and_, case, column, func, not_, select, table
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from nous.brain.schemas import GRADED_OUTCOMES, CalibrationReport
 from nous.storage.models import Decision, DecisionReason
 
+# F118 on for decisions (the owner's switch ``outside_judge_decisions_mode``): the first outside judge's latest verdict
+# on a decision replaces its own outcome here, and only here, when it is a grade the judge is sure of.
+OUTSIDE_JUDGE = "background_model"  # nous.judge.model_judge.NAME, the first judge
+OUTSIDE_MIN_CONFIDENCE = 0.7
+OUTSIDE_UNCHECKED_LABEL = "result_not_checked"
+_VERDICTS = table(
+    "judge_verdicts",
+    column("agent_id"),
+    column("subject_kind"),
+    column("subject_id"),
+    column("judge_name"),
+    column("status"),
+    column("verdict"),
+    column("confidence"),
+    column("labels", JSONB),
+    column("judged_at"),
+    schema="nous_system",
+)
+
+
+def outside_outcome() -> Any:
+    """The decision's outcome as calibration reads it with the switch on: the first judge's latest ``ok`` verdict on
+    it when that is ``success``, ``partial`` or ``failure`` with a confidence of at least ``OUTSIDE_MIN_CONFIDENCE`` and
+    without ``OUTSIDE_UNCHECKED_LABEL``; else the decision's own outcome. An abandoned decision (its own outcome
+    ``failure`` at confidence 0) stays out by its own outcome."""
+    v = _VERDICTS.c
+    sure = and_(
+        v.verdict.in_(("success", "partial", "failure")),
+        v.confidence >= OUTSIDE_MIN_CONFIDENCE,
+        not_(v.labels.contains([OUTSIDE_UNCHECKED_LABEL])),
+    )
+    latest = (
+        select(case((sure, v.verdict), else_=None))
+        .where(
+            v.agent_id == Decision.agent_id,
+            v.subject_kind == "decision",
+            v.subject_id == Decision.id,
+            v.judge_name == OUTSIDE_JUDGE,
+            v.status == "ok",
+        )
+        .order_by(v.judged_at.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+    # Only a decision the agent graded takes the judge's grade: noise and superseded stay out of calibration.
+    return case(
+        (Decision.outcome.in_(GRADED_OUTCOMES), func.coalesce(latest, Decision.outcome)), else_=Decision.outcome
+    )
+
 
 class CalibrationEngine:
-    """Compute calibration metrics from Postgres data."""
+    """Compute calibration metrics from Postgres data. ``settings`` (optional) is read at each compute, so the owner's
+    switch ``outside_judge_decisions_mode`` applies at once."""
+
+    def __init__(self, settings: Any = None) -> None:
+        self._settings = settings
 
     async def compute(self, session: AsyncSession, agent_id: str) -> CalibrationReport:
         """Compute full calibration report.
@@ -27,21 +83,24 @@ class CalibrationEngine:
         4. Per-category breakdown = {category: {count, accuracy, brier_score}}
         5. Per-reason-type breakdown = {type: {count, brier_score}}
         """
+        outcome = Decision.outcome
+        if getattr(self._settings, "outside_judge_decisions_mode", "off") == "on":
+            outcome = outside_outcome()
         # Outcome binary mapping for SQL
         outcome_binary = case(
-            (Decision.outcome == "success", 1.0),
-            (Decision.outcome == "partial", 0.5),
+            (outcome == "success", 1.0),
+            (outcome == "partial", 0.5),
             else_=0.0,
         )
 
         # Directional accuracy: correct if confidence direction matches outcome
         is_correct = case(
             (
-                (Decision.confidence >= 0.5) & (Decision.outcome.in_(["success", "partial"])),
+                (Decision.confidence >= 0.5) & (outcome.in_(["success", "partial"])),
                 1.0,
             ),
             (
-                (Decision.confidence < 0.5) & (Decision.outcome == "failure"),
+                (Decision.confidence < 0.5) & (outcome == "failure"),
                 1.0,
             ),
             else_=0.0,
@@ -56,7 +115,7 @@ class CalibrationEngine:
         # contribute (0.0 - 0.0)^2 = 0.0 to Brier score, artificially improving it
         reviewed_filter = (
             (Decision.agent_id == agent_id)
-            & (Decision.outcome.in_(GRADED_OUTCOMES))
+            & (outcome.in_(GRADED_OUTCOMES))
             & ~((Decision.outcome == "failure") & (Decision.confidence == 0.0))
         )
 
@@ -66,10 +125,11 @@ class CalibrationEngine:
         count_result = await session.execute(
             select(
                 func.count().label("total"),
-                func.count().filter(
-                    (Decision.outcome.in_(GRADED_OUTCOMES))
-                    & ~((Decision.outcome == "failure") & (Decision.confidence == 0.0))
-                ).label("reviewed"),
+                func.count()
+                .filter(
+                    (outcome.in_(GRADED_OUTCOMES)) & ~((Decision.outcome == "failure") & (Decision.confidence == 0.0))
+                )
+                .label("reviewed"),
             ).where(Decision.agent_id == agent_id)
         )
         counts = count_result.one()
