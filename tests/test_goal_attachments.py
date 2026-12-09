@@ -228,6 +228,20 @@ def test_files_past_the_bound_are_counted_and_the_longest_charter_still_fits() -
         assert len(_block(goal, tools=tools, until=until)) <= charter.MAX_BLOCK_CHARS, name
     team = section(items, charter.TEAM_FILES_LINE)  # a coordinator's: the same bound
     assert len(team) <= SECTION_CHARS and charter.TEAM_FILES_LINE in team
+    for name, goal, tools, until, _pace in CHARTERS:  # a coordinator's block takes only the room the rest leaves
+        goal = SimpleNamespace(**vars(goal), attachments=items)
+        block = _block(goal, tools=tools, until=until, team=True)
+        assert len(block) <= charter.MAX_BLOCK_CHARS, name
+        assert "files to this goal" in block or attachments.HEADING in block, name
+
+
+def test_with_little_room_the_files_are_counted_in_one_line_and_with_none_left_out() -> None:
+    items = [_item(i) for i in range(3)]
+    short = section(items, limit=200)
+    assert short.startswith("The owner attached 3 files to this goal, in goals/") and len(short) <= 200
+    assert section(items, limit=20) is None and section(items, limit=0) is None
+    listed = section(items, limit=len(attachments.HEADING) + 200)
+    assert listed.startswith(attachments.HEADING) and "3 more files in that folder are not listed" in listed
 
 
 def test_a_coordinator_is_told_how_to_give_a_member_a_file_only_when_the_goal_has_one() -> None:

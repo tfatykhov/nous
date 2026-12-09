@@ -172,20 +172,24 @@ async def remove(database: Any, settings: Any, goal_id: UUID, file_id: str) -> N
         target.unlink(missing_ok=True)
 
 
-def section(items: Sequence[Mapping[str, Any]] | None, note: str = "") -> str | None:
+def section(items: Sequence[Mapping[str, Any]] | None, note: str = "", limit: int = SECTION_CHARS) -> str | None:
     """What a session reads of the goal's files: ``HEADING`` (and ``note``) with their folder, then each file's name in
     that folder, its type and size, and the owner's name for it quoted as data (at most ``SECTION_NAME_CHARS``). None
-    for a goal with none, so its text is as before. At most ``SECTION_CHARS`` in all: the files that do not fit are
-    counted. The charter is never cut, so this bound is what keeps the longest charter within the task's bound."""
+    for a goal with none, so its text is as before. At most ``limit`` (``SECTION_CHARS``) in all: the files that do
+    not fit are counted; with no room for the heading, one short line counts them, and with none for that, None. The
+    charter is never cut, so this bound is what keeps the longest charter within the task's bound."""
     if not items:
         return None
     folder = os.path.dirname(str(items[0].get("path", "")))
     text = f"{HEADING}{' ' + note if note else ''}\nThey are in {folder}/:"
+    if len(text) + HIDDEN_CHARS > limit:
+        short = f"The owner attached {len(items)} files to this goal, in {folder}/ (no room to list them here)."
+        return short if len(short) <= limit else None
     for shown, item in enumerate(items):
         size = max(1, round(int(item.get("bytes", 0)) / 1024))
         name = quote_ref(str(item.get("name", ""))[:SECTION_NAME_CHARS])
         line = f"\n- {os.path.basename(str(item.get('path', '')))} ({item.get('media_type')}, {size} KB), named:\n{name}"
-        if len(text) + len(line) + HIDDEN_CHARS > SECTION_CHARS:
+        if len(text) + len(line) + HIDDEN_CHARS > limit:
             return f"{text}\n({len(items) - shown} more files in that folder are not listed.)"
         text += line
     return text

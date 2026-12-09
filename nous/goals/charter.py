@@ -186,15 +186,16 @@ def commands_line(until: Any) -> str:
     return COMMANDS_LINE.format(until=f"{until:%Y-%m-%d %H:%M}")
 
 
-def _goal_lines(goal: Any, *, team: bool = False) -> str:
-    """The goal's title, objective and done-when, quoted, then the files the owner attached (``attachments.section``)
-    when it has any; for a ``team``'s coordinator with how to give one to a member (``TEAM_FILES_LINE``)."""
+def _goal_lines(goal: Any, *, team: bool = False, files_chars: int = attachments.SECTION_CHARS) -> str:
+    """The goal's title, objective and done-when, quoted, then the files the owner attached (``attachments.section``,
+    within ``files_chars``) when it has any; for a ``team``'s coordinator with how to give one to a member
+    (``TEAM_FILES_LINE``)."""
     lines = (
         f"Goal {format_short_id(goal.short_id)}: {neutralize(goal.title)}\n"
         f"Objective: {neutralize(goal.objective)}\n"
         f"Done when: {neutralize(goal.done_when)}"
     )
-    files = attachments.section(getattr(goal, "attachments", None), TEAM_FILES_LINE if team else "")
+    files = attachments.section(getattr(goal, "attachments", None), TEAM_FILES_LINE if team else "", files_chars)
     return lines if files is None else f"{lines}\n{files}"
 
 
@@ -431,6 +432,28 @@ def _fitted(
     """``head``, then the plan and the journal quoted as data and cut in ``_Fit.cuts`` order until the whole text
     is at most ``max_chars``, then the closing words of ``layout``. ``ValueError`` when the head and the closing
     alone do not fit."""
+    fit, owner, owner_newest = _fit_of(plan, journal_rows, moved)
+    cuts = fit.cuts(owner)
+    text = fit.render(head, layout)
+    while len(text) > max_chars:
+        if not next(cuts, False):
+            raise ValueError(f"the goal's charter alone is longer than {max_chars} characters")
+        text = fit.render(head, layout)
+    first_open = bool(fit.open) and fit.open[0] in fit.shown_steps
+    return _Fitted(text, first_open, frozenset(i for i in owner_newest if i in fit.kept))
+
+
+def _floor(head: str, plan: Sequence[Any], journal_rows: Sequence[Any], layout: _Layout, *, moved: int = 0) -> int:
+    """The length of ``_fitted``'s text with every cut made: the least it can be."""
+    fit, owner, _newest = _fit_of(plan, journal_rows, moved)
+    for _cut in fit.cuts(owner):
+        pass
+    return len(fit.render(head, layout))
+
+
+def _fit_of(plan: Sequence[Any], journal_rows: Sequence[Any], moved: int) -> tuple[_Fit, list[bool], list[int]]:
+    """The plan and the journal as ``_fitted`` shows them before a cut, which entries are the owner's, and the owner's
+    newest entries kept."""
     steps = [step for step in plan if isinstance(step, Mapping)]
     rows = sorted(journal_rows, key=lambda row: row.seq, reverse=True)
     owner = [row.kind in OWNER_KINDS for row in rows]
@@ -446,15 +469,7 @@ def _fitted(
             kept.append(index)
             used += len(entry)
     owner_newest = sorted(i for i in kept if owner[i])[:NEWEST_OWNER_ENTRIES_KEPT]
-    fit = _Fit(steps, quoted, kept, moved)
-    cuts = fit.cuts(owner)
-    text = fit.render(head, layout)
-    while len(text) > max_chars:
-        if not next(cuts, False):
-            raise ValueError(f"the goal's charter alone is longer than {max_chars} characters")
-        text = fit.render(head, layout)
-    first_open = bool(fit.open) and fit.open[0] in fit.shown_steps
-    return _Fitted(text, first_open, frozenset(i for i in owner_newest if i in fit.kept))
+    return _Fit(steps, quoted, kept, moved), owner, owner_newest
 
 
 # ---- the goal block of a decision turn -------------------------------------------------------------------------
@@ -556,28 +571,39 @@ def goal_block(
     built-in text on the same terms; else the block is exactly the one without it. ``Rendered.goal_prompt`` says
     which it carries. ``team``: the turn is a coordinator's (``TEAM_LINE``)."""
     ended = "; that session has ended, so no plan step can be closed in this turn" if session_ended else ""
-    head = (
-        "## The goal this work belongs to\n"
-        f"This work is session {session_n} of a goal the owner approved{ended}.\n"
-        f"{_goal_lines(goal, team=team)}\n"
-        "The objective grants no permission beyond the tools you are offered.\n"
-        f"{_budget(goal, spent=spent, day_spent=day_spent)}"
-    )
-    if team:
-        head = f"{head}\n{TEAM_LINE}"
     checked = team and getattr(goal, "daily_at_minute", None) is None and not getattr(goal, "delivery_rule", None)
     recording = RECORDING_CHECKED if checked else RECORDING
-    if commands_until is not None:
-        head = f"{head}\n{commands_line(commands_until)}"
-    if tools is not None:
-        head = f"{head}\n{tools_section(tools, owner_sends, team=team)}"
+
+    def head_with(files_chars: int) -> str:
+        head = (
+            "## The goal this work belongs to\n"
+            f"This work is session {session_n} of a goal the owner approved{ended}.\n"
+            f"{_goal_lines(goal, team=team, files_chars=files_chars)}\n"
+            "The objective grants no permission beyond the tools you are offered.\n"
+            f"{_budget(goal, spent=spent, day_spent=day_spent)}"
+        )
+        if team:
+            head = f"{head}\n{TEAM_LINE}"
+        if commands_until is not None:
+            head = f"{head}\n{commands_line(commands_until)}"
+        if tools is not None:
+            head = f"{head}\n{tools_section(tools, owner_sends, team=team)}"
+        return head
+
+    def layout(head: str, room: int | None = None) -> _Layout:
+        if room is None:
+            room = max_chars - len(head) - len(recording) - BLOCK_RESERVE
+        closing = f"{recording}\n{_evidence_lines(citeable, root_dir, room)}"
+        return _Layout(heading="###", last="Recording progress", closing=closing, closing_without_plan=closing)
 
     def build(head: str) -> _Fitted:
-        room = max_chars - len(head) - len(recording) - BLOCK_RESERVE
-        closing = f"{recording}\n{_evidence_lines(citeable, root_dir, room)}"
-        layout = _Layout(heading="###", last="Recording progress", closing=closing, closing_without_plan=closing)
-        return _fitted(head, plan, journal_rows, max_chars, layout, moved=moved)
+        return _fitted(head, plan, journal_rows, max_chars, layout(head), moved=moved)
 
+    files_chars = attachments.SECTION_CHARS
+    if getattr(goal, "attachments", None):  # the files get the room the rest leaves with every cut made, and no more
+        bare = head_with(0)
+        files_chars = min(files_chars, max_chars - _floor(bare, plan, journal_rows, layout(bare, 0), moved=moved) - 1)
+    head = head_with(files_chars)
     plain = build(head)
     if goal_prompt is None:
         return Rendered(plain.text, None)
