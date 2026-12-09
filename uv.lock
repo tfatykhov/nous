@@ -1740,6 +1740,7 @@ agent = [
     { name = "xlrd" },
 ]
 dev = [
+    { name = "pypdf" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "ruff" },
@@ -1787,6 +1788,7 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2.0,<3.0" },
     { name = "pydantic-settings", specifier = ">=2.0,<3.0" },
     { name = "pypdf", marker = "extra == 'agent'", specifier = ">=5.0,<6.0" },
+    { name = "pypdf", marker = "extra == 'dev'", specifier = ">=5.0,<6.0" },
     { name = "pytest", marker = "extra == 'agent'", specifier = ">=8.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
     { name = "pytest-asyncio", marker = "extra == 'agent'", specifier = ">=0.24" },
