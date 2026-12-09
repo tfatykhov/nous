@@ -1785,10 +1785,11 @@ def create_app(
         })
 
     async def get_said_date(request: Request) -> JSONResponse:
-        """GET /admin/said-date — whether undated facts show the day they were said (temporal_said_date_enabled)."""
+        """GET /admin/said-date — whether undated facts show the day they were said (temporal_said_date_enabled), and
+        whether the fact dates it needs are shown at all (``render_enabled``: temporal_render_enabled)."""
         from nous.runtime_config import RuntimeConfig
 
-        return JSONResponse({"enabled": RuntimeConfig.get().get_said_date_enabled(settings)})
+        return JSONResponse({"enabled": RuntimeConfig.get().get_said_date_enabled(settings), **_said_date_needs()})
 
     async def set_said_date(request: Request) -> JSONResponse:
         """POST /admin/said-date {"enabled": bool} — applies from the next render and is stored for the next start."""
@@ -1809,7 +1810,10 @@ def create_app(
         except Exception as e:
             logger.error("Failed to persist temporal_said_date_enabled: %s", e)
         logger.info("temporal_said_date_enabled set to %s", enabled)
-        return JSONResponse({"enabled": rc.get_said_date_enabled(settings)})
+        return JSONResponse({"enabled": rc.get_said_date_enabled(settings), **_said_date_needs()})
+
+    def _said_date_needs() -> dict[str, bool]:
+        return {"render_enabled": getattr(settings, "temporal_render_enabled", False) is True}
 
     # ------------------------------------------------------------------
     # F021: Dashboard endpoints (route registration in Task 10)

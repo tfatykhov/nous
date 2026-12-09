@@ -1,0 +1,75 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, cleanup } from '@testing-library/svelte';
+import SaidDate from './SaidDate.svelte';
+
+// The said-date switch over GET and POST /admin/said-date; the stand-in server answers as nous/api/rest.py does.
+
+let calls: { method: string; url: string; body: unknown }[] = [];
+let state = { enabled: false, render_enabled: true };
+let refusePost = false;
+let refuseGet = false;
+
+function reply(status: number, body: unknown) {
+  return { ok: status < 400, status, text: async () => JSON.stringify(body) } as Response;
+}
+
+beforeEach(() => {
+  calls = [];
+  state = { enabled: false, render_enabled: true };
+  refusePost = false;
+  refuseGet = false;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
+    const method = init.method ?? 'GET';
+    const body = typeof init.body === 'string' ? JSON.parse(init.body) : undefined;
+    calls.push({ method, url, body });
+    if (method === 'GET') return refuseGet ? reply(500, { error: 'down' }) : reply(200, state);
+    if (refusePost) return reply(403, { error: 'forbidden' });
+    state = { ...state, enabled: (body as { enabled: boolean }).enabled };
+    return reply(200, state);
+  }));
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe('SaidDate', () => {
+  it('shows the saved value and says the fact dates it needs are shown', async () => {
+    render(SaidDate);
+    const off = await screen.findByRole('radio', { name: 'Off' });
+    expect((off as HTMLInputElement).checked).toBe(true);
+    expect(screen.getByRole('heading', { name: 'Date facts by when they were said' })).toBeTruthy();
+    expect(screen.getByText("A fact with no date of its own shows the day it was mentioned, marked 'said'.")).toBeTruthy();
+    expect(screen.getByText(/Fact dates are shown on this server/)).toBeTruthy();
+  });
+
+  it('says it changes nothing while fact dates are off', async () => {
+    state.render_enabled = false;
+    render(SaidDate);
+    expect(await screen.findByText(/NOUS_TEMPORAL_RENDER_ENABLED is off/)).toBeTruthy();
+  });
+
+  it('turning it on posts the choice, shows On and says when it applies', async () => {
+    render(SaidDate);
+    await fireEvent.click(await screen.findByRole('radio', { name: 'On' }));
+    expect(await screen.findByRole('status')).toHaveProperty('textContent', 'On. The next recall shows said dates.');
+    expect(calls.at(-1)).toEqual({ method: 'POST', url: '/admin/said-date', body: { enabled: true } });
+    expect((screen.getByRole('radio', { name: 'On' }) as HTMLInputElement).checked).toBe(true);
+  });
+
+  it('a refused change keeps the old value and says it was not saved', async () => {
+    refusePost = true;
+    render(SaidDate);
+    await fireEvent.click(await screen.findByRole('radio', { name: 'On' }));
+    expect((await screen.findByRole('status')).textContent).toMatch(/^Not saved/);
+    expect((screen.getByRole('radio', { name: 'Off' }) as HTMLInputElement).checked).toBe(true);
+  });
+
+  it('a failed read says so and shows no switch', async () => {
+    refuseGet = true;
+    render(SaidDate);
+    expect((await screen.findByRole('alert')).textContent).toBe('Could not read the said-date setting.');
+    expect(screen.queryByRole('radio')).toBeNull();
+  });
+});

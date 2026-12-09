@@ -340,14 +340,14 @@ async def test_post_admin_said_date_applies_to_the_next_render_and_is_stored(db,
     try:
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://nous") as client:
-            assert (await client.get("/admin/said-date")).json() == {"enabled": False}
+            assert (await client.get("/admin/said-date")).json() == {"enabled": False, "render_enabled": False}
             bad = await client.post(
                 "/admin/said-date", json={"enabled": "yes"}, headers={"X-Nous-Owner-Secret": secret}
             )
             assert bad.status_code == 400
             ok = await client.post("/admin/said-date", json={"enabled": True}, headers={"X-Nous-Owner-Secret": secret})
-            assert ok.json() == {"enabled": True}
-            assert (await client.get("/admin/said-date")).json() == {"enabled": True}
+            assert ok.json() == {"enabled": True, "render_enabled": False}
+            assert (await client.get("/admin/said-date")).json() == {"enabled": True, "render_enabled": False}
         async with db.session() as s:
             row = (await s.execute(text("SELECT value FROM nous_system.config WHERE key = :k"), {"k": key})).first()
         assert row is not None and row[0] is True
