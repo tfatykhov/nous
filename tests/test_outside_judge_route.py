@@ -764,3 +764,20 @@ async def test_the_answer_says_when_calibration_reads_the_judges_grades(tmp_path
     app = _app(tmp_path, db, decisions_mode=mode, agent_id=agent, outside_judge_mode="shadow")
     body = (await _get(app, "/dashboard/outside-judge", OWNER)).json()
     assert body.get("decisions_acts") is (True if mode == "on" else None)
+
+
+@pytest.mark.postgres_only
+async def test_the_calibration_screen_follows_the_decisions_switch(tmp_path, db, agent, monkeypatch):
+    from nous.api import dashboard_queries
+
+    seen: list[str] = []
+
+    async def fake(session, agent_id, decisions_mode="off"):
+        seen.append(decisions_mode)
+        return {}
+
+    monkeypatch.setattr(dashboard_queries, "get_calibration_data", fake)
+    for mode in ("off", "on"):
+        app = _app(tmp_path, db, decisions_mode=mode, agent_id=agent, outside_judge_mode="shadow")
+        assert (await _get(app, "/dashboard/calibration", OWNER)).status_code == 200
+    assert seen == ["off", "on"]

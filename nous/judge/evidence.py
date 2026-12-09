@@ -109,9 +109,15 @@ def _priority(item: Mapping[str, Any]) -> int:
     return 1 if _side_effect(item) else 2
 
 
-def _rank(item: Mapping[str, Any]) -> tuple[int, int, float]:
-    """The order items are kept in: by tie, then by priority, newest first."""
-    return _TIE_RANK[item.get("via")], _priority(item), -float(item.get("at") or 0.0)
+def _rank(item: Mapping[str, Any]) -> tuple[int, bool, int, float]:
+    """The order items are kept in: by tie, then the decision's own later work before its look-back, then by
+    priority, newest first."""
+    return (
+        _TIE_RANK[item.get("via")],
+        bool(item.get("before_decision")),
+        _priority(item),
+        -float(item.get("at") or 0.0),
+    )
 
 
 def _render_item(item: Mapping[str, Any]) -> dict[str, Any]:

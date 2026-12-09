@@ -124,6 +124,31 @@ def test_named_work_ranks_first_then_own_work_then_the_goals_and_the_label_is_re
     assert "via" not in evidence._render_item(items[2]) and evidence._render_item(items[0])["via"] == "same_goal"
 
 
+def test_within_a_tie_the_decisions_later_work_ranks_before_its_look_back():
+    items = [
+        {
+            "source": "tool_call",
+            "tool": "early_error",
+            "status": "error",
+            "is_error": True,
+            "at": 1.0,
+            "before_decision": True,
+        },
+        {"source": "tool_call", "tool": "later_ok", "status": "ok", "at": 5.0},
+        {
+            "source": "tool_call",
+            "tool": "goal_early",
+            "status": "ok",
+            "via": "same_goal",
+            "at": 2.0,
+            "before_decision": True,
+        },
+        {"source": "tool_call", "tool": "goal_later", "status": "ok", "via": "same_goal", "at": 6.0},
+    ]
+    ranked = [item["tool"] for item in sorted(items, key=evidence._rank)]
+    assert ranked == ["later_ok", "early_error", "goal_later", "goal_early"]
+
+
 def _call_record(session_id, tool, at, *, subtask_id: uuid.UUID):
     from nous.observability.tool_calls import ToolCallRecord
 

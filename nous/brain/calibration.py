@@ -7,61 +7,45 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import and_, case, column, func, not_, select, table
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import case, func, literal_column, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from nous.brain.schemas import GRADED_OUTCOMES, CalibrationReport
 from nous.storage.models import Decision, DecisionReason
 
 # F118 on for decisions (the owner's switch ``outside_judge_decisions_mode``): the first outside judge's latest verdict
-# on a decision replaces its own outcome here, and only here, when it is a grade the judge is sure of.
+# on a decision replaces its own outcome in calibration (here and the dashboard's calibration screen), and only there,
+# when it is a grade the judge is sure of.
+# The brain imports nothing of nous.judge (tests/test_outside_judge_wiring.py); a test pins these two to its constants.
 OUTSIDE_JUDGE = "background_model"  # nous.judge.model_judge.NAME, the first judge
+OUTSIDE_VERSION = "dj-3"  # nous.judge.instructions.INSTRUCTION_VERSION, the current decision instructions
 OUTSIDE_MIN_CONFIDENCE = 0.7
 OUTSIDE_UNCHECKED_LABEL = "result_not_checked"
-_VERDICTS = table(
-    "judge_verdicts",
-    column("agent_id"),
-    column("subject_kind"),
-    column("subject_id"),
-    column("judge_name"),
-    column("status"),
-    column("verdict"),
-    column("confidence"),
-    column("labels", JSONB),
-    column("judged_at"),
-    schema="nous_system",
-)
+_GRADED_SQL = ", ".join(f"'{o}'" for o in GRADED_OUTCOMES)
+
+
+def outside_outcome_sql(decisions: str) -> str:
+    """The outcome of the decision row ``decisions`` (a table name or alias) as calibration reads it with the switch
+    on: the first judge's ``ok`` verdict on it under the current instructions (``OUTSIDE_VERSION``, one row per
+    version by ``uq_judge_verdicts_subject``; an older version's verdict never counts) when that is a graded outcome
+    with a confidence of at least ``OUTSIDE_MIN_CONFIDENCE`` and without ``OUTSIDE_UNCHECKED_LABEL``; else its own
+    outcome. Only a decision the agent graded takes the judge's grade (noise, superseded and pending stay as they are).
+    One SQL text for both readers, so the brain's report and the dashboard agree; its values are code constants."""
+    d = decisions
+    return f"""(CASE WHEN {d}.outcome IN ({_GRADED_SQL}) THEN COALESCE((
+        SELECT CASE WHEN v.verdict IN ({_GRADED_SQL})
+                         AND v.confidence >= CAST({OUTSIDE_MIN_CONFIDENCE} AS real)
+                         AND NOT v.labels @> '["{OUTSIDE_UNCHECKED_LABEL}"]'::jsonb
+                    THEN v.verdict END
+        FROM nous_system.judge_verdicts v
+        WHERE v.agent_id = {d}.agent_id AND v.subject_kind = 'decision' AND v.subject_id = {d}.id
+          AND v.judge_name = '{OUTSIDE_JUDGE}' AND v.judge_version = '{OUTSIDE_VERSION}' AND v.status = 'ok'
+        LIMIT 1), {d}.outcome) ELSE {d}.outcome END)"""
 
 
 def outside_outcome() -> Any:
-    """The decision's outcome as calibration reads it with the switch on: the first judge's latest ``ok`` verdict on
-    it when that is ``success``, ``partial`` or ``failure`` with a confidence of at least ``OUTSIDE_MIN_CONFIDENCE`` and
-    without ``OUTSIDE_UNCHECKED_LABEL``; else the decision's own outcome. An abandoned decision (its own outcome
-    ``failure`` at confidence 0) stays out by its own outcome."""
-    v = _VERDICTS.c
-    sure = and_(
-        v.verdict.in_(("success", "partial", "failure")),
-        v.confidence >= OUTSIDE_MIN_CONFIDENCE,
-        not_(v.labels.contains([OUTSIDE_UNCHECKED_LABEL])),
-    )
-    latest = (
-        select(case((sure, v.verdict), else_=None))
-        .where(
-            v.agent_id == Decision.agent_id,
-            v.subject_kind == "decision",
-            v.subject_id == Decision.id,
-            v.judge_name == OUTSIDE_JUDGE,
-            v.status == "ok",
-        )
-        .order_by(v.judged_at.desc())
-        .limit(1)
-        .scalar_subquery()
-    )
-    # Only a decision the agent graded takes the judge's grade: noise and superseded stay out of calibration.
-    return case(
-        (Decision.outcome.in_(GRADED_OUTCOMES), func.coalesce(latest, Decision.outcome)), else_=Decision.outcome
-    )
+    """``outside_outcome_sql`` for the ORM's ``brain.decisions``."""
+    return literal_column(outside_outcome_sql(Decision.__table__.fullname))
 
 
 class CalibrationEngine:

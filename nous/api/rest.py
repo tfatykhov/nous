@@ -1845,7 +1845,9 @@ def create_app(
             from nous.api.dashboard_queries import get_calibration_data
 
             async with database.session() as session:
-                data = await get_calibration_data(session, settings.agent_id)
+                data = await get_calibration_data(
+                    session, settings.agent_id, getattr(settings, "outside_judge_decisions_mode", "off")
+                )
             return JSONResponse(data)
         except Exception as e:
             logger.error("Dashboard calibration error: %s", e)
