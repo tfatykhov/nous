@@ -80,6 +80,23 @@ export const PAIRS_SHOWN = 5;
 
 export const TITLE = 'The outside judge';
 export const INTRO = 'The outside judge records its own verdicts beside the grades Nous already has, and changes no grade.';
+const INTRO_START = 'The outside judge records its own verdicts beside the grades Nous already has.';
+const INTRO_REPORTS = 'A task report it is sure is not backed is flagged and sent to you';
+const INTRO_DECISIONS = "calibration counts its sure grades of decisions in place of Nous's own";
+/** The intro as the owner's switches stand: `INTRO` while both are off. */
+export function introText(d: Pick<JudgeData, 'reports' | 'decisions_acts'>): string {
+  const reports = d.reports?.acts === true;
+  const decisions = d.decisions_acts === true;
+  if (reports && decisions) return `${INTRO_START} ${INTRO_REPORTS}, and ${INTRO_DECISIONS}.`;
+  if (reports) return `${INTRO_START} ${INTRO_REPORTS}; it changes no grade.`;
+  if (decisions) return `${INTRO_START} Only ${INTRO_DECISIONS}; nothing else changes.`;
+  return INTRO;
+}
+/** The built-in judge's name as the owner reads it; another judge keeps its own name. */
+export const OWN_JUDGE = "Nous's own judge";
+export const judgeName = (name: string) => (name === 'background_model' ? OWN_JUDGE : name);
+/** "Nous's own judge", or "Judge jev". */
+export const judgeTitle = (name: string) => (name === 'background_model' ? OWN_JUDGE : `Judge ${name}`);
 export const LOAD_FAILED = "The outside judge's numbers could not be read. Use Refresh at the top of the page to try again.";
 /** A rate with nothing to divide: no verdict was graded (or compared) apart from "could not tell". */
 export const NONE_GRADED = 'Nothing graded yet';
@@ -132,11 +149,11 @@ export const statusTitle = (d: Pick<JudgeData, 'mode' | 'reports' | 'decisions_a
 };
 export const workerText = (alive: boolean) => (alive ? 'Running' : 'Not running');
 export const scopeText = (d: Pick<JudgeData, 'judge' | 'version' | 'days'>) =>
-  `These numbers cover only judge ${d.judge}, instructions ${d.version}, over the last ${d.days} days. A new instruction version starts them again from zero.`;
+  `These numbers cover only ${d.judge === 'background_model' ? OWN_JUDGE : `judge ${d.judge}`}, instructions ${d.version}, over the last ${d.days} days. A new instruction version starts them again from zero.`;
 
 /** The status strip's labelled values, in order. */
 export const stripRows = (d: JudgeData): [string, string][] => [
-  ['Judge', d.judge],
+  ['Judge', judgeName(d.judge)],
   ['Instructions', d.version],
   ['Model', d.model ?? 'not named'],
   ['Worker', workerText(d.runtime.worker_alive)],
@@ -292,7 +309,7 @@ export const labelWord = (label: string) => own(LABEL_WORDS, label) ?? label;
 // ── Task reports ────────────────────────────────────────────────────────────
 
 /** Beside the heading; the version is on the line under it (`versionNote`). */
-export const reportsSub = (r: Pick<ReportNumbers, 'judge'>) => `Judge ${r.judge}`;
+export const reportsSub = (r: Pick<ReportNumbers, 'judge'>) => judgeTitle(r.judge);
 export const agreementLine = (label: string, a: Against) =>
   a.agree_rate == null ? `${label}: ${NONE_COMPARED}` : `${label}: ${pct(a.agree_rate)} (${a.agree} of ${a.compared} compared)`;
 export const reportCostText = (c: Cost) =>
@@ -359,7 +376,7 @@ export const statedConfidenceText = (sweep: Sweep) =>
 // ── The second judge ────────────────────────────────────────────────────────
 
 export const secondText = (s: SecondNumbers) =>
-  `Judge ${s.judge}, model ${s.model ?? 'not named'}. It judged ${plural(s.decisions.judged, 'decision', 'decisions')}; calls today (UTC) ${s.cost.today.calls} of ${s.cost.today.cap}.`;
+  `${judgeTitle(s.judge)}, model ${s.model ?? 'not named'}. It judged ${plural(s.decisions.judged, 'decision', 'decisions')}; calls today (UTC) ${s.cost.today.calls} of ${s.cost.today.cap}.`;
 /** The pairs where the two judges gave different verdicts, neither "could not tell". */
 export const differed = (b: Between) => b.pairs - b.agree - b.either_cannot_tell;
 export const betweenText = (b: Between) =>

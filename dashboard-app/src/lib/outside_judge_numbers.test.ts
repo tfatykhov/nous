@@ -8,7 +8,7 @@ import {
   agreementLine, auditWord, betweenRate, betweenText, cannotTellTile, confidenceText, costRows, directionWord,
   disagreementCount, disagreementLine, finishWord, graderRows, graderWords, labelWord, latencyText, legendText,
   notJudgedLines, notJudgedText, otherClaimText, outcomeTile, pairLine, pairsShownText, readJudge, reportCostText, reportSegments,
-  reportsSub, scopeText, secondText, showAllText, statedConfidenceText, statusTitle, stripRows, sweepText, tiles,
+  introText, reportsSub, scopeText, secondText, showAllText, statedConfidenceText, statusTitle, stripRows, sweepText, tiles,
   titleOrId, verdictSegments, verdictSummary, workerText,
   type Between, type GraderGroup, type JudgeData, type ReportNumbers, type SecondNumbers, type Sweep, type SweepRuntime,
 } from './outside_judge_numbers';
@@ -83,6 +83,19 @@ describe('fixed sentences', () => {
   });
 });
 
+describe('the intro follows the switches', () => {
+  it('off, reports on, decisions on, both', () => {
+    const off = THIN({ reports: { ...THIN().reports!, acts: false } });
+    expect(introText(off)).toBe('The outside judge records its own verdicts beside the grades Nous already has, and changes no grade.');
+    expect(introText(THIN({ reports: { ...THIN().reports!, acts: true } }))).toBe(
+      'The outside judge records its own verdicts beside the grades Nous already has. A task report it is sure is not backed is flagged and sent to you; it changes no grade.');
+    expect(introText({ ...off, decisions_acts: true })).toBe(
+      "The outside judge records its own verdicts beside the grades Nous already has. Only calibration counts its sure grades of decisions in place of Nous's own; nothing else changes.");
+    expect(introText(THIN({ decisions_acts: true, reports: { ...THIN().reports!, acts: true } }))).toBe(
+      "The outside judge records its own verdicts beside the grades Nous already has. A task report it is sure is not backed is flagged and sent to you, and calibration counts its sure grades of decisions in place of Nous's own.");
+  });
+});
+
 describe('the status strip', () => {
   it('says shadow mode in words, the scope of the numbers, and each value beside its label', () => {
     expect(statusTitle(THIN())).toBe('Shadow mode: it records verdicts and changes nothing');
@@ -97,9 +110,9 @@ describe('the status strip', () => {
     expect(workerText(true)).toBe('Running');
     expect(workerText(false)).toBe('Not running');
     expect(scopeText(THIN())).toBe(
-      'These numbers cover only judge background_model, instructions dj-2, over the last 7 days. A new instruction version starts them again from zero.');
+      "These numbers cover only Nous's own judge, instructions dj-2, over the last 7 days. A new instruction version starts them again from zero.");
     expect(stripRows(THIN({ runtime: { queued: 1200, dropped: 2, over_cap: 3, worker_alive: false } }))).toEqual([
-      ['Judge', 'background_model'], ['Instructions', 'dj-2'], ['Model', 'claude-test-model'], ['Worker', 'Not running'],
+      ['Judge', "Nous's own judge"], ['Instructions', 'dj-2'], ['Model', 'claude-test-model'], ['Worker', 'Not running'],
       ['Waiting', '1,200'], ['Dropped', '2'], ['Over the daily limit', '3'],
     ]);
     expect(stripRows(THIN({ model: null }))[2]).toEqual(['Model', 'not named']);
@@ -223,7 +236,8 @@ describe('where the judge disagreed', () => {
 describe('task reports', () => {
   it('the judge, the agreement lines, the cost', () => {
     const r = THIN().reports!;
-    expect(reportsSub(r)).toBe('Judge background_model');
+    expect(reportsSub(r)).toBe("Nous's own judge");
+    expect(reportsSub({ judge: 'jev' })).toBe('Judge jev');
     expect(agreementLine(AGAINST_FINISH, r.vs_finish_check)).toBe('Agreement with the finish checks: 75% (3 of 4 compared)');
     expect(agreementLine(AGAINST_AUDIT, r.vs_audit)).toBe('Agreement with your spot checks: Nothing compared yet');
     expect(reportCostText(r.cost)).toBe('Cost: 4 calls, 10,734 tokens in, 826 tokens out.');

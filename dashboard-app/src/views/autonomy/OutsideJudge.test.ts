@@ -119,9 +119,9 @@ describe('the thin state', () => {
     const strip = section.querySelector('[data-testid="oj-strip"]')!;
     expect(strip.classList.contains('verdict-ok')).toBe(true);
     expect(strip.textContent).toContain('Shadow mode: it records verdicts and changes nothing');
-    expect(strip.textContent).toContain('These numbers cover only judge background_model, instructions dj-2, over the last 7 days.');
+    expect(strip.textContent).toContain("These numbers cover only Nous's own judge, instructions dj-2, over the last 7 days.");
     expect(Array.from(strip.querySelectorAll('dt')).map((dt) => `${dt.textContent}: ${dt.nextElementSibling?.textContent}`)).toEqual([
-      'Judge: background_model', 'Instructions: dj-2', 'Model: claude-test-model', 'Worker: Running', 'Waiting: 0', 'Dropped: 0',
+      "Judge: Nous's own judge", 'Instructions: dj-2', 'Model: claude-test-model', 'Worker: Running', 'Waiting: 0', 'Dropped: 0',
       'Over the daily limit: 0',
     ]);
     expect(tile(section, 'Decisions judged')).toEqual(['11', 'in the last 7 days']);
@@ -141,7 +141,8 @@ describe('the thin state', () => {
     expect(item.textContent).toContain("Judge's confidence 55%");
     expect(item.querySelector('.status-pill')?.textContent).toBe('Evidence covers part of it');
     expect(text).toContain('1 in the last 7 days, newest first');
-    expect(text).toContain('Judge background_model');
+    expect(text).toContain("Nous's own judge");
+    expect(text).not.toContain('background_model');
     expect(text).toContain('These numbers are for instructions rj-1 only. A new version starts them again from zero.');
     expect(text).toContain('Agreement with the finish checks: 100% (4 of 4 compared)');
     expect(text).toContain('Agreement with your spot checks: Nothing compared yet');
@@ -513,6 +514,15 @@ describe('failures', () => {
     expect(section.textContent).toContain('Graded success by your tap on a card.');
     await rerender(props({ refresh: 2 }));
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+  });
+});
+
+describe('the intro', () => {
+  it('follows the switches', async () => {
+    fallback = { status: 200, body: BARE({ decisions_acts: true }) };
+    const section = await panel();
+    expect(section.querySelector('.intro')?.textContent).toBe(
+      "The outside judge records its own verdicts beside the grades Nous already has. Only calibration counts its sure grades of decisions in place of Nous's own; nothing else changes.");
   });
 });
 

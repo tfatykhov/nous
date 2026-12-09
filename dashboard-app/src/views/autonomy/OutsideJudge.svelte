@@ -10,7 +10,7 @@
     NOTHING_GRADED, NOTHING_JUDGED, PAIRS_SHOWN, SECOND_HEADING, SHOW_FEWER, SHOWN, SKIPPED_HEADING, STRIP_HINT, SWEEP_INTRO,
     TITLE, VERDICTS_HEADING,
     agreementLine, auditWord, betweenRate, betweenText, confidenceText, costRows, disagreementCount, disagreementLine,
-    finishWord, graderRows, labelWord, legendText, notJudgedLines, notJudgedText, otherClaimText, pairLine, pairsShownText, readJudge, reportCostText,
+    finishWord, graderRows, introText, labelWord, legendText, notJudgedLines, notJudgedText, otherClaimText, pairLine, pairsShownText, readJudge, reportCostText,
     reportSegments, reportsSub, scopeText, secondText, showAllText, statedConfidenceText, statusTitle, stripRows,
     sweepText, tiles, titleOrId, verdictSegments, verdictSummary, versionNote,
     type Cost, type DecisionNumbers, type Disagreement, type JudgeData, type Segment,
@@ -84,7 +84,7 @@
     <div class="panel-head">
       <h2 id="oj-title">{TITLE}</h2>
     </div>
-    <p class="small muted intro">{INTRO}</p>
+    <p class="small muted intro">{answer ? introText(answer) : INTRO}</p>
     {#if failed}<p class="note-err" role="alert">{LOAD_FAILED}</p>{/if}
 
     {#if answer}
