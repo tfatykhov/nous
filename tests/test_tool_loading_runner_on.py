@@ -798,6 +798,8 @@ async def test_a_not_loaded_call_and_its_retry_are_no_repeat_and_no_call_in_the_
 
 @pytest.mark.postgres_only
 async def test_the_outside_judge_counts_no_load_and_no_not_loaded_answer(db):
+    from sqlalchemy import text
+
     from nous.judge import evidence
     from tests.test_work_view_dashboard import delete_agent_rows
 
@@ -807,8 +809,9 @@ async def test_the_outside_judge_counts_no_load_and_no_not_loaded_answer(db):
         now = datetime.now(UTC)
         window = {"agent": agent, "session": "s1", "since": now - timedelta(hours=1), "until": now, "limit": 50}
         async with db.session() as session:
-            counts = (await session.execute(evidence._CALL_COUNTS, window)).one()
-            calls = (await session.execute(evidence._CALLS, window)).mappings().all()
+            own = evidence._SCOPES[None][0]  # the recording session's scope, as the reader fills it in
+            counts = (await session.execute(text(evidence._CALL_COUNTS.replace("{scope}", own)), window)).one()
+            calls = (await session.execute(text(evidence._CALLS.replace("{scope}", own)), window)).mappings().all()
         assert tuple(counts) == (1, 0)
         assert [(c["tool_name"], c["outcome"]) for c in calls] == [("send_email", "ran")]
     finally:

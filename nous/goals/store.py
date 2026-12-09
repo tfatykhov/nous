@@ -104,7 +104,12 @@ LIVE_STATES: tuple[str, ...] = ("draft", "active", "paused")
 # Who proposed a goal, and the actor its creation is journalled under.
 _PROPOSER_ACTOR = {"owner": "owner", "host": "host", "agent": "chain"}
 # (column, longest, words): the text bounds of brain.goals.
-_TEXT_BOUNDS = (("title", 200, "the title"), ("objective", 4000, "the objective"), ("done_when", 2000, "done_when"))
+DONE_WHEN_MAX_CHARS = 2000
+_TEXT_BOUNDS = (
+    ("title", 200, "the title"),
+    ("objective", 4000, "the objective"),
+    ("done_when", DONE_WHEN_MAX_CHARS, "done_when"),
+)
 # Journal kinds the tail always keeps, however long the rest is: what the owner said.
 _ALWAYS_IN_TAIL = ("owner_note", "answer")
 _TAIL_OTHERS_SCANNED = 100

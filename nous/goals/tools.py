@@ -47,6 +47,7 @@ from nous.goals import evidence as goal_evidence
 from nous.goals import team as goal_team
 from nous.goals.quote import STEP_EVIDENCE_MAX, STEP_EVIDENCE_REF_MAX, STEP_TEXT_MAX, _visible, neutralize
 from nous.goals.store import (
+    DONE_WHEN_MAX_CHARS,
     JOURNAL_MAX_CHARS,
     MOVED_REF,
     MOVED_TEXT,
@@ -101,6 +102,7 @@ REASON_CHARS = 200  # the check's reason, as the owner's message and the journal
 DONE_CHECK_HOLDING_LABELS = frozenset({"asks_for_verdict", "scope_gap", "claim_not_backed", "evidence_thin"})
 # The claim the report judge grades: that the done-when is met, so "supported" is about completion, not only about
 # whether the coordinator's words match what was done.
+DONE_WHEN_CAP = DONE_WHEN_MAX_CHARS  # read whole up to the most a goal holds; the plan and the claim may be cut
 DONE_CLAIM = "Every success criterion of the task is met, so the goal is done. The coordinator's summary: {claim}"
 
 
@@ -420,7 +422,9 @@ class GoalTools:
                     judge = BackgroundModelReportJudge(self._client, model)
                     verdict = await judge.grade(record, timeout=DONE_CHECK_SECONDS, max_calls=DONE_CHECK_REQUESTS)
                     why = verdict.verdict if verdict.status == "ok" else "no answer"
-                    if record.evidence_truncated:
+                    # A report, the plan or the claim may be cut to fit; the done-when must be read whole.
+                    cut = judge_evidence.CUT_MARKER in (record.subject.get("success_criteria") or "")
+                    if record.evidence_truncated or cut:
                         verdict, why = None, "too much to check"
             except Exception as exc:
                 logger.warning("Goal %s: the check of a done claim failed (%s)", goal_id, type(exc).__name__)
@@ -553,7 +557,10 @@ class GoalTools:
         said = Claim(
             judge_evidence.REPORT_CLAIM_GRADER, judge_evidence.REPORT_CLAIM_GRADE, DONE_CLAIM.format(claim=claim)
         )
-        record = await asyncio.to_thread(judge_evidence.assemble, "goal_done", goal_id, subject, said, items)
+        caps = {"success_criteria": DONE_WHEN_CAP}
+        record = await asyncio.to_thread(
+            judge_evidence.assemble, "goal_done", goal_id, subject, said, items, subject_caps=caps
+        )
         return record, ""
 
     async def _tell_finished(self, s: AsyncSession, goal: Goal, claim_seq: int, reason: str | None) -> bool:

@@ -492,7 +492,7 @@ async def test_when_the_report_numbers_cannot_be_read_the_rest_is_still_given(tm
 
     monkeypatch.setattr(store, "report_numbers", broken)
     over = {"agent_id": agent, "outside_judge_mode": "shadow", "outside_judge_reports_enabled": True}
-    await _seed(db, agent, [{"judge_name": "background_model", "judge_version": "dj-2"}])
+    await _seed(db, agent, [{"judge_name": "background_model", "judge_version": "dj-3"}])
     with caplog.at_level(logging.WARNING):
         response = await _get(_app(tmp_path, db, **over), "/dashboard/outside-judge")
     body = response.json()

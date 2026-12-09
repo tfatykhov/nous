@@ -578,8 +578,18 @@ async def get_node_detail(
 # ── Task 7: Calibration data (GET /dashboard/calibration) ───────────────
 
 
-async def get_calibration_data(session: AsyncSession, agent_id: str) -> dict:
-    """Return calibration curve, histograms, and history for dashboard."""
+async def get_calibration_data(session: AsyncSession, agent_id: str, decisions_mode: str = "off") -> dict:
+    """Return calibration curve, histograms, and history for dashboard. With the owner's switch
+    ``outside_judge_decisions_mode`` on (``decisions_mode``), every outcome here is the one ``brain.get_calibration``
+    reads (``nous.brain.calibration.outside_outcome_sql``), so the two agree."""
+    decisions = "brain.decisions"
+    if decisions_mode == "on":
+        from nous.brain.calibration import outside_outcome_sql
+
+        decisions = (
+            "(SELECT dd.id, dd.agent_id, dd.confidence, dd.category, dd.stakes, dd.created_at, "
+            f"{outside_outcome_sql('dd')} AS outcome FROM brain.decisions dd)"
+        )
 
     # Calibration curve: bucket confidence into 10 bins, compute accuracy per bin
     result = await session.execute(
@@ -589,10 +599,10 @@ async def get_calibration_data(session: AsyncSession, agent_id: str) -> dict:
                 COUNT(*) AS total,
                 COUNT(*) FILTER (WHERE outcome = 'success') AS successes,
                 AVG(confidence) AS avg_confidence
-            FROM brain.decisions
+            FROM {decisions} AS decisions
             WHERE agent_id = :agent_id AND outcome IS NOT NULL AND outcome != 'pending'
             GROUP BY bin ORDER BY bin
-        """),
+        """.replace("{decisions}", decisions)),
         {"agent_id": agent_id},
     )
     calibration_curve = [
@@ -627,11 +637,11 @@ async def get_calibration_data(session: AsyncSession, agent_id: str) -> dict:
     result = await session.execute(
         text("""
             SELECT category, outcome, COUNT(*) AS cnt
-            FROM brain.decisions
+            FROM {decisions} AS decisions
             WHERE agent_id = :agent_id AND outcome IS NOT NULL AND outcome != 'pending'
             GROUP BY category, outcome
             ORDER BY category, outcome
-        """),
+        """.replace("{decisions}", decisions)),
         {"agent_id": agent_id},
     )
     outcome_by_category: dict[str, dict[str, int]] = {}
@@ -642,11 +652,11 @@ async def get_calibration_data(session: AsyncSession, agent_id: str) -> dict:
     result = await session.execute(
         text("""
             SELECT stakes, outcome, COUNT(*) AS cnt
-            FROM brain.decisions
+            FROM {decisions} AS decisions
             WHERE agent_id = :agent_id AND outcome IS NOT NULL AND outcome != 'pending'
             GROUP BY stakes, outcome
             ORDER BY stakes, outcome
-        """),
+        """.replace("{decisions}", decisions)),
         {"agent_id": agent_id},
     )
     outcome_by_stakes: dict[str, dict[str, int]] = {}
@@ -660,9 +670,9 @@ async def get_calibration_data(session: AsyncSession, agent_id: str) -> dict:
                    COUNT(*) FILTER (WHERE d.outcome = 'success') AS successes,
                    COUNT(*) FILTER (WHERE d.outcome IS NOT NULL AND d.outcome != 'pending') AS reviewed
             FROM brain.decision_reasons r
-            JOIN brain.decisions d ON d.id = r.decision_id AND d.agent_id = :agent_id
+            JOIN {decisions} d ON d.id = r.decision_id AND d.agent_id = :agent_id
             GROUP BY r.type ORDER BY cnt DESC
-        """),
+        """.replace("{decisions}", decisions)),
         {"agent_id": agent_id},
     )
     reason_stats = {
@@ -686,7 +696,7 @@ async def get_calibration_data(session: AsyncSession, agent_id: str) -> dict:
                     CAST(created_at AS date) AS day,
                     confidence,
                     CASE WHEN outcome = 'success' THEN 1.0 ELSE 0.0 END AS outcome_val
-                FROM brain.decisions
+                FROM {decisions} AS decisions
                 WHERE agent_id = :agent_id
                   AND outcome IS NOT NULL AND outcome != 'pending'
                   AND created_at >= :since
@@ -705,7 +715,7 @@ async def get_calibration_data(session: AsyncSession, agent_id: str) -> dict:
             FROM generate_series(CAST(:since AS date), CAST(:now AS date), '1 day') AS d
             LEFT JOIN daily_brier ON daily_brier.day = CAST(d AS date)
             ORDER BY day
-        """),
+        """.replace("{decisions}", decisions)),
         {"agent_id": agent_id, "since": thirty_days_ago, "now": now},
     )
     # Only include days that had reviewed decisions
@@ -726,10 +736,10 @@ async def get_calibration_data(session: AsyncSession, agent_id: str) -> dict:
                    COUNT(t.created_at) FILTER (WHERE t.outcome = 'success') AS successes,
                    COUNT(t.created_at) FILTER (WHERE t.outcome IS NOT NULL AND t.outcome != 'pending') AS reviewed
             FROM generate_series(CAST(:since AS date), CAST(:now AS date), '1 day') AS d
-            LEFT JOIN brain.decisions t
+            LEFT JOIN {decisions} t
                 ON CAST(t.created_at AS date) = CAST(d AS date) AND t.agent_id = :agent_id
             GROUP BY day ORDER BY day
-        """),
+        """.replace("{decisions}", decisions)),
         {"agent_id": agent_id, "since": thirty_days_ago, "now": now},
     )
     daily_decisions = [

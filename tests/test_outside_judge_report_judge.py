@@ -22,7 +22,8 @@ import pytest
 import nous.handlers
 from nous.config import Settings
 from nous.judge import evidence, instructions, model_judge
-from nous.judge.slot import Claim, JudgeInput
+from nous.judge import service as service_module
+from nous.judge.slot import Claim, JudgeInput, JudgeOutput
 from nous.observability.model_calls import CallContext
 
 SUBJECT_ID = uuid.UUID("00000000-0000-4000-8000-0000000b0118")
@@ -84,7 +85,10 @@ def _report_record(items: list[dict[str, Any]] | None = None, **subject: Any) ->
 # ---- the fixed report instructions --------------------------------------------------------------------------------
 
 # A new report text or schema needs a new version string and its fingerprint here (old verdicts keep theirs).
-REPORT_PINNED = {"rj-1": "540ff7e67a694c4ffb7f24c481c08d3901eac04dee74a8f67eb62a8e49ca5ded"}
+REPORT_PINNED = {
+    "rj-1": "540ff7e67a694c4ffb7f24c481c08d3901eac04dee74a8f67eb62a8e49ca5ded",
+    "rj-2": "24f6968cf73057380bace9761adbb74094ca30908287fdeae8e97b5b2e63f7ab",
+}
 
 
 def test_the_report_instructions_change_only_with_their_version():
@@ -93,8 +97,8 @@ def test_the_report_instructions_change_only_with_their_version():
 
 
 def test_the_report_version_is_its_own_and_the_decision_version_does_not_move():
-    assert instructions.REPORT_INSTRUCTION_VERSION == "rj-1"
-    assert instructions.INSTRUCTION_VERSION == "dj-2"
+    assert instructions.REPORT_INSTRUCTION_VERSION == "rj-2"
+    assert instructions.INSTRUCTION_VERSION == "dj-3"
     assert instructions.REPORT_INSTRUCTIONS != instructions.DECISION_INSTRUCTIONS
     assert instructions.report_fingerprint_text() != instructions.fingerprint_text()
 
@@ -240,7 +244,26 @@ def test_the_record_keeps_what_the_author_wrote_apart_from_the_evidence():
 def test_long_findings_and_a_long_task_are_cut_head_and_tail():
     record = _report_record(report_findings="F" * 3000, task="T" * 3000)
     assert len(record.subject["report_findings"]) < 3000 and evidence.CUT_MARKER in record.subject["report_findings"]
-    assert len(record.subject["task"]) < 3000 and record.evidence_truncated
+    # A cut string is not a dropped item: the record is truncated only when an item was left out.
+    assert len(record.subject["task"]) < 3000 and not record.evidence_truncated
+
+
+def test_the_report_instructions_say_what_a_cut_is_and_how_long_a_reason_may_be():
+    text = instructions.REPORT_INSTRUCTIONS
+    assert "evidence_truncated is true when some evidence was left out to fit" in text
+    assert '"[middle cut]"' in text and "under 200 characters" in text
+
+
+def test_a_long_reason_is_cut_at_a_word_with_an_ellipsis_and_stays_so():
+    words = " ".join(f"word{n}" for n in range(80))  # about 560 characters
+    reason = evidence.reason_text(words, 200)
+    assert reason is not None and len(reason) <= 200 and reason.endswith("…")
+    assert reason[:-1].split(" ")[-1] in words.split(" ")  # the last word is whole
+    assert evidence.reason_text(reason, 200) == reason
+    assert evidence.reason_text("  short   reason ", 200) == "short reason"
+    assert evidence.reason_text("   ", 200) is None and evidence.reason_text(3, 200) is None
+    output = JudgeOutput(status="ok", verdict="supported", reason=words)
+    assert service_module._checked(output, "task_report").reason == reason
 
 
 def test_a_secret_in_the_task_is_masked():

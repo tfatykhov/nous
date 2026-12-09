@@ -1,15 +1,16 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
-  AGAINST_AUDIT, AGAINST_FINISH, DISAGREEMENTS_MAX, GRADER_COLUMNS, GRADER_NOTE, INTRO, LABEL_WORDS, LOAD_FAILED,
+  AGAINST_AUDIT, AGAINST_FINISH, BETWEEN_HEADING, COST_HEADING, DISAGREED_HEADING, DISAGREEMENTS_MAX, GRADERS_HEADING,
+  SECOND_HEADING, VERDICTS_HEADING, versionNote, GRADER_COLUMNS, GRADER_NOTE, INTRO, LABEL_WORDS, LOAD_FAILED,
   NO_DISAGREEMENTS, NO_NOT_SUPPORTED, NO_REPORTS, NO_SENTENCE, NONE_COMPARED, NONE_GRADED, NONE_SKIPPED_OR_FAILED,
   NOT_SUPPORTED_HEADING, NOTHING_GRADED, NOTHING_JUDGED, SHOW_FEWER, SHOWN, SKIPPED_HEADING, STRIP_HINT, SWEEP_INTRO,
   SWEEP_NO_NUMBERS, SWEEP_NONE_YET, TITLE,
   agreementLine, auditWord, betweenRate, betweenText, cannotTellTile, confidenceText, costRows, directionWord,
   disagreementCount, disagreementLine, finishWord, graderRows, graderWords, labelWord, latencyText, legendText,
   notJudgedLines, notJudgedText, otherClaimText, outcomeTile, pairLine, pairsShownText, readJudge, reportCostText, reportSegments,
-  reportsSub, scopeText, secondText, showAllText, statedConfidenceText, statusTitle, stripRows, sweepText, tiles,
+  introText, reportsSub, scopeText, secondText, showAllText, statedConfidenceText, statusTitle, stripRows, sweepText, tiles,
   titleOrId, verdictSegments, verdictSummary, workerText,
-  type Between, type GraderGroup, type JudgeData, type SecondNumbers, type Sweep, type SweepRuntime,
+  type Between, type GraderGroup, type JudgeData, type ReportNumbers, type SecondNumbers, type Sweep, type SweepRuntime,
 } from './outside_judge_numbers';
 
 // F118: the words of the panel "The outside judge". Every sentence is pinned here; the fixtures are made up, in the
@@ -51,7 +52,7 @@ const THIN = (over: Partial<JudgeData> = {}): JudgeData => ({
 describe('fixed sentences', () => {
   it('pins every constant the owner reads', () => {
     expect(TITLE).toBe('The outside judge');
-    expect(INTRO).toBe('The outside judge only records its own verdicts beside the grades Nous already has, and changes no grade.');
+    expect(INTRO).toBe('The outside judge records its own verdicts beside the grades Nous already has, and changes no grade.');
     expect(LOAD_FAILED).toBe("The outside judge's numbers could not be read. Use Refresh at the top of the page to try again.");
     expect(NONE_GRADED).toBe('Nothing graded yet');
     expect(NONE_COMPARED).toBe('Nothing compared yet');
@@ -74,6 +75,24 @@ describe('fixed sentences', () => {
     expect(NOT_SUPPORTED_HEADING).toBe('Latest reports the judge did not find supported');
     expect(GRADER_COLUMNS).toEqual(['Graded by', 'Judged', 'Agree', 'Judge harsher', 'Judge kinder', 'Could not tell', 'Agreement']);
     expect([DISAGREEMENTS_MAX, SHOWN]).toEqual([50, 10]);
+    expect([VERDICTS_HEADING, GRADERS_HEADING, DISAGREED_HEADING, COST_HEADING, SECOND_HEADING, BETWEEN_HEADING]).toEqual([
+      'Verdicts', 'Agreement by who graded', 'Where the judge disagreed', 'Cost of judging decisions', 'The second judge',
+      'Both judges on the same claim',
+    ]);
+    expect(versionNote('dj-3')).toBe('These numbers are for instructions dj-3 only. A new version starts them again from zero.');
+  });
+});
+
+describe('the intro follows the switches', () => {
+  it('off, reports on, decisions on, both', () => {
+    const off = THIN({ reports: { ...THIN().reports!, acts: false } });
+    expect(introText(off)).toBe('The outside judge records its own verdicts beside the grades Nous already has, and changes no grade.');
+    expect(introText(THIN({ reports: { ...THIN().reports!, acts: true } }))).toBe(
+      'The outside judge records its own verdicts beside the grades Nous already has. A task report it is sure is not backed is flagged and sent to you; it changes no grade.');
+    expect(introText({ ...off, decisions_acts: true })).toBe(
+      "The outside judge records its own verdicts beside the grades Nous already has. Only calibration counts its sure grades of decisions in place of Nous's own; nothing else changes.");
+    expect(introText(THIN({ decisions_acts: true, reports: { ...THIN().reports!, acts: true } }))).toBe(
+      "The outside judge records its own verdicts beside the grades Nous already has. A task report it is sure is not backed is flagged and sent to you, and calibration counts its sure grades of decisions in place of Nous's own.");
   });
 });
 
@@ -81,12 +100,19 @@ describe('the status strip', () => {
   it('says shadow mode in words, the scope of the numbers, and each value beside its label', () => {
     expect(statusTitle(THIN())).toBe('Shadow mode: it records verdicts and changes nothing');
     expect(statusTitle({ mode: 'other' })).toBe('Mode: other');
+    expect(statusTitle(THIN({ reports: { acts: true } as ReportNumbers }))).toBe(
+      'Reports on: a report it is sure is not backed is flagged and sent to you. Decisions are only recorded');
+    expect(statusTitle(THIN({ reports: { acts: false } as ReportNumbers }))).toBe('Shadow mode: it records verdicts and changes nothing');
+    expect(statusTitle(THIN({ decisions_acts: true }))).toBe(
+      'Decisions on: calibration counts its sure grades of decisions. Reports are only recorded');
+    expect(statusTitle(THIN({ decisions_acts: true, reports: { acts: true } as ReportNumbers }))).toBe(
+      'Reports and decisions on: a report it is sure is not backed is flagged and sent to you, and calibration counts its sure grades of decisions');
     expect(workerText(true)).toBe('Running');
     expect(workerText(false)).toBe('Not running');
     expect(scopeText(THIN())).toBe(
-      'These numbers cover only judge background_model, instructions dj-2, over the last 7 days. A new instruction version starts them again from zero.');
+      "These numbers cover only Nous's own judge, instructions dj-2, over the last 7 days. A new instruction version starts them again from zero.");
     expect(stripRows(THIN({ runtime: { queued: 1200, dropped: 2, over_cap: 3, worker_alive: false } }))).toEqual([
-      ['Judge', 'background_model'], ['Instructions', 'dj-2'], ['Model', 'claude-test-model'], ['Worker', 'Not running'],
+      ['Judge', "Nous's own judge"], ['Instructions', 'dj-2'], ['Model', 'claude-test-model'], ['Worker', 'Not running'],
       ['Waiting', '1,200'], ['Dropped', '2'], ['Over the daily limit', '3'],
     ]);
     expect(stripRows(THIN({ model: null }))[2]).toEqual(['Model', 'not named']);
@@ -210,7 +236,8 @@ describe('where the judge disagreed', () => {
 describe('task reports', () => {
   it('the judge, the agreement lines, the cost', () => {
     const r = THIN().reports!;
-    expect(reportsSub(r)).toBe('Judge background_model, instructions rj-1');
+    expect(reportsSub(r)).toBe("Nous's own judge");
+    expect(reportsSub({ judge: 'jev' })).toBe('Judge jev');
     expect(agreementLine(AGAINST_FINISH, r.vs_finish_check)).toBe('Agreement with the finish checks: 75% (3 of 4 compared)');
     expect(agreementLine(AGAINST_AUDIT, r.vs_audit)).toBe('Agreement with your spot checks: Nothing compared yet');
     expect(reportCostText(r.cost)).toBe('Cost: 4 calls, 10,734 tokens in, 826 tokens out.');
@@ -278,7 +305,7 @@ describe('the second judge', () => {
   };
 
   it('its numbers and how the two compare', () => {
-    expect(secondText(second)).toBe('Judge jev, instructions jq-2:jev-1.14.0, model not named. It judged 6 decisions; calls today (UTC) 2 of 50.');
+    expect(secondText(second)).toBe('Judge jev, model not named. It judged 6 decisions; calls today (UTC) 2 of 50.');
     expect(secondText({ ...second, decisions: { ...second.decisions, judged: 1 } })).toContain('It judged 1 decision;');
     expect(betweenText(between)).toBe(
       'On the same claim, both judges judged 6 decisions: they agreed on 3, at least one could not tell on 2, and they differed on 1.');

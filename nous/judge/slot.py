@@ -35,7 +35,7 @@ class Claim:
 class JudgeInput:
     """One bounded, redacted record. ``subject`` holds the subject's own fields, ``evidence`` the items that were
     kept (each a dict of strings, numbers and booleans), ``evidence_dropped`` how many were left out to fit, and
-    ``evidence_truncated`` whether anything was left out or cut."""
+    ``evidence_truncated`` whether anything was left out (a string cut to its cap does not count)."""
 
     kind: str
     subject_id: UUID

@@ -14,8 +14,12 @@ The rendered record keeps what the agent wrote under ``written_by_author`` and w
 ``build_decision_evidence`` reads a decision's record (read-only, every query filtered on the agent): the decision's
 own fields, then the session that recorded it (its ``session_id``, else the one ``record_decision`` call whose reply
 names its id, made up to two minutes before it), then that session's tool calls, execution ledger rows and spawned
-tasks from the decision's creation to the resolve, as they stood at the resolve: what finished later is shown as not
-finished, without its result, so the record is the same however long the judging waits. Rows past each query's
+tasks from six hours before the decision (``LOOKBACK``, marked ``before_decision``) to the resolve, as they stood
+at the resolve: what finished later is shown as not
+finished, without its result, so the record is the same however long the judging waits. Since dj-3 it adds the later
+work tied to the decision, for at most 14 days: the other sessions of the goal the recording session works for, and the
+calls and task reports that name the decision's id, each item marked with ``via``; what names the decision is kept
+first, then the session's own work, then the goal's. Rows past each query's
 limit are counted as left out. The calls that only record, list or resolve decisions are left out and counted.
 Without a session, or without any other row, there is nothing to judge, and neither is there when the record cannot
 be rendered.
@@ -40,7 +44,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from nous.api.tool_classes import tool_class
-from nous.cognitive.ledger_store import redact_output, redact_structure
+from nous.cognitive.ledger_store import redact_output, redact_structure, redacted_head
 from nous.judge.slot import Claim, JudgeInput
 from nous.observability.tool_patterns import NOT_LOADER_SQL
 
@@ -51,18 +55,36 @@ ARGS_CAP = 300
 RESULT_CAP = 800
 REPORT_CAP = 300
 LABEL_CAP = 100  # a tool name, a status, a finish check verdict
-# The marker ``detail_text`` puts where it cut a text: a string that holds it was cut (here or by its writer).
+# The marker ``detail_text`` puts where it cut a text: a string that holds it was cut (here or by its writer). A cut
+# string does not make the record truncated (only an item left out does); the instructions tell the judge what it is.
 CUT_MARKER = "[middle cut]"
 # What stands in for a string that the second redaction of the serialised record would break.
 LEFT_OUT = "[text left out]"
 # The label of a skipped verdict whose record could not be rendered.
 NOT_RENDERED = "record_not_rendered"
+# The label of a skipped report whose run recorded no call of its own but ran its schedule's guard command before the
+# turn: the guard's record keeps its exit code and byte counts, not its output, so there is nothing to judge.
+GUARD_RAN = "guard_ran"
 # The top-level keys of a rendered record.
 RECORD_KEYS = frozenset({"subject_kind", "written_by_author", "evidence", "evidence_truncated", "evidence_dropped"})
 
 
 class RenderError(Exception):
     """The record could not be rendered within its bounds as valid JSON: nothing is sent."""
+
+
+def reason_text(value: Any, cap: int) -> str | None:
+    """A judge's reason as it is stored: whitespace collapsed, redacted, and at most ``cap`` characters; a longer one is
+    cut at a word and ends with an ellipsis (within ``cap``). None for a blank or non-string reason. The same on a
+    second pass."""
+    if not isinstance(value, str):
+        return None
+    head = redacted_head(" ".join(value.split()), cap + 1)
+    if len(head) <= cap:
+        return head or None
+    cut = head[: cap - 1]
+    space = cut.rfind(" ")
+    return (cut[:space] if space > 0 else cut).rstrip() + "…"
 
 
 def _bounded(value: Any, cap: int) -> Any:
@@ -76,16 +98,36 @@ def _side_effect(item: Mapping[str, Any]) -> bool:
     return declared is not None and declared.side_effect != "none"
 
 
+# A decision's items by tie first: what names the decision, then the recording session's work, then the rest of its
+# goal, so a direct reference is never crowded out (a report's items have no tie: priority alone orders them).
+_TIE_RANK = {"names_decision": 0, None: 1, "same_goal": 2}
+
+
 def _priority(item: Mapping[str, Any]) -> int:
     if item.get("is_error"):
         return 0
     return 1 if _side_effect(item) else 2
 
 
+def _rank(item: Mapping[str, Any]) -> tuple[int, bool, int, float]:
+    """The order items are kept in: by tie, then the decision's own later work before its look-back, then by
+    priority, newest first."""
+    return (
+        _TIE_RANK[item.get("via")],
+        bool(item.get("before_decision")),
+        _priority(item),
+        -float(item.get("at") or 0.0),
+    )
+
+
 def _render_item(item: Mapping[str, Any]) -> dict[str, Any]:
     """One raw item as the judge reads it, every string bounded and redacted."""
     source = item.get("source")
     out: dict[str, Any] = {"source": source}
+    if item.get("via"):
+        out["via"] = item["via"]  # a fixed label of the harness: how a decision's item outside its session is tied
+    if item.get("before_decision"):
+        out["before_decision"] = True  # ran in the look-back before the decision was recorded
     if source == "spawned_task":
         out["status"] = _bounded(item.get("status"), LABEL_CAP)
         out["finish_check"] = _bounded(item.get("finish_check"), LABEL_CAP)
@@ -98,17 +140,6 @@ def _render_item(item: Mapping[str, Any]) -> dict[str, Any]:
         out["written_by_author"] = {"args": _bounded(item.get("args"), ARGS_CAP)}
     out["outside_data"] = {"result": _bounded(item.get("result"), RESULT_CAP)}
     return out
-
-
-def _strings(value: Any) -> Iterable[str]:
-    if isinstance(value, str):
-        yield value
-    elif isinstance(value, Mapping):
-        for leaf in value.values():
-            yield from _strings(leaf)
-    elif isinstance(value, list | tuple):
-        for leaf in value:
-            yield from _strings(leaf)
 
 
 def _document(record: JudgeInput) -> dict[str, Any]:
@@ -204,21 +235,27 @@ def assemble(
     items: Iterable[Mapping[str, Any]],
     *,
     not_read: int = 0,
+    subject_caps: Mapping[str, int] | None = None,
 ) -> JudgeInput:
     """The bounded record. ``items`` are raw evidence items, each with ``source`` (``tool_call``, ``ledger`` or
     ``spawned_task``), ``at`` (a number that orders them in time) and its fields; any order. ``not_read`` counts items
-    the caller could not read (past a query's limit): they are counted as dropped and mark the record truncated. Every
-    string is kept as the second redaction leaves it where it sits; one that pass would break is replaced by
-    ``LEFT_OUT`` and the record is marked truncated. The kept items are returned in the order they ran. When the whole
-    record still does not render, the last-kept item is dropped and it is tried again; ``RenderError`` is raised only
-    when the record without any evidence does not render. CPU-bound: callers in the event loop run it in a thread."""
-    bounded_subject, left_out = _settled({key: _bounded(value, SUBJECT_CAP) for key, value in subject.items()})
+    the caller could not read (past a query's limit): they are counted as dropped and mark the record truncated.
+    ``subject_caps`` sets another cap than ``SUBJECT_CAP`` for a named subject field. Every string is kept as the
+    second redaction leaves it where it sits; one that pass would break is replaced by ``LEFT_OUT`` and the record is
+    marked truncated. A string cut to its cap (``CUT_MARKER``) does not mark it: the record is truncated only when
+    something is missing from it. The kept items are returned in the order they ran. When the whole record still does
+    not render, the last-kept item is dropped and it is tried again; ``RenderError`` is raised only when the record
+    without any evidence does not render. CPU-bound: callers in the event loop run it in a thread."""
+    caps = subject_caps or {}
+    bounded_subject, left_out = _settled(
+        {key: _bounded(value, caps.get(key, SUBJECT_CAP)) for key, value in subject.items()}
+    )
     bounded_claim = None
     if claim is not None:
         note, note_left_out = _settled(_bounded(claim.note, NOTE_CAP))
         left_out = left_out or note_left_out
         bounded_claim = Claim(grader=claim.grader, grade=claim.grade, note=note)
-    ranked = sorted(items, key=lambda item: (_priority(item), -float(item.get("at") or 0.0)))
+    ranked = sorted(items, key=_rank)
     rendered: list[tuple[float, dict[str, Any]]] = []
     for item in ranked:
         settled_item, item_left_out = _settled(_render_item(item))
@@ -238,10 +275,7 @@ def assemble(
     while True:
         dropped = len(rendered) - len(kept) + not_read
         ordered = tuple(item for _at, item in sorted(kept, key=lambda pair: pair[0]))
-        cut = any(
-            CUT_MARKER in leaf for leaf in _strings([bounded_subject, bounded_claim and bounded_claim.note, ordered])
-        )
-        truncated = dropped > 0 or cut or left_out
+        truncated = dropped > 0 or left_out
         record = JudgeInput(kind, subject_id, bounded_subject, bounded_claim, ordered, truncated, dropped)
         try:
             render_record(record)
@@ -282,39 +316,87 @@ _RECORD_CALLS = text(
 # a ledger row or a task that had started by then. What finished later is read without its result.
 # F120 On: the loader's calls and the answers to a call of a tool not loaded yet are not work (NOT_LOADER_SQL).
 _CALL_WINDOW = (
-    "FROM nous_system.tool_call_log WHERE agent_id = :agent AND session_id = :session AND started_at >= :since "
+    "FROM nous_system.tool_call_log WHERE agent_id = :agent AND {scope} AND started_at >= :since "
     f"AND started_at + COALESCE(duration_ms, 0) * interval '1 millisecond' <= :until AND {NOT_LOADER_SQL}"
 )
-_CALL_COUNTS = text(
+_CALL_COUNTS = (
     f"SELECT count(*) FILTER (WHERE tool_name NOT IN {_BOOKKEEPING_SQL}), "
     f"count(*) FILTER (WHERE tool_name IN {_BOOKKEEPING_SQL}) {_CALL_WINDOW}"
 )
-_CALLS = text(
+_CALLS = (
     "SELECT tool_name, outcome, is_error, input_text, result_preview, result_text, error_text, started_at "
     f"{_CALL_WINDOW} AND tool_name NOT IN {_BOOKKEEPING_SQL} ORDER BY started_at DESC LIMIT :limit"
 )
 _LEDGER_WINDOW = (
-    "FROM nous_system.execution_ledger WHERE agent_id = :agent AND session_id = :session AND created_at >= :since "
+    "FROM nous_system.execution_ledger WHERE agent_id = :agent AND {scope} AND created_at >= :since "
     "AND created_at <= :until"
 )
-_LEDGER_COUNTS = text(
+_LEDGER_COUNTS = (
     f"SELECT count(*) FILTER (WHERE tool_name NOT IN {_BOOKKEEPING_SQL}), "
     f"count(*) FILTER (WHERE tool_name IN {_BOOKKEEPING_SQL}) {_LEDGER_WINDOW}"
 )
-_LEDGER = text(
+_LEDGER = (
     "SELECT tool_name, status, result_summary, created_at, completed_at "
     f"{_LEDGER_WINDOW} AND tool_name NOT IN {_BOOKKEEPING_SQL} ORDER BY created_at DESC LIMIT :limit"
 )
 _SUBTASK_WINDOW = (
-    "FROM heart.subtasks WHERE agent_id = :agent AND parent_session_id = :session AND created_at >= :since "
-    "AND created_at <= :until"
+    "FROM heart.subtasks WHERE agent_id = :agent AND {scope} AND created_at >= :since AND created_at <= :until"
 )
-_SUBTASK_COUNT = text(f"SELECT count(*) {_SUBTASK_WINDOW}")
-_SUBTASKS = text(
+_SUBTASK_COUNTS = f"SELECT count(*), 0 {_SUBTASK_WINDOW}"
+_SUBTASK_ROWS = (
     "SELECT COALESCE(final_outcome, status) AS status, report_jsonb ->> 'summary' AS summary, "
-    "metadata -> 'finish_check' ->> 'verdict' AS finish_check, created_at, completed_at "
+    "metadata -> 'finish_check' AS finish_check, created_at, completed_at "
     f"{_SUBTASK_WINDOW} ORDER BY created_at DESC LIMIT :limit"
 )
+
+# A finished task's children, by its own session (``build_report_evidence``).
+_CHILDREN = "parent_session_id = :session"
+_SUBTASK_COUNT = text(_SUBTASK_COUNTS.replace("{scope}", _CHILDREN))
+_SUBTASKS = text(_SUBTASK_ROWS.replace("{scope}", _CHILDREN))
+
+# dj-3: later work tied to the decision outside the session that recorded it, from its creation to the grade and for
+# at most LINKED_WINDOW. Each such item names how it is tied (``via``).
+LINKED_WINDOW = timedelta(days=14)
+# A decision is often recorded once its work is done: the window opens this long before it.
+LOOKBACK = timedelta(hours=6)
+VIA_SAME_GOAL = "same_goal"
+VIA_NAMES_DECISION = "names_decision"
+# The goal whose session recorded the decision: the session is a goal session's thread (``intent-<root>``) or one of
+# its tasks (``subtask-<first 8 hex>``), of exactly one goal. Then the roots of that goal's sessions in the window.
+_GOAL_ROOTS = text(
+    "WITH own AS (SELECT DISTINCT gs.goal_id FROM brain.goal_sessions gs WHERE gs.agent_id = :agent AND "
+    "('intent-' || gs.root_id::text = :session OR gs.root_id IN (SELECT i.root_id FROM brain.intentions i "
+    "WHERE i.agent_id = :agent AND i.source_kind = 'subtask' AND 'subtask-' || left(i.source_id, 8) = :session))) "
+    "SELECT gs.root_id FROM brain.goal_sessions gs WHERE gs.agent_id = :agent "
+    "AND gs.goal_id = (SELECT goal_id FROM own LIMIT 1) AND (SELECT count(*) FROM own) = 1 "
+    "AND gs.started_at <= :until AND (gs.ended_at IS NULL OR gs.ended_at >= :since)"
+)
+# The tasks and workflows of those roots: the lineage the goals' own evidence reads (``nous.goals.evidence``).
+_LINEAGE = text(
+    "SELECT source_kind, source_id FROM brain.intentions WHERE agent_id = :agent AND root_id = ANY(:roots) "
+    "AND source_kind IN ('subtask', 'dag')"
+)
+_OWN = "session_id = :session"
+_OTHER = "session_id IS DISTINCT FROM :session"
+_OF_GOAL = "COALESCE(session_id = ANY(:sessions) OR subtask_id = ANY(:subtasks) OR dag_id = ANY(:dags), false)"
+_TASK_OF_GOAL = "id = ANY(:subtasks)"
+# (query template, scope) per source, for the recording session and each tie; None: the tie reads no such source.
+_SCOPES: dict[str | None, tuple[str | None, str | None, str | None]] = {
+    None: (_OWN, _OWN, _CHILDREN),
+    # An item that names the decision is always ``names_decision`` (ranked first), in the goal or not: the goal's tie
+    # leaves it out, so it is read once.
+    VIA_SAME_GOAL: (
+        f"{_OTHER} AND {_OF_GOAL} AND NOT COALESCE(input_text LIKE :mark, false)",
+        f"{_OTHER} AND {_OF_GOAL}",
+        f"parent_session_id IS DISTINCT FROM :session AND {_TASK_OF_GOAL} "
+        "AND NOT COALESCE(report_jsonb ->> 'summary' LIKE :mark, false)",
+    ),
+    VIA_NAMES_DECISION: (
+        f"{_OTHER} AND input_text LIKE :mark",
+        None,
+        "parent_session_id IS DISTINCT FROM :session AND report_jsonb ->> 'summary' LIKE :mark",
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -353,6 +435,84 @@ def _finished_by(completed_at: datetime | None, claim_at: datetime) -> bool:
     return completed_at is not None and completed_at <= claim_at
 
 
+async def _goal_lineage(session: AsyncSession, window: Mapping[str, Any]) -> dict[str, list[Any]]:
+    """The sessions, tasks and workflows of the goal whose session recorded the decision (all empty: none)."""
+    found: dict[str, list[Any]] = {"sessions": [], "subtasks": [], "dags": []}
+    if window["session"] is None:
+        return found
+    roots = list((await session.execute(_GOAL_ROOTS, window)).scalars())
+    if not roots:
+        return found
+    found["sessions"] = [f"intent-{root}" for root in roots]
+    params = {"agent": window["agent"], "roots": roots}
+    for kind, source_id in (await session.execute(_LINEAGE, params)).all():
+        try:
+            found["subtasks" if kind == "subtask" else "dags"].append(UUID(source_id))
+        except ValueError:
+            continue
+    return found
+
+
+async def _read_tie(
+    session: AsyncSession, via: str | None, params: Mapping[str, Any], resolved_at: datetime, counts: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """The calls, ledger rows and spawned tasks of one tie (None: the recording session), counted into ``counts``, each
+    item marked with ``via`` when it is set."""
+    call_scope, ledger_scope, task_scope = _SCOPES[via]
+    mark = {"via": via} if via else {}
+    items: list[dict[str, Any]] = []
+    found = 0
+    sources = (
+        (call_scope, _CALL_COUNTS, _CALLS, MAX_CALLS, "tool_calls"),
+        (ledger_scope, _LEDGER_COUNTS, _LEDGER, MAX_LEDGER_ROWS, "ledger_rows"),
+        (task_scope, _SUBTASK_COUNTS, _SUBTASK_ROWS, MAX_SUBTASKS, "subtasks"),
+    )
+    for scope, count_sql, rows_sql, limit, key in sources:
+        if scope is None:
+            continue
+        n, bookkeeping = (await session.execute(text(count_sql.replace("{scope}", scope)), params)).one()
+        found += n
+        counts["over_limit"] += max(0, n - limit)
+        if via is None:
+            counts[key] = n
+            counts["bookkeeping"] += bookkeeping
+        for row in (await session.execute(text(rows_sql.replace("{scope}", scope)), {**params, "limit": limit})).all():
+            items.append(_decision_item(key, row, resolved_at) | mark)
+    if via is not None:
+        counts[via] = found
+    return items
+
+
+def _decision_item(key: str, row: Any, resolved_at: datetime) -> dict[str, Any]:
+    if key == "tool_calls":
+        return {
+            "source": "tool_call",
+            "tool": row.tool_name,
+            "status": row.outcome,
+            "is_error": bool(row.is_error),
+            "args": row.input_text,
+            "result": row.error_text if row.is_error else (row.result_text or row.result_preview),
+            "at": row.started_at.timestamp(),
+        }
+    finished = _finished_by(row.completed_at, resolved_at)
+    if key == "ledger_rows":
+        return {
+            "source": "ledger",
+            "tool": row.tool_name,
+            "status": row.status if finished else NOT_FINISHED,
+            "is_error": finished and row.status == "error",
+            "result": row.result_summary if finished else None,
+            "at": row.created_at.timestamp(),
+        }
+    return {
+        "source": "spawned_task",
+        "status": row.status if finished else NOT_FINISHED,
+        "finish_check": _fixed_check_verdict(row.finish_check) if finished else None,
+        "report": row.summary if finished else None,
+        "at": row.created_at.timestamp(),
+    }
+
+
 async def build_decision_evidence(
     session: AsyncSession,
     agent_id: str,
@@ -364,7 +524,11 @@ async def build_decision_evidence(
     does not exist for this agent. ``claim`` is the grade the judge reads with it (None: the record holds none).
     Read-only, and the same whenever it is read: a call counts once it had ended by
     then, a ledger row or a task once it had started, and one that finished later is shown as ``NOT_FINISHED``
-    without its result. Each source reads its newest rows up to its limit; the rest are counted as left out. The record
+    without its result. Each source reads its newest rows up to its limit; the rest are counted as left out. Since dj-3
+    the record also holds the later work tied to the decision outside that session, read up to ``LINKED_WINDOW`` after
+    the decision: the other sessions of its goal (``via`` ``same_goal``) and the calls and task reports that name its
+    id (``names_decision``), which need no recording session. The recording session and the goal's are read from
+    ``LOOKBACK`` before the decision; an item from before it is marked ``before_decision``. The record
     is assembled in a thread, off the event loop; one that cannot be rendered gives no record and the skip label
     ``NOT_RENDERED``."""
     row = (await session.execute(_DECISION, {"agent": agent_id, "id": decision_id})).one_or_none()
@@ -376,63 +540,28 @@ async def build_decision_evidence(
         "ledger_rows": 0,
         "subtasks": 0,
         "bookkeeping": 0,
+        VIA_SAME_GOAL: 0,
+        VIA_NAMES_DECISION: 0,
         "over_limit": 0,
         "dropped": 0,
         "chars": 0,
         "truncated": False,
     }
     counts["link"], linked = await _linked_session(session, agent_id, decision_id, row)
-    if linked is None:
-        return DecisionEvidence(None, counts)
-
-    window = {"agent": agent_id, "session": linked, "since": row.created_at, "until": resolved_at}
-    calls, calls_bookkeeping = (await session.execute(_CALL_COUNTS, window)).one()
-    ledger_rows, ledger_bookkeeping = (await session.execute(_LEDGER_COUNTS, window)).one()
-    subtasks = (await session.execute(_SUBTASK_COUNT, window)).scalar_one()
-    counts.update(
-        tool_calls=calls,
-        ledger_rows=ledger_rows,
-        subtasks=subtasks,
-        bookkeeping=calls_bookkeeping + ledger_bookkeeping,
-        over_limit=max(0, calls - MAX_CALLS) + max(0, ledger_rows - MAX_LEDGER_ROWS) + max(0, subtasks - MAX_SUBTASKS),
-    )
-
+    window = {"agent": agent_id, "session": linked, "since": row.created_at - LOOKBACK, "until": resolved_at}
     items: list[dict[str, Any]] = []
-    for call in (await session.execute(_CALLS, {**window, "limit": MAX_CALLS})).all():
-        items.append(
-            {
-                "source": "tool_call",
-                "tool": call.tool_name,
-                "status": call.outcome,
-                "is_error": bool(call.is_error),
-                "args": call.input_text,
-                "result": call.error_text if call.is_error else (call.result_text or call.result_preview),
-                "at": call.started_at.timestamp(),
-            }
-        )
-    for entry in (await session.execute(_LEDGER, {**window, "limit": MAX_LEDGER_ROWS})).all():
-        finished = _finished_by(entry.completed_at, resolved_at)
-        items.append(
-            {
-                "source": "ledger",
-                "tool": entry.tool_name,
-                "status": entry.status if finished else NOT_FINISHED,
-                "is_error": finished and entry.status == "error",
-                "result": entry.result_summary if finished else None,
-                "at": entry.created_at.timestamp(),
-            }
-        )
-    for task in (await session.execute(_SUBTASKS, {**window, "limit": MAX_SUBTASKS})).all():
-        finished = _finished_by(task.completed_at, resolved_at)
-        items.append(
-            {
-                "source": "spawned_task",
-                "status": task.status if finished else NOT_FINISHED,
-                "finish_check": task.finish_check if finished else None,
-                "report": task.summary if finished else None,
-                "at": task.created_at.timestamp(),
-            }
-        )
+    if linked is not None:
+        items += await _read_tie(session, None, window, resolved_at, counts)
+    # dj-3: the later work of the same goal and the calls and reports that name the decision, in a shorter window.
+    wide = window | {"until": min(resolved_at, row.created_at + LINKED_WINDOW), "mark": f"%{decision_id}%"}
+    wide |= await _goal_lineage(session, wide)
+    if wide["sessions"] or wide["subtasks"] or wide["dags"]:
+        items += await _read_tie(session, VIA_SAME_GOAL, wide, resolved_at, counts)
+    items += await _read_tie(session, VIA_NAMES_DECISION, wide, resolved_at, counts)
+    decided = row.created_at.timestamp()
+    for item in items:
+        if item["at"] < decided:
+            item["before_decision"] = True
     if not items:
         return DecisionEvidence(None, counts)
 
@@ -458,8 +587,9 @@ async def build_decision_evidence(
 
 # ---- a finished task's report ------------------------------------------------------------------------------------
 
-# The calls that only hand in the report, or record, list or resolve decisions: they show nothing about the work.
-REPORT_BOOKKEEPING_TOOLS = BOOKKEEPING_TOOLS | frozenset({"submit_final_report"})
+# The call that only hands in the report: it shows nothing about the work. The decision tools are kept: recording,
+# listing or resolving decisions is the work of a task such as the daily self-reflection.
+REPORT_BOOKKEEPING_TOOLS = frozenset({"submit_final_report"})
 _REPORT_BOOKKEEPING_SQL = "(" + ", ".join(f"'{name}'" for name in sorted(REPORT_BOOKKEEPING_TOOLS)) + ")"
 # The characters a blank report summary is made of; the sweep's query trims the same ones (``BLANK_SQL``).
 BLANK = " \t\n\r\x0b\x0c"
@@ -499,6 +629,11 @@ _TASK_LEDGER = text(
     "SELECT tool_name, status, result_summary, created_at, completed_at "
     f"{_TASK_LEDGER_WINDOW} AND tool_name NOT IN {_REPORT_BOOKKEEPING_SQL} ORDER BY created_at DESC LIMIT :limit"
 )
+# The record the subtask worker leaves when the schedule's guard ran before the run's turn (``subtask_guard_ran``).
+_GUARD_RAN = text(
+    "SELECT 1 FROM nous_system.events WHERE agent_id = :agent AND event_type = 'subtask_guard_ran' "
+    "AND data ->> 'subtask_id' = :hex AND created_at >= :since AND created_at <= :until LIMIT 1"
+)
 
 
 @dataclass(frozen=True)
@@ -526,6 +661,10 @@ def _assemble_report(
 
 # The verdicts a finish check gives (nous/cognitive/finish_checks.py).
 FINISH_CHECK_VERDICTS = frozenset({"clean", "flagged", "not_checked"})
+# The name the outside judge's flag (``on``) adds to a finish check record's ``failed``; the record then keeps the
+# fixed checks' own verdict under ``FIXED_VERDICT`` (None when they left no record).
+OUTSIDE_JUDGE_CHECK = "outside_judge"
+FIXED_VERDICT = "fixed_verdict"
 
 
 def _finish_check_verdict(value: Any) -> str | None:
@@ -535,6 +674,15 @@ def _finish_check_verdict(value: Any) -> str | None:
     return verdict if isinstance(verdict, str) and verdict in FINISH_CHECK_VERDICTS else None
 
 
+def _fixed_check_verdict(value: Any) -> str | None:
+    """The fixed finish checks' own verdict, without the outside judge's flag: what the judge's verdict is compared
+    with, so a report judged again is never compared with the judge's own earlier flag."""
+    if isinstance(value, Mapping) and OUTSIDE_JUDGE_CHECK in (value.get("failed") or []):
+        verdict = value.get(FIXED_VERDICT)
+        return verdict if isinstance(verdict, str) and verdict in FINISH_CHECK_VERDICTS else None
+    return _finish_check_verdict(value)
+
+
 async def build_report_evidence(session: AsyncSession, agent_id: str, task_id: UUID) -> ReportEvidence | None:
     """The record of one finished task's report as it stood when the task was completed, read from the start of the
     run that reported (``started_at``; the task's creation when it has none), or None when the task is
@@ -542,9 +690,10 @@ async def build_report_evidence(session: AsyncSession, agent_id: str, task_id: U
     cancelled or blocked task is never judged. Read-only, and the same whenever it is read: a call counts once it had
     ended by the completion, a ledger row or a child task once it had started, and one that finished later is shown
     as ``NOT_FINISHED`` without its result. The task's own rows are read (``_TASK_ROWS``); the calls that only hand in
-    the report or record decisions are left out and counted. The finish checks' verdict on the task is kept in the
+    the report are left out and counted. The finish checks' verdict on the task is kept in the
     counts only, never in the record. Without a call, a ledger row or a child task there is nothing to judge, and
-    neither is there when the record cannot be rendered (``NOT_RENDERED``)."""
+    neither is there when the record cannot be rendered (``NOT_RENDERED``); a run without one whose schedule's guard
+    command ran before its turn is labelled ``GUARD_RAN``."""
     row = (await session.execute(_TASK, {"agent": agent_id, "id": task_id})).one_or_none()
     if row is None or row.status != "completed" or row.final_outcome != "completed" or row.completed_at is None:
         return None
@@ -565,7 +714,7 @@ async def build_report_evidence(session: AsyncSession, agent_id: str, task_id: U
         "dropped": 0,
         "chars": 0,
         "truncated": False,
-        "finish_check": _finish_check_verdict(row.finish_check),
+        "finish_check": _fixed_check_verdict(row.finish_check),
     }
     # The run that reported started at started_at; a task put back in the queue and run again did earlier work that
     # is not this report's. A row without a start is read from its creation.
@@ -585,7 +734,9 @@ async def build_report_evidence(session: AsyncSession, agent_id: str, task_id: U
         over_limit=max(0, calls - MAX_CALLS) + max(0, ledger_rows - MAX_LEDGER_ROWS) + max(0, children - MAX_SUBTASKS),
     )
     if calls + ledger_rows + children == 0:
-        return ReportEvidence(None, counts, claim, claim_at)
+        guard = {"agent": agent_id, "hex": task_id.hex, "since": since, "until": claim_at}
+        ran = (await session.execute(_GUARD_RAN, guard)).first() is not None
+        return ReportEvidence(None, counts, claim, claim_at, GUARD_RAN if ran else "evidence_missing")
 
     items: list[dict[str, Any]] = []
     for call in (await session.execute(_TASK_CALLS, {**window, "limit": MAX_CALLS})).all():
@@ -620,7 +771,7 @@ async def build_report_evidence(session: AsyncSession, agent_id: str, task_id: U
                 {
                     "source": "spawned_task",
                     "status": task.status if finished else NOT_FINISHED,
-                    "finish_check": task.finish_check if finished else None,
+                    "finish_check": _fixed_check_verdict(task.finish_check) if finished else None,
                     "report": task.summary if finished else None,
                     "at": task.created_at.timestamp(),
                 }

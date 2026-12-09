@@ -29,6 +29,8 @@ export interface NotSupported {
 export interface ReportNumbers {
   judge: string; version: string; judged: number; by_verdict: Record<string, number>; skipped_by_label: Record<string, number>;
   errors: number; vs_finish_check: Against; vs_audit: Against; cost: Cost; not_supported: NotSupported[];
+  /** The owner's switch on the Limits tab: a report the judge is sure is not backed is flagged and sent to the owner. */
+  acts?: boolean;
 }
 export interface SweepRuntime {
   passes: number; queued_decisions: Record<string, number>; queued_reports: number; held_at_half_limit: number; failed: number;
@@ -36,8 +38,11 @@ export interface SweepRuntime {
 }
 export interface Sweep { agreement: { outcome_grades: GraderGroup; stated_confidence: GraderGroup }; runtime: SweepRuntime | null }
 export type TodayCost = Cost & { today: { calls: number; cap: number } };
-/** The second judge's own numbers. Its own `disagreements` arrive too but are not read. */
-export interface SecondNumbers { judge: string; version: string; model: string | null; decisions: DecisionNumbers; cost: TodayCost }
+/** The second judge's own numbers, drawn with the same blocks as the first judge's (`disagreements` is absent from
+ * an answer of an older server). */
+export interface SecondNumbers {
+  judge: string; version: string; model: string | null; decisions: DecisionNumbers; cost: TodayCost; disagreements?: Disagreement[];
+}
 export interface PairDisagreement {
   subject_id: string; title: string | null; claim_at: string; against_grader: string | null; against_grade: string | null;
   first_verdict: string; second_verdict: string; first_confidence: number | null; second_confidence: number | null;
@@ -49,6 +54,8 @@ export interface Between {
 }
 export interface JudgeData {
   enabled: true; mode: string; judge: string; version: string; model: string | null; days: number;
+  /** The owner's switch: calibration counts the judge's sure grades of decisions. */
+  decisions_acts?: boolean;
   decisions: DecisionNumbers; cost: TodayCost; disagreements: Disagreement[]; runtime: Runtime;
   /** Arrive together; absent when no second judge runs or its numbers could not be read. */
   second?: SecondNumbers; between_judges?: Between;
@@ -72,7 +79,24 @@ export const PAIRS_SHOWN = 5;
 // ── Words ───────────────────────────────────────────────────────────────────
 
 export const TITLE = 'The outside judge';
-export const INTRO = 'The outside judge only records its own verdicts beside the grades Nous already has, and changes no grade.';
+export const INTRO = 'The outside judge records its own verdicts beside the grades Nous already has, and changes no grade.';
+const INTRO_START = 'The outside judge records its own verdicts beside the grades Nous already has.';
+const INTRO_REPORTS = 'A task report it is sure is not backed is flagged and sent to you';
+const INTRO_DECISIONS = "calibration counts its sure grades of decisions in place of Nous's own";
+/** The intro as the owner's switches stand: `INTRO` while both are off. */
+export function introText(d: Pick<JudgeData, 'reports' | 'decisions_acts'>): string {
+  const reports = d.reports?.acts === true;
+  const decisions = d.decisions_acts === true;
+  if (reports && decisions) return `${INTRO_START} ${INTRO_REPORTS}, and ${INTRO_DECISIONS}.`;
+  if (reports) return `${INTRO_START} ${INTRO_REPORTS}; it changes no grade.`;
+  if (decisions) return `${INTRO_START} Only ${INTRO_DECISIONS}; nothing else changes.`;
+  return INTRO;
+}
+/** The built-in judge's name as the owner reads it; another judge keeps its own name. */
+export const OWN_JUDGE = "Nous's own judge";
+export const judgeName = (name: string) => (name === 'background_model' ? OWN_JUDGE : name);
+/** "Nous's own judge", or "Judge jev". */
+export const judgeTitle = (name: string) => (name === 'background_model' ? OWN_JUDGE : `Judge ${name}`);
 export const LOAD_FAILED = "The outside judge's numbers could not be read. Use Refresh at the top of the page to try again.";
 /** A rate with nothing to divide: no verdict was graded (or compared) apart from "could not tell". */
 export const NONE_GRADED = 'Nothing graded yet';
@@ -94,6 +118,15 @@ export const SHOW_FEWER = 'Show fewer';
 export const SKIPPED_HEADING = 'Skipped or failed';
 export const NOT_SUPPORTED_HEADING = 'Latest reports the judge did not find supported';
 export const AGAINST_FINISH = 'Agreement with the finish checks';
+export const VERDICTS_HEADING = 'Verdicts';
+export const GRADERS_HEADING = 'Agreement by who graded';
+export const DISAGREED_HEADING = 'Where the judge disagreed';
+export const COST_HEADING = 'Cost of judging decisions';
+export const SECOND_HEADING = 'The second judge';
+export const BETWEEN_HEADING = 'Both judges on the same claim';
+/** Under a judge's heading: its numbers start again from zero with each new instruction version. */
+export const versionNote = (version: string) =>
+  `These numbers are for instructions ${version} only. A new version starts them again from zero.`;
 export const AGAINST_AUDIT = 'Agreement with your spot checks';
 export const GRADER_COLUMNS = ['Graded by', 'Judged', 'Agree', 'Judge harsher', 'Judge kinder', 'Could not tell', 'Agreement'] as const;
 
@@ -103,15 +136,24 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 /** A rate as a share, or the words when there was nothing to divide (never 0% or NaN). */
 export const rateOr = (rate: number | null, words: string) => (rate == null ? words : pct(rate));
 
-export const statusTitle = (d: Pick<JudgeData, 'mode'>) =>
-  d.mode === 'shadow' ? 'Shadow mode: it records verdicts and changes nothing' : `Mode: ${d.mode}`;
+const REPORTS_ON = 'a report it is sure is not backed is flagged and sent to you';
+const DECISIONS_ON = 'calibration counts its sure grades of decisions';
+export const statusTitle = (d: Pick<JudgeData, 'mode' | 'reports' | 'decisions_acts'>) => {
+  if (d.mode !== 'shadow') return `Mode: ${d.mode}`;
+  const reports = d.reports?.acts === true;
+  const decisions = d.decisions_acts === true;
+  if (reports && decisions) return `Reports and decisions on: ${REPORTS_ON}, and ${DECISIONS_ON}`;
+  if (reports) return `Reports on: ${REPORTS_ON}. Decisions are only recorded`;
+  if (decisions) return `Decisions on: ${DECISIONS_ON}. Reports are only recorded`;
+  return 'Shadow mode: it records verdicts and changes nothing';
+};
 export const workerText = (alive: boolean) => (alive ? 'Running' : 'Not running');
 export const scopeText = (d: Pick<JudgeData, 'judge' | 'version' | 'days'>) =>
-  `These numbers cover only judge ${d.judge}, instructions ${d.version}, over the last ${d.days} days. A new instruction version starts them again from zero.`;
+  `These numbers cover only ${d.judge === 'background_model' ? OWN_JUDGE : `judge ${d.judge}`}, instructions ${d.version}, over the last ${d.days} days. A new instruction version starts them again from zero.`;
 
 /** The status strip's labelled values, in order. */
 export const stripRows = (d: JudgeData): [string, string][] => [
-  ['Judge', d.judge],
+  ['Judge', judgeName(d.judge)],
   ['Instructions', d.version],
   ['Model', d.model ?? 'not named'],
   ['Worker', workerText(d.runtime.worker_alive)],
@@ -266,7 +308,8 @@ export const labelWord = (label: string) => own(LABEL_WORDS, label) ?? label;
 
 // ── Task reports ────────────────────────────────────────────────────────────
 
-export const reportsSub = (r: Pick<ReportNumbers, 'judge' | 'version'>) => `Judge ${r.judge}, instructions ${r.version}`;
+/** Beside the heading; the version is on the line under it (`versionNote`). */
+export const reportsSub = (r: Pick<ReportNumbers, 'judge'>) => judgeTitle(r.judge);
 export const agreementLine = (label: string, a: Against) =>
   a.agree_rate == null ? `${label}: ${NONE_COMPARED}` : `${label}: ${pct(a.agree_rate)} (${a.agree} of ${a.compared} compared)`;
 export const reportCostText = (c: Cost) =>
@@ -283,7 +326,10 @@ export const auditWord = (value: string | null) =>
 
 // ── Skipped or failed ──────────────────────────────────────────────────────────────
 
-const SKIP_WORDS: Record<string, string> = { evidence_missing: 'no record of what happened was found' };
+const SKIP_WORDS: Record<string, string> = {
+  evidence_missing: 'no record of what happened was found',
+  guard_ran: "the job's own guard command did the work before the turn",
+};
 const skipWord = (label: string) => own(SKIP_WORDS, label) ?? labelWord(label);
 
 /** What was skipped (by its label) and how many judgements failed or ran out of time: the verdict rows say only this,
@@ -330,7 +376,7 @@ export const statedConfidenceText = (sweep: Sweep) =>
 // ── The second judge ────────────────────────────────────────────────────────
 
 export const secondText = (s: SecondNumbers) =>
-  `Judge ${s.judge}, instructions ${s.version}, model ${s.model ?? 'not named'}. It judged ${plural(s.decisions.judged, 'decision', 'decisions')}; calls today (UTC) ${s.cost.today.calls} of ${s.cost.today.cap}.`;
+  `${judgeTitle(s.judge)}, model ${s.model ?? 'not named'}. It judged ${plural(s.decisions.judged, 'decision', 'decisions')}; calls today (UTC) ${s.cost.today.calls} of ${s.cost.today.cap}.`;
 /** The pairs where the two judges gave different verdicts, neither "could not tell". */
 export const differed = (b: Between) => b.pairs - b.agree - b.either_cannot_tell;
 export const betweenText = (b: Between) =>

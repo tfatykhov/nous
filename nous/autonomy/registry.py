@@ -319,8 +319,26 @@ def _checks_problem(value: Any) -> str | None:
     return None if value in _SWITCH else f"{_REQUEST_CHECKS_LABEL} must be on or off."
 
 
+_JUDGE_REPORTS_LABEL = "Tell me when the outside judge finds a task's report not backed"
+_JUDGE_DECISIONS_LABEL = "Grade decisions by the outside judge in calibration"
+
+
+def _judge_reports_problem(value: Any) -> str | None:
+    return None if value in _SWITCH else f"{_JUDGE_REPORTS_LABEL} must be on or off."
+
+
+def _judge_decisions_problem(value: Any) -> str | None:
+    return None if value in _SWITCH else f"{_JUDGE_DECISIONS_LABEL} must be on or off."
+
+
 def _checks_loosens(old: Any, new: Any) -> str | None:
     return None  # the owner is asked the same things either way: nothing runs that they did not approve
+
+
+def _judge_reports_loosens(old: Any, new: Any) -> str | None:
+    if old != new and new == "off":
+        return "A goal with a team may then finish on a member's report the outside judge finds not backed."
+    return None
 
 
 def _sends_loosens(old: Any, new: Any) -> str | None:
@@ -487,6 +505,34 @@ ENTRIES: tuple[Entry, ...] = (
         "off",
         "At once, for the next proposal.",
         _checks_problem,
+        _checks_loosens,
+        values=_SWITCH,
+    ),
+    Entry(
+        "outside_judge_reports_mode",
+        _JUDGE_REPORTS_LABEL,
+        "When the outside judge is sure (90 in 100 or more) that a background task's report is not backed by what the "
+        "task ran, because a call it depends on failed or a file it names is not shown, the report's finish check is "
+        "marked flagged and you get one message. The task is not reopened or stopped, but a goal with a team waits for "
+        "you instead of finishing on that report. Off: the verdicts are only recorded. It matters only while the "
+        "server has the outside judge on for task reports.",
+        "switch",
+        "off",
+        "At once, for the next report the judge finds not backed.",
+        _judge_reports_problem,
+        _judge_reports_loosens,
+        values=_SWITCH,
+    ),
+    Entry(
+        "outside_judge_decisions_mode",
+        _JUDGE_DECISIONS_LABEL,
+        "Nous's calibration (how well its stated confidence matches what happened) reads the outside judge's grade of "
+        "a decision in place of Nous's own, when the judge is sure (70 in 100 or more) and saw the result. Otherwise "
+        "Nous's own grade counts. Nothing else changes. It matters only while the server has the outside judge on.",
+        "switch",
+        "off",
+        "At once, for the next calibration read.",
+        _judge_decisions_problem,
         _checks_loosens,
         values=_SWITCH,
     ),

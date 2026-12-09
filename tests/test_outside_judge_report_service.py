@@ -4,7 +4,9 @@
 worker judges a report with the report judge only, as it stood at the task's completion (the claim's time is the
 completion, whenever it was handed in), and writes one ``task_report`` row under the report judge's name and version.
 A task that did not finish as completed with a report is never judged. The daily limit is per judge name, decisions
-and reports together. ``JudgeSet`` hands a report to the first judge only. No task row is ever changed.
+and reports together. ``JudgeSet`` hands a report to the first judge only. With the owner's switch
+``outside_judge_reports_mode`` off no task row is ever changed; on, a sure ``not_supported`` verdict flags the task's
+finish check and tells the owner once.
 """
 
 from __future__ import annotations
@@ -40,7 +42,11 @@ class StubJudge:
         name: str = "stub",
         version: str = "stub-r1",
         verdict: str = "not_supported",
+        confidence: float | None = 0.7,
+        labels: tuple[str, ...] = ("error_in_evidence",),
     ) -> None:
+        self.confidence = confidence
+        self.labels = labels
         self.name = name
         self.version = version
         self.model = "stub-model"
@@ -61,8 +67,8 @@ class StubJudge:
         return JudgeOutput(
             status="ok",
             verdict=self.verdict,
-            confidence=0.7,
-            labels=("error_in_evidence",),
+            confidence=self.confidence,
+            labels=self.labels,
             reason="The deploy command failed.",
             model="stub-model",
             tokens_in=900,
@@ -81,6 +87,7 @@ async def agent(db):
             "nous_system.tool_call_log",
             "nous_system.judge_verdicts",
             "brain.decisions",
+            "heart.result_inbox",
         ):
             await session.execute(text(f"DELETE FROM {table} WHERE agent_id = :a"), {"a": name})
         await session.commit()
@@ -483,3 +490,115 @@ async def test_a_judge_set_reads_its_report_judge_as_the_first_judges(db, agent)
     both = JudgeSet(_service(db, agent, report_judge=reports), None)
     assert both.report_judge is reports
     assert JudgeSet(_service(db, agent), None).report_judge is None
+
+
+# ---- outside_judge_reports_mode on -------------------------------------------------------------------------------
+
+
+async def _inbox(db, agent: str) -> list[dict]:
+    async with db.session() as session:
+        result = await session.execute(
+            text(
+                "SELECT source_kind, source_id, msg_type, title, body, channel FROM heart.result_inbox "
+                "WHERE agent_id = :a"
+            ),
+            {"a": agent},
+        )
+        return [dict(row._mapping) for row in result]
+
+
+async def _finish_check(db, task_id: uuid.UUID) -> dict:
+    async with db.session() as session:
+        return await session.scalar(
+            text("SELECT metadata -> 'finish_check' FROM heart.subtasks WHERE id = :id"), {"id": task_id}
+        )
+
+
+async def _judged_once(db, agent: str, report_judge: StubJudge, *, mode: str) -> tuple[uuid.UUID, str]:
+    """One report judged by ``report_judge``, the switch set to ``mode`` after the service was built (it is read
+    live). The task row as it was before."""
+    settings = _settings(agent, telegram_chat_id="4242")
+    service = OutsideJudge(db, settings, StubJudge(name="stub", version="stub-d1"), report_judge=report_judge, **FAST)
+    settings._outside_judge_reports_mode = mode
+    task_id, _done = await _task(db, agent)
+    before = await _task_row(db, task_id)
+    service.start()
+    service.submit_report(task_id, claimed_at=datetime.now(UTC))
+    await _drain(service)
+    await service.close()
+    return task_id, before
+
+
+async def test_on_a_sure_not_supported_report_is_flagged_and_the_owner_told_once(db, agent):
+    judge = StubJudge(confidence=0.95, labels=("files_unverified", "scope_gap"))
+    task_id, _before = await _judged_once(db, agent, judge, mode="on")
+    check = await _finish_check(db, task_id)
+    assert check == {"verdict": "flagged", "failed": ["outside_judge"], "fixed_verdict": "clean"}
+    [message] = await _inbox(db, agent)
+    assert message["source_kind"] == "intention_report" and message["msg_type"] == "REPORT"
+    assert message["channel"] == "telegram:4242" and task_id.hex[:8] in message["title"]
+    assert "a file it names is not shown" in message["body"] and "95 in 100" in message["body"]
+    assert "not reopened" in message["body"]
+    # The judge's reason and the task's text are never in the message.
+    assert "deploy" not in message["body"].lower()
+    # A second flag of the same task changes nothing and sends nothing.
+    settings = _settings(agent, telegram_chat_id="4242")
+    output = JudgeOutput(status="ok", verdict="not_supported", confidence=0.95, labels=("files_unverified",))
+    async with db.session() as session:
+        assert await service_module._flag_report(session, agent, settings, task_id, output) is False
+        await session.commit()
+    assert await _finish_check(db, task_id) == check and len(await _inbox(db, agent)) == 1
+    [row] = await _rows(db, agent)
+    assert row["evidence"]["finish_check"] == "clean"  # the comparison keeps the fixed checks' own verdict
+
+
+async def test_a_flag_that_fails_leaves_no_final_verdict_so_the_report_is_judged_again(db, agent, monkeypatch):
+    """The flag is written before the verdict: when it fails, the row is an error the sweep tries again, never a
+    final verdict without its flag."""
+
+    async def broken(*_args, **_kwargs):
+        raise RuntimeError("the database went away")
+
+    monkeypatch.setattr(service_module, "_flag_report", broken)
+    judge = StubJudge(confidence=0.95, labels=("files_unverified",))
+    task_id, before = await _judged_once(db, agent, judge, mode="on")
+    [row] = await _rows(db, agent)
+    assert (row["status"], row["calls"]) == ("error", 1)  # not final; its request still counts
+    assert await _task_row(db, task_id) == before and await _inbox(db, agent) == []
+
+
+async def test_off_the_same_verdict_is_only_recorded(db, agent):
+    task_id, before = await _judged_once(db, agent, StubJudge(confidence=0.95), mode="off")
+    assert [row["verdict"] for row in await _rows(db, agent)] == ["not_supported"]
+    assert await _task_row(db, task_id) == before and await _inbox(db, agent) == []
+
+
+@pytest.mark.parametrize(
+    ("verdict", "confidence", "labels"),
+    [
+        ("not_supported", 0.89, ("error_in_evidence",)),
+        ("not_supported", None, ("error_in_evidence",)),
+        ("not_supported", 0.95, ("scope_gap", "claim_not_backed")),
+        ("supported", 0.99, ("error_in_evidence",)),
+        ("cannot_tell", 0.99, ("files_unverified",)),
+    ],
+)
+async def test_on_a_verdict_short_of_the_bar_changes_nothing(db, agent, verdict, confidence, labels):
+    judge = StubJudge(verdict=verdict, confidence=confidence, labels=labels)
+    task_id, before = await _judged_once(db, agent, judge, mode="on")
+    assert len(await _rows(db, agent)) == 1
+    assert await _task_row(db, task_id) == before and await _inbox(db, agent) == []
+
+
+async def test_on_a_task_without_a_finish_check_gets_a_flagged_record_of_the_judge_alone(db, agent):
+    task_id, _done = await _task(db, agent)
+    async with db.session() as session:
+        await session.execute(text("UPDATE heart.subtasks SET metadata = '{}'::jsonb WHERE id = :id"), {"id": task_id})
+        await session.commit()
+    output = JudgeOutput(status="ok", verdict="not_supported", confidence=0.9, labels=("error_in_evidence",))
+    async with db.session() as session:
+        assert await service_module._flag_report(session, agent, _settings(agent), task_id, output) is True
+    check = await _finish_check(db, task_id)
+    assert (check["verdict"], check["failed"], check["fixed_verdict"]) == ("flagged", ["outside_judge"], None)
+    assert set(check["skipped"]) == {"named_file_missing", "effects_all_failed"}
+    assert await _inbox(db, agent) == []  # no channel to tell the owner on: the flag stands alone
