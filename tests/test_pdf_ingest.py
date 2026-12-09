@@ -136,3 +136,11 @@ async def test_maybe_ingest_pdf_non_pdf_skips(monkeypatch):
 def test_extract_pdf_text_handles_garbage_without_raising():
     # Not a valid PDF; pypdf raises internally -> helper must return "" not raise.
     assert _extract_pdf_text(b"not a pdf at all") == ""
+
+
+def test_extract_pdf_text_reads_a_real_pdf():
+    # The real pypdf (CI installs it with [dev]); the team member file loader and attachment ingest read PDFs here.
+    pytest.importorskip("pypdf")
+    from tests.test_read_file_media import _pdf
+
+    assert "Hello from a PDF" in _extract_pdf_text(_pdf("Hello from a PDF"))
