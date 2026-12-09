@@ -3,6 +3,7 @@ settings; every other chain, and every chain while the lookup is not bound, is h
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from types import SimpleNamespace
 
@@ -561,3 +562,26 @@ async def test_a_refused_cancel_records_the_answer_as_before(runner_env, monkeyp
     journal = await _rows(w, GoalJournal, GoalJournal.goal_id == goal.id)
     assert [j for j in journal if "fresh" in (j.evidence or [])] == []
     assert (await _rows(w, GoalSession, GoalSession.id == row.id))[0].ended_at is None
+
+
+@pytest.mark.postgres_only
+async def test_an_answer_takes_the_session_and_goal_before_the_root_so_a_task_start_cannot_deadlock_with_it(
+    runner_env,  # noqa: F811
+):
+    """A task's start (``TeamTools._start``) holds the session and the goal FOR UPDATE, then takes the root. The
+    answer took the root first (``record_answer``) and the goal's key at its commit (the journal row), so the two
+    waited on each other and Postgres aborted one; it now takes the session and the goal first, and waits."""
+    w = await team_world(runner_env)
+    goal, root, row, question_id = await _asked(w, given=2)
+    async with w.db.session() as start:
+        for model, key in ((GoalSession, row.id), (Goal, goal.id)):
+            await start.execute(select(model).where(model.id == key).with_for_update())
+        late = asyncio.create_task(w.cont.answer_question(question_id, text=ANSWER, actor="dashboard"))
+        await asyncio.sleep(2)  # past the deadlock timeout (1 s): the answer waits on the session row, not the root
+        assert not late.done()
+        await continuation._lock_root(start, w.agent, root.id)
+        await start.commit()
+    recorded = await asyncio.wait_for(late, 60)
+    assert recorded.woke_arrival is False
+    sessions = await _rows(w, GoalSession, GoalSession.goal_id == goal.id, order=GoalSession.n)
+    assert [(r.n, r.trigger) for r in sessions] == [(1, "timer"), (2, "run_now")]

@@ -611,6 +611,23 @@ class GoalDriver:
             row, no_room = found
             reason, by = ENDINGS["fresh"]
             async with self._db.session() as s:
+                # The session row, then the goal row, FOR UPDATE, before the root (``record_answer``): the order a
+                # task's start takes them (``TeamTools._locked``, then the root), so the two never wait on each other.
+                # The journal row's key on the goal would otherwise be taken at the commit, after the root.
+                still_open = await s.scalar(
+                    select(GoalSession.id)
+                    .where(
+                        GoalSession.id == row.id,
+                        GoalSession.agent_id == self._agent_id,
+                        GoalSession.ended_at.is_(None),
+                    )
+                    .with_for_update()
+                )
+                if still_open is None:
+                    return None  # closed meanwhile: the answer is recorded as any other
+                await s.execute(
+                    select(Goal.id).where(Goal.id == row.goal_id, Goal.agent_id == self._agent_id).with_for_update()
+                )
                 recorded = await continuation.record_answer(
                     s, self._agent_id, question_id, text=text, actor=actor, settings=self._settings
                 )
