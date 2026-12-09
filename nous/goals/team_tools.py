@@ -134,7 +134,8 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
     "description": (
         "Give one member of the team a task, which starts in the background; its report comes back to you as a result. "
         "The member knows only the title, the brief, done_when and the input files: put what it needs in the brief, "
-        "and nothing else. Give the member a type from team_status, or its tools. One task cannot both read private "
+        "and nothing else. Give the member a type from team_status, or its tools, and a role it lists (persona) when "
+        "one fits the work. One task cannot both read private "
         "things and go online. A task that goes online is checked first for details it does not need. With after, it "
         "waits for earlier tasks and starts by itself when they are all done, so you can lay out several steps in one "
         "turn. To deploy what a member built through a connected service, give the deploy task after on the build "

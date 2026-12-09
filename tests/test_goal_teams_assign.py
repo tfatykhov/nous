@@ -1895,5 +1895,6 @@ async def test_team_status_lists_the_roles_that_can_be_used_now(runner_env, tmp_
     text, _error = await tools(w).team_status()
     assert "Roles, for task_assign persona" in text and "- Price reader: Reads prices and compares them." in text
     assert "Draft writer" not in text
+    assert "a role it lists (persona) when one fits" in team_tools.TASK_ASSIGN_SCHEMA["description"]
     text, is_error = await assign(w, persona="Price reader")  # a listed name is one task_assign takes
     assert not is_error, text
