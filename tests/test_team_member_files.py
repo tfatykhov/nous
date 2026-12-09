@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -213,6 +214,21 @@ async def test_read_goal_file_reads_earlier_sessions_of_its_goal_only(runner_env
         await s.commit()
     text, error = await _read(dispatcher, ctx, f"{TASKS.format(root=earlier.root_id)}/2/notes/a.md")
     assert error and "text of" not in text, text
+
+
+@pg
+async def test_read_goal_file_names_a_binary_file_and_where_a_sandbox_member_finds_it(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    dispatcher, ctx, (_own, _private, other) = await _three_tasks(w, tmp_path)
+    out = tmp_path / TASKS.format(root=w.root.id) / str(other.n) / "out"
+    out.mkdir()
+    (out / "kept-1-clip.mp4").write_bytes(b"\x00\x00\x00 ftyp" + bytes(100_000))
+    path = f"{TASKS.format(root=w.root.id)}/{other.n}/out/kept-1-clip.mp4"
+    text, error = await _read(dispatcher, ctx, path)
+    assert error and "is a binary file (100,008 bytes); read_goal_file reads text only." in text, text
+    assert "sandbox" not in text and "longer than" not in text, text
+    text, error = await _read(dispatcher, replace(ctx, worker_tools=frozenset({"box_run", "read_goal_file"})), path)
+    assert error and f"under t{other.n}/ of the goal's files folder" in text, text
 
 
 @posix

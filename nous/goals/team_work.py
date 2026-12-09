@@ -191,7 +191,9 @@ def register_goal_file_tool(dispatcher: Any, settings: Any, database: Database) 
     def error(text: str) -> dict[str, Any]:
         return {"content": [{"type": "text", "text": f"Tool error: {text}"}], "is_error": True}
 
-    async def read_goal_file(path: str, _task: team_task.TeamTask | None = None) -> dict[str, Any]:
+    async def read_goal_file(
+        path: str, _task: team_task.TeamTask | None = None, _boxed: bool = False
+    ) -> dict[str, Any]:
         if _task is None or _task == team_task.UNREADABLE:
             return error(f"'{READ_GOAL_FILE}' is not available in this turn.")
         try:
@@ -222,6 +224,15 @@ def register_goal_file_tool(dispatcher: Any, settings: Any, database: Database) 
                 if found is None or found.side != "out" or any(worker_options.reach(t)[0] for t in found.tools):
                     raise team_task.PathRefused("it is a file of a task that reads private things or stays offline")
             file = await asyncio.to_thread(team_task.read_task_file, path, settings.workspace_dir, root_id, n)
+        except team_task.NotText as e:
+            text = f"{str(path)[:120]!r} is a binary file ({e.size:,} bytes); {READ_GOAL_FILE} reads text only."
+            if _boxed and Path(str(path)).name.startswith("kept-"):
+                # box_keep copies from the goal's shared sandbox folder, mostly from t<n>/, which later sessions reuse.
+                text += (
+                    f" In the sandbox, box_run may still find it under t{n}/ of the goal's files folder your prompt "
+                    f"names, without the kept-N- part of its name, unless a later task {n} changed it."
+                )
+            return error(text)
         except (team_task.PathRefused, OSError) as e:
             why = e if isinstance(e, team_task.PathRefused) else "it cannot be read"
             return error(f"{str(path)[:120]!r} is not read: {why}.")
