@@ -52,6 +52,8 @@ class CallOutcome:
     # error result.
     images: list[dict] | None = None
     uncertain: bool = False  # the provider may have acted although the call failed
+    # The usage of a model call the tool made itself (read_file's question): the runner adds it to the run's tokens.
+    usage: dict[str, int] | None = None
     # Phase 2.8: resolve_decisions' review state before/after its write, one
     # dict per item ({"index": i, "prior", "written"}), read inside that item's
     # SAVEPOINT under a row lock (Brain.review_many captures=).

@@ -434,6 +434,9 @@ async def _analysed(
         )
     except Exception as e:
         return _tool_error(f"{model} could not read the file: {type(e).__name__}: {str(e)[:300]}")
+    if (outcome := current_outcome()) is not None:
+        # the runner adds these tokens to the run's, so a team task's token cap counts them
+        outcome.usage = getattr(response, "usage", None) or None
     answer = "\n".join(
         block.get("text", "")
         for block in getattr(response, "content", None) or []

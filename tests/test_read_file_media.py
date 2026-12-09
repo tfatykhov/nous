@@ -552,6 +552,50 @@ def test_the_text_of_a_file_analysis_is_never_kept_with_the_model_calls():
     assert "file_analysis" in PURPOSES and scope._text_payload is None
 
 
+async def test_dispatch_hands_the_analysis_calls_usage_to_the_outcome(tmp_path):
+    dispatcher = ToolDispatcher()
+    settings = _owner()
+    settings.workspace_dir = str(tmp_path)
+    builtin_tools.register_builtin_tools(dispatcher, settings, _Reader())
+    (tmp_path / "notes.txt").write_text("hello", encoding="utf-8")
+    outcome = CallOutcome()
+    await dispatcher.dispatch("read_file", {"path": "notes.txt", "question": "What?"}, outcome=outcome)
+    assert outcome.usage == _READER_USAGE and outcome.images is None
+    direct = CallOutcome()
+    await dispatcher.dispatch("read_file", {"path": "notes.txt"}, outcome=direct)
+    assert direct.usage is None
+
+
+async def test_the_tool_loop_counts_the_analysis_calls_tokens_in_the_runs(tmp_path):
+    """What a team task's token cap and the session's spend read: the run's own calls plus read_file's."""
+    from test_runner_authorization import _run_loop
+    from test_runner_authorization import _settings as _runner_settings
+    from test_runner_background import _MockBrain, _MockCognitive, _MockHeart
+
+    from nous.api.models import ApiResponse
+    from nous.api.runner import AgentRunner
+
+    (tmp_path / "notes.txt").write_text("hello", encoding="utf-8")
+    dispatcher = ToolDispatcher()
+    builtin_tools.register_builtin_tools(dispatcher, _runner_settings(workspace_dir=str(tmp_path)), _Reader())
+    runner = AgentRunner(_MockCognitive(), _MockBrain(), _MockHeart(), _runner_settings())
+    runner.set_dispatcher(dispatcher)
+    use = {"type": "tool_use", "id": "t1", "name": "read_file", "input": {"path": "notes.txt", "question": "What?"}}
+    calls: list[int] = []
+
+    async def call_api(system_prompt, messages, tools=None, **_kwargs):
+        calls.append(1)
+        usage = {"input_tokens": 1000, "output_tokens": 10}
+        if len(calls) == 1:
+            return ApiResponse(content=[use], stop_reason="tool_use", usage=usage)
+        return ApiResponse(content=[{"type": "text", "text": "done"}], stop_reason="end_turn", usage=usage)
+
+    runner._call_api = call_api
+    _text, tool_results, usage, _thinking = await _run_loop(runner)
+    assert tool_results[0].result.endswith("answered:]\nA red square.")
+    assert (usage["input_tokens"], usage["output_tokens"]) == (1000 + 1000 + 120 + 30, 10 + 10 + 9)
+
+
 async def test_a_question_about_a_scanned_pdf_sends_the_pages_and_the_answer_holds_no_data(tmp_path, monkeypatch):
     _fake_pypdf(monkeypatch, ["", ""])
     data = b"%PDF-1.4 scanned " + MARK
