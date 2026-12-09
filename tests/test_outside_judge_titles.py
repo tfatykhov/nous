@@ -245,7 +245,7 @@ async def test_each_disagreement_carries_its_decisions_title(tmp_path, db, agent
 
 
 @pytest.mark.postgres_only
-async def test_with_two_judges_the_pairs_carry_a_title_and_the_second_judges_list_does_not(tmp_path, db, agent):
+async def test_with_two_judges_the_pairs_and_the_second_judges_list_carry_a_title(tmp_path, db, agent):
     from nous.judge.service import JudgeSet, OutsideJudge
 
     settings = Settings(_env_file=None, agent_id=agent, outside_judge_mode="shadow")
@@ -276,7 +276,7 @@ async def test_with_two_judges_the_pairs_carry_a_title_and_the_second_judges_lis
     [pair] = body["between_judges"]["disagreements"]
     assert (pair["subject_id"], pair["title"]) == (str(differ), "Rotate the keys")
     [second] = body["second"]["disagreements"]
-    assert second["subject_id"] == str(differ) and "title" not in second
+    assert (second["subject_id"], second["title"]) == (str(differ), "Rotate the keys")  # the panel lists it too
     assert body["disagreements"] == []  # the first judge's verdict is the grade
 
 

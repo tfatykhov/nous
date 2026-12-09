@@ -323,6 +323,7 @@ describe('blocks', () => {
     };
     const section = await panel();
     expect(screen.getByRole('heading', { name: 'The second judge' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Both judges on the same claim' }).tagName).toBe('H4');
     expect(section.textContent).toContain('Judge jev, instructions jq-2:jev-1.14.0, model jev-1.14.0. It judged 4 decisions; calls today (UTC) 1 of 50.');
     expect(section.textContent).toContain(
       'On the same claim, both judges judged 4 decisions: they agreed on 2, at least one could not tell on 1, and they differed on 1.');
@@ -358,6 +359,70 @@ describe('blocks', () => {
     expect(section.textContent).toContain('they differed on 12.');
     expect(screen.getByText('The latest 5 of 12')).toBeTruthy();
     expect(section.querySelectorAll('[data-testid="oj-pairs"] li')).toHaveLength(5);
+  });
+
+  it('the second judge: the same blocks as the first, its own list capped and opened apart, and its version', async () => {
+    const mine = Array.from({ length: 12 }, (_, i) => disagreement({
+      subject_id: ID(i + 1), title: `Jev decision ${i + 1}`, verdict: 'failure', reason: 'No result shown.', confidence: 0.9,
+      labels: ['result_not_checked'],
+    }));
+    fallback = {
+      status: 200,
+      body: BARE({
+        version: 'dj-3',
+        disagreements: Array.from({ length: 11 }, (_, i) => disagreement({ subject_id: ID(100 + i) })),
+        second: {
+          judge: 'jev', version: 'jq-4:jev-1.14.0', model: 'jev-1.14.0',
+          decisions: {
+            judged: 20, by_verdict: { success: 5, failure: 12, cannot_tell: 3 }, skipped_by_label: { evidence_missing: 2 }, errors: 1,
+            by_grader: { agent: group({ n: 17, agree: 4, judge_harsher: 12, judge_kinder: 0, cannot_tell: 1, agree_rate: 0.25 }) },
+          },
+          cost: { calls: 21, tokens_in: 42_000, tokens_out: 2_100, tokens_per_verdict_avg: 2_100, latency_ms_p50: 812, today: { calls: 3, cap: 50 } },
+          disagreements: mine,
+        },
+      }),
+    };
+    const section = await panel();
+    const second = section.querySelector('[data-testid="oj-second"]') as HTMLElement;
+    expect(second.querySelector('[role="img"]')?.getAttribute('aria-label')).toBe('Success 5, Failure 12, Could not tell 3');
+    expect(second.textContent).toContain('Failure 12 (60%)');
+    const row = Array.from(second.querySelectorAll('tbody tr')).map((r) => Array.from(r.children).map((c) => c.textContent));
+    expect(row).toEqual([['Nous itself, in a conversation', '17', '4', '12', '0', '1', '25%']]);
+    for (const name of ['Verdicts', 'Agreement by who graded', 'Where the judge disagreed', 'Cost of judging decisions']) {
+      expect(Array.from(second.querySelectorAll('h4')).map((h) => h.textContent)).toContain(name);
+    }
+    const costs = Object.fromEntries(Array.from(second.querySelectorAll('.detail > div')).map((d) => [d.children[0].textContent, d.children[1].textContent]));
+    expect(costs['Calls']).toBe('21');
+    expect(costs['Median time per verdict']).toBe('812 ms');
+    const listed = () => second.querySelectorAll('[data-testid="oj-second-disagreements"] li');
+    expect(listed()).toHaveLength(10);
+    expect(listed()[0].textContent).toContain('Jev decision 1');
+    expect(listed()[0].textContent).toContain('Graded success by your tap on a card. The judge says failure, harsher than that grade.');
+    expect(listed()[0].textContent).toContain('Result not checked');
+    // Its "Show all" opens its own list only.
+    const first = () => section.querySelectorAll('[data-testid="oj-disagreements"] li').length;
+    await fireEvent.click(screen.getByRole('button', { name: 'Show all 12' }));
+    expect(listed()).toHaveLength(12);
+    expect(first()).toBe(10);
+    expect(section.textContent).toContain('These numbers are for instructions jq-4:jev-1.14.0 only. A new version starts them again from zero.');
+    expect(section.textContent).toContain('Second judge: 2 skipped (no record of what happened was found: 2); 1 judgement failed or ran out of time');
+    expect(screen.queryByRole('heading', { name: 'Both judges on the same claim' })).toBeNull(); // no pairs in this answer
+  });
+
+  it('the second judge from an older server, without its own list', async () => {
+    fallback = {
+      status: 200,
+      body: BARE({
+        second: {
+          judge: 'jev', version: 'jq-4', model: null,
+          decisions: { judged: 0, by_verdict: {}, skipped_by_label: {}, errors: 0, by_grader: {} },
+          cost: { calls: 0, tokens_in: 0, tokens_out: 0, tokens_per_verdict_avg: null, latency_ms_p50: null, today: { calls: 0, cap: 50 } },
+        },
+      }),
+    };
+    const second = (await panel()).querySelector('[data-testid="oj-second"]') as HTMLElement;
+    expect(second.textContent).toContain('The judge has not disagreed with a grade in the last 7 days.');
+    expect(second.textContent).toContain('No decision has been judged in the last 7 days.');
   });
 });
 

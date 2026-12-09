@@ -5,14 +5,15 @@
   import type { ApiAnswerError } from '../../lib/api';
   import { fmtUtc } from '../../lib/harness';
   import {
-    AGAINST_AUDIT, AGAINST_FINISH, GRADER_COLUMNS, GRADER_NOTE, INTRO, LOAD_FAILED, NO_DISAGREEMENTS, NO_NOT_SUPPORTED,
-    NO_REPORTS, NO_SENTENCE, NOT_SUPPORTED_HEADING, NOTHING_GRADED, NOTHING_JUDGED, PAIRS_SHOWN, SHOW_FEWER, SHOWN,
-    SKIPPED_HEADING, STRIP_HINT, SWEEP_INTRO, TITLE,
+    AGAINST_AUDIT, AGAINST_FINISH, BETWEEN_HEADING, COST_HEADING, DISAGREED_HEADING, GRADER_COLUMNS, GRADER_NOTE,
+    GRADERS_HEADING, INTRO, LOAD_FAILED, NO_DISAGREEMENTS, NO_NOT_SUPPORTED, NO_REPORTS, NO_SENTENCE, NOT_SUPPORTED_HEADING,
+    NOTHING_GRADED, NOTHING_JUDGED, PAIRS_SHOWN, SECOND_HEADING, SHOW_FEWER, SHOWN, SKIPPED_HEADING, STRIP_HINT, SWEEP_INTRO,
+    TITLE, VERDICTS_HEADING,
     agreementLine, auditWord, betweenRate, betweenText, confidenceText, costRows, disagreementCount, disagreementLine,
     finishWord, graderRows, labelWord, legendText, notJudgedLines, otherClaimText, pairLine, pairsShownText, readJudge, reportCostText,
     reportSegments, reportsSub, scopeText, secondText, showAllText, statedConfidenceText, statusTitle, stripRows,
-    sweepText, tiles, titleOrId, verdictSegments, verdictSummary,
-    type JudgeData, type Segment,
+    sweepText, tiles, titleOrId, verdictSegments, verdictSummary, versionNote,
+    type Cost, type DecisionNumbers, type Disagreement, type JudgeData, type Segment,
   } from '../../lib/outside_judge_numbers';
 
   // F118: the outside judge's numbers (GET /dashboard/outside-judge), read-only. It reads the page's window and asks
@@ -26,7 +27,8 @@
   let answer = $state<JudgeData | null>(null);
   let failed = $state(false);
   let loading = $state(false);
-  let showAll = $state(false);
+  // Which judge's disagreements are shown in full: 'first' or 'second'.
+  let showAll = $state<Record<string, boolean>>({});
   let off = false; // a read said the judge is off: nothing more is asked
   let seq = 0; // the latest read's number: an older one's answer is dropped
   let mounted = true;
@@ -87,9 +89,6 @@
 
     {#if answer}
       {@const d = answer}
-      {@const segs = verdictSegments(d.decisions.by_verdict)}
-      {@const graders = graderRows(d.decisions.by_grader)}
-      {@const listed = showAll ? d.disagreements : d.disagreements.slice(0, SHOWN)}
 
       <div class="strip verdict-{d.runtime.worker_alive ? 'ok' : 'warn'}" data-testid="oj-strip">
         <div>
@@ -108,58 +107,7 @@
         {/each}
       </dl>
 
-      <h3 class="label">Verdicts</h3>
-      {#if segs.length === 0}
-        <p class="empty">{NOTHING_JUDGED(d.days)}</p>
-      {:else}
-        {@render bar(segs)}
-      {/if}
-
-      <h3 class="label">Agreement by who graded</h3>
-      {#if graders.length === 0}
-        <p class="empty">{NOTHING_GRADED(d.days)}</p>
-      {:else}
-        <div class="table-wrap table-scroll">
-          <table class="stats nums">
-            <caption class="small muted">{GRADER_NOTE}</caption>
-            <thead><tr>{#each GRADER_COLUMNS as c (c)}<th scope="col">{c}</th>{/each}</tr></thead>
-            <tbody>
-              {#each graders as r (r.key)}
-                <tr>
-                  <th scope="row">{r.label}</th><td>{count(r.n)}</td><td>{count(r.agree)}</td><td>{count(r.harsher)}</td>
-                  <td>{count(r.kinder)}</td><td>{count(r.cannotTell)}</td><td>{r.rate}</td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-        </div>
-      {/if}
-
-      <div class="sub-head">
-        <h3 class="label">Where the judge disagreed</h3>
-        {#if d.disagreements.length > 0}<span class="small muted">{disagreementCount(d.disagreements.length, d.days)}</span>{/if}
-      </div>
-      {#if d.disagreements.length === 0}
-        <p class="empty">{NO_DISAGREEMENTS(d.days)}</p>
-      {:else}
-        <ul class="items" data-testid="oj-disagreements">
-          {#each listed as r, i (`${r.subject_id}-${i}`)}
-            <li class="item">
-              <div class="item-title">{titleOrId(r.title, r.subject_id, 'Decision')}</div>
-              <div class="small">{disagreementLine(r)}</div>
-              <div class="small reason">{r.reason ?? NO_SENTENCE}</div>
-              {@render meta(r.judged_at, r.confidence, r.labels)}
-            </li>
-          {/each}
-        </ul>
-        {#if d.disagreements.length > SHOWN}
-          <div class="more">
-            <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" onclick={() => { showAll = !showAll; }}>
-              {showAll ? SHOW_FEWER : showAllText(d.disagreements.length)}
-            </Button>
-          </div>
-        {/if}
-      {/if}
+      {@render judged('first', 'h3', d.decisions, d.disagreements, d.days)}
 
       {#if d.reports}
         {@const r = d.reports}
@@ -168,6 +116,7 @@
           <h3 class="label">Task reports</h3>
           <span class="small muted">{reportsSub(r)}</span>
         </div>
+        <p class="small muted version">{versionNote(r.version)}</p>
         <dl class="detail"><div><dt>Reports judged</dt><dd>{count(r.judged)}</dd></div></dl>
         {#if rsegs.length === 0}
           <p class="empty">{NO_REPORTS(d.days)}</p>
@@ -205,10 +154,18 @@
       {/if}
 
       {#if d.second}
-        <h3 class="label">The second judge</h3>
-        <p class="small line">{secondText(d.second)}</p>
+        {@const s = d.second}
+        <h3 class="label judge-head">{SECOND_HEADING}</h3>
+        <p class="small line">{secondText(s)}</p>
+        <p class="small muted version">{versionNote(s.version)}</p>
+        <div class="second" data-testid="oj-second">
+          {@render judged('second', 'h4', s.decisions, s.disagreements ?? [], d.days)}
+          <h4 class="label">{COST_HEADING}</h4>
+          {@render costs(s.cost)}
+        </div>
         {#if d.between_judges}
           {@const b = d.between_judges}
+          <h4 class="label">{BETWEEN_HEADING}</h4>
           <p class="small line">{betweenText(b)}</p>
           <p class="small line">{betweenRate(b)}</p>
           {#if b.other_claim > 0}<p class="small muted line">{otherClaimText(b.other_claim)}</p>{/if}
@@ -227,13 +184,77 @@
         {/if}
       {/if}
 
-      <h3 class="label">Cost of judging decisions</h3>
-      <dl class="detail">
-        {#each costRows(d.cost) as [label, value] (label)}<div><dt>{label}</dt><dd>{value}</dd></div>{/each}
-      </dl>
+      <h3 class="label">{COST_HEADING}</h3>
+      {@render costs(d.cost)}
     {/if}
   </section>
 {/if}
+
+<!-- A judge's decisions: its verdicts, its agreement with each grader and where it disagreed with a grade. The first
+     judge's and the second's are drawn alike; `key` keeps each list's "Show all" apart. -->
+{#snippet judged(key: string, h: 'h3' | 'h4', n: DecisionNumbers, list: Disagreement[], days: number)}
+  {@const segs = verdictSegments(n.by_verdict)}
+  {@const graders = graderRows(n.by_grader)}
+  {@const listed = showAll[key] ? list : list.slice(0, SHOWN)}
+  <svelte:element this={h} class="label">{VERDICTS_HEADING}</svelte:element>
+  {#if segs.length === 0}
+    <p class="empty">{NOTHING_JUDGED(days)}</p>
+  {:else}
+    {@render bar(segs)}
+  {/if}
+
+  <svelte:element this={h} class="label">{GRADERS_HEADING}</svelte:element>
+  {#if graders.length === 0}
+    <p class="empty">{NOTHING_GRADED(days)}</p>
+  {:else}
+    <div class="table-wrap table-scroll">
+      <table class="stats nums">
+        <caption class="small muted">{GRADER_NOTE}</caption>
+        <thead><tr>{#each GRADER_COLUMNS as c (c)}<th scope="col">{c}</th>{/each}</tr></thead>
+        <tbody>
+          {#each graders as r (r.key)}
+            <tr>
+              <th scope="row">{r.label}</th><td>{count(r.n)}</td><td>{count(r.agree)}</td><td>{count(r.harsher)}</td>
+              <td>{count(r.kinder)}</td><td>{count(r.cannotTell)}</td><td>{r.rate}</td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    </div>
+  {/if}
+
+  <div class="sub-head">
+    <svelte:element this={h} class="label">{DISAGREED_HEADING}</svelte:element>
+    {#if list.length > 0}<span class="small muted">{disagreementCount(list.length, days)}</span>{/if}
+  </div>
+  {#if list.length === 0}
+    <p class="empty">{NO_DISAGREEMENTS(days)}</p>
+  {:else}
+    <ul class="items" data-testid={key === 'first' ? 'oj-disagreements' : 'oj-second-disagreements'}>
+      {#each listed as r, i (`${r.subject_id}-${i}`)}
+        <li class="item">
+          <div class="item-title">{titleOrId(r.title, r.subject_id, 'Decision')}</div>
+          <div class="small">{disagreementLine(r)}</div>
+          <div class="small reason">{r.reason ?? NO_SENTENCE}</div>
+          {@render meta(r.judged_at, r.confidence, r.labels)}
+        </li>
+      {/each}
+    </ul>
+    {#if list.length > SHOWN}
+      <div class="more">
+        <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" onclick={() => { showAll[key] = !showAll[key]; }}>
+          {showAll[key] ? SHOW_FEWER : showAllText(list.length)}
+        </Button>
+      </div>
+    {/if}
+  {/if}
+{/snippet}
+
+{#snippet costs(c: Cost)}
+  <dl class="detail">
+    {#each costRows(c) as [label, value] (label)}<div><dt>{label}</dt><dd>{value}</dd></div>{/each}
+  </dl>
+{/snippet}
 
 {#snippet bar(parts: Segment[])}
   <div class="stack wide" role="img" aria-label={verdictSummary(parts)}>
@@ -304,6 +325,9 @@
   .meta { display: flex; align-items: center; gap: 0.25rem 0.75rem; flex-wrap: wrap; }
   .more { margin-top: 0.5rem; }
   .line { margin: 0.25rem 0 0; max-width: 72ch; }
+  .version { margin: 0.125rem 0 0; max-width: 72ch; }
+  /* The second judge's numbers repeat the first judge's blocks: a rule and a darker heading mark where they start. */
+  .judge-head { border-top: 1px solid var(--border); padding-top: 1rem; margin-top: 1.5rem; font-size: 0.8125rem; color: var(--text); }
   .detail { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 0.5rem 1.5rem; margin: 0; padding: 0.25rem 0; }
   .detail dd { margin: 0.125rem 0 0; font-size: 0.8125rem; overflow-wrap: anywhere; }
   .empty { color: var(--muted); font-size: 0.875rem; text-align: center; padding: 1rem 0; margin: 0; }

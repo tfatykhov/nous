@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
-  AGAINST_AUDIT, AGAINST_FINISH, DISAGREEMENTS_MAX, GRADER_COLUMNS, GRADER_NOTE, INTRO, LABEL_WORDS, LOAD_FAILED,
+  AGAINST_AUDIT, AGAINST_FINISH, BETWEEN_HEADING, COST_HEADING, DISAGREED_HEADING, DISAGREEMENTS_MAX, GRADERS_HEADING,
+  SECOND_HEADING, VERDICTS_HEADING, versionNote, GRADER_COLUMNS, GRADER_NOTE, INTRO, LABEL_WORDS, LOAD_FAILED,
   NO_DISAGREEMENTS, NO_NOT_SUPPORTED, NO_REPORTS, NO_SENTENCE, NONE_COMPARED, NONE_GRADED, NONE_SKIPPED_OR_FAILED,
   NOT_SUPPORTED_HEADING, NOTHING_GRADED, NOTHING_JUDGED, SHOW_FEWER, SHOWN, SKIPPED_HEADING, STRIP_HINT, SWEEP_INTRO,
   SWEEP_NO_NUMBERS, SWEEP_NONE_YET, TITLE,
@@ -74,6 +75,11 @@ describe('fixed sentences', () => {
     expect(NOT_SUPPORTED_HEADING).toBe('Latest reports the judge did not find supported');
     expect(GRADER_COLUMNS).toEqual(['Graded by', 'Judged', 'Agree', 'Judge harsher', 'Judge kinder', 'Could not tell', 'Agreement']);
     expect([DISAGREEMENTS_MAX, SHOWN]).toEqual([50, 10]);
+    expect([VERDICTS_HEADING, GRADERS_HEADING, DISAGREED_HEADING, COST_HEADING, SECOND_HEADING, BETWEEN_HEADING]).toEqual([
+      'Verdicts', 'Agreement by who graded', 'Where the judge disagreed', 'Cost of judging decisions', 'The second judge',
+      'Both judges on the same claim',
+    ]);
+    expect(versionNote('dj-3')).toBe('These numbers are for instructions dj-3 only. A new version starts them again from zero.');
   });
 });
 
@@ -249,6 +255,15 @@ describe('skipped or failed', () => {
       'Reports: 2 skipped (no record of what happened was found: 2)',
     ]);
     expect(notJudgedLines(THIN({ reports: undefined }))).toHaveLength(1);
+  });
+
+  it('and one for the second judge when it runs', () => {
+    const decisions = { judged: 2, by_verdict: {}, skipped_by_label: { evidence_missing: 1 }, errors: 2, by_grader: {} };
+    const cost = { calls: 0, tokens_in: 0, tokens_out: 0, tokens_per_verdict_avg: null, latency_ms_p50: null, today: { calls: 0, cap: 5 } };
+    expect(notJudgedLines(THIN({ reports: undefined, second: { judge: 'jev', version: 'jq-4', model: null, decisions, cost } }))).toEqual([
+      'Decisions: 3 skipped (no record of what happened was found: 3); 1 judgement failed or ran out of time',
+      'Second judge: 1 skipped (no record of what happened was found: 1); 2 judgements failed or ran out of time',
+    ]);
   });
 });
 

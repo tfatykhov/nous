@@ -38,8 +38,11 @@ export interface SweepRuntime {
 }
 export interface Sweep { agreement: { outcome_grades: GraderGroup; stated_confidence: GraderGroup }; runtime: SweepRuntime | null }
 export type TodayCost = Cost & { today: { calls: number; cap: number } };
-/** The second judge's own numbers. Its own `disagreements` arrive too but are not read. */
-export interface SecondNumbers { judge: string; version: string; model: string | null; decisions: DecisionNumbers; cost: TodayCost }
+/** The second judge's own numbers, drawn with the same blocks as the first judge's (`disagreements` is absent from
+ * an answer of an older server). */
+export interface SecondNumbers {
+  judge: string; version: string; model: string | null; decisions: DecisionNumbers; cost: TodayCost; disagreements?: Disagreement[];
+}
 export interface PairDisagreement {
   subject_id: string; title: string | null; claim_at: string; against_grader: string | null; against_grade: string | null;
   first_verdict: string; second_verdict: string; first_confidence: number | null; second_confidence: number | null;
@@ -98,6 +101,15 @@ export const SHOW_FEWER = 'Show fewer';
 export const SKIPPED_HEADING = 'Skipped or failed';
 export const NOT_SUPPORTED_HEADING = 'Latest reports the judge did not find supported';
 export const AGAINST_FINISH = 'Agreement with the finish checks';
+export const VERDICTS_HEADING = 'Verdicts';
+export const GRADERS_HEADING = 'Agreement by who graded';
+export const DISAGREED_HEADING = 'Where the judge disagreed';
+export const COST_HEADING = 'Cost of judging decisions';
+export const SECOND_HEADING = 'The second judge';
+export const BETWEEN_HEADING = 'Both judges on the same claim';
+/** Under a judge's heading: its numbers start again from zero with each new instruction version. */
+export const versionNote = (version: string) =>
+  `These numbers are for instructions ${version} only. A new version starts them again from zero.`;
 export const AGAINST_AUDIT = 'Agreement with your spot checks';
 export const GRADER_COLUMNS = ['Graded by', 'Judged', 'Agree', 'Judge harsher', 'Judge kinder', 'Could not tell', 'Agreement'] as const;
 
@@ -317,6 +329,7 @@ export function notJudgedText(skipped: Record<string, number>, errors: number): 
 export const notJudgedLines = (d: JudgeData) => [
   `Decisions: ${notJudgedText(d.decisions.skipped_by_label, d.decisions.errors)}`,
   ...(d.reports ? [`Reports: ${notJudgedText(d.reports.skipped_by_label, d.reports.errors)}`] : []),
+  ...(d.second ? [`Second judge: ${notJudgedText(d.second.decisions.skipped_by_label, d.second.decisions.errors)}`] : []),
 ];
 
 // ── The hourly pass ─────────────────────────────────────────────────────────
