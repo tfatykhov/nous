@@ -110,3 +110,47 @@ async def test_open_turn_cannot_stage_formation_after_goal_changes(runner_env, c
     assert (
         "request_team" not in (await w.chain.turn_context(root.id)).tools["goal_plan"][0]["input_schema"]["properties"]
     )
+
+
+async def test_formed_team_on_a_standing_goal_may_give_out_the_sandbox(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    from nous import team_task
+    from nous.autonomy import sandbox
+    from nous.autonomy.sandbox import GoalSandbox
+    from nous.goals.team import can_form
+    from nous.goals.team_tools import TeamTools
+    from nous.goals.tools import GoalSessionRef
+
+    monkeypatch.setattr(team_task, "box_ready", lambda: True)
+    w = await team_world(runner_env, workspace_dir=str(tmp_path), background_model="claude-background")
+    for mode in ("_team_formation_mode", "_goal_resource_mode", "_box_mode"):
+        setattr(w.env.settings, mode, "on")
+    goal = await active(w)
+    assert goal.mode == "contained"
+    await set_goal(w, goal, standing_resources=True)
+    goal = await goal_row(w, goal)
+    assert can_form(goal, w.env.settings)
+    async with w.db.session() as s:  # an eligible goal never has the sandbox: the clause it had in can_form was empty
+        with pytest.raises(Exception, match="chk_goals_sandbox"):
+            await s.execute(update(type(goal)).where(type(goal).id == goal.id).values(sandbox=True))
+    root, _ = await started(w, goal)
+    _, plan = (await w.chain.turn_context(root.id)).tools["goal_plan"]
+    assert not (await plan(request_team="Build it and check it"))[1]
+    await first_result(w, root)
+    async with w.db.session() as s:
+        await s.execute(
+            update(Intention).where(Intention.root_id == root.id).values(state="closed", close_reason="resolved")
+        )
+        await s.commit()
+    assert await w.driver.close_finished() == 1
+    assert await w.driver.start_session(goal.id, trigger="run_now") is not None
+    new = await goal_row(w, goal)
+    assert new.team_formation == "formed" and not new.sandbox
+    assert sandbox.goal_refusal(w.env.settings, new) is None
+    assert sandbox.effective(w.env.settings, new) == GoalSandbox(True, False, ())
+    row = (await w.store.sessions(goal.id))[-1]
+    ref = GoalSessionRef(goal.id, row.id, row.n, row.root_id, row.started_at, team=True)
+    tools = TeamTools(w.db, w.env.settings, w.env.heart, w.store, ref, arrival_n=1, deadline=2000.0)
+    assert tools._box_refusal(new, ("box_run",)) is None
+    text = (await tools.team_status())[0]
+    builder = next(line for line in text.splitlines() if line.startswith("- builder"))
+    assert "Not usable for this goal" not in builder

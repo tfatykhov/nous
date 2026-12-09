@@ -7,9 +7,11 @@ import type { GoalSandbox as Own } from '../../lib/goals';
 // F125: what a goal has of the sandbox, over PUT /goals/{ref}/sandbox. The stand-in server keeps what it is sent, refuses
 // one that was made for something else, and asks for a confirmation, as nous/goals/store.py does.
 
-type Part = { on: boolean; home_open: boolean; repositories: string[]; merge: string[] };
+type Part = { on: boolean; home_open: boolean; repositories: string[]; merge: string[]; make_repositories: boolean | null };
 const CHANGED = "This goal's sandbox has changed since the page was read. Look at it and try again.";
-const partOf = (o: Own): Part => ({ on: o.allowed, home_open: o.home_open, repositories: o.repositories, merge: o.merge });
+const partOf = (o: Own): Part => ({
+  on: o.allowed, home_open: o.home_open, repositories: o.repositories, merge: o.merge, make_repositories: o.make_repositories,
+});
 
 let calls: { method: string; url: string; body: unknown }[] = [];
 let own: Own;
@@ -27,11 +29,13 @@ beforeEach(() => {
     const body = JSON.parse(String(init.body)) as Part & { was: Part; confirm: boolean };
     calls.push({ method: init.method ?? 'GET', url, body });
     const loosens = (body.on && !own.allowed) || body.repositories.some((r) => !own.repositories.includes(r))
-      || body.merge.some((r) => !own.merge.includes(r));
+      || body.merge.some((r) => !own.merge.includes(r)) || (body.make_repositories === true && own.make_repositories !== true);
     let [status, payload]: [number, unknown] = answer ?? [200, { enabled: true }];
     if (!answer && JSON.stringify(body.was) !== JSON.stringify(partOf(own))) [status, payload] = [409, { error: CHANGED }];
     else if (!answer && loosens && !body.confirm) [status, payload] = [409, { error: ASKS, needs_confirm: true }];
-    else if (!answer) own = { ...own, allowed: body.on, home_open: body.home_open, repositories: body.repositories, merge: body.merge };
+    else if (!answer) {
+      own = { ...own, allowed: body.on, home_open: body.home_open, repositories: body.repositories, merge: body.merge, make_repositories: body.make_repositories };
+    }
     return new Response(JSON.stringify(payload), { status });
   }));
 });
@@ -70,9 +74,9 @@ describe("a goal's part of the sandbox", () => {
     const said = await screen.findByText('The team may use the sandbox.');
     await waitFor(() => expect(document.activeElement).toBe(said));
     expect(radio(SANDBOX_WORDS.label, 'On').checked).toBe(true);
-    const body = { on: true, home_open: true, repositories: [], merge: [] };
+    const body = { on: true, home_open: true, repositories: [], merge: [], make_repositories: null };
     expect(calls.map((c) => [c.method, c.url])).toEqual([['PUT', '/goals/G-0012/sandbox'], ['PUT', '/goals/G-0012/sandbox']]);
-    const was = { on: false, home_open: true, repositories: [], merge: [] };
+    const was = { on: false, home_open: true, repositories: [], merge: [], make_repositories: null };
     expect(bodies()).toEqual([{ ...body, was, confirm: false }, { ...body, was, confirm: true }]);
     expect(onChanged).toHaveBeenCalledTimes(1);
   });
@@ -97,7 +101,7 @@ describe("a goal's part of the sandbox", () => {
     await screen.findByText('Open.');
     await fireEvent.click(radio(SANDBOX_WORDS.label, 'Off'));
     await screen.findByText('The team may not use the sandbox any more.');
-    const [open, closed] = [true, false].map((home_open) => ({ on: true, home_open, repositories: ['a/b'], merge: [] }));
+    const [open, closed] = [true, false].map((home_open) => ({ on: true, home_open, repositories: ['a/b'], merge: [], make_repositories: null }));
     expect(bodies()).toEqual([
       { ...closed, was: open, confirm: false },
       { ...open, was: closed, confirm: false },
@@ -166,7 +170,7 @@ describe("a goal's part of the sandbox", () => {
     const said = await screen.findByText(CHANGED);
     expect(said.getAttribute('role')).toBe('alert');
     await waitFor(() => expect(document.activeElement).toBe(said));
-    expect(wasOf(1)).toEqual({ on: true, home_open: true, repositories: [], merge: [] });
+    expect(wasOf(1)).toEqual({ on: true, home_open: true, repositories: [], merge: [], make_repositories: null });
     expect(own).toMatchObject({ ...meanwhile, repositories: [] });
     expect(radio(SANDBOX_WORDS.label, own.allowed ? 'On' : 'Off').checked).toBe(true);
     expect(question()).toBeNull();
@@ -232,6 +236,39 @@ describe("a goal's part of the sandbox", () => {
     await view.rerender({ goal: { ref: 'G-0013', sandbox: goalSandbox({ allowed: true }) }, onChanged });
     expect(document.querySelector('.ask')).toBeNull();
     expect((within(where).getByRole('textbox', { name: 'Add a repository' }) as HTMLInputElement).value).toBe('');
+  });
+
+  it("says whether its team may make repositories: as the Team tab says until it is set, and asks before yes", async () => {
+    const where = show({ allowed: true, account: 'nous-bot' });
+    const label = 'Its team may make repositories';
+    expect(radio(label, 'As the Team tab').checked).toBe(true);
+    expect(within(where).getByText(/Up to 3 private repositories under nous-bot, with names it chooses\. None is ever deleted or renamed\. The Team tab says yes\./)).toBeTruthy();
+    await fireEvent.click(radio(label, 'Yes'));
+    await asking();
+    expect(radio(label, 'As the Team tab').checked).toBe(true);
+    await fireEvent.click(within(question()).getByRole('button', { name: 'Allow it' }));
+    await screen.findByText('Its team may make repositories.');
+    expect(radio(label, 'Yes').checked).toBe(true);
+    await fireEvent.click(radio(label, 'No'));
+    await screen.findByText('Its team may not make repositories.');
+    await fireEvent.click(radio(label, 'As the Team tab'));
+    await screen.findByText('Its team makes repositories as the Team tab says.');
+    expect(bodies().map((b) => (b as Part).make_repositories)).toEqual([true, true, false, null]);
+    expect(bodies().map((b) => (b as { confirm: boolean }).confirm)).toEqual([false, true, false, false]);
+  });
+
+  it('names the repositories its team made, and the account once the relay says it', () => {
+    const where = show({ allowed: true, repositories: ['nous-bot/site', 'a/b'], merge: ['nous-bot/site'], made: ['nous-bot/site'], make_default: false });
+    const item = within(where).getByText('nous-bot/site').closest('li') as HTMLElement;
+    expect(within(item).getByText('Made by the team')).toBeTruthy();
+    expect(within(within(where).getByText('a/b').closest('li') as HTMLElement).queryByText('Made by the team')).toBeNull();
+    expect(within(where).getByText(/under the relay's account once it reports it, with names it chooses\. .*The Team tab says no\./)).toBeTruthy();
+    cleanup();
+    // A goal without a team yet (standing access): the switch is there for when it forms one, the rest is not.
+    own = goalSandbox({ allowed: true });
+    render(GoalSandbox, { goal: { ref: 'G-0012', sandbox: own }, publicOnly: true, onChanged });
+    expect(radio('Its team may make repositories', 'As the Team tab').checked).toBe(true);
+    expect(screen.queryByText('Home network')).toBeNull();
   });
 
   it('shows markup of the server as text', () => {

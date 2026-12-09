@@ -521,6 +521,8 @@ class GoalStore:
                 raise GoalRefused(why)
             if sandbox.merge:  # it asks to be confirmed, which a new goal's form does not do
                 raise GoalRefused(goal_sandbox.MERGE_LATER)
+            if sandbox.make is not None:
+                raise GoalRefused(goal_sandbox.MAKE_LATER)
         if commands is not None:
             if proposed_by != "owner":
                 raise GoalRefused(goal_commands.PROPOSER)
@@ -1561,6 +1563,55 @@ class GoalStore:
                 if not goal.team:
                     values.update(sandbox=False, sandbox_home=False, sandbox_repositories=[], sandbox_merge=[])
             return await self._apply(s, goal, LIVE_STATES, values, actor=actor, note=note, evidence=_via(proof))
+
+    async def add_made_repository(
+        self, goal_id: UUID, full_name: str, *, session_id: UUID, session_n: int
+    ) -> tuple[Goal, bool]:
+        """A private repository the team of the open team session ``session_id`` reserves (``owner/name``): it is added
+        to the goal's repositories, merge list and made list, and the relay makes it at its first use. A goal that used
+        the sandbox by standing access gets it as its own, with the home network closed. Every rule is asked again
+        under the goal's lock. ``(goal, False)``: it was reserved already, and nothing was written."""
+        async with self._locked(goal_id) as (s, goal, _now):
+            made = list(goal.sandbox_made or [])
+            if full_name.lower() in (item.lower() for item in made):
+                return goal, False
+            open_session = await s.scalar(
+                select(GoalSession.id).where(
+                    GoalSession.agent_id == self.agent_id,
+                    GoalSession.id == session_id,
+                    GoalSession.goal_id == goal.id,
+                    GoalSession.team.is_(True),
+                    GoalSession.ended_at.is_(None),
+                )
+            )
+            if open_session is None:
+                raise GoalRefused("this session has ended")
+            if (why := goal_sandbox.goal_refusal(self._settings, goal)) is not None:
+                raise GoalRefused(f"the team cannot use the sandbox: {why}")
+            if not goal_sandbox.may_make(self._settings, goal):
+                raise GoalRefused("the owner does not let this goal's team make repositories")
+            if len(made) >= goal_sandbox.MADE_MAX:
+                raise GoalRefused(f"this goal's team has made {goal_sandbox.MADE_MAX} repositories, the most it may")
+            repositories, merge = list(goal.sandbox_repositories or []), list(goal.sandbox_merge or [])
+            if len(repositories) >= goal_sandbox.MAX_REPOSITORIES:
+                raise GoalRefused("this goal's list of repositories is full")
+            self._not_own_repository(GoalSandbox(merge=(full_name,)))
+            # Two goals reserving the same name wait for each other here; the relay refuses one it did not make anyway.
+            await s.execute(select(func.pg_advisory_xact_lock(func.hashtext(f"made:{self.agent_id}"))))
+            listed = await s.execute(
+                select(Goal.sandbox_repositories, Goal.sandbox_made).where(Goal.agent_id == self.agent_id)
+            )
+            if any(str(item).lower() == full_name.lower() for row in listed for items in row for item in items or ()):
+                raise GoalRefused(f"{full_name} is already in a goal's list of repositories: give another name")
+            values: dict[str, Any] = {
+                "sandbox_repositories": [*repositories, full_name],
+                "sandbox_merge": [*merge, full_name],
+                "sandbox_made": [*made, full_name],
+            }
+            if not goal.sandbox:
+                values.update(sandbox=True, sandbox_home=False)
+            note = f"The team reserved the private repository {full_name}."
+            return await self._apply(s, goal, ("active",), values, actor="chain", note=note, session_n=session_n), True
 
     def _not_own_repository(self, sandbox: GoalSandbox) -> None:
         """Refused when ``sandbox`` may merge to Nous's own repository, in any spelling."""

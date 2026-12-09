@@ -12,7 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from test_goals_schema import _agent, _insert_goal
 
 from nous import team_task
-from nous.autonomy import sandbox
+from nous.autonomy import sandbox, sandbox_files
 from nous.goals import team as goal_team
 from nous.storage.migrator import _split_sql_statements
 from nous.storage.models import Goal
@@ -85,6 +85,29 @@ async def test_migration_144_applies_twice(db):
         assert row.scalar_one() == ["o/a"]
 
 
+async def test_migration_148_applies_twice_and_a_goal_makes_at_most_three(db):
+    made = MIGRATION.with_name("148_goal_made_repositories.sql").read_text(encoding="utf-8")
+    async with db.session() as s:
+        for _ in range(2):
+            for statement in _split_sql_statements(made):
+                await s.execute(text(statement))
+        await s.commit()
+    agent = _agent()
+    await _insert_goal(db, agent)
+    async with db.session() as s:
+        read = text("SELECT sandbox_make, sandbox_made FROM brain.goals WHERE agent_id = :a")
+        row = await s.execute(read, {"a": agent})
+        assert tuple(row.one()) == (None, [])  # every goal follows the Team tab
+        # A made name need not stay listed: the owner may remove it, and it still counts.
+        three = ["o/a", "o/b", "o/c"]
+        await s.execute(Goal.__table__.update().where(Goal.agent_id == agent).values(sandbox_made=three))
+        await s.commit()
+    for bad in (["o/a", "o/b", "o/c", "o/d"], {"o/a": 1}):
+        with pytest.raises(IntegrityError, match="chk_goals_sandbox_made"):
+            async with db.session() as s:
+                await s.execute(Goal.__table__.update().where(Goal.agent_id == agent).values(sandbox_made=bad))
+
+
 def test_the_model_names_the_check():
     names = {c.name for c in Goal.__table__.constraints if isinstance(c, CheckConstraint)}
     assert "chk_goals_sandbox" in names
@@ -132,6 +155,10 @@ async def test_a_goal_with_a_team_says_what_it_has_and_one_without_says_nothing(
         "home_open": True,
         "repositories": [],
         "merge": [],
+        "make_repositories": None,
+        "make_default": True,
+        "made": [],
+        "account": None,
         "can_edit": True,
     }
     plain = await env.call("POST", "/goals", json=NEW)
@@ -191,6 +218,38 @@ async def test_merging_is_part_of_the_body_and_of_what_the_page_saw(env):
     assert outside.status_code == 409 and outside.json()["error"] == sandbox.MERGE_OUTSIDE
     new = await env.call("POST", "/goals", json={**NEW, "team": True, "sandbox": merging})
     assert new.status_code == 409 and new.json()["error"] == sandbox.MERGE_LATER
+
+
+async def test_its_team_making_repositories_follows_the_team_tab_unless_the_page_says(env, monkeypatch):
+    monkeypatch.setattr(sandbox_files, "relay_login", lambda parts: "nous-bot")
+    ref = (await _made(env))["ref"]
+    told = (await env.call("GET", f"/goals/{ref}")).json()["sandbox"]
+    assert (told["make_repositories"], told["make_default"], told["account"]) == (None, True, "nous-bot")
+    asked = await _change(env, ref, **{**NONE, "on": True}, make_repositories=True)
+    assert asked.status_code == 409 and asked.json()["needs_confirm"] is True
+    assert "3 private repositories" in asked.json()["error"]
+    done = await _change(env, ref, **{**NONE, "on": True}, make_repositories=True, confirm=True)
+    assert done.status_code == 200 and done.json()["sandbox"]["make_repositories"] is True
+    assert "its team may make repositories" in done.json()["journal"][0]["text"]
+    on = {**NONE, "on": True, "make_repositories": True}
+    stale = await _change(env, ref, was={**NONE, "on": True}, **{**on, "make_repositories": False})
+    assert stale.status_code == 409 and "changed since the page was read" in stale.json()["error"]
+    back = await _change(env, ref, was=on, **{**on, "make_repositories": None})
+    assert back.status_code == 200 and back.json()["sandbox"]["make_repositories"] is None
+    env.settings._team_repositories_mode = "off"
+    assert (await env.call("GET", f"/goals/{ref}")).json()["sandbox"]["make_default"] is False
+    made = {**NEW, "team": True, "sandbox": {"on": True, "make_repositories": True}}
+    new = await env.call("POST", "/goals", json=made)
+    assert new.status_code == 409 and new.json()["error"] == sandbox.MAKE_LATER
+
+
+async def test_what_its_team_made_is_shown_and_no_part_of_a_change(env):
+    ref = (await _made(env))["ref"]
+    goal = await env.store.get(ref)
+    await set_values(env.store, goal, sandbox_made=["o/site"])
+    assert (await env.call("GET", f"/goals/{ref}")).json()["sandbox"]["made"] == ["o/site"]
+    done = await _change(env, ref, **BODY, confirm=True)  # the page's was has no made: it is not compared
+    assert done.status_code == 200 and done.json()["sandbox"]["made"] == ["o/site"]
 
 
 async def test_a_body_is_whole_or_refused(env):

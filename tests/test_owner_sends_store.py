@@ -64,9 +64,10 @@ def test_the_entries_of_the_card_and_their_safe_defaults():
     assert not {entry.key for entry in ENTRIES} & {limit.key for limit in LIMITS}
     for entry in ENTRIES:
         assert entry.check(entry.default) is None
-        # The one exception, by key: the owner asked on 2026-12-08 that a check finish a team's one-off goal by
-        # default. Every other switch starts at its safe value, so a new default-on switch still fails here.
-        if entry.key == "goal_auto_finish_mode":
+        # The exceptions, by key: the owner asked on 2026-12-08 that a check finish a team's one-off goal by default,
+        # and on 2026-12-09 that a team may make repositories by default. Every other switch starts at its safe value,
+        # so a new default-on switch still fails here.
+        if entry.key in ("goal_auto_finish_mode", "team_repositories_mode"):
             assert entry.default == "on" and entry.loosens("off", "on") is not None  # turning it on still confirms
             continue
         # Off is its safe value for tasks, yet turning it off lets a team's goal finish on a report the judge would

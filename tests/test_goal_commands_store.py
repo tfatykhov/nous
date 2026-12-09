@@ -525,6 +525,7 @@ NO_MODE = {
     "request_run_now",
     "raise_budget",
     "change_sandbox",
+    "add_made_repository",
     "change_sessions",
     "extend_deadline",
     "add_note",

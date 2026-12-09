@@ -1736,6 +1736,8 @@ class Settings(BaseSettings):
     _file_analysis_model: str = PrivateAttr(default="claude-haiku-5-5")
     # A team's done claim the check confirms finishes the goal: on | off.
     _goal_auto_finish_mode: str = PrivateAttr(default="on")
+    # A team that may use the sandbox may make private repositories, unless its goal says otherwise: on | off.
+    _team_repositories_mode: str = PrivateAttr(default="on")
     # F118: a task report the outside judge finds not backed, with high confidence, is flagged and shown to the owner.
     _outside_judge_reports_mode: str = PrivateAttr(default="off")
     _outside_judge_decisions_mode: str = PrivateAttr(default="off")
@@ -5107,6 +5109,12 @@ class Settings(BaseSettings):
     def goal_auto_finish_mode(self) -> str:
         """``on``: a team's done claim that the check confirms finishes its goal; else it waits for the owner."""
         return self._goal_auto_finish_mode
+
+    @property
+    def team_repositories_mode(self) -> str:
+        """``on``: the team of a goal that says nothing of its own may make private repositories
+        (nous/autonomy/sandbox)."""
+        return self._team_repositories_mode
 
     @property
     def outside_judge_reports_mode(self) -> str:

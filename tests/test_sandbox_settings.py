@@ -134,6 +134,46 @@ def test_what_the_journal_says():
     )
 
 
+def test_whether_a_team_may_make_repositories_follows_the_team_tab_unless_its_goal_says():
+    entry = entry_by_key(sandbox.MAKE_KEY)
+    assert (entry.card, entry.kind, entry.default, entry.values) == ("team", "switch", "on", ("off", "on"))
+    assert Settings(_env_file=None, agent_id="a").team_repositories_mode == "on"
+    assert entry.loosens("off", "on") and entry.loosens("on", "off") is None and entry.check("yes")
+    for standing, own, may in (("on", None, True), ("off", None, False), ("off", True, True), ("on", False, False)):
+        goal = SimpleNamespace(sandbox_make=own)
+        assert sandbox.may_make(SimpleNamespace(team_repositories_mode=standing), goal) is may
+    # The goal's own value, and what it made, are read from its row; what it made is no part of a change.
+    row = SimpleNamespace(
+        sandbox=True, sandbox_home=False, sandbox_repositories=["o/a"], sandbox_merge=["o/a"], sandbox_make=False,
+        sandbox_made=["o/a"],
+    )  # fmt: skip
+    own = GoalSandbox.of(row)
+    assert (own.make, own.made) == (False, ("o/a",)) and own == GoalSandbox(True, False, ("o/a",), ("o/a",), False)
+    assert own.columns()["sandbox_make"] is False and "sandbox_made" not in own.columns()
+
+
+def test_a_made_repository_is_named_by_the_team_in_one_form():
+    for good in ("site", "a", "my-site-2", "0", "a" * 40):
+        assert sandbox.made_name_problem(good) is None, good
+    for bad in ("", "A", "Site", "../x", "a/b", "-a", "a_b", "a.b", "a" * 41, "a b", None, 5):
+        assert sandbox.made_name_problem(bad), bad
+    assert sandbox.MADE_MAX == 3
+
+
+def test_letting_its_team_make_repositories_asks_once():
+    asks, words = sandbox.goal_loosens, sandbox.goal_words
+    on = GoalSandbox(True)
+    said = asks(on, GoalSandbox(True, make=True))
+    assert "3 private repositories" in said and "deleted or renamed" in said
+    assert asks(GoalSandbox(True, make=True), GoalSandbox(True, make=True)) is None
+    assert asks(on, GoalSandbox(True, make=False)) is None and asks(on, GoalSandbox(True, make=None)) is None
+    assert asks(GoalSandbox(), GoalSandbox(False, make=True)) is None  # nothing asks while it is off
+    assert "3 private repositories" in asks(GoalSandbox(False, make=True), GoalSandbox(True, make=True))
+    assert words(on, GoalSandbox(True, make=True)) == "Sandbox: its team may make repositories."
+    assert words(on, GoalSandbox(True, make=False)) == "Sandbox: its team may not make repositories."
+    assert words(GoalSandbox(True, make=False), on) == "Sandbox: its team makes repositories as the Team tab says."
+
+
 def test_a_goal_has_one_name_for_the_owner_and_one_for_the_sandbox():
     assert sandbox.folder_name("G-0012") == "g12" and sandbox.folder_ref("g12") == "G-0012"
     assert sandbox.folder_name("") == "" == sandbox.folder_name("g12")
@@ -364,6 +404,21 @@ async def test_standing_network_is_public_only_and_owner_denial_survives_setting
     assert sandbox.goal_refusal(settings, await w.store.get(solo.id)) is not None
     settings._box_mode = "off"
     assert sandbox.goal_refusal(settings, await w.store.get(team.id)) == sandbox.OFF
+
+
+@pg
+async def test_make_on_a_solo_standing_goal_is_kept_and_its_sandbox_stays_off(teams, folders):
+    w = teams
+    w.env.settings._goal_resource_mode = "on"
+    w.env.settings._box_mode = "on"
+    solo = await active(w)
+    public = GoalSandbox(True, False, ())
+    made = GoalSandbox(True, False, (), make=True)
+    await w.store.change_sandbox(solo.id, made, was=public, actor="owner", confirm=True)
+    row = await w.store.get(solo.id)
+    assert (row.sandbox, row.sandbox_make, sandbox.effective(w.env.settings, row)) == (
+        False, True, GoalSandbox(True, False, (), make=True),
+    )  # fmt: skip
 
 
 @pg

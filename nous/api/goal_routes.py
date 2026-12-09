@@ -86,6 +86,7 @@ sentence.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import hmac
@@ -120,7 +121,7 @@ from nous.api import tool_policy
 from nous.api.autonomy_routes import registered_tools, tool_classes_words, tool_group
 from nous.api.owner_guard import OwnerGuard
 from nous.api.tool_classes import MCP_TOOL_PREFIX, McpIdentity, mcp_tool_background, mcp_tool_identity
-from nous.autonomy import sandbox, tool_guard
+from nous.autonomy import sandbox, sandbox_files, tool_guard
 from nous.autonomy.sandbox import GoalSandbox
 from nous.brain.continuation import owner_channel
 from nous.goals import activity as goal_activity
@@ -300,10 +301,11 @@ class SandboxState(_Body):
     home_open: StrictBool
     repositories: list[Annotated[Text, Field(max_length=200)]] = Field(max_length=1000)
     merge: list[Annotated[Text, Field(max_length=200)]] = Field(default=[], max_length=1000)
+    make_repositories: StrictBool | None = None  # None: as the owner's Team tab says
 
     def sandbox(self) -> GoalSandbox:
         """What the store takes."""
-        return GoalSandbox(self.on, self.home_open, tuple(self.repositories), tuple(self.merge))
+        return GoalSandbox(self.on, self.home_open, tuple(self.repositories), tuple(self.merge), self.make_repositories)
 
 
 class NewSandbox(SandboxState):
@@ -713,13 +715,14 @@ def goal_detail(
     settings: Any,
     awaiting: dict[str, list[dict[str, Any]]] | None,
     mode_ended: str | None = None,
+    account: str | None = None,
 ) -> dict[str, Any]:
     """A goal in full: its row, charter, limits, plan, its newest sessions (the oldest of them first) and how many it
     has in all, journal (newest first), why the harness paused it, the actions the store accepts now, the
     sentence of what its spend does not count, whether it may run any command (``commands_state``; ``mode_ended``
     is the text of the row that ended its mode, when that is its newest change of mode), and what its sessions wait on
     the owner for (``awaiting``, ``nous.goals.awaiting.waiting_items``; None when that could not be read, and then
-    ``awaiting_count`` is None too)."""
+    ``awaiting_count`` is None too). ``account``: the relay's, for its sandbox."""
     count = None if awaiting is None else len(awaiting["proposals"]) + len(awaiting["questions"])
     return {
         "enabled": True,
@@ -739,7 +742,11 @@ def goal_detail(
         **({"recurring": True} if goal.daily_at_minute is not None else {}),
         # A goal with a team: the numbers it was made with.
         **({"team_limits": team_view.limits_of(goal)} if goal.team else {}),
-        **({"sandbox": sandbox_of(goal, settings)} if goal.team or getattr(goal, "standing_resources", False) else {}),
+        **(
+            {"sandbox": sandbox_of(goal, settings, account)}
+            if goal.team or getattr(goal, "standing_resources", False)
+            else {}
+        ),
         **({"standing_resources": True} if goal.standing_resources else {}),
         **({"team_formation": {"state": goal.team_formation}} if goal.team_formation else {}),
         "mode_until": _iso(goal.mode_until),
@@ -796,8 +803,9 @@ def sandbox_options(settings: Any) -> dict[str, Any]:
     }
 
 
-def sandbox_of(goal: Goal, settings: Any) -> dict[str, Any]:
-    """What a goal with a team has of the sandbox (F125)."""
+def sandbox_of(goal: Goal, settings: Any, account: str | None = None) -> dict[str, Any]:
+    """What a goal with a team has of the sandbox (F125). ``account``: the relay's, under which its team makes
+    repositories, while it is known."""
     own = sandbox.effective(settings, goal)
     return {
         **sandbox_options(settings),
@@ -806,6 +814,10 @@ def sandbox_of(goal: Goal, settings: Any) -> dict[str, Any]:
         "home_open": own.home_open,
         "repositories": list(own.repositories),
         "merge": list(own.merge),
+        "make_repositories": own.make,
+        "make_default": getattr(settings, sandbox.MAKE_KEY, "off") == "on",
+        "made": list(own.made),
+        "account": account,
         "can_edit": goal.state in LIVE_STATES,
     }
 
@@ -1070,6 +1082,7 @@ def build_goal_routes(
             settings=settings,
             awaiting=await waiting_items(goal, now),
             mode_ended=await mode_ended(goal),
+            account=await asyncio.to_thread(lambda: sandbox_files.relay_login(sandbox_files.read_parts())),
         )
 
         if goal.delivery_rule:

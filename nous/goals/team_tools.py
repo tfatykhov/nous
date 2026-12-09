@@ -107,7 +107,11 @@ _RESERVED = ("Coordinator", "Check", "Nous", "First task", "You", "owner", "syst
 BOX_HINT = (
     "A member whose tools, or whose type's tools, include box_run or box_keep works in the goal's sandbox, if the "
     "owner allowed this goal one: it runs shell commands there with box_run (there is no bash) and keeps files from "
-    "there with box_keep."
+    "there with box_keep. To deliver code: a sandbox member builds it, pushes a nous-box branch and, where team_status "
+    "says this goal may merge in the repository, opens its pull request without merging; then, with after, a second "
+    "sandbox member (a role from team_status, if one fits) runs its tests, reads the pull request's checks and merges "
+    "only when both pass, then pulls main and keeps that tree, packed in one file, with box_keep; then the deploy "
+    "task, with after on both tasks and the second task's out/ in artifacts, deploys from that copy of main."
 )
 # The stored proposal error keeps this prefix even at the minimum inbox clipping limit.
 CENSOR_FINAL = "Censor veto:"
@@ -140,8 +144,9 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
         "one fits the work. One task cannot both read private "
         "things and go online. A task that goes online is checked first for details it does not need. With after, it "
         "waits for earlier tasks and starts by itself when they are all done, so you can lay out several steps in one "
-        "turn. To deploy what a member built through a connected service, give the deploy task after on the build "
-        "task and the build task's out/ folder in artifacts."
+        "turn. To deploy what a member built through a connected service, give the deploy task after on every task "
+        "it follows and, in artifacts, the out/ folder of the task that kept what is deployed: after a merge, the copy "
+        "of main that task pulled and kept."
     ),
     "input_schema": {
         "type": "object",
@@ -1977,6 +1982,20 @@ class TeamTools:
         shown = data_lines("\n".join(names[:50]))
         return f"Output paths available for task_assign.artifacts.{next_page} {IS_DATA}\n{shown}"
 
+    def _sandbox_lines(self, goal: Goal) -> list[str]:
+        """What this goal's sandbox has, for a goal that may use it: its repositories, and how many more its team may
+        make."""
+        own = sandbox.effective(self._settings, goal)
+        if own.repositories:
+            merge = ", ".join(own.merge) or "none"
+            lines = [f"This goal's sandbox: repositories {', '.join(own.repositories)}; may merge in {merge}."]
+        else:
+            lines = ["This goal's sandbox has no repository: deliver code as files in a task's out/ folder."]
+        left = sandbox.MADE_MAX - len(own.made)
+        if left > 0 and sandbox.may_make(self._settings, goal):
+            lines.append(f"The team may make {left} more repositories (goal_plan new_repository).")
+        return lines
+
     async def _team_status(self) -> str:
         async with self._db.session() as s:
             row = await s.get(GoalSession, self._ref.session_id)
@@ -2044,6 +2063,8 @@ class TeamTools:
                 f"Use team_status(artifact_session={row.n}) for this session's assignable output paths, "
                 "or give an earlier session number of this goal."
             )
+        if self._box_refusal(goal, ("box_run",)) is None:
+            lines += self._sandbox_lines(goal)
         if self._box_refusal(goal, ("box_run",)) is None and (relays := await team_task.relay_credentials()):
             lines.append("Service relay names for task_assign with box_run: " + ", ".join(sorted(relays)))
             if any(getattr(relay, "job", None) is not None for relay in relays.values()):

@@ -8,7 +8,8 @@ and the repositories. It does not turn the sandbox off: who runs a command asks 
 
 - ``gate.json``: the master switch, the home network, the goals that may use the sandbox and whether the home network is
   open to each, no address blocked, and the largest number of bytes the gate takes.
-- ``relay.json``: those goals and their repositories; none while the sandbox is off.
+- ``relay.json``: those goals and their repositories, those where each may merge and those its team made; none while
+  the sandbox is off.
 - ``keeper/start-*.json``: a snapshot when a session of a goal that may use the sandbox starts. It stays until it is
   answered and is then deleted. Other files of the folder are not touched.
 
@@ -58,6 +59,7 @@ KEEPER_BYTES = 1024 * 1024
 REQUESTS_MAX = 1000
 
 _BOX = re.compile(r"box([1-9])")
+_LOGIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}")  # an account of the code host, as box/relay.py reads it
 _REQUEST = re.compile(r"start-[0-9]{1,16}-g[1-9][0-9]{0,3}\.json")
 _FINAL = ("done", "refused", "failed")
 
@@ -142,6 +144,15 @@ def read_parts() -> Parts:
     keeper = read_object(STATUS / "keeper" / "status.json", KEEPER_BYTES)
     installed = CONF.is_dir() and any(part is not None for part in (*boxes.values(), gate, relay, keeper))
     return Parts(installed, boxes, gate, relay, keeper)
+
+
+def relay_login(parts: Parts) -> str | None:
+    """The account of the relay's key, as its status says while it reports; None while that is not known."""
+    relay = parts.relay
+    login = relay.get("login") if relay is not None else None
+    if not isinstance(login, str) or not _LOGIN.fullmatch(login):
+        return None
+    return None if _old(_time_of(relay, "written"), time.time(), PART_OLD_S) else login
 
 
 def _answers(keeper: Mapping[str, Any] | None) -> dict[str, str]:
@@ -268,8 +279,19 @@ class SandboxFiles:
         )
         listed = {name: list(goal.repositories) for name, goal in goals.items()}
         merge = {name: list(goal.merge) for name, goal in goals.items() if goal.merge}
-        # Version 2 while no goal may merge, so that a relay that reads only version 2 goes on working until then.
-        relay = {"v": 3, "goals": listed, "merge": merge} if merge else {"v": 2, "goals": listed}
+        # Those its team made that are still listed: the relay makes one of them, and never takes over one it did not.
+        made = {
+            name: [item for item in goal.repositories if item in goal.made]
+            for name, goal in goals.items()
+            if set(goal.made) & set(goal.repositories)
+        }
+        # Version 2 while no goal may merge, 3 while none has a made repository, so that an older relay goes on working
+        # until then.
+        relay = {"v": 2, "goals": listed}
+        if merge or made:
+            relay = {"v": 3, "goals": listed, "merge": merge}
+        if made:
+            relay = {**relay, "v": 4, "made": made}
         _write(CONF / "relay.json", {**relay, "written": written})
         self._clean(parts)
 

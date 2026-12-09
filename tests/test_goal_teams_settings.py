@@ -176,6 +176,7 @@ def test_none_is_read_when_the_app_is_built():
         "brief_checks_per_day",
         "file_analysis_model",
         "goal_auto_finish_mode",
+        "team_repositories_mode",
         *NUMBERS,
     }
     for path in (ROOT / "nous").rglob("*.py"):

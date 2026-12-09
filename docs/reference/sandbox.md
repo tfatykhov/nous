@@ -110,12 +110,13 @@ The formats are in the first lines of each program.
 | File | Written by | What it says |
 |---|---|---|
 | `/conf/gate.json` | application | on, home open, the goals and whether home is open to each, block list, bytes out per hour. Older than ten minutes, missing or broken: the home subnet is closed |
-| `/conf/relay.json` | application | the goals and their repositories, and from version 3 those each may merge in. Older than ten minutes, missing or broken: the relay forwards nothing |
+| `/conf/relay.json` | application | the goals and their repositories, from version 3 those each may merge in, and from version 4 those its team made. Older than ten minutes, missing or broken: the relay forwards nothing |
 | `/conf/keeper/<id>.json` | application | one request each: take a snapshot, restore |
 | `box.json`, `place.json` | box | open and why not, the goal, commands; for gate, relay and keeper: the box's address, the goal it holds, commands |
 | `gate.json`, `gate.log` | gate | the last round of checks, `home` (`open`, `closed_by_owner`, `closed_by_check`, `closed_by_settings`, `closed_by_host`, `closed`) and since when; one line per connection, with its box and goal |
 | `status.json`, `snapshots-g12.json` | keeper | whether it is ready, a row for each goal, answers, problem; the snapshots of a goal. Root's alone: the folder is 0700, its files 0600, read by the boxes' servers and the application. Without a keeper that is ready, and while its folder has another owner or mode, no command runs |
-| `relay.json`, `relay.log` | relay | the last round of checks, the state of the list, whether pull requests are on (`api`); one line per request, with its box and goal, and for a pull request its number and sha |
+| `relay.json`, `relay.log` | relay | the last round of checks, the state of the list, whether pull requests are on (`api`), the account of its key (`login`, null until read); one line per request, with its box and goal, and for a pull request its number and sha |
+| `made.json` | relay | beside its status file, on the status volume: each repository the relay made, and for which goal. It is written only after the code host made it private, and survives restarts. Unreadable or broken: every made repository is refused (`made_record`), and the file is never written over |
 
 A status file stays after its container was stopped: a reader looks at its time first. The words for the settings and the list can be a minute old. The box's answer to `health` is the state of the box's checks; a command may still be refused.
 
@@ -358,6 +359,19 @@ The owner's part:
 - A repository on a goal's merge list runs whatever the workflows of its default branch do, with code a box wrote, as soon as it is merged. List only repositories where that is acceptable.
 - `RELAY_NO_MERGE` is a backstop that holds even when a list says otherwise. Set empty in the relay's environment, it keeps no repository out; compose sets `tfatykhov/nous` when `BOX_RELAY_NO_MERGE` is empty. A value there replaces it, so list `tfatykhov/nous` in it too.
 - Deploy: migration 144, then the relay's image (it reads list versions 2 and 3), then the application. The application writes version 3 only once a goal may merge, and a relay that reads only version 2 then forwards nothing. Rollback: turn **May merge** off on every goal, or roll the application back, before the relay.
+
+## Repositories a team makes
+
+A team may make up to 3 private repositories for its goal, under the relay key's account, with names it chooses: lowercase letters, digits and hyphens, 1 to 40, with no prefix. The Team tab's **Let teams make repositories** (`team_repositories_mode`, on by default, live) says whether it may; a goal's own switch on its page, **Its team may make repositories**, says otherwise for that goal (as the Team tab, yes or no; yes asks to be confirmed). A goal made from Telegram follows the Team tab, with no visit to its page.
+
+- The coordinator sends `goal_plan(new_repository="name")` alone. The application reserves `<login>/<name>`: it adds it to the goal's repositories, its merge list and `sandbox_made` (migration 148, at most 3, a name stays there when the owner removes it from the lists). A goal that used the sandbox by standing access gets it as its own, with the home network closed. Each rule is asked again under the goal's lock: an open team session, the goal may use the sandbox, the switch, the count, the full list, Nous's own repository, and no goal's list holding the name in any spelling.
+- The relay makes it at the first git or pull request call of a box of that goal: only when the name is in that goal's `made` list, under the key's own account (`made_account`), not in `made.json` for another goal (`made_taken`), and the code host answers 404 for it. An existing repository is never taken over, private or public, also one of the same account: it is refused (`made_taken`) unless `made.json` says the relay made it for this goal. It is made private, with a README so that it has a main branch; an answer that is not private, or names another repository, is refused (`host_answer`). Until the relay has read its account it answers `starting`. In a rolling hour a goal makes at most 3 (`goal_rate_limited`); `relay.log` has the line `op` `repo_new`.
+- Nothing is ever deleted, renamed or changed in its settings: the relay has no such call.
+- A made repository has no workflows (the key has no `workflow` scope), so its merge is `clean` at once: the team's checking member is its only check. The build pattern a coordinator is told: a member builds and opens the pull request without merging, a second one runs the tests, reads the checks, merges, then pulls main and keeps that tree with `box_keep`; the deploy task waits on both and takes that kept copy of main in `artifacts`.
+
+The owner's part: the relay key stays a classic token with `repo` alone (no `workflow`, no `delete_repo`), of the agent's machine user.
+
+Deploy: migration 148, then the relay's image (it reads list versions 2 to 4), then the application. The application writes version 4 only once a goal has a made repository, and a relay that reads only up to version 3 then forwards nothing. Rollback: turn **Let teams make repositories** off and each goal's switch to no, or roll the application back, before the relay. The made repositories stay with the code host, private; their names stay on the goals' lists as ordinary repositories, and `made.json` stays on the status volume.
 
 ## Relay HTTP operations
 

@@ -40,7 +40,7 @@ from uuid import UUID
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from nous.autonomy import sandbox_files
+from nous.autonomy import sandbox, sandbox_files
 from nous.brain import continuation
 from nous.goals import evidence, owner_message
 from nous.goals import evidence as goal_evidence
@@ -52,6 +52,7 @@ from nous.goals.store import (
     MOVED_REF,
     MOVED_TEXT,
     WAITING_REF,
+    GoalRefused,
     GoalStore,
     clip,
     moved_row,
@@ -188,6 +189,7 @@ class GoalSessionRef:
     started_at: datetime
     team: bool = False
     may_request_team: bool = False
+    may_make_repository: bool = False  # a team's session may reserve a repository (goal_plan new_repository)
 
 
 class _Refused(Exception):
@@ -614,6 +616,10 @@ class GoalTools:
             return FAILED.format(tool="goal_plan", other="goal_note"), True
 
     async def _goal_plan(self, kwargs: dict[str, Any]) -> str:
+        if "new_repository" in kwargs:
+            if "steps" in kwargs:
+                raise _Refused("reserve a repository in a separate call from a plan edit")
+            return await self._new_repository(kwargs["new_repository"])
         if "request_team" in kwargs:
             if "steps" in kwargs:
                 raise _Refused("request a team in a separate call from a plan edit")
@@ -681,6 +687,32 @@ class GoalTools:
         if moving:
             said += f" Moved to the journal to make room: {', '.join(str(step.get('id')) for step in moving)}."
         return said
+
+    async def _new_repository(self, name: Any) -> str:
+        """Reserves a private repository for this goal under the relay's account; the relay makes it at its first
+        use."""
+        if not self._ref.team or not self._ref.may_make_repository:
+            raise _Refused("this session cannot make a repository")
+        if why := sandbox.made_name_problem(name):
+            raise _Refused(why)
+        login = await asyncio.to_thread(lambda: sandbox_files.relay_login(sandbox_files.read_parts()))
+        if login is None:
+            raise _Refused("the sandbox's relay has not said its account yet; try again later")
+        full = f"{login}/{name}"
+        try:
+            goal, added = await self._store.add_made_repository(
+                self._ref.goal_id, full, session_id=self._ref.session_id, session_n=self._ref.session_n
+            )
+        except GoalRefused as refused:
+            raise _Refused(str(refused)) from None
+        left = sandbox.MADE_MAX - len(goal.sandbox_made)
+        if not added:
+            return f"{full} is already reserved for this goal. You may make {left} more."
+        branch = f"nous-box/{sandbox.folder_name(sandbox.goal_ref(goal.short_id))}/"
+        return (
+            f"Reserved {full}, private. A sandbox member pushes a branch {branch}... there; its first git command "
+            f"makes it, with a main branch. This goal may merge in it. You may make {left} more."
+        )
 
     async def _request_team(self, reason: Any) -> str:
         if not isinstance(reason, str) or not 1 <= len(reason) <= 300 or not (reason := _one_line(reason)):
@@ -1022,6 +1054,18 @@ def make_goal_tools(
             "description": "Step ids to finish first. The session cannot send mail, files or connected-service calls "
             "until the prerequisites of its open steps have closed. An empty list clears the prerequisites.",
         }
+        if ref.may_make_repository:
+            plan_schema["description"] += (
+                " Send new_repository alone to reserve a private repository for this goal's code (made at its first "
+                "use); team_status says how many more it may make."
+            )
+            plan_schema["input_schema"]["required"] = []
+            plan_schema["input_schema"]["properties"]["new_repository"] = {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9-]{0,39}$",
+                "description": "The repository's name: 1 to 40 lowercase letters, digits and hyphens. Never the name "
+                "of a repository that exists.",
+            }
     return {
         "goal_note": (GOAL_NOTE_SCHEMA, tools.goal_note),
         "goal_plan": (plan_schema, tools.goal_plan),
