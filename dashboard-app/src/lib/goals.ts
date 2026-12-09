@@ -1522,13 +1522,13 @@ export const FILES_TITLE = 'Files';
 export const FILES_HINT =
   'Refer to a file by its name in the objective or in what done looks like, for example: use background.png as the page background.';
 /** What the server takes, by extension (it checks the content itself). */
-export const FILES_ACCEPT = '.png,.jpg,.jpeg,.gif,.webp,.pdf,.txt,.md,.csv,.json';
-export const FILES_KINDS_TEXT = 'Images (PNG, JPEG, GIF, WebP), PDF, and text files (.txt, .md, .csv, .json).';
+export const FILES_ACCEPT = '.png,.jpg,.jpeg,.pdf,.txt,.md,.csv,.json';
+export const FILES_KINDS_TEXT = 'Images (PNG or JPEG, up to 5 MB), PDF, and text files (.txt, .md, .csv, .json).';
 export const FILES_NONE_TEXT = 'No files yet.';
 export const filesSummary = (n: number) => (n === 0 ? 'None' : n === 1 ? '1 file' : `${formatNumber(n)} files`);
 
 const KIND_WORD: Record<string, string> = {
-  'image/png': 'PNG image', 'image/jpeg': 'JPEG image', 'image/gif': 'GIF image', 'image/webp': 'WebP image',
+  'image/png': 'PNG image', 'image/jpeg': 'JPEG image',
   'application/pdf': 'PDF', 'text/plain': 'Text', 'text/markdown': 'Markdown', 'text/csv': 'CSV', 'application/json': 'JSON',
 };
 /** A file's kind in words. */

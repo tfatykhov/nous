@@ -106,6 +106,18 @@ async def test_a_file_over_the_size_of_one_file_is_413(db, tmp_path) -> None:
 
 
 @pytest.mark.postgres_only
+async def test_an_image_larger_than_a_session_can_look_at_is_413(db, tmp_path) -> None:
+    env = _env(db, tmp_path, goal_attachment_max_mb=10, goal_attachments_total_mb=25)
+    goal = await draft(env.store)
+    pad = b"\x00" * (attachments.IMAGE_MAX_BYTES + 1 - len(PNG))
+    response = await env.call("POST", f"/goals/{goal.id}/attachments", json=_body("mock.png", PNG + pad))
+    assert response.status_code == 413 and "5 MB" in response.json()["error"]
+    assert _files(tmp_path) == []
+    response = await env.call("POST", f"/goals/{goal.id}/attachments", json=_body("spec.pdf", PDF + pad))
+    assert response.status_code == 201  # only images: read_file shows a PDF as text
+
+
+@pytest.mark.postgres_only
 async def test_a_goals_total_and_its_count_are_capped(db, tmp_path) -> None:
     env = _env(db, tmp_path, goal_attachments_total_mb=1)
     goal = await draft(env.store)
@@ -218,8 +230,8 @@ def test_files_past_the_bound_are_counted_and_the_longest_charter_still_fits() -
 
 def test_sniff_reads_the_first_bytes() -> None:
     assert sniff("a.bin", JPEG) == ("image/jpeg", ".jpg")
-    assert sniff("a", b"GIF89a....") == ("image/gif", ".gif")
-    assert sniff("a", b"RIFF\x00\x00\x00\x00WEBPVP8 ") == ("image/webp", ".webp")
+    assert sniff("a.gif", b"GIF89a....") is None  # read_file cannot show a GIF or a WebP, so neither is taken
+    assert sniff("a.webp", b"RIFF\x00\x00\x00\x00WEBPVP8 ") is None
     assert sniff("a.PDF", PDF) == ("application/pdf", ".pdf")
     assert sniff("Notes.MD", "# héllo".encode()) == ("text/markdown", ".md")
     assert sniff("a.exe", b"MZ\x90\x00") is None
