@@ -8,6 +8,7 @@ consistent handling by ToolDispatcher.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import errno
 import hashlib
@@ -24,6 +25,7 @@ from typing import Any
 
 from nous import undo_journal
 from nous.api import tool_policy
+from nous.api.attachment_store import MIN_PDF_TEXT_CHARS
 from nous.api.call_outcome import current_outcome
 from nous.api.commitment_routes import OWNER_SECRET_ENV
 from nous.api.execution_context import BACKGROUND_BASH_TIMEOUT
@@ -31,6 +33,7 @@ from nous.api.tools import ToolDispatcher, _tool_error
 from nous.cancel_provenance import describe_job_cancellation, parse_runner_call, write_job_cancelled_by
 from nous.cognitive.execution_ledger import observed_status
 from nous.config import Settings
+from nous.mcp_client.images import IMAGE_TYPES, SOURCE_MAX_BYTES, prepare_image
 from nous.team_task import PathRefused, WriteFolder, check_room, file_in_folder
 from nous.utils import kill_process_group
 
@@ -51,6 +54,18 @@ _UNDO_WRITE_LOCK_WAIT_SECONDS = 5.0  # write_file's wait for its path lock when 
 # sampling silently dropped the middle of a 303-line report (2026-10-07).
 _READ_FILE_MAX_LINES = 400
 _READ_FILE_MAX_CHARS = 48_000
+# A workspace file read_file shows by its content, not its name: a PNG or JPEG goes to the model as an image (F112's
+# prepare_image decodes and encodes it again, at most SOURCE_MAX_BYTES), a PDF as the text of its first pages.
+_READ_FILE_PDF_MAX_BYTES = 10 * 1024 * 1024
+_READ_FILE_PDF_MAX_PAGES = 50
+_READ_FILE_PDF_MAX_CHARS = 400_000  # pages stop being read past this; the text is paged like a file's
+# Images decoded at a time by read_file (a decode can hold ~190 MB, see images.PIXELS_MAX). Held by the decoding
+# thread itself, so a cancelled call keeps its slot until its thread ends.
+_IMAGE_DECODES = threading.BoundedSemaphore(2)
+# Kinds the name may promise: a file so named whose content is none of them is read as text with a note.
+_BINARY_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".pdf", ".gif", ".webp"})
+# browser_task's screenshots (nous.browser.loop): web pages, kept for the owner and not shown to the agent (F100).
+_BROWSER_TASK_DIR = "browser-task"
 # The only variables a lineage's bash (F099 lineage shell) inherits; the process holds every API key and
 # password. GITHUB_TOKEN stays on purpose: gh authenticates only through it, and `runner.sh launch`, which
 # a lineage may run ungated (owner decision), hands it to the job anyway.
@@ -292,6 +307,63 @@ async def bash_tool(
         return _tool_error(f"Error executing command: {e}")
 
 
+def _sniff(head: bytes) -> str | None:
+    """What a file's first bytes say it is: a media type read_file shows, a name of an image kind it does not, or
+    None (read as text)."""
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if head.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if head.startswith(b"%PDF-"):
+        return "application/pdf"
+    if head.startswith((b"GIF87a", b"GIF89a")):
+        return "GIF"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "WebP"
+    return None
+
+
+def _image_result(target: Path, media_type: str) -> dict[str, Any]:
+    """The image as F112 sends one: its line as the text (all that logs and records keep) and the block after it.
+    Runs in a thread: the decode is bounded by prepare_image, at most two at a time."""
+    with _IMAGE_DECODES:
+        prepared = prepare_image(base64.b64encode(target.read_bytes()).decode("ascii"), media_type)
+    if isinstance(prepared, str):
+        return _tool_error(f"The image was not shown: {prepared}.")
+    return {"content": [{"type": "text", "text": prepared.line()}, prepared.block()]}
+
+
+def _pdf_text(target: Path) -> str:
+    """The text of a PDF's first pages after one line saying what was read. Raises ValueError (the tool's error)
+    when the file cannot be read as a PDF. Runs in a thread."""
+    try:
+        from pypdf import PdfReader
+    except ImportError:
+        raise ValueError("This file is a PDF, and no PDF library is installed here to read its text.") from None
+    texts: list[str] = []
+    try:
+        reader = PdfReader(target)
+        total = len(reader.pages)
+        chars = 0
+        for page in reader.pages[:_READ_FILE_PDF_MAX_PAGES]:
+            texts.append(page.extract_text() or "")
+            chars += len(texts[-1])
+            if chars > _READ_FILE_PDF_MAX_CHARS:
+                break
+    except Exception as e:  # pypdf raises many kinds: damaged, encrypted, unsupported
+        raise ValueError(f"This file starts like a PDF but could not be read as one ({type(e).__name__}).") from None
+    text = "\n".join(texts).strip()
+    read = f"pages 1–{len(texts)}" if len(texts) < total else "every page"
+    head = f"[read_file: PDF of {total} page{'s' if total != 1 else ''}; the text of {read} follows.]"
+    if len(text) < MIN_PDF_TEXT_CHARS:
+        head = (
+            f"[read_file: PDF of {total} page{'s' if total != 1 else ''} with {len(text)} characters of text: it is "
+            "probably scanned, its pages pictures, which read_file does not transcribe. A PDF sent in the chat is "
+            "transcribed.]"
+        )
+    return f"{head}\n{text}" if text else head
+
+
 async def read_file_tool(
     path: str,
     offset: int = 0,
@@ -300,6 +372,9 @@ async def read_file_tool(
     _workspace_dir: str = "/tmp/nous-workspace",
 ) -> dict[str, Any]:
     """Read a file from the workspace directory.
+
+    The first bytes decide how: a PNG or JPEG is answered as F112 answers an MCP image (``_image_result``), a PDF
+    by its text (``_pdf_text``) paged like a file, a GIF or WebP is refused, anything else is read as UTF-8 text.
 
     Args:
         path: File path (relative to workspace or absolute within workspace)
@@ -323,16 +398,37 @@ async def read_file_tool(
         if not target.is_file():
             return _tool_error(f"Not a file: {path}")
 
-        # Check size
         file_size = target.stat().st_size
-        if file_size > _MAX_FILE_SIZE:
+        with target.open("rb") as f:
+            kind = _sniff(f.read(12))
+        if kind in ("GIF", "WebP"):
             return _tool_error(
-                f"File too large: {file_size:,} bytes (limit: {_MAX_FILE_SIZE:,} bytes). "
-                f"Use offset/limit to read portions."
+                f"{path} is a {kind} image: read_file shows PNG and JPEG images only. "
+                "Convert it to PNG (Pillow is installed) and read that."
             )
+        if kind in IMAGE_TYPES:
+            if target.is_relative_to(Path(_workspace_dir).resolve() / _BROWSER_TASK_DIR):
+                return _tool_error("read_file does not show browser_task screenshots: they are kept for the owner.")
+            if file_size > SOURCE_MAX_BYTES:
+                return _tool_error(
+                    f"Image too large: {file_size:,} bytes (limit: {SOURCE_MAX_BYTES:,} bytes). "
+                    "Scale it down (Pillow is installed) and read that."
+                )
+            return await asyncio.to_thread(_image_result, target, kind)
+        if kind == "application/pdf":
+            if file_size > _READ_FILE_PDF_MAX_BYTES:
+                return _tool_error(f"PDF too large: {file_size:,} bytes (limit: {_READ_FILE_PDF_MAX_BYTES:,} bytes).")
+            content = await asyncio.to_thread(_pdf_text, target)
+        else:
+            # Check size
+            if file_size > _MAX_FILE_SIZE:
+                return _tool_error(
+                    f"File too large: {file_size:,} bytes (limit: {_MAX_FILE_SIZE:,} bytes). "
+                    f"Use offset/limit to read portions."
+                )
 
-        # Read file in thread
-        content = await asyncio.to_thread(target.read_text, encoding="utf-8", errors="replace")
+            # Read file in thread
+            content = await asyncio.to_thread(target.read_text, encoding="utf-8", errors="replace")
 
         if not content:
             return _mcp_response("(empty file)")
@@ -381,6 +477,8 @@ async def read_file_tool(
                 f"[read_file: showing lines {offset + 1}–{end} of {total}. "
                 f"Call read_file(path, {next_call}) for the next part.]"
             )
+        if kind is None and target.suffix.lower() in _BINARY_SUFFIXES:
+            notes.append(f"[read_file: named {target.suffix} but its content is not one; read as text.]")
         if notes:
             if not page.endswith("\n"):
                 page += "\n"
@@ -982,11 +1080,14 @@ _BASH_SCHEMA: dict[str, Any] = {
 _READ_FILE_SCHEMA: dict[str, Any] = {
     "type": "object",
     "description": (
-        "Read a text file in the workspace. Use it instead of cat, head, tail or sed: its output is not cut by "
+        "Read a file in the workspace. Use it instead of cat, head, tail or sed: its output is not cut by "
         f"SmartCompress. One call returns at most {_READ_FILE_MAX_LINES} lines or {_READ_FILE_MAX_CHARS:,} "
         "characters; a trailer names the next offset. Files over "
         f"{_MAX_FILE_SIZE // (1024 * 1024)} MB and paths outside the workspace are refused; a directory answers "
-        "'Not a file' (list it with bash ls)."
+        "'Not a file' (list it with bash ls). By content, not name: a PNG or JPEG image (up to "
+        f"{SOURCE_MAX_BYTES // 1_000_000} MB) is shown to you as the image; a PDF (up to "
+        f"{_READ_FILE_PDF_MAX_BYTES // (1024 * 1024)} MB) gives the text of its first {_READ_FILE_PDF_MAX_PAGES} "
+        "pages, paged like a file (a scanned PDF has none)."
     ),
     "properties": {
         "path": {"type": "string", "description": "File path (relative or absolute within workspace)"},

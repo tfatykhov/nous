@@ -961,10 +961,11 @@ class ToolDispatcher:
             # returns) — absent means success, as before.
             result_text = result["content"][0]["text"]
             is_error = bool(result.get("is_error"))
-            if outcome is not None and not is_error and mcp_tool_background(name) is not None:
+            if outcome is not None and not is_error and (name == "read_file" or mcp_tool_background(name) is not None):
                 # The call's text is what this returns, as ever. Image blocks after it go to the runner on the
-                # call's outcome, and only for a tool the MCP client has registered: its images are the ones behind
-                # the owner's switch and encoded again by the client. The model API takes none with an error result.
+                # call's outcome, and only for a tool the MCP client has registered (its images are the ones behind
+                # the owner's switch and encoded again by the client) or read_file (a workspace image, encoded again
+                # by the same images.prepare_image). The model API takes none with an error result.
                 outcome.images = [
                     block for block in result["content"][1:] if isinstance(block, dict) and block.get("type") == "image"
                 ] or None
