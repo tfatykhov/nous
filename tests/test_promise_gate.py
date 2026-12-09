@@ -347,15 +347,38 @@ def test_two_promises_and_two_calls_match_by_keyword_overlap():
     assert [p.text[:15] for p in unbacked] == ["I'll email the "]
 
 
-def test_a_lone_commit_backs_only_the_promise_it_names():
-    """Review Minor 10: one commit(what="deploy staging") backed the email promise too, which left no row."""
-    promises = PromiseDetector().scan("I'll deploy staging tomorrow. I'll email the report tomorrow.", now=NOW)
+def test_a_commit_of_the_turn_backs_its_promise_not_every_promise_of_the_turn():
+    """Replay C-0205: a turn that recorded its promise with commit and also said it got a gate row too, and both
+    could wake. A commit of the turn backs a sentence it does not repeat word for word, but only while the turn has
+    no more promises than commits: delta review, "commit('send the Acme invoice')" plus "I'll also rebase the
+    migration branch tonight" must keep the rebase promise's row. With several artifacts, a match by words comes
+    first."""
+    [one] = PromiseDetector().scan("I'll email the report tomorrow.", now=NOW)
     commit = _tr("commit", REAL_RESULTS["commit"][0], what="deploy staging", due="in 1 day")
-    backed, unbacked = BackingResolver().split(promises, [commit])
-    assert [p.text for p, _ in backed] == ["I'll deploy staging tomorrow."]
-    assert [p.text for p in unbacked] == ["I'll email the report tomorrow."]
-    schedule = _tr("schedule_task", REAL_RESULTS["schedule_task"][0], task="nightly jobs")
-    assert BackingResolver().split(promises, [schedule])[1] == []  # any other lone artifact still backs them all
+    backed, unbacked = BackingResolver().split([one], [commit])
+    assert [p.text for p, _ in backed] == ["I'll email the report tomorrow."] and unbacked == []
+    two = PromiseDetector().scan(
+        "I'll send the Acme invoice today. I'll also rebase the migration branch tonight.", now=NOW
+    )
+    acme = _tr("commit", REAL_RESULTS["commit"][0], what="send the Acme invoice", due="in 1 day")
+    backed, unbacked = BackingResolver().split(two, [acme])
+    assert [p.text for p, _ in backed] == ["I'll send the Acme invoice today."]
+    assert [p.text for p in unbacked] == ["I'll also rebase the migration branch tonight."]
+    # Codex P2 on PR #1039: a repeated commit call returns the same row, and one row is one recorded promise.
+    backed, unbacked = BackingResolver().split(two, [commit, commit])
+    assert len(backed) == 0 and len(unbacked) == 2
+    promises = PromiseDetector().scan("I'll deploy staging tomorrow. I'll email the report tomorrow.", now=NOW)
+    schedule = _tr("schedule_task", REAL_RESULTS["schedule_task"][0], task="email the report")
+    backed, unbacked = BackingResolver().split(promises, [schedule, commit])
+    assert [(p.text[:16], a.tool) for p, a in backed] == [
+        ("I'll deploy stag", "commit"),
+        ("I'll email the r", "schedule_task"),
+    ]
+    assert BackingResolver().split(promises, [schedule, _tr("dag_create", REAL_RESULTS["dag_create"][0], name="x")])[1]
+    unrelated = _tr("commit", REAL_RESULTS["commit"][0], what="rotate the signing keys", due="in 1 day")
+    nightly = _tr("schedule_task", REAL_RESULTS["schedule_task"][0], task="nightly jobs")
+    backed, unbacked = BackingResolver().split([one], [nightly, unrelated])
+    assert unbacked == [] and {a.tool for _, a in backed} == {"commit"}  # no word match: the commit still backs
 
 
 async def test_the_same_promise_twice_is_counted_and_named_once():
@@ -416,7 +439,7 @@ def test_oct08_record_decision_does_not_back_but_a_dag_and_three_commits_do():
 
 
 def test_the_footer_is_one_line_with_the_id_and_a_relative_due():
-    [promise] = PromiseDetector().scan("I'll remove it (option A) unless you object.", now=NOW)
+    [promise] = PromiseDetector(default_due_minutes=60).scan("I'll remove it (option A) unless you object.", now=NOW)
     footer = render_footer([("C-0042", promise.due_at)], NOW)
     assert "\n" not in footer and "C-0042" in footer and "in 60 min (18:45 UTC)" in footer
     assert "/drop C-0042" in footer and "committed" not in footer.lower()
@@ -914,7 +937,9 @@ async def test_store_refuses_a_past_or_far_due_at(store):
 @pytest.mark.postgres_only
 async def test_store_link_mark_and_watchable(store):
     now = datetime.now(UTC)
-    late = await store.create_idempotent(**_new(turn_id="late", due_at=now + timedelta(minutes=1)))
+    late = await store.create_idempotent(
+        **_new(turn_id="late", due_at=now + timedelta(minutes=1), evidence={"turn_kind": "interactive"})
+    )
     linked = await store.create_idempotent(**_new(turn_id="linked", due_at=now + timedelta(minutes=1)))
     awaiting = await store.create_idempotent(
         **_new(turn_id="awaiting", kind="awaiting_user", due_at=now + timedelta(minutes=1))
@@ -985,7 +1010,7 @@ def test_promise_gate_defaults():
     assert fields["promise_gate_enabled"].default is True
     assert fields["promise_gate_mode"].default == "shadow"
     assert fields["promise_gate_max_reentries"].default == 2
-    assert fields["promise_gate_default_due_minutes"].default == 60
+    assert fields["promise_gate_default_due_minutes"].default == 1440  # 24 h: an hour pinged long before "later"
     assert fields["promise_gate_grace_seconds"].default == 900
     assert fields["promise_gate_classifier_enabled"].default is False
 
@@ -1076,10 +1101,11 @@ def test_a_200_kb_reply_ending_in_a_long_passive_sentence_scans_in_milliseconds(
 
 
 def test_the_detector_version_names_the_passive_rule():
-    """Review M8: the passive rule changed the detector, so its shadow rows must be told apart from PR A's."""
+    """Review M8: the passive rule changed the detector, so its shadow rows must be told apart from PR A's; v3 (the
+    owner-gated offers and the C-id backing) from B1's."""
     from nous.cognitive.promise_gate import DETECTOR_VERSION
 
-    assert DETECTOR_VERSION == "stage1-v2"
+    assert DETECTOR_VERSION == "stage1-v4"
 
 
 def test_the_pr_merged_by_then_stays_a_stage1_positive():

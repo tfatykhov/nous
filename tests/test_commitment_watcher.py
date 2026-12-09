@@ -75,7 +75,7 @@ async def _row(store: CommitmentStore, t0: datetime, name: str, *, due_in: int =
         session_id="s1",
         turn_id=f"turn-{name}",
         grace_seconds=GRACE,
-        evidence={"due_parsed": True},
+        evidence={"due_parsed": True, "turn_kind": "interactive"},
         now=t0,
     )
     spec.update(over)
@@ -430,7 +430,9 @@ async def test_nothing_is_claimed_in_quiet_hours_and_rows_go_out_after(store, t0
 async def test_the_message_wording(store, t0):
     long_text = "I'll relaunch the chain " + "and check every shard " * 12 + "at 18:15 UTC."
     parsed = await _row(store, t0, "parsed", due_in=59)  # first in the message (rows go by due_at, then id)
-    default = await _row(store, t0, "default", evidence={"due_parsed": False}, promise_text=long_text)
+    default = await _row(
+        store, t0, "default", evidence={"due_parsed": False, "turn_kind": "interactive"}, promise_text=long_text
+    )
     send = Send()
     w = _watcher(store, t0, send)
     await w.run_once(_past(t0))
@@ -626,6 +628,17 @@ async def test_not_promise_rows_do_not_fill_the_selection(store, t0):
     assert [r.id for r in watchable] == [real.id]
 
 
+@pytest.mark.postgres_only
+async def test_background_rows_do_not_fill_the_selection(store, t0):
+    """Codex P2 on PR #1039: overdue rows of background turns, first by deadline, filled the limit and were then
+    dropped unconsumed in Python, so an interactive row behind 500 of them was never reached."""
+    for i in range(3):
+        await _row(store, t0, f"bg{i}", due_in=60 + i, evidence={"due_parsed": True, "turn_kind": "background"})
+    chat = await _row(store, t0, "chat", due_in=90)
+    watchable = await store.list_watchable(now=_past(t0, 100), limit=2)
+    assert [r.id for r in watchable] == [chat.id]
+
+
 # ---- 15. the dead-man line (the watcher's part; the runner's part is in test_promise_gate_runner) ---------------
 
 
@@ -660,6 +673,9 @@ async def test_one_failed_run_does_not_show_the_dead_man_line(caplog):
             return []
 
         async def list_watchable(self, **kwargs):
+            return []
+
+        async def list_wake_ended(self, **kwargs):
             return []
 
     t0 = datetime(2026, 11, 12, 9, 0, tzinfo=UTC)
@@ -852,9 +868,10 @@ def test_the_longest_message_fits_telegram():
             label=f"C-{100000 + i}",
             promise_text="x" * 500,
             due_at=t0,
-            evidence={"due_parsed": False},
+            evidence={"due_parsed": False, "wake": {"state": "started"}},  # every suffix: the longest line
             detected_by="gate",
             stage2={},
+            artifact_kind="dag",
         )
         for i in range(15)
     ]

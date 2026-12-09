@@ -51,6 +51,7 @@ COORDINATOR_TOOLS = {
     "cache_retrieve",
     "cancel_task",
     "commit",
+    "commitment_close",
     "db_query",
     "get_procedure",
     "ingest_document",

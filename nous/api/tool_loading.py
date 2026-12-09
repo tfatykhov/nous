@@ -92,6 +92,7 @@ PROMPT_TOOLS: frozenset[str] = frozenset(
         "box_keep",
         "box_run",
         "cache_retrieve",
+        "commitment_close",
         "compose_surface",
         "create_censor",
         "dag_manage",

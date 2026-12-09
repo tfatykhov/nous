@@ -120,7 +120,7 @@ async def test_each_label_is_stored_with_its_metadata(label):
     doc = await sched.classify_now(row)
     assert store.docs[row.id] == [doc]
     assert doc["verdict"] == label
-    assert doc["model"] == "claude-haiku-5-5" and doc["prompt_version"] == PROMPT_VERSION == "s2-v2"
+    assert doc["model"] == "claude-haiku-5-5" and doc["prompt_version"] == PROMPT_VERSION == "s2-v4"
     assert isinstance(doc["latency_ms"], int) and doc["latency_ms"] >= 0
     assert doc["attempts"] == 1 and doc["reason"] == "because"
     datetime.fromisoformat(doc["at"])
@@ -200,7 +200,7 @@ async def test_the_call_goes_through_the_background_helper(monkeypatch):
         {
             "model": "claude-haiku-5-5",
             "tool_name": "classify_promise",
-            "user_message": SENTENCE,
+            "user_message": f"Turn kind: chat_stream\nSentence: {SENTENCE}",
             "max_tokens": 300,
             "purpose": "promise_gate_classifier",
         }
@@ -276,13 +276,14 @@ async def test_a_slow_classifier_does_not_hold_the_gate():
 # ---- 6. only the stored sentence --------------------------------------------------------------------------------
 
 
-async def test_only_the_stored_sentence_is_sent():
+async def test_only_the_stored_sentence_and_its_turn_kind_are_sent():
     client = StubClient()
     sched, _ = _sched(client)
-    row = replace(_row("I'll rerun the eval tonight."), what="something else entirely")
+    row = replace(_row("I'll rerun the eval tonight."), what="something else entirely", source_kind="continuation")
     await sched.classify_now(row)
     [payload] = client.payloads
-    assert payload["messages"] == [{"role": "user", "content": [{"type": "text", "text": row.promise_text}]}]
+    text = f"Turn kind: continuation\nSentence: {row.promise_text}"
+    assert payload["messages"] == [{"role": "user", "content": [{"type": "text", "text": text}]}]
     system = " ".join(block["text"] for block in payload["system"])
     assert "something else entirely" not in system
 
@@ -407,3 +408,12 @@ async def test_live_haiku_on_the_fixtures():
         await client.close()
     wrong = [(c["text"], c["label"], d["verdict"]) for c, d in results if d["verdict"] != c["label"]]
     assert len(wrong) <= len(results) // 5, wrong
+
+
+def test_the_prompt_counts_a_chat_turns_unless_you_object_as_a_promise():
+    """Replay C-0209, C-0226: two real chat promises were lost to not_promise for their "unless you object"."""
+    from nous.cognitive.promise_classifier import SYSTEM_PROMPT
+
+    said = " ".join(SYSTEM_PROMPT.split())
+    assert 'In a reply to the owner (chat_stream or chat_turn), "I\'ll X unless you object"' in said
+    assert "is a promise" in said and "Only a heartbeat turn's silence is no consent." in said

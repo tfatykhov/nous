@@ -130,6 +130,7 @@ def _settings(mode: str) -> Settings:
         ANTHROPIC_API_KEY="test-key",
         agent_id="test-agent",
         promise_gate_mode=mode,
+        promise_gate_default_due_minutes=60,  # the footers below read "in 60 min"
         action_gating_enabled=False,
     )
 
@@ -628,6 +629,22 @@ async def test_a_background_run_turn_records_but_never_shows_a_footer():
     [row] = store.rows.values()
     assert text == NOV10["reply"] and row.source_kind == "subtask"
     assert store.logs[0]["context_kind"] == "subtask"
+
+
+@pytest.mark.parametrize("kind", ["interactive", "continuation", "dag_summary"])
+async def test_a_turns_gate_rows_carry_its_kind(kind):
+    """F111 wake-ups: only a row of an interactive turn may be woken, so the runner passes the turn's kind
+    (dag_summary is a chat_turn row by source_kind, and must still not wake)."""
+    store = FakeStore()
+    runner, _ = _runner("shadow", store)
+    runner._tool_loop = AsyncMock(return_value=(NOV10["reply"], [], {"input_tokens": 1, "output_tokens": 1}, []))
+    lineage = {"authority": "internal_only", "intention_id": uuid.uuid4(), "root_intention_id": uuid.uuid4()}
+    ctx = ExecutionContext(kind=kind, session_id="s-kind", **(lineage if kind == "continuation" else {}))
+    try:
+        await runner.run_turn("s-kind", "check the hero", context=ctx)
+    finally:
+        await runner.close()
+    assert store.calls and all(c["evidence"]["turn_kind"] == kind for c in store.calls)
 
 
 async def test_a_subtask_ended_by_its_report_tool_is_gated_on_the_report():

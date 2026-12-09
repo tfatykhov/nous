@@ -60,6 +60,8 @@ class Limit:
     applies: str
 
 
+# F111: the owner's switch for the promise watcher's wake-ups (an entry below; the limit of them is in LIMITS).
+_WAKE_LABEL = "Act on overdue promises"
 # A chain: a background task, what Nous decides when it finishes, and the follow-up tasks that decision starts.
 _CHAIN = "A chain is a background task, what Nous decides when it finishes, and the follow-up tasks it starts."
 _CHAIN_NOW = "At once. A chain that is already running and is above the new value stops at its next step."
@@ -213,6 +215,16 @@ LIMITS: tuple[Limit, ...] = (
         "At once, for the next check.",
     ),
     Limit(
+        "promise_wake_max_per_day",
+        "Promise wake-ups a day",
+        "wake-ups",
+        0,
+        20,
+        f'How many overdue promises a day Nous may start work on by itself, while "{_WAKE_LABEL}" is on. Past the '
+        "limit an overdue promise is only reported to you.",
+        "At once, for the next overdue promise. The day is counted in UTC.",
+    ),
+    Limit(
         "team_size_default",
         "Members of a team",
         "members",
@@ -309,6 +321,19 @@ _OWNER_SENDS_LABEL = "Send files and mail to me without asking"
 
 _REQUEST_CHECKS_LABEL = "Check that a request can run before asking me"
 _SWITCH = ("off", "on")
+
+
+def _wake_problem(value: Any) -> str | None:
+    return None if value in _SWITCH else f"{_WAKE_LABEL} must be on or off."
+
+
+def _wake_loosens(old: Any, new: Any) -> str | None:
+    if old == new or new != "on":
+        return None
+    return (
+        "When a promise Nous made is overdue, Nous may then start background work on it by itself, up to the "
+        "wake-ups a day you set. Anything that would send or change something outside still asks you."
+    )
 
 
 def _sends_problem(value: Any) -> str | None:
@@ -506,6 +531,19 @@ ENTRIES: tuple[Entry, ...] = (
         "At once, for the next proposal.",
         _checks_problem,
         _checks_loosens,
+        values=_SWITCH,
+    ),
+    Entry(
+        "promise_wake_mode",
+        _WAKE_LABEL,
+        "When a promise Nous made is overdue and nothing was done about it, Nous starts background work that checks "
+        "whether it was done, does it, or asks you. Off: you are only told about it. It matters only while the "
+        "server runs the promise watcher.",
+        "switch",
+        "off",
+        "At once, for the next overdue promise.",
+        _wake_problem,
+        _wake_loosens,
         values=_SWITCH,
     ),
     Entry(

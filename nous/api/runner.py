@@ -412,6 +412,7 @@ FRAME_TOOLS: dict[str, list[str]] = {
     "conversation": [
         "record_decision",
         "commit",  # F111: every frame may record an obligation
+        "commitment_close",  # F111: and close one
         "resolve_decisions",
         "list_decisions",
         "learn_fact",
@@ -451,6 +452,7 @@ FRAME_TOOLS: dict[str, list[str]] = {
         "write_file",
         "record_decision",
         "commit",  # F111: every frame may record an obligation
+        "commitment_close",  # F111: and close one
         "resolve_decisions",
         "list_decisions",
         "learn_fact",
@@ -469,6 +471,7 @@ FRAME_TOOLS: dict[str, list[str]] = {
     "decision": [
         "record_decision",
         "commit",  # F111: every frame may record an obligation
+        "commitment_close",  # F111: and close one
         "resolve_decisions",
         "list_decisions",
         "recall_deep",
@@ -489,6 +492,7 @@ FRAME_TOOLS: dict[str, list[str]] = {
     "creative": [
         "learn_fact",
         "commit",  # F111
+        "commitment_close",  # F111: and close one
         "recall_deep",
         "get_procedure",
         "write_file",
@@ -499,6 +503,7 @@ FRAME_TOOLS: dict[str, list[str]] = {
     "debug": [
         "record_decision",
         "commit",  # F111: every frame may record an obligation
+        "commitment_close",  # F111: and close one
         "recall_deep",
         "get_procedure",
         "bash",

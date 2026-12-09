@@ -49,11 +49,12 @@ pg = pytest.mark.postgres_only
 # ---- the registry (no database) ----------------------------------------------------------------------------------
 
 
-def test_the_four_entries_and_their_safe_defaults():
+def test_the_entries_of_the_card_and_their_safe_defaults():
     assert [(entry.key, entry.kind, entry.default) for entry in ENTRIES if entry.card == ASKING] == [
         (MODE, "switch", "off"),
         (ADDRESSES, "list", ()),
         (CHECKS, "switch", "off"),
+        ("promise_wake_mode", "switch", "off"),
         ("outside_judge_reports_mode", "switch", "off"),
         ("outside_judge_decisions_mode", "switch", "off"),
     ]
@@ -427,6 +428,7 @@ async def test_the_routes_ask_for_the_confirmation_and_then_change(rig, db, agen
         (MODE, "on"),
         (ADDRESSES, [DANA]),
         (CHECKS, "off"),
+        ("promise_wake_mode", "off"),
         ("outside_judge_reports_mode", "off"),
         ("outside_judge_decisions_mode", "off"),
     ]

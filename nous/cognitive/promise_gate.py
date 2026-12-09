@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
@@ -26,12 +26,16 @@ from nous.brain.commitments import (
     SOURCE_KIND_BY_CONTEXT,
     CommitmentStore,
     clean_text,
+    format_short_id,
     normalise_what,
 )
 
 logger = logging.getLogger(__name__)
 
-DETECTOR_VERSION = "stage1-v2"  # v2: F111 PR B1 added the passive rule
+# v2: F111 PR B1 added the passive rule. v3: owner-gated offers are awaiting_user, a named live C-id backs a sentence.
+# v4: no noun-like imperative ("Review is done and I'll"), no bare "in"/"live session", an imperative after a
+# clause and "and you merge" are owner-gated, a commit of the turn backs a sentence it does not repeat.
+DETECTOR_VERSION = "stage1-v4"
 SENTENCE_MAX = 500
 # The detector reads the end of a reply's prose only (where a promise is made): it runs on the event loop, where the
 # gate's timeout cannot stop it, so its cost must not grow with NOUS_MAX_TOKENS. The code, quotes and quote blocks are
@@ -204,12 +208,33 @@ _OFFER_RE = re.compile(
 _AWAITING_USER_RE = re.compile(
     rf"\b(?:once|when|after|if|as\s+soon\s+as)\s+you(?:{_APOS}re|\s+are|{_APOS}ve|\s+have)?\s+"
     r"(?:confirm|approve|decide|ready|say|reply|answer|give|agree|ok|okay|sign|tell|let\s+me\s+know|green-?light"
-    r"|review|send|choose|pick)",
+    r"|review|send|choose|pick|merge|share|provide|upload|forward|paste|test|try"
+    r"|next\s+in\b|(?:next\s+)?(?:back|online|around|here|available)\b)"
+    # "Once CI is green and you merge, I'll": the owner's step in a condition's second half.
+    r"|\b(?:once|when|after|if|as\s+soon\s+as)\b[^,.;!?]{0,80}?\band\s+you\s+"
+    r"(?:confirm|approve|decide|say|reply|agree|sign|merge|review|send|share|test)\b"
+    # An imperative offer, at the start or after a clause: "Say yes and I'll send them", "When the tickets are booked,
+    # send them over and I'll file them". No verb that also reads as a noun ("Review is done and I'll ...") or opens an
+    # idiom ("After lunch, give or take an hour, and I'll ...").
+    r"|(?:^\s*|,\s*)(?:just\s+|please\s+)?(?:reply|say|approve|confirm|tell|let\s+me\s+know|ok|okay"
+    r"|send\s+(?:it|them|those|these|me)\b)"
+    rf"\b[^.;!?]{{0,120}}?\band\s+(?:I|we)(?:{_APOS}ll|\s+will)\b"
+    r"|\bin\s+(?:our|the)\s+next\s+live\s+session\b",
     re.IGNORECASE,
 )
 
 _FENCE_RE = re.compile(r"```.*?(?:```|\Z)", re.DOTALL)
 _INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
+_CID_CODE_RE = re.compile(r"`(C-\d{1,12})`")
+# A commitment id named in a promise sentence ("When it lands I'll close C-0042"): a live row of that id backs it.
+_CID_RE = re.compile(r"\bC-(\d{1,12})\b")
+
+
+def named_short_ids(text: str) -> set[int]:
+    """The commitment short ids a sentence names (``C-0042`` -> 42)."""
+    return {int(m.group(1)) for m in _CID_RE.finditer(text) if int(m.group(1)) > 0}
+
+
 # Neither quote class may contain an opening mark: "“[^”]*”" rescanned the line from every unclosed “ (quadratic).
 _QUOTED_RE = re.compile(r"\"[^\"\n]*\"|“[^“”\n]*”")
 # A sentence ends at . ! ? and a space, but not after an abbreviation ("Dr. Smith", "e.g. bash", "No. 3"): split
@@ -265,6 +290,7 @@ def _strip_non_prose(text: str) -> str:
     text = _FENCE_RE.sub(" ", text)
     lines = [ln for ln in text.splitlines() if not ln.lstrip().startswith(">")]
     text = "\n".join(lines)
+    text = _CID_CODE_RE.sub(r"\1", text)  # a commitment id in backticks is a reference, kept for the backing check
     text = _INLINE_CODE_RE.sub(" ", text)
     return _QUOTED_RE.sub(" ", text)
 
@@ -323,7 +349,7 @@ class PromiseDetector:
     """Stage 1 (spec D.4): a sentence is a promise iff it has an agent-subject future form and a deferral marker
     (a strong one, or a weak one with an action verb). Questions, offers, code, quotes and quote blocks are not."""
 
-    def __init__(self, default_due_minutes: int = 60) -> None:
+    def __init__(self, default_due_minutes: int = 1440) -> None:
         self._default_due_minutes = default_due_minutes
 
     def scan(self, response_text: str, now: datetime | None = None) -> list[Promise]:
@@ -456,10 +482,11 @@ def parse_artifact(tool_name: str, result: str | None) -> tuple[str, str] | None
 class BackingResolver:
     """Splits promises into backed and unbacked by the artifacts this turn created.
 
-    One backing call in the turn backs every promise (a schedule, a DAG or a spawn may well do all of it), except a
-    ``commit``, whose ``what`` names one obligation; otherwise a promise is backed by a call whose argument words
-    overlap the promise's by at least ``MIN_OVERLAP``. ``record_decision``, ``learn_fact``, ``create_censor``, reads,
-    error results and results without a parseable id never back anything."""
+    One backing call other than ``commit`` backs every promise (a schedule, a DAG or a spawn may well do all of it);
+    otherwise a promise is backed by a call whose argument words overlap the promise's by at least ``MIN_OVERLAP``, and
+    failing that by a ``commit`` of the turn when the turn has no more promises than commits (the agent recorded its
+    promise: no second row for it). ``record_decision``,
+    ``learn_fact``, ``create_censor``, reads, error results and results without a parseable id never back anything."""
 
     MIN_OVERLAP = 0.3
 
@@ -487,27 +514,32 @@ class BackingResolver:
         backed: list[tuple[Promise, Artifact]] = []
         unbacked: list[Promise] = []
         for promise in promises:
-            match = self._match(promise, artifacts)
+            match = self._match(promise, artifacts, len(promises))
             if match is None:
                 unbacked.append(promise)
             else:
                 backed.append((promise, match))
         return backed, unbacked
 
-    def _match(self, promise: Promise, artifacts: list[Artifact]) -> Artifact | None:
+    def _match(self, promise: Promise, artifacts: list[Artifact], n_promises: int) -> Artifact | None:
         if not artifacts:
             return None
         if len(artifacts) == 1 and artifacts[0].tool != "commit":
             return artifacts[0]
         pw = _words(promise.what)
-        if not pw:
-            return None
         best, best_score = None, 0.0
         for art in artifacts:
-            score = len(pw & art.words) / len(pw)
+            score = len(pw & art.words) / len(pw) if pw else 0.0
             if score > best_score:
                 best, best_score = art, score
-        return best if best_score >= self.MIN_OVERLAP else None
+        if best_score >= self.MIN_OVERLAP:
+            return best
+        # A commit in the turn backs a sentence it does not repeat word for word: the agent recorded the promise, and
+        # a second row for it would be woken twice (C-0205). Only while the turn has no more promises than commits: a
+        # commit records one promise, and the turn's other sentences keep their own rows. Counted by commitment id: a
+        # repeated call returns the same row (Codex P2 on PR #1039).
+        commits = list({art.id: art for art in artifacts if art.tool == "commit"}.values())
+        return commits[0] if commits and n_promises <= len(commits) else None
 
 
 # ---------------------------------------------------------------------------
@@ -616,6 +648,18 @@ class PromiseGate:
             unique.setdefault(promise.what.lower(), promise)
         promises = list(unique.values())
         backed, unbacked = self.resolver.split(promises, tool_results)
+        named = {p.text: named_short_ids(p.text) for p in unbacked}
+        if any(named.values()):
+            # A sentence that names a live commitment ("When it reports I'll close C-0042") is that row's step.
+            live = await self._store.live_short_ids(set().union(*named.values()))
+            still: list[Promise] = []
+            for promise in unbacked:
+                hit = min(named[promise.text] & live, default=None)
+                if hit is None:
+                    still.append(promise)
+                else:
+                    backed.append((promise, Artifact("commit", "commitment", format_short_id(hit), frozenset())))
+            unbacked = still
         result = GateOutcome(
             detected=len(promises),
             backed=len(backed),
@@ -626,7 +670,13 @@ class PromiseGate:
             # PR A has no re-entry: enforce acts as warn (spec scope decision 8).
             logger.info("promise gate: mode enforce is handled as warn until the re-entry ships (PR B)")
         source_kind = source_kind_for(path, context_kind)
+        if source_kind == "heartbeat":
+            # Nobody reads a heartbeat turn as it is written: its "unless you object" is no consent, and what it
+            # promises waits for the owner.
+            unbacked = [replace(p, kind="awaiting_user", consent="none") for p in unbacked]
         latest = now + timedelta(days=MAX_DUE_DAYS) - timedelta(minutes=1)  # a far promise is clamped, not lost
+        # The turn's kind (ExecutionContext.kind): only a row of an interactive turn may be woken.
+        evidence_extra = {"turn_kind": context_kind} if context_kind else {}
         specs = [
             {
                 "source_kind": source_kind,
@@ -640,7 +690,7 @@ class PromiseGate:
                 "consent": promise.consent,
                 "grace_seconds": self._settings.promise_gate_grace_seconds,
                 "detector_version": DETECTOR_VERSION,
-                "evidence": {"due_parsed": promise.due_parsed},
+                "evidence": {"due_parsed": promise.due_parsed, **evidence_extra},
                 "now": now,
             }
             for promise in unbacked
