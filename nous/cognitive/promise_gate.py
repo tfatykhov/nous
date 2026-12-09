@@ -536,8 +536,9 @@ class BackingResolver:
             return best
         # A commit in the turn backs a sentence it does not repeat word for word: the agent recorded the promise, and
         # a second row for it would be woken twice (C-0205). Only while the turn has no more promises than commits: a
-        # commit records one promise, and the turn's other sentences keep their own rows.
-        commits = [art for art in artifacts if art.tool == "commit"]
+        # commit records one promise, and the turn's other sentences keep their own rows. Counted by commitment id: a
+        # repeated call returns the same row (Codex P2 on PR #1039).
+        commits = list({art.id: art for art in artifacts if art.tool == "commit"}.values())
         return commits[0] if commits and n_promises <= len(commits) else None
 
 

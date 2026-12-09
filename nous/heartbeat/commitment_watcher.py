@@ -198,19 +198,24 @@ class CommitmentWatcher:
         # list_watchable already selects only these in SQL (so they cannot fill its limit); this is a guard.
         eligible = [r for r in eligible if (r.evidence or {}).get("turn_kind") == "interactive"]
         quiet = in_quiet_hours(self._settings, now)  # a wake-up waits for the end of quiet hours, as a ping does
-        if eligible and not quiet:
-            if self._wake_on():
-                eligible = await self._wake(eligible, now)
-            elif getattr(self._settings, "promise_wake_mode", "off") == "on" and not self._wake_blocked_logged:
-                self._wake_blocked_logged = True  # once per process: "on but nothing happens" must be diagnosable
-                logger.warning(
-                    "F111 promise watcher: wake-ups are on but cannot run (DAG store wired: %s, a day's limit above "
-                    "0, intentions and continuation on are needed); overdue rows are pinged",
-                    self._dag_store is not None,
-                )
+        # The pick first: its stage-2 retry may call a row a promise, and only then can the wake-up see it (Codex P2
+        # on PR #1039; a pinged row is never a candidate again).
         picked, remaining = await self._pick(ended + eligible)
         if not picked or quiet:
-            return  # quiet hours: nothing is claimed; the rows go out in the first run after
+            return  # quiet hours: nothing is woken or claimed; the rows go out in the first run after
+        ended_ids = {r.id for r in ended}
+        if self._wake_on():
+            left = {r.id for r in await self._wake([r for r in picked if r.id not in ended_ids], now)}
+            picked = [r for r in picked if r.id in ended_ids or r.id in left]
+            if not picked:
+                return
+        elif getattr(self._settings, "promise_wake_mode", "off") == "on" and not self._wake_blocked_logged:
+            self._wake_blocked_logged = True  # once per process: "on but nothing happens" must be diagnosable
+            logger.warning(
+                "F111 promise watcher: wake-ups are on but cannot run (DAG store wired: %s, a day's limit above "
+                "0, intentions and continuation on are needed); overdue rows are pinged",
+                self._dag_store is not None,
+            )
         run_id = uuid.uuid4().hex
         claimed = await self._store.claim_for_ping([r.id for r in picked], run_id, now)
         if not claimed:

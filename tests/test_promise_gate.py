@@ -364,6 +364,9 @@ def test_a_commit_of_the_turn_backs_its_promise_not_every_promise_of_the_turn():
     backed, unbacked = BackingResolver().split(two, [acme])
     assert [p.text for p, _ in backed] == ["I'll send the Acme invoice today."]
     assert [p.text for p in unbacked] == ["I'll also rebase the migration branch tonight."]
+    # Codex P2 on PR #1039: a repeated commit call returns the same row, and one row is one recorded promise.
+    backed, unbacked = BackingResolver().split(two, [commit, commit])
+    assert len(backed) == 0 and len(unbacked) == 2
     promises = PromiseDetector().scan("I'll deploy staging tomorrow. I'll email the report tomorrow.", now=NOW)
     schedule = _tr("schedule_task", REAL_RESULTS["schedule_task"][0], task="email the report")
     backed, unbacked = BackingResolver().split(promises, [schedule, commit])

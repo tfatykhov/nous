@@ -196,11 +196,11 @@ def _settings(agent: str, **over: Any) -> Settings:
     return settings
 
 
-def _watcher(store, settings, t0, send=None):
+def _watcher(store, settings, t0, send=None, classifier=None):
     from nous.dag.store import DAGStore
 
     settings.promise_watcher_since = (t0 - timedelta(minutes=5)).isoformat()
-    w = CommitmentWatcher(store, settings, send or Send(), started_at=t0)
+    w = CommitmentWatcher(store, settings, send or Send(), classifier=classifier, started_at=t0)
     assert w.start_checks()
     orchestrator = AsyncMock()
     w.set_dag(DAGStore(store._db, store._agent_id, settings), orchestrator)
@@ -336,6 +336,31 @@ async def test_a_gate_row_of_a_chat_turn_is_woken_only_when_stage_2_called_it_a_
     woken = verdict == "promise"
     assert len(await _dag_intentions(store)) == int(woken) and orchestrator.start_dag.await_count == int(woken)
     assert send.messages == [] if woken else row.label in send.messages[0]
+
+
+@pytest.mark.postgres_only
+async def test_a_gate_row_the_watchers_retry_calls_a_promise_is_woken_not_pinged(store):
+    """Codex P2 on PR #1039: the wake-up chose its rows before the pick retried stage 2, so a row the retry then
+    called a promise was pinged instead, and a pinged row is never a candidate again."""
+
+    class Retry:
+        calls = 0
+
+        async def classify_now(self, row):
+            Retry.calls += 1
+            doc = {"verdict": "promise", "attempts": 1}
+            await store.set_stage2(row.id, doc)
+            return doc
+
+    t0 = datetime.now(UTC)
+    row = await _due_row(store, "orders", t0, detected_by="gate", evidence={"turn_kind": "interactive"})
+    send = Send()
+    settings = _settings(store._agent_id, promise_gate_classifier_enabled=True)
+    w, orchestrator = _watcher(store, settings, t0, send, classifier=Retry())
+    await w.run_once(_past(t0))
+    assert Retry.calls == 1 and send.messages == []
+    assert len(await _dag_intentions(store)) == 1 and orchestrator.start_dag.await_count == 1
+    assert (await store.get(row.short_id)).status == "backed"
 
 
 @pytest.mark.postgres_only
