@@ -166,7 +166,7 @@ async def test_gif_and_webp_are_refused_with_a_note(tmp_path, data, kind):
 async def test_a_browser_task_screenshot_is_not_shown(tmp_path):
     result = await _read(tmp_path, "browser-task/run-1/final.png", _png())
     assert result["is_error"] and len(result["content"]) == 1
-    assert "browser_task screenshots" in result["content"][0]["text"]
+    assert "browser agent's screenshots" in result["content"][0]["text"]
 
 
 @pytest.mark.parametrize("path", ["../outside.png", "OUTSIDE_ABS"])
