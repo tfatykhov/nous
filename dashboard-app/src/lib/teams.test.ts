@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CLEARED, COORDINATOR, FILTERS, MESSAGES_PAGE, RESTARTED_TEXT, TASK_WORDS, barsOf, cursorOf, factsOf, lineText, lineTime, listLine,
-  memberRows, mergeMessages, modelText, notStartedText, readTeam, rowNames, rowOf, shownMessages, spanOf, statusSentence, teamPath, teamWord,
+  givenText, memberRows, mergeMessages, modelText, notStartedText, readTeam, rowNames, rowOf, shownMessages, spanOf, statusSentence, teamPath, teamWord,
   ticksOf, tokensText, waitsFor, type TeamAnswer, type TeamMessage,
 } from './teams';
 import { heldText, nextSessionText } from './goals';
@@ -183,6 +183,17 @@ describe('members and filters', () => {
     ]);
     expect(rows[2]).toMatchObject({ may: 'read files, write files', given: 'tool-a.md, tools-b-c.md' });
     expect(memberRows(TASKS, true).map((r) => r.word)).toEqual(['Working', 'Done', 'Done']);
+  });
+
+  it("names a goal's file by the name you gave it, and any other input by its last part", () => {
+    const file = { id: 'a1', name: 'background.png', media_type: 'image/png', bytes: 10, path: 'goals/g1/attachments/0123456789abcdef.png', added_at: '2026-12-09T10:00:00Z' };
+    const inputs = ['notes/tool-a.md', file.path, 'goals/g2/attachments/0123456789abcdef.png'];
+    // the order holds, and a stored name in another folder is not the goal's file
+    expect(givenText(inputs, [file])).toBe('tool-a.md, background.png (goal file), 0123456789abcdef.png');
+    expect(givenText(inputs)).toBe('tool-a.md, 0123456789abcdef.png, 0123456789abcdef.png');
+    expect(givenText([], [file])).toBe('');
+    const given = teamTask({ inputs: [file.path], run_id: 'r1' });
+    expect(memberRows([given], false, [file])[0].given).toBe('background.png (goal file)');
   });
 
   it('every kind of line is under one filter or under All alone', () => {
