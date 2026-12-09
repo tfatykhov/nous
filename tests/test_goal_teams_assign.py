@@ -1879,3 +1879,21 @@ async def test_team_status_lists_the_member_types(runner_env, tmp_path):  # noqa
     assert "- reader (read_file, write_file): Reads the notes." in text.splitlines(), text
     assert "- coder (box_run, write_file): Runs code. Not usable for this goal: it needs the sandbox." in text
     assert "- builder" not in text and "- researcher (" in text
+
+
+async def test_team_status_lists_the_roles_that_can_be_used_now(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    approved, _other = [
+        await w.env.heart.store_procedure(
+            ProcedureInput(name=name, description=about, core_patterns=["Read"], tags=["skill", "local"])
+        )
+        for name, about in (("Price reader", "Reads prices\nand compares them."), ("Draft writer", "Writes drafts."))
+    ]
+    text, _error = await tools(w).team_status()
+    assert "Roles, for task_assign persona" not in text
+    w.env.settings._worker_personas = {str(approved.id): approved.version}
+    text, _error = await tools(w).team_status()
+    assert "Roles, for task_assign persona" in text and "- Price reader: Reads prices and compares them." in text
+    assert "Draft writer" not in text
+    text, is_error = await assign(w, persona="Price reader")  # a listed name is one task_assign takes
+    assert not is_error, text
