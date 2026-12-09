@@ -400,6 +400,7 @@ async def test_an_answer_while_the_goal_is_paused_closes_the_spent_session_and_t
         ("budget_turns", "resolved", "planning rounds are used up"),
         (None, "failed_report", "its last turn failed"),
         (None, "resolved", None),  # a normal close: the journal only
+        ("expired", "resolved", None),  # an expiry: the journal only, and the next session goes on
     ],
 )
 async def test_a_close_that_could_not_go_on_is_pushed_once_and_a_normal_one_is_not(

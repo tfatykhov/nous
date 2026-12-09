@@ -1003,7 +1003,8 @@ class GoalDriver:
                 return None
             if await self._lineage_has_open_work(s, goal_id, now):
                 return HELD_WORDS["open_work"]
-            held = await self._held_by_limits(s, goal, now, trigger="timer")
+            trigger = "run_now" if await self._owes_answer(goal_id) else "timer"  # as ``_start_due`` starts it
+            held = await self._held_by_limits(s, goal, now, trigger=trigger)
         return None if held is None else HELD_WORDS[held]
 
     async def _active_since(self, s: AsyncSession, goal: Goal) -> datetime | None:
@@ -1884,10 +1885,10 @@ class GoalDriver:
 
     async def _blocked(self, s: AsyncSession, row: GoalSession, state: _RootState, outcome: str) -> str | None:
         """Why a closing session could not go on, from rows only (never a report's words), else None: its last turn
-        failed (``error``), its root expired, its chain's newest turn was stopped by a gate that reports (a limit, a
-        deadline, an expiry), or it was ended for a task stuck past its time limit. A session the owner's stop, cancel
-        or finish ended (an ending row with ``request:``), or one ended for a fresh session to take the owner's answer
-        (``fresh``), is not, whatever else holds: its newest ending row is read first."""
+        failed (``error``), its chain's newest turn was stopped by a limit (``NO_ROOM_WORDS``), or it was ended for a
+        task stuck past its time limit. An expiry is not (its report goes to the journal only, and the next session
+        goes on), nor a session the owner's stop, cancel or finish ended (an ending row with ``request:``) or one
+        ended for a fresh session to take the owner's answer (``fresh``), whatever else holds: read first."""
         ending = await s.scalar(
             select(GoalJournal.evidence)
             .where(
@@ -1905,16 +1906,14 @@ class GoalDriver:
             return None
         if outcome == "error":
             return "its last turn failed"
-        if state.marked and not state.cancelled:
-            return "its time ran out"
         gate = await s.scalar(
             select(IntentionArrival.gate_reason)
             .where(IntentionArrival.agent_id == self._agent_id, IntentionArrival.root_id == row.root_id)
             .order_by(IntentionArrival.n.desc())
             .limit(1)
         )
-        if gate is not None and gate not in continuation.GATE_DROP_REASONS:
-            return NO_ROOM_WORDS.get(gate, "it ran past its deadline")
+        if gate in NO_ROOM_WORDS:
+            return NO_ROOM_WORDS[gate]
         if state.cancelled and ending is not None:
             return "a task of its chain ran past its time limit"  # ``_end_chain``'s stuck ending
         return None
