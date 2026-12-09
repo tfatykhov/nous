@@ -315,3 +315,51 @@ async def test_build_passes_the_flag_to_relevant_facts(said):
     result = await engine.build(agent_id="a", session_id="s", input_text="how big is the tank?", frame=frame)
     facts = next(s for s in result.sections if s.label == "Relevant Facts").content
     assert ("sixty litres [said 2026-11-03]" in facts) is said
+
+
+@pytest.mark.postgres_only
+@pytest.mark.asyncio
+async def test_post_admin_said_date_applies_to_the_next_render_and_is_stored(db, tmp_path):
+    import hashlib
+    from types import SimpleNamespace
+
+    import httpx
+
+    from nous.api.rest import create_app
+
+    secret = "said-date-owner-secret"
+
+    settings = Settings(
+        _env_file=None,
+        workspace_dir=str(tmp_path),
+        owner_route_secret_sha256=hashlib.sha256(secret.encode()).hexdigest(),
+    )
+    ns = SimpleNamespace
+    app = create_app(ns(), ns(), ns(schedules=None), ns(), db, settings, heartbeat_runner=ns(finding_store=None))
+    key = "temporal_said_date_enabled"
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://nous") as client:
+            assert (await client.get("/admin/said-date")).json() == {"enabled": False}
+            bad = await client.post(
+                "/admin/said-date", json={"enabled": "yes"}, headers={"X-Nous-Owner-Secret": secret}
+            )
+            assert bad.status_code == 400
+            ok = await client.post("/admin/said-date", json={"enabled": True}, headers={"X-Nous-Owner-Secret": secret})
+            assert ok.json() == {"enabled": True}
+            assert (await client.get("/admin/said-date")).json() == {"enabled": True}
+        async with db.session() as s:
+            row = (await s.execute(text("SELECT value FROM nous_system.config WHERE key = :k"), {"k": key})).first()
+        assert row is not None and row[0] is True
+        # The next pre-turn render reads it, with the env value still off.
+        engine = _engine()
+        line = engine._format_facts(
+            [_fact("the tank holds sixty litres", mentioned_at=SAID)],
+            dated=True,
+            said_date=RuntimeConfig.get().get_said_date_enabled(engine._settings),
+        )
+        assert "[said 2026-11-03]" in line
+    finally:
+        async with db.session() as s:
+            await s.execute(text("DELETE FROM nous_system.config WHERE key = :k"), {"k": key})
+            await s.commit()

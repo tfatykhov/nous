@@ -105,6 +105,7 @@ ROUTE_RULE: dict[tuple[str, str], str] = {
     ("POST", "/sleep/trigger"): OWNER,
     # Admin and rubric
     ("POST", "/admin/search-weights"): OWNER,
+    ("POST", "/admin/said-date"): OWNER,
     ("POST", "/rubric/propose-dimension"): OWNER,
     ("POST", "/rubric/proposals/{id}/approve"): OWNER,
     ("POST", "/rubric/rollback"): OWNER,
@@ -246,6 +247,7 @@ READS: set[str] = {
     "/heartbeat/tuning-report",
     "/heartbeat/checks/dynamic",
     "/admin/search-weights",
+    "/admin/said-date",
     "/rubric/proposals",
     "/rubric/history",
     "/rubric/signals",
