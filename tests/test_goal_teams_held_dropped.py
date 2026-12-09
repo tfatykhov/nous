@@ -240,3 +240,22 @@ async def test_a_dropped_task_counts_as_not_started_because_of_a_check(runner_en
     assert not (await assign(w, NEW, on=tools(w, arrival_n=2, client=Client(CLEAN))))[1]
     async with w.db.session() as s:  # task 1 is dropped now, and still counted
         assert (await check_counts(s, w.agent))["not_started"] == 1
+
+
+async def test_the_drop_takes_the_root_before_the_proposal_so_an_owner_action_cannot_deadlock_with_it(
+    runner_env,  # noqa: F811
+    tmp_path,
+):
+    w, proposal = await asked(runner_env, tmp_path)
+    # The owner's side, in its order: the root, then (after a pause) the proposal. With the assignment taking the
+    # proposal's row first and the root after (the subtask's start), the two wait on each other and Postgres aborts one.
+    async with w.db.session() as owner:
+        await continuation._lock_root(owner, w.agent, w.root.id)
+        late = asyncio.create_task(assign(w, NEW, on=tools(w, arrival_n=2, client=Client(CLEAN))))
+        await asyncio.sleep(2)  # past the deadlock timeout (1 s): the assignment is waiting on the root, not the row
+        assert not late.done()
+        await continuation._load_proposal(owner, w.agent, proposal.id, lock=True)
+        await owner.commit()
+    text, is_error = await asyncio.wait_for(late, 60)
+    assert not is_error and DROPPED_SAID in text
+    assert [p.state for p in await proposals(w)] == ["cancelled"]

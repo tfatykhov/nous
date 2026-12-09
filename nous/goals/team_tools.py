@@ -1494,6 +1494,10 @@ class TeamTools:
             v.task for v in views if v.task.not_started == "found_twice" and _seat(v.task.member) == _seat(asked.member)
         ]
         said = []
+        if (
+            held
+        ):  # the owner's decision and a cancel take the root, then the proposal; so does this, and so does the start
+            await continuation._lock_root(s, self._agent_id, self._ref.root_id)
         for old in held:
             old.not_started = DROPPED
             await self._withdraw(s, old)
@@ -1529,8 +1533,8 @@ class TeamTools:
 
     async def _withdraw(self, s: AsyncSession, task: TeamTask) -> None:
         """End the owner's request for ``task`` (``TASK_START``, by its number and text hash) with one conditional
-        UPDATE per state, in the assignment's transaction and with no lock of the root (the owner's decision takes the
-        root, then the proposal: this takes the proposal's row only, so the two cannot wait on each other). A
+        UPDATE per state, in the assignment's transaction, after ``_drop_held`` took the root (the order the owner's
+        decision, a cancel and the subtask's own start take: root, then the proposal's row). A
         decision racing with this one reads the row's state under its own lock after it: one of them wins. A staged
         request never reaches ``publish_staged``; a pending one is settled after the commit (``_after_drop``). An
         approved one is left: its start is refused (``_start_asked``)."""
