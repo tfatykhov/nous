@@ -588,7 +588,9 @@ def task_of_path(path: object, workspace_dir: str) -> tuple[UUID | None, int | N
         root_id = UUID(parts[1])
     except ValueError:
         root_id = None
-    return root_id, int(parts[3]) if parts[3].isascii() and parts[3].isdecimal() else None
+    n = int(parts[3]) if parts[3].isascii() and parts[3].isdecimal() else None
+    # Only the spelling a folder is made with: "{uuid}", bare hex or "03" is checked as one folder, read as another.
+    return (root_id if str(root_id) == parts[1] else None), (n if str(n) == parts[3] else None)
 
 
 # ---- the check of a run -----------------------------------------------------------------------------------------

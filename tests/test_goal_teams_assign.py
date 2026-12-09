@@ -688,7 +688,7 @@ async def test_an_online_task_is_given_files_of_online_tasks_of_its_goal_only(ru
         )
         await s.commit()
 
-    def put(root, n: int) -> str:
+    def put(root, n) -> str:
         path = tmp_path / "intentions" / str(root) / "tasks" / str(n) / "out.md"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("text")
@@ -696,6 +696,8 @@ async def test_an_online_task_is_given_files_of_online_tasks_of_its_goal_only(ru
 
     for path in (put(earlier.root_id, 2), put(elsewhere.root_id, 1)):  # a connected service's member, another goal's
         await refused(w, "Put the part it needs in the brief", OUT, inputs=[path])
+    for root, n in ((f"{{{earlier.root_id}}}", "1"), (earlier.root_id.hex, "1"), (earlier.root_id, "01")):
+        await refused(w, "Put the part it needs in the brief", OUT, inputs=[put(root, n)])  # not the folder's spelling
     assert not (await assign(w, OUT, inputs=[put(earlier.root_id, 1)]))[1]  # an earlier session's online task
 
 
