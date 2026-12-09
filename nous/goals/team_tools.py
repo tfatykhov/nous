@@ -37,7 +37,7 @@ from nous import team_task, worker_options
 from nous.api.execution_context import OutsideMark
 from nous.api.tool_classes import BOX_TOOLS, MCP_TOOL_PREFIX, SANDBOX_SERVICE_PREFIX, McpIdentity, mcp_tool_identity
 from nous.api.tool_data import IS_DATA, data_lines
-from nous.autonomy import sandbox
+from nous.autonomy import sandbox, team
 from nous.autonomy.tool_labels import tool_label
 from nous.brain import continuation, intentions
 from nous.brain.intentions import AUTHORITY_INTERNAL, IntentionSpec
@@ -134,7 +134,8 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
     "description": (
         "Give one member of the team a task, which starts in the background; its report comes back to you as a result. "
         "The member knows only the title, the brief, done_when and the input files: put what it needs in the brief, "
-        "and nothing else. Give the member a type from team_status, or its tools. One task cannot both read private "
+        "and nothing else. Give the member a type from team_status, or its tools, and a role it lists (persona) when "
+        "one fits the work. One task cannot both read private "
         "things and go online. A task that goes online is checked first for details it does not need. With after, it "
         "waits for earlier tasks and starts by itself when they are all done, so you can lay out several steps in one "
         "turn. To deploy what a member built through a connected service, give the deploy task after on the build "
@@ -168,7 +169,10 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
                 "write_file, which writes its notes only; never read_file or recall_deep. It keeps its files with "
                 "box_keep.",
             },
-            "persona": {"type": "string", "description": "Optional. The name of a skill the owner approved as a role."},
+            "persona": {
+                "type": "string",
+                "description": "Optional. One of the roles team_status lists; give one when a role fits its work.",
+            },
             "model": {"type": "string", "description": "Optional. A Claude model of the owner's list."},
             "inputs": {
                 "type": "array",
@@ -1744,6 +1748,11 @@ class TeamTools:
                 return "This goal or its session is gone."
             views = await tasks_of(s, self._agent_id, row.id)
             left = self._say_left(goal, await self._numbers(s, row, goal, views))
+            roles = [
+                f"- {role['name']}: {' '.join(role['description'].split())[:140]}"
+                for role in await team.role_rows(s, self._agent_id, self._settings.worker_personas)
+                if role["approved_version"] is not None and role["problem"] is None
+            ]
         lines = ["No task has been given out in this session." if not views else "The tasks of this session:"]
         if goal.delivery_rule:
             step_id = goal.delivery_rule["step_id"]
@@ -1785,6 +1794,11 @@ class TeamTools:
                 if self._box_refusal(goal, tuple(member_type["tools"])) is not None:
                     line += " Not usable for this goal: it needs the sandbox."
                 lines.append(line)
+        if roles:  # a skill's name and description are the skill's text
+            lines += [
+                f"Roles, for task_assign persona (each: its name, then what it is for). {IS_DATA}",
+                data_lines("\n".join(roles)),
+            ]
         _allowances, usable = await self._granted()
         if usable:
             lines.append(f"{self._named(usable).removeprefix('. ')}.")

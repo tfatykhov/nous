@@ -288,7 +288,7 @@ class RefusingDatabase:
         raise AssertionError("a database session was opened")
 
 
-def _app(tmp_path, database: Any, **over: Any):
+def _app(tmp_path, database: Any, *, decisions_mode: str = "off", **over: Any):
     from nous.api.rest import create_app
 
     settings = Settings(
@@ -297,6 +297,7 @@ def _app(tmp_path, database: Any, **over: Any):
         owner_route_secret_sha256=hashlib.sha256(OWNER_VALUE.encode()).hexdigest(),
         **over,
     )
+    settings._outside_judge_decisions_mode = decisions_mode
     stand_in = SimpleNamespace()
     return create_app(stand_in, stand_in, SimpleNamespace(schedules=None), stand_in, database, settings)
 
@@ -348,7 +349,7 @@ async def _seed(db, agent: str, rows: list[dict[str, Any]]) -> None:
                 {
                     "agent_id": agent,
                     "judge_name": "background_model",
-                    "judge_version": "dj-2",
+                    "judge_version": "dj-3",
                     "evidence": json.dumps({"link": "session_id", "note": "never shown"}),
                     **row,
                     "labels": json.dumps(row.get("labels", [])),
@@ -400,7 +401,7 @@ async def test_the_route_reads_the_numbers_of_this_agent_this_judge_and_this_win
         "enabled": True,
         "mode": "shadow",
         "judge": "background_model",
-        "version": "dj-2",
+        "version": "dj-3",
         "model": None,  # no judge runs in this process
         "days": 14,
     }
@@ -447,7 +448,7 @@ async def test_the_route_names_the_running_judge_and_its_queue(tmp_path, db, age
 
 # ---- two judges -----------------------------------------------------------------------------------------------------
 
-FIRST = ("background_model", "dj-2")
+FIRST = ("background_model", "dj-3")
 SECOND = ("jev", "jq-3:jev-1.14.0")
 
 
@@ -753,3 +754,30 @@ async def test_pair_numbers_list_the_latest_twenty_disagreements(db, agent):
         numbers = await store.pair_numbers(session, agent, days=14, first=FIRST, second=SECOND)
     assert numbers["pairs"] == 25 and len(numbers["disagreements"]) == 20
     assert numbers["disagreements"][0]["claim_at"] == at.isoformat()
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("mode", ["off", "on"])
+async def test_the_answer_says_when_calibration_reads_the_judges_grades(tmp_path, db, agent, mode):
+    """Only with the owner's switch on: the key is absent when off, so the answer stays the same."""
+    judge_slot.set_current(None)
+    app = _app(tmp_path, db, decisions_mode=mode, agent_id=agent, outside_judge_mode="shadow")
+    body = (await _get(app, "/dashboard/outside-judge", OWNER)).json()
+    assert body.get("decisions_acts") is (True if mode == "on" else None)
+
+
+@pytest.mark.postgres_only
+async def test_the_calibration_screen_follows_the_decisions_switch(tmp_path, db, agent, monkeypatch):
+    from nous.api import dashboard_queries
+
+    seen: list[str] = []
+
+    async def fake(session, agent_id, decisions_mode="off"):
+        seen.append(decisions_mode)
+        return {}
+
+    monkeypatch.setattr(dashboard_queries, "get_calibration_data", fake)
+    for mode in ("off", "on"):
+        app = _app(tmp_path, db, decisions_mode=mode, agent_id=agent, outside_judge_mode="shadow")
+        assert (await _get(app, "/dashboard/calibration", OWNER)).status_code == 200
+    assert seen == ["off", "on"]

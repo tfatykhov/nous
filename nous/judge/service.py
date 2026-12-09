@@ -23,8 +23,13 @@ judging, writes nothing and leaves the worker running; a worker that ended anywa
 submit. ``close`` stops taking work, waits ``CLOSE_TIMEOUT_SECONDS`` for the subject in flight, then cancels the
 rest; a service built with its own ``close_timeout`` (the second judge's: ``call_bound`` of its timeout) waits that
 long instead, so a request it has sent ends with its row. A judging that has not sent its request when close begins
-sends none and writes nothing. The worker reads the decision and the session's records and writes only
-``nous_system.judge_verdicts``.
+sends none and writes nothing. The worker reads the decision and the session's records and writes
+``nous_system.judge_verdicts``; decisions are never acted on.
+
+With the owner's switch for report verdicts on (an autonomy entry, read live, off by default), a report verdict newly
+written as ``not_supported`` with a confidence of at least ``FLAG_CONFIDENCE`` and a label of ``FLAG_LABELS`` also
+marks the task's finish check ``flagged`` and writes one owner-facing message in fixed words (``_flag_report``). The
+task is not reopened or stopped. Off, a report verdict is only recorded, as before.
 
 ``JudgeSet`` puts two such services side by side, a second judge on the same decisions: a submit hands both the same
 claim, and neither one's failure, time or limit changes the other's.
@@ -43,16 +48,21 @@ half the day's limit. A second judge's service runs the same sweep over decision
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import math
 import time
+import uuid
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy import text
+
+from nous.brain import continuation
 from nous.brain.schemas import GRADED_OUTCOMES
-from nous.cognitive.ledger_store import redacted_head
+from nous.cognitive import finish_checks
 from nous.judge import evidence, store
 from nous.judge.instructions import REPORT_VERDICTS as _REPORT_VERDICT_NAMES
 from nous.judge.slot import JUDGE_STATUSES, Claim, Judge, JudgeOutput, failed
@@ -83,6 +93,74 @@ SWEEP_BATCH = 5
 REASON_MAX = 200
 MAX_LABELS = 8
 LABEL_MAX = 64
+# ``outside_judge_reports_mode`` on: a report verdict that flags the report (``flags_report``), and its owner message.
+FLAG_CONFIDENCE = 0.9
+FLAG_LABELS = {"error_in_evidence": "a call it depends on failed", "files_unverified": "a file it names is not shown"}
+FLAG_NAMESPACE = uuid.UUID("5f0c3a4e-9b1d-4e8a-a2c7-0d6b1f3e8a91")
+_FLAG = text(
+    "UPDATE heart.subtasks SET metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{finish_check}', "
+    "CASE WHEN jsonb_typeof(metadata -> 'finish_check') = 'object' THEN (metadata -> 'finish_check') || "
+    "jsonb_build_object('verdict', 'flagged', 'failed', COALESCE(metadata -> 'finish_check' -> 'failed', '[]'::jsonb) "
+    f"|| CAST(:mark AS jsonb), '{evidence.FIXED_VERDICT}', metadata -> 'finish_check' -> 'verdict') "
+    "ELSE CAST(:fresh AS jsonb) END) "
+    "WHERE agent_id = :agent AND id = :id "
+    "AND NOT COALESCE(metadata -> 'finish_check' -> 'failed', '[]'::jsonb) @> CAST(:mark AS jsonb)"
+)
+
+
+def flags_report(output: JudgeOutput) -> bool:
+    """Whether a checked report verdict flags the report in ``on``: ``not_supported``, a confidence of at least
+    ``FLAG_CONFIDENCE`` and a label of ``FLAG_LABELS``."""
+    return (
+        output.status == "ok"
+        and output.verdict == "not_supported"
+        and output.confidence is not None
+        and output.confidence >= FLAG_CONFIDENCE
+        and any(label in FLAG_LABELS for label in output.labels)
+    )
+
+
+async def _flag_report(session: Any, agent_id: str, settings: Any, task_id: UUID, output: JudgeOutput) -> bool:
+    """Mark the task's finish check ``flagged`` (``evidence.OUTSIDE_JUDGE_CHECK`` added to its ``failed``, the fixed
+    checks' own verdict kept under ``evidence.FIXED_VERDICT``) and write one owner-facing message in fixed words, in
+    one transaction. Nothing is reopened or stopped. True when the task was flagged now (a task already flagged by the
+    judge, or not this agent's, is left as it is and gets no second message)."""
+    mark = evidence.OUTSIDE_JUDGE_CHECK
+    fresh = finish_checks.FinishVerdict("flagged", failed=(mark,), skipped=finish_checks.CHECK_NAMES)
+    record = finish_checks.record_of(fresh, finish_checks.finish_checks_mode_of(settings))
+    params = {
+        "agent": agent_id,
+        "id": task_id,
+        "mark": json.dumps([mark]),
+        "fresh": json.dumps({**record, evidence.FIXED_VERDICT: None}),
+    }
+    if (await session.execute(_FLAG, params)).rowcount != 1:
+        return False
+    channel = continuation.owner_channel(settings, None)
+    if channel is None:
+        logger.warning("F118: report %s was flagged, but there is no channel to tell the owner on", task_id)
+    else:
+        why = " and ".join(words for label, words in FLAG_LABELS.items() if label in output.labels)
+        source_id = uuid.uuid5(FLAG_NAMESPACE, str(task_id))
+        await continuation.insert_inbox_row(
+            session,
+            agent_id,
+            source_kind=continuation.SOURCE_INTENTION_REPORT,
+            source_id=source_id,
+            msg_type=continuation.MSG_REPORT,
+            title=f"A task's report is not backed ({task_id.hex[:8]})",
+            body=(
+                f"The outside judge found the report of background task {task_id.hex[:8]} not backed by what the task "
+                f"ran: {why}. It is {round((output.confidence or 0) * 100)} in 100 sure. The report's finish check is "
+                "marked flagged; the task was not reopened. The outside judge card on the Autonomy screen lists the "
+                "report with the judge's reason."
+            ),
+            channel=channel,
+            correlation_id=str(source_id),
+            push_after=await continuation.owner_push_after(session, agent_id, settings, channel=channel),
+        )
+    await session.commit()
+    return True
 
 
 @dataclass(frozen=True)
@@ -128,9 +206,7 @@ def _checked(output: Any, kind: str) -> JudgeOutput:
     elif not 0.0 <= confidence <= 1.0:
         confidence = None
     labels = tuple(label for label in output.labels if isinstance(label, str) and 0 < len(label) <= LABEL_MAX)
-    reason = None
-    if isinstance(output.reason, str) and output.reason.strip():
-        reason = redacted_head(" ".join(output.reason.split()), REASON_MAX) or None
+    reason = evidence.reason_text(output.reason, REASON_MAX)
     return JudgeOutput(
         status="ok",
         verdict=output.verdict,
@@ -182,6 +258,7 @@ class OutsideJudge:
         close_timeout: float | None = None,
     ) -> None:
         self._database = database
+        self._settings = settings  # the owner's switch is read from it when a report verdict is written (live)
         # How long close waits for the subject being judged (None: CLOSE_TIMEOUT_SECONDS).
         self._close_timeout = CLOSE_TIMEOUT_SECONDS if close_timeout is None else close_timeout
         self._agent_id = settings.agent_id
@@ -403,7 +480,12 @@ class OutsideJudge:
             else:
                 row["calls"] = _calls_reported(output)
             row["latency_ms"] = round((time.monotonic() - started) * 1000)
-            await self._write(row, _checked(output, item.kind))
+            checked = _checked(output, item.kind)
+            if item.kind == TASK_REPORT:
+                # Before the verdict: a flag that fails raises, an error row is written and the report is tried again
+                # (the flag and its message are written once, however often).
+                await self._act_on_report(item.subject_id, checked)
+            await self._write(row, checked)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -555,7 +637,16 @@ class OutsideJudge:
                 counts["enqueued"][key] = counts["enqueued"].get(key, 0) + 1
         return queued
 
-    async def _write(self, row: dict[str, Any], output: JudgeOutput) -> None:
+    async def _act_on_report(self, task_id: UUID, output: JudgeOutput) -> None:
+        """With ``outside_judge_reports_mode`` on, a verdict that ``flags_report`` flags the task (``_flag_report``).
+        Off, nothing: the verdict is only recorded. A failure raises, so no final verdict is written without its
+        flag."""
+        if getattr(self._settings, "outside_judge_reports_mode", "off") != "on" or not flags_report(output):
+            return
+        async with self._database.session() as session:
+            await _flag_report(session, self._agent_id, self._settings, task_id, output)
+
+    async def _write(self, row: dict[str, Any], output: JudgeOutput) -> bool:
         values = {
             **row,
             "model": output.model,
@@ -568,7 +659,7 @@ class OutsideJudge:
             "tokens_out": output.tokens_out,
         }
         async with self._database.session() as session:
-            await store.insert_verdict(session, values)
+            return await store.insert_verdict(session, values)
 
 
 class JudgeSet:

@@ -1845,7 +1845,9 @@ def create_app(
             from nous.api.dashboard_queries import get_calibration_data
 
             async with database.session() as session:
-                data = await get_calibration_data(session, settings.agent_id)
+                data = await get_calibration_data(
+                    session, settings.agent_id, getattr(settings, "outside_judge_decisions_mode", "off")
+                )
             return JSONResponse(data)
         except Exception as e:
             logger.error("Dashboard calibration error: %s", e)
@@ -2635,6 +2637,9 @@ def create_app(
         body = {
             "enabled": True,
             "mode": settings.outside_judge_mode,
+            # Only when the owner's switch has calibration read the judge's sure grades (nous/brain/calibration.py):
+            # with it off the answer stays the same, key for key.
+            **({"decisions_acts": True} if getattr(settings, "outside_judge_decisions_mode", "off") == "on" else {}),
             "judge": name,
             "version": version,
             "model": model if isinstance(model, str) else None,
@@ -2648,15 +2653,19 @@ def create_app(
         return JSONResponse(body)
 
     async def _outside_judge_titles(body: dict[str, Any]) -> None:
-        """F118, for GET /dashboard/outside-judge: a short ``title`` on each listed decision (``disagreements`` and
-        ``between_judges.disagreements``) and not-supported report (``reports.not_supported``), the subject's own text
+        """F118, for GET /dashboard/outside-judge: a short ``title`` on each listed decision (``disagreements``,
+        ``second.disagreements`` and ``between_judges.disagreements``) and not-supported report (``reports.not_supported``), the subject's own text
         as one line (``judge_store.titles_of``); null when the subject no longer exists or its text is blank. One read
         per kind with rows, in a session of its own; when it fails every title of that kind is null, with one WARNING,
         and the numbers are still answered."""
         from nous.judge import store as judge_store
 
         listed: dict[Literal["decision", "task"], list[dict[str, Any]]] = {
-            "decision": [*body["disagreements"], *body.get("between_judges", {}).get("disagreements", [])],
+            "decision": [
+                *body["disagreements"],
+                *body.get("second", {}).get("disagreements", []),
+                *body.get("between_judges", {}).get("disagreements", []),
+            ],
             "task": body.get("reports", {}).get("not_supported", []),
         }
         for kind, rows in listed.items():
@@ -2699,7 +2708,12 @@ def create_app(
             second_numbers = getattr(service, "second_sweep_numbers", None)
             second_sweep = second_numbers() if callable(second_numbers) else None
             return {
-                "reports": {"judge": name, "version": version, **reports},
+                "reports": {
+                    "judge": name,
+                    "version": version,
+                    **reports,
+                    "acts": getattr(settings, "outside_judge_reports_mode", "off") == "on",
+                },
                 "sweep": {
                     "agreement": judge_store.outcome_agreement(numbers["decisions"]["by_grader"]),
                     "runtime": sweep_numbers() if callable(sweep_numbers) else None,

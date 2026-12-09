@@ -1730,6 +1730,9 @@ class Settings(BaseSettings):
     _brief_check_model: str = PrivateAttr(default="claude-haiku-5-5")
     # A team's done claim the check confirms finishes the goal: on | off.
     _goal_auto_finish_mode: str = PrivateAttr(default="on")
+    # F118: a task report the outside judge finds not backed, with high confidence, is flagged and shown to the owner.
+    _outside_judge_reports_mode: str = PrivateAttr(default="off")
+    _outside_judge_decisions_mode: str = PrivateAttr(default="off")
     # F125 the separate box (nous/autonomy/sandbox.py).
     _box_mode: str = PrivateAttr(default="off")
     _box_home_mode: str = PrivateAttr(default="open")
@@ -5084,6 +5087,18 @@ class Settings(BaseSettings):
     def goal_auto_finish_mode(self) -> str:
         """``on``: a team's done claim that the check confirms finishes its goal; else it waits for the owner."""
         return self._goal_auto_finish_mode
+
+    @property
+    def outside_judge_reports_mode(self) -> str:
+        """``on``: a task report the outside judge finds not backed (``nous/judge/service.py``) flags the report's
+        finish check and tells the owner; ``off``: verdicts are only recorded (shadow)."""
+        return self._outside_judge_reports_mode
+
+    @property
+    def outside_judge_decisions_mode(self) -> str:
+        """``on``: calibration (``nous/brain/calibration.py``) reads the outside judge's sure grade of a decision in
+        place of its own outcome; ``off``: decision verdicts are only recorded (shadow)."""
+        return self._outside_judge_decisions_mode
 
     @property
     def box_mode(self) -> str:

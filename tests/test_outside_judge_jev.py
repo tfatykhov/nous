@@ -138,7 +138,7 @@ def test_the_url_is_the_system_one_endpoint():
 
 def test_the_name_the_version_and_the_model():
     judge = jev_judge.JevJudge(KEY, "jev-1.13.0")
-    assert (judge.name, judge.version, judge.model) == ("jev", "jq-3:jev-1.13.0", "jev-1.13.0")
+    assert (judge.name, judge.version, judge.model) == ("jev", "jq-4:jev-1.13.0", "jev-1.13.0")
     assert isinstance(judge, slot.Judge)
 
 
@@ -187,6 +187,7 @@ def test_the_question_says_how_to_grade_a_record_whose_claim_is_null():
 PINNED = {
     "jq-2": "9adba39deefd808c52cd66b2e24137c961551b12875ca17080b4b7410d1a82df",
     "jq-3": "0d79b8f596271d258a27c814a516a5e315e1ef20063861ed56e9c17852adc1ed",
+    "jq-4": "64e72eed031693d026edc3dd8503499e9d76c02e1fee00ca6bc68645b4b1f5bb",
 }
 
 
@@ -549,7 +550,7 @@ def test_with_a_key_the_judge_uses_the_pinned_model_and_the_real_transport():
     assert settings.typesafe_api_key == "k-1"
     judge = jev_judge.make_jev_judge(settings)
     assert isinstance(judge, jev_judge.JevJudge)
-    assert (judge.model, judge.version, judge._transport) == ("jev-1.13.0", "jq-3:jev-1.13.0", None)
+    assert (judge.model, judge.version, judge._transport) == ("jev-1.13.0", "jq-4:jev-1.13.0", None)
 
 
 def test_registering_makes_the_provider_available(monkeypatch):
