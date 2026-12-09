@@ -220,6 +220,8 @@ services:
       - NOUS_TEMPORAL_READ_INTERVALS_ENABLED=${NOUS_TEMPORAL_READ_INTERVALS_ENABLED:-false}
       - NOUS_TEMPORAL_RESOLVER_INTERVALS_ENABLED=${NOUS_TEMPORAL_RESOLVER_INTERVALS_ENABLED:-false}
       - NOUS_TEMPORAL_RENDER_ENABLED=${NOUS_TEMPORAL_RENDER_ENABLED:-false}
+      # With the date labels: an undated fact shows the day it was said, [said 2026-11-03]. Lands dark.
+      - NOUS_TEMPORAL_SAID_DATE_ENABLED=${NOUS_TEMPORAL_SAID_DATE_ENABLED:-false}
       # J-3: the F070.1 cross-episode chunk pass in each sleep's graph backfill (needs chunk consolidation). Lands dark.
       - NOUS_CHUNK_CROSS_EPISODE_LIVE_ENABLED=${NOUS_CHUNK_CROSS_EPISODE_LIVE_ENABLED:-false}
       - NOUS_CHUNK_CROSS_EPISODE_LIVE_MAX=${NOUS_CHUNK_CROSS_EPISODE_LIVE_MAX:-200}
