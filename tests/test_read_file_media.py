@@ -390,6 +390,14 @@ async def test_the_tool_loop_sends_the_image_and_the_log_row_keeps_only_its_line
 _LISTED = ("claude-haiku-5-5", "claude-sonnet-5-5", "gpt-listed")
 
 
+_READER_USAGE = {
+    "input_tokens": 120,
+    "cache_creation_input_tokens": 30,
+    "cache_read_input_tokens": 5,
+    "output_tokens": 9,
+}
+
+
 class _Reader:
     """A model client that records what it was sent and answers ``answer``."""
 
@@ -401,7 +409,9 @@ class _Reader:
 
     async def call(self, payload: dict[str, Any], **kwargs: Any) -> Any:
         self.sent.append((copy.deepcopy(payload), kwargs))
-        return types.SimpleNamespace(content=[{"type": "text", "text": self.answer}], stop_reason=self.stop)
+        return types.SimpleNamespace(
+            content=[{"type": "text", "text": self.answer}], stop_reason=self.stop, usage=dict(_READER_USAGE)
+        )
 
 
 def _owner(model: str = "claude-haiku-5-5") -> Any:
@@ -489,6 +499,16 @@ async def test_a_question_about_a_pdf_sends_its_text(tmp_path, monkeypatch):
     await _ask(tmp_path, "bill.pdf", b"%PDF-1.4 fake", reader, question="The total?")
     sent = _sent_blocks(reader)[0]
     assert sent["type"] == "text" and "Invoice total: 120 EUR" in sent["text"]
+
+
+def test_the_text_of_a_file_analysis_is_never_kept_with_the_model_calls():
+    from nous.observability.model_calls import PURPOSES, CallContext, ModelCallRecorder, ModelCallScope
+
+    recorder = ModelCallRecorder(types.SimpleNamespace(), None, "a", types.SimpleNamespace())
+    recorder._text = object()  # the text store is on
+    payload = {"model": "m", "messages": []}
+    scope = ModelCallScope(recorder, payload, CallContext(purpose="file_analysis"), "call")
+    assert "file_analysis" in PURPOSES and scope._text_payload is None
 
 
 async def test_a_question_about_a_scanned_pdf_sends_the_pages_and_the_answer_holds_no_data(tmp_path, monkeypatch):

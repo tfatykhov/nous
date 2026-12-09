@@ -91,7 +91,8 @@ PURPOSES: frozenset[str] = frozenset(
     }
 )
 # The purposes whose calls' text is never stored, whatever the setting.
-PURPOSES_WITHOUT_TEXT: frozenset[str] = frozenset({"brief_judge"})
+# file_analysis: a workspace file read for read_file's question, its text or pages, is never kept as text.
+PURPOSES_WITHOUT_TEXT: frozenset[str] = frozenset({"brief_judge", "file_analysis"})
 # The runner's own calls: what /context/log*, /dashboard/cache and /dashboard/observability list.
 MAIN_LOOP_PURPOSES: frozenset[str] = frozenset(
     {
