@@ -393,12 +393,44 @@ _KINDS = (  # by the shape of what matched: the kind is told, never the value
     (re.compile(r"[A-Z_]{2,}="), "an environment-variable pattern"),
     (re.compile(r"[0-9a-fA-F]{32,}$"), "a long hexadecimal string"),
 )
-_LABEL = re.compile(r"(?:^|[\s(,;\"'`])([A-Za-z_][\w-]{0,24}\s{0,2}[:=]?)\s*[\"'`]*$")
+# The only words a refusal may name as the label of a value: the word before it, if it is one of these, in this
+# spelling, never the text's own (a neighbour such as "pass: s3cret" or the head of a split key is no label).
+_LABELS = (
+    "access_key",
+    "access_token",
+    "api_key",
+    "apikey",
+    "auth",
+    "auth_token",
+    "authorization",
+    "bearer",
+    "client_secret",
+    "credential",
+    "credentials",
+    "key",
+    "passphrase",
+    "passwd",
+    "password",
+    "private_key",
+    "pass",
+    "pwd",
+    "secret",
+    "secret_key",
+    "token",
+)
+_WORD_BEFORE = re.compile(r"(?:^|[\s(,;\"'`])([A-Za-z_][\w-]*)\s{0,2}[:=]?\s*[\"'`]*$")
+
+
+def _label_of(word: str) -> str:
+    """The allowed label word ``word`` is or ends in (``DB_PASSWORD``, ``x-api-key``), in its canonical spelling; "" if
+    it is none."""
+    w = re.sub(r"[\s:=\"'`]+$", "", word).lower().replace("-", "_")
+    return max((lab for lab in _LABELS if w == lab or w.endswith("_" + lab)), key=len, default="")
 
 
 def _describe(match: re.Match[str] | None, text: str) -> str:
-    """What a stretch the redaction masks is, for a refusal: its kind, its length and a label from the text just before
-    it; no character of the value. The label is left out when it would itself pass for a secret."""
+    """What a stretch the redaction masks is, for a refusal: its kind, its length and a label (one of ``_LABELS``, from
+    the stretch's own label or the word just before it); no character of the value."""
     if match is None:
         return "a value this server keeps secret"
     whole = match.group(0)
@@ -408,17 +440,15 @@ def _describe(match: re.Match[str] | None, text: str) -> str:
     kind = next((name for pattern, name in _KINDS if pattern.match(whole)), None)
     if kind is None:
         kind = "a labelled value pattern" if match.re.groups else "a long random-looking string"
-    label = ""
+    word = ""
     if match.re.groups:
-        label = match.group(1)
-    elif found := _LABEL.search(text[max(0, match.start() - 40) : match.start()]):
-        # a window cut inside a token would label with part of it: such a label is left out
-        label = found.group(1) if found.start(1) > 0 or match.start() <= 40 else ""
-    if re.match(r"[A-Z_]{2,}=", whole):
-        label = whole.split("=", 1)[0] + "="
-    label = " ".join(label.split())
-    if not label or len(label) > 40 or holds_secret(label):
-        label = ""
+        word = match.group(1)
+    elif re.match(r"[A-Z_]{2,}=", whole):
+        word = whole.split("=", 1)[0]
+    elif found := _WORD_BEFORE.search(text[max(0, match.start() - 40) : match.start()]):
+        # a window cut inside a word would label with part of it: such a word is left out
+        word = found.group(1) if found.start(1) > 0 or match.start() <= 40 else ""
+    label = _label_of(word)
     after = f'after "{label}" ' if label else ""
     return f"{after}a {len(value)}-character value ({kind})"
 

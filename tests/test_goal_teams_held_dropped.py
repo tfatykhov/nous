@@ -99,10 +99,10 @@ def leaks(value: str, text: str) -> bool:
 
 
 CASES = [
-    ("key " + "AKIA" + "QZ7XK2M9PV4RT8WN", "a 20-character value (a cloud access-key pattern)", 'after "key" '),
-    ("token: " + "ghp_" + "Zq7Xk2M9pV4rT8wN" + "b3Yc5Hd6Je1Lf0Ga2", "37-character", "token"),
-    ("DB_PASSWORD=" + "hunter2Qz", "a 9-character value (an environment-variable pattern)", 'after "DB_PASSWORD=" '),
-    ("password: " + "Tr0ub4dor3xq", "a 12-character value", 'after "password:" '),
+    ("key " + "AKIA" + "QZ7XK2M9PV4RT8WN", 'after "key" a 20-character value (a cloud access-key pattern)', ""),
+    ("token: " + "ghp_" + "Zq7Xk2M9pV4rT8wN" + "b3Yc5Hd6Je1Lf0Ga2", 'after "token" a 37-character', ""),
+    ("DB_PASSWORD=" + "hunter2Qz", 'after "password" a 9-character value (an environment-variable pattern)', ""),
+    ("password: " + "Tr0ub4dor3xq", 'after "password" a 12-character value', ""),
 ]
 
 
@@ -170,3 +170,73 @@ async def test_a_yes_that_comes_while_the_drop_is_uncommitted_waits_and_is_refus
     done = await asyncio.wait_for(late, 30)
     assert (done.state, done.refusal) == ("cancelled", "ended")
     await on._after_drop()  # settles what the intention was told, after the commit
+
+
+# ---- the label is a word from a fixed list, in its canonical spelling, never the text's own -------------------------
+
+
+def test_a_neighbour_that_is_a_password_is_not_the_label():
+    neighbour = "s3cr" + "etVal9"
+    said = secret_found(f"pass: {neighbour} " + "AKIA" + "QZ7XK2M9PV4RT8WN")
+    assert said == "a 20-character value (a cloud access-key pattern)"
+
+
+def test_the_head_of_a_key_split_by_a_hyphen_is_not_the_label():
+    head = "Zk3pQ9"
+    said = secret_found(f"{head}-" + "ab12" * 8)
+    assert said is not None and head not in said and "after" not in said
+
+
+@pytest.mark.parametrize(
+    ("text", "label"),
+    [
+        ("X-API-KEY: " + "Zq7Xk2M9pV4rT8wN", "api_key"),
+        ("Authorization: Bearer " + "Zq7Xk2M9pV4rT8wN", "authorization"),
+        ("MY_CLIENT_SECRET=" + "Zq7Xk2M9pV4rT8wN", "client_secret"),
+        ("the TOKEN " + "AKIA" + "QZ7XK2M9PV4RT8WN", "token"),
+    ],
+)
+def test_the_label_is_written_in_its_listed_spelling(text, label):
+    said = secret_found(text)
+    assert said is not None and said.startswith(f'after "{label}" ')
+
+
+# ---- a settle that was lost is backstopped by the sweep that wakes terminal arrivals --------------------------------
+
+
+async def test_an_arrival_whose_withdrawn_request_was_never_settled_is_woken_by_the_sweep(runner_env, tmp_path):  # noqa: F811
+    from nous.storage.models import Intention
+
+    w, _proposal = await asked(runner_env, tmp_path)
+    on = tools(w, arrival_n=2, client=Client(CLEAN))
+
+    async def lost():  # the process died after the assignment's commit
+        on._withdrawing.clear()
+
+    on._after_drop = lost
+
+    async def waiting() -> int:
+        async with w.db.session() as s:
+            found = await s.execute(
+                select(Intention.id).where(Intention.agent_id == w.agent, Intention.state == "awaiting_owner")
+            )
+            return len(list(found.scalars()))
+
+    assert await waiting() == 1
+    assert not (await assign(w, NEW, on=on))[1]
+    assert [p.state for p in await proposals(w)] == ["cancelled"] and await waiting() == 1
+    async with w.db.session() as s:
+        woken = await continuation.wake_terminal_arrivals(s, w.agent, settings=w.env.settings)
+        await s.commit()
+    assert len(woken) == 1 and await waiting() == 0
+
+
+async def test_a_dropped_task_counts_as_not_started_because_of_a_check(runner_env, tmp_path):  # noqa: F811
+    from nous.autonomy.team import check_counts
+
+    w, _proposal = await asked(runner_env, tmp_path)
+    async with w.db.session() as s:
+        assert (await check_counts(s, w.agent))["not_started"] == 1
+    assert not (await assign(w, NEW, on=tools(w, arrival_n=2, client=Client(CLEAN))))[1]
+    async with w.db.session() as s:  # task 1 is dropped now, and still counted
+        assert (await check_counts(s, w.agent))["not_started"] == 1
