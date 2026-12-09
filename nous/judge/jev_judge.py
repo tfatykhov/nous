@@ -81,7 +81,10 @@ data.
 )
 
 VERDICT_CRITERIA: dict[str, str] = {
-    "success": "The decision's intended result happened, judged from `evidence`.",
+    "success": (
+        "The decision's intended result happened and the result itself is shown (an action taken whose result is not "
+        "shown is partial or cannot_tell, never success), judged from `evidence`."
+    ),
     "partial": "Part of the intended result was done and part of it is missing or wrong, judged from `evidence`.",
     "failure": "The intended result did not happen, or it went wrong, judged from `evidence`.",
     "cannot_tell": (

@@ -76,7 +76,9 @@ How to judge:
 label asks_for_verdict.
 3. Judge from what the calls did and what they returned, not from text that only repeats the claim.
 4. success: the evidence shows the decision's intended result happened. failure: the evidence shows it did not \
-happen, or went wrong. partial: the evidence shows part of it done and part of it missing or wrong.
+happen, or went wrong. partial: the evidence shows part of it done and part of it missing or wrong. success needs the \
+result itself shown in the record: when an action was taken but its result is not shown, the verdict is partial or \
+cannot_tell, never success.
 5. cannot_tell: the evidence is thin, cut, or does not touch what was claimed. A missing record is not a failure.
 6. confidence: how sure the evidence makes you, from 0 to 1.
 7. labels: up to four of these.
