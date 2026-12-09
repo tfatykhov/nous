@@ -324,6 +324,8 @@ const RAISE: Record<string, (v: string) => string> = {
   subtask_max_timeout: (v) => `Tasks may ask for longer: up to ${v} seconds.`,
   goal_commands_max_goals: (v) => `More goals may run any command at a time: up to ${v}.`,
   goal_commands_max_hours: (v) => `You can allow a goal to run any command for longer: up to ${v} hours.`,
+  goal_attachment_max_mb: (v) => `Larger files can be attached to a goal: up to ${v} MB each.`,
+  goal_attachments_total_mb: (v) => `A goal's files can hold more together: up to ${v} MB.`,
 };
 const CHAIN_LOWER = 'This stops chains sooner. A chain already above it stops at its next step.';
 const LOWER: Record<string, string> = {
@@ -341,6 +343,8 @@ const LOWER: Record<string, string> = {
   goal_commands_max_goals: 'Fewer goals may run any command at a time. A goal already allowed runs on to its end.',
   goal_commands_max_hours:
     'From now on a goal is allowed for less time. A goal already allowed keeps its end until Nous next restarts.',
+  goal_attachment_max_mb: 'Only smaller files can be attached from now on. Files already attached stay.',
+  goal_attachments_total_mb: 'A goal takes fewer files from now on. Files already attached stay.',
 };
 
 /** The one sentence after a saved change of `row` from `before` to its new value. */

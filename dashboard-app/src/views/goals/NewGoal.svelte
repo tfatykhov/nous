@@ -10,7 +10,7 @@
     HOW_OFTEN_TEXT, ONCE_A_DAY_SESSIONS_NOTE, dailyHint, formRange, zoneWords, type CreateBody, type CreateForm, type GoalOptions,
     STARTING_POINTS, TEAM_CHECKS_LABEL, TEAM_HINT, TEAM_LABEL, TEAM_NO_COMMANDS, TEAM_NUMBERS_NOTE, TEAM_NUMBERS_TITLE,
     TEAM_REFUSES_NOTE, TEAM_START_LABEL, TEAM_START_TITLE, teamUseText, doneAfter, goalAction, noTeamText, refusalText, teamDraftText, teamUnknownText, teamNumbers, teamStartText,
-    type NumberLimit,
+    type NumberLimit, FILES_ACCEPT, FILES_HINT, FILES_KINDS_TEXT, attachFiles, filesFailedText, sizeText,
   } from '../../lib/goals';
   import { routeHref } from '../../lib/router';
   import {
@@ -53,6 +53,8 @@
     daily_at: startAt(),
   });
   let chosen = $state<string[]>([]);
+  /** The files to attach once the goal is made. */
+  let picked = $state<File[]>([]);
   let confirmingTools = $state(false);
   let tried = $state(false);
   let sending = $state(false);
@@ -159,7 +161,14 @@
     const start = withTeam;
     try {
       const made = await createGoal(body());
-      if (start) await startIt(made.ref);
+      const failed = picked.length ? await attachFiles(made.ref, picked) : [];
+      if (failed.length) {
+        // The goal stands as a draft: nothing is started with a file missing, and Create is not pressed again.
+        madeDraft = made.ref;
+        refused = filesFailedText(made.ref, failed, start);
+        await tick();
+        document.getElementById('goal-new-refused')?.focus();
+      } else if (start) await startIt(made.ref);
       else onCreated(made.ref);
     } catch (err) {
       refused = createRefusalText(err);
@@ -199,6 +208,32 @@
     <div class="field">
       <label for="goal-new-done">What done looks like</label>
       <textarea id="goal-new-done" rows="2" bind:value={form.done_when} maxlength={options.bounds?.done_when} disabled={sending}></textarea>
+    </div>
+
+    <div class="files" role="group" aria-labelledby="goal-new-files-l">
+      <span class="files-label" id="goal-new-files-l">Files (optional)</span>
+      {#if picked.length}
+        <ul class="picked">
+          {#each picked as file, i (i)}
+            <li>
+              <span class="file-name">{file.name}</span>
+              <span class="hint">{sizeText(file.size)}</span>
+              <button type="button" class="disclose" disabled={sending} aria-label="Remove {file.name}"
+                onclick={() => { picked = picked.filter((_, j) => j !== i); }}>Remove</button>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+      <div class="pick-row">
+        <label class="pick">
+          <input id="goal-new-files" class="sr-only" type="file" multiple accept={FILES_ACCEPT} disabled={sending}
+            aria-describedby="goal-new-files-hint"
+            onchange={(e) => { picked = [...picked, ...(e.currentTarget.files ?? [])]; e.currentTarget.value = ''; }} />
+          Add files
+        </label>
+        <span class="hint">{FILES_KINDS_TEXT}</span>
+      </div>
+      <span class="hint" id="goal-new-files-hint">{FILES_HINT}</span>
     </div>
 
     {#if teams}
@@ -453,6 +488,17 @@
   .sandbox { display: flex; flex-direction: column; gap: 0.375rem; padding-top: 0.5rem; border-top: 1px solid var(--border); }
   .sandbox > .hint, .sandbox > .reason { margin-left: 1.5rem; max-width: 72ch; }
   .sandbox .inner { margin-left: 1.5rem; }
+  .files { display: flex; flex-direction: column; gap: 0.375rem; max-width: 36rem; }
+  .files-label { font-size: 0.75rem; font-weight: 600; color: var(--muted); }
+  .picked { list-style: none; margin: 0; padding: 0; }
+  .picked li { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0.25rem 0.75rem; padding: 0.25rem 0; font-size: 0.8125rem; }
+  .file-name { font-weight: 600; overflow-wrap: anywhere; min-width: 0; }
+  .pick-row { display: flex; align-items: center; flex-wrap: wrap; gap: 0.375rem 0.75rem; }
+  .pick { display: inline-flex; align-items: center; height: 2rem; padding: 0 0.75rem; border: 1px solid var(--field-border);
+    border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font-size: 0.8125rem; font-weight: 500;
+    cursor: pointer; transition: background var(--transition); }
+  .pick:hover { background: var(--wash); }
+  .pick:focus-within { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
   .size.later { cursor: default; opacity: 0.6; }
   .size.later:hover { background: none; }
   .numbers-title { font-size: 0.75rem; font-weight: 600; color: var(--muted); }
@@ -478,5 +524,6 @@
     .cards, .limits { grid-template-columns: minmax(0, 1fr); }
     .numbers dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .size, .check, .disclose { min-height: 2.75rem; }
+    .pick { height: 2.75rem; padding: 0 1rem; }
   }
 </style>

@@ -143,6 +143,8 @@ export interface GoalDetail extends GoalRow {
   finished_at: string | null;
   created_at: string | null;
   plan: PlanStep[];
+  /** The files you attached, oldest first (absent from an older server). */
+  attachments?: GoalAttachment[];
   /** The newest sessions (at most 50), the oldest of them first; `sessions_total` counts them all. */
   sessions: GoalSessionRow[];
   sessions_total: number;
@@ -1474,11 +1476,11 @@ export function askRefusal(kind: 'proposal' | 'question', err: unknown): AskOutc
 // The page's sections fold. The viewer's choice is kept in this browser (one choice for every goal); the page works
 // without the storage (a private window, blocked site data), with the defaults.
 export const FOLD_KEY = 'nous.goals.folds';
-export const FOLD_IDS = ['journal', 'plan', 'spend', 'sessions', 'charter', 'limits', 'tools', 'sandbox'] as const;
+export const FOLD_IDS = ['journal', 'plan', 'spend', 'sessions', 'charter', 'files', 'limits', 'tools', 'sandbox'] as const;
 export type FoldId = typeof FOLD_IDS[number];
 /** Open at first: the journal, the plan and the spend; the rest closed. */
 export const FOLD_DEFAULTS: Record<FoldId, boolean> = {
-  journal: true, plan: true, spend: true, sessions: false, charter: false, limits: false, tools: false,
+  journal: true, plan: true, spend: true, sessions: false, charter: false, files: false, limits: false, tools: false,
   sandbox: false,
 };
 
@@ -1510,3 +1512,63 @@ export function writeFold(id: FoldId, open: boolean): void {
 
 export const toolsSummary = (n: number) => (n === 0 ? 'None allowed' : `${formatNumber(n)} allowed`);
 export const sessionsSummary = (n: number) => (n === 0 ? 'None yet' : `${formatNumber(n)} so far`);
+
+// ── Files you attach to a goal ─────────────────────────────────────────────
+
+/** A file attached to a goal: its name as you gave it, what it is, its size and where the goal's sessions find it. */
+export interface GoalAttachment { id: string; name: string; media_type: string; bytes: number; path: string; added_at: string }
+
+export const FILES_TITLE = 'Files';
+export const FILES_HINT =
+  'Refer to a file by its name in the objective or in what done looks like, for example: use background.png as the page background.';
+/** What the server takes, by extension (it checks the content itself). */
+export const FILES_ACCEPT = '.png,.jpg,.jpeg,.gif,.webp,.pdf,.txt,.md,.csv,.json';
+export const FILES_KINDS_TEXT = 'Images (PNG, JPEG, GIF, WebP), PDF, and text files (.txt, .md, .csv, .json).';
+export const FILES_NONE_TEXT = 'No files yet.';
+export const filesSummary = (n: number) => (n === 0 ? 'None' : n === 1 ? '1 file' : `${formatNumber(n)} files`);
+
+const KIND_WORD: Record<string, string> = {
+  'image/png': 'PNG image', 'image/jpeg': 'JPEG image', 'image/gif': 'GIF image', 'image/webp': 'WebP image',
+  'application/pdf': 'PDF', 'text/plain': 'Text', 'text/markdown': 'Markdown', 'text/csv': 'CSV', 'application/json': 'JSON',
+};
+/** A file's kind in words. */
+export const kindWord = (mediaType: string) => KIND_WORD[mediaType] ?? 'File';
+
+/** A size in words: bytes under 1 KB, KB under 1 MB, else MB with one decimal. */
+export function sizeText(bytes: number): string {
+  if (bytes < 1024) return `${formatNumber(bytes)} bytes`;
+  if (bytes < 1024 * 1024) return `${formatNumber(Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** A file's bytes as base64, the way the upload route takes them. */
+export async function fileBase64(file: Blob): Promise<string> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let text = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(text);
+}
+
+/** Attach one file to a goal; the answer is the goal in full. */
+export const attachFile = async (ref: string, file: File) =>
+  apiRequest<GoalDetail>(`${goalPath(ref)}/attachments`, 'POST', { name: file.name, data_base64: await fileBase64(file) });
+/** Take a file off a goal (the file is deleted); the answer is the goal in full. */
+export const removeFile = (ref: string, id: string) =>
+  apiRequest<GoalDetail>(`${goalPath(ref)}/attachments/${encodeURIComponent(id)}`, 'DELETE');
+
+/** What the create form says when the goal was made and some files were not attached. */
+export const filesFailedText = (ref: string, failed: string[], start: boolean) =>
+  `${ref} was made as a draft${start ? ' and not started' : ''}, but not every file was attached. ${failed.join(' ')} Add them on its page.`;
+
+/** Attach each file in turn; the names of those refused, each with the server's sentence. */
+export async function attachFiles(ref: string, files: File[]): Promise<string[]> {
+  const failed: string[] = [];
+  for (const file of files) {
+    try {
+      await attachFile(ref, file);
+    } catch (err) {
+      failed.push(`${file.name}: ${refusalText(err)}`);
+    }
+  }
+  return failed;
+}

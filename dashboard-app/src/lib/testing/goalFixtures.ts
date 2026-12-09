@@ -59,6 +59,7 @@ export function goalDetail(over: Partial<GoalDetail> = {}): GoalDetail {
       { text: 'List the duplicate notes', status: 'done', evidence: ['notes/index.md'], closed_session: 1 },
       { text: 'Merge each pair', status: 'open' },
     ],
+    attachments: [],
     sessions: [
       { n: 1, trigger: 'timer', started_at: '2026-11-14T09:00:00+00:00', ended_at: '2026-11-14T09:20:00+00:00', outcome: 'step_closed', spent: 120_000, steps_closed: 1, summary: 'Listed 14 duplicate pairs.' },
     ],
