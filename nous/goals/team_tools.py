@@ -91,7 +91,7 @@ CONNECTED_WITH: frozenset[str] = frozenset({"cache_retrieve", "write_file"})
 _WITH = " and ".join(sorted(CONNECTED_WITH))
 LATER_TOOLS: frozenset[str] = frozenset({"bash", "run_python"})
 
-TITLE_MAX, BRIEF_MAX, DONE_WHEN_MAX, JUSTIFY_MAX = 120, 4000, 500, 500
+TITLE_MAX, BRIEF_MAX, DONE_WHEN_MAX, JUSTIFY_MAX = 120, 12_000, 500, 500
 AFTER_MAX = 4  # the tasks one task may wait on
 COORDINATOR_SHARE = 0.10
 COORDINATOR_MIN = 60_000
@@ -148,15 +148,18 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
         "properties": {
             "member": {
                 "type": "string",
-                "description": "The member's name, such as 'Researcher 1'. With type it may be left out: the member is "
-                "then named after the type.",
+                "description": "Optional. The member's name, such as 'Researcher 1'. Left out, the member is named "
+                "after its type, or 'Member 1', 'Member 2' and so on.",
             },
             "type": {
                 "type": "string",
                 "description": "Optional. One of the owner's member types that team_status lists: the member gets its "
                 "tools, and its role and model unless you name them. Give type or tools, not both.",
             },
-            "title": {"type": "string", "description": f"At most {TITLE_MAX} characters."},
+            "title": {
+                "type": "string",
+                "description": f"One line that names the task, at most {TITLE_MAX} characters.",
+            },
             "brief": {
                 "type": "string",
                 "description": f"What to do and all it needs to know, at most {BRIEF_MAX} characters. Name only tools "
@@ -214,8 +217,8 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
                 "itself, at the start of your next turn, once they are all done; if one of them fails or is "
                 "cancelled it is not started, and you decide what to do instead. Its tokens are held back while it "
                 "waits. A task that goes online waits only on tasks that go online. When it starts it is given each "
-                "one's final report and the text files it wrote in out/ and notes/, cut to a share of 60,000 "
-                "characters.",
+                "one's final report and the text files it wrote in out/ and notes/, cut to a share of "
+                f"{team_task.INPUTS_CHARS_MAX:,} characters.",
             },
             "task": {"type": "integer", "description": "The number of a task that was not started, to try it again."},
             "justify": {
@@ -280,6 +283,7 @@ class Asked:
     artifacts: tuple[team_task.Artifact, ...] = ()
     after: tuple[int, ...] = ()  # of a new task: the tasks it waits on (a retry keeps its row's)
     waited: bool = False  # the waiting task ``retry`` as it stands, started now that its tasks are done
+    note: str = ""  # said after the answer: the tools the brief names that the member was not given
 
     @property
     def out(self) -> bool:
@@ -318,17 +322,25 @@ def _seat(member: str) -> str:
     return " ".join(member.split()).casefold()
 
 
+# What a required text is, said when it is missing.
+_WHAT = {
+    "title": f": one line of at most {TITLE_MAX} characters that names the task",
+    "brief": f": what to do and all it needs to know, at most {BRIEF_MAX:,} characters",
+    "done_when": f": when the task is done, at most {DONE_WHEN_MAX} characters",
+}
+
+
 def _text(kwargs: dict[str, Any], name: str, limit: int, *, line: bool = False) -> str:
     raw = kwargs.get(name)
     if not isinstance(raw, str):
-        raise _Refused(f"{name} is required, as text")
+        raise _Refused(f"{name} is required, as text{_WHAT.get(name, '')}")
     if any(unicodedata.category(ch) == "Cs" for ch in raw):
         raise _Refused(f"{name} holds a character that cannot be stored")
     text = _plain(raw).strip()
     if line:
         text = " ".join(text.split())
     if not text:
-        raise _Refused(f"{name} is required, as text")
+        raise _Refused(f"{name} is required, as text{_WHAT.get(name, '')}")
     if len(text) > limit:
         raise _Refused(f"{name} has {len(text):,} characters and may have {limit:,}")
     return text
@@ -551,6 +563,10 @@ class TeamTools:
 
     async def _task_assign(self, kwargs: dict[str, Any]) -> str:
         asked = await self._asked(kwargs)
+        answer = await self._assigned(asked)
+        return f"{answer}\n{asked.note}" if asked.note else answer
+
+    async def _assigned(self, asked: Asked) -> str:
         async with self._db.session() as s:
             repeated = await self._repeated(s, asked)
             earlier = await self._task(s, asked.retry)  # a task tried again waits on what it waited on before
@@ -561,7 +577,8 @@ class TeamTools:
         asked = await self._bind_artifacts(asked, after or None)
         listed = _attached(goal)
         asked = replace(asked, inputs=team_task.as_listed(asked.inputs, self._settings.workspace_dir, listed))
-        files = await asyncio.to_thread(team_task.read_inputs, asked.inputs, self._settings, listed)
+        box = not BOX_TOOLS.isdisjoint(asked.tools)
+        files = await asyncio.to_thread(team_task.read_inputs, asked.inputs, self._settings, listed, box=box)
         await self._inputs_allowed(asked)
         names = [*asked.artifact_paths, *(a.path for a in asked.artifacts)]  # a folder's files too
         self._no_secret(asked, [*(file.text for file in files), *names])
@@ -580,7 +597,6 @@ class TeamTools:
         if not worker_options.usable(settings):
             raise _Refused(worker_options.off_reason())
         kwargs = await self._typed(kwargs)
-        member = _member(kwargs)
         title = _text(kwargs, "title", TITLE_MAX, line=True)
         brief = _text(kwargs, "brief", BRIEF_MAX)
         done_when = _text(kwargs, "done_when", DONE_WHEN_MAX)
@@ -599,6 +615,8 @@ class TeamTools:
         if after and retry is not None:
             raise _Refused("after is for a new task: a task tried again waits on what it waited on before")
         asked_for = kwargs.get("tools")
+        if isinstance(asked_for, str):  # one name or set
+            asked_for = [asked_for]
         named = asked_for if isinstance(asked_for, list) else []
         later = next((name for name in named if isinstance(name, str) and name in LATER_TOOLS), None)
         if later is not None:
@@ -637,10 +655,16 @@ class TeamTools:
                     session, self._agent_id, self._ref.goal_id, (handle,), relay.name, relay.revision
                 ):
                     raise _Refused("this job is unavailable for the goal and relay revision")
+        side = side_of(tools)
+        if isinstance(kwargs.get("member"), str) and not kwargs["member"].strip():
+            kwargs = {key: value for key, value in kwargs.items() if key != "member"}
+        if kwargs.get("member") is None:
+            label = kwargs["type"].capitalize() if isinstance(kwargs.get("type"), str) else "Member"
+            kwargs = {**kwargs, "member": await self._next_member(label, kwargs.get("task"), side)}
+        member = _member(kwargs)
         connected_in_brief = set(re.findall(r"\bmcp__[A-Za-z0-9_-]+__[A-Za-z0-9_-]+", brief))
         missing = sorted(set(worker_options.named_tools_outside(brief, tools)) | (connected_in_brief - set(tools)))
-        if missing:
-            raise _Refused(f"the brief names tools the member was not given: {', '.join(missing)}")
+        note = f"Note: the brief names {', '.join(missing)}, which this member was not given." if missing else ""
         inputs = kwargs.get("inputs") or []
         if not isinstance(inputs, list) or not all(isinstance(path, str) for path in inputs):
             raise _Refused("inputs must be a list of file paths")
@@ -671,7 +695,7 @@ class TeamTools:
             brief=brief,
             done_when=done_when,
             tools=tools,
-            side=side_of(tools),
+            side=side,
             model=model,
             persona=persona,
             inputs=tuple(inputs),
@@ -682,11 +706,12 @@ class TeamTools:
             justify=justify,
             tokens=tokens,
             after=tuple(after),
+            note=note,
         )
 
     async def _typed(self, kwargs: dict[str, Any]) -> dict[str, Any]:
         """The call with what its member type gives: the type's tools, and its role, its model and a member's name where
-        the call names none. Everything is then checked as if the call had named it."""
+        the call names none (``_asked`` names the member). Everything is then checked as if the call had named it."""
         if kwargs.get("type") is None:
             return kwargs
         if kwargs.get("tools") is not None:
@@ -700,13 +725,11 @@ class TeamTools:
         for arg, key in (("persona", "role"), ("model", "model")):
             if not kwargs.get(arg) and key in member_type:
                 typed[arg] = member_type[key]
-        if not kwargs.get("member"):
-            typed["member"] = await self._next_member(name.capitalize(), kwargs.get("task"))
         return typed
 
-    async def _next_member(self, label: str, retry: Any) -> str:
-        """``<label> k`` for the first k whose member has no open or waiting task; on a step or a task tried again, the
-        member it was given."""
+    async def _next_member(self, label: str, retry: Any, side: str) -> str:
+        """``<label> k`` for the first k whose member has no open or waiting task and has not worked the other side
+        than ``side`` (the rule of ``_limits``); on a step or a task tried again, the member it was given."""
         same = TeamTask.n == retry if type(retry) is int else TeamTask.assign_key == self._key
         async with self._db.session() as s:
             query = select(TeamTask.member).where(
@@ -716,7 +739,14 @@ class TeamTools:
             if given is not None:
                 return given
             views = await tasks_of(s, self._agent_id, self._ref.session_id)
-        busy = {_seat(view.task.member) for view in views if view.open or view.task.not_started == WAITING}
+        other = {"out": "private", "private": "out"}.get(side)
+        busy = {
+            _seat(v.task.member)
+            for v in views
+            if v.open
+            or v.task.not_started == WAITING
+            or (v.task.run_id is not None and v.task.side == other and (other != "private" or v.read_private))
+        }
         return next(f"{label} {k}" for k in range(1, len(busy) + 2) if _seat(f"{label} {k}") not in busy)
 
     async def _connected(self, names: Sequence[str], tools: tuple[str, ...]) -> dict[str, str]:
@@ -1037,6 +1067,10 @@ class TeamTools:
             # too (owner's decision 2026-12-09).
             if owner is None:
                 continue
+            if self._settings.team_online_shared_mode == "on" and team_task.shared_side_of(
+                path, self._settings.workspace_dir
+            ) == (self._ref.root_id, "out"):
+                continue  # the folder this session's online members share, by the owner's switch
             root_id, n = owner
             found = None
             if root_id is not None and n is not None:
@@ -1232,7 +1266,7 @@ class TeamTools:
         """The check's line of the team's log. Best effort: an assignment does not depend on it."""
         said = {"clean": "Nothing the task does not need.", "unavailable": "No answer."}.get(verdict.result)
         if said is None:
-            said = "\n".join(f"{d.quote!r}: {d.why}" for d in verdict.details)
+            said = "\n".join(f"{f'[{d.kind}] ' if d.kind else ''}{d.quote!r}: {d.why}" for d in verdict.details)
         try:
             async with self._db.session() as s:
                 await self._key_locks(s)
@@ -1438,6 +1472,11 @@ class TeamTools:
                         **stamp,
                         **({team_task.PRIVATE_READ_KEY: False} if asked.side == "private" else {}),
                         **({team_task.GUIDANCE_KEY: asked.guidance} if asked.guidance else {}),
+                        **(
+                            {team_task.SHARED_OUT_KEY: True}
+                            if asked.out and settings.team_online_shared_mode == "on"
+                            else {}
+                        ),
                         "max_attempts": 1,
                     },
                     # The tasks and the rounds of a session are this tool's limits, not the settings' of a chain.
@@ -1809,7 +1848,8 @@ class TeamTools:
         goal, _round = await self._first_look(asked)
         later = any(item.get("kind") == "artifact" and "digest" not in item for item in task.inputs)
         asked = await self._bind_artifacts(asked, tuple(task.after) if later else None)
-        files = await asyncio.to_thread(team_task.read_inputs, asked.inputs, self._settings, _attached(goal))
+        box = not BOX_TOOLS.isdisjoint(asked.tools)
+        files = await asyncio.to_thread(team_task.read_inputs, asked.inputs, self._settings, _attached(goal), box=box)
         if self._digest(goal, asked, [file.digest for file in files]) != task.text_hash:
             raise _Refused("its text, its files, the goal, or what it may use changed since it was checked")
         return goal, asked, files

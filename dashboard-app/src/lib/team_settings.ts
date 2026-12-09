@@ -99,6 +99,13 @@ export const CHECK_MODEL = 'brief_check_model';
 /** The model that reads a workspace file when read_file is asked a question about it. */
 export const FILE_MODEL = 'file_analysis_model';
 export const AUTO_FINISH = 'goal_auto_finish_mode';
+/** Online members share a folder of their session. */
+export const SHARED_OUT = 'team_online_shared_mode';
+/** The connected tools a waiting plan step does not hold, as they only read. */
+export const READ_ONLY = 'team_read_only_tools';
+export const READ_ONLY_ADD_LABEL = 'Add a tool';
+export const READ_ONLY_HINT = 'The full name, such as mcp__docs__search.';
+export const READ_ONLY_NONE_TEXT = 'None. A waiting plan step holds every call of a connected service.';
 
 // ── Requests ────────────────────────────────────────────────────────────────
 
@@ -276,7 +283,7 @@ export function diffLines(before: string, after: string): DiffLine[] {
 const DEFAULT_WORDS: Record<string, string> = {
   [MODE]: 'Off', [MODELS]: "the server's two", [SETS]: 'the starting sets', [ROLES]: 'none', [TYPES]: 'the built-in types',
   [COORDINATOR]: 'Off', [FORMATION]: 'Off', [RESOURCES]: 'Off', [CHECK]: CHECK_WORDS.refuse, [CHECK_MODEL]: 'claude-haiku-5-5', [FILE_MODEL]: 'claude-haiku-5-5',
-  [AUTO_FINISH]: 'On',
+  [AUTO_FINISH]: 'On', [SHARED_OUT]: 'Off', [READ_ONLY]: 'none',
 };
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
@@ -292,7 +299,8 @@ export const coordinatorText = (word: string) =>
 
 function valueWords(key: string, value: unknown): string {
   if (value === null || value === undefined) return DEFAULT_WORDS[key] ?? 'the default';
-  if (key === MODE || key === COORDINATOR || key === FORMATION || key === RESOURCES || key === AUTO_FINISH) return SWITCH_WORDS[String(value)] ?? String(value);
+  if (key === MODE || key === COORDINATOR || key === FORMATION || key === RESOURCES || key === AUTO_FINISH || key === SHARED_OUT) return SWITCH_WORDS[String(value)] ?? String(value);
+  if (key === READ_ONLY) return Array.isArray(value) && value.length ? listWords(value.map(String)) : DEFAULT_WORDS[READ_ONLY];
   if (key === CHECK) return CHECK_WORDS[String(value)] ?? String(value);
   if (key === MODELS) return Array.isArray(value) && value.length ? listWords(value.map(String)) : DEFAULT_WORDS[MODELS];
   const size = typeof value === 'object' ? Object.keys(value as object).length : 0;

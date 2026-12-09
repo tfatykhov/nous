@@ -512,6 +512,30 @@ def _check_model_problem(value: Any) -> str | None:
     return None if ok else f"{_CHECK_MODEL_LABEL} must be a Claude model."
 
 
+_SHARED_OUT_LABEL = "Let online members share a folder"
+_READ_ONLY_LABEL = "Connected tools that only read"
+
+
+def _shared_out_problem(value: Any) -> str | None:
+    return None if value in _SWITCH else f"{_SHARED_OUT_LABEL} must be on or off."
+
+
+def _shared_out_loosens(old: Any, new: Any) -> str | None:
+    if old != new and new == "on":
+        return (
+            "A member that can go online may then write files in a folder of its session that the other online members "
+            "of the session read, and the coordinator may give them as input files to tasks that go online."
+        )
+    return None
+
+
+def _read_only_loosens(old: Any, new: Any) -> str | None:
+    added = [name for name in new if name not in old]
+    if not added:
+        return None
+    return f"A call of {', '.join(added)} then goes ahead while a plan step waits, as it is a read."
+
+
 _FILE_MODEL_LABEL = "Model that reads files"
 
 
@@ -732,6 +756,33 @@ ENTRIES: tuple[Entry, ...] = (
         _loosens_nothing,
         card=TEAM,
         choices=_claude_models,
+    ),
+    Entry(
+        "team_online_shared_mode",
+        _SHARED_OUT_LABEL,
+        "Members of the private side always share a folder of their session. On: members that can go online share one "
+        "too, which their read_goal_file reads, and its files may be given to tasks that go online. A member with the "
+        "sandbox or a connected service gets none.",
+        "switch",
+        "off",
+        "For writes, at once for tasks given out after the change: a task already given out keeps what it was given. "
+        "For reads, at the next read.",
+        _shared_out_problem,
+        _shared_out_loosens,
+        values=_SWITCH,
+        card=TEAM,
+    ),
+    Entry(
+        "team_read_only_tools",
+        _READ_ONLY_LABEL,
+        "While a step of a team's plan waits for another, a call of a connected service is held, reads included. The "
+        "tools of this list only read, by your word: their calls go ahead. Sending mail or a file is always held.",
+        "list",
+        (),
+        "At once, for the next call.",
+        worker_options.read_only_tools_problem,
+        _read_only_loosens,
+        card=TEAM,
     ),
     Entry(
         "file_analysis_model",

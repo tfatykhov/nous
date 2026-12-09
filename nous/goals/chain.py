@@ -234,8 +234,9 @@ class GoalChain:
             video=rule.get("video"),
         )
 
-    async def outward_refusal(self, root_id: UUID) -> str | None:
-        """Read the current plan before the session sends mail, a file or a connected-service call."""
+    async def outward_refusal(self, root_id: UUID, tool_name: str = "") -> str | None:
+        """Read the current plan before the session sends mail, a file or a connected-service call ``tool_name``. A
+        waiting step holds every such call but those of the owner's connected tools that only read."""
         async with self._db.session() as s:
             query = _session_of_root(self._agent_id, root_id).join(Goal, Goal.id == GoalSession.goal_id)
             record = (
@@ -247,6 +248,8 @@ class GoalChain:
             return None
         if record.ended_at is not None:
             return "This team session has ended; nothing was sent."
+        if tool_name and tool_name in self._settings.team_read_only_tools:
+            return None
         steps = {step["id"]: step for step in record.plan or []}
         for step in steps.values():
             if step.get("status") == "open":

@@ -5,7 +5,7 @@ import { initRouter } from '../../lib/router';
 import { change, limitRow, limitsAnswer } from '../../lib/testing/autonomyFixtures';
 import { TEAM_LIMIT_KEYS, TEAM_LIMITS_HINT, TEAM_LIMITS_TITLE } from '../../lib/autonomy_settings';
 import {
-  BUILTIN_TYPES, CRITIC, MODELS, READER, SCOUT, STARTING_SETS, TOOLS, typesRow, checkModelRow, checkRow, fileModelRow, coordinatorRow, modeRow, modelsRow, role, roleText, rolesRow, setsRow, teamAnswer,
+  BUILTIN_TYPES, CRITIC, MODELS, READER, SCOUT, STARTING_SETS, TOOLS, typesRow, checkModelRow, readOnlyRow, checkRow, fileModelRow, coordinatorRow, modeRow, modelsRow, role, roleText, rolesRow, setsRow, teamAnswer,
 } from '../../lib/testing/teamFixtures';
 import {
   TOOL_USE_TITLE, checksText, clashText, diffLines, modelsInUse, roleText as roleWords, rolesSorted, setNameProblem, teamChangeLine,
@@ -37,6 +37,10 @@ function save(key: string) {
     if (key === 'goal_resource_mode' && value === 'on' && !confirm) return [409, { error: 'Authorize standing access?', needs_confirm: true }];
     if (key === 'team_formation_mode' && value === 'on' && !confirm) return [409, { error: 'Authorize automatic formation?', needs_confirm: true }];
     if (key === 'goal_auto_finish_mode' && value === 'on' && !confirm) return [409, { error: 'Authorize finishing without you?', needs_confirm: true }];
+    if (key === 'team_online_shared_mode' && value === 'on' && !confirm) return [409, { error: 'Authorize a shared folder?', needs_confirm: true }];
+    if (key === 'team_read_only_tools' && (value as string[]).some((n) => !(row.value as string[]).includes(n)) && !confirm) {
+      return [409, { error: 'Calls of it then go ahead while a plan step waits.', needs_confirm: true }];
+    }
     if (key === 'brief_check_mode' && value === 'skip' && !confirm) return [409, { error: SKIP_ASK, needs_confirm: true }];
     if (key === 'worker_personas') {
       const was = row.value as Roles;
@@ -57,7 +61,7 @@ beforeEach(() => {
     'GET /autonomy/log?kind=team': () => [200, { enabled: true, changes: [] }],
     'GET /autonomy/limits': () => [200, limitsAnswer(NUMBERS)],
     [`GET /autonomy/team/roles/${READER}`]: () => [200, roleText()],
-    ...Object.fromEntries(['worker_options_mode', 'worker_models', 'worker_tool_sets', 'worker_personas', 'worker_member_types', 'coordinator_mode', 'team_formation_mode', 'goal_resource_mode', 'brief_check_mode', 'brief_check_model', 'file_analysis_model', 'goal_auto_finish_mode'].map((k) => [`PUT /autonomy/entries/${k}`, save(k)])),
+    ...Object.fromEntries(['worker_options_mode', 'worker_models', 'worker_tool_sets', 'worker_personas', 'worker_member_types', 'coordinator_mode', 'team_formation_mode', 'goal_resource_mode', 'brief_check_mode', 'brief_check_model', 'file_analysis_model', 'goal_auto_finish_mode', 'team_online_shared_mode', 'team_read_only_tools'].map((k) => [`PUT /autonomy/entries/${k}`, save(k)])),
   };
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
     const method = init.method ?? 'GET';
@@ -1024,6 +1028,7 @@ describe('goals with a team', () => {
     ['team_formation_mode', 'Let Nous form a team for a goal', 'Authorize automatic formation?'],
     ['goal_resource_mode', 'Let goals use configured resources', 'Authorize standing access?'],
     ['goal_auto_finish_mode', "Finish a team's goal when a check confirms it is done", 'Authorize finishing without you?'],
+    ['team_online_shared_mode', 'Let online members share a folder', 'Authorize a shared folder?'],
   ])('confirms enabling %s and can turn it off again', async (key, label, confirmation) => {
     entries(coordinatorRow({value: 'on'}), coordinatorRow({key, label}));
     await show();
@@ -1036,6 +1041,34 @@ describe('goals with a team', () => {
     expect(puts()[1]).toMatchObject({url: `/autonomy/entries/${key}`, body: {value: 'on', confirm: true}});
     await fireEvent.click(panel.getByRole('radio', {name: 'Off'}));
     await waitFor(() => expect(puts()[2]).toMatchObject({url: `/autonomy/entries/${key}`, body: {value: 'off', confirm: false, expected: 41}}));
+  });
+
+  it('adds a connected tool that only reads once confirmed, and removes one without asking', async () => {
+    entries(coordinatorRow({ value: 'on' }), readOnlyRow());
+    await show();
+    const panel = within(screen.getByRole('region', { name: 'Connected tools that only read' }));
+    expect(panel.getByText('None. A waiting plan step holds every call of a connected service.')).toBeTruthy();
+    expect((panel.getByRole('button', { name: 'Add' }) as HTMLButtonElement).disabled).toBe(true);
+    await fireEvent.input(panel.getByLabelText('Add a tool'), { target: { value: ' mcp__docs__search ' } });
+    await fireEvent.click(panel.getByRole('button', { name: 'Add' }));
+    const question = await panel.findByRole('group', { name: 'Calls of it then go ahead while a plan step waits.' });
+    await fireEvent.click(within(question).getByRole('button', { name: 'Add' }));
+    expect(await panel.findByText('mcp__docs__search added.')).toBeTruthy();
+    expect(panel.getByText('mcp__docs__search')).toBeTruthy();
+    expect((panel.getByLabelText('Add a tool') as HTMLInputElement).value).toBe('');
+    expect(puts().map((c) => c.body)).toEqual([
+      { value: ['mcp__docs__search'], confirm: false, expected: null },
+      { value: ['mcp__docs__search'], confirm: true, expected: null },
+    ]);
+    await fireEvent.click(panel.getByRole('button', { name: 'Remove mcp__docs__search' }));
+    expect(await panel.findByText('mcp__docs__search removed.')).toBeTruthy();
+    expect(puts()[2]).toMatchObject({ url: '/autonomy/entries/team_read_only_tools', body: { value: [], confirm: false, expected: 41 } });
+  });
+
+  it('says a change of the read-only list and of the shared folder in words', () => {
+    expect(teamChangeLine(change({ id: 1, key: 'team_read_only_tools', label: 'L', old: null, new: ['mcp__a__b', 'mcp__c__d'] }), []))
+      .toMatch(/^L: none to mcp__a__b and mcp__c__d, /);
+    expect(teamChangeLine(change({ id: 1, key: 'team_online_shared_mode', label: 'L', old: 'off', new: 'on' }), [])).toMatch(/^L: Off to On, /);
   });
 
   it('lists who uses the tools a goal is allowed, and that the web is another member\'s', async () => {

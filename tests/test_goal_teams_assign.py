@@ -392,7 +392,6 @@ async def test_two_assignments_on_one_remainder_are_one(runner_env, tmp_path, mo
 @pytest.mark.parametrize(
     ("over", "words"),
     [
-        ({"member": ""}, "member is required"),
         ({"member": "x" * 31}, "member has 31 characters"),
         ({"member": "Coordinator"}, "none of Coordinator"),
         ({"member": "YOU"}, "none of Coordinator"),
@@ -406,7 +405,7 @@ async def test_two_assignments_on_one_remainder_are_one(runner_env, tmp_path, mo
         ({"title": 7}, "title is required"),
         ({"title": "​ \n"}, "title is required"),
         ({"title": "x" * 121}, "title has 121 characters and may have 120"),
-        ({"brief": "x" * 4001}, "brief has 4,001 characters and may have 4,000"),
+        ({"brief": "x" * 12_001}, "brief has 12,001 characters and may have 12,000"),
         ({"brief": None}, "brief is required"),
         ({"brief": "a \ud800 b"}, "brief holds a character that cannot be stored"),
         ({"done_when": "x" * 501}, "done_when has 501"),
@@ -521,8 +520,8 @@ async def test_only_an_explicit_private_read_prevents_reuse_online(runner_env, t
 async def test_a_brief_names_a_tool_missing_from_its_list(runner_env, tmp_path):  # noqa: F811
     w = await world(runner_env, tmp_path)
     client = Client(CLEAN)
-    await refused(w, "write_file", OUT, on=tools(w, client=client), brief="Save the price using write_file.")
-    assert not client.payloads
+    text, error = await assign(w, OUT, on=tools(w, client=client), brief="Save the price using write_file.")
+    assert not error and text.endswith("Note: the brief names write_file, which this member was not given."), text
 
 
 async def test_a_member_is_one_seat_on_one_side_with_one_task(runner_env, tmp_path):  # noqa: F811
@@ -1897,7 +1896,7 @@ async def test_a_built_in_type_needs_no_setup_and_a_hidden_one_is_not_given(runn
     text, is_error = await assign(w, online, type="researcher")
     assert not is_error, text
     [task] = await rows(w)
-    assert (task.member, task.tools) == ("Researcher 1", ["cache_retrieve", "web_fetch", "web_search"])
+    assert (task.member, task.tools) == ("Researcher 1", ["cache_retrieve", "web_fetch", "web_search", "write_file"])
     w.env.settings._worker_member_types = {"researcher": None}
     await refused(w, "there is no member type 'researcher'", online, on=tools(w, arrival_n=2), type="researcher")
 
@@ -1905,7 +1904,8 @@ async def test_a_built_in_type_needs_no_setup_and_a_hidden_one_is_not_given(runn
 async def test_team_status_lists_the_member_types(runner_env, tmp_path):  # noqa: F811
     w = await world(runner_env, tmp_path)
     text, _error = await tools(w).team_status()
-    assert "- researcher (cache_retrieve, web_fetch, web_search): Finds and reads sources on the web." in text
+    researcher = "- researcher (cache_retrieve, web_fetch, web_search, write_file): Finds and reads sources on the web."
+    assert researcher in text
     assert "- builder (box_keep, box_run, " in text and "the sandbox. Not usable for this goal" in text
     w.env.settings._worker_member_types = {"reader": READER, "coder": CODER, "builder": None}
     text, _error = await tools(w).team_status()

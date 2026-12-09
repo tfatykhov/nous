@@ -75,7 +75,7 @@ _TYPE_TEXT = re.compile(r"\S(?:[^\x00-\x1f]{0,118}\S)?")
 BUILTIN_TYPES: dict[str, dict[str, Any]] = {
     "researcher": {
         "about": "Finds and reads sources on the web.",
-        "tools": ["cache_retrieve", "web_fetch", "web_search"],
+        "tools": ["cache_retrieve", "web_fetch", "web_search", "write_file"],
     },
     "builder": {
         "about": "Writes and runs code in the goal's sandbox, so only for a goal that has the sandbox.",
@@ -83,11 +83,11 @@ BUILTIN_TYPES: dict[str, dict[str, Any]] = {
     },
     "analyst": {
         "about": "Studies what Nous already knows (its files, memory and decisions) and never goes online.",
-        "tools": ["list_decisions", "read_file", "recall_deep"],
+        "tools": ["get_procedure", "list_decisions", "read_file", "recall_deep", "write_file"],
     },
     "writer": {
         "about": "Writes documents from Nous's files and memory and never goes online.",
-        "tools": ["cache_retrieve", "read_file", "recall_deep", "write_file"],
+        "tools": ["cache_retrieve", "get_procedure", "read_file", "recall_deep", "write_file"],
     },
     "data-worker": {
         "about": "Fetches data from the web and works on it with scripts in the goal's sandbox.",
@@ -245,6 +245,29 @@ def list_problem(names: Sequence[str], words: Callable[[str], str] = str) -> str
     out = [words(name) for name in names if reach(name)[1]]
     if private and out:
         return f"one list cannot both read private things ({', '.join(private)}) and send things out ({', '.join(out)})"
+    return None
+
+
+READ_ONLY_TOOLS_MAX = 40
+_CONNECTED_TOOL = re.compile(r"mcp__[A-Za-z0-9_-]+__[A-Za-z0-9_-]+")
+
+
+def read_only_tools_problem(value: Any) -> str | None:
+    """Why ``value`` is not the owner's list of connected tools that only read, or None: names of a connected
+    service's tools (``mcp__<server>__<tool>``), each once. A tool of the sandbox's services is not one: how it reads is
+    not known here. send_email and send_file are no such name, so a plan step that waits always holds them."""
+    from nous.api.tool_classes import SANDBOX_SERVICE_PREFIX
+
+    if not isinstance(value, (list, tuple)) or not all(isinstance(item, str) for item in value):
+        return "Connected tools that only read must be a list of tool names."
+    if len(value) > READ_ONLY_TOOLS_MAX:
+        return f"The list can hold at most {READ_ONLY_TOOLS_MAX} tools."
+    if any(item.startswith(SANDBOX_SERVICE_PREFIX) for item in value):
+        return "A tool of a sandbox service cannot be listed: how it reads is not known."
+    if not all(_CONNECTED_TOOL.fullmatch(item) for item in value):
+        return "Each entry must be the name of a connected service's tool, such as mcp__docs__search."
+    if len(set(value)) != len(value):
+        return "That tool is already in the list."
     return None
 
 

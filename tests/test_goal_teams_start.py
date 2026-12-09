@@ -19,7 +19,7 @@ from nous.storage.models import Goal, GoalSession
 pytestmark = pytest.mark.postgres_only
 
 STARTING = {
-    "team_size": 3,
+    "team_size": 5,
     "tasks_per_session": 8,
     "planning_rounds": 12,
     "session_budget": 2_000_000,

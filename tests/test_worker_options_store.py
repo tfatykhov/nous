@@ -30,7 +30,7 @@ MODE, MODELS, SETS, ROLES = "worker_options_mode", "worker_models", "worker_tool
 TYPES = "worker_member_types"
 TEAMS = (
     "coordinator_mode", "goal_resource_mode", "team_formation_mode", "brief_check_mode", "brief_check_model",
-    "file_analysis_model", "goal_auto_finish_mode",
+    "team_online_shared_mode", "team_read_only_tools", "file_analysis_model", "goal_auto_finish_mode",
 )
 HAIKU = "claude-haiku-5-5"
 
