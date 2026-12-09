@@ -626,12 +626,17 @@ class GoalDriver:
                 )
                 cancelled = await continuation.cancel_root(s, self._agent_id, row.root_id, reason=reason, actor=by)
                 await s.commit()
-            record = cancel_provenance.record("harness", FRESH_CANCEL_VIA)
-            await self._runner.after_cancel(cancelled, reason=reason, actor=by, cancelled_by=record)
-            await self._close(row.id)
-            started = await self._start_session(row.goal_id, trigger="run_now")
-            if started.root_id is None:
-                await self._answer_waits(row, question_id, no_room, started.held)
+            # The answer is recorded and the old chain ended: a failure from here on is logged, never the answer's.
+            # The tick then closes the session (``close_finished``) and starts the owed run-now (``_owes_answer``).
+            try:
+                record = cancel_provenance.record("harness", FRESH_CANCEL_VIA)
+                await self._runner.after_cancel(cancelled, reason=reason, actor=by, cancelled_by=record)
+                await self._close(row.id)
+                started = await self._start_session(row.goal_id, trigger="run_now")
+                if started.root_id is None:
+                    await self._answer_waits(row, question_id, no_room, started.held)
+            except Exception:
+                logger.exception("Goal %s: the fresh session for the owner's answer is left to the tick", row.goal_id)
             logger.info("Goal %s: session %d had no room for the owner's answer (%s)", row.goal_id, row.n, no_room)
             return dataclasses.replace(recorded, woke_arrival=False)
 
@@ -1880,22 +1885,9 @@ class GoalDriver:
     async def _blocked(self, s: AsyncSession, row: GoalSession, state: _RootState, outcome: str) -> str | None:
         """Why a closing session could not go on, from rows only (never a report's words), else None: its last turn
         failed (``error``), its root expired, its chain's newest turn was stopped by a gate that reports (a limit, a
-        deadline, an expiry), or it was ended for a task stuck past its time limit. An owner's stop, cancel or finish,
-        and the end of a chain whose answer a fresh session takes, are not."""
-        if outcome == "error":
-            return "its last turn failed"
-        if state.marked and not state.cancelled:
-            return "its time ran out"
-        gate = await s.scalar(
-            select(IntentionArrival.gate_reason)
-            .where(IntentionArrival.agent_id == self._agent_id, IntentionArrival.root_id == row.root_id)
-            .order_by(IntentionArrival.n.desc())
-            .limit(1)
-        )
-        if gate is not None and gate not in continuation.GATE_DROP_REASONS:
-            return NO_ROOM_WORDS.get(gate, "it ran past its deadline")
-        if not state.cancelled:
-            return None
+        deadline, an expiry), or it was ended for a task stuck past its time limit. A session the owner's stop, cancel
+        or finish ended (an ending row with ``request:``), or one ended for a fresh session to take the owner's answer
+        (``fresh``), is not, whatever else holds: its newest ending row is read first."""
         ending = await s.scalar(
             select(GoalJournal.evidence)
             .where(
@@ -1909,7 +1901,21 @@ class GoalDriver:
             .limit(1)
         )
         refs = [str(ref) for ref in ending or []]
-        if ending is not None and FRESH_REF not in refs and not any(r.startswith(REQUEST_REF) for r in refs):
+        if FRESH_REF in refs or any(ref.startswith(REQUEST_REF) for ref in refs):
+            return None
+        if outcome == "error":
+            return "its last turn failed"
+        if state.marked and not state.cancelled:
+            return "its time ran out"
+        gate = await s.scalar(
+            select(IntentionArrival.gate_reason)
+            .where(IntentionArrival.agent_id == self._agent_id, IntentionArrival.root_id == row.root_id)
+            .order_by(IntentionArrival.n.desc())
+            .limit(1)
+        )
+        if gate is not None and gate not in continuation.GATE_DROP_REASONS:
+            return NO_ROOM_WORDS.get(gate, "it ran past its deadline")
+        if state.cancelled and ending is not None:
             return "a task of its chain ran past its time limit"  # ``_end_chain``'s stuck ending
         return None
 

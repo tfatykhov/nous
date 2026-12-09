@@ -436,3 +436,55 @@ async def test_a_close_that_could_not_go_on_is_pushed_once_and_a_normal_one_is_n
     assert len(stopped) == (words is not None)
     if words is not None:
         assert words in stopped[0].body and "Its last report:\nWhere things stand." in stopped[0].body
+
+
+async def _stopped_messages(w) -> list[ResultInbox]:
+    return [r for r in await _rows(w, ResultInbox, ResultInbox.channel == CHAN) if r.title.endswith("stopped")]
+
+
+@pytest.mark.postgres_only
+async def test_the_owners_stop_is_never_pushed_as_a_blocked_close_even_after_a_limit(runner_env):  # noqa: F811
+    w = await team_world(runner_env)
+    goal, root, row = await team_session(w)
+    await put_arrivals(w.env, root, [{"decision": "report", "gate_reason": "budget_turns"}])
+    await w.store.stop(goal.id, actor="owner")
+    await w.driver.tick()
+    assert (await _rows(w, GoalSession, GoalSession.id == row.id))[0].ended_at is not None
+    assert await _stopped_messages(w) == []
+
+
+@pytest.mark.postgres_only
+async def test_a_chain_ended_for_a_stuck_task_is_pushed_once(runner_env):  # noqa: F811
+    w = await team_world(runner_env)
+    goal, root, row = await team_session(w)
+    assert await w.driver._end_chain(row, "stuck")
+    await w.driver.tick()
+    (told,) = await _stopped_messages(w)
+    assert "a task of its chain ran past its time limit" in told.body
+
+
+@pytest.mark.postgres_only
+async def test_an_answer_held_by_a_limit_on_an_active_goal_wakes_it_now_for_its_owed_start(runner_env):  # noqa: F811
+    """Another goal's session is open and only one may run at once: the spent session is closed, the answer waits, the
+    goal is woken now; once the other session has closed, the next tick starts the fresh session as a run-now."""
+    w = await team_world(runner_env)
+    goal, root, row, question_id = await _asked(w, given=2)
+    other = await active(w, title="Sort the photos")
+    _other_root, other_row = await started(w, other)
+    w.env.settings.goals_max_active_sessions = 1
+    await w.cont.answer_question(question_id, text=ANSWER, actor="dashboard")
+    assert [r.n for r in await _rows(w, GoalSession, GoalSession.goal_id == goal.id)] == [1]
+    journal = await _rows(w, GoalJournal, GoalJournal.goal_id == goal.id)
+    (waits,) = [j for j in journal if "The answer waits for the next session" in j.text]
+    assert "the most goal sessions allowed at once are open" in waits.text and "as soon as it may" in waits.text
+    async with w.db.session() as s:
+        due = await s.scalar(select(Goal.next_wake_at <= func.clock_timestamp()).where(Goal.id == goal.id))
+    assert due is True
+    async with w.db.session() as s:
+        await s.execute(
+            update(GoalSession).where(GoalSession.id == other_row.id).values(ended_at=func.now(), outcome="interrupted")
+        )
+        await s.commit()
+    await w.driver.tick()
+    sessions = await _rows(w, GoalSession, GoalSession.goal_id == goal.id, order=GoalSession.n)
+    assert [(r.n, r.trigger) for r in sessions] == [(1, "timer"), (2, "run_now")]

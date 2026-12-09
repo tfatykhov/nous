@@ -2301,13 +2301,11 @@ class ContinuationRunner:
         """The owner's answer to a question, recorded as the next result of every intention of the asking arrival.
         Raises ``continuation.QuestionNotFound`` or ``continuation.AnswerRefused`` (answered, expired or ended:
         nothing written). A goal session's question whose session has no room left is the goal driver's to record
-        (``GoalDriver.answer_to_spent_session``): a fresh session takes the answer and the old chain is never woken,
-        or, when none may start, the answer wakes the old one as here."""
+        (``GoalDriver.answer_to_spent_session``): the old chain is ended without being woken, and a fresh session takes
+        the answer, now or at the goal's next start."""
         if self._goals is not None:
             taken = await self._goals.answer_to_spent_session(question_id, text=text, actor=actor)
             if taken is not None:
-                if taken.woke_arrival:
-                    self.wake()
                 return taken
         async with self._db.session() as session:
             recorded = await continuation.record_answer(
