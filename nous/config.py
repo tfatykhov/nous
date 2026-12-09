@@ -1728,6 +1728,8 @@ class Settings(BaseSettings):
     # Before a task of a team whose tools go online starts: refuse | check | skip.
     _brief_check_mode: str = PrivateAttr(default="refuse")
     _brief_check_model: str = PrivateAttr(default="claude-haiku-5-5")
+    # The model that reads a workspace file when read_file is asked a question about it (the owner's, on the Team tab).
+    _file_analysis_model: str = PrivateAttr(default="claude-haiku-5-5")
     # A team's done claim the check confirms finishes the goal: on | off.
     _goal_auto_finish_mode: str = PrivateAttr(default="on")
     # F118: a task report the outside judge finds not backed, with high confidence, is flagged and shown to the owner.
@@ -5082,6 +5084,11 @@ class Settings(BaseSettings):
     def brief_check_model(self) -> str:
         """The Claude model of that check."""
         return self._brief_check_model
+
+    @property
+    def file_analysis_model(self) -> str:
+        """The Claude model that answers read_file's question about a file when the call names no model."""
+        return self._file_analysis_model
 
     @property
     def goal_auto_finish_mode(self) -> str:

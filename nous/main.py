@@ -1552,7 +1552,7 @@ async def create_components(settings: Settings) -> dict:
 
     commitment_store = CommitmentStore(database, settings.agent_id)
     register_commit_tool(dispatcher, commitment_store, grace_seconds=settings.promise_gate_grace_seconds)
-    register_builtin_tools(dispatcher, settings)
+    register_builtin_tools(dispatcher, settings, api_client)  # api_client: read_file's question about a file
 
     # Web tools httpx client (separate from runner — no API auth headers)
     web_http = httpx.AsyncClient(

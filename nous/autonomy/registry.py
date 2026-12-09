@@ -494,6 +494,14 @@ def _check_model_problem(value: Any) -> str | None:
     return None if ok else f"{_CHECK_MODEL_LABEL} must be a Claude model."
 
 
+_FILE_MODEL_LABEL = "Model that reads files"
+
+
+def _file_model_problem(value: Any) -> str | None:
+    ok = isinstance(value, str) and value.startswith("claude-") and len(value) <= 80
+    return None if ok else f"{_FILE_MODEL_LABEL} must be a Claude model."
+
+
 def _claude_models(settings: Any) -> dict[str, str]:
     return {name: note for name, note in worker_options.model_choices(settings).items() if name.startswith("claude-")}
 
@@ -703,6 +711,20 @@ ENTRIES: tuple[Entry, ...] = (
         "claude-haiku-5-5",
         "At once, for the next check.",
         _check_model_problem,
+        _loosens_nothing,
+        card=TEAM,
+        choices=_claude_models,
+    ),
+    Entry(
+        "file_analysis_model",
+        _FILE_MODEL_LABEL,
+        "When Nous asks a question about a file in its workspace (an image, a PDF, a long text), this model reads the "
+        "file and answers, so the file does not fill Nous's own context. Nous may name another model of your list for "
+        "one file. Claude models only.",
+        "switch",
+        "claude-haiku-5-5",
+        "At once, for the next file.",
+        _file_model_problem,
         _loosens_nothing,
         card=TEAM,
         choices=_claude_models,

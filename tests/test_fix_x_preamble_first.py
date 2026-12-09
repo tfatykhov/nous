@@ -26,6 +26,7 @@ import nous
 import nous.handlers
 from nous.api import anthropic_client
 from nous.api.attachment_store import _transcribe_and_ingest_pdf
+from nous.api.builtin_tools import read_file_tool
 from nous.config import Settings
 from nous.dag.fix_executor import choose_action_llm
 from nous.heart.query_expansion import QueryExpander
@@ -61,6 +62,19 @@ async def _fix_dispatch(client: Any, monkeypatch) -> Any:
     return result.action
 
 
+async def _read_file_question(client: Any, monkeypatch) -> Any:
+    import tempfile
+    from types import SimpleNamespace
+
+    owner = SimpleNamespace(file_analysis_model=_MODEL, worker_models=(_MODEL,))
+    with tempfile.TemporaryDirectory() as workspace:
+        (Path(workspace) / "notes.txt").write_text("Invoice 4471", encoding="utf-8")
+        result = await read_file_tool(
+            "notes.txt", question="The number?", _workspace_dir=workspace, _settings=owner, _client=client
+        )
+    return result["content"][0]["text"]
+
+
 async def _query_expansion(client: Any, monkeypatch) -> Any:
     expander = QueryExpander(client, Settings(_env_file=None), model=_MODEL)
     return await expander._call_haiku("how did we fix the flaky staging deploy")
@@ -93,8 +107,14 @@ _SITES = [
         "Invoice 4471 due 2026-10-10",
         ["You are a document transcription engine."],
     ),
+    (
+        _read_file_question,
+        [{"type": "text", "text": "4471"}],
+        f"[read_file: {_MODEL} read notes.txt and answered:]\n4471",
+        ["You read one file for another assistant"],
+    ),
 ]
-_IDS = ["fix-node dispatch", "query expansion", "scanned-PDF transcription"]
+_IDS = ["fix-node dispatch", "query expansion", "scanned-PDF transcription", "read_file question"]
 
 
 async def _run(site, reply, backend: str, credentials: dict[str, str], monkeypatch) -> tuple[Any, list[dict]]:
@@ -204,6 +224,10 @@ _REVIEWED_SITES: dict[tuple[str, str, str], tuple[int, str]] = {
         "system is [preamble]; test_the_request_opens_with_the_claude_code_preamble sends it",
     ),
     ("nous/heart/query_expansion.py", "QueryExpander._call_haiku", "call_with_tool_choice"): (
+        1,
+        "system is [preamble, own prompt]; test_the_request_opens_with_the_claude_code_preamble sends it",
+    ),
+    ("nous/api/builtin_tools.py", "_analysed", "client.call"): (
         1,
         "system is [preamble, own prompt]; test_the_request_opens_with_the_claude_code_preamble sends it",
     ),

@@ -79,6 +79,7 @@ PURPOSES: frozenset[str] = frozenset(
         "a2ui_compose",
         "dag_fix",
         "pdf_transcription",
+        "file_analysis",  # read_file asked a question about a workspace file: another model reads it
         "email_classify",
         "promise_gate_classifier",  # F111 stage 2: is one flagged sentence a promise (promise_classifier.py)
         "outside_judge",  # F118: the outside judge's verdict on a resolved decision (nous/judge/model_judge.py)
