@@ -381,3 +381,183 @@ async def test_the_tool_loop_sends_the_image_and_the_log_row_keeps_only_its_line
     finally:
         async with db.engine.begin() as conn:
             await conn.execute(sql("DELETE FROM nous_system.tool_call_log WHERE agent_id = :a"), {"a": agent})
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# A question about the file: another model reads it and only its answer comes back
+# ---------------------------------------------------------------------------------------------------------------------
+
+_LISTED = ("claude-haiku-5-5", "claude-sonnet-5-5", "gpt-listed")
+
+
+class _Reader:
+    """A model client that records what it was sent and answers ``answer``."""
+
+    supports_call_context = True
+
+    def __init__(self, answer: str = "A red square.", stop: str = "end_turn") -> None:
+        self.answer, self.stop = answer, stop
+        self.sent: list[tuple[dict[str, Any], dict[str, Any]]] = []
+
+    async def call(self, payload: dict[str, Any], **kwargs: Any) -> Any:
+        self.sent.append((copy.deepcopy(payload), kwargs))
+        return types.SimpleNamespace(content=[{"type": "text", "text": self.answer}], stop_reason=self.stop)
+
+
+def _owner(model: str = "claude-haiku-5-5") -> Any:
+    return types.SimpleNamespace(file_analysis_model=model, worker_models=_LISTED, model="m", background_model="b")
+
+
+async def _ask(tmp_path: Path, name: str, data: bytes, reader: Any = None, **kwargs: Any) -> dict[str, Any]:
+    reader = _Reader() if reader is None else reader
+    return await _read(tmp_path, name, data, _settings=kwargs.pop("_settings", _owner()), _client=reader, **kwargs)
+
+
+def _sent_blocks(reader: _Reader) -> list[dict[str, Any]]:
+    [(payload, _kwargs)] = reader.sent
+    [message] = payload["messages"]
+    return message["content"]
+
+
+async def test_a_question_about_an_image_goes_to_the_owners_model_and_only_the_answer_comes_back(tmp_path):
+    reader = _Reader()
+    result = await _ask(tmp_path, "shot.png", _png(), reader, question="What colour is it?")
+    [(payload, kwargs)] = reader.sent
+    assert payload["model"] == "claude-haiku-5-5"
+    assert kwargs["call_context"].purpose == "file_analysis"
+    image, asked = _sent_blocks(reader)
+    assert MARK not in _image_bytes({"content": [{"type": "text", "text": ""}, image]})[1]  # sanitized, as shown
+    assert asked == {"type": "text", "text": "The file: shot.png\n\nThe question: What colour is it?"}
+    assert result == {
+        "content": [
+            {"type": "text", "text": "[read_file: claude-haiku-5-5 read shot.png and answered:]\nA red square."}
+        ]
+    }
+
+
+async def test_the_model_the_call_names_reads_the_file(tmp_path):
+    reader = _Reader()
+    await _ask(tmp_path, "shot.jpg", _jpeg(), reader, question="What is it?", model="claude-sonnet-5-5")
+    assert reader.sent[0][0]["model"] == "claude-sonnet-5-5"
+
+
+async def test_a_model_alone_asks_for_a_description(tmp_path):
+    reader = _Reader()
+    await _ask(tmp_path, "shot.png", _png(), reader, model="claude-sonnet-5-5")
+    assert _sent_blocks(reader)[-1]["text"].endswith(builtin_tools._ANALYSIS_ASKED)
+
+
+@pytest.mark.parametrize("model", ["claude-opus-5-5", "claude-never-listed"])
+async def test_a_model_off_the_owners_list_is_refused_and_nothing_is_sent(tmp_path, model):
+    reader = _Reader()
+    result = await _ask(tmp_path, "shot.png", _png(), reader, question="What?", model=model)
+    assert result["is_error"] and reader.sent == []
+    assert "not on the owner's model list" in result["content"][0]["text"]
+    assert all(listed in result["content"][0]["text"] for listed in _LISTED)
+
+
+async def test_a_listed_model_that_is_not_claude_is_refused(tmp_path):
+    reader = _Reader()
+    result = await _ask(tmp_path, "shot.png", _png(), reader, question="What?", model="gpt-listed")
+    assert result["is_error"] and reader.sent == []
+    assert "only Claude models" in result["content"][0]["text"]
+
+
+async def test_a_question_with_no_model_client_is_refused(tmp_path):
+    result = await _read(tmp_path, "notes.txt", b"hello", question="What?")
+    assert result["is_error"] and "No model is set up here" in result["content"][0]["text"]
+
+
+async def test_the_owners_refusals_still_hold_for_a_question(tmp_path):
+    reader = _Reader()
+    gif = await _ask(tmp_path, "a.gif", b"GIF89a" + b"\0" * 20, reader, question="What?")
+    shot = await _ask(tmp_path, "browser-task/s.png", _png(), reader, question="What?")
+    assert gif["is_error"] and shot["is_error"] and reader.sent == []
+
+
+async def test_a_question_about_a_text_file_sends_the_whole_text_not_a_page(tmp_path, monkeypatch):
+    monkeypatch.setattr(builtin_tools, "_ANALYSIS_MAX_CHARS", 30)
+    reader = _Reader()
+    await _ask(tmp_path, "notes.txt", ("line\n" * 10).encode(), reader, question="How many?", offset=5, limit=1)
+    text = _sent_blocks(reader)[0]["text"]
+    assert text == "line\n" * 6 + "\n[read_file: the file goes on; only its first 30 characters are here.]"
+
+
+async def test_a_question_about_a_pdf_sends_its_text(tmp_path, monkeypatch):
+    _fake_pypdf(monkeypatch, ["Invoice total: 120 EUR " * 10])
+    reader = _Reader()
+    await _ask(tmp_path, "bill.pdf", b"%PDF-1.4 fake", reader, question="The total?")
+    sent = _sent_blocks(reader)[0]
+    assert sent["type"] == "text" and "Invoice total: 120 EUR" in sent["text"]
+
+
+async def test_a_question_about_a_scanned_pdf_sends_the_pages_and_the_answer_holds_no_data(tmp_path, monkeypatch):
+    _fake_pypdf(monkeypatch, ["", ""])
+    data = b"%PDF-1.4 scanned " + MARK
+    reader = _Reader()
+    result = await _ask(tmp_path, "scan.pdf", data, reader, question="What does it say?")
+    document = _sent_blocks(reader)[0]
+    assert document == {
+        "type": "document",
+        "source": {"type": "base64", "media_type": "application/pdf", "data": base64.b64encode(data).decode()},
+    }
+    assert result["content"] == [
+        {"type": "text", "text": "[read_file: claude-haiku-5-5 read scan.pdf and answered:]\nA red square."}
+    ]
+
+
+async def test_an_answer_cut_at_its_length_says_so(tmp_path):
+    result = await _ask(tmp_path, "shot.png", _png(), _Reader(stop="max_tokens"), question="What?")
+    assert "answered, cut at its length limit:]" in result["content"][0]["text"]
+
+
+async def test_registration_hands_the_settings_and_the_client_to_read_file(tmp_path):
+    reader = _Reader()
+    dispatcher = ToolDispatcher()
+    settings = _owner("claude-sonnet-5-5")
+    settings.workspace_dir = str(tmp_path)
+    builtin_tools.register_builtin_tools(dispatcher, settings, reader)
+    (tmp_path / "notes.txt").write_text("hello", encoding="utf-8")
+    _text, is_error = await dispatcher.dispatch("read_file", {"path": "notes.txt", "question": "What?"})
+    assert not is_error and reader.sent[0][0]["model"] == "claude-sonnet-5-5"
+
+
+@pytest.mark.postgres_only
+async def test_the_analysis_call_is_logged_with_its_tokens_and_no_file_data(db, tmp_path, monkeypatch):
+    """The real client (its HTTP stubbed) and the real recorder: one model_call_log row, purpose file_analysis, with
+    the model and the tokens; neither it nor its attempt holds the image's data."""
+    from test_client_model_call_recording import _USAGE, _Api, _attempts, _client, _delete, _ok_call, _recorder, _rows
+
+    agent = f"test-readfile-{uuid.uuid4().hex[:12]}"
+    writer, recorder = _recorder(db, agent)
+    api = _Api(call=[_ok_call()])
+    client = await _client("httpx", api, monkeypatch, recorder)
+    try:
+        result = await _read(
+            tmp_path,
+            "shot.png",
+            _png(),
+            question="What?",
+            model="claude-sonnet-5-5",
+            _settings=_owner(),
+            _client=client,
+        )
+        assert result["content"][0]["text"].endswith("answered:]\nHello")
+        [body] = api.bodies
+        [image] = [b for b in body["messages"][0]["content"] if b["type"] == "image"]
+        data = image["source"]["data"]
+        await writer.drain(5.0)
+        [row] = await _rows(db, agent)
+        assert (row["purpose"], row["model"], row["status"]) == ("file_analysis", "claude-sonnet-5-5", "ok")
+        assert (row["input_uncached"], row["cache_read"], row["cache_write"], row["output_tokens"]) == (
+            _USAGE["input_tokens"],
+            _USAGE["cache_read_input_tokens"],
+            _USAGE["cache_creation_input_tokens"],
+            _USAGE["output_tokens"],
+        )
+        for logged in [row, *await _attempts(db, row["id"])]:
+            assert all(data[:40] not in str(value) for value in logged.values())
+        assert data[:40] not in str(result)
+    finally:
+        await client.close()
+        await _delete(db, agent)
