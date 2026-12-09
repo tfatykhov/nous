@@ -350,10 +350,10 @@ def _image_result(target: Path, media_type: str) -> dict[str, Any]:
     return {"content": [{"type": "text", "text": prepared.line()}, prepared.block()]}
 
 
-def _pdf_text(target: Path) -> tuple[str, bool, int]:
+def _pdf_text(target: Path) -> tuple[str, bool, int, int]:
     """The text of a PDF's first pages after one line saying what was read, whether it has too little text to be
-    anything but scanned, and its number of pages. Raises ValueError (the tool's error) when the file cannot be read
-    as a PDF. Runs in a thread."""
+    anything but scanned, its number of pages and how many were read. Raises ValueError (the tool's error) when the
+    file cannot be read as a PDF. Runs in a thread, at most two at a time."""
     try:
         from pypdf import PdfReader
     except ImportError:
@@ -381,7 +381,7 @@ def _pdf_text(target: Path) -> tuple[str, bool, int]:
             "probably scanned, its pages pictures, which read_file does not transcribe. Ask a question about it "
             "(question=...) to have a model read the pages.]"
         )
-    return (f"{head}\n{text}" if text else head), scanned, total
+    return (f"{head}\n{text}" if text else head), scanned, total, len(texts)
 
 
 def _analysis_model(settings: Any, model: str) -> str:
@@ -402,7 +402,13 @@ def _analysis_model(settings: Any, model: str) -> str:
 
 
 async def _analysed(
-    client: Any, model: str, blocks: list[dict[str, Any]], path: str, question: str, session_id: str | None
+    client: Any,
+    model: str,
+    blocks: list[dict[str, Any]],
+    path: str,
+    question: str,
+    session_id: str | None,
+    cut: str = "",
 ) -> dict[str, Any]:
     """``model``'s text answer to ``question`` about the file in ``blocks``: one call, logged as ``file_analysis`` in
     model_call_log with its tokens. The file's data stays in that call: the result is the answer alone, so no image
@@ -435,8 +441,9 @@ async def _analysed(
     ).strip()
     if not answer:
         return _tool_error(f"{model} gave no answer about the file.")
-    cut = ", cut at its length limit" if getattr(response, "stop_reason", None) == "max_tokens" else ""
-    return _mcp_response(f"[read_file: {model} read {path} and answered{cut}:]\n{answer}")
+    stopped = ", cut at its length limit" if getattr(response, "stop_reason", None) == "max_tokens" else ""
+    note = f"\n[read_file: {cut}.]" if cut else ""
+    return _mcp_response(f"[read_file: {model} read {path} and answered{stopped}:]\n{answer}{note}")
 
 
 async def read_file_tool(
@@ -481,8 +488,8 @@ async def read_file_tool(
             return _tool_error("No model is set up here to read files: call read_file without question and model.")
         chosen = _analysis_model(_settings, model.strip()) if asked else ""
 
-        async def ask(blocks: list[dict[str, Any]]) -> dict[str, Any]:
-            return await _analysed(_client, chosen, blocks, path, question, _session_id)
+        async def ask(blocks: list[dict[str, Any]], cut: str = "") -> dict[str, Any]:
+            return await _analysed(_client, chosen, blocks, path, question, _session_id, cut)
 
         if not target.exists():
             return _tool_error(f"File not found: {path}")
@@ -491,6 +498,7 @@ async def read_file_tool(
             return _tool_error(f"Not a file: {path}")
 
         file_size = target.stat().st_size
+        pages = read = 0  # a PDF's pages and how many were read
         with target.open("rb") as f:
             kind = _sniff(f.read(12))
         if kind in ("GIF", "WebP"):
@@ -513,7 +521,7 @@ async def read_file_tool(
         if kind == "application/pdf":
             if file_size > _READ_FILE_PDF_MAX_BYTES:
                 return _tool_error(f"PDF too large: {file_size:,} bytes (limit: {_READ_FILE_PDF_MAX_BYTES:,} bytes).")
-            content, scanned, pages = await asyncio.to_thread(_pdf_text, target)
+            content, scanned, pages, read = await asyncio.to_thread(_pdf_text, target)
             if asked and scanned and pages > _READ_FILE_PDF_MAX_PAGES:
                 return _tool_error(
                     f"{path} is a scanned PDF of {pages} pages: a question is sent with at most "
@@ -536,9 +544,11 @@ async def read_file_tool(
             content = await asyncio.to_thread(target.read_text, encoding="utf-8", errors="replace")
         if asked:
             sent = content[:_ANALYSIS_MAX_CHARS]
+            cuts = [f"the model read pages 1–{read} of {pages}"] if read < pages else []
             if len(content) > _ANALYSIS_MAX_CHARS:
                 sent += f"\n[read_file: the file goes on; only its first {_ANALYSIS_MAX_CHARS:,} characters are here.]"
-            return await ask([{"type": "text", "text": sent or "(empty file)"}])
+                cuts.append(f"the model read the first {_ANALYSIS_MAX_CHARS:,} of {len(content):,} characters")
+            return await ask([{"type": "text", "text": sent or "(empty file)"}], "; ".join(cuts))
 
         if not content:
             return _mcp_response("(empty file)")
@@ -1218,9 +1228,10 @@ _READ_FILE_SCHEMA: dict[str, Any] = {
         },
         "question": {
             "type": "string",
-            "description": "Optional. What you want to know about the file. Another model reads the whole file (up to "
-            f"{_ANALYSIS_MAX_CHARS:,} characters of text, a scanned PDF's pages) and answers in text; offset and limit "
-            "are not used.",
+            "description": "Optional. What you want to know about the file. Another model reads it and answers in "
+            f"text: an image; a PDF's first {_READ_FILE_PDF_MAX_PAGES} pages of text (a scanned PDF's pages, if it has "
+            f"no more than that); at most {_ANALYSIS_MAX_CHARS:,} characters of text. The answer says what was "
+            "left out. offset and limit are not used.",
         },
         "model": {
             "type": "string",

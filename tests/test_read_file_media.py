@@ -501,6 +501,21 @@ async def test_a_question_about_a_pdf_sends_its_text(tmp_path, monkeypatch):
     assert sent["type"] == "text" and "Invoice total: 120 EUR" in sent["text"]
 
 
+async def test_the_answer_says_which_pages_of_a_long_pdf_the_model_read(tmp_path, monkeypatch):
+    _fake_pypdf(monkeypatch, ["Invoice line " * 20] * (_READ_FILE_PDF_MAX_PAGES + 30))
+    result = await _ask(tmp_path, "bill.pdf", b"%PDF-1.4 fake", question="The total?")
+    text = result["content"][0]["text"]
+    assert text.endswith(f"A red square.\n[read_file: the model read pages 1–{_READ_FILE_PDF_MAX_PAGES} of 80.]")
+
+
+async def test_the_answer_says_how_much_of_a_long_text_the_model_read(tmp_path, monkeypatch):
+    monkeypatch.setattr(builtin_tools, "_ANALYSIS_MAX_CHARS", 30)
+    result = await _ask(tmp_path, "notes.txt", b"x" * 50, question="What?")
+    assert result["content"][0]["text"].endswith("\n[read_file: the model read the first 30 of 50 characters.]")
+    whole = await _ask(tmp_path, "short.txt", b"x" * 30, question="What?")
+    assert whole["content"][0]["text"].endswith("answered:]\nA red square.")
+
+
 async def test_at_most_two_pdfs_are_read_at_a_time(tmp_path, monkeypatch):
     import threading
     import time
