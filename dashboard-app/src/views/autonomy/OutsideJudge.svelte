@@ -10,7 +10,7 @@
     NOTHING_GRADED, NOTHING_JUDGED, PAIRS_SHOWN, SECOND_HEADING, SHOW_FEWER, SHOWN, SKIPPED_HEADING, STRIP_HINT, SWEEP_INTRO,
     TITLE, VERDICTS_HEADING,
     agreementLine, auditWord, betweenRate, betweenText, confidenceText, costRows, disagreementCount, disagreementLine,
-    finishWord, graderRows, labelWord, legendText, notJudgedLines, otherClaimText, pairLine, pairsShownText, readJudge, reportCostText,
+    finishWord, graderRows, labelWord, legendText, notJudgedLines, notJudgedText, otherClaimText, pairLine, pairsShownText, readJudge, reportCostText,
     reportSegments, reportsSub, scopeText, secondText, showAllText, statedConfidenceText, statusTitle, stripRows,
     sweepText, tiles, titleOrId, verdictSegments, verdictSummary, versionNote,
     type Cost, type DecisionNumbers, type Disagreement, type JudgeData, type Segment,
@@ -108,6 +108,8 @@
       </dl>
 
       {@render judged('first', 'h3', d.decisions, d.disagreements, d.days)}
+      <h3 class="label">{COST_HEADING}</h3>
+      {@render costs(d.cost)}
 
       {#if d.reports}
         {@const r = d.reports}
@@ -162,6 +164,8 @@
           {@render judged('second', 'h4', s.decisions, s.disagreements ?? [], d.days)}
           <h4 class="label">{COST_HEADING}</h4>
           {@render costs(s.cost)}
+          <h4 class="label">{SKIPPED_HEADING}</h4>
+          <p class="small line">{notJudgedText(s.decisions.skipped_by_label, s.decisions.errors)}</p>
         </div>
         {#if d.between_judges}
           {@const b = d.between_judges}
@@ -184,8 +188,6 @@
         {/if}
       {/if}
 
-      <h3 class="label">{COST_HEADING}</h3>
-      {@render costs(d.cost)}
     {/if}
   </section>
 {/if}

@@ -223,7 +223,7 @@ describe('where the judge disagreed', () => {
 describe('task reports', () => {
   it('the judge, the agreement lines, the cost', () => {
     const r = THIN().reports!;
-    expect(reportsSub(r)).toBe('Judge background_model, instructions rj-1');
+    expect(reportsSub(r)).toBe('Judge background_model');
     expect(agreementLine(AGAINST_FINISH, r.vs_finish_check)).toBe('Agreement with the finish checks: 75% (3 of 4 compared)');
     expect(agreementLine(AGAINST_AUDIT, r.vs_audit)).toBe('Agreement with your spot checks: Nothing compared yet');
     expect(reportCostText(r.cost)).toBe('Cost: 4 calls, 10,734 tokens in, 826 tokens out.');
@@ -255,15 +255,6 @@ describe('skipped or failed', () => {
       'Reports: 2 skipped (no record of what happened was found: 2)',
     ]);
     expect(notJudgedLines(THIN({ reports: undefined }))).toHaveLength(1);
-  });
-
-  it('and one for the second judge when it runs', () => {
-    const decisions = { judged: 2, by_verdict: {}, skipped_by_label: { evidence_missing: 1 }, errors: 2, by_grader: {} };
-    const cost = { calls: 0, tokens_in: 0, tokens_out: 0, tokens_per_verdict_avg: null, latency_ms_p50: null, today: { calls: 0, cap: 5 } };
-    expect(notJudgedLines(THIN({ reports: undefined, second: { judge: 'jev', version: 'jq-4', model: null, decisions, cost } }))).toEqual([
-      'Decisions: 3 skipped (no record of what happened was found: 3); 1 judgement failed or ran out of time',
-      'Second judge: 1 skipped (no record of what happened was found: 1); 2 judgements failed or ran out of time',
-    ]);
   });
 });
 
@@ -300,7 +291,7 @@ describe('the second judge', () => {
   };
 
   it('its numbers and how the two compare', () => {
-    expect(secondText(second)).toBe('Judge jev, instructions jq-2:jev-1.14.0, model not named. It judged 6 decisions; calls today (UTC) 2 of 50.');
+    expect(secondText(second)).toBe('Judge jev, model not named. It judged 6 decisions; calls today (UTC) 2 of 50.');
     expect(secondText({ ...second, decisions: { ...second.decisions, judged: 1 } })).toContain('It judged 1 decision;');
     expect(betweenText(between)).toBe(
       'On the same claim, both judges judged 6 decisions: they agreed on 3, at least one could not tell on 2, and they differed on 1.');

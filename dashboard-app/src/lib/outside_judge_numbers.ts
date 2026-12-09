@@ -291,7 +291,8 @@ export const labelWord = (label: string) => own(LABEL_WORDS, label) ?? label;
 
 // ── Task reports ────────────────────────────────────────────────────────────
 
-export const reportsSub = (r: Pick<ReportNumbers, 'judge' | 'version'>) => `Judge ${r.judge}, instructions ${r.version}`;
+/** Beside the heading; the version is on the line under it (`versionNote`). */
+export const reportsSub = (r: Pick<ReportNumbers, 'judge'>) => `Judge ${r.judge}`;
 export const agreementLine = (label: string, a: Against) =>
   a.agree_rate == null ? `${label}: ${NONE_COMPARED}` : `${label}: ${pct(a.agree_rate)} (${a.agree} of ${a.compared} compared)`;
 export const reportCostText = (c: Cost) =>
@@ -329,7 +330,6 @@ export function notJudgedText(skipped: Record<string, number>, errors: number): 
 export const notJudgedLines = (d: JudgeData) => [
   `Decisions: ${notJudgedText(d.decisions.skipped_by_label, d.decisions.errors)}`,
   ...(d.reports ? [`Reports: ${notJudgedText(d.reports.skipped_by_label, d.reports.errors)}`] : []),
-  ...(d.second ? [`Second judge: ${notJudgedText(d.second.decisions.skipped_by_label, d.second.decisions.errors)}`] : []),
 ];
 
 // ── The hourly pass ─────────────────────────────────────────────────────────
@@ -359,7 +359,7 @@ export const statedConfidenceText = (sweep: Sweep) =>
 // ── The second judge ────────────────────────────────────────────────────────
 
 export const secondText = (s: SecondNumbers) =>
-  `Judge ${s.judge}, instructions ${s.version}, model ${s.model ?? 'not named'}. It judged ${plural(s.decisions.judged, 'decision', 'decisions')}; calls today (UTC) ${s.cost.today.calls} of ${s.cost.today.cap}.`;
+  `Judge ${s.judge}, model ${s.model ?? 'not named'}. It judged ${plural(s.decisions.judged, 'decision', 'decisions')}; calls today (UTC) ${s.cost.today.calls} of ${s.cost.today.cap}.`;
 /** The pairs where the two judges gave different verdicts, neither "could not tell". */
 export const differed = (b: Between) => b.pairs - b.agree - b.either_cannot_tell;
 export const betweenText = (b: Between) =>

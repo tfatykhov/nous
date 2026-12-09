@@ -141,7 +141,8 @@ describe('the thin state', () => {
     expect(item.textContent).toContain("Judge's confidence 55%");
     expect(item.querySelector('.status-pill')?.textContent).toBe('Evidence covers part of it');
     expect(text).toContain('1 in the last 7 days, newest first');
-    expect(text).toContain('Judge background_model, instructions rj-1');
+    expect(text).toContain('Judge background_model');
+    expect(text).toContain('These numbers are for instructions rj-1 only. A new version starts them again from zero.');
     expect(text).toContain('Agreement with the finish checks: 100% (4 of 4 compared)');
     expect(text).toContain('Agreement with your spot checks: Nothing compared yet');
     expect(text).toContain('The judge found every judged report supported or could not tell.');
@@ -324,7 +325,7 @@ describe('blocks', () => {
     const section = await panel();
     expect(screen.getByRole('heading', { name: 'The second judge' })).toBeTruthy();
     expect(screen.getByRole('heading', { name: 'Both judges on the same claim' }).tagName).toBe('H4');
-    expect(section.textContent).toContain('Judge jev, instructions jq-2:jev-1.14.0, model jev-1.14.0. It judged 4 decisions; calls today (UTC) 1 of 50.');
+    expect(section.textContent).toContain('Judge jev, model jev-1.14.0. It judged 4 decisions; calls today (UTC) 1 of 50.');
     expect(section.textContent).toContain(
       'On the same claim, both judges judged 4 decisions: they agreed on 2, at least one could not tell on 1, and they differed on 1.');
     expect(section.textContent).toContain('Agreement: 67%');
@@ -405,7 +406,8 @@ describe('blocks', () => {
     expect(listed()).toHaveLength(12);
     expect(first()).toBe(10);
     expect(section.textContent).toContain('These numbers are for instructions jq-4:jev-1.14.0 only. A new version starts them again from zero.');
-    expect(section.textContent).toContain('Second judge: 2 skipped (no record of what happened was found: 2); 1 judgement failed or ran out of time');
+    expect(second.textContent).toContain('2 skipped (no record of what happened was found: 2); 1 judgement failed or ran out of time');
+    expect(section.textContent).not.toContain('Second judge:');
     expect(screen.queryByRole('heading', { name: 'Both judges on the same claim' })).toBeNull(); // no pairs in this answer
   });
 
