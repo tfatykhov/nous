@@ -274,6 +274,24 @@ LIMITS: tuple[Limit, ...] = (
         "it is asked for its report.",
         _NEW_TEAMS,
     ),
+    Limit(
+        "goal_attachment_max_mb",
+        "Size of one file attached to a goal",
+        "MB",
+        1,
+        32,
+        "How large one image or file you attach to a goal may be.",
+        "From the next file attached.",
+    ),
+    Limit(
+        "goal_attachments_total_mb",
+        "Size of all files of one goal",
+        "MB",
+        1,
+        200,
+        "How much the files attached to one goal may hold together. Files already attached stay.",
+        "From the next file attached.",
+    ),
 )
 
 

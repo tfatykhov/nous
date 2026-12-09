@@ -37,6 +37,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from nous.goals import attachments
 from nous.goals.default_prompt import bodies, section
 from nous.goals.quote import neutralize, quote_entry, quote_ref, quote_step
 from nous.goals.store import TAIL_CHARS, TAIL_ENTRY_CHARS, clip, format_short_id
@@ -181,11 +182,15 @@ def commands_line(until: Any) -> str:
 
 
 def _goal_lines(goal: Any) -> str:
-    return (
+    """The goal's title, objective and done-when, quoted, then the files the owner attached (``attachments.section``)
+    when it has any."""
+    lines = (
         f"Goal {format_short_id(goal.short_id)}: {neutralize(goal.title)}\n"
         f"Objective: {neutralize(goal.objective)}\n"
         f"Done when: {neutralize(goal.done_when)}"
     )
+    files = attachments.section(getattr(goal, "attachments", None))
+    return lines if files is None else f"{lines}\n{files}"
 
 
 def _budget(goal: Any, *, spent: int, day_spent: int) -> str:
