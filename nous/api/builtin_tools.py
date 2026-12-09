@@ -33,7 +33,6 @@ from nous.api.tools import ToolDispatcher, _tool_error
 from nous.cancel_provenance import describe_job_cancellation, parse_runner_call, write_job_cancelled_by
 from nous.cognitive.execution_ledger import observed_status
 from nous.config import Settings
-from nous.mcp_client.images import IMAGE_TYPES, SOURCE_MAX_BYTES, prepare_image
 from nous.team_task import PathRefused, WriteFolder, check_room, file_in_folder
 from nous.utils import kill_process_group
 
@@ -55,7 +54,9 @@ _UNDO_WRITE_LOCK_WAIT_SECONDS = 5.0  # write_file's wait for its path lock when 
 _READ_FILE_MAX_LINES = 400
 _READ_FILE_MAX_CHARS = 48_000
 # A workspace file read_file shows by its content, not its name: a PNG or JPEG goes to the model as an image (F112's
-# prepare_image decodes and encodes it again, at most SOURCE_MAX_BYTES), a PDF as the text of its first pages.
+# images.prepare_image decodes and encodes it again), a PDF as the text of its first pages.
+_READ_FILE_IMAGE_TYPES = ("image/png", "image/jpeg")  # images.IMAGE_TYPES; a test pins the two equal
+_READ_FILE_IMAGE_MAX_BYTES = 5_000_000  # images.SOURCE_MAX_BYTES, read before the module is (a test pins it)
 _READ_FILE_PDF_MAX_BYTES = 10 * 1024 * 1024
 _READ_FILE_PDF_MAX_PAGES = 50
 _READ_FILE_PDF_MAX_CHARS = 400_000  # pages stop being read past this; the text is paged like a file's
@@ -326,6 +327,9 @@ def _sniff(head: bytes) -> str | None:
 def _image_result(target: Path, media_type: str) -> dict[str, Any]:
     """The image as F112 sends one: its line as the text (all that logs and records keep) and the block after it.
     Runs in a thread: the decode is bounded by prepare_image, at most two at a time."""
+    # Imported here: importing nous.mcp_client at boot is what NOUS_MCP_CLIENT_ENABLED off rules out (F112).
+    from nous.mcp_client.images import prepare_image
+
     with _IMAGE_DECODES:
         prepared = prepare_image(base64.b64encode(target.read_bytes()).decode("ascii"), media_type)
     if isinstance(prepared, str):
@@ -406,12 +410,12 @@ async def read_file_tool(
                 f"{path} is a {kind} image: read_file shows PNG and JPEG images only. "
                 "Convert it to PNG (Pillow is installed) and read that."
             )
-        if kind in IMAGE_TYPES:
+        if kind in _READ_FILE_IMAGE_TYPES:
             if target.is_relative_to(Path(_workspace_dir).resolve() / _BROWSER_TASK_DIR):
                 return _tool_error("read_file does not show browser_task screenshots: they are kept for the owner.")
-            if file_size > SOURCE_MAX_BYTES:
+            if file_size > _READ_FILE_IMAGE_MAX_BYTES:
                 return _tool_error(
-                    f"Image too large: {file_size:,} bytes (limit: {SOURCE_MAX_BYTES:,} bytes). "
+                    f"Image too large: {file_size:,} bytes (limit: {_READ_FILE_IMAGE_MAX_BYTES:,} bytes). "
                     "Scale it down (Pillow is installed) and read that."
                 )
             return await asyncio.to_thread(_image_result, target, kind)
@@ -1085,7 +1089,7 @@ _READ_FILE_SCHEMA: dict[str, Any] = {
         "characters; a trailer names the next offset. Files over "
         f"{_MAX_FILE_SIZE // (1024 * 1024)} MB and paths outside the workspace are refused; a directory answers "
         "'Not a file' (list it with bash ls). By content, not name: a PNG or JPEG image (up to "
-        f"{SOURCE_MAX_BYTES // 1_000_000} MB) is shown to you as the image; a PDF (up to "
+        f"{_READ_FILE_IMAGE_MAX_BYTES // 1_000_000} MB) is shown to you as the image; a PDF (up to "
         f"{_READ_FILE_PDF_MAX_BYTES // (1024 * 1024)} MB) gives the text of its first {_READ_FILE_PDF_MAX_PAGES} "
         "pages, paged like a file (a scanned PDF has none)."
     ),
