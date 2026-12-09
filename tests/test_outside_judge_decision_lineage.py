@@ -69,6 +69,8 @@ async def test_a_decisions_proof_in_a_later_session_of_its_goal_is_read(runner_e
         # Elsewhere: a call that names the decision, one that does not, and session 2's work past the window.
         named = {"decision": str(decision_id), "check": "nightly job"}
         _call(recorder, "sess-x", "web_fetch", t0 + timedelta(minutes=3), index=3, tool_input=named)
+        # Session 2 shows the result and names the decision: it is named (ranked first), not only the goal's.
+        _call(recorder, f"intent-{root_2.id}", "run_check", t0 + timedelta(minutes=6), index=7, tool_input=named)
         _call(recorder, "sess-y", "send_email", t0 + timedelta(minutes=4), index=4)
         _call(recorder, f"intent-{other_root.id}", "web_search", t0 + timedelta(minutes=5), index=6)  # another goal
         late = t0 + evidence.LINKED_WINDOW + timedelta(hours=1)
@@ -81,11 +83,14 @@ async def test_a_decisions_proof_in_a_later_session_of_its_goal_is_read(runner_e
         assert got == [
             ("bash", "same_goal"),
             ("read_file", None),
+            ("run_check", "names_decision"),
             ("web_fetch", "names_decision"),
             ("write_file", "same_goal"),
         ]
+        # names_decision is the first tie kept under the budget (test_named_work_ranks_first_then_own_work_...).
+        assert evidence._TIE_RANK["names_decision"] < min(evidence._TIE_RANK[None], evidence._TIE_RANK["same_goal"])
         # Session 2's two calls, and its first task, started just before the decision (in the look-back).
-        assert (built.counts["same_goal"], built.counts["names_decision"], built.counts["tool_calls"]) == (3, 1, 1)
+        assert (built.counts["same_goal"], built.counts["names_decision"], built.counts["tool_calls"]) == (3, 2, 1)
         [task] = [item for item in built.record.evidence if item["source"] == "spawned_task"]
         assert (task["via"], task["before_decision"]) == ("same_goal", True)
         assert '"via": "same_goal"' in evidence.render_record(built.record)

@@ -383,16 +383,18 @@ _TASK_OF_GOAL = "id = ANY(:subtasks)"
 # (query template, scope) per source, for the recording session and each tie; None: the tie reads no such source.
 _SCOPES: dict[str | None, tuple[str | None, str | None, str | None]] = {
     None: (_OWN, _OWN, _CHILDREN),
+    # An item that names the decision is always ``names_decision`` (ranked first), in the goal or not: the goal's tie
+    # leaves it out, so it is read once.
     VIA_SAME_GOAL: (
+        f"{_OTHER} AND {_OF_GOAL} AND NOT COALESCE(input_text LIKE :mark, false)",
         f"{_OTHER} AND {_OF_GOAL}",
-        f"{_OTHER} AND {_OF_GOAL}",
-        f"parent_session_id IS DISTINCT FROM :session AND {_TASK_OF_GOAL}",
+        f"parent_session_id IS DISTINCT FROM :session AND {_TASK_OF_GOAL} "
+        "AND NOT COALESCE(report_jsonb ->> 'summary' LIKE :mark, false)",
     ),
     VIA_NAMES_DECISION: (
-        f"{_OTHER} AND NOT {_OF_GOAL} AND input_text LIKE :mark",
+        f"{_OTHER} AND input_text LIKE :mark",
         None,
-        f"parent_session_id IS DISTINCT FROM :session AND NOT {_TASK_OF_GOAL} "
-        "AND report_jsonb ->> 'summary' LIKE :mark",
+        "parent_session_id IS DISTINCT FROM :session AND report_jsonb ->> 'summary' LIKE :mark",
     ),
 }
 

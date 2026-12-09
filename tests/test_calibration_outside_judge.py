@@ -23,9 +23,10 @@ pytestmark = pytest.mark.postgres_only
 T0 = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
 
 
-async def _decision(session, agent: str, outcome: str, *, reason: str | None = None) -> uuid.UUID:
+async def _decision(session, agent: str, outcome: str, *, reason: str | None = None, reviewed_at=None) -> uuid.UUID:
     d = Decision(agent_id=agent, description="Move the backup", confidence=0.9, category="tooling", stakes="medium")
     d.outcome = outcome
+    d.reviewed_at = reviewed_at
     session.add(d)
     await session.flush()
     if reason:
@@ -57,8 +58,11 @@ async def _verdict(session, agent: str, decision_id: uuid.UUID, verdict: str, co
 async def test_on_a_sure_outside_grade_replaces_the_own_outcome_and_nothing_else_does(session):
     agent = f"test-cal-oj-{uuid.uuid4().hex[:8]}"
     # Taken: sure, seen, the first judge's latest ok verdict.
-    taken = await _decision(session, agent, "success", reason="analysis")
-    await _verdict(session, agent, taken, "failure", 0.8)
+    taken = await _decision(session, agent, "success", reason="analysis", reviewed_at=T0 - timedelta(minutes=1))
+    await _verdict(session, agent, taken, "failure", 0.8)  # its claim (T0) is the current grade's
+    # Stale: graded again after the claim the judge saw, so its verdict no longer counts.
+    stale = await _decision(session, agent, "success", reviewed_at=T0 + timedelta(days=1))
+    await _verdict(session, agent, stale, "failure", 0.9)
     # Kept as its own: unsure; unseen result; cannot_tell; the second judge; the latest is a success.
     unsure = await _decision(session, agent, "success")
     await _verdict(session, agent, unsure, "failure", 0.69)
@@ -89,15 +93,15 @@ async def test_on_a_sure_outside_grade_replaces_the_own_outcome_and_nothing_else
     await _verdict(session, agent, abandoned.id, "success", 0.9)
 
     off = await CalibrationEngine(SimpleNamespace(outside_judge_decisions_mode="off")).compute(session, agent)
-    assert off.reviewed_decisions == 9 and off.brier_score == pytest.approx(0.01)
+    assert off.reviewed_decisions == 10 and off.brier_score == pytest.approx(0.01)
 
     switch = SimpleNamespace(outside_judge_decisions_mode="on")
     engine = CalibrationEngine(switch)
     on = await engine.compute(session, agent)
-    assert on.reviewed_decisions == 9
-    assert on.brier_score == pytest.approx((2 * 0.81 + 7 * 0.01) / 9)
-    assert on.accuracy == pytest.approx(7 / 9)
-    assert on.category_stats["tooling"]["brier_score"] == pytest.approx((2 * 0.81 + 7 * 0.01) / 9)
+    assert on.reviewed_decisions == 10
+    assert on.brier_score == pytest.approx((2 * 0.81 + 8 * 0.01) / 10)
+    assert on.accuracy == pytest.approx(8 / 10)
+    assert on.category_stats["tooling"]["brier_score"] == pytest.approx((2 * 0.81 + 8 * 0.01) / 10)
     assert on.reason_type_stats["analysis"]["brier_score"] == pytest.approx(0.81)
 
     switch.outside_judge_decisions_mode = "off"  # read at each compute: off again at once

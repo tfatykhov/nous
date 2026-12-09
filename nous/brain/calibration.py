@@ -28,9 +28,11 @@ def outside_outcome_sql(decisions: str) -> str:
     """The outcome of the decision row ``decisions`` (a table name or alias) as calibration reads it with the switch
     on: the first judge's ``ok`` verdict on it under the current instructions (``OUTSIDE_VERSION``, one row per
     version by ``uq_judge_verdicts_subject``; an older version's verdict never counts) when that is a graded outcome
-    with a confidence of at least ``OUTSIDE_MIN_CONFIDENCE`` and without ``OUTSIDE_UNCHECKED_LABEL``; else its own
-    outcome. Only a decision the agent graded takes the judge's grade (noise, superseded and pending stay as they are).
-    One SQL text for both readers, so the brain's report and the dashboard agree; its values are code constants."""
+    with a confidence of at least ``OUTSIDE_MIN_CONFIDENCE`` and without ``OUTSIDE_UNCHECKED_LABEL``, and judged on the
+    decision's current grade (its claim time not before the decision's latest ``reviewed_at``: a grade given again
+    later makes the older verdict stale); else its own outcome. Only a decision the agent graded takes the judge's
+    grade (noise, superseded and pending stay as they are). One SQL text for both readers, so the brain's report and
+    the dashboard agree; its values are code constants."""
     d = decisions
     return f"""(CASE WHEN {d}.outcome IN ({_GRADED_SQL}) THEN COALESCE((
         SELECT CASE WHEN v.verdict IN ({_GRADED_SQL})
@@ -40,6 +42,7 @@ def outside_outcome_sql(decisions: str) -> str:
         FROM nous_system.judge_verdicts v
         WHERE v.agent_id = {d}.agent_id AND v.subject_kind = 'decision' AND v.subject_id = {d}.id
           AND v.judge_name = '{OUTSIDE_JUDGE}' AND v.judge_version = '{OUTSIDE_VERSION}' AND v.status = 'ok'
+          AND ({d}.reviewed_at IS NULL OR v.claim_at >= {d}.reviewed_at)
         LIMIT 1), {d}.outcome) ELSE {d}.outcome END)"""
 
 
