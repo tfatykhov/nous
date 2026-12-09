@@ -70,9 +70,10 @@ from nous.heart.schemas import (
     is_job_lesson,
 )
 from nous.heart.subtasks import INLINE_WORKER_ID
-from nous.heart.temporal import as_date, format_span, sort_dated
+from nous.heart.temporal import as_date, format_said, format_span, sort_dated
 from nous.observability.retrieval_logger import get_active as get_active_retrieval_logger
 from nous.observability.retrieval_trace import RETURNED_TO_SCRIPT, SLICED_OFF
+from nous.runtime_config import RuntimeConfig
 from nous.skills.parser import SkillParser
 from nous.tool_markup import clean_model_text, leaked_values, markup_note
 from nous.tool_names import CHANGED_TOOLS, ToolAlias, canonical_tool_names, changed_tools_note
@@ -1141,6 +1142,7 @@ def _format_pipeline_text(
     temporal_render: bool = False,
     source_marker: bool = False,
     section_order: list[str] | None = None,
+    said_date: bool = False,
 ) -> str:
     """Format ``run_recall_pipeline`` output into legacy ``recall_deep`` text.
 
@@ -1154,7 +1156,9 @@ def _format_pipeline_text(
     its description, and within each session bucket, "-- Other --" and the flat
     list the dated facts are listed in date order while every other row keeps
     its rank place. Bucket order, numbering and scores are unchanged. Off, the
-    text is byte-identical.
+    text is byte-identical. ``said_date`` (temporal_said_date_enabled, read only
+    with ``temporal_render``): a fact with no date of its own shows the day it
+    was said (``mentioned_at``) as `` [said 2026-11-03]``; its place is unchanged.
 
     ``emitted_out``: optional side-channel collector. When a list is passed,
     every result this function actually WRITES INTO THE TEXT is appended as
@@ -1240,7 +1244,10 @@ def _format_pipeline_text(
     def _date_tag(r: Any) -> str:
         # temporal_render_enabled: " [2024-03-10]", " [2026-02]", " [since 2024-01-05]"; facts only.
         if _fact_start(r) is None:
-            return ""
+            if not (said_date and temporal_render and r.type == "fact") or r.metadata.get("valid_to"):
+                return ""
+            said = format_said(r.metadata.get("mentioned_at"))
+            return f" {said}" if said else ""
         meta = r.metadata
         span = format_span(
             as_date(meta.get("valid_from")), as_date(meta.get("valid_to")), as_date(meta.get("event_date"))
@@ -2316,6 +2323,7 @@ def create_nous_tools(brain: Brain, heart: Heart, settings: Settings | None = No
                 emitted_out=_emitted,
                 temporal_render=getattr(settings, "temporal_render_enabled", False) is True,
                 section_order=getattr(settings, "recall_deep_section_order", None),
+                said_date=RuntimeConfig.get().get_said_date_enabled(settings),
             )
             # F091: attribute the formatter's scope filter from what it REPORTED
             # emitting, not from a re-derivation of its section rules.

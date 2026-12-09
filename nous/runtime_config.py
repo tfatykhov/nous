@@ -28,6 +28,7 @@ logger = logging.getLogger(__name__)
 _KEY_VECTOR_WEIGHT = "vector_weight"
 _KEY_RRF_K = "rrf_k"
 _KEY_CROSS_ENCODER_ENABLED = "cross_encoder_enabled"
+_KEY_SAID_DATE = "temporal_said_date_enabled"
 
 
 class RuntimeConfig:
@@ -124,6 +125,18 @@ class RuntimeConfig:
         """Remove runtime override, falling back to settings."""
         self._overrides.pop(_KEY_CROSS_ENCODER_ENABLED, None)
 
+    # -- Said-date rendering ---------------------------------------------------
+
+    def get_said_date_enabled(self, settings: Any) -> bool:
+        """Resolve temporal_said_date_enabled: runtime override > env/settings > default."""
+        if _KEY_SAID_DATE in self._overrides:
+            return bool(self._overrides[_KEY_SAID_DATE])
+        return getattr(settings, "temporal_said_date_enabled", False) is True
+
+    def set_said_date_enabled(self, value: bool) -> None:
+        """Set runtime override (call persist_to_db separately)."""
+        self._overrides[_KEY_SAID_DATE] = bool(value)
+
     # -- Tool loading (F120) --------------------------------------------------
 
     def get_tool_loading(self, agent_id: str) -> ToolLoadingConfig:
@@ -187,6 +200,12 @@ class RuntimeConfig:
                     if k > 0:
                         self._overrides[key] = k
                         logger.info("Loaded runtime override: %s = %s", key, k)
+                if key == _KEY_SAID_DATE and value is not None:
+                    if isinstance(value, bool):
+                        self._overrides[key] = value
+                        logger.info("Loaded runtime override: %s = %s", key, value)
+                    else:
+                        logger.warning("Ignoring non-bool value for %s: %r (expected bool)", key, value)
                 if key == _KEY_CROSS_ENCODER_ENABLED and value is not None:
                     # asyncpg deserializes jsonb automatically; value is a
                     # Python bool here, not a string.

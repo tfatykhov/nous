@@ -12,6 +12,7 @@
   import StaleBadge from '../lib/ui/StaleBadge.svelte';
   import { Button } from '../lib/ui/button';
   import { legYield, unattributedSeed } from '../lib/retrievalLegs';
+  import SaidDate from './retrieval/SaidDate.svelte';
 
   // Server-side, not a client filter over the fetched page: the `context` path
   // fires every turn while recall_deep is occasional, so the recent-50 window
@@ -644,6 +645,8 @@
     </Button>
   </div>
 </header>
+
+<SaidDate />
 
 {#if $store.data}
   <!-- ── Window funnel: the whole window, in and out ──────────────────────── -->

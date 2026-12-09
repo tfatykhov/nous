@@ -41,7 +41,7 @@ from nous.heart.search import (
     summarize_keyword_stats,
     with_keyword_stats,
 )
-from nous.heart.temporal import Interval, as_date, format_span, interval_relation, sort_dated
+from nous.heart.temporal import Interval, as_date, format_said, format_span, interval_relation, sort_dated
 from nous.observability.retrieval_logger import get_active as get_active_retrieval_logger
 from nous.observability.retrieval_trace import (
     BELOW_FLOOR,
@@ -52,6 +52,7 @@ from nous.observability.retrieval_trace import (
     SLICED_OFF,
     SUPERSEDED,
 )
+from nous.runtime_config import RuntimeConfig
 from nous.tool_names import changed_tools_note
 from nous.utils import short_error, text_overlap
 
@@ -1327,6 +1328,7 @@ class ContextEngine:
                         lineage=_lineage_by_id or None,
                         dated=getattr(self._settings, "temporal_render_enabled", False) is True,
                         budget_tokens=self._scaled_budget(budget.facts),
+                        said_date=RuntimeConfig.get().get_said_date_enabled(self._settings),
                     )
                     facts_text = self._truncate_to_budget(facts_text, self._scaled_budget(budget.facts))
                     _tr_budget(facts, "fact", facts_text)
@@ -2748,6 +2750,7 @@ class ContextEngine:
         lineage: dict[str, list[str]] | None = None,
         dated: bool = False,
         budget_tokens: int | None = None,
+        said_date: bool = False,
     ) -> str:
         """Format facts for context.
 
@@ -2761,7 +2764,10 @@ class ContextEngine:
         decided by rank, lists the dated facts in date order; undated facts keep
         their places. With ``budget_tokens``, the lines that fit are chosen by
         rank before the reorder, so the section budget still drops the lowest
-        ranked facts, not the latest dated ones.
+        ranked facts, not the latest dated ones. ``said_date``
+        (temporal_said_date_enabled, read only with ``dated``): a fact with no
+        date of its own shows the day it was said, `` [said 2026-11-03]``, and
+        keeps its place.
         """
         lines = []
         dates: list = []
@@ -2794,6 +2800,8 @@ class ContextEngine:
                 start, end = as_date(getattr(f, "valid_from", None)), as_date(getattr(f, "valid_to", None))
                 event = as_date(getattr(f, "event_date", None))
                 span = format_span(start, end, event)
+                if not span and said_date and end is None:
+                    span = format_said(getattr(f, "mentioned_at", None))
                 dtag = f" {span}" if span else ""
                 dates.append(start or event)
 

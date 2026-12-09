@@ -1784,6 +1784,47 @@ def create_app(
             "source": rc.get_vector_weight_source(settings),
         })
 
+    async def get_said_date(request: Request) -> JSONResponse:
+        """GET /admin/said-date — whether undated facts show the day they were said (temporal_said_date_enabled), and
+        whether the fact dates it needs are shown at all (``render_enabled``: temporal_render_enabled)."""
+        from nous.runtime_config import RuntimeConfig
+
+        return JSONResponse({"enabled": RuntimeConfig.get().get_said_date_enabled(settings), **_said_date_needs()})
+
+    async def set_said_date(request: Request) -> JSONResponse:
+        """POST /admin/said-date {"enabled": bool} — applies from the next render and is stored for the next start;
+        the answer's ``persisted`` is False when the store failed (the change still applies until restart)."""
+        from nous.runtime_config import RuntimeConfig
+
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
+        enabled = body.get("enabled") if isinstance(body, dict) else None
+        if not isinstance(enabled, bool):
+            return JSONResponse({"error": "enabled must be true or false"}, status_code=400)
+        rc = RuntimeConfig.get()
+        # One change at a time, live set and store together: two overlapping changes could otherwise finish their
+        # writes out of order and leave the live value and the stored row different.
+        async with _said_date_lock:
+            rc.set_said_date_enabled(enabled)
+            # The live change applies either way; ``persisted`` says whether it also holds after a restart.
+            persisted = True
+            try:
+                async with database.session() as session:
+                    await rc.persist_to_db(session, "temporal_said_date_enabled", enabled)
+            except Exception as e:
+                persisted = False
+                logger.error("Failed to persist temporal_said_date_enabled: %s", e)
+            now = rc.get_said_date_enabled(settings)
+        logger.info("temporal_said_date_enabled set to %s", enabled)
+        return JSONResponse({"enabled": now, "persisted": persisted, **_said_date_needs()})
+
+    def _said_date_needs() -> dict[str, bool]:
+        return {"render_enabled": getattr(settings, "temporal_render_enabled", False) is True}
+
+    _said_date_lock = asyncio.Lock()
+
     # ------------------------------------------------------------------
     # F021: Dashboard endpoints (route registration in Task 10)
     # ------------------------------------------------------------------
@@ -4443,6 +4484,8 @@ def create_app(
         # Admin API endpoints (F025 prep)
         Route("/admin/search-weights", get_search_weights),
         owner_guard.route("/admin/search-weights", set_search_weights, methods=["POST"]),
+        Route("/admin/said-date", get_said_date),
+        owner_guard.route("/admin/said-date", set_said_date, methods=["POST"]),
         # F024 Phase 3b: Rubric endpoints
         owner_guard.route("/rubric/propose-dimension", propose_dimension, methods=["POST"]),
         owner_guard.route("/rubric/proposals/{id}/approve", approve_proposal, methods=["POST"]),

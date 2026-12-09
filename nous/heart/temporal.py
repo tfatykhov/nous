@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import calendar
 from collections.abc import Callable
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Literal, NamedTuple, Protocol
 
 IntervalRelation = Literal["unknown", "coexist", "new_later", "old_later", "tie"]
@@ -94,6 +94,20 @@ def format_span(valid_from: date | None, valid_to: date | None, event_date: date
     if valid_from.day == 1 and valid_to == valid_from.replace(day=last_day):
         return f"[{valid_from:%Y-%m}]"
     return f"[{valid_from.isoformat()} to {valid_to.isoformat()}]"
+
+
+def format_said(mentioned_at: object) -> str:
+    """The label of when an undated fact was said, its conversation's UTC day: ``[said 2026-11-03]``, or ``""``
+    when unknown. Never an event date: the fact's own date, when it has one, is ``format_span``'s."""
+    if isinstance(mentioned_at, str):
+        try:
+            mentioned_at = datetime.fromisoformat(mentioned_at)
+        except ValueError:
+            return ""
+    if isinstance(mentioned_at, datetime) and mentioned_at.tzinfo is not None:
+        mentioned_at = mentioned_at.astimezone(UTC)
+    day = as_date(mentioned_at)
+    return f"[said {day.isoformat()}]" if day is not None else ""
 
 
 def sort_dated[T](items: list[T], date_of: Callable[[T], date | None]) -> list[T]:

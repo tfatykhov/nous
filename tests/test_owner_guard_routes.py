@@ -165,6 +165,7 @@ OWNER_ROUTES: dict[tuple[str, str], tuple[bytes, int, dict[str, object] | None]]
     ("PUT", "/heartbeat/config"): (b"{}", 503, {"error": "Heartbeat not enabled"}),
     ("PUT", "/heartbeat/escalation-policy"): (b"{}", 503, {"error": "Finding store not available"}),
     ("POST", "/admin/search-weights"): (b'{"vector_weight": "x"}', 400, {"error": "vector_weight must be a number"}),
+    ("POST", "/admin/said-date"): (b'{"enabled": "yes"}', 400, {"error": "enabled must be true or false"}),
     ("POST", "/undo/snapshots/abc/restore"): (b"{}", 503, {"error": "Undo journal not enabled"}),
     # F114: the goal changes, with goals off (the default)
     **{
@@ -336,6 +337,7 @@ REST_ROUTE_SET = {
     ("PUT", "/heartbeat/config"),
     ("PUT", "/heartbeat/escalation-policy"),
     ("POST", "/admin/search-weights"),
+    ("POST", "/admin/said-date"),
     ("POST", "/undo/snapshots/{id}/restore"),
     ("POST", "/schedules"),
     ("POST", "/decisions/{id}/review"),
@@ -556,7 +558,7 @@ async def test_with_no_digest_each_guarded_read_is_403_even_with_a_header(
 
 async def test_the_reads_beside_them_need_no_secret(tmp_path) -> None:
     app = _rest_app(tmp_path)
-    for path in ("/undo/snapshots", "/admin/search-weights"):
+    for path in ("/undo/snapshots", "/admin/search-weights", "/admin/said-date"):
         response = await _send(app, "GET", path)
         assert response.status_code != 403, path
 
