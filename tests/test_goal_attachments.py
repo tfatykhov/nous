@@ -57,6 +57,7 @@ async def test_the_kind_comes_from_the_bytes_never_from_the_name(db, tmp_path) -
     response = await env.call("POST", f"/goals/{goal.id}/attachments", json=_body("notes.txt", PNG))
     (item,) = response.json()["attachments"]
     assert (item["media_type"], Path(item["path"]).suffix) == ("image/png", ".png")
+    assert _files(tmp_path) == [tmp_path / item["path"]]  # the file on disk too
 
 
 @pytest.mark.postgres_only
