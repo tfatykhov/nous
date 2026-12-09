@@ -501,6 +501,32 @@ async def test_a_question_about_a_pdf_sends_its_text(tmp_path, monkeypatch):
     assert sent["type"] == "text" and "Invoice total: 120 EUR" in sent["text"]
 
 
+async def test_at_most_two_pdfs_are_read_at_a_time(tmp_path, monkeypatch):
+    import threading
+    import time
+
+    lock, now, most = threading.Lock(), [0], [0]
+
+    class Reader:
+        def __init__(self, _path: Any) -> None:
+            with lock:
+                now[0] += 1
+                most[0] = max(most[0], now[0])
+            time.sleep(0.2)
+            with lock:
+                now[0] -= 1
+            self.pages = [types.SimpleNamespace(extract_text=lambda: "text " * 40)]
+
+    monkeypatch.setitem(sys.modules, "pypdf", types.SimpleNamespace(PdfReader=Reader))
+    names = [f"p{i}.pdf" for i in range(4)]
+    for name in names:
+        (tmp_path / name).write_bytes(b"%PDF-1.4 fake")
+    import asyncio
+
+    results = await asyncio.gather(*(read_file_tool(n, _workspace_dir=str(tmp_path)) for n in names))
+    assert not any(r.get("is_error") for r in results) and most[0] == 2
+
+
 def test_the_text_of_a_file_analysis_is_never_kept_with_the_model_calls():
     from nous.observability.model_calls import PURPOSES, CallContext, ModelCallRecorder, ModelCallScope
 

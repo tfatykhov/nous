@@ -65,6 +65,7 @@ _READ_FILE_PDF_MAX_CHARS = 400_000  # pages stop being read past this; the text 
 # Images decoded at a time by read_file (a decode can hold ~190 MB, see images.PIXELS_MAX). Held by the decoding
 # thread itself, so a cancelled call keeps its slot until its thread ends.
 _IMAGE_DECODES = threading.BoundedSemaphore(2)
+_PDF_READS = threading.BoundedSemaphore(2)  # pypdf has no time bound: at most two extractions at a time
 # Kinds the name may promise: a file so named whose content is none of them is read as text with a note.
 _BINARY_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".pdf", ".gif", ".webp"})
 # read_file with a question: another model reads the file (the call's model, else the owner's file_analysis_model)
@@ -359,14 +360,15 @@ def _pdf_text(target: Path) -> tuple[str, bool, int]:
         raise ValueError("This file is a PDF, and no PDF library is installed here to read its text.") from None
     texts: list[str] = []
     try:
-        reader = PdfReader(target)
-        total = len(reader.pages)
-        chars = 0
-        for page in reader.pages[:_READ_FILE_PDF_MAX_PAGES]:
-            texts.append(page.extract_text() or "")
-            chars += len(texts[-1])
-            if chars > _READ_FILE_PDF_MAX_CHARS:
-                break
+        with _PDF_READS:
+            reader = PdfReader(target)
+            total = len(reader.pages)
+            chars = 0
+            for page in reader.pages[:_READ_FILE_PDF_MAX_PAGES]:
+                texts.append(page.extract_text() or "")
+                chars += len(texts[-1])
+                if chars > _READ_FILE_PDF_MAX_CHARS:
+                    break
     except Exception as e:  # pypdf raises many kinds: damaged, encrypted, unsupported
         raise ValueError(f"This file starts like a PDF but could not be read as one ({type(e).__name__}).") from None
     text = "\n".join(texts).strip()
