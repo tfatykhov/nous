@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import copy
 import io
+import subprocess
 import sys
 import types
 import uuid
@@ -18,10 +19,11 @@ from typing import Any
 
 import pytest
 
+from nous.api import builtin_tools
 from nous.api.builtin_tools import _READ_FILE_PDF_MAX_PAGES, read_file_tool
 from nous.api.call_outcome import CallOutcome
 from nous.api.tools import ToolDispatcher
-from nous.mcp_client.images import LONG_EDGE, PIXELS_MAX, SOURCE_MAX_BYTES
+from nous.mcp_client.images import IMAGE_TYPES, LONG_EDGE, PIXELS_MAX, SOURCE_MAX_BYTES
 
 Image = pytest.importorskip("PIL.Image")
 from PIL import PngImagePlugin  # noqa: E402
@@ -222,20 +224,7 @@ async def test_a_damaged_pdf_is_refused(tmp_path):
 async def test_only_the_first_pages_of_a_long_pdf_are_read(tmp_path, monkeypatch):
     """With pypdf replaced, so the page cap is checked where pypdf is not installed (CI)."""
     read: list[int] = []
-
-    class Page:
-        def __init__(self, number: int) -> None:
-            self.number = number
-
-        def extract_text(self) -> str:
-            read.append(self.number)
-            return f"page {self.number} {SENTENCE}"
-
-    class Reader:
-        def __init__(self, _path: Any) -> None:
-            self.pages = [Page(i) for i in range(_READ_FILE_PDF_MAX_PAGES + 30)]
-
-    monkeypatch.setitem(sys.modules, "pypdf", types.SimpleNamespace(PdfReader=Reader))
+    _fake_pypdf(monkeypatch, [f"page {i} {SENTENCE}" for i in range(_READ_FILE_PDF_MAX_PAGES + 30)], read)
     result = await _read(tmp_path, "long.pdf", b"%PDF-1.7\n")
     text = result["content"][0]["text"]
     assert text.startswith(
@@ -244,6 +233,74 @@ async def test_only_the_first_pages_of_a_long_pdf_are_read(tmp_path, monkeypatch
     )
     assert len(read) == _READ_FILE_PDF_MAX_PAGES
     assert f"page {_READ_FILE_PDF_MAX_PAGES - 1} " in text and f"page {_READ_FILE_PDF_MAX_PAGES} " not in text
+
+
+def _fake_pypdf(monkeypatch, texts: list[str], read: list[int] | None = None) -> None:
+    """pypdf replaced by a reader whose pages give ``texts`` (and note in ``read`` which were extracted)."""
+
+    class Page:
+        def __init__(self, number: int) -> None:
+            self.number = number
+
+        def extract_text(self) -> str:
+            if read is not None:
+                read.append(self.number)
+            return texts[self.number]
+
+    class Reader:
+        def __init__(self, _path: Any) -> None:
+            self.pages = [Page(i) for i in range(len(texts))]
+
+    monkeypatch.setitem(sys.modules, "pypdf", types.SimpleNamespace(PdfReader=Reader))
+
+
+async def test_pages_stop_being_read_past_the_char_budget(tmp_path, monkeypatch):
+    read: list[int] = []
+    page = "x" * 150_000
+    _fake_pypdf(monkeypatch, [page] * 5, read)
+    result = await _read(tmp_path, "big.pdf", b"%PDF-1.7\n")
+    assert read == [0, 1, 2]  # 450,000 characters after the third: past 400,000, so the fourth is never extracted
+    assert result["content"][0]["text"].startswith("[read_file: PDF of 5 pages; the text of pages 1–3 follows.]")
+
+
+async def test_a_pdf_over_its_size_limit_is_refused_unread(tmp_path, monkeypatch):
+    read: list[int] = []
+    _fake_pypdf(monkeypatch, [SENTENCE], read)
+    data = b"%PDF-1.7\n" + b"0" * builtin_tools._READ_FILE_PDF_MAX_BYTES
+    result = await _read(tmp_path, "huge.pdf", data)
+    assert result["is_error"] and result["content"][0]["text"].startswith("PDF too large")
+    assert read == []
+
+
+async def test_a_pdfs_text_is_paged_with_offset_and_limit(tmp_path, monkeypatch):
+    _fake_pypdf(monkeypatch, ["\n".join(f"line {i} {SENTENCE}" for i in range(10))])
+    result = await _read(tmp_path, "doc.pdf", b"%PDF-1.7\n", offset=3, limit=2)
+    text = result["content"][0]["text"]
+    # Line 0 is the PDF's head line, so offset 3 is the text's third line.
+    assert text.startswith(f"line 2 {SENTENCE}\nline 3 {SENTENCE}\n[read_file: showing lines 4–5 of 11.")
+
+
+def test_the_mirrored_image_limits_are_images_own():
+    assert builtin_tools._READ_FILE_IMAGE_TYPES == tuple(IMAGE_TYPES)
+    assert builtin_tools._READ_FILE_IMAGE_MAX_BYTES == SOURCE_MAX_BYTES
+
+
+def test_reading_an_image_loads_neither_the_mcp_clients_manager_nor_the_sdk(tmp_path):
+    """NOUS_MCP_CLIENT_ENABLED off means nothing of the client is imported at boot (F112); read_file's first image
+    loads ``nous.mcp_client.images`` alone, never the manager, the SDK or the transport's logging filters."""
+    (tmp_path / "shot.png").write_bytes(_png())
+    code = (
+        "import asyncio, sys\n"
+        "from nous.api.builtin_tools import read_file_tool\n"
+        "assert not [m for m in sys.modules if m.startswith('nous.mcp_client')]\n"
+        f"r = asyncio.run(read_file_tool('shot.png', _workspace_dir={str(tmp_path)!r}))\n"
+        "assert r['content'][1]['type'] == 'image', r\n"
+        "print(sorted(m for m in sys.modules if m.split('.')[0] == 'mcp' or m.startswith('nous.mcp_client')))\n"
+    )
+    root = Path(__file__).resolve().parents[1]
+    out = subprocess.run([sys.executable, "-c", code], cwd=root, capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert out.stdout.strip().splitlines()[-1] == "['nous.mcp_client', 'nous.mcp_client.images']"
 
 
 async def test_without_pypdf_a_pdf_says_so(tmp_path, monkeypatch):
