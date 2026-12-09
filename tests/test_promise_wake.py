@@ -510,12 +510,11 @@ async def test_migration_145_closes_the_open_rows_and_nothing_else(store):
     done = await _commit_row(store, "items", due=now + timedelta(hours=1), now=now)
     await store.mark(done.short_id, "done", close_reason="owner_done")
     async with store._db.session() as s:
-        # Pin the creation times around the cutover (2026-12-09 UTC): a row the fixed gate wrote is never closed.
-        cutover = datetime(2026, 12, 9, tzinfo=UTC)
-        for row, at in ((open_row, cutover - timedelta(seconds=1)), (new_row, cutover)):
+        # A row the fixed code wrote carries a turn kind and stays open; one without (from before the fix) is closed.
+        for row, evidence in ((open_row, None), (new_row, '{"turn_kind": "interactive"}')):
             await s.execute(
-                text("UPDATE brain.commitments SET created_at = :at WHERE id = :id"),
-                {"at": at, "id": row.id},
+                text("UPDATE brain.commitments SET evidence = CAST(:e AS jsonb) WHERE id = :id"),
+                {"e": evidence, "id": row.id},
             )
         await s.execute(text(MIGRATION_145.read_text(encoding="utf-8")))
         rows = {
