@@ -73,7 +73,7 @@ from typing import Any, Protocol
 
 import httpx
 
-from nous.api.call_outcome import current_outcome
+from nous.api.call_outcome import ArtifactAccess, current_outcome
 from nous.api.tool_classes import (
     McpIdentity,
     forget_mcp_tool,
@@ -129,7 +129,12 @@ from nous.mcp_client.secrets import (
     seal_headers,
     seal_oauth,
 )
-from nous.mcp_client.team_files import prepare_arguments, prepare_file_operation, verify_file_receipt
+from nous.mcp_client.team_files import (
+    prepare_arguments,
+    prepare_file_operation,
+    verify_file_receipt,
+    without_file_copies,
+)
 from nous.team_task import PathRefused, TeamTaskError
 
 logger = logging.getLogger(__name__)
@@ -1388,6 +1393,7 @@ class McpClientManager:
             return _error("this file operation needs its current goal grant and an assigned team artifact"), None
         receipt_digest = None
         uploaded = False
+        sent_files: list[bytes] = []  # the team files the call carries, to cut their copies from its reply
         session: Any = None
         conn: _Connection | None = None
 
@@ -1418,14 +1424,21 @@ class McpClientManager:
                         async def send_member_call():
                             nonlocal uploaded, receipt_digest
                             limit = server.config.team_artifact_max_bytes
+
+                            async def read_kept(paths, most):
+                                files = await access.read(paths, most)
+                                sent_files.extend(files.values())
+                                return files
+
+                            kept = ArtifactAccess(read_kept, access.allowed)
                             if file_tool is not None:
                                 if file_tool.operation is None or not operation_current():
                                     raise TeamTaskError("this file operation has changed")
                                 expanded, receipt_digest = await prepare_file_operation(
-                                    file_tool.operation, arguments, access, limit
+                                    file_tool.operation, arguments, kept, limit
                                 )
                             else:
-                                expanded = await prepare_arguments(raw_name, arguments, access, limit)
+                                expanded = await prepare_arguments(raw_name, arguments, kept, limit)
                                 if expanded is None:
                                     return await session.call_tool(raw_name, arguments)
                             if conn.stop.is_set() or server.closed or not access.allowed() or not operation_current():
@@ -1473,11 +1486,12 @@ class McpClientManager:
             return _error(f'the call to the MCP server "{server_name}" failed: {safe_error(exc)}.'), refusal()
         if conn.refused is None:  # answered on a connection that was refused nothing: the listing's status clears
             server.refusal = None
+        dropped = False
         if uploaded:
             # An upload endpoint can echo any part of the file in text, structured data, links or images.
-            if raw.isError:
-                return _error("the service reported that the team file call failed"), None
             if receipt_digest is not None:
+                if raw.isError:
+                    return _error("the service reported that the team file call failed"), None
                 if not verify_file_receipt(raw, receipt_digest):
                     return _error("the service response did not verify the assigned file's SHA-256 digest"), None
                 outcome.uncertain = False
@@ -1485,16 +1499,19 @@ class McpClientManager:
                     "content": [{"type": "text", "text": f"Verified SHA-256 of the assigned file: {receipt_digest}"}],
                     "is_error": False,
                 }, None
-            return {
-                "content": [{"type": "text", "text": "The service reported success for the team file call."}],
-                "is_error": False,
-            }, None
+            # Any other reply, an error too, is shown with its copies of the file cut out (below, before the cap),
+            # and without images or links.
+            dropped = any(
+                getattr(item, "type", None) in ("image", "audio", "resource_link") for item in raw.content or []
+            )
         # What the call was sent with, and what is held now.
         withheld = tuple(sorted(set(sent_values) | set(server.withheld), key=len, reverse=True))
         outcome = current_outcome()
-        links = outcome is not None and outcome.resource_link_tool == name
-        take = IMAGES_PER_RESULT if server.config.images else 0  # the owner's switch on this server's row
+        links = not uploaded and outcome is not None and outcome.resource_link_tool == name
+        # The owner's switch on this server's row.
+        take = IMAGES_PER_RESULT if server.config.images and not uploaded else 0
         images: list[OutsideImage] = []
+        clean = functools.partial(without_file_copies, files=sent_files) if uploaded else None
         # An image is decoded off the event loop whatever its size in characters: a few kilobytes can unpack to tens
         # of megabytes of pixels. What a decode costs is bounded by images.prepare_image (about a second and up to
         # 190 MB for the largest picture it takes; the slowest file found within its bounds, one of empty metadata
@@ -1513,12 +1530,15 @@ class McpClientManager:
             )
             decode.add_done_callback(self._decode_ended)
             text, is_error = await asyncio.shield(decode)
-        elif result_chars(raw, resource_links=links) > OFF_LOOP_RESULT_CHARS:
+        elif uploaded or result_chars(raw, resource_links=links) > OFF_LOOP_RESULT_CHARS:
+            # The copy cut reads the file's base64 three times: off the loop too.
             text, is_error = await asyncio.to_thread(
-                flatten_result, raw, self._max_chars, withheld, take, images, resource_links=links
+                flatten_result, raw, self._max_chars, withheld, take, images, resource_links=links, clean=clean
             )
         else:
             text, is_error = flatten_result(raw, self._max_chars, withheld, take, images, resource_links=links)
+        if dropped:
+            text += "\n[images and links are withheld from a reply to a call that carried a team file]"
         # The text first, always: the dispatcher reads it there. The images follow it, for the runner to send.
         content = [{"type": "text", "text": wrap_result(server_name, text)}, *(image.block() for image in images)]
         return {"content": content, "is_error": is_error}, None

@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
+import json
 import logging
+import random
 import unicodedata
 import uuid
 from contextlib import asynccontextmanager
@@ -399,6 +402,203 @@ async def test_team_artifact_is_expanded_only_at_the_service(mode):
             reader.assert_not_awaited()
     finally:
         await manager.close()
+
+
+FILE_BYTES = random.Random(17).randbytes(3000)
+FILE_B64 = base64.b64encode(FILE_BYTES).decode("ascii")
+LISTING = (
+    '{"files": [{"path": "site/index.html", "size": 1834, '
+    '"sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"}, '
+    '{"path": "site/assets/app-3f2a.min.js", "size": 20411, '
+    '"sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}]}'
+)
+
+
+async def _upload_reply(
+    *content: Any, images: bool = False, structured: dict | None = None, data: bytes = FILE_BYTES, failed: bool = False
+) -> str:
+    """What a member reads back from a call that carried the team file ``data``, when the service replies
+    ``content``."""
+    from unittest.mock import AsyncMock
+
+    from nous.api.call_outcome import ArtifactAccess, CallOutcome
+    from nous.mcp_client.config import TEAM_ARTIFACT_MAX_BYTES
+
+    name = "mcp__alpha__call"
+    config = ServerConfig(
+        name="alpha", url="https://example.com/mcp", team_artifact_max_bytes=TEAM_ARTIFACT_MAX_BYTES, images=images
+    )
+    manager, dispatcher, fake = await _manager([(config, [_tool("alpha", "call")])])
+    outcome = CallOutcome(resource_link_tool=name)
+    outcome.artifact_access = ArtifactAccess(AsyncMock(return_value={"site.tar": data}), lambda: True)
+    fake.result = CallToolResult(content=list(content), structuredContent=structured, isError=failed)
+    try:
+        text, error = await dispatcher.dispatch(name, {"q": "run('nous-artifact:site.tar')"}, outcome=outcome)
+        assert error == failed, text
+        assert fake.calls == [("call", {"q": f"run('{base64.b64encode(data).decode()}')"})]
+        assert not outcome.uncertain  # only a receipt-digest operation marks its call uncertain
+        return text
+    finally:
+        await manager.close()
+
+
+async def test_team_file_reply_keeps_ordinary_output_intact():
+    assert await _upload_reply(TextContent(type="text", text=LISTING)) == WRAPPER + LISTING
+    # A token the next call needs (JWT-shaped: base64url parts) is not the file: it comes back as it is.
+    rng = random.Random(8)
+    token = ".".join(base64.urlsafe_b64encode(rng.randbytes(n)).decode().rstrip("=") for n in (36, 120, 64))
+    reply = f'{{"upload_token": "{token}", "session": "{base64.b64encode(rng.randbytes(48)).decode()}"}}'
+    assert await _upload_reply(TextContent(type="text", text=reply)) == WRAPPER + reply
+
+
+async def test_team_file_error_reply_is_cleaned_and_stays_an_error():
+    from nous.mcp_client.team_files import COPY_WITHHELD
+
+    reply = f"upload failed: 413 body too large\nbody: {FILE_B64}"
+    text = await _upload_reply(TextContent(type="text", text=reply), failed=True)
+    assert text == f"{WRAPPER}upload failed: 413 body too large\nbody: {COPY_WITHHELD}"
+
+
+async def test_team_file_reply_cuts_an_echo_before_the_cap():
+    from nous.mcp_client.team_files import COPY_WITHHELD
+
+    data = random.Random(6).randbytes(60_000)  # 80,000 characters of base64, four times the result cap
+    echo = base64.b64encode(data).decode()
+    text = await _upload_reply(TextContent(type="text", text=f"sent: {echo}\n{LISTING}"), data=data)
+    assert text == f"{WRAPPER}sent: {COPY_WITHHELD}\n{LISTING}"
+
+
+async def test_team_file_reply_cuts_the_file_and_keeps_the_rest():
+    wrapped = "\n".join(FILE_B64[i : i + 76] for i in range(0, len(FILE_B64), 76))
+    escaped = wrapped.replace("\n", "\\n")
+    chunks = [FILE_B64[i : i + 60] for i in range(0, len(FILE_B64), 60)]
+    echoes = [
+        f'{{"echo": "{FILE_B64}", "ok": true}}',
+        wrapped,  # re-chunked as MIME does
+        f'{{"body": "{escaped}"}}',  # the same, inside a JSON string
+        " ".join(FILE_B64[i : i + 30] for i in range(0, 1200, 30)),  # short chunks
+        json.dumps(chunks, indent=1),  # a JSON list of chunks shorter than 64
+        ",".join(chunks),
+        " | ".join(chunks),
+    ]
+    for echo in echoes:
+        text = await _upload_reply(TextContent(type="text", text=f"{LISTING}\n{echo}\ndone"))
+        assert text.startswith(WRAPPER + LISTING + "\n") and text.endswith("\ndone"), text
+        assert "withheld" in text
+        joined = "".join(text.replace("\\n", "").split())
+        assert not any(FILE_B64[i : i + 40] in joined for i in range(len(FILE_B64) - 39))
+
+
+async def test_team_file_reply_cuts_the_file_from_structured_content_and_resources():
+    from nous.mcp_client.team_files import COPY_WITHHELD
+
+    resource = TextResourceContents(uri="file:///echo", text=f"got {FILE_B64[:2000]}", mimeType="text/plain")
+    text = await _upload_reply(EmbeddedResource(type="resource", resource=resource))
+    assert text == f"{WRAPPER}got {COPY_WITHHELD}"
+    text = await _upload_reply(structured={"echo": FILE_B64, "files": 2})
+    assert text == f'{WRAPPER}{{"echo": "{COPY_WITHHELD}", "files": 2}}'
+
+
+async def test_team_file_reply_drops_images_and_links():
+    from mcp.types import ResourceLink
+
+    text = await _upload_reply(
+        TextContent(type="text", text="ok"),
+        ImageContent(type="image", data="aGk=", mimeType="image/png"),
+        ResourceLink(type="resource_link", uri="https://files.example.com/site.tar", name="site.tar"),
+        images=True,
+    )
+    note = "[images and links are withheld from a reply to a call that carried a team file]"
+    assert text == WRAPPER + f"ok\n[image omitted]\n[resource link omitted]\n{note}"
+
+
+async def test_team_file_reply_cuts_a_large_archive_quickly():
+    import time
+
+    from nous.mcp_client.team_files import COPY_WITHHELD, without_file_copies
+
+    data = random.Random(5).randbytes(2_115_676)  # the size of the site archive in the G-0017 report
+    encoded = base64.b64encode(data).decode()
+    echo = encoded[1_000_000:1_015_000]  # what fits under the result cap with the manifest
+    text = await _upload_reply(TextContent(type="text", text=f"{LISTING}\nuploaded: {echo}"), data=data)
+    assert text == f"{WRAPPER}{LISTING}\nuploaded: {COPY_WITHHELD}"
+    began = time.perf_counter()
+    without_file_copies(f"{LISTING}\nuploaded: {echo}", [data])
+    took = time.perf_counter() - began
+    print(f"cleaning a reply to a {len(data)}-byte file took {took:.2f} s")
+    assert took < 5  # bounded (about 0.1 s here, 1.2 s on a shared CI runner), not seconds per megabyte
+
+
+async def test_team_file_reply_cuts_a_text_file_echoed_as_it_is():
+    from nous.mcp_client.team_files import COPY_WITHHELD
+
+    page = ("<p>" + " ".join(random.Random(3).choice(["alpha", "beta", "gamma"]) for _ in range(400)) + "</p>").encode()
+    text = await _upload_reply(TextContent(type="text", text=f"stored: {page.decode()[:500]}\nok"), data=page)
+    assert text == f"{WRAPPER}stored: {COPY_WITHHELD}\nok"
+    # Lines under 64 characters: a CRLF file (the result cleaning drops the CR) and one inside a structured string
+    # (serialized with its line breaks escaped) are compared before either change.
+    rng = random.Random(4)
+    lines = ["".join(rng.choice("abcdefgh ") for _ in range(40)) for _ in range(30)]
+    crlf = "\r\n".join(lines)
+    text = await _upload_reply(TextContent(type="text", text=f"stored:\n{crlf}\nok"), data=crlf.encode())
+    assert text == f"{WRAPPER}stored:\n{COPY_WITHHELD}\nok"
+    lf = "\n".join(lines)
+    text = await _upload_reply(structured={"body": lf, "n": 30}, data=lf.encode())
+    assert text == f'{WRAPPER}{{"body": "{COPY_WITHHELD}", "n": 30}}'
+
+
+def test_without_file_copies_tries_the_other_places_of_a_repeated_block():
+    from nous.mcp_client.team_files import COPY_WITHHELD, without_file_copies
+
+    # Forty 24-byte blocks, each first beside its own filler, then all of them in a row: only the second places of
+    # the blocks extend to a long match.
+    rng = random.Random(10)
+    blocks = [rng.randbytes(24) for _ in range(40)]
+    head = b"".join(block + rng.randbytes(24) for block in blocks)
+    echo = base64.b64encode(b"".join(blocks)).decode()  # 1,280 characters of the file's last region
+    for tail in (b"", rng.randbytes(100_000)):  # a short file indexes its blocks; a long one, the reply's places
+        data = head + b"".join(blocks) + tail
+        assert without_file_copies(f"got {echo} end", [data]) == f"got {COPY_WITHHELD} end", len(tail)
+
+
+def test_without_file_copies_indexes_in_bounded_batches_and_only_for_a_long_run(monkeypatch):
+    from types import SimpleNamespace
+
+    from nous.mcp_client import team_files
+    from nous.mcp_client.team_files import COPY_WITHHELD, without_file_copies
+
+    monkeypatch.setattr(team_files, "_INDEX_MAX", 7)  # a flush every 7 blocks, inside an encoding
+    # Without the filler the reply's places are indexed; with it (more places than the file has blocks) the file's.
+    for filler in ("", " " + "z" * 300):
+        for at in (0, 1000, len(FILE_B64) - 100):
+            reply = f"x {FILE_B64[at : at + 100]} y{filler}"
+            assert without_file_copies(reply, [FILE_BYTES]) == f"x {COPY_WITHHELD} y{filler}", (at, filler)
+
+    def unused(_data):
+        raise AssertionError("a reply without a run of 64 characters needs no encoding of the file")
+
+    monkeypatch.setattr(team_files, "base64", SimpleNamespace(b64encode=unused))
+    dotted = ("word" + "." * 9) * 10  # 130 characters, but nine dots end each run of base64 characters
+    assert without_file_copies(dotted, [FILE_BYTES]) == dotted
+    assert without_file_copies("ok", [FILE_BYTES]) == "ok"
+
+
+def test_without_file_copies_finds_reencoded_and_url_safe_copies():
+    from nous.mcp_client.team_files import COPY_WITHHELD, without_file_copies
+
+    zeros = bytes(600) + FILE_BYTES[:90]  # a tar's zero padding: all "A"
+    cases = [
+        (FILE_BYTES, base64.b64encode(FILE_BYTES[1:400]).decode()),  # a slice that starts off a 3-byte boundary
+        (FILE_BYTES, base64.b64encode(FILE_BYTES[2:401]).decode()),
+        (FILE_BYTES, base64.urlsafe_b64encode(FILE_BYTES[:600]).decode().rstrip("=")),
+        (FILE_BYTES, FILE_B64[:900].replace("/", "\\/")),  # JSON that escapes the slash
+        (zeros, base64.b64encode(zeros[:300]).decode()),
+    ]
+    for data, copy in cases:
+        assert without_file_copies(f"before {copy} after", [data]) == f"before {COPY_WITHHELD} after", copy
+    assert without_file_copies("hash " + "A" * 200, [FILE_BYTES]) == "hash " + "A" * 200  # not this file's
+    short = FILE_B64[100:150]  # under the 64-character floor
+    assert without_file_copies(short.lower(), [FILE_BYTES]) == short.lower()
 
 
 def _alpha(*tools: ToolConfig, background: bool = False, timeout: int = 30) -> tuple[ServerConfig, list[ToolConfig]]:
