@@ -22,6 +22,7 @@ _REFERENCE = re.compile(f"{PREFIX}((?:{ARTIFACT_PATH})?)")
 _COPY_MIN = 64
 _BLOCK = _COPY_MIN // 2  # any copy holds a whole block of the sent base64 that starts at a multiple of 32
 _INDEX_MAX = 500_000  # blocks looked up at once: an index of about 100 MB, whatever the size of the file
+_SEEDS = 8  # places of a repeated block that are tried (a block can repeat with other text around it)
 # Base64 characters (either alphabet), in pieces split by whitespace and up to 8 other characters (quotes, commas,
 # brackets, pipes, an escaped line break, the backslash of an escaped slash); a letter just after a backslash is an
 # escape's, not a piece's. Each separator character but whitespace is one unit, so matching stays linear.
@@ -152,12 +153,15 @@ def without_file_copies(text: str, files: Sequence[bytes]) -> str:
     of a sent file's base64 is cut out, also when the reply splits it (whitespace and up to 8 other characters between
     pieces: a JSON list of chunks, an escaped ``\\n`` or ``\\/``), uses the URL-safe alphabet, or re-encodes a slice
     that starts at any byte; so is every such run of a sent text file (UTF-8 without a NUL byte, so not an archive)
-    as it is. Other text, a token or a digest included, is kept. The file's base64 is made only for a reply with such
-    a long run, and a short reply is looked up place by place. Call it off the event loop."""
+    as it is, with its CRLF as LF, or escaped inside a JSON string. Other text, a token or a digest included, is
+    kept. The file's base64 is made only for a reply with such a long run, and a short reply is looked up place by
+    place. Call it off the event loop."""
     if len(text) < _COPY_MIN:
         return text
     for decoded in filter(None, map(_as_text, files)):
-        text = _cut(text, [(text, [0], [0])], [decoded])
+        # As sent, with its CRLF read as LF, and inside a JSON string (structured content is compared serialized).
+        escaped = (json.dumps(decoded, ensure_ascii=only_ascii)[1:-1] for only_ascii in (True, False))
+        text = _cut(text, [(text, [0], [0])], {decoded, decoded.replace("\r\n", "\n"), *escaped})
     # Each long run of base64 characters, joined across its separators, with where each of its pieces starts.
     runs: list[tuple[str, list[int], list[int]]] = []
     for run in _RUN.finditer(text):
@@ -194,7 +198,7 @@ def _cut(text: str, runs: list[tuple[str, list[int], list[int]]], sent: Iterable
     places = sum(max(0, len(joined) - _BLOCK + 1) for joined, _, _ in runs)
     by_block: dict[str, list[tuple[int, int]]] | None = None
 
-    def look_up(index: dict[str, tuple[str, int]]) -> None:
+    def look_up(index: dict[str, tuple[str, int]], repeats: dict[str, list[tuple[str, int]]]) -> None:
         for (joined, _, _), cover in zip(runs, covered, strict=True):
             j = 0
             while j <= len(joined) - _BLOCK:
@@ -203,35 +207,52 @@ def _cut(text: str, runs: list[tuple[str, list[int], list[int]]], sent: Iterable
                     if j < 0:
                         break
                     continue
-                found = index.get(joined[j : j + _BLOCK])
-                j = j + 1 if found is None else _extend(joined, cover, j, *found)
+                block = joined[j : j + _BLOCK]
+                found = index.get(block)
+                if found is None:
+                    j += 1
+                    continue
+                after = _extend(joined, cover, j, *found)
+                for seed in repeats.get(block, ()) if after == j + 1 else ():
+                    after = _extend(joined, cover, j, *seed)
+                    if after > j + 1:
+                        break
+                j = after
 
+    # shortcut: a block is tried at its first _SEEDS (8) places in a sent string only. A copy is missed when each of
+    # its 32-character blocks appears 8 or more times earlier in the file with other bytes around it every time
+    # (a record repeated in varied context). Zero padding is cut: its first place already extends along the run.
+    # Raise _SEEDS if such a leak is ever seen.
     index: dict[str, tuple[str, int]] = {}
+    repeats: dict[str, list[tuple[str, int]]] = {}  # the next places of a block, only for one that repeats
     for whole in sent if runs else ():
         blocks = range(0, len(whole) - _BLOCK + 1, _BLOCK)
-        # shortcut: a repeated block (zero padding) is found at its first place only, so a copy under ~95 characters
-        # around a later repeat can be missed; keep every place if such a leak is ever seen.
         if places < len(blocks):
             if by_block is None:
                 by_block = {}
                 for r, (joined, _, _) in enumerate(runs):
                     for j in range(len(joined) - _BLOCK + 1):
                         by_block.setdefault(joined[j : j + _BLOCK], []).append((r, j))
-            seen: set[str] = set()
+            tried: dict[str, int] = {}
             for p in blocks:
                 block = whole[p : p + _BLOCK]
-                if block in by_block and block not in seen:
-                    seen.add(block)
+                if block in by_block and tried.get(block, 0) < _SEEDS:
+                    tried[block] = tried.get(block, 0) + 1
                     for r, j in by_block[block]:
                         if not covered[r][j]:
                             _extend(runs[r][0], covered[r], j, whole, p)
             continue
         for p in blocks:
-            index.setdefault(whole[p : p + _BLOCK], (whole, p))
+            block = whole[p : p + _BLOCK]
+            seed = (whole, p)
+            if index.setdefault(block, seed) is not seed:
+                more = repeats.setdefault(block, [])
+                if len(more) < _SEEDS - 1:
+                    more.append(seed)
             if len(index) >= _INDEX_MAX:
-                look_up(index)
-                index = {}
-    look_up(index)
+                look_up(index, repeats)
+                index, repeats = {}, {}
+    look_up(index, repeats)
     spans: list[tuple[int, int]] = []
     for (_, starts, origins), cover in zip(runs, covered, strict=True):
         a = cover.find(1)

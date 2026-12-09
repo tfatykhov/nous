@@ -467,7 +467,8 @@ def flatten_result(
     cleaned text once, before the cut (a server that reflects request headers, or splits a value with characters
     the cleaning drops). Structured content is also scrubbed string by string before it is serialized: the
     serializer doubles a backslash, so an escaped echo inside a string would no longer be one escape in the text.
-    ``clean``, when given, is applied to the whole scrubbed text before the cut (a reply's copies of a team file).
+    ``clean``, when given, is applied to the whole text as the server gave it (structured content as serialized),
+    before the cleaning, the scrub and the cut (a reply's copies of a team file).
     """
     is_error = bool(getattr(raw, "isError", False))
     parts: list[str] = []
@@ -504,9 +505,10 @@ def flatten_result(
     # Structured content stands in for a result with nothing else to show; an image that was taken is something.
     if not parts and not image_lines and structured is not None:
         parts.append(json.dumps(_withhold_leaves(structured, withheld), ensure_ascii=False, default=str))
-    text = withhold(_clean_result_text("\n".join(parts)), withheld)
-    if clean is not None:
+    text = "\n".join(parts)
+    if clean is not None:  # before the cleaning, which drops characters (a CR) a copy would be compared with
         text = clean(text)
+    text = withhold(_clean_result_text(text), withheld)
     if not text and not image_lines:
         text = "(the server returned no content)"
     if len(text) > max_chars:

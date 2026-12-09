@@ -526,7 +526,7 @@ async def test_team_file_reply_cuts_a_large_archive_quickly():
     without_file_copies(f"{LISTING}\nuploaded: {echo}", [data])
     took = time.perf_counter() - began
     print(f"cleaning a reply to a {len(data)}-byte file took {took:.2f} s")
-    assert took < 1
+    assert took < 5  # bounded (about 0.1 s here, 1.2 s on a shared CI runner), not seconds per megabyte
 
 
 async def test_team_file_reply_cuts_a_text_file_echoed_as_it_is():
@@ -535,6 +535,30 @@ async def test_team_file_reply_cuts_a_text_file_echoed_as_it_is():
     page = ("<p>" + " ".join(random.Random(3).choice(["alpha", "beta", "gamma"]) for _ in range(400)) + "</p>").encode()
     text = await _upload_reply(TextContent(type="text", text=f"stored: {page.decode()[:500]}\nok"), data=page)
     assert text == f"{WRAPPER}stored: {COPY_WITHHELD}\nok"
+    # Lines under 64 characters: a CRLF file (the result cleaning drops the CR) and one inside a structured string
+    # (serialized with its line breaks escaped) are compared before either change.
+    rng = random.Random(4)
+    lines = ["".join(rng.choice("abcdefgh ") for _ in range(40)) for _ in range(30)]
+    crlf = "\r\n".join(lines)
+    text = await _upload_reply(TextContent(type="text", text=f"stored:\n{crlf}\nok"), data=crlf.encode())
+    assert text == f"{WRAPPER}stored:\n{COPY_WITHHELD}\nok"
+    lf = "\n".join(lines)
+    text = await _upload_reply(structured={"body": lf, "n": 30}, data=lf.encode())
+    assert text == f'{WRAPPER}{{"body": "{COPY_WITHHELD}", "n": 30}}'
+
+
+def test_without_file_copies_tries_the_other_places_of_a_repeated_block():
+    from nous.mcp_client.team_files import COPY_WITHHELD, without_file_copies
+
+    # Forty 24-byte blocks, each first beside its own filler, then all of them in a row: only the second places of
+    # the blocks extend to a long match.
+    rng = random.Random(10)
+    blocks = [rng.randbytes(24) for _ in range(40)]
+    head = b"".join(block + rng.randbytes(24) for block in blocks)
+    echo = base64.b64encode(b"".join(blocks)).decode()  # 1,280 characters of the file's last region
+    for tail in (b"", rng.randbytes(100_000)):  # a short file indexes its blocks; a long one, the reply's places
+        data = head + b"".join(blocks) + tail
+        assert without_file_copies(f"got {echo} end", [data]) == f"got {COPY_WITHHELD} end", len(tail)
 
 
 def test_without_file_copies_indexes_in_bounded_batches_and_only_for_a_long_run(monkeypatch):
