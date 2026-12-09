@@ -10,6 +10,7 @@ import uuid
 
 import pytest
 from f099_support import env_factory, runner_env, use  # noqa: F401
+from goals_support import reset_goal_report_channel  # noqa: F401
 from sqlalchemy import text
 from test_goal_teams_assign import OUT, Client, assign, refused, rows, runs, tools, world
 
@@ -24,11 +25,11 @@ pytestmark = pytest.mark.postgres_only
 REPORT = use("submit_final_report", summary="Kettle A costs 12 units, Kettle B 14 units. " * 2, confidence=0.8)
 
 
-def _png() -> bytes:
+def _png(kind: str = "PNG") -> bytes:
     from PIL import Image
 
     out = io.BytesIO()
-    Image.new("RGB", (8, 8), "red").save(out, format="PNG")
+    Image.new("RGB", (8, 8), "red").save(out, format=kind)
     return out.getvalue()
 
 
@@ -89,10 +90,16 @@ async def _rows_holding(w, needle: str) -> list[str]:
     return found
 
 
-async def test_an_image_of_this_goal_reaches_the_member_as_an_image_and_no_row_holds_its_bytes(runner_env, tmp_path):  # noqa: F811
+@pytest.mark.parametrize(("kind", "media_type"), [("PNG", "image/png"), ("JPEG", "image/jpeg")])
+async def test_an_image_of_this_goal_reaches_the_member_as_an_image_and_no_row_holds_its_bytes(
+    runner_env,  # noqa: F811
+    tmp_path,
+    kind,
+    media_type,
+):
     w = await world(runner_env, tmp_path, [REPORT])
-    png = _png()
-    item = await _attach(w, "kettle photo.png", png)
+    png = _png(kind)
+    item = await _attach(w, "kettle photo", png)
     # Given by its absolute path, it is kept as the goal lists it: the dashboard reads that string.
     text_, is_error = await assign(w, inputs=[str(tmp_path / item["path"])])
     assert not is_error, text_
@@ -102,11 +109,11 @@ async def test_an_image_of_this_goal_reaches_the_member_as_an_image_and_no_row_h
     assert copy.read_bytes() == png
     call = await _first_call(w)
     images = [b for b in _blocks(call) if b["type"] == "image"]
-    assert len(images) == 1 and images[0]["source"]["media_type"] == "image/png"
-    sent = base64.b64decode(images[0]["source"]["data"])
-    assert sent.startswith(b"\x89PNG")
+    assert len(images) == 1 and images[0]["source"]["media_type"] == media_type
+    assert folder.image_type(base64.b64decode(images[0]["source"]["data"])) == media_type
     assert folder.IMAGE_TEXT in str(call)
     assert TeamTask.__table__.fullname in await _rows_holding(w, item["path"])  # the search finds what is there
+    assert Subtask.__table__.fullname in await _rows_holding(w, "Kettle A costs 12 units")
     for needle in (base64.b64encode(png).decode()[:40], images[0]["source"]["data"][:40]):
         assert await _rows_holding(w, needle) == []
 
