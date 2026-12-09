@@ -11,7 +11,7 @@ import json
 import re
 import unicodedata
 from bisect import bisect_right
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -449,6 +449,7 @@ def flatten_result(
     images: list[OutsideImage] | None = None,
     *,
     resource_links: bool = False,
+    clean: Callable[[str], str] | None = None,
 ) -> tuple[str, bool]:
     """One MCP ``CallToolResult`` as ``(text, is_error)``.
 
@@ -466,6 +467,7 @@ def flatten_result(
     cleaned text once, before the cut (a server that reflects request headers, or splits a value with characters
     the cleaning drops). Structured content is also scrubbed string by string before it is serialized: the
     serializer doubles a backslash, so an escaped echo inside a string would no longer be one escape in the text.
+    ``clean``, when given, is applied to the whole scrubbed text before the cut (a reply's copies of a team file).
     """
     is_error = bool(getattr(raw, "isError", False))
     parts: list[str] = []
@@ -503,6 +505,8 @@ def flatten_result(
     if not parts and not image_lines and structured is not None:
         parts.append(json.dumps(_withhold_leaves(structured, withheld), ensure_ascii=False, default=str))
     text = withhold(_clean_result_text("\n".join(parts)), withheld)
+    if clean is not None:
+        text = clean(text)
     if not text and not image_lines:
         text = "(the server returned no content)"
     if len(text) > max_chars:
