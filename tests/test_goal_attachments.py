@@ -279,6 +279,31 @@ def test_files_past_the_bound_are_counted_and_the_longest_charter_still_fits() -
         assert "files to this goal" in block or attachments.HEADING in block, name
 
 
+def test_a_first_task_near_its_bound_still_fits_with_ten_files_and_with_room_kept_for_guidance() -> None:
+    # Codex on #1046: the longest fields, an objective of escaped delimiters (each grows by 3), the bounded tools.
+    sys.path.insert(0, os.path.dirname(__file__))
+    from test_goal_prompt_text import UNTIL, _goal, _pace, _task, _tools
+
+    goal = _goal(200, 4000, 2000)
+    goal.objective = ("<file_ref" * 500)[:4000]
+    with_files = SimpleNamespace(**vars(goal), attachments=[_item(i, "n" * 200) for i in range(MAX_FILES)])
+    bare = charter._charter(goal, spent=0, day_spent=0, tools=_tools(), commands_until=UNTIL, pace_line=_pace())
+    floor = charter._floor(bare, [], [], charter._TASK_LAYOUT)
+    assert floor + SECTION_CHARS > charter.MAX_TASK_CHARS  # the full listing would not fit beside it
+    # _gated_task builds the task again with a steering censor's guidance kept free: a smaller bound. A team's task
+    # has a longer closing, so it is tried only at the first two.
+    for max_chars, team in [(m, t) for m in (charter.MAX_TASK_CHARS, charter.MAX_TASK_CHARS - 300) for t in (0, 1)] + [
+        (floor + 1, 0)
+    ]:
+        plain = _task(goal, tools=_tools(), until=UNTIL, pace=_pace(), max_chars=max_chars, team=bool(team))
+        task = _task(with_files, tools=_tools(), until=UNTIL, pace=_pace(), max_chars=max_chars, team=bool(team))
+        assert len(plain) <= max_chars and len(task) <= max_chars, (max_chars, team)
+        shown = "files to this goal" in task or attachments.HEADING in task
+        assert shown or task == plain, (max_chars, team)  # with no room for the line that counts them: left out
+        if not team:
+            assert shown == (max_chars != floor + 1), max_chars
+
+
 def test_with_little_room_the_files_are_counted_in_one_line_and_with_none_left_out() -> None:
     items = [_item(i) for i in range(3)]
     short = section(items, limit=200)

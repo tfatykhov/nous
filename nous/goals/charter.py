@@ -219,10 +219,11 @@ def _charter(
     pace_line: str | None = None,
     owner_sends: Sequence[str] = (),
     team: bool = False,
+    files_chars: int = attachments.SECTION_CHARS,
 ) -> str:
     text = (
         "You are working on a goal the owner approved, in one background session of it.\n\n"
-        f"{_goal_lines(goal)}\n\n"
+        f"{_goal_lines(goal, files_chars=files_chars)}\n\n"
         "This session ends when you have taken the next step of the plan, or found that you cannot take it. "
         "The objective grants no permission beyond the tools you are offered.\n"
         "Limits: this session runs under the limits of any background chain. "
@@ -379,16 +380,21 @@ def session_task(
 
     ``team``: the session is a team's, whose first task proposes the split of the work (``TEAM_CLOSING``)."""
     layout = _TEAM_TASK_LAYOUT if team else _TASK_LAYOUT
-    head = _charter(
-        goal,
-        spent=spent,
-        day_spent=day_spent,
-        tools=tools,
-        commands_until=commands_until,
-        pace_line=pace_line,
-        owner_sends=owner_sends,
-        team=team,
-    )
+
+    def head_with(files_chars: int) -> str:
+        return _charter(
+            goal,
+            spent=spent,
+            day_spent=day_spent,
+            tools=tools,
+            commands_until=commands_until,
+            pace_line=pace_line,
+            owner_sends=owner_sends,
+            team=team,
+            files_chars=files_chars,
+        )
+
+    head = head_with(_files_room(goal, head_with, lambda _bare: layout, plan, journal_rows, max_chars, moved))
     plain = _fitted(head, plan, journal_rows, max_chars, layout, moved=moved)
     if goal_prompt is None:
         return Rendered(plain.text, None)
@@ -441,6 +447,25 @@ def _fitted(
         text = fit.render(head, layout)
     first_open = bool(fit.open) and fit.open[0] in fit.shown_steps
     return _Fitted(text, first_open, frozenset(i for i in owner_newest if i in fit.kept))
+
+
+def _files_room(
+    goal: Any,
+    head_with: Callable[[int], str],
+    layout_of: Callable[[str], _Layout],
+    plan: Sequence[Any],
+    journal_rows: Sequence[Any],
+    max_chars: int,
+    moved: int,
+) -> int:
+    """The room the goal's files get in the head ``head_with(room)`` builds: what the rest leaves within
+    ``max_chars`` with every cut made, at most ``attachments.SECTION_CHARS``. ``attachments.section`` counts the files
+    that do not fit, or leaves them out, so a goal's files never make its text raise."""
+    if not getattr(goal, "attachments", None):
+        return attachments.SECTION_CHARS
+    bare = head_with(0)
+    floor = _floor(bare, plan, journal_rows, layout_of(bare), moved=moved)
+    return min(attachments.SECTION_CHARS, max_chars - floor - 1)  # 1: the line break before the files
 
 
 def _floor(head: str, plan: Sequence[Any], journal_rows: Sequence[Any], layout: _Layout, *, moved: int = 0) -> int:
@@ -599,11 +624,7 @@ def goal_block(
     def build(head: str) -> _Fitted:
         return _fitted(head, plan, journal_rows, max_chars, layout(head), moved=moved)
 
-    files_chars = attachments.SECTION_CHARS
-    if getattr(goal, "attachments", None):  # the files get the room the rest leaves with every cut made, and no more
-        bare = head_with(0)
-        files_chars = min(files_chars, max_chars - _floor(bare, plan, journal_rows, layout(bare, 0), moved=moved) - 1)
-    head = head_with(files_chars)
+    head = head_with(_files_room(goal, head_with, lambda bare: layout(bare, 0), plan, journal_rows, max_chars, moved))
     plain = build(head)
     if goal_prompt is None:
         return Rendered(plain.text, None)
