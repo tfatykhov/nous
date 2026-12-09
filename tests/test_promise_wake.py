@@ -62,6 +62,7 @@ def test_an_owner_gated_offer_is_awaiting_user(sentence):
         "I'll write up the live session notes tonight.",
         "I'll finish the report tomorrow when you're in Paris.",
         "I'll restart the importer once you're asleep.",
+        "After lunch, give or take an hour, and I'll have the report done tomorrow.",
     ],
 )
 def test_a_promise_of_the_agent_alone_stays_an_action(sentence):

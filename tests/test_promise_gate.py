@@ -347,15 +347,24 @@ def test_two_promises_and_two_calls_match_by_keyword_overlap():
     assert [p.text[:15] for p in unbacked] == ["I'll email the "]
 
 
-def test_a_commit_of_the_turn_backs_every_promise_of_the_turn():
+def test_a_commit_of_the_turn_backs_its_promise_not_every_promise_of_the_turn():
     """Replay C-0205: a turn that recorded its promise with commit and also said it got a gate row too, and both
-    could wake. A commit of the turn backs the turn's sentences (as any lone backing call does), even when the
-    sentence does not repeat the commit's words; with several artifacts, a match by words comes first."""
-    promises = PromiseDetector().scan("I'll deploy staging tomorrow. I'll email the report tomorrow.", now=NOW)
+    could wake. A commit of the turn backs a sentence it does not repeat word for word, but only while the turn has
+    no more promises than commits: delta review, "commit('send the Acme invoice')" plus "I'll also rebase the
+    migration branch tonight" must keep the rebase promise's row. With several artifacts, a match by words comes
+    first."""
+    [one] = PromiseDetector().scan("I'll email the report tomorrow.", now=NOW)
     commit = _tr("commit", REAL_RESULTS["commit"][0], what="deploy staging", due="in 1 day")
-    backed, unbacked = BackingResolver().split(promises, [commit])
-    assert [p.text for p, _ in backed] == ["I'll deploy staging tomorrow.", "I'll email the report tomorrow."]
-    assert unbacked == []
+    backed, unbacked = BackingResolver().split([one], [commit])
+    assert [p.text for p, _ in backed] == ["I'll email the report tomorrow."] and unbacked == []
+    two = PromiseDetector().scan(
+        "I'll send the Acme invoice today. I'll also rebase the migration branch tonight.", now=NOW
+    )
+    acme = _tr("commit", REAL_RESULTS["commit"][0], what="send the Acme invoice", due="in 1 day")
+    backed, unbacked = BackingResolver().split(two, [acme])
+    assert [p.text for p, _ in backed] == ["I'll send the Acme invoice today."]
+    assert [p.text for p in unbacked] == ["I'll also rebase the migration branch tonight."]
+    promises = PromiseDetector().scan("I'll deploy staging tomorrow. I'll email the report tomorrow.", now=NOW)
     schedule = _tr("schedule_task", REAL_RESULTS["schedule_task"][0], task="email the report")
     backed, unbacked = BackingResolver().split(promises, [schedule, commit])
     assert [(p.text[:16], a.tool) for p, a in backed] == [
@@ -365,7 +374,7 @@ def test_a_commit_of_the_turn_backs_every_promise_of_the_turn():
     assert BackingResolver().split(promises, [schedule, _tr("dag_create", REAL_RESULTS["dag_create"][0], name="x")])[1]
     unrelated = _tr("commit", REAL_RESULTS["commit"][0], what="rotate the signing keys", due="in 1 day")
     nightly = _tr("schedule_task", REAL_RESULTS["schedule_task"][0], task="nightly jobs")
-    backed, unbacked = BackingResolver().split(promises, [nightly, unrelated])
+    backed, unbacked = BackingResolver().split([one], [nightly, unrelated])
     assert unbacked == [] and {a.tool for _, a in backed} == {"commit"}  # no word match: the commit still backs
 
 

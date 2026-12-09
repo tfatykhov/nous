@@ -214,8 +214,9 @@ _AWAITING_USER_RE = re.compile(
     r"|\b(?:once|when|after|if|as\s+soon\s+as)\b[^,.;!?]{0,80}?\band\s+you\s+"
     r"(?:confirm|approve|decide|say|reply|agree|sign|merge|review|send|share|test)\b"
     # An imperative offer, at the start or after a clause: "Say yes and I'll send them", "When the tickets are booked,
-    # send them over and I'll file them". No verb that also reads as a noun ("Review is done and I'll ...").
-    r"|(?:^\s*|,\s*)(?:just\s+|please\s+)?(?:reply|say|approve|confirm|give|tell|let\s+me\s+know|ok|okay"
+    # send them over and I'll file them". No verb that also reads as a noun ("Review is done and I'll ...") or opens an
+    # idiom ("After lunch, give or take an hour, and I'll ...").
+    r"|(?:^\s*|,\s*)(?:just\s+|please\s+)?(?:reply|say|approve|confirm|tell|let\s+me\s+know|ok|okay"
     r"|send\s+(?:it|them|those|these|me)\b)"
     rf"\b[^.;!?]{{0,120}}?\band\s+(?:I|we)(?:{_APOS}ll|\s+will)\b"
     r"|\bin\s+(?:our|the)\s+next\s+live\s+session\b",
@@ -481,9 +482,10 @@ def parse_artifact(tool_name: str, result: str | None) -> tuple[str, str] | None
 class BackingResolver:
     """Splits promises into backed and unbacked by the artifacts this turn created.
 
-    One backing call in the turn backs every promise (a schedule, a DAG or a spawn may well do all of it); otherwise a
-    promise is backed by a call whose argument words overlap the promise's by at least ``MIN_OVERLAP``, and failing
-    that by a ``commit`` of the turn (the agent recorded its promise: no second row for it). ``record_decision``,
+    One backing call other than ``commit`` backs every promise (a schedule, a DAG or a spawn may well do all of it);
+    otherwise a promise is backed by a call whose argument words overlap the promise's by at least ``MIN_OVERLAP``, and
+    failing that by a ``commit`` of the turn when the turn has no more promises than commits (the agent recorded its
+    promise: no second row for it). ``record_decision``,
     ``learn_fact``, ``create_censor``, reads, error results and results without a parseable id never back anything."""
 
     MIN_OVERLAP = 0.3
@@ -512,17 +514,17 @@ class BackingResolver:
         backed: list[tuple[Promise, Artifact]] = []
         unbacked: list[Promise] = []
         for promise in promises:
-            match = self._match(promise, artifacts)
+            match = self._match(promise, artifacts, len(promises))
             if match is None:
                 unbacked.append(promise)
             else:
                 backed.append((promise, match))
         return backed, unbacked
 
-    def _match(self, promise: Promise, artifacts: list[Artifact]) -> Artifact | None:
+    def _match(self, promise: Promise, artifacts: list[Artifact], n_promises: int) -> Artifact | None:
         if not artifacts:
             return None
-        if len(artifacts) == 1:
+        if len(artifacts) == 1 and artifacts[0].tool != "commit":
             return artifacts[0]
         pw = _words(promise.what)
         best, best_score = None, 0.0
@@ -533,8 +535,10 @@ class BackingResolver:
         if best_score >= self.MIN_OVERLAP:
             return best
         # A commit in the turn backs a sentence it does not repeat word for word: the agent recorded the promise, and
-        # a second row for it would be woken twice (C-0205).
-        return next((art for art in artifacts if art.tool == "commit"), None)
+        # a second row for it would be woken twice (C-0205). Only while the turn has no more promises than commits: a
+        # commit records one promise, and the turn's other sentences keep their own rows.
+        commits = [art for art in artifacts if art.tool == "commit"]
+        return commits[0] if commits and n_promises <= len(commits) else None
 
 
 # ---------------------------------------------------------------------------
