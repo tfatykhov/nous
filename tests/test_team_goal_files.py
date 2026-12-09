@@ -158,7 +158,7 @@ async def test_a_file_of_another_goals_folder_or_one_this_goal_does_not_list_is_
 async def test_an_image_that_is_not_a_goals_file_is_still_refused(runner_env, tmp_path):  # noqa: F811
     w = await world(runner_env, tmp_path)
     (tmp_path / "photo.png").write_bytes(_png())
-    await refused(w, "not UTF-8 text", inputs=["photo.png"])
+    await refused(w, "it is a binary file", inputs=["photo.png"])
 
 
 async def test_an_image_that_cannot_be_shown_is_refused_when_it_is_given(runner_env, tmp_path):  # noqa: F811
@@ -172,3 +172,6 @@ async def test_a_task_that_goes_online_may_be_given_a_file_of_this_goal(runner_e
     item = await _attach(w, "kettle.png", _png())
     text_, is_error = await assign(w, OUT, on=tools(w, client=Client()), inputs=[item["path"]])
     assert not is_error, text_
+    # in no task's folder, so #1043's rule for a task's files (ran, online, nothing private) does not ask about it
+    [task] = await rows(w)
+    assert (task.side, [i["path"] for i in task.inputs]) == ("out", [item["path"]])
