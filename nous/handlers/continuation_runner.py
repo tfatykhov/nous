@@ -1533,8 +1533,7 @@ class ContinuationRunner:
             extra_tools.update(goal_turn.tools)
         if team and goal_turn.team_tools is not None:
             goal_turn.team_tools.ask_owner = self._task_asker(claim, state)
-            # shortcut: getattr until fix/team-held-tasks (which adds ``withdrawn``) is merged, then plain access.
-            state.withdrawn = getattr(goal_turn.team_tools, "withdrawn", state.withdrawn)
+            state.withdrawn = goal_turn.team_tools.withdrawn
         try:
             try:
                 # The turn joins this scope: its diagnostic copies mask the links its members' results repeat.

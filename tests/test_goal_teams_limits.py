@@ -376,6 +376,7 @@ async def test_an_answer_while_the_goal_is_paused_closes_the_spent_session_and_t
     assert "the goal is not active" in waits[0].text and "when the goal is resumed" in waits[0].text
     told = [r for r in await _rows(w, ResultInbox, ResultInbox.channel == CHAN) if "waits for the next" in r.title]
     assert len(told) == 1 and told[0].push_after is not None
+    assert await w.driver._owes_answer(goal.id) is True
     # The resume wakes the goal now; the next tick starts a fresh session as a run-now, although one session already
     # started today and sessions_per_day is 1.
     await w.store.resume(goal.id, actor="owner")
@@ -384,6 +385,7 @@ async def test_an_answer_while_the_goal_is_paused_closes_the_spent_session_and_t
     assert [(r.n, r.trigger, r.ended_at is None) for r in sessions] == [(1, "timer", False), (2, "run_now", True)]
     first = (await _rows(w, Subtask, Subtask.id == sessions[1].first_subtask_id))[0]
     assert ANSWER in first.task
+    assert await w.driver._owes_answer(goal.id) is False  # owed to the first session that starts, and no other
     async with w.db.session() as s:  # fresh limits: no task of the new session is given out
         assert await s.scalar(select(func.count()).where(TeamTask.session_id == sessions[1].id)) == 0
     # The spent session's close was not a blocked one: nothing else was pushed.
@@ -395,23 +397,28 @@ async def test_an_answer_while_the_goal_is_paused_closes_the_spent_session_and_t
 
 @pytest.mark.postgres_only
 @pytest.mark.parametrize(
-    ("gate", "close_reason", "words"),
+    ("arrivals", "close_reason", "expired", "words"),
     [
-        ("budget_turns", "resolved", "planning rounds are used up"),
-        (None, "failed_report", "its last turn failed"),
-        (None, "resolved", None),  # a normal close: the journal only
-        ("expired", "resolved", None),  # an expiry: the journal only, and the next session goes on
+        ([{"gate_reason": "budget_turns"}], "resolved", False, "planning rounds are used up"),
+        ([{}, {"outcome": "failed_report"}], "failed_report", False, "its last turn failed"),
+        ([{}], "resolved", False, None),  # a normal close: the journal only
+        ([{"gate_reason": "expired"}], "resolved", False, None),  # an expiry: the journal only
+        # A turn that failed and was worked around, then a report: the session's outcome is error, and not blocked.
+        ([{"outcome": "failed_report"}, {}], "failed_report", False, None),
+        # A limit stopped a turn, then the root expired: an expiry all the same.
+        ([{"gate_reason": "budget_turns"}], "resolved", True, None),
     ],
 )
 async def test_a_close_that_could_not_go_on_is_pushed_once_and_a_normal_one_is_not(
     runner_env,  # noqa: F811
-    gate,
+    arrivals,
     close_reason,
+    expired,
     words,
 ):
     w = await team_world(runner_env)
     goal, root, row = await team_session(w)
-    await put_arrivals(w.env, root, [{"decision": "report", "gate_reason": gate}])
+    await put_arrivals(w.env, root, [{"decision": "report", **spec} for spec in arrivals])
     async with w.db.session() as s:
         await continuation.insert_report(
             s,
@@ -426,8 +433,9 @@ async def test_a_close_that_could_not_go_on_is_pushed_once_and_a_normal_one_is_n
         await s.commit()
     await w.env.heart.subtasks.complete(uuid.UUID(root.source_id), "done", final_outcome="completed")
     async with w.db.session() as s:
+        marker = {"root_expired_at": func.now()} if expired else {}
         await s.execute(
-            update(Intention).where(Intention.id == root.id).values(state="closed", close_reason=close_reason)
+            update(Intention).where(Intention.id == root.id).values(state="closed", close_reason=close_reason, **marker)
         )
         await s.commit()
     await w.driver.tick()
@@ -489,3 +497,50 @@ async def test_an_answer_held_by_a_limit_on_an_active_goal_wakes_it_now_for_its_
     await w.driver.tick()
     sessions = await _rows(w, GoalSession, GoalSession.goal_id == goal.id, order=GoalSession.n)
     assert [(r.n, r.trigger) for r in sessions] == [(1, "timer"), (2, "run_now")]
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("fails", ["_close", "_start_session"])
+async def test_a_failure_after_the_answers_commit_leaves_the_fresh_session_due_at_once(
+    runner_env,  # noqa: F811
+    monkeypatch,
+    fails,
+):
+    """The answer is recorded and the old chain ended when the close or the start raises: the answer is not refused,
+    and the goal is due now (not two intervals later), so the next ticks close the session and start the run-now."""
+    w = await team_world(runner_env)
+    goal, root, row, question_id = await _asked(w, given=2)
+    real = getattr(w.driver, fails)
+
+    async def once(*args, **kwargs):
+        monkeypatch.setattr(w.driver, fails, real)
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(w.driver, fails, once)
+    recorded = await w.cont.answer_question(question_id, text=ANSWER, actor="dashboard")
+    assert recorded.woke_arrival is False
+    await w.driver.tick()
+    await w.driver.tick()
+    sessions = await _rows(w, GoalSession, GoalSession.goal_id == goal.id, order=GoalSession.n)
+    assert [(r.n, r.trigger, r.ended_at is None) for r in sessions] == [(1, "timer", False), (2, "run_now", True)]
+    first = (await _rows(w, Subtask, Subtask.id == sessions[1].first_subtask_id))[0]
+    assert ANSWER in first.task
+
+
+@pytest.mark.postgres_only
+async def test_a_refused_cancel_records_the_answer_as_before(runner_env, monkeypatch):  # noqa: F811
+    """When the store refuses the old chain's cancel (nothing of it was left to end), the answer is recorded as any
+    other and wakes the chain: never lost, never an error, no ending row, the session left open."""
+    w = await team_world(runner_env)
+    goal, root, row, question_id = await _asked(w, given=2)
+
+    async def refuse(*args, **kwargs):
+        raise continuation.CancelRefused(continuation.REFUSE_FINISHED)
+
+    monkeypatch.setattr(continuation, "cancel_root", refuse)
+    recorded = await w.cont.answer_question(question_id, text=ANSWER, actor="dashboard")
+    assert recorded.woke_arrival is True
+    assert len(await _rows(w, ResultInbox, ResultInbox.correlation_id == "owner-answer:dashboard")) == 1
+    journal = await _rows(w, GoalJournal, GoalJournal.goal_id == goal.id)
+    assert [j for j in journal if "fresh" in (j.evidence or [])] == []
+    assert (await _rows(w, GoalSession, GoalSession.id == row.id))[0].ended_at is None

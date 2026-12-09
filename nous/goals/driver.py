@@ -614,6 +614,14 @@ class GoalDriver:
                 recorded = await continuation.record_answer(
                     s, self._agent_id, question_id, text=text, actor=actor, settings=self._settings
                 )
+                try:  # the cancel rolls back only to its own savepoint: the answer is written either way
+                    cancelled = await continuation.cancel_root(s, self._agent_id, row.root_id, reason=reason, actor=by)
+                except continuation.CancelRefused:
+                    # Nothing of the chain was left to end: the answer is recorded as any other, and wakes the chain.
+                    await s.commit()
+                    if recorded.woke_arrival:
+                        self._runner.wake()
+                    return recorded
                 # In the cancel's transaction: the close never takes this cancel for the owner's.
                 self._journal(
                     s,
@@ -624,7 +632,6 @@ class GoalDriver:
                     session_n=row.n,
                     evidence=[f"{ENDING_REF}{row.id}", FRESH_REF],
                 )
-                cancelled = await continuation.cancel_root(s, self._agent_id, row.root_id, reason=reason, actor=by)
                 await s.commit()
             # The answer is recorded and the old chain ended: a failure from here on is logged, never the answer's.
             # The tick then closes the session (``close_finished``) and starts the owed run-now (``_owes_answer``).
@@ -736,21 +743,23 @@ class GoalDriver:
                 .order_by(GoalSession.n.desc())
                 .limit(1)
             )
-            if newest is None:
-                return False
-            return bool(
-                await s.scalar(
-                    select(
-                        exists().where(
-                            GoalJournal.agent_id == self._agent_id,
-                            GoalJournal.goal_id == goal_id,
-                            GoalJournal.kind == "state",
-                            GoalJournal.actor == "harness",
-                            GoalJournal.evidence.contains([f"{ENDING_REF}{newest}", FRESH_REF]),
-                        )
+            return newest is not None and await self._ended_for_answer(s, goal_id, newest)
+
+    async def _ended_for_answer(self, s: AsyncSession, goal_id: UUID, session_id: UUID) -> bool:
+        """Whether the session was ended for a fresh one to take the owner's answer (its ending row has ``fresh``)."""
+        return bool(
+            await s.scalar(
+                select(
+                    exists().where(
+                        GoalJournal.agent_id == self._agent_id,
+                        GoalJournal.goal_id == goal_id,
+                        GoalJournal.kind == "state",
+                        GoalJournal.actor == "harness",
+                        GoalJournal.evidence.contains([f"{ENDING_REF}{session_id}", FRESH_REF]),
                     )
                 )
             )
+        )
 
     async def _start_session(self, goal_id: UUID, *, trigger: str, request_at: datetime | None = None) -> _Start:
         """Start a session of an active goal: the root of the session it started, else why it held.
@@ -1874,7 +1883,7 @@ class GoalDriver:
             )
             if not ended:
                 return False
-            blocked = None if by_owner or steps else await self._blocked(s, row, state, outcome)
+            blocked = None if by_owner or steps else await self._blocked(s, row, state)
             if blocked is not None:
                 await self._tell_blocked(s, goal, row, blocked)
             await s.commit()
@@ -1883,12 +1892,13 @@ class GoalDriver:
         await self._read_grants(row.root_id)  # F115: a closed session's root keeps no grant
         return True
 
-    async def _blocked(self, s: AsyncSession, row: GoalSession, state: _RootState, outcome: str) -> str | None:
-        """Why a closing session could not go on, from rows only (never a report's words), else None: its last turn
-        failed (``error``), its chain's newest turn was stopped by a limit (``NO_ROOM_WORDS``), or it was ended for a
-        task stuck past its time limit. An expiry is not (its report goes to the journal only, and the next session
-        goes on), nor a session the owner's stop, cancel or finish ended (an ending row with ``request:``) or one
-        ended for a fresh session to take the owner's answer (``fresh``), whatever else holds: read first."""
+    async def _blocked(self, s: AsyncSession, row: GoalSession, state: _RootState) -> str | None:
+        """Why a closing session could not go on, from rows only (never a report's words), else None: its chain's
+        newest arrival, the turn that ended it, failed (``failed_report``) or was stopped by a limit
+        (``NO_ROOM_WORDS``), or it was ended for a task stuck past its time limit. A turn that failed earlier and was
+        worked around is not. An expiry is not (its report goes to the journal only, and the next session goes on),
+        nor a session the owner's stop, cancel or finish ended (an ending row with ``request:``) or one ended for a
+        fresh session to take the owner's answer (``fresh``), whatever else holds: read first."""
         ending = await s.scalar(
             select(GoalJournal.evidence)
             .where(
@@ -1904,16 +1914,20 @@ class GoalDriver:
         refs = [str(ref) for ref in ending or []]
         if FRESH_REF in refs or any(ref.startswith(REQUEST_REF) for ref in refs):
             return None
-        if outcome == "error":
+        if state.marked and not state.cancelled:
+            return None  # expired
+        newest = (
+            await s.execute(
+                select(IntentionArrival.outcome, IntentionArrival.gate_reason)
+                .where(IntentionArrival.agent_id == self._agent_id, IntentionArrival.root_id == row.root_id)
+                .order_by(IntentionArrival.n.desc())
+                .limit(1)
+            )
+        ).one_or_none()
+        if newest is not None and newest.outcome == continuation.OUTCOME_FAILED:
             return "its last turn failed"
-        gate = await s.scalar(
-            select(IntentionArrival.gate_reason)
-            .where(IntentionArrival.agent_id == self._agent_id, IntentionArrival.root_id == row.root_id)
-            .order_by(IntentionArrival.n.desc())
-            .limit(1)
-        )
-        if gate in NO_ROOM_WORDS:
-            return NO_ROOM_WORDS[gate]
+        if newest is not None and newest.gate_reason in NO_ROOM_WORDS:
+            return NO_ROOM_WORDS[newest.gate_reason]
         if state.cancelled and ending is not None:
             return "a task of its chain ran past its time limit"  # ``_end_chain``'s stuck ending
         return None
@@ -2318,6 +2332,14 @@ class GoalDriver:
                     .execution_options(synchronize_session=False)
                 )
             ).rowcount == 1
+        elif await self._ended_for_answer(s, goal.id, row.id):
+            # Its owner's answer waits for the next session, a run-now (``_owes_answer``): due at once.
+            await s.execute(
+                update(Goal)
+                .where(*active)
+                .values(next_wake_at=now, updated_at=func.clock_timestamp())
+                .execution_options(synchronize_session=False)
+            )
         else:
             interval = timedelta(seconds=goal.min_interval_seconds * (1 if outcome == "step_closed" else 2))
             wake = now + interval
