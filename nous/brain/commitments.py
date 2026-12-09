@@ -408,6 +408,21 @@ class CommitmentStore:
             )
             return int(result.scalar_one())
 
+    async def of_lineage(self, short_id: int, root_intention: str) -> bool:
+        """Whether row ``short_id`` belongs to the lineage rooted at ``root_intention``: written in it (the commit
+        tool's ``evidence.root_intention``) or linked to a DAG of it (a promise wake-up's row)."""
+        async with self._db.session() as session:
+            result = await session.execute(
+                text(
+                    "SELECT 1 FROM brain.commitments c WHERE c.agent_id = :agent_id AND c.short_id = :short_id "
+                    "AND (c.evidence ->> 'root_intention' = :root OR (c.artifact_kind = 'dag' AND EXISTS ("
+                    "SELECT 1 FROM brain.intentions i WHERE i.agent_id = c.agent_id AND i.source_kind = 'dag' "
+                    "AND i.source_id = c.artifact_id AND CAST(i.root_id AS TEXT) = :root)))"
+                ),
+                {"agent_id": self._agent_id, "short_id": short_id, "root": root_intention},
+            )
+            return result.first() is not None
+
     async def claim_wake(self, row_id: UUID, now: datetime) -> bool:
         """``evidence.wake = {state: claimed, at}`` on an open row with no artifact that was never woken or pinged.
         True when this call claimed it: a row is woken at most once."""

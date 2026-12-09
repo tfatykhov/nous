@@ -196,17 +196,19 @@ class CommitmentWatcher:
         # Only a row of a chat turn with the owner is woken or pinged: a background turn's (continuation, workflow,
         # heartbeat, a wake-up's own work) is a plan step far more often than a promise (prod, 2026-12-08).
         eligible = [r for r in eligible if (r.evidence or {}).get("turn_kind") == "interactive"]
-        if eligible and self._wake_on():
-            eligible = await self._wake(eligible, now)
-        elif eligible and getattr(self._settings, "promise_wake_mode", "off") == "on" and not self._wake_blocked_logged:
-            self._wake_blocked_logged = True  # once per process: "on but nothing happens" must be diagnosable
-            logger.warning(
-                "F111 promise watcher: wake-ups are on but cannot run (DAG store wired: %s, a day's limit above 0, "
-                "intentions and continuation on are needed); overdue rows are pinged",
-                self._dag_store is not None,
-            )
+        quiet = in_quiet_hours(self._settings, now)  # a wake-up waits for the end of quiet hours, as a ping does
+        if eligible and not quiet:
+            if self._wake_on():
+                eligible = await self._wake(eligible, now)
+            elif getattr(self._settings, "promise_wake_mode", "off") == "on" and not self._wake_blocked_logged:
+                self._wake_blocked_logged = True  # once per process: "on but nothing happens" must be diagnosable
+                logger.warning(
+                    "F111 promise watcher: wake-ups are on but cannot run (DAG store wired: %s, a day's limit above "
+                    "0, intentions and continuation on are needed); overdue rows are pinged",
+                    self._dag_store is not None,
+                )
         picked, remaining = await self._pick(ended + eligible)
-        if not picked or in_quiet_hours(self._settings, now):
+        if not picked or quiet:
             return  # quiet hours: nothing is claimed; the rows go out in the first run after
         run_id = uuid.uuid4().hex
         claimed = await self._store.claim_for_ping([r.id for r in picked], run_id, now)
@@ -219,9 +221,9 @@ class CommitmentWatcher:
 
     @staticmethod
     def _real_promise(row: Commitment) -> bool:
-        """Of the rows of chat turns with the owner (``_run`` keeps no other), the actions: said, or recorded with
-        ``commit``. Stage 2 does not make a row eligible; it only filters (a ``not_promise`` verdict blocks it)."""
-        return row.kind == "action" and row.stage2.get("verdict") != "not_promise"
+        """Of the rows of chat turns with the owner (``_run`` keeps no other), the actions recorded with ``commit``
+        and the ones said that stage 2 called a promise."""
+        return row.kind == "action" and (row.detected_by == "tool" or row.stage2.get("verdict") == "promise")
 
     async def _wake(self, rows: list[Commitment], now: datetime) -> list[Commitment]:
         """Start the work of up to the day's remaining wake-ups (UTC day) on the real promises among ``rows``; the

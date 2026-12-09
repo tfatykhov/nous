@@ -937,6 +937,15 @@ class ToolDispatcher:
                     "_turn_id": str(turn_id) if turn_id is not None else None,
                     "_context_kind": ctx.kind,
                     "_stream": stream,  # F111 PR B1: a streamed chat turn's row is chat_stream, as the gate's
+                    "_root_intention": str(ctx.root_intention_id) if ctx.root_intention_id else None,
+                }
+            if name == "commitment_close":
+                # F111: outside the owner's chat a turn may close only its own lineage's rows (injected text in a
+                # goal's or a schedule's work must not close or drop the owner's promises).
+                args = {
+                    **args,
+                    "_context_kind": ctx.kind,
+                    "_root_intention": str(ctx.root_intention_id) if ctx.root_intention_id else None,
                 }
             if session_id is not None and name in ("push_surface", "compose_surface"):
                 # F092: surfaces record the chat session that pushed them so
@@ -3454,6 +3463,7 @@ def create_commit_tool(store: Any, *, grace_seconds: int = 900) -> Callable[...,
         _turn_id: str | None = None,
         _context_kind: str | None = None,
         _stream: bool = False,
+        _root_intention: str | None = None,
     ) -> dict[str, Any]:
         try:
             due_at = parse_due(str(due))
@@ -3475,8 +3485,13 @@ def create_commit_tool(store: Any, *, grace_seconds: int = 900) -> Callable[...,
             "kind": "awaiting_user" if awaiting_owner is True else "action",
             "grace_seconds": grace_seconds,
             "consent": consent,
-            # F111: the turn's kind (ExecutionContext.kind): only a row of an interactive turn may be woken
-            "evidence": {"due_parsed": True, **({"turn_kind": _context_kind} if _context_kind else {})},
+            # F111: the turn's kind (only a row of an interactive turn may be woken) and its lineage root (a
+            # lineage may close only its own rows)
+            "evidence": {
+                "due_parsed": True,
+                **({"turn_kind": _context_kind} if _context_kind else {}),
+                **({"root_intention": _root_intention} if _root_intention else {}),
+            },
         }
         # A retry of the same call in the same turn is the same row. The key is the runner's id for the turn; a call
         # outside a turn falls back to the turn number, and without either there is no dedupe at all.
@@ -3536,10 +3551,17 @@ EVIDENCE_MAX = 1000
 
 def create_commitment_close_tool(store: Any) -> Callable[..., Any]:
     """The ``commitment_close`` handler over a ``CommitmentStore`` (this agent's rows only): moves a live row to
-    ``done`` (``close_reason='agent_done'``) or ``cancelled`` (``agent_drop``), with the evidence in the row."""
+    ``done`` (``close_reason='agent_done'``) or ``cancelled`` (``agent_drop``), with the evidence in the row. An
+    interactive turn may close any row; any other turn only a row of its own lineage (``of_lineage``)."""
     from nous.brain.commitments import clean_text, format_short_id, parse_short_id
 
-    async def commitment_close(id: str, status: str, evidence: str = "") -> dict[str, Any]:
+    async def commitment_close(
+        id: str,
+        status: str,
+        evidence: str = "",
+        _context_kind: str | None = None,
+        _root_intention: str | None = None,
+    ) -> dict[str, Any]:
         short_id = parse_short_id(str(id))
         if short_id is None:
             return _tool_error("commitment_close: id must be a commitment id such as C-0042.")
@@ -3551,6 +3573,13 @@ def create_commitment_close_tool(store: Any) -> Callable[..., Any]:
                 "commitment_close: evidence is required: say what shows it is done, or why it is dropped."
             )
         label = format_short_id(short_id)
+        if _context_kind != "interactive" and not (
+            _root_intention and await store.of_lineage(short_id, _root_intention)
+        ):
+            return _tool_error(
+                f"commitment_close: {label} is not this work's commitment; only the owner's chat or the work it "
+                "belongs to may close it."
+            )
         try:
             row, changed = await store.mark(
                 short_id,

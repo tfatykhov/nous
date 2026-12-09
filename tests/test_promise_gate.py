@@ -347,15 +347,26 @@ def test_two_promises_and_two_calls_match_by_keyword_overlap():
     assert [p.text[:15] for p in unbacked] == ["I'll email the "]
 
 
-def test_a_lone_commit_backs_only_the_promise_it_names():
-    """Review Minor 10: one commit(what="deploy staging") backed the email promise too, which left no row."""
+def test_a_commit_of_the_turn_backs_every_promise_of_the_turn():
+    """Replay C-0205: a turn that recorded its promise with commit and also said it got a gate row too, and both
+    could wake. A commit of the turn backs the turn's sentences (as any lone backing call does), even when the
+    sentence does not repeat the commit's words; with several artifacts, a match by words comes first."""
     promises = PromiseDetector().scan("I'll deploy staging tomorrow. I'll email the report tomorrow.", now=NOW)
     commit = _tr("commit", REAL_RESULTS["commit"][0], what="deploy staging", due="in 1 day")
     backed, unbacked = BackingResolver().split(promises, [commit])
-    assert [p.text for p, _ in backed] == ["I'll deploy staging tomorrow."]
-    assert [p.text for p in unbacked] == ["I'll email the report tomorrow."]
-    schedule = _tr("schedule_task", REAL_RESULTS["schedule_task"][0], task="nightly jobs")
-    assert BackingResolver().split(promises, [schedule])[1] == []  # any other lone artifact still backs them all
+    assert [p.text for p, _ in backed] == ["I'll deploy staging tomorrow.", "I'll email the report tomorrow."]
+    assert unbacked == []
+    schedule = _tr("schedule_task", REAL_RESULTS["schedule_task"][0], task="email the report")
+    backed, unbacked = BackingResolver().split(promises, [schedule, commit])
+    assert [(p.text[:16], a.tool) for p, a in backed] == [
+        ("I'll deploy stag", "commit"),
+        ("I'll email the r", "schedule_task"),
+    ]
+    assert BackingResolver().split(promises, [schedule, _tr("dag_create", REAL_RESULTS["dag_create"][0], name="x")])[1]
+    unrelated = _tr("commit", REAL_RESULTS["commit"][0], what="rotate the signing keys", due="in 1 day")
+    nightly = _tr("schedule_task", REAL_RESULTS["schedule_task"][0], task="nightly jobs")
+    backed, unbacked = BackingResolver().split(promises, [nightly, unrelated])
+    assert unbacked == [] and {a.tool for _, a in backed} == {"commit"}  # no word match: the commit still backs
 
 
 async def test_the_same_promise_twice_is_counted_and_named_once():
@@ -1080,7 +1091,7 @@ def test_the_detector_version_names_the_passive_rule():
     owner-gated offers and the C-id backing) from B1's."""
     from nous.cognitive.promise_gate import DETECTOR_VERSION
 
-    assert DETECTOR_VERSION == "stage1-v3"
+    assert DETECTOR_VERSION == "stage1-v4"
 
 
 def test_the_pr_merged_by_then_stays_a_stage1_positive():

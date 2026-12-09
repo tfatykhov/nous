@@ -33,7 +33,9 @@ from nous.brain.commitments import (
 logger = logging.getLogger(__name__)
 
 # v2: F111 PR B1 added the passive rule. v3: owner-gated offers are awaiting_user, a named live C-id backs a sentence.
-DETECTOR_VERSION = "stage1-v3"
+# v4: no noun-like imperative ("Review is done and I'll"), no bare "in"/"live session", an imperative after a
+# clause and "and you merge" are owner-gated, a commit of the turn backs a sentence it does not repeat.
+DETECTOR_VERSION = "stage1-v4"
 SENTENCE_MAX = 500
 # The detector reads the end of a reply's prose only (where a promise is made): it runs on the event loop, where the
 # gate's timeout cannot stop it, so its cost must not grow with NOUS_MAX_TOKENS. The code, quotes and quote blocks are
@@ -207,11 +209,16 @@ _AWAITING_USER_RE = re.compile(
     rf"\b(?:once|when|after|if|as\s+soon\s+as)\s+you(?:{_APOS}re|\s+are|{_APOS}ve|\s+have)?\s+"
     r"(?:confirm|approve|decide|ready|say|reply|answer|give|agree|ok|okay|sign|tell|let\s+me\s+know|green-?light"
     r"|review|send|choose|pick|merge|share|provide|upload|forward|paste|test|try"
-    r"|(?:next\s+)?(?:in|back|online|around|here|available)\b)"
-    # An imperative offer at the start of the sentence: "Say yes and I'll send them", "Send them over and I'll merge".
-    r"|^\s*(?:just\s+)?(?:reply|say|send|approve|confirm|give|tell|let\s+me\s+know|ok|okay|merge|review|pick|choose)"
+    r"|next\s+in\b|(?:next\s+)?(?:back|online|around|here|available)\b)"
+    # "Once CI is green and you merge, I'll": the owner's step in a condition's second half.
+    r"|\b(?:once|when|after|if|as\s+soon\s+as)\b[^,.;!?]{0,80}?\band\s+you\s+"
+    r"(?:confirm|approve|decide|say|reply|agree|sign|merge|review|send|share|test)\b"
+    # An imperative offer, at the start or after a clause: "Say yes and I'll send them", "When the tickets are booked,
+    # send them over and I'll file them". No verb that also reads as a noun ("Review is done and I'll ...").
+    r"|(?:^\s*|,\s*)(?:just\s+|please\s+)?(?:reply|say|approve|confirm|give|tell|let\s+me\s+know|ok|okay"
+    r"|send\s+(?:it|them|those|these|me)\b)"
     rf"\b[^.;!?]{{0,120}}?\band\s+(?:I|we)(?:{_APOS}ll|\s+will)\b"
-    r"|\blive\s+session\b",
+    r"|\bin\s+(?:our|the)\s+next\s+live\s+session\b",
     re.IGNORECASE,
 )
 
@@ -474,10 +481,10 @@ def parse_artifact(tool_name: str, result: str | None) -> tuple[str, str] | None
 class BackingResolver:
     """Splits promises into backed and unbacked by the artifacts this turn created.
 
-    One backing call in the turn backs every promise (a schedule, a DAG or a spawn may well do all of it), except a
-    ``commit``, whose ``what`` names one obligation; otherwise a promise is backed by a call whose argument words
-    overlap the promise's by at least ``MIN_OVERLAP``. ``record_decision``, ``learn_fact``, ``create_censor``, reads,
-    error results and results without a parseable id never back anything."""
+    One backing call in the turn backs every promise (a schedule, a DAG or a spawn may well do all of it); otherwise a
+    promise is backed by a call whose argument words overlap the promise's by at least ``MIN_OVERLAP``, and failing
+    that by a ``commit`` of the turn (the agent recorded its promise: no second row for it). ``record_decision``,
+    ``learn_fact``, ``create_censor``, reads, error results and results without a parseable id never back anything."""
 
     MIN_OVERLAP = 0.3
 
@@ -515,17 +522,19 @@ class BackingResolver:
     def _match(self, promise: Promise, artifacts: list[Artifact]) -> Artifact | None:
         if not artifacts:
             return None
-        if len(artifacts) == 1 and artifacts[0].tool != "commit":
+        if len(artifacts) == 1:
             return artifacts[0]
         pw = _words(promise.what)
-        if not pw:
-            return None
         best, best_score = None, 0.0
         for art in artifacts:
-            score = len(pw & art.words) / len(pw)
+            score = len(pw & art.words) / len(pw) if pw else 0.0
             if score > best_score:
                 best, best_score = art, score
-        return best if best_score >= self.MIN_OVERLAP else None
+        if best_score >= self.MIN_OVERLAP:
+            return best
+        # A commit in the turn backs a sentence it does not repeat word for word: the agent recorded the promise, and
+        # a second row for it would be woken twice (C-0205).
+        return next((art for art in artifacts if art.tool == "commit"), None)
 
 
 # ---------------------------------------------------------------------------

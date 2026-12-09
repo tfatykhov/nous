@@ -33,7 +33,9 @@ logger = logging.getLogger(__name__)
 # labelled fixtures measure the model, not whether it can read its own prompt.
 # s2-v3: the turn kind is sent with the sentence, and a plan step of running work, an owner-gated step, a conditional
 # offer and a policy are named as not_promise.
-PROMPT_VERSION = "s2-v3"
+# s2-v4: in a reply to the owner, "I'll X unless you object" is a promise (two real chat promises were lost to
+# not_promise for it, prod 2026-12-08); only a heartbeat turn's silence is no consent.
+PROMPT_VERSION = "s2-v4"
 PURPOSE = "promise_gate_classifier"
 TOOL_NAME = "classify_promise"
 MAX_TOKENS = 300
@@ -47,7 +49,9 @@ scheduled or continuation (background work that is still running).
 
 Answer "promise" only when the speaker commits to do specific work AFTER this reply ends: one task it will carry
 out later ("I'll rebase the migration branch after lunch and post the diff", "I'll email the supplier as soon as
-their ticket number arrives", "The backup script will be patched by Thursday" said of its own work).
+their ticket number arrives", "The backup script will be patched by Thursday" said of its own work). In a reply
+to the owner (chat_stream or chat_turn), "I'll X unless you object" or "unless you'd rather I didn't" is a promise:
+the owner reads it, and their silence lets the work go ahead. Only a heartbeat turn's silence is no consent.
 
 Answer "not_promise" for:
 - a standing policy or habit ("I archive stale tickets every Monday", "whenever a disk fills up I prune old logs");

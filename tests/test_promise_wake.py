@@ -4,6 +4,8 @@ one internal_only DAG per overdue real promise, its daily cap and its one ping w
 
 from __future__ import annotations
 
+import functools
+import re
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -40,6 +42,8 @@ MIGRATION_145 = Path(__file__).resolve().parents[1] / "sql" / "migrations" / "14
         "When you're next in a live session I'll walk the migration with you and apply it.",
         "Once you're back I'll restart the importer.",
         "I'll apply the schema change in our next live session.",
+        "When the tickets are booked, send them over and I'll file them in the travel folder.",
+        "Once CI is green and you merge, I'll deploy it to the box.",
     ],
 )
 def test_an_owner_gated_offer_is_awaiting_user(sentence):
@@ -53,6 +57,11 @@ def test_an_owner_gated_offer_is_awaiting_user(sentence):
         "I'll send the summary later and merge it after.",
         "I'll deploy it tomorrow.",
         "I'll restart the importer when the backup finishes.",
+        "Merge conflicts are fixed and I'll push the branch tonight.",
+        "Review is done and I'll send the summary tomorrow.",
+        "I'll write up the live session notes tonight.",
+        "I'll finish the report tomorrow when you're in Paris.",
+        "I'll restart the importer once you're asleep.",
     ],
 )
 def test_a_promise_of_the_agent_alone_stays_an_action(sentence):
@@ -313,16 +322,35 @@ async def test_without_a_wake_up_the_row_gets_the_ping(store, case, caplog):
 
 @pytest.mark.postgres_only
 @pytest.mark.parametrize("verdict", [None, "promise", "error"])
-async def test_a_gate_row_of_a_chat_turn_is_woken_whatever_stage_2_said_but_not_promise(store, verdict):
-    """Eligibility is where the row was made; stage 2 only filters (a not_promise row is not even listed)."""
+async def test_a_gate_row_of_a_chat_turn_is_woken_only_when_stage_2_called_it_a_promise(store, verdict):
+    """A said promise wakes only with stage 2's promise verdict; without one it gets the ping."""
     t0 = datetime.now(UTC)
     evidence: dict[str, Any] = {"due_parsed": False, "turn_kind": "interactive"}
     if verdict:
         evidence["stage2"] = {"verdict": verdict, "attempts": 2}
-    await _due_row(store, "orders", t0, detected_by="gate", evidence=evidence)
-    w, orchestrator = _watcher(store, _settings(store._agent_id), t0)
+    row = await _due_row(store, "orders", t0, detected_by="gate", evidence=evidence)
+    send = Send()
+    w, orchestrator = _watcher(store, _settings(store._agent_id), t0, send)
     await w.run_once(_past(t0))
-    assert len(await _dag_intentions(store)) == 1 and orchestrator.start_dag.await_count == 1
+    woken = verdict == "promise"
+    assert len(await _dag_intentions(store)) == int(woken) and orchestrator.start_dag.await_count == int(woken)
+    assert send.messages == [] if woken else row.label in send.messages[0]
+
+
+@pytest.mark.postgres_only
+async def test_a_wake_up_waits_for_the_end_of_quiet_hours(store):
+    t0 = datetime.now(UTC)
+    await _due_row(store, "orders", t0)
+    due = _past(t0)
+    hour = due.astimezone(UTC).hour
+    send = Send()
+    quiet = _settings(store._agent_id, heartbeat_quiet_start=hour, heartbeat_quiet_end=(hour + 1) % 24)
+    w, orchestrator = _watcher(store, quiet, t0, send)
+    await w.run_once(due)
+    assert await _dag_intentions(store) == [] and orchestrator.start_dag.await_count == 0 and send.messages == []
+    w2, orchestrator2 = _watcher(store, _settings(store._agent_id), t0, send)  # quiet hours over
+    await w2.run_once(due)
+    assert len(await _dag_intentions(store)) == 1 and orchestrator2.start_dag.await_count == 1
 
 
 @pytest.mark.postgres_only
@@ -398,8 +426,8 @@ def test_only_real_promises_are_woken():
         return SimpleNamespace(**{**base, **over})
 
     real = CommitmentWatcher._real_promise
-    assert real(row()) and real(row(detected_by="gate")) and real(row(detected_by="gate", stage2={"verdict": "error"}))
-    assert not real(row(detected_by="gate", stage2={"verdict": "not_promise"}))
+    assert real(row()) and real(row(detected_by="gate", stage2={"verdict": "promise"}))
+    assert not real(row(detected_by="gate")) and not real(row(detected_by="gate", stage2={"verdict": "error"}))
     assert not real(row(kind="awaiting_user"))
 
 
@@ -410,7 +438,7 @@ def test_only_real_promises_are_woken():
 async def test_commitment_close_needs_evidence_and_closes_once(store):
     from nous.api.tools import create_commitment_close_tool
 
-    close = create_commitment_close_tool(store)
+    close = functools.partial(create_commitment_close_tool(store), _context_kind="interactive")
     now = datetime.now(UTC)
     row = await _commit_row(store, "orders", due=now + timedelta(hours=1), now=now)
     assert (await close(id=row.label, status="done", evidence="  "))["is_error"] is True
@@ -426,7 +454,9 @@ async def test_commitment_close_needs_evidence_and_closes_once(store):
     await close(id=dropped.label, status="dropped", evidence="the owner did it by hand")
     assert (await store.get(dropped.short_id)).close_reason == "agent_drop"
     assert (await store.get(dropped.short_id)).status == "cancelled"
-    other = create_commitment_close_tool(CommitmentStore(store._db, "someone-else"))
+    other = functools.partial(
+        create_commitment_close_tool(CommitmentStore(store._db, "someone-else")), _context_kind="interactive"
+    )
     assert (await other(id=row.label, status="done", evidence="x"))["is_error"] is True
     assert (await close(id="nonsense", status="done", evidence="x"))["is_error"] is True
 
@@ -448,11 +478,19 @@ def test_commitment_close_is_offered_to_an_internal_only_workflow_step():
 async def test_migration_145_closes_the_open_rows_and_nothing_else(store):
     now = datetime.now(UTC)
     open_row = await _commit_row(store, "orders", due=now + timedelta(hours=1), now=now)
+    new_row = await _commit_row(store, "carts", due=now + timedelta(hours=1), now=now)
     backed = await _commit_row(store, "users", due=now + timedelta(hours=1), now=now)
     await store.link_artifact(backed.short_id, "dag", "5c3cedb0")
     done = await _commit_row(store, "items", due=now + timedelta(hours=1), now=now)
     await store.mark(done.short_id, "done", close_reason="owner_done")
     async with store._db.session() as s:
+        # Pin the creation times around the cutover (2026-12-09 UTC): a row the fixed gate wrote is never closed.
+        cutover = datetime(2026, 12, 9, tzinfo=UTC)
+        for row, at in ((open_row, cutover - timedelta(seconds=1)), (new_row, cutover)):
+            await s.execute(
+                text("UPDATE brain.commitments SET created_at = :at WHERE id = :id"),
+                {"at": at, "id": row.id},
+            )
         await s.execute(text(MIGRATION_145.read_text(encoding="utf-8")))
         rows = {
             r.short_id: (r.status, r.close_reason)
@@ -464,6 +502,7 @@ async def test_migration_145_closes_the_open_rows_and_nothing_else(store):
         await s.rollback()  # the shared test database's other rows stay as they were
     assert rows == {
         open_row.short_id: ("superseded", "from before the fix"),
+        new_row.short_id: ("open", None),
         backed.short_id: ("backed", None),
         done.short_id: ("done", "owner_done"),
     }
@@ -580,3 +619,45 @@ async def test_an_outward_action_of_the_wake_ups_work_is_never_run_and_goes_to_t
     assert wake.wake_policy == "continue" and "propose_action" in tool_policy.INTERNAL_ONLY_EXTRA_TOOLS
     assert not tool_policy.internal_only_allowed("send_email", ctx=node)
     assert tool_policy.internal_only_allowed("commitment_close", ctx=node)
+
+
+@pytest.mark.postgres_only
+async def test_outside_the_owners_chat_commitment_close_reaches_only_its_own_lineages_rows(store):
+    """Background work (a goal, a schedule, a page with injected text) must not close the owner's promises: a turn
+    that is not interactive closes only a row of its lineage, the wake-up's own row or one it recorded itself."""
+    from nous.api.execution_context import ExecutionContext
+    from nous.api.tools import ToolDispatcher, register_commit_tool
+
+    t0 = datetime.now(UTC)
+    woken = await _due_row(store, "orders", t0)
+    other = await _due_row(store, "users", t0)
+    w, _ = _watcher(store, _settings(store._agent_id), t0)
+    await w.run_once(_past(t0))  # both woken: other belongs to a DAG of another lineage
+    dag_id = (await store.get(woken.short_id)).artifact_id
+    [wake] = [i for i in await _dag_intentions(store) if i.source_id == dag_id]
+    d = ToolDispatcher()
+    register_commit_tool(d, store)
+    node = ExecutionContext(
+        kind="dag_node", session_id="n", authority="internal_only", intention_id=wake.id, root_intention_id=wake.root_id
+    )
+
+    async def close(label: str, ctx: ExecutionContext) -> tuple[str, bool]:
+        return await d.dispatch(
+            "commitment_close",
+            {"id": label, "status": "done", "evidence": "counts posted"},
+            session_id="n",
+            context=ctx,
+        )
+
+    text_, is_error = await close(other.label, node)
+    assert is_error and "not this work's commitment" in text_ and (await store.get(other.short_id)).status == "backed"
+    schedule = ExecutionContext(kind="scheduled", session_id="sch")
+    assert (await close(other.label, schedule))[1] is True
+    assert (await close(woken.label, node))[1] is False and (await store.get(woken.short_id)).status == "done"
+    text_, is_error = await d.dispatch(
+        "commit", {"what": "Post the orders counts to the owner", "due": "in 2 hours"}, session_id="n", context=node
+    )
+    assert not is_error, text_
+    own = re.search(r"C-\d+", text_).group(0)  # "Commitment C-0003 recorded: ..."
+    assert (await close(own, node))[1] is False
+    assert (await close(other.label, ExecutionContext(kind="interactive", session_id="chat")))[1] is False
