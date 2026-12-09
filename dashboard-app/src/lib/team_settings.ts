@@ -96,6 +96,8 @@ export const RESOURCES = 'goal_resource_mode';
 export const FORMATION = 'team_formation_mode';
 export const CHECK = 'brief_check_mode';
 export const CHECK_MODEL = 'brief_check_model';
+/** The model that reads a workspace file when read_file is asked a question about it. */
+export const FILE_MODEL = 'file_analysis_model';
 export const AUTO_FINISH = 'goal_auto_finish_mode';
 
 // ── Requests ────────────────────────────────────────────────────────────────
@@ -273,7 +275,7 @@ export function diffLines(before: string, after: string): DiffLine[] {
 
 const DEFAULT_WORDS: Record<string, string> = {
   [MODE]: 'Off', [MODELS]: "the server's two", [SETS]: 'the starting sets', [ROLES]: 'none', [TYPES]: 'the built-in types',
-  [COORDINATOR]: 'Off', [FORMATION]: 'Off', [RESOURCES]: 'Off', [CHECK]: CHECK_WORDS.refuse, [CHECK_MODEL]: 'claude-haiku-5-5',
+  [COORDINATOR]: 'Off', [FORMATION]: 'Off', [RESOURCES]: 'Off', [CHECK]: CHECK_WORDS.refuse, [CHECK_MODEL]: 'claude-haiku-5-5', [FILE_MODEL]: 'claude-haiku-5-5',
   [AUTO_FINISH]: 'On',
 };
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;

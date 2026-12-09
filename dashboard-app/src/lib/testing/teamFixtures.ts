@@ -61,6 +61,12 @@ export const checkModelRow = (over: Partial<TeamRow> = {}): TeamRow => row({
   kind: 'switch', values: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5'], value: 'claude-haiku-5-5', default: 'claude-haiku-5-5',
   applies: 'At once, for the next check.', ...over,
 });
+export const fileModelRow = (over: Partial<TeamRow> = {}): TeamRow => row({
+  key: 'file_analysis_model', label: 'Model that reads files',
+  description: 'When Nous asks a question about a file in its workspace, this model reads the file and answers.',
+  kind: 'switch', values: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5'], value: 'claude-haiku-5-5', default: 'claude-haiku-5-5',
+  applies: 'At once, for the next file.', ...over,
+});
 
 export const MODELS: ModelRow[] = [
   { id: 'claude-sonnet-5-5', note: 'Research, summaries, routine work.', configured: true },

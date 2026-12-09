@@ -12,7 +12,7 @@
     type EntryRow, type LogAnswer,
   } from '../../lib/autonomy_settings';
   import {
-    ADD_MODEL_LABEL, AUTO_FINISH, CHECK, CHECK_KEPT_TEXT, CHECK_MODEL, CHECK_TRY_TEXT, CHECK_WORDS, COORDINATOR, COORDINATOR_TITLE, ROLES_NEEDED_TEXT, TOOL_USE_TITLE,
+    ADD_MODEL_LABEL, AUTO_FINISH, CHECK, CHECK_KEPT_TEXT, CHECK_MODEL, FILE_MODEL, CHECK_TRY_TEXT, CHECK_WORDS, COORDINATOR, COORDINATOR_TITLE, ROLES_NEEDED_TEXT, TOOL_USE_TITLE,
     checksText, coordinatorText, DEFAULT_MODELS_LABEL, DEFAULT_MODELS_TEXT, DEFAULT_SETS_LABEL, FORMATION, RESOURCES, HARDENING_OFF_TEXT, KEEP_LABEL, MODE, MODELS,
     MODELS_TITLE, NEW_SET_LABEL, NO_ROLES_TEXT, NO_TEXT, PICK_TEXT, READ_AGAIN_LABEL, ROLES, ROLES_MOVED_TEXT, ROLES_TITLE, SAVED_TEXT, SEARCH_AT,
     SERVER_MODEL_TEXT, SETS, SETS_TITLE, SET_NAME_HINT, SET_NAME_LABEL, TEAM_SUBTITLE, TEAM_TITLE, TOOL_SIDES,
@@ -76,6 +76,8 @@
   let checkModel = $derived(entries.find((e) => e.key === CHECK_MODEL));
   // The server's model stays in the list when it is not offered any more.
   let checkModels = $derived([...new Set([...(checkModel?.values ?? []), String(checkModel?.value ?? '')])].filter(Boolean));
+  let fileModel = $derived(entries.find((e) => e.key === FILE_MODEL));
+  let fileModels = $derived([...new Set([...(fileModel?.values ?? []), String(fileModel?.value ?? '')])].filter(Boolean));
   let checked = $derived(checksText(answer?.checks));
   let models = $derived(answer?.models ?? []);
   let tools = $derived(answer?.tools ?? []);
@@ -168,8 +170,10 @@
       const radio = document.getElementById(`team-${name}-${row?.value}`) as HTMLInputElement | null;
       if (radio) radio.checked = true;
     }
-    const select = document.getElementById('team-check-model') as HTMLSelectElement | null;
-    if (select && checkModel) select.value = String(checkModel.value);
+    for (const [id, row] of [['team-check-model', checkModel], ['team-file-model', fileModel]] as const) {
+      const select = document.getElementById(id) as HTMLSelectElement | null;
+      if (select && row) select.value = String(row.value);
+    }
     if (outcome) {
       note(where, outcome);
       await focus(`team-n.${where}`);
@@ -587,6 +591,19 @@
         {/if}
         {@render changed(modelsRow)}
       </div>
+      {#if fileModel}
+        <div class="part">
+          <div class="add">
+            <label class="label" for="team-file-model">{fileModel.label}</label>
+            <select id="team-file-model" value={String(fileModel.value)} disabled={busy !== null} aria-describedby="team-file-model-d"
+              onchange={(e) => void save(FILE_MODEL, FILE_MODEL, e.currentTarget.value, SAVED_TEXT)}>
+              {#each fileModels as id (id)}<option value={id}>{id}</option>{/each}
+            </select>
+          </div>
+          <p class="description" id="team-file-model-d">{fileModel.description}</p>
+          {@render changed(fileModel)}
+        </div>
+      {/if}
     </section>
   {/if}
 
