@@ -99,6 +99,7 @@ def _image_bytes(result: dict[str, Any]) -> tuple[str, bytes]:
         ("photo.jpg", _jpeg(), "image/jpeg", "[image: JPEG 40x30]"),
         ("no-extension", _png(), "image/png", "[image: PNG 40x30]"),  # by content, not name
     ],
+    ids=["png", "jpeg", "png-without-extension"],
 )
 async def test_a_workspace_image_is_an_image_block_encoded_again(tmp_path, name, data, media_type, line):
     result = await _read(tmp_path, name, data)
@@ -152,6 +153,7 @@ async def test_a_decompression_bomb_is_refused_by_its_header(tmp_path):
 @pytest.mark.parametrize(
     ("data", "kind"),
     [(b"GIF89a" + b"\x00" * 20, "GIF"), (b"RIFF\x10\x00\x00\x00WEBPVP8 " + b"\x00" * 20, "WebP")],
+    ids=["gif", "webp"],
 )
 async def test_gif_and_webp_are_refused_with_a_note(tmp_path, data, kind):
     result = await _read(tmp_path, "pic.img", data)
