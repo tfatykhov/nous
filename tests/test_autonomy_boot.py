@@ -111,11 +111,14 @@ def _boot_scenario(monkeypatch: pytest.MonkeyPatch, make_unreadable: str) -> Non
     monkeypatch.setattr(store_module, "RETRY_FIRST_SECONDS", 0.2)
     calls = {"reads": 0}
     real_read = store_module.AutonomyStore._read
+    # The retry waits for the test to look at the held start: on a slow runner it could finish before the look.
+    retry_may_read = asyncio.Event()
 
     async def first_read_fails(self: Any) -> Any:
         calls["reads"] += 1
         if calls["reads"] == 1:
             raise ConnectionError("the first read fails")
+        await retry_may_read.wait()
         return await real_read(self)
 
     if make_unreadable == "transient":
@@ -155,6 +158,7 @@ def _boot_scenario(monkeypatch: pytest.MonkeyPatch, make_unreadable: str) -> Non
                 assert not store.loaded
                 await _sql(settings, ("ALTER TABLE nous_system.tool_guard_moved_aside RENAME TO tool_guard", {}))
                 moved = False
+            retry_may_read.set()
             await _until_loaded(components, seen)
             assert store.loaded and not tool_guard.current().hold_all
             assert tool_guard.current().denied == frozenset({DENIED})

@@ -76,10 +76,18 @@ normalized as ``normalize_goal_prompt`` says, it must show something, ``goal_pro
 (back to the built-in text). When a save or a reset was made and reading it back fails, the answer is 200 with what was
 written and ``reload: true``. With the goals flag off the read answers ``enabled: false`` and the changes 503
 ``GOALS_OFF``.
+
+The files the owner attaches to a goal (``nous.goals.attachments``): ``POST /goals/{ref}/attachments`` (body
+``{"name": ..., "data_base64": ...}``: JSON, as the proxy's rule wants of every change; the body is read only up to the
+size one file may have, as base64, and a longer one is 413) and ``DELETE /goals/{ref}/attachments/{file}``, each
+answered with the goal in full, whose detail lists them (``attachments``). A refusal of the module is its status and
+sentence.
 """
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hmac
 import json
 import re
@@ -116,6 +124,7 @@ from nous.autonomy import sandbox, tool_guard
 from nous.autonomy.sandbox import GoalSandbox
 from nous.brain.continuation import owner_channel
 from nous.goals import activity as goal_activity
+from nous.goals import attachments as goal_attachments
 from nous import telegram_intake
 from nous.goals import awaiting as goal_awaiting
 from nous.goals import commands as goal_commands
@@ -206,6 +215,7 @@ REF_ECHO_CHARS = 40
 FAILED = "the request could not be processed"
 # The default goal prompt's body: a longer text is refused by the body model; up to it, the route counts it.
 PROMPT_BODY_MAX_CHARS = 20_000
+ATTACH_BODY_ROOM = 64 * 1024  # an upload's body beside its base64: the JSON and the name
 PROMPT_EMPTY = "The text is blank. To go back to the built-in text, use reset."
 PROMPT_TOO_LONG = "The text is {n} characters; at most {max} are allowed."
 PROMPT_CHANGED = "The prompt was changed a moment ago, so this text was not saved. Save it again to replace that."
@@ -396,6 +406,28 @@ class GrantBody(_Body):
     identity: Text | None = Field(default=None, max_length=64)
 
 
+class AttachmentBody(_Body):
+    """``POST /goals/{ref}/attachments``: the owner's name for the file (shown, never a path) and its bytes."""
+
+    name: Text = Field(min_length=1, max_length=255)
+    data_base64: StrictStr
+
+
+async def _bounded_body(request: Request, limit: int) -> bytes | None:
+    """The request's body, or None once it is longer than ``limit`` bytes (by its Content-Length, or as it is read)."""
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > limit:
+        return None
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > limit:
+            return None
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 class PromptBody(_Body):
     """``PUT /goals/prompt``: the owner's goal prompt."""
 
@@ -419,7 +451,11 @@ def _whole_number(raw: str) -> int | None:
 
 async def _parse(request: Request, model: type[_Body]) -> Any:
     """The body as ``model``: an empty body is ``{}``. Raises ``_BadRequest``."""
-    raw = await request.body()
+    return _parse_bytes(await request.body(), model)
+
+
+def _parse_bytes(raw: bytes, model: type[_Body]) -> Any:
+    """``_parse`` of a body already read."""
     try:
         data = json.loads(raw) if raw.strip() else {}
     except (ValueError, RecursionError):
@@ -713,6 +749,8 @@ def goal_detail(
         "finished_at": _iso(goal.finished_at),
         "created_at": _iso(goal.created_at),
         "plan": _plan_steps(goal.plan),
+        # The files the owner attached (nous.goals.attachments): id, name, media_type, bytes, path, added_at.
+        "attachments": list(goal.attachments or []),
         "sessions": [
             {
                 "n": row.n,
@@ -1752,6 +1790,51 @@ def build_goal_routes(
             return failed("removing a goal's tool", exc)
         return await tools_answer(goal, changed)
 
+    async def attach(request: Request) -> Response:
+        """POST /goals/{ref}/attachments"""
+        if not goals:
+            return JSONResponse(GOALS_OFF, status_code=503)
+        most = int(settings.goal_attachment_max_mb) * goal_attachments.MB
+        raw = await _bounded_body(request, most * 4 // 3 + ATTACH_BODY_ROOM)  # base64 is 4/3 of the bytes
+        if raw is None:
+            return _error(413, f"A file may be at most {settings.goal_attachment_max_mb} MB.")
+        try:
+            body: AttachmentBody = _parse_bytes(raw, AttachmentBody)
+            data = base64.b64decode(body.data_base64, validate=True)
+        except _BadRequest as exc:
+            return _error(400, str(exc))
+        except (binascii.Error, ValueError):
+            return _error(400, "data_base64: must be base64")
+        ref = request.path_params["ref"]
+        try:
+            goal = await goals.get(ref)
+            if goal is None:
+                return _no_goal(ref)
+            await goal_attachments.add(database, settings, goal.id, body.name, data)
+            changed = await goals.get(ref)
+        except goal_attachments.AttachmentRefused as exc:
+            return _error(exc.status, str(exc))
+        except Exception as exc:
+            return failed("attaching a file to a goal", exc)
+        return await changed_answer(changed or goal, "attaching a file to a goal", status=201)
+
+    async def detach(request: Request) -> Response:
+        """DELETE /goals/{ref}/attachments/{file}"""
+        if not goals:
+            return JSONResponse(GOALS_OFF, status_code=503)
+        ref = request.path_params["ref"]
+        try:
+            goal = await goals.get(ref)
+            if goal is None:
+                return _no_goal(ref)
+            await goal_attachments.remove(database, settings, goal.id, request.path_params["file"])
+            changed = await goals.get(ref)
+        except goal_attachments.AttachmentRefused as exc:
+            return _error(exc.status, str(exc))
+        except Exception as exc:
+            return failed("removing a goal's file", exc)
+        return await changed_answer(changed or goal, "removing a goal's file")
+
     return [
         guard.route("/goals/telegram-intake", telegram_goal, methods=["POST"]),
         guard.route("/goals", list_goals, methods=["GET"]),
@@ -1769,6 +1852,8 @@ def build_goal_routes(
         guard.route("/goals/{ref}/tools/{tool}", allow_tool, methods=["PUT"]),
         guard.route("/goals/{ref}/sandbox", change_sandbox, methods=["PUT"]),
         guard.route("/goals/{ref}/tools/{tool}", remove_tool, methods=["DELETE"]),
+        guard.route("/goals/{ref}/attachments", attach, methods=["POST"]),
+        guard.route("/goals/{ref}/attachments/{file}", detach, methods=["DELETE"]),
         action("approve", ApproveGoal, approve),
         action("pause", NoBody, lambda store, gid, _b, _p: store.pause(gid, actor=ACTOR)),
         action("resume", NoBody, lambda store, gid, _b, _p: store.resume(gid, actor=ACTOR)),

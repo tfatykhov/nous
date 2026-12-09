@@ -26,6 +26,7 @@ Standard library imports only at module level, as ``nous.worker_options``: ``nou
 from __future__ import annotations
 
 import asyncio
+import base64
 import codecs
 import hashlib
 import json
@@ -63,6 +64,14 @@ INPUT_CHARS_MAX = 20_000
 INPUTS_CHARS_MAX = 60_000
 INPUTS_LINES_MAX = 3_000  # each line costs its prefix in the block
 _INPUT_BYTES_MAX = INPUT_CHARS_MAX * 4  # UTF-8 takes at most four bytes a character
+# A file the owner attached to the task's goal (``nous.goals.attachments``) may also be a PNG or JPEG, which the run is
+# shown as an image in its first message, or a PDF, given as its text. The image bound is prepare_image's own
+# (nous.mcp_client.images.SOURCE_MAX_BYTES, which the upload imports; a test pins the two equal: this module imports
+# the standard library only); a PDF's text is cut to INPUT_CHARS_MAX.
+IMAGE_BYTES_MAX = 5_000_000
+PDF_BYTES_MAX = 10 * 1024 * 1024
+IMAGE_TEXT = "(an image: it is shown to you as an image with your task)"
+PDF_CUT = "\n[cut here: the PDF's text goes on]"
 # What the tasks a task waited for hand on to it is held to INPUTS_CHARS_MAX and INPUTS_LINES_MAX of its own, an equal
 # share each, in files of at most INPUT_CHARS_MAX after the task's own; at most four, not counted in INPUTS_MAX.
 HANDED_DIRS = ("out", NOTES_DIR)  # what a task wrote that is handed on; never its inputs/
@@ -343,13 +352,14 @@ def _text_of(data: bytes) -> str:
 class InputFile:
     """One input file: its bytes, as read, and the one text of them. ``text`` is what is checked and what the run is
     shown: every kind of line break is one line feed, and no other control or format character but the tab stands in it.
-    ``digest`` is of the bytes. Raises PathRefused for bytes that are not UTF-8 text."""
+    ``digest`` is of the bytes. Raises PathRefused for bytes that are not UTF-8 text, unless it is an ``image``."""
 
     data: bytes
+    image: str | None = None  # the media type of an image (a goal's attachment): its text is IMAGE_TEXT
     text: str = field(init=False)
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "text", _text_of(self.data))
+        object.__setattr__(self, "text", IMAGE_TEXT if self.image else _text_of(self.data))
 
     @property
     def digest(self) -> str:
@@ -420,13 +430,22 @@ def copy_artifact(path: str, workspace_dir: str, limit: int, sink=None) -> str:
 def _read_file(workspace: Path, target: Path, *, single: bool = False) -> InputFile:
     with _opened_file(workspace, target, single=single) as stream:
         data = stream.read(_INPUT_BYTES_MAX + 1)
-        if _binary(data, whole=len(data) <= _INPUT_BYTES_MAX):  # before the length: a long binary is not "too long"
-            raise NotText(os.fstat(stream.fileno()).st_size)
+        size = os.fstat(stream.fileno()).st_size
+    return _text_file(data, size)
+
+
+def _text_file(data: bytes, size: int) -> InputFile:
+    """``data`` (the first bytes read of a file of ``size`` bytes) as an input of text. Raises PathRefused."""
+    if _binary(data[: _INPUT_BYTES_MAX + 1], whole=len(data) <= _INPUT_BYTES_MAX):  # a long binary is not "too long"
+        raise NotText(size)
     if len(data) <= _INPUT_BYTES_MAX:
         file = InputFile(data)
         if len(file.text) <= INPUT_CHARS_MAX:
             return file
-    raise PathRefused(f"it is longer than {INPUT_CHARS_MAX:,} characters")
+    raise PathRefused(
+        f"it is too long to hand to a member whole: {size:,} bytes, longer than {INPUT_CHARS_MAX:,} characters, the "
+        "most a member is given of one file. Split it or summarise it, and give the parts"
+    )
 
 
 def _binary(data: bytes, *, whole: bool) -> bool:
@@ -436,6 +455,56 @@ def _binary(data: bytes, *, whole: bool) -> bool:
     except UnicodeDecodeError:
         return True
     return b"\x00" in data
+
+
+def image_type(data: bytes) -> str | None:
+    """The media type of ``data`` when its first bytes are a PNG's or a JPEG's (never UTF-8 text's), else None."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    return "image/jpeg" if data.startswith(b"\xff\xd8\xff") else None
+
+
+def image_block(file: InputFile) -> dict[str, Any]:
+    """An image input as the content block a run is shown: decoded and encoded again by F112's prepare_image. Raises
+    PathRefused with why it cannot be shown. Work for a thread."""
+    try:
+        from nous.mcp_client.images import prepare_image  # here: F112 imports nothing of the MCP client at boot
+    except ImportError as e:
+        raise PathRefused("the image cannot be shown: the image library is not installed here") from e
+    # shortcut: not under the MCP manager's two-decodes-at-a-time bound; a shared semaphore if team images get busy
+    prepared = prepare_image(base64.b64encode(file.data).decode("ascii"), file.image)
+    if isinstance(prepared, str):
+        raise PathRefused(f"the image cannot be shown: {prepared}")
+    return prepared.block()
+
+
+def _attachment_file(workspace: Path, target: Path) -> InputFile:
+    """A file the owner attached to the task's goal: an image (checked as it will be shown), a PDF as its text, or text
+    as any input."""
+    data = _read_bytes(workspace, target, PDF_BYTES_MAX, single=True)
+    image = image_type(data)
+    if image is not None:
+        if len(data) > IMAGE_BYTES_MAX:
+            raise PathRefused(f"an image may be at most {IMAGE_BYTES_MAX:,} bytes")
+        file = InputFile(data, image=image)
+        image_block(file)
+        return file
+    if not data.startswith(b"%PDF-"):
+        return _text_file(data, len(data))
+    if len(data) > PDF_BYTES_MAX:
+        raise PathRefused(f"a PDF may be at most {PDF_BYTES_MAX // (1024 * 1024)} MB")
+    from nous.api.attachment_store import _extract_pdf_text  # here: this module imports the standard library only
+
+    try:
+        import pypdf  # noqa: F401  (the extractor answers "" without it, which would read as a scanned PDF)
+    except ImportError as e:
+        raise PathRefused("a PDF cannot be read here: the PDF reader (pypdf) is not installed") from e
+    text = _extract_pdf_text(data).replace("\x00", "")
+    if not text.strip():
+        raise PathRefused("no text could be read from the PDF (a scanned page has none)")
+    if len(text) > INPUT_CHARS_MAX:  # cut at a space, so the secret check sees each word it gives whole
+        text = text[: INPUT_CHARS_MAX - len(PDF_CUT)].rsplit(None, 1)[0] + PDF_CUT
+    return InputFile(text.encode("utf-8", errors="replace"))
 
 
 def _check_size(files: Sequence[InputFile]) -> None:
@@ -464,24 +533,42 @@ def _is_below(target: Path, folder: Path) -> bool:
     return parts[: len(above)] == above
 
 
-def _read_input(path: object, settings: Any) -> InputFile:
+def _read_input(path: object, settings: Any, attachments: Sequence[str]) -> InputFile:
     workspace, parts = _workspace_path(path, settings.workspace_dir)
+    listed = "/".join(parts) in attachments
+    if not listed and len(parts) > 2 and (_fold(parts[0]), _fold(parts[2])) == ("goals", "attachments"):
+        raise PathRefused("it is in a folder of files attached to a goal, and not a file attached to this goal")
     target = _unlinked(workspace, parts)
     if any(_is_below(target, folder) for folder in _protected(settings)):
         raise PathRefused("its folder is not read for a task")
-    return _read_file(workspace, target)
+    return _attachment_file(workspace, target) if listed else _read_file(workspace, target)
 
 
-def read_inputs(paths: Sequence[object], settings: Any) -> tuple[InputFile, ...]:
+def as_listed(paths: Sequence[str], workspace_dir: str, attachments: Sequence[str]) -> tuple[str, ...]:
+    """``paths`` with each file attached to the goal spelled as the goal lists it (``GoalAttachment.path``, relative to
+    the workspace); every other path as given."""
+    spelled = []
+    for path in paths:
+        try:
+            joined = "/".join(_workspace_path(path, workspace_dir)[1])
+        except PathRefused:
+            joined = None
+        spelled.append(joined if joined in attachments else path)
+    return tuple(spelled)
+
+
+def read_inputs(paths: Sequence[object], settings: Any, attachments: Sequence[str] = ()) -> tuple[InputFile, ...]:
     """The input files a task is given, in order, each opened once. Raises PathRefused, with the file named, for one
     that is missing, too long, not UTF-8 text, a link or outside the workspace, or that has a hidden name or stands in
-    a protected folder."""
+    a protected folder. ``attachments``: the paths of the files the owner attached to the task's goal, as it lists
+    them; such a file may also be a PNG or JPEG image or a PDF (``_attachment_file``). A file of any goal's
+    attachments folder that is not one of them is refused."""
     if len(paths) > INPUTS_MAX:
         raise PathRefused(f"a task can have at most {INPUTS_MAX} input files")
     files: list[InputFile] = []
     for path in paths:
         try:
-            files.append(_read_input(path, settings))
+            files.append(_read_input(path, settings, attachments))
         except (PathRefused, OSError) as e:
             why = e if isinstance(e, PathRefused) else "it cannot be read"
             raise PathRefused(f"the input {str(path)[:_PATH_ECHO_CHARS]!r} cannot be used: {why}") from e
@@ -494,11 +581,19 @@ def _read_copies(task: TeamTask, count: int, workspace_dir: str, *, first: int =
     workspace = Path(workspace_dir).resolve()
     folder = (*task_folder(task.root_id, task.n).parts, INPUTS_DIR)
     files = [
-        _read_file(workspace, _unlinked(workspace, (*folder, input_name(number))))
+        _read_copy(workspace, _unlinked(workspace, (*folder, input_name(number))))
         for number in range(first, first + count)
     ]
     _check_size(files)
     return files
+
+
+def _read_copy(workspace: Path, target: Path) -> InputFile:
+    """A copy as its file was read: an image only a goal's attachment can have been (``read_inputs``), else text. The
+    caller checks its digest."""
+    data = _read_bytes(workspace, target, IMAGE_BYTES_MAX)
+    image = image_type(data)
+    return InputFile(data, image=image) if image and len(data) <= IMAGE_BYTES_MAX else _text_file(data, len(data))
 
 
 def outputs_of(workspace_dir: str, root_id: UUID, n: int, report: str, chars: int) -> str:
@@ -979,9 +1074,10 @@ def _changed(subtask: Any, task: TeamTask, record: CheckedTask) -> list[str]:
     return [name for name, ok in same.items() if not ok]
 
 
-async def run_block(settings: Any, subtask: Any, task: TeamTask | None) -> str:
+async def run_block(settings: Any, subtask: Any, task: TeamTask | None, images: list[dict] | None = None) -> str:
     """The prompt block of a run ("" for a row with no stamp). ``task`` is its ``ExecutionContext.team_task``. Raises
-    TeamTaskError when the run may not start."""
+    TeamTaskError when the run may not start. ``images`` is given the image block of each input that is an image, in
+    order, for the run's first message."""
     if task is None:
         return ""
     if task == UNREADABLE:
@@ -1017,6 +1113,11 @@ async def run_block(settings: Any, subtask: Any, task: TeamTask | None) -> str:
     if changed:
         logger.warning("Team task %s: not run, changed: %s", task.task_id, ", ".join(changed))
         raise TeamTaskError(CHANGED if changed != ["hash or tool"] else f"{CHANGED}, or {TOOL_CHANGED}")
+    if images is not None:
+        try:
+            images += await asyncio.to_thread(lambda: [image_block(file) for file in files if file.image])
+        except PathRefused as e:
+            raise TeamTaskError(f"not run: {e}") from e
     block = render_block(
         task,
         record.tools,

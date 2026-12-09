@@ -732,6 +732,8 @@ class Goal(Base):
     state: Mapped[str] = mapped_column(Text, nullable=False, default="draft", server_default="draft")
     pause_reason: Mapped[str | None] = mapped_column(Text)
     plan: Mapped[list] = mapped_column(JSONB, nullable=False, default=list, server_default="'[]'::jsonb")
+    # The files the owner attached (migration 146, nous/goals/attachments.py).
+    attachments: Mapped[list] = mapped_column(JSONB, nullable=False, default=list, server_default="'[]'::jsonb")
     proposed_by: Mapped[str] = mapped_column(Text, nullable=False)
     origin_channel: Mapped[str | None] = mapped_column(Text)
     telegram_message_id: Mapped[int | None] = mapped_column(BigInteger)

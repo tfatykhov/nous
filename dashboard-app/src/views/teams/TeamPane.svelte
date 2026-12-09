@@ -262,14 +262,14 @@
   <section class="card" aria-labelledby="team-t.{goal.ref}">
     <h3 id="team-t.{goal.ref}">Tasks</h3>
     {#if answer.tasks.length}
-      <TeamTasks tasks={answer.tasks} messages={answer.messages} ended={session.ended_at !== null} />
+      <TeamTasks tasks={answer.tasks} messages={answer.messages} ended={session.ended_at !== null} attachments={goal.attachments} />
     {:else}
       <p class="empty">{session.ended_at ? NO_TASKS_ENDED_TEXT : NO_TASKS_TEXT}</p>
     {/if}
   </section>
   <div class="two">
     <TeamMessages messages={answer.messages} started={session.started_at} bind:step bind:selected />
-    <TeamMembers {answer} />
+    <TeamMembers {answer} attachments={goal.attachments} />
   </div>
 {/if}
 

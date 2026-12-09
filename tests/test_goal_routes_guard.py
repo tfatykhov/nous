@@ -55,6 +55,8 @@ GOAL_ROUTE_SET = {
     ("PUT", "/goals/{ref}/tools/{tool}"),
     ("PUT", "/goals/{ref}/sandbox"),
     ("DELETE", "/goals/{ref}/tools/{tool}"),
+    ("POST", "/goals/{ref}/attachments"),
+    ("DELETE", "/goals/{ref}/attachments/{file}"),
     *{
         ("POST", f"/goals/{{ref}}/{name}")
         for name in (

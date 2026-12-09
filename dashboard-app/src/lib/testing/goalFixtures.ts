@@ -59,6 +59,7 @@ export function goalDetail(over: Partial<GoalDetail> = {}): GoalDetail {
       { text: 'List the duplicate notes', status: 'done', evidence: ['notes/index.md'], closed_session: 1 },
       { text: 'Merge each pair', status: 'open' },
     ],
+    attachments: [],
     sessions: [
       { n: 1, trigger: 'timer', started_at: '2026-11-14T09:00:00+00:00', ended_at: '2026-11-14T09:20:00+00:00', outcome: 'step_closed', spent: 120_000, steps_closed: 1, summary: 'Listed 14 duplicate pairs.' },
     ],
@@ -194,7 +195,7 @@ export const DETAIL_KEYS = [
   'spent_total', 'spent_today', 'deadline_at', 'next_wake_at', 'open_session', 'pending_request', 'awaiting_count', 'mode',
   'updated_at', 'objective', 'done_when', 'origin_channel', 'deadline_days', 'sessions_per_day', 'min_interval_seconds',
   'jobs_per_day', 'quiet_hours_ok', 'stall_limit', 'mode_until', 'mode_hours', 'commands', 'approved_at', 'finished_at',
-  'created_at', 'plan', 'sessions', 'sessions_total', 'journal', 'pause_sentence', 'actions', 'resume_blocked', 'spend_note',
+  'created_at', 'plan', 'attachments', 'sessions', 'sessions_total', 'journal', 'pause_sentence', 'actions', 'resume_blocked', 'spend_note',
   'awaiting',
 ];
 

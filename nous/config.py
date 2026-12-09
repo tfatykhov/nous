@@ -1670,6 +1670,10 @@ class Settings(BaseSettings):
     goals_reserved_slots: int = Field(default=1, ge=0)
     # Places a goal session leaves free in the subtask queue: none starts while fewer are free.
     goals_queue_headroom: int = Field(default=2, ge=0, le=4)
+    # Files the owner attaches to a goal (nous/goals/attachments.py): the most one file and all of one goal's files
+    # may hold, in MB. Read at each upload; the owner changes them on the Limits screen.
+    goal_attachment_max_mb: int = Field(default=10, ge=1, le=32)
+    goal_attachments_total_mb: int = Field(default=25, ge=1, le=200)
     # F115 per-goal tools: the owner may allow one goal's background sessions to use an outward tool (send_file,
     # send_email, browser_task, a connected MCP server's tool) without asking (nous/goals/grants.py). Needs
     # goals_enabled, autonomy_settings_enabled and tool_guard_enabled; without them a WARNING and it stays off.

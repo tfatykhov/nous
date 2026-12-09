@@ -1233,12 +1233,12 @@ describe('Goals: the page with the activity panel off', () => {
     await waitFor(() => expect(reads('/goals/G-0001/tools')).toBeGreaterThan(0));
     await new Promise((r) => setTimeout(r, 0));
     expect(Array.from(region.querySelectorAll('h3')).map((h) => h.textContent?.trim())).toEqual([
-      'Charter', 'Limits', 'Spend', 'Plan', 'Sessions', 'Journal',
+      'Charter', 'Files', 'Limits', 'Spend', 'Plan', 'Sessions', 'Journal',
     ]);
-    expect(region.querySelectorAll('.card').length).toBe(8);
+    expect(region.querySelectorAll('.card').length).toBe(9);
     expect(Array.from(region.querySelectorAll('[id^="goal-"]')).map((e) => e.id)).toEqual([
       'goal-h.G-0001', 'goal-a.G-0001.run-now', 'goal-a.G-0001.pause', 'goal-a.G-0001.stop', 'goal-a.G-0001.budget',
-      'goal-a.G-0001.deadline', 'goal-a.G-0001.cancel', 'goal-n.G-0001',
+      'goal-a.G-0001.deadline', 'goal-a.G-0001.cancel', 'goal-u.G-0001', 'goal-u.G-0001.kinds', 'goal-n.G-0001',
     ]);
     expect(calls.some((c) => c.url.split('?')[0].endsWith('/activity'))).toBe(false);
     expect(region.querySelector('[id^="goal-f."]')).toBeNull();
@@ -1253,13 +1253,13 @@ describe('Goals: the page with the activity panel off', () => {
     const region = await pane('Tidy the notes');
     await within(region).findByRole('heading', { level: 3, name: 'Tools this goal may use' });
     expect(Array.from(region.querySelectorAll('h3')).map((h) => h.textContent?.trim())).toEqual([
-      'May run any command', 'Charter', 'Limits', 'Tools this goal may use', 'Spend', 'Plan', 'Sessions', 'Journal',
+      'May run any command', 'Charter', 'Files', 'Limits', 'Tools this goal may use', 'Spend', 'Plan', 'Sessions', 'Journal',
     ]);
-    expect(region.querySelectorAll('.card').length).toBe(10);
+    expect(region.querySelectorAll('.card').length).toBe(11);
     expect(Array.from(region.querySelectorAll('[id^="goal-"]')).map((e) => e.id)).toEqual([
       'goal-h.G-0001', 'goal-a.G-0001.run-now', 'goal-a.G-0001.pause', 'goal-a.G-0001.stop', 'goal-a.G-0001.budget',
       'goal-a.G-0001.deadline', 'goal-a.G-0001.cancel', 'goal-m.G-0001', 'goal-a.G-0001.contained', 'goal-n.G-0001',
-      'goal-n.G-0001',
+      'goal-u.G-0001', 'goal-u.G-0001.kinds', 'goal-n.G-0001',
     ]);
     expect(calls.some((c) => c.url.split('?')[0].endsWith('/activity'))).toBe(false);
     expect(region.querySelector('[id^="goal-f."]')).toBeNull();
@@ -1294,7 +1294,7 @@ describe('Goals: the page with the activity panel on', () => {
     await waitFor(() => expect(fold('tools')).not.toBeNull());
     await within(region).findByText('Working on a task: Merge the duplicate pairs');
     expect(headings(region)).toEqual([
-      'May run any command', 'What it is doing now', 'Journal', 'Plan', 'Spend', 'Sessions', 'Charter', 'Limits',
+      'May run any command', 'What it is doing now', 'Journal', 'Plan', 'Spend', 'Sessions', 'Charter', 'Files', 'Limits',
       'Tools this goal may use',
     ]);
     const cards = Array.from(region.querySelectorAll('.card'));

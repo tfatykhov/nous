@@ -5,7 +5,7 @@
 
 import { apiRequest } from './api';
 import { fmtClockUtc, fmtDay, fmtUtc } from './harness';
-import { PILL, formatNumber, goalPath, spentPercent, stateWord, type GoalDetail, type GoalRow, type TeamLimits, type Tone } from './goals';
+import { PILL, formatNumber, goalPath, spentPercent, stateWord, type GoalAttachment, type GoalDetail, type GoalRow, type TeamLimits, type Tone } from './goals';
 
 // ── Answers ─────────────────────────────────────────────────────────────────
 
@@ -355,6 +355,13 @@ export function notStartedText(task: TeamTask, ended: boolean): string | null {
 /** The last part of a path: "given: tool-a.md". */
 export const fileName = (path: string) => path.split('/').filter(Boolean).pop() ?? path;
 
+/** What a task was given, in words: a goal's file by the name you gave it, "background.png (goal file)"; any other
+ * input by the last part of its path. A goal file matches by its whole path; one taken off the goal shows its stored name. */
+export function givenText(inputs: string[], attachments: GoalAttachment[] = []): string {
+  const names = new Map(attachments.map((f) => [f.path, f.name]));
+  return inputs.map((p) => (names.has(p) ? `${names.get(p)} (goal file)` : fileName(p))).join(', ');
+}
+
 export interface MemberRow {
   name: string;
   tone: TeamTone;
@@ -366,7 +373,7 @@ export interface MemberRow {
 }
 
 /** The members in the order they first got a task, each by its newest one. */
-export function memberRows(tasks: TeamTask[], ended: boolean): MemberRow[] {
+export function memberRows(tasks: TeamTask[], ended: boolean, attachments: GoalAttachment[] = []): MemberRow[] {
   const newest = new Map<string, TeamTask>();
   for (const task of [...tasks].filter((t) => t.run_id !== null).sort((a, b) => a.n - b.n)) newest.set(seat(task.member), task);
   return [...newest.values()].map((task) => {
@@ -379,7 +386,7 @@ export function memberRows(tasks: TeamTask[], ended: boolean): MemberRow[] {
       says: busy ? `Task ${task.n}: ${task.title}` : `Task ${task.n}: ${state.text.toLowerCase()}.`,
       model: task.model,
       may: task.tool_labels.map((l) => l.charAt(0).toLowerCase() + l.slice(1)).join(', '),
-      given: task.inputs.map(fileName).join(', '),
+      given: givenText(task.inputs, attachments),
     };
   });
 }

@@ -8,15 +8,16 @@
   import GoalSandbox from './GoalSandbox.svelte';
   import GoalActivity from './GoalActivity.svelte';
   import GoalAsks from './GoalAsks.svelte';
+  import GoalFiles from './GoalFiles.svelte';
   import Fold from './Fold.svelte';
   import {
-    FOLD_DEFAULTS, sessionsSummary,
+    FOLD_DEFAULTS, sessionsSummary, FILES_TITLE, filesSummary,
     ACTION_TEXT, DRIVER_OFF_TEXT, MODE_WORDS, beforeChange, changeLanded, doneText, type LostChange, HELD_TEXT, NO_CHANNEL_TEXT, PENDING_TEXT, PILL, RESUME_BLOCKED_TEXT, budgetProblem,
     deadlineProblem, typedNumber,
     commandsMostHoursLeft, commandsProblem, commandsSentence,
     actorWord, asksFirst, confirmText, deadlineText, formatNumber, formatTokens, fromOwner, goalAction, intervalText,
     journalKindWord, nextSessionText, proposerWord, refusalText, resumeLabel, confirmDoneLabel, sessionOutcomeWord, spanText, spentPercent,
-    stateWord, type Action, type GoalDetail, type GoalOptions, type PlanStep,
+    stateWord, type Action, type GoalAttachment, type GoalDetail, type GoalOptions, type PlanStep, type GoalState,
     ONCE_A_DAY_SESSIONS_NOTE, dailyHint, howOftenText, sessionsBody, sessionsForm, sessionsNote, sessionsPerDayText,
     sessionsProblem, type SessionsBody, type SessionsForm,
     BUDGET_UNCHANGED_TEXT, SESSIONS_UNCHANGED_TEXT, STALL_HINT, zoneWords, TEAM_PILL, teamNumbers,
@@ -64,6 +65,9 @@
 
   let folding = $derived(options.activity === true);
   let box = $derived(goal.sandbox && (goal.sandbox.installed || goal.sandbox.allowed) ? goal.sandbox : null);
+  /** The files you attached; undefined from a server without them, and then no section. */
+  let files = $derived(goal.attachments);
+  const LIVE: GoalState[] = ['draft', 'active', 'paused']; // a finished goal takes no new file
 
   type Note = { text: string; ok: boolean; expect?: string };
   let busy = $state<Action | null>(null);
@@ -389,6 +393,10 @@
 {/snippet}
 
 <!-- What each section holds, under its heading: in a card of its own, or in a folding section. -->
+{#snippet filesPart(list: GoalAttachment[])}
+  <GoalFiles ref={goal.ref} files={list} canAdd={LIVE.includes(goal.state)} {onChanged} />
+{/snippet}
+
 {#snippet charterPart()}
   <dl class="facts">
     <dt>Objective</dt><dd class="text">{goal.objective}</dd>
@@ -698,6 +706,13 @@
       {@render charterPart()}
     </div>
 
+    {#if files}
+      <div class="card">
+        <h3>{FILES_TITLE}</h3>
+        {@render filesPart(files)}
+      </div>
+    {/if}
+
     <div class="card">
       <h3>Limits</h3>
       {@render limitsPart()}
@@ -757,6 +772,11 @@
       {@render sessionsPart()}
     </Fold>
     <Fold id="charter" refOf={goal.ref} title="Charter" defaultOpen={FOLD_DEFAULTS.charter}>{@render charterPart()}</Fold>
+    {#if files}
+      <Fold id="files" refOf={goal.ref} title={FILES_TITLE} summary={filesSummary(files.length)} defaultOpen={FOLD_DEFAULTS.files}>
+        {@render filesPart(files)}
+      </Fold>
+    {/if}
     <Fold id="limits" refOf={goal.ref} title="Limits" defaultOpen={FOLD_DEFAULTS.limits}>{@render limitsPart()}</Fold>
     <GoalTools {goal} fold team={goal.team === true} />
     {#if box}

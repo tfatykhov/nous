@@ -1,11 +1,12 @@
 <script lang="ts">
   import { WAIT_PILL, memberRows, modelText, phaseWord, type TeamAnswer } from '../../lib/teams';
+  import type { GoalAttachment } from '../../lib/goals';
 
   // Who works in the session: the coordinator by what its chain does now, each member by its newest task.
-  let { answer }: { answer: TeamAnswer } = $props();
+  let { answer, attachments = [] }: { answer: TeamAnswer; attachments?: GoalAttachment[] } = $props();
 
   let phase = $derived(answer.coordinator ? phaseWord(answer.coordinator.phase) : null);
-  let members = $derived(memberRows(answer.tasks, answer.session?.ended_at !== null));
+  let members = $derived(memberRows(answer.tasks, answer.session?.ended_at !== null, attachments));
 </script>
 
 <section class="card" aria-labelledby="team-members">

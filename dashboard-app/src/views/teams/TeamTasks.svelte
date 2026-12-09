@@ -1,13 +1,14 @@
 <script lang="ts">
   import {
-    FILES_GONE_TEXT, RESTARTED_TEXT, WAIT_PILL, fileName, modelText, notStartedText, taskWord, tokensText, waitsFor,
+    FILES_GONE_TEXT, RESTARTED_TEXT, WAIT_PILL, givenText, modelText, notStartedText, taskWord, tokensText, waitsFor,
     type TeamMessage, type TeamTask,
   } from '../../lib/teams';
+  import type { GoalAttachment } from '../../lib/goals';
 
   // The tasks of a session, one row each. A row opens what the member was asked, what it may use,
-  // what it was given and the files it made.
+  // what it was given (a goal's file by its name) and the files it made.
   // The rows stack where the card itself is narrow, whatever the window is. `ended`: its session has.
-  let { tasks, messages, ended }: { tasks: TeamTask[]; messages: TeamMessage[]; ended: boolean } = $props();
+  let { tasks, messages, ended, attachments = [] }: { tasks: TeamTask[]; messages: TeamMessage[]; ended: boolean; attachments?: GoalAttachment[] } = $props();
 
   let open = $state<number | null>(null);
   const about = (n: number) => messages.filter((m) => m.task === n).length;
@@ -41,7 +42,7 @@
               <div><dt>What it was asked</dt><dd class="text">{task.brief}</dd></div>
               {#if !task.cleared}<div><dt>It is done when</dt><dd class="text">{task.done_when}</dd></div>{/if}
               <div><dt>May use</dt><dd>{task.tool_labels.join(', ') || 'nothing'}{task.role ? `, as ${task.role}` : ''}</dd></div>
-              {#if task.inputs.length}<div><dt>Given</dt><dd class="files">{task.inputs.map(fileName).join(', ')}</dd></div>{/if}
+              {#if task.inputs.length}<div><dt>Given</dt><dd class="files">{givenText(task.inputs, attachments)}</dd></div>{/if}
               {#if task.run_id !== null}
                 <div><dt>Files</dt>
                   {#if task.files.length}<dd class="files">{#each task.files as file, i (i)}<span>{file}</span>{/each}</dd>

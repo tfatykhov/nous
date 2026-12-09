@@ -18,6 +18,7 @@ let options: GoalOptions = OPTIONS();
 let created: Answer = [201, goalDetail({ id: 'n', ref: 'G-0002', title: 'Sort the photos', state: 'draft', deadline_at: null })];
 let listed: unknown[] = [];
 let approve: Answer = [500, { error: 'unexpected' }];
+let attach: Answer = [201, { enabled: true }];
 
 function install() {
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
@@ -33,6 +34,7 @@ function install() {
       if (created[0] === 201) listed = [created[1]];
     } else if (method === 'GET' && url.startsWith('/goals/G-0002')) answer = [200, created[1]];
     else if (method === 'POST' && url === '/goals/G-0002/approve') answer = approve;
+    else if (method === 'POST' && url === '/goals/G-0002/attachments') answer = attach;
     if (answer[0] === 0) throw new TypeError('Failed to fetch');
     if (answer[0] === -1) {
       // never answers: it ends only when its signal aborts
@@ -65,6 +67,7 @@ beforeEach(() => {
   options = OPTIONS();
   listed = [];
   approve = [500, { error: 'unexpected' }];
+  attach = [201, { enabled: true }];
   created = [201, goalDetail({ id: 'n', ref: 'G-0002', title: 'Sort the photos', state: 'draft', deadline_at: null })];
   install();
   go('#/goals/new');
@@ -391,6 +394,38 @@ describe('Goals: the create form', () => {
     await waitFor(() => expect(location.hash).toBe('#/goals/g/G-0002'));
     expect(posts()[0].body).toMatchObject({ preset: 'large' });
     expect(await screen.findByRole('region', { name: 'Sort the photos' })).toBeTruthy();
+  });
+
+  it('attaches the chosen files to the new goal before it opens, and a removed one is not sent', async () => {
+    options = OPTIONS({ has_default_channel: true });
+    const form = await openForm();
+    await fillTexts(form);
+    const input = within(form).getByLabelText('Add files') as HTMLInputElement;
+    const chosen = ['mockup.png', 'old.png'].map((n) => new File([new Uint8Array([137, 80, 78, 71])], n));
+    Object.defineProperty(input, 'files', { value: chosen, configurable: true });
+    await fireEvent.change(input);
+    await fireEvent.click(within(form).getByRole('button', { name: 'Remove old.png' }));
+    await fireEvent.click(within(form).getByRole('button', { name: 'Create draft' }));
+    await waitFor(() => expect(location.hash).toBe('#/goals/g/G-0002'));
+    expect(posts().map((c) => c.url)).toEqual(['/goals', '/goals/G-0002/attachments']);
+    expect(posts()[1].body).toEqual({ name: 'mockup.png', data_base64: 'iVBORw==' });
+  });
+
+  it('a refused file leaves the goal a draft, not started, and says which file and why', async () => {
+    options = OPTIONS({ has_default_channel: true, team: { off: null, limits: TEAM_LIMITS, checks_per_day: 200, check: 'check', sandbox: SANDBOX_WORDS } });
+    attach = [400, { error: 'This kind of file cannot be attached.' }];
+    const form = await openForm();
+    await fillTexts(form);
+    await fireEvent.click(within(form).getByRole('checkbox', { name: 'With a team' }));
+    const input = within(form).getByLabelText('Add files') as HTMLInputElement;
+    Object.defineProperty(input, 'files', { value: [new File(['x'], 'page.html')], configurable: true });
+    await fireEvent.change(input);
+    await fireEvent.click(within(form).getByRole('button', { name: 'Start' }));
+    const said = await within(form).findByText(/not every file was attached/);
+    expect(said.textContent).toContain('G-0002 was made as a draft and not started');
+    expect(said.textContent).toContain('page.html: This kind of file cannot be attached.');
+    expect(posts().map((c) => c.url)).toEqual(['/goals', '/goals/G-0002/attachments']); // no approve
+    expect(location.hash).toBe('#/goals/new');
   });
 
   it('a server refusal keeps the form filled and shows the sentence', async () => {
