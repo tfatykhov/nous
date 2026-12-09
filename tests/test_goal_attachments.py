@@ -226,6 +226,20 @@ def test_files_past_the_bound_are_counted_and_the_longest_charter_still_fits() -
         goal = SimpleNamespace(**vars(goal), attachments=items)
         assert attachments.HEADING in _task(goal, tools=tools, until=until, pace=pace), name
         assert len(_block(goal, tools=tools, until=until)) <= charter.MAX_BLOCK_CHARS, name
+    team = section(items, charter.TEAM_FILES_LINE)  # a coordinator's: the same bound
+    assert len(team) <= SECTION_CHARS and charter.TEAM_FILES_LINE in team
+
+
+def test_a_coordinator_is_told_how_to_give_a_member_a_file_only_when_the_goal_has_one() -> None:
+    sys.path.insert(0, os.path.dirname(__file__))
+    from test_goal_prompt_text import CHARTERS, _block
+
+    _name, goal, *_rest = CHARTERS[0]
+    goal = SimpleNamespace(**vars(goal), attachments=[])
+    assert charter.TEAM_FILES_LINE not in _block(goal, team=True)
+    goal.attachments = [_item(1)]
+    assert charter.TEAM_FILES_LINE not in _block(goal)
+    assert charter.TEAM_FILES_LINE in _block(goal, team=True)
 
 
 def test_sniff_reads_the_first_bytes() -> None:

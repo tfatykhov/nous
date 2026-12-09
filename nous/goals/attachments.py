@@ -172,15 +172,15 @@ async def remove(database: Any, settings: Any, goal_id: UUID, file_id: str) -> N
         target.unlink(missing_ok=True)
 
 
-def section(items: Sequence[Mapping[str, Any]] | None) -> str | None:
-    """What a session reads of the goal's files: ``HEADING`` with their folder, then each file's name in that folder,
-    its type and size, and the owner's name for it quoted as data (at most ``SECTION_NAME_CHARS``). None for a goal
-    with none, so its text is as before. At most ``SECTION_CHARS`` in all: the files that do not fit are counted. The
-    charter is never cut, so this bound is what keeps the longest charter within the task's bound."""
+def section(items: Sequence[Mapping[str, Any]] | None, note: str = "") -> str | None:
+    """What a session reads of the goal's files: ``HEADING`` (and ``note``) with their folder, then each file's name in
+    that folder, its type and size, and the owner's name for it quoted as data (at most ``SECTION_NAME_CHARS``). None
+    for a goal with none, so its text is as before. At most ``SECTION_CHARS`` in all: the files that do not fit are
+    counted. The charter is never cut, so this bound is what keeps the longest charter within the task's bound."""
     if not items:
         return None
     folder = os.path.dirname(str(items[0].get("path", "")))
-    text = f"{HEADING}\nThey are in {folder}/:"
+    text = f"{HEADING}{' ' + note if note else ''}\nThey are in {folder}/:"
     for shown, item in enumerate(items):
         size = max(1, round(int(item.get("bytes", 0)) / 1024))
         name = quote_ref(str(item.get("name", ""))[:SECTION_NAME_CHARS])
