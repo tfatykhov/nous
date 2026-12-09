@@ -104,13 +104,19 @@ async def add(database: Any, settings: Any, goal_id: UUID, name: str, raw: bytes
     if kind is None:
         raise AttachmentRefused(400, f"This kind of file cannot be attached. Attach a {ACCEPTED}.")
     media_type, ext = kind
+    # The most of each kind the goal's session opens with read_file, so nothing is stored that it cannot read.
     if media_type.startswith("image/"):
-        # The largest image read_file and a team member are shown. Here: F112 imports nothing of the client at boot.
-        from nous.mcp_client.images import SOURCE_MAX_BYTES
+        from nous.mcp_client.images import SOURCE_MAX_BYTES as most  # here: F112 imports nothing of the client at boot
 
-        if len(raw) > SOURCE_MAX_BYTES:
-            most = f"{SOURCE_MAX_BYTES // 1_000_000} MB ({SOURCE_MAX_BYTES:,} bytes)"
-            raise AttachmentRefused(413, f"An image may be at most {most}, the largest a session can look at.")
+        what = "An image"
+    else:
+        from nous.api import builtin_tools  # here: read_file's own limits, read when a file is attached
+
+        pdf = media_type == "application/pdf"
+        most = builtin_tools._READ_FILE_PDF_MAX_BYTES if pdf else builtin_tools._MAX_FILE_SIZE
+        what = "A PDF" if pdf else "A text file"
+    if len(raw) > most:
+        raise AttachmentRefused(413, f"{what} may be at most {most:,} bytes, the largest a session can open.")
     async with database.session() as s:
         row = (
             await s.execute(

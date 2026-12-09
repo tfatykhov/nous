@@ -442,7 +442,10 @@ def _text_file(data: bytes, size: int) -> InputFile:
         file = InputFile(data)
         if len(file.text) <= INPUT_CHARS_MAX:
             return file
-    raise PathRefused(f"it is longer than {INPUT_CHARS_MAX:,} characters")
+    raise PathRefused(
+        f"it is too long to hand to a member whole: {size:,} bytes, longer than {INPUT_CHARS_MAX:,} characters, the "
+        "most a member is given of one file. Split it or summarise it, and give the parts"
+    )
 
 
 def _binary(data: bytes, *, whole: bool) -> bool:

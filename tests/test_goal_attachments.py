@@ -125,6 +125,24 @@ async def test_an_image_larger_than_a_session_can_look_at_is_413(db, tmp_path) -
 
 
 @pytest.mark.postgres_only
+async def test_a_text_file_larger_than_read_file_opens_is_413(db, tmp_path) -> None:
+    from nous import team_task
+    from nous.api import builtin_tools
+
+    # A PDF's bound is read_file's too, so a member is never refused a PDF the session could open.
+    assert team_task.PDF_BYTES_MAX == builtin_tools._READ_FILE_PDF_MAX_BYTES
+    most = builtin_tools._MAX_FILE_SIZE
+    env = _env(db, tmp_path, goal_attachment_max_mb=10)
+    goal = await draft(env.store)
+    for name in ("notes.txt", "rows.csv"):
+        response = await env.call("POST", f"/goals/{goal.id}/attachments", json=_body(name, b"x" * (most + 1)))
+        assert response.status_code == 413 and f"{most:,} bytes" in response.json()["error"], response.text
+    assert _files(tmp_path) == []
+    response = await env.call("POST", f"/goals/{goal.id}/attachments", json=_body("notes.txt", b"x" * most))
+    assert response.status_code == 201
+
+
+@pytest.mark.postgres_only
 async def test_a_goals_total_and_its_count_are_capped(db, tmp_path) -> None:
     env = _env(db, tmp_path, goal_attachments_total_mb=1)
     goal = await draft(env.store)
