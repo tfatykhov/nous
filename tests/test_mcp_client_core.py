@@ -85,6 +85,7 @@ def test_nothing_else_imports_the_client_and_only_transport_and_oauth_import_the
         "nous/judge/second_settings.py": "nous.mcp_client.secrets",
         "nous/api/builtin_tools.py": "nous.mcp_client.images",
         "nous/team_task.py": "nous.mcp_client.images",
+        "nous/goals/attachments.py": "nous.mcp_client.images",  # the image bound at upload, imported for an image
     }
     for path in (ROOT / "nous").rglob("*.py"):
         rel = path.relative_to(ROOT).as_posix()

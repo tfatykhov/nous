@@ -109,10 +109,17 @@ async def test_a_file_over_the_size_of_one_file_is_413(db, tmp_path) -> None:
 async def test_an_image_larger_than_a_session_can_look_at_is_413(db, tmp_path) -> None:
     env = _env(db, tmp_path, goal_attachment_max_mb=10, goal_attachments_total_mb=25)
     goal = await draft(env.store)
-    pad = b"\x00" * (attachments.IMAGE_MAX_BYTES + 1 - len(PNG))
+    from nous import team_task
+    from nous.mcp_client.images import SOURCE_MAX_BYTES
+
+    # Exactly what prepare_image takes, so nothing stored is refused when a session or a member is shown it.
+    assert team_task.IMAGE_BYTES_MAX == SOURCE_MAX_BYTES
+    pad = b"\x00" * (SOURCE_MAX_BYTES - len(PNG))
     response = await env.call("POST", f"/goals/{goal.id}/attachments", json=_body("mock.png", PNG + pad))
-    assert response.status_code == 413 and "5 MB" in response.json()["error"]
-    assert _files(tmp_path) == []
+    assert response.status_code == 201
+    response = await env.call("POST", f"/goals/{goal.id}/attachments", json=_body("mock.png", PNG + pad + b"\x00"))
+    assert response.status_code == 413 and "5,000,000 bytes" in response.json()["error"]
+    assert len(_files(tmp_path)) == 1
     response = await env.call("POST", f"/goals/{goal.id}/attachments", json=_body("spec.pdf", PDF + pad))
     assert response.status_code == 201  # only images: read_file shows a PDF as text
 

@@ -66,7 +66,8 @@ INPUTS_LINES_MAX = 3_000  # each line costs its prefix in the block
 _INPUT_BYTES_MAX = INPUT_CHARS_MAX * 4  # UTF-8 takes at most four bytes a character
 # A file the owner attached to the task's goal (``nous.goals.attachments``) may also be a PNG or JPEG, which the run is
 # shown as an image in its first message, or a PDF, given as its text. The image bound is prepare_image's own
-# (nous.mcp_client.images.SOURCE_MAX_BYTES); a PDF's text is cut to INPUT_CHARS_MAX.
+# (nous.mcp_client.images.SOURCE_MAX_BYTES, which the upload imports; a test pins the two equal: this module imports
+# the standard library only); a PDF's text is cut to INPUT_CHARS_MAX.
 IMAGE_BYTES_MAX = 5_000_000
 PDF_BYTES_MAX = 10 * 1024 * 1024
 IMAGE_TEXT = "(an image: it is shown to you as an image with your task)"
