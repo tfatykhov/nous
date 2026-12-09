@@ -155,6 +155,9 @@ ROUTE_RULE: dict[tuple[str, str], str] = {
     ("DELETE", "/goals/{ref}/tools/{tool}"): OWNER,
     # F125: what a goal has of the sandbox
     ("PUT", "/goals/{ref}/sandbox"): OWNER,
+    # F114: the files the owner attaches to a goal
+    ("POST", "/goals/{ref}/attachments"): OWNER,
+    ("DELETE", "/goals/{ref}/attachments/{file}"): OWNER,
     # What a goal's session is doing now (with its flag off the route answers that the panel is off)
     ("GET", "/goals/{ref}/activity"): OWNER,
     ("GET", "/goals/{ref}/team"): OWNER,
