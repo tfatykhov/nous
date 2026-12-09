@@ -169,10 +169,10 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
             "tools": {
                 "type": "array",
                 "items": {"type": "string"},
-                "description": "Without type, the member's tools: names, and set:<name> for one of the owner's sets. "
-                "A sandbox member (set:box) may have box_run, box_keep, the web, cache_retrieve, read_goal_file and "
-                "write_file, which writes its notes only; never read_file or recall_deep. It keeps its files with "
-                "box_keep.",
+                "description": "Without type, the member's tools: a list of names, and set:<name> for one of the "
+                "owner's sets. One name alone is taken too. A sandbox member (set:box) may have box_run, box_keep, "
+                "the web, cache_retrieve, read_goal_file and write_file, which writes its notes only; never read_file "
+                "or recall_deep. It keeps its files with box_keep.",
             },
             "persona": {
                 "type": "string",
@@ -185,7 +185,7 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
                 "maxItems": team_task.INPUTS_MAX,
                 "description": "Optional. Files of the workspace whose text the member is given. A file the owner "
                 "attached to this goal, by its folder and name as listed: a PDF is given as its text, a PNG or JPEG "
-                "as an image.",
+                "as an image. Inputs are sent with every call of the member: give only what it needs.",
             },
             "job_handle": {
                 "type": "string",
@@ -489,6 +489,19 @@ def _attached(goal: Goal) -> tuple[str, ...]:
     return tuple(str(item.get("path", "")) for item in goal.attachments or [])
 
 
+def _fits_cap(goal: Goal, asked: Asked, files: Sequence[team_task.InputFile]) -> None:
+    """Refuses a task whose own text and input files, at about 4 characters a token, are over half its token cap:
+    they are sent with every call of its member. What the tasks in ``after`` hand on is not known yet and not counted.
+    shortcut: an image counts as its placeholder text only, count its tokens if images grow common."""
+    chars = len(asked.title) + len(asked.brief) + len(asked.done_when) + sum(len(file.text) for file in files)
+    cap = int(goal.task_token_cap)
+    if chars // 4 > cap // 2:
+        raise _Refused(
+            f"its title, brief, done_when and input files come to about {chars // 4:,} tokens, more than half of its "
+            f"cap of {cap:,} tokens, and they are sent with every call of the member. Give it only the part it needs"
+        )
+
+
 def _artifact_items(asked: Asked) -> list[dict[str, Any]]:
     """The artifacts of a task's row: bound, or by name only until the task starts."""
     if asked.artifacts:
@@ -579,6 +592,7 @@ class TeamTools:
         asked = replace(asked, inputs=team_task.as_listed(asked.inputs, self._settings.workspace_dir, listed))
         box = not BOX_TOOLS.isdisjoint(asked.tools)
         files = await asyncio.to_thread(team_task.read_inputs, asked.inputs, self._settings, listed, box=box)
+        _fits_cap(goal, asked, files)
         await self._inputs_allowed(asked)
         names = [*asked.artifact_paths, *(a.path for a in asked.artifacts)]  # a folder's files too
         self._no_secret(asked, [*(file.text for file in files), *names])
@@ -1065,6 +1079,8 @@ class TeamTools:
             owner = team_task.task_of_path(path, self._settings.workspace_dir)
             # A file attached to this goal is in no task's folder: the owner's material for it, given to an online task
             # too (owner's decision 2026-12-09).
+            # shortcut: any other file in no task's folder passes too (the coordinator's notes among them); PR 2 limits
+            # it to attachments and the owner's listed folders.
             if owner is None:
                 continue
             if self._settings.team_online_shared_mode == "on" and team_task.shared_side_of(

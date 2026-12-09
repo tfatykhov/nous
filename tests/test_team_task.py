@@ -41,6 +41,7 @@ from nous.team_task import (
     TeamTask,
     TeamTaskError,
     file_in_folder,
+    file_in_folders,
     may_write,
     read_inputs,
     run_block,
@@ -429,13 +430,13 @@ async def test_a_folder_that_is_a_link_at_the_write_is_refused(workspace, monkey
     """The file is reached without following a link, so the write is refused there too."""
     moved = workspace / "moved"
 
-    def swapped(path, workspace_dir, folder):
-        target = file_in_folder(path, workspace_dir, folder)
+    def swapped(path, workspace_dir, folders):
+        target, folder = file_in_folders(path, workspace_dir, folders)
         (workspace / linked).rename(moved)
         _link(workspace / linked, moved)
-        return target
+        return target, folder
 
-    monkeypatch.setattr(builtin_tools, "file_in_folder", swapped)
+    monkeypatch.setattr(builtin_tools, "file_in_folders", swapped)
     if snapshotted:
         target = str(workspace / DIR / "a.md")
         bound = SimpleNamespace(
@@ -452,12 +453,12 @@ async def test_a_file_that_is_a_link_at_the_write_is_refused(workspace, monkeypa
     other = workspace / "other.md"
     other.write_text("as it was")
 
-    def swapped(path, workspace_dir, folder):
-        target = file_in_folder(path, workspace_dir, folder)
+    def swapped(path, workspace_dir, folders):
+        target, folder = file_in_folders(path, workspace_dir, folders)
         target.symlink_to(other)
-        return target
+        return target, folder
 
-    monkeypatch.setattr(builtin_tools, "file_in_folder", swapped)
+    monkeypatch.setattr(builtin_tools, "file_in_folders", swapped)
     assert "Refused to write" in _text(await _write(workspace, f"{DIR}/a.md"))
     assert other.read_text() == "as it was"
 
@@ -839,7 +840,8 @@ async def test_the_guidance_on_its_row_is_shown_to_a_run_that_does_not_go_online
     assert block.endswith("\n\n## Active Guidance\n- Be brief.")
     _load(_record((), tools=("read_file",), text_hash=_rehash(tools=("read_file",))))
     row = _row(_meta(tools=("read_file",), **{team_task.GUIDANCE_KEY: "## Active Guidance"}))
-    assert await _block(workspace, row) == "## Active Guidance"
+    # read_file and no write_file: the prompt names the private side's shared folder it reads, then the guidance
+    assert (await _block(workspace, row)).endswith("what a teammate put there.\n\n## Active Guidance")
 
 
 @pytest.mark.parametrize(

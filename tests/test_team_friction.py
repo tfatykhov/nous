@@ -26,6 +26,7 @@ from test_goal_teams_assign import (
     refused,
     rows,
     runs,
+    set_goal,
     tools,
     world,
 )
@@ -349,6 +350,12 @@ async def test_tools_as_one_text_is_a_list_of_one(runner_env, tmp_path):  # noqa
     assert (await rows(w))[0].tools == ["cache_retrieve", "read_file", "write_file"]
 
 
+def test_the_schema_says_tools_takes_one_name_and_inputs_cost_every_call():
+    properties = team_tools.TASK_ASSIGN_SCHEMA["input_schema"]["properties"]
+    assert "One name alone is taken too." in properties["tools"]["description"]
+    assert "with every call of the member" in properties["inputs"]["description"]
+
+
 @pg
 async def test_tools_of_another_shape_says_the_shape(runner_env, tmp_path):  # noqa: F811
     w = await world(runner_env, tmp_path)
@@ -408,6 +415,18 @@ async def test_an_online_task_is_never_given_a_shared_private_file(runner_env, t
     w.env.settings._team_online_shared_mode = "on"
     await refused(w, "is a file of a task", OUT, inputs=[private_path])
     text, error = await assign(w, OUT, inputs=[out_path])
+    assert not error, text
+
+
+@pg
+async def test_a_task_given_more_than_half_its_cap_in_text_is_refused_with_the_numbers(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    await set_goal(w, task_token_cap=20_000)  # half: 10,000 tokens, about 40,000 characters
+    (tmp_path / "small.md").write_text("x" * 30_000)
+    (tmp_path / "large.md").write_text("x" * 50_000)
+    text = await refused(w, "half of its cap of 20,000 tokens", inputs=["large.md"])
+    assert "about 12,5" in text, text  # 50,000 characters of input and the task's own text, at 4 a token
+    text, error = await assign(w, inputs=["small.md"])
     assert not error, text
 
 
