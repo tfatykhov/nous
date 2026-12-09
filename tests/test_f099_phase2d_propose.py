@@ -284,6 +284,28 @@ async def test_a_turn_that_proposed_may_only_ask():
     assert (text, is_error) == ("Recorded.", False)
 
 
+async def test_a_turn_whose_staged_requests_were_all_withdrawn_need_not_ask():
+    """A team's task_assign cancels a staged request when the held task's member is given other work
+    (``TeamTools.withdrawn``, shared with the turn's state): nothing is left to ask, so the turn may end as it will;
+    one request still staged keeps the rule."""
+    kept, dropped = uuid.uuid4(), uuid.uuid4()
+    state = ArrivalState(proposals=[dropped], withdrawn=[dropped])
+
+    async def limits():
+        return continuation.RootLimits(0, 0, 0, 0, 0, False, None)
+
+    async def open_work():
+        return True
+
+    resolve = make_resolve_intention_executor(state, limits_of=limits, open_work_of=open_work)
+    state.proposals.append(kept)
+    text, is_error = await resolve(decision="report", note="n", progress=True, confidence=0.5)
+    assert is_error is True and "ask" in text and state.resolution is None
+    state.withdrawn.append(kept)  # appended over the turn, as TeamTools does after each task_assign
+    text, is_error = await resolve(decision="report", note="n", progress=True, confidence=0.5)
+    assert (text, is_error) == ("Recorded.", False) and state.resolution is not None
+
+
 # ---- the store -----------------------------------------------------------------------------------------------
 
 

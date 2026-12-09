@@ -47,6 +47,7 @@ from nous.goals.store import format_short_id, grant_identity
 from nous.goals.team_work import (
     BLOCKED,
     DONE,
+    DROPPED,
     HANDED,
     WAITING,
     TaskView,
@@ -110,6 +111,7 @@ BOX_HINT = (
 )
 # The stored proposal error keeps this prefix even at the minimum inbox clipping limit.
 CENSOR_FINAL = "Censor veto:"
+DROPPED_WORDS = "It was dropped: its member was given other work, and the owner's request for it is withdrawn."
 START_FAILED = "Error: the start failed and nothing was started. The owner can be asked again."
 NOT_ASKED = "Task {n} is not put to the owner now: {why}. Call team_status again when that has changed."
 MAY_USE_SHOWN = 8  # the tools a request to the owner names
@@ -382,6 +384,84 @@ def _not_a_secret(match: re.Match[str] | None, text: str) -> bool:
     return bool(_REFERENCE.fullmatch(re.sub(r"(?i)^bearer\s+", "", whole)))
 
 
+_KINDS = (  # by the shape of what matched: the kind is told, never the value
+    (re.compile(r"(?:AKIA|ASIA)"), "a cloud access-key pattern"),
+    (re.compile(r"(?:sk|pk|rk)-|gh[pousr]_|github_pat_|xox[abprs]-|AIza"), "an API-key pattern"),
+    (re.compile(r"eyJ"), "a JWT pattern"),
+    (re.compile(r"(?i)bearer\s|basic\s"), "an authorization-header pattern"),
+    (re.compile(r"://"), "a password-in-a-URL pattern"),
+    (re.compile(r"[A-Z_]{2,}="), "an environment-variable pattern"),
+    (re.compile(r"[0-9a-fA-F]{32,}$"), "a long hexadecimal string"),
+)
+# The only words a refusal may name as the label of a value: the word before it, if it is one of these, in this
+# spelling, never the text's own (a neighbour such as "pass: s3cret" or the head of a split key is no label).
+_LABELS = (
+    "access_key",
+    "access_token",
+    "api_key",
+    "apikey",
+    "auth",
+    "auth_token",
+    "authorization",
+    "bearer",
+    "client_secret",
+    "credential",
+    "credentials",
+    "key",
+    "passphrase",
+    "passwd",
+    "password",
+    "private_key",
+    "pass",
+    "pwd",
+    "secret",
+    "secret_key",
+    "token",
+)
+_WORD_BEFORE = re.compile(r"(?:^|[\s(,;\"'`])([A-Za-z_][\w-]*)\s{0,2}[:=]?\s*[\"'`]*$")
+
+
+def _label_of(word: str) -> str:
+    """The allowed label word ``word`` is or ends in (``DB_PASSWORD``, ``x-api-key``), in its canonical spelling; "" if
+    it is none."""
+    w = re.sub(r"[\s:=\"'`]+$", "", word).lower().replace("-", "_")
+    return max((lab for lab in _LABELS if w == lab or w.endswith("_" + lab)), key=len, default="")
+
+
+def _describe(match: re.Match[str] | None, text: str) -> str:
+    """What a stretch the redaction masks is, for a refusal: its kind, its length and a label (one of ``_LABELS``, from
+    the stretch's own label or the word just before it); no character of the value."""
+    if match is None:
+        return "a value this server keeps secret"
+    whole = match.group(0)
+    value = whole[match.end(1) - match.start() :] if match.re.groups else whole
+    if re.match(r"[A-Z_]{2,}=", whole):
+        value = whole.split("=", 1)[1]
+    kind = next((name for pattern, name in _KINDS if pattern.match(whole)), None)
+    if kind is None:
+        kind = "a labelled value pattern" if match.re.groups else "a long random-looking string"
+    word = ""
+    if match.re.groups:
+        word = match.group(1)
+    elif re.match(r"[A-Z_]{2,}=", whole):
+        word = whole.split("=", 1)[0]
+    elif found := _WORD_BEFORE.search(text[max(0, match.start() - 40) : match.start()]):
+        # a window cut inside a word would label with part of it: such a word is left out
+        word = found.group(1) if found.start(1) > 0 or match.start() <= 40 else ""
+    label = _label_of(word)
+    after = f'after "{label}" ' if label else ""
+    return f"{after}a {len(value)}-character value ({kind})"
+
+
+def secret_found(text: str) -> str | None:
+    """What a team's text holds that looks like a password or a key, told safely (``_describe``): None for nothing.
+    The first stretch ``_not_a_secret`` does not let through."""
+    for match in secret_matches(text):
+        if not _not_a_secret(match, text):
+            return _describe(match, text)
+    return None
+
+
 def holds_secret(text: str) -> bool:
     """Whether a team's text (a brief, an input file) holds what looks like a password or a key: what the log
     redaction would mask, but for the stretches ``_not_a_secret`` lets through."""
@@ -442,6 +522,10 @@ class TeamTools:
         self.gave_out = 0  # tasks this turn's coordinator gave out, waiting or started
         self.ask_owner: Callable[[dict[str, Any], str], Awaitable[Any]] | None = None
         self._asked_about: set[uuid.UUID] = set()
+        # Staged requests this turn's assignments cancelled, filled after the commit that did it: the runner's
+        # ``state.proposals`` may drop them. ``_withdrawing`` is the (id, was pending) of those not yet settled.
+        self.withdrawn: list[uuid.UUID] = []
+        self._withdrawing: list[tuple[uuid.UUID, bool]] = []
 
     @property
     def box_on(self) -> bool:
@@ -455,6 +539,7 @@ class TeamTools:
         except Exception as exc:
             logger.warning("F124: task_assign failed: %s", _trace(exc))
             text, is_error = FAILED.format(tool="task_assign"), True
+        await self._after_drop()
         return f"{text}{await self._ask_about_stopped()}", is_error
 
     async def _answered(self, work: Awaitable[str]) -> tuple[str, bool]:
@@ -674,7 +759,10 @@ class TeamTools:
 
         if not getattr(self._settings, "goal_tool_grants_enabled", False):
             return {}, []
-        found = {grant.tool: grant_identity(grant) for grant in await self._store.tool_grants(self._ref.goal_id, include_standing=True)}
+        found = {
+            grant.tool: grant_identity(grant)
+            for grant in await self._store.tool_grants(self._ref.goal_id, include_standing=True)
+        }
         granted = {name: identity for name, identity in found.items() if identity is not None}
         usable = [n for n, identity in granted.items() if offered_now(n, lifted=mcp_tool_identity(n) == identity)]
         return granted, sorted(usable)
@@ -756,7 +844,12 @@ class TeamTools:
     def _next_round(task: TeamTask) -> str:
         if task.not_started == "found":
             return f"Call again with task={task.n} and a brief without them, or with justify, once."
-        return "It will not be started unless the owner says so. Keep its member for it, or give out other work."
+        if task.not_started == DROPPED:
+            return DROPPED_WORDS
+        return (
+            "It will not be started unless the owner says so. Giving its member another task drops it and withdraws "
+            "the request."
+        )
 
     # ---- the limits --------------------------------------------------------------------------------------------
 
@@ -787,6 +880,11 @@ class TeamTools:
             raise _Refused(
                 f"task {asked.retry} was not started because a task it waited for did not finish. Give its work out as "
                 "a new task"
+            )
+        elif view.task.not_started == DROPPED:
+            raise _Refused(
+                f"task {asked.retry} was dropped: its member was given other work, and the owner's request for it is "
+                "withdrawn. Give its work out as a new task"
             )
         elif view.task.not_started != ("found_twice" if asked.approved else "found"):
             raise _Refused(f"task {asked.retry} will not be started: details were found in it twice. Find another way")
@@ -970,10 +1068,11 @@ class TeamTools:
         }
         fields |= {f"input {k}": text for k, text in enumerate(inputs, start=1)}
         for name, text in fields.items():
-            if holds_secret(text):
+            if (found := secret_found(text)) is not None:
+                logger.info("F124: %s of a task holds what looks like a password or a key: %s", name.split()[0], found)
                 raise _Refused(
-                    f"{name} holds what looks like a password or a key; a task is never given one. Name a variable "
-                    "as $NAME, never its value; give a provider job by its handle from team_status"
+                    f"{name} holds what looks like a password or a key; a task is never given one. It holds {found}. "
+                    "Name a variable as $NAME, never its value; give a provider job by its handle from team_status"
                 )
 
     async def _gated(self, asked: Asked) -> Asked:
@@ -1284,6 +1383,7 @@ class TeamTools:
                 task = self._task_row(views, asked, digest, digests, goal)
                 if checked:
                     task.check_rounds = round_n
+                dropped = await self._drop_held(s, row, goal, views, asked, task) if asked.retry is None else ""
                 _stopped, pending = waits_on(views, task.after)
                 handed = [] if pending else await self._handed(views, task.after, asked)
                 # Always, also for a task that waits: an empty list replaces what a start of this n that failed after
@@ -1292,7 +1392,7 @@ class TeamTools:
                 copies = [*files, *(file for _n, file in handed)]
                 await asyncio.to_thread(team_task.write_copies, root_id, task.n, copies, settings.workspace_dir)
                 if pending:  # decided under the locks, from the rows they hold
-                    return await self._waiting(s, row, goal, asked, task, pending)
+                    return await self._waiting(s, row, goal, asked, task, pending) + dropped
                 if asked.artifact_paths and not asked.artifacts:
                     asked = await self._bind_started(s, goal, asked, task, digests)
                 if handed:  # bound by these digests; the text hash binds the files it was given
@@ -1378,7 +1478,117 @@ class TeamTools:
             self.gave_out += 1
         writes = team_task.task_folder if BOX_TOOLS.isdisjoint(asked.tools) else team_task.notes_folder
         folder = writes(self._ref.root_id, n).path
-        return f"Task {n} was given to {asked.member} and is queued (run {run_id}). It writes in {folder}/. {numbers}"
+        return (
+            f"Task {n} was given to {asked.member} and is queued (run {run_id}). It writes in {folder}/. {numbers}"
+            f"{dropped}"
+        )
+
+    async def _drop_held(
+        self, s: AsyncSession, row: GoalSession, goal: Goal, views: list[TaskView], asked: Asked, new: TeamTask
+    ) -> str:
+        """Under the session's and the goal's locks, in the transaction of the assignment: each task of this session
+        that the check stopped twice and that the member of ``new`` holds is dropped, and the owner's request for it
+        is withdrawn, whatever its state: staged (so it is never written), or pending (cancelled, as an ended root's
+        is). What the answer adds, "" for none."""
+        held = [
+            v.task for v in views if v.task.not_started == "found_twice" and _seat(v.task.member) == _seat(asked.member)
+        ]
+        said = []
+        if (
+            held
+        ):  # the owner's decision and a cancel take the root, then the proposal; so does this, and so does the start
+            await continuation._lock_root(s, self._agent_id, self._ref.root_id)
+        for old in held:
+            old.not_started = DROPPED
+            await self._withdraw(s, old)
+            said.append(
+                f"Task {old.n} (held for the owner) was dropped: its member {old.member} was given task {new.n}; the "
+                "owner's request is withdrawn."
+            )
+            logger.info("F124: task %s of a session was dropped, its member was given task %s", old.n, new.n)
+            s.add(
+                TeamMessage(
+                    agent_id=self._agent_id,
+                    goal_id=goal.id,
+                    session_id=row.id,
+                    at=(await s.execute(select(func.clock_timestamp()))).scalar_one(),
+                    sender="Nous",
+                    recipient="Coordinator",
+                    kind="note",
+                    body=f"Task {old.n} ({old.title}) was held for the owner and is dropped: {old.member} was given "
+                    f"task {new.n}. The owner's request is withdrawn.",
+                    source_key=f"dropped:{old.id}",
+                )
+            )
+            if goal.team_formation == "formed":
+                self._store.add_journal_row(
+                    s,
+                    goal.id,
+                    "state",
+                    f"Dropped task {old.n}, held for the owner: {old.member} was given task {new.n}",
+                    actor="chain",
+                    session_n=row.n,
+                )
+        return "".join(f" {line}" for line in said)
+
+    async def _withdraw(self, s: AsyncSession, task: TeamTask) -> None:
+        """End the owner's request for ``task`` (``TASK_START``, by its number and text hash) with one conditional
+        UPDATE per state, in the assignment's transaction, after ``_drop_held`` took the root (the order the owner's
+        decision, a cancel and the subtask's own start take: root, then the proposal's row). A
+        decision racing with this one reads the row's state under its own lock after it: one of them wins. A staged
+        request never reaches ``publish_staged``; a pending one is settled after the commit (``_after_drop``). An
+        approved one is left: its start is refused (``_start_asked``)."""
+        now = datetime.now(tz=UTC)
+        mine = (
+            IntentionProposal.agent_id == self._agent_id,
+            IntentionProposal.root_id == self._ref.root_id,
+            IntentionProposal.tool == continuation.TASK_START,
+            IntentionProposal.arguments["task"].astext == str(task.n),
+            IntentionProposal.arguments["text_hash"].astext == task.text_hash,
+        )
+        for state, by in (
+            (continuation.PROPOSAL_STAGED, {}),
+            (continuation.PROPOSAL_PENDING, {"decided_by": "system"}),
+        ):
+            moved = await s.execute(
+                update(IntentionProposal)
+                .where(*mine, IntentionProposal.state == state)
+                .values(
+                    state=continuation.PROPOSAL_CANCELLED, updated_at=now, **({"decided_at": now} if by else {}), **by
+                )
+                .returning(IntentionProposal.id)
+                .execution_options(synchronize_session=False)
+            )
+            self._withdrawing += [(pid, state == continuation.PROPOSAL_PENDING) for pid in moved.scalars()]
+
+    async def _after_drop(self) -> None:
+        """After the assignment's commit: tell what the withdrawn requests were waiting on, outside its locks. A
+        pending one is settled as an ended root's is (the intention that asked is told, its arrival may wake), in the
+        order the owner's decision takes: the root first. A staged one is only listed in ``withdrawn``. A row still
+        not cancelled (the assignment did not commit) is left alone. Never raises: the sweep wakes the arrival."""
+        done, self._withdrawing = self._withdrawing, []
+        try:
+            async with self._db.session() as s:
+                for pid, was_pending in done:
+                    row = await continuation._load_proposal(s, self._agent_id, pid, lock=False)
+                    if row is None or row.state != continuation.PROPOSAL_CANCELLED:
+                        continue
+                    if not was_pending:
+                        self.withdrawn.append(pid)
+                        continue
+                    await continuation._lock_root(s, self._agent_id, row.root_id)
+                    row = await continuation._load_proposal(s, self._agent_id, pid, lock=True)
+                    await continuation._settle_proposal(
+                        s,
+                        self._agent_id,
+                        row,
+                        continuation.PROPOSAL_CANCELLED,
+                        settings=self._settings,
+                        now=datetime.now(tz=UTC),
+                    )
+                await s.commit()
+        except Exception as exc:
+            logger.warning("F124: a withdrawn request was not settled (%s)", type(exc).__name__)
 
     async def _waiting(
         self, s: AsyncSession, row: GoalSession, goal: Goal, asked: Asked, task: TeamTask, pending: list[int]
@@ -1419,8 +1629,11 @@ class TeamTools:
             text = await asyncio.to_thread(
                 team_task.outputs_of, self._settings.workspace_dir, self._ref.root_id, d, view.run.result or "", chars
             )
-            if holds_secret(text):  # before the cut: a secret the cut splits would slip by
-                raise _Refused(f"what task {d} wrote holds what looks like a password or a key, so it is not handed on")
+            if (found := secret_found(text)) is not None:  # before the cut: a secret the cut splits would slip by
+                logger.info("F124: what task %s wrote holds what looks like a password or a key: %s", d, found)
+                raise _Refused(
+                    f"what task {d} wrote holds what looks like a password or a key, {found}, so it is not handed on"
+                )
             handed += [(d, file) for file in team_task.handed_files(text, d, chars, lines)]
         return handed
 
@@ -1574,6 +1787,11 @@ class TeamTools:
             task = await self._task(s, arguments.get("task"))
         if task is None or task.text_hash != arguments.get("text_hash"):
             raise _Refused("the task is not the one that was asked about")
+        if task.not_started == DROPPED:
+            raise _Refused(
+                f"task {task.n} was dropped, so the owner's yes does not start it: its member was given other work, "
+                "and the request is withdrawn. Give its work out as a new task"
+            )
         if task.not_started != "found_twice":
             raise _Refused(f"task {task.n} is not one the check stopped twice any more")
         goal, asked, files = await self._judged(task)
@@ -1649,16 +1867,20 @@ class TeamTools:
         try:
             async with self._db.session() as s:
                 numbers = (
-                    await s.execute(
-                        select(TeamTask.n)
-                        .where(
-                            TeamTask.agent_id == self._agent_id,
-                            TeamTask.session_id == self._ref.session_id,
-                            TeamTask.not_started == WAITING,
+                    (
+                        await s.execute(
+                            select(TeamTask.n)
+                            .where(
+                                TeamTask.agent_id == self._agent_id,
+                                TeamTask.session_id == self._ref.session_id,
+                                TeamTask.not_started == WAITING,
+                            )
+                            .order_by(TeamTask.n)
                         )
-                        .order_by(TeamTask.n)
                     )
-                ).scalars().all()
+                    .scalars()
+                    .all()
+                )
         except Exception as exc:
             logger.warning("F124: the waiting tasks were not read: %s", _trace(exc))
             return ""
@@ -1793,7 +2015,7 @@ class TeamTools:
                 line += f", continues task {task.continues_n}"
             if given := list(dict.fromkeys(str(item["from"]) for item in task.inputs if item.get("kind") == HANDED)):
                 line += f", handed what task{'s' if len(given) > 1 else ''} {', '.join(given)} wrote"
-            if task.not_started in ("found", "found_twice"):
+            if task.not_started in ("found", "found_twice", DROPPED):
                 line += f". {self._next_round(task)}"
             if view.state == "cancelled":
                 line += ". No result comes for it"

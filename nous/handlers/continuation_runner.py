@@ -178,6 +178,8 @@ class ArrivalState:
     resolution: Resolution | None = None
     # The proposals the turn staged with propose_action (2d); resolve_intention may then only ask.
     proposals: list[UUID] = field(default_factory=list)
+    # The staged ones this turn's task_assign calls cancelled (``TeamTools.withdrawn``, the same list): nothing to ask.
+    withdrawn: list[UUID] = field(default_factory=list)
     # What the arrival's model calls cost so far, added as each returns: every failure path charges it (2e).
     tokens_in: int = 0
     tokens_out: int = 0
@@ -275,7 +277,7 @@ def make_resolve_intention_executor(
         confidence = kwargs.get("confidence")
         if isinstance(confidence, bool) or not isinstance(confidence, int | float) or not 0 <= confidence <= 1:
             return "Error: confidence must be a number between 0 and 1.", True
-        if state.proposals and decision != "ask":
+        if any(p not in state.withdrawn for p in state.proposals) and decision != "ask":
             return "Error: you staged a proposal for the owner, so this turn must end with decision='ask'.", True
         if decision in ("continue", "revise") and (limits := await limits_of()).spawn_blocked:
             # escalate names the limit when one tripped it; a budget reason ahead of it names none.
@@ -1531,6 +1533,7 @@ class ContinuationRunner:
             extra_tools.update(goal_turn.tools)
         if team and goal_turn.team_tools is not None:
             goal_turn.team_tools.ask_owner = self._task_asker(claim, state)
+            state.withdrawn = goal_turn.team_tools.withdrawn
         try:
             try:
                 # The turn joins this scope: its diagnostic copies mask the links its members' results repeat.
@@ -2300,7 +2303,13 @@ class ContinuationRunner:
     async def answer_question(self, question_id: UUID, *, text: str, actor: str) -> continuation.AnswerRecorded:
         """The owner's answer to a question, recorded as the next result of every intention of the asking arrival.
         Raises ``continuation.QuestionNotFound`` or ``continuation.AnswerRefused`` (answered, expired or ended:
-        nothing written)."""
+        nothing written). A goal session's question whose session has no room left is the goal driver's to record
+        (``GoalDriver.answer_to_spent_session``): the old chain is ended without being woken, and a fresh session takes
+        the answer, now or at the goal's next start."""
+        if self._goals is not None:
+            taken = await self._goals.answer_to_spent_session(question_id, text=text, actor=actor)
+            if taken is not None:
+                return taken
         async with self._db.session() as session:
             recorded = await continuation.record_answer(
                 session, self._agent_id, question_id, text=text, actor=actor, settings=self._settings
@@ -2342,6 +2351,13 @@ class ContinuationRunner:
         async with self._db.session() as session:
             outcome = await continuation.cancel_root(session, self._agent_id, root_id, reason=reason, actor=actor)
             await session.commit()
+        return await self.after_cancel(outcome, reason=reason, actor=actor, cancelled_by=cancelled_by)
+
+    async def after_cancel(
+        self, outcome: continuation.CancelOutcome, *, reason: str, actor: str, cancelled_by: dict[str, str]
+    ) -> continuation.CancelOutcome:
+        """Steps 2 to 5 of ``cancel_root``, after the store's cancel has committed: also for a caller that committed
+        ``continuation.cancel_root`` in a transaction of its own (the goal driver, with an owner's answer)."""
         self._cancelled.update(outcome.root_ids)
         cancelled_dags = await self._cancel_dags(outcome.dag_ids, cancelled_by)
         stopped = await self._stop_turns(outcome.root_ids)

@@ -70,7 +70,7 @@ export interface TeamTask {
   inputs: string[];
   continues: number | null;
   state: string;
-  not_started: 'found' | 'found_twice' | 'waiting' | 'blocked' | null;
+  not_started: 'found' | 'found_twice' | 'waiting' | 'blocked' | 'dropped' | null;
   /** The numbers of the tasks it waits on. */
   after: number[];
   check_rounds: number;
@@ -348,6 +348,7 @@ export function notStartedText(task: TeamTask, ended: boolean): string | null {
   if (task.not_started === null) return null;
   if (task.not_started === 'waiting') return `It waits for ${tasksText(task.after)}. ${ended ? 'The session ended first.' : 'It starts by itself when they are done.'}`;
   if (task.not_started === 'blocked') return `It was not started: a task it waited for did not finish, the session ended, or it could no longer start as it was given. The coordinator decides what to do instead.`;
+  if (task.not_started === 'dropped') return `It was dropped: its member was given other work, so your request for it is withdrawn.`;
   if (task.not_started === 'found_twice') return `The check found details it does not need, twice. ${ended ? 'It was not started.' : 'It starts only if you say so.'}`;
   return `The check found details it does not need. ${ended ? 'It was not tried again.' : 'It may be tried once more.'}`;
 }

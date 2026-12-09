@@ -12,7 +12,6 @@ from goals_support import reset_goal_report_channel  # noqa: F401
 from sqlalchemy import select, update
 from test_goal_teams_ask import ASK, asked, proposals, turn, yes
 from test_goal_teams_assign import (
-    CLEAN,
     FOUND,
     OUT,
     PRIVATE,
@@ -73,15 +72,6 @@ def asking(w, *, on=None) -> tuple[TeamTools, list[dict]]:
 # ---- the moments a yes could not start it -------------------------------------------------------------------------
 
 
-async def _busy(w):
-    assert not (await assign(w, OUT, on=tools(w, arrival_n=8, client=Client(CLEAN)), title="Other"))[1]
-
-    async def free():
-        await finish(w, next(run for run in await runs(w) if run.status == "pending"))
-
-    return "is still on task 2", free
-
-
 async def _queue(w):
     w.env.settings.goals_queue_headroom = MAX_PENDING
 
@@ -101,7 +91,8 @@ async def _names(w):
     return "1 of 1 members are working", free
 
 
-MOMENTS = {"busy": _busy, "queue": _queue, "names": _names}
+# No "busy" moment: giving a held task's member other work drops the held task (test_goal_teams_held_dropped).
+MOMENTS = {"queue": _queue, "names": _names}
 
 
 @pytest.mark.parametrize("moment", MOMENTS)

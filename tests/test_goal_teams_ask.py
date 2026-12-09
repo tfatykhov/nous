@@ -19,7 +19,6 @@ from test_goal_teams_assign import (
     CLEAN,
     FOUND,
     OUT,
-    PRIVATE,
     WHY,
     Client,
     assign,
@@ -333,14 +332,6 @@ async def _refuses(w, tmp_path):
     await w.env.heart.add_censor(CensorInput(trigger_pattern="kettle", reason="no kettles", action="refuse"))
 
 
-async def _private_side(w, tmp_path):
-    from test_goal_teams_assign import finish
-
-    assert not (await assign(w, {**PRIVATE, "member": OUT["member"]}, on=tools(w, arrival_n=9)))[1]
-    [run] = await runs(w)
-    await finish(w, run, metadata_={**run.metadata_, "team_private_read": True})
-
-
 @pytest.mark.parametrize(
     ("change", "words"),
     [
@@ -356,7 +347,6 @@ async def _private_side(w, tmp_path):
         (_roles_off, "are off"),
         (_model, "not on the owner's model list"),
         (_refuses, "no kettles"),
-        (_private_side, "has worked on the private side"),
     ],
 )
 async def test_a_yes_to_what_may_not_start_any_more_starts_nothing_and_says_so(runner_env, tmp_path, change, words):  # noqa: F811

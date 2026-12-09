@@ -1732,7 +1732,8 @@ async def test_a_report_older_than_the_age_window_is_still_claimed(env_factory):
     row_id = await _goal_report(w, goal, created_at=old)
     assert (await w.driver.tick()).claimed == 1
     assert (await _inbox(w, row_id)).delivered_at is not None
-    assert len(await _journal(w, goal, "report")) == 1
+    (journalled,) = await _journal(w, goal, "report")
+    assert journalled.created_at == old  # when the chain wrote it, not when the tick claimed it
 
 
 async def test_more_than_fifty_reports_are_all_journalled(env_factory):  # noqa: F811
@@ -1799,6 +1800,12 @@ async def test_two_claims_at_once_journal_each_report_once(env_factory):  # noqa
 # ---- questions and answers, and a real ask ----------------------------------------------------------------------
 
 
+async def _rows_of(w: SimpleNamespace, *where) -> list[ResultInbox]:
+    async with w.db.session() as s:
+        query = select(ResultInbox).where(ResultInbox.agent_id == w.agent, *where).order_by(ResultInbox.created_at)
+        return list((await s.execute(query)).scalars())
+
+
 async def _question_id(w: SimpleNamespace, arrival_id) -> uuid.UUID:
     async with w.db.session() as s:
         query = select(ResultInbox.source_id).where(
@@ -1829,6 +1836,17 @@ async def test_questions_and_answers_of_a_session_are_journalled_once(env_factor
     assert len(answer.intention_ids) == 2  # one answer row per waiting intention
     for intention in (root, child):
         await set_intention(w.env, intention.id, state="closed", close_reason="resolved")
+    # The close comes later than the question and the answer: their journal rows keep their own times.
+    async with w.db.session() as s:
+        await s.execute(
+            update(ResultInbox)
+            .where(ResultInbox.agent_id == w.agent, ResultInbox.arrival_id == asked.arrival_id)
+            .values(created_at=ResultInbox.created_at - timedelta(hours=8))
+        )
+        await s.commit()
+    times: dict[str, datetime] = {}
+    for row in await _rows_of(w, ResultInbox.arrival_id == asked.arrival_id):  # oldest first: the first answer row
+        times.setdefault(row.msg_type, row.created_at)
     assert (await w.driver.tick()).closed == 1
     async with w.db.session() as s:  # the close's step again, on the closed session: each row is journalled once
         assert await w.driver._journal_questions_and_answers(s, goal.id, await s.get(GoalSession, session.id)) == 0
@@ -1837,6 +1855,8 @@ async def test_questions_and_answers_of_a_session_are_journalled_once(env_factor
     assert [(q.text, q.actor, q.session_n) for q in questions] == [("Which folder holds the notes?", "chain", 1)]
     assert [(a.text, a.actor, a.session_n) for a in answers] == [("The notes folder.", "owner", 1)]
     assert questions[0].evidence[0].startswith("row:") and answers[0].evidence[1] == f"arrival:{asked.arrival_id}"
+    assert (questions[0].created_at, answers[0].created_at) == (times["QUESTION"], times["INFORM"])
+    assert questions[0].created_at < (await _session(w, session.id)).ended_at - timedelta(hours=7)
     ended = (await _journal(w, goal))[-1]
     assert ended.kind == "state" and ended.seq > answers[0].seq > questions[0].seq
     assert (await _session(w, session.id)).outcome == "asked"
