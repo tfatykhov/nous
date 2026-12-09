@@ -178,6 +178,8 @@ class ArrivalState:
     resolution: Resolution | None = None
     # The proposals the turn staged with propose_action (2d); resolve_intention may then only ask.
     proposals: list[UUID] = field(default_factory=list)
+    # The staged ones this turn's task_assign calls cancelled (``TeamTools.withdrawn``, the same list): nothing to ask.
+    withdrawn: list[UUID] = field(default_factory=list)
     # What the arrival's model calls cost so far, added as each returns: every failure path charges it (2e).
     tokens_in: int = 0
     tokens_out: int = 0
@@ -275,7 +277,7 @@ def make_resolve_intention_executor(
         confidence = kwargs.get("confidence")
         if isinstance(confidence, bool) or not isinstance(confidence, int | float) or not 0 <= confidence <= 1:
             return "Error: confidence must be a number between 0 and 1.", True
-        if state.proposals and decision != "ask":
+        if any(p not in state.withdrawn for p in state.proposals) and decision != "ask":
             return "Error: you staged a proposal for the owner, so this turn must end with decision='ask'.", True
         if decision in ("continue", "revise") and (limits := await limits_of()).spawn_blocked:
             # escalate names the limit when one tripped it; a budget reason ahead of it names none.
@@ -1531,6 +1533,8 @@ class ContinuationRunner:
             extra_tools.update(goal_turn.tools)
         if team and goal_turn.team_tools is not None:
             goal_turn.team_tools.ask_owner = self._task_asker(claim, state)
+            # shortcut: getattr until fix/team-held-tasks (which adds ``withdrawn``) is merged, then plain access.
+            state.withdrawn = getattr(goal_turn.team_tools, "withdrawn", state.withdrawn)
         try:
             try:
                 # The turn joins this scope: its diagnostic copies mask the links its members' results repeat.
