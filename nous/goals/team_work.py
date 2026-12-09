@@ -45,7 +45,8 @@ _FILE_UNSAFE = re.compile(r"[^A-Za-z0-9 _.,()/-]")
 NOT_STARTED, QUEUED, WORKING, DONE = "not started", "queued", "working", "done"
 COULD_NOT, FAILED, CANCELLED = "could not finish", "failed", "cancelled"
 OPEN = frozenset({QUEUED, WORKING})
-WAITING, BLOCKED = "waiting", "blocked"  # two of the reasons a task has no run (``TeamTask.not_started``)
+# Three of the reasons a task has no run (``TeamTask.not_started``).
+WAITING, BLOCKED, DROPPED = "waiting", "blocked", "dropped"
 HANDED = "handed"  # the kind of an item of ``TeamTask.inputs`` that a task it waited for handed on at its start
 _ENDED = {FAILED: "failed", CANCELLED: "was cancelled", COULD_NOT: "could not finish"}
 

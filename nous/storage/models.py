@@ -879,7 +879,8 @@ class TeamTask(Base):
         UniqueConstraint("session_id", "assign_key", name="uq_team_tasks_key"),
         CheckConstraint("side IN ('out', 'private', 'neither')", name="team_tasks_side_check"),
         CheckConstraint(
-            "not_started IN ('found', 'found_twice', 'waiting', 'blocked')", name="team_tasks_not_started_check"
+            "not_started IN ('found', 'found_twice', 'waiting', 'blocked', 'dropped')",
+            name="team_tasks_not_started_check",
         ),
         CheckConstraint("(run_id IS NULL) = (not_started IS NOT NULL)", name="chk_team_tasks_run"),
         {"schema": "brain"},
