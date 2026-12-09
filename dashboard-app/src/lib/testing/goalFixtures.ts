@@ -194,7 +194,7 @@ export const DETAIL_KEYS = [
   'spent_total', 'spent_today', 'deadline_at', 'next_wake_at', 'open_session', 'pending_request', 'awaiting_count', 'mode',
   'updated_at', 'objective', 'done_when', 'origin_channel', 'deadline_days', 'sessions_per_day', 'min_interval_seconds',
   'jobs_per_day', 'quiet_hours_ok', 'stall_limit', 'mode_until', 'mode_hours', 'commands', 'approved_at', 'finished_at',
-  'created_at', 'plan', 'sessions', 'sessions_total', 'journal', 'pause_sentence', 'actions', 'resume_blocked', 'spend_note',
+  'created_at', 'plan', 'attachments', 'sessions', 'sessions_total', 'journal', 'pause_sentence', 'actions', 'resume_blocked', 'spend_note',
   'awaiting',
 ];
 

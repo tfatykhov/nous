@@ -33,6 +33,8 @@ KEYS = (
     "team_rounds_default",
     "team_session_budget_default",
     "team_task_cap_default",
+    "goal_attachment_max_mb",
+    "goal_attachments_total_mb",
 )
 RANGES = {
     "max_turns": (5, 1000),
@@ -55,6 +57,8 @@ RANGES = {
     "team_rounds_default": (2, 40),
     "team_session_budget_default": (100000, 5000000),
     "team_task_cap_default": (20000, 500000),
+    "goal_attachment_max_mb": (1, 32),
+    "goal_attachments_total_mb": (1, 200),
 }
 
 
