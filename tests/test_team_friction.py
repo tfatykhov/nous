@@ -506,6 +506,20 @@ async def test_a_task_after_one_that_wrote_150k_characters_is_handed_it_in_box_s
     assert [item["from"] for item in row.inputs if item.get("kind") == "handed"] == [1] * len(copies)
 
 
+@pg
+async def test_what_is_handed_on_is_held_to_what_is_left_of_half_the_cap(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    await set_goal(w, task_token_cap=20_000)  # half: about 40,000 characters for the task's text and all it is given
+    assert not (await assign(w, member="Ann"))[1]
+    put(w, 1, "out/big.md", ("y" * 99 + "\n") * 1_500)  # 150,000 characters
+    await finish(w, (await runs(w))[0], result="Done.")
+    text, error = await assign(w, member="Bo", after=[1], on=tools(w, arrival_n=2))
+    assert not error, text
+    folder = tmp_path / "intentions" / str(w.root.id) / "tasks" / "2" / "inputs"
+    handed = sum(len(path.read_text(encoding="utf-8")) for path in folder.iterdir())
+    assert 0 < handed <= 40_000 + 2_000, handed  # the cut's markers and line prefixes are a little over
+
+
 # ---- plan-step holds -----------------------------------------------------------------------------------------------
 
 

@@ -93,6 +93,7 @@ LATER_TOOLS: frozenset[str] = frozenset({"bash", "run_python"})
 
 TITLE_MAX, BRIEF_MAX, DONE_WHEN_MAX, JUSTIFY_MAX = 120, 12_000, 500, 500
 AFTER_MAX = 4  # the tasks one task may wait on
+HANDED_FLOOR = 8_000  # characters handed on even when a task's own text uses its share of the cap: the reports
 COORDINATOR_SHARE = 0.10
 COORDINATOR_MIN = 60_000
 FOUND_PER_SESSION = 6  # briefs with standing findings before the session stops checking online work
@@ -489,11 +490,21 @@ def _attached(goal: Goal) -> tuple[str, ...]:
     return tuple(str(item.get("path", "")) for item in goal.attachments or [])
 
 
+def _own_chars(asked: Asked, files: Sequence[team_task.InputFile]) -> int:
+    return len(asked.title) + len(asked.brief) + len(asked.done_when) + sum(len(file.text) for file in files)
+
+
+def _handed_budget(goal: Goal, asked: Asked, files: Sequence[team_task.InputFile]) -> int:
+    """The characters the tasks in ``after`` may hand on together: what is left of half the cap (at about 4 characters
+    a token) after the task's own text and files, never more than ``INPUTS_CHARS_MAX``."""
+    return min(team_task.INPUTS_CHARS_MAX, max(HANDED_FLOOR, 2 * int(goal.task_token_cap) - _own_chars(asked, files)))
+
+
 def _fits_cap(goal: Goal, asked: Asked, files: Sequence[team_task.InputFile]) -> None:
     """Refuses a task whose own text and input files, at about 4 characters a token, are over half its token cap:
     they are sent with every call of its member. What the tasks in ``after`` hand on is not known yet and not counted.
     shortcut: an image counts as its placeholder text only, count its tokens if images grow common."""
-    chars = len(asked.title) + len(asked.brief) + len(asked.done_when) + sum(len(file.text) for file in files)
+    chars = _own_chars(asked, files)
     cap = int(goal.task_token_cap)
     if chars // 4 > cap // 2:
         raise _Refused(
@@ -592,10 +603,10 @@ class TeamTools:
         asked = replace(asked, inputs=team_task.as_listed(asked.inputs, self._settings.workspace_dir, listed))
         box = not BOX_TOOLS.isdisjoint(asked.tools)
         files = await asyncio.to_thread(team_task.read_inputs, asked.inputs, self._settings, listed, box=box)
-        _fits_cap(goal, asked, files)
         await self._inputs_allowed(asked)
         names = [*asked.artifact_paths, *(a.path for a in asked.artifacts)]  # a folder's files too
         self._no_secret(asked, [*(file.text for file in files), *names])
+        _fits_cap(goal, asked, files)
         asked = await self._gated(asked)
         digests = [file.digest for file in files]
         digest = self._digest(goal, asked, digests)
@@ -1435,7 +1446,8 @@ class TeamTools:
                     task.check_rounds = round_n
                 dropped = await self._drop_held(s, row, goal, views, asked, task) if asked.retry is None else ""
                 _stopped, pending = waits_on(views, task.after)
-                handed = [] if pending else await self._handed(views, task.after, asked)
+                budget = _handed_budget(goal, asked, files)
+                handed = [] if pending else await self._handed(views, task.after, asked, budget)
                 # Always, also for a task that waits: an empty list replaces what a start of this n that failed after
                 # its copy left in inputs/.
                 root_id = self._ref.root_id
@@ -1665,15 +1677,14 @@ class TeamTools:
         )
 
     async def _handed(
-        self, views: list[TaskView], after: Sequence[int], asked: Asked
+        self, views: list[TaskView], after: Sequence[int], asked: Asked, budget: int
     ) -> list[tuple[int, team_task.InputFile]]:
         """What each task of ``after``, all done, hands on to the task that waited for them, by its number: an equal
         share each (``team_task.outputs_of``). A task that goes online is handed nothing of a task that is not done or
-        whose folder ``read_goal_file`` would not read to it. Raises when what one wrote seems to hold a secret."""
+        whose folder ``read_goal_file`` would not read to it. Raises when what one wrote seems to hold a secret.
+        ``budget``: the characters all of them may hand on (``_handed_budget``)."""
         by_n = {view.task.n: view for view in views}
-        chars, lines = (
-            limit // max(1, len(after)) for limit in (team_task.INPUTS_CHARS_MAX, team_task.INPUTS_LINES_MAX)
-        )
+        chars, lines = (limit // max(1, len(after)) for limit in (budget, team_task.INPUTS_LINES_MAX))
         handed = []
         for d in after:
             view = by_n[d]
