@@ -79,6 +79,7 @@ PURPOSES: frozenset[str] = frozenset(
         "a2ui_compose",
         "dag_fix",
         "pdf_transcription",
+        "file_analysis",  # read_file asked a question about a workspace file: another model reads it
         "email_classify",
         "promise_gate_classifier",  # F111 stage 2: is one flagged sentence a promise (promise_classifier.py)
         "outside_judge",  # F118: the outside judge's verdict on a resolved decision (nous/judge/model_judge.py)
@@ -90,7 +91,8 @@ PURPOSES: frozenset[str] = frozenset(
     }
 )
 # The purposes whose calls' text is never stored, whatever the setting.
-PURPOSES_WITHOUT_TEXT: frozenset[str] = frozenset({"brief_judge"})
+# file_analysis: a workspace file read for read_file's question, its text or pages, is never kept as text.
+PURPOSES_WITHOUT_TEXT: frozenset[str] = frozenset({"brief_judge", "file_analysis"})
 # The runner's own calls: what /context/log*, /dashboard/cache and /dashboard/observability list.
 MAIN_LOOP_PURPOSES: frozenset[str] = frozenset(
     {

@@ -199,8 +199,9 @@ Known gaps for Phase 1:
 - The executor guard still cannot see a consequential control that sits outside any form and carries a neutral
   label and accessible name (a `div` with an `onclick` that posts), nor look inside a cross-origin frame (it
   refuses to act there); those rely on the model layer.
-- **Screenshots are isolated by convention only.** The outer agent receives `screenshot_path` and has
-  `read_file`, so it can read the image. Nothing technical stops it; the rule is that it does not.
+- **Screenshots are only partly isolated.** The outer agent receives `screenshot_path`. `read_file` refuses to
+  show an image under `<workspace>/browser-task/`, but `bash` can copy one elsewhere and `read_file` would show the
+  copy; the rule is that it does not.
 
 ## Settings
 

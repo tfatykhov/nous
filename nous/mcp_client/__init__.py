@@ -1,11 +1,12 @@
 """F112 MCP client: the agent uses tools of external MCP servers, as ``mcp__<server>__<tool>``.
 
-Imported only when ``NOUS_MCP_CLIENT_ENABLED`` is on (``nous/main.py``, and ``nous/api/rest.py`` for the routes), and
-by ``nous/judge/second_settings.py`` for ``secrets`` alone (the sealing of the second judge's key) when
-``NOUS_OUTSIDE_JUDGE_SETTINGS_ENABLED`` is on.
+Imported only when ``NOUS_MCP_CLIENT_ENABLED`` is on (``nous/main.py``, and ``nous/api/rest.py`` for the routes), by
+``nous/judge/second_settings.py`` for ``secrets`` alone (the sealing of the second judge's key) when
+``NOUS_OUTSIDE_JUDGE_SETTINGS_ENABLED`` is on, and by ``read_file`` for ``images`` alone when it reads an image.
 ``transport.py`` is the one module that opens sessions with the MCP SDK's client; ``oauth.py`` (PR 2d) imports only the
-SDK's auth models and helpers, and imports ``transport.py``. The manager imports ``oauth.py``, so importing this
-package loads the SDK: it is imported only with the flag on.
+SDK's auth models and helpers, and imports ``transport.py``. The manager imports ``oauth.py``, so loading the manager
+loads the SDK: it is loaded only with the flag on. The package itself loads nothing: ``images.py`` (no SDK, no
+logging filters) is also imported by ``read_file`` for a workspace image, with the flag on or off.
 
 Who adds a server: the owner, with a request to the ``/integrations/mcp`` routes (``nous/api/mcp_client_routes.py``,
 behind the proxy's secret header) or with the seed command on the host. That request is the approval: the change
@@ -26,6 +27,15 @@ registers as stored, after ``bridge.prepare_tool`` cleans and checks it), or any
 this process (``run_python`` can import this package).
 """
 
-from nous.mcp_client.manager import McpClientManager
+from typing import Any
 
 __all__ = ["McpClientManager"]
+
+
+def __getattr__(name: str) -> Any:
+    """``McpClientManager`` on first use, so importing ``nous.mcp_client.images`` loads neither it nor the SDK."""
+    if name == "McpClientManager":
+        from nous.mcp_client.manager import McpClientManager
+
+        return McpClientManager
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

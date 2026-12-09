@@ -40,6 +40,7 @@ def test_both_switches_start_off_and_no_environment_variable_sets_one():
         ("goal_resource_mode", "off"),
         ("brief_check_mode", "refuse"),
         ("brief_check_model", "claude-haiku-5-5"),
+        ("file_analysis_model", "claude-haiku-5-5"),
     ):
         entry = entry_by_key(key)
         assert entry.card == TEAM and entry.kind == "switch" and entry.default == start == getattr(settings, key)
@@ -56,6 +57,11 @@ def test_both_switches_start_off_and_no_environment_variable_sets_one():
         ("brief_check_mode", ["refuse", "check", "skip"], ["off", "on", None, 1, ["check"]]),
         (
             "brief_check_model",
+            ["claude-haiku-5-5"],
+            ["", "gpt-9", "Claude-x", "xclaude-", None, 5, ["claude-x"], "claude-" + "x" * 80],
+        ),
+        (
+            "file_analysis_model",
             ["claude-haiku-5-5"],
             ["", "gpt-9", "Claude-x", "xclaude-", None, 5, ["claude-x"], "claude-" + "x" * 80],
         ),
@@ -118,6 +124,7 @@ async def test_each_is_saved_and_read_at_its_next_use(rig):  # noqa: F811
         ("goal_resource_mode", "on", True),
         ("brief_check_mode", "skip", True),
         ("brief_check_model", "claude-opus-5-5", False),
+        ("file_analysis_model", "claude-opus-5-5", False),
     ):
         if confirm:
             asked = await _send(r.app, "PUT", f"/autonomy/entries/{key}", headers=OWNER, json={"value": value})
@@ -133,15 +140,16 @@ async def test_each_is_saved_and_read_at_its_next_use(rig):  # noqa: F811
 
 
 @pytest.mark.postgres_only
-async def test_the_model_of_the_check_is_one_of_the_claude_models_offered(rig):  # noqa: F811
+@pytest.mark.parametrize("model_key", ["brief_check_model", "file_analysis_model"])
+async def test_the_model_of_the_check_is_one_of_the_claude_models_offered(rig, model_key):  # noqa: F811
     r = await rig()
     r.settings._worker_models = ("other-model", "claude-own")
     body = await _get(r, "/autonomy/team")
-    [row] = [e for e in body["entries"] if e["key"] == "brief_check_model"]
+    [row] = [e for e in body["entries"] if e["key"] == model_key]
     assert "claude-own" in row["values"] and "other-model" not in row["values"]
     assert all(value.startswith("claude-") for value in row["values"])
     for value in ("other-model", "claude-never-heard-of", "claude"):
-        refused = await _send(r.app, "PUT", "/autonomy/entries/brief_check_model", headers=OWNER, json={"value": value})
+        refused = await _send(r.app, "PUT", f"/autonomy/entries/{model_key}", headers=OWNER, json={"value": value})
         assert refused.status_code == 400, value
     for key in ("coordinator_mode", "brief_check_mode"):  # their values are fixed
         [row] = [e for e in body["entries"] if e["key"] == key]
@@ -151,7 +159,7 @@ async def test_the_model_of_the_check_is_one_of_the_claude_models_offered(rig): 
 @pytest.mark.postgres_only
 async def test_a_stored_value_that_cannot_stand_is_the_default(rig):  # noqa: F811
     r = await rig()
-    for key in ("coordinator_mode", "brief_check_mode", "brief_check_model"):
+    for key in ("coordinator_mode", "brief_check_mode", "brief_check_model", "file_analysis_model"):
         entry = entry_by_key(key)
         r.store._apply_entry(entry, "something else", stored=True)
         assert getattr(r.settings, key) == entry.default
@@ -160,8 +168,15 @@ async def test_a_stored_value_that_cannot_stand_is_the_default(rig):  # noqa: F8
 def test_none_is_read_when_the_app_is_built():
     """Each is read where it is used, so a change holds from the next use on."""
     names = {
-        "coordinator_mode", "team_formation_mode", "goal_resource_mode", "brief_check_mode", "brief_check_model", "brief_checks_per_day",
-        "goal_auto_finish_mode", *NUMBERS
+        "coordinator_mode",
+        "team_formation_mode",
+        "goal_resource_mode",
+        "brief_check_mode",
+        "brief_check_model",
+        "brief_checks_per_day",
+        "file_analysis_model",
+        "goal_auto_finish_mode",
+        *NUMBERS,
     }
     for path in (ROOT / "nous").rglob("*.py"):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):

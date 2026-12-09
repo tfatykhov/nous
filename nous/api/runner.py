@@ -284,6 +284,7 @@ class Dispatched(NamedTuple):
     send_key: str | None
     ledger_entry_id: UUID | None
     images: list[dict] | None = None  # the image blocks of the call's result (``CallOutcome.images``)
+    usage: dict[str, int] | None = None  # a model call the tool made itself (``CallOutcome.usage``)
 
 
 class SingleCall(NamedTuple):
@@ -4394,6 +4395,11 @@ class AgentRunner:
                                             else:
                                                 result_text, is_error, timed_out = item
                                                 _call_images = outcome.images
+                                                if outcome.usage:  # read_file's question: its model call counts
+                                                    total_usage["input_tokens"] += billed_input(outcome.usage)
+                                                    total_usage["output_tokens"] += outcome.usage.get(
+                                                        "output_tokens", 0
+                                                    )
                                     except (asyncio.CancelledError, GeneratorExit):
                                         # Client disconnect / stream closed mid-call: the
                                         # side effect may or may not have happened.
@@ -4916,7 +4922,9 @@ class AgentRunner:
             if _write_lock2 is not None:
                 # Held until an orphaned worker thread finishes.
                 release_write_path_lock_after(_write_lock2, outcome.write_worker)
-        return Dispatched(result_text, is_error, suppressed, send_key, entry_id, None if is_error else outcome.images)
+        return Dispatched(
+            result_text, is_error, suppressed, send_key, entry_id, None if is_error else outcome.images, outcome.usage
+        )
 
     async def execute_single_call(self, ctx: ExecutionContext, tool_name: str, tool_input: dict) -> SingleCall:
         """Run ONE call the owner approved (F099 2d), with no model in between.
@@ -5790,6 +5798,9 @@ class AgentRunner:
                             )
                             result_text, is_error = dispatched.text, dispatched.is_error
                             call_images = dispatched.images
+                            if dispatched.usage:  # read_file's question: its model call counts toward the run
+                                total_usage["input_tokens"] += billed_input(dispatched.usage)
+                                total_usage["output_tokens"] += dispatched.usage.get("output_tokens", 0)
                             suppressed = dispatched.suppressed
                             ledger_entry_id = dispatched.ledger_entry_id
                         duration_ms = int((time.monotonic() - start_time) * 1000)

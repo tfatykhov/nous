@@ -5,7 +5,7 @@ import { initRouter } from '../../lib/router';
 import { change, limitRow, limitsAnswer } from '../../lib/testing/autonomyFixtures';
 import { TEAM_LIMIT_KEYS, TEAM_LIMITS_HINT, TEAM_LIMITS_TITLE } from '../../lib/autonomy_settings';
 import {
-  BUILTIN_TYPES, CRITIC, MODELS, READER, SCOUT, STARTING_SETS, TOOLS, typesRow, checkModelRow, checkRow, coordinatorRow, modeRow, modelsRow, role, roleText, rolesRow, setsRow, teamAnswer,
+  BUILTIN_TYPES, CRITIC, MODELS, READER, SCOUT, STARTING_SETS, TOOLS, typesRow, checkModelRow, checkRow, fileModelRow, coordinatorRow, modeRow, modelsRow, role, roleText, rolesRow, setsRow, teamAnswer,
 } from '../../lib/testing/teamFixtures';
 import {
   TOOL_USE_TITLE, checksText, clashText, diffLines, modelsInUse, roleText as roleWords, rolesSorted, setNameProblem, teamChangeLine,
@@ -57,7 +57,7 @@ beforeEach(() => {
     'GET /autonomy/log?kind=team': () => [200, { enabled: true, changes: [] }],
     'GET /autonomy/limits': () => [200, limitsAnswer(NUMBERS)],
     [`GET /autonomy/team/roles/${READER}`]: () => [200, roleText()],
-    ...Object.fromEntries(['worker_options_mode', 'worker_models', 'worker_tool_sets', 'worker_personas', 'worker_member_types', 'coordinator_mode', 'team_formation_mode', 'goal_resource_mode', 'brief_check_mode', 'brief_check_model', 'goal_auto_finish_mode'].map((k) => [`PUT /autonomy/entries/${k}`, save(k)])),
+    ...Object.fromEntries(['worker_options_mode', 'worker_models', 'worker_tool_sets', 'worker_personas', 'worker_member_types', 'coordinator_mode', 'team_formation_mode', 'goal_resource_mode', 'brief_check_mode', 'brief_check_model', 'file_analysis_model', 'goal_auto_finish_mode'].map((k) => [`PUT /autonomy/entries/${k}`, save(k)])),
   };
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
     const method = init.method ?? 'GET';
@@ -261,6 +261,23 @@ describe('Team: models', () => {
     await fireEvent.click(button(section, 'Add'));
     await within(section).findByText('claude-x added.');
     expect(sent('PUT')[0][1]).toEqual({ value: ['claude-haiku-5-5', 'claude-x'], confirm: false, expected: 10 });
+  });
+  it('the model that reads files is saved from its select, and put back when refused', async () => {
+    await show({ entries: [modeRow(), modelsRow(), setsRow(), rolesRow(), fileModelRow({ value: 'claude-old' })] });
+    const section = await card('Models for tasks');
+    const select = within(section).getByLabelText('Model that reads files') as HTMLSelectElement;
+    expect([...select.options].map((o) => o.value)).toEqual(['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5', 'claude-old']);
+    expect(select.value).toBe('claude-old');
+    handlers['PUT /autonomy/entries/file_analysis_model'] = () => [409, { error: MOVED }];
+    await fireEvent.change(select, { target: { value: 'claude-sonnet-5-5' } });
+    expect(await within(section).findByText(MOVED)).toBeTruthy();
+    expect(select.value).toBe('claude-old');
+    handlers['PUT /autonomy/entries/file_analysis_model'] = save('file_analysis_model');
+    await fireEvent.change(select, { target: { value: 'claude-sonnet-5-5' } });
+    await waitFor(() => expect(sent('PUT').at(-1)).toEqual(
+      ['/autonomy/entries/file_analysis_model', { value: 'claude-sonnet-5-5', confirm: false, expected: null }]));
+    expect(teamChangeLine(change({ id: 1, key: 'file_analysis_model', label: 'L', old: null, new: 'claude-opus-5-5' }), []))
+      .toContain('L: claude-haiku-5-5 to claude-opus-5-5');
   });
   it('removes one, never the last, and returns to the two', async () => {
     await show({ entries: [modeRow(), modelsRow({ value: ['claude-opus-5-5', 'claude-haiku-5-5'], source: 'owner' }), setsRow(), rolesRow()] });

@@ -79,7 +79,11 @@ def test_nothing_else_imports_the_client_and_only_transport_and_oauth_import_the
     # nous/api/mcp_client_routes.py is the routes' module: only rest.py imports it, under the flag (next test).
     allowed = ("nous/main.py", "nous/api/mcp_client_routes.py")
     # F118 PR 3: the second judge's settings seal its key with the credentials' sealing code, and import nothing else.
-    sealing_only = {"nous/judge/second_settings.py": "nous.mcp_client.secrets"}
+    # read_file re-encodes a workspace image with the client's image code (no SDK), imported when an image is read.
+    sealing_only = {
+        "nous/judge/second_settings.py": "nous.mcp_client.secrets",
+        "nous/api/builtin_tools.py": "nous.mcp_client.images",
+    }
     for path in (ROOT / "nous").rglob("*.py"):
         rel = path.relative_to(ROOT).as_posix()
         for _node, module in _imports_of(ast.parse(path.read_text(encoding="utf-8"))):
