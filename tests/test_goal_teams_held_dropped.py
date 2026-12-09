@@ -3,6 +3,7 @@ every state it can be in, and a later yes or a re-ask is refused. And a refusal 
 
 from __future__ import annotations
 
+import asyncio
 import re
 
 import pytest
@@ -11,6 +12,7 @@ from sqlalchemy import select
 from test_goal_teams_ask import ASK, TWICE, asked, proposals, turn, yes
 from test_goal_teams_assign import CLEAN, FOUND, OUT, Client, assign, finish, rows, runs, tools, world
 
+from nous.brain import continuation
 from nous.goals.team_tools import secret_found
 from nous.storage.models import TeamMessage
 
@@ -135,3 +137,36 @@ async def test_the_input_refusal_says_what_matched(runner_env, tmp_path, caplog)
     text, is_error = await assign(w, OUT, inputs=["a.md"])
     assert is_error and "input 1 holds" in text and "a 27-character value (an API-key pattern)" in text
     assert not leaks(value, text) and not leaks(value, caplog.text)
+
+
+# ---- a yes racing with the drop has one winner ---------------------------------------------------------------------
+
+
+async def test_a_yes_that_came_first_wins_the_row_and_the_start_refuses_the_dropped_task(runner_env, tmp_path):  # noqa: F811
+    w, proposal = await asked(runner_env, tmp_path)
+    async with w.db.session() as s:  # the yes is recorded; nothing has started the task yet
+        done = await continuation.decide_proposal(
+            s, w.agent, proposal.id, approve=True, actor="owner", settings=w.env.settings
+        )
+        await s.commit()
+    assert done.state == "approved"
+    text, is_error = await assign(w, NEW, on=tools(w, arrival_n=2, client=Client(CLEAN)))
+    assert not is_error and DROPPED_SAID in text
+    assert [p.state for p in await proposals(w)] == ["approved"]  # the update found nothing pending
+    text, started = await tools(w, arrival_n=3).start_asked(proposal.arguments)
+    assert not started and "was dropped" in text
+
+
+async def test_a_yes_that_comes_while_the_drop_is_uncommitted_waits_and_is_refused(runner_env, tmp_path):  # noqa: F811
+    w, proposal = await asked(runner_env, tmp_path)
+    [held] = await rows(w)
+    on = tools(w, arrival_n=2)
+    async with w.db.session() as s:  # the assignment's transaction: the proposal row is updated, not committed
+        await on._withdraw(s, held)
+        late = asyncio.create_task(yes(w, proposal))
+        await asyncio.sleep(1)
+        assert not late.done()  # it waits on the row: it takes the root, then the proposal, and never the session
+        await s.commit()
+    done = await asyncio.wait_for(late, 30)
+    assert (done.state, done.refusal) == ("cancelled", "ended")
+    await on._after_drop()  # settles what the intention was told, after the commit

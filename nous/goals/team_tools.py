@@ -492,7 +492,10 @@ class TeamTools:
         self.gave_out = 0  # tasks this turn's coordinator gave out, waiting or started
         self.ask_owner: Callable[[dict[str, Any], str], Awaitable[Any]] | None = None
         self._asked_about: set[uuid.UUID] = set()
-        self.withdrawn: list[uuid.UUID] = []  # staged requests this turn cancelled (the runner's list may drop them)
+        # Staged requests this turn's assignments cancelled, filled after the commit that did it: the runner's
+        # ``state.proposals`` may drop them. ``_withdrawing`` is the (id, was pending) of those not yet settled.
+        self.withdrawn: list[uuid.UUID] = []
+        self._withdrawing: list[tuple[uuid.UUID, bool]] = []
 
     @property
     def box_on(self) -> bool:
@@ -506,6 +509,7 @@ class TeamTools:
         except Exception as exc:
             logger.warning("F124: task_assign failed: %s", _trace(exc))
             text, is_error = FAILED.format(tool="task_assign"), True
+        await self._after_drop()
         return f"{text}{await self._ask_about_stopped()}", is_error
 
     async def _answered(self, work: Awaitable[str]) -> tuple[str, bool]:
@@ -1494,43 +1498,63 @@ class TeamTools:
         return "".join(f" {line}" for line in said)
 
     async def _withdraw(self, s: AsyncSession, task: TeamTask) -> None:
-        """End the owner's request for ``task`` (``TASK_START``, by its number and text hash): a staged one becomes
-        cancelled, so ``publish_staged`` never writes it; a pending one is ended as an ended root's is, so the owner
-        sees it withdrawn. An approved one is left: its start is refused (``_start_asked``)."""
-        proposals = (
-            (
-                await s.execute(
-                    select(IntentionProposal)
-                    .where(
-                        IntentionProposal.agent_id == self._agent_id,
-                        IntentionProposal.root_id == self._ref.root_id,
-                        IntentionProposal.tool == continuation.TASK_START,
-                        IntentionProposal.arguments["task"].astext == str(task.n),
-                        IntentionProposal.arguments["text_hash"].astext == task.text_hash,
-                        IntentionProposal.state.in_((continuation.PROPOSAL_STAGED, continuation.PROPOSAL_PENDING)),
-                    )
-                    .order_by(IntentionProposal.created_at)
-                )
-            )
-            .scalars()
-            .all()
-        )
+        """End the owner's request for ``task`` (``TASK_START``, by its number and text hash) with one conditional
+        UPDATE per state, in the assignment's transaction and with no lock of the root (the owner's decision takes the
+        root, then the proposal: this takes the proposal's row only, so the two cannot wait on each other). A
+        decision racing with this one reads the row's state under its own lock after it: one of them wins. A staged
+        request never reaches ``publish_staged``; a pending one is settled after the commit (``_after_drop``). An
+        approved one is left: its start is refused (``_start_asked``)."""
         now = datetime.now(tz=UTC)
-        for proposal in proposals:
-            if proposal.state == continuation.PROPOSAL_STAGED:
-                proposal.state, proposal.updated_at = continuation.PROPOSAL_CANCELLED, now
-                self.withdrawn.append(proposal.id)
-                continue
-            await continuation._lock_root(s, self._agent_id, proposal.root_id)
-            await continuation._end_pending(
-                s,
-                self._agent_id,
-                proposal,
-                continuation.PROPOSAL_CANCELLED,
-                continuation.REFUSE_ENDED,
-                settings=self._settings,
-                now=now,
+        mine = (
+            IntentionProposal.agent_id == self._agent_id,
+            IntentionProposal.root_id == self._ref.root_id,
+            IntentionProposal.tool == continuation.TASK_START,
+            IntentionProposal.arguments["task"].astext == str(task.n),
+            IntentionProposal.arguments["text_hash"].astext == task.text_hash,
+        )
+        for state, by in (
+            (continuation.PROPOSAL_STAGED, {}),
+            (continuation.PROPOSAL_PENDING, {"decided_by": "system"}),
+        ):
+            moved = await s.execute(
+                update(IntentionProposal)
+                .where(*mine, IntentionProposal.state == state)
+                .values(
+                    state=continuation.PROPOSAL_CANCELLED, updated_at=now, **({"decided_at": now} if by else {}), **by
+                )
+                .returning(IntentionProposal.id)
+                .execution_options(synchronize_session=False)
             )
+            self._withdrawing += [(pid, state == continuation.PROPOSAL_PENDING) for pid in moved.scalars()]
+
+    async def _after_drop(self) -> None:
+        """After the assignment's commit: tell what the withdrawn requests were waiting on, outside its locks. A
+        pending one is settled as an ended root's is (the intention that asked is told, its arrival may wake), in the
+        order the owner's decision takes: the root first. A staged one is only listed in ``withdrawn``. A row still
+        not cancelled (the assignment did not commit) is left alone. Never raises: the sweep wakes the arrival."""
+        done, self._withdrawing = self._withdrawing, []
+        try:
+            async with self._db.session() as s:
+                for pid, was_pending in done:
+                    row = await continuation._load_proposal(s, self._agent_id, pid, lock=False)
+                    if row is None or row.state != continuation.PROPOSAL_CANCELLED:
+                        continue
+                    if not was_pending:
+                        self.withdrawn.append(pid)
+                        continue
+                    await continuation._lock_root(s, self._agent_id, row.root_id)
+                    row = await continuation._load_proposal(s, self._agent_id, pid, lock=True)
+                    await continuation._settle_proposal(
+                        s,
+                        self._agent_id,
+                        row,
+                        continuation.PROPOSAL_CANCELLED,
+                        settings=self._settings,
+                        now=datetime.now(tz=UTC),
+                    )
+                await s.commit()
+        except Exception as exc:
+            logger.warning("F124: a withdrawn request was not settled (%s)", type(exc).__name__)
 
     async def _waiting(
         self, s: AsyncSession, row: GoalSession, goal: Goal, asked: Asked, task: TeamTask, pending: list[int]
