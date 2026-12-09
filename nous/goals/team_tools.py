@@ -178,7 +178,9 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
                 "type": "array",
                 "items": {"type": "string"},
                 "maxItems": team_task.INPUTS_MAX,
-                "description": "Optional. Files of the workspace whose text the member is given.",
+                "description": "Optional. Files of the workspace whose text the member is given. A file the owner "
+                "attached to this goal, by its folder and name as listed: a PDF is given as its text, a PNG or JPEG "
+                "as an image.",
             },
             "job_handle": {
                 "type": "string",
@@ -390,6 +392,11 @@ def _why_refused(refused: BaseException) -> str:
     return str(refused).replace("only_tools", "tools").rstrip(".")  # an argument's name of another tool
 
 
+def _attached(goal: Goal) -> tuple[str, ...]:
+    """The paths of the files the owner attached to the goal (``nous.goals.attachments``), as it lists them."""
+    return tuple(str(item.get("path", "")) for item in goal.attachments or [])
+
+
 def _artifact_items(asked: Asked) -> list[dict[str, Any]]:
     """The artifacts of a task's row: bound, or by name only until the task starts."""
     if asked.artifacts:
@@ -467,7 +474,9 @@ class TeamTools:
         goal, round_n = await self._first_look(asked)
         after = asked.after or (() if earlier is None else tuple(earlier.after))
         asked = await self._bind_artifacts(asked, after or None)
-        files = await asyncio.to_thread(team_task.read_inputs, asked.inputs, self._settings)
+        listed = _attached(goal)
+        asked = replace(asked, inputs=team_task.as_listed(asked.inputs, self._settings.workspace_dir, listed))
+        files = await asyncio.to_thread(team_task.read_inputs, asked.inputs, self._settings, listed)
         await self._inputs_allowed(asked)
         names = [*asked.artifact_paths, *(a.path for a in asked.artifacts)]  # a folder's files too
         self._no_secret(asked, [*(file.text for file in files), *names])
@@ -926,7 +935,9 @@ class TeamTools:
             return
         for path in asked.inputs:
             owner = team_task.task_of_path(path, self._settings.workspace_dir)
-            if owner is None:  # in no task's folder, such as a goal's attachment
+            # A file attached to this goal is in no task's folder: the owner's material for it, given to an online task
+            # too (owner's decision 2026-12-09).
+            if owner is None:
                 continue
             root_id, n = owner
             found = None
@@ -1580,7 +1591,7 @@ class TeamTools:
         goal, _round = await self._first_look(asked)
         later = any(item.get("kind") == "artifact" and "digest" not in item for item in task.inputs)
         asked = await self._bind_artifacts(asked, tuple(task.after) if later else None)
-        files = await asyncio.to_thread(team_task.read_inputs, asked.inputs, self._settings)
+        files = await asyncio.to_thread(team_task.read_inputs, asked.inputs, self._settings, _attached(goal))
         if self._digest(goal, asked, [file.digest for file in files]) != task.text_hash:
             raise _Refused("its text, its files, the goal, or what it may use changed since it was checked")
         return goal, asked, files

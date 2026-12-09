@@ -2371,6 +2371,9 @@ class AgentRunner:
         token_cap: int | None = None,
         stop_check: Callable[[], Awaitable[bool]] | None = None,
         max_rounds: int | None = None,  # F125: the rounds of this turn; None: NOUS_MAX_TURNS
+        # A team task's images (``team_task.image_block``): before the user message's text, counted in IMAGES_PER_TURN.
+        # Not attachments: nothing of them is kept, ingested or remembered.
+        first_images: list[dict] | None = None,
     ) -> tuple[str, TurnContext, dict[str, int]]:
         """Execute a single conversational turn.
 
@@ -2567,6 +2570,12 @@ class AgentRunner:
                     )
                 elif warnings:
                     conversation.messages[-1] = Message(role="user", content=msg_text, text_content=msg_text)
+            if first_images:
+                conversation.messages[-1] = Message(
+                    role="user",
+                    content=[*first_images, {"type": "text", "text": user_message}],
+                    text_content=user_message,
+                )
 
             # F026: Get/create execution ledger and set turn
             ledger = self._get_or_create_ledger(session_id)
@@ -2699,6 +2708,7 @@ class AgentRunner:
                             refuse_active=getattr(turn_context, "refuse_active", False),  # F078 R6
                             context=_ctx,  # harness Phase 1a
                             usage_out=usage_out,
+                            **({"images_sent": len(first_images)} if first_images else {}),
                             # Passed only for a team's run, so every other call is as before.
                             **({"token_cap": token_cap} if token_cap is not None else {}),
                             **({"stop_check": stop_check} if stop_check is not None else {}),
@@ -2707,7 +2717,7 @@ class AgentRunner:
                     finally:
                         CURRENT_TURN_EXCLUDE_IDS.reset(_f071_token)
                 finally:
-                    if valid_attachments:
+                    if valid_attachments or first_images:
                         for i in range(len(conversation.messages) - 1, -1, -1):
                             if conversation.messages[i].role == "user":
                                 conversation.messages[i] = compact_message_for_history(conversation.messages[i])
@@ -5119,6 +5129,7 @@ class AgentRunner:
         token_cap: int | None = None,  # a team's run: see below
         stop_check: Callable[[], Awaitable[bool]] | None = None,
         max_rounds: int | None = None,
+        images_sent: int = 0,  # the images the turn's first message carries (run_turn's first_images)
     ) -> tuple[str, list[ToolResult], dict[str, int], list[str]]:
         """Run the tool use loop until completion or max_turns.
 
@@ -5179,7 +5190,7 @@ class AgentRunner:
 
         all_tool_results: list[ToolResult] = []
         keys_this_turn: set[str] = set()  # harness 2b: keys this invocation dispatched
-        images_this_turn = 0  # the images this turn's tool results carry so far (IMAGES_PER_TURN)
+        images_this_turn = images_sent  # the images this turn carries so far (IMAGES_PER_TURN)
         # F108: the place of each call in the turn, across every iteration.
         call_indexes = call_indexes if call_indexes is not None else itertools.count()
         all_thinking_blocks: list[str] = []  # Accumulated across iterations

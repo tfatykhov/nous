@@ -238,6 +238,7 @@ async def execute_hardened(
     # attempt: it ends errored, with the reason.
     not_run: str | None = None
     options_block = team_block = ""
+    team_images: list[dict] = []  # the image inputs of a team task, for its first message
     try:
         options_block = await worker_options.worker_block(heart, settings, subtask)
         # A team task's run: unless what it was given is what was checked, it runs no attempt either.
@@ -245,7 +246,7 @@ async def execute_hardened(
         if stamp.solo_box is not None:
             team_block = await team_task.start_solo_box(stamp.solo_box)
         else:
-            team_block = await team_task.run_block(settings, subtask, stamp.team_task)
+            team_block = await team_task.run_block(settings, subtask, stamp.team_task, team_images)
     except (worker_options.WorkerOptionsError, team_task.TeamTaskError) as exc:
         not_run = str(exc)
         logger.warning("Subtask %s: %s", subtask.id.hex[:8], exc)
@@ -344,6 +345,7 @@ async def execute_hardened(
                     # path was carrying dag_node_id previously.
                     dag_node_id=getattr(subtask, "dag_node_id", None),
                     context=context,  # harness Phase 1a
+                    **({"first_images": team_images} if team_images else {}),
                     **({**team_run, "usage_out": spent} if team_run else {}),
                 )
             except asyncio.CancelledError:
