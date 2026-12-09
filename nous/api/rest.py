@@ -1792,7 +1792,8 @@ def create_app(
         return JSONResponse({"enabled": RuntimeConfig.get().get_said_date_enabled(settings), **_said_date_needs()})
 
     async def set_said_date(request: Request) -> JSONResponse:
-        """POST /admin/said-date {"enabled": bool} — applies from the next render and is stored for the next start."""
+        """POST /admin/said-date {"enabled": bool} — applies from the next render and is stored for the next start;
+        the answer's ``persisted`` is False when the store failed (the change still applies until restart)."""
         from nous.runtime_config import RuntimeConfig
 
         try:
@@ -1804,13 +1805,18 @@ def create_app(
             return JSONResponse({"error": "enabled must be true or false"}, status_code=400)
         rc = RuntimeConfig.get()
         rc.set_said_date_enabled(enabled)
+        # The live change applies either way; ``persisted`` says whether it also holds after a restart.
+        persisted = True
         try:
             async with database.session() as session:
                 await rc.persist_to_db(session, "temporal_said_date_enabled", enabled)
         except Exception as e:
+            persisted = False
             logger.error("Failed to persist temporal_said_date_enabled: %s", e)
         logger.info("temporal_said_date_enabled set to %s", enabled)
-        return JSONResponse({"enabled": rc.get_said_date_enabled(settings), **_said_date_needs()})
+        return JSONResponse(
+            {"enabled": rc.get_said_date_enabled(settings), "persisted": persisted, **_said_date_needs()}
+        )
 
     def _said_date_needs() -> dict[str, bool]:
         return {"render_enabled": getattr(settings, "temporal_render_enabled", False) is True}

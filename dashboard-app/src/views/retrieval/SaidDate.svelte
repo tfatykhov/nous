@@ -1,10 +1,12 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { apiRequest } from '../../lib/api';
+  import { apiRequest, type ApiAnswerError } from '../../lib/api';
+  import { problemText } from '../../lib/autonomy_settings';
 
   // The owner's switch for said dates (GET and POST /admin/said-date, nous/api/rest.py). It applies from the next recall,
   // with no restart; the dashboard sends no secret, the login proxy adds it.
-  interface Answer { enabled: boolean; render_enabled: boolean }
+  // ``persisted`` (POST only): false when the server could not store the change, so it holds only until a restart.
+  interface Answer { enabled: boolean; render_enabled: boolean; persisted?: boolean }
 
   const LABEL = 'Date facts by when they were said';
   let answer = $state<Answer | null>(null);
@@ -30,10 +32,15 @@
     try {
       answer = await apiRequest<Answer>('/admin/said-date', 'POST', { enabled: on });
       chosen = answer.enabled;
-      note = { text: on ? 'On. The next recall shows said dates.' : 'Off. The next recall shows no said dates.', ok: true };
-    } catch {
+      const word = on ? 'On' : 'Off';
+      note = answer.persisted === false
+        ? { text: `${word} now, but not saved for the next restart. Try again.`, ok: false }
+        : { text: on ? 'On. The next recall shows said dates.' : 'Off. The next recall shows no said dates.', ok: true };
+    } catch (err) {
       chosen = answer.enabled;
-      note = { text: 'Not saved: the server refused or could not be reached. Try again.', ok: false };
+      // The server's own words when it sent some (a 403 reads differently from a lost answer), as the Limits screen does.
+      const why = (err as ApiAnswerError).status === 404 ? 'This server has no said-date setting.' : problemText(err, 'change');
+      note = { text: `Not saved. ${why}`, ok: false };
     } finally {
       busy = false;
     }

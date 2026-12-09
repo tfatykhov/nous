@@ -346,7 +346,7 @@ async def test_post_admin_said_date_applies_to_the_next_render_and_is_stored(db,
             )
             assert bad.status_code == 400
             ok = await client.post("/admin/said-date", json={"enabled": True}, headers={"X-Nous-Owner-Secret": secret})
-            assert ok.json() == {"enabled": True, "render_enabled": False}
+            assert ok.json() == {"enabled": True, "persisted": True, "render_enabled": False}
             assert (await client.get("/admin/said-date")).json() == {"enabled": True, "render_enabled": False}
         async with db.session() as s:
             row = (await s.execute(text("SELECT value FROM nous_system.config WHERE key = :k"), {"k": key})).first()
@@ -363,3 +363,34 @@ async def test_post_admin_said_date_applies_to_the_next_render_and_is_stored(db,
         async with db.session() as s:
             await s.execute(text("DELETE FROM nous_system.config WHERE key = :k"), {"k": key})
             await s.commit()
+
+
+@pytest.mark.asyncio
+async def test_post_says_when_the_change_was_not_stored(tmp_path):
+    import hashlib
+    from types import SimpleNamespace
+
+    import httpx
+
+    from nous.api.rest import create_app
+
+    class _DownDatabase:
+        def session(self):
+            raise RuntimeError("database down")
+
+    secret = "said-date-owner-secret"
+    settings = Settings(
+        _env_file=None,
+        workspace_dir=str(tmp_path),
+        temporal_render_enabled=True,
+        owner_route_secret_sha256=hashlib.sha256(secret.encode()).hexdigest(),
+    )
+    ns = SimpleNamespace
+    app = create_app(
+        ns(), ns(), ns(schedules=None), ns(), _DownDatabase(), settings, heartbeat_runner=ns(finding_store=None)
+    )
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://nous") as client:
+        ok = await client.post("/admin/said-date", json={"enabled": True}, headers={"X-Nous-Owner-Secret": secret})
+    assert ok.status_code == 200
+    assert ok.json() == {"enabled": True, "persisted": False, "render_enabled": True}
+    assert RuntimeConfig.get().get_said_date_enabled(settings) is True  # the live change applied
