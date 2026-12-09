@@ -159,6 +159,25 @@ async def test_removing_a_file_takes_it_off_the_goal_and_deletes_it(db, tmp_path
 
 
 @pytest.mark.postgres_only
+async def test_a_file_that_cannot_be_deleted_still_comes_off_the_goal(db, tmp_path) -> None:
+    env = _env(db, tmp_path)
+    goal = await draft(env.store)
+    (item,) = (await env.call("POST", f"/goals/{goal.id}/attachments", json=_body("a.png", PNG))).json()["attachments"]
+    (tmp_path / item["path"]).unlink()
+    (tmp_path / item["path"]).mkdir()  # unlink fails on a folder
+    response = await env.call("DELETE", f"/goals/{goal.id}/attachments/{item['id']}")
+    assert response.status_code == 200 and response.json()["attachments"] == []
+    assert (await reread(env.store, goal)).attachments == []
+
+
+def test_a_write_that_fails_leaves_no_part_of_the_file(tmp_path) -> None:
+    path = tmp_path / "goals" / "g" / "attachments" / "a.png"
+    with pytest.raises(TypeError):
+        attachments._write_new(path, "not bytes")  # type: ignore[arg-type]  # fails after the file is made
+    assert not path.exists()
+
+
+@pytest.mark.postgres_only
 async def test_a_stored_path_outside_the_goals_folder_is_never_deleted(db, tmp_path) -> None:
     env = _env(db, tmp_path)
     goal = await draft(env.store)

@@ -15,6 +15,7 @@ when the row cannot be written."""
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import uuid
 from collections.abc import Mapping, Sequence
@@ -29,6 +30,8 @@ from nous.api.attachments import sanitize_filename
 from nous.goals.quote import quote_ref
 from nous.goals.store import LIVE_STATES
 from nous.storage.models import Goal
+
+logger = logging.getLogger(__name__)
 
 MAX_FILES = 10  # also the migration's CHECK
 NAME_CHARS = 80
@@ -83,8 +86,13 @@ def _goal_dir(workspace_dir: str, goal_id: UUID) -> Path:
 
 def _write_new(path: Path, raw: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "xb") as f:  # a new file only: the id is fresh, so an existing one is never overwritten
-        f.write(raw)
+    f = open(path, "xb")  # a new file only: the id is fresh, so an existing one is never overwritten
+    try:
+        with f:
+            f.write(raw)
+    except BaseException:
+        path.unlink(missing_ok=True)  # a part written is no file
+        raise
 
 
 async def add(database: Any, settings: Any, goal_id: UUID, name: str, raw: bytes) -> dict[str, Any]:
@@ -138,6 +146,8 @@ async def add(database: Any, settings: Any, goal_id: UUID, name: str, raw: bytes
             )
             await s.commit()
         except BaseException:
+            # shortcut: a commit that fails after the server applied it leaves a row naming a removed file, which
+            # read_file then calls missing and the owner removes; re-read the row before unlinking if that is seen
             path.unlink(missing_ok=True)  # no row names it
             raise
     return item
@@ -169,7 +179,10 @@ async def remove(database: Any, settings: Any, goal_id: UUID, file_id: str) -> N
     folder = _goal_dir(settings.workspace_dir, goal_id)
     target = (Path(settings.workspace_dir).resolve() / str(gone.get("path", ""))).resolve()
     if target.parent == folder:
-        target.unlink(missing_ok=True)
+        try:
+            target.unlink(missing_ok=True)
+        except OSError as exc:  # the row no longer names it: the removal stands, the file is left over
+            logger.warning("Goal %s: the removed file %s could not be deleted (%s)", goal_id, target.name, exc)
 
 
 def section(items: Sequence[Mapping[str, Any]] | None, note: str = "", limit: int = SECTION_CHARS) -> str | None:
