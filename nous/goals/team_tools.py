@@ -919,30 +919,34 @@ class TeamTools:
         return asked
 
     async def _inputs_allowed(self, asked: Asked) -> None:
-        """A task that sends things out is given files of the folders of such tasks only: another one's prompt can hold
-        stored memory, whatever its tools. A folder of a task that is not known counts as another one's."""
+        """A task that sends things out is given files of the folders of such tasks of this goal only (the rule of
+        ``read_goal_file``): another one's prompt can hold stored memory, whatever its tools, and a connected service's
+        member reads the owner's account. A folder of a task that is not known counts as another one's."""
         if not asked.out:
             return
         for path in asked.inputs:
             owner = team_task.task_of_path(path, self._settings.workspace_dir)
-            if owner is None:
+            if owner is None:  # in no task's folder, such as a goal's attachment
                 continue
             root_id, n = owner
-            side = None
+            found = None
             if root_id is not None and n is not None:
                 async with self._db.session() as s:
-                    side = await s.scalar(
-                        select(TeamTask.side).where(
-                            TeamTask.agent_id == self._agent_id,
-                            TeamTask.root_id == root_id,
-                            TeamTask.n == n,
-                            TeamTask.run_id.is_not(None),  # a task that never ran has nothing to read
+                    found = (
+                        await s.execute(
+                            select(TeamTask.side, TeamTask.tools).where(
+                                TeamTask.agent_id == self._agent_id,
+                                TeamTask.goal_id == self._ref.goal_id,
+                                TeamTask.root_id == root_id,
+                                TeamTask.n == n,
+                                TeamTask.run_id.is_not(None),  # a task that never ran has nothing to read
+                            )
                         )
-                    )
-            if side != "out":
+                    ).first()
+            if found is None or found.side != "out" or any(worker_options.reach(t)[0] for t in found.tools):
                 raise _Refused(
-                    f"the input {path[:120]!r} is a file of a task that does not go online. Put the part it needs in "
-                    "the brief, where it is checked"
+                    f"the input {path[:120]!r} is a file of a task of another goal, or of one that does not go online "
+                    "or reads private things. Put the part it needs in the brief, where it is checked"
                 )
 
     def _no_secret(self, asked: Asked, inputs: list[str]) -> None:

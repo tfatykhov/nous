@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 from f099_support import env_factory, make_child, record, register_send_email, runner_env, use  # noqa: F401
-from goals_support import first_result, reset_goal_report_channel  # noqa: F401
+from goals_support import active, first_result, reset_goal_report_channel  # noqa: F401
 from sqlalchemy import func, select, update
 from team_support import team_session, team_task, team_world
 
@@ -666,6 +666,37 @@ async def test_a_task_that_goes_online_is_given_files_of_such_tasks_only(runner_
     text, is_error = await assign(w, OUT, on=tools(w, arrival_n=2), **over)
     assert is_error is not given and ("Put the part it needs in the brief, where it is checked" in text) is not given
     assert not (await assign(w, on=tools(w, arrival_n=3), **{**over, "member": "Reader 2"}))[1]  # a private one is
+
+
+async def test_an_online_task_is_given_files_of_online_tasks_of_its_goal_only(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    other_goal = await active(w, team=True, title="Another goal")
+    done = {"trigger": "timer", "ended_at": datetime.now(UTC), "outcome": "no_step"}
+    earlier, elsewhere = (
+        GoalSession(agent_id=w.agent, goal_id=goal.id, n=n, first_subtask_id=uuid.uuid4(), root_id=uuid.uuid4(), **done)
+        for goal, n in ((w.goal, w.row.n + 1), (other_goal, 1))
+    )
+    async with w.db.session() as s:
+        s.add_all([earlier, elsewhere])
+        await s.flush()
+        s.add_all(
+            [
+                team_task(w, w.goal, earlier, uuid.uuid4(), 1),
+                team_task(w, w.goal, earlier, uuid.uuid4(), 2, tools=["mcp__mail__read"]),
+                team_task(w, other_goal, elsewhere, uuid.uuid4(), 1),
+            ]
+        )
+        await s.commit()
+
+    def put(root, n: int) -> str:
+        path = tmp_path / "intentions" / str(root) / "tasks" / str(n) / "out.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("text")
+        return f"intentions/{root}/tasks/{n}/out.md"
+
+    for path in (put(earlier.root_id, 2), put(elsewhere.root_id, 1)):  # a connected service's member, another goal's
+        await refused(w, "Put the part it needs in the brief", OUT, inputs=[path])
+    assert not (await assign(w, OUT, inputs=[put(earlier.root_id, 1)]))[1]  # an earlier session's online task
 
 
 async def test_a_censor_that_refuses_is_the_result(runner_env, tmp_path, monkeypatch):  # noqa: F811
