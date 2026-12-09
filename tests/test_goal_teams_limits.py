@@ -8,9 +8,9 @@ from types import SimpleNamespace
 
 import pytest
 from f099_dashboard_support import put_arrivals, put_intention
-from f099_support import env_factory, make_child, record, runner_env, use  # noqa: F401
+from f099_support import CHAN, claim, commit_ask, env_factory, make_child, record, runner_env, use  # noqa: F401
 from goals_support import active, first_result, reset_goal_report_channel, started  # noqa: F401
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from team_support import team_session, team_world
 from test_goals_prompt import GOLDEN, LIMITS, _fixed_prompt
 
@@ -18,7 +18,16 @@ from nous.a2ui.builders.intention_cards import intention_active
 from nous.brain import continuation
 from nous.brain.continuation import ChainLimits, RootLimits
 from nous.handlers.continuation_runner import ArrivalState, make_resolve_intention_executor
-from nous.storage.models import IntentionArrival, Subtask
+from nous.storage.models import (
+    Goal,
+    GoalJournal,
+    GoalSession,
+    Intention,
+    IntentionArrival,
+    ResultInbox,
+    Subtask,
+    TeamTask,
+)
 
 SMALL = {
     "continuation_max_turns_per_root": 3,
@@ -228,3 +237,202 @@ def test_the_active_card_shows_a_teams_own_budgets():
     assert "depth 5 · spawns 30 · turns 2/12 · tokens 9000/1000000" in own
     plain = meta(continuation.limits_view(LIMITS))
     assert "depth 1/3 · spawns 2/12 · turns 1/8 · tokens 5000/400000" in plain
+
+
+# ---- an owner's answer to a session with no room left (G-0017, 2026-12-09) ------------------------------------
+# Prod: session 2 gave out 8 of its 8 tasks, asked the owner and waited; the answer "Team fixed. Retry" woke the same
+# session, whose task_assign was refused ("8 of 8 tasks ... given out"), and it closed with a report that reached no
+# one. A manual run-now then started session 3 with fresh limits.
+
+ANSWER = "Team fixed. Retry"
+
+
+async def _asked(w, *, given: int, per_session: int = 2):
+    """A team's session that gave out ``given`` tasks of ``per_session`` and asked the owner, with the goal driver bound
+    to the runner as main.py binds it: the goal, the root, the session row and the question's id."""
+    from goals_support import set_goal
+    from team_support import team_task
+
+    goal, root, row = await team_session(w)
+    await set_goal(w, goal, tasks_per_session=per_session)
+    async with w.db.session() as s:
+        s.add_all([team_task(w, goal, row, None, n, not_started="found") for n in range(1, given + 1)])
+        await s.commit()
+    await first_result(w, root)
+    asked = await commit_ask(w.env, await claim(w.env, root.id), "The team is down. Retry once it is fixed?")
+    w.cont.set_goals(w.driver)
+    async with w.db.session() as s:
+        question_id = await s.scalar(
+            select(ResultInbox.source_id).where(
+                ResultInbox.arrival_id == asked.arrival_id, ResultInbox.msg_type == continuation.MSG_QUESTION
+            )
+        )
+    return goal, root, row, question_id
+
+
+async def _rows(w, model, *where, order=None):
+    async with w.db.session() as s:
+        query = select(model).where(model.agent_id == w.agent, *where)
+        return list((await s.execute(query.order_by(order) if order is not None else query)).scalars())
+
+
+@pytest.mark.postgres_only
+async def test_an_answer_to_a_session_with_no_tasks_left_starts_a_fresh_one(runner_env):  # noqa: F811
+    w = await team_world(runner_env)
+    goal, root, row, question_id = await _asked(w, given=2)
+    recorded = await w.cont.answer_question(question_id, text=ANSWER, actor="dashboard")
+    assert recorded.woke_arrival is False and w.model.calls == []
+    sessions = await _rows(w, GoalSession, GoalSession.goal_id == goal.id, order=GoalSession.n)
+    assert [(r.n, r.outcome, r.trigger) for r in sessions] == [(1, "asked", "timer"), (2, None, "run_now")]
+    old_root = (await _rows(w, Intention, Intention.id == root.id))[0]
+    assert old_root.root_cancelled_at is not None
+    # The old chain never took a turn on the answer: its only arrival is the ask.
+    assert len(await _rows(w, IntentionArrival, IntentionArrival.root_id == root.id)) == 1
+    first = (await _rows(w, Subtask, Subtask.id == sessions[1].first_subtask_id))[0]
+    assert ANSWER in first.task  # the fresh session's first task reads the answer in the journal
+    # The question and the answer keep their own times (FIX 3), not the close's.
+    question, answer = (
+        (await _rows(w, ResultInbox, ResultInbox.source_id == question_id))[0],
+        (await _rows(w, ResultInbox, ResultInbox.correlation_id == "owner-answer:dashboard"))[0],
+    )
+    journal = await _rows(w, GoalJournal, GoalJournal.goal_id == goal.id, order=GoalJournal.seq)
+    by_kind = {j.kind: j for j in journal if j.kind in ("question", "answer")}
+    assert by_kind["question"].created_at == question.created_at
+    assert (by_kind["answer"].text, by_kind["answer"].created_at) == (ANSWER, answer.created_at)
+    ending = [j for j in journal if j.kind == "state" and "fresh" in (j.evidence or [])]
+    assert len(ending) == 1 and "no room left for the owner's answer" in ending[0].text
+    assert (await _rows(w, Goal, Goal.id == goal.id))[0].state == "active"  # the cancel was not the owner's
+    # Nothing is pushed for this close, and a second answer is refused: the old chain has ended.
+    assert [r.title for r in await _rows(w, ResultInbox, ResultInbox.channel == CHAN) if "stopped" in r.title] == []
+    with pytest.raises(continuation.AnswerRefused):
+        await w.cont.answer_question(question_id, text="again", actor="dashboard")
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("limit", ["rounds", "tokens"])
+async def test_an_answer_to_a_session_with_no_rounds_or_tokens_left_starts_a_fresh_one(runner_env, limit):  # noqa: F811
+    from goals_support import set_goal
+
+    w = await team_world(runner_env)
+    goal, root, row, question_id = await _asked(w, given=1)
+    if limit == "rounds":
+        await set_goal(w, goal, planning_rounds=2)  # the ask was round 1: a task now would need the last one
+    else:
+        await put_arrivals(w.env, root, [{"n": 5, "tokens": (1_900_000, 0)}])
+        # The day's and the goal's budgets leave room for a fresh session after what this one spent.
+        await set_goal(w, goal, session_budget=2_000_000, day_budget=5_000_000, total_budget=10_000_000)
+    await w.cont.answer_question(question_id, text=ANSWER, actor="dashboard")
+    sessions = await _rows(w, GoalSession, GoalSession.goal_id == goal.id, order=GoalSession.n)
+    assert [(r.n, r.trigger) for r in sessions] == [(1, "timer"), (2, "run_now")]
+
+
+@pytest.mark.postgres_only
+async def test_an_answer_to_a_session_with_room_left_wakes_it_as_before(runner_env):  # noqa: F811
+    w = await team_world(runner_env)
+    goal, root, row, question_id = await _asked(w, given=1)
+    recorded = await w.cont.answer_question(question_id, text=ANSWER, actor="dashboard")
+    assert recorded.woke_arrival is True
+    assert [r.n for r in await _rows(w, GoalSession, GoalSession.goal_id == goal.id)] == [1]
+    assert (await _rows(w, Intention, Intention.id == root.id))[0].state == "result_ready"
+    assert [j for j in await _rows(w, GoalJournal, GoalJournal.goal_id == goal.id) if j.kind == "answer"] == []
+
+
+@pytest.mark.postgres_only
+async def test_an_answer_to_a_chain_of_no_goal_wakes_it_as_before(runner_env):  # noqa: F811
+    from f099_support import make_root
+
+    w = await team_world(runner_env)
+    w.cont.set_goals(w.driver)
+    root = await make_root(w.env)
+    await record(w.env, root)
+    asked = await commit_ask(w.env, await claim(w.env, root.id), "Go on?")
+    question_id = (await _rows(w, ResultInbox, ResultInbox.arrival_id == asked.arrival_id))[0].source_id
+    recorded = await w.cont.answer_question(question_id, text="Yes.", actor="telegram:8080")
+    assert recorded.woke_arrival is True
+    assert (await _rows(w, Intention, Intention.id == root.id))[0].state == "result_ready"
+
+
+@pytest.mark.postgres_only
+async def test_an_answer_while_the_goal_is_paused_closes_the_spent_session_and_the_resume_starts_a_fresh_one(
+    runner_env,  # noqa: F811
+):
+    """G-0017 exactly: the goal was paused (05:38) when the owner answered (13:38:49) and resumed it (13:38:53). The
+    spent session is closed, the answer waits in the journal, the owner is told; the resume starts a fresh session at
+    once, as the owner's run-now (not held by the day's sessions), with fresh limits, and it reads the answer."""
+    from goals_support import set_goal
+
+    w = await team_world(runner_env)
+    goal, root, row, question_id = await _asked(w, given=2)
+    await set_goal(w, goal, state="paused", pause_reason="owner", next_wake_at=None, sessions_per_day=1)
+    recorded = await w.cont.answer_question(question_id, text=ANSWER, actor="dashboard")
+    assert recorded.woke_arrival is False and w.model.calls == []
+    sessions = await _rows(w, GoalSession, GoalSession.goal_id == goal.id)
+    assert [(r.n, r.outcome) for r in sessions] == [(1, "asked")]
+    assert len(await _rows(w, IntentionArrival, IntentionArrival.root_id == root.id)) == 1
+    journal = await _rows(w, GoalJournal, GoalJournal.goal_id == goal.id, order=GoalJournal.seq)
+    assert [j.text for j in journal if j.kind == "answer"] == [ANSWER]
+    waits = [j for j in journal if j.kind == "state" and "The answer waits for the next session" in j.text]
+    assert len(waits) == 1 and "2 of 2 tasks of this session are given out" in waits[0].text
+    assert "the goal is not active" in waits[0].text and "when the goal is resumed" in waits[0].text
+    told = [r for r in await _rows(w, ResultInbox, ResultInbox.channel == CHAN) if "waits for the next" in r.title]
+    assert len(told) == 1 and told[0].push_after is not None
+    # The resume wakes the goal now; the next tick starts a fresh session as a run-now, although one session already
+    # started today and sessions_per_day is 1.
+    await w.store.resume(goal.id, actor="owner")
+    await w.driver.tick()
+    sessions = await _rows(w, GoalSession, GoalSession.goal_id == goal.id, order=GoalSession.n)
+    assert [(r.n, r.trigger, r.ended_at is None) for r in sessions] == [(1, "timer", False), (2, "run_now", True)]
+    first = (await _rows(w, Subtask, Subtask.id == sessions[1].first_subtask_id))[0]
+    assert ANSWER in first.task
+    async with w.db.session() as s:  # fresh limits: no task of the new session is given out
+        assert await s.scalar(select(func.count()).where(TeamTask.session_id == sessions[1].id)) == 0
+    # The spent session's close was not a blocked one: nothing else was pushed.
+    assert [r for r in await _rows(w, ResultInbox, ResultInbox.channel == CHAN) if r.title.endswith("stopped")] == []
+    # One more tick starts nothing more: the session is open, and the owed start is spent.
+    await w.driver.tick()
+    assert len(await _rows(w, GoalSession, GoalSession.goal_id == goal.id)) == 2
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize(
+    ("gate", "close_reason", "words"),
+    [
+        ("budget_turns", "resolved", "planning rounds are used up"),
+        (None, "failed_report", "its last turn failed"),
+        (None, "resolved", None),  # a normal close: the journal only
+    ],
+)
+async def test_a_close_that_could_not_go_on_is_pushed_once_and_a_normal_one_is_not(
+    runner_env,  # noqa: F811
+    gate,
+    close_reason,
+    words,
+):
+    w = await team_world(runner_env)
+    goal, root, row = await team_session(w)
+    await put_arrivals(w.env, root, [{"decision": "report", "gate_reason": gate}])
+    async with w.db.session() as s:
+        await continuation.insert_report(
+            s,
+            w.agent,
+            kind=continuation.MSG_REPORT,
+            title="Update",
+            body="Where things stand.",
+            channel=CHAN,
+            intention_id=root.id,
+            root_id=root.id,
+        )
+        await s.commit()
+    await w.env.heart.subtasks.complete(uuid.UUID(root.source_id), "done", final_outcome="completed")
+    async with w.db.session() as s:
+        await s.execute(
+            update(Intention).where(Intention.id == root.id).values(state="closed", close_reason=close_reason)
+        )
+        await s.commit()
+    await w.driver.tick()
+    await w.driver.tick()
+    assert (await _rows(w, GoalSession, GoalSession.id == row.id))[0].ended_at is not None
+    stopped = [r for r in await _rows(w, ResultInbox, ResultInbox.channel == CHAN) if r.title.endswith("stopped")]
+    assert len(stopped) == (words is not None)
+    if words is not None:
+        assert words in stopped[0].body and "Its last report:\nWhere things stand." in stopped[0].body

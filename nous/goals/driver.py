@@ -23,6 +23,7 @@ With ``NOUS_GOALS_ENABLED`` on, ``main.py`` builds one driver and runs its loop 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 import uuid
 from collections.abc import Iterable
@@ -32,7 +33,21 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import ColumnElement, Text, and_, cast, delete, exists, false, func, or_, select, text, tuple_, update
+from sqlalchemy import (
+    ColumnElement,
+    Text,
+    and_,
+    cast,
+    delete,
+    exists,
+    false,
+    func,
+    or_,
+    select,
+    text,
+    tuple_,
+    update,
+)
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -62,7 +77,7 @@ from nous.goals.store import (
     request_ref,
 )
 from nous.goals.team_tools import TeamTools
-from nous.goals.team_work import WAITING, block_waiting
+from nous.goals.team_work import WAITING, block_waiting, tasks_of
 from nous.goals.tools import GoalSessionRef
 from nous.heart.censor_actions import gate_subtask_task
 from nous.heart.subtasks import MAX_PENDING, SubtaskQueueFull
@@ -125,6 +140,18 @@ DEADLINE_SCAN_SLACK = timedelta(hours=1)
 # store's ENDING_REF and REQUEST_REF):
 ARRIVALS_REF = "arrivals:"  # + n: a session's end row records its root's newest arrival number at the close
 RESUMED_REF = "resumed:"  # + arrival id: a closed session's chain resumed and ended again, up to that arrival
+FRESH_REF = "fresh"  # on an ending row: the chain ended because a fresh session takes the owner's answer
+# The owner's message of a blocked close (``_tell_blocked``) and of an answer that waits for a session, keyed here.
+_OWNER_MESSAGE_NS = uuid.UUID("6f1f3c0e-8a52-4f0b-9b1e-2d6c9a3e7b41")
+FRESH_CANCEL_VIA = "goal driver: a fresh session takes the owner's answer"
+# Why a session can give out no more work, by the gate reason its chain's next turn would get (``root_limits``).
+NO_ROOM_WORDS = {
+    "budget_turns": "its planning rounds are used up",
+    "budget_tokens": "its tokens are spent",
+    "budget_stall": "its last rounds made no progress",
+    "limit_depth": "its chain is as deep as it may go",
+    "limit_spawns": "its chain has started all the work it may",
+}
 # STOP_REF (the store's) + reason: the driver paused the goal (a stop condition, or failed starts); runs of outcomes
 # restart after the row's session_n (a failed-start pause has none: the start made no session).
 # Why a start did not happen, in the words of the journal row a run-now that did not start leaves.
@@ -144,6 +171,7 @@ HELD_WORDS: dict[str, str] = {
     "closed": "its session was closed before its first task was published",
     "team_off": "teams are off",
     "team_roles_off": "roles and tool lists for tasks are off",
+    "not_active": "the goal is not active",
 }
 REQUEST_WORDS = {"run_now": "run-now", "stop": "stop", "cancel": "cancel"}
 # Who the lineage's DAGs record as having cancelled them when the driver ends a stuck chain (``cancel_provenance``).
@@ -171,7 +199,7 @@ _CLAIM_SQL = text(
            AND (delivered_at IS NULL OR delivered_session_id = :cancelled)
         RETURNING id, body, intention_id, created_at
     )
-    SELECT c.id, c.body,
+    SELECT c.id, c.body, c.created_at,
            COALESCE(
                (SELECT gs.n FROM brain.intentions i
                   JOIN brain.goal_sessions gs
@@ -250,12 +278,14 @@ class _Start:
 
 @dataclass(frozen=True)
 class _JournalItem:
-    """A question or an answer to journal: its kind, actor, text and evidence refs."""
+    """A question or an answer to journal: its kind, actor, text and evidence refs, and when it was written (its
+    inbox row's time; None for a harness row)."""
 
     kind: str
     actor: str
     text: str
     refs: list[str]
+    at: datetime | None = None
 
 
 class GoalDriver:
@@ -537,7 +567,9 @@ class GoalDriver:
             if held is not None:
                 return tuple(started), held
             try:
-                result = await self._start_session(goal_id, trigger="timer")  # the tick holds the lock
+                # A goal whose last session was closed for a fresh one to take the owner's answer starts as a run-now.
+                trigger = "run_now" if await self._owes_answer(goal_id) else "timer"
+                result = await self._start_session(goal_id, trigger=trigger)  # the tick holds the lock
             except Exception:
                 logger.exception("Goal %s: the session start failed", goal_id)
                 continue
@@ -553,6 +585,167 @@ class GoalDriver:
         awaits. Its root's id, or None when nothing started."""
         async with self._tick_lock:
             return (await self._start_session(goal_id, trigger=trigger)).root_id
+
+    # ---- the owner's answer to a session with no room left -----------------------------------------------------
+
+    async def answer_to_spent_session(
+        self, question_id: UUID, *, text: str, actor: str
+    ) -> continuation.AnswerRecorded | None:
+        """The owner's answer to a question of an open goal session that can give out no more work (``_no_room``) and
+        has nothing else open: None, and nothing done, for any other question (the continuation runner records it as
+        before). Holds the tick's lock, so it never interleaves with a tick or a start.
+
+        The answer is recorded, the ending row (``fresh``) written and the old root cancelled in one transaction, so no
+        turn of the old chain ever reads the answer (the refusals are ``record_answer``'s: nothing written); the
+        session is closed (its question and the answer journalled at their own times), and a fresh session is started
+        as the owner's run-now starts one (``_start_session``, ``run_now``), whose first task reads the answer in the
+        journal. When none may start now (the goal is paused, a limit holds), a harness row and a message to the owner
+        say why, an active goal is woken now, and the goal's next start is a run-now (``_owes_answer``): on its resume
+        (which wakes it now) or at its next wake, whatever the day's sessions or the quiet hours."""
+        if not self._enabled():
+            return None
+        async with self._tick_lock:
+            found = await self._spent_session(question_id)
+            if found is None:
+                return None
+            row, no_room = found
+            reason, by = ENDINGS["fresh"]
+            async with self._db.session() as s:
+                recorded = await continuation.record_answer(
+                    s, self._agent_id, question_id, text=text, actor=actor, settings=self._settings
+                )
+                # In the cancel's transaction: the close never takes this cancel for the owner's.
+                self._journal(
+                    s,
+                    row.goal_id,
+                    "state",
+                    ending_text("fresh", row.n),
+                    actor="harness",
+                    session_n=row.n,
+                    evidence=[f"{ENDING_REF}{row.id}", FRESH_REF],
+                )
+                cancelled = await continuation.cancel_root(s, self._agent_id, row.root_id, reason=reason, actor=by)
+                await s.commit()
+            record = cancel_provenance.record("harness", FRESH_CANCEL_VIA)
+            await self._runner.after_cancel(cancelled, reason=reason, actor=by, cancelled_by=record)
+            await self._close(row.id)
+            started = await self._start_session(row.goal_id, trigger="run_now")
+            if started.root_id is None:
+                await self._answer_waits(row, question_id, no_room, started.held)
+            logger.info("Goal %s: session %d had no room for the owner's answer (%s)", row.goal_id, row.n, no_room)
+            return dataclasses.replace(recorded, woke_arrival=False)
+
+    async def _spent_session(self, question_id: UUID) -> tuple[GoalSession, str] | None:
+        """The open goal session whose root asked ``question_id``, with why it has no room left, when its only open
+        intentions await the owner (nothing of its chain still works); else None."""
+        async with self._db.session() as s:
+            row = (
+                await s.execute(
+                    select(GoalSession)
+                    .join(
+                        IntentionArrival,
+                        and_(
+                            IntentionArrival.agent_id == self._agent_id,
+                            IntentionArrival.root_id == GoalSession.root_id,
+                        ),
+                    )
+                    .join(
+                        ResultInbox,
+                        and_(ResultInbox.agent_id == self._agent_id, ResultInbox.arrival_id == IntentionArrival.id),
+                    )
+                    .where(
+                        GoalSession.agent_id == self._agent_id,
+                        GoalSession.ended_at.is_(None),
+                        ResultInbox.source_kind == continuation.SOURCE_INTENTION_REPORT,
+                        ResultInbox.source_id == question_id,
+                        ResultInbox.msg_type == continuation.MSG_QUESTION,
+                        self._awaits_owner_only(),
+                    )
+                )
+            ).scalar_one_or_none()
+            if row is None:
+                return None
+            no_room = await self._no_room(s, row, await s.get(Goal, row.goal_id))
+        return None if no_room is None else (row, no_room)
+
+    async def _no_room(self, s: AsyncSession, row: GoalSession, goal: Goal) -> str | None:
+        """Why an open session can give out no more work, or None: its chain's next turn would be stopped by a limit
+        (``continuation.root_limits``, the gate's numbers), or, for a team's, ``task_assign`` would refuse every task
+        by the numbers it refuses on (``TeamTools._numbers``): the session's tasks, its planning rounds, its tokens."""
+        limits = await continuation.root_limits(s, self._agent_id, row.root_id, settings=self._settings)
+        if limits.escalate in NO_ROOM_WORDS:
+            return NO_ROOM_WORDS[limits.escalate]
+        if not row.team:
+            return None
+        ref = GoalSessionRef(row.goal_id, row.id, row.n, row.root_id, row.started_at, team=True)
+        tools = TeamTools(self._db, self._settings, self._heart, self._store, ref, arrival_n=0, deadline=0.0)
+        n = await tools._numbers(s, row, goal, await tasks_of(s, self._agent_id, row.id))
+        if n.tasks >= goal.tasks_per_session:
+            return f"{n.tasks} of {goal.tasks_per_session} tasks of this session are given out"
+        if n.turns + 1 >= goal.planning_rounds:  # task_assign's check, for a task of one round
+            return f"its {goal.planning_rounds} planning rounds are used up"
+        if n.left < n.needed:
+            return f"{max(0, n.left):,} of {goal.session_budget:,} tokens of this session are left, {n.needed:,} needed"
+        return None
+
+    async def _answer_waits(self, row: GoalSession, question_id: UUID, no_room: str, held: str | None) -> None:
+        """No fresh session started for the owner's answer: a harness row and one message to the owner (keyed on the
+        question) say why, and an active goal is woken now, so its next tick tries again (a hold moves the wake as it
+        moves any)."""
+        async with self._db.session() as s:
+            goal = (
+                await s.execute(
+                    select(Goal).where(Goal.id == row.goal_id, Goal.agent_id == self._agent_id).with_for_update()
+                )
+            ).scalar_one()
+            if goal.state != "active":
+                why, then = HELD_WORDS["not_active"], "it starts when the goal is resumed"
+            else:
+                why = HELD_WORDS[held] if held is not None else "it could not start"
+                then = "it starts as soon as it may"
+                goal.next_wake_at = func.clock_timestamp()
+            note = (
+                f"Session {row.n} had no room left for the owner's answer ({no_room}), so it was closed. A fresh "
+                f"session could not start now: {why}. The answer waits for the next session: {then}."
+            )
+            self._journal(s, row.goal_id, "state", note, actor="harness", session_n=row.n)
+            ref = owner_message.label(goal)
+            await owner_message.tell_owner(
+                s,
+                self._agent_id,
+                self._settings,
+                goal=goal,
+                source_id=uuid.uuid5(_OWNER_MESSAGE_NS, f"answer_waits:{question_id}"),
+                title=f"Goal {ref}: your answer waits for the next session",
+                body=f"Goal {ref} {owner_message.quoted_title(goal)}: {note}",
+            )
+            await s.commit()
+
+    async def _owes_answer(self, goal_id: UUID) -> bool:
+        """Whether the goal's newest session was ended for a fresh session to take the owner's answer (its ending row
+        has ``FRESH_REF``), so its next start is the owner's (``run_now``)."""
+        async with self._db.session() as s:
+            newest = await s.scalar(
+                select(GoalSession.id)
+                .where(GoalSession.agent_id == self._agent_id, GoalSession.goal_id == goal_id)
+                .order_by(GoalSession.n.desc())
+                .limit(1)
+            )
+            if newest is None:
+                return False
+            return bool(
+                await s.scalar(
+                    select(
+                        exists().where(
+                            GoalJournal.agent_id == self._agent_id,
+                            GoalJournal.goal_id == goal_id,
+                            GoalJournal.kind == "state",
+                            GoalJournal.actor == "harness",
+                            GoalJournal.evidence.contains([f"{ENDING_REF}{newest}", FRESH_REF]),
+                        )
+                    )
+                )
+            )
 
     async def _start_session(self, goal_id: UUID, *, trigger: str, request_at: datetime | None = None) -> _Start:
         """Start a session of an active goal: the root of the session it started, else why it held.
@@ -779,6 +972,10 @@ class GoalDriver:
     def _only_waits(self) -> ColumnElement[bool]:
         """Whether a session (of ``GoalSession`` in the query) is a team's whose only open intentions await the
         owner."""
+        return and_(GoalSession.team.is_(True), self._awaits_owner_only())
+
+    def _awaits_owner_only(self) -> ColumnElement[bool]:
+        """Whether a session's (of ``GoalSession`` in the query) only open intentions await the owner."""
         member = aliased(Intention)
         of_root = (
             member.agent_id == self._agent_id,
@@ -787,7 +984,7 @@ class GoalDriver:
             member.state.in_(continuation.OPEN_STATES),
         )
         awaits = member.state == continuation.STATE_AWAITING_OWNER
-        return and_(GoalSession.team.is_(True), exists().where(*of_root, awaits), ~exists().where(*of_root, ~awaits))
+        return and_(exists().where(*of_root, awaits), ~exists().where(*of_root, ~awaits))
 
     async def held_now(self, goal_id: UUID) -> str | None:
         """What would hold a start of this active goal's next session at its due time, as its page says it; None when
@@ -1226,7 +1423,14 @@ class GoalDriver:
             rows = (await s.execute(_CLAIM_SQL, {**params, "cancelled": continuation.SILENT_SESSION_ID})).all()
             for row in rows:
                 self._journal(
-                    s, goal_id, "report", row.body, actor="chain", session_n=row.session_n, evidence=[f"row:{row.id}"]
+                    s,
+                    goal_id,
+                    "report",
+                    row.body,
+                    actor="chain",
+                    session_n=row.session_n,
+                    evidence=[f"row:{row.id}"],
+                    created_at=row.created_at,  # when the chain wrote it, not when this tick claimed it
                 )
             await s.commit()
         return len(rows)
@@ -1664,11 +1868,79 @@ class GoalDriver:
             )
             if not ended:
                 return False
+            blocked = None if by_owner or steps else await self._blocked(s, row, state, outcome)
+            if blocked is not None:
+                await self._tell_blocked(s, goal, row, blocked)
             await s.commit()
             self._following.add(row.id)  # read once more after the close, and while its lineage is unsettled
             logger.info("Goal %s: session %d closed (%s, %d tokens)", goal.id, row.n, outcome, spent)
         await self._read_grants(row.root_id)  # F115: a closed session's root keeps no grant
         return True
+
+    async def _blocked(self, s: AsyncSession, row: GoalSession, state: _RootState, outcome: str) -> str | None:
+        """Why a closing session could not go on, from rows only (never a report's words), else None: its last turn
+        failed (``error``), its root expired, its chain's newest turn was stopped by a gate that reports (a limit, a
+        deadline, an expiry), or it was ended for a task stuck past its time limit. An owner's stop, cancel or finish,
+        and the end of a chain whose answer a fresh session takes, are not."""
+        if outcome == "error":
+            return "its last turn failed"
+        if state.marked and not state.cancelled:
+            return "its time ran out"
+        gate = await s.scalar(
+            select(IntentionArrival.gate_reason)
+            .where(IntentionArrival.agent_id == self._agent_id, IntentionArrival.root_id == row.root_id)
+            .order_by(IntentionArrival.n.desc())
+            .limit(1)
+        )
+        if gate is not None and gate not in continuation.GATE_DROP_REASONS:
+            return NO_ROOM_WORDS.get(gate, "it ran past its deadline")
+        if not state.cancelled:
+            return None
+        ending = await s.scalar(
+            select(GoalJournal.evidence)
+            .where(
+                GoalJournal.agent_id == self._agent_id,
+                GoalJournal.goal_id == row.goal_id,
+                GoalJournal.kind == "state",
+                GoalJournal.actor == "harness",
+                GoalJournal.evidence.contains([f"{ENDING_REF}{row.id}"]),
+            )
+            .order_by(GoalJournal.seq.desc())
+            .limit(1)
+        )
+        refs = [str(ref) for ref in ending or []]
+        if ending is not None and FRESH_REF not in refs and not any(r.startswith(REQUEST_REF) for r in refs):
+            return "a task of its chain ran past its time limit"  # ``_end_chain``'s stuck ending
+        return None
+
+    async def _tell_blocked(self, s: AsyncSession, goal: Goal, row: GoalSession, why: str) -> None:
+        """Tell the owner, on the owner's channel (where a goal's question goes), that a session closed blocked, with
+        its newest report (claimed or not yet), in the close's transaction: once per session (the message's key)."""
+        report = await s.scalar(
+            select(ResultInbox.body)
+            .join(Intention, and_(Intention.agent_id == self._agent_id, Intention.id == ResultInbox.intention_id))
+            .where(
+                ResultInbox.agent_id == self._agent_id,
+                ResultInbox.channel == f"goal:{goal.id}",
+                ResultInbox.msg_type == continuation.MSG_REPORT,
+                Intention.root_id == row.root_id,
+            )
+            .order_by(ResultInbox.created_at.desc(), ResultInbox.id.desc())
+            .limit(1)
+        )
+        ref = owner_message.label(goal)
+        body = f"Goal {ref} {owner_message.quoted_title(goal)}: session {row.n} stopped and could not go on: {why}."
+        if report:
+            body += f"\n\nIts last report:\n{report}"
+        await owner_message.tell_owner(
+            s,
+            self._agent_id,
+            self._settings,
+            goal=goal,
+            source_id=uuid.uuid5(_OWNER_MESSAGE_NS, f"blocked:{row.id}"),
+            title=f"Goal {ref}: session {row.n} stopped",
+            body=continuation.clip_body(body, self._settings),
+        )
 
     async def _root_state(self, s: AsyncSession, root_id: UUID) -> _RootState:
         marks = (
@@ -1764,7 +2036,14 @@ class GoalDriver:
             return {}
         member = aliased(Intention)
         query = (
-            select(member.root_id, ResultInbox.id, ResultInbox.msg_type, ResultInbox.body, ResultInbox.arrival_id)
+            select(
+                member.root_id,
+                ResultInbox.id,
+                ResultInbox.msg_type,
+                ResultInbox.body,
+                ResultInbox.arrival_id,
+                ResultInbox.created_at,
+            )
             .join(member, and_(member.agent_id == self._agent_id, member.id == ResultInbox.intention_id))
             .where(
                 ResultInbox.agent_id == self._agent_id,
@@ -1807,7 +2086,7 @@ class GoalDriver:
             if any(ref in known for ref in refs):
                 continue
             known.update(refs)
-            found.setdefault(row.id, []).append(_JournalItem(kind, actor, item.body, refs))
+            found.setdefault(row.id, []).append(_JournalItem(kind, actor, item.body, refs, item.created_at))
         return found
 
     async def _journal_questions_and_answers(self, s: AsyncSession, goal_id: UUID, row: GoalSession) -> int:
@@ -1816,7 +2095,16 @@ class GoalDriver:
         session row's lock, so two writers cannot journal the same row twice. Returns the rows journalled."""
         items = (await self._new_questions_and_answers(s, [row])).get(row.id, [])
         for item in items:
-            self._journal(s, goal_id, item.kind, item.text, actor=item.actor, session_n=row.n, evidence=item.refs)
+            self._journal(
+                s,
+                goal_id,
+                item.kind,
+                item.text,
+                actor=item.actor,
+                session_n=row.n,
+                evidence=item.refs,
+                created_at=item.at,  # when it was asked or answered, not when the session closed
+            )
         return len(items)
 
     async def _reconcile_questions_and_answers(self, session_id: UUID) -> int:
@@ -2589,7 +2877,7 @@ class GoalDriver:
             )
         if newest is None or any(isinstance(ref, str) and ref.startswith(REQUEST_REF) for ref in newest):
             return None
-        return cancel_provenance.record("harness", STUCK_SWEEP_VIA)
+        return cancel_provenance.record("harness", FRESH_CANCEL_VIA if FRESH_REF in newest else STUCK_SWEEP_VIA)
 
     # ---- goal rows -----------------------------------------------------------------------------------------
 
@@ -2671,9 +2959,12 @@ class GoalDriver:
         actor: str,
         session_n: int | None = None,
         evidence: Iterable[str] = (),
+        created_at: datetime | None = None,
     ) -> GoalJournal:
         """A journal row in the caller's transaction (``GoalStore.add_journal_row``, with the journal's bounds)."""
-        return self._store.add_journal_row(s, goal_id, kind, text, actor=actor, session_n=session_n, evidence=evidence)
+        return self._store.add_journal_row(
+            s, goal_id, kind, text, actor=actor, session_n=session_n, evidence=evidence, created_at=created_at
+        )
 
     @property
     def running(self) -> bool:

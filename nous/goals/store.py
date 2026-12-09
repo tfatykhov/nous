@@ -92,6 +92,7 @@ ENDINGS = {
     "cancel": ("goal cancelled by the owner", "goal:owner"),
     "finish": ("goal finished by the owner", "goal:owner"),
     "stuck": ("goal session stuck", "goal:harness"),
+    "fresh": ("goal session had no room left for the owner's answer", "goal:harness"),
 }
 # How the owner's ``state`` row of a resume begins (``resume``): goal pacing reads when a goal was last resumed from it.
 RESUMED_TEXT = "Resumed (it was paused: "
@@ -157,6 +158,7 @@ def ending_text(why: str, n: int, *, resumed: bool = False) -> str:
         "cancel": "the owner cancelled the goal",
         "finish": "the owner finished the goal",
         "stuck": "a task of its chain ran past its time limit",
+        "fresh": "it has no room left for the owner's answer, so a fresh session takes it",
     }[why]
     return f"Session {n} is being stopped: {because}."
 
@@ -1848,11 +1850,14 @@ class GoalStore:
         actor: str,
         session_n: int | None = None,
         evidence: Iterable[str] = (),
+        created_at: datetime | None = None,
     ) -> GoalJournal:
         """Append one journal row in the caller's transaction: it is added to ``s`` and neither flushed nor
         committed, so it is written with the caller's other changes or not at all (the goal driver claims a report
         and journals it this way). Same bounds as ``append_journal``. The caller has already scoped ``goal_id``
-        to this store's agent: the row is not checked against it."""
+        to this store's agent: the row is not checked against it. ``created_at``: when what the row records happened
+        (a question, an answer or a report the driver journals later), else now. Every reader orders the journal by
+        ``seq``; only owner and harness rows are read by time, and those are never given one."""
         if kind not in JOURNAL_KINDS:
             raise ValueError(f"unknown journal kind {kind!r}")
         if actor not in ACTORS:
@@ -1867,6 +1872,8 @@ class GoalStore:
             text=clip(text, JOURNAL_MAX_CHARS),
             evidence=refs,
         )
+        if created_at is not None:
+            row.created_at = created_at
         s.add(row)
         return row
 

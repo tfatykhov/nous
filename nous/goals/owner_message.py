@@ -6,7 +6,8 @@ intention, so a cancel of a session's root never withdraws it. Its source id is 
 claim, per pause row), and the insert does nothing when that key is already written, so a retry or a second driver
 never sends it twice. Its words are the harness's fixed sentences and the goal's title, the owner-approved charter's,
 on one line, quoted and bounded: nothing a chain wrote, and no command line (a claimed message reaches the next chat
-turn).
+turn). One exception: the message of a session that closed blocked (``GoalDriver._tell_blocked``) carries that
+session's last report, as any chain's REPORT to the owner does.
 """
 
 from __future__ import annotations
