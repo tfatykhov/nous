@@ -1380,7 +1380,13 @@ class TeamTools:
         if asked.retry is None:
             self._position += 1
         # The quotes come after the first line, which is all that is kept of this answer in the record of calls.
-        quotes = data_lines("\n".join(f"- {d.quote!r}: {d.why}" for d in verdict.details))
+        # Each with its kind and whether it stops the task, so the coordinator sees which ones to take out.
+        soft = instructions.BRIEF_SOFT_KINDS
+        lines = (
+            f"- {d.quote!r} ({d.kind or 'no kind'}, {'noted' if d.kind in soft else 'blocks'}): {d.why}"
+            for d in verdict.details
+        )
+        quotes = data_lines("\n".join(lines))
         return (
             f"Task {n} was not started: the check found details it does not need. {left}\n"
             f"What the check found. {IS_DATA}\n{quotes}"

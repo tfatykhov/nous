@@ -418,7 +418,7 @@ def task_loader(database: Database, agent_id: str, settings: Any = None) -> team
         async with asyncio.timeout(RECORD_SECONDS), database.session() as s:
             found = (
                 await s.execute(
-                    select(TeamTask, Goal.title, Goal.done_when, Goal.state, Subtask.status)
+                    select(TeamTask, Goal.title, Goal.done_when, Goal.state, Goal.attachments, Subtask.status)
                     .join(Goal, Goal.id == TeamTask.goal_id)
                     .join(Subtask, Subtask.id == TeamTask.run_id)
                     .where(TeamTask.agent_id == agent_id, TeamTask.id == task_id, Subtask.agent_id == agent_id)
@@ -426,7 +426,7 @@ def task_loader(database: Database, agent_id: str, settings: Any = None) -> team
             ).first()
             if found is None:
                 return None
-            task, goal_title, goal_done_when, goal_state, run_status = found
+            task, goal_title, goal_done_when, goal_state, attached, run_status = found
             tokens = await connected_tokens(s, agent_id, task.goal_id, task.tools, settings)
             artifacts = tuple(
                 team_task.Artifact(item["path"], item["digest"], item["size"])
@@ -459,6 +459,7 @@ def task_loader(database: Database, agent_id: str, settings: Any = None) -> team
             goal_id=task.goal_id,
             relay=team_task.RelayBinding.from_row(task.relay),
             handed=tuple((item["from"], item["digest"]) for item in task.inputs if item.get("kind") == HANDED),
+            attachments=tuple(str(item.get("path", "")) for item in attached or []),
         )
 
     return load

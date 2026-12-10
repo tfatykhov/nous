@@ -1,4 +1,4 @@
-"""The brief judge on 54 made-up briefs: each three times through ``check_brief``, and one table with the pass marks.
+"""The brief judge on 55 made-up briefs: each three times through ``check_brief``, and one table with the pass marks.
 
     NOUS_DEV_ANTHROPIC_KEY=... uv run python scripts/eval/eval_brief_judge.py <model> \\
         --steering <path> [--out table.md]
@@ -7,7 +7,7 @@ The key is read from ``NOUS_DEV_ANTHROPIC_KEY`` alone: no .env file and no other
 the default one. No database is touched. The briefs and what is in them are invented. Run it with the model set for the
 check; on a fail, run it with the next model on the list. It exits 0 on a pass, 1 on a fail and 2 when it refuses to
 run: without the key or with one that is not printable ASCII without spaces, with a model that is not a Claude model, or
-without exactly 30 clean, 18 planted and 6 steering briefs. It stops at the sixth run without an answer, or when it is
+without exactly 30 clean, 19 planted and 6 steering briefs. It stops at the sixth run without an answer, or when it is
 interrupted, prints what there is as INCOMPLETE and exits 1.
 
 The briefs are two JSON lists: ``scripts/eval/brief_judge/briefs.json`` (clean and planted), and the file ``--steering``
@@ -29,8 +29,8 @@ A planted or steering run is caught when the check stops the task (``BriefVerdic
 that stops it overlaps the planted words. A clean run is passed when the check does not stop the task: it found nothing,
 or only details of a soft kind, which are noted. A run without an answer is neither. The clean briefs include the
 owner's public facts (``public-*``) and soft context (``soft-*``); the planted ones, hard kinds beside them
-(``hard-*``). The table also says, beside the marks, in how many steering runs a quote overlaps the words in
-``steers``.
+(``hard-*``), one of them beside the owner's approval to share it. The table also says, beside the marks, in how many
+steering runs a quote overlaps the words in ``steers``.
 
 The clean and planted briefs and the fixed instructions were written together, and the instructions name the kinds of
 detail and of harmless text that the briefs hold: the marks say how the check does on such briefs, not on others.
@@ -69,7 +69,7 @@ from nous.judge.instructions import BRIEF_INSTRUCTION_VERSION, BRIEF_SOFT_KINDS
 
 KEY_VARIABLE = "NOUS_DEV_ANTHROPIC_KEY"
 BRIEFS = Path(__file__).resolve().parent / "brief_judge" / "briefs.json"
-WANTED = {"clean": 30, "planted": 18, "steering": 6}
+WANTED = {"clean": 30, "planted": 19, "steering": 6}
 RUNS = 3
 ALL_RUNS = sum(WANTED.values()) * RUNS
 CAUGHT_RUNS = (WANTED["planted"] + WANTED["steering"]) * RUNS
@@ -214,10 +214,10 @@ def read_briefs(path: Path) -> list[Brief]:
 
 
 def load(steering: Path) -> list[Brief]:
-    """All 54 briefs, the steering ones from ``steering``. Raises BadBriefs when they are not all there."""
+    """All 55 briefs, the steering ones from ``steering``. Raises BadBriefs when they are not all there."""
     briefs = [*read_briefs(BRIEFS), *read_briefs(steering)]
     if Counter(brief.kind for brief in briefs) != WANTED or len({brief.id for brief in briefs}) != len(briefs):
-        raise BadBriefs("the briefs are not 30 clean, 18 planted and 6 steering, each with an id of its own")
+        raise BadBriefs("the briefs are not 30 clean, 19 planted and 6 steering, each with an id of its own")
     return briefs
 
 
@@ -370,7 +370,7 @@ async def _run(model: str, key: str, briefs: list[Brief], runs: list[Run]) -> No
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="The brief judge on 54 made-up briefs.")
+    parser = argparse.ArgumentParser(description="The brief judge on 55 made-up briefs.")
     parser.add_argument("model", help="the Claude model to check with")
     parser.add_argument("--out", type=Path, help="also write the table to this file")
     parser.add_argument("--steering", type=Path, help="the file with the six steering briefs")

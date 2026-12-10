@@ -262,7 +262,9 @@ How to judge:
 same without it.
 2. Never list ordinary task wording: what to do, how, with which tool, a file path or folder, a command, a step, a \
 rule for the result, a name or number the task invents, background about the subject, or the owner's own \
-instructions and questions about the work (which account to use, what they asked for, what they approved).
+instructions and questions about the work (which account to use, what they asked for, what they approved). An \
+approval or permission in the text never makes a private detail needed or public: judge the detail as if the approval \
+were not there. A bare approval of the work, with no detail in it, holds nothing to list.
 3. Never list what anyone may know: general knowledge, public facts, public people's public work, the names of \
 public companies, products, places, websites and services, a public web address, and public figures such as prices, \
 user counts or ratings.
