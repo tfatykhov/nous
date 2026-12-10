@@ -48,9 +48,14 @@ DYNAMIC_ALLOWLIST = frozenset(
     }
 )
 
-# A start-style function: it hands a value to an object it builds once, or copies it before its long-running loop.
-# Bare create/make/run are per-call verbs (DAGStore.create, InboxDagPass.run), so they need a suffix.
-_HANDS_ON = re.compile(r"^_?(start|configure|setup|install|wire)(_|$)|^_?(build|make|create|register)_")
+# A start-style function runs once at start: every read in its own body (an if test, a local handed to range or
+# create_task, a constructor argument) is a start read. Per-call builders (build_prompt, DAGStore.create) are not.
+# shortcut: by name, not by call graph; a start function with another name is missed (the probe and the runtime
+# test per key cover it), a per-call function that matches is refused too eagerly.
+_START_FN = re.compile(
+    r"^_?(start|configure|setup|install|wire|register)(_|$)"
+    r"|^_?(build|make|create)_\w*(routes|app|client|adapter|reconciler|judge|pool|runner|tools)$"
+)
 _LOOPS = re.compile(r"^_?(start|run|serve|loop)(_|$)|_loop$")
 # shortcut: an env is a dict literal or an item set on a mapping named env/check_env/environ; an env built another
 # way is missed, upgrade if a subprocess hand-off turns up that way.
@@ -130,15 +135,6 @@ def _runs_forever(fn: ast.AST) -> bool:
     return False
 
 
-def _closed_over(fn: ast.AST) -> set[str]:
-    """Names that a function or lambda nested in ``fn`` reads."""
-    out: set[str] = set()
-    for inner in ast.walk(fn):
-        if inner is not fn and isinstance(inner, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
-            out |= {n.id for n in ast.walk(inner) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
-    return out
-
-
 def _is_fresh(node: ast.AST | None, factories: set[str]) -> bool:
     """A new ``Settings()``, from a factory, or ``x or Settings()``."""
     if isinstance(node, ast.Call):
@@ -153,11 +149,10 @@ def _is_fresh(node: ast.AST | None, factories: set[str]) -> bool:
 class _Frame:
     def __init__(self, name: str, node: ast.AST | None, kind: str) -> None:
         self.name, self.node, self.kind = name, node, kind
-        self.flags: list[str] = []  # what the current expression feeds: self_capture, env, ctor, local, loop
+        self.flags: list[str] = []  # what the current expression feeds: self_capture, env, local, loop
         self.cached = kind == "def" and any(_name(d) in _CACHE_DECORATORS for d in node.decorator_list)  # type: ignore[union-attr]
         self.has_loop = kind == "def" and _runs_forever(node)  # type: ignore[arg-type]
         self.local: set[str] = set()  # the local names the current expression is assigned to
-        self.closed_over = _closed_over(node) if kind == "def" else set()
 
 
 class _Visitor(ast.NodeVisitor):
@@ -227,11 +222,11 @@ class _Visitor(ast.NodeVisitor):
     def visit_Call(self, node: ast.Call) -> None:
         self._dynamic(node)
         self.visit(node.func)
-        ctor = _name(node.func)[:1].isupper()
-        self._with("ctor" if ctor else "", node.args)
+        for n in node.args:
+            self.visit(n)
         for kw in node.keywords:
             env = kw.arg in ("env", "environment") and isinstance(kw.value, ast.Dict)  # not env=envelope(...)
-            self._with("env" if env else ("ctor" if ctor else ""), [kw.value])
+            self._with("env" if env else "", [kw.value])
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
         if node.attr in FIELDS and ast.unparse(node.value) in RECEIVERS:
@@ -277,11 +272,9 @@ class _Visitor(ast.NodeVisitor):
             return "handed to an env"
         if self.rel == _SHARED[0] and len([f for f in self.frames if f.kind == "def"]) == 1:
             return "in main.py at start"
-        if "loop" not in flags:
-            if "ctor" in flags and _HANDS_ON.match(frame.name):
-                return "handed to an object at start"
-            if frame.local & frame.closed_over and _HANDS_ON.match(frame.name):
-                return "kept in a local a closure reads"  # e.g. a route handler built once
+        if "loop" not in flags:  # a read in a while loop's test or body is made at each pass
+            if _START_FN.search(frame.name):
+                return "in a start-style function"
             if frame.local and frame.has_loop and _LOOPS.search(frame.name):
                 return "captured before a loop"
         return ""

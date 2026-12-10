@@ -170,6 +170,13 @@ def test_the_scan_reports_known_reads(found):
     assert "copied to self" in why("dag_tick_timeout")  # HeartbeatRunner._dag_loop: self._x = settings.X
     assert "in __init__" in why("cache_break_detection_enabled")
     assert "in main.py at start" in why("db_lock_timeout_seconds")
+    for key in (
+        "subtask_workers",
+        "decision_sweep_interval",
+        "event_loop_watchdog_timeout_seconds",
+        "reader_db_password",
+    ):
+        assert "in a start-style function" in why(key), key
     assert "config.py property/validator" in why("goal_tool_grants_enabled")
     # f-string getattr resolved to its fields: rest.py's heartbeat config, pending_filter's heartbeat_pending_*
     assert any(
@@ -290,14 +297,34 @@ def fresh_reader():
     return Settings().temporal_said_date_enabled
 
 
+LIMIT = settings.web_search_daily_limit
+
+
 def build_routes(settings):
     agent = settings.agent_id
-    per_call = settings.email_content_gate
 
     async def handler(request):
         return agent
 
-    return handler, per_call
+    return handler
+
+
+class Pool:
+    async def start(self):
+        for _ in range(self._settings.subtask_workers):
+            pass
+        if self._settings.subtask_payload_schema_enabled:
+            register()
+        while not self._stopped:
+            await sleep(self._settings.subtask_default_timeout)
+
+
+def build_prompt(settings):
+    return settings.email_content_gate
+
+
+def launch(settings):
+    subprocess.run(["x"], env={"A": str(settings.email_max_attachment_mb)})
 
 
 def from_env():
@@ -317,8 +344,12 @@ def test_the_scan_rules_on_a_small_source(monkeypatch):
     assert why("subtask_tool_call_limit") == {""}  # read inside the loop, at each pass
     assert why("dag_tick_timeout") == {"copied to self"}
     assert why("model") == {"handed to an env"}
-    assert why("agent_id") == {"kept in a local a closure reads"}
-    assert why("email_content_gate") == {""}  # a local no closure reads
+    assert why("web_search_daily_limit") == {"at import"}
+    assert why("agent_id") == {"in a start-style function"}  # the route handler reads the local
+    assert why("subtask_workers") == why("subtask_payload_schema_enabled") == {"in a start-style function"}
+    assert why("subtask_default_timeout") == {""}  # read at each pass of the loop
+    assert why("email_content_gate") == {""}  # a per-call builder
+    assert why("email_max_attachment_mb") == {"handed to an env"}
     assert dict(found.env_named) == {"email_max_per_hour": {"nous/x.py"}}
     assert (
         {r.field for r in found.reads if r.func == "pending"}
