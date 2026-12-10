@@ -1553,12 +1553,14 @@ class GoalStore:
                 raise GoalRefused("This goal's sandbox has changed since the page was read. Look at it and try again.")
             if new == old and not (enrolled and not new.on and not goal.standing_sandbox_denied):
                 return goal
+            # A team goal on standing access only is given a grant of its own here: weighed against what its row holds.
+            base = GoalSandbox.of(goal) if new.on and goal.team and not goal.sandbox else old
             asks = goal_sandbox.goal_loosens(
-                old, new, tab=getattr(self._settings, goal_sandbox.MAKE_KEY, "off") == "on"
+                base, new, tab=getattr(self._settings, goal_sandbox.MAKE_KEY, "off") == "on"
             )
             if asks is not None and not confirm:
                 raise SandboxAsks(asks)
-            note = goal_sandbox.goal_words(old, new)
+            note = goal_sandbox.goal_words(base, new)
             values = new.columns()
             if enrolled:
                 values["standing_sandbox_denied"] = not new.on

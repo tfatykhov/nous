@@ -37,10 +37,10 @@ of at most 8 KB sent with Content-Length, a GET with none:
                             commit statuses; a name is outside text
   anything else                           refused
 A repository on the goal's "made" list is made first, on the first of these calls for it, while it does not exist: with
-POST /user/repos under the key's account, private, with a README on its main branch, and written into the record. One
-that exists and is not in the record for that goal is refused (made_taken), whatever it is, from then on: the relay
-never takes over a repository it did not make. The list it decides by is the one the call was let through with. No
-call deletes, renames or changes the settings of a repository.
+POST /user/repos under the key's account, private, with a README on its main branch and the description
+"nous made <nonce>", and written into the record. One that exists and is not in the record for that goal is refused
+(made_taken), whatever it is, from then on: the relay never takes over a repository it did not make. The list it
+decides by is the one the call was let through with. No call deletes, renames or changes the settings of a repository.
 The redirect needs the host's name and a good list only: it is also given while the checks have not passed or the key
 is missing.
 Forwarded answers hold the host's body alone; every header and every error text is the relay's own. A redirect of the
@@ -55,6 +55,7 @@ List file (RELAY_LIST, read again for every request and every second):
   "goals" rows, spelled the same.
   {"v": 4, "goals": {...}, "merge": {...}, "made": {"g12": ["owner/name"]}, "written": ...}: the repositories the goal's
   team reserved, also of its "goals" rows.
+  A goal's "goals" rows never name one repository in two spellings.
   Exactly these keys. Missing, broken or older than ten minutes: all is refused. An empty list is a good list; a goal
   that is not there gets nothing (``no_goal``).
 
@@ -66,13 +67,14 @@ Status file (RELAY_STATUS, replaced whole, at the start and at least once a minu
   minutes as failed. "why" is the code that everything but the redirect is refused with now. "login" is read once
   (GET /user) after a round of checks passed, while the API host is set.
 
-Record (made.json beside the status file, replaced whole): {"v": 1, "made": {"owner/name": "g12"}, "pending": {...},
-"taken": {...}}, each name in lower case to its goal. "made": the repositories this relay made. "pending": written after
-the host said a name does not exist and before it is made, and kept while the answer is not known (lost, or failing its
+Record (made.json beside the status file, replaced whole): {"v": 1, "made": {"owner/name": "g12"}, "pending":
+{"owner/name": {"goal": "g12", "nonce": "<32 hex>"}}, "taken": {...}}, each name in lower case to its goal. "made": the
+repositories this relay made. "pending": written with a new random nonce after the host said a name does not exist and
+before it is made with that nonce in its description, and kept while the answer is not known (lost, or failing its
 check); the next call of that goal makes it again while it does not exist, records it as made when it exists, private,
-of the key's account, and as taken otherwise. "taken": names found existing, refused for every goal. No file: none. A
-file it cannot read refuses every made repository (made_record) and is not written again; one that cannot be written
-before a make refuses it (made_record).
+of the key's account, with the description "nous made <its nonce>" exactly, and as taken otherwise. "taken": names
+found existing, refused for every goal. No file: none. A file it cannot read refuses every made repository
+(made_record) and is not written again; one that cannot be written before a make refuses it (made_record).
 
 Log (RELAY_LOG, one JSON line per connection, two files of at most 8 MB):
   {"t", "box", "goal", "op", "repo", "branches", "pr", "sha", "out", "in", "s", "verdict"}
@@ -116,6 +118,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from secrets import token_hex
 
 PORT = 8080
 CONNECTIONS = 32
@@ -163,6 +166,7 @@ _HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0
 _KEY = re.compile(r"[A-Za-z0-9_-]{20,255}")
 _DIGITS = re.compile(r"[0-9]{1,5}")
 _GOAL = re.compile(r"g[1-9][0-9]{0,3}")
+_NONCE = re.compile(r"[0-9a-f]{32}")
 _INTERFACE = re.compile(r"[0-9.]{7,15}/[0-9]{1,2}")
 _LENGTH = re.compile(r"[0-9]{1,12}")
 _CHUNK = re.compile(rb"([0-9a-fA-F]{1,8})\r\n")
@@ -279,6 +283,8 @@ def parse_list(raw: bytes, now: float) -> Listed:
             raise ValueError("repositories")
         if any(type(r) is not str or not is_repository(r) for r in rows):
             raise ValueError("repositories")
+        if len({r.lower() for r in rows}) != len(set(rows)):  # one repository in two spellings
+            raise ValueError("repositories")
     merge = data.get("merge", {})
     if type(merge) is not dict or not all(goal in goals for goal in merge):
         raise ValueError("merge")
@@ -343,12 +349,21 @@ def read_made(path: Path) -> dict | None:
         return None
     ok = all(
         type(data[kind]) is dict
-        and all(
-            type(g) is str and _GOAL.fullmatch(g) and is_repository(r) and r == r.lower() for r, g in data[kind].items()
-        )
+        and all(is_repository(r) and r == r.lower() and record_entry(kind, v) for r, v in data[kind].items())
         for kind in RECORD
     )
     return data if ok else None
+
+
+def record_entry(kind: str, value: object) -> bool:
+    """Whether ``value`` is a goal, or for ``pending`` {"goal", "nonce"}."""
+    if kind == "pending":
+        if type(value) is not dict or set(value) != {"goal", "nonce"}:
+            return False
+        nonce, value = value["nonce"], value["goal"]
+        if type(nonce) is not str or not _NONCE.fullmatch(nonce):
+            return False
+    return type(value) is str and bool(_GOAL.fullmatch(value))
 
 
 # -- which box a connection came from, and which goal it holds --
@@ -989,12 +1004,13 @@ class Relay:
             self.login = login
             self.write_status()
 
-    def remember(self, repo: str, goal: str, kind: str | None) -> bool:
-        """Moves ``repo`` out of pending, into ``kind`` (one of RECORD) for ``goal`` unless None, and writes the record:
-        False when it could not be written. In memory first; called under made_lock."""
+    def remember(self, repo: str, value: str | dict, kind: str | None) -> bool:
+        """Moves ``repo`` out of pending, into ``kind`` (one of RECORD) as ``value`` (its goal, or for pending
+        {"goal", "nonce"}) unless None, and writes the record: False when it could not be written. In memory first;
+        called under made_lock."""
         self.record["pending"].pop(repo.lower(), None)
         if kind:
-            self.record[kind][repo.lower()] = goal
+            self.record[kind][repo.lower()] = value
         tmp = self.made_path.with_name(self.made_path.name + ".tmp")
         try:
             tmp.write_text(json.dumps(self.record), encoding="ascii")
@@ -1387,7 +1403,8 @@ class Handler(socketserver.StreamRequestHandler):
         with relay.made_lock:
             if record["made"].get(key) == goal:  # made by another call meanwhile
                 return
-            if key in record["made"] or key in record["taken"] or record["pending"].get(key, goal) != goal:
+            pending = record["pending"].get(key)
+            if key in record["made"] or key in record["taken"] or (pending and pending["goal"] != goal):
                 raise Refused("made_taken")
             if relay.login is None:
                 raise Refused("starting")
@@ -1404,16 +1421,27 @@ class Handler(socketserver.StreamRequestHandler):
                     raise
                 told = None
             if told is not None:  # it exists: this relay's only when a make of this goal had its answer lost
-                if key not in record["pending"] or not keys_own(told, repo, relay.login):
+                mark = pending and f"nous made {pending['nonce']}"  # anyone else's has another description
+                if not mark or not keys_own(told, repo, relay.login) or told.get("description") != mark:
                     relay.remember(repo, goal, "taken")
                     raise Refused("made_taken")
             else:
-                if not relay.remember(repo, goal, "pending"):  # on disk before the make, or no make
+                nonce = token_hex(16)
+                if not relay.remember(repo, {"goal": goal, "nonce": nonce}, "pending"):  # on disk before the make
                     record["pending"].pop(key)
                     raise Refused("made_record")
-                made = {"name": name, "private": True, "auto_init": True, "has_wiki": False}
+                made = {
+                    "name": name,
+                    "private": True,
+                    "auto_init": True,
+                    "has_wiki": False,
+                    "description": f"nous made {nonce}",
+                }
                 try:
                     told = self.api(c, relay, "POST", "/user/repos", made)
+                except Ended:  # only while connecting: nothing was sent
+                    relay.remember(repo, goal, None)
+                    raise
                 except Refused as e:
                     if e.code != "host_answer":  # the host surely did not make it: nothing of it to take later
                         relay.remember(repo, goal, None)

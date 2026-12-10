@@ -4,11 +4,14 @@ their first use: when it is offered, what a reservation writes, and every rule a
 from __future__ import annotations
 
 import asyncio
+import json
+from dataclasses import replace
 
 import pytest
 from f099_support import env_factory, runner_env  # noqa: F401
 from goals_support import active, goal_row, journal, reset_goal_report_channel, set_goal, started  # noqa: F401
 from test_goal_teams_assign import world
+from test_sandbox_settings import folders, ready  # noqa: F401
 
 from nous.autonomy import sandbox, sandbox_files
 from nous.autonomy.sandbox import GoalSandbox
@@ -155,17 +158,53 @@ async def test_a_solo_session_is_not_offered_it(runner_env, tmp_path, login):  #
     assert not offered((await w.chain.turn_context(root.id)).tools["goal_plan"][0])
 
 
-async def test_turning_it_off_stops_new_ones_only(runner_env, tmp_path, login):  # noqa: F811
+async def test_turning_it_off_stops_new_ones_only(runner_env, tmp_path, login, folders):  # noqa: F811
     w = await made_world(runner_env, tmp_path)
     _, plan = await plan_of(w)
     assert not (await plan(new_repository="site"))[1]
     w.env.settings._team_repositories_mode = "off"
-    await set_goal(w, w.goal, sandbox_make=False)
-    async with w.db.session() as s:
-        allowed = await sandbox.allowed(s, w.agent, w.env.settings)
-    # Still named as made: the relay never hands over an existing repository of that name.
-    assert allowed[f"g{w.goal.short_id}"].made == (SITE,)
-    assert allowed[f"g{w.goal.short_id}"].repositories == (SITE,)
+    await set_goal(w, w.goal, sandbox_make=False, sandbox_repositories=["Nous-Bot/Site"], sandbox_merge=[])
+    assert "does not let" in (await plan(new_repository="next"))[0]
+    ready(folders)
+
+    async def goals():
+        async with w.db.session() as s:
+            return await sandbox.allowed(s, w.agent, w.env.settings)
+
+    await sandbox_files.SandboxFiles(w.env.settings, goals).sync()
+    told = json.loads((folders.conf / "relay.json").read_text(encoding="ascii"))
+    # Still named as made, as the owner spells it now: the relay never hands over an existing repository of that name.
+    assert (told["v"], told["made"]) == (4, {f"g{w.goal.short_id}": ["Nous-Bot/Site"]})
+
+
+async def test_an_edit_of_a_standing_goal_is_confirmed_as_a_grant_of_its_own(runner_env, tmp_path, login):  # noqa: F811
+    from nous.goals.store import SandboxAsks
+
+    w = await world(runner_env, tmp_path)
+    w.env.settings._box_mode = "on"
+    w.env.settings._goal_resource_mode = "on"
+    await set_goal(w, w.goal, standing_resources=True)
+    _, plan = await plan_of(w)
+    await set_goal(w, w.goal, sandbox_repositories=["o/old"])  # left from an earlier grant, not shown
+    assert not (await plan(new_repository="site"))[1]
+    await set_goal(w, w.goal, sandbox_repositories=["o/old", "Nous-Bot/Site"], sandbox_merge=["Nous-Bot/Site"])
+    row = await goal_row(w, w.goal)
+    shown = sandbox.effective(w.env.settings, row)
+    assert shown == GoalSandbox(True, False, ("Nous-Bot/Site",), ("Nous-Bot/Site",))  # made, in any spelling
+    stored = GoalSandbox.of(row)
+    for edit in (replace(shown, make=False), replace(shown, merge=())):  # even an edit that takes something away
+        with pytest.raises(SandboxAsks) as asked:
+            await w.store.change_sandbox(w.goal.id, edit, was=shown, actor="owner")
+        assert "any command" in str(asked.value) and "Nous-Bot/Site" in str(asked.value)
+        assert GoalSandbox.of(await goal_row(w, w.goal)) == stored and not (await goal_row(w, w.goal)).sandbox
+    await w.store.change_sandbox(w.goal.id, replace(shown, make=False), was=shown, actor="owner", confirm=True)
+    row = await goal_row(w, w.goal)
+    assert (row.sandbox, row.sandbox_repositories, row.sandbox_make) == (True, ["Nous-Bot/Site"], False)
+    said = [r.text for r in await journal(w, w.goal, "state")]
+    assert said[-1] == (
+        "Sandbox: its team may use it, home network closed, repository o/old removed, its team may not make "
+        "repositories."
+    )
 
 
 async def test_team_status_offers_making_only_when_goal_plan_does(runner_env, tmp_path, login, monkeypatch):  # noqa: F811
@@ -193,10 +232,12 @@ async def test_the_documented_rollback_takes_made_names_off_the_lists(runner_env
 
     root = Path(__file__).parents[1]
     doc = (root / "docs/reference/sandbox.md").read_text(encoding="utf-8")
-    [statement] = re.findall(r"```sql\n\s*(UPDATE brain\.goals.*?)```", doc, re.S)
+    statements = re.findall(r"```sql\n\s*(UPDATE brain\.goals.*?)```", doc, re.S)
     migration = (root / "sql/migrations/148_goal_made_repositories.sql").read_text(encoding="utf-8")
     header = "\n".join(line.removeprefix("-- ") for line in migration.splitlines() if line.startswith("-- "))
-    assert " ".join(statement.split()).rstrip(";") in " ".join(header.split())  # the same in both places
+    assert len(statements) == 2  # step 1, every goal's switch to no; step 2, the made names off the lists
+    for statement in statements:
+        assert " ".join(statement.split()).rstrip(";") in " ".join(header.split())  # the same in both places
     w = await made_world(runner_env, tmp_path)
     _, plan = await plan_of(w)
     await set_goal(w, w.goal, sandbox_repositories=["o/a", "o/b"], sandbox_merge=["o/b"])
@@ -204,10 +245,12 @@ async def test_the_documented_rollback_takes_made_names_off_the_lists(runner_env
     listed = ["o/a", "Nous-Bot/Site", "o/b"]  # the owner listed it again in another spelling
     await set_goal(w, w.goal, sandbox_repositories=listed, sandbox_merge=["o/b", "Nous-Bot/Site"])
     async with w.db.session() as s:
-        await s.execute(text(statement))
+        for statement in statements:
+            await s.execute(text(statement))
         await s.commit()
     row = await goal_row(w, w.goal)
     assert (row.sandbox_repositories, row.sandbox_merge, row.sandbox_made) == (["o/a", "o/b"], ["o/b"], [SITE])
+    assert row.sandbox_make is False
 
 
 async def test_following_a_team_tab_that_says_yes_is_confirmed(runner_env, tmp_path):  # noqa: F811

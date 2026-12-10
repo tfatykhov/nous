@@ -9,6 +9,7 @@ import json
 import re
 import time
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -422,7 +423,8 @@ async def test_make_on_a_solo_standing_goal_is_kept_and_its_sandbox_stays_off(te
     solo = await active(w)
     public = GoalSandbox(True, False, ())
     made = GoalSandbox(True, False, (), make=True)
-    await w.store.change_sandbox(solo.id, made, was=public, actor="owner", confirm=True)
+    await w.store.change_sandbox(solo.id, replace(public, make=False), was=public, actor="owner")  # no grant: not asked
+    await w.store.change_sandbox(solo.id, made, was=replace(public, make=False), actor="owner", confirm=True)
     row = await w.store.get(solo.id)
     assert (row.sandbox, row.sandbox_make, sandbox.effective(w.env.settings, row)) == (
         False, True, GoalSandbox(True, False, (), make=True),

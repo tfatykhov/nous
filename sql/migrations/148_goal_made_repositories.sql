@@ -12,7 +12,11 @@
 --
 -- Rollback, in this order. An older application writes no "made" list, and the relay then forwards a listed name to
 -- whatever repository has it, also one it refused as existing (made_taken). So, first, turn the Team tab's switch off
--- and each goal's own to no (no new reservation), then take every made name off the goals' lists:
+-- and each goal's own to no (no new reservation):
+--
+-- UPDATE brain.goals SET sandbox_make = FALSE WHERE sandbox_make IS DISTINCT FROM FALSE
+--
+-- Then take every made name off the goals' lists:
 --
 -- UPDATE brain.goals AS g SET
 --     sandbox_repositories = COALESCE((

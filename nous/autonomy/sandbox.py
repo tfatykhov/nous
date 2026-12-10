@@ -244,8 +244,9 @@ def effective(settings: Any, goal: Any) -> GoalSandbox:
     its team made that are still listed: only while standing access lasts."""
     if not goal.sandbox and standing.enabled(settings, goal) and not getattr(goal, "standing_sandbox_denied", False):
         made = tuple(goal.sandbox_made or ())
-        repositories = tuple(item for item in goal.sandbox_repositories or () if item in made)
-        merge = tuple(item for item in goal.sandbox_merge or () if item in made)
+        lower = {item.lower() for item in made}  # in any spelling, as the relay's made list is written
+        repositories = tuple(item for item in goal.sandbox_repositories or () if item.lower() in lower)
+        merge = tuple(item for item in goal.sandbox_merge or () if item.lower() in lower)
         return GoalSandbox(True, False, repositories, merge, goal.sandbox_make, made)
     return GoalSandbox.of(goal)
 

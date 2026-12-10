@@ -277,7 +277,7 @@ class BoxTools:
         left = limit - (datetime.now(UTC) - run.started_at).total_seconds()
         name = sandbox.folder_name(sandbox.goal_ref(goal.short_id))
         own = sandbox.effective(self._settings, goal)
-        made = tuple(item for item in own.repositories if item in own.made)
+        made = tuple(item for item in own.repositories if item.lower() in {mine.lower() for mine in own.made})
         return Access(name, str(goal.id), left, bool(own.repositories), own.merge, made)
 
     async def _ask(self, task: team_task.BoxTask) -> Access:

@@ -373,6 +373,8 @@ LISTS = {
     "encoded": (row(repositories=["o/%2e%2e"]), "broken"),
     "200 rows": (row(repositories=[f"o/r{i}" for i in range(200)]), "ok"),
     "201 rows": (row(repositories=[f"o/r{i}" for i in range(201)]), "broken"),
+    "two spellings of one repository": (row(repositories=["o/listed", "O/Listed"]), "broken"),
+    "one repository twice": (row(repositories=["o/listed", "o/listed"]), "ok"),
     "an array": (lambda: json.dumps([listing()]), "broken"),
     "null": (lambda: "null", "broken"),
     "nothing": (lambda: "", "broken"),
@@ -812,9 +814,18 @@ def test_the_lists_are_read_again_before_the_merge(tmp_path):
 
 # ---- repositories a goal's team makes (list version 4) ----
 
-NEW_REPO = {"name": "site", "private": True, "auto_init": True, "has_wiki": False}
-MADE = {"full_name": "o/site", "private": True, "owner": {"login": "o"}}
+NONCE = "ab" * 16
+MARK = f"nous made {NONCE}"
+NEW_REPO = {"name": "site", "private": True, "auto_init": True, "has_wiki": False, "description": MARK}
+MADE = {"full_name": "o/site", "private": True, "owner": {"login": "o"}, "description": MARK}
+PENDING = {"o/site": {"goal": "g12", "nonce": NONCE}}
 MADE_SAYS = {("GET", "/repos/o/site"): relay.Refused("not_found", 404), ("POST", "/user/repos"): MADE}
+
+
+@pytest.fixture(autouse=True)
+def fixed_nonce(monkeypatch):
+    """The nonce of every make in these tests is NONCE."""
+    monkeypatch.setattr(relay, "token_hex", lambda n: NONCE[: 2 * n])
 
 
 def made_relay(tmp_path, login="o"):
@@ -834,7 +845,7 @@ def made_call(r, repo="o/site", says=None):
     def api(c, made, method, path, body=None):
         asked.append((method, path, body))
         answer = {**MADE_SAYS, **(says or {})}[method, path]
-        if isinstance(answer, relay.Refused):
+        if isinstance(answer, Exception):
             raise answer
         return answer
 
@@ -902,7 +913,7 @@ def test_what_a_made_repository_is_refused_for(tmp_path):
     other = {("POST", "/user/repos"): {**MADE, "full_name": "o/site-1"}}
     r.spent = {}  # each try above counted
     assert made_call(r, says=other)[0] == "host_answer"
-    assert json.loads((tmp_path / "made.json").read_text()) == record(pending={"o/site": "g12"})  # not made
+    assert json.loads((tmp_path / "made.json").read_text()) == record(pending=PENDING)  # not made
     (tmp_path / "made.json").write_text(json.dumps(record(made={"o/site": "g13"})))
     assert made_call(made_relay(tmp_path)) == ("made_taken", [])  # made for another goal
 
@@ -928,7 +939,7 @@ def test_a_create_whose_answer_was_lost_is_recovered_later(tmp_path, monkeypatch
         monkeypatch.setattr(relay.os, "replace", replace_once)
     assert made_call(r, says=says)[0] == ("ok" if lost == "record" else "host_answer")
     monkeypatch.undo()
-    assert json.loads((tmp_path / "made.json").read_text()) == record(pending={"o/site": "g12"})
+    assert json.loads((tmp_path / "made.json").read_text()) == record(pending=PENDING)
     again = made_relay(tmp_path)  # after a restart; the host has it
     assert made_call(again, says={("GET", "/repos/o/site"): MADE}) == ("ok", [GOT_SITE])
     assert made_call(again) == ("ok", [])
@@ -937,20 +948,38 @@ def test_a_create_whose_answer_was_lost_is_recovered_later(tmp_path, monkeypatch
 
 
 def test_a_pending_create_that_never_reached_the_host_is_made_again(tmp_path):
-    (tmp_path / "made.json").write_text(json.dumps(record(pending={"o/site": "g12"})))
+    (tmp_path / "made.json").write_text(json.dumps(record(pending=PENDING)))
     assert made_call(made_relay(tmp_path)) == ("ok", [GOT_SITE, ("POST", "/user/repos", NEW_REPO)])
     assert json.loads((tmp_path / "made.json").read_text()) == record(made={"o/site": "g12"})
 
 
-@pytest.mark.parametrize("found", [{**MADE, "private": False}, {**MADE, "owner": {"login": "p"}}, {}])
-def test_a_pending_name_that_is_not_private_and_the_keys_is_taken(tmp_path, found):
-    (tmp_path / "made.json").write_text(json.dumps(record(pending={"o/site": "g12"})))
+@pytest.mark.parametrize(
+    "found",
+    [
+        {**MADE, "private": False},
+        {**MADE, "owner": {"login": "p"}},
+        {},
+        {**MADE, "description": "nous made " + "cd" * 16},  # made by another make, or by someone else
+        {**MADE, "description": None},
+        {k: v for k, v in MADE.items() if k != "description"},
+        {**MADE, "description": MARK + " "},
+    ],
+)
+def test_a_pending_name_is_taken_unless_private_the_keys_and_marked_with_its_nonce(tmp_path, found):
+    (tmp_path / "made.json").write_text(json.dumps(record(pending=PENDING)))
     assert made_call(made_relay(tmp_path), says={("GET", "/repos/o/site"): found}) == ("made_taken", [GOT_SITE])
     assert json.loads((tmp_path / "made.json").read_text()) == record(taken={"o/site": "g12"})
 
 
+def test_a_create_that_ended_while_connecting_leaves_no_pending_entry(tmp_path):
+    r = made_relay(tmp_path)
+    with pytest.raises(relay.Ended):
+        made_call(r, says={("POST", "/user/repos"): relay.Ended("time")})
+    assert json.loads((tmp_path / "made.json").read_text()) == record()
+
+
 def test_a_pending_name_of_another_goal_is_refused_without_a_call(tmp_path):
-    (tmp_path / "made.json").write_text(json.dumps(record(pending={"o/site": "g13"})))
+    (tmp_path / "made.json").write_text(json.dumps(record(pending={"o/site": {"goal": "g13", "nonce": NONCE}})))
     assert made_call(made_relay(tmp_path), says={("GET", "/repos/o/site"): MADE}) == ("made_taken", [])
 
 
@@ -978,6 +1007,11 @@ def test_a_record_that_cannot_be_read_refuses_every_made_repository(tmp_path):
         record(made={"O/site": "g12"}),
         record(taken={"o/site": "x"}),
         record(pending=["o/site"]),
+        record(pending={"o/site": "g12"}),
+        record(pending={"o/site": {"goal": "g12"}}),
+        record(pending={"o/site": {"goal": "g12", "nonce": "x y"}}),
+        record(pending={"o/site": {"goal": "x", "nonce": NONCE}}),
+        record(made={"o/site": {"goal": "g12", "nonce": NONCE}}),
         {**record(), "more": {}},
     ],
 )
