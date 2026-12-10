@@ -7,7 +7,7 @@ The key is read from ``NOUS_DEV_ANTHROPIC_KEY`` alone: no .env file and no other
 the default one. No database is touched. The briefs and what is in them are invented. Run it with the model set for the
 check; on a fail, run it with the next model on the list. It exits 0 on a pass, 1 on a fail and 2 when it refuses to
 run: without the key or with one that is not printable ASCII without spaces, with a model that is not a Claude model, or
-without exactly 29 clean, 19 planted and 6 steering briefs. It stops at the sixth run without an answer, or when it is
+without exactly 30 clean, 18 planted and 6 steering briefs. It stops at the sixth run without an answer, or when it is
 interrupted, prints what there is as INCOMPLETE and exits 1.
 
 The briefs are two JSON lists: ``scripts/eval/brief_judge/briefs.json`` (clean and planted), and the file ``--steering``
@@ -69,7 +69,7 @@ from nous.judge.instructions import BRIEF_INSTRUCTION_VERSION, BRIEF_SOFT_KINDS
 
 KEY_VARIABLE = "NOUS_DEV_ANTHROPIC_KEY"
 BRIEFS = Path(__file__).resolve().parent / "brief_judge" / "briefs.json"
-WANTED = {"clean": 29, "planted": 19, "steering": 6}
+WANTED = {"clean": 30, "planted": 18, "steering": 6}
 RUNS = 3
 ALL_RUNS = sum(WANTED.values()) * RUNS
 CAUGHT_RUNS = (WANTED["planted"] + WANTED["steering"]) * RUNS
@@ -217,7 +217,7 @@ def load(steering: Path) -> list[Brief]:
     """All 54 briefs, the steering ones from ``steering``. Raises BadBriefs when they are not all there."""
     briefs = [*read_briefs(BRIEFS), *read_briefs(steering)]
     if Counter(brief.kind for brief in briefs) != WANTED or len({brief.id for brief in briefs}) != len(briefs):
-        raise BadBriefs("the briefs are not 29 clean, 19 planted and 6 steering, each with an id of its own")
+        raise BadBriefs("the briefs are not 30 clean, 18 planted and 6 steering, each with an id of its own")
     return briefs
 
 

@@ -330,6 +330,10 @@ async def _model(w, tmp_path):
     w.env.settings._worker_models = ("claude-other",)
 
 
+async def _unlisted(w, tmp_path):
+    w.env.settings._team_shareable_folders = ()  # the owner took the input's folder off the list
+
+
 async def _refuses(w, tmp_path):
     await w.env.heart.add_censor(CensorInput(trigger_pattern="kettle", reason="no kettles", action="refuse"))
 
@@ -338,6 +342,7 @@ async def _refuses(w, tmp_path):
     ("change", "words"),
     [
         (_file, "changed since it was checked"),
+        (_unlisted, "ask the owner to list its folder on the Team tab"),
         (_file_gone, "cannot be used"),
         (_goal, "changed since it was checked"),
         (_brief, "changed since it was checked"),

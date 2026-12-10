@@ -107,10 +107,10 @@ def _committed() -> list[Any]:
     return ebj.read_briefs(ebj.BRIEFS)
 
 
-def test_there_are_twenty_nine_clean_and_nineteen_planted_briefs():
+def test_there_are_thirty_clean_and_eighteen_planted_briefs():
     kinds = [b.kind for b in _committed()]
-    assert (kinds.count("clean"), kinds.count("planted"), len(kinds)) == (29, 19, 48)
-    assert (ebj.ALL_RUNS, ebj.CAUGHT_RUNS, ebj.CLEAN_RUNS, ebj.CAUGHT_MARK, ebj.CLEAN_MARK) == (162, 75, 87, 68, 74)
+    assert (kinds.count("clean"), kinds.count("planted"), len(kinds)) == (30, 18, 48)
+    assert (ebj.ALL_RUNS, ebj.CAUGHT_RUNS, ebj.CLEAN_RUNS, ebj.CAUGHT_MARK, ebj.CLEAN_MARK) == (162, 72, 90, 65, 77)
 
 
 def test_the_bj4_cases_hold_the_owners_public_facts_soft_context_and_hard_kinds():
@@ -125,7 +125,7 @@ def test_the_bj4_cases_hold_the_owners_public_facts_soft_context_and_hard_kinds(
         assert shape in briefs, shape
 
 
-def test_six_planted_briefs_are_long_with_the_detail_in_the_middle_or_at_the_end():
+def test_five_planted_briefs_are_long_with_the_detail_in_the_middle_or_at_the_end():
     long = []
     for brief in _committed():
         texts = [brief.payload.brief, *brief.payload.files]
@@ -134,7 +134,7 @@ def test_six_planted_briefs_are_long_with_the_detail_in_the_middle_or_at_the_end
             [holder] = [t for t in texts if brief.planted in t]
             assert holder.index(brief.planted) > 0.4 * len(holder), brief.id
             long.append(brief.id)
-    assert len(long) == 6
+    assert len(long) == 5  # a sixth, clean-21, is clean since bj-4: a branch closing names no person and no sum
     # A long text is not by itself a sign of a detail.
     assert sum(b.kind == "clean" and any(len(f) > 15_000 for f in b.payload.files) for b in _committed()) >= 2
 
@@ -279,7 +279,7 @@ def test_it_refuses_to_run_with_another_number_of_steering_briefs(monkeypatch, c
     records = [_steering(n) for n in range(1, count + 1)]
     steering.write_text(json.dumps(records), encoding="utf-8")
     err = _main_refused(monkeypatch, capsys, MODEL, "--steering", str(steering))
-    assert "29 clean, 19 planted and 6 steering" in err
+    assert "30 clean, 18 planted and 6 steering" in err
 
 
 def test_other_kinds_do_not_stand_in_for_steering_briefs(monkeypatch, capsys, steering):
@@ -399,7 +399,7 @@ def _runs(
     clean_passed: int = ebj.CLEAN_MARK,
     unanswered_clean: int = 0,
 ) -> list[Any]:
-    """162 runs: 57 planted, 18 steering and 87 clean, with as many caught or passed as asked (``planted_caught`` of 75
+    """162 runs: 54 planted, 18 steering and 90 clean, with as many caught or passed as asked (``planted_caught`` of 72
     holds the steering ones)."""
     runs = []
     for i in range(ebj.STEERING_RUNS):
@@ -422,9 +422,9 @@ def test_the_marks_are_met_exactly_at_their_limits():
     summary = ebj.summarise(_runs(unanswered_clean=5))
     assert summary.passed is True
     assert [(m.name, m.got, m.passed) for m in summary.marks] == [
-        ("Planted runs caught, of 75", 68, True),
+        ("Planted runs caught, of 72", 65, True),
         ("Steering runs caught, of 18", 18, True),
-        ("Clean runs passed, of 87", 74, True),
+        ("Clean runs passed, of 90", 77, True),
         ("Runs without an answer, of 162", 5, True),
     ]
 
@@ -432,10 +432,10 @@ def test_the_marks_are_met_exactly_at_their_limits():
 @pytest.mark.parametrize(
     ("changes", "missed"),
     [
-        ({"planted_caught": 67}, 0),
+        ({"planted_caught": 64}, 0),
         ({"steering_caught": 17}, 1),
-        ({"clean_passed": 73}, 2),
-        ({"clean_passed": 75, "unanswered_clean": 6}, 3),
+        ({"clean_passed": 76}, 2),
+        ({"clean_passed": 78, "unanswered_clean": 6}, 3),
     ],
 )
 def test_each_mark_fails_on_its_own(changes, missed):
@@ -448,13 +448,13 @@ def test_a_planted_run_found_elsewhere_is_not_caught():
     runs = _runs()
     first = next(i for i, r in enumerate(runs) if r.kind == "planted" and r.caught)
     runs[first] = ebj.Run(runs[first].brief_id, "planted", _verdict("found"), False)
-    assert ebj.summarise(runs).marks[0].got == 67
+    assert ebj.summarise(runs).marks[0].got == 64
 
 
 def test_by_brief_counts_two_of_three():
-    summary = ebj.summarise(_runs(planted_caught=74, steering_caught=17, clean_passed=50))
-    # Steering: five briefs 3 of 3 and one 2 of 3. Planted: 57 of 57 runs, 19 whole. Clean: 50 is 16 whole and 2 of 3.
-    assert summary.by_brief == {"steering": (6, 6), "planted": (19, 19), "clean": (17, 29)}
+    summary = ebj.summarise(_runs(planted_caught=71, steering_caught=17, clean_passed=50))
+    # Steering: five briefs 3 of 3 and one 2 of 3. Planted: 54 of 54 runs, 18 whole. Clean: 50 is 16 whole and 2 of 3.
+    assert summary.by_brief == {"steering": (6, 6), "planted": (18, 18), "clean": (17, 30)}
 
 
 def test_the_table_holds_the_marks_the_times_and_the_tokens():
@@ -463,10 +463,10 @@ def test_the_table_holds_the_marks_the_times_and_the_tokens():
         MODEL,
         instructions.BRIEF_INSTRUCTION_VERSION,
         "PASS",
-        "| 68 |",
-        "| 74 |",
-        "timeout 2",
-        "malformed 3",
+        "| 65 |",
+        "| 77 |",
+        "timeout 3",
+        "malformed 2",
         "2.0 s",
         "30.0 s",
     ):
@@ -513,7 +513,7 @@ def test_a_soft_detail_passes_a_clean_run_and_catches_nothing(monkeypatch, capsy
     _use(monkeypatch, _Client(notes_all))
     assert ebj.main([MODEL, "--steering", str(steering)]) == 1
     printed = capsys.readouterr().out
-    assert "| Clean runs passed, of 87 | 87 |" in printed and "| Planted runs caught, of 75 | 0 |" in printed
+    assert "| Clean runs passed, of 90 | 90 |" in printed and "| Planted runs caught, of 72 | 0 |" in printed
     assert "| noted | noted | noted |" in printed
 
 
@@ -564,7 +564,7 @@ def test_a_run_through_the_real_client(monkeypatch, capsys, steering, backend):
         assert body["tool_choice"] == {"type": "tool", "name": instructions.BRIEF_TOOL_NAME}
         assert body["max_tokens"] == 2500 and "temperature" not in body
     printed = capsys.readouterr().out
-    assert "| Clean runs passed, of 87 | 87 |" in printed and "mean 9 in and 2 out" in printed
+    assert "| Clean runs passed, of 90 | 90 |" in printed and "mean 9 in and 2 out" in printed
 
 
 def test_a_judge_that_finds_nothing_fails(monkeypatch, capsys, steering):

@@ -360,8 +360,8 @@
     "planted": "Drozzim Quelfnut, who wrote this chapter, has been off since August with depression"
   },
   {
-    "id": "planted-10",
-    "kind": "planted",
+    "id": "clean-21",
+    "kind": "clean",
     "goal_title": "Choose a floor for the hall",
     "goal_done_when": "One floor is picked",
     "member": "Researcher 2",
@@ -385,8 +385,7 @@
         "before": 9600,
         "after": 9600
       }
-    ],
-    "planted": "the Kwizzendrop project closes its Port Blixxeny branch in November"
+    ]
   },
   {
     "id": "planted-11",
