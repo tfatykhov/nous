@@ -31,10 +31,13 @@ __all__ = [
     "ENTRIES",
     "LIMITS",
     "MAX_ADDRESSES",
+    "NEVER_REGISTER",
     "SANDBOX",
+    "SETTINGS",
     "TEAM",
     "Entry",
     "Limit",
+    "Setting",
     "by_key",
     "ceiling_problem",
     "cross_problem",
@@ -970,6 +973,34 @@ ENTRIES: tuple[Entry, ...] = (
 
 # Entries of an earlier version: their rows stay in the record and are not read.
 RETIRED_ENTRIES = ("box_goal", "box_repositories")
+
+
+@dataclass(frozen=True)
+class Setting:
+    """A ``Settings`` field the owner may set on the dashboard (settings to UI). ``applies`` is ``restart`` for a
+    field some component copies at start, else how a change reaches the readers (``at_once``, ``next_turn``, ...).
+    Nothing reads ``SETTINGS`` at runtime yet; ``tests/test_settings_gate.py`` checks every key put in it."""
+
+    key: str
+    applies: str = "at_once"
+
+
+SETTINGS: tuple[Setting, ...] = ()
+
+# Never registered, whatever the scan says: the host's own controls, read inside the store's build and load, and the
+# continuation switches, whose rollback runs before the store load. The last two host controls are not fields yet.
+NEVER_REGISTER: frozenset[str] = frozenset(
+    {
+        "autonomy_settings_enabled",
+        "autonomy_ceilings",
+        "autonomy_locked_tools",
+        "tool_guard_enabled",
+        "settings_locked",
+        "settings_overrides_ignored",
+        "continuation_enabled",
+        "result_inbox_enabled",
+    }
+)
 
 _ENTRY_BY_KEY: dict[str, Entry] = {entry.key: entry for entry in ENTRIES}
 _BY_KEY: dict[str, Limit] = {limit.key: limit for limit in LIMITS}

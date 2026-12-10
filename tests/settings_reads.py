@@ -1,0 +1,375 @@
+"""Where each ``Settings`` field is read, by AST (settings to UI, Phase 0a gate). A test helper, not a test.
+
+``scan()`` classes every read of a field off a settings receiver as a start read (the value is copied once, so a change
+set in place reaches it only after a restart) or a live one, collects the fields read off a fresh ``Settings()`` (it
+never sees a stored value), and lists the dynamic ``getattr``/``setattr`` sites it cannot resolve. ``problems()`` says
+why a registered key may not be stored, or not as it is registered. The scan is a tripwire, not proof: the runtime
+test per key (Phase 2) is the authority.
+"""
+
+from __future__ import annotations
+
+import ast
+import re
+from collections import defaultdict
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from nous.config import Settings
+
+ROOT = Path(__file__).resolve().parents[1]
+FIELDS: frozenset[str] = frozenset(Settings.model_fields)
+
+# The names that hold the shared Settings, as the receiver's source text.
+RECEIVERS = frozenset({"settings", "self._settings", "self.settings", "s", "_settings", "router._settings"})
+
+# Non-constant getattr/setattr on a receiver, reviewed: each reaches LIMITS or ENTRIES keys or one named constant,
+# never a SETTINGS key. Keyed by file and enclosing function, so moving a line keeps it allowed.
+DYNAMIC_ALLOWLIST = frozenset(
+    {
+        ("nous/api/goal_routes.py", "sandbox_of"),  # sandbox.MAKE_KEY, an entry
+        ("nous/api/rest.py", "create_app._apply_heartbeat_config"),  # writes heartbeat_* by PUT /heartbeat/config
+        ("nous/autonomy/sandbox.py", "may_make"),  # MAKE_KEY
+        ("nous/autonomy/store.py", "AutonomyStore.__init__"),  # LIMITS keys, the host's values
+        ("nous/autonomy/store.py", "AutonomyStore._set"),  # LIMITS keys
+        ("nous/autonomy/store.py", "AutonomyStore.entry_value"),  # ENTRIES keys
+        ("nous/autonomy/store.py", "AutonomyStore.effective"),  # LIMITS keys
+        ("nous/autonomy/tool_guard.py", "owner_send_tools"),  # OWNER_SEND_NEEDS, entries
+        ("nous/goals/store.py", "GoalStore.change_sandbox"),  # MAKE_KEY
+        ("nous/goals/team.py", "starting"),  # _STARTING, LIMITS keys
+    }
+)
+
+# A start-style function: it hands a value to an object it builds once, or copies it before its long-running loop.
+# Bare create/make/run are per-call verbs (DAGStore.create, InboxDagPass.run), so they need a suffix.
+_HANDS_ON = re.compile(r"^_?(start|configure|setup|install|wire)(_|$)|^_?(build|make|create|register)_")
+_LOOPS = re.compile(r"^_?(start|run|serve|loop)(_|$)|_loop$")
+# shortcut: an env is a dict literal or an item set on a mapping named env/check_env/environ; an env built another
+# way is missed, upgrade if a subprocess hand-off turns up that way.
+_ENV = re.compile(r"(^|_)env(iron(ment)?)?$", re.I)
+_FOREVER = re.compile(r"stop|closed|shutdown|running|cancel", re.I)
+_CACHE_DECORATORS = {"lru_cache", "cache"}
+_CONFIG_DECORATORS = {"property", "cached_property", "computed_field", "model_validator", "field_validator"}
+_SHARED = ("nous/main.py", "main")  # builds the one shared Settings
+
+
+@dataclass(frozen=True)
+class Read:
+    field: str
+    file: str
+    func: str  # dotted name of the enclosing function, "<module>" outside one
+    line: int
+    start: str = ""  # why the value is copied at start; "" = read at each use
+
+
+@dataclass
+class Scan:
+    reads: list[Read] = field(default_factory=list)
+    fresh: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))  # field -> {"file::func"}
+    dynamic: list[str] = field(default_factory=list)  # unallowlisted "file::func:line"
+    allowed: list[tuple[str, str]] = field(default_factory=list)  # allowlisted sites seen
+
+    def start_reads(self, key: str) -> list[Read]:
+        return [r for r in self.reads if r.field == key and r.start]
+
+
+def _name(node: ast.AST) -> str:
+    """The last name of a callee or decorator: ``functools.lru_cache(maxsize=1)`` -> ``lru_cache``."""
+    if isinstance(node, ast.Call):
+        node = node.func
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return node.id if isinstance(node, ast.Name) else ""
+
+
+def _fstring_fields(node: ast.JoinedStr) -> set[str]:
+    """``f"heartbeat_{short}"`` -> every field the pattern can name."""
+    parts = [re.escape(v.value) if isinstance(v, ast.Constant) else ".+" for v in node.values]
+    pattern = re.compile("".join(parts))
+    return {f for f in FIELDS if pattern.fullmatch(f)}
+
+
+def _params(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[str]:
+    names = [a.arg for a in fn.args.posonlyargs + fn.args.args]
+    return names[1:] if names[:1] in (["self"], ["cls"]) else names
+
+
+def _fields_off(tree: ast.AST, holders: set[str]) -> set[str]:
+    """Fields read off any of ``holders`` (receiver source texts) in ``tree``."""
+    out = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Attribute) and n.attr in FIELDS and ast.unparse(n.value) in holders:
+            out.add(n.attr)
+        elif isinstance(n, ast.Call) and _name(n.func) == "getattr" and len(n.args) >= 2:
+            if ast.unparse(n.args[0]) in holders and isinstance(n.args[1], ast.Constant) and n.args[1].value in FIELDS:
+                out.add(n.args[1].value)
+    return out
+
+
+def _runs_forever(fn: ast.AST) -> bool:
+    """A ``while True`` or ``while not stopped`` loop in ``fn`` itself (not in a nested function)."""
+    todo = list(ast.iter_child_nodes(fn))
+    while todo:
+        n = todo.pop()
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            continue
+        if isinstance(n, ast.While) and (
+            (isinstance(n.test, ast.Constant) and n.test.value) or _FOREVER.search(ast.unparse(n.test))
+        ):
+            return True
+        todo.extend(ast.iter_child_nodes(n))
+    return False
+
+
+def _is_fresh(node: ast.AST | None, factories: set[str]) -> bool:
+    """A new ``Settings()``, from a factory, or ``x or Settings()``."""
+    if isinstance(node, ast.Call):
+        return _name(node.func) in ("Settings", "_Settings") or _name(node.func) in factories
+    if isinstance(node, ast.BoolOp):
+        return any(_is_fresh(v, factories) for v in node.values)
+    if isinstance(node, ast.IfExp):
+        return _is_fresh(node.body, factories) or _is_fresh(node.orelse, factories)
+    return False
+
+
+class _Frame:
+    def __init__(self, name: str, node: ast.AST | None, kind: str) -> None:
+        self.name, self.node, self.kind = name, node, kind
+        self.flags: list[str] = []  # what the current expression feeds: self_capture, env, ctor, local, loop
+        self.cached = kind == "def" and any(_name(d) in _CACHE_DECORATORS for d in node.decorator_list)  # type: ignore[union-attr]
+        self.has_loop = kind == "def" and _runs_forever(node)  # type: ignore[arg-type]
+
+
+class _Visitor(ast.NodeVisitor):
+    def __init__(self, rel: str, out: Scan, defs: dict[str, list[ast.AST]], factories: set[str]) -> None:
+        self.rel, self.out, self.defs, self.factories = rel, out, defs, factories
+        self.frames = [_Frame("<module>", None, "module")]
+
+    # --- scopes -------------------------------------------------------------------------------------------------
+    def _qual(self) -> str:
+        names = [f.name for f in self.frames[1:] if f.kind in ("def", "class")]
+        return ".".join(names) or "<module>"
+
+    def _scope(self, node: ast.AST, name: str, kind: str) -> None:
+        self.frames.append(_Frame(name, node, kind))
+        if kind == "def":
+            self._fresh(node)  # type: ignore[arg-type]
+        self.generic_visit(node)
+        self.frames.pop()
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self._scope(node, node.name, "class")
+
+    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        self._scope(node, node.name, "def")
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        self._scope(node, "<lambda>", "lambda")  # a getter: read when called
+
+    def _with(self, flag: str, nodes: Iterable[ast.AST]) -> None:
+        flags = self.frames[-1].flags
+        flags.append(flag)
+        for n in nodes:
+            self.visit(n)
+        flags.pop()
+
+    # --- what an expression feeds -------------------------------------------------------------------------------
+    def visit_Assign(self, node: ast.Assign | ast.AnnAssign) -> None:
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+        if node.value is None:
+            return
+        root = [t.value if isinstance(t, ast.Subscript) else t for t in targets]
+        if any(isinstance(t, ast.Attribute) and ast.unparse(t.value) == "self" for t in targets):
+            flag = "self_capture"
+        elif any(_ENV.search(ast.unparse(t)) for t in root) and (
+            isinstance(node.value, ast.Dict) or any(isinstance(t, ast.Subscript) for t in targets)
+        ):
+            flag = "env"
+        elif all(isinstance(t, ast.Name) for t in targets):
+            flag = "local"
+        else:
+            flag = ""
+        for t in targets:
+            self.visit(t)
+        self._with(flag, [node.value])
+
+    visit_AnnAssign = visit_Assign
+
+    def visit_While(self, node: ast.While) -> None:
+        self._with("loop", ast.iter_child_nodes(node))
+
+    def visit_Call(self, node: ast.Call) -> None:
+        self._dynamic(node)
+        self.visit(node.func)
+        ctor = _name(node.func)[:1].isupper()
+        self._with("ctor" if ctor else "", node.args)
+        for kw in node.keywords:
+            env = kw.arg in ("env", "environment") and isinstance(kw.value, ast.Dict)  # not env=envelope(...)
+            self._with("env" if env else ("ctor" if ctor else ""), [kw.value])
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if node.attr in FIELDS and ast.unparse(node.value) in RECEIVERS:
+            self._record(node.attr, node.lineno)
+        self.generic_visit(node)
+
+    def _dynamic(self, node: ast.Call) -> None:
+        fn = ast.unparse(node.func)
+        if fn not in ("getattr", "setattr", "object.__setattr__") or len(node.args) < 2:
+            return
+        if ast.unparse(node.args[0]) not in RECEIVERS:
+            return
+        key, getter = node.args[1], fn == "getattr"
+        if isinstance(key, ast.Constant):
+            if getter and key.value in FIELDS:
+                self._record(key.value, node.lineno)
+        elif isinstance(key, ast.JoinedStr):
+            for name in _fstring_fields(key) if getter else ():
+                self._record(name, node.lineno)
+        elif (self.rel, self._qual()) in DYNAMIC_ALLOWLIST:
+            self.out.allowed.append((self.rel, self._qual()))
+        else:
+            self.out.dynamic.append(f"{self.rel}::{self._qual()}:{node.lineno}")
+
+    # --- classing a read ----------------------------------------------------------------------------------------
+    def _record(self, name: str, line: int) -> None:
+        self.out.reads.append(Read(name, self.rel, self._qual(), line, self._why()))
+
+    def _why(self) -> str:
+        frame = self.frames[-1]
+        flags = set(frame.flags)
+        if frame.kind in ("module", "class"):
+            return "at import"
+        if frame.kind == "lambda":
+            return "env" if "env" in flags else ""
+        if frame.name in ("__init__", "__post_init__"):
+            return "in __init__"
+        if frame.cached:
+            return "in a cached function"
+        if "self_capture" in flags:
+            return "copied to self"
+        if "env" in flags:
+            return "handed to an env"
+        if self.rel == _SHARED[0] and len([f for f in self.frames if f.kind == "def"]) == 1:
+            return "in main.py at start"
+        if "loop" not in flags:
+            if "ctor" in flags and _HANDS_ON.match(frame.name):
+                return "handed to an object at start"
+            if "local" in flags and frame.has_loop and _LOOPS.search(frame.name):
+                return "captured before a loop"
+        return ""
+
+    # --- fresh Settings() ---------------------------------------------------------------------------------------
+    def _fresh(self, fn: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        where = (self.rel, self._qual())
+        if where == _SHARED:
+            return
+        factories = self.factories
+        holders = {
+            ast.unparse(t)
+            for n in ast.walk(fn)
+            if isinstance(n, (ast.Assign, ast.AnnAssign)) and _is_fresh(n.value, factories)
+            for t in (n.targets if isinstance(n, ast.Assign) else [n.target])
+        }
+        found = _fields_off(fn, holders)
+        for n in ast.walk(fn):
+            if isinstance(n, ast.Attribute) and n.attr in FIELDS and _is_fresh(n.value, factories):
+                found.add(n.attr)  # Settings().x
+            if isinstance(n, ast.Call) and (holders or any(_is_fresh(a, factories) for a in n.args)):
+                found |= self._escape(n, holders, factories)
+        for name in found:
+            self.out.fresh[name].add(f"{self.rel}::{self._qual()}")
+
+    def _escape(self, call: ast.Call, holders: set[str], factories: set[str]) -> set[str]:
+        """Fields the callee reads off a fresh object passed to it.
+        shortcut: one call level, matched by function name across nous/; a deeper hand-off is missed (Phase 2's
+        runtime test per key is the authority)."""
+        passed = [(i, None) for i, a in enumerate(call.args) if ast.unparse(a) in holders or _is_fresh(a, factories)]
+        passed += [(None, k.arg) for k in call.keywords if k.arg and ast.unparse(k.value) in holders]
+        out: set[str] = set()
+        for fn in self.defs.get(_name(call.func), []) if passed else []:
+            params = _params(fn)  # type: ignore[arg-type]
+            for pos, kw in passed:
+                param = kw if kw in params else (params[pos] if pos is not None and pos < len(params) else None)
+                if param:
+                    out |= _fields_off(fn, {param})
+        return out
+
+
+def _factories(tree: ast.Module) -> set[str]:
+    """Module functions that return a fresh Settings, directly or through another such function."""
+    found: set[str] = set()
+    fns = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    for _ in range(3):
+        for fn in fns:
+            if any(isinstance(r, ast.Return) and _is_fresh(r.value, found) for r in ast.walk(fn)):
+                found.add(fn.name)
+    return found
+
+
+def _config_reads(src: str) -> list[Read]:
+    """Fields a ``Settings`` property or validator reads: they take effect through construction."""
+    tree = ast.parse(src)
+    cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Settings")
+    out = []
+    for fn in cls.body:
+        if isinstance(fn, ast.FunctionDef) and any(_name(d) in _CONFIG_DECORATORS for d in fn.decorator_list):
+            for name in sorted(_fields_off(fn, {"self"})):
+                out.append(
+                    Read(name, "nous/config.py", f"Settings.{fn.name}", fn.lineno, "config.py property/validator")
+                )
+    return out
+
+
+def sources(root: Path = ROOT) -> dict[str, str]:
+    return {
+        p.relative_to(root).as_posix(): p.read_text(encoding="utf-8") for p in sorted((root / "nous").rglob("*.py"))
+    }
+
+
+def scan(srcs: dict[str, str] | None = None) -> Scan:
+    """Scan ``srcs`` (relative path -> source; default: the real ``nous/`` tree)."""
+    srcs = sources() if srcs is None else srcs
+    trees = {rel: ast.parse(src) for rel, src in srcs.items()}
+    defs: dict[str, list[ast.AST]] = defaultdict(list)
+    for tree in trees.values():
+        for n in ast.walk(tree):
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                defs[n.name].append(n)
+    out = Scan()
+    for rel, tree in trees.items():
+        if rel == "nous/config.py":
+            out.reads += _config_reads(srcs[rel])
+            continue
+        _Visitor(rel, out, defs, _factories(tree)).visit(tree)
+    return out
+
+
+def problems(registered: Iterable[Any], found: Scan, preload: set[str]) -> dict[str, list[str]]:
+    """Why each registered ``Setting`` may not be stored, or not with its ``applies``; an empty dict is a pass."""
+    from nous.autonomy.registry import NEVER_REGISTER
+
+    out: dict[str, list[str]] = {}
+    for setting in registered:
+        key, why = setting.key, []
+        if key not in FIELDS:
+            why.append("not a Settings field")
+        if key in NEVER_REGISTER:
+            why.append("a host control or a switch read before the store load (NEVER_REGISTER)")
+        if key in preload:
+            why.append("read before the store load")
+        if key in found.fresh:
+            why.append(f"read by a fresh Settings(): {sorted(found.fresh[key])}")
+        if found.dynamic:
+            why.append(f"dynamic getattr/setattr not allowlisted: {found.dynamic}")
+        starts = found.start_reads(key)
+        if setting.applies == "restart" and not starts:
+            why.append("applies=restart but nothing copies it at start")
+        if setting.applies != "restart" and starts:
+            why.append(f"copied at start: {sorted({f'{r.file}::{r.func} ({r.start})' for r in starts})}")
+        if why:
+            out[key] = why
+    return out
