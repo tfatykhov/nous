@@ -1113,7 +1113,7 @@ describe('goals with a team', () => {
     const open = within(screen.getByRole('region', { name: 'Folders online members may read' }));
     expect(open.getByText(/\* opens every folder except the closed ones\.$/)).toBeTruthy();
     const closed = within(screen.getByRole('region', { name: 'Folders online members may never read' }));
-    expect(closed.getByText(/Always closed: intentions, goals, attachments, claude-jobs, \.nous-undo, secrets, health, health-data, identity\.$/)).toBeTruthy();
+    expect(closed.getByText(/Always closed: intentions, goals, attachments, claude-jobs, \.nous-undo, secrets, health, health-data, identity, skills\.$/)).toBeTruthy();
     expect(closed.getByLabelText('Add a folder').getAttribute('aria-describedby')).toBe('team-closed-folders-hint');
   });
 

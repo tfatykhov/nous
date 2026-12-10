@@ -276,9 +276,21 @@ PRIVATE_SKILLS_MAX, PRIVATE_SKILL_CHARS = 60, 100
 PUBLIC_FACTS_MAX, PUBLIC_FACT_CHARS = 30, 120
 SHAREABLE_FOLDERS_MAX, SHAREABLE_FOLDER_PARTS, CLOSED_FOLDERS_MAX = 10, 4, 30
 # Closed to members that go online whatever the owner lists, compared casefolded: the folders of Nous's own work (a
-# session's notes and tasks, goals, attachments, jobs, undo copies) and those of the owner's private things.
+# session's notes and tasks, goals, attachments, jobs, undo copies, skill files: members read skills only by read_skill,
+# which keeps the owner's private ones closed) and those of the owner's private things.
 CLOSED_FOLDERS = frozenset(
-    {"intentions", "goals", "attachments", "claude-jobs", ".nous-undo", "secrets", "health", "health-data", "identity"}
+    {
+        "intentions",
+        "goals",
+        "attachments",
+        "claude-jobs",
+        ".nous-undo",
+        "skills",
+        "secrets",
+        "health",
+        "health-data",
+        "identity",
+    }
 )
 ALL_FOLDERS = "*"  # in the shareable list: every workspace file that is not under a closed folder
 

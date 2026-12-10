@@ -130,7 +130,7 @@ export const NAME_LISTS: { key: string; id: string; add: string; hint: string; n
   },
   {
     key: CLOSED_FOLDERS, id: 'closed-folders', add: 'Add a folder',
-    hint: 'A folder of the workspace, such as email-drafts or notes/private: up to four parts, none hidden. Always closed: intentions, goals, attachments, claude-jobs, .nous-undo, secrets, health, health-data, identity.',
+    hint: 'A folder of the workspace, such as email-drafts or notes/private: up to four parts, none hidden. Always closed: intentions, goals, attachments, claude-jobs, .nous-undo, secrets, health, health-data, identity, skills.',
     none: 'Only the built-in folders are closed.',
   },
 ];

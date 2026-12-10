@@ -492,10 +492,11 @@ def test_the_block_with_star_names_every_closed_folder_at_most_twenty_each_cut()
     closed = ["email-drafts", "x" * 100, *(f"c{n}" for n in range(15))]
     block = team_task.render_block(TASK, ("read_goal_file",), [], folders=("*", "sites"), closed=closed)
     assert "every workspace folder except: " in block and "`sites/`" not in block
-    for name in ("secrets", "health", "health-data", "identity", "intentions", "goals", ".nous-undo", "email-drafts"):
+    built_in = ("secrets", "health", "health-data", "identity", "intentions", "goals", ".nous-undo", "skills")
+    for name in (*built_in, "email-drafts"):
         assert f"`{name}/`" in block, name
     assert "x" * 80 in block and "x" * 81 not in block
-    assert "`c8/`" in block and "`c9/`" not in block and "6 more" in block  # 9 built in, then the owner's 11
+    assert "`c7/`" in block and "`c8/`" not in block and "7 more" in block  # 10 built in, then the owner's 10
     plain = team_task.render_block(TASK, ("read_goal_file",), [], folders=("sites",), closed=closed)
     assert "`sites/`" in plain and "except" not in plain and "email-drafts" not in plain
 
