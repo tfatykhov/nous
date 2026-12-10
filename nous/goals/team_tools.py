@@ -1942,6 +1942,8 @@ class TeamTools:
             if settings.worker_personas.get(str(task.persona_id)) != task.persona_version:
                 raise _Refused("its role is no longer approved at that version")
             persona = await worker_options.load_persona(self._heart, task.persona_id, task.persona_version)
+            if team.private_skill(persona.name, settings.team_private_skills):  # listed since: told as at task_assign
+                raise worker_options.WorkerOptionsError(f"persona {persona.name[:80]!r}: no active skill has this name")
         relay = team_task.RelayBinding.from_row(task.relay)
         if relay is not None:
             await team_task.current_relay(relay)
@@ -2172,7 +2174,7 @@ class TeamTools:
             lines += [
                 f"Skills every member can read, by name (each: its name, then what it is for). {IS_DATA}",
                 data_lines("\n".join(skills)),
-                *([f"...and {more} more."] if more else []),
+                *([f"...and {more} more; a member can list them all."] if more else []),
             ]
         _allowances, usable = await self._granted()
         if usable:

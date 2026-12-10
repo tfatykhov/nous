@@ -19,10 +19,12 @@ from nous.api.tool_classes import BOX_TOOLS, MEMBER_ONLY_TOOLS, READ_GOAL_FILE, 
 from nous.api.tool_data import OPEN
 from nous.api.tools import ToolDispatcher
 from nous.autonomy import offered
+from nous.autonomy.team import private_skill
 from nous.brain.intentions import AUTHORITY_INTERNAL
 from nous.goals import team_tools
-from nous.goals.team_work import SKILL_CHARS, SKILLS_SHOWN, register_skill_tool
+from nous.goals.team_work import SKILL_CHARS, SKILLS_LISTED, SKILLS_SHOWN, register_skill_tool
 from nous.handlers import continuation_runner
+from nous.heart.schemas import ProcedureInput
 from nous.storage.models import Procedure
 
 pg = pytest.mark.postgres_only
@@ -261,15 +263,31 @@ async def test_long_skill_is_cut_at_12000_with_a_marker(runner_env, tmp_path):  
     assert text.count("word") < SKILL_CHARS // 5 + 10
 
 
+async def many(w, count: int) -> None:
+    async with w.db.session() as s:
+        for n in range(count):
+            s.add(
+                Procedure(
+                    agent_id=w.agent,
+                    name=f"Skill {n:03d}",
+                    description=f"Line {n}\n" + "x" * 200,
+                    core_patterns=["Step one"],
+                    tags=["skill"],
+                    active=True,
+                )
+            )
+        await s.commit()
+
+
 @pg
-async def test_the_list_is_names_with_one_line_and_at_most_60(runner_env, tmp_path):  # noqa: F811
+async def test_the_list_is_names_with_one_line_and_at_most_200(runner_env, tmp_path):  # noqa: F811
     w = await world(runner_env, tmp_path)
-    for n in range(SKILLS_SHOWN + 2):
-        await skill(w, f"Skill {n:02d}", about=f"Line {n}\n" + "x" * 200)
+    await many(w, SKILLS_LISTED + 2)
     text, error = await reader(w)()
     assert not error and OPEN in text
-    assert f"- Skill 00: Line 0 {'x' * 93}" in text and "x" * 94 not in text
-    assert "Skill 59" in text and "Skill 60" not in text and "and 2 more" in text
+    assert f"- Skill 000: Line 0 {'x' * 93}" in text and "x" * 94 not in text
+    assert "Skill 075" in text  # past team_status's 60: prod has 75
+    assert "Skill 199" in text and "Skill 200" not in text and "and 2 more" in text
 
 
 # ---- team_status -----------------------------------------------------------------------------------------------------
@@ -305,16 +323,14 @@ async def test_team_status_never_names_a_private_skill_that_is_a_role(runner_env
 @pg
 async def test_team_status_caps_the_list_at_60_and_says_how_many_more(runner_env, tmp_path):  # noqa: F811
     w = await world(runner_env, tmp_path)
-    for n in range(SKILLS_SHOWN + 3):
-        await skill(w, f"Skill {n:02d}")
+    await many(w, SKILLS_SHOWN + 3)
     text, _error = await tools(w).team_status()
-    assert "Skill 59" in text and "Skill 60" not in text and "and 3 more" in text
+    assert "Skill 059" in text and "Skill 060" not in text
+    assert "...and 3 more; a member can list them all." in text, text
 
 
 @pg
 async def test_a_private_skill_is_no_role_for_a_member_by_persona_or_by_type(runner_env, tmp_path):  # noqa: F811
-    from nous.heart.schemas import ProcedureInput
-
     w = await world(runner_env, tmp_path)
     row = await w.env.heart.store_procedure(
         ProcedureInput(name="Price reader", description="Reads prices.", core_patterns=["Read"], tags=["skill"])
@@ -332,3 +348,36 @@ async def test_a_private_skill_is_no_role_for_a_member_by_persona_or_by_type(run
     assert error and "no active skill has this name" in text, text
     w.env.settings._team_private_skills = ()
     assert not (await assign(w, persona="Price reader", member="Ann"))[1]  # a role while the owner keeps it open
+
+
+@pg
+async def test_a_stored_task_whose_role_became_private_is_refused_as_an_unknown_role(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    stored = await w.env.heart.store_procedure(
+        ProcedureInput(name="Price reader", description="Reads prices.", core_patterns=["Read"], tags=["skill"])
+    )
+    w.env.settings._worker_personas = {str(stored.id): stored.version}
+    on = tools(w, client=Client(FOUND))
+    await assign(w, OUT, on=on, persona="Price reader")
+    await assign(w, OUT, on=on, persona="Price reader", task=1, justify="The size is needed.")
+    [task] = await rows(w)
+    arguments = {"task": 1, "text_hash": task.text_hash}
+    missing, error = await assign(w, persona="Nothing", member="Ann")
+    assert error, missing
+    w.env.settings._team_private_skills = ("price  READER",)  # listed after the task was given out
+    text, started = await tools(w, arrival_n=3).start_asked(arguments)
+    assert not started and await runs(w) == [], text
+    said = missing[missing.index("persona 'Nothing'") :].replace("Nothing", "Price reader")
+    assert said.split(".")[0] in text, (text, missing)
+    w.env.settings._team_private_skills = ()
+    text, started = await tools(w, arrival_n=4).start_asked(arguments)
+    assert started, text
+
+
+@pytest.mark.parametrize(
+    "listed", ["price  reader", "Price\treader", "ＰＲＩＣＥ ＲＥＡＤＥＲ", " PRICE READER ", "price reader"]
+)
+def test_a_private_name_matches_in_any_spelling(listed):
+    assert private_skill("Price Reader", [listed])
+    assert private_skill(listed, ["Price Reader"])
+    assert not private_skill("Price Readers", [listed])

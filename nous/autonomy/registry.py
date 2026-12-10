@@ -828,9 +828,9 @@ ENTRIES: tuple[Entry, ...] = (
     Entry(
         "team_private_skills",
         "Skills members may not read",
-        "Members of a team may read the skills Nous has learned, and a member that can go online may carry what it "
+        "Members of a team may read the skills Nous was taught, and a member that can go online may carry what it "
         "read there. A skill of this list stays closed to them, and the coordinator is not told its name. Write each "
-        "name as Roles lists it.",
+        "name as Roles lists it. The list is matched by name, so renaming a skill opens it again.",
         "list",
         (),
         "At once, for the next read.",
