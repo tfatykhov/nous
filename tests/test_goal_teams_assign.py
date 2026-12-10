@@ -192,7 +192,8 @@ async def test_a_task_and_its_run_are_written_together(runner_env, tmp_path):  #
     assert task.inputs == [{"path": "notes.md", "digest": folder.InputFile(b"Kettle: 12\r\n").digest}]
     assert (tmp_path / "intentions" / str(w.root.id) / "tasks/1/inputs/input-1").read_bytes() == b"Kettle: 12\r\n"
     assert (run.model, run.priority, run.notify, run.success_criteria) == ("claude-background", 200, False, None)
-    assert run.metadata_["max_attempts"] == 1 and run.metadata_["worker"] == {"tools": ["read_file", "write_file"]}
+    assert run.metadata_["max_attempts"] == 1
+    assert run.metadata_["worker"] == {"tools": ["read_file", "read_skill", "write_file"]}
     context = ExecutionContext.for_subtask(run, "subtask-1")
     assert context.team_task == folder.TeamTask(task.id, w.root.id, 1, task.token_cap)
     assert context.root_intention_id == w.root.id and context.writes_no_memory
@@ -1850,7 +1851,7 @@ async def test_a_member_type_gives_its_tools_role_model_and_a_name(runner_env, t
     [task] = await rows(w)
     assert (task.member, task.tools, task.persona_name, task.model) == (
         "Reader 1",
-        ["read_file", "write_file"],
+        ["read_file", "read_skill", "write_file"],
         "Price reader",
         "claude-x",
     )
@@ -1896,7 +1897,10 @@ async def test_a_built_in_type_needs_no_setup_and_a_hidden_one_is_not_given(runn
     text, is_error = await assign(w, online, type="researcher")
     assert not is_error, text
     [task] = await rows(w)
-    assert (task.member, task.tools) == ("Researcher 1", ["cache_retrieve", "web_fetch", "web_search", "write_file"])
+    assert (task.member, task.tools) == (
+        "Researcher 1",
+        ["cache_retrieve", "read_skill", "web_fetch", "web_search", "write_file"],
+    )
     w.env.settings._worker_member_types = {"researcher": None}
     await refused(w, "there is no member type 'researcher'", online, on=tools(w, arrival_n=2), type="researcher")
 
@@ -1927,7 +1931,7 @@ async def test_team_status_lists_the_roles_that_can_be_used_now(runner_env, tmp_
     w.env.settings._worker_personas = {str(approved.id): approved.version}
     text, _error = await tools(w).team_status()
     assert "Roles, for task_assign persona" in text and "- Price reader: Reads prices and compares them." in text
-    assert "Draft writer" not in text
+    assert "- Draft writer" not in text.split("Roles, for task_assign persona")[1].split("Skills every member")[0]
     assert "a role it lists (persona) when one fits" in team_tools.TASK_ASSIGN_SCHEMA["description"]
     text, is_error = await assign(w, persona="Price reader")  # a listed name is one task_assign takes
     assert not is_error, text

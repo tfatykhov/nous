@@ -26,7 +26,9 @@ IID, RID = (uuid.UUID(f"00000000-0000-0000-0000-00000000000{n}") for n in (1, 2)
 OWNER_KINDS = [k for k in CONTEXT_KINDS if k not in ("continuation", "approved_action")]
 # What can be registered: not the per-turn tools of a team's coordinator.
 ALL_TOOLS = [
-    name for name in TOOL_CLASSES if name not in ("task_assign", "team_status", "box_run", "box_keep", "read_goal_file")
+    name
+    for name in TOOL_CLASSES
+    if name not in ("task_assign", "team_status", "box_run", "box_keep", "read_goal_file", "read_skill")
 ]
 UNCLASSIFIED = "a_tool_nobody_classified"
 SUBMIT = {"name": "submit_final_report", "description": "d", "input_schema": {"type": "object"}}

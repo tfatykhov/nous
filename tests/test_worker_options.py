@@ -193,6 +193,7 @@ NEITHER = {
     "list_tasks",
     "read_file",
     "read_goal_file",  # a file of a task's folder of the goal, for a team member
+    "read_skill",  # a skill, for a team member
     "recall_deep",
     "record_decision",
     "resolve_decisions",

@@ -212,10 +212,10 @@ async def test_a_member_is_given_the_tools_of_one_service_and_is_a_member_that_g
     text, is_error = await assign(w, MAKES, on=tools(w, client=client), tools=given)
     assert not is_error, text
     [task], [run] = await rows(w), await runs(w)
-    assert (task.side, task.tools) == ("out", ["cache_retrieve", EDIT, MAKE, "write_file"])
+    assert (task.side, task.tools) == ("out", ["cache_retrieve", EDIT, MAKE, "read_skill", "write_file"])
     assert len(client.payloads) == 1 and [c.result for c in await checks(w)] == ["clean"]
     context = ExecutionContext.for_subtask(run, "subtask-1")
-    assert context.worker_tools == frozenset(given) and worker_options.sends_out(context.worker_tools)
+    assert context.worker_tools == {*given, "read_skill"} and worker_options.sends_out(context.worker_tools)
     fields = {
         "goal_title": w.goal.title,
         "goal_done_when": w.goal.done_when,
@@ -232,6 +232,7 @@ async def test_a_member_is_given_the_tools_of_one_service_and_is_a_member_that_g
         "cache_retrieve",
         f"{EDIT}#{identity_token(IDENTITIES[EDIT])}",
         f"{MAKE}#{identity_token(IDENTITIES[MAKE])}",
+        "read_skill",
         "write_file",
     ]
     assert task.text_hash == text_hash(tools=bound, **fields)
@@ -327,7 +328,7 @@ async def test_another_goals_allowance_is_not_this_ones(runner_env, tmp_path):  
     await refused(w, "only when the owner allowed it to this goal", MAKES)
 
 
-BESIDE = sorted(TEAM_TOOLS - {"cache_retrieve", "write_file"})
+BESIDE = sorted(TEAM_TOOLS - {"cache_retrieve", "write_file", "read_skill"})  # read_skill: every member's
 
 
 @postgres
@@ -447,7 +448,7 @@ async def test_in_its_run_the_allowance_is_asked_at_each_call_and_nothing_else_i
     context = ExecutionContext.for_subtask((await runs(w))[0], "subtask-1")
     offered = runner._offered_tools(context, "task", is_subtask=True, tool_filter=None, refuse_active=False)
     names = frozenset(tool["name"] for tool in offered)
-    assert names == {MAKE, "write_file"}  # what the goal was allowed besides it is not the member's
+    assert names == {MAKE, "read_skill", "write_file"}  # what the goal was allowed besides it is not the member's
 
     def call(name):
         return runner._authorize_lifted(context, name, names, "subtask-1", {})[0]
@@ -1141,4 +1142,4 @@ async def test_the_screen_names_a_tasks_connected_tool_so(runner_env, tmp_path):
     assert not (await assign(w, MAKES, tools=[MAKE, "write_file"]))[1]
     async with w.db.session() as s:
         [view] = await tasks_of(s, w.agent, w.row.id)
-    assert _task(view, [], False)["tool_labels"] == ["make on pics", "Write files"]
+    assert _task(view, [], False)["tool_labels"] == ["make on pics", "Read a skill, as a team member", "Write files"]

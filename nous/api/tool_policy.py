@@ -25,7 +25,7 @@ from nous.api.idempotency import canonical_recipients
 from nous.api.tool_classes import (
     BOX_TOOLS,
     MCP_TOOL_PREFIX,
-    READ_GOAL_FILE,
+    MEMBER_ONLY_TOOLS,
     is_compensable_call,
     mcp_tool_background,
     tool_class,
@@ -543,7 +543,7 @@ def internal_only_allowed(
         return True
     if name in BOX_TOOLS and ctx.box is None:  # F125: for a team member's run that has the box
         return False
-    if name == READ_GOAL_FILE and ctx.team_task is None:  # F124: for a team member's run
+    if name in MEMBER_ONLY_TOOLS and ctx.team_task is None:  # F124: for a team member's run
         return False
     if name in INTERNAL_ONLY_DENYLIST or name in INTERNAL_ONLY_EXTRA_TOOLS:
         return False

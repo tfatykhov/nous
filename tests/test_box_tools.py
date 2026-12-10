@@ -917,7 +917,7 @@ async def test_a_member_gets_the_box_and_its_time(runner_env, tmp_path):  # noqa
     w = await boxed(runner_env, tmp_path)
     row, stamp = await given(w)
     [run] = await runs(w)
-    assert row.side == "out" and row.tools == list(worker_options.DEFAULT_SETS["box"])
+    assert row.side == "out" and row.tools == sorted({*worker_options.DEFAULT_SETS["box"], "read_skill"})
     assert run.timeout_seconds == min(3600, w.env.settings.subtask_max_timeout) == 3600
     context = ExecutionContext.for_subtask(run, "subtask-1")
     assert context.box == stamp

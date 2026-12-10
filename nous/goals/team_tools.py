@@ -35,7 +35,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from nous import team_task, worker_options
 from nous.api.execution_context import OutsideMark
-from nous.api.tool_classes import BOX_TOOLS, MCP_TOOL_PREFIX, SANDBOX_SERVICE_PREFIX, McpIdentity, mcp_tool_identity
+from nous.api.tool_classes import (
+    BOX_TOOLS,
+    MCP_TOOL_PREFIX,
+    READ_SKILL,
+    SANDBOX_SERVICE_PREFIX,
+    McpIdentity,
+    mcp_tool_identity,
+)
 from nous.api.tool_data import IS_DATA, data_lines
 from nous.autonomy import sandbox, team
 from nous.autonomy.tool_labels import tool_label
@@ -52,6 +59,7 @@ from nous.goals.team_work import (
     WAITING,
     TaskView,
     check_artifact_sources,
+    skill_lines,
     task_files,
     task_text,
     tasks_of,
@@ -659,7 +667,8 @@ class TeamTools:
             tools = worker_options.resolve_tools(rest, settings.worker_tool_sets, box=True)
             await self._tools_allowed(tools)
         tokens = await self._connected(connected, tools) if connected else {}
-        tools = tuple(sorted({*tools, *connected}))
+        # Every member reads skills, whatever its list (a saved type's too); its class reads nothing private.
+        tools = tuple(sorted({*tools, *connected, READ_SKILL}))
         relay = None
         if "relay" in kwargs:
             name = kwargs["relay"]
@@ -718,8 +727,16 @@ class TeamTools:
         persona = None
         if kwargs.get("persona") is not None and not isinstance(kwargs["persona"], str):
             raise _Refused("persona must be the name of a role")
-        if (kwargs.get("persona") or "").strip():
-            persona = await worker_options.resolve_persona(self._heart, settings, kwargs["persona"].strip())
+        name = (kwargs.get("persona") or "").strip()
+        # The owner's private skill is closed to members, as a role too: told as a skill there is not. Asked of the name
+        # given and of the one found (the lookup matches by the database's lower()).
+        private = worker_options.WorkerOptionsError(f"persona {name[:80]!r}: no active skill has this name")
+        if name and team.private_skill(name, settings.team_private_skills):
+            raise private
+        if name:
+            persona = await worker_options.resolve_persona(self._heart, settings, name)
+            if team.private_skill(persona.name, settings.team_private_skills):
+                raise private
         return Asked(
             member=member,
             title=title,
@@ -791,7 +808,7 @@ class TeamTools:
                     "give one credentialed service to a member with box_run or box_keep and tools that read nothing "
                     "private (as set:box)"
                 )
-        elif beside := sorted(set(tools) - CONNECTED_WITH):
+        elif beside := sorted(set(tools) - CONNECTED_WITH - {READ_SKILL}):
             raise _Refused(
                 f"a member with a connected service's tool has {_WITH} beside it and nothing else, and here "
                 f"{', '.join(beside)}. Give that, and the web, to another member"
@@ -2073,11 +2090,15 @@ class TeamTools:
                 return "This goal or its session is gone."
             views = await tasks_of(s, self._agent_id, row.id)
             left = self._say_left(goal, await self._numbers(s, row, goal, views))
+            private = self._settings.team_private_skills  # never named to the coordinator, as a role either
             roles = [
                 f"- {role['name']}: {' '.join(role['description'].split())[:140]}"
                 for role in await team.role_rows(s, self._agent_id, self._settings.worker_personas)
-                if role["approved_version"] is not None and role["problem"] is None
+                if role["approved_version"] is not None
+                and role["problem"] is None
+                and not team.private_skill(role["name"], private)
             ]
+            skills, more = skill_lines(await team.skill_rows(s, self._agent_id, private))
         lines = ["No task has been given out in this session." if not views else "The tasks of this session:"]
         if goal.delivery_rule:
             step_id = goal.delivery_rule["step_id"]
@@ -2123,6 +2144,12 @@ class TeamTools:
             lines += [
                 f"Roles, for task_assign persona (each: its name, then what it is for). {IS_DATA}",
                 data_lines("\n".join(roles)),
+            ]
+        if skills:  # a skill's name and description are the skill's text
+            lines += [
+                f"Skills every member can read, by name (each: its name, then what it is for). {IS_DATA}",
+                data_lines("\n".join(skills)),
+                *([f"...and {more} more."] if more else []),
             ]
         _allowances, usable = await self._granted()
         if usable:

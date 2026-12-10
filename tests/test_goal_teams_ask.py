@@ -50,6 +50,7 @@ from nous.storage.models import Intention, IntentionProposal, ResultInbox, TeamC
 pytestmark = pytest.mark.postgres_only
 
 ROOT = Path(__file__).resolve().parents[1]
+SKILLS = "Read a skill, as a team member"  # every member's read_skill
 ASK = use("resolve_intention", decision="ask", note="Shall task 1 start?", progress=False, confidence=0.7)
 GO_ON = use("resolve_intention", decision="continue", note="Next.", progress=True, confidence=0.7)
 REPORT = use("submit_final_report", summary="Kettle A costs 12 units, Kettle B 14 units. " * 2, confidence=0.8)
@@ -110,7 +111,7 @@ async def test_a_task_stopped_twice_is_asked_about_and_waits(runner_env, tmp_pat
         "task": 1,
         "title": task.title,
         "member": task.member,
-        "may_use": ["Read a web page", "Search the web"],
+        "may_use": [SKILLS, "Read a web page", "Search the web"],
         "found": 1,
         "text_hash": task.text_hash,
     }
@@ -447,7 +448,7 @@ async def test_a_connected_tool_is_named_as_it_is_here_and_not_by_its_service(ru
         await assign(w, OUT, on=on, tools=[MAKE], task=1)
     finally:
         tool_guard.install(before)
-    assert seen[0]["may_use"] == [MAKE]
+    assert seen[0]["may_use"] == [MAKE, SKILLS]
 
 
 async def test_a_turn_cannot_propose_it_itself(runner_env, tmp_path):  # noqa: F811
@@ -501,7 +502,7 @@ def test_the_hook_is_bound_and_taken_out_with_the_goals():
 
 async def test_every_place_that_asks_shows_the_task_and_the_two_answers(runner_env, tmp_path):  # noqa: F811
     w, proposal = await asked(runner_env, tmp_path)
-    call = "Task 1: Find the price\nMember: Researcher 1\nMay use: Read a web page, Search the web"
+    call = f"Task 1: Find the price\nMember: Researcher 1\nMay use: {SKILLS}, Read a web page, Search the web"
     assert continuation.shown_call(proposal.tool, proposal.arguments) == call
     html = render_proposal_html(proposal, "note")
     card = str(

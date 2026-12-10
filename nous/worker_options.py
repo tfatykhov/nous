@@ -46,7 +46,7 @@ _SET_NAME = re.compile(r"[a-z][a-z0-9_-]{0,30}")
 # The tools a member's task may be given: reading, the web and its own folder. Nothing that writes memory, cancels,
 # sends, schedules, starts work or runs code on the server. browser_task only for a goal it is allowed to, the tools of
 # the sandbox only for a goal the owner allowed it. Besides these, the tools of one connected service that the
-# owner allowed to the goal, with team_tools.CONNECTED_WITH and nothing else.
+# owner allowed to the goal, with team_tools.CONNECTED_WITH and nothing else. Every member gets read_skill.
 TEAM_TOOLS: frozenset[str] = frozenset(
     {
         "box_keep",
@@ -57,6 +57,7 @@ TEAM_TOOLS: frozenset[str] = frozenset(
         "list_decisions",
         "read_file",
         "read_goal_file",
+        "read_skill",
         "recall_deep",
         "web_fetch",
         "web_search",
@@ -332,15 +333,15 @@ def folders_problem(value: Any) -> str | None:
 
 
 def _member_tools() -> frozenset[str]:
-    from nous.api.tool_classes import BOX_TOOLS, READ_GOAL_FILE
+    from nous.api.tool_classes import BOX_TOOLS, MEMBER_ONLY_TOOLS
 
-    return BOX_TOOLS | {READ_GOAL_FILE}
+    return BOX_TOOLS | MEMBER_ONLY_TOOLS
 
 
 def resolve_tools(entries: Any, sets: Mapping[str, Sequence[str]], *, box: bool = False) -> tuple[str, ...]:
     """The tools a list names, sorted, each once: tool names, and ``set:<name>`` for a set of ``sets``. Raises
     WorkerOptionsError for a list that may not stand. ``box``: the list may name the tools of the sandbox and
-    read_goal_file, which only a member of a team gets."""
+    ``MEMBER_ONLY_TOOLS``, which only a member of a team gets."""
     if not isinstance(entries, (list, tuple)) or not all(isinstance(entry, str) for entry in entries):
         raise WorkerOptionsError('only_tools must be a list of tool names and sets, such as ["set:research"]')
     names: list[str] = []

@@ -54,6 +54,10 @@ _MCP = ToolClass("external", ingress="outside", reads_private=True, sends_out=Tr
 BOX_TOOLS: frozenset[str] = frozenset({"box_run", "box_keep"})
 # F124: a file of a task's folder of the goal (nous/goals/team_work.py), for a team task's run only.
 READ_GOAL_FILE = "read_goal_file"
+# A skill Nous has, for a team task's run only (nous/goals/team_work.py).
+READ_SKILL = "read_skill"
+# The tools only a team task's run is offered and may call.
+MEMBER_ONLY_TOOLS: frozenset[str] = frozenset({READ_GOAL_FILE, READ_SKILL})
 
 
 def _reach(cls: ToolClass, *, private: bool, out: bool) -> ToolClass:
@@ -71,6 +75,8 @@ TOOL_CLASSES: Mapping[str, ToolClass] = MappingProxyType({
     "cache_retrieve": _reach(_READ_OUT, private=False, out=False),  # a result this session's own tools returned
     # its own task's folder and those of its session's online tasks, whose files can hold text from outside
     READ_GOAL_FILE: _reach(_READ_OUT, private=False, out=False),
+    # a skill-tagged procedure, never one on the owner's private list
+    READ_SKILL: _reach(_READ, private=False, out=False),
     "list_decisions": _reach(_READ, private=True, out=False),
     # read-only SQL as its own login, which PostgreSQL holds to SELECT on a fixed list
     "db_query": _reach(_READ, private=True, out=False),

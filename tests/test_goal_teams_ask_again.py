@@ -514,7 +514,7 @@ async def test_a_yes_starts_a_task_only_with_what_the_goal_is_allowed_now(
     found = await runs(w)
     assert len(found) == (0 if words else 1)
     if not words:
-        assert found[0].metadata_["worker"]["tools"] == sorted(names)
+        assert found[0].metadata_["worker"]["tools"] == sorted({*names, "read_skill"})
 
 
 async def test_a_yes_is_held_to_the_servers_condition_as_an_assignment_is(runner_env, tmp_path):  # noqa: F811
