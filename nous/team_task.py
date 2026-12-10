@@ -375,6 +375,32 @@ def read_folder_file(path: object, workspace_dir: str, folder: WriteFolder) -> I
     return _read_file(workspace, _unlinked(workspace, parts), single=True, chars=READ_CHARS_MAX)
 
 
+def read_shared(path: object, settings: Any, attachments: Sequence[str]) -> InputFile:
+    """The text of one of the goal's ``attachments`` (as the goal lists them; a PDF as its text) or of a file below a
+    folder the owner lists (``Settings.team_shareable_folders``, read now), of at most ``READ_CHARS_MAX`` characters.
+    Raises PathRefused for any other file, one in a protected folder (asked now) or with a link on the way, and
+    NotText for an image or a binary file."""
+    workspace, parts = _workspace_path(path, settings.workspace_dir)
+    attached = "/".join(parts) in attachments
+    if not attached and listed_folder(parts, settings.team_shareable_folders) is None:
+        raise PathRefused(
+            "it is not in the folder of a task of this goal, a file attached to this goal or a folder the owner lists"
+        )
+    target = _unlinked(workspace, parts)
+    if any(_is_below(target, folder) for folder in _protected(settings)):
+        raise PathRefused("its folder is not read for a task")
+    if not attached:
+        return _read_file(workspace, target, single=True, chars=READ_CHARS_MAX)
+    file = _attachment_file(workspace, target, READ_CHARS_MAX)
+    if file.image:
+        raise NotText(len(file.data))
+    if len(file.text) > READ_CHARS_MAX:
+        raise PathRefused(
+            f"it is longer than {READ_CHARS_MAX:,} characters, the most read_goal_file returns of one file"
+        )
+    return file
+
+
 # ---- input files ------------------------------------------------------------------------------------------------
 
 
@@ -748,6 +774,32 @@ def task_of_path(path: object, workspace_dir: str) -> tuple[UUID | None, int | N
     n = int(parts[3]) if parts[3].isascii() and parts[3].isdecimal() else None
     # Only the spelling a folder is made with: "{uuid}", bare hex or "03" is checked as one folder, read as another.
     return (root_id if str(root_id) == parts[1] else None), (n if str(n) == parts[3] else None)
+
+
+def listed_folder(parts: Sequence[str], folders: Sequence[str]) -> str | None:
+    """The owner's listed folder (``Settings.team_shareable_folders``) a file of ``parts`` stands below, spelled as
+    listed; None for none. A folder the list's rule would refuse now is skipped."""
+    for folder in folders:
+        above = tuple(folder.split("/"))
+        if (
+            worker_options.folders_problem([folder]) is None
+            and len(parts) > len(above)
+            and tuple(parts)[: len(above)] == above
+        ):
+            return folder
+    return None
+
+
+def may_go_out(
+    path: object, workspace_dir: str, root_id: UUID, attachments: Sequence[str], folders: Sequence[str]
+) -> bool:
+    """Whether a file in no task's folder may be given to a task that goes online: one of the goal's ``attachments``, a
+    file of the coordinator's own session folder outside its tasks/, or one below a listed folder. Allowed names match
+    as spelled. Raises PathRefused for a path that is none here."""
+    _workspace, parts = _workspace_path(path, workspace_dir)
+    if "/".join(parts) in attachments or listed_folder(parts, folders) is not None:
+        return True
+    return len(parts) > 2 and parts[0] == ROOTS_DIR and parts[1] == str(root_id) and _fold(parts[2]) != TASKS_DIR
 
 
 def shared_side_of(path: object, workspace_dir: str) -> tuple[UUID, str] | None:
@@ -1200,6 +1252,7 @@ async def run_block(settings: Any, subtask: Any, task: TeamTask | None, images: 
         guidance=_metadata(subtask).get(GUIDANCE_KEY, ""),
         handed=[(n, file) for (n, _digest), file in zip(record.handed, handed, strict=True)],
         shared=shared_of(task.root_id, record.tools, _metadata(subtask).get(SHARED_OUT_KEY) is True),
+        folders=settings.team_shareable_folders,
     )
     if record.relay is not None:
         relay = await current_relay(record.relay)
@@ -1263,10 +1316,12 @@ def render_block(
     guidance: str = "",
     handed: Sequence[tuple[int, InputFile]] = (),
     shared: WriteFolder | None = None,
+    folders: Sequence[str] = (),
 ) -> str:
     """What a run's prompt says of its folder, its input files and the rules on its task ("" when there is nothing to
     say). ``handed``: what each task it waited for handed on, by that task's number, after its own files. ``shared``:
-    the folder it shares with the members of its side (``shared_of``)."""
+    the folder it shares with the members of its side (``shared_of``). ``folders``: the owner's listed folders, as
+    they are when the run starts."""
     from nous.api.tool_classes import BOX_TOOLS, READ_GOAL_FILE
 
     lines: list[str] = []
@@ -1295,6 +1350,8 @@ def render_block(
         ]
         if shared is not None and shared.parts[-1] == "out":
             lines.append(f"While the owner lets online members share a folder, it also reads `{shared.path}/`.")
+        listed = "".join(f", and files under `{folder}/`" for folder in folders)
+        lines.append(f"It also reads a file attached to this goal, by the path the goal lists{listed}.")
     if shared is not None and shared.parts[-1] == "private" and "read_file" in tools and "write_file" not in tools:
         lines += [
             *([] if lines else ["### Your folder"]),

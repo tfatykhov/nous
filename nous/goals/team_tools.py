@@ -617,7 +617,7 @@ class TeamTools:
         asked = replace(asked, inputs=team_task.as_listed(asked.inputs, self._settings.workspace_dir, listed))
         box = not BOX_TOOLS.isdisjoint(asked.tools)
         files = await asyncio.to_thread(team_task.read_inputs, asked.inputs, self._settings, listed, box=box)
-        await self._inputs_allowed(asked)
+        await self._inputs_allowed(asked, listed)
         names = [*asked.artifact_paths, *(a.path for a in asked.artifacts)]  # a folder's files too
         self._no_secret(asked, [*(file.text for file in files), *names])
         _fits_cap(goal, asked, files)
@@ -626,9 +626,14 @@ class TeamTools:
         digest = self._digest(goal, asked, digests)
         if asked.out:
             verdict = await self._checked(goal, asked, files, digest, round_n)
-            if verdict is not None and verdict.result == "found":
+            if verdict is not None and verdict.blocks:
                 return await self._not_started(asked, digest, digests, round_n, verdict)
-            return await self._start(goal, asked, files, digest, checked=verdict is not None)
+            started = await self._start(goal, asked, files, digest, checked=verdict is not None)
+            if verdict is None or not verdict.details:
+                return started
+            # Soft details only (the owner's decision 2026-12-10): the task starts, and the coordinator is told.
+            noted = data_lines("\n".join(f"- [{d.kind}] {d.quote!r}: {d.why}" for d in verdict.details))
+            return f"{started}\nThe check noted details it does not stop a task for. {IS_DATA}\n{noted}"
         return await self._start(goal, asked, files, digest, checked=False)
 
     async def _asked(self, kwargs: dict[str, Any]) -> Asked:
@@ -1103,19 +1108,31 @@ class TeamTools:
         task.text_hash = self._digest(goal, asked, digests)
         return asked
 
-    async def _inputs_allowed(self, asked: Asked) -> None:
+    async def _inputs_allowed(self, asked: Asked, attachments: Sequence[str]) -> None:
         """A task that sends things out is given files of the folders of such tasks of this goal only (the rule of
         ``read_goal_file``): another one's prompt can hold stored memory, whatever its tools, and a connected service's
-        member reads the owner's account. A folder of a task that is not known counts as another one's."""
+        member reads the owner's account. A folder of a task that is not known counts as another one's. A file in no
+        task's folder is given only from the coordinator's own session folder, the goal's ``attachments`` or a folder
+        the owner lists (``team_task.may_go_out``)."""
         if not asked.out:
             return
         for path in asked.inputs:
             owner = team_task.task_of_path(path, self._settings.workspace_dir)
-            # A file attached to this goal is in no task's folder: the owner's material for it, given to an online task
-            # too (owner's decision 2026-12-09).
-            # shortcut: any other file in no task's folder passes too (the coordinator's notes among them); PR 2 limits
-            # it to attachments and the owner's listed folders.
+            # In no task's folder: the coordinator's own notes, a file attached to this goal, or one of a folder the
+            # owner lists (owner's decisions 2026-12-09 and 2026-12-10); the list is read now.
             if owner is None:
+                if not team_task.may_go_out(
+                    path,
+                    self._settings.workspace_dir,
+                    self._ref.root_id,
+                    attachments,
+                    self._settings.team_shareable_folders,
+                ):
+                    raise _Refused(
+                        f"the input {path[:120]!r} is in no folder an online task may be given a file of: its "
+                        "session's notes, a file attached to the goal or a folder the owner lists. To give it, attach "
+                        "the file to the goal, or ask the owner to list its folder on the Team tab"
+                    )
                 continue
             if self._settings.team_online_shared_mode == "on" and team_task.shared_side_of(
                 path, self._settings.workspace_dir
@@ -1251,14 +1268,17 @@ class TeamTools:
                 brief=asked.brief,
                 files=[*(file.text for file in files), *asked.artifact_paths],
                 justify=asked.justify,
+                public_facts=self._settings.team_public_facts,
             ),
         )
+        # A check whose details are all soft started its task: stored clean, it is no finding of the session's limit.
+        result = "clean" if verdict.result == "found" and not verdict.blocks else verdict.result
         async with self._db.session() as s:
             await s.execute(
                 update(TeamCheck)
                 .where(TeamCheck.id == check_id)
                 .values(
-                    result=verdict.result,
+                    result=result,
                     found=len(verdict.details),
                     reason=verdict.reason,
                     tokens_in=verdict.tokens_in,
@@ -1315,8 +1335,10 @@ class TeamTools:
     async def _log_check(self, check_id: uuid.UUID, asked: Asked, verdict: brief_judge.BriefVerdict) -> None:
         """The check's line of the team's log. Best effort: an assignment does not depend on it."""
         said = {"clean": "Nothing the task does not need.", "unavailable": "No answer."}.get(verdict.result)
-        if said is None:
+        if verdict.details:
             said = "\n".join(f"{f'[{d.kind}] ' if d.kind else ''}{d.quote!r}: {d.why}" for d in verdict.details)
+            if not verdict.blocks:
+                said = f"Noted, the task starts:\n{said}"
         try:
             async with self._db.session() as s:
                 await self._key_locks(s)
@@ -1900,6 +1922,7 @@ class TeamTools:
         asked = await self._bind_artifacts(asked, tuple(task.after) if later else None)
         box = not BOX_TOOLS.isdisjoint(asked.tools)
         files = await asyncio.to_thread(team_task.read_inputs, asked.inputs, self._settings, _attached(goal), box=box)
+        await self._inputs_allowed(asked, _attached(goal))  # the owner's list may have changed since
         if self._digest(goal, asked, [file.digest for file in files]) != task.text_hash:
             raise _Refused("its text, its files, the goal, or what it may use changed since it was checked")
         return goal, asked, files

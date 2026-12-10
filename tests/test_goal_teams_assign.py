@@ -654,6 +654,37 @@ async def test_an_input_of_a_private_task_is_not_given_to_one_that_goes_online(r
     assert not (await assign(w, on=tools(w, arrival_n=3), inputs=inputs))[1]  # a private task may read it
 
 
+FIX = "attach the file to the goal, or ask the owner to list its folder on the Team tab"
+
+
+async def test_an_online_task_is_given_a_file_outside_task_folders_from_notes_attachments_and_listed_folders_only(
+    runner_env,  # noqa: F811
+    tmp_path,
+):
+    w = await world(runner_env, tmp_path)
+    for name in ("sites/x/index.html", "sitesx/a.md", "other/a.md", f"intentions/{uuid.uuid4()}/plan.md"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("text")
+    (tmp_path / f"intentions/{w.root.id}").mkdir(parents=True)
+    (tmp_path / f"intentions/{w.root.id}/plan.md").write_text("the coordinator's")
+    turn = tools(w, arrival_n=1)
+    other_session = next(p for p in (tmp_path / "intentions").iterdir() if p.name != str(w.root.id))
+    for path in ("other/a.md", "sites/x/index.html", "sitesx/a.md", f"intentions/{other_session.name}/plan.md"):
+        await refused(w, FIX, OUT, on=turn, inputs=[path])
+    w.env.settings._team_shareable_folders = ("sites",)  # read at each call
+    for n, path in enumerate(
+        ("sites/x/index.html", str(tmp_path / "sites" / "x" / "index.html"), f"intentions/{w.root.id}/plan.md"),
+        start=1,
+    ):
+        text, is_error = await assign(w, OUT, on=tools(w, arrival_n=n + 1), member=f"R {n}", inputs=[path])
+        assert not is_error, (path, text)
+        for run in await runs(w):
+            await finish(w, run)
+    await refused(w, FIX, OUT, on=tools(w, arrival_n=9), member="R 9", inputs=["sitesx/a.md"])
+    # A task that stays offline may still be given any workspace file.
+    assert not (await assign(w, on=tools(w, arrival_n=10), inputs=["other/a.md"]))[1]
+
+
 @pytest.mark.parametrize(("base", "given"), [({"tools": ["write_file"]}, False), (PRIVATE, False), (OUT, True)])
 async def test_a_task_that_goes_online_is_given_files_of_such_tasks_only(runner_env, tmp_path, base, given):  # noqa: F811
     w = await world(runner_env, tmp_path)
@@ -989,9 +1020,11 @@ async def test_a_task_that_goes_online_is_checked_as_it_will_run_and_a_private_o
         return None, f"{task}\n\n## Active Guidance\n- Be brief."
 
     monkeypatch.setattr(team_tools, "gate_subtask_task", gate)
-    (tmp_path / "a.md").write_text("line one\r\nline​ two", encoding="utf-8", newline="")
+    w.env.settings._team_shareable_folders = ("notes",)  # a file an online task is given lies in a listed folder
+    (tmp_path / "notes").mkdir()
+    (tmp_path / "notes" / "a.md").write_text("line one\r\nline​ two", encoding="utf-8", newline="")
     client = Client(CLEAN)
-    assert not (await assign(w, OUT, on=tools(w, client=client), inputs=["a.md"]))[1]
+    assert not (await assign(w, OUT, on=tools(w, client=client), inputs=["notes/a.md"]))[1]
     [payload] = client.payloads
     assert payload["model"] == w.env.settings.brief_check_model == "claude-haiku-5-5"
     [content] = payload["messages"][0]["content"]
@@ -999,7 +1032,7 @@ async def test_a_task_that_goes_online_is_checked_as_it_will_run_and_a_private_o
     assert message["files"] == [{"name": "input-1", "text": "line one\nline two"}]
     assert message["task"]["member"] == "Researcher 1" and message["goal"]["done_when"] == w.goal.done_when
     assert message["brief"] == BRIEF
-    assert "a.md" not in client.texts
+    assert "notes/a.md" not in client.texts
     [task], [run] = await rows(w), await runs(w)
     assert task.brief == BRIEF and BRIEF in run.task
     [check] = await checks(w)
@@ -1036,6 +1069,45 @@ async def test_a_second_round_that_is_clean_starts_the_same_task(runner_env, tmp
     [task], [run] = await rows(w), await runs(w)
     assert (task.not_started, task.run_id, task.check_rounds) == (None, run.id, 2) and len(task.rounds) == 1
     assert "Find what Tool A costs." in run.task and "kettle" not in run.task
+
+
+SOFT = {"details": [{"quote": "the size of the kettle", "kind": "private_content", "why": WHY}]}
+
+
+async def test_a_soft_finding_starts_the_task_and_the_coordinator_sees_the_note(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    text, is_error = await assign(w, OUT, on=tools(w, client=Client(SOFT)))
+    assert not is_error and text.startswith("Task 1 was given to Researcher 1"), text
+    assert f"The check noted details it does not stop a task for. {IS_DATA}" in text
+    assert f"| - [private_content] 'the size of the kettle': {WHY}" in text
+    [task], [run] = await rows(w), await runs(w)
+    assert (task.not_started, task.run_id, task.check_rounds) == (None, run.id, 1)
+    # Stored as clean, so a note never uses up the session's findings; the log line keeps its kind.
+    assert [(c.result, c.found) for c in await checks(w)] == [("clean", 1)]
+    async with w.db.session() as s:
+        [line] = (await s.execute(select(TeamMessage).where(TeamMessage.agent_id == w.agent))).scalars()
+    assert line.kind == "check" and "[private_content] 'the size of the kettle'" in line.body
+
+
+@pytest.mark.parametrize("kind", ["credential", "contact", "money", "health", "person", "to_checker"])
+async def test_a_hard_finding_beside_a_soft_one_stops_the_task(runner_env, tmp_path, kind):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    hard = {"quote": "Tool A", "kind": kind, "why": "w"}
+    text, _ = await assign(w, OUT, on=tools(w, client=Client({"details": [*SOFT["details"], hard]})))
+    assert text.startswith("Task 1 was not started"), text
+    assert await runs(w) == [] and [c.result for c in await checks(w)] == ["found"]
+
+
+async def test_the_owners_public_facts_reach_the_check_and_clear_a_quote_of_them(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    w.env.settings._team_public_facts = ("Wren Halloway", "wren@quillbrook.example")
+    client = Client({"details": [{"quote": "mailto:wren@quillbrook.example", "kind": "contact", "why": "w"}]})
+    brief = "Write to the owner, Wren Halloway, at mailto:wren@quillbrook.example about Tool A."
+    text, is_error = await assign(w, OUT, on=tools(w, client=client), brief=brief)
+    assert not is_error and "noted" not in text, text
+    message = json.loads(client.payloads[0]["messages"][0]["content"][0]["text"])
+    assert message["public_facts"] == ["Wren Halloway", "wren@quillbrook.example"]
+    assert [(c.result, c.found) for c in await checks(w)] == [("clean", 0)]
 
 
 async def test_fixed_briefs_leave_room_for_more_checks(runner_env, tmp_path):  # noqa: F811
@@ -1690,7 +1762,9 @@ async def test_a_closed_session_blocks_its_waiting_tasks_and_a_restart_leaves_th
 
 async def test_tasks_that_wait_are_not_findings_of_the_check(runner_env, tmp_path):  # noqa: F811
     w = await world(runner_env, tmp_path)
-    await set_goal(w, tasks_per_session=10, team_size=6, session_budget=5_000_000, task_token_cap=20_000, total_budget=40_000_000)
+    await set_goal(
+        w, tasks_per_session=10, team_size=6, session_budget=5_000_000, task_token_cap=20_000, total_budget=40_000_000
+    )
     t = tools(w)
     assert not (await assign(w, member="Ann", on=t))[1]
     for n in range(team_tools.FOUND_PER_SESSION + 1):
