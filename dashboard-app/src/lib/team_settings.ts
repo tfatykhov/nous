@@ -106,11 +106,12 @@ export const READ_ONLY = 'team_read_only_tools';
 export const READ_ONLY_ADD_LABEL = 'Add a tool';
 export const READ_ONLY_HINT = 'The full name, such as mcp__docs__search.';
 export const READ_ONLY_NONE_TEXT = 'None. A waiting plan step holds every call of a connected service.';
-/** The owner's lists of team permissions: skills members may not read, public facts the brief check passes, and
- *  workspace folders whose files online members may get. */
+/** The owner's lists of team permissions: skills members may not read, public facts the brief check passes,
+ *  workspace folders whose files online members may get, and the owner's folders they may never read. */
 export const PRIVATE_SKILLS = 'team_private_skills';
 export const PUBLIC_FACTS = 'team_public_facts';
 export const SHAREABLE_FOLDERS = 'team_shareable_folders';
+export const CLOSED_FOLDERS = 'team_closed_folders';
 /** The lists edited one name at a time, in the screen's order: the id stem of the card, the label of the field, the
  *  hint under it, and what an empty list means. */
 export const NAME_LISTS: { key: string; id: string; add: string; hint: string; none: string }[] = [
@@ -124,8 +125,13 @@ export const NAME_LISTS: { key: string; id: string; add: string; hint: string; n
     none: 'None. The check judges every name, address and handle in a brief.',
   },
   {
-    key: SHAREABLE_FOLDERS, id: 'shareable-folders', add: 'Add a folder', hint: 'A folder of the workspace, such as sites or reports/daily: up to four parts, none hidden.',
+    key: SHAREABLE_FOLDERS, id: 'shareable-folders', add: 'Add a folder', hint: 'A folder of the workspace, such as sites or reports/daily: up to four parts, none hidden. * opens every folder except the closed ones.',
     none: "None. No folder of the workspace is open to members that can go online.",
+  },
+  {
+    key: CLOSED_FOLDERS, id: 'closed-folders', add: 'Add a folder',
+    hint: 'A folder of the workspace, such as email-drafts or notes/private: up to four parts, none hidden. Always closed: intentions, goals, attachments, claude-jobs, .nous-undo, secrets, health, health-data, identity.',
+    none: 'Only the built-in folders are closed.',
   },
 ];
 /** Whether the team of a goal that says nothing of its own may make private repositories. */
@@ -308,7 +314,7 @@ const DEFAULT_WORDS: Record<string, string> = {
   [MODE]: 'Off', [MODELS]: "the server's two", [SETS]: 'the starting sets', [ROLES]: 'none', [TYPES]: 'the built-in types',
   [COORDINATOR]: 'Off', [FORMATION]: 'Off', [RESOURCES]: 'Off', [CHECK]: CHECK_WORDS.refuse, [CHECK_MODEL]: 'claude-haiku-5-5', [FILE_MODEL]: 'claude-haiku-5-5',
   [AUTO_FINISH]: 'On', [SHARED_OUT]: 'Off', [READ_ONLY]: 'none', [MAKE_REPOSITORIES]: 'On',
-  [PRIVATE_SKILLS]: 'none', [PUBLIC_FACTS]: 'none', [SHAREABLE_FOLDERS]: 'none',
+  [PRIVATE_SKILLS]: 'none', [PUBLIC_FACTS]: 'none', [SHAREABLE_FOLDERS]: 'none', [CLOSED_FOLDERS]: 'none',
 };
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
