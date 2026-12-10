@@ -989,6 +989,8 @@ SETTINGS: tuple[Setting, ...] = ()
 
 # Never registered, whatever the scan says: the host's own controls, read inside the store's build and load, and the
 # continuation switches, whose rollback runs before the store load. The last two host controls are not fields yet.
+# The socket keep-alive fields are set on the HTTP transport once, when the API client is built, through a helper
+# (anthropic_client._build_socket_options) that the scan does not follow.
 NEVER_REGISTER: frozenset[str] = frozenset(
     {
         "autonomy_settings_enabled",
@@ -999,6 +1001,10 @@ NEVER_REGISTER: frozenset[str] = frozenset(
         "settings_overrides_ignored",
         "continuation_enabled",
         "result_inbox_enabled",
+        "api_socket_keepalive_enabled",
+        "api_socket_keepalive_idle",
+        "api_socket_keepalive_count",
+        "api_socket_keepalive_interval",
     }
 )
 
