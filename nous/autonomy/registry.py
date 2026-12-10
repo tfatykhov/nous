@@ -777,7 +777,7 @@ ENTRIES: tuple[Entry, ...] = (
         _READ_ONLY_LABEL,
         "While a step of a team's plan waits for another, a call of a connected service is held, reads included. The "
         "tools of this list only read, by your word: their calls go ahead. Nous does not check what a listed tool "
-        "does, so list only tools that read. Nous's own send_email and send_file are always held.",
+        "does, so list only tools that read. Nous's own mail and file sends are always held.",
         "list",
         (),
         "At once, for the next call.",
