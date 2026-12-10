@@ -191,9 +191,8 @@ async def test_waiting_tasks_are_handed_out_oldest_first(env_factory):  # noqa: 
 
 
 def test_the_number_of_task_workers_is_a_setting():
-    """The text names no number: the pool's size and its ceiling are settings."""
-    fields = Settings.model_fields
-    assert "subtask_workers" in fields and "subtask_max_concurrent" in fields
+    """The text names no number: the pool's size is a setting."""
+    assert "subtask_workers" in Settings.model_fields
     assert not any(ch.isdigit() for ch in DEFAULT_GOAL_PROMPT)
 
 

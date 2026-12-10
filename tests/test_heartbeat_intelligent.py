@@ -52,14 +52,10 @@ def _mock_settings(**overrides) -> MagicMock:
     s.heartbeat_escalation_normal_to_high_hours = 24
     s.heartbeat_escalation_high_realert_hours = 12
     s.heartbeat_escalation_accumulation_threshold = 5
-    s.heartbeat_digest_hour_utc = 9
-    s.heartbeat_suppression_ttl_hours = 24
     # F034.3 fields
     s.heartbeat_tuning_enabled = False
     s.heartbeat_tuning_interval_hours = 168
     s.heartbeat_tuning_min_samples = 10
-    s.heartbeat_tuning_learning_rate = 0.1
-    s.heartbeat_tuning_rollback_threshold = 0.2
     for k, v in overrides.items():
         setattr(s, k, v)
     return s

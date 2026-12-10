@@ -358,7 +358,6 @@ Experimental. Compresses full conversation history when token count exceeds thre
 | `NOUS_SUBTASK_POLL_INTERVAL` | `2.0` | Optional | Seconds between subtask queue polls. |
 | `NOUS_SUBTASK_DEFAULT_TIMEOUT` | `120` | Optional | Default timeout in seconds for subtasks that don't specify one. |
 | `NOUS_SUBTASK_MAX_TIMEOUT` | `600` | Optional | Maximum allowed subtask timeout. Subtasks requesting more are capped here. |
-| `NOUS_SUBTASK_MAX_CONCURRENT` | `3` | Optional | Maximum number of subtasks running simultaneously. |
 | `NOUS_SCHEDULE_ENABLED` | `true` | Optional | Enable the task scheduler for recurring and one-shot scheduled tasks. |
 | `NOUS_SCHEDULE_CHECK_INTERVAL` | `60` | Optional | Seconds between schedule checks for due tasks. |
 

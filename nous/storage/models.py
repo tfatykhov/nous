@@ -1250,7 +1250,7 @@ class Procedure(Base):
     # F064.4: skill runtime hints (concurrency_cap, timeout_override_seconds,
     # hooks, requires_human_review, schema_version). Always persisted when
     # the SkillManifest declares any of the new fields; consumer wiring is
-    # deferred to F064.4-v2 gated by NOUS_SKILL_RUNTIME_METADATA_ENABLED.
+    # deferred to F064.4-v2.
     runtime_metadata = mapped_column(JSONB, nullable=True)
     # search_tsv is GENERATED ALWAYS — do not map, read-only DB-side
     active: Mapped[bool | None] = mapped_column(Boolean, server_default="true")

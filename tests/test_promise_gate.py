@@ -1009,7 +1009,6 @@ def test_promise_gate_defaults():
     fields = Settings.model_fields
     assert fields["promise_gate_enabled"].default is True
     assert fields["promise_gate_mode"].default == "shadow"
-    assert fields["promise_gate_max_reentries"].default == 2
     assert fields["promise_gate_default_due_minutes"].default == 1440  # 24 h: an hour pinged long before "later"
     assert fields["promise_gate_grace_seconds"].default == 900
     assert fields["promise_gate_classifier_enabled"].default is False

@@ -36,7 +36,6 @@ def _make_settings(*, subtask_cleanup_timeout_seconds: int = 30, **overrides) ->
         "subtask_workers": 1,
         "subtask_poll_interval": 0.1,
         "subtask_default_timeout": 120,
-        "subtask_max_concurrent": 3,
         "telegram_bot_token": None,
         "telegram_chat_id": None,
     }

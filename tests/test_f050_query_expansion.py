@@ -51,7 +51,6 @@ def _make_settings(**overrides: Any) -> MagicMock:
     s.query_expansion_max_variants = 3
     s.query_expansion_min_words = 3
     s.query_expansion_max_per_hour = 500
-    s.query_expansion_cache_ttl_days = 30
     for k, v in overrides.items():
         setattr(s, k, v)
     return s

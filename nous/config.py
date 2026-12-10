@@ -1139,7 +1139,6 @@ class Settings(BaseSettings):
     # and only when a value has the shape of a commit hash or a timestamp with a timezone.
     build_commit: str = ""
     build_time: str = ""
-    agent_description: str = "A thinking agent that learns from experience"
     identity_prompt: str = (
         "You are Nous, a cognitive AI agent that learns from experience. "
         "You record decisions with reasoning (record_decision), extract and store facts (learn_fact), "
@@ -1477,7 +1476,6 @@ class Settings(BaseSettings):
     subtask_poll_interval: float = 2.0
     subtask_default_timeout: int = 600  # F048: bumped from 120 so outer wait_for doesn't cancel inner streaming
     subtask_max_timeout: int = 3600  # F048: bumped from 900 to support long-running background streaming
-    subtask_max_concurrent: int = 3
     subtask_cleanup_timeout_seconds: int = Field(
         default=30,
         validation_alias="NOUS_SUBTASK_CLEANUP_TIMEOUT_SECONDS",
@@ -1489,11 +1487,6 @@ class Settings(BaseSettings):
     subtask_hardening_enabled: bool = False
     subtask_max_attempts: int = Field(default=2, ge=1, le=3)
     subtask_report_min_summary_chars: int = Field(default=50, ge=1)
-    # bootstrap/work timeouts are observability-only labels until PR-2 wires them
-    # into _execute_hardened. The outer asyncio.wait_for(timeout_seconds) in the
-    # worker is unchanged. Setting these in PR-1 has no runtime effect.
-    subtask_bootstrap_timeout: int = Field(default=30, ge=1)
-    subtask_work_timeout: int = Field(default=570, ge=1)
     subtask_outcome_persistence_enabled: bool = True
     subtask_force_tool_on_penultimate: bool = True
     # F113 fixed finish checks (nous/cognitive/finish_checks.py), run on a validated final report:
@@ -2219,10 +2212,6 @@ class Settings(BaseSettings):
     graph_threshold_episode_episode: float = 0.75
     graph_threshold_procedure_any: float = 0.70
 
-    # F040: Graph health monitoring
-    graph_health_orphan_warn_threshold: float = 0.40
-    graph_health_check_enabled: bool = True
-
     # F043: CE reranking for sleep-cycle graph backfill (reuses F042 reranker)
     ce_backfill_enabled: bool = False
     ce_backfill_top_k: int = 10
@@ -2375,7 +2364,6 @@ class Settings(BaseSettings):
     # stored text). enforce is treated as warn until PR B adds the repair re-entry. Rollback: mode off.
     promise_gate_enabled: bool = True
     promise_gate_mode: Literal["off", "shadow", "warn", "enforce"] = "shadow"
-    promise_gate_max_reentries: int = Field(default=2, ge=0, le=2)  # PR B (enforce); read by nothing in PR A
     promise_gate_default_due_minutes: int = Field(default=1440, ge=1)  # due_at when a promise names no time
     promise_gate_grace_seconds: int = Field(default=900, ge=0)  # stored on each row; the PR B watcher reads it
     promise_gate_classifier_enabled: bool = False  # stage 2 (nous/cognitive/promise_classifier.py), PR B1
@@ -2521,9 +2509,6 @@ class Settings(BaseSettings):
     # Hard ceiling on a send_email body_file / html_body_file (files inside workspace_dir only). A guard against
     # reading a huge file into memory, not a style limit: Gmail clips at about 102 KB, which only warns.
     email_max_body_file_mb: int = Field(default=2, gt=0)
-    tim_chat_id: str = ""  # Tim's Telegram chat ID
-    emerson_hook_url: str = ""  # Emerson presence hook URL
-    emerson_hook_token: str = ""  # Emerson presence hook token
     google_service_account_json: str = Field("", validation_alias="GOOGLE_SERVICE_ACCOUNT_JSON")
 
     # DAG tick loop — decoupled from heartbeat (fix/dag-tick-own-loop)
@@ -2553,8 +2538,6 @@ class Settings(BaseSettings):
     heartbeat_escalation_normal_to_high_hours: int = 24
     heartbeat_escalation_high_realert_hours: int = 12
     heartbeat_escalation_accumulation_threshold: int = 5
-    heartbeat_digest_hour_utc: int = 9
-    heartbeat_suppression_ttl_hours: int = 24
     # Known-false-positive rules (JSON, editable without a code change):
     # matching findings are auto-closed at ingest instead of triaged.
     # Missing/invalid file => no rules. Empty string disables.
@@ -2575,8 +2558,6 @@ class Settings(BaseSettings):
     heartbeat_tuning_enabled: bool = False  # off by default until stable
     heartbeat_tuning_interval_hours: int = 168  # weekly
     heartbeat_tuning_min_samples: int = 10
-    heartbeat_tuning_learning_rate: float = 0.1
-    heartbeat_tuning_rollback_threshold: float = 0.2
 
     # F034.5: Dynamic heartbeat checks
     heartbeat_model: str = ""  # Empty = use background_model fallback
@@ -2923,13 +2904,6 @@ class Settings(BaseSettings):
         description="Resolved-absolute root that every DAG workspace path must be inside. Platform-dependent default via tempfile.gettempdir().",
     )
 
-    # F064.4: workflow-as-code skill manifest fields. The new SkillManifest
-    # fields (concurrency_cap, timeout_override_seconds, hooks,
-    # requires_human_review) are *always* parsed and *always* persisted on
-    # procedures.runtime_metadata — this flag gates only the deferred-to-v2
-    # consumer enforcement at the orchestrator level. Off by default until
-    # F064.4-v2 ships the consumer.
-    skill_runtime_metadata_enabled: bool = False
     # F110: the builtin spec-writing-verify skill (nous/skills/builtin/spec-writing/SKILL.md). On: stored as an
     # active procedure at startup and re-imported when the file changes. Off: an active one is retired at startup.
     spec_skill_enabled: bool = False
@@ -2943,10 +2917,6 @@ class Settings(BaseSettings):
         50,
         ge=1,
         description="Hard ceiling on Schedule.continuation_turns. Prevents unbounded Episode growth.",
-    )
-    schedule_continuation_default_prompt: str = Field(
-        "Continue. The previous run completed at {last_fired_at}. Apply the same task to fresh context.",
-        description="Reserved for F064.5-v2 (LLM thread continuity). Not consumed in v1.",
     )
 
     # F101: per-schedule concurrency_policy / catch_up_policy (migration 091).
@@ -3138,10 +3108,6 @@ class Settings(BaseSettings):
     query_expansion_max_per_hour: int = Field(
         default=500,
         description="F050 — sliding-window budget cap on Haiku calls. Breach => fail open + WARN.",
-    )
-    query_expansion_cache_ttl_days: int = Field(
-        default=30,
-        description="F050 — cache row retention; sweep handler ships in F050.2.",
     )
     query_expansion_original_weighted: bool = Field(
         default=False,
@@ -4421,7 +4387,7 @@ class Settings(BaseSettings):
             "clears the pending state. Also the freshness window for the "
             "server-side double-tap guard — a second tap inside it is "
             "rejected, because each tap spawns an LLM turn and "
-            "NOUS_SUBTASK_MAX_CONCURRENT is small."
+            "NOUS_SUBTASK_WORKERS is small."
         ),
     )
 

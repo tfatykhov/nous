@@ -5,7 +5,7 @@ On completion/failure, updates status, emits events, and optionally
 sends Telegram notifications.
 
 Workers are asyncio tasks that loop: dequeue -> execute -> repeat.
-Concurrency is capped at subtask_max_concurrent to prevent resource
+Concurrency is capped at subtask_workers to prevent resource
 exhaustion.
 """
 

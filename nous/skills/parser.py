@@ -30,7 +30,7 @@ class SkillManifest:
     warnings: list[str] = field(default_factory=list)
     # F064.4 — workflow-as-code runtime hints. v1 ships manifest+
     # persistence only; the orchestrator consumer is deferred to
-    # F064.4-v2 and gated by NOUS_SKILL_RUNTIME_METADATA_ENABLED.
+    # F064.4-v2.
     # Always parsed (no flag gate at write time) so a skill author
     # never has their declaration silently dropped.
     concurrency_cap: int | None = None
@@ -427,9 +427,8 @@ class SkillParser:
             tags.append("local")
 
         # F064.4: build runtime_metadata UNCONDITIONALLY when ANY of the new
-        # fields is non-default. The skill_runtime_metadata_enabled flag
-        # only gates the deferred-to-v2 orchestrator consumer; the parser
-        # never silently drops a declared field. `schema_version` lets v2
+        # fields is non-default. The orchestrator consumer is deferred to
+        # v2; the parser never silently drops a declared field. `schema_version` lets v2
         # detect drift if we ever change the dict shape.
         runtime_metadata: dict | None = None
         if (
