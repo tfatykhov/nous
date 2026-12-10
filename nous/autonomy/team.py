@@ -106,7 +106,8 @@ def private_skill(name: str, private: Iterable[str]) -> bool:
 
 async def skill_rows(session: Any, agent_id: str, private: Iterable[str]) -> list[Any]:
     """The skills members of a team may read, by name: active, tagged ``skill``, passing ``persona_problem`` (no job
-    lesson, strategy card or tool notes) and not on the owner's ``private`` list. Each row has what ``render_body``
+    lesson, strategy card or tool notes), not learned by the procedure learner (an ``auto:`` tag) and not on the
+    owner's ``private`` list. Each row has what ``render_body``
     reads."""
     result = await session.execute(
         select(
@@ -127,7 +128,10 @@ async def skill_rows(session: Any, agent_id: str, private: Iterable[str]) -> lis
     return [
         row
         for row in result.all()
-        if worker_options.persona_problem(row) is None and not private_skill(row.name, private)
+        if worker_options.persona_problem(row) is None
+        and not private_skill(row.name, private)
+        # learned from episodes, private ones too: its model may write the skill tag, a person did not
+        and not any(tag.startswith("auto:") for tag in row.tags or ())
     ]
 
 

@@ -213,8 +213,9 @@ async def test_refuses_job_lesson_strategy_card_tool_notes_and_untagged_and_inac
     await skill(w, "Tool notes", tags=("skill", "tool_notes"))
     await skill(w, "Untagged", tags=("local",))
     await skill(w, "Retired", active=False)
+    await skill(w, "Learned", tags=("skill", "auto:episode_lesson"))  # the learner's model may write the tag
     read = reader(w)
-    for name in ("Lesson", "Card", "Tool notes", "Untagged", "Retired", "Nothing"):
+    for name in ("Lesson", "Card", "Tool notes", "Untagged", "Retired", "Learned", "Nothing"):
         text, error = await read(name)
         assert error and NOT_FOUND in text and "Step one" not in text, (name, text)
     text, error = await read()
