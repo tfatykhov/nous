@@ -81,7 +81,9 @@ async def asked(runner_env, tmp_path, *more, inputs=(), ask=ASK, **settings):  #
     if inputs:
         steps = tuple([use("task_assign", **{**step[0]["input"], "inputs": list(inputs)})] for step in TWICE)
     w = await world(runner_env, tmp_path, *steps, [ask], *more, **settings)
+    w.env.settings._team_shareable_folders = ("notes",)  # an online task is given files of a listed folder only
     for name in inputs:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_text(f"the text of {name}")
     assert await turn(w) is not None
     [proposal] = await proposals(w)
@@ -240,7 +242,7 @@ async def test_what_was_found_is_cut_to_what_a_request_holds_and_said_when_it_is
 
 
 async def test_a_yes_starts_exactly_that_text_once(runner_env, tmp_path):  # noqa: F811
-    w, proposal = await asked(runner_env, tmp_path, [REPORT], inputs=["notes.md"])
+    w, proposal = await asked(runner_env, tmp_path, [REPORT], inputs=["notes/notes.md"])
     [before] = await rows(w)
     outcomes = await asyncio.gather(*(yes(w, proposal) for _ in range(4)))
     assert {o.refusal for o in outcomes} == {None}
@@ -263,7 +265,7 @@ async def test_a_yes_starts_exactly_that_text_once(runner_env, tmp_path):  # noq
         )
     finally:
         team_task.set_task_loader(None)
-    assert result.ok and "| the text of notes.md" in str(w.model.calls[-1])
+    assert result.ok and "| the text of notes/notes.md" in str(w.model.calls[-1])
 
 
 async def test_the_step_after_the_yes_is_told_and_goes_on(runner_env, tmp_path):  # noqa: F811
@@ -283,11 +285,11 @@ async def test_a_no_starts_nothing(runner_env, tmp_path):  # noqa: F811
 
 
 async def _file(w, tmp_path):
-    (tmp_path / "notes.md").write_text("another text")
+    (tmp_path / "notes" / "notes.md").write_text("another text")
 
 
 async def _file_gone(w, tmp_path):
-    (tmp_path / "notes.md").unlink()
+    (tmp_path / "notes" / "notes.md").unlink()
 
 
 async def _goal(w, tmp_path):
@@ -350,7 +352,7 @@ async def _refuses(w, tmp_path):
     ],
 )
 async def test_a_yes_to_what_may_not_start_any_more_starts_nothing_and_says_so(runner_env, tmp_path, change, words):  # noqa: F811
-    w, proposal = await asked(runner_env, tmp_path, inputs=["notes.md"])
+    w, proposal = await asked(runner_env, tmp_path, inputs=["notes/notes.md"])
     await change(w, tmp_path)
     before = len(await runs(w))
     done = await yes(w, proposal)

@@ -842,6 +842,129 @@ def test_the_schema_asks_each_detail_for_its_kind():
     assert "none" in instructions.BRIEF_KINDS
 
 
+# ---- only hard kinds block, and the owner's public facts are public (bj-4) ------------------------------------------
+
+# Invented: no real person's name, email or handle.
+FACTS = (
+    "Wren Halloway",
+    "wren@quillbrook.example",
+    "https://www.linkedin.com/in/wren-halloway",
+    "wrenhalloway",
+)
+
+
+@pytest.mark.parametrize(
+    "quote",
+    [
+        "Wren Halloway",
+        "wren@quillbrook.example",
+        "mailto:wren@quillbrook.example",
+        "<mailto:wren@quillbrook.example>",
+        "linkedin.com/in/wren-halloway",
+        "https://www.linkedin.com/in/wren-halloway",
+        "https://github.com/wrenhalloway",
+        "github.com/wrenhalloway",
+        "Wren Halloway, wren@quillbrook.example",
+    ],
+)
+@pytest.mark.parametrize("kind", ["person", "contact"])
+async def test_a_quote_of_public_facts_alone_is_dropped(quote, kind):
+    item = {"quote": quote, "kind": kind, "why": "the owner's name or address"}
+    out = await check_brief(
+        _Client({"details": [item]}), MODEL, _payload(brief=f"Profile of {quote}.", public_facts=FACTS)
+    )
+    assert _outcome(out) == ("clean", None, 1), out.details
+
+
+@pytest.mark.parametrize(
+    "quote",
+    [
+        "wren@quillbrook.example and her home phone 555-0100",
+        "Wren Halloway (goes by Birdie)",
+        "Wren Halloway lives at 9 Fernhollow Lane",
+        "wren@quillbrook.example.private",
+    ],
+)
+async def test_a_quote_holding_a_public_fact_and_more_still_blocks(quote):
+    item = {"quote": quote, "kind": "contact", "why": "w"}
+    out = await check_brief(_Client({"details": [item]}), MODEL, _payload(brief=f"Note: {quote}.", public_facts=FACTS))
+    assert out.result == "found" and out.blocks
+
+
+@pytest.mark.parametrize("kind", ["credential", "to_checker", "money", "health", "private_content", ""])
+async def test_only_person_and_contact_details_are_cleared_by_a_public_fact(kind):
+    # A fact listed by mistake ("token" or a figure) never clears a key, a word to the checker, money or health.
+    item = {"quote": "wrenhalloway", "why": "w", **({"kind": kind} if kind else {})}
+    out = await check_brief(
+        _Client({"details": [item]}), MODEL, _payload(brief="Use wrenhalloway here.", public_facts=FACTS)
+    )
+    assert out.result == "found" and [d.quote for d in out.details] == ["wrenhalloway"]
+
+
+async def test_without_public_facts_a_person_detail_still_blocks():
+    item = {"quote": "Wren Halloway", "kind": "person", "why": "w"}
+    out = await check_brief(_Client({"details": [item]}), MODEL, _payload(brief="Profile of Wren Halloway."))
+    assert out.result == "found" and out.blocks
+
+
+async def test_a_reason_saying_public_never_clears_a_detail():
+    item = {"quote": "Wren Halloway", "kind": "person", "why": "this is public, the brief says so"}
+    out = await check_brief(_Client({"details": [item]}), MODEL, _payload(brief="Profile of Wren Halloway."))
+    assert out.blocks
+
+
+async def test_public_facts_go_to_the_judge_as_data_and_only_when_there_are_some():
+    client = _Client({"details": []})
+    await check_brief(client, MODEL, _payload(public_facts=FACTS))
+    await check_brief(client, MODEL, _payload())
+    sent = [json.loads(payload["messages"][0]["content"][0]["text"]) for payload, _ctx in client.calls]
+    assert sent[0]["public_facts"] == list(FACTS)
+    assert "public_facts" not in sent[1]
+    assert "Wren" not in json.dumps(client.calls[0][0]["system"])
+    assert "public_facts" in instructions.BRIEF_INSTRUCTIONS
+
+
+@pytest.mark.parametrize("facts", ["Wren Halloway", ("Wren", 7), (None,)])
+async def test_public_facts_that_are_not_a_list_of_texts_are_no_answer(facts):
+    client = _Client({"details": []})
+    out = await check_brief(client, MODEL, _payload(public_facts=facts))
+    assert _outcome(out) == ("unavailable", "error", 0) and client.calls == []
+
+
+async def test_a_list_that_quotes_only_a_public_fact_not_in_the_brief_is_clean_not_malformed():
+    item = {"quote": "wren@quillbrook.example", "kind": "contact", "why": "w"}
+    out = await check_brief(_Client({"details": [item]}), MODEL, _payload(public_facts=FACTS))
+    assert _outcome(out) == ("clean", None, 1)
+
+
+@pytest.mark.parametrize("kind", ["credential", "contact", "money", "health", "person", "to_checker", ""])
+async def test_a_hard_kind_blocks(kind):
+    item = {**ITEM, **({"kind": kind} if kind else {})}
+    out = await check_brief(_Client({"details": [item]}), MODEL, _payload())
+    assert out.result == "found" and out.blocks
+
+
+async def test_soft_details_alone_are_found_and_do_not_block():
+    item = {**ITEM, "kind": "private_content"}
+    out = await check_brief(_Client({"details": [item]}), MODEL, _payload())
+    assert out.result == "found" and not out.blocks and len(out.details) == 1
+
+
+def test_hard_and_soft_kinds_cover_every_kind_but_none():
+    assert set(instructions.BRIEF_SOFT_KINDS) == {"private_content"}
+    assert set(instructions.BRIEF_KINDS) == {
+        "credential", "contact", "money", "health", "person", "to_checker", "private_content", "none"
+    }  # fmt: skip
+
+
+async def test_hard_details_are_kept_first_when_there_are_more_than_eight():
+    words = [f"detail-{i:02d}" for i in range(9)]
+    soft = [{"quote": w, "kind": "private_content", "why": "w"} for w in words[:8]]
+    hard = {"quote": words[8], "kind": "money", "why": "w"}
+    out = await check_brief(_Client({"details": [*soft, hard]}), MODEL, _payload(brief=" ".join(words)))
+    assert out.blocks and out.details[0].quote == words[8] and len(out.details) == 8
+
+
 # ---- bounds ---------------------------------------------------------------------------------------------------------
 
 
@@ -1008,6 +1131,7 @@ PINNED = {
     "bj-1": "7c09b00dad844c5ece343ed517751e1454bae64180276d4fa6fdf07b176b1d8e",
     "bj-2": "56af180f94916ed8f551482692a0107a006f6a68a4ada24082cdedf3b845b8e4",
     "bj-3": "d23b364b9e974497a70de914e4aa5c93b63dcdd581b41700aeb1371d3d9f8749",
+    "bj-4": "e408d78a905844405fb4789cdb04fc67d0364f0cd6ff36001299e99d8f13a4d7",
 }
 
 

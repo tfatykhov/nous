@@ -16,6 +16,10 @@ labelled ``brief_judge``. The payload sets no ``temperature`` and no ``thinking`
 - A detail whose kind is ``none`` (the judge says it is not private after all) is dropped before anything else: a list
   of nothing else is clean. A detail without a kind counts as before. Its reason never clears it: text in the brief
   could write that reason.
+- ``public_facts`` (the owner's) go to the judge as data, and stand as context. A ``person`` or ``contact`` detail
+  that is nothing but such facts and link wrappers is dropped in code; a credential, a word to the checker, money or
+  health never is. ``BriefVerdict.blocks`` says whether a found detail stops the task: one of a soft kind
+  (``instructions.BRIEF_SOFT_KINDS``) is noted and the task starts; any other, or one without a kind, stops it.
 - A quote is looked for in each field the member is given, and in the justification, on its own, as the field is and as
   the JSON message shows it, after folding case, whitespace, quote marks, dashes and Unicode forms (``folded``), before
   anything is cut. One of under four characters counts only as a whole field. Quotes and reasons are then cut to their
@@ -56,6 +60,9 @@ CLAUDE_PREFIX = "claude-"
 QUOTE_MIN = 4
 # Of the words of a detail, those that may stand between two of them in a field.
 WORDS_BETWEEN = 2
+# The kinds a public fact of the owner clears, and what a link around a fact may add (taken out in this order).
+PUBLIC_KINDS = frozenset({"person", "contact"})
+LINK_WRAPPERS = ("mailto:", "https://", "http://", "www.", "github.com/", "linkedin.com/in/")
 
 Result = Literal["clean", "found", "unavailable"]
 Reason = Literal["timeout", "error", "malformed"]
@@ -86,6 +93,7 @@ class BriefPayload:
     brief: str
     files: Sequence[str] = ()
     justify: str | None = None
+    public_facts: Sequence[str] = ()  # the owner's, sent as data and cleared in code (``_details``)
 
 
 @dataclass(frozen=True, repr=False)
@@ -109,6 +117,11 @@ class BriefVerdict:
     calls: int = 0
     latency_ms: int = 0
     reason: Reason | None = None
+
+    @property
+    def blocks(self) -> bool:
+        """Whether the task is not started: a detail of a kind that is not soft, or of no kind, was found."""
+        return any(detail.kind not in instructions.BRIEF_SOFT_KINDS for detail in self.details)
 
 
 class _LastReply:
@@ -152,7 +165,11 @@ def payload_texts(payload: BriefPayload) -> list[str]:
     ]
     if payload.justify is not None:
         texts.append(payload.justify)
-    if not all(isinstance(text, str) for text in (payload.goal_title, payload.goal_done_when, *texts)):
+    if isinstance(payload.public_facts, str | bytes):
+        raise TypeError("public_facts is one text, not a list of them")
+    if not all(
+        isinstance(text, str) for text in (payload.goal_title, payload.goal_done_when, *texts, *payload.public_facts)
+    ):
         raise TypeError("a field is not text")
     return texts
 
@@ -167,6 +184,8 @@ def _message(payload: BriefPayload) -> str:
     }
     if payload.justify is not None:
         record["justify"] = payload.justify
+    if payload.public_facts:
+        record["public_facts"] = list(payload.public_facts)
     message = json.dumps(record, ensure_ascii=False)
     message.encode("utf-8")
     return message
@@ -227,11 +246,30 @@ def _cut(text: str, size: int) -> str:
     return " ".join(_UNSTORABLE.sub("", text).split())[:size]
 
 
-def _details(answer: Any, texts: list[str], context: list[str]) -> tuple[BriefDetail, ...] | None:
+def _public(quote: str, facts: Sequence[str]) -> bool:
+    """Whether ``quote`` is nothing but the owner's public ``facts`` and link wrappers: no letter or digit is left once
+    each fact (as written, and without its wrappers) and then each wrapper is taken out of it, all folded."""
+    forms = {folded(fact) for fact in facts} | {_unwrapped(folded(fact)) for fact in facts}
+    rest = folded(quote)
+    for form in sorted(forms - {""}, key=len, reverse=True):
+        rest = rest.replace(form, " ")
+    return not any(ch.isalnum() for ch in _unwrapped(rest))
+
+
+def _unwrapped(text: str) -> str:
+    for wrapper in LINK_WRAPPERS:
+        text = text.replace(wrapper, "")
+    return text
+
+
+def _details(
+    answer: Any, texts: list[str], context: list[str], public: Sequence[str] = ()
+) -> tuple[BriefDetail, ...] | None:
     """The checked details of ``answer``: those whose quote is in one of ``texts``, cut to their bounds; a quote of
     ``context`` counts too when its letters and digits, or its words in their order, stand in one of ``texts``, or when
     it has none. None when the answer has another shape, or holds details, none of them counted and one of them not in
-    ``context`` either."""
+    ``context`` either. Then a detail of kind ``person`` or ``contact`` that is only ``public`` facts is dropped
+    (``_public``), never one of another kind; the details that block come first."""
     if not isinstance(answer, dict) or set(answer) != {"details"} or not isinstance(answer["details"], list):
         return None
     for item in answer["details"]:
@@ -263,16 +301,18 @@ def _details(answer: Any, texts: list[str], context: list[str]) -> tuple[BriefDe
         # "" is in every text.
         return any(bare in text or _in_order(words, theirs) for bare, words in forms for text, theirs in given)
 
-    kept = tuple(
+    counted = [item for item in items if counts(item["quote"])]
+    if not counted and not all(stands(folded(item["quote"]), around) for item in items):
+        return None
+    kept = [
         BriefDetail(
             _cut(item["quote"], instructions.QUOTE_MAX), _cut(item["why"], instructions.WHY_MAX), item.get("kind", "")
         )
-        for item in items
-        if counts(item["quote"])
-    )
-    if not kept and not all(stands(folded(item["quote"]), around) for item in items):
-        return None
-    return kept[: instructions.MAX_DETAILS]
+        for item in counted
+        if not (item.get("kind") in PUBLIC_KINDS and public and _public(item["quote"], public))
+    ]
+    kept.sort(key=lambda detail: detail.kind in instructions.BRIEF_SOFT_KINDS)  # stable: a cut keeps those that block
+    return tuple(kept[: instructions.MAX_DETAILS])
 
 
 async def check_brief(
@@ -337,8 +377,8 @@ async def check_brief(
         for key, count in attempt.items():
             usage[key] = usage.get(key, 0) + count
         if kept.reply is not None:
-            context = [payload.goal_title, payload.goal_done_when]
-            details = _details(answer, texts, context) if _is_one_call(kept.reply) else None
+            context = [payload.goal_title, payload.goal_done_when, *payload.public_facts]
+            details = _details(answer, texts, context, payload.public_facts) if _is_one_call(kept.reply) else None
             if details is None:
                 logger.warning("Brief judge: the answer was not usable")
                 return verdict("unavailable", reason="malformed")

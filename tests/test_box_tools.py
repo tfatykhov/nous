@@ -1141,8 +1141,10 @@ REPORT = use("submit_final_report", summary="The price is 12 units, from the pag
 @pg
 async def test_a_run_starts_in_the_box_runs_a_command_and_reports(runner_env, tmp_path, at_once):  # noqa: F811
     w = await boxed(runner_env, tmp_path, [use("box_run", command="curl -s https://www.example/")], [REPORT])
-    (tmp_path / "in.md").write_text("Kettle: 12")
-    text, error = await assign(w, BOX, inputs=["in.md"])
+    w.env.settings._team_shareable_folders = ("notes",)  # an online task is given files of a listed folder only
+    (tmp_path / "notes").mkdir()
+    (tmp_path / "notes" / "in.md").write_text("Kettle: 12")
+    text, error = await assign(w, BOX, inputs=["notes/in.md"])
     assert not error, text
     [run] = await runs(w)
     w.box.answers = [ran(), ran(), ran(), ran(0, out="twelve"), BoxRefused("no_file")]
