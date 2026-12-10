@@ -21,6 +21,12 @@ from nous.config import Settings
 
 ROOT = Path(__file__).resolve().parents[1]
 FIELDS: frozenset[str] = frozenset(Settings.model_fields)
+# Each field's env variable: a string constant naming one is read from (or handed to) the process env, which a
+# stored value never reaches.
+ENV_NAMES: dict[str, str] = {
+    (f.validation_alias if isinstance(f.validation_alias, str) else f"NOUS_{name.upper()}"): name
+    for name, f in Settings.model_fields.items()
+}
 
 # The names that hold the shared Settings, as the receiver's source text.
 RECEIVERS = frozenset({"settings", "self._settings", "self.settings", "s", "_settings", "router._settings"})
@@ -70,6 +76,7 @@ class Scan:
     fresh: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))  # field -> {"file::func"}
     dynamic: list[str] = field(default_factory=list)  # unallowlisted "file::func:line"
     allowed: list[tuple[str, str]] = field(default_factory=list)  # allowlisted sites seen
+    env_named: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))  # field -> files naming its env
 
     def start_reads(self, key: str) -> list[Read]:
         return [r for r in self.reads if r.field == key and r.start]
@@ -123,6 +130,15 @@ def _runs_forever(fn: ast.AST) -> bool:
     return False
 
 
+def _closed_over(fn: ast.AST) -> set[str]:
+    """Names that a function or lambda nested in ``fn`` reads."""
+    out: set[str] = set()
+    for inner in ast.walk(fn):
+        if inner is not fn and isinstance(inner, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            out |= {n.id for n in ast.walk(inner) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+    return out
+
+
 def _is_fresh(node: ast.AST | None, factories: set[str]) -> bool:
     """A new ``Settings()``, from a factory, or ``x or Settings()``."""
     if isinstance(node, ast.Call):
@@ -140,6 +156,8 @@ class _Frame:
         self.flags: list[str] = []  # what the current expression feeds: self_capture, env, ctor, local, loop
         self.cached = kind == "def" and any(_name(d) in _CACHE_DECORATORS for d in node.decorator_list)  # type: ignore[union-attr]
         self.has_loop = kind == "def" and _runs_forever(node)  # type: ignore[arg-type]
+        self.local: set[str] = set()  # the local names the current expression is assigned to
+        self.closed_over = _closed_over(node) if kind == "def" else set()
 
 
 class _Visitor(ast.NodeVisitor):
@@ -195,7 +213,11 @@ class _Visitor(ast.NodeVisitor):
             flag = ""
         for t in targets:
             self.visit(t)
+        frame = self.frames[-1]
+        if flag == "local":
+            frame.local = {t.id for t in targets}  # type: ignore[attr-defined]
         self._with(flag, [node.value])
+        frame.local = set()
 
     visit_AnnAssign = visit_Assign
 
@@ -258,7 +280,9 @@ class _Visitor(ast.NodeVisitor):
         if "loop" not in flags:
             if "ctor" in flags and _HANDS_ON.match(frame.name):
                 return "handed to an object at start"
-            if "local" in flags and frame.has_loop and _LOOPS.search(frame.name):
+            if frame.local & frame.closed_over and _HANDS_ON.match(frame.name):
+                return "kept in a local a closure reads"  # e.g. a route handler built once
+            if frame.local and frame.has_loop and _LOOPS.search(frame.name):
                 return "captured before a loop"
         return ""
 
@@ -345,6 +369,9 @@ def scan(srcs: dict[str, str] | None = None) -> Scan:
             out.reads += _config_reads(srcs[rel])
             continue
         _Visitor(rel, out, defs, _factories(tree)).visit(tree)
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value in ENV_NAMES:
+                out.env_named[ENV_NAMES[n.value]].add(rel)
     return out
 
 
@@ -363,6 +390,8 @@ def problems(registered: Iterable[Any], found: Scan, preload: set[str]) -> dict[
             why.append("read before the store load")
         if key in found.fresh:
             why.append(f"read by a fresh Settings(): {sorted(found.fresh[key])}")
+        if key in found.env_named:
+            why.append(f"its env variable is named in {sorted(found.env_named[key])}")
         if found.dynamic:
             why.append(f"dynamic getattr/setattr not allowlisted: {found.dynamic}")
         starts = found.start_reads(key)

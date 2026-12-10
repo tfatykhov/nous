@@ -6,10 +6,12 @@ refused. Only field NAMES are ever compared or printed: the Settings object is k
 from __future__ import annotations
 
 import asyncio
+import threading
 import uuid
 from typing import Any
 
 import pytest
+from conftest import USE_POSTGRES
 
 import nous.main as main
 from nous.autonomy import registry
@@ -17,7 +19,6 @@ from nous.autonomy.registry import NEVER_REGISTER, Setting
 from nous.config import Settings
 from nous.runtime_config import RuntimeConfig
 from tests import settings_reads
-from tests.conftest import USE_POSTGRES
 from tests.settings_reads import FIELDS, problems, scan
 
 _RECORDED: set[str] = set()
@@ -33,21 +34,57 @@ class _RecordingSettings(Settings):
         return super().__getattribute__(name)
 
 
+def _in_a_thread(scenario: Any) -> None:
+    """Run ``scenario()`` on an event loop of its own, off the test's thread (as ``test_autonomy_boot.py`` does)."""
+    raised: list[BaseException] = []
+
+    def target() -> None:
+        try:
+            asyncio.run(scenario())
+        except BaseException as exc:  # noqa: BLE001 - raised again in the test's thread
+            raised.append(exc)
+
+    thread = threading.Thread(target=target, daemon=True)
+    thread.start()
+    thread.join(120)
+    assert not thread.is_alive(), "create_components had not reached the store load after 120s"
+    if raised:
+        raise raised[0]
+
+
 class _StoreLoad(Exception):
     """Raised where the store load would start."""
 
 
-def _probe_settings() -> _RecordingSettings:
+# A second probe run with the switches that gate route building and the pre-load steps on: a read behind a switch
+# that is off in both runs is not seen (the AST scan and the runtime test per key cover the rest).
+_SWITCHES_ON = {
+    "goals_enabled": True,
+    "a2ui_enabled": True,
+    "mcp_client_enabled": True,
+    "continuation_enabled": True,
+    "intentions_enabled": True,
+    "result_inbox_enabled": True,
+    "autonomy_settings_enabled": True,
+    "tool_guard_enabled": True,
+    "attachments_enabled": True,
+}
+
+
+def _probe_settings(**switches: bool) -> _RecordingSettings:
     return _RecordingSettings(
-        _env_file=None, ANTHROPIC_API_KEY="test-key", agent_id=f"test-settings-gate-{uuid.uuid4().hex[:8]}"
+        _env_file=None,
+        ANTHROPIC_API_KEY="test-key",
+        agent_id=f"test-settings-gate-{uuid.uuid4().hex[:8]}",
+        **switches,
     )
 
 
-def _probe(*, through_components: bool) -> set[str]:
+def _probe(*, through_components: bool, **switches: bool) -> set[str]:
     """Field names read by ``main()`` and ``build_app`` and, with ``through_components``, by ``create_components`` up to
     ``_load_autonomy`` (real Postgres; migrations and the RuntimeConfig load are skipped, their arguments still
     read)."""
-    settings = _probe_settings()
+    settings = _probe_settings(**switches)
     apps: list[Any] = []
     databases: list[Any] = []
 
@@ -94,7 +131,7 @@ def _probe(*, through_components: bool) -> set[str]:
             main.main()
             assert len(apps) == 1
             if through_components:
-                asyncio.run(components())
+                _in_a_thread(components)
                 assert len(databases) == 1, "create_components never reached the store load"
                 assert rollback_failed == [], "the continuation rollback failed (is the test database migrated?)"
     finally:
@@ -110,7 +147,7 @@ def found() -> settings_reads.Scan:
 @pytest.fixture(scope="module")
 def preload() -> set[str]:
     """The "may not be stored" set: read before the store load. Without Postgres only main() and build_app run."""
-    return _probe(through_components=USE_POSTGRES)
+    return _probe(through_components=USE_POSTGRES) | _probe(through_components=USE_POSTGRES, **_SWITCHES_ON)
 
 
 def _gate(found: settings_reads.Scan, preload: set[str]) -> dict[str, list[str]]:
@@ -162,8 +199,8 @@ def test_never_register_names_are_fields_or_not_yet_added():
 
 
 def test_the_probe_sees_reads_in_main_and_build_app(preload):
-    assert {"log_level", "host", "port", "mcp_enabled"} <= preload  # main()
-    assert "goals_enabled" in preload  # build_app's route builders
+    assert {"log_level", "host", "port", "mcp_enabled", "agent_name", "model"} <= preload  # main()
+    assert {"goals_enabled", "a2ui_enabled", "mcp_client_enabled"} <= preload  # build_app's route builders
 
 
 # --- the gate refuses each kind of bad key --------------------------------------------------------------------------
@@ -181,6 +218,7 @@ def test_the_gate_refuses_each_bad_key(monkeypatch, found, preload):
         Setting("hybrid_search_keyword_enabled"),  # read by a fresh Settings()
         Setting("mcp_enabled"),  # read before the load (main())
         Setting("a2ui_compose_max_per_hour", applies="restart"),  # restart, but nothing copies it
+        Setting("embedding_cache_size"),  # its env variable is read straight from the process env
         Setting("no_such_field"),
     )
     refused = _gate(found, preload)
@@ -190,6 +228,7 @@ def test_the_gate_refuses_each_bad_key(monkeypatch, found, preload):
     assert "fresh Settings()" in refused["hybrid_search_keyword_enabled"][0]
     assert any("before the store load" in w for w in refused["mcp_enabled"])
     assert refused["a2ui_compose_max_per_hour"] == ["applies=restart but nothing copies it at start"]
+    assert any("env variable is named" in w for w in refused["embedding_cache_size"])
     assert refused["no_such_field"][0] == "not a Settings field"
 
 
@@ -249,6 +288,20 @@ def spawn():
 
 def fresh_reader():
     return Settings().temporal_said_date_enabled
+
+
+def build_routes(settings):
+    agent = settings.agent_id
+    per_call = settings.email_content_gate
+
+    async def handler(request):
+        return agent
+
+    return handler, per_call
+
+
+def from_env():
+    return os.environ.get("NOUS_EMAIL_MAX_PER_HOUR")
 """
 
 
@@ -264,6 +317,9 @@ def test_the_scan_rules_on_a_small_source(monkeypatch):
     assert why("subtask_tool_call_limit") == {""}  # read inside the loop, at each pass
     assert why("dag_tick_timeout") == {"copied to self"}
     assert why("model") == {"handed to an env"}
+    assert why("agent_id") == {"kept in a local a closure reads"}
+    assert why("email_content_gate") == {""}  # a local no closure reads
+    assert dict(found.env_named) == {"email_max_per_hour": {"nous/x.py"}}
     assert (
         {r.field for r in found.reads if r.func == "pending"}
         == {f for f in FIELDS if f.startswith("heartbeat_pending_") and f.endswith("_mode")}
