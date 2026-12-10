@@ -639,7 +639,7 @@ class AgentRunner:
         # F115 per-goal tools: whether a turn may use a tool the owner allowed its goal (``set_goal_lift``), and the
         # hook told when such a call was authorized; nothing is lifted until main.py installs them.
         self._team_delivery_check: Callable[[ExecutionContext, dict], Awaitable[TelegramDelivery | None]] | None = None
-        self._team_outward_check: Callable[[UUID], Awaitable[str | None]] | None = None
+        self._team_outward_check: Callable[[UUID, str], Awaitable[str | None]] | None = None
         self._goal_lift: Callable[[ExecutionContext, str], bool] = _no_goal_lift
         self._goal_note_use: Callable[[ExecutionContext, str], None] = _no_goal_note_use
         # A goal that may run any command: the hook that returns the entry that lets a turn run any command with bash
@@ -1517,7 +1517,7 @@ class AgentRunner:
         for fork in self._forks:
             fork.set_team_delivery_check(check)
 
-    def set_team_outward_check(self, check: Callable[[UUID], Awaitable[str | None]] | None) -> None:
+    def set_team_outward_check(self, check: Callable[[UUID, str], Awaitable[str | None]] | None) -> None:
         """Bind the goal session's live plan check to team sends, including in worker forks."""
         self._team_outward_check = check
         for fork in self._forks:
@@ -4797,7 +4797,7 @@ class AgentRunner:
                 and (tool_name in tool_policy.OWNER_SEND_TOOLS or tool_name.startswith("mcp__"))
             ):
                 try:
-                    lapsed = await self._team_outward_check(ctx.root_intention_id)
+                    lapsed = await self._team_outward_check(ctx.root_intention_id, tool_name)
                 except Exception:
                     lapsed = "The session plan could not be checked; nothing was sent."
             if (

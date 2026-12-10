@@ -24,7 +24,7 @@ from nous.storage.models import TeamCheck
 
 ROOT = Path(__file__).resolve().parents[1]
 NUMBERS = {
-    "team_size_default": (1, 6, 3, "team_size"),
+    "team_size_default": (1, 6, 5, "team_size"),
     "team_tasks_default": (1, 24, 8, "tasks_per_session"),
     "team_rounds_default": (2, 40, 12, "planning_rounds"),
     "team_session_budget_default": (100_000, 5_000_000, 2_000_000, "session_budget"),
@@ -176,6 +176,8 @@ def test_none_is_read_when_the_app_is_built():
         "brief_checks_per_day",
         "file_analysis_model",
         "goal_auto_finish_mode",
+        "team_online_shared_mode",
+        "team_read_only_tools",
         *NUMBERS,
     }
     for path in (ROOT / "nous").rglob("*.py"):

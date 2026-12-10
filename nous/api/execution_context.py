@@ -169,6 +169,8 @@ class ExecutionContext:
     outside: bool | OutsideMark = False
     # The first task of a team's session (team_task.PLANNING_KEY on the row): it plans, and has no stamp of a task.
     team_planning: bool = False
+    # An online team task's run given out while the owner let online members share a folder (team_task.SHARED_OUT_KEY).
+    shared_out: bool = False
     box_warn_at: float | None = None  # UTC timestamp of the sandbox run's ten-minute notice
 
     def __post_init__(self) -> None:
@@ -216,6 +218,18 @@ class ExecutionContext:
         if self.team_task is None:
             return None
         return self.team_task.notes if self.box is not None else self.team_task.folder
+
+    @property
+    def write_folders(self) -> tuple[team_task.WriteFolder, ...]:
+        """Every folder a ``one_folder`` turn writes in: ``write_folder``, then for a team task's run the folder it
+        shares with the members of its side (``team_task.shared_of``). Empty: nowhere."""
+        first = self.write_folder
+        if first is None:
+            return ()
+        if self.coordinator or self.team_task in (None, team_task.UNREADABLE) or self.worker_tools is None:
+            return (first,)
+        shared = team_task.shared_of(self.team_task.root_id, tuple(self.worker_tools), self.shared_out)
+        return (first,) if shared is None else (first, shared)
 
     @property
     def box(self) -> team_task.TeamTask | team_task.SoloBox | None:
@@ -307,6 +321,7 @@ class ExecutionContext:
             team_task=team,
             solo_box=solo,
             team_planning=team_task.PLANNING_KEY in meta,
+            shared_out=team is not None and meta.get(team_task.SHARED_OUT_KEY) is True,
         )
 
 

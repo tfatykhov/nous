@@ -55,7 +55,7 @@ async def test_the_session_its_tasks_and_its_log(runner_env):  # noqa: F811
     got = await read(w)
     assert got["team"] is True and got["sessions"] == [w.row.n] and got["session"]["n"] == w.row.n
     assert got["limits"] == {
-        "members": 3,
+        "members": 5,
         "tasks": 8,
         "rounds": 12,
         "session_tokens": 2_000_000,

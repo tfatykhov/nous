@@ -68,6 +68,12 @@ export const fileModelRow = (over: Partial<TeamRow> = {}): TeamRow => row({
   applies: 'At once, for the next file.', ...over,
 });
 
+export const readOnlyRow = (over: Partial<TeamRow> = {}): TeamRow => row({
+  key: 'team_read_only_tools', label: 'Connected tools that only read',
+  description: "While a step of a team's plan waits for another, a call of a connected service is held, reads included.",
+  kind: 'list', value: [], default: [], applies: 'At once, for the next call.', ...over,
+});
+
 export const MODELS: ModelRow[] = [
   { id: 'claude-sonnet-5-5', note: 'Research, summaries, routine work.', configured: true },
   { id: 'claude-opus-5-5', note: 'Strongest: hard reasoning, long synthesis, review. Slowest and costliest.', configured: true },

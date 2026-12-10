@@ -843,7 +843,7 @@ class ToolDispatcher:
                 # at the write.
                 if ctx.write_folder is None:
                     return "Tool error: write_file may not write in this turn.", True
-                args = {**args, "_folder": ctx.write_folder}
+                args = {**args, "_folder": ctx.write_folders}
             if ctx.authority == AUTHORITY_INTERNAL:
                 if name in INTERNAL_ONLY_LOGGED_TOOLS:
                     # Spec section 9: a lineage may fetch or search the web, and its root is logged.
