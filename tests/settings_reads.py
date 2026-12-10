@@ -57,6 +57,7 @@ _START_FN = re.compile(
     r"|^_?(build|make|create)_\w*(routes|app|client|adapter|reconciler|judge|pool|runner|tools)$"
 )
 _LOOPS = re.compile(r"^_?(start|run|serve|loop)(_|$)|_loop$")
+_LOG_CALL = re.compile(r"^_?(logger|log|logging)\.(debug|info|warning|warn|error|exception|critical)$")
 # shortcut: an env is a dict literal or an item set on a mapping named env/check_env/environ; an env built another
 # way is missed, upgrade if a subprocess hand-off turns up that way.
 _ENV = re.compile(r"(^|_)env(iron(ment)?)?$", re.I)
@@ -222,6 +223,9 @@ class _Visitor(ast.NodeVisitor):
     def visit_Call(self, node: ast.Call) -> None:
         self._dynamic(node)
         self.visit(node.func)
+        if _LOG_CALL.match(ast.unparse(node.func)):  # a value only logged is not captured
+            self._with("log", [*node.args, *(kw.value for kw in node.keywords)])
+            return
         for n in node.args:
             self.visit(n)
         for kw in node.keywords:
@@ -258,6 +262,8 @@ class _Visitor(ast.NodeVisitor):
     def _why(self) -> str:
         frame = self.frames[-1]
         flags = set(frame.flags)
+        if "log" in flags:
+            return ""
         if frame.kind in ("module", "class"):
             return "at import"
         if frame.kind == "lambda":

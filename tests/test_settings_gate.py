@@ -317,6 +317,7 @@ class Pool:
             register()
         while not self._stopped:
             await sleep(self._settings.subtask_default_timeout)
+        logger.info("started (idle=%d)", self._settings.sleep_timeout)
 
 
 def build_prompt(settings):
@@ -348,6 +349,7 @@ def test_the_scan_rules_on_a_small_source(monkeypatch):
     assert why("agent_id") == {"in a start-style function"}  # the route handler reads the local
     assert why("subtask_workers") == why("subtask_payload_schema_enabled") == {"in a start-style function"}
     assert why("subtask_default_timeout") == {""}  # read at each pass of the loop
+    assert why("sleep_timeout") == {""}  # only logged at start
     assert why("email_content_gate") == {""}  # a per-call builder
     assert why("email_max_attachment_mb") == {"handed to an env"}
     assert dict(found.env_named) == {"email_max_per_hour": {"nous/x.py"}}
