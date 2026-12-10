@@ -1577,10 +1577,11 @@ async def create_components(settings: Settings) -> dict:
     box_tools = register_box_tools(dispatcher, settings, database, bus=bus)
     if box_tools is not None:
         logger.info("The tools of the separate box are registered (box_run, box_keep)")
-    # F124: a file of a task's folder of the goal. Offered only to a team member's run.
-    from nous.goals.team_work import register_goal_file_tool
+    # F124: a file of a task's folder of the goal, and a skill. Offered only to a team member's run.
+    from nous.goals.team_work import register_goal_file_tool, register_skill_tool
 
     register_goal_file_tool(dispatcher, settings, database)
+    register_skill_tool(dispatcher, settings, database)
 
     from nous.integrations.sandbox_services import SandboxServices
     from nous.integrations.service_credentials import ServiceCredentialStore

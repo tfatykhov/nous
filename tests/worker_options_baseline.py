@@ -35,10 +35,12 @@ ROWS = {
     "workflow_step": {"dag_id": str(IDS[0]), "node_name": "n"},
     "lineage": {"intention": {"id": str(IDS[1]), "root_id": str(IDS[2]), "authority": "internal_only"}},
 }
-# Newer than the record: the per-turn tools of a team's coordinator, and the sandbox's and read_goal_file, which no
+# Newer than the record: the per-turn tools of a team's coordinator, and the sandbox's and the members' own, which no
 # turn of it is offered (tests/test_box_tools.py).
 NAMES = [
-    name for name in TOOL_CLASSES if name not in ("task_assign", "team_status", "box_run", "box_keep", "read_goal_file")
+    name
+    for name in TOOL_CLASSES
+    if name not in ("task_assign", "team_status", "box_run", "box_keep", "read_goal_file", "read_skill")
 ]
 
 

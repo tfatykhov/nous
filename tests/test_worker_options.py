@@ -193,6 +193,7 @@ NEITHER = {
     "list_tasks",
     "read_file",
     "read_goal_file",  # a file of a task's folder of the goal, for a team member
+    "read_skill",  # a skill, for a team member
     "recall_deep",
     "record_decision",
     "resolve_decisions",
@@ -585,6 +586,7 @@ def test_no_setting_of_the_team_is_read_in_a_constructor_or_in_start_up_wiring()
     teams = {
         "coordinator_mode", "team_formation_mode", "goal_resource_mode", "brief_check_mode", "brief_check_model",
         "file_analysis_model", "goal_auto_finish_mode", "team_online_shared_mode", "team_read_only_tools",
+        "team_private_skills", "team_public_facts", "team_shareable_folders", "team_closed_folders",
         "team_repositories_mode",
     }
     assert {entry.key for entry in ENTRIES if entry.card == TEAM} == set(KEYS) | teams
@@ -619,3 +621,162 @@ def test_the_module_imports_the_standard_library_only():
 def test_work_without_options_is_as_it_was_before_them():
     """The prompt, the offered tools and every authorize answer, against a fixture of the commit before F123."""
     assert baseline.render() == baseline.SNAPSHOT.read_text(encoding="utf-8")
+
+
+# ---- the owner's three lists of team permissions (PR 2): private skills, public facts, shareable folders -----------
+
+LISTS = ("team_private_skills", "team_public_facts", "team_shareable_folders")
+
+
+def test_the_three_lists_are_team_entries_with_no_environment_variable():
+    settings = Settings(_env_file=None, agent_id="a")
+    for key in LISTS:
+        entry = entry_by_key(key)
+        assert (entry.card, entry.kind, entry.default) == (TEAM, "list", ())
+        assert getattr(settings, key) == () and key not in Settings.model_fields
+        assert entry.check([]) is None and "a list" in entry.check("x")
+
+
+@pytest.mark.parametrize(
+    ("value", "words"),
+    [
+        (["Snow reader", "snow critic"], None),
+        ([f"s{n}" for n in range(60)], None),
+        (["x" * 100], None),
+        ([f"s{n}" for n in range(61)], "at most 60"),
+        (["x" * 101], "1 to 100"),
+        ([""], "1 to 100"),
+        ([" Snow reader"], "space"),
+        (["Snow\nreader"], "space"),
+        (["Snow reader", "SNOW READER"], "already"),
+        ([5], "a list"),
+    ],
+)
+def test_the_private_skills_list_takes_names_each_once_by_case(value, words):
+    problem = worker_options.private_skills_problem(value)
+    assert problem is None if words is None else words in (problem or ""), problem
+
+
+@pytest.mark.parametrize(
+    ("value", "words"),
+    [
+        (["Jane Roe", "jane@work.example", "https://example.com/in/janeroe", "Jane\u00a0Roe"], None),
+        (["Jane\tRoe"], "tab"),
+        ([f"fact{n}" for n in range(30)], None),
+        ([f"fact{n}" for n in range(31)], "at most 30"),
+        (["x" * 121], "1 to 120"),
+        # A fact of one or two letters or digits would clear them in any detail.
+        (["Jane Roe", "0"], "at least 3 letters or digits"),
+        (["J.R"], "at least 3 letters or digits"),
+        (["Roe", "+1 555"], None),
+        (["jane@work.example", "Jane@Work.example"], "already"),
+        (["jane "], "space"),
+        ("Jane Roe", "a list"),
+    ],
+)
+def test_the_public_facts_list_takes_short_lines_each_once(value, words):
+    problem = worker_options.public_facts_problem(value)
+    assert problem is None if words is None else words in (problem or ""), problem
+
+
+@pytest.mark.parametrize(
+    ("value", "words"),
+    [
+        (["sites", "premarket-reports", "a/b/c/d"], None),
+        ([f"d{n}" for n in range(10)], None),
+        ([f"d{n}" for n in range(11)], "at most 10"),
+        (["a/b/c/d/e"], "1 to 4"),
+        (["/tmp/x"], "1 to 4"),
+        (["sites/"], "1 to 4"),
+        (["a//b"], "1 to 4"),
+        ([""], "1 to 4"),
+        (["sites/../goals"], "hidden"),
+        (["sites/.git"], "hidden"),
+        ([".nous-undo"], "hidden"),
+        (["sites\\x"], "\\"),
+        (["intentions"], "Nous's own"),
+        (["goals/g-1"], "Nous's own"),
+        (["claude-jobs"], "Nous's own"),
+        (["Goals/g-1"], "Nous's own"),
+        (["INTENTIONS"], "Nous's own"),
+        (["attachments"], "Nous's own"),
+        (["sites", "sites"], "already"),
+        ([7], "a list"),
+        (["*"], None),
+        (["*", "sites"], None),
+        (["secrets"], "cannot be listed"),
+        (["Health/2026"], "cannot be listed"),
+        (["HEALTH-DATA"], "cannot be listed"),
+        (["identity"], "cannot be listed"),
+    ],
+)
+def test_the_shareable_folders_list_takes_plain_workspace_folders(value, words):
+    problem = worker_options.folders_problem(value)
+    assert problem is None if words is None else words in (problem or ""), problem
+
+
+def test_each_list_asks_to_confirm_only_the_change_that_opens_something():
+    skills, facts, folders = (entry_by_key(key).loosens for key in LISTS)
+    assert "Snow reader" in skills(("Snow reader",), ()) and skills((), ("Snow reader",)) is None
+    assert skills(("Snow reader",), ("snow READER",)) is None  # the same skill by case
+    assert "Jane Roe" in facts((), ("Jane Roe",)) and facts(("Jane Roe",), ()) is None
+    assert facts(("Jane Roe",), ("jane roe",)) is None
+    assert "sites" in folders((), ("sites",)) and folders(("sites",), ()) is None
+
+
+# ---- the owner's closed folders (2026-12-10): * opens every folder but the closed ones ----------------------------
+
+
+@pytest.mark.parametrize(
+    ("value", "words"),
+    [
+        (["email-drafts", "Clients/acme", "a/b/c/d"], None),
+        ([f"d{n}" for n in range(30)], None),
+        ([f"d{n}" for n in range(31)], "at most 30"),
+        (["a/b/c/d/e"], "1 to 4"),
+        ([""], "1 to 4"),
+        (["drafts/../x"], "hidden"),
+        ([".private"], "hidden"),
+        (["drafts\\x"], "\\"),
+        (["email-drafts", "Email-Drafts"], "already in the list"),
+        (["*"], "cannot be closed"),
+        (["secrets"], "already closed"),
+        (["Health/2026"], "already closed"),
+        (["intentions"], "already closed"),
+        (["goals/g-1"], "already closed"),
+        ("email-drafts", "a list"),
+    ],
+)
+def test_the_closed_folders_list_takes_plain_folders_that_are_not_closed_already(value, words):
+    problem = worker_options.closed_folders_problem(value)
+    assert problem is None if words is None else words in (problem or ""), problem
+
+
+def test_the_closed_folders_are_a_team_list_that_asks_only_when_one_is_reopened():
+    entry = entry_by_key("team_closed_folders")
+    assert (entry.card, entry.kind, entry.default) == (TEAM, "list", ())
+    assert entry.check is worker_options.closed_folders_problem and "*" in entry.description
+    settings = Settings(_env_file=None, agent_id="a")
+    assert settings.team_closed_folders == () and "team_closed_folders" not in Settings.model_fields
+    assert entry.loosens((), ("email-drafts",)) is None  # closing tightens
+    assert "email-drafts" in entry.loosens(("email-drafts",), ())
+    assert entry.loosens(("email-drafts",), ("Email-Drafts",)) is None
+    assert "every" in entry_by_key("team_shareable_folders").loosens((), ("*",))
+
+
+def test_a_path_is_closed_below_a_built_in_or_an_owner_folder_part_by_part_whatever_its_case():
+    closed = ("email-drafts", "Clients/Acme")
+    for parts, under in (
+        (("secrets", "k.txt"), "secrets"),
+        (("Health", "2026", "a.md"), "Health"),
+        (("HEALTH-data", "a.md"), "HEALTH-data"),
+        (("identity", "x"), "identity"),
+        (("intentions", "r", "plan.md"), "intentions"),
+        (("Email-Drafts", "a.md"), "email-drafts"),
+        (("clients", "acme", "x", "a.md"), "Clients/Acme"),
+        (("email-drafts-old", "a.md"), None),
+        (("clients", "acmex", "a.md"), None),
+        (("clients", "a.md"), None),
+        (("notes.md",), None),
+    ):
+        assert worker_options.closed_under(parts, closed) == under, parts

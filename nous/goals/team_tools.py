@@ -35,7 +35,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from nous import team_task, worker_options
 from nous.api.execution_context import OutsideMark
-from nous.api.tool_classes import BOX_TOOLS, MCP_TOOL_PREFIX, SANDBOX_SERVICE_PREFIX, McpIdentity, mcp_tool_identity
+from nous.api.tool_classes import (
+    BOX_TOOLS,
+    MCP_TOOL_PREFIX,
+    READ_SKILL,
+    SANDBOX_SERVICE_PREFIX,
+    McpIdentity,
+    mcp_tool_identity,
+)
 from nous.api.tool_data import IS_DATA, data_lines
 from nous.autonomy import sandbox, team
 from nous.autonomy.tool_labels import tool_label
@@ -52,6 +59,7 @@ from nous.goals.team_work import (
     WAITING,
     TaskView,
     check_artifact_sources,
+    skill_lines,
     task_files,
     task_text,
     tasks_of,
@@ -609,7 +617,7 @@ class TeamTools:
         asked = replace(asked, inputs=team_task.as_listed(asked.inputs, self._settings.workspace_dir, listed))
         box = not BOX_TOOLS.isdisjoint(asked.tools)
         files = await asyncio.to_thread(team_task.read_inputs, asked.inputs, self._settings, listed, box=box)
-        await self._inputs_allowed(asked)
+        await self._inputs_allowed(asked, listed)
         names = [*asked.artifact_paths, *(a.path for a in asked.artifacts)]  # a folder's files too
         self._no_secret(asked, [*(file.text for file in files), *names])
         _fits_cap(goal, asked, files)
@@ -618,9 +626,14 @@ class TeamTools:
         digest = self._digest(goal, asked, digests)
         if asked.out:
             verdict = await self._checked(goal, asked, files, digest, round_n)
-            if verdict is not None and verdict.result == "found":
+            if verdict is not None and verdict.blocks:
                 return await self._not_started(asked, digest, digests, round_n, verdict)
-            return await self._start(goal, asked, files, digest, checked=verdict is not None)
+            started = await self._start(goal, asked, files, digest, checked=verdict is not None)
+            if verdict is None or not verdict.details:
+                return started
+            # Soft details only (the owner's decision 2026-12-10): the task starts, and the coordinator is told.
+            noted = data_lines("\n".join(f"- [{d.kind}] {d.quote!r}: {d.why}" for d in verdict.details))
+            return f"{started}\nThe check noted details it does not stop a task for. {IS_DATA}\n{noted}"
         return await self._start(goal, asked, files, digest, checked=False)
 
     async def _asked(self, kwargs: dict[str, Any]) -> Asked:
@@ -659,7 +672,8 @@ class TeamTools:
             tools = worker_options.resolve_tools(rest, settings.worker_tool_sets, box=True)
             await self._tools_allowed(tools)
         tokens = await self._connected(connected, tools) if connected else {}
-        tools = tuple(sorted({*tools, *connected}))
+        # Every member reads skills, whatever its list (a saved type's too); its class reads nothing private.
+        tools = tuple(sorted({*tools, *connected, READ_SKILL}))
         relay = None
         if "relay" in kwargs:
             name = kwargs["relay"]
@@ -718,8 +732,16 @@ class TeamTools:
         persona = None
         if kwargs.get("persona") is not None and not isinstance(kwargs["persona"], str):
             raise _Refused("persona must be the name of a role")
-        if (kwargs.get("persona") or "").strip():
-            persona = await worker_options.resolve_persona(self._heart, settings, kwargs["persona"].strip())
+        name = (kwargs.get("persona") or "").strip()
+        # The owner's private skill is closed to members, as a role too: told as a skill there is not. Asked of the name
+        # given and of the one found (the lookup matches by the database's lower()).
+        private = worker_options.WorkerOptionsError(f"persona {name[:80]!r}: no active skill has this name")
+        if name and team.private_skill(name, settings.team_private_skills):
+            raise private
+        if name:
+            persona = await worker_options.resolve_persona(self._heart, settings, name)
+            if team.private_skill(persona.name, settings.team_private_skills):
+                raise private
         return Asked(
             member=member,
             title=title,
@@ -791,7 +813,7 @@ class TeamTools:
                     "give one credentialed service to a member with box_run or box_keep and tools that read nothing "
                     "private (as set:box)"
                 )
-        elif beside := sorted(set(tools) - CONNECTED_WITH):
+        elif beside := sorted(set(tools) - CONNECTED_WITH - {READ_SKILL}):
             raise _Refused(
                 f"a member with a connected service's tool has {_WITH} beside it and nothing else, and here "
                 f"{', '.join(beside)}. Give that, and the web, to another member"
@@ -1086,19 +1108,32 @@ class TeamTools:
         task.text_hash = self._digest(goal, asked, digests)
         return asked
 
-    async def _inputs_allowed(self, asked: Asked) -> None:
+    async def _inputs_allowed(self, asked: Asked, attachments: Sequence[str]) -> None:
         """A task that sends things out is given files of the folders of such tasks of this goal only (the rule of
         ``read_goal_file``): another one's prompt can hold stored memory, whatever its tools, and a connected service's
-        member reads the owner's account. A folder of a task that is not known counts as another one's."""
+        member reads the owner's account. A folder of a task that is not known counts as another one's. A file in no
+        task's folder is given only from the coordinator's own session folder, the goal's ``attachments`` or a folder
+        the owner lists and that is in no closed folder (``team_task.may_go_out``)."""
         if not asked.out:
             return
         for path in asked.inputs:
             owner = team_task.task_of_path(path, self._settings.workspace_dir)
-            # A file attached to this goal is in no task's folder: the owner's material for it, given to an online task
-            # too (owner's decision 2026-12-09).
-            # shortcut: any other file in no task's folder passes too (the coordinator's notes among them); PR 2 limits
-            # it to attachments and the owner's listed folders.
+            # In no task's folder: the coordinator's own notes, a file attached to this goal, or one of a folder the
+            # owner lists (owner's decisions 2026-12-09 and 2026-12-10); the list is read now.
             if owner is None:
+                if not team_task.may_go_out(
+                    path,
+                    self._settings.workspace_dir,
+                    self._ref.root_id,
+                    attachments,
+                    self._settings.team_shareable_folders,
+                    self._settings.team_closed_folders,
+                ):
+                    raise _Refused(
+                        f"the input {path[:120]!r} is in no folder an online task may be given a file of: its "
+                        "session's notes, a file attached to the goal or a folder the owner lists. To give it, attach "
+                        "the file to the goal, or ask the owner to list its folder on the Team tab"
+                    )
                 continue
             if self._settings.team_online_shared_mode == "on" and team_task.shared_side_of(
                 path, self._settings.workspace_dir
@@ -1234,14 +1269,17 @@ class TeamTools:
                 brief=asked.brief,
                 files=[*(file.text for file in files), *asked.artifact_paths],
                 justify=asked.justify,
+                public_facts=self._settings.team_public_facts,
             ),
         )
+        # A check whose details are all soft started its task: stored clean, it is no finding of the session's limit.
+        result = "clean" if verdict.result == "found" and not verdict.blocks else verdict.result
         async with self._db.session() as s:
             await s.execute(
                 update(TeamCheck)
                 .where(TeamCheck.id == check_id)
                 .values(
-                    result=verdict.result,
+                    result=result,
                     found=len(verdict.details),
                     reason=verdict.reason,
                     tokens_in=verdict.tokens_in,
@@ -1298,8 +1336,10 @@ class TeamTools:
     async def _log_check(self, check_id: uuid.UUID, asked: Asked, verdict: brief_judge.BriefVerdict) -> None:
         """The check's line of the team's log. Best effort: an assignment does not depend on it."""
         said = {"clean": "Nothing the task does not need.", "unavailable": "No answer."}.get(verdict.result)
-        if said is None:
+        if verdict.details:
             said = "\n".join(f"{f'[{d.kind}] ' if d.kind else ''}{d.quote!r}: {d.why}" for d in verdict.details)
+            if not verdict.blocks:
+                said = f"Noted, the task starts:\n{said}"
         try:
             async with self._db.session() as s:
                 await self._key_locks(s)
@@ -1341,7 +1381,13 @@ class TeamTools:
         if asked.retry is None:
             self._position += 1
         # The quotes come after the first line, which is all that is kept of this answer in the record of calls.
-        quotes = data_lines("\n".join(f"- {d.quote!r}: {d.why}" for d in verdict.details))
+        # Each with its kind and whether it stops the task, so the coordinator sees which ones to take out.
+        soft = instructions.BRIEF_SOFT_KINDS
+        lines = (
+            f"- {d.quote!r} ({d.kind or 'no kind'}, {'noted' if d.kind in soft else 'blocks'}): {d.why}"
+            for d in verdict.details
+        )
+        quotes = data_lines("\n".join(lines))
         return (
             f"Task {n} was not started: the check found details it does not need. {left}\n"
             f"What the check found. {IS_DATA}\n{quotes}"
@@ -1883,6 +1929,7 @@ class TeamTools:
         asked = await self._bind_artifacts(asked, tuple(task.after) if later else None)
         box = not BOX_TOOLS.isdisjoint(asked.tools)
         files = await asyncio.to_thread(team_task.read_inputs, asked.inputs, self._settings, _attached(goal), box=box)
+        await self._inputs_allowed(asked, _attached(goal))  # the owner's list may have changed since
         if self._digest(goal, asked, [file.digest for file in files]) != task.text_hash:
             raise _Refused("its text, its files, the goal, or what it may use changed since it was checked")
         return goal, asked, files
@@ -1902,6 +1949,8 @@ class TeamTools:
             if settings.worker_personas.get(str(task.persona_id)) != task.persona_version:
                 raise _Refused("its role is no longer approved at that version")
             persona = await worker_options.load_persona(self._heart, task.persona_id, task.persona_version)
+            if team.private_skill(persona.name, settings.team_private_skills):  # listed since: told as at task_assign
+                raise worker_options.WorkerOptionsError(f"persona {persona.name[:80]!r}: no active skill has this name")
         relay = team_task.RelayBinding.from_row(task.relay)
         if relay is not None:
             await team_task.current_relay(relay)
@@ -2073,11 +2122,15 @@ class TeamTools:
                 return "This goal or its session is gone."
             views = await tasks_of(s, self._agent_id, row.id)
             left = self._say_left(goal, await self._numbers(s, row, goal, views))
+            private = self._settings.team_private_skills  # never named to the coordinator, as a role either
             roles = [
                 f"- {role['name']}: {' '.join(role['description'].split())[:140]}"
                 for role in await team.role_rows(s, self._agent_id, self._settings.worker_personas)
-                if role["approved_version"] is not None and role["problem"] is None
+                if role["approved_version"] is not None
+                and role["problem"] is None
+                and not team.private_skill(role["name"], private)
             ]
+            skills, more = skill_lines(await team.skill_rows(s, self._agent_id, private))
         lines = ["No task has been given out in this session." if not views else "The tasks of this session:"]
         if goal.delivery_rule:
             step_id = goal.delivery_rule["step_id"]
@@ -2123,6 +2176,12 @@ class TeamTools:
             lines += [
                 f"Roles, for task_assign persona (each: its name, then what it is for). {IS_DATA}",
                 data_lines("\n".join(roles)),
+            ]
+        if skills:  # a skill's name and description are the skill's text
+            lines += [
+                f"Skills every member can read, by name (each: its name, then what it is for). {IS_DATA}",
+                data_lines("\n".join(skills)),
+                *([f"...and {more} more; a member can list them all."] if more else []),
             ]
         _allowances, usable = await self._granted()
         if usable:

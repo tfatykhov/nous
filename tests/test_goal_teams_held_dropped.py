@@ -133,8 +133,10 @@ async def test_the_brief_refusal_says_what_matched(runner_env, tmp_path, field, 
 async def test_the_input_refusal_says_what_matched(runner_env, tmp_path, caplog):  # noqa: F811
     w = await world(runner_env, tmp_path)
     value = "sk-" + "Zq7Xk2M9pV4rT8wNb3Yc5Hd6"
-    (tmp_path / "a.md").write_text(f"use {value}")
-    text, is_error = await assign(w, OUT, inputs=["a.md"])
+    w.env.settings._team_shareable_folders = ("notes",)  # an online task is given files of a listed folder only
+    (tmp_path / "notes").mkdir()
+    (tmp_path / "notes" / "a.md").write_text(f"use {value}")
+    text, is_error = await assign(w, OUT, inputs=["notes/a.md"])
     assert is_error and "input 1 holds" in text and "a 27-character value (an API-key pattern)" in text
     assert not leaks(value, text) and not leaks(value, caplog.text)
 

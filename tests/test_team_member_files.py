@@ -3,6 +3,7 @@ task's folder and the folders of its goal's tasks that go online, of any of its 
 
 from __future__ import annotations
 
+import json
 import os
 import uuid
 from dataclasses import replace
@@ -17,6 +18,7 @@ from sqlalchemy import update
 from team_support import team_task as task_row
 from test_box_tools import BOX, NO_LISTS, ROOT_ID, TASK, boxed, member, posix
 from test_goal_teams_assign import OUT, PRIVATE, assign, rows, tools, world
+from test_team_goal_files import _pdf, _png
 
 from nous import team_task, worker_options
 from nous.api import tool_policy
@@ -24,7 +26,7 @@ from nous.api.builtin_tools import write_file_tool
 from nous.api.execution_context import ExecutionContext
 from nous.api.tools import ToolDispatcher
 from nous.brain.intentions import AUTHORITY_INTERNAL
-from nous.goals import team_tools
+from nous.goals import attachments, team_tools
 from nous.goals.team_work import register_goal_file_tool
 from nous.heart.subtasks import SubtaskQueueFull
 from nous.storage.models import GoalSession, TeamTask
@@ -44,7 +46,7 @@ def test_a_sandbox_list_may_hold_write_file_and_read_goal_file():
 def test_beside_a_relay_or_a_service_stand_member_tools_that_read_nothing_private():
     # Pinned: a tool added to TEAM_TOOLS reaches a relay member only by changing this set.
     assert {name for name in team_tools.TEAM_TOOLS if team_tools.beside_relay((name,))} == {
-        "box_keep", "box_run", "cache_retrieve", "read_goal_file", "web_fetch", "web_search", "write_file"
+        "box_keep", "box_run", "cache_retrieve", "read_goal_file", "read_skill", "web_fetch", "web_search", "write_file"
     }
     # Fails closed: a name nobody classified, and any tool of a connected service, is refused.
     for other in ("not_a_tool", "browser_task", "read_file", "recall_deep", "mcp__mail__send", "mcp__-svc__x", "bash"):
@@ -388,3 +390,167 @@ async def test_a_waiting_online_task_leaves_nothing_to_read_of_a_failed_start_an
         text, error = await _read(dispatcher, ctx, f"{TASKS.format(root=w.root.id)}/2/{name}")
         assert error and "text of the owner" not in text and "never run" not in text, text
     assert not (folder / "inputs" / "input-1").exists()  # the waiting task's own start replaced the copies
+
+
+# ---- the goal's attachments and the owner's listed folders (team permissions PR 2) -----------------------------------
+
+
+async def _attach(w, name: str, raw: bytes, goal_id=None) -> dict:
+    return await attachments.add(w.db, w.env.settings, goal_id or w.goal.id, name, raw)
+
+
+@pg
+async def test_read_goal_file_reads_an_attachment_of_its_own_goal_only(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    dispatcher, ctx, _rows = await _three_tasks(w, tmp_path)
+    text_item = await _attach(w, "notes.md", b"the owner's notes on kettles")
+    pdf_item = await _attach(w, "spec.pdf", _pdf("kettle spec sheet"))
+    image_item = await _attach(w, "photo.png", _png())
+    other = await active(w, team=True, title="Another goal")
+    elsewhere = await _attach(w, "theirs.md", b"another goal's notes", goal_id=other.id)
+    text, error = await _read(dispatcher, ctx, text_item["path"])
+    assert not error and "the owner's notes on kettles" in text, text
+    text, error = await _read(dispatcher, ctx, pdf_item["path"])
+    assert not error and "kettle spec sheet" in text, text
+    text, error = await _read(dispatcher, ctx, image_item["path"])
+    assert error and "reads text only" in text, text
+    text, error = await _read(dispatcher, ctx, elsewhere["path"])
+    assert error and "another goal's notes" not in text, text
+
+
+@pg
+async def test_read_goal_file_reads_a_listed_folder_live_and_the_block_names_it(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    dispatcher, ctx, _rows = await _three_tasks(w, tmp_path)
+    for name in ("sites/x/index.html", "sitesx/a.md", "sites/.git/config", "attachments/a.md"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(f"text of {name}")
+    text, error = await _read(dispatcher, ctx, "sites/x/index.html")
+    assert error and "text of" not in text, text
+    w.env.settings._team_shareable_folders = ("sites", "attachments")
+    for path in ("sites/x/index.html", str(tmp_path / "sites" / "x" / "index.html")):
+        text, error = await _read(dispatcher, ctx, path)
+        assert not error and "text of sites/x/index.html" in text, (path, text)
+    # Hidden, beside the folder, and a protected folder (asked again at the read, whatever the list says).
+    for path in ("sitesx/a.md", "sites/.git/config", "attachments/a.md", f"intentions/{w.root.id}/plan.md"):
+        text, error = await _read(dispatcher, ctx, path)
+        assert error and "text of" not in text, (path, text)
+    block = team_task.render_block(TASK, ("read_goal_file",), [], folders=w.env.settings.team_shareable_folders)
+    assert "`sites/`" in block and "attached to this goal" in block
+    w.env.settings._team_shareable_folders = ()
+    text, error = await _read(dispatcher, ctx, "sites/x/index.html")
+    assert error and "text of" not in text, text
+    assert "`sites/`" not in team_task.render_block(TASK, ("read_goal_file",), [], folders=())
+
+
+def test_the_block_names_at_most_ten_attachment_paths_each_cut_as_data():
+    paths = [f"goals/g/attachments/{n}.md" for n in range(11)]
+    paths[0] = "goals/g/attachments/" + "x" * 200 + ".md"
+    block = team_task.render_block(TASK, ("read_goal_file",), [], attachments=paths)
+    assert json.dumps(paths[0][:120]) in block and "x" * 101 not in block
+    assert all(json.dumps(path) in block for path in paths[1:10]) and paths[10] not in block
+    assert "1 more" in block
+    assert "goals/g/attachments" not in team_task.render_block(TASK, ("web_search",), [], attachments=paths)
+    assert "attachments/" not in team_task.render_block(TASK, ("read_goal_file",), [], attachments=())
+
+
+def test_a_listed_folder_of_nous_own_work_is_skipped_whatever_its_case():
+    for listed in ("Goals", "INTENTIONS", "Claude-Jobs", "attachments", "Attachments", "Secrets", "health"):
+        assert team_task.listed_folder((listed, "x", "a.md"), (listed,), ()) is None, listed
+    assert team_task.listed_folder(("sites", "a.md"), ("Goals", "sites"), ()) == "sites"
+
+
+CLOSED_WORDS = "closed to members that go online"
+
+
+def test_star_opens_a_loose_top_file_and_a_deep_one_and_no_closed_one_whatever_its_case():
+    star, closed = ("*",), ("email-drafts",)
+    assert team_task.listed_folder(("notes.md",), star, closed) == "*"
+    assert team_task.listed_folder(("a", "b", "c", "d", "e", "deep.md"), star, closed) == "*"
+    assert team_task.listed_folder(("email-drafts-old", "a.md"), star, closed) == "*"
+    for parts in (
+        ("secrets", "k.txt"),
+        ("Health", "2026", "a.md"),
+        ("HEALTH-DATA", "a.md"),
+        ("identity", "me.md"),
+        ("intentions", "r", "plan.md"),
+        ("email-drafts", "d.md"),
+        ("Email-Drafts", "x", "d.md"),
+    ):
+        with pytest.raises(team_task.PathRefused, match=CLOSED_WORDS):
+            team_task.listed_folder(parts, star, closed)
+
+
+def test_a_listed_folder_below_an_owner_closed_one_is_skipped():
+    with pytest.raises(team_task.PathRefused, match=CLOSED_WORDS):
+        team_task.listed_folder(("clients", "acme", "a.md"), ("clients/acme",), ("Clients",))
+    folders = ("clients/acme", "clients/other")
+    assert team_task.listed_folder(("clients", "other", "a.md"), folders, ("clients/acme",)) == "clients/other"
+
+
+def test_the_block_with_star_names_every_closed_folder_at_most_twenty_each_cut():
+    closed = ["email-drafts", "x" * 100, *(f"c{n}" for n in range(15))]
+    block = team_task.render_block(TASK, ("read_goal_file",), [], folders=("*", "sites"), closed=closed)
+    assert "every workspace folder except: " in block and "`sites/`" not in block
+    built_in = ("secrets", "health", "health-data", "identity", "intentions", "goals", ".nous-undo", "skills")
+    for name in (*built_in, "email-drafts"):
+        assert f"`{name}/`" in block, name
+    assert "x" * 80 in block and "x" * 81 not in block
+    assert "`c7/`" in block and "`c8/`" not in block and "7 more" in block  # 10 built in, then the owner's 10
+    plain = team_task.render_block(TASK, ("read_goal_file",), [], folders=("sites",), closed=closed)
+    assert "`sites/`" in plain and "except" not in plain and "email-drafts" not in plain
+
+
+@pg
+async def test_read_goal_file_with_star_reads_open_files_and_refuses_closed_live(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    dispatcher, ctx, _rows = await _three_tasks(w, tmp_path)
+    item = await _attach(w, "notes.md", b"the owner's notes on kettles")
+    names = ("top.md", "a/b/c/d/deep.md", "secrets/k.txt", "Health/2026/a.md", "intentions/x/plan.md")
+    for name in (*names, "email-drafts/d.md", "email-drafts-old/d.md", "clients/acme/a.md", ".env"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(f"text of {name}")
+    w.env.settings._team_shareable_folders = ("*",)
+    for path in ("top.md", "a/b/c/d/deep.md", "email-drafts/d.md", "clients/acme/a.md"):
+        text, error = await _read(dispatcher, ctx, path)
+        assert not error and f"text of {path}" in text, (path, text)
+    text, error = await _read(dispatcher, ctx, item["path"])  # the goal's attachments are no listed folder
+    assert not error and "the owner's notes on kettles" in text, text
+    for path in ("secrets/k.txt", "Health/2026/a.md", "intentions/x/plan.md"):
+        text, error = await _read(dispatcher, ctx, path)
+        assert error and CLOSED_WORDS in text and "text of" not in text, (path, text)
+    text, error = await _read(dispatcher, ctx, ".env")
+    assert error and "text of" not in text, text
+    w.env.settings._team_closed_folders = ("email-drafts",)  # read at the next call, no restart
+    text, error = await _read(dispatcher, ctx, "email-drafts/d.md")
+    assert error and CLOSED_WORDS in text and "text of" not in text, text
+    text, error = await _read(dispatcher, ctx, "email-drafts-old/d.md")
+    assert not error and "text of email-drafts-old/d.md" in text, text
+    w.env.settings._team_shareable_folders = ("clients/acme",)
+    w.env.settings._team_closed_folders = ("Clients",)
+    text, error = await _read(dispatcher, ctx, "clients/acme/a.md")
+    assert error and CLOSED_WORDS in text and "text of" not in text, text
+
+
+@pg
+async def test_read_goal_file_refuses_a_secret_in_a_listed_folder_with_its_kind(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    dispatcher, ctx, _rows = await _three_tasks(w, tmp_path)
+    w.env.settings._team_shareable_folders = ("sites",)
+    secret = "AKIA" + "IOSFODNN7EXAMPLE"
+    (tmp_path / "sites").mkdir()
+    (tmp_path / "sites" / "env.txt").write_text(f"aws key {secret}")
+    text, error = await _read(dispatcher, ctx, "sites/env.txt")
+    assert error and secret not in text and "looks like a password or a key" in text, text
+
+
+@posix
+@pg
+async def test_read_goal_file_follows_no_link_in_a_listed_folder(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    dispatcher, ctx, (_own, private, _other) = await _three_tasks(w, tmp_path)
+    w.env.settings._team_shareable_folders = ("sites",)
+    (tmp_path / "sites").mkdir()
+    os.symlink(tmp_path / TASKS.format(root=w.root.id) / str(private.n) / "notes" / "a.md", tmp_path / "sites" / "l.md")
+    text, error = await _read(dispatcher, ctx, "sites/l.md")
+    assert error and "text of task" not in text, text

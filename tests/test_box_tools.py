@@ -917,7 +917,7 @@ async def test_a_member_gets_the_box_and_its_time(runner_env, tmp_path):  # noqa
     w = await boxed(runner_env, tmp_path)
     row, stamp = await given(w)
     [run] = await runs(w)
-    assert row.side == "out" and row.tools == list(worker_options.DEFAULT_SETS["box"])
+    assert row.side == "out" and row.tools == sorted({*worker_options.DEFAULT_SETS["box"], "read_skill"})
     assert run.timeout_seconds == min(3600, w.env.settings.subtask_max_timeout) == 3600
     context = ExecutionContext.for_subtask(run, "subtask-1")
     assert context.box == stamp
@@ -1141,8 +1141,10 @@ REPORT = use("submit_final_report", summary="The price is 12 units, from the pag
 @pg
 async def test_a_run_starts_in_the_box_runs_a_command_and_reports(runner_env, tmp_path, at_once):  # noqa: F811
     w = await boxed(runner_env, tmp_path, [use("box_run", command="curl -s https://www.example/")], [REPORT])
-    (tmp_path / "in.md").write_text("Kettle: 12")
-    text, error = await assign(w, BOX, inputs=["in.md"])
+    w.env.settings._team_shareable_folders = ("notes",)  # an online task is given files of a listed folder only
+    (tmp_path / "notes").mkdir()
+    (tmp_path / "notes" / "in.md").write_text("Kettle: 12")
+    text, error = await assign(w, BOX, inputs=["notes/in.md"])
     assert not error, text
     [run] = await runs(w)
     w.box.answers = [ran(), ran(), ran(), ran(0, out="twelve"), BoxRefused("no_file")]

@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from nous.api import tool_policy
 from nous.api.execution_context import ExecutionContext
 from nous.api.runner import _SUBTASK_EXCLUDED_TOOLS
-from nous.api.tool_classes import BOX_TOOLS, READ_GOAL_FILE
+from nous.api.tool_classes import BOX_TOOLS, MEMBER_ONLY_TOOLS
 from nous.brain.intentions import AUTHORITY_INTERNAL, AUTHORITY_OWNER
 
 __all__ = [
@@ -92,7 +92,7 @@ def why_not_offered(
     ctx = context_for(place)
     if tool in BOX_TOOLS:
         return "Only a team member whose task has the sandbox gets it."
-    if tool == READ_GOAL_FILE:
+    if tool in MEMBER_ONLY_TOOLS:
         return "Only a team member's run gets it."
     if place.is_subtask and tool in _SUBTASK_EXCLUDED_TOOLS:
         return "Work started in the background may not start more work this way."

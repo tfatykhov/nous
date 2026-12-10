@@ -50,6 +50,7 @@ from nous.storage.models import Intention, IntentionProposal, ResultInbox, TeamC
 pytestmark = pytest.mark.postgres_only
 
 ROOT = Path(__file__).resolve().parents[1]
+SKILLS = "Read a skill, as a team member"  # every member's read_skill
 ASK = use("resolve_intention", decision="ask", note="Shall task 1 start?", progress=False, confidence=0.7)
 GO_ON = use("resolve_intention", decision="continue", note="Next.", progress=True, confidence=0.7)
 REPORT = use("submit_final_report", summary="Kettle A costs 12 units, Kettle B 14 units. " * 2, confidence=0.8)
@@ -81,7 +82,9 @@ async def asked(runner_env, tmp_path, *more, inputs=(), ask=ASK, **settings):  #
     if inputs:
         steps = tuple([use("task_assign", **{**step[0]["input"], "inputs": list(inputs)})] for step in TWICE)
     w = await world(runner_env, tmp_path, *steps, [ask], *more, **settings)
+    w.env.settings._team_shareable_folders = ("notes",)  # an online task is given files of a listed folder only
     for name in inputs:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_text(f"the text of {name}")
     assert await turn(w) is not None
     [proposal] = await proposals(w)
@@ -110,7 +113,7 @@ async def test_a_task_stopped_twice_is_asked_about_and_waits(runner_env, tmp_pat
         "task": 1,
         "title": task.title,
         "member": task.member,
-        "may_use": ["Read a web page", "Search the web"],
+        "may_use": [SKILLS, "Read a web page", "Search the web"],
         "found": 1,
         "text_hash": task.text_hash,
     }
@@ -240,7 +243,7 @@ async def test_what_was_found_is_cut_to_what_a_request_holds_and_said_when_it_is
 
 
 async def test_a_yes_starts_exactly_that_text_once(runner_env, tmp_path):  # noqa: F811
-    w, proposal = await asked(runner_env, tmp_path, [REPORT], inputs=["notes.md"])
+    w, proposal = await asked(runner_env, tmp_path, [REPORT], inputs=["notes/notes.md"])
     [before] = await rows(w)
     outcomes = await asyncio.gather(*(yes(w, proposal) for _ in range(4)))
     assert {o.refusal for o in outcomes} == {None}
@@ -263,7 +266,7 @@ async def test_a_yes_starts_exactly_that_text_once(runner_env, tmp_path):  # noq
         )
     finally:
         team_task.set_task_loader(None)
-    assert result.ok and "| the text of notes.md" in str(w.model.calls[-1])
+    assert result.ok and "| the text of notes/notes.md" in str(w.model.calls[-1])
 
 
 async def test_the_step_after_the_yes_is_told_and_goes_on(runner_env, tmp_path):  # noqa: F811
@@ -283,11 +286,11 @@ async def test_a_no_starts_nothing(runner_env, tmp_path):  # noqa: F811
 
 
 async def _file(w, tmp_path):
-    (tmp_path / "notes.md").write_text("another text")
+    (tmp_path / "notes" / "notes.md").write_text("another text")
 
 
 async def _file_gone(w, tmp_path):
-    (tmp_path / "notes.md").unlink()
+    (tmp_path / "notes" / "notes.md").unlink()
 
 
 async def _goal(w, tmp_path):
@@ -328,6 +331,10 @@ async def _model(w, tmp_path):
     w.env.settings._worker_models = ("claude-other",)
 
 
+async def _unlisted(w, tmp_path):
+    w.env.settings._team_shareable_folders = ()  # the owner took the input's folder off the list
+
+
 async def _refuses(w, tmp_path):
     await w.env.heart.add_censor(CensorInput(trigger_pattern="kettle", reason="no kettles", action="refuse"))
 
@@ -336,6 +343,7 @@ async def _refuses(w, tmp_path):
     ("change", "words"),
     [
         (_file, "changed since it was checked"),
+        (_unlisted, "ask the owner to list its folder on the Team tab"),
         (_file_gone, "cannot be used"),
         (_goal, "changed since it was checked"),
         (_brief, "changed since it was checked"),
@@ -350,7 +358,7 @@ async def _refuses(w, tmp_path):
     ],
 )
 async def test_a_yes_to_what_may_not_start_any_more_starts_nothing_and_says_so(runner_env, tmp_path, change, words):  # noqa: F811
-    w, proposal = await asked(runner_env, tmp_path, inputs=["notes.md"])
+    w, proposal = await asked(runner_env, tmp_path, inputs=["notes/notes.md"])
     await change(w, tmp_path)
     before = len(await runs(w))
     done = await yes(w, proposal)
@@ -447,7 +455,7 @@ async def test_a_connected_tool_is_named_as_it_is_here_and_not_by_its_service(ru
         await assign(w, OUT, on=on, tools=[MAKE], task=1)
     finally:
         tool_guard.install(before)
-    assert seen[0]["may_use"] == [MAKE]
+    assert seen[0]["may_use"] == [MAKE, SKILLS]
 
 
 async def test_a_turn_cannot_propose_it_itself(runner_env, tmp_path):  # noqa: F811
@@ -501,7 +509,7 @@ def test_the_hook_is_bound_and_taken_out_with_the_goals():
 
 async def test_every_place_that_asks_shows_the_task_and_the_two_answers(runner_env, tmp_path):  # noqa: F811
     w, proposal = await asked(runner_env, tmp_path)
-    call = "Task 1: Find the price\nMember: Researcher 1\nMay use: Read a web page, Search the web"
+    call = f"Task 1: Find the price\nMember: Researcher 1\nMay use: {SKILLS}, Read a web page, Search the web"
     assert continuation.shown_call(proposal.tool, proposal.arguments) == call
     html = render_proposal_html(proposal, "note")
     card = str(

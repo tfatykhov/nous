@@ -67,6 +67,9 @@ INPUT_CHARS_MAX = 100_000
 INPUTS_CHARS_MAX = 200_000
 INPUTS_LINES_MAX = 10_000  # each line costs its prefix in the block
 READ_CHARS_MAX = 20_000  # what read_goal_file returns of one file
+ATTACHMENTS_NAMED, ATTACHMENT_PATH_CHARS = 10, 120  # the paths of a goal's attachments a run's prompt names
+CLOSED_NAMED, CLOSED_PATH_CHARS = 20, 80  # the closed folders a run's prompt names while the owner's list is *
+CLOSED = "it sits in a folder closed to members that go online"
 # A sandbox member's input is written in one box command (nous.box.protocol.MAX_COMMAND, 131,071 bytes) as base64,
 # which is 4/3 of the bytes, with about 150 bytes of command around it: 3 * ((131_071 - 512) // 4) is 97,917.
 BOX_INPUT_BYTES_MAX = 96_000
@@ -373,6 +376,32 @@ def read_folder_file(path: object, workspace_dir: str, folder: WriteFolder) -> I
     if len(parts) <= len(folder.parts) or parts[: len(folder.parts)] != folder.parts:
         raise PathRefused(f"it is not under {folder.path}/")
     return _read_file(workspace, _unlinked(workspace, parts), single=True, chars=READ_CHARS_MAX)
+
+
+def read_shared(path: object, settings: Any, attachments: Sequence[str]) -> InputFile:
+    """The text of one of the goal's ``attachments`` (as the goal lists them; a PDF as its text) or of a file below a
+    folder the owner lists (``Settings.team_shareable_folders``, read now), of at most ``READ_CHARS_MAX`` characters.
+    Raises PathRefused for any other file, one in a closed folder (``Settings.team_closed_folders`` too, read now), one
+    in a protected folder (asked now) or with a link on the way, and NotText for an image or a binary file."""
+    workspace, parts = _workspace_path(path, settings.workspace_dir)
+    attached = "/".join(parts) in attachments
+    if not attached and listed_folder(parts, settings.team_shareable_folders, settings.team_closed_folders) is None:
+        raise PathRefused(
+            "it is not in the folder of a task of this goal, a file attached to this goal or a folder the owner lists"
+        )
+    target = _unlinked(workspace, parts)
+    if any(_is_below(target, folder) for folder in _protected(settings)):
+        raise PathRefused("its folder is not read for a task")
+    if not attached:
+        return _read_file(workspace, target, single=True, chars=READ_CHARS_MAX)
+    file = _attachment_file(workspace, target, READ_CHARS_MAX)
+    if file.image:
+        raise NotText(len(file.data))
+    if len(file.text) > READ_CHARS_MAX:
+        raise PathRefused(
+            f"it is longer than {READ_CHARS_MAX:,} characters, the most read_goal_file returns of one file"
+        )
+    return file
 
 
 # ---- input files ------------------------------------------------------------------------------------------------
@@ -750,6 +779,47 @@ def task_of_path(path: object, workspace_dir: str) -> tuple[UUID | None, int | N
     return (root_id if str(root_id) == parts[1] else None), (n if str(n) == parts[3] else None)
 
 
+def listed_folder(parts: Sequence[str], folders: Sequence[str], closed: Sequence[str]) -> str | None:
+    """The owner's listed folder (``Settings.team_shareable_folders``; ``*`` stands above every file) a file of
+    ``parts`` stands below, spelled as listed; None for none. A folder the list's rule would refuse now is skipped.
+    Raises PathRefused when the file is in a closed folder: built in, or of ``closed``
+    (``Settings.team_closed_folders``) as it is now (``worker_options.closed_under``)."""
+    for folder in folders:
+        above = () if folder == worker_options.ALL_FOLDERS else tuple(folder.split("/"))
+        if (
+            worker_options.folders_problem([folder]) is None
+            and len(parts) > len(above)
+            and tuple(parts)[: len(above)] == above
+        ):
+            if worker_options.closed_under(parts, closed) is not None:
+                raise PathRefused(CLOSED)
+            return folder
+    return None
+
+
+def may_go_out(
+    path: object,
+    workspace_dir: str,
+    root_id: UUID,
+    attachments: Sequence[str],
+    folders: Sequence[str],
+    closed: Sequence[str],
+) -> bool:
+    """Whether a file in no task's folder may be given to a task that goes online: one of the goal's ``attachments``, a
+    file of the coordinator's own session folder outside its tasks/, or one below a listed folder and in no closed one
+    (``listed_folder``). Allowed names match as spelled. Raises PathRefused for a path that is none here, and for a
+    file of a listed folder that is in a closed one."""
+    _workspace, parts = _workspace_path(path, workspace_dir)
+    if "/".join(parts) in attachments:
+        return True
+    if len(parts) > 2 and parts[0] == ROOTS_DIR and parts[1] == str(root_id) and _fold(parts[2]) != TASKS_DIR:
+        return True
+    try:
+        return listed_folder(parts, folders, closed) is not None
+    except PathRefused as e:
+        raise PathRefused(f"the input {str(path)[:120]!r} is not given: {e}") from None
+
+
 def shared_side_of(path: object, workspace_dir: str) -> tuple[UUID, str] | None:
     """The root and the side (``shared_folder``) of the shared folder a file ``path`` is in, as it is spelled when
     made; None for any other path. Raises PathRefused for a path that is none here."""
@@ -953,6 +1023,7 @@ class CheckedTask:
     goal_id: UUID | None = None
     relay: RelayBinding | None = None
     handed: tuple[tuple[int, str], ...] = ()  # (task, digest) of what each task it waited for handed on, in order
+    attachments: tuple[str, ...] = ()  # the paths of its goal's attachments, as the goal lists them
 
 
 def bound_tools(tools: Sequence[str], tokens: Mapping[str, str]) -> tuple[str, ...]:
@@ -1200,6 +1271,9 @@ async def run_block(settings: Any, subtask: Any, task: TeamTask | None, images: 
         guidance=_metadata(subtask).get(GUIDANCE_KEY, ""),
         handed=[(n, file) for (n, _digest), file in zip(record.handed, handed, strict=True)],
         shared=shared_of(task.root_id, record.tools, _metadata(subtask).get(SHARED_OUT_KEY) is True),
+        folders=settings.team_shareable_folders,
+        closed=settings.team_closed_folders,
+        attachments=record.attachments,
     )
     if record.relay is not None:
         relay = await current_relay(record.relay)
@@ -1263,10 +1337,16 @@ def render_block(
     guidance: str = "",
     handed: Sequence[tuple[int, InputFile]] = (),
     shared: WriteFolder | None = None,
+    folders: Sequence[str] = (),
+    closed: Sequence[str] = (),
+    attachments: Sequence[str] = (),
 ) -> str:
     """What a run's prompt says of its folder, its input files and the rules on its task ("" when there is nothing to
     say). ``handed``: what each task it waited for handed on, by that task's number, after its own files. ``shared``:
-    the folder it shares with the members of its side (``shared_of``)."""
+    the folder it shares with the members of its side (``shared_of``). ``folders``: the owner's listed folders, as
+    they are when the run starts; while they hold ``*``, the closed folders are named instead, built in then
+    ``closed``, the first ``CLOSED_NAMED``, each cut to ``CLOSED_PATH_CHARS``. ``attachments``: the paths of its
+    goal's attachments, the first ``ATTACHMENTS_NAMED`` named, each cut to ``ATTACHMENT_PATH_CHARS``."""
     from nous.api.tool_classes import BOX_TOOLS, READ_GOAL_FILE
 
     lines: list[str] = []
@@ -1295,6 +1375,22 @@ def render_block(
         ]
         if shared is not None and shared.parts[-1] == "out":
             lines.append(f"While the owner lets online members share a folder, it also reads `{shared.path}/`.")
+        listed = "".join(f", and files under `{folder}/`" for folder in folders)
+        if worker_options.ALL_FOLDERS in folders:
+            shut = [*sorted(worker_options.CLOSED_FOLDERS), *closed]
+            names = ", ".join(f"`{name[:CLOSED_PATH_CHARS]}/`" for name in shut[:CLOSED_NAMED])
+            more = len(shut) - CLOSED_NAMED
+            listed = f", and any workspace file, in every workspace folder except: {names}" + (
+                f" and {more} more" if more > 0 else ""
+            )
+        lines.append(f"It also reads a file attached to this goal, by the path the goal lists{listed}.")
+        if attachments:
+            more = len(attachments) - ATTACHMENTS_NAMED
+            lines += [
+                "The paths of the files attached to this goal, as data:",
+                *(json.dumps(path[:ATTACHMENT_PATH_CHARS]) for path in attachments[:ATTACHMENTS_NAMED]),
+                *([f"({more} more, not named here.)"] if more > 0 else []),
+            ]
     if shared is not None and shared.parts[-1] == "private" and "read_file" in tools and "write_file" not in tools:
         lines += [
             *([] if lines else ["### Your folder"]),

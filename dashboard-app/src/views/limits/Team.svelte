@@ -12,7 +12,7 @@
     type EntryRow, type LogAnswer,
   } from '../../lib/autonomy_settings';
   import {
-    ADD_MODEL_LABEL, AUTO_FINISH, MAKE_REPOSITORIES, SHARED_OUT, READ_ONLY, READ_ONLY_ADD_LABEL, READ_ONLY_HINT, READ_ONLY_NONE_TEXT, CHECK, CHECK_KEPT_TEXT, CHECK_MODEL, FILE_MODEL, CHECK_TRY_TEXT, CHECK_WORDS, COORDINATOR, COORDINATOR_TITLE, ROLES_NEEDED_TEXT, TOOL_USE_TITLE,
+    ADD_MODEL_LABEL, AUTO_FINISH, MAKE_REPOSITORIES, SHARED_OUT, NAME_LISTS, CHECK, CHECK_KEPT_TEXT, CHECK_MODEL, FILE_MODEL, CHECK_TRY_TEXT, CHECK_WORDS, COORDINATOR, COORDINATOR_TITLE, ROLES_NEEDED_TEXT, TOOL_USE_TITLE,
     checksText, coordinatorText, DEFAULT_MODELS_LABEL, DEFAULT_MODELS_TEXT, DEFAULT_SETS_LABEL, FORMATION, RESOURCES, HARDENING_OFF_TEXT, KEEP_LABEL, MODE, MODELS,
     MODELS_TITLE, NEW_SET_LABEL, NO_ROLES_TEXT, NO_TEXT, PICK_TEXT, READ_AGAIN_LABEL, ROLES, ROLES_MOVED_TEXT, ROLES_TITLE, SAVED_TEXT, SEARCH_AT,
     SERVER_MODEL_TEXT, SETS, SETS_TITLE, SET_NAME_HINT, SET_NAME_LABEL, TEAM_SUBTITLE, TEAM_TITLE, TOOL_SIDES,
@@ -74,9 +74,8 @@
   let autoFinish = $derived(entries.find((e) => e.key === AUTO_FINISH));
   let makeRepositories = $derived(entries.find((e) => e.key === MAKE_REPOSITORIES));
   let sharedOut = $derived(entries.find((e) => e.key === SHARED_OUT));
-  let readOnlyRow = $derived(entries.find((e) => e.key === READ_ONLY));
-  let readOnly = $derived(((readOnlyRow?.value ?? []) as string[]).map(String));
-  let readOnlyName = $state('');
+  /** What is typed in the add field of each list edited one name at a time, by its key. */
+  let drafts = $state<Record<string, string>>({});
   let check = $derived(entries.find((e) => e.key === CHECK));
   let checkModel = $derived(entries.find((e) => e.key === CHECK_MODEL));
   // The server's model stays in the list when it is not offered any more.
@@ -394,6 +393,39 @@
   </section>
 {/snippet}
 
+{#snippet nameList(row: TeamRow, list: (typeof NAME_LISTS)[number])}
+  {@const names = ((row.value ?? []) as string[]).map(String)}
+  {@const draft = (drafts[row.key] ?? '').trim()}
+  <section class="card" aria-labelledby="team-{list.id}">
+    <h2 id="team-{list.id}">{row.label}</h2>
+    <p class="description">{row.description}</p>
+    {#if names.length}
+      <ul class="rows" aria-labelledby="team-{list.id}">
+        {#each names as name (name)}
+          <li class="row">
+            <div class="what"><span class="value">{name}</span></div>
+            <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null} aria-label="{REMOVE_LABEL} {name}"
+              onclick={() => void save(row.key, row.key, names.filter((n) => n !== name), `${name} removed.`, REMOVE_LABEL)}>{REMOVE_LABEL}</Button>
+          </li>
+        {/each}
+      </ul>
+    {:else}
+      <p class="line">{list.none}</p>
+    {/if}
+    <form class="add name-field" onsubmit={(e) => { e.preventDefault(); if (draft) void save(row.key, row.key, [...names, draft], `${draft} added.`, 'Add', undefined, () => { drafts[row.key] = ''; }); }}>
+      <label class="field-label" for="team-{list.id}-name">{list.add}</label>
+      <div class="add-line">
+        <input id="team-{list.id}-name" type="text" bind:value={drafts[row.key]} autocomplete="off" autocapitalize="off" spellcheck="false"
+          aria-describedby="team-{list.id}-hint" disabled={busy !== null} />
+        <Button type="submit" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null || !draft}>Add</Button>
+      </div>
+      <p class="line" id="team-{list.id}-hint">{list.hint}</p>
+    </form>
+    <p class="line">{row.applies}</p>
+    {@render changed(row)}
+  </section>
+{/snippet}
+
 {#snippet changed(row: TeamRow)}
   <p class="line last">
     <span>{changedText(row as EntryRow)}</span>
@@ -554,36 +586,10 @@
   {/if}
   {#if autoFinish}{@render onOff(autoFinish, 'auto-finish')}{/if}
   {#if sharedOut}{@render onOff(sharedOut, 'shared-out')}{/if}
-  {#if readOnlyRow}
-    <section class="card" aria-labelledby="team-read-only">
-      <h2 id="team-read-only">{readOnlyRow.label}</h2>
-      <p class="description">{readOnlyRow.description}</p>
-      {#if readOnly.length}
-        <ul class="rows" aria-labelledby="team-read-only">
-          {#each readOnly as name (name)}
-            <li class="row">
-              <div class="what"><span class="value">{name}</span></div>
-              <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null} aria-label="{REMOVE_LABEL} {name}"
-                onclick={() => void save(READ_ONLY, READ_ONLY, readOnly.filter((n) => n !== name), `${name} removed.`)}>{REMOVE_LABEL}</Button>
-            </li>
-          {/each}
-        </ul>
-      {:else}
-        <p class="line">{READ_ONLY_NONE_TEXT}</p>
-      {/if}
-      <form class="add name-field" onsubmit={(e) => { e.preventDefault(); const name = readOnlyName.trim(); if (name) void save(READ_ONLY, READ_ONLY, [...readOnly, name], `${name} added.`, 'Add', undefined, () => { readOnlyName = ''; }); }}>
-        <label class="field-label" for="team-read-only-name">{READ_ONLY_ADD_LABEL}</label>
-        <div class="add-line">
-          <input id="team-read-only-name" type="text" bind:value={readOnlyName} autocomplete="off" autocapitalize="off" spellcheck="false"
-            aria-describedby="team-read-only-hint" disabled={busy !== null} />
-          <Button type="submit" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null || !readOnlyName.trim()}>Add</Button>
-        </div>
-        <p class="line" id="team-read-only-hint">{READ_ONLY_HINT}</p>
-      </form>
-      <p class="line">{readOnlyRow.applies}</p>
-      {@render changed(readOnlyRow)}
-    </section>
-  {/if}
+  {#each NAME_LISTS as list (list.key)}
+    {@const row = entries.find((e) => e.key === list.key)}
+    {#if row}{@render nameList(row, list)}{/if}
+  {/each}
   {#if makeRepositories}
     <section class="card" aria-labelledby="team-make-repositories">
       <h2 id="team-make-repositories">{makeRepositories.label}</h2>

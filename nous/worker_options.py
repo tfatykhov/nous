@@ -46,7 +46,7 @@ _SET_NAME = re.compile(r"[a-z][a-z0-9_-]{0,30}")
 # The tools a member's task may be given: reading, the web and its own folder. Nothing that writes memory, cancels,
 # sends, schedules, starts work or runs code on the server. browser_task only for a goal it is allowed to, the tools of
 # the sandbox only for a goal the owner allowed it. Besides these, the tools of one connected service that the
-# owner allowed to the goal, with team_tools.CONNECTED_WITH and nothing else.
+# owner allowed to the goal, with team_tools.CONNECTED_WITH and nothing else. Every member gets read_skill.
 TEAM_TOOLS: frozenset[str] = frozenset(
     {
         "box_keep",
@@ -57,6 +57,7 @@ TEAM_TOOLS: frozenset[str] = frozenset(
         "list_decisions",
         "read_file",
         "read_goal_file",
+        "read_skill",
         "recall_deep",
         "web_fetch",
         "web_search",
@@ -271,16 +272,137 @@ def read_only_tools_problem(value: Any) -> str | None:
     return None
 
 
-def _member_tools() -> frozenset[str]:
-    from nous.api.tool_classes import BOX_TOOLS, READ_GOAL_FILE
+PRIVATE_SKILLS_MAX, PRIVATE_SKILL_CHARS = 60, 100
+PUBLIC_FACTS_MAX, PUBLIC_FACT_CHARS = 30, 120
+SHAREABLE_FOLDERS_MAX, SHAREABLE_FOLDER_PARTS, CLOSED_FOLDERS_MAX = 10, 4, 30
+# Closed to members that go online whatever the owner lists, compared casefolded: the folders of Nous's own work (a
+# session's notes and tasks, goals, attachments, jobs, undo copies, skill files: members read skills only by read_skill,
+# which keeps the owner's private ones closed) and those of the owner's private things.
+CLOSED_FOLDERS = frozenset(
+    {
+        "intentions",
+        "goals",
+        "attachments",
+        "claude-jobs",
+        ".nous-undo",
+        "skills",
+        "secrets",
+        "health",
+        "health-data",
+        "identity",
+    }
+)
+PUBLIC_FACT_ALNUM_MIN = 3  # a shorter fact, or a piece of a word, never clears a detail of a brief
+ALL_FOLDERS = "*"  # in the shareable list: every workspace file that is not under a closed folder
 
-    return BOX_TOOLS | {READ_GOAL_FILE}
+
+def _has_control(text: str) -> bool:
+    return any(char < " " or char == "\x7f" for char in text)
+
+
+def _lines_problem(value: Any, what: str, most: int, chars: int) -> str | None:
+    """Why ``value`` is not a list of at most ``most`` short lines, each once whatever its case, or None."""
+    if not isinstance(value, (list, tuple)) or not all(isinstance(item, str) for item in value):
+        return f"{what} must be a list of words."
+    if len(value) > most:
+        return f"The list can hold at most {most} entries."
+    if not all(1 <= len(item) <= chars for item in value):
+        return f"Each entry must be 1 to {chars} characters."
+    if not all(item == item.strip() and not _has_control(item) for item in value):
+        return "An entry cannot start or end with a space, or hold a line break or a tab."
+    if len({item.casefold() for item in value}) != len(value):
+        return "That entry is already in the list."
+    return None
+
+
+def private_skills_problem(value: Any) -> str | None:
+    """Why ``value`` is not the owner's list of skills members of a team may not read, or None: skill names, each once
+    whatever its case."""
+    return _lines_problem(value, "Skills members may not read", PRIVATE_SKILLS_MAX, PRIVATE_SKILL_CHARS)
+
+
+def public_facts_problem(value: Any) -> str | None:
+    """Why ``value`` is not the owner's list of public facts about themselves, or None: short lines, each once whatever
+    its case, each with at least ``PUBLIC_FACT_ALNUM_MIN`` letters or digits."""
+
+    problem = _lines_problem(value, "Your public facts", PUBLIC_FACTS_MAX, PUBLIC_FACT_CHARS)
+    if problem is None and any(sum(ch.isalnum() for ch in item) < PUBLIC_FACT_ALNUM_MIN for item in value):
+        return f"Each fact must hold at least {PUBLIC_FACT_ALNUM_MIN} letters or digits."
+    return problem
+
+
+def folders_problem(value: Any) -> str | None:
+    """Why ``value`` is not the owner's list of workspace folders whose files online members may get, or None: each a
+    relative path of 1 to 4 parts joined by ``/``, none hidden or ``..``, and not under ``CLOSED_FOLDERS``; or
+    ``ALL_FOLDERS``, every folder that is not closed."""
+    if not isinstance(value, (list, tuple)) or not all(isinstance(item, str) for item in value):
+        return "Folders online members may read must be a list of folders."
+    if len(value) > SHAREABLE_FOLDERS_MAX:
+        return f"The list can hold at most {SHAREABLE_FOLDERS_MAX} folders."
+    for item in value:
+        if problem := _folder_problem(item):
+            return problem
+        if (top := item.split("/")[0]).casefold() in CLOSED_FOLDERS:
+            return f"{top} cannot be listed: it holds Nous's own work or private things, closed to online members."
+    if len(set(value)) != len(value):
+        return "That folder is already in the list."
+    return None
+
+
+def closed_folders_problem(value: Any) -> str | None:
+    """Why ``value`` is not the owner's list of folders closed to online members besides ``CLOSED_FOLDERS``, or None:
+    entries as ``folders_problem`` takes them, each once whatever its case, none closed already."""
+    if not isinstance(value, (list, tuple)) or not all(isinstance(item, str) for item in value):
+        return "Folders closed to online members must be a list of folders."
+    if len(value) > CLOSED_FOLDERS_MAX:
+        return f"The list can hold at most {CLOSED_FOLDERS_MAX} folders."
+    for item in value:
+        if item == ALL_FOLDERS:
+            return "* cannot be closed: list the folders to close."
+        if problem := _folder_problem(item):
+            return problem
+        if item.split("/")[0].casefold() in CLOSED_FOLDERS:
+            return f"{item} is already closed: Nous's own folders and its private ones always are."
+    if len({item.casefold() for item in value}) != len(value):
+        return "That folder is already in the list."
+    return None
+
+
+def _folder_problem(item: str) -> str | None:
+    if "\\" in item:
+        return "Join the parts of a folder with /, not \\."
+    parts = item.split("/")
+    if not 1 <= len(parts) <= SHAREABLE_FOLDER_PARTS or "" in parts or _has_control(item):
+        return f"Each entry must be a workspace folder, such as sites or a/b: 1 to {SHAREABLE_FOLDER_PARTS} parts."
+    if any(part.startswith(".") for part in parts):
+        return "A folder cannot be hidden or hold a part that starts with a dot, such as .. or .git."
+    return None
+
+
+def closed_under(parts: Sequence[str], closed: Sequence[str]) -> str | None:
+    """The closed folder a path of ``parts`` (below the workspace) sits in, compared part by part casefolded: one of
+    ``CLOSED_FOLDERS`` as ``parts`` spell it, or one of the owner's ``closed`` (``Settings.team_closed_folders``) as
+    listed; None for none."""
+    folded = [part.casefold() for part in parts]
+    if folded[:1] and folded[0] in CLOSED_FOLDERS:
+        return parts[0]
+    for folder in closed:
+        above = folder.casefold().split("/")
+        if folded[: len(above)] == above:
+            return folder
+    return None
+
+
+def _member_tools() -> frozenset[str]:
+    from nous.api.tool_classes import BOX_TOOLS, MEMBER_ONLY_TOOLS
+
+    return BOX_TOOLS | MEMBER_ONLY_TOOLS
 
 
 def resolve_tools(entries: Any, sets: Mapping[str, Sequence[str]], *, box: bool = False) -> tuple[str, ...]:
     """The tools a list names, sorted, each once: tool names, and ``set:<name>`` for a set of ``sets``. Raises
     WorkerOptionsError for a list that may not stand. ``box``: the list may name the tools of the sandbox and
-    read_goal_file, which only a member of a team gets."""
+    ``MEMBER_ONLY_TOOLS``, which only a member of a team gets."""
     if not isinstance(entries, (list, tuple)) or not all(isinstance(entry, str) for entry in entries):
         raise WorkerOptionsError('only_tools must be a list of tool names and sets, such as ["set:research"]')
     names: list[str] = []
@@ -572,6 +694,11 @@ async def worker_block(heart: Any, settings: Any, subtask: Any) -> str:
     persona = None
     if stamp.persona_id is not None and stamp.persona_version is not None:
         persona = await load_persona(heart, stamp.persona_id, stamp.persona_version)
+    if persona is not None and "team" in _metadata(subtask):  # team_task.STAMP_KEY: a role the owner closed since
+        from nous.autonomy.team import private_skill
+
+        if private_skill(persona.name, settings.team_private_skills):
+            raise WorkerOptionsError(f"persona {persona.name[:80]!r}: no active skill has this name")
     return render_block(persona, stamp.tools)
 
 

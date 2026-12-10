@@ -4,7 +4,8 @@ allowed; and what the check of team briefs did today."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import unicodedata
+from collections.abc import Iterable, Mapping
 from typing import Any
 from uuid import UUID
 
@@ -97,6 +98,47 @@ async def role_rows(session: Any, agent_id: str, approved: Mapping[str, int]) ->
             }
         )
     return rows
+
+
+def _skill_key(name: str) -> str:
+    return " ".join(unicodedata.normalize("NFKC", name).split()).casefold()
+
+
+def private_skill(name: str, private: Iterable[str]) -> bool:
+    """Whether ``name`` is on the owner's list of skills members may not read, whatever its case, its width (NFKC) and
+    its spaces. Matched by name: a renamed skill is open again."""
+    return _skill_key(name) in {_skill_key(entry) for entry in private}
+
+
+async def skill_rows(session: Any, agent_id: str, private: Iterable[str]) -> list[Any]:
+    """The skills members of a team may read, by name: active, tagged ``skill``, passing ``persona_problem`` (no job
+    lesson, strategy card or tool notes), not learned by the procedure learner (an ``auto:`` tag) and not on the
+    owner's ``private`` list. Each row has what ``render_body``
+    reads."""
+    result = await session.execute(
+        select(
+            Procedure.name,
+            Procedure.description,
+            Procedure.core_patterns,
+            Procedure.implementation_notes,
+            Procedure.active,
+            Procedure.kind,
+            Procedure.tags,
+        )
+        .where(Procedure.agent_id == agent_id)
+        .where(Procedure.active == True)  # noqa: E712
+        .where(Procedure.tags.any(worker_options.PERSONA_TAG))
+        .order_by(Procedure.name)
+    )
+    private = tuple(private)
+    return [
+        row
+        for row in result.all()
+        if worker_options.persona_problem(row) is None
+        and not private_skill(row.name, private)
+        # learned from episodes, private ones too: its model may write the skill tag, a person did not
+        and not any(tag.startswith("auto:") for tag in row.tags or ())
+    ]
 
 
 async def role_text(session: Any, agent_id: str, skill_id: UUID, version: int) -> str | None:

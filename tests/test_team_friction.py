@@ -347,7 +347,7 @@ async def test_tools_as_one_text_is_a_list_of_one(runner_env, tmp_path):  # noqa
     w = await world(runner_env, tmp_path)
     text, error = await assign(w, tools="set:writing")
     assert not error, text
-    assert (await rows(w))[0].tools == ["cache_retrieve", "read_file", "write_file"]
+    assert (await rows(w))[0].tools == ["cache_retrieve", "read_file", "read_skill", "write_file"]
 
 
 def test_the_schema_says_tools_takes_one_name_and_inputs_cost_every_call():

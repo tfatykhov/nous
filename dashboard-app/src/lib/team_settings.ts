@@ -106,6 +106,34 @@ export const READ_ONLY = 'team_read_only_tools';
 export const READ_ONLY_ADD_LABEL = 'Add a tool';
 export const READ_ONLY_HINT = 'The full name, such as mcp__docs__search.';
 export const READ_ONLY_NONE_TEXT = 'None. A waiting plan step holds every call of a connected service.';
+/** The owner's lists of team permissions: skills members may not read, public facts the brief check passes,
+ *  workspace folders whose files online members may get, and the owner's folders they may never read. */
+export const PRIVATE_SKILLS = 'team_private_skills';
+export const PUBLIC_FACTS = 'team_public_facts';
+export const SHAREABLE_FOLDERS = 'team_shareable_folders';
+export const CLOSED_FOLDERS = 'team_closed_folders';
+/** The lists edited one name at a time, in the screen's order: the id stem of the card, the label of the field, the
+ *  hint under it, and what an empty list means. */
+export const NAME_LISTS: { key: string; id: string; add: string; hint: string; none: string }[] = [
+  { key: READ_ONLY, id: 'read-only', add: READ_ONLY_ADD_LABEL, hint: READ_ONLY_HINT, none: READ_ONLY_NONE_TEXT },
+  {
+    key: PRIVATE_SKILLS, id: 'private-skills', add: 'Add a skill', hint: 'Its name as Roles lists it. Case does not matter.',
+    none: 'None. Members may read any skill Nous offers them.',
+  },
+  {
+    key: PUBLIC_FACTS, id: 'public-facts', add: 'Add a fact', hint: 'One fact each, such as your name, an email address or the link of a profile.',
+    none: 'None. The check judges every name, address and handle in a brief.',
+  },
+  {
+    key: SHAREABLE_FOLDERS, id: 'shareable-folders', add: 'Add a folder', hint: 'A folder of the workspace, such as sites or reports/daily: up to four parts, none hidden. * opens every folder except the closed ones.',
+    none: "None. No folder of the workspace is open to members that can go online.",
+  },
+  {
+    key: CLOSED_FOLDERS, id: 'closed-folders', add: 'Add a folder',
+    hint: 'A folder of the workspace, such as email-drafts or notes/private: up to four parts, none hidden. Always closed: intentions, goals, attachments, claude-jobs, .nous-undo, secrets, health, health-data, identity, skills.',
+    none: 'Only the built-in folders are closed.',
+  },
+];
 /** Whether the team of a goal that says nothing of its own may make private repositories. */
 export const MAKE_REPOSITORIES = 'team_repositories_mode';
 
@@ -286,6 +314,7 @@ const DEFAULT_WORDS: Record<string, string> = {
   [MODE]: 'Off', [MODELS]: "the server's two", [SETS]: 'the starting sets', [ROLES]: 'none', [TYPES]: 'the built-in types',
   [COORDINATOR]: 'Off', [FORMATION]: 'Off', [RESOURCES]: 'Off', [CHECK]: CHECK_WORDS.refuse, [CHECK_MODEL]: 'claude-haiku-5-5', [FILE_MODEL]: 'claude-haiku-5-5',
   [AUTO_FINISH]: 'On', [SHARED_OUT]: 'Off', [READ_ONLY]: 'none', [MAKE_REPOSITORIES]: 'On',
+  [PRIVATE_SKILLS]: 'none', [PUBLIC_FACTS]: 'none', [SHAREABLE_FOLDERS]: 'none', [CLOSED_FOLDERS]: 'none',
 };
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
@@ -302,7 +331,7 @@ export const coordinatorText = (word: string) =>
 function valueWords(key: string, value: unknown): string {
   if (value === null || value === undefined) return DEFAULT_WORDS[key] ?? 'the default';
   if (key === MODE || key === COORDINATOR || key === FORMATION || key === RESOURCES || key === AUTO_FINISH || key === SHARED_OUT || key === MAKE_REPOSITORIES) return SWITCH_WORDS[String(value)] ?? String(value);
-  if (key === READ_ONLY) return Array.isArray(value) && value.length ? listWords(value.map(String)) : DEFAULT_WORDS[READ_ONLY];
+  if (NAME_LISTS.some((list) => list.key === key)) return Array.isArray(value) && value.length ? listWords(value.map(String)) : DEFAULT_WORDS[key];
   if (key === CHECK) return CHECK_WORDS[String(value)] ?? String(value);
   if (key === MODELS) return Array.isArray(value) && value.length ? listWords(value.map(String)) : DEFAULT_WORDS[MODELS];
   const size = typeof value === 'object' ? Object.keys(value as object).length : 0;

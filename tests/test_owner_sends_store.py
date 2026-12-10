@@ -75,6 +75,11 @@ def test_the_entries_of_the_card_and_their_safe_defaults():
         if entry.key == "outside_judge_reports_mode":
             assert entry.loosens("on", "off") is not None and entry.loosens("off", "on") is None
             continue
+        # No skill, and no folder besides the built-in ones, is closed to members until the owner lists it (team
+        # permissions PR 2): back to the empty default opens the listed ones, so that direction confirms.
+        if entry.key in ("team_private_skills", "team_closed_folders"):
+            assert entry.loosens([DANA], entry.default) is not None and entry.loosens((), [DANA]) is None
+            continue
         assert entry.loosens("on", entry.default) is None and entry.loosens([DANA], entry.default) is None
 
 

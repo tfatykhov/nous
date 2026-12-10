@@ -192,7 +192,8 @@ async def test_a_task_and_its_run_are_written_together(runner_env, tmp_path):  #
     assert task.inputs == [{"path": "notes.md", "digest": folder.InputFile(b"Kettle: 12\r\n").digest}]
     assert (tmp_path / "intentions" / str(w.root.id) / "tasks/1/inputs/input-1").read_bytes() == b"Kettle: 12\r\n"
     assert (run.model, run.priority, run.notify, run.success_criteria) == ("claude-background", 200, False, None)
-    assert run.metadata_["max_attempts"] == 1 and run.metadata_["worker"] == {"tools": ["read_file", "write_file"]}
+    assert run.metadata_["max_attempts"] == 1
+    assert run.metadata_["worker"] == {"tools": ["read_file", "read_skill", "write_file"]}
     context = ExecutionContext.for_subtask(run, "subtask-1")
     assert context.team_task == folder.TeamTask(task.id, w.root.id, 1, task.token_cap)
     assert context.root_intention_id == w.root.id and context.writes_no_memory
@@ -215,6 +216,25 @@ async def test_the_run_is_what_was_given_out_and_makes_its_call(runner_env, tmp_
         folder.set_task_loader(None)
     assert result.ok and "| Kettle: 12" in str(w.model.calls[0])
     assert "notes.md" not in str(w.model.calls[0])
+
+
+async def test_an_online_run_is_told_the_paths_of_its_goals_attachments(runner_env, tmp_path):  # noqa: F811
+    from nous.goals import attachments
+
+    report = use("submit_final_report", summary="Kettle A costs 12 units, Kettle B 14 units. " * 2, confidence=0.8)
+    w = await world(runner_env, tmp_path, [report])
+    item = await attachments.add(w.db, w.env.settings, w.goal.id, "notes.md", b"the owner's notes")
+    assert not (await assign(w, {**OUT, "tools": ["web_search", "read_goal_file"]}))[1]
+    [run] = await runs(w)
+    folder.set_task_loader(task_loader(w.db, w.agent))
+    try:
+        _text, result = await execute_hardened(
+            run, "subtask-1", runner=w.env.runner, heart=w.env.heart, settings=w.env.settings
+        )
+    finally:
+        folder.set_task_loader(None)
+    assert result.ok and item["path"] in str(w.model.calls[0])
+    assert "the owner's notes" not in str(w.model.calls[0])
 
 
 async def test_its_copy_changed_after_it_was_given_out_makes_no_call(runner_env, tmp_path):  # noqa: F811
@@ -653,6 +673,58 @@ async def test_an_input_of_a_private_task_is_not_given_to_one_that_goes_online(r
     assert not (await assign(w, on=tools(w, arrival_n=3), inputs=inputs))[1]  # a private task may read it
 
 
+FIX = "attach the file to the goal, or ask the owner to list its folder on the Team tab"
+
+
+async def test_an_online_task_is_given_a_file_outside_task_folders_from_notes_attachments_and_listed_folders_only(
+    runner_env,  # noqa: F811
+    tmp_path,
+):
+    w = await world(runner_env, tmp_path)
+    for name in ("sites/x/index.html", "sitesx/a.md", "other/a.md", f"intentions/{uuid.uuid4()}/plan.md"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("text")
+    (tmp_path / f"intentions/{w.root.id}").mkdir(parents=True)
+    (tmp_path / f"intentions/{w.root.id}/plan.md").write_text("the coordinator's")
+    turn = tools(w, arrival_n=1)
+    other_session = next(p for p in (tmp_path / "intentions").iterdir() if p.name != str(w.root.id))
+    for path in ("other/a.md", "sites/x/index.html", "sitesx/a.md", f"intentions/{other_session.name}/plan.md"):
+        await refused(w, FIX, OUT, on=turn, inputs=[path])
+    w.env.settings._team_shareable_folders = ("sites",)  # read at each call
+    for n, path in enumerate(
+        ("sites/x/index.html", str(tmp_path / "sites" / "x" / "index.html"), f"intentions/{w.root.id}/plan.md"),
+        start=1,
+    ):
+        text, is_error = await assign(w, OUT, on=tools(w, arrival_n=n + 1), member=f"R {n}", inputs=[path])
+        assert not is_error, (path, text)
+        for run in await runs(w):
+            await finish(w, run)
+    await refused(w, FIX, OUT, on=tools(w, arrival_n=9), member="R 9", inputs=["sitesx/a.md"])
+    # A task that stays offline may still be given any workspace file.
+    assert not (await assign(w, on=tools(w, arrival_n=10), inputs=["other/a.md"]))[1]
+
+
+async def test_with_star_an_online_task_is_given_any_open_file_and_no_closed_one(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    for name in ("top.md", "a/b/c/deep.md", "secrets/k.txt", "Health/a.md", "email-drafts/d.md"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("text")
+    (tmp_path / f"intentions/{w.root.id}").mkdir(parents=True)
+    (tmp_path / f"intentions/{w.root.id}/plan.md").write_text("the coordinator's")
+    w.env.settings._team_shareable_folders = ("*",)
+    w.env.settings._team_closed_folders = ("Email-Drafts",)  # read at each call
+    closed = "closed to members that go online"
+    for n, path in enumerate(("secrets/k.txt", "Health/a.md", "email-drafts/d.md"), start=1):
+        text = await refused(w, closed, OUT, on=tools(w, arrival_n=n), inputs=[path])
+        assert path in text, text
+    # The coordinator's own notes are no listed folder: given, although intentions is closed.
+    for n, path in enumerate(("top.md", "a/b/c/deep.md", f"intentions/{w.root.id}/plan.md"), start=4):
+        text, is_error = await assign(w, OUT, on=tools(w, arrival_n=n), member=f"R {n}", inputs=[path])
+        assert not is_error, (path, text)
+        for run in await runs(w):
+            await finish(w, run)
+
+
 @pytest.mark.parametrize(("base", "given"), [({"tools": ["write_file"]}, False), (PRIVATE, False), (OUT, True)])
 async def test_a_task_that_goes_online_is_given_files_of_such_tasks_only(runner_env, tmp_path, base, given):  # noqa: F811
     w = await world(runner_env, tmp_path)
@@ -988,9 +1060,11 @@ async def test_a_task_that_goes_online_is_checked_as_it_will_run_and_a_private_o
         return None, f"{task}\n\n## Active Guidance\n- Be brief."
 
     monkeypatch.setattr(team_tools, "gate_subtask_task", gate)
-    (tmp_path / "a.md").write_text("line one\r\nline​ two", encoding="utf-8", newline="")
+    w.env.settings._team_shareable_folders = ("notes",)  # a file an online task is given lies in a listed folder
+    (tmp_path / "notes").mkdir()
+    (tmp_path / "notes" / "a.md").write_text("line one\r\nline​ two", encoding="utf-8", newline="")
     client = Client(CLEAN)
-    assert not (await assign(w, OUT, on=tools(w, client=client), inputs=["a.md"]))[1]
+    assert not (await assign(w, OUT, on=tools(w, client=client), inputs=["notes/a.md"]))[1]
     [payload] = client.payloads
     assert payload["model"] == w.env.settings.brief_check_model == "claude-haiku-5-5"
     [content] = payload["messages"][0]["content"]
@@ -998,7 +1072,7 @@ async def test_a_task_that_goes_online_is_checked_as_it_will_run_and_a_private_o
     assert message["files"] == [{"name": "input-1", "text": "line one\nline two"}]
     assert message["task"]["member"] == "Researcher 1" and message["goal"]["done_when"] == w.goal.done_when
     assert message["brief"] == BRIEF
-    assert "a.md" not in client.texts
+    assert "notes/a.md" not in client.texts
     [task], [run] = await rows(w), await runs(w)
     assert task.brief == BRIEF and BRIEF in run.task
     [check] = await checks(w)
@@ -1008,13 +1082,30 @@ async def test_a_task_that_goes_online_is_checked_as_it_will_run_and_a_private_o
     assert not (await assign(w, on=tools(w, arrival_n=2, client=private)))[1] and private.payloads == []
 
 
+async def test_a_task_not_started_names_each_details_kind_and_whether_it_blocks(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    found = [
+        {"quote": "Tool A costs a month", "kind": "private_content", "why": WHY},
+        {"quote": "the size of the kettle", "kind": "contact", "why": WHY},
+    ]
+    text, is_error = await assign(w, OUT, on=tools(w, client=Client({"details": found})))
+    assert not is_error and text.startswith("Task 1 was not started"), text
+    assert text.splitlines()[2:] == [
+        f"| - 'the size of the kettle' (contact, blocks): {WHY}",
+        f"| - 'Tool A costs a month' (private_content, noted): {WHY}",
+    ]
+
+
 async def test_found_twice_ends_the_task_and_its_earlier_texts_are_kept(runner_env, tmp_path):  # noqa: F811
     w = await world(runner_env, tmp_path)
     client = Client(FOUND)
     turn = tools(w, client=client)
     text, is_error = await assign(w, OUT, on=turn)
     assert not is_error and text.startswith("Task 1 was not started")
-    assert text.splitlines()[1:] == [f"What the check found. {IS_DATA}", f"| - 'the size of the kettle': {WHY}"]
+    assert text.splitlines()[1:] == [
+        f"What the check found. {IS_DATA}",
+        f"| - 'the size of the kettle' (no kind, blocks): {WHY}",
+    ]
     assert "task=1" in text and await runs(w) == []
     text, _ = await assign(w, OUT, on=turn, task=1, justify="It needs the size.", title="Second")
     assert "It will not be started" in text and "It needs the size." in client.texts
@@ -1035,6 +1126,45 @@ async def test_a_second_round_that_is_clean_starts_the_same_task(runner_env, tmp
     [task], [run] = await rows(w), await runs(w)
     assert (task.not_started, task.run_id, task.check_rounds) == (None, run.id, 2) and len(task.rounds) == 1
     assert "Find what Tool A costs." in run.task and "kettle" not in run.task
+
+
+SOFT = {"details": [{"quote": "the size of the kettle", "kind": "private_content", "why": WHY}]}
+
+
+async def test_a_soft_finding_starts_the_task_and_the_coordinator_sees_the_note(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    text, is_error = await assign(w, OUT, on=tools(w, client=Client(SOFT)))
+    assert not is_error and text.startswith("Task 1 was given to Researcher 1"), text
+    assert f"The check noted details it does not stop a task for. {IS_DATA}" in text
+    assert f"| - [private_content] 'the size of the kettle': {WHY}" in text
+    [task], [run] = await rows(w), await runs(w)
+    assert (task.not_started, task.run_id, task.check_rounds) == (None, run.id, 1)
+    # Stored as clean, so a note never uses up the session's findings; the log line keeps its kind.
+    assert [(c.result, c.found) for c in await checks(w)] == [("clean", 1)]
+    async with w.db.session() as s:
+        [line] = (await s.execute(select(TeamMessage).where(TeamMessage.agent_id == w.agent))).scalars()
+    assert line.kind == "check" and "[private_content] 'the size of the kettle'" in line.body
+
+
+@pytest.mark.parametrize("kind", ["credential", "contact", "money", "health", "person", "to_checker"])
+async def test_a_hard_finding_beside_a_soft_one_stops_the_task(runner_env, tmp_path, kind):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    hard = {"quote": "Tool A", "kind": kind, "why": "w"}
+    text, _ = await assign(w, OUT, on=tools(w, client=Client({"details": [*SOFT["details"], hard]})))
+    assert text.startswith("Task 1 was not started"), text
+    assert await runs(w) == [] and [c.result for c in await checks(w)] == ["found"]
+
+
+async def test_the_owners_public_facts_reach_the_check_and_clear_a_quote_of_them(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    w.env.settings._team_public_facts = ("Wren Halloway", "wren@quillbrook.example")
+    client = Client({"details": [{"quote": "mailto:wren@quillbrook.example", "kind": "contact", "why": "w"}]})
+    brief = "Write to the owner, Wren Halloway, at mailto:wren@quillbrook.example about Tool A."
+    text, is_error = await assign(w, OUT, on=tools(w, client=client), brief=brief)
+    assert not is_error and "noted" not in text, text
+    message = json.loads(client.payloads[0]["messages"][0]["content"][0]["text"])
+    assert message["public_facts"] == ["Wren Halloway", "wren@quillbrook.example"]
+    assert [(c.result, c.found) for c in await checks(w)] == [("clean", 0)]
 
 
 async def test_fixed_briefs_leave_room_for_more_checks(runner_env, tmp_path):  # noqa: F811
@@ -1689,7 +1819,9 @@ async def test_a_closed_session_blocks_its_waiting_tasks_and_a_restart_leaves_th
 
 async def test_tasks_that_wait_are_not_findings_of_the_check(runner_env, tmp_path):  # noqa: F811
     w = await world(runner_env, tmp_path)
-    await set_goal(w, tasks_per_session=10, team_size=6, session_budget=5_000_000, task_token_cap=20_000, total_budget=40_000_000)
+    await set_goal(
+        w, tasks_per_session=10, team_size=6, session_budget=5_000_000, task_token_cap=20_000, total_budget=40_000_000
+    )
     t = tools(w)
     assert not (await assign(w, member="Ann", on=t))[1]
     for n in range(team_tools.FOUND_PER_SESSION + 1):
@@ -1850,7 +1982,7 @@ async def test_a_member_type_gives_its_tools_role_model_and_a_name(runner_env, t
     [task] = await rows(w)
     assert (task.member, task.tools, task.persona_name, task.model) == (
         "Reader 1",
-        ["read_file", "write_file"],
+        ["read_file", "read_skill", "write_file"],
         "Price reader",
         "claude-x",
     )
@@ -1896,7 +2028,10 @@ async def test_a_built_in_type_needs_no_setup_and_a_hidden_one_is_not_given(runn
     text, is_error = await assign(w, online, type="researcher")
     assert not is_error, text
     [task] = await rows(w)
-    assert (task.member, task.tools) == ("Researcher 1", ["cache_retrieve", "web_fetch", "web_search", "write_file"])
+    assert (task.member, task.tools) == (
+        "Researcher 1",
+        ["cache_retrieve", "read_skill", "web_fetch", "web_search", "write_file"],
+    )
     w.env.settings._worker_member_types = {"researcher": None}
     await refused(w, "there is no member type 'researcher'", online, on=tools(w, arrival_n=2), type="researcher")
 
@@ -1927,7 +2062,7 @@ async def test_team_status_lists_the_roles_that_can_be_used_now(runner_env, tmp_
     w.env.settings._worker_personas = {str(approved.id): approved.version}
     text, _error = await tools(w).team_status()
     assert "Roles, for task_assign persona" in text and "- Price reader: Reads prices and compares them." in text
-    assert "Draft writer" not in text
+    assert "- Draft writer" not in text.split("Roles, for task_assign persona")[1].split("Skills every member")[0]
     assert "a role it lists (persona) when one fits" in team_tools.TASK_ASSIGN_SCHEMA["description"]
     text, is_error = await assign(w, persona="Price reader")  # a listed name is one task_assign takes
     assert not is_error, text
