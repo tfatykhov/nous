@@ -42,10 +42,10 @@ function save(key: string) {
     if (key === 'team_read_only_tools' && (value as string[]).some((n) => !(row.value as string[]).includes(n)) && !confirm) {
       return [409, { error: 'Calls of it then go ahead while a plan step waits.', needs_confirm: true }];
     }
-    // Removing a private skill opens it; adding a public fact or a shareable folder opens one.
-    if (['team_private_skills', 'team_public_facts', 'team_shareable_folders'].includes(key) && !confirm) {
+    // Removing a private skill or a closed folder opens it; adding a public fact or a shareable folder opens one.
+    if (['team_private_skills', 'team_public_facts', 'team_shareable_folders', 'team_closed_folders'].includes(key) && !confirm) {
       const [was, now] = [row.value as string[], value as string[]];
-      const opens = key === 'team_private_skills' ? was.some((n) => !now.includes(n)) : now.some((n) => !was.includes(n));
+      const opens = ['team_private_skills', 'team_closed_folders'].includes(key) ? was.some((n) => !now.includes(n)) : now.some((n) => !was.includes(n));
       if (opens) return [409, { error: `That opens ${key}.`, needs_confirm: true }];
     }
     if (key === 'brief_check_mode' && value === 'skip' && !confirm) return [409, { error: SKIP_ASK, needs_confirm: true }];
@@ -68,7 +68,7 @@ beforeEach(() => {
     'GET /autonomy/log?kind=team': () => [200, { enabled: true, changes: [] }],
     'GET /autonomy/limits': () => [200, limitsAnswer(NUMBERS)],
     [`GET /autonomy/team/roles/${READER}`]: () => [200, roleText()],
-    ...Object.fromEntries(['worker_options_mode', 'worker_models', 'worker_tool_sets', 'worker_personas', 'worker_member_types', 'coordinator_mode', 'team_formation_mode', 'goal_resource_mode', 'brief_check_mode', 'brief_check_model', 'file_analysis_model', 'goal_auto_finish_mode', 'team_online_shared_mode', 'team_read_only_tools', 'team_private_skills', 'team_public_facts', 'team_shareable_folders', 'team_repositories_mode'].map((k) => [`PUT /autonomy/entries/${k}`, save(k)])),
+    ...Object.fromEntries(['worker_options_mode', 'worker_models', 'worker_tool_sets', 'worker_personas', 'worker_member_types', 'coordinator_mode', 'team_formation_mode', 'goal_resource_mode', 'brief_check_mode', 'brief_check_model', 'file_analysis_model', 'goal_auto_finish_mode', 'team_online_shared_mode', 'team_read_only_tools', 'team_private_skills', 'team_public_facts', 'team_shareable_folders', 'team_closed_folders', 'team_repositories_mode'].map((k) => [`PUT /autonomy/entries/${k}`, save(k)])),
   };
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
     const method = init.method ?? 'GET';
@@ -1078,6 +1078,7 @@ describe('goals with a team', () => {
     ['team_private_skills', 'Skills members may not read', 'Add a skill', 'Snow reader', 'None. Members may read any skill Nous offers them.', false],
     ['team_public_facts', 'Your public facts', 'Add a fact', 'jane@work.example', 'None. The check judges every name, address and handle in a brief.', true],
     ['team_shareable_folders', 'Folders online members may read', 'Add a folder', 'sites', "None. No folder of the workspace is open to members that can go online.", true],
+    ['team_closed_folders', 'Folders online members may never read', 'Add a folder', 'email-drafts', 'Only the built-in folders are closed.', false],
   ])('edits %s with the read-only list\'s editor, and asks only for the change that opens something', async (key, label, add, name, none, addAsks) => {
     entries(coordinatorRow({ value: 'on' }), listRow(key, label));
     await show();
@@ -1104,6 +1105,16 @@ describe('goals with a team', () => {
       ...(addAsks ? [] : [[`/autonomy/entries/${key}`, { value: [], confirm: true, expected: 41 }]]),
     ]);
     expect(teamChangeLine(change({ id: 1, key, label: 'L', old: null, new: [name, 'more'] }), [])).toMatch(new RegExp(`^L: none to ${name} and more, `));
+  });
+
+  it('says under the folder lists that * opens every folder but the closed ones, and which folders are always closed', async () => {
+    entries(coordinatorRow({ value: 'on' }), listRow('team_shareable_folders', 'Folders online members may read'), listRow('team_closed_folders', 'Folders online members may never read'));
+    await show();
+    const open = within(screen.getByRole('region', { name: 'Folders online members may read' }));
+    expect(open.getByText(/\* opens every folder except the closed ones\.$/)).toBeTruthy();
+    const closed = within(screen.getByRole('region', { name: 'Folders online members may never read' }));
+    expect(closed.getByText(/Always closed: intentions, goals, attachments, claude-jobs, \.nous-undo, secrets, health, health-data, identity\.$/)).toBeTruthy();
+    expect(closed.getByLabelText('Add a folder').getAttribute('aria-describedby')).toBe('team-closed-folders-hint');
   });
 
   it('says a change of the read-only list and of the shared folder in words', () => {
