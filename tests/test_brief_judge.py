@@ -1223,4 +1223,5 @@ def test_the_module_uses_the_shared_call_and_no_other_judge():
         "nous.handlers.LLMClient",
         "nous.handlers.call_background_llm_structured",
         "nous.judge.instructions",
+        "nous.worker_options.PUBLIC_FACT_ALNUM_MIN",  # the owner's fact rule, one number for the setting and the judge
     }

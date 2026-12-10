@@ -292,6 +292,7 @@ CLOSED_FOLDERS = frozenset(
         "identity",
     }
 )
+PUBLIC_FACT_ALNUM_MIN = 3  # a shorter fact, or a piece of a word, never clears a detail of a brief
 ALL_FOLDERS = "*"  # in the shareable list: every workspace file that is not under a closed folder
 
 
@@ -322,8 +323,7 @@ def private_skills_problem(value: Any) -> str | None:
 
 def public_facts_problem(value: Any) -> str | None:
     """Why ``value`` is not the owner's list of public facts about themselves, or None: short lines, each once whatever
-    its case, each with at least ``brief_judge.PUBLIC_FACT_ALNUM_MIN`` letters or digits."""
-    from nous.judge.brief_judge import PUBLIC_FACT_ALNUM_MIN
+    its case, each with at least ``PUBLIC_FACT_ALNUM_MIN`` letters or digits."""
 
     problem = _lines_problem(value, "Your public facts", PUBLIC_FACTS_MAX, PUBLIC_FACT_CHARS)
     if problem is None and any(sum(ch.isalnum() for ch in item) < PUBLIC_FACT_ALNUM_MIN for item in value):
@@ -694,6 +694,11 @@ async def worker_block(heart: Any, settings: Any, subtask: Any) -> str:
     persona = None
     if stamp.persona_id is not None and stamp.persona_version is not None:
         persona = await load_persona(heart, stamp.persona_id, stamp.persona_version)
+    if persona is not None and "team" in _metadata(subtask):  # team_task.STAMP_KEY: a role the owner closed since
+        from nous.autonomy.team import private_skill
+
+        if private_skill(persona.name, settings.team_private_skills):
+            raise WorkerOptionsError(f"persona {persona.name[:80]!r}: no active skill has this name")
     return render_block(persona, stamp.tools)
 
 

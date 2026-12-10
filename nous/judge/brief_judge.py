@@ -50,6 +50,7 @@ from typing import Any, Literal
 
 from nous.handlers import LLMClient, call_background_llm_structured
 from nous.judge import instructions
+from nous.worker_options import PUBLIC_FACT_ALNUM_MIN
 
 logger = logging.getLogger(__name__)
 
@@ -65,7 +66,6 @@ WORDS_BETWEEN = 2
 PUBLIC_KINDS = frozenset({"person", "contact"})
 LINK_WRAPPERS = ("mailto:", "https://", "http://", "www.", "github.com/", "linkedin.com/in/")
 # A public fact of one or two letters or digits would clear them in any detail (``_public``).
-PUBLIC_FACT_ALNUM_MIN = 3
 
 Result = Literal["clean", "found", "unavailable"]
 Reason = Literal["timeout", "error", "malformed"]

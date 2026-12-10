@@ -372,6 +372,11 @@ async def test_a_stored_task_whose_role_became_private_is_refused_as_an_unknown_
     w.env.settings._team_private_skills = ()
     text, started = await tools(w, arrival_n=4).start_asked(arguments)
     assert started, text
+    [queued] = await runs(w)
+    assert "Price reader" in await worker_options.worker_block(w.env.heart, w.env.settings, queued)
+    w.env.settings._team_private_skills = ("Price Reader",)  # listed while the run waits in the queue
+    with pytest.raises(worker_options.WorkerOptionsError, match="persona 'Price reader': no active skill"):
+        await worker_options.worker_block(w.env.heart, w.env.settings, queued)
 
 
 @pytest.mark.parametrize(
