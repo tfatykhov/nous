@@ -41,6 +41,7 @@ from nous.team_task import (
     TeamTask,
     TeamTaskError,
     file_in_folder,
+    file_in_folders,
     may_write,
     read_inputs,
     run_block,
@@ -429,13 +430,13 @@ async def test_a_folder_that_is_a_link_at_the_write_is_refused(workspace, monkey
     """The file is reached without following a link, so the write is refused there too."""
     moved = workspace / "moved"
 
-    def swapped(path, workspace_dir, folder):
-        target = file_in_folder(path, workspace_dir, folder)
+    def swapped(path, workspace_dir, folders):
+        target, folder = file_in_folders(path, workspace_dir, folders)
         (workspace / linked).rename(moved)
         _link(workspace / linked, moved)
-        return target
+        return target, folder
 
-    monkeypatch.setattr(builtin_tools, "file_in_folder", swapped)
+    monkeypatch.setattr(builtin_tools, "file_in_folders", swapped)
     if snapshotted:
         target = str(workspace / DIR / "a.md")
         bound = SimpleNamespace(
@@ -452,12 +453,12 @@ async def test_a_file_that_is_a_link_at_the_write_is_refused(workspace, monkeypa
     other = workspace / "other.md"
     other.write_text("as it was")
 
-    def swapped(path, workspace_dir, folder):
-        target = file_in_folder(path, workspace_dir, folder)
+    def swapped(path, workspace_dir, folders):
+        target, folder = file_in_folders(path, workspace_dir, folders)
         target.symlink_to(other)
-        return target
+        return target, folder
 
-    monkeypatch.setattr(builtin_tools, "file_in_folder", swapped)
+    monkeypatch.setattr(builtin_tools, "file_in_folders", swapped)
     assert "Refused to write" in _text(await _write(workspace, f"{DIR}/a.md"))
     assert other.read_text() == "as it was"
 
@@ -476,7 +477,7 @@ async def test_the_dispatcher_hands_the_folder_to_the_tool_and_the_model_cannot(
     seen: list[dict] = []
     call = {"path": "p", "content": "c"}
     await _dispatcher(seen).dispatch("write_file", {**call, "_folder": session_folder(RID)}, context=_ctx())
-    assert seen == [{**call, "_folder": task_folder(RID, 2)}]
+    assert seen == [{**call, "_folder": (task_folder(RID, 2), team_task.shared_folder(RID, "private"))}]
     text, error = await _dispatcher(seen).dispatch("write_file", call, context=_ctx(_meta(team=None)))
     assert error and "may not write" in text and len(seen) == 1
 
@@ -570,9 +571,9 @@ def test_a_protected_folder_that_is_a_link_is_not_read_where_it_leads(workspace)
 _BAD_INPUTS = {
     "missing": ("no.md", None, "missing"),
     "a folder": ("folder", None, "missing|regular"),
-    "too long": ("a.md", b"x" * 20_001, "longer than 20,000"),
-    "too many bytes": ("a.md", b"x" * 80_001, "longer than 20,000"),
-    "long text the cut splits": ("a.md", "€".encode() * 30_000, "longer than 20,000"),
+    "too long": ("a.md", b"x" * 100_001, "longer than 100,000"),
+    "too many bytes": ("a.md", b"x" * 400_001, "longer than 100,000"),
+    "long text the cut splits": ("a.md", "€".encode() * 150_000, "longer than 100,000"),
     "not text": ("a.md", b"\xff\xfe\x00", "binary file \\(3 bytes\\), not text"),
     "a nul": ("a.md", b"a\x00b", "binary file \\(3 bytes\\)"),
     "a long binary": ("a.mp4", b"\x00\x00\x00 ftyp" + bytes(range(256)) * 400, "binary file \\(102,408 bytes\\)"),
@@ -593,27 +594,28 @@ def test_an_input_that_cannot_be_used_is_named(workspace, path, data, why):
 
 
 def test_the_sizes_at_their_limits(workspace):
-    full = _put(workspace, "full.md", ("\u20ac" * 20_000).encode())
+    full = _put(workspace, "full.md", ("\u20ac" * 100_000).encode())
+    half = _put(workspace, "half.md", ("\u20ac" * 50_000).encode())
     one = _put(workspace, "one.md", b"x")
     settings = _settings(workspace)
-    assert len(read_inputs([full] * 3, settings)) == 3
-    with pytest.raises(PathRefused, match="60,000"):
-        read_inputs([full, full, full, one], settings)
+    assert len(read_inputs([full, half, half], settings)) == 3
+    with pytest.raises(PathRefused, match="200,000"):
+        read_inputs([full, half, half, one], settings)
     assert len(read_inputs([one] * 8, settings)) == 8
     with pytest.raises(PathRefused, match="at most 8"):
         read_inputs([one] * 9, settings)
-    lines = _put(workspace, "lines.md", b"\r" * 1_498)  # 1,499 lines
+    lines = _put(workspace, "lines.md", b"\r" * 4_998)  # 4,999 lines
     assert len(read_inputs([lines, lines, one, one], settings)) == 4
-    with pytest.raises(PathRefused, match="more than 3,000 lines"):
+    with pytest.raises(PathRefused, match="more than 10,000 lines"):
         read_inputs([lines, lines, one, one, one], settings)
 
 
 def test_the_block_of_the_longest_inputs_has_a_bound(workspace):
-    """60,000 characters in 3,000 lines, in eight files."""
-    paths = [_put(workspace, f"{n}.md", b"\n" * 374 + b"x" * 7_126) for n in range(8)]
+    """200,000 characters in 10,000 lines, in eight files."""
+    paths = [_put(workspace, f"{n}.md", b"\n" * 1_249 + b"x" * 23_751) for n in range(8)]
     files = read_inputs(paths, _settings(workspace))
-    assert sum(len(f.text) for f in files) == 60_000 and sum(f.text.count("\n") + 1 for f in files) == 3_000
-    assert len(team_task.render_block(TASK, TOOLS, files)) < 68_000
+    assert sum(len(f.text) for f in files) == 200_000 and sum(f.text.count("\n") + 1 for f in files) == 10_000
+    assert len(team_task.render_block(TASK, TOOLS, files)) < 225_000
 
 
 def test_an_input_behind_a_link_is_not_read(workspace, tmp_path):
@@ -838,7 +840,8 @@ async def test_the_guidance_on_its_row_is_shown_to_a_run_that_does_not_go_online
     assert block.endswith("\n\n## Active Guidance\n- Be brief.")
     _load(_record((), tools=("read_file",), text_hash=_rehash(tools=("read_file",))))
     row = _row(_meta(tools=("read_file",), **{team_task.GUIDANCE_KEY: "## Active Guidance"}))
-    assert await _block(workspace, row) == "## Active Guidance"
+    # read_file and no write_file: the prompt names the private side's shared folder it reads, then the guidance
+    assert (await _block(workspace, row)).endswith("what a teammate put there.\n\n## Active Guidance")
 
 
 @pytest.mark.parametrize(
@@ -904,7 +907,7 @@ def test_a_long_output_is_read_a_little_past_its_share_and_cut_with_a_marker(wor
 def test_what_is_handed_on_comes_in_files_no_longer_than_an_input_and_within_the_lines(workspace):
     # a box writes each copy with one command, which holds one input file's worth at most
     pieces = team_task.handed_files("中" * 45_000, 1, 60_000, 3_000)
-    assert [len(piece.text) for piece in pieces] == [20_000, 20_000, 5_000]
+    assert [len(piece.text) for piece in pieces] == [24_000, 21_000]  # HANDED_CHARS
     for text in ("\n".join(["b" * 9] * 3_100), "\n" * 5_000):  # each file's end makes a line two
         pieces = team_task.handed_files(text, 1, 60_000, 3_000)
         assert len(pieces) == (2 if text.startswith("b") else 1)
@@ -1067,9 +1070,9 @@ async def test_a_record_with_more_inputs_than_a_task_can_have(workspace):
                 await _block(workspace)
 
 
-@pytest.mark.parametrize("text", ["x" * 20_000 + "\n", "\n" * 1_500])
+@pytest.mark.parametrize("text", ["x" * 60_000, "\n" * 3_000], ids=["characters", "lines"])
 async def test_copies_that_are_too_long_together_are_not_run(workspace, text):
-    texts = (text[:20_000],) * 4
+    texts = (text,) * 4
     for number, one in enumerate(texts, start=1):
         _put(workspace, f"{DIR}/inputs/input-{number}", one.encode())
     _load(_record(texts))

@@ -644,12 +644,15 @@ def write_path_refusal_hint(
 ) -> str:
     """Where write_file may write in this turn, appended to its ``write_path`` refusal."""
     if ctx.one_folder:
-        folder = ctx.write_folder
-        if folder is None:
+        folders = ctx.write_folders
+        if not folders:
             return "write_file may not write in this turn."
+        where = " or ".join(
+            f"{folder.path}/" + (f" (not in its {folder.closed}/)" if folder.closed else "") for folder in folders
+        )
         return (
-            f"write_file may only write under {folder.path}/ in the workspace, not in its {folder.closed}/, to a path "
-            "with no link, no '..' and no hidden name in it."
+            f"write_file may only write under {where} in the workspace, to a path with no link, no '..' and no "
+            "hidden name in it."
         )
     if ctx.root_intention_id is None:
         return "write_file may not write in this turn: it has no root intention."
@@ -677,7 +680,7 @@ def _write_path_allowed(
     """
     path = tool_input.get("path")
     if ctx.one_folder:
-        return team_task.may_write(ctx.write_folder, path, workspace_dir)
+        return any(team_task.may_write(folder, path, workspace_dir) for folder in ctx.write_folders)
     if ctx.root_intention_id is None or not isinstance(path, str) or not path.strip():
         return False
     if "\x00" in path:  # Windows' realpath drops a NUL instead of raising (gh-106242)

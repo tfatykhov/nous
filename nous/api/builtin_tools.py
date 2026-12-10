@@ -18,7 +18,7 @@ import os
 import stat
 import threading
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -35,7 +35,7 @@ from nous.cancel_provenance import describe_job_cancellation, parse_runner_call,
 from nous.cognitive.execution_ledger import observed_status
 from nous.config import Settings
 from nous.observability.model_calls import CallContext, context_kwargs
-from nous.team_task import PathRefused, WriteFolder, check_room, file_in_folder
+from nous.team_task import PathRefused, WriteFolder, check_room, file_in_folders
 from nous.utils import kill_process_group
 
 logger = logging.getLogger(__name__)
@@ -1034,7 +1034,7 @@ async def write_file_tool(
     content: str,
     *,
     _workspace_dir: str = "/tmp/nous-workspace",
-    _folder: WriteFolder | None = None,
+    _folder: WriteFolder | Sequence[WriteFolder] | None = None,
 ) -> dict[str, Any]:
     """Write content to a file in the workspace directory.
 
@@ -1042,8 +1042,8 @@ async def write_file_tool(
         path: File path (relative to workspace or absolute within workspace)
         content: Content to write
         _workspace_dir: Internal param set by registration closure
-        _folder: Internal param set by the dispatcher for a team's turn: the one folder the write may go to. The file is
-            then reached by the path as spelled, so a link on the way refuses the write.
+        _folder: Internal param set by the dispatcher for a team's turn: the folders the write may go to, the first the
+            path is in taken. The file is then reached by the path as spelled, so a link on the way refuses the write.
 
     Returns:
         MCP-format response confirming write
@@ -1051,11 +1051,13 @@ async def write_file_tool(
     own_lock: asyncio.Lock | None = None
     worker: asyncio.Future | None = None
     try:
-        target = (
-            _validate_path(path, _workspace_dir) if _folder is None else file_in_folder(path, _workspace_dir, _folder)
-        )
-        if _folder is not None and _folder.max_bytes is not None and isinstance(content, str):
-            check_room(_folder, target, len(content.encode("utf-8")), _workspace_dir)
+        if _folder is None:
+            target = _validate_path(path, _workspace_dir)
+        else:
+            folders = (_folder,) if isinstance(_folder, WriteFolder) else tuple(_folder)
+            target, folder = file_in_folders(path, _workspace_dir, folders)
+            if folder.max_bytes is not None and isinstance(content, str):
+                check_room(folder, target, len(content.encode("utf-8")), _workspace_dir)
         journal = undo_journal.get_journal()
         outcome = current_outcome()
         if journal is not None:
@@ -1316,7 +1318,9 @@ def register_builtin_tools(dispatcher: ToolDispatcher, settings: Settings, llm_c
             _session_id=_session_id,
         )
 
-    async def _write_file(path: str, content: str, _folder: WriteFolder | None = None) -> dict[str, Any]:
+    async def _write_file(
+        path: str, content: str, _folder: WriteFolder | Sequence[WriteFolder] | None = None
+    ) -> dict[str, Any]:
         return await write_file_tool(path, content, _workspace_dir=workspace, _folder=_folder)
 
     # Decided here, from the settings, so every frame gets the same bytes (#528): a continuation turn and the work

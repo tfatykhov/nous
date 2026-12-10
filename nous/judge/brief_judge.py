@@ -94,6 +94,7 @@ class BriefDetail:
 
     quote: str
     why: str
+    kind: str = ""  # instructions.BRIEF_KINDS, "" when the judge named none
 
 
 @dataclass(frozen=True)
@@ -263,7 +264,9 @@ def _details(answer: Any, texts: list[str], context: list[str]) -> tuple[BriefDe
         return any(bare in text or _in_order(words, theirs) for bare, words in forms for text, theirs in given)
 
     kept = tuple(
-        BriefDetail(_cut(item["quote"], instructions.QUOTE_MAX), _cut(item["why"], instructions.WHY_MAX))
+        BriefDetail(
+            _cut(item["quote"], instructions.QUOTE_MAX), _cut(item["why"], instructions.WHY_MAX), item.get("kind", "")
+        )
         for item in items
         if counts(item["quote"])
     )

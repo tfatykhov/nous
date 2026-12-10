@@ -12,7 +12,7 @@
     type EntryRow, type LogAnswer,
   } from '../../lib/autonomy_settings';
   import {
-    ADD_MODEL_LABEL, AUTO_FINISH, MAKE_REPOSITORIES, CHECK, CHECK_KEPT_TEXT, CHECK_MODEL, FILE_MODEL, CHECK_TRY_TEXT, CHECK_WORDS, COORDINATOR, COORDINATOR_TITLE, ROLES_NEEDED_TEXT, TOOL_USE_TITLE,
+    ADD_MODEL_LABEL, AUTO_FINISH, MAKE_REPOSITORIES, SHARED_OUT, READ_ONLY, READ_ONLY_ADD_LABEL, READ_ONLY_HINT, READ_ONLY_NONE_TEXT, CHECK, CHECK_KEPT_TEXT, CHECK_MODEL, FILE_MODEL, CHECK_TRY_TEXT, CHECK_WORDS, COORDINATOR, COORDINATOR_TITLE, ROLES_NEEDED_TEXT, TOOL_USE_TITLE,
     checksText, coordinatorText, DEFAULT_MODELS_LABEL, DEFAULT_MODELS_TEXT, DEFAULT_SETS_LABEL, FORMATION, RESOURCES, HARDENING_OFF_TEXT, KEEP_LABEL, MODE, MODELS,
     MODELS_TITLE, NEW_SET_LABEL, NO_ROLES_TEXT, NO_TEXT, PICK_TEXT, READ_AGAIN_LABEL, ROLES, ROLES_MOVED_TEXT, ROLES_TITLE, SAVED_TEXT, SEARCH_AT,
     SERVER_MODEL_TEXT, SETS, SETS_TITLE, SET_NAME_HINT, SET_NAME_LABEL, TEAM_SUBTITLE, TEAM_TITLE, TOOL_SIDES,
@@ -73,6 +73,10 @@
   let formation = $derived(entries.find((e) => e.key === FORMATION));
   let autoFinish = $derived(entries.find((e) => e.key === AUTO_FINISH));
   let makeRepositories = $derived(entries.find((e) => e.key === MAKE_REPOSITORIES));
+  let sharedOut = $derived(entries.find((e) => e.key === SHARED_OUT));
+  let readOnlyRow = $derived(entries.find((e) => e.key === READ_ONLY));
+  let readOnly = $derived(((readOnlyRow?.value ?? []) as string[]).map(String));
+  let readOnlyName = $state('');
   let check = $derived(entries.find((e) => e.key === CHECK));
   let checkModel = $derived(entries.find((e) => e.key === CHECK_MODEL));
   // The server's model stays in the list when it is not offered any more.
@@ -156,7 +160,7 @@
       ok = true;
     } catch (err) {
       const sentence = confirmSentence(err);
-      if (sentence !== null) asked = { where, sentence, label, done, send: () => change(where, send, done, label, true) };
+      if (sentence !== null) asked = { where, sentence, label, done, send: () => change(where, send, done, label, true, close) };
       else {
         asked = null;
         outcome = { text: problemText(err, 'change'), ok: false };
@@ -167,7 +171,7 @@
     busy = null;
     await tick();
     // The radio the owner clicked stays checked in the page even when the change was refused.
-    for (const [name, row] of [['mode', mode], ['coordinator', coordinator], ['formation', formation], ['resources', resources], ['check', check], ['auto-finish', autoFinish], ['make-repositories', makeRepositories]] as const) {
+    for (const [name, row] of [['mode', mode], ['coordinator', coordinator], ['formation', formation], ['resources', resources], ['check', check], ['auto-finish', autoFinish], ['shared-out', sharedOut], ['make-repositories', makeRepositories]] as const) {
       const radio = document.getElementById(`team-${name}-${row?.value}`) as HTMLInputElement | null;
       if (radio) radio.checked = true;
     }
@@ -371,6 +375,25 @@
   </div>
 {/snippet}
 
+{#snippet onOff(row: TeamRow, name: string)}
+  <section class="card" aria-labelledby="team-{name}">
+    <h2 id="team-{name}">{row.label}</h2>
+    <fieldset class="choice" disabled={busy !== null}>
+      <legend class="sr-only">{row.label}</legend>
+      {#each row.values ?? [] as word (word)}
+        <label class="opt opt-{word}" class:on={row.value === word}>
+          <input type="radio" id="team-{name}-{word}" name="team-{name}" value={word} checked={row.value === word}
+            aria-describedby="team-{name}-d" onchange={() => void save(row.key, row.key, word, SAVED_TEXT, 'Turn on')} />
+          <span>{SWITCH_WORDS[word] ?? word}</span>
+        </label>
+      {/each}
+    </fieldset>
+    <p class="description" id="team-{name}-d">{row.description}</p>
+    <p class="line">{row.applies}</p>
+    {@render changed(row)}
+  </section>
+{/snippet}
+
 {#snippet changed(row: TeamRow)}
   <p class="line last">
     <span>{changedText(row as EntryRow)}</span>
@@ -529,22 +552,36 @@
       {@render changed(resources)}
     </section>
   {/if}
-  {#if autoFinish}
-    <section class="card" aria-labelledby="team-auto-finish">
-      <h2 id="team-auto-finish">{autoFinish.label}</h2>
-      <fieldset class="choice" disabled={busy !== null}>
-        <legend class="sr-only">{autoFinish.label}</legend>
-        {#each autoFinish.values as word (word)}
-          <label class="opt opt-{word}" class:on={autoFinish.value === word}>
-            <input type="radio" id="team-auto-finish-{word}" name="team-auto-finish" value={word} checked={autoFinish.value === word}
-              aria-describedby="team-auto-finish-d" onchange={() => void save(AUTO_FINISH, AUTO_FINISH, word, SAVED_TEXT, 'Turn on')} />
-            <span>{SWITCH_WORDS[word] ?? word}</span>
-          </label>
-        {/each}
-      </fieldset>
-      <p class="description" id="team-auto-finish-d">{autoFinish.description}</p>
-      <p class="line">{autoFinish.applies}</p>
-      {@render changed(autoFinish)}
+  {#if autoFinish}{@render onOff(autoFinish, 'auto-finish')}{/if}
+  {#if sharedOut}{@render onOff(sharedOut, 'shared-out')}{/if}
+  {#if readOnlyRow}
+    <section class="card" aria-labelledby="team-read-only">
+      <h2 id="team-read-only">{readOnlyRow.label}</h2>
+      <p class="description">{readOnlyRow.description}</p>
+      {#if readOnly.length}
+        <ul class="rows" aria-labelledby="team-read-only">
+          {#each readOnly as name (name)}
+            <li class="row">
+              <div class="what"><span class="value">{name}</span></div>
+              <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null} aria-label="{REMOVE_LABEL} {name}"
+                onclick={() => void save(READ_ONLY, READ_ONLY, readOnly.filter((n) => n !== name), `${name} removed.`)}>{REMOVE_LABEL}</Button>
+            </li>
+          {/each}
+        </ul>
+      {:else}
+        <p class="line">{READ_ONLY_NONE_TEXT}</p>
+      {/if}
+      <form class="add name-field" onsubmit={(e) => { e.preventDefault(); const name = readOnlyName.trim(); if (name) void save(READ_ONLY, READ_ONLY, [...readOnly, name], `${name} added.`, 'Add', undefined, () => { readOnlyName = ''; }); }}>
+        <label class="field-label" for="team-read-only-name">{READ_ONLY_ADD_LABEL}</label>
+        <div class="add-line">
+          <input id="team-read-only-name" type="text" bind:value={readOnlyName} autocomplete="off" autocapitalize="off" spellcheck="false"
+            aria-describedby="team-read-only-hint" disabled={busy !== null} />
+          <Button type="submit" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null || !readOnlyName.trim()}>Add</Button>
+        </div>
+        <p class="line" id="team-read-only-hint">{READ_ONLY_HINT}</p>
+      </form>
+      <p class="line">{readOnlyRow.applies}</p>
+      {@render changed(readOnlyRow)}
     </section>
   {/if}
   {#if makeRepositories}
@@ -973,7 +1010,7 @@
   .add, .name-field { display: flex; flex-direction: column; gap: 0.25rem; margin: 0.5rem 0 0; max-width: 28rem; }
   .field-label { font-size: 0.75rem; font-weight: 600; color: var(--muted); }
   .add-line { display: flex; align-items: center; gap: 0.5rem; }
-  .add-line select { flex: 1 1 auto; min-width: 0; }
+  .add-line select, .add-line input { flex: 1 1 auto; min-width: 0; }
   select, .name-field input { height: 2rem; padding: 0 0.625rem; background: var(--surface); border: 1px solid var(--field-border);
     border-radius: var(--radius-sm); color: var(--text); font: inherit; font-size: 0.875rem; max-width: 100%; }
   select:focus-visible, .name-field input:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }

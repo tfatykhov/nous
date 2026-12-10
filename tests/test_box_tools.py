@@ -688,7 +688,8 @@ async def test_the_longest_input_fits_one_command(at_once):
     from nous.box import protocol
 
     box = Box()
-    await Checked(box).start(TASK, [team_task.InputFile(("\U0001f600" * team_task.INPUT_CHARS_MAX).encode())])
+    longest = "\U0001f600" * (team_task.BOX_INPUT_BYTES_MAX // 4)  # read_inputs(box=True) gives at most this
+    await Checked(box).start(TASK, [team_task.InputFile(longest.encode())])
     assert len(box.calls[2][0].encode()) <= protocol.MAX_COMMAND
 
 

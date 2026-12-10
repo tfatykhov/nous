@@ -131,9 +131,9 @@ async def test_a_text_file_of_this_goal_is_given_as_any_input(runner_env, tmp_pa
 
 async def test_a_text_file_of_this_goal_too_long_for_a_member_is_refused_saying_so(runner_env, tmp_path):  # noqa: F811
     w = await world(runner_env, tmp_path)
-    item = await _attach(w, "notes.md", b"x" * 20_001)  # stored: a session opens it with read_file
+    item = await _attach(w, "notes.md", b"x" * 100_001)  # stored: a session opens it with read_file
     text = await refused(w, "too long to hand to a member whole", inputs=[item["path"]])
-    assert "20,001 bytes" in text and "20,000 characters" in text and "Split it or summarise it" in text, text
+    assert "100,001 bytes" in text and "100,000 characters" in text and "Split it or summarise it" in text, text
 
 
 @pytest.fixture

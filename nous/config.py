@@ -1732,6 +1732,10 @@ class Settings(BaseSettings):
     # Before a task of a team whose tools go online starts: refuse | check | skip.
     _brief_check_mode: str = PrivateAttr(default="refuse")
     _brief_check_model: str = PrivateAttr(default="claude-haiku-5-5")
+    # Team permissions: online members share intentions/<root>/tasks/shared/out (on | off), and the connected tools a
+    # waiting plan step does not hold, as they only read.
+    _team_online_shared_mode: str = PrivateAttr(default="off")
+    _team_read_only_tools: tuple[str, ...] = PrivateAttr(default=())
     # The model that reads a workspace file when read_file is asked a question about it (the owner's, on the Team tab).
     _file_analysis_model: str = PrivateAttr(default="claude-haiku-5-5")
     # A team's done claim the check confirms finishes the goal: on | off.
@@ -1746,7 +1750,7 @@ class Settings(BaseSettings):
     _box_home_mode: str = PrivateAttr(default="open")
     brief_checks_per_day: int = Field(default=200, ge=1)
     # What a new goal with a team starts with (migration 127 holds the same ranges).
-    team_size_default: int = Field(default=3, ge=1, le=6)
+    team_size_default: int = Field(default=5, ge=1, le=6)
     team_tasks_default: int = Field(default=8, ge=1, le=24)
     team_rounds_default: int = Field(default=12, ge=2, le=40)
     team_session_budget_default: int = Field(default=2_000_000, ge=100_000, le=5_000_000)
@@ -5099,6 +5103,17 @@ class Settings(BaseSettings):
     def brief_check_model(self) -> str:
         """The Claude model of that check."""
         return self._brief_check_model
+
+    @property
+    def team_online_shared_mode(self) -> str:
+        """``on``: an online member given out now writes and reads its session's shared/out folder; else ``off``."""
+        return self._team_online_shared_mode
+
+    @property
+    def team_read_only_tools(self) -> tuple[str, ...]:
+        """The connected tools (``mcp__...``) a team's waiting plan step does not hold, as the owner says they only
+        read."""
+        return self._team_read_only_tools
 
     @property
     def file_analysis_model(self) -> str:
