@@ -1113,7 +1113,7 @@ class TeamTools:
         ``read_goal_file``): another one's prompt can hold stored memory, whatever its tools, and a connected service's
         member reads the owner's account. A folder of a task that is not known counts as another one's. A file in no
         task's folder is given only from the coordinator's own session folder, the goal's ``attachments`` or a folder
-        the owner lists (``team_task.may_go_out``)."""
+        the owner lists and that is in no closed folder (``team_task.may_go_out``)."""
         if not asked.out:
             return
         for path in asked.inputs:
@@ -1127,6 +1127,7 @@ class TeamTools:
                     self._ref.root_id,
                     attachments,
                     self._settings.team_shareable_folders,
+                    self._settings.team_closed_folders,
                 ):
                     raise _Refused(
                         f"the input {path[:120]!r} is in no folder an online task may be given a file of: its "

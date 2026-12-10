@@ -455,9 +455,80 @@ def test_the_block_names_at_most_ten_attachment_paths_each_cut_as_data():
 
 
 def test_a_listed_folder_of_nous_own_work_is_skipped_whatever_its_case():
-    for listed in ("Goals", "INTENTIONS", "Claude-Jobs", "attachments", "Attachments"):
-        assert team_task.listed_folder((listed, "x", "a.md"), (listed,)) is None, listed
-    assert team_task.listed_folder(("sites", "a.md"), ("Goals", "sites")) == "sites"
+    for listed in ("Goals", "INTENTIONS", "Claude-Jobs", "attachments", "Attachments", "Secrets", "health"):
+        assert team_task.listed_folder((listed, "x", "a.md"), (listed,), ()) is None, listed
+    assert team_task.listed_folder(("sites", "a.md"), ("Goals", "sites"), ()) == "sites"
+
+
+CLOSED_WORDS = "closed to members that go online"
+
+
+def test_star_opens_a_loose_top_file_and_a_deep_one_and_no_closed_one_whatever_its_case():
+    star, closed = ("*",), ("email-drafts",)
+    assert team_task.listed_folder(("notes.md",), star, closed) == "*"
+    assert team_task.listed_folder(("a", "b", "c", "d", "e", "deep.md"), star, closed) == "*"
+    assert team_task.listed_folder(("email-drafts-old", "a.md"), star, closed) == "*"
+    for parts in (
+        ("secrets", "k.txt"),
+        ("Health", "2026", "a.md"),
+        ("HEALTH-DATA", "a.md"),
+        ("identity", "me.md"),
+        ("intentions", "r", "plan.md"),
+        ("email-drafts", "d.md"),
+        ("Email-Drafts", "x", "d.md"),
+    ):
+        with pytest.raises(team_task.PathRefused, match=CLOSED_WORDS):
+            team_task.listed_folder(parts, star, closed)
+
+
+def test_a_listed_folder_below_an_owner_closed_one_is_skipped():
+    with pytest.raises(team_task.PathRefused, match=CLOSED_WORDS):
+        team_task.listed_folder(("clients", "acme", "a.md"), ("clients/acme",), ("Clients",))
+    folders = ("clients/acme", "clients/other")
+    assert team_task.listed_folder(("clients", "other", "a.md"), folders, ("clients/acme",)) == "clients/other"
+
+
+def test_the_block_with_star_names_every_closed_folder_at_most_twenty_each_cut():
+    closed = ["email-drafts", "x" * 100, *(f"c{n}" for n in range(15))]
+    block = team_task.render_block(TASK, ("read_goal_file",), [], folders=("*", "sites"), closed=closed)
+    assert "every workspace folder except: " in block and "`sites/`" not in block
+    for name in ("secrets", "health", "health-data", "identity", "intentions", "goals", ".nous-undo", "email-drafts"):
+        assert f"`{name}/`" in block, name
+    assert "x" * 80 in block and "x" * 81 not in block
+    assert "`c8/`" in block and "`c9/`" not in block and "6 more" in block  # 9 built in, then the owner's 11
+    plain = team_task.render_block(TASK, ("read_goal_file",), [], folders=("sites",), closed=closed)
+    assert "`sites/`" in plain and "except" not in plain and "email-drafts" not in plain
+
+
+@pg
+async def test_read_goal_file_with_star_reads_open_files_and_refuses_closed_live(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    dispatcher, ctx, _rows = await _three_tasks(w, tmp_path)
+    item = await _attach(w, "notes.md", b"the owner's notes on kettles")
+    names = ("top.md", "a/b/c/d/deep.md", "secrets/k.txt", "Health/2026/a.md", "intentions/x/plan.md")
+    for name in (*names, "email-drafts/d.md", "email-drafts-old/d.md", "clients/acme/a.md", ".env"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(f"text of {name}")
+    w.env.settings._team_shareable_folders = ("*",)
+    for path in ("top.md", "a/b/c/d/deep.md", "email-drafts/d.md", "clients/acme/a.md"):
+        text, error = await _read(dispatcher, ctx, path)
+        assert not error and f"text of {path}" in text, (path, text)
+    text, error = await _read(dispatcher, ctx, item["path"])  # the goal's attachments are no listed folder
+    assert not error and "the owner's notes on kettles" in text, text
+    for path in ("secrets/k.txt", "Health/2026/a.md", "intentions/x/plan.md"):
+        text, error = await _read(dispatcher, ctx, path)
+        assert error and CLOSED_WORDS in text and "text of" not in text, (path, text)
+    text, error = await _read(dispatcher, ctx, ".env")
+    assert error and "text of" not in text, text
+    w.env.settings._team_closed_folders = ("email-drafts",)  # read at the next call, no restart
+    text, error = await _read(dispatcher, ctx, "email-drafts/d.md")
+    assert error and CLOSED_WORDS in text and "text of" not in text, text
+    text, error = await _read(dispatcher, ctx, "email-drafts-old/d.md")
+    assert not error and "text of email-drafts-old/d.md" in text, text
+    w.env.settings._team_shareable_folders = ("clients/acme",)
+    w.env.settings._team_closed_folders = ("Clients",)
+    text, error = await _read(dispatcher, ctx, "clients/acme/a.md")
+    assert error and CLOSED_WORDS in text and "text of" not in text, text
 
 
 @pg

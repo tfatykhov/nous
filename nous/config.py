@@ -1741,6 +1741,7 @@ class Settings(BaseSettings):
     _team_private_skills: tuple[str, ...] = PrivateAttr(default=())
     _team_public_facts: tuple[str, ...] = PrivateAttr(default=())
     _team_shareable_folders: tuple[str, ...] = PrivateAttr(default=())
+    _team_closed_folders: tuple[str, ...] = PrivateAttr(default=())
     # The model that reads a workspace file when read_file is asked a question about it (the owner's, on the Team tab).
     _file_analysis_model: str = PrivateAttr(default="claude-haiku-5-5")
     # A team's done claim the check confirms finishes the goal: on | off.
@@ -5135,6 +5136,12 @@ class Settings(BaseSettings):
         """Workspace folders, relative and checked by ``worker_options.folders_problem``, whose files a member that
         can go online may be given or read."""
         return self._team_shareable_folders
+
+    @property
+    def team_closed_folders(self) -> tuple[str, ...]:
+        """Workspace folders, checked by ``worker_options.closed_folders_problem``, whose files a member that can go
+        online is never given or read, besides ``worker_options.CLOSED_FOLDERS``, even when the shareable list is *."""
+        return self._team_closed_folders
 
     @property
     def file_analysis_model(self) -> str:

@@ -188,7 +188,8 @@ def register_goal_file_tool(dispatcher: Any, settings: Any, database: Database) 
     stored memory, and none of whose tools reads private things. Any other folder is refused, also when the task or the
     goal of either task is not known. While the owner lets online members share a folder, it reads its session's
     shared/out too. A file in no task's folder is read when it is one of the reader's goal's attachments or below a
-    folder of ``Settings.team_shareable_folders``, read at each call (``team_task.read_shared``), and holds nothing
+    folder of ``Settings.team_shareable_folders`` and in no closed folder, both read at each call
+    (``team_task.read_shared``), and holds nothing
     that looks like a password or a key."""
     from nous.api.tool_classes import READ_GOAL_FILE
     from nous.api.tool_data import as_tool_data

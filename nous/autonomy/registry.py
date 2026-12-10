@@ -570,10 +570,26 @@ def _public_facts_loosen(old: Any, new: Any) -> str | None:
 
 
 def _folders_loosen(old: Any, new: Any) -> str | None:
-    added = _new_in(new, old)
+    added = [
+        "every folder that is not closed" if item == worker_options.ALL_FOLDERS else item for item in _new_in(new, old)
+    ]
     if not added:
         return None
     return f"The files under {', '.join(added)} may then be given to members that can go online, and so reach the web."
+
+
+async def _folders_stored(_session: Any, settings: Any, old: Any, new: Any) -> str | None:
+    for folder in _new_in(new, old):
+        if (closed := worker_options.closed_under(folder.split("/"), settings.team_closed_folders)) is not None:
+            return f"{folder} cannot be listed: it is under {closed}, a folder closed to members that go online."
+    return None
+
+
+def _closed_folders_loosen(old: Any, new: Any) -> str | None:
+    opened = _new_in(old, new, str.casefold)
+    if not opened:
+        return None
+    return f"Members that can go online may then be given and read the files under {', '.join(opened)}, if listed."
 
 
 _FILE_MODEL_LABEL = "Model that reads files"
@@ -855,13 +871,28 @@ ENTRIES: tuple[Entry, ...] = (
         "team_shareable_folders",
         "Folders online members may read",
         "Besides the files of its own task, a member that can go online may be given, and read, the files under "
-        "these folders of the workspace. List only folders whose files may go online. Nous's own folders, such as "
-        "goals and intentions, cannot be listed.",
+        "these folders of the workspace. List only folders whose files may go online. * stands for every folder, the "
+        "loose files at the top of the workspace included, except the closed ones. Nous's own folders, such as goals "
+        "and intentions, and secrets, health, health-data and identity, cannot be listed.",
         "list",
         (),
         "At once, for the next task given out and the next read.",
         worker_options.folders_problem,
         _folders_loosen,
+        card=TEAM,
+        stored=_folders_stored,
+    ),
+    Entry(
+        "team_closed_folders",
+        "Folders closed to online members",
+        "A member that can go online is never given, and never reads, a file under these folders of the workspace, "
+        "even when the folders online members may read hold * or a folder above them. Nous's own folders, such as "
+        "goals and intentions, and secrets, health, health-data and identity are always closed and need no entry.",
+        "list",
+        (),
+        "At once, for the next task given out and the next read.",
+        worker_options.closed_folders_problem,
+        _closed_folders_loosen,
         card=TEAM,
     ),
     Entry(

@@ -586,7 +586,8 @@ def test_no_setting_of_the_team_is_read_in_a_constructor_or_in_start_up_wiring()
     teams = {
         "coordinator_mode", "team_formation_mode", "goal_resource_mode", "brief_check_mode", "brief_check_model",
         "file_analysis_model", "goal_auto_finish_mode", "team_online_shared_mode", "team_read_only_tools",
-        "team_private_skills", "team_public_facts", "team_shareable_folders", "team_repositories_mode",
+        "team_private_skills", "team_public_facts", "team_shareable_folders", "team_closed_folders",
+        "team_repositories_mode",
     }
     assert {entry.key for entry in ENTRIES if entry.card == TEAM} == set(KEYS) | teams
     readers = {*KEYS, "usable", "model_list", "model_choices"}
@@ -701,6 +702,12 @@ def test_the_public_facts_list_takes_short_lines_each_once(value, words):
         (["attachments"], "Nous's own"),
         (["sites", "sites"], "already"),
         ([7], "a list"),
+        (["*"], None),
+        (["*", "sites"], None),
+        (["secrets"], "cannot be listed"),
+        (["Health/2026"], "cannot be listed"),
+        (["HEALTH-DATA"], "cannot be listed"),
+        (["identity"], "cannot be listed"),
     ],
 )
 def test_the_shareable_folders_list_takes_plain_workspace_folders(value, words):
@@ -715,3 +722,61 @@ def test_each_list_asks_to_confirm_only_the_change_that_opens_something():
     assert "Jane Roe" in facts((), ("Jane Roe",)) and facts(("Jane Roe",), ()) is None
     assert facts(("Jane Roe",), ("jane roe",)) is None
     assert "sites" in folders((), ("sites",)) and folders(("sites",), ()) is None
+
+
+# ---- the owner's closed folders (2026-12-10): * opens every folder but the closed ones ----------------------------
+
+
+@pytest.mark.parametrize(
+    ("value", "words"),
+    [
+        (["email-drafts", "Clients/acme", "a/b/c/d"], None),
+        ([f"d{n}" for n in range(30)], None),
+        ([f"d{n}" for n in range(31)], "at most 30"),
+        (["a/b/c/d/e"], "1 to 4"),
+        ([""], "1 to 4"),
+        (["drafts/../x"], "hidden"),
+        ([".private"], "hidden"),
+        (["drafts\\x"], "\\"),
+        (["email-drafts", "Email-Drafts"], "already in the list"),
+        (["*"], "cannot be closed"),
+        (["secrets"], "already closed"),
+        (["Health/2026"], "already closed"),
+        (["intentions"], "already closed"),
+        (["goals/g-1"], "already closed"),
+        ("email-drafts", "a list"),
+    ],
+)
+def test_the_closed_folders_list_takes_plain_folders_that_are_not_closed_already(value, words):
+    problem = worker_options.closed_folders_problem(value)
+    assert problem is None if words is None else words in (problem or ""), problem
+
+
+def test_the_closed_folders_are_a_team_list_that_asks_only_when_one_is_reopened():
+    entry = entry_by_key("team_closed_folders")
+    assert (entry.card, entry.kind, entry.default) == (TEAM, "list", ())
+    assert entry.check is worker_options.closed_folders_problem and "*" in entry.description
+    settings = Settings(_env_file=None, agent_id="a")
+    assert settings.team_closed_folders == () and "team_closed_folders" not in Settings.model_fields
+    assert entry.loosens((), ("email-drafts",)) is None  # closing tightens
+    assert "email-drafts" in entry.loosens(("email-drafts",), ())
+    assert entry.loosens(("email-drafts",), ("Email-Drafts",)) is None
+    assert "every" in entry_by_key("team_shareable_folders").loosens((), ("*",))
+
+
+def test_a_path_is_closed_below_a_built_in_or_an_owner_folder_part_by_part_whatever_its_case():
+    closed = ("email-drafts", "Clients/Acme")
+    for parts, under in (
+        (("secrets", "k.txt"), "secrets"),
+        (("Health", "2026", "a.md"), "Health"),
+        (("HEALTH-data", "a.md"), "HEALTH-data"),
+        (("identity", "x"), "identity"),
+        (("intentions", "r", "plan.md"), "intentions"),
+        (("Email-Drafts", "a.md"), "email-drafts"),
+        (("clients", "acme", "x", "a.md"), "Clients/Acme"),
+        (("email-drafts-old", "a.md"), None),
+        (("clients", "acmex", "a.md"), None),
+        (("clients", "a.md"), None),
+        (("notes.md",), None),
+    ):
+        assert worker_options.closed_under(parts, closed) == under, parts

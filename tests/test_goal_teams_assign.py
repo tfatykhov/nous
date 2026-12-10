@@ -704,6 +704,27 @@ async def test_an_online_task_is_given_a_file_outside_task_folders_from_notes_at
     assert not (await assign(w, on=tools(w, arrival_n=10), inputs=["other/a.md"]))[1]
 
 
+async def test_with_star_an_online_task_is_given_any_open_file_and_no_closed_one(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    for name in ("top.md", "a/b/c/deep.md", "secrets/k.txt", "Health/a.md", "email-drafts/d.md"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("text")
+    (tmp_path / f"intentions/{w.root.id}").mkdir(parents=True)
+    (tmp_path / f"intentions/{w.root.id}/plan.md").write_text("the coordinator's")
+    w.env.settings._team_shareable_folders = ("*",)
+    w.env.settings._team_closed_folders = ("Email-Drafts",)  # read at each call
+    closed = "closed to members that go online"
+    for n, path in enumerate(("secrets/k.txt", "Health/a.md", "email-drafts/d.md"), start=1):
+        text = await refused(w, closed, OUT, on=tools(w, arrival_n=n), inputs=[path])
+        assert path in text, text
+    # The coordinator's own notes are no listed folder: given, although intentions is closed.
+    for n, path in enumerate(("top.md", "a/b/c/deep.md", f"intentions/{w.root.id}/plan.md"), start=4):
+        text, is_error = await assign(w, OUT, on=tools(w, arrival_n=n), member=f"R {n}", inputs=[path])
+        assert not is_error, (path, text)
+        for run in await runs(w):
+            await finish(w, run)
+
+
 @pytest.mark.parametrize(("base", "given"), [({"tools": ["write_file"]}, False), (PRIVATE, False), (OUT, True)])
 async def test_a_task_that_goes_online_is_given_files_of_such_tasks_only(runner_env, tmp_path, base, given):  # noqa: F811
     w = await world(runner_env, tmp_path)

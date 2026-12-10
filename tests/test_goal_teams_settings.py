@@ -181,6 +181,7 @@ def test_none_is_read_when_the_app_is_built():
         "team_private_skills",
         "team_public_facts",
         "team_shareable_folders",
+        "team_closed_folders",
         "team_repositories_mode",
         *NUMBERS,
     }

@@ -31,7 +31,8 @@ TYPES = "worker_member_types"
 TEAMS = (
     "coordinator_mode", "goal_resource_mode", "team_formation_mode", "brief_check_mode", "brief_check_model",
     "team_online_shared_mode", "team_read_only_tools", "team_private_skills", "team_public_facts",
-    "team_shareable_folders", "file_analysis_model", "goal_auto_finish_mode", "team_repositories_mode",
+    "team_shareable_folders", "team_closed_folders", "file_analysis_model", "goal_auto_finish_mode",
+    "team_repositories_mode",
 )
 HAIKU = "claude-haiku-5-5"
 
@@ -121,6 +122,23 @@ async def test_the_three_team_lists_ask_when_they_open_something_and_hold_after_
         assert settings.team_shareable_folders == ("sites",)
     with pytest.raises(AutonomyRefused):
         await r.store.set_entry("team_shareable_folders", ["goals"], "owner", confirm=True)
+
+
+async def test_closing_a_folder_asks_nothing_reopening_asks_and_a_listed_folder_below_one_is_refused(rig):  # noqa: F811
+    r = await rig()
+    await r.store.set_entry("team_closed_folders", ["email-drafts", "Clients"], "owner")  # closing asks nothing
+    with pytest.raises(NeedsConfirm):
+        await r.store.set_entry("team_closed_folders", ["email-drafts"], "owner")
+    await r.store.set_entry("team_closed_folders", ["Clients"], "owner", confirm=True)
+    for settings in (r.settings, (await rig()).settings):
+        assert settings.team_closed_folders == ("Clients",)
+    for refused in (["secrets"], ["Health"], ["*"]):
+        with pytest.raises(AutonomyRefused):
+            await r.store.set_entry("team_closed_folders", refused, "owner", confirm=True)
+    with pytest.raises(AutonomyRefused, match="closed to members that go online"):
+        await r.store.set_entry("team_shareable_folders", ["clients/acme"], "owner", confirm=True)
+    await r.store.set_entry("team_shareable_folders", ["*", "sites"], "owner", confirm=True)
+    assert r.settings.team_shareable_folders == ("*", "sites")
 
 
 @pytest.mark.parametrize(

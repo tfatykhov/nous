@@ -274,9 +274,13 @@ def read_only_tools_problem(value: Any) -> str | None:
 
 PRIVATE_SKILLS_MAX, PRIVATE_SKILL_CHARS = 60, 100
 PUBLIC_FACTS_MAX, PUBLIC_FACT_CHARS = 30, 120
-SHAREABLE_FOLDERS_MAX, SHAREABLE_FOLDER_PARTS = 10, 4
-# Folders of Nous's own work: a session's notes and tasks, goals, attachments, jobs, undo copies. Compared casefolded.
-CLOSED_FOLDERS = frozenset({"intentions", "goals", "attachments", "claude-jobs", ".nous-undo"})
+SHAREABLE_FOLDERS_MAX, SHAREABLE_FOLDER_PARTS, CLOSED_FOLDERS_MAX = 10, 4, 30
+# Closed to members that go online whatever the owner lists, compared casefolded: the folders of Nous's own work (a
+# session's notes and tasks, goals, attachments, jobs, undo copies) and those of the owner's private things.
+CLOSED_FOLDERS = frozenset(
+    {"intentions", "goals", "attachments", "claude-jobs", ".nous-undo", "secrets", "health", "health-data", "identity"}
+)
+ALL_FOLDERS = "*"  # in the shareable list: every workspace file that is not under a closed folder
 
 
 def _has_control(text: str) -> bool:
@@ -317,23 +321,63 @@ def public_facts_problem(value: Any) -> str | None:
 
 def folders_problem(value: Any) -> str | None:
     """Why ``value`` is not the owner's list of workspace folders whose files online members may get, or None: each a
-    relative path of 1 to 4 parts joined by ``/``, none hidden or ``..``, and not a folder of Nous's own work."""
+    relative path of 1 to 4 parts joined by ``/``, none hidden or ``..``, and not under ``CLOSED_FOLDERS``; or
+    ``ALL_FOLDERS``, every folder that is not closed."""
     if not isinstance(value, (list, tuple)) or not all(isinstance(item, str) for item in value):
         return "Folders online members may read must be a list of folders."
     if len(value) > SHAREABLE_FOLDERS_MAX:
         return f"The list can hold at most {SHAREABLE_FOLDERS_MAX} folders."
     for item in value:
-        if "\\" in item:
-            return "Join the parts of a folder with /, not \\."
-        parts = item.split("/")
-        if not 1 <= len(parts) <= SHAREABLE_FOLDER_PARTS or "" in parts or _has_control(item):
-            return f"Each entry must be a workspace folder, such as sites or a/b: 1 to {SHAREABLE_FOLDER_PARTS} parts."
-        if any(part.startswith(".") for part in parts):
-            return "A folder cannot be hidden or hold a part that starts with a dot, such as .. or .git."
-        if parts[0].casefold() in CLOSED_FOLDERS:
-            return f"{parts[0]} cannot be listed: it holds Nous's own work."
+        if problem := _folder_problem(item):
+            return problem
+        if (top := item.split("/")[0]).casefold() in CLOSED_FOLDERS:
+            return f"{top} cannot be listed: it holds Nous's own work or private things, closed to online members."
     if len(set(value)) != len(value):
         return "That folder is already in the list."
+    return None
+
+
+def closed_folders_problem(value: Any) -> str | None:
+    """Why ``value`` is not the owner's list of folders closed to online members besides ``CLOSED_FOLDERS``, or None:
+    entries as ``folders_problem`` takes them, each once whatever its case, none closed already."""
+    if not isinstance(value, (list, tuple)) or not all(isinstance(item, str) for item in value):
+        return "Folders closed to online members must be a list of folders."
+    if len(value) > CLOSED_FOLDERS_MAX:
+        return f"The list can hold at most {CLOSED_FOLDERS_MAX} folders."
+    for item in value:
+        if item == ALL_FOLDERS:
+            return "* cannot be closed: list the folders to close."
+        if problem := _folder_problem(item):
+            return problem
+        if item.split("/")[0].casefold() in CLOSED_FOLDERS:
+            return f"{item} is already closed: Nous's own folders and its private ones always are."
+    if len({item.casefold() for item in value}) != len(value):
+        return "That folder is already in the list."
+    return None
+
+
+def _folder_problem(item: str) -> str | None:
+    if "\\" in item:
+        return "Join the parts of a folder with /, not \\."
+    parts = item.split("/")
+    if not 1 <= len(parts) <= SHAREABLE_FOLDER_PARTS or "" in parts or _has_control(item):
+        return f"Each entry must be a workspace folder, such as sites or a/b: 1 to {SHAREABLE_FOLDER_PARTS} parts."
+    if any(part.startswith(".") for part in parts):
+        return "A folder cannot be hidden or hold a part that starts with a dot, such as .. or .git."
+    return None
+
+
+def closed_under(parts: Sequence[str], closed: Sequence[str]) -> str | None:
+    """The closed folder a path of ``parts`` (below the workspace) sits in, compared part by part casefolded: one of
+    ``CLOSED_FOLDERS`` as ``parts`` spell it, or one of the owner's ``closed`` (``Settings.team_closed_folders``) as
+    listed; None for none."""
+    folded = [part.casefold() for part in parts]
+    if folded[:1] and folded[0] in CLOSED_FOLDERS:
+        return parts[0]
+    for folder in closed:
+        above = folder.casefold().split("/")
+        if folded[: len(above)] == above:
+            return folder
     return None
 
 
