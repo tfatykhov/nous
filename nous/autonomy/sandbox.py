@@ -3,7 +3,9 @@ to confirm, and whether a goal's team may use it.
 
 The master switch and the home network are entries of the settings store. The rest is a goal's own (three columns of
 ``brain.goals``, migration 128): whether its team may use the sandbox, whether its commands reach the home network, and
-its repositories; and, migration 144, those of them where its commands may open a pull request and merge it. A goal
+its repositories; and, migration 144, those of them where its commands may open a pull request and merge it; and,
+migration 148, whether its team may make private repositories (else the owner's Team-tab setting says) and those it
+made. A goal
 is named as the owner reads it (``G-0012``) and, in the files the sandbox's programs share, by its ``folder_name``
 (``g12``).
 """
@@ -12,7 +14,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from sqlalchemy import ColumnElement, select
@@ -34,6 +36,10 @@ _GOAL = re.compile(r"G-([0-9]{4,18})")
 _FOLDER = re.compile(r"g([1-9][0-9]{0,3})")
 # The relay's own pattern (box/relay.py): one row it does not take closes it for all.
 _REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}/[A-Za-z0-9_.-]{1,100}")
+# The name a team gives a repository it makes: one form, which the code host keeps as it is.
+_MADE_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
+MADE_MAX = 3
+MAKE_KEY = "team_repositories_mode"
 
 
 # ---- the two entries of the store --------------------------------------------------------------------------------
@@ -70,12 +76,19 @@ class GoalSandbox:
     home_open: bool = True
     repositories: tuple[str, ...] = ()
     merge: tuple[str, ...] = ()  # of ``repositories``: where its commands may open a pull request and merge it
+    make: bool | None = None  # whether its team may make repositories; None: as the owner's Team tab says
+    made: tuple[str, ...] = field(default=(), compare=False)  # those it made: only its team adds one
 
     @classmethod
     def of(cls, goal: Any) -> GoalSandbox:
         """What ``goal``'s row holds."""
         return cls(
-            goal.sandbox, goal.sandbox_home, tuple(goal.sandbox_repositories or ()), tuple(goal.sandbox_merge or ())
+            goal.sandbox,
+            goal.sandbox_home,
+            tuple(goal.sandbox_repositories or ()),
+            tuple(goal.sandbox_merge or ()),
+            goal.sandbox_make,
+            tuple(goal.sandbox_made or ()),
         )
 
     def columns(self) -> dict[str, Any]:
@@ -84,6 +97,7 @@ class GoalSandbox:
             "sandbox_home": self.home_open,
             "sandbox_repositories": list(self.repositories),
             "sandbox_merge": list(self.merge),
+            "sandbox_make": self.make,
         }
 
 
@@ -97,6 +111,24 @@ MIXED = "The members of this goal may read private things and go online. Such a 
 MERGE_OUTSIDE = "Allow merging only in a repository of the list above."
 OWN_REPOSITORY = "Nous's own repository cannot be merged to from the sandbox."
 MERGE_LATER = "Allow merging on the goal's page once it is made."
+MAKE_LATER = "Say whether its team may make repositories on the goal's page once it is made."
+MAKE_SENTENCE = (
+    "The team may then make up to 3 private repositories under the relay's account, with names it chooses, push to "
+    "them and merge in them with no person's step. Nothing is ever deleted or renamed."
+)
+
+
+def may_make(settings: Any, goal: Any) -> bool:
+    """Whether ``goal``'s team may make repositories: its own word, else the owner's Team-tab setting."""
+    own = goal.sandbox_make
+    return own if own is not None else getattr(settings, MAKE_KEY, "off") == "on"
+
+
+def made_name_problem(name: Any) -> str | None:
+    """Why a team cannot give a repository it makes the name ``name``, or None."""
+    if isinstance(name, str) and _MADE_NAME.fullmatch(name):
+        return None
+    return "name it with 1 to 40 lowercase letters, digits and hyphens, beginning with a letter or digit"
 
 
 def is_repository(name: Any) -> bool:
@@ -132,10 +164,11 @@ def goal_problem(new: GoalSandbox, *, team: bool, mixes: bool) -> str | None:
     return MERGE_OUTSIDE if any(item not in new.repositories for item in new.merge) else None
 
 
-def goal_loosens(old: GoalSandbox, new: GoalSandbox) -> str | None:
-    """What the owner is asked to confirm before ``old`` becomes ``new``, or None: more commands, and repositories that
-    are added or may be merged to. Opening the home network is not asked about, as on the Sandbox tab, and nothing while
-    it is off."""
+def goal_loosens(old: GoalSandbox, new: GoalSandbox, *, tab: bool = False) -> str | None:
+    """What the owner is asked to confirm before ``old`` becomes ``new``, or None: more commands, repositories that
+    are added or may be merged to, and its team making repositories (``tab``: the Team tab lets teams make them, which a
+    goal without a word of its own follows). Opening the home network is not asked about, as on the Sandbox tab, and
+    nothing while it is off."""
     if not new.on:
         return None
     said = [] if old.on else [ON_SENTENCE]
@@ -153,7 +186,18 @@ def goal_loosens(old: GoalSandbox, new: GoalSandbox) -> str | None:
             f"Commands may then open a pull request in {', '.join(merged)} and merge it to its main branch with no "
             "person's step. If anything is published or deployed from that branch, it will be, at once."
         )
+    # Yes holds also once the Team tab says no; following a Team tab that says yes is asked when it did not before.
+    may_before = old.on and (tab if old.make is None else old.make)
+    if (new.make is True and (not old.on or old.make is not True)) or (new.make is None and tab and not may_before):
+        said.append(MAKE_SENTENCE)
     return " ".join(said) or None
+
+
+_MAKE_WORDS = {
+    True: "its team may make repositories",
+    False: "its team may not make repositories",
+    None: "its team makes repositories as the Team tab says",
+}
 
 
 def goal_words(old: GoalSandbox, new: GoalSandbox) -> str:
@@ -168,6 +212,8 @@ def goal_words(old: GoalSandbox, new: GoalSandbox) -> str:
     said += [f"repository {item} added" for item in added] + [f"repository {item} removed" for item in gone]
     said += [f"merge allowed in {item}" for item in new.merge if item not in old.merge]
     said += [f"merge no longer allowed in {item}" for item in old.merge if item not in new.merge]
+    if old.make != new.make:
+        said.append(_MAKE_WORDS[new.make])
     return f"Sandbox: {', '.join(said) or 'the order of its repositories'}."
 
 
@@ -194,9 +240,14 @@ def solo_session(agent_id: str):
 
 
 def effective(settings: Any, goal: Any) -> GoalSandbox:
-    """An explicit team grant takes precedence. Standing access only reaches the public network."""
+    """An explicit team grant takes precedence. Standing access only reaches the public network, and the repositories
+    its team made that are still listed: only while standing access lasts."""
     if not goal.sandbox and standing.enabled(settings, goal) and not getattr(goal, "standing_sandbox_denied", False):
-        return GoalSandbox(True, False, ())
+        made = tuple(goal.sandbox_made or ())
+        lower = {item.lower() for item in made}  # in any spelling, as the relay's made list is written
+        repositories = tuple(item for item in goal.sandbox_repositories or () if item.lower() in lower)
+        merge = tuple(item for item in goal.sandbox_merge or () if item.lower() in lower)
+        return GoalSandbox(True, False, repositories, merge, goal.sandbox_make, made)
     return GoalSandbox.of(goal)
 
 

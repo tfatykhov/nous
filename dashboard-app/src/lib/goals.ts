@@ -63,6 +63,13 @@ export interface GoalSandbox extends SandboxWords {
   repositories: string[];
   /** Of `repositories`: where its commands may open a pull request and merge it. */
   merge: string[];
+  /** Whether its team may make private repositories; null: as the owner's Team tab says (`make_default`). */
+  make_repositories: boolean | null;
+  make_default: boolean;
+  /** Those its team made; a name stays here when the owner removes it from `repositories`. */
+  made: string[];
+  /** The relay's account, under which its team makes them; null while it has not said it. */
+  account: string | null;
   can_edit: boolean;
 }
 

@@ -29,7 +29,7 @@ from nous import team_task, worker_options
 from nous.api.call_outcome import TelegramDelivery
 from nous.api.execution_context import DeliveryRefused, ExecutionContext, OutsideMark
 from nous.api.telegram_tools import _MAX_FILE_SIZE
-from nous.autonomy import tool_guard
+from nous.autonomy import sandbox, sandbox_files, tool_guard
 from nous.brain import intentions
 from nous.config import owner_sends_on
 from nous.goals import charter, default_prompt, evidence, spend
@@ -281,6 +281,12 @@ class GoalChain:
                 started_at=row.started_at,
                 team=row.team,
                 may_request_team=row.ended_at is None and goal_team.can_form(goal, self._settings),
+                may_make_repository=row.team
+                and row.ended_at is None
+                and len(goal.sandbox_made or []) < sandbox.MADE_MAX
+                and sandbox.may_make(self._settings, goal)
+                and sandbox.goal_refusal(self._settings, goal) is None
+                and await asyncio.to_thread(lambda: sandbox_files.relay_login(sandbox_files.read_parts())) is not None,
             )
             scope = evidence.Scope(
                 agent_id=self._agent_id,
@@ -332,8 +338,6 @@ class GoalChain:
 
         block = await self._goal_block(goal.id, render)
         if not ended and not row.team and team_task.box_ready() and worker_options.usable(self._settings):
-            from nous.autonomy import sandbox
-
             if sandbox.goal_refusal(self._settings, goal) is None:
                 block += (
                     '\nYou may spawn a dedicated sandbox worker with spawn_task(only_tools=["set:box"]). '

@@ -65,8 +65,7 @@ def can_form(goal: Goal, settings: Any) -> bool:
         and goal.state == "active"
         and not goal.team
         and goal.mode == "contained"
-        and not goal.mix_private_web
-        and not goal.sandbox
+        and not goal.mix_private_web  # no sandbox clause: migrations 128 and 138 keep an eligible goal's off
         and goal.pending_request not in ("stop", "cancel")
         and formation_on(settings)
     )

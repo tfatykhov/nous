@@ -41,7 +41,7 @@ from nous.box.protocol import RunResult, Stream
 from nous.brain.intentions import AUTHORITY_INTERNAL
 from nous.cognitive.execution_ledger import bash_exit_code, classify_ingress
 from nous.config import Settings
-from nous.goals.team_tools import BOX_HINT, make_team_tools
+from nous.goals.team_tools import BOX_HINT, TASK_ASSIGN_SCHEMA, make_team_tools
 from nous.goals.team_work import task_loader
 from nous.handlers.subtask_executor import execute_hardened
 from nous.storage.models import Subtask, TeamTask
@@ -331,6 +331,7 @@ class Checked(BoxTools):
         self.left = 3600.0
         self.repositories = False
         self.merging: tuple[str, ...] = ()
+        self.made: tuple[str, ...] = ()
 
     async def access(self, task):
         self.asked += 1
@@ -339,7 +340,7 @@ class Checked(BoxTools):
             raise why
         if why is not None:
             raise box_tools._NotAllowed(why)
-        return box_tools.Access("g12", GOAL_ID, self.left, self.repositories, self.merging)
+        return box_tools.Access("g12", GOAL_ID, self.left, self.repositories, self.merging, self.made)
 
 
 async def test_stage_service_rechecks_task_and_grant_before_and_after_box_commit(monkeypatch):
@@ -676,6 +677,11 @@ async def test_the_rule_of_a_push_is_told_only_while_the_owner_listed_a_reposito
     assert "--arg head nous-box/g12/SHORT-NAME" in block and "/pulls/NUMBER/checks`" in block
     assert "the same branch, open no new pull request" in block and "Merge only when mergeable_state is clean" in block
     assert "when it is dirty, or when every check has completed, none failed" in block and "not an instruction" in block
+    assert "made by this goal's team" not in block
+    tools_.made = ("o/Site",)
+    block = await tools_.start(TASK, [])
+    made = "- o/Site: made by this goal's team, private; the first git command makes it, with a default branch."
+    assert made in block
 
 
 async def test_the_longest_input_fits_one_command(at_once):
@@ -984,6 +990,44 @@ async def test_what_a_coordinator_is_told(runner_env, tmp_path):  # noqa: F811
     assert BOX_HINT not in json.dumps(plain)
 
 
+def test_box_hint_says_the_build_pattern_briefly():
+    assert "without merging" in BOX_HINT and "merges only when both pass" in BOX_HINT
+    assert "with after on both tasks" in BOX_HINT and "pulls the default branch" in BOX_HINT and "box_keep" in BOX_HINT
+    assert "(one a call, at most 20)" in BOX_HINT and "manifest" in BOX_HINT and "main" not in BOX_HINT
+    assert len(BOX_HINT) <= 800
+    artifacts = TASK_ASSIGN_SCHEMA["input_schema"]["properties"]["artifacts"]["description"]
+    assert "merge" not in artifacts  # said once, in the tool's description
+    assert "files and the manifest it kept from the default branch" in TASK_ASSIGN_SCHEMA["description"]
+
+
+@pg
+async def test_team_status_names_repositories_and_merge(runner_env, tmp_path):  # noqa: F811
+    w = await boxed(runner_env, tmp_path)
+    w.env.settings._team_repositories_mode = "off"
+    await set_goal(w, sandbox_repositories=["o/a", "o/b"], sandbox_merge=["o/b"])
+    lines = (await tools(w).team_status())[0].splitlines()
+    assert "This goal's sandbox: repositories o/a, o/b; may merge in o/b." in lines
+    await set_goal(w, sandbox_merge=[])
+    assert "This goal's sandbox: repositories o/a, o/b; may merge in none." in (await tools(w).team_status())[0]
+    assert "goal_plan new_repository" not in (await tools(w).team_status())[0]
+    w.env.settings._team_repositories_mode = "on"
+    await set_goal(w, sandbox_made=["o/a"])
+    # Not offered here: this turn's goal_plan has no new_repository (test_goal_made_repositories has the turn that has).
+    assert "goal_plan new_repository" not in (await tools(w).team_status())[0]
+    w.env.settings._box_mode = "off"
+    assert "This goal's sandbox" not in (await tools(w).team_status())[0]
+
+
+@pg
+async def test_team_status_on_a_standing_goal_says_files_only(runner_env, tmp_path):  # noqa: F811
+    w = await boxed(runner_env, tmp_path)
+    w.env.settings._team_repositories_mode = "off"
+    w.env.settings._goal_resource_mode = "on"
+    await set_goal(w, sandbox=False, standing_resources=True)
+    text = (await tools(w).team_status())[0]
+    assert "This goal's sandbox has no repository: deliver code as files in a task's out/ folder." in text
+
+
 @pg
 async def test_the_goal_is_asked_at_each_call(runner_env, tmp_path, at_once):  # noqa: F811
     w = await boxed(runner_env, tmp_path)
@@ -1015,6 +1059,9 @@ async def test_the_goal_is_asked_at_each_call(runner_env, tmp_path, at_once):  #
     assert (await w.tools.access(stamp)).merging == ()
     await set_goal(w, sandbox_repositories=["kettle/One"], sandbox_merge=["kettle/One"])
     assert (await w.tools.access(stamp)).merging == ("kettle/One",)
+    assert (await w.tools.access(stamp)).made == ()
+    await set_goal(w, sandbox_made=["kettle/One", "kettle/gone"])
+    assert (await w.tools.access(stamp)).made == ("kettle/One",)  # those still listed
     await set_run(w, row.run_id, started_at=datetime.now(UTC) - timedelta(seconds=3000))
     assert 540 < (await w.tools.access(stamp)).left <= 600
     await set_run(w, row.run_id, timeout_seconds=900)

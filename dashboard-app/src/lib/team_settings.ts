@@ -106,6 +106,8 @@ export const READ_ONLY = 'team_read_only_tools';
 export const READ_ONLY_ADD_LABEL = 'Add a tool';
 export const READ_ONLY_HINT = 'The full name, such as mcp__docs__search.';
 export const READ_ONLY_NONE_TEXT = 'None. A waiting plan step holds every call of a connected service.';
+/** Whether the team of a goal that says nothing of its own may make private repositories. */
+export const MAKE_REPOSITORIES = 'team_repositories_mode';
 
 // ── Requests ────────────────────────────────────────────────────────────────
 
@@ -283,7 +285,7 @@ export function diffLines(before: string, after: string): DiffLine[] {
 const DEFAULT_WORDS: Record<string, string> = {
   [MODE]: 'Off', [MODELS]: "the server's two", [SETS]: 'the starting sets', [ROLES]: 'none', [TYPES]: 'the built-in types',
   [COORDINATOR]: 'Off', [FORMATION]: 'Off', [RESOURCES]: 'Off', [CHECK]: CHECK_WORDS.refuse, [CHECK_MODEL]: 'claude-haiku-5-5', [FILE_MODEL]: 'claude-haiku-5-5',
-  [AUTO_FINISH]: 'On', [SHARED_OUT]: 'Off', [READ_ONLY]: 'none',
+  [AUTO_FINISH]: 'On', [SHARED_OUT]: 'Off', [READ_ONLY]: 'none', [MAKE_REPOSITORIES]: 'On',
 };
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
@@ -299,7 +301,7 @@ export const coordinatorText = (word: string) =>
 
 function valueWords(key: string, value: unknown): string {
   if (value === null || value === undefined) return DEFAULT_WORDS[key] ?? 'the default';
-  if (key === MODE || key === COORDINATOR || key === FORMATION || key === RESOURCES || key === AUTO_FINISH || key === SHARED_OUT) return SWITCH_WORDS[String(value)] ?? String(value);
+  if (key === MODE || key === COORDINATOR || key === FORMATION || key === RESOURCES || key === AUTO_FINISH || key === SHARED_OUT || key === MAKE_REPOSITORIES) return SWITCH_WORDS[String(value)] ?? String(value);
   if (key === READ_ONLY) return Array.isArray(value) && value.length ? listWords(value.map(String)) : DEFAULT_WORDS[READ_ONLY];
   if (key === CHECK) return CHECK_WORDS[String(value)] ?? String(value);
   if (key === MODELS) return Array.isArray(value) && value.length ? listWords(value.map(String)) : DEFAULT_WORDS[MODELS];

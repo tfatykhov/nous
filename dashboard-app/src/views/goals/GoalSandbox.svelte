@@ -5,13 +5,13 @@
   import { ADD_LABEL, ALREADY_SETTING_TEXT, CANCEL_LABEL, REMOVE_LABEL, SWITCH_WORDS, confirmSentence } from '../../lib/autonomy_settings';
   import { refusalText, type GoalSandbox } from '../../lib/goals';
   import {
-    ADD_REPOSITORY_LABEL, GOAL_CONFIRM_LABEL, HOME_WORDS, MERGE_LABELS, MERGE_ON_TEXT, NO_REPOSITORY_TEXT, REPOSITORY_HINT,
+    ADD_REPOSITORY_LABEL, GOAL_CONFIRM_LABEL, HOME_WORDS, MADE_TEXT, MAKE_DONE, MAKE_LABEL, MAKE_WORDS, MERGE_LABELS, MERGE_ON_TEXT, NO_REPOSITORY_TEXT, REPOSITORY_HINT,
     SANDBOX_HOME_TEXT, SANDBOX_MERGE_TEXT, SANDBOX_OFF_DONE, SANDBOX_OFF_TEXT, SANDBOX_ON_DONE, SANDBOX_REPOSITORIES_TEXT, SANDBOX_TAB_LINK,
-    homeText, sandboxFinishedText, saveGoalSandbox, typedRepository, type GoalSandboxBody,
+    homeText, makeText, sandboxFinishedText, saveGoalSandbox, typedRepository, type GoalSandboxBody,
   } from '../../lib/sandbox_settings';
 
   // F125: what a goal with a team has of the sandbox (its detail's `sandbox`): whether its team may use it, the home
-  // network, its repositories and where it may merge. A change sends all of it, and what the page showed: it is refused when that has changed
+  // network, its repositories and where it may merge, and whether its team may make repositories of its own. A change sends all of it, and what the page showed: it is refused when that has changed
   // since. The server answers a change that lets its commands do more with a sentence, which stands under the row with the
   // button that confirms it. Every sentence is a text node.
   let {
@@ -20,7 +20,7 @@
     onChanged,
   }: { goal: { ref: string; sandbox: GoalSandbox }; publicOnly?: boolean; onChanged: () => Promise<void> } = $props();
 
-  type Row = 'allowed' | 'home' | 'repositories' | 'merge';
+  type Row = 'allowed' | 'home' | 'repositories' | 'merge' | 'make';
   type Note = { text: string; ok: boolean };
   type Asked = { row: Row; body: GoalSandboxBody; was: GoalSandboxBody; sentence: string; done: string };
 
@@ -30,7 +30,11 @@
   let draft = $state('');
 
   let own = $derived(goal.sandbox);
-  let now = $derived<GoalSandboxBody>({ on: own.allowed, home_open: own.home_open, repositories: own.repositories, merge: own.merge });
+  let now = $derived<GoalSandboxBody>({
+    on: own.allowed, home_open: own.home_open, repositories: own.repositories, merge: own.merge, make_repositories: own.make_repositories,
+  });
+  let makeWord = $derived(own.make_repositories === null ? 'default' : own.make_repositories ? 'yes' : 'no');
+  const MAKE_VALUE: Record<string, boolean | null> = { default: null, yes: true, no: false };
   const id = (part: string) => `goal-x.${goal.ref}.${part}`;
 
   // For another goal, nothing of this one's carries over.
@@ -50,7 +54,7 @@
 
   /** What the owner clicked stays checked in the page even when the change was refused or only asked about. */
   function recheck() {
-    for (const part of [`allowed.${own.allowed ? 'on' : 'off'}`, `home.${own.home_open ? 'open' : 'closed'}`]) {
+    for (const part of [`allowed.${own.allowed ? 'on' : 'off'}`, `home.${own.home_open ? 'open' : 'closed'}`, `make.${makeWord}`]) {
       const radio = document.getElementById(id(part)) as HTMLInputElement | null;
       if (radio) radio.checked = true;
     }
@@ -96,6 +100,7 @@
     await tick();
     recheck();
     if (row === 'merge' && merged && own.repositories.includes(merged)) await focus(`merge.${merged}`);
+    else if (row === 'make') await focus(`make.${makeWord}`);
     else await focus(row === 'repositories' || row === 'merge' ? 'add' : `allowed.${own.allowed ? 'on' : 'off'}`);
   }
 
@@ -124,7 +129,7 @@
       <p id={id('sentence')} class="sentence">{question.sentence}</p>
       <div class="actions">
         <Button size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null}
-          onclick={() => void send(row, question.body, question.done, question)}>{busy === row ? 'Saving…' : row === 'allowed' ? GOAL_CONFIRM_LABEL.on : row === 'merge' ? GOAL_CONFIRM_LABEL.merge : GOAL_CONFIRM_LABEL.repository}</Button>
+          onclick={() => void send(row, question.body, question.done, question)}>{busy === row ? 'Saving…' : row === 'allowed' || row === 'make' ? GOAL_CONFIRM_LABEL.on : row === 'merge' ? GOAL_CONFIRM_LABEL.merge : GOAL_CONFIRM_LABEL.repository}</Button>
         <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null} onclick={() => void cancel()}>{CANCEL_LABEL}</Button>
       </div>
     </div>
@@ -135,7 +140,7 @@
   {/if}
 {/snippet}
 
-{#snippet choice(row: 'allowed' | 'home', label: string, words: [string, string][], value: string, pick: (word: string) => void)}
+{#snippet choice(row: 'allowed' | 'home' | 'make', label: string, words: [string, string][], value: string, pick: (word: string) => void)}
   <span class="label">{label}</span>
   <fieldset class="choice" disabled={busy !== null}>
     <legend class="sr-only">{label}</legend>
@@ -184,7 +189,7 @@
                 {#each own.repositories as name (name)}
                   {@const merging = own.merge.includes(name)}
                   <li class="name">
-                    <span class="value">{name}{#if merging} <span class="status-pill status-pill--ok merging">{MERGE_ON_TEXT}</span>{/if}</span>
+                    <span class="value">{name}{#if merging} <span class="status-pill status-pill--ok merging">{MERGE_ON_TEXT}</span>{/if}{#if own.made.includes(name)} <span class="status-pill status-pill--info merging">{MADE_TEXT}</span>{/if}</span>
                     <span class="buttons">
                       <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null} id={id(`merge.${name}`)}
                         aria-label="{merging ? MERGE_LABELS.stop : MERGE_LABELS.allow} in {name}"
@@ -207,6 +212,16 @@
               <p class="line" id={id('add-hint')}>{REPOSITORY_HINT}</p>
             </form>
             {@render after('repositories')}
+          </div>
+        </li>
+      {/if}
+      {#if own.allowed}
+        <li class="row">
+          {@render choice('make', MAKE_LABEL, MAKE_WORDS, makeWord,
+            (word) => void send('make', { ...now, make_repositories: MAKE_VALUE[word] }, MAKE_DONE[word]))}
+          <div class="more">
+            <p class="description" id={id('d.make')}>{makeText(own.account, own.make_default)}</p>
+            {@render after('make')}
           </div>
         </li>
       {/if}
@@ -234,8 +249,8 @@
   .choice:disabled .opt { cursor: default; }
   .opt input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }
   .opt:has(input:focus-visible) { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
-  .opt-on.on, .opt-open.on { background: var(--ok-bg); color: var(--ok-text); font-weight: 600; }
-  .opt-off.on, .opt-closed.on { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: var(--card-shadow); }
+  .opt-on.on, .opt-open.on, .opt-yes.on { background: var(--ok-bg); color: var(--ok-text); font-weight: 600; }
+  .opt-off.on, .opt-closed.on, .opt-no.on, .opt-default.on { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: var(--card-shadow); }
   .names { list-style: none; margin: 0.375rem 0 0; padding: 0; max-width: 28rem; }
   .name { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding: 0.25rem 0; min-width: 0; }
   .value { font-size: 0.875rem; min-width: 0; overflow-wrap: anywhere; }

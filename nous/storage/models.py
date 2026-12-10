@@ -729,6 +729,10 @@ class Goal(Base):
         JSONB, nullable=False, default=list, server_default="'[]'::jsonb"
     )
     sandbox_merge: Mapped[list] = mapped_column(JSONB, nullable=False, default=list, server_default="'[]'::jsonb")
+    # Migration 148: whether its team may make repositories (None: as the owner's Team tab says), and those it made
+    # (at most 3, checked by the database alone, as the merge list of 144).
+    sandbox_make: Mapped[bool | None] = mapped_column(Boolean)
+    sandbox_made: Mapped[list] = mapped_column(JSONB, nullable=False, default=list, server_default="'[]'::jsonb")
     state: Mapped[str] = mapped_column(Text, nullable=False, default="draft", server_default="draft")
     pause_reason: Mapped[str | None] = mapped_column(Text)
     plan: Mapped[list] = mapped_column(JSONB, nullable=False, default=list, server_default="'[]'::jsonb")

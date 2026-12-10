@@ -12,7 +12,7 @@
     type EntryRow, type LogAnswer,
   } from '../../lib/autonomy_settings';
   import {
-    ADD_MODEL_LABEL, AUTO_FINISH, SHARED_OUT, READ_ONLY, READ_ONLY_ADD_LABEL, READ_ONLY_HINT, READ_ONLY_NONE_TEXT, CHECK, CHECK_KEPT_TEXT, CHECK_MODEL, FILE_MODEL, CHECK_TRY_TEXT, CHECK_WORDS, COORDINATOR, COORDINATOR_TITLE, ROLES_NEEDED_TEXT, TOOL_USE_TITLE,
+    ADD_MODEL_LABEL, AUTO_FINISH, MAKE_REPOSITORIES, SHARED_OUT, READ_ONLY, READ_ONLY_ADD_LABEL, READ_ONLY_HINT, READ_ONLY_NONE_TEXT, CHECK, CHECK_KEPT_TEXT, CHECK_MODEL, FILE_MODEL, CHECK_TRY_TEXT, CHECK_WORDS, COORDINATOR, COORDINATOR_TITLE, ROLES_NEEDED_TEXT, TOOL_USE_TITLE,
     checksText, coordinatorText, DEFAULT_MODELS_LABEL, DEFAULT_MODELS_TEXT, DEFAULT_SETS_LABEL, FORMATION, RESOURCES, HARDENING_OFF_TEXT, KEEP_LABEL, MODE, MODELS,
     MODELS_TITLE, NEW_SET_LABEL, NO_ROLES_TEXT, NO_TEXT, PICK_TEXT, READ_AGAIN_LABEL, ROLES, ROLES_MOVED_TEXT, ROLES_TITLE, SAVED_TEXT, SEARCH_AT,
     SERVER_MODEL_TEXT, SETS, SETS_TITLE, SET_NAME_HINT, SET_NAME_LABEL, TEAM_SUBTITLE, TEAM_TITLE, TOOL_SIDES,
@@ -72,6 +72,7 @@
   let resources = $derived(entries.find((e) => e.key === RESOURCES));
   let formation = $derived(entries.find((e) => e.key === FORMATION));
   let autoFinish = $derived(entries.find((e) => e.key === AUTO_FINISH));
+  let makeRepositories = $derived(entries.find((e) => e.key === MAKE_REPOSITORIES));
   let sharedOut = $derived(entries.find((e) => e.key === SHARED_OUT));
   let readOnlyRow = $derived(entries.find((e) => e.key === READ_ONLY));
   let readOnly = $derived(((readOnlyRow?.value ?? []) as string[]).map(String));
@@ -170,7 +171,7 @@
     busy = null;
     await tick();
     // The radio the owner clicked stays checked in the page even when the change was refused.
-    for (const [name, row] of [['mode', mode], ['coordinator', coordinator], ['formation', formation], ['resources', resources], ['check', check], ['auto-finish', autoFinish], ['shared-out', sharedOut]] as const) {
+    for (const [name, row] of [['mode', mode], ['coordinator', coordinator], ['formation', formation], ['resources', resources], ['check', check], ['auto-finish', autoFinish], ['shared-out', sharedOut], ['make-repositories', makeRepositories]] as const) {
       const radio = document.getElementById(`team-${name}-${row?.value}`) as HTMLInputElement | null;
       if (radio) radio.checked = true;
     }
@@ -581,6 +582,24 @@
       </form>
       <p class="line">{readOnlyRow.applies}</p>
       {@render changed(readOnlyRow)}
+    </section>
+  {/if}
+  {#if makeRepositories}
+    <section class="card" aria-labelledby="team-make-repositories">
+      <h2 id="team-make-repositories">{makeRepositories.label}</h2>
+      <fieldset class="choice" disabled={busy !== null}>
+        <legend class="sr-only">{makeRepositories.label}</legend>
+        {#each makeRepositories.values as word (word)}
+          <label class="opt opt-{word}" class:on={makeRepositories.value === word}>
+            <input type="radio" id="team-make-repositories-{word}" name="team-make-repositories" value={word} checked={makeRepositories.value === word}
+              aria-describedby="team-make-repositories-d" onchange={() => void save(MAKE_REPOSITORIES, MAKE_REPOSITORIES, word, SAVED_TEXT, 'Turn on')} />
+            <span>{SWITCH_WORDS[word] ?? word}</span>
+          </label>
+        {/each}
+      </fieldset>
+      <p class="description" id="team-make-repositories-d">{makeRepositories.description}</p>
+      <p class="line">{makeRepositories.applies}</p>
+      {@render changed(makeRepositories)}
     </section>
   {/if}
   {#if coordinator}<LimitsTab team read={$store.lastUpdated} />{/if}

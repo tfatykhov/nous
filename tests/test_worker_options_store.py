@@ -31,6 +31,7 @@ TYPES = "worker_member_types"
 TEAMS = (
     "coordinator_mode", "goal_resource_mode", "team_formation_mode", "brief_check_mode", "brief_check_model",
     "team_online_shared_mode", "team_read_only_tools", "file_analysis_model", "goal_auto_finish_mode",
+    "team_repositories_mode",
 )
 HAIKU = "claude-haiku-5-5"
 

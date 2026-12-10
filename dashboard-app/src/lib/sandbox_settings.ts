@@ -54,6 +54,8 @@ export interface GoalSandboxBody {
   repositories: string[];
   /** Of `repositories`: where its commands may open a pull request and merge it. */
   merge: string[];
+  /** Whether its team may make repositories; null: as the owner's Team tab says. */
+  make_repositories: boolean | null;
 }
 /** `was`: what the page showed when the change was made. The server refuses it when that is something else by now. */
 export const saveGoalSandbox = (ref: string, body: GoalSandboxBody, was: GoalSandboxBody, confirm: boolean) =>
@@ -126,6 +128,16 @@ export function sandboxFinishedText(own: { allowed: boolean; home_open: boolean;
 export const sandboxSummary = (allowed: boolean) => (allowed ? 'Allowed' : 'Not allowed');
 /** The button that confirms a change of a goal's part. */
 export const GOAL_CONFIRM_LABEL = { on: 'Allow it', repository: 'Add it', merge: 'Allow merging' };
+export const MAKE_LABEL = 'Its team may make repositories';
+export const MAKE_WORDS: [string, string][] = [['default', 'As the Team tab'], ['yes', 'Yes'], ['no', 'No']];
+export const MAKE_DONE: Record<string, string> = {
+  yes: 'Its team may make repositories.', no: 'Its team may not make repositories.', default: 'Its team makes repositories as the Team tab says.',
+};
+export const MADE_TEXT = 'Made by the team';
+/** What letting its team make repositories means, under which account, and what the Team tab says now. */
+export const makeText = (account: string | null, teamTab: boolean) =>
+  `Up to 3 private repositories under ${account ?? "the relay's account once it reports it"}, with names it chooses. None is ever `
+  + `deleted or renamed. The Team tab says ${teamTab ? 'yes' : 'no'}.`;
 
 /** The repositories typed one in a line, without empty lines and repeats. */
 export const typedRepositories = (text: string): string[] => [

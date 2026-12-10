@@ -9,6 +9,7 @@ import json
 import re
 import time
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -132,6 +133,54 @@ def test_what_the_journal_says():
     assert words(GoalSandbox(True, True, ("a/b",), ("a/b",)), GoalSandbox(True, True, ("a/b", "c/d"), ("c/d",))) == (
         "Sandbox: repository c/d added, merge allowed in c/d, merge no longer allowed in a/b."
     )
+
+
+def test_whether_a_team_may_make_repositories_follows_the_team_tab_unless_its_goal_says():
+    entry = entry_by_key(sandbox.MAKE_KEY)
+    assert (entry.card, entry.kind, entry.default, entry.values) == ("team", "switch", "on", ("off", "on"))
+    assert Settings(_env_file=None, agent_id="a").team_repositories_mode == "on"
+    assert entry.loosens("off", "on") and entry.loosens("on", "off") is None and entry.check("yes")
+    for standing, own, may in (("on", None, True), ("off", None, False), ("off", True, True), ("on", False, False)):
+        goal = SimpleNamespace(sandbox_make=own)
+        assert sandbox.may_make(SimpleNamespace(team_repositories_mode=standing), goal) is may
+    # The goal's own value, and what it made, are read from its row; what it made is no part of a change.
+    row = SimpleNamespace(
+        sandbox=True, sandbox_home=False, sandbox_repositories=["o/a"], sandbox_merge=["o/a"], sandbox_make=False,
+        sandbox_made=["o/a"],
+    )  # fmt: skip
+    own = GoalSandbox.of(row)
+    assert (own.make, own.made) == (False, ("o/a",)) and own == GoalSandbox(True, False, ("o/a",), ("o/a",), False)
+    assert own.columns()["sandbox_make"] is False and "sandbox_made" not in own.columns()
+
+
+def test_a_made_repository_is_named_by_the_team_in_one_form():
+    for good in ("site", "a", "my-site-2", "0", "a" * 40):
+        assert sandbox.made_name_problem(good) is None, good
+    for bad in ("", "A", "Site", "../x", "a/b", "-a", "a_b", "a.b", "a" * 41, "a b", None, 5):
+        assert sandbox.made_name_problem(bad), bad
+    assert sandbox.MADE_MAX == 3
+
+
+def test_letting_its_team_make_repositories_asks_once():
+    asks, words = sandbox.goal_loosens, sandbox.goal_words
+    on = GoalSandbox(True)
+    said = asks(on, GoalSandbox(True, make=True))
+    assert "3 private repositories" in said and "deleted or renamed" in said
+    assert asks(GoalSandbox(True, make=True), GoalSandbox(True, make=True)) is None
+    assert asks(on, GoalSandbox(True, make=False)) is None and asks(on, GoalSandbox(True, make=None)) is None
+    assert asks(GoalSandbox(), GoalSandbox(False, make=True)) is None  # nothing asks while it is off
+    assert "3 private repositories" in asks(GoalSandbox(False, make=True), GoalSandbox(True, make=True))
+    # Following a Team tab that says yes asks too: moving to it, and turning the sandbox on with it.
+    assert sandbox.MAKE_SENTENCE in asks(GoalSandbox(True, make=False), on, tab=True)
+    assert asks(GoalSandbox(True, make=False), on) is None  # the Team tab says no
+    turned_on = asks(GoalSandbox(), on, tab=True)
+    assert turned_on.startswith(sandbox.ON_SENTENCE) and sandbox.MAKE_SENTENCE in turned_on
+    assert asks(GoalSandbox(), on) == sandbox.ON_SENTENCE
+    assert asks(GoalSandbox(True, make=True), on, tab=True) is None and asks(on, on, tab=True) is None
+    assert sandbox.MAKE_SENTENCE in asks(on, GoalSandbox(True, make=True), tab=True)  # yes holds when the tab says no
+    assert words(on, GoalSandbox(True, make=True)) == "Sandbox: its team may make repositories."
+    assert words(on, GoalSandbox(True, make=False)) == "Sandbox: its team may not make repositories."
+    assert words(GoalSandbox(True, make=False), on) == "Sandbox: its team makes repositories as the Team tab says."
 
 
 def test_a_goal_has_one_name_for_the_owner_and_one_for_the_sandbox():
@@ -364,6 +413,22 @@ async def test_standing_network_is_public_only_and_owner_denial_survives_setting
     assert sandbox.goal_refusal(settings, await w.store.get(solo.id)) is not None
     settings._box_mode = "off"
     assert sandbox.goal_refusal(settings, await w.store.get(team.id)) == sandbox.OFF
+
+
+@pg
+async def test_make_on_a_solo_standing_goal_is_kept_and_its_sandbox_stays_off(teams, folders):
+    w = teams
+    w.env.settings._goal_resource_mode = "on"
+    w.env.settings._box_mode = "on"
+    solo = await active(w)
+    public = GoalSandbox(True, False, ())
+    made = GoalSandbox(True, False, (), make=True)
+    await w.store.change_sandbox(solo.id, replace(public, make=False), was=public, actor="owner")  # no grant: not asked
+    await w.store.change_sandbox(solo.id, made, was=replace(public, make=False), actor="owner", confirm=True)
+    row = await w.store.get(solo.id)
+    assert (row.sandbox, row.sandbox_make, sandbox.effective(w.env.settings, row)) == (
+        False, True, GoalSandbox(True, False, (), make=True),
+    )  # fmt: skip
 
 
 @pg
@@ -643,3 +708,13 @@ async def test_a_session_of_the_goal_asks_for_a_snapshot_before_its_work(teams, 
     assert at_publish == [0, 1]
     [request] = started(folders)
     assert (request["op"], request["id"]) == ("session_start", f"start-1-g{goal.short_id}")
+
+
+def test_the_reference_names_every_refusal_code_of_the_relay():
+    root = Path(__file__).parents[1]
+    told = ast.get_docstring(ast.parse((root / "box/relay.py").read_text(encoding="utf-8"))) or ""
+    listed = re.search(r"X-Relay`` header: (.*?) \(429", told, re.S)
+    codes = [code.strip() for code in listed.group(1).split(",")] if listed else []
+    doc = (root / "docs/reference/sandbox.md").read_text(encoding="utf-8")
+    table = doc[doc.index("### Relay refusal codes") : doc.index("## Relay HTTP operations")]
+    assert len(codes) > 30 and [code for code in codes if f"`{code}`" not in table] == []

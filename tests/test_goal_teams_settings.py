@@ -178,6 +178,7 @@ def test_none_is_read_when_the_app_is_built():
         "goal_auto_finish_mode",
         "team_online_shared_mode",
         "team_read_only_tools",
+        "team_repositories_mode",
         *NUMBERS,
     }
     for path in (ROOT / "nous").rglob("*.py"):

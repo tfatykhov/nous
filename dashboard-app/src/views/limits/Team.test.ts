@@ -37,6 +37,7 @@ function save(key: string) {
     if (key === 'goal_resource_mode' && value === 'on' && !confirm) return [409, { error: 'Authorize standing access?', needs_confirm: true }];
     if (key === 'team_formation_mode' && value === 'on' && !confirm) return [409, { error: 'Authorize automatic formation?', needs_confirm: true }];
     if (key === 'goal_auto_finish_mode' && value === 'on' && !confirm) return [409, { error: 'Authorize finishing without you?', needs_confirm: true }];
+    if (key === 'team_repositories_mode' && value === 'on' && !confirm) return [409, { error: 'Authorize repositories?', needs_confirm: true }];
     if (key === 'team_online_shared_mode' && value === 'on' && !confirm) return [409, { error: 'Authorize a shared folder?', needs_confirm: true }];
     if (key === 'team_read_only_tools' && (value as string[]).some((n) => !(row.value as string[]).includes(n)) && !confirm) {
       return [409, { error: 'Calls of it then go ahead while a plan step waits.', needs_confirm: true }];
@@ -61,7 +62,7 @@ beforeEach(() => {
     'GET /autonomy/log?kind=team': () => [200, { enabled: true, changes: [] }],
     'GET /autonomy/limits': () => [200, limitsAnswer(NUMBERS)],
     [`GET /autonomy/team/roles/${READER}`]: () => [200, roleText()],
-    ...Object.fromEntries(['worker_options_mode', 'worker_models', 'worker_tool_sets', 'worker_personas', 'worker_member_types', 'coordinator_mode', 'team_formation_mode', 'goal_resource_mode', 'brief_check_mode', 'brief_check_model', 'file_analysis_model', 'goal_auto_finish_mode', 'team_online_shared_mode', 'team_read_only_tools'].map((k) => [`PUT /autonomy/entries/${k}`, save(k)])),
+    ...Object.fromEntries(['worker_options_mode', 'worker_models', 'worker_tool_sets', 'worker_personas', 'worker_member_types', 'coordinator_mode', 'team_formation_mode', 'goal_resource_mode', 'brief_check_mode', 'brief_check_model', 'file_analysis_model', 'goal_auto_finish_mode', 'team_online_shared_mode', 'team_read_only_tools', 'team_repositories_mode'].map((k) => [`PUT /autonomy/entries/${k}`, save(k)])),
   };
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
     const method = init.method ?? 'GET';
@@ -282,6 +283,7 @@ describe('Team: models', () => {
       ['/autonomy/entries/file_analysis_model', { value: 'claude-sonnet-5-5', confirm: false, expected: null }]));
     expect(teamChangeLine(change({ id: 1, key: 'file_analysis_model', label: 'L', old: null, new: 'claude-opus-5-5' }), []))
       .toContain('L: claude-haiku-5-5 to claude-opus-5-5');
+    expect(teamChangeLine(change({ id: 2, key: 'team_repositories_mode', label: 'M', old: null, new: 'off' }), [])).toContain('M: On to Off');
   });
   it('removes one, never the last, and returns to the two', async () => {
     await show({ entries: [modeRow(), modelsRow({ value: ['claude-opus-5-5', 'claude-haiku-5-5'], source: 'owner' }), setsRow(), rolesRow()] });
@@ -1029,6 +1031,7 @@ describe('goals with a team', () => {
     ['goal_resource_mode', 'Let goals use configured resources', 'Authorize standing access?'],
     ['goal_auto_finish_mode', "Finish a team's goal when a check confirms it is done", 'Authorize finishing without you?'],
     ['team_online_shared_mode', 'Let online members share a folder', 'Authorize a shared folder?'],
+    ['team_repositories_mode', 'Let teams make repositories', 'Authorize repositories?'],
   ])('confirms enabling %s and can turn it off again', async (key, label, confirmation) => {
     entries(coordinatorRow({value: 'on'}), coordinatorRow({key, label}));
     await show();

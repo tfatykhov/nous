@@ -398,6 +398,45 @@ async def test_the_relays_list_is_of_version_3_only_while_a_goal_may_merge(folde
     assert told["goals"]["g3"] == ["o/Site", "o/b"]
 
 
+MADE = {**MERGING, "g4": GoalSandbox(True, False, ("o/site", "o/b"), ("o/site",), made=("o/site", "o/old"))}
+
+
+async def test_the_relays_list_is_of_version_4_only_while_a_goal_has_a_made_repository(folders):  # noqa: F811
+    relay = _program("relay")
+    await files_of(MERGING).sync()
+    assert "made" not in written(folders, "relay.json")
+    await files_of(MADE).sync()
+    told = written(folders, "relay.json")
+    # o/old left the lists, so it is not named: a made name is always one of the goal's repositories.
+    assert (told["v"], told["made"], told["goals"]["g4"]) == (4, {"g4": ["o/site"]}, ["o/site", "o/b"])
+    taken = relay.parse_list((folders.conf / "relay.json").read_bytes(), time.time())
+    assert (taken.state, taken.made) == ("ok", {"g4": frozenset({"o/site"})})
+    # A made one the owner no longer lets it merge in is still made: the relay never takes over one of that name.
+    await files_of({"g4": GoalSandbox(True, False, ("o/site",), (), made=("o/site",))}).sync()
+    told = written(folders, "relay.json")
+    assert (told["v"], told["merge"], told["made"]) == (4, {}, {"g4": ["o/site"]})
+
+
+async def test_a_made_name_listed_again_in_another_spelling_is_still_made(folders):  # noqa: F811
+    # Its team may no longer make repositories: what it made stays made.
+    await files_of({"g4": GoalSandbox(True, False, ("O/Site", "o/b"), (), make=False, made=("o/site",))}).sync()
+    told = written(folders, "relay.json")
+    assert (told["v"], told["made"]) == (4, {"g4": ["O/Site"]})  # spelled as its list spells it
+
+
+def test_the_relays_login_is_read_from_a_status_that_is_not_old(folders):  # noqa: F811
+    ready(folders)
+    assert sandbox_files.relay_login(read_parts()) is None
+    for login, expected in (("nous-bot", "nous-bot"), ("bad login", None), (5, None), ("-x", None), ("a" * 40, None)):
+        changed(folders, "relay/relay.json", login=login)
+        assert sandbox_files.relay_login(read_parts()) == expected, login
+    old = datetime.fromtimestamp(time.time() - 700, UTC).isoformat()
+    changed(folders, "relay/relay.json", login="nous-bot", written=old)
+    assert sandbox_files.relay_login(read_parts()) is None
+    (folders.status / "relay/relay.json").unlink()
+    assert sandbox_files.relay_login(read_parts()) is None
+
+
 async def test_the_relay_takes_its_list_and_the_same_names(folders):  # noqa: F811
     relay = _program("relay")
     await files_of().sync()

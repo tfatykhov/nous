@@ -484,6 +484,19 @@ def _auto_finish_loosens(old: Any, new: Any) -> str | None:
     return None
 
 
+_MAKE_LABEL = "Let teams make repositories"
+
+
+def _make_problem(value: Any) -> str | None:
+    return None if value in _SWITCH else f"{_MAKE_LABEL} must be on or off."
+
+
+def _make_loosens(old: Any, new: Any) -> str | None:
+    if old != new and new == "on":
+        return f"For each goal that says nothing of its own: {sandbox.MAKE_SENTENCE}"
+    return None
+
+
 def _resource_problem(value: Any) -> str | None:
     return None if value in _SWITCH else "Goal resource access must be on or off."
 
@@ -811,6 +824,20 @@ ENTRIES: tuple[Entry, ...] = (
         "At once, for the next claim that a goal is done.",
         _auto_finish_problem,
         _auto_finish_loosens,
+        values=_SWITCH,
+        card=TEAM,
+    ),
+    Entry(
+        sandbox.MAKE_KEY,
+        _MAKE_LABEL,
+        "The team of a goal that may use the sandbox may make up to 3 private repositories under the relay's account, "
+        "push to them and merge in them with no person's step, and deploy what it merged. Nothing is ever deleted or "
+        "renamed. A goal's own switch, on its page, says otherwise for that goal.",
+        "switch",
+        "on",
+        "At once, for the next session of a goal.",
+        _make_problem,
+        _make_loosens,
         values=_SWITCH,
         card=TEAM,
     ),
