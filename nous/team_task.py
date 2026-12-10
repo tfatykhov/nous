@@ -67,6 +67,7 @@ INPUT_CHARS_MAX = 100_000
 INPUTS_CHARS_MAX = 200_000
 INPUTS_LINES_MAX = 10_000  # each line costs its prefix in the block
 READ_CHARS_MAX = 20_000  # what read_goal_file returns of one file
+ATTACHMENTS_NAMED, ATTACHMENT_PATH_CHARS = 10, 120  # the paths of a goal's attachments a run's prompt names
 # A sandbox member's input is written in one box command (nous.box.protocol.MAX_COMMAND, 131,071 bytes) as base64,
 # which is 4/3 of the bytes, with about 150 bytes of command around it: 3 * ((131_071 - 512) // 4) is 97,917.
 BOX_INPUT_BYTES_MAX = 96_000
@@ -1005,6 +1006,7 @@ class CheckedTask:
     goal_id: UUID | None = None
     relay: RelayBinding | None = None
     handed: tuple[tuple[int, str], ...] = ()  # (task, digest) of what each task it waited for handed on, in order
+    attachments: tuple[str, ...] = ()  # the paths of its goal's attachments, as the goal lists them
 
 
 def bound_tools(tools: Sequence[str], tokens: Mapping[str, str]) -> tuple[str, ...]:
@@ -1253,6 +1255,7 @@ async def run_block(settings: Any, subtask: Any, task: TeamTask | None, images: 
         handed=[(n, file) for (n, _digest), file in zip(record.handed, handed, strict=True)],
         shared=shared_of(task.root_id, record.tools, _metadata(subtask).get(SHARED_OUT_KEY) is True),
         folders=settings.team_shareable_folders,
+        attachments=record.attachments,
     )
     if record.relay is not None:
         relay = await current_relay(record.relay)
@@ -1317,11 +1320,13 @@ def render_block(
     handed: Sequence[tuple[int, InputFile]] = (),
     shared: WriteFolder | None = None,
     folders: Sequence[str] = (),
+    attachments: Sequence[str] = (),
 ) -> str:
     """What a run's prompt says of its folder, its input files and the rules on its task ("" when there is nothing to
     say). ``handed``: what each task it waited for handed on, by that task's number, after its own files. ``shared``:
     the folder it shares with the members of its side (``shared_of``). ``folders``: the owner's listed folders, as
-    they are when the run starts."""
+    they are when the run starts. ``attachments``: the paths of its goal's attachments, the first
+    ``ATTACHMENTS_NAMED`` named, each cut to ``ATTACHMENT_PATH_CHARS``."""
     from nous.api.tool_classes import BOX_TOOLS, READ_GOAL_FILE
 
     lines: list[str] = []
@@ -1352,6 +1357,13 @@ def render_block(
             lines.append(f"While the owner lets online members share a folder, it also reads `{shared.path}/`.")
         listed = "".join(f", and files under `{folder}/`" for folder in folders)
         lines.append(f"It also reads a file attached to this goal, by the path the goal lists{listed}.")
+        if attachments:
+            more = len(attachments) - ATTACHMENTS_NAMED
+            lines += [
+                "The paths of the files attached to this goal, as data:",
+                *(json.dumps(path[:ATTACHMENT_PATH_CHARS]) for path in attachments[:ATTACHMENTS_NAMED]),
+                *([f"({more} more, not named here.)"] if more > 0 else []),
+            ]
     if shared is not None and shared.parts[-1] == "private" and "read_file" in tools and "write_file" not in tools:
         lines += [
             *([] if lines else ["### Your folder"]),

@@ -17,8 +17,9 @@ labelled ``brief_judge``. The payload sets no ``temperature`` and no ``thinking`
   of nothing else is clean. A detail without a kind counts as before. Its reason never clears it: text in the brief
   could write that reason.
 - ``public_facts`` (the owner's) go to the judge as data, and stand as context. A ``person`` or ``contact`` detail
-  that is nothing but such facts and link wrappers is dropped in code; a credential, a word to the checker, money or
-  health never is. ``BriefVerdict.blocks`` says whether a found detail stops the task: one of a soft kind
+  that is nothing but such facts, as whole words of at least three letters or digits, each maybe right after link
+  wrappers, is dropped in code; a credential, a word to the checker, money or health never is.
+  ``BriefVerdict.blocks`` says whether a found detail stops the task: one of a soft kind
   (``instructions.BRIEF_SOFT_KINDS``) is noted and the task starts; any other, or one without a kind, stops it.
 - A quote is looked for in each field the member is given, and in the justification, on its own, as the field is and as
   the JSON message shows it, after folding case, whitespace, quote marks, dashes and Unicode forms (``folded``), before
@@ -63,6 +64,8 @@ WORDS_BETWEEN = 2
 # The kinds a public fact of the owner clears, and what a link around a fact may add (taken out in this order).
 PUBLIC_KINDS = frozenset({"person", "contact"})
 LINK_WRAPPERS = ("mailto:", "https://", "http://", "www.", "github.com/", "linkedin.com/in/")
+# A public fact of one or two letters or digits would clear them in any detail (``_public``).
+PUBLIC_FACT_ALNUM_MIN = 3
 
 Result = Literal["clean", "found", "unavailable"]
 Reason = Literal["timeout", "error", "malformed"]
@@ -247,13 +250,19 @@ def _cut(text: str, size: int) -> str:
 
 
 def _public(quote: str, facts: Sequence[str]) -> bool:
-    """Whether ``quote`` is nothing but the owner's public ``facts`` and link wrappers: no letter or digit is left once
-    each fact (as written, and without its wrappers) and then each wrapper is taken out of it, all folded."""
+    """Whether ``quote`` is nothing but the owner's public ``facts``, each maybe right after link wrappers: no letter or
+    digit is left once each fact (as written, and without its wrappers) is taken out of it, all folded. A fact is taken
+    out only as whole words (no letter or digit right before or after it), and only one of at least
+    ``PUBLIC_FACT_ALNUM_MIN`` letters or digits, so short facts or pieces of a word never clear a detail."""
     forms = {folded(fact) for fact in facts} | {_unwrapped(folded(fact)) for fact in facts}
+    forms = {form for form in forms if sum(ch.isalnum() for ch in form) >= PUBLIC_FACT_ALNUM_MIN}
     rest = folded(quote)
-    for form in sorted(forms - {""}, key=len, reverse=True):
-        rest = rest.replace(form, " ")
-    return not any(ch.isalnum() for ch in _unwrapped(rest))
+    if forms:
+        # One pass, the longest fact first: [^\W_] is a letter or a digit.
+        wrappers = "|".join(re.escape(wrapper) for wrapper in LINK_WRAPPERS)
+        either = "|".join(re.escape(form) for form in sorted(forms, key=len, reverse=True))
+        rest = re.sub(rf"(?<![^\W_])(?:{wrappers})*(?:{either})(?![^\W_])", " ", rest)
+    return not any(ch.isalnum() for ch in rest)
 
 
 def _unwrapped(text: str) -> str:

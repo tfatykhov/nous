@@ -275,8 +275,8 @@ def read_only_tools_problem(value: Any) -> str | None:
 PRIVATE_SKILLS_MAX, PRIVATE_SKILL_CHARS = 60, 100
 PUBLIC_FACTS_MAX, PUBLIC_FACT_CHARS = 30, 120
 SHAREABLE_FOLDERS_MAX, SHAREABLE_FOLDER_PARTS = 10, 4
-# Folders of Nous's own work: a session's notes and tasks, goals, jobs, undo copies.
-CLOSED_FOLDERS = frozenset({"intentions", "goals", "claude-jobs", ".nous-undo"})
+# Folders of Nous's own work: a session's notes and tasks, goals, attachments, jobs, undo copies. Compared casefolded.
+CLOSED_FOLDERS = frozenset({"intentions", "goals", "attachments", "claude-jobs", ".nous-undo"})
 
 
 def _has_control(text: str) -> bool:
@@ -306,8 +306,13 @@ def private_skills_problem(value: Any) -> str | None:
 
 def public_facts_problem(value: Any) -> str | None:
     """Why ``value`` is not the owner's list of public facts about themselves, or None: short lines, each once whatever
-    its case."""
-    return _lines_problem(value, "Your public facts", PUBLIC_FACTS_MAX, PUBLIC_FACT_CHARS)
+    its case, each with at least ``brief_judge.PUBLIC_FACT_ALNUM_MIN`` letters or digits."""
+    from nous.judge.brief_judge import PUBLIC_FACT_ALNUM_MIN
+
+    problem = _lines_problem(value, "Your public facts", PUBLIC_FACTS_MAX, PUBLIC_FACT_CHARS)
+    if problem is None and any(sum(ch.isalnum() for ch in item) < PUBLIC_FACT_ALNUM_MIN for item in value):
+        return f"Each fact must hold at least {PUBLIC_FACT_ALNUM_MIN} letters or digits."
+    return problem
 
 
 def folders_problem(value: Any) -> str | None:
@@ -325,7 +330,7 @@ def folders_problem(value: Any) -> str | None:
             return f"Each entry must be a workspace folder, such as sites or a/b: 1 to {SHAREABLE_FOLDER_PARTS} parts."
         if any(part.startswith(".") for part in parts):
             return "A folder cannot be hidden or hold a part that starts with a dot, such as .. or .git."
-        if parts[0] in CLOSED_FOLDERS:
+        if parts[0].casefold() in CLOSED_FOLDERS:
             return f"{parts[0]} cannot be listed: it holds Nous's own work."
     if len(set(value)) != len(value):
         return "That folder is already in the list."

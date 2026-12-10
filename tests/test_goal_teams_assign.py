@@ -218,6 +218,25 @@ async def test_the_run_is_what_was_given_out_and_makes_its_call(runner_env, tmp_
     assert "notes.md" not in str(w.model.calls[0])
 
 
+async def test_an_online_run_is_told_the_paths_of_its_goals_attachments(runner_env, tmp_path):  # noqa: F811
+    from nous.goals import attachments
+
+    report = use("submit_final_report", summary="Kettle A costs 12 units, Kettle B 14 units. " * 2, confidence=0.8)
+    w = await world(runner_env, tmp_path, [report])
+    item = await attachments.add(w.db, w.env.settings, w.goal.id, "notes.md", b"the owner's notes")
+    assert not (await assign(w, {**OUT, "tools": ["web_search", "read_goal_file"]}))[1]
+    [run] = await runs(w)
+    folder.set_task_loader(task_loader(w.db, w.agent))
+    try:
+        _text, result = await execute_hardened(
+            run, "subtask-1", runner=w.env.runner, heart=w.env.heart, settings=w.env.settings
+        )
+    finally:
+        folder.set_task_loader(None)
+    assert result.ok and item["path"] in str(w.model.calls[0])
+    assert "the owner's notes" not in str(w.model.calls[0])
+
+
 async def test_its_copy_changed_after_it_was_given_out_makes_no_call(runner_env, tmp_path):  # noqa: F811
     w = await world(runner_env, tmp_path)
     (tmp_path / "notes.md").write_text("Kettle: 12")
@@ -1042,13 +1061,30 @@ async def test_a_task_that_goes_online_is_checked_as_it_will_run_and_a_private_o
     assert not (await assign(w, on=tools(w, arrival_n=2, client=private)))[1] and private.payloads == []
 
 
+async def test_a_task_not_started_names_each_details_kind_and_whether_it_blocks(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    found = [
+        {"quote": "Tool A costs a month", "kind": "private_content", "why": WHY},
+        {"quote": "the size of the kettle", "kind": "contact", "why": WHY},
+    ]
+    text, is_error = await assign(w, OUT, on=tools(w, client=Client({"details": found})))
+    assert not is_error and text.startswith("Task 1 was not started"), text
+    assert text.splitlines()[2:] == [
+        f"| - 'the size of the kettle' (contact, blocks): {WHY}",
+        f"| - 'Tool A costs a month' (private_content, noted): {WHY}",
+    ]
+
+
 async def test_found_twice_ends_the_task_and_its_earlier_texts_are_kept(runner_env, tmp_path):  # noqa: F811
     w = await world(runner_env, tmp_path)
     client = Client(FOUND)
     turn = tools(w, client=client)
     text, is_error = await assign(w, OUT, on=turn)
     assert not is_error and text.startswith("Task 1 was not started")
-    assert text.splitlines()[1:] == [f"What the check found. {IS_DATA}", f"| - 'the size of the kettle': {WHY}"]
+    assert text.splitlines()[1:] == [
+        f"What the check found. {IS_DATA}",
+        f"| - 'the size of the kettle' (no kind, blocks): {WHY}",
+    ]
     assert "task=1" in text and await runs(w) == []
     text, _ = await assign(w, OUT, on=turn, task=1, justify="It needs the size.", title="Second")
     assert "It will not be started" in text and "It needs the size." in client.texts

@@ -3,6 +3,7 @@ task's folder and the folders of its goal's tasks that go online, of any of its 
 
 from __future__ import annotations
 
+import json
 import os
 import uuid
 from dataclasses import replace
@@ -440,6 +441,23 @@ async def test_read_goal_file_reads_a_listed_folder_live_and_the_block_names_it(
     text, error = await _read(dispatcher, ctx, "sites/x/index.html")
     assert error and "text of" not in text, text
     assert "`sites/`" not in team_task.render_block(TASK, ("read_goal_file",), [], folders=())
+
+
+def test_the_block_names_at_most_ten_attachment_paths_each_cut_as_data():
+    paths = [f"goals/g/attachments/{n}.md" for n in range(11)]
+    paths[0] = "goals/g/attachments/" + "x" * 200 + ".md"
+    block = team_task.render_block(TASK, ("read_goal_file",), [], attachments=paths)
+    assert json.dumps(paths[0][:120]) in block and "x" * 101 not in block
+    assert all(json.dumps(path) in block for path in paths[1:10]) and paths[10] not in block
+    assert "1 more" in block
+    assert "goals/g/attachments" not in team_task.render_block(TASK, ("web_search",), [], attachments=paths)
+    assert "attachments/" not in team_task.render_block(TASK, ("read_goal_file",), [], attachments=())
+
+
+def test_a_listed_folder_of_nous_own_work_is_skipped_whatever_its_case():
+    for listed in ("Goals", "INTENTIONS", "Claude-Jobs", "attachments", "Attachments"):
+        assert team_task.listed_folder((listed, "x", "a.md"), (listed,)) is None, listed
+    assert team_task.listed_folder(("sites", "a.md"), ("Goals", "sites")) == "sites"
 
 
 @pg
