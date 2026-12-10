@@ -69,6 +69,7 @@ async def test_a_standing_formed_team_gets_the_sandbox_with_the_home_network_clo
     async with w.db.session() as s:
         allowed = await sandbox.allowed(s, w.agent, w.env.settings)
     assert allowed[f"g{w.goal.short_id}"] == GoalSandbox(True, False, (SITE,), (SITE,))  # gate.json: home closed
+    assert allowed[f"g{w.goal.short_id}"].made == (SITE,)  # what relay.json version 4 is written from
 
 
 async def test_a_fourth_is_refused_and_no_longer_offered(runner_env, tmp_path, login):  # noqa: F811

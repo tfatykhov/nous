@@ -41,7 +41,7 @@ from nous.box.protocol import RunResult, Stream
 from nous.brain.intentions import AUTHORITY_INTERNAL
 from nous.cognitive.execution_ledger import bash_exit_code, classify_ingress
 from nous.config import Settings
-from nous.goals.team_tools import BOX_HINT, make_team_tools
+from nous.goals.team_tools import BOX_HINT, TASK_ASSIGN_SCHEMA, make_team_tools
 from nous.goals.team_work import task_loader
 from nous.handlers.subtask_executor import execute_hardened
 from nous.storage.models import Subtask, TeamTask
@@ -992,6 +992,8 @@ def test_box_hint_says_the_build_pattern_briefly():
     assert "without merging" in BOX_HINT and "merges only when both pass" in BOX_HINT
     assert "with after on both tasks" in BOX_HINT and "pulls main" in BOX_HINT and "box_keep" in BOX_HINT
     assert len(BOX_HINT) <= 800
+    artifacts = TASK_ASSIGN_SCHEMA["input_schema"]["properties"]["artifacts"]["description"]
+    assert "that pulled main and kept the files to deploy, with after on it" in artifacts
 
 
 @pg

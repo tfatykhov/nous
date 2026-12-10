@@ -110,7 +110,7 @@ BOX_HINT = (
     "there with box_keep. To deliver code: a sandbox member builds it, pushes a nous-box branch and, where team_status "
     "says this goal may merge in the repository, opens its pull request without merging; then, with after, a second "
     "sandbox member (a role from team_status, if one fits) runs its tests, reads the pull request's checks and merges "
-    "only when both pass, then pulls main and keeps that tree, packed in one file, with box_keep; then the deploy "
+    "only when both pass, then pulls main and keeps the files to deploy from it with box_keep; then the deploy "
     "task, with after on both tasks and the second task's out/ in artifacts, deploys from that copy of main."
 )
 # The stored proposal error keeps this prefix even at the minimum inbox clipping limit.
@@ -208,7 +208,8 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
                 "has there, so no name is guessed; or one file, intentions/<root>/tasks/<number>/out/<file>. The "
                 "files of a task in after are read when this task starts, and need not exist before. The member is "
                 "given each file's nous-artifact: reference, puts it where the content goes in its call, even inside "
-                "code, and the service decodes it from base64.",
+                "code, and the service decodes it from base64. After a merge, deploy from the out/ folder of the task "
+                "that pulled main and kept the files to deploy, with after on it.",
             },
             "continues": {"type": "integer", "description": "Optional. The number of an earlier task this one redoes."},
             "after": {
