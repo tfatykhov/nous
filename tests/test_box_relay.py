@@ -907,7 +907,7 @@ def test_what_a_made_repository_is_refused_for(tmp_path):
     assert not (tmp_path / "made.json").exists()  # no answer of the host: nothing written
     declined = {("POST", "/user/repos"): relay.Refused("host_declined", 409, {"outside_text": "name already exists"})}
     assert made_call(r, says=declined)[0] == "host_declined"
-    assert json.loads((tmp_path / "made.json").read_text()) == record()  # surely not made: no pending entry
+    assert json.loads((tmp_path / "made.json").read_text()) == record(pending=PENDING)  # an earlier make may land
     public = {("POST", "/user/repos"): {**MADE, "private": False}}
     assert made_call(r, says=public)[0] == "host_answer"
     other = {("POST", "/user/repos"): {**MADE, "full_name": "o/site-1"}}
@@ -971,11 +971,25 @@ def test_a_pending_name_is_taken_unless_private_the_keys_and_marked_with_its_non
     assert json.loads((tmp_path / "made.json").read_text()) == record(taken={"o/site": "g12"})
 
 
-def test_a_create_that_ended_while_connecting_leaves_no_pending_entry(tmp_path):
+def test_a_create_that_ended_while_connecting_keeps_its_pending_entry(tmp_path):
     r = made_relay(tmp_path)
     with pytest.raises(relay.Ended):
         made_call(r, says={("POST", "/user/repos"): relay.Ended("time")})
-    assert json.loads((tmp_path / "made.json").read_text()) == record()
+    assert json.loads((tmp_path / "made.json").read_text()) == record(pending=PENDING)
+
+
+def test_a_retry_keeps_the_nonce_so_a_late_make_is_still_taken(tmp_path, monkeypatch):
+    nonces = iter(["ab" * 16, "cd" * 16])
+    monkeypatch.setattr(relay, "token_hex", lambda n: next(nonces))
+    r = made_relay(tmp_path)
+    lost = {("POST", "/user/repos"): relay.Refused("host_answer", 502)}  # the host is still making it
+    assert made_call(r, says=lost)[0] == "host_answer"
+    exists = {("POST", "/user/repos"): relay.Refused("host_declined", 422, {"outside_text": "name already exists"})}
+    assert made_call(r, says=exists) == ("host_declined", [GOT_SITE, ("POST", "/user/repos", NEW_REPO)])  # same nonce
+    assert json.loads((tmp_path / "made.json").read_text()) == record(pending=PENDING)
+    r.spent = {}
+    assert made_call(r, says={("GET", "/repos/o/site"): MADE}) == ("ok", [GOT_SITE])  # the first make landed
+    assert json.loads((tmp_path / "made.json").read_text()) == record(made={"o/site": "g12"})
 
 
 def test_a_pending_name_of_another_goal_is_refused_without_a_call(tmp_path):

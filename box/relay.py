@@ -1426,9 +1426,10 @@ class Handler(socketserver.StreamRequestHandler):
                     relay.remember(repo, goal, "taken")
                     raise Refused("made_taken")
             else:
-                nonce = token_hex(16)
-                if not relay.remember(repo, {"goal": goal, "nonce": nonce}, "pending"):  # on disk before the make
-                    record["pending"].pop(key)
+                # A make that went unanswered may still land: a retry keeps its nonce, so whichever lands is taken.
+                nonce = pending["nonce"] if pending else token_hex(16)
+                if not pending and not relay.remember(repo, {"goal": goal, "nonce": nonce}, "pending"):
+                    record["pending"].pop(key)  # on disk before the make
                     raise Refused("made_record")
                 made = {
                     "name": name,
@@ -1437,15 +1438,9 @@ class Handler(socketserver.StreamRequestHandler):
                     "has_wiki": False,
                     "description": f"nous made {nonce}",
                 }
-                try:
-                    told = self.api(c, relay, "POST", "/user/repos", made)
-                except Ended:  # only while connecting: nothing was sent
-                    relay.remember(repo, goal, None)
-                    raise
-                except Refused as e:
-                    if e.code != "host_answer":  # the host surely did not make it: nothing of it to take later
-                        relay.remember(repo, goal, None)
-                    raise
+                # A refused make keeps its pending entry: an earlier one with the same nonce may still land, and the
+                # entry is only ever taken by a repository that carries the nonce.
+                told = self.api(c, relay, "POST", "/user/repos", made)
                 if not keys_own(told, repo, relay.login):
                     raise Refused("host_answer", 502)
             relay.remember(repo, goal, "made")
