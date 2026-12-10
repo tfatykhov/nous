@@ -73,6 +73,10 @@ export const readOnlyRow = (over: Partial<TeamRow> = {}): TeamRow => row({
   description: "While a step of a team's plan waits for another, a call of a connected service is held, reads included.",
   kind: 'list', value: [], default: [], applies: 'At once, for the next call.', ...over,
 });
+/** One of the owner's three lists of team permissions (private skills, public facts, shareable folders). */
+export const listRow = (key: string, label: string, over: Partial<TeamRow> = {}): TeamRow => row({
+  key, label, description: `What ${label} holds.`, kind: 'list', value: [], default: [], applies: 'At once, for the next use.', ...over,
+});
 
 export const MODELS: ModelRow[] = [
   { id: 'claude-sonnet-5-5', note: 'Research, summaries, routine work.', configured: true },

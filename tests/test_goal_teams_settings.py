@@ -178,6 +178,9 @@ def test_none_is_read_when_the_app_is_built():
         "goal_auto_finish_mode",
         "team_online_shared_mode",
         "team_read_only_tools",
+        "team_private_skills",
+        "team_public_facts",
+        "team_shareable_folders",
         "team_repositories_mode",
         *NUMBERS,
     }

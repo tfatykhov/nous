@@ -271,6 +271,66 @@ def read_only_tools_problem(value: Any) -> str | None:
     return None
 
 
+PRIVATE_SKILLS_MAX, PRIVATE_SKILL_CHARS = 60, 100
+PUBLIC_FACTS_MAX, PUBLIC_FACT_CHARS = 30, 120
+SHAREABLE_FOLDERS_MAX, SHAREABLE_FOLDER_PARTS = 10, 4
+# Folders of Nous's own work: a session's notes and tasks, goals, jobs, undo copies.
+CLOSED_FOLDERS = frozenset({"intentions", "goals", "claude-jobs", ".nous-undo"})
+
+
+def _has_control(text: str) -> bool:
+    return any(char < " " or char == "\x7f" for char in text)
+
+
+def _lines_problem(value: Any, what: str, most: int, chars: int) -> str | None:
+    """Why ``value`` is not a list of at most ``most`` short lines, each once whatever its case, or None."""
+    if not isinstance(value, (list, tuple)) or not all(isinstance(item, str) for item in value):
+        return f"{what} must be a list of words."
+    if len(value) > most:
+        return f"The list can hold at most {most} entries."
+    if not all(1 <= len(item) <= chars for item in value):
+        return f"Each entry must be 1 to {chars} characters."
+    if not all(item == item.strip() and not _has_control(item) for item in value):
+        return "An entry cannot start or end with a space, or hold a line break or a tab."
+    if len({item.casefold() for item in value}) != len(value):
+        return "That entry is already in the list."
+    return None
+
+
+def private_skills_problem(value: Any) -> str | None:
+    """Why ``value`` is not the owner's list of skills members of a team may not read, or None: skill names, each once
+    whatever its case."""
+    return _lines_problem(value, "Skills members may not read", PRIVATE_SKILLS_MAX, PRIVATE_SKILL_CHARS)
+
+
+def public_facts_problem(value: Any) -> str | None:
+    """Why ``value`` is not the owner's list of public facts about themselves, or None: short lines, each once whatever
+    its case."""
+    return _lines_problem(value, "Your public facts", PUBLIC_FACTS_MAX, PUBLIC_FACT_CHARS)
+
+
+def folders_problem(value: Any) -> str | None:
+    """Why ``value`` is not the owner's list of workspace folders whose files online members may get, or None: each a
+    relative path of 1 to 4 parts joined by ``/``, none hidden or ``..``, and not a folder of Nous's own work."""
+    if not isinstance(value, (list, tuple)) or not all(isinstance(item, str) for item in value):
+        return "Folders online members may read must be a list of folders."
+    if len(value) > SHAREABLE_FOLDERS_MAX:
+        return f"The list can hold at most {SHAREABLE_FOLDERS_MAX} folders."
+    for item in value:
+        if "\\" in item:
+            return "Join the parts of a folder with /, not \\."
+        parts = item.split("/")
+        if not 1 <= len(parts) <= SHAREABLE_FOLDER_PARTS or "" in parts or _has_control(item):
+            return f"Each entry must be a workspace folder, such as sites or a/b: 1 to {SHAREABLE_FOLDER_PARTS} parts."
+        if any(part.startswith(".") for part in parts):
+            return "A folder cannot be hidden or hold a part that starts with a dot, such as .. or .git."
+        if parts[0] in CLOSED_FOLDERS:
+            return f"{parts[0]} cannot be listed: it holds Nous's own work."
+    if len(set(value)) != len(value):
+        return "That folder is already in the list."
+    return None
+
+
 def _member_tools() -> frozenset[str]:
     from nous.api.tool_classes import BOX_TOOLS, READ_GOAL_FILE
 

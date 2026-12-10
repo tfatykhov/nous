@@ -1736,6 +1736,11 @@ class Settings(BaseSettings):
     # waiting plan step does not hold, as they only read.
     _team_online_shared_mode: str = PrivateAttr(default="off")
     _team_read_only_tools: tuple[str, ...] = PrivateAttr(default=())
+    # The owner's lists of team permissions: skills members may not read, the owner's public facts the brief check
+    # passes, and workspace folders whose files online members may get.
+    _team_private_skills: tuple[str, ...] = PrivateAttr(default=())
+    _team_public_facts: tuple[str, ...] = PrivateAttr(default=())
+    _team_shareable_folders: tuple[str, ...] = PrivateAttr(default=())
     # The model that reads a workspace file when read_file is asked a question about it (the owner's, on the Team tab).
     _file_analysis_model: str = PrivateAttr(default="claude-haiku-5-5")
     # A team's done claim the check confirms finishes the goal: on | off.
@@ -5114,6 +5119,22 @@ class Settings(BaseSettings):
         """The connected tools (``mcp__...``) a team's waiting plan step does not hold, as the owner says they only
         read."""
         return self._team_read_only_tools
+
+    @property
+    def team_private_skills(self) -> tuple[str, ...]:
+        """The names of skills members of a team may not read, as the owner wrote them (match them by ``casefold``)."""
+        return self._team_private_skills
+
+    @property
+    def team_public_facts(self) -> tuple[str, ...]:
+        """The owner's public facts (name, work email, handles, profile links) the brief check treats as public."""
+        return self._team_public_facts
+
+    @property
+    def team_shareable_folders(self) -> tuple[str, ...]:
+        """Workspace folders, relative and checked by ``worker_options.folders_problem``, whose files a member that
+        can go online may be given or read."""
+        return self._team_shareable_folders
 
     @property
     def file_analysis_model(self) -> str:
