@@ -169,6 +169,14 @@ def test_letting_its_team_make_repositories_asks_once():
     assert asks(on, GoalSandbox(True, make=False)) is None and asks(on, GoalSandbox(True, make=None)) is None
     assert asks(GoalSandbox(), GoalSandbox(False, make=True)) is None  # nothing asks while it is off
     assert "3 private repositories" in asks(GoalSandbox(False, make=True), GoalSandbox(True, make=True))
+    # Following a Team tab that says yes asks too: moving to it, and turning the sandbox on with it.
+    assert sandbox.MAKE_SENTENCE in asks(GoalSandbox(True, make=False), on, tab=True)
+    assert asks(GoalSandbox(True, make=False), on) is None  # the Team tab says no
+    turned_on = asks(GoalSandbox(), on, tab=True)
+    assert turned_on.startswith(sandbox.ON_SENTENCE) and sandbox.MAKE_SENTENCE in turned_on
+    assert asks(GoalSandbox(), on) == sandbox.ON_SENTENCE
+    assert asks(GoalSandbox(True, make=True), on, tab=True) is None and asks(on, on, tab=True) is None
+    assert sandbox.MAKE_SENTENCE in asks(on, GoalSandbox(True, make=True), tab=True)  # yes holds when the tab says no
     assert words(on, GoalSandbox(True, make=True)) == "Sandbox: its team may make repositories."
     assert words(on, GoalSandbox(True, make=False)) == "Sandbox: its team may not make repositories."
     assert words(GoalSandbox(True, make=False), on) == "Sandbox: its team makes repositories as the Team tab says."
@@ -698,3 +706,13 @@ async def test_a_session_of_the_goal_asks_for_a_snapshot_before_its_work(teams, 
     assert at_publish == [0, 1]
     [request] = started(folders)
     assert (request["op"], request["id"]) == ("session_start", f"start-1-g{goal.short_id}")
+
+
+def test_the_reference_names_every_refusal_code_of_the_relay():
+    root = Path(__file__).parents[1]
+    told = ast.get_docstring(ast.parse((root / "box/relay.py").read_text(encoding="utf-8"))) or ""
+    listed = re.search(r"X-Relay`` header: (.*?) \(429", told, re.S)
+    codes = [code.strip() for code in listed.group(1).split(",")] if listed else []
+    doc = (root / "docs/reference/sandbox.md").read_text(encoding="utf-8")
+    table = doc[doc.index("### Relay refusal codes") : doc.index("## Relay HTTP operations")]
+    assert len(codes) > 30 and [code for code in codes if f"`{code}`" not in table] == []

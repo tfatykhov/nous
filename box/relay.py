@@ -38,8 +38,9 @@ of at most 8 KB sent with Content-Length, a GET with none:
   anything else                           refused
 A repository on the goal's "made" list is made first, on the first of these calls for it, while it does not exist: with
 POST /user/repos under the key's account, private, with a README on its main branch, and written into the record. One
-that exists and is not in the record for that goal is refused (made_taken), whatever it is: the relay never takes over
-a repository it did not make. No call deletes, renames or changes the settings of a repository.
+that exists and is not in the record for that goal is refused (made_taken), whatever it is, from then on: the relay
+never takes over a repository it did not make. The list it decides by is the one the call was let through with. No
+call deletes, renames or changes the settings of a repository.
 The redirect needs the host's name and a good list only: it is also given while the checks have not passed or the key
 is missing.
 Forwarded answers hold the host's body alone; every header and every error text is the relay's own. A redirect of the
@@ -65,9 +66,13 @@ Status file (RELAY_STATUS, replaced whole, at the start and at least once a minu
   minutes as failed. "why" is the code that everything but the redirect is refused with now. "login" is read once
   (GET /user) after a round of checks passed, while the API host is set.
 
-Record (made.json beside the status file, replaced whole): {"v": 1, "made": {"owner/name": "g12"}}, each repository
-this relay made, in lower case, and its goal. No file: none made. A file it cannot read refuses every made repository
-(made_record) and is not written again.
+Record (made.json beside the status file, replaced whole): {"v": 1, "made": {"owner/name": "g12"}, "pending": {...},
+"taken": {...}}, each name in lower case to its goal. "made": the repositories this relay made. "pending": written after
+the host said a name does not exist and before it is made, and kept while the answer is not known (lost, or failing its
+check); the next call of that goal makes it again while it does not exist, records it as made when it exists, private,
+of the key's account, and as taken otherwise. "taken": names found existing, refused for every goal. No file: none. A
+file it cannot read refuses every made repository (made_record) and is not written again; one that cannot be written
+before a make refuses it (made_record).
 
 Log (RELAY_LOG, one JSON line per connection, two files of at most 8 MB):
   {"t", "box", "goal", "op", "repo", "branches", "pr", "sha", "out", "in", "s", "verdict"}
@@ -81,7 +86,7 @@ not_git, not_listed, no_place, no_goal, too_large, push_encoded, push_list, push
 push_update, no_name, private, connect, tls, host_refused, not_found, moved, host_answer, api_off, bad_json, pr_head,
 pr_base, pr_fork, pr_closed, merge_not_listed, merge_never, merge_sha, merge_not_ready, host_declined,
 host_rate_limited, made_account, made_taken, made_record, goal_rate_limited (429: a goal opened 10 pull requests, merged
-10, read checks 120 times or made 3 repositories in the last hour).
+10, read checks 120 times or tried 3 times to make a repository, each existence check counted, in the last hour).
 
 Memory: bodies pass in both directions in pieces of 64 KB and are never held whole. A connection holds at most a 16 KB
 request head, a 64 KB list of changes, a 32 KB head of the host's answer, one piece per direction and the buffers of
@@ -146,6 +151,7 @@ CHECKS = 50  # told of one pull request
 CHECK_NAME = 100
 RATE_S = 3600
 RATES = {"pr_open": 10, "pr_merge": 10, "pr_checks": 120, "repo_new": 3}  # a goal's calls of each in a rolling hour
+RECORD = ("made", "pending", "taken")
 
 _NAME = r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}/[A-Za-z0-9_.-]{1,100}"
 _REPOSITORY = re.compile(_NAME)
@@ -318,25 +324,31 @@ def read_list(path: Path, now: float) -> Listed:
         return Listed("broken")
 
 
-def read_made(path: Path) -> dict[str, str] | None:
-    """The record of the repositories this relay made: each name, in lower case, to the goal it was made for. No file:
-    none. None for a file that cannot be read or is not exactly the format, which refuses every made repository."""
+def read_made(path: Path) -> dict | None:
+    """The record of the repositories this relay made, is making and found taken (RECORD): each name, in lower case, to
+    its goal. No file: none. None for a file that cannot be read or is not exactly the format, which refuses every made
+    repository."""
     try:
         with open(path, "rb") as f:
             raw = f.read(LIST_BYTES + 1)
     except FileNotFoundError:
-        return {}
+        return {"v": 1, **{kind: {} for kind in RECORD}}
     except OSError:
         return None
     try:
         data = json.loads(raw, object_pairs_hook=unique_keys) if len(raw) <= LIST_BYTES else None
     except (ValueError, RecursionError):
         return None
-    if type(data) is not dict or set(data) != {"v", "made"} or data["v"] != 1 or type(data["made"]) is not dict:
+    if type(data) is not dict or set(data) != {"v", *RECORD} or data["v"] != 1:
         return None
-    made = data["made"]
-    ok = all(type(g) is str and _GOAL.fullmatch(g) and is_repository(r) and r == r.lower() for r, g in made.items())
-    return made if ok else None
+    ok = all(
+        type(data[kind]) is dict
+        and all(
+            type(g) is str and _GOAL.fullmatch(g) and is_repository(r) and r == r.lower() for r, g in data[kind].items()
+        )
+        for kind in RECORD
+    )
+    return data if ok else None
 
 
 # -- which box a connection came from, and which goal it holds --
@@ -646,6 +658,17 @@ def clipped(text: str, most: int) -> str:
     return "".join(ch if " " <= ch <= "~" else "?" for ch in text[:most])
 
 
+def keys_own(repository: dict, repo: str, login: str) -> bool:
+    """Whether the host's answer is of ``repo``, private, of the key's account ``login``."""
+    owner = repository.get("owner")
+    return (
+        repository.get("private") is True
+        and str(repository.get("full_name")).lower() == repo.lower()
+        and type(owner) is dict
+        and str(owner.get("login")).lower() == login.lower()
+    )
+
+
 def default_branch(repository: dict, repo: str) -> str:
     """The default branch the host names for ``repo``; ``moved`` when it names the repository otherwise."""
     name, branch = repository.get("full_name"), repository.get("default_branch")
@@ -853,8 +876,8 @@ class Relay:
         self.login: str | None = None  # the account of the key, read from the REST API once the checks passed
         # The repositories this relay made, kept beside the status: it never takes one it did not make.
         self.made_path = status.with_name("made.json")
-        self.made = read_made(self.made_path)
-        self.made_lock = threading.Lock()  # one check, make and record at a time
+        self.record = read_made(self.made_path)
+        self.made_lock = threading.Lock()  # one check, make and record at a time; a known name needs none
 
     # -- decisions --
 
@@ -879,14 +902,19 @@ class Relay:
             return "checks"
         return None if listed.state == "ok" else "list"
 
-    def open_list(self, place: Place, merge: bool = False) -> frozenset[str]:
-        """The repositories of the place's goal, or with ``merge`` those it may merge in; Refused while the relay is
-        closed, or when it has none."""
+    def open_listed(self, place: Place) -> Listed:
+        """The list, read once; Refused while the relay is closed, or when the place's goal is not in it."""
         listed = read_list(self.list_path, time.time())
         if why := self.why_closed(listed):
             raise Refused(why)
         if place.goal not in listed.goals:
             raise Refused("no_goal")
+        return listed
+
+    def open_list(self, place: Place, merge: bool = False) -> frozenset[str]:
+        """The repositories of the place's goal, or with ``merge`` those it may merge in; Refused while the relay is
+        closed, or when it has none."""
+        listed = self.open_listed(place)
         return listed.merge.get(place.goal, frozenset()) if merge else listed.goals[place.goal]
 
     def sweep(self) -> None:
@@ -961,16 +989,20 @@ class Relay:
             self.login = login
             self.write_status()
 
-    def remember(self, repo: str, goal: str) -> None:
-        """Adds a repository this relay made to its record. In memory first: a record that cannot be written refuses
-        it after the next restart, never takes another."""
-        self.made[repo.lower()] = goal
+    def remember(self, repo: str, goal: str, kind: str | None) -> bool:
+        """Moves ``repo`` out of pending, into ``kind`` (one of RECORD) for ``goal`` unless None, and writes the record:
+        False when it could not be written. In memory first; called under made_lock."""
+        self.record["pending"].pop(repo.lower(), None)
+        if kind:
+            self.record[kind][repo.lower()] = goal
         tmp = self.made_path.with_name(self.made_path.name + ".tmp")
         try:
-            tmp.write_text(json.dumps({"v": 1, "made": self.made}), encoding="ascii")
+            tmp.write_text(json.dumps(self.record), encoding="ascii")
             os.replace(tmp, self.made_path)
         except OSError as e:
             report("made", e)
+            return False
+        return True
 
     def write_status(self) -> None:
         listed = read_list(self.list_path, time.time())
@@ -1213,9 +1245,10 @@ class Handler(socketserver.StreamRequestHandler):
             listed = read_list(relay.list_path, time.time())
             if listed.state == "ok" and c.place.goal in listed.goals and c.repo not in listed.goals[c.place.goal]:
                 return self.redirect(c, f"https://{relay.host}{target}")
-        if c.repo not in relay.open_list(c.place):
+        listed = relay.open_listed(c.place)
+        if c.repo not in listed.goals[c.place.goal]:
             raise Refused("not_listed")
-        self.made_ready(c, relay, c.repo)
+        self.made_ready(c, relay, c.repo, listed)
         body = Body(self.rfile, headers)
         first = b""
         if method == "GET":
@@ -1249,16 +1282,16 @@ class Handler(socketserver.StreamRequestHandler):
             relay.open_list(c.place)
             raise Refused("not_git")
         c.op, c.repo, c.pr = {"merge": "pr_merge", "checks": "pr_checks"}.get(m[3], "pr_open"), m[1], int(m[2] or 0)
-        listed = relay.open_list(c.place)
+        listed = relay.open_listed(c.place)
         if not relay.config.api_host:
             raise Refused("api_off")
         if c.repo.lower() in relay.config.no_merge:
             raise Refused("merge_never")
-        if c.repo not in listed:
+        if c.repo not in listed.goals[c.place.goal]:
             raise Refused("not_listed")
-        if c.repo not in relay.open_list(c.place, merge=True):
+        if c.repo not in listed.merge.get(c.place.goal, ()):
             raise Refused("merge_not_listed")
-        self.made_ready(c, relay, c.repo)
+        self.made_ready(c, relay, c.repo, listed)
         if c.op == "pr_checks":
             return self.checks(c, relay, headers)
         given = self.read_json(headers)
@@ -1338,19 +1371,24 @@ class Handler(socketserver.StreamRequestHandler):
     def api(self, c: Connection, relay: Relay, method: str, path: str, body: dict | None = None) -> dict:
         return api_call(relay, c, method, path, body)
 
-    def made_ready(self, c: Connection, relay: Relay, repo: str) -> None:
-        """Makes ``repo`` when the list says the box's goal may make it and it does not exist: private, with a main
-        branch. Refused for one that exists and this relay did not make for that goal: it never takes one over."""
-        goal = c.place.goal
-        if repo not in read_list(relay.list_path, time.time()).made.get(goal, ()):
+    def made_ready(self, c: Connection, relay: Relay, repo: str, listed: Listed) -> None:
+        """Makes ``repo`` when ``listed``, the list the call was let through with, says the box's goal may make it and
+        it does not exist: private, with a main branch. Refused for one that exists and this relay did not make for that
+        goal: it never takes one over."""
+        goal, key, record = c.place.goal, repo.lower(), relay.record
+        if repo not in listed.made.get(goal, ()):
             return
+        if record is None:
+            raise Refused("made_record")
+        if record["made"].get(key) == goal:  # made and taken are only ever added to: no lock to decide by them
+            return
+        if key in record["made"] or key in record["taken"]:
+            raise Refused("made_taken")
         with relay.made_lock:
-            if relay.made is None:
-                raise Refused("made_record")
-            if repo.lower() in relay.made:
-                if relay.made[repo.lower()] != goal:
-                    raise Refused("made_taken")
+            if record["made"].get(key) == goal:  # made by another call meanwhile
                 return
+            if key in record["made"] or key in record["taken"] or record["pending"].get(key, goal) != goal:
+                raise Refused("made_taken")
             if relay.login is None:
                 raise Refused("starting")
             owner, _, name = repo.partition("/")
@@ -1358,19 +1396,31 @@ class Handler(socketserver.StreamRequestHandler):
                 raise Refused("made_account")
             if not relay.config.api_host:
                 raise Refused("api_off")
+            relay.spend(goal, "repo_new")
             try:
-                self.api(c, relay, "GET", f"/repos/{repo}")
+                told = self.api(c, relay, "GET", f"/repos/{repo}")
             except Refused as e:
                 if e.code != "not_found":
                     raise
+                told = None
+            if told is not None:  # it exists: this relay's only when a make of this goal had its answer lost
+                if key not in record["pending"] or not keys_own(told, repo, relay.login):
+                    relay.remember(repo, goal, "taken")
+                    raise Refused("made_taken")
             else:
-                raise Refused("made_taken")
-            relay.spend(goal, "repo_new")
-            made = {"name": name, "private": True, "auto_init": True, "has_wiki": False}
-            told = self.api(c, relay, "POST", "/user/repos", made)
-            if told.get("private") is not True or str(told.get("full_name")).lower() != repo.lower():
-                raise Refused("host_answer", 502)
-            relay.remember(repo, goal)
+                if not relay.remember(repo, goal, "pending"):  # on disk before the make, or no make
+                    record["pending"].pop(key)
+                    raise Refused("made_record")
+                made = {"name": name, "private": True, "auto_init": True, "has_wiki": False}
+                try:
+                    told = self.api(c, relay, "POST", "/user/repos", made)
+                except Refused as e:
+                    if e.code != "host_answer":  # the host surely did not make it: nothing of it to take later
+                        relay.remember(repo, goal, None)
+                    raise
+                if not keys_own(told, repo, relay.login):
+                    raise Refused("host_answer", 502)
+            relay.remember(repo, goal, "made")
         relay.log.write(c.place, op="repo_new", repo=repo, branches=[], out=0, in_=0, seconds=0, verdict="ok")
 
     def redirect(self, c: Connection, url: str) -> None:

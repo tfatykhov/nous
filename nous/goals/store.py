@@ -1553,7 +1553,9 @@ class GoalStore:
                 raise GoalRefused("This goal's sandbox has changed since the page was read. Look at it and try again.")
             if new == old and not (enrolled and not new.on and not goal.standing_sandbox_denied):
                 return goal
-            asks = goal_sandbox.goal_loosens(old, new)
+            asks = goal_sandbox.goal_loosens(
+                old, new, tab=getattr(self._settings, goal_sandbox.MAKE_KEY, "off") == "on"
+            )
             if asks is not None and not confirm:
                 raise SandboxAsks(asks)
             note = goal_sandbox.goal_words(old, new)
@@ -1568,9 +1570,10 @@ class GoalStore:
         self, goal_id: UUID, full_name: str, *, session_id: UUID, session_n: int
     ) -> tuple[Goal, bool]:
         """A private repository the team of the open team session ``session_id`` reserves (``owner/name``): it is added
-        to the goal's repositories, merge list and made list, and the relay makes it at its first use. A goal that used
-        the sandbox by standing access gets it as its own, with the home network closed. Every rule is asked again
-        under the goal's lock. ``(goal, False)``: it was reserved already, and nothing was written."""
+        to the goal's repositories, merge list and made list, and the relay makes it at its first use. Every rule is
+        asked again under the goal's lock. A goal that uses the sandbox by standing access keeps it so: it is served
+        what its team made while standing access lasts (``sandbox.effective``). ``(goal, False)``: it was reserved
+        already, and nothing was written."""
         async with self._locked(goal_id) as (s, goal, _now):
             made = list(goal.sandbox_made or [])
             if full_name.lower() in (item.lower() for item in made):
@@ -1608,8 +1611,6 @@ class GoalStore:
                 "sandbox_merge": [*merge, full_name],
                 "sandbox_made": [*made, full_name],
             }
-            if not goal.sandbox:
-                values.update(sandbox=True, sandbox_home=False)
             note = f"The team reserved the private repository {full_name}."
             return await self._apply(s, goal, ("active",), values, actor="chain", note=note, session_n=session_n), True
 

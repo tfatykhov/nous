@@ -279,11 +279,12 @@ class SandboxFiles:
         )
         listed = {name: list(goal.repositories) for name, goal in goals.items()}
         merge = {name: list(goal.merge) for name, goal in goals.items() if goal.merge}
-        # Those its team made that are still listed: the relay makes one of them, and never takes over one it did not.
+        # Those its team made that are still listed, in any spelling, whatever the switch says now: the relay makes one
+        # of them, and never takes over one it did not. Without this a listed name is forwarded as the owner's own.
         made = {
-            name: [item for item in goal.repositories if item in goal.made]
+            name: rows
             for name, goal in goals.items()
-            if set(goal.made) & set(goal.repositories)
+            if (rows := [item for item in goal.repositories if item.lower() in {m.lower() for m in goal.made}])
         }
         # Version 2 while no goal may merge, 3 while none has a made repository, so that an older relay goes on working
         # until then.

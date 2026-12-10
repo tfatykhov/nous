@@ -164,10 +164,11 @@ def goal_problem(new: GoalSandbox, *, team: bool, mixes: bool) -> str | None:
     return MERGE_OUTSIDE if any(item not in new.repositories for item in new.merge) else None
 
 
-def goal_loosens(old: GoalSandbox, new: GoalSandbox) -> str | None:
-    """What the owner is asked to confirm before ``old`` becomes ``new``, or None: more commands, and repositories that
-    are added or may be merged to. Opening the home network is not asked about, as on the Sandbox tab, and nothing while
-    it is off."""
+def goal_loosens(old: GoalSandbox, new: GoalSandbox, *, tab: bool = False) -> str | None:
+    """What the owner is asked to confirm before ``old`` becomes ``new``, or None: more commands, repositories that
+    are added or may be merged to, and its team making repositories (``tab``: the Team tab lets teams make them, which a
+    goal without a word of its own follows). Opening the home network is not asked about, as on the Sandbox tab, and
+    nothing while it is off."""
     if not new.on:
         return None
     said = [] if old.on else [ON_SENTENCE]
@@ -185,7 +186,9 @@ def goal_loosens(old: GoalSandbox, new: GoalSandbox) -> str | None:
             f"Commands may then open a pull request in {', '.join(merged)} and merge it to its main branch with no "
             "person's step. If anything is published or deployed from that branch, it will be, at once."
         )
-    if new.make is True and (not old.on or old.make is not True):
+    # Yes holds also once the Team tab says no; following a Team tab that says yes is asked when it did not before.
+    may_before = old.on and (tab if old.make is None else old.make)
+    if (new.make is True and (not old.on or old.make is not True)) or (new.make is None and tab and not may_before):
         said.append(MAKE_SENTENCE)
     return " ".join(said) or None
 
@@ -237,9 +240,13 @@ def solo_session(agent_id: str):
 
 
 def effective(settings: Any, goal: Any) -> GoalSandbox:
-    """An explicit team grant takes precedence. Standing access only reaches the public network."""
+    """An explicit team grant takes precedence. Standing access only reaches the public network, and the repositories
+    its team made that are still listed: only while standing access lasts."""
     if not goal.sandbox and standing.enabled(settings, goal) and not getattr(goal, "standing_sandbox_denied", False):
-        return GoalSandbox(True, False, (), (), goal.sandbox_make, tuple(goal.sandbox_made or ()))
+        made = tuple(goal.sandbox_made or ())
+        repositories = tuple(item for item in goal.sandbox_repositories or () if item in made)
+        merge = tuple(item for item in goal.sandbox_merge or () if item in made)
+        return GoalSandbox(True, False, repositories, merge, goal.sandbox_make, made)
     return GoalSandbox.of(goal)
 
 

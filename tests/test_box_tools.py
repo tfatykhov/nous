@@ -680,7 +680,8 @@ async def test_the_rule_of_a_push_is_told_only_while_the_owner_listed_a_reposito
     assert "made by this goal's team" not in block
     tools_.made = ("o/Site",)
     block = await tools_.start(TASK, [])
-    assert "- o/Site: made by this goal's team, private; the first git command makes it, with a main branch." in block
+    made = "- o/Site: made by this goal's team, private; the first git command makes it, with a default branch."
+    assert made in block
 
 
 async def test_the_longest_input_fits_one_command(at_once):
@@ -990,10 +991,12 @@ async def test_what_a_coordinator_is_told(runner_env, tmp_path):  # noqa: F811
 
 def test_box_hint_says_the_build_pattern_briefly():
     assert "without merging" in BOX_HINT and "merges only when both pass" in BOX_HINT
-    assert "with after on both tasks" in BOX_HINT and "pulls main" in BOX_HINT and "box_keep" in BOX_HINT
+    assert "with after on both tasks" in BOX_HINT and "pulls the default branch" in BOX_HINT and "box_keep" in BOX_HINT
+    assert "(one a call, at most 20)" in BOX_HINT and "manifest" in BOX_HINT and "main" not in BOX_HINT
     assert len(BOX_HINT) <= 800
     artifacts = TASK_ASSIGN_SCHEMA["input_schema"]["properties"]["artifacts"]["description"]
-    assert "that pulled main and kept the files to deploy, with after on it" in artifacts
+    assert "merge" not in artifacts  # said once, in the tool's description
+    assert "files and the manifest it kept from the default branch" in TASK_ASSIGN_SCHEMA["description"]
 
 
 @pg
@@ -1008,7 +1011,8 @@ async def test_team_status_names_repositories_and_merge(runner_env, tmp_path):  
     assert "goal_plan new_repository" not in (await tools(w).team_status())[0]
     w.env.settings._team_repositories_mode = "on"
     await set_goal(w, sandbox_made=["o/a"])
-    assert "The team may make 2 more repositories (goal_plan new_repository)." in (await tools(w).team_status())[0]
+    # Not offered here: this turn's goal_plan has no new_repository (test_goal_made_repositories has the turn that has).
+    assert "goal_plan new_repository" not in (await tools(w).team_status())[0]
     w.env.settings._box_mode = "off"
     assert "This goal's sandbox" not in (await tools(w).team_status())[0]
 

@@ -63,13 +63,19 @@ async def test_a_standing_formed_team_gets_the_sandbox_with_the_home_network_clo
     await set_goal(w, w.goal, standing_resources=True)
     assert sandbox.effective(w.env.settings, await goal_row(w, w.goal)) == GoalSandbox(True, False, ())
     _, plan = await plan_of(w)
+    await set_goal(w, w.goal, sandbox_repositories=["o/old"], sandbox_merge=["o/old"])  # left from an earlier grant
     assert not (await plan(new_repository="site"))[1]
     row = await goal_row(w, w.goal)
-    assert (row.sandbox, row.sandbox_home) == (True, False)
+    assert row.sandbox is False  # it stays a grant of standing access, which the owner can still take back
     async with w.db.session() as s:
         allowed = await sandbox.allowed(s, w.agent, w.env.settings)
-    assert allowed[f"g{w.goal.short_id}"] == GoalSandbox(True, False, (SITE,), (SITE,))  # gate.json: home closed
+    # Only what its team made, with the home network closed (gate.json).
+    assert allowed[f"g{w.goal.short_id}"] == GoalSandbox(True, False, (SITE,), (SITE,))
     assert allowed[f"g{w.goal.short_id}"].made == (SITE,)  # what relay.json version 4 is written from
+    w.env.settings._goal_resource_mode = "off"
+    async with w.db.session() as s:
+        assert f"g{w.goal.short_id}" not in await sandbox.allowed(s, w.agent, w.env.settings)
+    assert sandbox.goal_refusal(w.env.settings, await goal_row(w, w.goal)) is not None
 
 
 async def test_a_fourth_is_refused_and_no_longer_offered(runner_env, tmp_path, login):  # noqa: F811
@@ -137,7 +143,8 @@ async def test_a_made_one_the_owner_removed_still_counts(runner_env, tmp_path, l
     row = await goal_row(w, w.goal)
     assert (row.sandbox_repositories, row.sandbox_made) == ([], [SITE])
     text, error = await plan(new_repository="site")
-    assert not error and "already reserved" in text and (await goal_row(w, w.goal)).sandbox_repositories == []
+    assert not error and "already reserved" not in text and "the owner removed it" in text
+    assert (await goal_row(w, w.goal)).sandbox_repositories == []
     assert "1 more" in (await plan(new_repository="next"))[0]
 
 
@@ -146,3 +153,72 @@ async def test_a_solo_session_is_not_offered_it(runner_env, tmp_path, login):  #
     solo = await active(w, title="Solo")
     root, _row = await started(w, solo)
     assert not offered((await w.chain.turn_context(root.id)).tools["goal_plan"][0])
+
+
+async def test_turning_it_off_stops_new_ones_only(runner_env, tmp_path, login):  # noqa: F811
+    w = await made_world(runner_env, tmp_path)
+    _, plan = await plan_of(w)
+    assert not (await plan(new_repository="site"))[1]
+    w.env.settings._team_repositories_mode = "off"
+    await set_goal(w, w.goal, sandbox_make=False)
+    async with w.db.session() as s:
+        allowed = await sandbox.allowed(s, w.agent, w.env.settings)
+    # Still named as made: the relay never hands over an existing repository of that name.
+    assert allowed[f"g{w.goal.short_id}"].made == (SITE,)
+    assert allowed[f"g{w.goal.short_id}"].repositories == (SITE,)
+
+
+async def test_team_status_offers_making_only_when_goal_plan_does(runner_env, tmp_path, login, monkeypatch):  # noqa: F811
+    from nous import team_task
+
+    monkeypatch.setattr(team_task, "box_ready", lambda: True)
+    w = await made_world(runner_env, tmp_path)
+
+    async def status():
+        turn = await w.chain.turn_context(w.root.id)
+        return offered(turn.tools["goal_plan"][0]), (await turn.tools["team_status"][1]())[0]
+
+    may, said = await status()
+    assert may and "The team may make 3 more repositories (goal_plan new_repository)." in said
+    login.value = None  # the relay has not said its account
+    may, said = await status()
+    assert not may and "goal_plan new_repository" not in said and "This goal's sandbox" in said
+
+
+async def test_the_documented_rollback_takes_made_names_off_the_lists(runner_env, tmp_path, login):  # noqa: F811
+    import re
+    from pathlib import Path
+
+    from sqlalchemy import text
+
+    root = Path(__file__).parents[1]
+    doc = (root / "docs/reference/sandbox.md").read_text(encoding="utf-8")
+    [statement] = re.findall(r"```sql\n\s*(UPDATE brain\.goals.*?)```", doc, re.S)
+    migration = (root / "sql/migrations/148_goal_made_repositories.sql").read_text(encoding="utf-8")
+    header = "\n".join(line.removeprefix("-- ") for line in migration.splitlines() if line.startswith("-- "))
+    assert " ".join(statement.split()).rstrip(";") in " ".join(header.split())  # the same in both places
+    w = await made_world(runner_env, tmp_path)
+    _, plan = await plan_of(w)
+    await set_goal(w, w.goal, sandbox_repositories=["o/a", "o/b"], sandbox_merge=["o/b"])
+    assert not (await plan(new_repository="site"))[1]
+    listed = ["o/a", "Nous-Bot/Site", "o/b"]  # the owner listed it again in another spelling
+    await set_goal(w, w.goal, sandbox_repositories=listed, sandbox_merge=["o/b", "Nous-Bot/Site"])
+    async with w.db.session() as s:
+        await s.execute(text(statement))
+        await s.commit()
+    row = await goal_row(w, w.goal)
+    assert (row.sandbox_repositories, row.sandbox_merge, row.sandbox_made) == (["o/a", "o/b"], ["o/b"], [SITE])
+
+
+async def test_following_a_team_tab_that_says_yes_is_confirmed(runner_env, tmp_path):  # noqa: F811
+    from nous.goals.store import SandboxAsks
+
+    w = await made_world(runner_env, tmp_path)
+    await set_goal(w, w.goal, sandbox_make=False)
+    was = GoalSandbox.of(await goal_row(w, w.goal))
+    follows = GoalSandbox(True, True, (), (), None)
+    with pytest.raises(SandboxAsks, match="3 private repositories"):
+        await w.store.change_sandbox(w.goal.id, follows, was=was, actor="owner")
+    w.env.settings._team_repositories_mode = "off"
+    await w.store.change_sandbox(w.goal.id, follows, was=was, actor="owner")  # the Team tab says no: nothing to ask
+    assert (await goal_row(w, w.goal)).sandbox_make is None

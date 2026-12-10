@@ -841,43 +841,125 @@ def made_call(r, repo="o/site", says=None):
     h = relay.Handler.__new__(relay.Handler)
     h.api = api
     try:
-        h.made_ready(relay.Connection(None, 0, 0, place=G12), r, repo)
+        h.made_ready(relay.Connection(None, 0, 0, place=G12), r, repo, relay.read_list(r.list_path, time.time()))
         return "ok", asked
     except relay.Refused as e:
         return e.code, asked
 
 
+def record(made=None, pending=None, taken=None):
+    """The text of made.json."""
+    return {"v": 1, "made": made or {}, "pending": pending or {}, "taken": taken or {}}
+
+
+def logged_ops(tmp_path):
+    return [row["op"] for row in map(json.loads, (tmp_path / "relay.log").read_text().splitlines())]
+
+
+GOT_SITE = ("GET", "/repos/o/site", None)
+
+
 def test_a_made_repository_is_made_private_on_first_use_and_remembered(tmp_path):
     r = made_relay(tmp_path)
-    assert made_call(r) == ("ok", [("GET", "/repos/o/site", None), ("POST", "/user/repos", NEW_REPO)])
+    assert made_call(r) == ("ok", [GOT_SITE, ("POST", "/user/repos", NEW_REPO)])
     assert made_call(r) == ("ok", [])  # made once
     again = made_relay(tmp_path)  # a restart: the record is a file
     assert made_call(again) == ("ok", [])
-    assert json.loads((tmp_path / "made.json").read_text()) == {"v": 1, "made": {"o/site": "g12"}}
-    assert [row["op"] for row in map(json.loads, (tmp_path / "relay.log").read_text().splitlines())] == ["repo_new"]
+    assert json.loads((tmp_path / "made.json").read_text()) == record(made={"o/site": "g12"})
+    assert logged_ops(tmp_path) == ["repo_new"]
+
+
+def test_a_made_repository_is_let_through_without_the_lock_or_the_host(tmp_path):
+    r = made_relay(tmp_path)
+    made_call(r)
+    r.made_lock = None  # taking it would raise
+    assert made_call(r) == ("ok", [])
 
 
 @pytest.mark.parametrize("private", [True, False])
-def test_an_existing_repository_is_never_adopted(tmp_path, private):
+def test_an_existing_repository_is_never_adopted_and_stays_refused(tmp_path, private):
     r = made_relay(tmp_path)
     says = {("GET", "/repos/o/site"): {**MADE, "private": private}}
-    assert made_call(r, says=says) == ("made_taken", [("GET", "/repos/o/site", None)])
-    assert not (tmp_path / "made.json").exists()
+    assert made_call(r, says=says) == ("made_taken", [GOT_SITE])
+    r.made_lock = None  # a name once refused is refused from memory, with no lock and no call of the host
+    assert made_call(r) == ("made_taken", [])
+    assert made_call(made_relay(tmp_path)) == ("made_taken", [])  # also after a restart, when it is gone
+    assert json.loads((tmp_path / "made.json").read_text()) == record(taken={"o/site": "g12"})
 
 
 def test_what_a_made_repository_is_refused_for(tmp_path):
     r = made_relay(tmp_path)
     assert made_call(r, "x/site") == ("made_account", [])  # another account than the key's
     assert made_call(made_relay(tmp_path, login=None)) == ("starting", [])  # the account is not known yet
+    lost = {("GET", "/repos/o/site"): relay.Refused("host_answer", 502)}
+    assert made_call(r, says=lost) == ("host_answer", [GOT_SITE])
+    assert not (tmp_path / "made.json").exists()  # no answer of the host: nothing written
     declined = {("POST", "/user/repos"): relay.Refused("host_declined", 409, {"outside_text": "name already exists"})}
     assert made_call(r, says=declined)[0] == "host_declined"
+    assert json.loads((tmp_path / "made.json").read_text()) == record()  # surely not made: no pending entry
     public = {("POST", "/user/repos"): {**MADE, "private": False}}
     assert made_call(r, says=public)[0] == "host_answer"
     other = {("POST", "/user/repos"): {**MADE, "full_name": "o/site-1"}}
+    r.spent = {}  # each try above counted
     assert made_call(r, says=other)[0] == "host_answer"
-    assert not (tmp_path / "made.json").exists()  # nothing it did not make is remembered
-    (tmp_path / "made.json").write_text(json.dumps({"v": 1, "made": {"o/site": "g13"}}))
+    assert json.loads((tmp_path / "made.json").read_text()) == record(pending={"o/site": "g12"})  # not made
+    (tmp_path / "made.json").write_text(json.dumps(record(made={"o/site": "g13"})))
     assert made_call(made_relay(tmp_path)) == ("made_taken", [])  # made for another goal
+
+
+@pytest.mark.parametrize("lost", ["answer", "check", "record"])
+def test_a_create_whose_answer_was_lost_is_recovered_later(tmp_path, monkeypatch, lost):
+    r = made_relay(tmp_path)
+    says = {
+        "answer": {("POST", "/user/repos"): relay.Refused("host_answer", 502)},
+        "check": {("POST", "/user/repos"): {"full_name": "o/site", "private": True}},
+        "record": {},
+    }[lost]
+    if lost == "record":
+        writes = []
+        real = os.replace
+
+        def replace_once(a, b):  # the pending entry is written, the made one is not
+            writes.append(b)
+            if len(writes) > 1:
+                raise OSError("disk full")
+            real(a, b)
+
+        monkeypatch.setattr(relay.os, "replace", replace_once)
+    assert made_call(r, says=says)[0] == ("ok" if lost == "record" else "host_answer")
+    monkeypatch.undo()
+    assert json.loads((tmp_path / "made.json").read_text()) == record(pending={"o/site": "g12"})
+    again = made_relay(tmp_path)  # after a restart; the host has it
+    assert made_call(again, says={("GET", "/repos/o/site"): MADE}) == ("ok", [GOT_SITE])
+    assert made_call(again) == ("ok", [])
+    assert json.loads((tmp_path / "made.json").read_text()) == record(made={"o/site": "g12"})
+    assert "repo_new" in logged_ops(tmp_path)
+
+
+def test_a_pending_create_that_never_reached_the_host_is_made_again(tmp_path):
+    (tmp_path / "made.json").write_text(json.dumps(record(pending={"o/site": "g12"})))
+    assert made_call(made_relay(tmp_path)) == ("ok", [GOT_SITE, ("POST", "/user/repos", NEW_REPO)])
+    assert json.loads((tmp_path / "made.json").read_text()) == record(made={"o/site": "g12"})
+
+
+@pytest.mark.parametrize("found", [{**MADE, "private": False}, {**MADE, "owner": {"login": "p"}}, {}])
+def test_a_pending_name_that_is_not_private_and_the_keys_is_taken(tmp_path, found):
+    (tmp_path / "made.json").write_text(json.dumps(record(pending={"o/site": "g12"})))
+    assert made_call(made_relay(tmp_path), says={("GET", "/repos/o/site"): found}) == ("made_taken", [GOT_SITE])
+    assert json.loads((tmp_path / "made.json").read_text()) == record(taken={"o/site": "g12"})
+
+
+def test_a_pending_name_of_another_goal_is_refused_without_a_call(tmp_path):
+    (tmp_path / "made.json").write_text(json.dumps(record(pending={"o/site": "g13"})))
+    assert made_call(made_relay(tmp_path), says={("GET", "/repos/o/site"): MADE}) == ("made_taken", [])
+
+
+def test_no_create_without_its_pending_entry_on_disk(tmp_path):
+    r = made_relay(tmp_path)
+    (tmp_path / "made.json.tmp").mkdir()  # the record cannot be written
+    assert made_call(r) == ("made_record", [GOT_SITE])
+    assert made_call(r) == ("made_record", [GOT_SITE])
+    assert not (tmp_path / "made.json").exists()
 
 
 def test_a_record_that_cannot_be_read_refuses_every_made_repository(tmp_path):
@@ -888,22 +970,38 @@ def test_a_record_that_cannot_be_read_refuses_every_made_repository(tmp_path):
     assert (tmp_path / "made.json").read_text() == "{"
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        {"v": 1, "made": {}},
+        {**record(), "v": 2},
+        record(made={"O/site": "g12"}),
+        record(taken={"o/site": "x"}),
+        record(pending=["o/site"]),
+        {**record(), "more": {}},
+    ],
+)
+def test_a_record_not_exactly_the_format_is_not_read(tmp_path, text):
+    (tmp_path / "made.json").write_text(json.dumps(text))
+    assert relay.read_made(tmp_path / "made.json") is None
+
+
 def test_a_listed_repository_not_in_made_is_never_made(tmp_path):
     r = made_relay(tmp_path)
     assert made_call(r, "o/listed") == ("ok", [])
 
 
-def test_at_most_three_made_in_an_hour(tmp_path):
+def test_at_most_three_tries_to_make_in_an_hour_each_check_counted(tmp_path):
     r = made_relay(tmp_path)
     r.spent = {("g12", "repo_new"): deque([time.monotonic()] * 3)}
-    assert made_call(r) == ("goal_rate_limited", [("GET", "/repos/o/site", None)])
+    assert made_call(r) == ("goal_rate_limited", [])
     assert relay.RATES["repo_new"] == 3
 
 
 def test_git_and_pull_requests_of_a_made_repository_ask_first(tmp_path):
     r = made_relay(tmp_path)
-    (tmp_path / "made.json").write_text(json.dumps({"v": 1, "made": {"o/site": "g13"}}))
-    r.made = relay.read_made(tmp_path / "made.json")
+    (tmp_path / "made.json").write_text(json.dumps(record(made={"o/site": "g13"})))
+    r.record = relay.read_made(tmp_path / "made.json")
     h = relay.Handler.__new__(relay.Handler)
     h.rfile, h.wfile = (
         io.BytesIO(b"GET /o/site/info/refs?service=git-upload-pack HTTP/1.1\r\nHost: relay\r\n\r\n"),
@@ -919,6 +1017,46 @@ def test_git_and_pull_requests_of_a_made_repository_ask_first(tmp_path):
     h.rfile = io.BytesIO(b"{}")
     with pytest.raises(relay.Refused, match="^made_taken$"):
         h.rest(c, r, "POST", "/_relay/o/site/pulls", headers)
+
+
+@pytest.mark.parametrize("call", ["git", "pull"])
+@pytest.mark.parametrize("good", [1, 2, 3, 4])
+@pytest.mark.parametrize("change", ["broken", "made_removed"])
+def test_a_list_that_changes_during_a_call_never_skips_the_made_check(tmp_path, monkeypatch, call, good, change):
+    """The list reads well ``good`` times, then breaks or loses its made rows: a repository another goal's team made
+    is still refused, and nothing reaches the host."""
+    r = made_relay(tmp_path)
+    r.list_path.write_text(
+        json.dumps(listing(repositories=["o/site"], v=4, merge={"g12": ["o/site"]}, made={"g12": ["o/site"]}))
+    )
+    (tmp_path / "made.json").write_text(json.dumps(record(made={"o/site": "g13"})))
+    r.record = relay.read_made(tmp_path / "made.json")
+    first = relay.read_list(r.list_path, time.time())
+    later = relay.Listed("broken") if change == "broken" else replace(first, made={})
+    reads = []
+    monkeypatch.setattr(
+        relay, "read_list", lambda path, now: reads.append(1) or (first if len(reads) <= good else later)
+    )
+    went = []
+    h = relay.Handler.__new__(relay.Handler)
+    h.forward = lambda *a: went.append("forward")
+    h.read_json = lambda headers: went.append("pull") or {"head": "nous-box/g12/x", "title": "T"}
+    h.checks = lambda *a: went.append("checks")
+    h.api = lambda *a: went.append("host")
+    c = relay.Connection(None, 0, 0, place=G12)
+    try:
+        if call == "git":
+            h.rfile = io.BytesIO(
+                b"POST /o/site/git-upload-pack HTTP/1.1\r\nHost: relay\r\n"
+                b"Content-Type: application/x-git-upload-pack-request\r\nContent-Length: 0\r\n\r\n"
+            )
+            h.carry(c, r)
+        else:
+            h.rest(c, r, "POST", "/_relay/o/site/pulls", http.client.parse_headers(io.BytesIO(b"\r\n")))
+        code = "ok"
+    except relay.Refused as e:
+        code = e.code
+    assert (code in ("made_taken", "list"), went) == (True, [])
 
 
 def test_the_relay_has_no_way_to_delete_rename_or_change_a_repository():

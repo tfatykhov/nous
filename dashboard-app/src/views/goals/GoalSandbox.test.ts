@@ -29,7 +29,9 @@ beforeEach(() => {
     const body = JSON.parse(String(init.body)) as Part & { was: Part; confirm: boolean };
     calls.push({ method: init.method ?? 'GET', url, body });
     const loosens = (body.on && !own.allowed) || body.repositories.some((r) => !own.repositories.includes(r))
-      || body.merge.some((r) => !own.merge.includes(r)) || (body.make_repositories === true && own.make_repositories !== true);
+      || body.merge.some((r) => !own.merge.includes(r)) || (body.make_repositories === true && own.make_repositories !== true)
+      // Following a Team tab that says yes, where the team could not make repositories before.
+      || (body.on && body.make_repositories === null && own.make_default && !(own.allowed && (own.make_repositories ?? true)));
     let [status, payload]: [number, unknown] = answer ?? [200, { enabled: true }];
     if (!answer && JSON.stringify(body.was) !== JSON.stringify(partOf(own))) [status, payload] = [409, { error: CHANGED }];
     else if (!answer && loosens && !body.confirm) [status, payload] = [409, { error: ASKS, needs_confirm: true }];
@@ -251,10 +253,12 @@ describe("a goal's part of the sandbox", () => {
     expect(radio(label, 'Yes').checked).toBe(true);
     await fireEvent.click(radio(label, 'No'));
     await screen.findByText('Its team may not make repositories.');
-    await fireEvent.click(radio(label, 'As the Team tab'));
+    await fireEvent.click(radio(label, 'As the Team tab')); // the Team tab says yes: asked too
+    await asking();
+    await fireEvent.click(within(question()).getByRole('button', { name: 'Allow it' }));
     await screen.findByText('Its team makes repositories as the Team tab says.');
-    expect(bodies().map((b) => (b as Part).make_repositories)).toEqual([true, true, false, null]);
-    expect(bodies().map((b) => (b as { confirm: boolean }).confirm)).toEqual([false, true, false, false]);
+    expect(bodies().map((b) => (b as Part).make_repositories)).toEqual([true, true, false, null, null]);
+    expect(bodies().map((b) => (b as { confirm: boolean }).confirm)).toEqual([false, true, false, false, true]);
   });
 
   it('names the repositories its team made, and the account once the relay says it', () => {

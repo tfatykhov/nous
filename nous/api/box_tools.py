@@ -691,8 +691,8 @@ def block(
         )
     if made:
         lines.append(
-            f"- {', '.join(made)}: made by this goal's team, private; the first git command makes it, with a main "
-            "branch."
+            f"- {', '.join(made)}: made by this goal's team, private; the first git command makes it, with a "
+            "default branch."
         )
     if not room:
         lines.append(

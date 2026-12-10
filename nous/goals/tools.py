@@ -706,12 +706,17 @@ class GoalTools:
         except GoalRefused as refused:
             raise _Refused(str(refused)) from None
         left = sandbox.MADE_MAX - len(goal.sandbox_made)
+        if not added and full.lower() not in (item.lower() for item in goal.sandbox_repositories):
+            return (
+                f"{full} was reserved for this goal and the owner removed it from its lists; it is not added again. "
+                f"You may make {left} more."
+            )
         if not added:
             return f"{full} is already reserved for this goal. You may make {left} more."
         branch = f"nous-box/{sandbox.folder_name(sandbox.goal_ref(goal.short_id))}/"
         return (
             f"Reserved {full}, private. A sandbox member pushes a branch {branch}... there; its first git command "
-            f"makes it, with a main branch. This goal may merge in it. You may make {left} more."
+            f"makes it, with a default branch. This goal may merge in it. You may make {left} more."
         )
 
     async def _request_team(self, reason: Any) -> str:

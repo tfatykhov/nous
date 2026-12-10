@@ -108,10 +108,11 @@ BOX_HINT = (
     "A member whose tools, or whose type's tools, include box_run or box_keep works in the goal's sandbox, if the "
     "owner allowed this goal one: it runs shell commands there with box_run (there is no bash) and keeps files from "
     "there with box_keep. To deliver code: a sandbox member builds it, pushes a nous-box branch and, where team_status "
-    "says this goal may merge in the repository, opens its pull request without merging; then, with after, a second "
-    "sandbox member (a role from team_status, if one fits) runs its tests, reads the pull request's checks and merges "
-    "only when both pass, then pulls main and keeps the files to deploy from it with box_keep; then the deploy "
-    "task, with after on both tasks and the second task's out/ in artifacts, deploys from that copy of main."
+    "says this goal may merge, opens its pull request without merging; then, with after, a second sandbox member (a "
+    "role from team_status, if one fits) runs its tests, reads the checks and merges only when both pass, then pulls "
+    "the default branch and keeps with box_keep each file to deploy (one a call, at most 20) and a manifest of each "
+    "one's path in the site; the deploy task, with after on both tasks and the second's out/ in artifacts, puts each "
+    "file at that path."
 )
 # The stored proposal error keeps this prefix even at the minimum inbox clipping limit.
 CENSOR_FINAL = "Censor veto:"
@@ -145,8 +146,8 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
         "things and go online. A task that goes online is checked first for details it does not need. With after, it "
         "waits for earlier tasks and starts by itself when they are all done, so you can lay out several steps in one "
         "turn. To deploy what a member built through a connected service, give the deploy task after on every task "
-        "it follows and, in artifacts, the out/ folder of the task that kept what is deployed: after a merge, the copy "
-        "of main that task pulled and kept."
+        "it follows and, in artifacts, the out/ folder of the task that kept what is deployed: after a merge, the "
+        "files and the manifest it kept from the default branch."
     ),
     "input_schema": {
         "type": "object",
@@ -208,8 +209,7 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
                 "has there, so no name is guessed; or one file, intentions/<root>/tasks/<number>/out/<file>. The "
                 "files of a task in after are read when this task starts, and need not exist before. The member is "
                 "given each file's nous-artifact: reference, puts it where the content goes in its call, even inside "
-                "code, and the service decodes it from base64. After a merge, deploy from the out/ folder of the task "
-                "that pulled main and kept the files to deploy, with after on it.",
+                "code, and the service decodes it from base64.",
             },
             "continues": {"type": "integer", "description": "Optional. The number of an earlier task this one redoes."},
             "after": {
@@ -1993,7 +1993,8 @@ class TeamTools:
         else:
             lines = ["This goal's sandbox has no repository: deliver code as files in a task's out/ folder."]
         left = sandbox.MADE_MAX - len(own.made)
-        if left > 0 and sandbox.may_make(self._settings, goal):
+        # Only where this turn's goal_plan offers new_repository (the relay's account known, among others).
+        if left > 0 and self._ref.may_make_repository and sandbox.may_make(self._settings, goal):
             lines.append(f"The team may make {left} more repositories (goal_plan new_repository).")
         return lines
 

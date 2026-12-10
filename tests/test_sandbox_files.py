@@ -417,6 +417,13 @@ async def test_the_relays_list_is_of_version_4_only_while_a_goal_has_a_made_repo
     assert (told["v"], told["merge"], told["made"]) == (4, {}, {"g4": ["o/site"]})
 
 
+async def test_a_made_name_listed_again_in_another_spelling_is_still_made(folders):  # noqa: F811
+    # Its team may no longer make repositories: what it made stays made.
+    await files_of({"g4": GoalSandbox(True, False, ("O/Site", "o/b"), (), make=False, made=("o/site",))}).sync()
+    told = written(folders, "relay.json")
+    assert (told["v"], told["made"]) == (4, {"g4": ["O/Site"]})  # spelled as its list spells it
+
+
 def test_the_relays_login_is_read_from_a_status_that_is_not_old(folders):  # noqa: F811
     ready(folders)
     assert sandbox_files.relay_login(read_parts()) is None
