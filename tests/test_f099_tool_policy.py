@@ -866,11 +866,16 @@ async def test_a_bash_call_outside_a_lineage_does_not_get_gh_repo(tmp_path, monk
 
 @pytest.mark.skipif(os.name == "nt", reason="a POSIX shell and printenv")
 @pytest.mark.parametrize("ctx", [None, ExecutionContext(kind="subtask", session_id="s")])
-async def test_a_bash_call_outside_a_lineage_keeps_the_full_environment(tmp_path, monkeypatch, ctx):
+async def test_a_bash_call_outside_a_lineage_gets_the_agent_command_env(tmp_path, monkeypatch, ctx):
+    """Outside a lineage, bash inherits nous.utils.agent_command_env: an unlisted variable is not passed, the GitHub
+    token is."""
     monkeypatch.setenv("NOUS_TEST_PLANTED_SECRET", "planted-s3cret")
+    monkeypatch.setenv("GITHUB_TOKEN", "planted-gh")
     d = _bash_dispatcher(tmp_path)
-    text, _ = await d.dispatch("bash", {"command": "printenv NOUS_TEST_PLANTED_SECRET"}, context=ctx)
-    assert "planted-s3cret" in text
+    text, _ = await d.dispatch(
+        "bash", {"command": "printenv NOUS_TEST_PLANTED_SECRET; printenv GITHUB_TOKEN"}, context=ctx
+    )
+    assert "planted-s3cret" not in text and "planted-gh" in text
 
 
 # -- Globs as file operands of the lineage read commands --------------------------

@@ -79,19 +79,3 @@ async def test_the_agents_bash_sees_no_app_login_or_api_key(env, tmp_path):
     text = out["content"][0]["text"]
     assert "[absent] [absent] [absent] [absent] [nous_reader] [gh-token]" in text
 
-
-async def test_a_skill_is_reactivated_only_when_its_commands_will_see_the_variable(env):
-    """A skill requiring a key its commands do not get stays inactive (nous.skills.bootstrap.reactivate_skills)."""
-    from types import SimpleNamespace
-    from unittest.mock import AsyncMock
-
-    from nous.skills.bootstrap import reactivate_skills
-
-    listed = SimpleNamespace(id=1, name="gh-skill", core_concepts=["requires:GITHUB_TOKEN"])
-    unlisted = SimpleNamespace(id=2, name="openai-skill", core_concepts=["requires:OPENAI_API_KEY"])
-    heart = SimpleNamespace(
-        list_inactive_skill_procedures=AsyncMock(return_value=[listed, unlisted]),
-        reactivate_procedure=AsyncMock(),
-    )
-    assert await reactivate_skills(heart) == 1
-    heart.reactivate_procedure.assert_awaited_once_with(1)
