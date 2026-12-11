@@ -31,16 +31,17 @@ ENV_NAMES: dict[str, str] = {
 # The names that hold the shared Settings, as the receiver's source text.
 RECEIVERS = frozenset({"settings", "self._settings", "self.settings", "s", "_settings", "router._settings"})
 
-# Non-constant getattr/setattr on a receiver, reviewed: each reaches LIMITS or ENTRIES keys or one named constant,
-# never a SETTINGS key. Keyed by file and enclosing function, so moving a line keeps it allowed.
+# Non-constant getattr/setattr on a receiver, reviewed: each reaches LIMITS or ENTRIES keys or one named constant;
+# only the store's own sites reach SETTINGS keys (it is their writer, not a reader that copies them). Keyed by file and
+# enclosing function, so moving a line keeps it allowed.
 DYNAMIC_ALLOWLIST = frozenset(
     {
         ("nous/api/goal_routes.py", "sandbox_of"),  # sandbox.MAKE_KEY, an entry
         ("nous/api/rest.py", "create_app._apply_heartbeat_config"),  # writes heartbeat_* by PUT /heartbeat/config
         ("nous/autonomy/sandbox.py", "may_make"),  # MAKE_KEY
-        ("nous/autonomy/store.py", "AutonomyStore.__init__"),  # LIMITS keys, the host's values
-        ("nous/autonomy/store.py", "AutonomyStore._set"),  # LIMITS keys
-        ("nous/autonomy/store.py", "AutonomyStore.entry_value"),  # ENTRIES keys
+        ("nous/autonomy/store.py", "AutonomyStore.__init__"),  # LIMITS and SETTINGS keys, the host's values
+        ("nous/autonomy/store.py", "AutonomyStore._set"),  # LIMITS and SETTINGS keys, the store's own apply
+        ("nous/autonomy/store.py", "AutonomyStore.entry_value"),  # ENTRIES and SETTINGS keys, read for the screen
         ("nous/autonomy/store.py", "AutonomyStore.effective"),  # LIMITS keys
         ("nous/autonomy/tool_guard.py", "owner_send_tools"),  # OWNER_SEND_NEEDS, entries
         ("nous/goals/store.py", "GoalStore.change_sandbox"),  # MAKE_KEY
