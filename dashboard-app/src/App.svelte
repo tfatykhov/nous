@@ -24,6 +24,7 @@
   import Teams from './views/Teams.svelte';
   import Limits from './views/Limits.svelte';
   import Integrations from './views/Integrations.svelte';
+  import Settings from './views/Settings.svelte';
   import About from './views/About.svelte';
   import { usePoll } from '$lib/poll';
   import { attentionPoll, attentionCounts } from '$lib/stores/attention';
@@ -220,6 +221,8 @@
     <Limits />
   {:else if $currentRoute === 'integrations'}
     <Integrations />
+  {:else if $currentRoute === 'settings'}
+    <Settings />
   {:else if $currentRoute === 'about'}
     <About />
   {/if}

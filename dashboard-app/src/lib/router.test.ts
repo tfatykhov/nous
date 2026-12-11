@@ -12,14 +12,14 @@ describe('router', () => {
   it('defaults to overview when hash empty', () => { initRouter(); expect(get(currentRoute)).toBe('overview'); });
   it('reads the hash route', () => { location.hash = '#/model-calls'; initRouter(); expect(get(currentRoute)).toBe('model-calls'); });
   it('falls back to overview on unknown route', () => { location.hash = '#/nope'; initRouter(); expect(get(currentRoute)).toBe('overview'); });
-  it('lists the 22 routes in navigation order', () => {
-    expect(ROUTES.length).toBe(23);
+  it('lists the 24 routes in navigation order', () => {
+    expect(ROUTES.length).toBe(24);
     expect([...ROUTES]).toEqual([
       'overview', 'graph', 'browser', 'health', 'retrieval', 'consolidation',
       'work', 'model-calls', 'dag', 'subtasks', 'heartbeat',
       'decisions', 'rubric',
       'autonomy', 'goals', 'teams', 'intentions', 'harness', 'limits',
-      'observability', 'identity', 'integrations', 'about',
+      'observability', 'identity', 'integrations', 'settings', 'about',
     ]);
   });
   it('includes the work route', () => { expect(ROUTES).toContain('work'); });
@@ -32,6 +32,7 @@ describe('router', () => {
   it('includes the limits route', () => { expect(ROUTES).toContain('limits'); });
   it('includes the identity route', () => { expect(ROUTES).toContain('identity'); });
   it('includes the integrations route', () => { expect(ROUTES).toContain('integrations'); });
+  it('includes the settings route', () => { expect(ROUTES).toContain('settings'); });
   it('includes the about route', () => { expect(ROUTES).toContain('about'); });
   it('unknown fragment (e.g. skip-link #main-content) leaves current route unchanged', () => {
     // Navigate to a known route first
