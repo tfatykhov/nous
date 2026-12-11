@@ -37,7 +37,15 @@ export interface SettingRow {
   last_change: Change | null;
   /** The value stored for it, null when none. Stored but not `here`: the readers do not use it. */
   saved?: SettingValue;
+  /** Where it sits on the screen (an older server sends neither: the row lands in the card "Settings"). */
+  card?: string;
+  group?: string;
+  /** The switches it does nothing without. `own`: the switch has a row here, so the owner can turn it on. */
+  depends_on?: SettingParent[];
+  /** Folded under "advanced" in a long group. */
+  advanced?: boolean;
 }
+export interface SettingParent { key: string; label: string; on: boolean; own: boolean }
 
 /** `kill_switch`: the server ignores every saved value (NOUS_SETTINGS_OVERRIDES_IGNORED). */
 export interface SettingsAnswer {
@@ -114,9 +122,74 @@ export const resetText = (row: SettingRow, changed: boolean) =>
     ? `Back to the server's value: ${withUnit(valueText(row.value), row.unit)}.`
     : `This already uses the server's value: ${withUnit(valueText(row.value), row.unit)}.`;
 
+/** A group with this many rows or more shows its main rows and folds the rest. */
+export const FOLD_AT = 13;
+
+export interface SettingGroup { id: string; label: string; rows: SettingRow[] }
+export interface SettingCard { id: string; label: string; groups: SettingGroup[] }
+
+/** A card's or group's label as an address segment and an element id: lower case words joined by dashes. */
+export const slug = (label: string) => label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+
+/** The rows as cards and groups, in the order the server sent them (it is the order the screen shows). */
+export function cardsOf(rows: SettingRow[]): SettingCard[] {
+  const cards: SettingCard[] = [];
+  for (const row of rows) {
+    const cardLabel = row.card || 'Settings';
+    const groupLabel = row.group || 'Other';
+    let card = cards.find((c) => c.label === cardLabel);
+    if (!card) cards.push((card = { id: slug(cardLabel), label: cardLabel, groups: [] }));
+    let group = card.groups.find((g) => g.label === groupLabel);
+    if (!group) card.groups.push((group = { id: `${card.id}.${slug(groupLabel)}`, label: groupLabel, rows: [] }));
+    group.rows.push(row);
+  }
+  return cards;
+}
+
+const noun = (n: number, one: string, many: string) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
+
+/** A group's header line in words, leaving out a zero count. */
+export function groupSummary(rows: SettingRow[]): string {
+  const here = rows.filter((r) => r.source === 'here').length;
+  const server = rows.filter((r) => r.source === 'server').length;
+  return [noun(rows.length, 'setting', 'settings'), here && `${here} changed here`, server && `${server} set on the server`]
+    .filter(Boolean)
+    .map((part) => `${part}.`)
+    .join(' ');
+}
+
+/** What a long group shows when its advanced rows are folded: the main rows; a short group shows every row. */
+export const shownRows = (rows: SettingRow[], advancedOpen: boolean) =>
+  rows.length < FOLD_AT || advancedOpen ? rows : rows.filter((r) => !r.advanced);
+export const advancedCount = (rows: SettingRow[]) => (rows.length < FOLD_AT ? 0 : rows.filter((r) => r.advanced).length);
+
+/** The sentences under a row whose switch is off, in the server's words: the knob stays editable. */
+export function parentNotes(row: SettingRow): string[] {
+  return (row.depends_on ?? [])
+    .filter((p) => !p.on)
+    .map((p) => (p.own ? `No effect while "${p.label}" is off.` : `Needs ${p.label}, which is set on the server.`));
+}
+
+/** How far a row is indented under its switches: 0 for a row with none, 1 under one, 2 at most. */
+export function indentOf(row: SettingRow, rows: SettingRow[]): number {
+  let level = 0;
+  for (let at: SettingRow | undefined = row; at && (at.depends_on ?? []).length > 0 && level < 2; level += 1) {
+    const parent: string = at.depends_on![0].key;
+    at = rows.find((r) => r.key === parent);
+  }
+  return Math.min(level, 2);
+}
+
+/** The words of the choices that are not plain English; any other word is shown as it is, capitalised. */
+const CHOICE_WORDS: Record<string, string> = {
+  auto: 'Automatic', true: 'Always', false: 'Never', line: 'Line by line', blob: 'Whole text', off: 'Off',
+  trace: 'Record only', on: 'On', geometric: 'Geometric', power_law: 'Power law', seed_relative: 'Relative to the start',
+  quantile: 'By quantile', raw: 'Raw score', max: 'Best path', sat: 'Saturating sum', noisy_or: 'Noisy OR',
+};
+export const choiceText = (word: string) => CHOICE_WORDS[word] ?? word.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
+
 export const TITLE = 'Settings';
-export const LIST_TITLE = 'Recall tuning';
-export const SUBTITLE = 'How Nous searches and ranks what it remembers. A change applies at once, without a restart.';
+export const SUBTITLE = 'Change how Nous works. A change applies at once, without a restart.';
 export const OFF_TEXT =
   "Set NOUS_AUTONOMY_SETTINGS_ENABLED=true on the server to change these settings here. Until then every setting is the server's own value.";
 export const KILL_SWITCH_TITLE = 'Saved values are ignored on this server.';

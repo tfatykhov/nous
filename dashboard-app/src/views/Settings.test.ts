@@ -45,6 +45,12 @@ function serve(over: Partial<SettingsAnswer> = {}) {
   handlers['GET /autonomy/settings'] = () => [200, { enabled: true, loaded: true, kill_switch: false, settings: rows, ...over }];
 }
 
+/** Renders the screen and opens every group (they start closed). */
+async function shown() {
+  render(Settings);
+  for (const toggle of await screen.findAllByRole('button', { expanded: false })) await fireEvent.click(toggle);
+}
+
 const rowOf = (label: string) => screen.getByText(label, { selector: '.label' }).closest('li') as HTMLElement;
 const sent = (method: string) => calls.filter((c) => c.method === method);
 const reads = () => calls.filter((c) => c.method === 'GET').length;
@@ -60,9 +66,9 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe('Settings: the list', () => {
   it('shows each row with its help, range and where its value comes from, in words', async () => {
-    render(Settings);
+    await shown();
     expect(screen.getByRole('heading', { level: 1, name: 'Settings' })).toBeTruthy();
-    expect(await screen.findByRole('heading', { level: 2, name: 'Recall tuning' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { level: 2, name: 'Settings' })).toBeTruthy();
     const here = rowOf('Results the reranker reorders');
     expect(within(here).getByText('From 1 to 200 results')).toBeTruthy();
     expect(within(here).getByText('How many search results the reranker reads.')).toBeTruthy();
@@ -87,7 +93,7 @@ describe('Settings: the list', () => {
     handlers['GET /autonomy/settings'] = () => [200, { enabled: true, loaded: false, message: 'The saved settings could not be read.' }];
     render(Settings);
     expect(await screen.findByText('The saved settings could not be read.')).toBeTruthy();
-    expect(screen.queryByText('Recall tuning')).toBeNull();
+    expect(screen.queryByRole('heading', { level: 3 })).toBeNull();
   });
 });
 
@@ -97,7 +103,7 @@ describe('Settings: saving', () => {
       const value = (body as { value: number }).value;
       return [200, { enabled: true, changed: true, setting: { ...HERE(), value, last_change: change({ id: 42, new: value }) } }];
     };
-    render(Settings);
+    await shown();
     const input = (await screen.findByLabelText('Results the reranker reorders')) as HTMLInputElement;
     await fireEvent.input(input, { target: { value: '120' } });
     await fireEvent.click(screen.getByRole('button', { name: 'Save Results the reranker reorders' }));
@@ -117,7 +123,7 @@ describe('Settings: saving', () => {
       const value = (body as { value: number }).value;
       return [200, { enabled: true, changed: true, setting: { ...HERE(), value, saved: value, last_change: change({ id: 42, new: value }) } }];
     };
-    render(Settings);
+    await shown();
     const input = (await screen.findByLabelText('Results the reranker reorders')) as HTMLInputElement;
     // Refresh: the read holds the page as it was (80, change 41) and answers only after the save
     const old = { enabled: true, loaded: true, kill_switch: false, settings: [HERE(), MMR(), DROP()] };
@@ -144,7 +150,7 @@ describe('Settings: saving', () => {
   it('a switch sends true or false, and a float a number; expected is null when nothing was changed yet', async () => {
     handlers['PUT /autonomy/settings/mmr_enabled'] = () => [200, { enabled: true, changed: true, setting: MMR({ value: true, source: 'here' }) }];
     handlers['PUT /autonomy/settings/relevance_drop_ratio'] = () => [200, { enabled: true, changed: true, setting: DROP({ value: 0.35, source: 'here' }) }];
-    render(Settings);
+    await shown();
     await fireEvent.click(await screen.findByRole('radio', { name: 'On' }));
     expect(await screen.findByText('Saved: On.')).toBeTruthy();
     expect(sent('PUT')[0].body).toEqual({ value: true, expected: null });
@@ -158,7 +164,7 @@ describe('Settings: saving', () => {
   it('a 400 shows the sentence by the row and keeps what was typed', async () => {
     handlers['PUT /autonomy/settings/cross_encoder_max_candidates'] = () =>
       [400, { error: 'Results the reranker reorders must be from 1 to 200 (results).' }];
-    render(Settings);
+    await shown();
     const input = (await screen.findByLabelText('Results the reranker reorders')) as HTMLInputElement;
     await fireEvent.input(input, { target: { value: '500' } });
     await fireEvent.click(screen.getByRole('button', { name: 'Save Results the reranker reorders' }));
@@ -172,7 +178,7 @@ describe('Settings: saving', () => {
       rows = [row({ value: 60, source: 'here', last_change: change({ id: 50, new: 60 }) }), MMR(), DROP()];
       return [409, { error: 'This setting changed since the page was read.' }];
     };
-    render(Settings);
+    await shown();
     const input = (await screen.findByLabelText('Results the reranker reorders')) as HTMLInputElement;
     await fireEvent.input(input, { target: { value: '120' } });
     await fireEvent.click(screen.getByRole('button', { name: 'Save Results the reranker reorders' }));
@@ -188,7 +194,7 @@ describe('Settings: saving', () => {
   it('"Use the server\'s value" sends DELETE with the id read', async () => {
     handlers['DELETE /autonomy/settings/cross_encoder_max_candidates'] = () =>
       [200, { enabled: true, changed: true, setting: row({ last_change: change({ id: 43, new: null }) }) }];
-    render(Settings);
+    await shown();
     await fireEvent.click(await screen.findByRole('button', { name: "Use the server's value for Results the reranker reorders" }));
     expect(await screen.findByText("Back to the server's value: 30 results.")).toBeTruthy();
     expect(sent('DELETE')[0]).toMatchObject({ url: '/autonomy/settings/cross_encoder_max_candidates', body: { expected: 41 } });
@@ -201,7 +207,7 @@ describe('Settings: saving', () => {
     // as the server sends it then: the stored value is not in use, so the row is not "here"
     rows = [row({ saved: 80, last_change: change({ id: 41, new: 80 }) }), MMR(), DROP()];
     serve({ kill_switch: true });
-    render(Settings);
+    await shown();
     expect(await screen.findByText('Saved values are ignored on this server.')).toBeTruthy();
     const unused = rowOf('Results the reranker reorders');
     expect(within(unused).getByText('Default.')).toBeTruthy();
@@ -218,7 +224,7 @@ describe('Settings: a stored value not in use', () => {
     rows = [row({ saved: 500, last_change: change({ id: 41, new: 500 }) }), MMR({ saved: true, source: 'server' }), DROP()];
     handlers['DELETE /autonomy/settings/cross_encoder_max_candidates'] = () =>
       [200, { enabled: true, changed: true, setting: row({ last_change: change({ id: 44, new: null }) }) }];
-    render(Settings);
+    await shown();
     const unused = await screen.findByText('Saved value 500 results is not in use: it was not accepted at start, see the server log.');
     expect(unused).toBeTruthy();
     expect(within(rowOf('Spread out similar results')).getByText('Saved value On is not in use: it was not accepted at start, see the server log.')).toBeTruthy();
@@ -233,7 +239,7 @@ describe('Settings: a stored value not in use', () => {
     const old = row();
     delete old.saved;
     rows = [old];
-    render(Settings);
+    await shown();
     await screen.findByText('Default.');
     expect(screen.queryByText(/is not in use/)).toBeNull();
     expect(screen.queryByRole('button', { name: /Use the server's value/ })).toBeNull();

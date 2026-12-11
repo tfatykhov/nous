@@ -3,24 +3,29 @@
   import { Button } from '../lib/ui/button';
   import { makePollStore } from '../lib/stores/registry';
   import { usePoll } from '../lib/poll';
+  import { currentSub, routeHref } from '../lib/router';
+  import SubNav from '../lib/ui/SubNav.svelte';
+  import SettingsGroup from './settings/SettingsGroup.svelte';
   import {
     FORBIDDEN_TEXT, OFF_TITLE, READING_TEXT, REFRESH_LABEL, RETRY_LABEL, SWITCH_WORDS, UNSUPPORTED_TEXT,
     problemText, readGate, readStateText,
   } from '../lib/autonomy_settings';
   import {
-    KILL_SWITCH_TEXT, KILL_SWITCH_TITLE, LIST_TITLE, OFF_TEXT, RESET_LABEL, STALE_TEXT, SUBTITLE,
-    isStale, readSettings, resetSetting, resetText, savedText, saveSetting, settingRangeText, sourceText, typedNumber,
-    resettable, unusedText,
-    valueText,
+    KILL_SWITCH_TEXT, KILL_SWITCH_TITLE, OFF_TEXT, RESET_LABEL, STALE_TEXT, SUBTITLE,
+    advancedCount, cardsOf, choiceText, groupSummary, indentOf, isStale, parentNotes, readSettings, resetSetting, resetText, savedText,
+    saveSetting, settingRangeText, shownRows, sourceText, typedNumber, resettable, unusedText, valueText,
     type SettingChanged, type SettingRow,
   } from '../lib/settings';
 
-  // Settings to UI, Phase 1a: the recall settings the owner may change live (GET /autonomy/settings), read when the
+  // Settings to UI: the settings the owner may change live (GET /autonomy/settings), read when the
   // screen opens and on Refresh or Retry. Each row is saved on its own and confirmed by the server: a switch when a word
   // is picked, a number on Save or Enter. Every save and reset sends the id of the setting's newest change the page
   // read; a 409 means it changed elsewhere, so the page reads again and keeps what was typed. A 200 replaces the row
   // with the server's answer until a read that started after it lands. While the server ignores saved values (the kill switch) nothing can
   // be saved; "Use the server's value" still works.
+  // The rows come in cards (a link each, `#/settings/<card>`, shown when there is more than one) and, inside a card, in
+  // groups that start closed. A group of 13 rows or more shows its main rows and folds the rest. What is open is kept in
+  // memory for the tab, never stored. A knob sits under the switch it depends on and says when that switch is off.
 
   /** Saves and resets answered so far. A read remembers the count it started at. */
   let answered = 0;
@@ -52,6 +57,14 @@
   let answer = $derived($store.data?.answer ?? null);
   let rows = $derived((answer?.settings ?? []).map((row) => fresh[row.key] ?? row));
   let killed = $derived(answer?.kill_switch === true);
+  let cards = $derived(cardsOf(rows));
+  // The card the address names (`#/settings/<card>`), else the first one; an unknown name shows none.
+  let wanted = $derived($currentSub.split('/')[0]);
+  let card = $derived(wanted === '' ? cards[0] : cards.find((c) => c.id === wanted));
+  /** Open groups and open advanced folds, by group id. */
+  let open = $state<Record<string, boolean>>({});
+  let advancedOpen = $state<Record<string, boolean>>({});
+  const toggle = (map: Record<string, boolean>, id: string) => ({ ...map, [id]: !map[id] });
   let readLine = $derived(readStateText($store, 'settings'));
 
   const shownValue = (row: SettingRow) => drafts[row.key] ?? String(row.value);
@@ -88,16 +101,84 @@
   // The radio the owner clicked stays checked in the page even when the change was refused.
   function recheck() {
     for (const row of rows) {
-      if (row.type !== 'bool') continue;
-      const radio = document.getElementById(`set-${row.key}-${row.value ? 'on' : 'off'}`) as HTMLInputElement | null;
+      if (row.type !== 'bool' && row.type !== 'choice') continue;
+      const radio = document.getElementById(`set-${row.key}-${row.type === 'bool' ? (row.value ? 'on' : 'off') : row.value}`) as HTMLInputElement | null;
       if (radio) radio.checked = true;
     }
   }
 
   const save = (row: SettingRow) => change(row, () => saveSetting(row, typedNumber(shownValue(row))), savedText);
-  const pick = (row: SettingRow, on: boolean) => change(row, () => saveSetting(row, on), savedText);
+  const pick = (row: SettingRow, value: boolean | string) => change(row, () => saveSetting(row, value), savedText);
   const useServer = (row: SettingRow) => change(row, () => resetSetting(row), resetText);
 </script>
+
+{#snippet rowView(row: SettingRow, indent: number)}
+  {@const said = notes[row.key]}
+  {@const range = settingRangeText(row)}
+  {@const waiting = parentNotes(row)}
+  <li class="row indent-{indent}">
+    <div class="what">
+      {#if row.type === 'int' || row.type === 'float'}
+        <label class="label" for="set-i.{row.key}">{row.label}</label>
+      {:else}
+        <span class="label" id="set-l.{row.key}">{row.label}</span>
+      {/if}
+      {#if range}<p class="range">{range}</p>{/if}
+    </div>
+    {#if row.type === 'bool'}
+      <fieldset class="choice" disabled={busy !== null || killed}>
+        <legend class="sr-only">{row.label}</legend>
+        {#each ['off', 'on'] as word (word)}
+          <label class="opt opt-{word}" class:on={row.value === (word === 'on')}>
+            <input type="radio" id="set-{row.key}-{word}" name="set-{row.key}" value={word} checked={row.value === (word === 'on')}
+              disabled={busy !== null || killed} aria-describedby="set-d.{row.key} set-f.{row.key}"
+              onchange={() => void pick(row, word === 'on')} />
+            <span>{SWITCH_WORDS[word]}</span>
+          </label>
+        {/each}
+      </fieldset>
+    {:else if row.type === 'choice'}
+      <!-- shortcut: radios for every choice, a native select from 5 words; no setting has more than 3 yet. -->
+      <fieldset class="choice" disabled={busy !== null || killed}>
+        <legend class="sr-only">{row.label}</legend>
+        {#each row.choices ?? [] as word (String(word))}
+          <label class="opt" class:on={row.value === word}>
+            <input type="radio" id="set-{row.key}-{word}" name="set-{row.key}" value={String(word)} checked={row.value === word}
+              disabled={busy !== null || killed} aria-describedby="set-d.{row.key} set-f.{row.key}"
+              onchange={() => void pick(row, String(word))} />
+            <span>{choiceText(String(word))}</span>
+          </label>
+        {/each}
+      </fieldset>
+    {:else if row.type === 'int' || row.type === 'float'}
+      <div class="edit">
+        <input id="set-i.{row.key}" class="value" type="text" inputmode={row.type === 'int' ? 'numeric' : 'decimal'}
+          autocomplete="off" spellcheck="false" value={shownValue(row)} oninput={(e) => { drafts = { ...drafts, [row.key]: e.currentTarget.value }; }}
+          onkeydown={(e) => { if (e.key === 'Enter' && edited(row) && !killed) void save(row); }}
+          aria-describedby="set-d.{row.key} set-f.{row.key}" disabled={busy !== null || killed} />
+        <span class="unit">{row.unit}</span>
+        <Button size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null || killed || !edited(row)}
+          aria-label="Save {row.label}" onclick={() => void save(row)}>{busy === row.key ? 'Saving…' : 'Save'}</Button>
+      </div>
+    {:else}
+      <!-- shortcut: no setting is a free text yet, so one is shown, not edited; the batch that brings one adds its control. -->
+      <span class="shown">{valueText(row.value)}</span>
+    {/if}
+    {#each waiting as sentence (sentence)}<p class="source source-unused">{sentence}</p>{/each}
+    {#if row.help}<p class="help" id="set-d.{row.key}">{row.help}</p>{/if}
+    <div class="source-line">
+      <p class="source source-{row.source}" id="set-f.{row.key}">{sourceText(row)}</p>
+      {#if unusedText(row, killed)}<p class="source source-unused">{unusedText(row, killed)}</p>{/if}
+      {#if resettable(row)}
+        <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null}
+          aria-label="{RESET_LABEL} for {row.label}" onclick={() => void useServer(row)}>{RESET_LABEL}</Button>
+      {/if}
+    </div>
+    {#if said}
+      <p class="note" class:note-err={!said.ok} id="set-n.{row.key}" tabindex="-1" role={said.ok ? 'status' : 'alert'}>{said.text}</p>
+    {/if}
+  </li>
+{/snippet}
 
 <div class="settings">
   <h1 class="page-h1">Settings</h1>
@@ -133,63 +214,36 @@
         <p>{KILL_SWITCH_TEXT}</p>
       </section>
     {/if}
-    <section class="card" aria-labelledby="set-top">
-      <h2 id="set-top">{LIST_TITLE}</h2>
-      <ul class="rows">
-        {#each rows as row (row.key)}
-          {@const said = notes[row.key]}
-          {@const range = settingRangeText(row)}
-          <li class="row">
-            <div class="what">
-              {#if row.type === 'int' || row.type === 'float'}
-                <label class="label" for="set-i.{row.key}">{row.label}</label>
-              {:else}
-                <span class="label" id="set-l.{row.key}">{row.label}</span>
-              {/if}
-              {#if range}<p class="range">{range}</p>{/if}
-            </div>
-            {#if row.type === 'bool'}
-              <fieldset class="choice" disabled={busy !== null || killed}>
-                <legend class="sr-only">{row.label}</legend>
-                {#each ['off', 'on'] as word (word)}
-                  <label class="opt opt-{word}" class:on={row.value === (word === 'on')}>
-                    <input type="radio" id="set-{row.key}-{word}" name="set-{row.key}" value={word} checked={row.value === (word === 'on')}
-                      disabled={busy !== null || killed} aria-describedby="set-d.{row.key} set-f.{row.key}"
-                      onchange={() => void pick(row, word === 'on')} />
-                    <span>{SWITCH_WORDS[word]}</span>
-                  </label>
-                {/each}
-              </fieldset>
-            {:else if row.type === 'int' || row.type === 'float'}
-              <div class="edit">
-                <input id="set-i.{row.key}" class="value" type="text" inputmode={row.type === 'int' ? 'numeric' : 'decimal'}
-                  autocomplete="off" spellcheck="false" value={shownValue(row)} oninput={(e) => { drafts = { ...drafts, [row.key]: e.currentTarget.value }; }}
-                  onkeydown={(e) => { if (e.key === 'Enter' && edited(row) && !killed) void save(row); }}
-                  aria-describedby="set-d.{row.key} set-f.{row.key}" disabled={busy !== null || killed} />
-                <span class="unit">{row.unit}</span>
-                <Button size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null || killed || !edited(row)}
-                  aria-label="Save {row.label}" onclick={() => void save(row)}>{busy === row.key ? 'Saving…' : 'Save'}</Button>
+    {#if cards.length > 1}
+      <SubNav items={cards.map((c) => ({ id: c.id, label: c.label, href: routeHref('settings', c.id) }))}
+        current={card?.id ?? ''} label="Settings cards" />
+    {/if}
+    {#if card}
+      <section class="card" aria-labelledby="set-top">
+        <h2 id="set-top">{card.label}</h2>
+        {#each card.groups as group (group.id)}
+          {@const folded = advancedCount(group.rows)}
+          <SettingsGroup id={group.id} title={group.label} summary={groupSummary(group.rows)} open={open[group.id] === true}
+            ontoggle={() => { open = toggle(open, group.id); }}>
+            <ul class="rows">
+              {#each shownRows(group.rows, advancedOpen[group.id] === true) as row (row.key)}
+                {@render rowView(row, indentOf(row, group.rows))}
+              {/each}
+            </ul>
+            {#if folded > 0}
+              <div class="more">
+                <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" aria-expanded={advancedOpen[group.id] === true}
+                  onclick={() => { advancedOpen = toggle(advancedOpen, group.id); }}>
+                  {advancedOpen[group.id] === true ? 'Hide the advanced settings' : `Show the ${folded} advanced settings`}
+                </Button>
               </div>
-            {:else}
-              <!-- shortcut: no 1a setting is a choice or a text, so they are shown, not edited; the batch that brings one adds its control. -->
-              <span class="shown">{valueText(row.value)}</span>
             {/if}
-            {#if row.help}<p class="help" id="set-d.{row.key}">{row.help}</p>{/if}
-            <div class="source-line">
-              <p class="source source-{row.source}" id="set-f.{row.key}">{sourceText(row)}</p>
-              {#if unusedText(row, killed)}<p class="source source-unused">{unusedText(row, killed)}</p>{/if}
-              {#if resettable(row)}
-                <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null}
-                  aria-label="{RESET_LABEL} for {row.label}" onclick={() => void useServer(row)}>{RESET_LABEL}</Button>
-              {/if}
-            </div>
-            {#if said}
-              <p class="note" class:note-err={!said.ok} id="set-n.{row.key}" tabindex="-1" role={said.ok ? 'status' : 'alert'}>{said.text}</p>
-            {/if}
-          </li>
+          </SettingsGroup>
         {/each}
-      </ul>
-    </section>
+      </section>
+    {:else}
+      <p class="hint" role="status">No settings card is named '{wanted}'. <a href={routeHref('settings')}>Back to the settings</a></p>
+    {/if}
   {:else if $store.error}
     <p class="read-error" role="alert">Could not load the settings: {problemText($store.error, 'see')}</p>
   {:else}
@@ -215,6 +269,10 @@
   .card { background: var(--surface); border: var(--card-border); border-radius: var(--card-radius); box-shadow: var(--card-shadow);
     padding: 1.125rem 1.25rem; min-width: 0; }
   .rows { list-style: none; margin: 0.5rem 0 0; padding: 0; }
+  .more { margin-top: 0.75rem; }
+  /* A knob sits under its switch: one level, or two, indented (one level on a phone). */
+  .row.indent-1 { padding-left: 1.25rem; }
+  .row.indent-2 { padding-left: 2.5rem; }
   /* A setting: its name and range at the left, its control at the right; what it does, where its value comes from
      and the result sentence under both. One column on a phone. */
   .row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0.25rem 1rem;
@@ -243,6 +301,8 @@
   .choice:disabled .opt { cursor: default; }
   .opt input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }
   .opt:has(input:focus-visible) { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  /* The word picked of a choice with more than two words; On and Off keep their own tints below. */
+  .opt.on { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: var(--card-shadow); }
   .opt-on.on { background: var(--ok-bg); color: var(--ok-text); font-weight: 600; }
   .opt-off.on { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: var(--card-shadow); }
   .help { grid-column: 1 / -1; font-size: 0.8125rem; margin: 0.125rem 0 0; max-width: 80ch; }
@@ -255,6 +315,7 @@
   .note-err { color: var(--save-err); }
   .note:focus { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-radius: var(--radius-sm); }
   @media (max-width: 768px) {
+    .row.indent-2 { padding-left: 1.25rem; }
     .row { grid-template-columns: minmax(0, 1fr); }
     .choice { justify-self: start; }
     .opt { min-height: 2.75rem; padding: 0 1rem; }
