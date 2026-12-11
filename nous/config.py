@@ -787,8 +787,8 @@ class Settings(BaseSettings):
         ge=0.0,
         le=1.0,
         description=(
-            "The highest score a fact found by a name in the request can get; lower puts such facts "
-            "further down the results."
+            "The highest score a fact found by name can get; lower puts it further down. "
+            "0.55 is about the 10th percentile of scores seen, so these facts land low on purpose."
         ),
     )
     keyed_fact_leg_rounds: int = Field(
@@ -863,7 +863,10 @@ class Settings(BaseSettings):
         default=0.55,
         ge=0.0,
         le=1.0,
-        description="The highest score a stored example can get; lower puts examples further down the results.",
+        description=(
+            "The highest score a stored example can get; lower puts it further down. "
+            "0.55 is about the 10th percentile of scores seen, so examples land low on purpose."
+        ),
     )
     # F086 cosine floor -- exemplars below this similarity are not merged (bounds false-trigger displacement, gate 2).
     exemplar_min_similarity: float = Field(

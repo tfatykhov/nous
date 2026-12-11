@@ -118,6 +118,12 @@ async def _sweep(db, agent_id: str) -> None:
     raise AssertionError(f"could not clean {tables}")
 
 
+async def _fake_rerank(query, candidates, text_fn, *, model_name, max_candidates, text_limit):
+    """Stands in for the cross encoder, which CI does not load: reorders the head so the callers go on to read the
+    keys that follow a reorder."""
+    return list(reversed(candidates))
+
+
 async def _workload(db, mock_embeddings, off: frozenset[str] = frozenset()) -> set[str]:
     """Run the workload on a fresh spy with every switch on except those in ``off``; return the fields read after
     start."""
@@ -224,6 +230,9 @@ async def _workload(db, mock_embeddings, off: frozenset[str] = frozenset()) -> s
         with (
             patch("nous.heart.query_expansion.call_with_tool_choice", expand),
             patch("nous.handlers.call_background_llm_structured", window),
+            # no model on the machine: a fake scorer that reverses the list, so the reranker path always runs
+            patch("nous.heart.heart.CROSS_ENCODER_AVAILABLE", True),
+            patch("nous.heart.heart.cross_encoder_rerank", _fake_rerank),
         ):
             await layer.pre_turn(
                 agent,
