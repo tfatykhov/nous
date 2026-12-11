@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
@@ -71,6 +72,41 @@ async def test_heart_recall_reads_the_cross_encoder_keys_at_each_call():
         _set(heart.settings, "cross_encoder_order_only", True)
         await heart._recall("q", 1, None, AsyncMock())
         assert len(ce.call_args.kwargs["candidates"]) == 1  # order only: the reranker sees the selected row alone
+
+
+async def test_heart_recall_reads_cross_encoder_enabled_at_each_call():
+    # Phase 1b. mutants: captured at Heart construction / read from a RuntimeConfig override while the store owns it
+    runtime = RuntimeConfig.get()
+    runtime.set_cross_encoder_enabled(False)
+    runtime.store = SimpleNamespace(settings_apply=True)
+    heart = _heart(cross_encoder_enabled=False, mmr_enabled=False)
+    ce = AsyncMock(side_effect=lambda query, candidates, text_fn, **kw: candidates)
+    with patch("nous.heart.heart.CROSS_ENCODER_AVAILABLE", True), patch("nous.heart.heart.cross_encoder_rerank", ce):
+        await heart._recall("q", 1, None, AsyncMock())
+        assert not ce.called
+        _set(heart.settings, "cross_encoder_enabled", True)
+        await heart._recall("q", 1, None, AsyncMock())
+        assert ce.called
+
+
+def test_the_search_resolvers_read_the_shared_settings_at_each_call():
+    # Phase 1b. mutants: a resolver reads a fresh Settings, or a RuntimeConfig override, while the store owns the key
+    from nous.config import register_shared_settings
+    from nous.heart.search import _resolve_rrf_k, _resolve_vector_weight
+
+    runtime = RuntimeConfig.get()
+    runtime.set_vector_weight(0.2)
+    runtime.set_rrf_k(7)
+    runtime.store = SimpleNamespace(settings_apply=True)
+    settings = Settings(_env_file=None)
+    register_shared_settings(settings)
+    try:
+        assert (_resolve_vector_weight(), _resolve_rrf_k()) == (0.7, 60)
+        _set(settings, "vector_weight", 0.4)
+        _set(settings, "rrf_k", 25)
+        assert (_resolve_vector_weight(), _resolve_rrf_k()) == (0.4, 25)
+    finally:
+        register_shared_settings(None)
 
 
 async def test_heart_recall_reads_mmr_enabled_at_each_call():

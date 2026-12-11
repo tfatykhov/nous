@@ -49,6 +49,18 @@ DYNAMIC_ALLOWLIST = frozenset(
     }
 )
 
+# Start reads the store keeps up to date through an on_apply hook, as (field, file, function): each permanent check
+# copies its interval when it is built, and main._hook_check_intervals pushes every later change to the running check.
+HOOKED_START_READS = frozenset(
+    {
+        ("heartbeat_health_interval", "nous/heartbeat/checks.py", "HealthCheck.__init__"),
+        ("heartbeat_self_initiated_interval", "nous/heartbeat/checks.py", "SelfInitiatedCheck.__init__"),
+    }
+)
+# Env names a file uses only as the cache key of a fresh Settings the app never reads, as (field, file): the search
+# resolvers take the shared Settings when the app registered one (evals and CLIs have none).
+ENV_NAME_ALLOWLIST = frozenset({("vector_weight", "nous/heart/search.py"), ("rrf_k", "nous/heart/search.py")})
+
 # A start-style function runs once at start: every read in its own body (an if test, a local handed to range or
 # create_task, a constructor argument) is a start read. Per-call builders (build_prompt, DAGStore.create) are not.
 # shortcut: by name, not by call graph; a start function with another name is missed (the probe and the runtime
@@ -433,8 +445,9 @@ def problems(registered: Iterable[Any], found: Scan, preload: set[str]) -> dict[
             why.append("read before the store load")
         if key in found.fresh:
             why.append(f"read by a fresh Settings(): {sorted(found.fresh[key])}")
-        if key in found.env_named:
-            why.append(f"its env variable is named in {sorted(found.env_named[key])}")
+        env_files = {rel for rel in found.env_named.get(key, ()) if (key, rel) not in ENV_NAME_ALLOWLIST}
+        if env_files:
+            why.append(f"its env variable is named in {sorted(env_files)}")
         if found.dynamic:
             why.append(f"dynamic getattr/setattr not allowlisted: {found.dynamic}")
         # What the Phase 1a store can hold: a live key (restart rows come later), one no validator writes (cascades come
@@ -446,7 +459,7 @@ def problems(registered: Iterable[Any], found: Scan, preload: set[str]) -> dict[
         kind = Settings.model_fields[key].annotation if key in FIELDS else None
         if key in FIELDS and kind not in (bool, int, float, str) and get_origin(kind) is not Literal:
             why.append(f"type {kind} is not bool, int, float, str or a Literal")
-        starts = found.start_reads(key)
+        starts = [r for r in found.start_reads(key) if (r.field, r.file, r.func) not in HOOKED_START_READS]
         if setting.applies == "restart" and not starts:
             why.append("applies=restart but nothing copies it at start")
         if setting.applies != "restart" and starts:

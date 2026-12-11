@@ -281,8 +281,14 @@ class Settings(BaseSettings):
     anti_hallucination_prompt: bool = True
 
     # F025 prep: hybrid search vector weight (keyword_weight = 1 - vector_weight)
-    vector_weight: float = 0.7
-    rrf_k: int = 60  # RRF smoothing constant (F025)
+    vector_weight: float = Field(
+        default=0.7,
+        description="Share of the meaning-based search in each search result; the word search gets the rest.",
+    )
+    rrf_k: int = Field(  # RRF smoothing constant (F025)
+        default=60,
+        description="How evenly the meaning-based and word searches are blended: higher evens out their top results.",
+    )
     # F053 (2026-05-03): orphan-edge sleep cleanup.
     # F031 MERGE / F027 cluster_consolidation deactivate facts but the
     # `brain.graph_edges` rows incident to those facts remain. Spreading
@@ -2456,7 +2462,10 @@ class Settings(BaseSettings):
     coherent_ranking_enabled: bool = True
 
     # F042: Cross-encoder reranking
-    cross_encoder_enabled: bool = False
+    cross_encoder_enabled: bool = Field(
+        default=False,
+        description="Rerank search results with the cross-encoder model in deep recall (needs sentence-transformers).",
+    )
     # BGE reranker-v2-m3 empirically beats MiniLM by +18.4pp chunks_off /
     # +3.3pp baseline hit@5 on per_haystack K=5 (LME N=60, eval runs
     # 2026-05-25T20-14-07 vs 22-34-46). Previously set via env var in
@@ -2542,21 +2551,27 @@ class Settings(BaseSettings):
 
     # F034: Heartbeat
     heartbeat_enabled: bool = True
-    heartbeat_tick_interval: int = 30
-    heartbeat_quiet_start: int = 23
-    heartbeat_quiet_end: int = 8
+    heartbeat_tick_interval: int = Field(
+        default=30, description="Seconds between two rounds of the heartbeat's checks."
+    )
+    heartbeat_quiet_start: int = Field(default=23, description="Hour of the day (UTC) the quiet hours start.")
+    heartbeat_quiet_end: int = Field(default=8, description="Hour of the day (UTC) the quiet hours end.")
     # F099: an owner-facing push is not held for the quiet hours while the owner has written on its channel
     # within this many minutes (0: held until the quiet hours end). A goal session's question or approval request
     # is due at once whatever this is (continuation.ask_push_after).
     f099_quiet_hours_active_grace_minutes: int = Field(default=60, ge=0)
-    heartbeat_daily_token_budget: int = 500_000
+    heartbeat_daily_token_budget: int = Field(
+        default=500_000, description="Most tokens the heartbeat's own model calls may use in a day."
+    )
     heartbeat_email_enabled: bool = False  # disabled by default — needs IMAP creds
     heartbeat_email_interval: int = 180
     heartbeat_email_imap_host: str = "imap.gmail.com"
     heartbeat_drive_enabled: bool = True
     heartbeat_drive_interval: int = 600  # every 10 minutes
-    heartbeat_health_interval: int = 3600
-    heartbeat_self_initiated_interval: int = 1800
+    heartbeat_health_interval: int = Field(default=3600, description="Seconds between two runs of the health check.")
+    heartbeat_self_initiated_interval: int = Field(
+        default=1800, description="Seconds between two runs of the check for promises and schedules that are due."
+    )
 
     # F034.1: Finding lifecycle
     heartbeat_escalation_low_to_normal_hours: int = 72
@@ -3709,8 +3724,8 @@ class Settings(BaseSettings):
         description=(
             "Said-date rendering: with temporal_render_enabled, a fact with no date of its own (no event_date, "
             "valid_from or valid_to) shows the day its conversation was said, ' [said 2026-11-03]', from mentioned_at. "
-            "A fact's own date always wins; no mentioned_at, no tag; the order is unchanged. POST /admin/said-date "
-            "changes it live and stores it in nous_system.config, which beats this value at start."
+            "A fact's own date always wins; no mentioned_at, no tag; the order is unchanged. The owner changes it live "
+            "on the Settings page."
         ),
     )
     candidate_facts_event_limit: int = Field(

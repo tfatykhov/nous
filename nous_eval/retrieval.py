@@ -1068,6 +1068,11 @@ async def _apply_stored_settings(eval_settings: EvalSettings, main_settings: Set
         applied = await apply_stored_settings(database, eval_settings.agent_id, main_settings)
     finally:
         await database.disconnect()
+    if applied.keys() & {"vector_weight", "rrf_k"}:
+        # The search resolvers read these from the environment, not from main_settings (a config's flag still wins).
+        from nous_eval.env_pin import publish_resolver_env
+
+        publish_resolver_env(main_settings)
     logger.info("F051: stored settings applied: %s", ", ".join(sorted(applied)) or "none")
 
 

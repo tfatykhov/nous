@@ -272,6 +272,22 @@ def test_the_gate_refuses_what_the_1a_store_cannot_hold(monkeypatch, found, prel
     assert any("is not bool, int, float, str or a Literal" in w for w in refused["heart_rrf_penalty_limit"])
 
 
+def test_the_hook_and_env_name_exemptions_are_per_key_and_site(monkeypatch, found, preload):
+    """Phase 1b: the two hooked check intervals pass, while another check's interval copied in the same file and
+    another field named in the search resolvers' cache key are still refused."""
+    _inject(
+        monkeypatch,
+        Setting("heartbeat_health_interval", "x", "", 60, 600),
+        Setting("vector_weight", "x", "", 0, 1),
+        Setting("heartbeat_email_interval", "x", "", 60, 600),  # EmailCheck.__init__ copies it, and no hook moves it
+        Setting("hybrid_search_keyword_enabled", "x"),  # named in the same cache key, not exempted
+    )
+    refused = _gate(found, preload)
+    assert set(refused) == {"heartbeat_email_interval", "hybrid_search_keyword_enabled"}
+    assert any("EmailCheck.__init__" in w for w in refused["heartbeat_email_interval"])
+    assert any("nous/heart/search.py" in w for w in refused["hybrid_search_keyword_enabled"])
+
+
 def _row_problems(rows: tuple[Setting, ...]) -> dict[str, str]:
     """Why a registered row is not fit for the screen: no label or one above six words, no help (the field's
     description), a number without a range or with one outside the field's own bounds, or a key that is also a limit or

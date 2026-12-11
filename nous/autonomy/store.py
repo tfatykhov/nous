@@ -39,6 +39,7 @@ or, when that read fails too, is not loaded until the background read succeeds.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
@@ -46,7 +47,7 @@ from datetime import datetime
 from typing import Any, Literal, get_args, get_origin
 
 from pydantic import ValidationError
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import bindparam, delete, func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from nous.api.tool_classes import MCP_TOOL_PREFIX
@@ -56,6 +57,7 @@ from nous.autonomy.registry import (
     ENTRIES,
     LIMITS,
     RETIRED_ENTRIES,
+    RUNTIME_CONFIG_KEYS,
     SANDBOX,
     TEAM,
     Entry,
@@ -140,6 +142,8 @@ IGNORED_TEXT = (
     "Saved settings are switched off on this server (NOUS_SETTINGS_OVERRIDES_IGNORED), so a setting can only be reset "
     "here."
 )
+# The actor of a value copied in from nous_system.config at start (Phase 1b).
+COPIED = "copied"
 _TYPE_WORDS = {bool: "on or off (true or false)", int: "a whole number", float: "a number", str: "text"}
 # The wait between two reads of the saved settings (its own name, so a test can replace it alone).
 _sleep = asyncio.sleep
@@ -302,6 +306,8 @@ class AutonomyStore:
         self.settings_owner: dict[str, Any] = {}
         # Every stored SETTINGS row as last read or written, applied or not (shown only; it goes live only by load).
         self.saved: dict[str, Any] = {}
+        # Called as fn(settings, old, new) after a SETTINGS key is set in place, for a component that copied it.
+        self._hooks: dict[str, list[Callable[[Any, Any, Any], None]]] = {}
         # The owner's entries now applied, by key.
         self.entries: dict[str, Any] = {}
         # The parts of an owner's entry that may not stand now, by key: each part's name and why not.
@@ -332,8 +338,27 @@ class AutonomyStore:
             return value
         return float(value) if isinstance(self.host[key], float) else int(value)
 
+    @property
+    def settings_apply(self) -> bool:
+        """Whether the saved settings apply now: read (loaded) and not ignored by the kill switch."""
+        return self.loaded and not self._settings.settings_overrides_ignored
+
+    def on_apply(self, key: str, fn: Callable[[Any, Any, Any], None]) -> None:
+        """Call ``fn(settings, old, new)`` each time the setting ``key`` is set in place (a save, a reset, a load, a
+        read-back), for a component that copied its value when it was built. Registered where that component exists."""
+        assert setting_by_key(key) is not None, key
+        self._hooks.setdefault(key, []).append(fn)
+
     def _set(self, key: str, value: Any) -> None:
-        object.__setattr__(self._settings, key, self._coerce(key, value))
+        new, hooks = self._coerce(key, value), self._hooks.get(key, ())
+        old = getattr(self._settings, key) if hooks else None
+        object.__setattr__(self._settings, key, new)
+        for fn in hooks:
+            try:
+                fn(self._settings, old, new)
+            except Exception as exc:
+                # The class only; the value is set, and a hook never stops a load or a save.
+                logger.warning("Settings: a running component did not take %s (%s)", key, type(exc).__name__)
 
     def entry_value(self, key: str) -> Any:
         """An entry's or a setting's value now, as the readers resolve it."""
@@ -485,6 +510,7 @@ class AutonomyStore:
         """The stored limits, entries and settings (only those ``stored_settings`` keeps), with the tool guard on the
         stored tool settings of scope ``background``, and every stored setting row as saved (applied or not)."""
         tool_rows: list[tuple[str, str]] = []
+        await self._copy_runtime_config()
         async with self._db.session() as session:
             rows = [
                 (row.key, row.value)
@@ -513,6 +539,55 @@ class AutonomyStore:
                     ).all()
                 ]
         return rows, tool_rows, saved
+
+    async def _copy_runtime_config(self) -> None:
+        """Phase 1b: each ``RUNTIME_CONFIG_KEYS`` value in ``nous_system.config`` that this agent's saved row lacks or
+        differs from becomes the owner's saved value, with a record (actor ``copied``), so the load applies it: the
+        values RuntimeConfig kept before 1b, and one an older image (a rollback) changed since. Every save writes both
+        rows and a reset deletes both, in one transaction, so a reset is never brought back. Not while the saved
+        settings are ignored. A value this version does not take is skipped with a warning. Part of the read: a failure
+        (nothing copied) fails it, so the store is not loaded and the background read tries the copy again."""
+        if self._settings.settings_overrides_ignored:
+            return
+        async with self._db.session() as session:
+            config = dict(
+                (
+                    await session.execute(
+                        text("SELECT key, value FROM nous_system.config WHERE key IN :keys").bindparams(
+                            bindparam("keys", expanding=True)
+                        ),
+                        {"keys": list(RUNTIME_CONFIG_KEYS)},
+                    )
+                ).all()
+            )
+            saved = dict(
+                (
+                    await session.execute(
+                        select(AutonomySetting.key, AutonomySetting.value).where(
+                            AutonomySetting.agent_id == self._agent_id, AutonomySetting.key.in_(list(config))
+                        )
+                    )
+                ).all()
+            )
+            copied = []
+            for key in sorted(key for key in config if key not in saved or saved[key] != config[key]):
+                value = config[key]
+                if setting_problem(setting_by_key(key), value) is not None:  # type: ignore[arg-type]
+                    logger.warning("Settings: the value of %s in nous_system.config is not one this version takes", key)
+                    continue
+                await session.execute(
+                    pg_insert(AutonomySetting)
+                    .values(agent_id=self._agent_id, key=key, value=value, updated_by=COPIED)
+                    .on_conflict_do_update(
+                        index_elements=[AutonomySetting.agent_id, AutonomySetting.key],
+                        set_={"value": value, "updated_by": COPIED, "updated_at": func.now()},
+                    )
+                )
+                session.add(self._record(key, None, value, COPIED))  # None: a saved row is never an undo target
+                copied.append(key)
+            if copied:
+                await session.commit()
+                logger.info("Settings: copied %s from nous_system.config", ", ".join(copied))
 
     def _apply(self, rows: list[tuple[str, Any]], tool_rows: list[tuple[str, str]], *, loaded: bool) -> None:
         """Check and apply what was read in one pass (no await): the clamped host values and each stored limit that
@@ -1131,6 +1206,8 @@ class AutonomyStore:
                                 set_={"value": value, "updated_by": actor, "updated_at": func.now()},
                             )
                         )
+                    if key in RUNTIME_CONFIG_KEYS:
+                        await _write_runtime_config(session, key, value)
                     # The record's old value is the one applied, never a stored row's: a row written past the store is
                     # never applied, so undo cannot bring it back.
                     session.add(self._record(key, applied, value, actor))
@@ -1243,6 +1320,21 @@ class AutonomyStore:
                 row.key: Change(row.key, row.old_value, row.new_value, row.actor, row.created_at, row.id)
                 for row in rows
             }
+
+
+async def _write_runtime_config(session: Any, key: str, value: Any) -> None:
+    """Until Phase 2: the owner's value of a ``RUNTIME_CONFIG_KEYS`` key also in ``nous_system.config``, and no row
+    there on a reset, in the caller's transaction, so an older image (a rollback) reads what the owner chose."""
+    if value is None:
+        await session.execute(text("DELETE FROM nous_system.config WHERE key = :key"), {"key": key})
+    else:
+        await session.execute(
+            text(
+                "INSERT INTO nous_system.config (key, value) VALUES (:key, CAST(:value AS jsonb)) "
+                "ON CONFLICT (key) DO UPDATE SET value = CAST(:value AS jsonb)"
+            ),
+            {"key": key, "value": json.dumps(value)},
+        )
 
 
 async def apply_stored_settings(database: Any, agent_id: str, settings: Any) -> dict[str, Any]:
