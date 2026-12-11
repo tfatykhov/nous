@@ -123,7 +123,7 @@ async def test_a_whole_number_for_a_float_field_is_stored_as_validated(db, agent
         ("mmr_enabled", None),
         ("cross_encoder_max_candidates", 2.0),  # not a whole number
         ("cross_encoder_max_candidates", 0),  # below low
-        ("session_idle_timeout", [60]),
+        ("sleep_timeout", [60]),
     ],
 )
 async def test_a_wrong_type_or_range_is_400_and_writes_nothing(db, agent_id, cleanup, key, value):
@@ -156,9 +156,9 @@ async def test_a_value_the_candidate_refuses_is_400_with_no_secret_and_nothing_w
 async def test_an_aliased_key_is_set_by_its_environment_name(db, agent_id, cleanup):
     # mutant: the candidate keyed by field name (extra="ignore" drops it and the old value "validates")
     settings, store = await _store(db, agent_id)
-    await store.set_setting("session_idle_timeout", 120, "owner")
-    assert settings.session_idle_timeout == 120
-    assert await _rows(db, agent_id) == {"session_idle_timeout": 120}
+    await store.set_setting("sleep_timeout", 120, "owner")
+    assert settings.sleep_timeout == 120
+    assert await _rows(db, agent_id) == {"sleep_timeout": 120}
 
 
 async def test_a_name_keyed_candidate_is_caught(db, agent_id, cleanup, monkeypatch):
@@ -166,9 +166,9 @@ async def test_a_name_keyed_candidate_is_caught(db, agent_id, cleanup, monkeypat
     monkeypatch.setattr(store_module, "_init_name", lambda key: key)
     settings, store = await _store(db, agent_id)
     with pytest.raises(AutonomyRefused) as refused:
-        await store.set_setting("session_idle_timeout", 120, "owner")
+        await store.set_setting("sleep_timeout", 120, "owner")
     assert refused.value.status == 400
-    assert settings.session_idle_timeout == 1800 and await _rows(db, agent_id) == {}
+    assert settings.sleep_timeout == 7200 and await _rows(db, agent_id) == {}
 
 
 @pytest.mark.parametrize("setting", registry.SETTINGS, ids=lambda s: s.key)
@@ -263,11 +263,11 @@ async def test_the_limits_log_leaves_out_settings_and_the_settings_log_holds_onl
 
 async def test_a_saved_setting_is_applied_at_the_next_start(db, agent_id, cleanup):
     _settings, store = await _store(db, agent_id)
-    await store.set_setting("session_idle_timeout", 300, "owner")
+    await store.set_setting("sleep_timeout", 300, "owner")
     await store.set_setting("graph_inferred_edge_penalty", 0.5, "owner")
     settings, store = await _store(db, agent_id)
-    assert (settings.session_idle_timeout, settings.graph_inferred_edge_penalty) == (300, 0.5)
-    assert store.setting_source("session_idle_timeout") == "here"
+    assert (settings.sleep_timeout, settings.graph_inferred_edge_penalty) == (300, 0.5)
+    assert store.setting_source("sleep_timeout") == "here"
 
 
 async def test_a_row_without_a_matching_record_is_skipped_at_start(db, agent_id, cleanup, caplog):

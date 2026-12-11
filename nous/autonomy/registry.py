@@ -1026,7 +1026,6 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("graph_adjacency_boost_enabled", "Boost results linked to each other"),
     Setting("graph_inferred_edge_penalty", "Weight of guessed links", "", 0.0, 1.0),
     Setting("graph_associative_edge_multiplier", "Weight of associative links", "", 0.01, 1.0),
-    Setting("session_idle_timeout", "Idle time before a conversation ends", "seconds", 60, 86400),
     Setting("sleep_timeout", "Idle time before Nous sleeps", "seconds", 60, 604800),
     Setting("frame_context_enabled", "Read requests with the previous reply"),
     Setting("frame_carry_enabled", "Keep a short reply's frame"),

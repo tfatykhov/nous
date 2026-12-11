@@ -68,41 +68,41 @@ async def test_every_route_needs_the_owners_secret(db, agent_id, cleanup):
 
 
 async def test_the_list_save_and_reset(db, agent_id, cleanup):
-    settings, store, app = await _setup(db, agent_id, NOUS_SESSION_TIMEOUT=900)
+    settings, store, app = await _setup(db, agent_id, NOUS_SLEEP_TIMEOUT=900)
     body = (await _send(app, "GET", "/autonomy/settings", headers=OWNER)).json()
     assert body["enabled"] and body["loaded"] and body["kill_switch"] is False
     assert [row["key"] for row in body["settings"]] == [s.key for s in registry.SETTINGS]
-    row = _row(body, "session_idle_timeout")
-    assert row["env"] == "NOUS_SESSION_TIMEOUT" and row["type"] == "int" and row["unit"] == "seconds"
-    assert (row["value"], row["server_value"], row["default"], row["source"]) == (900, 900, 1800, "server")
-    assert (row["low"], row["high"], row["last_change"]) == (60, 86400, None)
+    row = _row(body, "sleep_timeout")
+    assert row["env"] == "NOUS_SLEEP_TIMEOUT" and row["type"] == "int" and row["unit"] == "seconds"
+    assert (row["value"], row["server_value"], row["default"], row["source"]) == (900, 900, 7200, "server")
+    assert (row["low"], row["high"], row["last_change"]) == (60, 604800, None)
     assert _row(body, "mmr_enabled")["source"] == "default"
 
     put = await _send(
-        app, "PUT", "/autonomy/settings/session_idle_timeout", headers=OWNER, json={"value": 300, "expected": None}
+        app, "PUT", "/autonomy/settings/sleep_timeout", headers=OWNER, json={"value": 300, "expected": None}
     )
     assert put.status_code == 200 and put.json()["changed"] is True
     saved = put.json()["setting"]
     assert (saved["value"], saved["source"], saved["last_change"]["actor"]) == (300, "here", "owner")
-    assert settings.session_idle_timeout == 300
+    assert settings.sleep_timeout == 300
 
     stale = await _send(
-        app, "PUT", "/autonomy/settings/session_idle_timeout", headers=OWNER, json={"value": 400, "expected": None}
+        app, "PUT", "/autonomy/settings/sleep_timeout", headers=OWNER, json={"value": 400, "expected": None}
     )
-    assert stale.status_code == 409 and settings.session_idle_timeout == 300
+    assert stale.status_code == 409 and settings.sleep_timeout == 300
 
     reset = await _send(
         app,
         "DELETE",
-        "/autonomy/settings/session_idle_timeout",
+        "/autonomy/settings/sleep_timeout",
         headers=OWNER,
         json={"expected": saved["last_change"]["id"]},
     )
     assert reset.status_code == 200 and reset.json()["setting"]["source"] == "server"
-    assert settings.session_idle_timeout == 900
+    assert settings.sleep_timeout == 900
 
     log = (await _send(app, "GET", "/autonomy/log?kind=settings", headers=OWNER)).json()["changes"]
-    label = "Idle time before a conversation ends"
+    label = "Idle time before Nous sleeps"
     assert [(c["label"], c["new"]) for c in log] == [(label, None), (label, 300)]
     assert (await _send(app, "GET", "/autonomy/log?kind=limits", headers=OWNER)).json()["changes"] == []
 

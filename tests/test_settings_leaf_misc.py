@@ -124,9 +124,9 @@ async def test_the_summarizer_reads_its_sizes_at_each_call():
 # ---- SessionTimeoutMonitor -----------------------------------------------------------------------------------------
 
 
-async def test_the_session_monitor_reads_its_timeouts_at_each_check():
-    # mutant: session_idle_timeout / sleep_timeout copied in __init__ or start()
-    settings = Settings(_env_file=None, NOUS_SESSION_TIMEOUT=1800, NOUS_SLEEP_TIMEOUT=7200)
+async def test_the_session_monitor_reads_its_sleep_timeout_at_each_check():
+    # mutant: sleep_timeout copied in __init__ or start()
+    settings = Settings(_env_file=None, NOUS_SLEEP_TIMEOUT=7200)
     bus = MagicMock()
     bus.emit = AsyncMock()
     monitor = SessionTimeoutMonitor(bus, settings)
@@ -136,10 +136,6 @@ async def test_the_session_monitor_reads_its_timeouts_at_each_check():
     monitor._global_last_activity = ten_minutes_ago
 
     await monitor._check_timeouts()
-    assert monitor._close_expired.await_count == 0 and "s1" in monitor._last_activity
-    _set(settings, "session_idle_timeout", 300)
-    await monitor._check_timeouts()
-    assert monitor._close_expired.await_count == 1 and "s1" not in monitor._last_activity
     assert not bus.emit.await_count  # ten minutes is under the two-hour sleep timeout
     _set(settings, "sleep_timeout", 300)
     await monitor._check_timeouts()

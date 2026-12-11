@@ -1236,7 +1236,6 @@ class Settings(BaseSettings):
     session_idle_timeout: int = Field(
         default=1800,
         validation_alias="NOUS_SESSION_TIMEOUT",
-        description="Seconds without a message before a conversation is ended and reflected on.",
     )
     sleep_timeout: int = Field(
         default=7200,
