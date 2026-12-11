@@ -19,32 +19,37 @@
   // screen opens and on Refresh or Retry. Each row is saved on its own and confirmed by the server: a switch when a word
   // is picked, a number on Save or Enter. Every save and reset sends the id of the setting's newest change the page
   // read; a 409 means it changed elsewhere, so the page reads again and keeps what was typed. A 200 replaces the row
-  // with the server's answer until the next read. While the server ignores saved values (the kill switch) nothing can
+  // with the server's answer until a read that started after it lands. While the server ignores saved values (the kill switch) nothing can
   // be saved; "Use the server's value" still works.
 
-  const store = usePoll(makePollStore(readSettings, 0));
+  /** Saves and resets answered so far. A read remembers the count it started at. */
+  let answered = 0;
+  const store = usePoll(makePollStore(async (signal) => {
+    const at = answered;
+    return { answer: await readSettings(signal), at };
+  }, 0));
 
   type Note = { text: string; ok: boolean };
   /** What was typed, by setting, until it is saved. */
   let drafts = $state<Record<string, string>>({});
   /** The sentence after a change, by setting. */
   let notes = $state<Record<string, Note>>({});
-  /** Rows from the answers of saves and resets since the last read, by setting. */
+  /** Rows from the answers of saves and resets, by setting, until a read that started after them lands. */
   let fresh = $state<Record<string, SettingRow>>({});
   /** The setting whose change is in flight. */
   let busy = $state<string | null>(null);
 
-  // A new read is newer than any answer before it.
+  // A read is newer than the answers before it started; one that started before an answer came back is not.
   let readAt: number | null = null;
   $effect(() => {
     const at = $store.lastUpdated;
     if (at === readAt) return;
     readAt = at;
-    untrack(() => { fresh = {}; });
+    untrack(() => { if ($store.data?.at === answered) fresh = {}; });
   });
 
   let gate = $derived(readGate($store.error));
-  let answer = $derived($store.data);
+  let answer = $derived($store.data?.answer ?? null);
   let rows = $derived((answer?.settings ?? []).map((row) => fresh[row.key] ?? row));
   let killed = $derived(answer?.kill_switch === true);
   let readLine = $derived(readStateText($store, 'settings'));
@@ -66,6 +71,7 @@
     try {
       const done = await send();
       fresh = { ...fresh, [row.key]: done.setting };
+      answered += 1;
       drafts = without(drafts, row.key);
       outcome = { text: words(done.setting, done.changed), ok: true };
     } catch (err) {

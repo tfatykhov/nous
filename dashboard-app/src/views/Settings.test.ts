@@ -10,7 +10,7 @@ import { settingRangeText, sourceText, typedNumber, valueText, type SettingRow, 
 type Answer = [number, unknown];
 type Call = { url: string; method: string; body: unknown };
 let calls: Call[] = [];
-let handlers: Record<string, (body: unknown) => Answer> = {};
+let handlers: Record<string, (body: unknown) => Answer | Promise<Answer>> = {};
 
 function install() {
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
@@ -18,7 +18,7 @@ function install() {
     const body = typeof init.body === 'string' ? JSON.parse(init.body) : undefined;
     calls.push({ url, method, body });
     const handler = handlers[`${method} ${url}`];
-    const [status, payload] = handler ? handler(body) : [500, { error: `unexpected ${method} ${url}` }];
+    const [status, payload] = handler ? await handler(body) : [500, { error: `unexpected ${method} ${url}` }];
     return new Response(JSON.stringify(payload), { status });
   }));
 }
@@ -110,6 +110,35 @@ describe('Settings: saving', () => {
     await screen.findByText('Saved: 90 results.');
     expect(sent('PUT')[1].body).toEqual({ value: 90, expected: 42 });
     expect(reads()).toBe(1);
+  });
+
+  it('a read that started before a save came back does not undo the save', async () => {
+    handlers['PUT /autonomy/settings/cross_encoder_max_candidates'] = (body) => {
+      const value = (body as { value: number }).value;
+      return [200, { enabled: true, changed: true, setting: { ...HERE(), value, saved: value, last_change: change({ id: 42, new: value }) } }];
+    };
+    render(Settings);
+    const input = (await screen.findByLabelText('Results the reranker reorders')) as HTMLInputElement;
+    // Refresh: the read holds the page as it was (80, change 41) and answers only after the save
+    const old = { enabled: true, loaded: true, kill_switch: false, settings: [HERE(), MMR(), DROP()] };
+    let land: (answer: Answer) => void = () => {};
+    handlers['GET /autonomy/settings'] = () => new Promise<Answer>((resolve) => { land = resolve; });
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(reads()).toBe(2));
+    await fireEvent.input(input, { target: { value: '120' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save Results the reranker reorders' }));
+    await screen.findByText('Saved: 120 results.');
+    land([200, old]);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' }).hasAttribute('disabled')).toBe(false));
+    expect(input.value).toBe('120');
+    await fireEvent.input(input, { target: { value: '90' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save Results the reranker reorders' }));
+    await screen.findByText('Saved: 90 results.');
+    expect(sent('PUT')[1].body).toEqual({ value: 90, expected: 42 });
+    // a read that starts after the save shows the server again
+    serve();
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(input.value).toBe('80'));
   });
 
   it('a switch sends true or false, and a float a number; expected is null when nothing was changed yet', async () => {
