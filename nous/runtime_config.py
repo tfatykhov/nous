@@ -9,9 +9,10 @@ the /admin API.  Resolution order for each knob:
   3. Env var / Settings default
   4. Hardcoded fallback
 
-Settings to UI, Phase 1b: the four keys are ``SETTINGS`` rows the store sets in place on the shared Settings. While
-the store applies its saved settings (``store_owns``: loaded, kill switch off) the getters read Settings and skip step
-2; before its first load, while it cannot be read, under the kill switch, and in the evals (no store) step 2 holds.
+Settings to UI, Phase 1b: the four keys are ``SETTINGS`` rows the store sets in place on the shared Settings. Once the
+store has applied its saved settings in this run (``store_owns``, kill switch off) the getters read Settings and skip
+step 2, also if the store is lost later (Settings keeps its last values); before its first read is applied, under the
+kill switch, and in the evals (no store) step 2 holds.
 """
 
 from __future__ import annotations

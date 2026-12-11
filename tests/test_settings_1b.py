@@ -309,6 +309,33 @@ async def test_a_copy_that_fails_fails_the_read_and_is_tried_again(db, agent_id,
         await store.close()
 
 
+async def test_a_store_lost_after_its_read_keeps_the_owners_values_not_the_start_overrides(
+    db, agent_id, cleanup, runtime, monkeypatch
+):
+    # Codex P2. mutant: ownership follows ``loaded``, so when a later commit and its read-back fail the overrides read
+    # at start come back: the owner's 0.4 turns into 0.5 again, and a reset rrf_k into 30
+    monkeypatch.setattr(store_module, "RETRY_FIRST_SECONDS", 3600.0)
+    await _put_config(db, "vector_weight", 0.5)
+    await _put_config(db, "rrf_k", 30)
+    async with db.session() as session:
+        await runtime.load_from_db(session)
+    settings, store = await _store(db, agent_id, load=False)
+    runtime.store = store
+    await store.load()
+    try:
+        assert (runtime.get_vector_weight(settings), runtime.get_rrf_k(settings)) == (0.5, 30)
+        await store.set_setting("vector_weight", 0.4, "owner")
+        await store.clear_setting("rrf_k", "owner")
+        store._db = _RaisesAtCommit(db, landed=False, reads=False)
+        with pytest.raises(ConnectionError):
+            await store.set_setting("mmr_enabled", True, "owner")
+        assert store.loaded is False and runtime.store_owns is True
+        assert runtime.get_vector_weight(settings) == 0.4  # the owner's value, not the 0.5 read at start
+        assert runtime.get_rrf_k(settings) == 60  # the reset stays a reset: not the 30 read at start
+    finally:
+        await store.close()
+
+
 async def test_the_copy_reads_only_this_agents_row(db, agent_id, cleanup):
     # mutant: the copy's saved-row query has no agent filter, so another agent's equal row stops this agent's copy
     other = f"{agent_id}-other"

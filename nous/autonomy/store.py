@@ -319,6 +319,8 @@ class AutonomyStore:
         self.tools: dict[str, str] = {}
         # Whether the saved settings were read (False until load reads them, and while they cannot be).
         self.loaded = False
+        # Whether a read was applied in this run: once it was, a later loss of the store keeps the values it set.
+        self.applied_once = False
         self._retry: asyncio.Task[None] | None = None
         # F125: the settings files of the separate box, written when one of its entries is applied (main.py starts it).
         self.sandbox = SandboxFiles(settings, self._sandbox_goals)
@@ -340,8 +342,9 @@ class AutonomyStore:
 
     @property
     def settings_apply(self) -> bool:
-        """Whether the saved settings apply now: read (loaded) and not ignored by the kill switch."""
-        return self.loaded and not self._settings.settings_overrides_ignored
+        """Whether the saved settings hold now: read once in this run and not ignored by the kill switch. A store
+        that was read and then lost (a failed commit's read-back) keeps the values it last set, so this stays True."""
+        return self.applied_once and not self._settings.settings_overrides_ignored
 
     def on_apply(self, key: str, fn: Callable[[Any, Any, Any], None]) -> None:
         """Call ``fn(settings, old, new)`` each time the setting ``key`` is set in place (a save, a reset, a load, a
@@ -641,6 +644,7 @@ class AutonomyStore:
         self._install_guard()
         if loaded:  # last, so nothing a setting does can stop the limits, entries and guard from loading
             self._apply_settings(stored)
+            self.applied_once = True
 
     # ---- limits ------------------------------------------------------------------------------------------------
 
