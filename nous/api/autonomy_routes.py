@@ -258,6 +258,7 @@ def setting_row(store: AutonomyStore, setting: Setting, last: Change | None) -> 
         "unit": setting.unit,
         "value": store.entry_value(setting.key),
         "server_value": store.setting_host[setting.key],
+        "saved": store.saved.get(setting.key),
         "default": field.get_default(call_default_factory=True),
         "source": store.setting_source(setting.key),
         "applies": setting.applies,

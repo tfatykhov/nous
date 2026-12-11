@@ -300,6 +300,8 @@ class AutonomyStore:
         self.setting_host: dict[str, Any] = {s.key: getattr(settings, s.key) for s in registry.SETTINGS}
         self.setting_from_env: frozenset[str] = frozenset(settings.model_fields_set) & set(self.setting_host)
         self.settings_owner: dict[str, Any] = {}
+        # Every stored SETTINGS row as last read or written, applied or not (shown only; it goes live only by load).
+        self.saved: dict[str, Any] = {}
         # The owner's entries now applied, by key.
         self.entries: dict[str, Any] = {}
         # The parts of an owner's entry that may not stand now, by key: each part's name and why not.
@@ -432,7 +434,7 @@ class AutonomyStore:
         if not self._settings.autonomy_settings_enabled:
             return
         try:
-            rows, tool_rows = await self._read()
+            rows, tool_rows, saved = await self._read()
         except Exception as exc:
             self._apply([], [], loaded=False)
             # The class only: an error's text can repeat what it was given.
@@ -445,6 +447,7 @@ class AutonomyStore:
             )
             self._retry = asyncio.create_task(self._read_again(), name="autonomy-settings-read")
             return
+        self.saved = saved
         self._apply(rows, tool_rows, loaded=True)
 
     async def close(self) -> None:
@@ -463,7 +466,7 @@ class AutonomyStore:
         while True:
             await _sleep(delay)
             try:
-                rows, tool_rows = await self._read()
+                rows, tool_rows, saved = await self._read()
             except Exception as exc:
                 delay = min(delay * 2, RETRY_MAX_SECONDS)
                 logger.warning(
@@ -473,13 +476,14 @@ class AutonomyStore:
                 )
                 continue
             async with self._lock:
+                self.saved = saved
                 self._apply(rows, tool_rows, loaded=True)
             logger.info("F115: the saved autonomy settings were read; the owner's limits and tool settings apply")
             return
 
-    async def _read(self) -> tuple[list[tuple[str, Any]], list[tuple[str, str]]]:
-        """The stored limits, entries and settings (only those ``stored_settings`` keeps) and, with the tool guard on,
-        the stored tool settings of scope ``background``."""
+    async def _read(self) -> tuple[list[tuple[str, Any]], list[tuple[str, str]], dict[str, Any]]:
+        """The stored limits, entries and settings (only those ``stored_settings`` keeps), with the tool guard on the
+        stored tool settings of scope ``background``, and every stored setting row as saved (applied or not)."""
         tool_rows: list[tuple[str, str]] = []
         async with self._db.session() as session:
             rows = [
@@ -495,6 +499,7 @@ class AutonomyStore:
             kept = await stored_settings(
                 session, self._agent_id, rows, ignored=self._settings.settings_overrides_ignored
             )
+            saved = {key: value for key, value in rows if setting_by_key(key) is not None}
             rows = [(key, value) for key, value in rows if setting_by_key(key) is None] + list(kept.items())
             if self._settings.tool_guard_enabled:
                 tool_rows = [
@@ -507,7 +512,7 @@ class AutonomyStore:
                         )
                     ).all()
                 ]
-        return rows, tool_rows
+        return rows, tool_rows, saved
 
     def _apply(self, rows: list[tuple[str, Any]], tool_rows: list[tuple[str, str]], *, loaded: bool) -> None:
         """Check and apply what was read in one pass (no await): the clamped host values and each stored limit that
@@ -828,6 +833,10 @@ class AutonomyStore:
         if entry is not None:
             self._apply_entry(entry, stored, stored=stored is not None)
         elif setting is not None:
+            if stored is None:
+                self.saved.pop(key, None)
+            else:
+                self.saved[key] = stored
             others = {k: v for k, v in self.settings_owner.items() if k != key}
             if stored is None:
                 self._apply_settings(others)
@@ -1136,9 +1145,11 @@ class AutonomyStore:
                     if value is None:
                         self._set(key, self.setting_host[key])
                         self.settings_owner.pop(key, None)
+                        self.saved.pop(key, None)
                     else:
                         self._set(key, value)
                         self.settings_owner[key] = value
+                        self.saved[key] = value
             return True
 
     # ---- undo --------------------------------------------------------------------------------------------------

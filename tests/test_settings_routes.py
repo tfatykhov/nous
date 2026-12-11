@@ -18,6 +18,7 @@ from nous.config import Settings
 from nous.storage.models import AutonomySetting, AutonomySettingLog, ToolGuardRow
 from tests.test_autonomy_routes import OWNER, OWNER_VALUE, _app, _send, _settings
 from tests.test_autonomy_store import _BrokenDatabase
+from tests.test_settings_store import _insert
 
 pytestmark = pytest.mark.postgres_only
 
@@ -181,3 +182,30 @@ async def test_with_the_store_off_or_not_loaded(agent_id, monkeypatch):
             assert response.status_code == 503, method
     finally:
         await store.close()
+
+
+async def test_a_saved_row_that_is_not_applied_is_shown_and_can_be_reset(db, agent_id, cleanup):
+    # mutant: the GET row has no "saved", or shows only applied values (an ignored or skipped row is invisible)
+    _settings_, _store, app = await _setup(db, agent_id)
+    await _send(app, "PUT", "/autonomy/settings/mmr_enabled", headers=OWNER, json={"value": True, "expected": None})
+    await _insert(db, agent_id, "fact_pin_top_k", 7)  # written past the store: no record, so skipped at start
+    await _insert(db, agent_id, "cross_encoder_max_candidates", 0, logged=0)  # recorded, but below the range
+
+    for ignored in (False, True):
+        settings, _store, app = await _setup(db, agent_id, settings_overrides_ignored=ignored)
+        rows = {
+            row["key"]: row for row in (await _send(app, "GET", "/autonomy/settings", headers=OWNER)).json()["settings"]
+        }
+        assert (rows["fact_pin_top_k"]["saved"], rows["fact_pin_top_k"]["value"]) == (7, 0)
+        assert rows["fact_pin_top_k"]["source"] == "default" and settings.fact_pin_top_k == 0
+        assert (rows["cross_encoder_max_candidates"]["saved"], rows["cross_encoder_max_candidates"]["value"]) == (0, 30)
+        mmr = rows["mmr_enabled"]
+        assert mmr["saved"] is True and mmr["value"] is (not ignored)
+        assert (mmr["source"] == "here") is (not ignored)
+        assert rows["relevance_drop_ratio"]["saved"] is None
+
+    last = rows["mmr_enabled"]["last_change"]["id"]
+    reset = await _send(app, "DELETE", "/autonomy/settings/mmr_enabled", headers=OWNER, json={"expected": last})
+    assert reset.status_code == 200 and reset.json()["changed"] is True and reset.json()["setting"]["saved"] is None
+    forged = await _send(app, "DELETE", "/autonomy/settings/fact_pin_top_k", headers=OWNER, json={"expected": None})
+    assert forged.json()["changed"] is True and forged.json()["setting"]["saved"] is None
