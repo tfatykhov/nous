@@ -332,7 +332,7 @@ class TestOrchestratorReadContainment:
 @pytest.mark.asyncio
 async def test_a_completion_check_learns_when_its_dag_was_created(store, subtask_mgr, dynamic_loader, tmp_path: Path, db):
     """The built-in PR check ignores PRs opened before its DAG, so the orchestrator passes the DAG's creation time to
-    every completion check as NOUS_DAG_CREATED_AT (the rest of the environment is inherited as before)."""
+    every completion check as NOUS_DAG_CREATED_AT (beside the allowlisted variables of agent_command_env)."""
     import shlex
     import sys
 
@@ -377,6 +377,39 @@ async def test_a_completion_check_learns_the_workspace_its_job_files_are_under(
     dag = await s.create(
         DAGCreateRequest(
             name="ws-env-dag",
+            nodes=[DAGNodeSpec(name="step", type=DAGNodeType.subtask, completion_check=command)],
+        )
+    )
+    result = await orch._run_completion_check(dag.nodes[0])
+    assert result.status == "success", result
+
+
+@pytest.mark.asyncio
+async def test_a_completion_check_gets_the_agents_command_env_not_the_app_login(
+    store, subtask_mgr, dynamic_loader, tmp_path: Path, db, monkeypatch
+):
+    """The agent writes completion checks, so a check runs with agent_command_env: no app database password or API
+    key, the read-only login as PG*, PATH still there."""
+    import shlex
+    import sys
+
+    monkeypatch.setenv("DB_PASSWORD", "app-password-for-test")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "api-key-for-test")
+    monkeypatch.setenv("NOUS_READER_DB_PASSWORD", "reader-password-for-test")
+    settings = Settings(dag_workspace_root=tmp_path)
+    s = DAGStore(db, store._agent_id, settings)
+    orch = DAGOrchestrator(store=s, subtask_mgr=subtask_mgr, dynamic_loader=dynamic_loader, settings=settings)
+    probe = (
+        "import os, sys; e = os.environ; "
+        "sys.exit(0 if 'DB_PASSWORD' not in e and 'ANTHROPIC_API_KEY' not in e and e.get('PATH') "
+        "and e.get('PGPASSWORD') == 'reader-password-for-test' else 1)"
+    )
+    command = f"{shlex.quote(sys.executable)} -c {shlex.quote(probe)}" if sys.platform != "win32" else (
+        f'"{sys.executable}" -c "{probe}"'
+    )
+    dag = await s.create(
+        DAGCreateRequest(
+            name="env-allow-dag",
             nodes=[DAGNodeSpec(name="step", type=DAGNodeType.subtask, completion_check=command)],
         )
     )

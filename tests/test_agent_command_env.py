@@ -1,0 +1,74 @@
+"""H1 step A: a command the agent runs inherits an allowlisted environment, never the app's database login or an
+API key (nous.utils.agent_command_env)."""
+
+from __future__ import annotations
+
+import sys
+
+import pytest
+
+from nous.utils import agent_command_env
+
+_SECRETS = {
+    "DB_PASSWORD": "app-db-password",
+    "DB_USER": "nous_app",
+    "ANTHROPIC_API_KEY": "anthropic-key",
+    "ANTHROPIC_AUTH_TOKEN": "anthropic-token",
+    "CLAUDE_CODE_OAUTH_TOKEN": "oauth-token",
+    "OPENAI_API_KEY": "openai-key",
+    "CSTP_TOKEN": "cstp-token",
+    "NOUS_TELEGRAM_BOT_TOKEN": "bot-token",
+    "GOOGLE_SERVICE_ACCOUNT_JSON": '{"private_key": "x"}',
+    "NOUS_OWNER_ROUTE_SECRET": "owner-secret",
+    "TYPESAFE_API_KEY": "judge-key",
+}
+
+
+@pytest.fixture
+def env(monkeypatch):
+    for name, value in _SECRETS.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("GITHUB_TOKEN", "gh-token")
+    monkeypatch.setenv("NOUS_WORKSPACE_DIR", "/ws")
+    monkeypatch.setenv("DB_HOST", "db.example")
+    monkeypatch.setenv("DB_PORT", "6543")
+    monkeypatch.setenv("DB_NAME", "nousdb")
+    monkeypatch.setenv("NOUS_READER_DB_USER", "nous_reader")
+    monkeypatch.setenv("NOUS_READER_DB_PASSWORD", "reader-password")
+    return monkeypatch
+
+
+def test_secrets_are_dropped_and_the_tools_variables_kept(env):
+    got = agent_command_env()
+    assert not set(_SECRETS) & set(got)
+    assert got["GITHUB_TOKEN"] == "gh-token" and got["NOUS_WORKSPACE_DIR"] == "/ws" and "PATH" in got
+
+
+def test_the_read_only_login_is_offered_as_pg_variables(env):
+    got = agent_command_env()
+    assert {k: got[k] for k in ("PGHOST", "PGPORT", "PGDATABASE", "PGUSER", "PGPASSWORD")} == {
+        "PGHOST": "db.example",
+        "PGPORT": "6543",
+        "PGDATABASE": "nousdb",
+        "PGUSER": "nous_reader",
+        "PGPASSWORD": "reader-password",
+    }
+    assert "app-db-password" not in got.values()
+
+
+def test_no_reader_password_means_no_pg_variables(env):
+    env.setenv("NOUS_READER_DB_PASSWORD", "")
+    assert not any(k.startswith("PG") for k in agent_command_env())
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="bash tool runs cmd.exe on Windows; ${VAR:-absent} is not expanded")
+async def test_the_agents_bash_sees_no_app_login_or_api_key(env, tmp_path):
+    from nous.api.builtin_tools import bash_tool
+
+    out = await bash_tool(
+        'echo "[${DB_PASSWORD:-absent}] [${ANTHROPIC_API_KEY:-absent}] [${CLAUDE_CODE_OAUTH_TOKEN:-absent}] '
+        '[$PGUSER] [$GITHUB_TOKEN]"',
+        _workspace_dir=str(tmp_path),
+    )
+    text = out["content"][0]["text"]
+    assert "[absent] [absent] [absent] [nous_reader] [gh-token]" in text

@@ -949,9 +949,9 @@ async def test_the_agents_bash_never_inherits_the_owner_secret(monkeypatch, tmp_
     from nous.api.builtin_tools import bash_tool
 
     monkeypatch.setenv("NOUS_OWNER_ROUTE_SECRET", OWNER_SECRET)
-    monkeypatch.setenv("NOUS_OTHER_VALUE_FOR_TEST", "kept")
+    monkeypatch.setenv("NO_COLOR", "kept")
     out = await bash_tool(
-        'echo "[${NOUS_OWNER_ROUTE_SECRET:-absent}] [$NOUS_OTHER_VALUE_FOR_TEST]"', _workspace_dir=str(tmp_path)
+        'echo "[${NOUS_OWNER_ROUTE_SECRET:-absent}] [$NO_COLOR]"', _workspace_dir=str(tmp_path)
     )
     text = out["content"][0]["text"]
     assert "[absent] [kept]" in text and OWNER_SECRET not in text
@@ -964,9 +964,9 @@ async def test_the_agents_bash_never_inherits_the_outside_judges_key(monkeypatch
 
     judge_key = "judge-key-value-for-test"
     monkeypatch.setenv("TYPESAFE_API_KEY", judge_key)
-    monkeypatch.setenv("NOUS_OTHER_VALUE_FOR_TEST", "kept")
+    monkeypatch.setenv("NO_COLOR", "kept")
     out = await bash_tool(
-        'echo "[${TYPESAFE_API_KEY:-absent}] [$NOUS_OTHER_VALUE_FOR_TEST]"', _workspace_dir=str(tmp_path)
+        'echo "[${TYPESAFE_API_KEY:-absent}] [$NO_COLOR]"', _workspace_dir=str(tmp_path)
     )
     text = out["content"][0]["text"]
     assert "[absent] [kept]" in text and judge_key not in text
