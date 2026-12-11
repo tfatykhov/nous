@@ -37,7 +37,7 @@ async def brain(db, mock_embeddings):
 @pytest_asyncio.fixture
 async def tools(brain, heart):
     """Tool closures dict from create_nous_tools."""
-    return create_nous_tools(brain, heart)
+    return create_nous_tools(brain, heart, Settings())
 
 
 # ---------------------------------------------------------------------------
@@ -1056,7 +1056,7 @@ class TestRecallDeep:
         brain = Brain(database=db, settings=settings, embedding_provider=mock_embeddings)
         heart = Heart(db, settings, embedding_provider=mock_embeddings)
         try:
-            tools = create_nous_tools(brain, heart)
+            tools = create_nous_tools(brain, heart, settings)
             result = await tools["recall_deep"](
                 query="zzz_nonexistent_query_no_match",
                 memory_types=["episode"],

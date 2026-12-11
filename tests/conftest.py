@@ -105,6 +105,17 @@ def _no_undo_journal():
 
 
 @pytest.fixture(autouse=True)
+def _no_shared_settings():
+    """The shared Settings is process-wide: a test that runs create_components registers its own. Start and end every
+    test without one, so the search resolvers read the env as each test sets it."""
+    from nous.config import register_shared_settings
+
+    register_shared_settings(None)
+    yield
+    register_shared_settings(None)
+
+
+@pytest.fixture(autouse=True)
 def _no_tool_guard():
     """F115: the tool guard is process-wide. Start and end every test without one."""
     from nous.autonomy import tool_guard

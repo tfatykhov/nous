@@ -137,10 +137,13 @@ def _runs_forever(fn: ast.AST) -> bool:
 
 
 def _is_fresh(node: ast.AST | None, factories: set[str]) -> bool:
-    """A new ``Settings()``, from a factory, or ``x or Settings()``."""
+    """A new ``Settings()``, from a factory, or ``x or Settings()``. ``shared_settings() or Settings()`` is the app's
+    shared object whenever one is registered (``create_components`` registers it), so it is not fresh."""
     if isinstance(node, ast.Call):
         return _name(node.func) in ("Settings", "_Settings") or _name(node.func) in factories
     if isinstance(node, ast.BoolOp):
+        if isinstance(node.values[0], ast.Call) and _name(node.values[0].func) == "shared_settings":
+            return False
         return any(_is_fresh(v, factories) for v in node.values)
     if isinstance(node, ast.IfExp):
         return _is_fresh(node.body, factories) or _is_fresh(node.orelse, factories)

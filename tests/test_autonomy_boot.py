@@ -18,6 +18,7 @@ from nous.api.execution_context import ExecutionContext
 from nous.autonomy import store as store_module
 from nous.autonomy import tool_guard
 from nous.autonomy.tool_guard import HARNESS_TOOLS
+from nous.config import shared_settings
 
 pytestmark = pytest.mark.postgres_only
 
@@ -145,6 +146,7 @@ def _boot_scenario(monkeypatch: pytest.MonkeyPatch, make_unreadable: str) -> Non
                 await _sql(settings, ("ALTER TABLE nous_system.tool_guard RENAME TO tool_guard_moved_aside", {}))
                 moved = True
             components = await main.create_components(settings)
+            assert shared_settings() is settings  # readers not handed it take it from here (Phase 0b)
             store = components["autonomy"]
             assert store.loaded is False
             guard = tool_guard.current()

@@ -5162,3 +5162,20 @@ class Settings(BaseSettings):
         from nous.cognitive.schemas import KEEP_RECENT_RATIO
 
         return int(self._get_context_window(self.model) * KEEP_RECENT_RATIO)
+
+
+# The one Settings the app runs on, registered by ``create_components``. A reader that is not handed it (the search
+# resolvers, a pydantic validator) takes it from here, so a value set on it reaches that reader too. Evals, CLIs and
+# tests that register nothing keep their own fresh ``Settings()``.
+_shared: Settings | None = None
+
+
+def register_shared_settings(settings: Settings | None) -> None:
+    """Register (or with None, clear) the app's shared Settings."""
+    global _shared
+    _shared = settings
+
+
+def shared_settings() -> Settings | None:
+    """The app's shared Settings, or None when nothing registered one."""
+    return _shared

@@ -1859,7 +1859,7 @@ def _submit_to_outside_judge(
 # ---------------------------------------------------------------------------
 
 
-def create_nous_tools(brain: Brain, heart: Heart, settings: Settings | None = None) -> dict[str, Any]:
+def create_nous_tools(brain: Brain, heart: Heart, settings: Settings) -> dict[str, Any]:
     """Create tool closures with Brain and Heart captured in closure context.
 
     Returns a dict of async callables suitable for ToolDispatcher registration.
@@ -1868,9 +1868,6 @@ def create_nous_tools(brain: Brain, heart: Heart, settings: Settings | None = No
 
     All tools are wrapped in try/except to return error messages as tool results.
     """
-    if settings is None:
-        settings = Settings()
-
     async def record_decision(
         description: str,
         confidence: float,

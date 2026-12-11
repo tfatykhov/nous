@@ -14,6 +14,7 @@ from test_tool_names_canonical import _procedure
 from nous.api.tools import create_nous_tools
 from nous.cognitive.context import RECALLED_MEMORY_SECTIONS, SECTION_TIERS, ContextEngine
 from nous.cognitive.schemas import ContextSection
+from nous.config import Settings
 
 NOTE_RECENT = (
     "Note: some memories name tools that changed: recall_recent (tool) → recall_deep(hours=…), "
@@ -69,12 +70,14 @@ async def test_get_procedure_output_gets_the_note_only_when_its_text_names_a_cha
     heart.get_procedure_by_name = AsyncMock(
         return_value=_procedure(["recall_recent"], notes=["Then call recall_hubs on the topic."])
     )
-    text = (await create_nous_tools(MagicMock(), heart)["get_procedure"](procedure_id="Catch up"))["content"][0]["text"]
+    get_procedure = create_nous_tools(MagicMock(), heart, Settings())["get_procedure"]
+    text = (await get_procedure(procedure_id="Catch up"))["content"][0]["text"]
     # core_tools are rendered under the current name, so only the step that still names recall_hubs is noted
     assert (
         text.splitlines()[-1]
         == "Note: some memories name tools that changed: recall_hubs was retired (use recall_deep)."
     )
     heart.get_procedure_by_name = AsyncMock(return_value=_procedure(["recall_recent"], notes=["Then summarize."]))
-    text = (await create_nous_tools(MagicMock(), heart)["get_procedure"](procedure_id="Catch up"))["content"][0]["text"]
+    get_procedure = create_nous_tools(MagicMock(), heart, Settings())["get_procedure"]
+    text = (await get_procedure(procedure_id="Catch up"))["content"][0]["text"]
     assert "Note:" not in text

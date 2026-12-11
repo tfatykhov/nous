@@ -545,9 +545,10 @@ class DAGCreateRequest(BaseModel):
         # one-directional (settings imports schemas, not the other way).
         try:
             from nous.config import Settings as _Settings
+            from nous.config import shared_settings
             from nous.dag._workspace import sanitize_segment
 
-            _s = _Settings()
+            _s = shared_settings() or _Settings()
             if _s.dag_workspace_safety_enabled:
                 for n in self.nodes:
                     sanitize_segment(n.name)  # raises on unsafe — surfaced to caller
@@ -717,8 +718,9 @@ class DAGCreateRequest(BaseModel):
 
         try:
             from nous.config import Settings as _Settings
+            from nous.config import shared_settings
 
-            enabled = _Settings().dag_approval_proceed_default_enabled
+            enabled = (shared_settings() or _Settings()).dag_approval_proceed_default_enabled
         except ImportError:  # pragma: no cover
             enabled = False
 
