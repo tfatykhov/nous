@@ -332,17 +332,26 @@ class Settings(BaseSettings):
     )
 
     # F038-2.1: Procedure score floor (embedding mode only)
-    procedure_score_floor: float = 0.40
+    procedure_score_floor: float = Field(
+        0.40,
+        description="Lowest score a skill needs to be shown when skills are matched by meaning. It is also the lowest match for a strategy card.",
+    )
 
     # Reasoning Maps L1: strategy card distillation (off by default)
     strategy_cards_enabled: bool = False
     # Reasoning Maps L1: let strategy cards reach a prompt. Off = no card is put into
     # any prompt section, whatever strategy_cards_enabled is (distillation alone only
     # accumulates cards).
-    strategy_cards_retrieval_enabled: bool = False
+    strategy_cards_retrieval_enabled: bool = Field(
+        False,
+        description="Let strategy cards reach the prompt. Off, no card is shown, even if cards are being written.",
+    )
     # Reasoning Maps L1: max strategy cards per turn when retrieval is on, on top of
     # (never instead of) the how-to procedure slots. 0 = none; 1 = ReasoningBank default.
-    strategy_cards_max_per_turn: int = Field(default=1, ge=0)
+    strategy_cards_max_per_turn: int = Field(
+        default=1, ge=0,
+        description="Most strategy cards in one turn's prompt, on top of the skills shown. 0 shows none.",
+    )
 
     # F079 catalog-first procedure delivery (progressive disclosure, à la Claude Code):
     #   BREADTH — a static `## Procedure Catalog` listing active procedure names+descs
@@ -364,15 +373,30 @@ class Settings(BaseSettings):
     proc_catalog_enabled: bool = Field(  # render the static breadth catalog (catalog-first)
         True, description="List the known skills by name in each turn's context."
     )
-    proc_catalog_max: int = Field(default=100, ge=1, le=500)  # safety cap on catalog row count
-    proc_catalog_desc_chars: int = Field(default=120, ge=20, le=500)  # per-row desc truncation
-    proc_catalog_max_chars: int = Field(default=8000, ge=500, le=40000)  # hard total-size cap (>= header + 1 row)
-    proc_awareness_cue: bool = False  # cue-only fallback (instruction, no list) when catalog off
+    proc_catalog_max: int = Field(
+        default=100, ge=1, le=500,
+        description="Most skills listed in the skill list.",
+    )  # safety cap on catalog row count
+    proc_catalog_desc_chars: int = Field(
+        default=120, ge=20, le=500,
+        description="Longest description of one skill in the skill list; a longer one is cut.",
+    )  # per-row desc truncation
+    proc_catalog_max_chars: int = Field(
+        default=8000, ge=500, le=40000,
+        description="Longest the whole skill list may be, in characters.",
+    )  # hard total-size cap (>= header + 1 row)
+    proc_awareness_cue: bool = Field(
+        False,
+        description="With the skill list off, still remind Nous that it has skills it can look up.",
+    )  # cue-only fallback (instruction, no list) when catalog off
     # When False, the passive embedding-similarity (Track B) procedure slots are skipped —
     # those duplicate the recall_deep cosine path. Critic-recommended skills (Track A) are
     # NOT gated by this flag (no pull equivalent). Unified mode = this flag OFF +
     # proc_catalog_enabled ON (breadth via catalog, depth via get_procedure).
-    proc_passive_injection_enabled: bool = True
+    proc_passive_injection_enabled: bool = Field(
+        True,
+        description="Add the skills that match the request without being asked. Off, skills are found through the skill list and the lookup tool.",
+    )
 
     # F080 §14.7: procedure selection ladder (graph K-line -> critic -> cosine).
     # The every-turn "Recommended Procedures" section preloads the BODY of the
@@ -380,7 +404,10 @@ class Settings(BaseSettings):
     # on the prod snapshot: with the cosine leg it reaches 14/14 coverage at 1.64/2
     # judged relevance (graph alone was sparse at 6/14). Default ON; set false to
     # restore the passive name-pointer injection.
-    proc_selection_graph_primary: bool = True
+    proc_selection_graph_primary: bool = Field(
+        True,
+        description="Pick the skill to show by its links first, then by meaning. Off, skills are only named.",
+    )
     # Per-item char cap for a preloaded procedure body in the Recommended section.
     # Sized to fit a real (full-fidelity) skill body; oversized skills are capped
     # with a pointer to get_procedure for the untruncated full body. The total is
@@ -389,7 +416,10 @@ class Settings(BaseSettings):
         2500, description="Longest text of a recommended skill shown in the context; a longer one is cut."
     )
     # Graph K-line fan-out: procedure neighbors pulled per recalled seed.
-    proc_graph_neighbors_per_seed: int = 3
+    proc_graph_neighbors_per_seed: int = Field(
+        3,
+        description="Linked skills pulled in for each remembered result when skills are picked by links.",
+    )
 
     # F017: Diminishing returns cutoff (used by adaptive relevance filter)
     relevance_drop_ratio: float = Field(
@@ -851,7 +881,10 @@ class Settings(BaseSettings):
     )
 
     # F017: Budget scaling
-    budget_scale_enabled: bool = True
+    budget_scale_enabled: bool = Field(
+        True,
+        description="Scale the prompt's section sizes to the model's context window.",
+    )
 
     # Context budget overrides — JSON dict applied on top of per-frame defaults
     # e.g. NOUS_CONTEXT_BUDGET_OVERRIDES='{"total": 12000, "decisions": 3000}'
@@ -893,13 +926,19 @@ class Settings(BaseSettings):
     # also skips retrieval only for an empty or acknowledgement input, not for
     # any input without a keyword.
     context_query_mode: Literal["bag", "conditional"] = "bag"
-    context_query_short_chars: int = Field(default=300, ge=1)
+    context_query_short_chars: int = Field(
+        default=300, ge=1,
+        description="In the conditional query mode, the longest request searched as it is, and the cap on a rewritten search.",
+    )
     # Conditional mode only: skip the memory legs of a build whose query equals
     # the query the same session last searched with, less than
     # context_skip_unchanged_ttl_seconds ago, as a short input skips them.
     # Memories learned in between are not retrieved until the TTL passes.
     context_skip_unchanged_query: bool = False
-    context_skip_unchanged_ttl_seconds: int = Field(default=600, ge=0)
+    context_skip_unchanged_ttl_seconds: int = Field(
+        default=600, ge=0,
+        description="How long a search of a request keeps Nous from searching the same request again in the session. 0 never skips.",
+    )
     # E-17: the episode leg's diversity stage keys on an episode's first tag and keeps
     # 2 per key. Chat episodes carry no tags, so all of them share the "unknown" key and
     # at most 2 reach the relevance filter. This caps that untagged bucket alone (0 = no
@@ -1215,7 +1254,10 @@ class Settings(BaseSettings):
     # and none past half its daily limit; a second judge, when one runs, runs the same sweep over decisions at its own
     # limit. Off: neither.
     outside_judge_reports_enabled: bool = False
-    temporal_context_enabled: bool = True  # 008.6
+    temporal_context_enabled: bool = Field(
+        True,
+        description="Tell the model today's date and time in each turn's context.",
+    )  # 008.6
     github_token: str = Field(
         default="",
         validation_alias="GITHUB_TOKEN",
@@ -1795,10 +1837,22 @@ class Settings(BaseSettings):
     result_memory_max_attempts: int = Field(default=3, ge=1)
 
     # F022: Graph-Augmented Recall
-    graph_recall_enabled: bool = True
-    graph_recall_max_expand: int = 5
-    graph_recall_decay: float = 0.7
-    graph_recall_max_neighbors: int = 3
+    graph_recall_enabled: bool = Field(
+        True,
+        description="In a deep recall, add the memories linked to the best results.",
+    )
+    graph_recall_max_expand: int = Field(
+        5,
+        description="Most best results whose links a deep recall follows.",
+    )
+    graph_recall_decay: float = Field(
+        0.7,
+        description="Share of its source's score a linked memory keeps in a deep recall.",
+    )
+    graph_recall_max_neighbors: int = Field(
+        3,
+        description="Most linked memories a deep recall adds for each result it follows.",
+    )
 
     # F065: Edge-provenance penalty multiplier for `inferred`-tier edges
     # in recall_deep graph expansion. Defaults to 1.0 (dark launch — no
@@ -1815,7 +1869,10 @@ class Settings(BaseSettings):
     # in the top-10 hub list and injects a hub-shift notice into the
     # working-memory context. Disabled by default for one release of
     # bake-time on the snapshot table.
-    graph_hub_autosurface_enabled: bool = False
+    graph_hub_autosurface_enabled: bool = Field(
+        False,
+        description="When the most linked memories change rank, tell Nous in its context.",
+    )
 
     # F065: Hub-snapshot retention (sleep handler prunes older rows).
     # Set to 0 to disable the prune phase entirely (rows accumulate).
@@ -1896,8 +1953,14 @@ class Settings(BaseSettings):
     )
 
     # F022 Phase 4: Spreading activation
-    spreading_activation_enabled: str = "auto"  # "auto", "true", "false"
-    spreading_activation_density_threshold: float = 3.0
+    spreading_activation_enabled: str = Field(
+        "auto",
+        description="Follow links from the best results to related memories: auto (only when the memory is dense enough), true (always) or false (never).",
+    )  # "auto", "true", "false"
+    spreading_activation_density_threshold: float = Field(
+        3.0,
+        description="With auto, the link density above which linked memories are followed.",
+    )
     # A7: both of these were plain int/float with no bounds. `max_depth` is the
     # EXPONENT of an exponential traversal, and `decay > 1.0` would AMPLIFY
     # activation per hop — breaking the `activation <= seed_score <= 1` invariant
@@ -2177,21 +2240,31 @@ class Settings(BaseSettings):
     # Master switch (default OFF): gates both the reinforcement hooks and the
     # _phase_stc_consolidation sleep phase. When False, sleep + edge inserts
     # behave bit-identically to pre-F044 main.
-    tinyhippo_lite_enabled: bool = Field(default=False, validation_alias="NOUS_TINYHIPPO_LITE_ENABLED")
+    tinyhippo_lite_enabled: bool = Field(
+        default=False, validation_alias="NOUS_TINYHIPPO_LITE_ENABLED",
+        description="Count how often a link is used again and, at sleep, make a link used often enough firm. On its own it only records.",
+    )
     # PRP analog: a tagged edge consolidates once ltp_count >= this threshold.
     # ge=1: a threshold of 0/negative would promote every edge on the first
     # sleep (migration 061 inits ltp_count=0), collapsing the experiment and
     # exempting the whole graph from downscale.
-    tinyhippo_prp_threshold: int = Field(default=3, ge=1, validation_alias="NOUS_TINYHIPPO_PRP_THRESHOLD")
+    tinyhippo_prp_threshold: int = Field(
+        default=3, ge=1, validation_alias="NOUS_TINYHIPPO_PRP_THRESHOLD",
+        description="Times a link must be used again before sleep makes it firm.",
+    )
     # v1.1: reinforce edges among co-retrieved results on recall (retrieval ==
     # reactivation). Buffered (write-free read path), flushed at sleep. Only
     # active when tinyhippo_lite_enabled. Reaches the densifier-built bulk the
     # write-linker never re-derives.
-    tinyhippo_recall_touch_enabled: bool = Field(default=True, validation_alias="NOUS_TINYHIPPO_RECALL_TOUCH_ENABLED")
+    tinyhippo_recall_touch_enabled: bool = Field(
+        default=True, validation_alias="NOUS_TINYHIPPO_RECALL_TOUCH_ENABLED",
+        description="Count the links between results found together in a search as used again; sleep adds them up.",
+    )
     # v1.1: weight consolidated edges higher in the graph adjacency boost so
     # consolidation actually influences retrieval ranking (multiplier applied to
     # a consolidated edge's contribution to a candidate's adjacency degree).
     tinyhippo_consolidated_boost_factor: float = Field(
+        description="How many times more a firm link counts when a result's links are added up for the boost.",
         default=2.0, validation_alias="NOUS_TINYHIPPO_CONSOLIDATED_BOOST_FACTOR"
     )
     # Master switch for the consolidated-edge ranking boost (the active retrieval
@@ -2201,6 +2274,7 @@ class Settings(BaseSettings):
     # run must not change ranking and contaminate the A/B baseline. Opt-in,
     # sibling to tinyhippo_downscale_enabled.
     tinyhippo_consolidated_boost_enabled: bool = Field(
+        description="Count firm links for more in the linked-results boost. It needs the linked-results boost on as well.",
         default=False, validation_alias="NOUS_TINYHIPPO_CONSOLIDATED_BOOST_ENABLED"
     )
     # F044 Phase 8d spec mechanism: per-cycle multiplicative decay of TAGGED
@@ -2209,7 +2283,10 @@ class Settings(BaseSettings):
     # (0.0, 1.0] decay-factor bound so a typo (e.g. 75) or negative value fails
     # config init instead of silently corrupting every tagged edge weight when
     # tinyhippo_downscale_enabled is on.
-    tinyhippo_alpha: float = Field(default=0.75, validation_alias="NOUS_TINYHIPPO_ALPHA")
+    tinyhippo_alpha: float = Field(
+        default=0.75, validation_alias="NOUS_TINYHIPPO_ALPHA",
+        description="Each sleep, a link that is not yet firm keeps this share of its weight. Used only with weakening on.",
+    )
 
     @field_validator("tinyhippo_alpha")
     @classmethod
@@ -2221,7 +2298,10 @@ class Settings(BaseSettings):
     # Master switch for the Phase 8d weight downscale (the actual retrieval
     # mechanism). Default OFF: tinyhippo_lite_enabled alone stays telemetry-only
     # (promotion + counts, no weight change). Set true to apply the downscale.
-    tinyhippo_downscale_enabled: bool = Field(default=False, validation_alias="NOUS_TINYHIPPO_DOWNSCALE_ENABLED")
+    tinyhippo_downscale_enabled: bool = Field(
+        default=False, validation_alias="NOUS_TINYHIPPO_DOWNSCALE_ENABLED",
+        description="Each sleep, weaken the links that are not yet firm, so links never used again fade.",
+    )
 
     graph_backfill_enabled: bool = True
     graph_backfill_max_facts: int = 50
@@ -2449,7 +2529,10 @@ class Settings(BaseSettings):
     # jargon-drift) when MMR is gated off after CE fires — MMR's diversity
     # selection over CE's reordered top-20 neutralizes CE's relevance signal.
     # Default True; set False to restore pre-F030.1 behavior (chain CE then MMR).
-    mmr_skip_after_ce: bool = True
+    mmr_skip_after_ce: bool = Field(
+        True,
+        description="When the reranker has just reordered the top results, skip the step that spreads out similar ones.",
+    )
 
     # F080: coherent cross-type ranking. When true, recall_deep excludes
     # censors and procedures from the ranked recall pool — they are capabilities
@@ -2459,7 +2542,10 @@ class Settings(BaseSettings):
     # Validated 2026-06-08 on a fresh post-dedup prod snapshot: 0/12 censor+procedure
     # leak; excluding them shifts top-10 from ~40 procedure slots to knowledge.
     # Default ON; set false to restore the legacy ranked pool.
-    coherent_ranking_enabled: bool = True
+    coherent_ranking_enabled: bool = Field(
+        True,
+        description="Leave censors and skills out of the ranked recall results: they have their own places in the prompt.",
+    )
 
     # F042: Cross-encoder reranking
     cross_encoder_enabled: bool = Field(
@@ -2473,7 +2559,10 @@ class Settings(BaseSettings):
     # doesn't silently regress when no override is supplied.
     cross_encoder_model: str = "BAAI/bge-reranker-v2-m3"
     cross_encoder_max_candidates: int = Field(30, description="How many top results the reranker reorders.")
-    cross_encoder_text_limit: int = 512
+    cross_encoder_text_limit: int = Field(
+        512,
+        description="Most characters of one result the reranker reads. A longer result is cut for scoring only.",
+    )
     # With the CE on, heart.recall reranks the merged head BEFORE its [:limit]
     # cut, so the CE's order decides which rows are served. True: Heart selects
     # exactly the rows it would with the CE off (RRF order, MMR gate, the same
@@ -2491,7 +2580,10 @@ class Settings(BaseSettings):
     critic_passthrough_max_words: int = 5
     critic_skill_injection: Literal["enabled", "disabled", "log_only"] = "disabled"
     critic_skill_slots: int = Field(default=2, ge=0)  # Reserved slots for Critic-recommended skills
-    embedding_skill_slots: int = Field(default=3, ge=0)  # Slots for embedding similarity search
+    embedding_skill_slots: int = Field(
+        default=3, ge=0,
+        description="Skill slots filled by matching the request's meaning.",
+    )  # Slots for embedding similarity search
 
     # F110 v2 frame context. On: FrameEngine.select takes the previous assistant
     # message, and a short affirmative-led reply to an offer in its last 200
@@ -2514,7 +2606,10 @@ class Settings(BaseSettings):
     # F110 v2 session referent. On: the runner keeps each channel's last interactive
     # reply in process and, on a new session's first turn (empty conversation) on the
     # same channel, passes it to pre_turn with its age. Off: nothing kept or passed.
-    session_referent_enabled: bool = False
+    session_referent_enabled: bool = Field(
+        False,
+        description="Keep each channel's last reply so a short follow-up can be read against it.",
+    )
     # Only a reply from at most this many hours ago is passed.
     session_referent_max_age_hours: int = Field(default=24, ge=1)
     # The last this many characters of the reply are kept (the offer is the end).

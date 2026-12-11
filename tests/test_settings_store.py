@@ -9,6 +9,7 @@ import asyncio
 import logging
 import uuid
 from contextlib import asynccontextmanager
+from typing import get_args
 
 import pytest
 import pytest_asyncio
@@ -86,6 +87,8 @@ def _other_value(setting: Setting, now):
     """A valid value of ``setting`` that differs from ``now``."""
     if isinstance(now, bool):
         return not now
+    if isinstance(now, str):  # a choice: another of its words
+        return next(c for c in setting.choices or get_args(Settings.model_fields[setting.key].annotation) if c != now)
     value = setting.high if now != setting.high else setting.low
     return int(value) if isinstance(now, int) else float(value)
 
