@@ -92,6 +92,7 @@ __all__ = [
     "AutonomyStore",
     "Change",
     "NeedsConfirm",
+    "apply_stored_settings",
     "env_name",
     "plain",
     "stored_settings",
@@ -1209,3 +1210,19 @@ class AutonomyStore:
                 row.key: Change(row.key, row.old_value, row.new_value, row.actor, row.created_at, row.id)
                 for row in rows
             }
+
+
+async def apply_stored_settings(database: Any, agent_id: str, settings: Any) -> dict[str, Any]:
+    """The evals' ``--with-stored-settings``: apply ``agent_id``'s saved ``SETTINGS`` rows to ``settings`` as the
+    store's load does (the record match, the checks, the kill switch, one candidate from the environment), and nothing
+    else of the store (no limit, entry or tool guard). Returns the values applied, by key."""
+    async with database.session() as session:
+        rows = (
+            await session.execute(
+                select(AutonomySetting.key, AutonomySetting.value).where(AutonomySetting.agent_id == agent_id)
+            )
+        ).all()
+        kept = await stored_settings(session, agent_id, rows, ignored=settings.settings_overrides_ignored)
+    store = AutonomyStore(None, settings)
+    store._apply_settings(kept)
+    return dict(store.settings_owner)

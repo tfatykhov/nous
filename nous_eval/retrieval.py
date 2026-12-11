@@ -627,6 +627,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Skip the nous_system.eval_runs INSERT.",
     )
     parser.add_argument(
+        "--with-stored-settings",
+        action="store_true",
+        help="Apply the eval agent's settings saved on the dashboard (nous_system.autonomy_settings) as Nous does at "
+        "start, before each config's flags.",
+    )
+    parser.add_argument(
         "--gate-f050",
         action="store_true",
         help="Compute the F050 enable-gate decision (requires baseline + f050_on).",
@@ -949,6 +955,8 @@ async def _run_async(
         # but each produces a clear log line if the eval DB is misconfigured.
         await _verify_fixture_version(eval_settings, fixture_version)
         await _verify_corpus_agent_id(eval_settings)
+        if args.with_stored_settings:
+            await _apply_stored_settings(eval_settings, main_settings)
         run_results = await run_matrix(
             configs=configs,
             qrels=all_qrels,
@@ -1046,6 +1054,21 @@ async def _run_async(
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+async def _apply_stored_settings(eval_settings: EvalSettings, main_settings: Settings) -> None:
+    """``--with-stored-settings``: the eval agent's saved settings, set on ``main_settings`` in place."""
+    from nous.autonomy.store import apply_stored_settings
+    from nous.storage.database import Database
+    from nous_eval.retrieval_runner import _settings_for_eval_db
+
+    database = Database(_settings_for_eval_db(eval_settings, main_settings))
+    await database.connect()
+    try:
+        applied = await apply_stored_settings(database, eval_settings.agent_id, main_settings)
+    finally:
+        await database.disconnect()
+    logger.info("F051: stored settings applied: %s", ", ".join(sorted(applied)) or "none")
 
 
 def _eval_db_reachable(s: EvalSettings) -> bool:
