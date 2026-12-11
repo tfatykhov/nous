@@ -18,7 +18,9 @@ _KILL_WAIT_SECONDS = 5.0
 
 # The only variables a command the agent runs (ordinary bash, a DAG completion check) inherits. The process holds
 # every API key and the app's database login, which owns the memory and settings tables. GITHUB_TOKEN stays: gh and
-# git authenticate through it, and runner.sh hands it to Claude Code jobs (which read their own login from a file).
+# git authenticate through it, and runner.sh hands it to Claude Code jobs (which read their own login from a file),
+# as it does CSTP_TOKEN and CSTP_MCP_URL, the decisions server's login and address for the jobs' forge plugin. A
+# command still runs as this process's user, so this keeps secrets out of what it inherits, not out of its reach.
 AGENT_COMMAND_ENV = frozenset(
     {
         "PATH",
@@ -51,6 +53,8 @@ AGENT_COMMAND_ENV = frozenset(
         "CLAUDE_CODE_PLUGIN_SEED_DIR",
         "PLAYWRIGHT_BROWSERS_PATH",
         "HF_HOME",
+        "CSTP_TOKEN",
+        "CSTP_MCP_URL",
         # Windows only (development): without SYSTEMROOT a child Python cannot start there.
         "SYSTEMROOT",
         "COMSPEC",

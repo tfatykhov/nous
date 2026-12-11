@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import hashlib
 import logging
-import os
 from pathlib import Path
 from uuid import UUID
 
@@ -22,6 +21,7 @@ from nous.heart.heart import Heart
 from nous.heart.schemas import JOB_LESSON_KIND, STRATEGY_CARD_KIND
 from nous.skills.parser import SkillParser
 from nous.storage.models import Procedure
+from nous.utils import agent_command_env
 
 logger = logging.getLogger(__name__)
 
@@ -110,7 +110,7 @@ async def reactivate_skills(heart: Heart) -> int:
     """Re-check inactive skill procedures and reactivate if requires are now satisfied.
 
     Called at startup. Checks core_concepts for env var names (uppercase with underscores)
-    and verifies they exist in os.environ.
+    and verifies they exist in agent_command_env (what the skill's commands see).
 
     Returns:
         Number of skills reactivated
@@ -120,6 +120,7 @@ async def reactivate_skills(heart: Heart) -> int:
         return 0
 
     reactivated = 0
+    command_env = agent_command_env()  # what the skill's commands will see
     for proc in inactive:
         concepts = proc.core_concepts or []
         # Extract requires from prefixed core_concepts (e.g. "requires:SERPER_API_KEY")
@@ -127,7 +128,7 @@ async def reactivate_skills(heart: Heart) -> int:
         if not requires:
             continue
 
-        missing = [var for var in requires if not os.environ.get(var)]
+        missing = [var for var in requires if not command_env.get(var)]
         if not missing:
             await heart.reactivate_procedure(proc.id)
             logger.info("Reactivated skill %s — all requires now satisfied", proc.name)

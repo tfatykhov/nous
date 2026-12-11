@@ -249,8 +249,8 @@ def durable_key_args(tool_name: str, args: dict[str, Any]) -> dict[str, str]:
 def _own_secrets() -> tuple[str, ...]:
     """This process's secret values, longest first.
 
-    bash inherits ``os.environ``, so ``echo $DB_PASSWORD`` prints a raw value no
-    pattern matches. Cached once; tests call ``_own_secrets.cache_clear()``.
+    A command can still read them (``run_python`` runs in this process), and a raw
+    value printed that way matches no pattern. Cached once; tests call ``_own_secrets.cache_clear()``.
     """
     values: set[str] = set()
     for k, v in os.environ.items():

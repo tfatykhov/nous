@@ -548,7 +548,8 @@ class TestRequiresValidation:
         from uuid import uuid4
         from nous.api.tools import create_nous_tools
 
-        os.environ["SERPER_API_KEY"] = "test-key"
+        # A variable the skill's commands see (nous.utils.agent_command_env); SERPER_API_KEY is not one.
+        os.environ["GH_TOKEN"] = "test-key"
         try:
             # Override mock to return active=True
             active_detail = MagicMock()
@@ -557,13 +558,14 @@ class TestRequiresValidation:
             mock_heart.store_procedure.return_value = active_detail
 
             tools = create_nous_tools(mock_brain, mock_heart, settings=mock_settings)
-            result = await tools["learn_skill"](source="inline", content=FULL_SKILL_MD)
+            md = FULL_SKILL_MD.replace("SERPER_API_KEY", "GH_TOKEN")
+            result = await tools["learn_skill"](source="inline", content=md)
 
             text = result["content"][0]["text"]
             assert "active" in text.lower()
             assert "inactive" not in text.lower()
         finally:
-            os.environ.pop("SERPER_API_KEY", None)
+            os.environ.pop("GH_TOKEN", None)
 
     @pytest.mark.asyncio
     async def test_no_requires_registers_active(self, mock_brain, mock_heart, mock_settings):
@@ -601,19 +603,19 @@ class TestBootstrapReactivation:
         inactive_proc.id = uuid4()
         inactive_proc.name = "serper-search"
         inactive_proc.active = False
-        inactive_proc.core_concepts = ["research", "requires:SERPER_API_KEY"]
+        inactive_proc.core_concepts = ["research", "requires:GH_TOKEN"]
         inactive_proc.tags = ["skill"]
 
         heart.list_inactive_skill_procedures = AsyncMock(return_value=[inactive_proc])
         heart.reactivate_procedure = AsyncMock()
 
-        os.environ["SERPER_API_KEY"] = "test-key"
+        os.environ["GH_TOKEN"] = "test-key"
         try:
             count = await reactivate_skills(heart)
             assert count == 1
             heart.reactivate_procedure.assert_called_once()
         finally:
-            os.environ.pop("SERPER_API_KEY", None)
+            os.environ.pop("GH_TOKEN", None)
 
     @pytest.mark.asyncio
     async def test_no_reactivation_when_requires_still_missing(self):

@@ -2648,10 +2648,11 @@ def create_nous_tools(brain: Brain, heart: Heart, settings: Settings) -> dict[st
             # 2. Parse
             manifest = _skill_parser.parse(markdown, source_hint=source)
 
-            # 2b. Check requires (env var validation)
-            import os as _os
+            # 2b. Check requires: the variables the skill's commands will see (agent_command_env)
+            from nous.utils import agent_command_env
 
-            missing_requires = [var for var in manifest.requires if not _os.environ.get(var)]
+            command_env = agent_command_env()
+            missing_requires = [var for var in manifest.requires if not command_env.get(var)]
             skill_active = len(missing_requires) == 0
 
             # 3. Check for existing procedure with same name (dedup, case-insensitive)

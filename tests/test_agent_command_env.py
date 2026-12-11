@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from nous.utils import agent_command_env
+from nous.utils import AGENT_COMMAND_ENV, agent_command_env
 
 _SECRETS = {
     "DB_PASSWORD": "app-db-password",
@@ -16,7 +16,6 @@ _SECRETS = {
     "ANTHROPIC_AUTH_TOKEN": "anthropic-token",
     "CLAUDE_CODE_OAUTH_TOKEN": "oauth-token",
     "OPENAI_API_KEY": "openai-key",
-    "CSTP_TOKEN": "cstp-token",
     "NOUS_TELEGRAM_BOT_TOKEN": "bot-token",
     "GOOGLE_SERVICE_ACCOUNT_JSON": '{"private_key": "x"}',
     "NOUS_OWNER_ROUTE_SECRET": "owner-secret",
@@ -28,6 +27,7 @@ _SECRETS = {
 def env(monkeypatch):
     for name, value in _SECRETS.items():
         monkeypatch.setenv(name, value)
+    monkeypatch.setenv("NOUS_SOME_FLAG", "unlisted")
     monkeypatch.setenv("GITHUB_TOKEN", "gh-token")
     monkeypatch.setenv("NOUS_WORKSPACE_DIR", "/ws")
     monkeypatch.setenv("DB_HOST", "db.example")
@@ -40,7 +40,7 @@ def env(monkeypatch):
 
 def test_secrets_are_dropped_and_the_tools_variables_kept(env):
     got = agent_command_env()
-    assert not set(_SECRETS) & set(got)
+    assert not set(_SECRETS) & set(got) and "NOUS_SOME_FLAG" not in got
     assert got["GITHUB_TOKEN"] == "gh-token" and got["NOUS_WORKSPACE_DIR"] == "/ws" and "PATH" in got
 
 
@@ -56,6 +56,12 @@ def test_the_read_only_login_is_offered_as_pg_variables(env):
     assert "app-db-password" not in got.values()
 
 
+def test_the_lineage_list_is_a_subset():
+    from nous.api.builtin_tools import _LINEAGE_BASH_ENV
+
+    assert _LINEAGE_BASH_ENV <= AGENT_COMMAND_ENV
+
+
 def test_no_reader_password_means_no_pg_variables(env):
     env.setenv("NOUS_READER_DB_PASSWORD", "")
     assert not any(k.startswith("PG") for k in agent_command_env())
@@ -67,8 +73,25 @@ async def test_the_agents_bash_sees_no_app_login_or_api_key(env, tmp_path):
 
     out = await bash_tool(
         'echo "[${DB_PASSWORD:-absent}] [${ANTHROPIC_API_KEY:-absent}] [${CLAUDE_CODE_OAUTH_TOKEN:-absent}] '
-        '[$PGUSER] [$GITHUB_TOKEN]"',
+        '[${NOUS_SOME_FLAG:-absent}] [$PGUSER] [$GITHUB_TOKEN]"',
         _workspace_dir=str(tmp_path),
     )
     text = out["content"][0]["text"]
-    assert "[absent] [absent] [absent] [nous_reader] [gh-token]" in text
+    assert "[absent] [absent] [absent] [absent] [nous_reader] [gh-token]" in text
+
+
+async def test_a_skill_is_reactivated_only_when_its_commands_will_see_the_variable(env):
+    """A skill requiring a key its commands do not get stays inactive (nous.skills.bootstrap.reactivate_skills)."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from nous.skills.bootstrap import reactivate_skills
+
+    listed = SimpleNamespace(id=1, name="gh-skill", core_concepts=["requires:GITHUB_TOKEN"])
+    unlisted = SimpleNamespace(id=2, name="openai-skill", core_concepts=["requires:OPENAI_API_KEY"])
+    heart = SimpleNamespace(
+        list_inactive_skill_procedures=AsyncMock(return_value=[listed, unlisted]),
+        reactivate_procedure=AsyncMock(),
+    )
+    assert await reactivate_skills(heart) == 1
+    heart.reactivate_procedure.assert_awaited_once_with(1)

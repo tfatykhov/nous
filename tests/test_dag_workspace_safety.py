@@ -395,13 +395,14 @@ async def test_a_completion_check_gets_the_agents_command_env_not_the_app_login(
 
     monkeypatch.setenv("DB_PASSWORD", "app-password-for-test")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "api-key-for-test")
+    monkeypatch.setenv("NOUS_SOME_FLAG", "unlisted")
     monkeypatch.setenv("NOUS_READER_DB_PASSWORD", "reader-password-for-test")
     settings = Settings(dag_workspace_root=tmp_path)
     s = DAGStore(db, store._agent_id, settings)
     orch = DAGOrchestrator(store=s, subtask_mgr=subtask_mgr, dynamic_loader=dynamic_loader, settings=settings)
     probe = (
         "import os, sys; e = os.environ; "
-        "sys.exit(0 if 'DB_PASSWORD' not in e and 'ANTHROPIC_API_KEY' not in e and e.get('PATH') "
+        "sys.exit(0 if not {'DB_PASSWORD', 'ANTHROPIC_API_KEY', 'NOUS_SOME_FLAG'} & set(e) and e.get('PATH') "
         "and e.get('PGPASSWORD') == 'reader-password-for-test' else 1)"
     )
     command = f"{shlex.quote(sys.executable)} -c {shlex.quote(probe)}" if sys.platform != "win32" else (
