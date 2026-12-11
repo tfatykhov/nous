@@ -184,6 +184,9 @@ describe('Settings: words', () => {
     expect(typedNumber(' 0.25 ')).toBe(0.25);
     expect(typedNumber('120')).toBe(120);
     expect(typedNumber('-1')).toBe(-1);
+    expect(typedNumber('.5')).toBe(0.5);
+    expect(typedNumber('1.')).toBe(1);
+    expect(typedNumber('.')).toBe('.');
     expect(typedNumber('')).toBe('');
     expect(typedNumber('1e3')).toBe('1e3');
     expect(typedNumber('0,5')).toBe('0,5');

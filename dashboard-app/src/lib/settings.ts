@@ -65,7 +65,7 @@ export const resetSetting = (row: SettingRow) =>
  * server says why not. */
 export function typedNumber(text: string): number | string {
   const t = text.trim();
-  return /^-?\d{1,12}(\.\d{1,12})?$/.test(t) ? Number(t) : t;
+  return /^-?(\d{1,12}(\.\d{0,12})?|\.\d{1,12})$/.test(t) ? Number(t) : t;
 }
 
 /** A value as the screen writes it: On or Off for a switch, a number as sent (0.05 stays 0.05). */
