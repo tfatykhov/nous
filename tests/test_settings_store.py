@@ -8,12 +8,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
+from contextlib import asynccontextmanager
 
 import pytest
 import pytest_asyncio
 from sqlalchemy import delete, select
 
-from nous.autonomy import registry
+from nous.autonomy import registry, tool_guard
 from nous.autonomy import store as store_module
 from nous.autonomy.registry import Setting
 from nous.autonomy.store import IGNORED_TEXT, AutonomyRefused, AutonomyStore
@@ -348,3 +349,124 @@ async def test_a_commit_that_lands_and_raises_applies_the_saved_setting(db, agen
     with pytest.raises(ConnectionError):
         await store.set_setting("fact_pin_top_k", 3, "owner")
     assert store.loaded is True and settings.fact_pin_top_k == 3 and store.settings_owner == {"fact_pin_top_k": 3}
+
+
+# ---- rows written past the store, and a store that cannot check -----------------------------------------------------
+
+
+async def _logged_values(db, agent_id: str) -> set:
+    return {value for _key, old, new in await _log(db, agent_id) for value in (old, new)}
+
+
+async def test_a_forged_row_is_not_applied_by_the_read_back_after_a_failed_commit(db, agent_id, cleanup):
+    # mutant: the read-back applies a settings row without the record-match check
+    settings, store = await _store(db, agent_id)
+    await _insert(db, agent_id, "fact_pin_top_k", 7)  # no record
+    store._db = _RaisesAtCommit(db, landed=False)
+    with pytest.raises(ConnectionError):
+        await store.set_setting("fact_pin_top_k", 3, "owner")
+    assert store.loaded is True and settings.fact_pin_top_k == 0 and store.settings_owner == {}
+
+
+@pytest.mark.parametrize("change", ["set", "reset"])
+async def test_undo_never_brings_back_a_forged_row(db, agent_id, cleanup, change):
+    # mutant: the record's old value taken from the stored row instead of the value applied
+    settings, store = await _store(db, agent_id)
+    await _insert(db, agent_id, "fact_pin_top_k", 7)  # no record
+    if change == "set":
+        await store.set_setting("fact_pin_top_k", 3, "owner")
+    else:
+        assert await store.clear_setting("fact_pin_top_k", "owner") is True  # the forged row goes
+    newest = (await store.changes(kind="settings"))[0]
+    assert newest.old is None
+    await store.undo(newest.id, "owner")
+    assert settings.fact_pin_top_k == 0 and 7 not in await _logged_values(db, agent_id)
+    assert "fact_pin_top_k" not in await _rows(db, agent_id)
+
+
+async def test_a_reset_with_no_row_still_returns_an_applied_value_to_the_servers(db, agent_id, cleanup):
+    # mutant: clear_setting a no-op whenever the row is absent
+    settings, store = await _store(db, agent_id)
+    await store.set_setting("mmr_enabled", True, "owner")
+    async with db.session() as session:
+        await session.execute(delete(AutonomySetting).where(AutonomySetting.agent_id == agent_id))
+        await session.commit()
+    assert await store.clear_setting("mmr_enabled", "owner") is True
+    assert settings.mmr_enabled is False and store.setting_source("mmr_enabled") == "default"
+    assert (await _log(db, agent_id))[-1] == ("mmr_enabled", True, None)
+    assert await store.clear_setting("mmr_enabled", "owner") is False
+
+
+async def test_a_candidate_that_cannot_be_built_does_not_stop_the_load(db, agent_id, cleanup, caplog):
+    # mutant: _apply_settings lets a non-validation error out (or runs before the guard is installed)
+    caplog.set_level(logging.WARNING)
+    await _insert(db, agent_id, "mmr_enabled", True, logged=True)
+    await _insert(db, agent_id, "max_turns", 100)
+    async with db.session() as session:
+        session.add(
+            ToolGuardRow(agent_id=agent_id, scope="background", tool="web_search", setting="denied", updated_by="owner")
+        )
+        await session.commit()
+
+    def broken(overrides):
+        raise RuntimeError("secret text that must not be logged")
+
+    settings = Settings(**_args(agent_id, tool_guard_enabled=True))
+    store = AutonomyStore(db, settings, make_candidate=broken)
+    await store.load()
+    assert store.loaded is True and tool_guard.current().denied == frozenset({"web_search"})
+    assert settings.max_turns == 100 and settings.mmr_enabled is False and store.settings_owner == {}
+    warned = " ".join(r.getMessage() for r in caplog.records)
+    assert "could not be checked (RuntimeError)" in warned and "secret text" not in warned
+
+
+async def test_the_real_candidate_factory_saves_and_resets(db, agent_id, cleanup):
+    # mutant: the prod factory (Settings(**overrides)) keyed by field name or not given the overrides
+    settings = Settings(**_args(agent_id))
+    store = AutonomyStore(db, settings)  # no injected make_candidate: Settings(**overrides) from this process's env
+    await store.load()
+    await store.set_setting("sleep_timeout", 600, "owner")
+    await store.set_setting("mmr_enabled", True, "owner")
+    assert (settings.sleep_timeout, settings.mmr_enabled) == (600, True)
+    assert await store.clear_setting("sleep_timeout", "owner") is True
+    assert settings.sleep_timeout == store.setting_host["sleep_timeout"] and settings.mmr_enabled is True
+
+
+async def test_the_background_read_applies_saved_settings_after_an_unreadable_spell(db, agent_id, cleanup, monkeypatch):
+    # mutant: _read_again applies limits and tools but not the settings
+    monkeypatch.setattr(store_module, "RETRY_FIRST_SECONDS", 0.01)
+    await _insert(db, agent_id, "staleness_half_life_days", 14, logged=14)
+    real_sleep = asyncio.sleep
+
+    async def no_wait(delay: float) -> None:
+        await real_sleep(0)
+
+    class FlakyDatabase:
+        """Down for the first two sessions, then the real database."""
+
+        def __init__(self) -> None:
+            self.tries = 0
+
+        @asynccontextmanager
+        async def session(self):
+            self.tries += 1
+            if self.tries <= 2:
+                raise ConnectionError("not yet")
+            async with db.session() as session:
+                yield session
+
+    args = _args(agent_id)
+    settings = Settings(**args)
+    store = AutonomyStore(FlakyDatabase(), settings, make_candidate=lambda over: Settings(**{**args, **over}))
+    monkeypatch.setattr(store_module, "_sleep", no_wait)
+    await store.load()
+    assert not store.loaded and settings.staleness_half_life_days == 30
+    try:
+        for _ in range(200):
+            if store.loaded:
+                break
+            await real_sleep(0.005)
+        assert store.loaded and settings.staleness_half_life_days == 14
+        assert store.setting_source("staleness_half_life_days") == "here"
+    finally:
+        await store.close()

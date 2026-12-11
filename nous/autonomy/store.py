@@ -188,6 +188,8 @@ def plain(value: Any) -> Any:
 def _errors_text(exc: ValidationError) -> str:
     """Each error of ``exc`` as its setting's label and its words, environment names put as labels. Only ``loc`` and
     ``msg`` are read: an error's input or context can hold another field's value."""
+    # shortcut: msg is safe only while no registered key is read by a model validator; several validator messages
+    # print other fields' values (config.py model validators), so a batch that registers such a key re-checks this.
     labels = {env_name(s.key): s.label for s in registry.SETTINGS} | {s.key: s.label for s in registry.SETTINGS}
     parts = []
     for error in exc.errors(include_url=False, include_context=False, include_input=False):
@@ -547,8 +549,6 @@ class AutonomyStore:
         self.owner = owner
         for entry in ENTRIES:
             self._apply_entry(entry, stored_entries.get(entry.key), stored=entry.key in stored_entries)
-        if loaded:
-            self._apply_settings(stored)
         self.tools = {}
         for tool, setting in tool_rows:
             if setting not in TOOL_SETTINGS or tool in HARNESS_TOOLS:
@@ -559,6 +559,8 @@ class AutonomyStore:
             self.tools[tool] = setting
         self.loaded = loaded
         self._install_guard()
+        if loaded:  # last, so nothing a setting does can stop the limits, entries and guard from loading
+            self._apply_settings(stored)
 
     # ---- limits ------------------------------------------------------------------------------------------------
 
@@ -781,6 +783,7 @@ class AutonomyStore:
         an entry) or ``tool``, checked as ``load`` checks it. When that read fails too, the store is not loaded until
         the background read succeeds. One log line either way."""
         what = key if key is not None else f"the tool {tool}"
+        matched = False
         try:
             async with self._db.session() as session:
                 if key is not None:
@@ -791,6 +794,12 @@ class AutonomyStore:
                             )
                         )
                     ).scalar_one_or_none()
+                    if setting_by_key(key) is not None and stored is not None:
+                        # a row without its matching record (or ignored) is never applied; the value now applied stays
+                        ignored = self._settings.settings_overrides_ignored
+                        matched = key in await stored_settings(
+                            session, self._agent_id, [(key, stored)], ignored=ignored
+                        )
                 else:
                     stored = (
                         await session.execute(
@@ -820,12 +829,10 @@ class AutonomyStore:
             self._apply_entry(entry, stored, stored=stored is not None)
         elif setting is not None:
             others = {k: v for k, v in self.settings_owner.items() if k != key}
-            fits = (
-                stored is not None
-                and not self._settings.settings_overrides_ignored
-                and setting_problem(setting, stored) is None
-            )
-            self._apply_settings({**others, key: stored} if fits else others)
+            if stored is None:
+                self._apply_settings(others)
+            elif matched:
+                self._apply_settings({**others, key: stored})
         elif key is not None:
             limit = by_key(key)
             fits = (
@@ -1011,19 +1018,27 @@ class AutonomyStore:
     def _apply_settings(self, stored: Mapping[str, Any]) -> None:
         """Apply ``stored`` (checked by ``stored_settings``) as one candidate, each key back to the server's value that
         is no longer stored. When the candidate does not validate, the keys are tried one at a time and each one that
-        breaks it is skipped with a warning; so is one the candidate does not hold."""
+        breaks it is skipped with a warning; so is one the candidate does not hold. When the candidate cannot be built
+        at all, nothing changes."""
         if not stored and not self.settings_owner:
             return
         try:
-            keep, candidate = dict(stored), self._candidate(stored)
-        except AutonomyRefused:
-            keep, candidate = {}, self._candidate({})
-            for key, value in stored.items():
-                try:
-                    candidate = self._candidate({**keep, key: value})
-                    keep[key] = value
-                except AutonomyRefused:
-                    logger.warning("Settings: the stored value of %s does not validate; skipped", key)
+            try:
+                keep, candidate = dict(stored), self._candidate(stored)
+            except AutonomyRefused:
+                keep, candidate = {}, self._candidate({})
+                for key, value in stored.items():
+                    try:
+                        candidate = self._candidate({**keep, key: value})
+                        keep[key] = value
+                    except AutonomyRefused:
+                        logger.warning("Settings: the stored value of %s does not validate; skipped", key)
+        except Exception as exc:
+            # The class only: an error's text can repeat what it was given.
+            logger.warning(
+                "Settings: the saved settings could not be checked (%s); each keeps its value", type(exc).__name__
+            )
+            return
         owner: dict[str, Any] = {}
         for key, value in keep.items():
             if getattr(candidate, key) == value:
@@ -1060,7 +1075,7 @@ class AutonomyStore:
 
     async def clear_setting(self, key: str, actor: str, *, expected: Any = ANY) -> bool:
         """Back to the server's value: checked by a candidate without it, the row deleted with its record in one
-        transaction, then the server's value set in place. False (and no record) when the owner had saved nothing;
+        transaction, then the server's value set in place. False (and no record) when nothing is saved or applied;
         503 while the saved settings could not be read; 409 when ``expected`` is not its newest change."""
         setting = self._setting(key)
         self._require_loaded()
@@ -1084,7 +1099,12 @@ class AutonomyStore:
                 async with self._db.session() as session:
                     old = await self._locked_row(session, key)
                     await self._require_newest(session, key, expected)
-                    if old is None if value is None else (old == value and self.settings_owner.get(key) == value):
+                    applied = self.settings_owner.get(key)
+                    if (
+                        (old is None and key not in self.settings_owner)
+                        if value is None
+                        else (old == value and applied == value)
+                    ):
                         await session.rollback()
                         return False
                     if value is None:
@@ -1102,7 +1122,9 @@ class AutonomyStore:
                                 set_={"value": value, "updated_by": actor, "updated_at": func.now()},
                             )
                         )
-                    session.add(self._record(key, old, value, actor))
+                    # The record's old value is the one applied, never a stored row's: a row written past the store is
+                    # never applied, so undo cannot bring it back.
+                    session.add(self._record(key, applied, value, actor))
                     try:
                         await session.commit()
                     except BaseException as exc:
