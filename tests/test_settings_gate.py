@@ -196,6 +196,9 @@ def test_the_scan_reports_known_reads(found):
         "nous/telegram_bot.py::main",
     }
     assert "nous/telegram_bot.py::main" in found.fresh["attachments_enabled"]
+    # the DAG validators' reads off the shared object are recorded, as reads at each use
+    assert any(r.func == "DAGCreateRequest.validate_dag" and not r.start for r in found.reads
+               if r.field == "dag_workspace_safety_enabled")
 
 
 def test_every_dynamic_getattr_is_resolved_or_allowlisted(found):
@@ -303,6 +306,20 @@ def shared_reader():
     return (shared_settings() or Settings()).rrf_k
 
 
+class EarlyCopy:
+    def __init__(self):
+        self.k = (shared_settings() or Settings()).vector_weight  # may run before the registration
+
+
+@lru_cache
+def cached_copy():
+    return (shared_settings() or Settings()).cross_encoder_enabled
+
+
+def not_or():
+    return (shared_settings() and Settings()).mmr_enabled
+
+
 LIMIT = settings.web_search_daily_limit
 
 
@@ -364,7 +381,12 @@ def test_the_scan_rules_on_a_small_source(monkeypatch):
         == {f for f in FIELDS if f.startswith("heartbeat_pending_") and f.endswith("_mode")}
         != set()
     )
-    assert dict(found.fresh) == {"temporal_said_date_enabled": {"nous/x.py::fresh_reader"}}
+    assert dict(found.fresh) == {
+        "temporal_said_date_enabled": {"nous/x.py::fresh_reader"},
+        "vector_weight": {"nous/x.py::EarlyCopy.__init__"},
+        "cross_encoder_enabled": {"nous/x.py::cached_copy"},
+        "mmr_enabled": {"nous/x.py::not_or"},
+    }  # shared_reader's rrf_k is the shared object, read at each call
     assert found.dynamic == ["nous/x.py::unknown:16"]
     # an unallowlisted dynamic site refuses every key: it may reach any of them
     _inject(monkeypatch, Setting("a2ui_compose_max_per_hour"))

@@ -3366,7 +3366,7 @@ _INGEST_DOCUMENT_SCHEMA: dict[str, Any] = {
 
 
 def register_nous_tools(
-    dispatcher: ToolDispatcher, brain: Brain, heart: Heart, settings: Settings | None = None
+    dispatcher: ToolDispatcher, brain: Brain, heart: Heart, settings: Settings
 ) -> None:
     """Create Nous memory tools and register them with the dispatcher.
 

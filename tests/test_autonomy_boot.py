@@ -172,6 +172,7 @@ def _boot_scenario(monkeypatch: pytest.MonkeyPatch, make_unreadable: str) -> Non
                 await _sql(settings, ("ALTER TABLE nous_system.tool_guard_moved_aside RENAME TO tool_guard", {}))
             if components is not None:
                 await main.shutdown_components(components)
+                assert shared_settings() is None  # cleared at shutdown
             await _sql(
                 settings,
                 ("DELETE FROM nous_system.tool_guard WHERE agent_id = :a", {"a": agent_id}),

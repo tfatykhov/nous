@@ -136,18 +136,28 @@ def _runs_forever(fn: ast.AST) -> bool:
     return False
 
 
-def _is_fresh(node: ast.AST | None, factories: set[str]) -> bool:
-    """A new ``Settings()``, from a factory, or ``x or Settings()``. ``shared_settings() or Settings()`` is the app's
-    shared object whenever one is registered (``create_components`` registers it), so it is not fresh."""
+def _is_fresh(node: ast.AST | None, factories: set[str], shared_ok: bool = False) -> bool:
+    """A new ``Settings()``, from a factory, or ``x or Settings()``. Where ``shared_ok`` (read at each call, after
+    ``create_components`` registered the app's object), ``shared_settings() or Settings()`` is that shared object, so it
+    is not fresh; at import, in ``__init__``, in a cached or start-style function it may run before the registration
+    and keep the fresh copy."""
     if isinstance(node, ast.Call):
         return _name(node.func) in ("Settings", "_Settings") or _name(node.func) in factories
     if isinstance(node, ast.BoolOp):
-        if isinstance(node.values[0], ast.Call) and _name(node.values[0].func) == "shared_settings":
+        first = node.values[0]
+        shared = isinstance(first, ast.Call) and _name(first) == "shared_settings"
+        if shared_ok and shared and isinstance(node.op, ast.Or):
             return False
-        return any(_is_fresh(v, factories) for v in node.values)
+        return any(_is_fresh(v, factories, shared_ok) for v in node.values)
     if isinstance(node, ast.IfExp):
-        return _is_fresh(node.body, factories) or _is_fresh(node.orelse, factories)
+        return _is_fresh(node.body, factories, shared_ok) or _is_fresh(node.orelse, factories, shared_ok)
     return False
+
+
+def _per_call(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """Runs at each call, after start: not ``__init__``, not cached, not start-style."""
+    cached = any(_name(d) in _CACHE_DECORATORS for d in fn.decorator_list)
+    return fn.name not in ("__init__", "__post_init__") and not cached and not _START_FN.match(fn.name)
 
 
 class _Frame:
@@ -293,27 +303,29 @@ class _Visitor(ast.NodeVisitor):
         where = (self.rel, self._qual())
         if where == _SHARED:
             return
-        factories = self.factories
+        factories, ok = self.factories, _per_call(fn)
         holders = {
             ast.unparse(t)
             for n in ast.walk(fn)
-            if isinstance(n, (ast.Assign, ast.AnnAssign)) and _is_fresh(n.value, factories)
+            if isinstance(n, (ast.Assign, ast.AnnAssign)) and _is_fresh(n.value, factories, ok)
             for t in (n.targets if isinstance(n, ast.Assign) else [n.target])
         }
         found = _fields_off(fn, holders)
         for n in ast.walk(fn):
-            if isinstance(n, ast.Attribute) and n.attr in FIELDS and _is_fresh(n.value, factories):
+            if isinstance(n, ast.Attribute) and n.attr in FIELDS and _is_fresh(n.value, factories, ok):
                 found.add(n.attr)  # Settings().x
-            if isinstance(n, ast.Call) and (holders or any(_is_fresh(a, factories) for a in n.args)):
-                found |= self._escape(n, holders, factories)
+            if isinstance(n, ast.Call) and (holders or any(_is_fresh(a, factories, ok) for a in n.args)):
+                found |= self._escape(n, holders, factories, ok)
         for name in found:
             self.out.fresh[name].add(f"{self.rel}::{self._qual()}")
 
-    def _escape(self, call: ast.Call, holders: set[str], factories: set[str]) -> set[str]:
+    def _escape(self, call: ast.Call, holders: set[str], factories: set[str], ok: bool) -> set[str]:
         """Fields the callee reads off a fresh object passed to it.
         shortcut: one call level, matched by function name across nous/; a deeper hand-off is missed (Phase 2's
         runtime test per key is the authority)."""
-        passed = [(i, None) for i, a in enumerate(call.args) if ast.unparse(a) in holders or _is_fresh(a, factories)]
+        passed = [
+            (i, None) for i, a in enumerate(call.args) if ast.unparse(a) in holders or _is_fresh(a, factories, ok)
+        ]
         passed += [(None, k.arg) for k in call.keywords if k.arg and ast.unparse(k.value) in holders]
         out: set[str] = set()
         for fn in self.defs.get(_name(call.func), []) if passed else []:
@@ -331,7 +343,7 @@ def _factories(tree: ast.Module) -> set[str]:
     fns = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
     for _ in range(3):
         for fn in fns:
-            if any(isinstance(r, ast.Return) and _is_fresh(r.value, found) for r in ast.walk(fn)):
+            if any(isinstance(r, ast.Return) and _is_fresh(r.value, found, _per_call(fn)) for r in ast.walk(fn)):
                 found.add(fn.name)
     return found
 

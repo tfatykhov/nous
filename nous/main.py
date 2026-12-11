@@ -2745,6 +2745,7 @@ async def shutdown_components(components: dict) -> None:
     team_task.set_task_loader(None)
     team_task.set_relay_credentials(None)
     team_task.set_box_start(None)
+    register_shared_settings(None)  # nothing reads it any more; a later probe in this process reads the env again
 
     database = components.get("database")
     if database:
