@@ -18,7 +18,8 @@ skills that can be a role), with ``GET /autonomy/team/roles/{id}`` (the text of 
 Undo: ``POST /autonomy/log/{id}/undo`` (body ``{"confirm": true}``) restores the value a change replaced.
 
 Settings (settings to UI, ``registry.SETTINGS``): ``GET /autonomy/settings`` (each setting: its key, environment name,
-words, help, type, range and unit, its card and group, the switches it depends on, its value now, the server's value, the default, where the value comes from
+words, help, type, range and unit, its card and group, the switches it depends on, its value now,
+the server's value, the default, where the value comes from
 (``default``, ``server``, ``here``) and its last change; ``kill_switch`` says whether saved settings are ignored),
 ``PUT /autonomy/settings/{key}`` (body ``{"value": ..., "expected": <the newest change id read, or null>}``) and
 ``DELETE /autonomy/settings/{key}`` (body ``{"expected": ...}``, back to the server's value). 409 when the setting
@@ -258,7 +259,8 @@ def _parent_label(key: str) -> str:
 
 def setting_row(store: AutonomyStore, setting: Setting, last: Change | None) -> dict[str, Any]:
     """One setting as ``GET /autonomy/settings`` lists it. ``depends_on`` lists the switches it does nothing without,
-    each with its words, whether it is on now and whether it has a row of its own (``own``: the owner can turn it on)."""
+    each with its words, whether it is on now and whether it has a row of its own (``own``: the owner can turn it
+    on)."""
     field = Settings.model_fields[setting.key]
     literal = get_origin(field.annotation) is Literal
     choices = list(get_args(field.annotation)) if literal else list(setting.choices) or None

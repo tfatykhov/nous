@@ -285,6 +285,18 @@ def test_strategy_cards_per_turn_depends_on_the_retrieval_switch_the_prompt_buil
     assert _funcs(found, "strategy_cards_max_per_turn") & _funcs(found, "strategy_cards_retrieval_enabled")
 
 
+def test_the_spreading_fan_and_associative_knobs_depend_on_the_switch_their_reader_checks(found):
+    # mutant: the knobs tied to the master spreading switch: spreading_activation_search reads them only with the
+    # fan normalisation (or the associative edges) on, so the screen would show a live knob that does nothing
+    for key in ("spreading_fan_free_degree", "spreading_fan_exponent"):
+        assert registry.setting_by_key(key).depends_on == ("spreading_fan_normalisation_enabled",)
+    assert registry.setting_by_key("spreading_associative_weight_mult").depends_on == (
+        "spreading_associative_edges_enabled",
+    )
+    for key in ("spreading_fan_free_degree", "spreading_associative_weight_mult"):
+        assert _funcs(found, key) == {("nous/brain/spreading_activation.py", "spreading_activation_search")}
+
+
 def test_entity_profile_use_has_no_parent_and_the_writer_knobs_have_the_writer():
     # mutant: the prompt switch tied to the writer: profiles already written are shown with the writer off
     assert registry.setting_by_key("entity_profile_use").depends_on == ()
@@ -346,9 +358,8 @@ async def test_the_sleep_weakening_reads_alpha_only_with_its_own_switch_and_the_
 
 
 def test_the_associative_only_flag_does_not_wait_for_the_associative_edges_switch(found):
-    # mutant: associative-only and its weight tied to spreading_associative_edges_enabled, which "only" overrides
-    for key in ("spreading_associative_edges_only", "spreading_associative_weight_mult"):
-        assert registry.setting_by_key(key).depends_on == ("spreading_activation_enabled",)
+    # mutant: associative-only tied to spreading_associative_edges_enabled, which "only" overrides
+    assert registry.setting_by_key("spreading_associative_edges_only").depends_on == ("spreading_activation_enabled",)
     assert registry.setting_by_key("spreading_associative_edges_enabled").depends_on == (
         "spreading_activation_enabled",
     )
@@ -426,7 +437,7 @@ def test_the_row_names_its_card_group_choices_and_parents():
         _env_file=None, spreading_activation_enabled="false", query_expansion_enabled=False, heartbeat_enabled=True
     )
     store = AutonomyStore(None, settings)
-    row = autonomy_routes.setting_row(store, registry.setting_by_key("spreading_fan_exponent"), None)
+    row = autonomy_routes.setting_row(store, registry.setting_by_key("spreading_score_depth1_parity"), None)
     assert (row["card"], row["group"], row["advanced"]) == (registry.RECALL, "Spreading activation", True)
     assert row["depends_on"] == [
         {"key": "spreading_activation_enabled", "label": "Follow links to related memories", "on": False, "own": True}

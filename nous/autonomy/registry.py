@@ -1327,7 +1327,7 @@ SETTINGS: tuple[Setting, ...] = (
             "links",
             1,
             1000,
-            depends_on=("spreading_activation_enabled",),
+            depends_on=("spreading_fan_normalisation_enabled",),
         ),
         Setting(
             "spreading_fan_exponent",
@@ -1335,7 +1335,7 @@ SETTINGS: tuple[Setting, ...] = (
             "",
             0.01,
             2.0,
-            depends_on=("spreading_activation_enabled",),
+            depends_on=("spreading_fan_normalisation_enabled",),
         ),
         Setting(
             "spreading_associative_edges_enabled",
@@ -1348,7 +1348,7 @@ SETTINGS: tuple[Setting, ...] = (
             "",
             0.01,
             1.0,
-            depends_on=("spreading_activation_enabled",),
+            depends_on=("spreading_associative_edges_enabled",),
         ),
         Setting(
             "spreading_associative_edges_only",
