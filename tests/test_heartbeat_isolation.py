@@ -19,8 +19,6 @@ def _mock_settings(**overrides):
         "heartbeat_quiet_start": 23,
         "heartbeat_quiet_end": 8,
         "heartbeat_daily_token_budget": 50000,
-        "heartbeat_digest_hour_utc": 9,
-        "heartbeat_suppression_ttl_hours": 24,
         "heartbeat_tuning_enabled": False,
         "heartbeat_tuning_interval_hours": 168,
     }

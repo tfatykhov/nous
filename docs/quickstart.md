@@ -209,7 +209,6 @@ These variables are **unprefixed** to share a single `.env` file with docker-com
 |----------|---------|----------|-------------|
 | `NOUS_AGENT_ID` | `nous-default` | Optional | Unique identifier for this agent instance. All data (decisions, memories, episodes) is scoped to this ID. Change for multi-agent deployments. |
 | `NOUS_AGENT_NAME` | `Nous` | Optional | Display name shown in responses and logs. |
-| `NOUS_AGENT_DESCRIPTION` | `A thinking agent that learns from experience` | Optional | Agent profile description stored in the database. |
 | `NOUS_IDENTITY_PROMPT` | *(built-in, see below)* | Optional | System prompt prefix injected at the start of every conversation. Defines the agent's personality, available tools, and behavioral guidelines. Override to fully customize agent behavior. |
 
 **Default identity prompt:**
@@ -358,7 +357,6 @@ Experimental. Compresses full conversation history when token count exceeds thre
 | `NOUS_SUBTASK_POLL_INTERVAL` | `2.0` | Optional | Seconds between subtask queue polls. |
 | `NOUS_SUBTASK_DEFAULT_TIMEOUT` | `120` | Optional | Default timeout in seconds for subtasks that don't specify one. |
 | `NOUS_SUBTASK_MAX_TIMEOUT` | `600` | Optional | Maximum allowed subtask timeout. Subtasks requesting more are capped here. |
-| `NOUS_SUBTASK_MAX_CONCURRENT` | `3` | Optional | Maximum number of subtasks running simultaneously. |
 | `NOUS_SCHEDULE_ENABLED` | `true` | Optional | Enable the task scheduler for recurring and one-shot scheduled tasks. |
 | `NOUS_SCHEDULE_CHECK_INTERVAL` | `60` | Optional | Seconds between schedule checks for due tasks. |
 

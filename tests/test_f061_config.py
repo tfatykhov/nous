@@ -20,8 +20,6 @@ def _clear_f061_env(monkeypatch) -> None:
         "NOUS_SUBTASK_HARDENING_ENABLED",
         "NOUS_SUBTASK_MAX_ATTEMPTS",
         "NOUS_SUBTASK_REPORT_MIN_SUMMARY_CHARS",
-        "NOUS_SUBTASK_BOOTSTRAP_TIMEOUT",
-        "NOUS_SUBTASK_WORK_TIMEOUT",
         "NOUS_SUBTASK_OUTCOME_PERSISTENCE_ENABLED",
         "NOUS_SUBTASK_FORCE_TOOL_ON_PENULTIMATE",
     ):
@@ -40,8 +38,6 @@ class TestF061SettingsDefaults:
         assert s.subtask_hardening_enabled is False
         assert s.subtask_max_attempts == 2
         assert s.subtask_report_min_summary_chars == 50
-        assert s.subtask_bootstrap_timeout == 30
-        assert s.subtask_work_timeout == 570
         assert s.subtask_outcome_persistence_enabled is True
         assert s.subtask_force_tool_on_penultimate is True
 
@@ -83,12 +79,6 @@ class TestF061SettingsValidation:
     def test_min_summary_chars_zero_rejects(self, monkeypatch):
         _clear_f061_env(monkeypatch)
         monkeypatch.setenv("NOUS_SUBTASK_REPORT_MIN_SUMMARY_CHARS", "0")
-        with pytest.raises(ValidationError):
-            Settings()
-
-    def test_bootstrap_timeout_zero_rejects(self, monkeypatch):
-        _clear_f061_env(monkeypatch)
-        monkeypatch.setenv("NOUS_SUBTASK_BOOTSTRAP_TIMEOUT", "0")
         with pytest.raises(ValidationError):
             Settings()
 

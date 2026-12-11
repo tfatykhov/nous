@@ -95,7 +95,6 @@ def _make_settings(
     query_expansion_min_words: int = 3,
     query_expansion_max_variants: int = 3,
     query_expansion_max_per_hour: int = 500,
-    query_expansion_cache_ttl_days: int = 30,
     query_expansion_timeout_seconds: float = 2.0,
 ):
     return SimpleNamespace(
@@ -103,7 +102,6 @@ def _make_settings(
         query_expansion_min_words=query_expansion_min_words,
         query_expansion_max_variants=query_expansion_max_variants,
         query_expansion_max_per_hour=query_expansion_max_per_hour,
-        query_expansion_cache_ttl_days=query_expansion_cache_ttl_days,
         query_expansion_timeout_seconds=query_expansion_timeout_seconds,
         agent_id="test-f050",
     )

@@ -132,7 +132,6 @@ class TestN2NoPoisonedCache:
         settings.query_expansion_max_variants = 3
         settings.query_expansion_min_words = 3
         settings.query_expansion_max_per_hour = 500
-        settings.query_expansion_cache_ttl_days = 30
 
         exp = QueryExpander(
             llm=MagicMock(), settings=settings, db=None,
@@ -168,7 +167,6 @@ class TestN2NoPoisonedCache:
         settings.query_expansion_max_variants = 3
         settings.query_expansion_min_words = 3
         settings.query_expansion_max_per_hour = 500
-        settings.query_expansion_cache_ttl_days = 30
 
         exp = QueryExpander(
             llm=MagicMock(), settings=settings, db=None,
@@ -711,7 +709,6 @@ class TestCodexR3ExpansionGuardComplete:
         settings.query_expansion_max_variants = 3
         settings.query_expansion_min_words = 3
         settings.query_expansion_max_per_hour = 500
-        settings.query_expansion_cache_ttl_days = 30
 
         exp = QueryExpander(
             llm=MagicMock(), settings=settings, db=None,

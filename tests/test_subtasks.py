@@ -161,7 +161,6 @@ class TestWorkerEnhancements:
             subtask_workers=1,
             subtask_poll_interval=0.1,
             subtask_default_timeout=120,
-            subtask_max_concurrent=3,
             subtask_tool_call_limit=20,  # hermetic against ambient NOUS_SUBTASK_TOOL_CALL_LIMIT
             telegram_bot_token=None,
             telegram_chat_id=None,
@@ -202,7 +201,6 @@ class TestWorkerEnhancements:
             subtask_workers=1,
             subtask_poll_interval=0.1,
             subtask_default_timeout=120,
-            subtask_max_concurrent=3,
             telegram_bot_token=None,
             telegram_chat_id=None,
         )
@@ -240,7 +238,6 @@ class TestWorkerEnhancements:
             subtask_workers=1,
             subtask_poll_interval=0.1,
             subtask_default_timeout=120,
-            subtask_max_concurrent=3,
             telegram_bot_token=None,
             telegram_chat_id=None,
         )
@@ -778,7 +775,6 @@ class TestSubtaskWorkerPool:
             subtask_workers=1,
             subtask_poll_interval=0.1,
             subtask_default_timeout=120,
-            subtask_max_concurrent=3,
             subtask_tool_call_limit=20,  # hermetic against ambient NOUS_SUBTASK_TOOL_CALL_LIMIT
             # F061: pin flag-off so these legacy-path tests don't silently
             # branch-flip when the default flips in PR-5. Tests that
@@ -1503,7 +1499,6 @@ class TestF048BackgroundStreaming:
             subtask_workers=1,
             subtask_poll_interval=0.1,
             subtask_default_timeout=600,
-            subtask_max_concurrent=3,
             telegram_bot_token=None,
             telegram_chat_id=None,
         )

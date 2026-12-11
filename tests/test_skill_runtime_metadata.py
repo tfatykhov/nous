@@ -2,9 +2,8 @@
 
 Covers plan §7.5 acceptance + the codex P1-style silent-drop guarantee
 (always-persist semantic): manifest fields are parsed and embedded into
-ProcedureInput.runtime_metadata regardless of the
-NOUS_SKILL_RUNTIME_METADATA_ENABLED flag (that flag only gates the
-deferred-to-v2 orchestrator consumer).
+ProcedureInput.runtime_metadata unconditionally (no feature flag; the
+orchestrator consumer is deferred to v2).
 """
 
 from __future__ import annotations
@@ -186,7 +185,7 @@ b
 
 class TestAlwaysPersist:
     def test_to_procedure_input_embeds_runtime_metadata_unconditionally(self):
-        """The skill_runtime_metadata_enabled flag is irrelevant at this layer.
+        """No flag gates this layer.
         A manifest declaring concurrency_cap=1 always produces a ProcedureInput
         with runtime_metadata set."""
         md = """---
@@ -271,13 +270,12 @@ async def procedures_mgr(db):
 class TestPersistence:
     @pytest.mark.asyncio
     async def test_runtime_metadata_persisted_when_consumer_flag_off(
-        self, procedures_mgr, db, monkeypatch
+        self, procedures_mgr, db
     ):
         """The acceptance test: a manifest declaring runtime fields persists
-        them to heart.procedures.runtime_metadata REGARDLESS of the
-        NOUS_SKILL_RUNTIME_METADATA_ENABLED flag (closes the silent-drop hole).
+        them to heart.procedures.runtime_metadata unconditionally
+        (closes the silent-drop hole).
         """
-        monkeypatch.setenv("NOUS_SKILL_RUNTIME_METADATA_ENABLED", "false")
         md = """---
 name: persisted-skill
 description: ships v1
