@@ -279,6 +279,7 @@ AUTONOMY_READS = {
     "/autonomy/sandbox": {"enabled": False},
     "/autonomy/log": {"enabled": False},
     "/autonomy/tools": {"enabled": False},
+    "/autonomy/settings": {"enabled": False},
 }
 # F118 PR 3: the second judge's settings (nous/api/judge_second_routes.py)
 JUDGE_SECOND_ROUTE_SET = {
@@ -305,6 +306,9 @@ AUTONOMY_ROUTE_SET = {
     ("GET", "/autonomy/tools"),
     ("PUT", "/autonomy/tools/{tool}"),
     ("DELETE", "/autonomy/tools/{tool}"),
+    ("GET", "/autonomy/settings"),
+    ("PUT", "/autonomy/settings/{key}"),
+    ("DELETE", "/autonomy/settings/{key}"),
 }
 GOAL_ROUTE_SET = {
     ("POST", "/goals/telegram-intake"),
@@ -582,7 +586,7 @@ def test_exactly_the_owner_routes_are_guarded(tmp_path) -> None:
         | TOOL_LOADING_ROUTE_SET
     )
     assert len(GOAL_ROUTE_SET) == 32
-    assert len(AUTONOMY_ROUTE_SET) == 14
+    assert len(AUTONOMY_ROUTE_SET) == 17
     assert len(JUDGE_SECOND_ROUTE_SET) == 5
     assert len(TOOL_LOADING_ROUTE_SET) == 2
 

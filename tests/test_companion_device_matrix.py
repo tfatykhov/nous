@@ -625,7 +625,7 @@ async def test_no_secret_in_any_log_record_at_debug(
 async def test_a_device_token_is_refused_on_every_autonomy_route(
     db, owned, service: SurfaceService, push: PushService
 ) -> None:
-    """A paired device's token proves the companion's own calls, never the owner: each of the 14 /autonomy routes
+    """A paired device's token proves the companion's own calls, never the owner: each of the 17 /autonomy routes
     answers it 403, as it answers a call with no header."""
     on = owned.model_copy(update={"autonomy_settings_enabled": True, "tool_guard_enabled": True})
     app = _app(db, on, service, push)
@@ -639,4 +639,4 @@ async def test_a_device_token_is_refused_on_every_autonomy_route(
             response = await _call(app, method, concrete, json={}, headers=headers)
             assert (response.status_code, response.json()) == (403, {"error": "forbidden"}), (method, route.path)
             seen.add((method, route.path))
-    assert len(seen) == 14
+    assert len(seen) == 17

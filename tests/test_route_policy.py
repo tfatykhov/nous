@@ -183,6 +183,10 @@ ROUTE_RULE: dict[tuple[str, str], str] = {
     ("GET", "/autonomy/tools"): OWNER,
     ("PUT", "/autonomy/tools/{tool}"): OWNER,
     ("DELETE", "/autonomy/tools/{tool}"): OWNER,
+    # Settings to UI: the settings the owner changes live (reads included)
+    ("GET", "/autonomy/settings"): OWNER,
+    ("PUT", "/autonomy/settings/{key}"): OWNER,
+    ("DELETE", "/autonomy/settings/{key}"): OWNER,
     # F118 PR 3: the second judge's settings (reads included)
     ("GET", "/dashboard/outside-judge/second"): OWNER,
     ("PATCH", "/dashboard/outside-judge/second"): OWNER,

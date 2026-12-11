@@ -20,9 +20,17 @@ that fails is skipped with a warning naming its key, and the limit stays the hos
 the settings ``allowed`` and ``denied`` is read or written; an ``allowed`` row changes nothing (the guard only takes
 tools away). Nothing else in the code writes these tables.
 
+A ``SETTINGS`` key (settings to UI) is changed the same way (``set_setting``, ``clear_setting``): its value is checked
+for its JSON type and range, then validated by building a candidate ``Settings`` (``make_candidate``: the environment,
+the owner's other settings and the change, keyed by each field's environment name) that must hold the value asked for,
+and the candidate's value is what is written and set in place. At start a stored setting is applied only when its
+newest record holds the same value and it passes the same checks; with ``NOUS_SETTINGS_OVERRIDES_IGNORED`` on, none is
+applied and none can be saved (a reset still works).
+
 When the saved settings cannot be read at start, the store is not loaded (``loaded`` is False): every limit is the
-host's (lowered to its ceiling), the tool guard holds every tool from background work and a companion tap
-(``ToolGuard.hold_all``), a change is refused, and the store reads again in the background, from
+host's (lowered to its ceiling), each setting keeps the value it had (the server's at start), the tool guard holds
+every tool from background work and a companion tap (``ToolGuard.hold_all``), a change is refused, and the store reads
+again in the background, from
 ``RETRY_FIRST_SECONDS`` doubling to ``RETRY_MAX_SECONDS``, until it can; then it applies what it read as ``load`` does.
 A change whose commit raises may or may not have been saved: the store reads that one row and applies what it holds,
 or, when that read fails too, is not loaded until the background read succeeds.
@@ -35,13 +43,14 @@ import logging
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal, get_args, get_origin
 
+from pydantic import ValidationError
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from nous.api.tool_classes import MCP_TOOL_PREFIX
-from nous.autonomy import sandbox, tool_guard
+from nous.autonomy import registry, sandbox, tool_guard
 from nous.autonomy.registry import (
     ASKING,
     ENTRIES,
@@ -50,16 +59,20 @@ from nous.autonomy.registry import (
     SANDBOX,
     TEAM,
     Entry,
+    Setting,
     by_key,
     ceiling_problem,
     cross_problem,
     entry_by_key,
     parse_ceilings,
     range_problem,
+    setting_by_key,
+    whole_number,
 )
 from nous.autonomy.sandbox import GoalSandbox
 from nous.autonomy.sandbox_files import SandboxFiles
 from nous.autonomy.tool_guard import HARNESS_TOOLS, ToolGuard, parse_locked_tools
+from nous.config import Settings
 from nous.storage.models import AutonomySetting, AutonomySettingLog, ToolGuardRow
 
 logger = logging.getLogger(__name__)
@@ -79,7 +92,10 @@ __all__ = [
     "AutonomyStore",
     "Change",
     "NeedsConfirm",
+    "apply_stored_settings",
+    "env_name",
     "plain",
+    "stored_settings",
     "tool_key",
 ]
 
@@ -110,7 +126,7 @@ RETRY_MAX_SECONDS = 300.0
 LOG_MAX = 100
 # What GET /autonomy/log may list: every change, the limits', the tools' (the entries about asking with them) or the
 # team's entries.
-LOG_KINDS: tuple[str, ...] = ("all", "limits", "tools", "team")
+LOG_KINDS: tuple[str, ...] = ("all", "limits", "tools", "team", "settings")
 NO_CHANGE_TEXT = "There is no such change."
 CHANGED_SINCE_TEXT = "That setting has changed since, so this change cannot be undone."
 MOVED_TEXT = (
@@ -120,6 +136,11 @@ MOVED_TEXT = (
 # A change made without naming the change the page was read at.
 ANY = object()
 TOOL_KEY_PREFIX = "tool_guard:"
+IGNORED_TEXT = (
+    "Saved settings are switched off on this server (NOUS_SETTINGS_OVERRIDES_IGNORED), so a setting can only be reset "
+    "here."
+)
+_TYPE_WORDS = {bool: "on or off (true or false)", int: "a whole number", float: "a number", str: "text"}
 # The wait between two reads of the saved settings (its own name, so a test can replace it alone).
 _sleep = asyncio.sleep
 
@@ -164,12 +185,97 @@ def plain(value: Any) -> Any:
     return [plain(item) for item in value] if isinstance(value, (list, tuple)) else value
 
 
+def _errors_text(exc: ValidationError) -> str:
+    """Each error of ``exc`` as its setting's label and its words, environment names put as labels. Only ``loc`` and
+    ``msg`` are read: an error's input or context can hold another field's value."""
+    # shortcut: msg is safe only while no registered key is read by a model validator; several validator messages
+    # print other fields' values (config.py model validators), so a batch that registers such a key re-checks this.
+    labels = {env_name(s.key): s.label for s in registry.SETTINGS} | {s.key: s.label for s in registry.SETTINGS}
+    parts = []
+    for error in exc.errors(include_url=False, include_context=False, include_input=False):
+        msg = error["msg"]
+        for name, label in labels.items():
+            msg = msg.replace(name, label)
+        where = labels.get(str(error["loc"][0]), "A setting") if error["loc"] else "A setting"
+        parts.append(f"{where}: {msg}")
+    return " ".join(f"{part.rstrip('.')}." for part in parts) or "That value is not accepted."
+
+
+def env_name(key: str) -> str:
+    """The environment variable of the ``Settings`` field ``key`` (its alias, else ``NOUS_<KEY>``)."""
+    alias = Settings.model_fields[key].validation_alias
+    return alias if isinstance(alias, str) else f"NOUS_{key.upper()}"
+
+
+def _init_name(key: str) -> str:
+    """The name ``Settings(...)`` takes ``key`` by: its alias when it has one (a field name would be ignored)."""
+    alias = Settings.model_fields[key].validation_alias
+    return alias if isinstance(alias, str) else key
+
+
+def setting_problem(setting: Setting, value: Any) -> str | None:
+    """Why ``value`` cannot be the owner's value of ``setting``: not of the field's JSON type (a bool is not a number,
+    ``"yes"`` is not a bool) or outside ``low``..``high``; else None."""
+    kind = Settings.model_fields[setting.key].annotation
+    if get_origin(kind) is Literal:
+        choices = get_args(kind)
+        if not any(type(value) is type(choice) and value == choice for choice in choices):
+            return f"{setting.label} must be one of {', '.join(map(str, choices))}."
+        return None
+    if kind is float:
+        fits = isinstance(value, (int, float)) and not isinstance(value, bool)
+    else:
+        fits = whole_number(value) if kind is int else type(value) is kind
+    if not fits:
+        return f"{setting.label} must be {_TYPE_WORDS.get(kind, 'a value of its kind')}."  # type: ignore[call-overload]
+    if setting.low is not None and setting.high is not None and not setting.low <= value <= setting.high:
+        unit = f" ({setting.unit})" if setting.unit else ""
+        return f"{setting.label} must be from {setting.low:g} to {setting.high:g}{unit}."
+    return None
+
+
+async def stored_settings(session: Any, agent_id: str, rows: Iterable[tuple[str, Any]], *, ignored: bool) -> dict:
+    """The stored ``SETTINGS`` rows among ``rows`` that may be applied: each one whose newest record holds the same
+    value (a row written past the store has none) and that passes ``setting_problem``. One warning names each key
+    skipped. ``ignored`` (``NOUS_SETTINGS_OVERRIDES_IGNORED``): none. The evals apply the same rows (``nous_eval``)."""
+    wanted = {key: value for key, value in rows if setting_by_key(key) is not None}
+    if ignored and wanted:
+        logger.warning("NOUS_SETTINGS_OVERRIDES_IGNORED is on: the %d saved settings are not applied", len(wanted))
+    if ignored or not wanted:
+        return {}
+    newest = (
+        select(func.max(AutonomySettingLog.id))
+        .where(AutonomySettingLog.agent_id == agent_id, AutonomySettingLog.key.in_(list(wanted)))
+        .group_by(AutonomySettingLog.key)
+    )
+    logged = dict(
+        (
+            await session.execute(
+                select(AutonomySettingLog.key, AutonomySettingLog.new_value).where(AutonomySettingLog.id.in_(newest))
+            )
+        ).all()
+    )
+    kept: dict[str, Any] = {}
+    for key, value in wanted.items():
+        if key not in logged or logged[key] != value:
+            logger.warning("Settings: the stored value of %s has no matching change record; skipped", key)
+        elif setting_problem(setting_by_key(key), value) is not None:  # type: ignore[arg-type]
+            logger.warning("Settings: the stored value of %s is not one this version takes; skipped", key)
+        else:
+            kept[key] = value
+    return kept
+
+
 class AutonomyStore:
     """One agent's autonomy settings over its ``Settings`` object (see the module docstring)."""
 
-    def __init__(self, database: Any, settings: Any) -> None:
+    def __init__(
+        self, database: Any, settings: Any, make_candidate: Callable[[dict[str, Any]], Any] | None = None
+    ) -> None:
         self._db = database
         self._settings = settings
+        # Builds a candidate Settings from the owner's settings keyed by init name (tests pass their own arguments).
+        self.make_candidate: Callable[[dict[str, Any]], Any] = make_candidate or (lambda over: Settings(**over))
         self._agent_id: str = settings.agent_id
         self._lock = asyncio.Lock()
         # The host's values, read before anything is applied.
@@ -189,6 +295,13 @@ class AutonomyStore:
             )
         # The owner's values now applied, by key.
         self.owner: dict[str, int] = {}
+        # SETTINGS: the server's value of each key and the keys the environment set, read before anything is applied,
+        # and the owner's values now applied.
+        self.setting_host: dict[str, Any] = {s.key: getattr(settings, s.key) for s in registry.SETTINGS}
+        self.setting_from_env: frozenset[str] = frozenset(settings.model_fields_set) & set(self.setting_host)
+        self.settings_owner: dict[str, Any] = {}
+        # Every stored SETTINGS row as last read or written, applied or not (shown only; it goes live only by load).
+        self.saved: dict[str, Any] = {}
         # The owner's entries now applied, by key.
         self.entries: dict[str, Any] = {}
         # The parts of an owner's entry that may not stand now, by key: each part's name and why not.
@@ -214,14 +327,16 @@ class AutonomyStore:
     # ---- applying ------------------------------------------------------------------------------------------------
 
     def _coerce(self, key: str, value: Any) -> Any:
-        """``value`` with the type of the host's value (the two hour limits are floats)."""
+        """``value`` with the type of the host's value (the two hour limits are floats); a setting's as validated."""
+        if key not in self.host:
+            return value
         return float(value) if isinstance(self.host[key], float) else int(value)
 
     def _set(self, key: str, value: Any) -> None:
         object.__setattr__(self._settings, key, self._coerce(key, value))
 
     def entry_value(self, key: str) -> Any:
-        """An entry's value now, as the readers resolve it."""
+        """An entry's or a setting's value now, as the readers resolve it."""
         return getattr(self._settings, key)
 
     def shown_value(self, key: str) -> Any:
@@ -275,6 +390,12 @@ class AutonomyStore:
             return "owner"
         return "clamped" if key in self.clamped else "host"
 
+    def setting_source(self, key: str) -> str:
+        """``here`` for the owner's value applied now, ``server`` for one the environment set, else ``default``."""
+        if key in self.settings_owner:
+            return "here"
+        return "server" if key in self.setting_from_env else "default"
+
     def _install_guard(self) -> None:
         if self._settings.tool_guard_enabled:
             denied = frozenset(tool for tool, setting in self.tools.items() if setting == "denied")
@@ -313,7 +434,7 @@ class AutonomyStore:
         if not self._settings.autonomy_settings_enabled:
             return
         try:
-            rows, tool_rows = await self._read()
+            rows, tool_rows, saved = await self._read()
         except Exception as exc:
             self._apply([], [], loaded=False)
             # The class only: an error's text can repeat what it was given.
@@ -326,6 +447,7 @@ class AutonomyStore:
             )
             self._retry = asyncio.create_task(self._read_again(), name="autonomy-settings-read")
             return
+        self.saved = saved
         self._apply(rows, tool_rows, loaded=True)
 
     async def close(self) -> None:
@@ -344,7 +466,7 @@ class AutonomyStore:
         while True:
             await _sleep(delay)
             try:
-                rows, tool_rows = await self._read()
+                rows, tool_rows, saved = await self._read()
             except Exception as exc:
                 delay = min(delay * 2, RETRY_MAX_SECONDS)
                 logger.warning(
@@ -354,12 +476,14 @@ class AutonomyStore:
                 )
                 continue
             async with self._lock:
+                self.saved = saved
                 self._apply(rows, tool_rows, loaded=True)
             logger.info("F115: the saved autonomy settings were read; the owner's limits and tool settings apply")
             return
 
-    async def _read(self) -> tuple[list[tuple[str, Any]], list[tuple[str, str]]]:
-        """The stored limits and, with the tool guard on, the stored tool settings of scope ``background``."""
+    async def _read(self) -> tuple[list[tuple[str, Any]], list[tuple[str, str]], dict[str, Any]]:
+        """The stored limits, entries and settings (only those ``stored_settings`` keeps), with the tool guard on the
+        stored tool settings of scope ``background``, and every stored setting row as saved (applied or not)."""
         tool_rows: list[tuple[str, str]] = []
         async with self._db.session() as session:
             rows = [
@@ -372,6 +496,11 @@ class AutonomyStore:
                     )
                 ).all()
             ]
+            kept = await stored_settings(
+                session, self._agent_id, rows, ignored=self._settings.settings_overrides_ignored
+            )
+            saved = {key: value for key, value in rows if setting_by_key(key) is not None}
+            rows = [(key, value) for key, value in rows if setting_by_key(key) is None] + list(kept.items())
             if self._settings.tool_guard_enabled:
                 tool_rows = [
                     (row.tool, row.setting)
@@ -383,14 +512,19 @@ class AutonomyStore:
                         )
                     ).all()
                 ]
-        return rows, tool_rows
+        return rows, tool_rows, saved
 
     def _apply(self, rows: list[tuple[str, Any]], tool_rows: list[tuple[str, str]], *, loaded: bool) -> None:
         """Check and apply what was read in one pass (no await): the clamped host values and each stored limit that
-        passes, then the tools; ``loaded`` False installs a guard that holds every tool."""
+        passes, then the settings and the tools; ``loaded`` False installs a guard that holds every tool and leaves each
+        setting as it is."""
         owner: dict[str, int] = {}
         stored_entries: dict[str, Any] = {}
+        stored: dict[str, Any] = {}
         for key, value in rows:
+            if setting_by_key(key) is not None:
+                stored[key] = value
+                continue
             entry = entry_by_key(key)
             if entry is not None:
                 stored_entries[key] = value
@@ -430,6 +564,8 @@ class AutonomyStore:
             self.tools[tool] = setting
         self.loaded = loaded
         self._install_guard()
+        if loaded:  # last, so nothing a setting does can stop the limits, entries and guard from loading
+            self._apply_settings(stored)
 
     # ---- limits ------------------------------------------------------------------------------------------------
 
@@ -652,6 +788,7 @@ class AutonomyStore:
         an entry) or ``tool``, checked as ``load`` checks it. When that read fails too, the store is not loaded until
         the background read succeeds. One log line either way."""
         what = key if key is not None else f"the tool {tool}"
+        matched = False
         try:
             async with self._db.session() as session:
                 if key is not None:
@@ -662,6 +799,12 @@ class AutonomyStore:
                             )
                         )
                     ).scalar_one_or_none()
+                    if setting_by_key(key) is not None and stored is not None:
+                        # a row without its matching record (or ignored) is never applied; the value now applied stays
+                        ignored = self._settings.settings_overrides_ignored
+                        matched = key in await stored_settings(
+                            session, self._agent_id, [(key, stored)], ignored=ignored
+                        )
                 else:
                     stored = (
                         await session.execute(
@@ -686,8 +829,19 @@ class AutonomyStore:
                 self._retry = asyncio.create_task(self._read_again(), name="autonomy-settings-read")
             return
         entry = entry_by_key(key) if key is not None else None
+        setting = setting_by_key(key) if key is not None else None
         if entry is not None:
             self._apply_entry(entry, stored, stored=stored is not None)
+        elif setting is not None:
+            if stored is None:
+                self.saved.pop(key, None)
+            else:
+                self.saved[key] = stored
+            others = {k: v for k, v in self.settings_owner.items() if k != key}
+            if stored is None:
+                self._apply_settings(others)
+            elif matched:
+                self._apply_settings({**others, key: stored})
         elif key is not None:
             limit = by_key(key)
             fits = (
@@ -856,6 +1010,148 @@ class AutonomyStore:
             )
         ).scalar_one_or_none()
 
+    # ---- settings ----------------------------------------------------------------------------------------------
+
+    def _candidate(self, overrides: Mapping[str, Any]) -> Any:
+        """A candidate ``Settings`` with the owner's ``overrides``; 400 with each error's place and words (never its
+        input or context, so no value of another field) when it does not validate."""
+        config_log = logging.getLogger("nous.config")
+        was, config_log.disabled = config_log.disabled, True  # its start warnings, not news on every save
+        try:
+            return self.make_candidate({_init_name(key): value for key, value in overrides.items()})
+        except ValidationError as exc:
+            raise AutonomyRefused(400, _errors_text(exc)) from None
+        finally:
+            config_log.disabled = was
+
+    def _apply_settings(self, stored: Mapping[str, Any]) -> None:
+        """Apply ``stored`` (checked by ``stored_settings``) as one candidate, each key back to the server's value that
+        is no longer stored. When the candidate does not validate, the keys are tried one at a time and each one that
+        breaks it is skipped with a warning; so is one the candidate does not hold. When the candidate cannot be built
+        at all, nothing changes."""
+        if not stored and not self.settings_owner:
+            return
+        try:
+            try:
+                keep, candidate = dict(stored), self._candidate(stored)
+            except AutonomyRefused:
+                keep, candidate = {}, self._candidate({})
+                for key, value in stored.items():
+                    try:
+                        candidate = self._candidate({**keep, key: value})
+                        keep[key] = value
+                    except AutonomyRefused:
+                        logger.warning("Settings: the stored value of %s does not validate; skipped", key)
+        except Exception as exc:
+            # The class only: an error's text can repeat what it was given.
+            logger.warning(
+                "Settings: the saved settings could not be checked (%s); each keeps its value", type(exc).__name__
+            )
+            return
+        owner: dict[str, Any] = {}
+        for key, value in keep.items():
+            if getattr(candidate, key) == value:
+                owner[key] = getattr(candidate, key)
+            else:
+                logger.warning("Settings: the stored value of %s is not taken by the candidate; skipped", key)
+        for key in set(self.settings_owner) - set(owner):
+            self._set(key, self.setting_host[key])
+        for key, value in owner.items():
+            self._set(key, value)
+        self.settings_owner = owner
+
+    @staticmethod
+    def _setting(key: str) -> Setting:
+        setting = setting_by_key(key)
+        if setting is None:
+            raise AutonomyRefused(404, f"There is no setting named {key[:40]!r}.")
+        return setting
+
+    async def set_setting(self, key: str, value: Any, actor: str, *, expected: Any = ANY) -> bool:
+        """The owner's value of the setting ``key``: refused (400) for a value of another JSON type, outside its range
+        or one the candidate refuses or does not hold, (503) while the saved settings could not be read or are ignored
+        (``NOUS_SETTINGS_OVERRIDES_IGNORED``), (409) when ``expected`` is not its newest change; else the candidate's
+        value written with its record in one transaction, then set in place. False, and nothing written, when it is the
+        value already saved."""
+        setting = self._setting(key)
+        self._require_loaded()
+        if self._settings.settings_overrides_ignored:
+            raise AutonomyRefused(503, IGNORED_TEXT)
+        problem = setting_problem(setting, value)
+        if problem is not None:
+            raise AutonomyRefused(400, problem)
+        return await asyncio.shield(self._write_setting(setting, value, actor, expected))
+
+    async def clear_setting(self, key: str, actor: str, *, expected: Any = ANY) -> bool:
+        """Back to the server's value: checked by a candidate without it, the row deleted with its record in one
+        transaction, then the server's value set in place. False (and no record) when nothing is saved or applied;
+        503 while the saved settings could not be read; 409 when ``expected`` is not its newest change."""
+        setting = self._setting(key)
+        self._require_loaded()
+        return await asyncio.shield(self._write_setting(setting, None, actor, expected))
+
+    async def _write_setting(self, setting: Setting, value: Any, actor: str, expected: Any) -> bool:
+        """Save (``value``) or reset (None) one setting; see ``set_setting``."""
+        key = setting.key
+        async with self._lock:
+            self._require_loaded()
+            overrides = {k: v for k, v in self.settings_owner.items() if k != key}
+            if value is not None:
+                overrides[key] = value
+            held = getattr(self._candidate(overrides), key)
+            if value is not None:
+                if held != value:
+                    raise AutonomyRefused(400, f"{setting.label} cannot be set to that value on this server.")
+                value = held
+            committed = False
+            try:
+                async with self._db.session() as session:
+                    old = await self._locked_row(session, key)
+                    await self._require_newest(session, key, expected)
+                    applied = self.settings_owner.get(key)
+                    if (
+                        (old is None and key not in self.settings_owner)
+                        if value is None
+                        else (old == value and applied == value)
+                    ):
+                        await session.rollback()
+                        return False
+                    if value is None:
+                        await session.execute(
+                            delete(AutonomySetting).where(
+                                AutonomySetting.agent_id == self._agent_id, AutonomySetting.key == key
+                            )
+                        )
+                    else:
+                        await session.execute(
+                            pg_insert(AutonomySetting)
+                            .values(agent_id=self._agent_id, key=key, value=value, updated_by=actor)
+                            .on_conflict_do_update(
+                                index_elements=[AutonomySetting.agent_id, AutonomySetting.key],
+                                set_={"value": value, "updated_by": actor, "updated_at": func.now()},
+                            )
+                        )
+                    # The record's old value is the one applied, never a stored row's: a row written past the store is
+                    # never applied, so undo cannot bring it back.
+                    session.add(self._record(key, applied, value, actor))
+                    try:
+                        await session.commit()
+                    except BaseException as exc:
+                        await self._after_failed_commit(exc, key=key)
+                        raise
+                    committed = True
+            finally:
+                if committed:
+                    if value is None:
+                        self._set(key, self.setting_host[key])
+                        self.settings_owner.pop(key, None)
+                        self.saved.pop(key, None)
+                    else:
+                        self._set(key, value)
+                        self.settings_owner[key] = value
+                        self.saved[key] = value
+            return True
+
     # ---- undo --------------------------------------------------------------------------------------------------
 
     async def undo(self, change_id: int, actor: str, *, confirm: bool = False) -> bool:
@@ -887,6 +1183,10 @@ class AutonomyStore:
             if old is None:
                 return await self.clear_entry(key, actor, expected=at)
             return await self.set_entry(key, old, actor, confirm=confirm, expected=at)
+        if setting_by_key(key) is not None:
+            if old is None:
+                return await self.clear_setting(key, actor, expected=at)
+            return await self.set_setting(key, old, actor, expected=at)
         if old is None:
             return await self.clear_limit(key, actor, expected=at)
         return await self.set_limit(key, old, actor, expected=at)
@@ -895,15 +1195,16 @@ class AutonomyStore:
 
     async def changes(self, limit: int = LOG_SHOWN, kind: str = "all") -> list[Change]:
         """The newest ``limit`` changes of this agent (at most ``LOG_MAX``), newest first: every change, the limits'
-        (``kind="limits"``), the tools' and the entries' about asking (``kind="tools"``) or the team's entries'
-        (``kind="team"``)."""
+        (``kind="limits"``), the tools' and the entries' about asking (``kind="tools"``), the team's entries'
+        (``kind="team"``) or the settings' (``kind="settings"``)."""
         where = [AutonomySettingLog.agent_id == self._agent_id]
         entry_keys = [entry.key for entry in ENTRIES]
+        setting_keys = [setting.key for setting in registry.SETTINGS]
         asking_keys = [entry.key for entry in ENTRIES if entry.card == ASKING]
         if kind == "limits":
             where += [
                 AutonomySettingLog.key.not_like(f"{TOOL_KEY_PREFIX}%"),
-                AutonomySettingLog.key.not_in([*entry_keys, *RETIRED_ENTRIES]),
+                AutonomySettingLog.key.not_in([*entry_keys, *RETIRED_ENTRIES, *setting_keys]),
             ]
         elif kind == "tools":
             where.append(
@@ -911,6 +1212,8 @@ class AutonomyStore:
             )
         elif kind == "team":
             where.append(AutonomySettingLog.key.in_([entry.key for entry in ENTRIES if entry.card == TEAM]))
+        elif kind == "settings":
+            where.append(AutonomySettingLog.key.in_(setting_keys))
         async with self._db.session() as session:
             rows = (
                 await session.execute(
@@ -940,3 +1243,19 @@ class AutonomyStore:
                 row.key: Change(row.key, row.old_value, row.new_value, row.actor, row.created_at, row.id)
                 for row in rows
             }
+
+
+async def apply_stored_settings(database: Any, agent_id: str, settings: Any) -> dict[str, Any]:
+    """The evals' ``--with-stored-settings``: apply ``agent_id``'s saved ``SETTINGS`` rows to ``settings`` as the
+    store's load does (the record match, the checks, the kill switch, one candidate from the environment), and nothing
+    else of the store (no limit, entry or tool guard). Returns the values applied, by key."""
+    async with database.session() as session:
+        rows = (
+            await session.execute(
+                select(AutonomySetting.key, AutonomySetting.value).where(AutonomySetting.agent_id == agent_id)
+            )
+        ).all()
+        kept = await stored_settings(session, agent_id, rows, ignored=settings.settings_overrides_ignored)
+    store = AutonomyStore(None, settings)
+    store._apply_settings(kept)
+    return dict(store.settings_owner)

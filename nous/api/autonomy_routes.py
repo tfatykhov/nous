@@ -17,6 +17,13 @@ skills that can be a role), with ``GET /autonomy/team/roles/{id}`` (the text of 
 ``GET /autonomy/sandbox`` (F125: the sandbox's entries, the goals it can be given to, and what its programs report).
 Undo: ``POST /autonomy/log/{id}/undo`` (body ``{"confirm": true}``) restores the value a change replaced.
 
+Settings (settings to UI, ``registry.SETTINGS``): ``GET /autonomy/settings`` (each setting: its key, environment name,
+words, help, type, range and unit, its value now, the server's value, the default, where the value comes from
+(``default``, ``server``, ``here``) and its last change; ``kill_switch`` says whether saved settings are ignored),
+``PUT /autonomy/settings/{key}`` (body ``{"value": ..., "expected": <the newest change id read, or null>}``) and
+``DELETE /autonomy/settings/{key}`` (body ``{"expected": ...}``, back to the server's value). 409 when the setting
+changed since the page was read; 503 while the saved settings could not be read or, for a save, are ignored.
+
 Every route requires the owner's or the proxy's secret (``nous/api/owner_guard.py``), checked before anything else.
 The actor of a change is the proof the guard accepted (``owner`` or ``proxy``); a body never names one (an unknown
 field is a 400). A refusal of the store is answered with its own sentence: 400 for a value or word that is not
@@ -33,7 +40,7 @@ import json
 import logging
 import time
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Literal, get_args, get_origin
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt, ValidationError
@@ -46,9 +53,9 @@ from nous import worker_options
 from nous.api.execution_context import FOREGROUND_KINDS
 from nous.api.owner_guard import OwnerGuard
 from nous.api.tool_classes import MCP_TOOL_PREFIX, tool_class
-from nous.autonomy import sandbox, sandbox_files, team
+from nous.autonomy import registry, sandbox, sandbox_files, team
 from nous.autonomy.offered import PLACES, why_not_offered
-from nous.autonomy.registry import ASKING, ENTRIES, LIMITS, SANDBOX, TEAM, by_key, entry_by_key
+from nous.autonomy.registry import ASKING, ENTRIES, LIMITS, SANDBOX, TEAM, Setting, by_key, entry_by_key, setting_by_key
 from nous.autonomy.store import (
     ANY,
     BACKGROUND,
@@ -59,11 +66,12 @@ from nous.autonomy.store import (
     AutonomyStore,
     Change,
     NeedsConfirm,
+    env_name,
     plain,
     tool_key,
 )
 from nous.autonomy.tool_guard import HARNESS_TOOLS, LOCK, OWNER, also_held, places
-from nous.config import owner_sends_on
+from nous.config import Settings, owner_sends_on
 from nous.storage.models import ToolCallLog
 
 logger = logging.getLogger(__name__)
@@ -101,6 +109,20 @@ class EntryChange(_Body):
     value: Any
     confirm: StrictBool = False
     expected: StrictInt | None = None
+
+
+class SettingChange(_Body):
+    """``PUT /autonomy/settings/{key}``: the new value, whose type and range the store judges, and the number of the
+    setting's newest change when the page was read (null: none yet)."""
+
+    value: Any
+    expected: StrictInt | None
+
+
+class SettingReset(_Body):
+    """``DELETE /autonomy/settings/{key}``: the number of the setting's newest change when the page was read."""
+
+    expected: StrictInt | None
 
 
 class Undo(_Body):
@@ -164,7 +186,7 @@ def _iso(value: datetime | None) -> str | None:
 def change_row(change: Change) -> dict[str, Any]:
     """A change as the screen lists it: a limit's or an entry's key, or the tool (``tool``) for a tool's setting."""
     tool = change.key[len(TOOL_LOG_PREFIX) :] if change.key.startswith(TOOL_LOG_PREFIX) else None
-    limit = by_key(change.key) or entry_by_key(change.key)
+    limit = by_key(change.key) or entry_by_key(change.key) or setting_by_key(change.key)
     return {
         "id": change.id,
         "key": change.key,
@@ -216,6 +238,30 @@ def entry_row(store: AutonomyStore, key: str, last: Change | None, settings: Any
         "source": "owner" if key in store.entries else "default",
         "applies": entry.applies,
         "refused_now": refused_addresses(settings, store.entry_value(key)) if key == "owner_addresses" else [],
+        "last_change": change_row(last) if last is not None else None,
+    }
+
+
+def setting_row(store: AutonomyStore, setting: Setting, last: Change | None) -> dict[str, Any]:
+    """One setting as ``GET /autonomy/settings`` lists it."""
+    field = Settings.model_fields[setting.key]
+    literal = get_origin(field.annotation) is Literal
+    return {
+        "key": setting.key,
+        "env": env_name(setting.key),
+        "label": setting.label,
+        "help": field.description or "",
+        "type": "choice" if literal else getattr(field.annotation, "__name__", "value"),
+        "choices": list(get_args(field.annotation)) if literal else None,
+        "low": setting.low,
+        "high": setting.high,
+        "unit": setting.unit,
+        "value": store.entry_value(setting.key),
+        "server_value": store.setting_host[setting.key],
+        "saved": store.saved.get(setting.key),
+        "default": field.get_default(call_default_factory=True),
+        "source": store.setting_source(setting.key),
+        "applies": setting.applies,
         "last_change": change_row(last) if last is not None else None,
     }
 
@@ -573,7 +619,7 @@ def build_autonomy_routes(
             return JSONResponse({"enabled": False})
         kind = request.query_params.get("kind", "all")
         if kind not in LOG_KINDS:
-            return _error(400, "The kind must be all, limits, tools or team.")
+            return _error(400, "The kind must be all, limits, tools, team or settings.")
         raw = request.query_params.get("limit", str(LOG_SHOWN))
         limit = int(raw) if raw.isascii() and raw.isdigit() and len(raw) <= QUERY_NUMBER_DIGITS else 0
         if not 1 <= limit <= LOG_MAX:
@@ -583,6 +629,60 @@ def build_autonomy_routes(
         except Exception as exc:
             return failed("reading the changes", exc)
         return JSONResponse({"enabled": True, "changes": [change_row(change) for change in changes]})
+
+    async def settings_list(request: Request) -> Response:
+        """GET /autonomy/settings"""
+        current = store_now()
+        if current is None:
+            return JSONResponse({"enabled": False})
+        if not current.loaded:
+            return JSONResponse(not_loaded(current))
+        try:
+            last = await current.last_changes(setting.key for setting in registry.SETTINGS)
+        except Exception as exc:
+            return failed("reading the settings", exc)
+        return JSONResponse(
+            {
+                "enabled": True,
+                "loaded": True,
+                "kill_switch": bool(settings.settings_overrides_ignored),
+                "settings": [setting_row(current, s, last.get(s.key)) for s in registry.SETTINGS],
+            }
+        )
+
+    async def change_setting(request: Request, model: type[_Body]) -> Response:
+        """PUT (``SettingChange``) or DELETE (``SettingReset``) /autonomy/settings/{key}"""
+        current = store_now()
+        if current is None:
+            return JSONResponse(OFF, status_code=503)
+        try:
+            body = await _parse(request, model)
+        except _BadRequest as exc:
+            return _error(400, str(exc))
+        key = request.path_params["key"]
+        try:
+            if isinstance(body, SettingChange):
+                changed = await current.set_setting(key, body.value, actor(request), expected=body.expected)
+            else:
+                changed = await current.clear_setting(key, actor(request), expected=body.expected)
+        except AutonomyRefused as exc:
+            return _error(exc.status, str(exc))
+        except Exception as exc:
+            return failed("changing a setting", exc)
+        setting = setting_by_key(key)
+        assert setting is not None  # the store refused an unknown key
+        try:
+            last = (await current.last_changes([key])).get(key)
+        except Exception as exc:
+            logger.warning("F115: reading a change back failed (%s)", type(exc).__name__)
+            last = None
+        return JSONResponse({"enabled": True, "changed": changed, "setting": setting_row(current, setting, last)})
+
+    async def put_setting(request: Request) -> Response:
+        return await change_setting(request, SettingChange)
+
+    async def delete_setting(request: Request) -> Response:
+        return await change_setting(request, SettingReset)
 
     async def background_calls() -> dict[str, tuple[int, datetime]] | None:
         """Each tool's background calls in the last ``CALL_DAYS`` days and the newest, from the tool-call log; None
@@ -744,4 +844,7 @@ def build_autonomy_routes(
         guard.route("/autonomy/tools", tools, methods=["GET"]),
         guard.route("/autonomy/tools/{tool}", put_tool, methods=["PUT"]),
         guard.route("/autonomy/tools/{tool}", delete_tool, methods=["DELETE"]),
+        guard.route("/autonomy/settings", settings_list, methods=["GET"]),
+        guard.route("/autonomy/settings/{key}", put_setting, methods=["PUT"]),
+        guard.route("/autonomy/settings/{key}", delete_setting, methods=["DELETE"]),
     ]

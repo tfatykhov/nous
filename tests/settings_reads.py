@@ -15,7 +15,7 @@ from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, get_origin
 
 from nous.config import Settings
 
@@ -31,16 +31,17 @@ ENV_NAMES: dict[str, str] = {
 # The names that hold the shared Settings, as the receiver's source text.
 RECEIVERS = frozenset({"settings", "self._settings", "self.settings", "s", "_settings", "router._settings"})
 
-# Non-constant getattr/setattr on a receiver, reviewed: each reaches LIMITS or ENTRIES keys or one named constant,
-# never a SETTINGS key. Keyed by file and enclosing function, so moving a line keeps it allowed.
+# Non-constant getattr/setattr on a receiver, reviewed: each reaches LIMITS or ENTRIES keys or one named constant;
+# only the store's own sites reach SETTINGS keys (it is their writer, not a reader that copies them). Keyed by file and
+# enclosing function, so moving a line keeps it allowed.
 DYNAMIC_ALLOWLIST = frozenset(
     {
         ("nous/api/goal_routes.py", "sandbox_of"),  # sandbox.MAKE_KEY, an entry
         ("nous/api/rest.py", "create_app._apply_heartbeat_config"),  # writes heartbeat_* by PUT /heartbeat/config
         ("nous/autonomy/sandbox.py", "may_make"),  # MAKE_KEY
-        ("nous/autonomy/store.py", "AutonomyStore.__init__"),  # LIMITS keys, the host's values
-        ("nous/autonomy/store.py", "AutonomyStore._set"),  # LIMITS keys
-        ("nous/autonomy/store.py", "AutonomyStore.entry_value"),  # ENTRIES keys
+        ("nous/autonomy/store.py", "AutonomyStore.__init__"),  # LIMITS and SETTINGS keys, the host's values
+        ("nous/autonomy/store.py", "AutonomyStore._set"),  # LIMITS and SETTINGS keys, the store's own apply
+        ("nous/autonomy/store.py", "AutonomyStore.entry_value"),  # ENTRIES and SETTINGS keys, read for the screen
         ("nous/autonomy/store.py", "AutonomyStore.effective"),  # LIMITS keys
         ("nous/autonomy/tool_guard.py", "owner_send_tools"),  # OWNER_SEND_NEEDS, entries
         ("nous/goals/store.py", "GoalStore.change_sandbox"),  # MAKE_KEY
@@ -83,6 +84,7 @@ class Scan:
     dynamic: list[str] = field(default_factory=list)  # unallowlisted "file::func:line"
     allowed: list[tuple[str, str]] = field(default_factory=list)  # allowlisted sites seen
     env_named: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))  # field -> files naming its env
+    forced: set[str] = field(default_factory=set)  # fields a Settings validator writes (a cascade)
 
     def start_reads(self, key: str) -> list[Read]:
         return [r for r in self.reads if r.field == key and r.start]
@@ -348,10 +350,36 @@ def _factories(tree: ast.Module) -> set[str]:
     return found
 
 
+def _settings_class(src: str) -> ast.ClassDef:
+    return next(n for n in ast.parse(src).body if isinstance(n, ast.ClassDef) and n.name == "Settings")
+
+
+def _validator_writes(src: str) -> set[str]:
+    """Fields a ``Settings`` validator writes (``object.__setattr__(self, "<field>", ...)`` or ``self.<field> = ...``):
+    a change to one of them can be undone or forced by construction."""
+    out = set()
+    for fn in _settings_class(src).body:
+        if not isinstance(fn, ast.FunctionDef) or not any(
+            _name(d) in ("model_validator", "field_validator") for d in fn.decorator_list
+        ):
+            continue
+        for n in ast.walk(fn):
+            if (
+                isinstance(n, ast.Call)
+                and ast.unparse(n.func) == "object.__setattr__"
+                and len(n.args) >= 2
+                and ast.unparse(n.args[0]) == "self"
+                and isinstance(n.args[1], ast.Constant)
+            ):
+                out.add(n.args[1].value)
+            elif isinstance(n, ast.Assign):
+                out |= {t.attr for t in n.targets if isinstance(t, ast.Attribute) and ast.unparse(t.value) == "self"}
+    return out & FIELDS
+
+
 def _config_reads(src: str) -> list[Read]:
     """Fields a ``Settings`` property or validator reads: they take effect through construction."""
-    tree = ast.parse(src)
-    cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Settings")
+    cls = _settings_class(src)
     out = []
     for fn in cls.body:
         if isinstance(fn, ast.FunctionDef) and any(_name(d) in _CONFIG_DECORATORS for d in fn.decorator_list):
@@ -381,6 +409,7 @@ def scan(srcs: dict[str, str] | None = None) -> Scan:
     for rel, tree in trees.items():
         if rel == "nous/config.py":
             out.reads += _config_reads(srcs[rel])
+            out.forced = _validator_writes(srcs[rel])
             continue
         _Visitor(rel, out, defs, _factories(tree)).visit(tree)
         for n in ast.walk(tree):
@@ -408,6 +437,15 @@ def problems(registered: Iterable[Any], found: Scan, preload: set[str]) -> dict[
             why.append(f"its env variable is named in {sorted(found.env_named[key])}")
         if found.dynamic:
             why.append(f"dynamic getattr/setattr not allowlisted: {found.dynamic}")
+        # What the Phase 1a store can hold: a live key (restart rows come later), one no validator writes (cascades come
+        # later), of a plain type (a stored null would collide with the record's "None means the server's value").
+        if setting.applies != "at_once":
+            why.append(f"applies={setting.applies}: the store sets only at_once keys in place")
+        if key in found.forced:
+            why.append("written by a Settings validator (a cascade)")
+        kind = Settings.model_fields[key].annotation if key in FIELDS else None
+        if key in FIELDS and kind not in (bool, int, float, str) and get_origin(kind) is not Literal:
+            why.append(f"type {kind} is not bool, int, float, str or a Literal")
         starts = found.start_reads(key)
         if setting.applies == "restart" and not starts:
             why.append("applies=restart but nothing copies it at start")

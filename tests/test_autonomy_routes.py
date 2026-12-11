@@ -450,7 +450,7 @@ async def test_the_record_can_be_read_by_kind_and_length(rig):
     assert [c["new"] for c in (await read("?kind=limits&limit=2")).json()["changes"]] == [22, 21]
     assert [c["tool"] for c in (await read("?kind=tools")).json()["changes"]] == ["web_search"]
     for query, words in [
-        ("?kind=other", "The kind must be all, limits, tools or team."),
+        ("?kind=other", "The kind must be all, limits, tools, team or settings."),
         ("?limit=0", "The limit must be a whole number from 1 to 100."),
         ("?limit=101", "The limit must be a whole number from 1 to 100."),
         ("?limit=x", "The limit must be a whole number from 1 to 100."),

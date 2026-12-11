@@ -171,6 +171,9 @@ services:
       - NOUS_TOOL_GUARD_ENABLED=${NOUS_TOOL_GUARD_ENABLED:-false}
       - NOUS_AUTONOMY_CEILINGS=${NOUS_AUTONOMY_CEILINGS:-}
       - NOUS_AUTONOMY_LOCKED_TOOLS=${NOUS_AUTONOMY_LOCKED_TOOLS:-}
+      # Settings to UI kill switch: true applies no setting saved on the Settings screen at start (a bad saved value
+      # that breaks startup can be bypassed without SQL). Keep this line: prod compose lists env explicitly.
+      - NOUS_SETTINGS_OVERRIDES_IGNORED=${NOUS_SETTINGS_OVERRIDES_IGNORED:-false}
       # F120 tool loading, watch only: the card on the Limits and tools screen, and a record on each model call of a
       # kind the owner switched on of what it would have left out. Changes no request. Lands dark. It records only
       # while NOUS_MODEL_CALL_LOG_ENABLED is on.

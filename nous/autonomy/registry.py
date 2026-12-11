@@ -44,6 +44,7 @@ __all__ = [
     "entry_by_key",
     "parse_ceilings",
     "range_problem",
+    "setting_by_key",
     "whole_number",
 ]
 
@@ -977,15 +978,58 @@ RETIRED_ENTRIES = ("box_goal", "box_repositories")
 
 @dataclass(frozen=True)
 class Setting:
-    """A ``Settings`` field the owner may set on the dashboard (settings to UI). ``applies`` is ``restart`` for a
-    field some component copies at start, else how a change reaches the readers (``at_once``, ``next_turn``, ...).
-    Nothing reads ``SETTINGS`` at runtime yet; ``tests/test_settings_gate.py`` checks every key put in it."""
+    """A ``Settings`` field the owner may set on the dashboard (settings to UI): its words on the screen (``label``,
+    at most six words, and ``unit``) and, for a number, the range an owner's value must fall in (``low``/``high``,
+    inside the field's own bounds). ``applies`` is ``restart`` for a field some component copies at start, else how a
+    change reaches the readers (``at_once``, ...). The type, default and help text come from the field itself.
+    ``tests/test_settings_gate.py`` checks every key put in it."""
 
     key: str
+    label: str = ""
+    unit: str = ""
+    low: float | None = None
+    high: float | None = None
     applies: str = "at_once"
 
 
-SETTINGS: tuple[Setting, ...] = ()
+# Recall tuning (settings to UI, batch 1a): every reader looks the value up at each use.
+SETTINGS: tuple[Setting, ...] = (
+    Setting("cross_encoder_max_candidates", "Results the reranker reorders", "results", 1, 200),
+    Setting("cross_encoder_order_only", "Reranker only reorders, never drops"),
+    Setting("mmr_enabled", "Spread out similar results"),
+    Setting("relevance_floor_enabled", "Cut results after a sharp drop"),
+    Setting("relevance_drop_ratio", "Score drop that cuts the rest", "", 0.0, 1.0),
+    Setting("staleness_penalty_enabled", "Rank older facts lower"),
+    Setting("staleness_half_life_days", "Age when a fact counts half", "days", 1, 3650),
+    Setting("confidence_calibration_factor", "Scale on recorded decision confidence", "", 0.1, 2.0),
+    Setting("fact_format_max_chars", "Longest fact shown before cutting", "characters", 50, 5000),
+    Setting("fact_format_full_top_n", "Top facts shown uncut", "facts", 0, 50),
+    Setting("fact_pin_top_k", "Top facts always kept", "facts", 0, 20),
+    Setting("candidate_facts_stable_limit", "Undated facts kept per episode", "facts", 1, 100),
+    Setting("context_episode_untagged_diversity_cap", "Untagged episodes shown per turn", "episodes", 0, 20),
+    Setting("proc_catalog_enabled", "List the known skills each turn"),
+    Setting("proc_recommended_body_max_chars", "Longest skill text shown", "characters", 200, 20000),
+    Setting("episode_chunk_recall_limit", "Conversation pieces recalled per search", "pieces", 1, 100),
+    Setting("episode_summary_max_chunks", "Pieces summarized per conversation", "pieces", 0, 50),
+    Setting("transcript_max_chars", "Size of one summarized piece", "characters", 1000, 200000),
+    Setting("profile_card_enabled", "Show the profile card"),
+    Setting("profile_recency_enabled", "Prefer newer profile facts"),
+    Setting("profile_core_enabled", "Show only the core profile"),
+    Setting("profile_intent_leg_enabled", "Add profile facts fitting the request"),
+    Setting("date_leg_enabled", "Search facts by date"),
+    Setting("date_leg_inline_rrf", "Blend date search into fact search"),
+    Setting("keyed_fact_leg_enabled", "Search facts by exact name"),
+    Setting("recall_backstop_enabled", "Say so when nothing is recalled"),
+    Setting("recall_include_parent_episodes", "Add the conversations facts came from"),
+    Setting("recall_merge_history_enabled", "Show where merged facts came from"),
+    Setting("chunk_hybrid_search_enabled", "Search conversation pieces by words too"),
+    Setting("graph_adjacency_boost_enabled", "Boost results linked to each other"),
+    Setting("graph_inferred_edge_penalty", "Weight of guessed links", "", 0.0, 1.0),
+    Setting("graph_associative_edge_multiplier", "Weight of associative links", "", 0.01, 1.0),
+    Setting("sleep_timeout", "Idle time before Nous sleeps", "seconds", 60, 604800),
+    Setting("frame_context_enabled", "Read requests with the previous reply"),
+    Setting("frame_carry_enabled", "Keep a short reply's frame"),
+)
 
 # Never registered, whatever the scan says: the host's own controls, read inside the store's build and load, and the
 # continuation switches, whose rollback runs before the store load. The last two host controls are not fields yet.
@@ -1022,6 +1066,11 @@ def by_key(key: str) -> Limit | None:
 def entry_by_key(key: str) -> Entry | None:
     """The entry of ``key``, or None."""
     return _ENTRY_BY_KEY.get(key)
+
+
+def setting_by_key(key: str) -> Setting | None:
+    """The ``SETTINGS`` row of ``key``, or None. Read at each call, so a test can put keys in ``SETTINGS``."""
+    return next((setting for setting in SETTINGS if setting.key == key), None)
 
 
 def whole_number(value: Any) -> bool:
