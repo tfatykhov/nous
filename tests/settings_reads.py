@@ -15,7 +15,7 @@ from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, get_origin
 
 from nous.config import Settings
 
@@ -83,6 +83,7 @@ class Scan:
     dynamic: list[str] = field(default_factory=list)  # unallowlisted "file::func:line"
     allowed: list[tuple[str, str]] = field(default_factory=list)  # allowlisted sites seen
     env_named: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))  # field -> files naming its env
+    forced: set[str] = field(default_factory=set)  # fields a Settings validator writes (a cascade)
 
     def start_reads(self, key: str) -> list[Read]:
         return [r for r in self.reads if r.field == key and r.start]
@@ -348,10 +349,36 @@ def _factories(tree: ast.Module) -> set[str]:
     return found
 
 
+def _settings_class(src: str) -> ast.ClassDef:
+    return next(n for n in ast.parse(src).body if isinstance(n, ast.ClassDef) and n.name == "Settings")
+
+
+def _validator_writes(src: str) -> set[str]:
+    """Fields a ``Settings`` validator writes (``object.__setattr__(self, "<field>", ...)`` or ``self.<field> = ...``):
+    a change to one of them can be undone or forced by construction."""
+    out = set()
+    for fn in _settings_class(src).body:
+        if not isinstance(fn, ast.FunctionDef) or not any(
+            _name(d) in ("model_validator", "field_validator") for d in fn.decorator_list
+        ):
+            continue
+        for n in ast.walk(fn):
+            if (
+                isinstance(n, ast.Call)
+                and ast.unparse(n.func) == "object.__setattr__"
+                and len(n.args) >= 2
+                and ast.unparse(n.args[0]) == "self"
+                and isinstance(n.args[1], ast.Constant)
+            ):
+                out.add(n.args[1].value)
+            elif isinstance(n, ast.Assign):
+                out |= {t.attr for t in n.targets if isinstance(t, ast.Attribute) and ast.unparse(t.value) == "self"}
+    return out & FIELDS
+
+
 def _config_reads(src: str) -> list[Read]:
     """Fields a ``Settings`` property or validator reads: they take effect through construction."""
-    tree = ast.parse(src)
-    cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Settings")
+    cls = _settings_class(src)
     out = []
     for fn in cls.body:
         if isinstance(fn, ast.FunctionDef) and any(_name(d) in _CONFIG_DECORATORS for d in fn.decorator_list):
@@ -381,6 +408,7 @@ def scan(srcs: dict[str, str] | None = None) -> Scan:
     for rel, tree in trees.items():
         if rel == "nous/config.py":
             out.reads += _config_reads(srcs[rel])
+            out.forced = _validator_writes(srcs[rel])
             continue
         _Visitor(rel, out, defs, _factories(tree)).visit(tree)
         for n in ast.walk(tree):
@@ -408,6 +436,15 @@ def problems(registered: Iterable[Any], found: Scan, preload: set[str]) -> dict[
             why.append(f"its env variable is named in {sorted(found.env_named[key])}")
         if found.dynamic:
             why.append(f"dynamic getattr/setattr not allowlisted: {found.dynamic}")
+        # What the Phase 1a store can hold: a live key (restart rows come later), one no validator writes (cascades come
+        # later), of a plain type (a stored null would collide with the record's "None means the server's value").
+        if setting.applies != "at_once":
+            why.append(f"applies={setting.applies}: the store sets only at_once keys in place")
+        if key in found.forced:
+            why.append("written by a Settings validator (a cascade)")
+        kind = Settings.model_fields[key].annotation if key in FIELDS else None
+        if key in FIELDS and kind not in (bool, int, float, str) and get_origin(kind) is not Literal:
+            why.append(f"type {kind} is not bool, int, float, str or a Literal")
         starts = found.start_reads(key)
         if setting.applies == "restart" and not starts:
             why.append("applies=restart but nothing copies it at start")

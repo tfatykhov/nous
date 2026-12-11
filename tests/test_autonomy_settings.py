@@ -21,6 +21,7 @@ NEW = {
     "NOUS_TOOL_GUARD_ENABLED": ("tool_guard_enabled", False, "false"),
     "NOUS_AUTONOMY_CEILINGS": ("autonomy_ceilings", "", ""),
     "NOUS_AUTONOMY_LOCKED_TOOLS": ("autonomy_locked_tools", "", ""),
+    "NOUS_SETTINGS_OVERRIDES_IGNORED": ("settings_overrides_ignored", False, "false"),
 }
 
 

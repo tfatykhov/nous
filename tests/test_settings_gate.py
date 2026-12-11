@@ -10,12 +10,13 @@ import threading
 import uuid
 from typing import Any
 
+import annotated_types
 import pytest
 from conftest import USE_POSTGRES
 
 import nous.main as main
 from nous.autonomy import registry
-from nous.autonomy.registry import NEVER_REGISTER, Setting
+from nous.autonomy.registry import ENTRIES, LIMITS, NEVER_REGISTER, Setting
 from nous.config import Settings
 from nous.runtime_config import RuntimeConfig
 from tests import settings_reads
@@ -207,7 +208,7 @@ def test_every_dynamic_getattr_is_resolved_or_allowlisted(found):
 
 
 def test_never_register_names_are_fields_or_not_yet_added():
-    assert NEVER_REGISTER - FIELDS == {"settings_locked", "settings_overrides_ignored"}  # fields from Phase 1a
+    assert NEVER_REGISTER - FIELDS == {"settings_locked"}  # a field when host locks come
 
 
 def test_the_probe_sees_reads_in_main_and_build_app(preload):
@@ -239,17 +240,85 @@ def test_the_gate_refuses_each_bad_key(monkeypatch, found, preload):
     assert "NEVER_REGISTER" in refused["tool_guard_enabled"][0]
     assert "fresh Settings()" in refused["scorer_agent_logins"][0]
     assert any("before the store load" in w for w in refused["mcp_enabled"])
-    assert refused["a2ui_compose_max_per_hour"] == ["applies=restart but nothing copies it at start"]
+    assert "applies=restart but nothing copies it at start" in refused["a2ui_compose_max_per_hour"]
     assert any("env variable is named" in w for w in refused["embedding_cache_size"])
     assert refused["no_such_field"][0] == "not a Settings field"
 
 
 def test_the_gate_takes_a_live_key_and_a_restart_key(monkeypatch, found, preload):
-    """The control: the gate is not refusing everything."""
+    """The control: the gate is not refusing everything. A restart key that something copies at start is refused only
+    because the Phase 1a store sets at_once keys alone."""
     _inject(
         monkeypatch, Setting("a2ui_compose_max_per_hour"), Setting("cache_break_detection_enabled", applies="restart")
     )
-    assert _gate(found, preload) == {}
+    assert _gate(found, preload) == {
+        "cache_break_detection_enabled": ["applies=restart: the store sets only at_once keys in place"]
+    }
+
+
+def test_the_gate_refuses_what_the_1a_store_cannot_hold(monkeypatch, found, preload):
+    assert {"temporal_intervals_enabled", "programmatic_tools_timeout"} <= found.forced  # validators write them
+    _inject(
+        monkeypatch,
+        Setting("a2ui_compose_max_per_hour", applies="next_turn"),  # not at_once
+        Setting("programmatic_tools_timeout"),  # a validator writes it
+        Setting("relevance_min_results"),  # a dict
+        Setting("heart_rrf_penalty_limit"),  # int | None
+    )
+    refused = _gate(found, preload)
+    assert refused["a2ui_compose_max_per_hour"] == ["applies=next_turn: the store sets only at_once keys in place"]
+    assert "written by a Settings validator (a cascade)" in refused["programmatic_tools_timeout"]
+    assert any("is not bool, int, float, str or a Literal" in w for w in refused["relevance_min_results"])
+    assert any("is not bool, int, float, str or a Literal" in w for w in refused["heart_rrf_penalty_limit"])
+
+
+def _row_problems(rows: tuple[Setting, ...]) -> dict[str, str]:
+    """Why a registered row is not fit for the screen: no label or one above six words, a number without a range or with
+    one outside the field's own bounds, or a key that is also a limit or an entry."""
+    others = {limit.key for limit in LIMITS} | {entry.key for entry in ENTRIES}
+    out = {}
+    for row in rows:
+        field = Settings.model_fields[row.key]
+        if not row.label or len(row.label.split()) > 6:
+            out[row.key] = "label"
+        elif row.key in others:
+            out[row.key] = "also a limit or an entry"
+        elif field.annotation in (int, float):
+            bounds = {type(m).__name__: m for m in field.metadata if isinstance(m, annotated_types.BaseMetadata)}
+            if row.low is None or row.high is None or row.low > row.high:
+                out[row.key] = "range"
+            elif ("Ge" in bounds and row.low < bounds["Ge"].ge) or ("Gt" in bounds and row.low <= bounds["Gt"].gt):
+                out[row.key] = "low below the field's bound"
+            elif ("Le" in bounds and row.high > bounds["Le"].le) or ("Lt" in bounds and row.high >= bounds["Lt"].lt):
+                out[row.key] = "high above the field's bound"
+    return out
+
+
+def test_registered_rows_have_words_and_ranges():
+    assert _row_problems(registry.SETTINGS) == {}
+    assert len({row.key for row in registry.SETTINGS}) == len(registry.SETTINGS)
+
+
+def test_the_row_check_refuses_each_bad_row():
+    assert _row_problems(
+        (
+            Setting("mmr_enabled"),  # no label
+            Setting("rrf_k", "Seven words is one word too many"),
+            Setting("max_turns", "Turns", "turns", 1, 10),  # a limit
+            Setting("cross_encoder_max_candidates", "Results"),  # no range
+            Setting("fact_format_max_chars", "Cap", "characters", 10, 100),  # ge=50
+            Setting("graph_associative_edge_multiplier", "Weight", "", 0.0, 1.0),  # gt=0
+            Setting("graph_inferred_edge_penalty", "Weight", "", 0.0, 2.0),  # le=1
+        )
+    ) == {
+        "mmr_enabled": "label",
+        "rrf_k": "label",
+        "max_turns": "also a limit or an entry",
+        "cross_encoder_max_candidates": "range",
+        "fact_format_max_chars": "low below the field's bound",
+        "graph_associative_edge_multiplier": "low below the field's bound",
+        "graph_inferred_edge_penalty": "high above the field's bound",
+    }
 
 
 @pytest.mark.postgres_only

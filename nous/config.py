@@ -1707,6 +1707,10 @@ class Settings(BaseSettings):
     autonomy_ceilings: str = ""
     # Tools background work may never use, whatever the owner sets: comma list of tool names. Needs the tool guard.
     autonomy_locked_tools: str = ""
+    # Settings to UI kill switch (host only): on, no setting the owner saved on the dashboard's Settings screen
+    # (registry.SETTINGS) is applied at start, and none can be saved; a reset still works. The F115 limits, entries and
+    # tools are not affected.
+    settings_overrides_ignored: bool = False
     # The entries of nous/autonomy/registry.py: private, so no environment variable sets them. Only the settings store
     # does, from the owner's saved values; readers use the properties of the same name.
     _owner_sends_mode: str = PrivateAttr(default="off")
