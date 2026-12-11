@@ -27,7 +27,7 @@ function row(over: Partial<SettingRow> = {}): SettingRow {
   return {
     key: 'cross_encoder_max_candidates', env: 'NOUS_CROSS_ENCODER_MAX_CANDIDATES', label: 'Results the reranker reorders',
     help: 'How many search results the reranker reads.', type: 'int', choices: null, low: 1, high: 200, unit: 'results',
-    value: 30, server_value: 30, default: 30, source: 'default', applies: 'at_once', last_change: null, ...over,
+    value: 30, server_value: 30, default: 30, source: 'default', applies: 'at_once', last_change: null, saved: null, ...over,
   };
 }
 const MMR = (over: Partial<SettingRow> = {}) => row({
@@ -38,7 +38,7 @@ const DROP = (over: Partial<SettingRow> = {}) => row({
   key: 'relevance_drop_ratio', env: 'NOUS_RELEVANCE_DROP_RATIO', label: 'Score drop that cuts the rest', help: '',
   type: 'float', low: 0, high: 1, unit: '', value: 0.5, server_value: 0.5, default: 0.5, source: 'server', ...over,
 });
-const HERE = () => row({ value: 80, source: 'here', last_change: change({ id: 41, key: 'cross_encoder_max_candidates', new: 80 }) });
+const HERE = () => row({ value: 80, source: 'here', saved: 80, last_change: change({ id: 41, key: 'cross_encoder_max_candidates', new: 80 }) });
 
 let rows: SettingRow[] = [];
 function serve(over: Partial<SettingsAnswer> = {}) {
@@ -168,14 +168,46 @@ describe('Settings: saving', () => {
     expect(within(after).queryByRole('button', { name: /Use the server's value/ })).toBeNull();
   });
 
-  it('the kill switch says saved values are ignored and turns saving off, but not the reset', async () => {
+  it('the kill switch says saved values are ignored and turns saving off, but not the reset of a stored value', async () => {
+    // as the server sends it then: the stored value is not in use, so the row is not "here"
+    rows = [row({ saved: 80, last_change: change({ id: 41, new: 80 }) }), MMR(), DROP()];
     serve({ kill_switch: true });
     render(Settings);
     expect(await screen.findByText('Saved values are ignored on this server.')).toBeTruthy();
+    const unused = rowOf('Results the reranker reorders');
+    expect(within(unused).getByText('Default.')).toBeTruthy();
+    expect(within(unused).getByText('Saved value 80 results is not in use: saved values are ignored on this server.')).toBeTruthy();
     expect((screen.getByLabelText('Results the reranker reorders') as HTMLInputElement).disabled).toBe(true);
     expect((screen.getByRole('button', { name: 'Save Results the reranker reorders' }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole('radio', { name: 'On' }) as HTMLInputElement).disabled).toBe(true);
     expect((screen.getByRole('button', { name: "Use the server's value for Results the reranker reorders" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+});
+
+describe('Settings: a stored value not in use', () => {
+  it('says it was not accepted at start, and "Use the server\'s value" clears it', async () => {
+    rows = [row({ saved: 500, last_change: change({ id: 41, new: 500 }) }), MMR({ saved: true, source: 'server' }), DROP()];
+    handlers['DELETE /autonomy/settings/cross_encoder_max_candidates'] = () =>
+      [200, { enabled: true, changed: true, setting: row({ last_change: change({ id: 44, new: null }) }) }];
+    render(Settings);
+    const unused = await screen.findByText('Saved value 500 results is not in use: it was not accepted at start, see the server log.');
+    expect(unused).toBeTruthy();
+    expect(within(rowOf('Spread out similar results')).getByText('Saved value On is not in use: it was not accepted at start, see the server log.')).toBeTruthy();
+    expect(within(rowOf('Score drop that cuts the rest')).queryByText(/is not in use/)).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: "Use the server's value for Results the reranker reorders" }));
+    await screen.findByText("Back to the server's value: 30 results.");
+    expect(sent('DELETE')[0].body).toEqual({ expected: 41 });
+    expect(screen.queryByText(/Saved value 500/)).toBeNull();
+  });
+
+  it('a row without the field (an older server) shows no such line', async () => {
+    const old = row();
+    delete old.saved;
+    rows = [old];
+    render(Settings);
+    await screen.findByText('Default.');
+    expect(screen.queryByText(/is not in use/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /Use the server's value/ })).toBeNull();
   });
 });
 

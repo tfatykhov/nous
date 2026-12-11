@@ -35,6 +35,8 @@ export interface SettingRow {
   applies: string;
   /** Its newest change; its id is what a save or a reset sends as `expected`. */
   last_change: Change | null;
+  /** The value stored for it, null when none. Stored but not `here`: the readers do not use it. */
+  saved?: SettingValue;
 }
 
 /** `kill_switch`: the server ignores every saved value (NOUS_SETTINGS_OVERRIDES_IGNORED). */
@@ -88,6 +90,17 @@ export function sourceText(row: SettingRow): string {
   if (row.source === 'server') return `Set on the server, by ${row.env}.`;
   return 'Default.';
 }
+
+/** A stored value the readers do not use, and why; empty when there is none. */
+export function unusedText(row: SettingRow, killSwitch: boolean): string {
+  const saved = row.saved ?? null;
+  if (saved === null || row.source === 'here') return '';
+  const why = killSwitch ? 'saved values are ignored on this server' : 'it was not accepted at start, see the server log';
+  return `Saved value ${withUnit(valueText(saved), row.unit)} is not in use: ${why}.`;
+}
+
+/** Whether "Use the server's value" has something to clear: a value in use or one only stored. */
+export const resettable = (row: SettingRow) => row.source === 'here' || (row.saved ?? null) !== null;
 
 /** Whether a 409 says the setting changed since the page was read. */
 export const isStale = (err: unknown) => (err as ApiAnswerError | null)?.status === 409;

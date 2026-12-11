@@ -10,6 +10,7 @@
   import {
     KILL_SWITCH_TEXT, KILL_SWITCH_TITLE, LIST_TITLE, OFF_TEXT, RESET_LABEL, STALE_TEXT, SUBTITLE,
     isStale, readSettings, resetSetting, resetText, savedText, saveSetting, settingRangeText, sourceText, typedNumber,
+    resettable, unusedText,
     valueText,
     type SettingChanged, type SettingRow,
   } from '../lib/settings';
@@ -170,7 +171,8 @@
             {#if row.help}<p class="help" id="set-d.{row.key}">{row.help}</p>{/if}
             <div class="source-line">
               <p class="source source-{row.source}" id="set-f.{row.key}">{sourceText(row)}</p>
-              {#if row.source === 'here'}
+              {#if unusedText(row, killed)}<p class="source source-unused">{unusedText(row, killed)}</p>{/if}
+              {#if resettable(row)}
                 <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null}
                   aria-label="{RESET_LABEL} for {row.label}" onclick={() => void useServer(row)}>{RESET_LABEL}</Button>
               {/if}
@@ -241,6 +243,7 @@
   .source-line { grid-column: 1 / -1; display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; min-width: 0; }
   .source { font-size: 0.75rem; font-weight: 600; color: var(--muted); margin: 0; overflow-wrap: anywhere; }
   .source-here { color: var(--accent-text); }
+  .source-unused { color: var(--warn-text); }
   .note { grid-column: 1 / -1; font-size: 0.8125rem; color: var(--save-ok); margin: 0.25rem 0 0; width: fit-content;
     max-width: 100%; overflow-wrap: anywhere; }
   .note-err { color: var(--save-err); }
