@@ -1,0 +1,263 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, waitFor, cleanup, within } from '@testing-library/svelte';
+import Settings from './Settings.svelte';
+import { change } from '../lib/testing/autonomyFixtures';
+import { settingRangeText, sourceText, typedNumber, valueText, type SettingRow, type SettingsAnswer } from '../lib/settings';
+
+// Settings to UI, Phase 1a: the Settings screen over GET, PUT and DELETE /autonomy/settings. The fixtures have the
+// shapes nous/api/autonomy_routes.py `setting_row` answers with; every value is made up.
+
+type Answer = [number, unknown];
+type Call = { url: string; method: string; body: unknown };
+let calls: Call[] = [];
+let handlers: Record<string, (body: unknown) => Answer | Promise<Answer>> = {};
+
+function install() {
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
+    const method = init.method ?? 'GET';
+    const body = typeof init.body === 'string' ? JSON.parse(init.body) : undefined;
+    calls.push({ url, method, body });
+    const handler = handlers[`${method} ${url}`];
+    const [status, payload] = handler ? await handler(body) : [500, { error: `unexpected ${method} ${url}` }];
+    return new Response(JSON.stringify(payload), { status });
+  }));
+}
+
+function row(over: Partial<SettingRow> = {}): SettingRow {
+  return {
+    key: 'cross_encoder_max_candidates', env: 'NOUS_CROSS_ENCODER_MAX_CANDIDATES', label: 'Results the reranker reorders',
+    help: 'How many search results the reranker reads.', type: 'int', choices: null, low: 1, high: 200, unit: 'results',
+    value: 30, server_value: 30, default: 30, source: 'default', applies: 'at_once', last_change: null, saved: null, ...over,
+  };
+}
+const MMR = (over: Partial<SettingRow> = {}) => row({
+  key: 'mmr_enabled', env: 'NOUS_MMR_ENABLED', label: 'Spread out similar results', help: 'Drops near-duplicates.',
+  type: 'bool', low: null, high: null, unit: '', value: false, server_value: false, default: false, ...over,
+});
+const DROP = (over: Partial<SettingRow> = {}) => row({
+  key: 'relevance_drop_ratio', env: 'NOUS_RELEVANCE_DROP_RATIO', label: 'Score drop that cuts the rest', help: '',
+  type: 'float', low: 0, high: 1, unit: '', value: 0.5, server_value: 0.5, default: 0.5, source: 'server', ...over,
+});
+const HERE = () => row({ value: 80, source: 'here', saved: 80, last_change: change({ id: 41, key: 'cross_encoder_max_candidates', new: 80 }) });
+
+let rows: SettingRow[] = [];
+function serve(over: Partial<SettingsAnswer> = {}) {
+  handlers['GET /autonomy/settings'] = () => [200, { enabled: true, loaded: true, kill_switch: false, settings: rows, ...over }];
+}
+
+const rowOf = (label: string) => screen.getByText(label, { selector: '.label' }).closest('li') as HTMLElement;
+const sent = (method: string) => calls.filter((c) => c.method === method);
+const reads = () => calls.filter((c) => c.method === 'GET').length;
+
+beforeEach(() => {
+  calls = [];
+  handlers = {};
+  install();
+  rows = [HERE(), MMR(), DROP()];
+  serve();
+});
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+describe('Settings: the list', () => {
+  it('shows each row with its help, range and where its value comes from, in words', async () => {
+    render(Settings);
+    expect(screen.getByRole('heading', { level: 1, name: 'Settings' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { level: 2, name: 'Recall tuning' })).toBeTruthy();
+    const here = rowOf('Results the reranker reorders');
+    expect(within(here).getByText('From 1 to 200 results')).toBeTruthy();
+    expect(within(here).getByText('How many search results the reranker reads.')).toBeTruthy();
+    expect(within(here).getByText("Set here. The server's value is 30 results.")).toBeTruthy();
+    expect(within(here).getByRole('button', { name: "Use the server's value for Results the reranker reorders" })).toBeTruthy();
+    expect((within(here).getByLabelText('Results the reranker reorders') as HTMLInputElement).value).toBe('80');
+    const server = rowOf('Score drop that cuts the rest');
+    expect(within(server).getByText('From 0 to 1')).toBeTruthy();
+    expect(within(server).getByText('Set on the server, by NOUS_RELEVANCE_DROP_RATIO.')).toBeTruthy();
+    expect(within(server).queryByRole('button', { name: /Use the server's value/ })).toBeNull();
+    const byDefault = rowOf('Spread out similar results');
+    expect(within(byDefault).getByText('Default.')).toBeTruthy();
+    expect((within(byDefault).getByRole('radio', { name: 'Off' }) as HTMLInputElement).checked).toBe(true);
+    expect(within(byDefault).queryByText(/^From /)).toBeNull();
+  });
+
+  it('says the store is off, or could not be read, as the Limits screen does', async () => {
+    handlers['GET /autonomy/settings'] = () => [200, { enabled: false }];
+    render(Settings);
+    expect(await screen.findByText('Autonomy settings are off on this server.')).toBeTruthy();
+    cleanup();
+    handlers['GET /autonomy/settings'] = () => [200, { enabled: true, loaded: false, message: 'The saved settings could not be read.' }];
+    render(Settings);
+    expect(await screen.findByText('The saved settings could not be read.')).toBeTruthy();
+    expect(screen.queryByText('Recall tuning')).toBeNull();
+  });
+});
+
+describe('Settings: saving', () => {
+  it('a number sends its value and the id of the change read, then takes the row from the answer', async () => {
+    handlers['PUT /autonomy/settings/cross_encoder_max_candidates'] = (body) => {
+      const value = (body as { value: number }).value;
+      return [200, { enabled: true, changed: true, setting: { ...HERE(), value, last_change: change({ id: 42, new: value }) } }];
+    };
+    render(Settings);
+    const input = (await screen.findByLabelText('Results the reranker reorders')) as HTMLInputElement;
+    await fireEvent.input(input, { target: { value: '120' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save Results the reranker reorders' }));
+    expect(await screen.findByText('Saved: 120 results.')).toBeTruthy();
+    expect(sent('PUT')[0]).toMatchObject({ url: '/autonomy/settings/cross_encoder_max_candidates', body: { value: 120, expected: 41 } });
+    expect(input.value).toBe('120');
+    // the next save names the change the answer brought, with no read in between
+    await fireEvent.input(input, { target: { value: '90' } });
+    await fireEvent.keyDown(input, { key: 'Enter' });
+    await screen.findByText('Saved: 90 results.');
+    expect(sent('PUT')[1].body).toEqual({ value: 90, expected: 42 });
+    expect(reads()).toBe(1);
+  });
+
+  it('a read that started before a save came back does not undo the save', async () => {
+    handlers['PUT /autonomy/settings/cross_encoder_max_candidates'] = (body) => {
+      const value = (body as { value: number }).value;
+      return [200, { enabled: true, changed: true, setting: { ...HERE(), value, saved: value, last_change: change({ id: 42, new: value }) } }];
+    };
+    render(Settings);
+    const input = (await screen.findByLabelText('Results the reranker reorders')) as HTMLInputElement;
+    // Refresh: the read holds the page as it was (80, change 41) and answers only after the save
+    const old = { enabled: true, loaded: true, kill_switch: false, settings: [HERE(), MMR(), DROP()] };
+    let land: (answer: Answer) => void = () => {};
+    handlers['GET /autonomy/settings'] = () => new Promise<Answer>((resolve) => { land = resolve; });
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(reads()).toBe(2));
+    await fireEvent.input(input, { target: { value: '120' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save Results the reranker reorders' }));
+    await screen.findByText('Saved: 120 results.');
+    land([200, old]);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' }).hasAttribute('disabled')).toBe(false));
+    expect(input.value).toBe('120');
+    await fireEvent.input(input, { target: { value: '90' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save Results the reranker reorders' }));
+    await screen.findByText('Saved: 90 results.');
+    expect(sent('PUT')[1].body).toEqual({ value: 90, expected: 42 });
+    // a read that starts after the save shows the server again
+    serve();
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(input.value).toBe('80'));
+  });
+
+  it('a switch sends true or false, and a float a number; expected is null when nothing was changed yet', async () => {
+    handlers['PUT /autonomy/settings/mmr_enabled'] = () => [200, { enabled: true, changed: true, setting: MMR({ value: true, source: 'here' }) }];
+    handlers['PUT /autonomy/settings/relevance_drop_ratio'] = () => [200, { enabled: true, changed: true, setting: DROP({ value: 0.35, source: 'here' }) }];
+    render(Settings);
+    await fireEvent.click(await screen.findByRole('radio', { name: 'On' }));
+    expect(await screen.findByText('Saved: On.')).toBeTruthy();
+    expect(sent('PUT')[0].body).toEqual({ value: true, expected: null });
+    const drop = screen.getByLabelText('Score drop that cuts the rest');
+    await fireEvent.input(drop, { target: { value: '0.35' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save Score drop that cuts the rest' }));
+    expect(await screen.findByText('Saved: 0.35.')).toBeTruthy();
+    expect(sent('PUT')[1].body).toEqual({ value: 0.35, expected: null });
+  });
+
+  it('a 400 shows the sentence by the row and keeps what was typed', async () => {
+    handlers['PUT /autonomy/settings/cross_encoder_max_candidates'] = () =>
+      [400, { error: 'Results the reranker reorders must be from 1 to 200 (results).' }];
+    render(Settings);
+    const input = (await screen.findByLabelText('Results the reranker reorders')) as HTMLInputElement;
+    await fireEvent.input(input, { target: { value: '500' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save Results the reranker reorders' }));
+    const alert = await within(rowOf('Results the reranker reorders')).findByRole('alert');
+    expect(alert.textContent).toBe('Results the reranker reorders must be from 1 to 200 (results).');
+    expect(input.value).toBe('500');
+  });
+
+  it('a 409 reads the page again, says the setting changed elsewhere and keeps what was typed', async () => {
+    handlers['PUT /autonomy/settings/cross_encoder_max_candidates'] = () => {
+      rows = [row({ value: 60, source: 'here', last_change: change({ id: 50, new: 60 }) }), MMR(), DROP()];
+      return [409, { error: 'This setting changed since the page was read.' }];
+    };
+    render(Settings);
+    const input = (await screen.findByLabelText('Results the reranker reorders')) as HTMLInputElement;
+    await fireEvent.input(input, { target: { value: '120' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save Results the reranker reorders' }));
+    expect(await screen.findByText(/This setting was changed elsewhere since the page was read\./)).toBeTruthy();
+    expect(reads()).toBe(2);
+    expect(input.value).toBe('120');
+    handlers['PUT /autonomy/settings/cross_encoder_max_candidates'] = () => [200, { enabled: true, changed: true, setting: HERE() }];
+    await fireEvent.click(screen.getByRole('button', { name: 'Save Results the reranker reorders' }));
+    await waitFor(() => expect(sent('PUT')).toHaveLength(2));
+    expect(sent('PUT')[1].body).toEqual({ value: 120, expected: 50 });
+  });
+
+  it('"Use the server\'s value" sends DELETE with the id read', async () => {
+    handlers['DELETE /autonomy/settings/cross_encoder_max_candidates'] = () =>
+      [200, { enabled: true, changed: true, setting: row({ last_change: change({ id: 43, new: null }) }) }];
+    render(Settings);
+    await fireEvent.click(await screen.findByRole('button', { name: "Use the server's value for Results the reranker reorders" }));
+    expect(await screen.findByText("Back to the server's value: 30 results.")).toBeTruthy();
+    expect(sent('DELETE')[0]).toMatchObject({ url: '/autonomy/settings/cross_encoder_max_candidates', body: { expected: 41 } });
+    const after = rowOf('Results the reranker reorders');
+    expect(within(after).getByText('Default.')).toBeTruthy();
+    expect(within(after).queryByRole('button', { name: /Use the server's value/ })).toBeNull();
+  });
+
+  it('the kill switch says saved values are ignored and turns saving off, but not the reset of a stored value', async () => {
+    // as the server sends it then: the stored value is not in use, so the row is not "here"
+    rows = [row({ saved: 80, last_change: change({ id: 41, new: 80 }) }), MMR(), DROP()];
+    serve({ kill_switch: true });
+    render(Settings);
+    expect(await screen.findByText('Saved values are ignored on this server.')).toBeTruthy();
+    const unused = rowOf('Results the reranker reorders');
+    expect(within(unused).getByText('Default.')).toBeTruthy();
+    expect(within(unused).getByText('Saved value 80 results is not in use: saved values are ignored on this server.')).toBeTruthy();
+    expect((screen.getByLabelText('Results the reranker reorders') as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Save Results the reranker reorders' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('radio', { name: 'On' }) as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: "Use the server's value for Results the reranker reorders" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+});
+
+describe('Settings: a stored value not in use', () => {
+  it('says it was not accepted at start, and "Use the server\'s value" clears it', async () => {
+    rows = [row({ saved: 500, last_change: change({ id: 41, new: 500 }) }), MMR({ saved: true, source: 'server' }), DROP()];
+    handlers['DELETE /autonomy/settings/cross_encoder_max_candidates'] = () =>
+      [200, { enabled: true, changed: true, setting: row({ last_change: change({ id: 44, new: null }) }) }];
+    render(Settings);
+    const unused = await screen.findByText('Saved value 500 results is not in use: it was not accepted at start, see the server log.');
+    expect(unused).toBeTruthy();
+    expect(within(rowOf('Spread out similar results')).getByText('Saved value On is not in use: it was not accepted at start, see the server log.')).toBeTruthy();
+    expect(within(rowOf('Score drop that cuts the rest')).queryByText(/is not in use/)).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: "Use the server's value for Results the reranker reorders" }));
+    await screen.findByText("Back to the server's value: 30 results.");
+    expect(sent('DELETE')[0].body).toEqual({ expected: 41 });
+    expect(screen.queryByText(/Saved value 500/)).toBeNull();
+  });
+
+  it('a row without the field (an older server) shows no such line', async () => {
+    const old = row();
+    delete old.saved;
+    rows = [old];
+    render(Settings);
+    await screen.findByText('Default.');
+    expect(screen.queryByText(/is not in use/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /Use the server's value/ })).toBeNull();
+  });
+});
+
+describe('Settings: words', () => {
+  it('a number is sent only for a plain decimal; anything else as typed', () => {
+    expect(typedNumber(' 0.25 ')).toBe(0.25);
+    expect(typedNumber('120')).toBe(120);
+    expect(typedNumber('-1')).toBe(-1);
+    expect(typedNumber('.5')).toBe(0.5);
+    expect(typedNumber('1.')).toBe(1);
+    expect(typedNumber('.')).toBe('.');
+    expect(typedNumber('')).toBe('');
+    expect(typedNumber('1e3')).toBe('1e3');
+    expect(typedNumber('0,5')).toBe('0,5');
+  });
+  it('values, ranges and sources', () => {
+    expect(valueText(true)).toBe('On');
+    expect(valueText(0.05)).toBe('0.05');
+    expect(valueText(86400)).toBe('86,400');
+    expect(settingRangeText(DROP({ low: 0.01 }))).toBe('From 0.01 to 1');
+    expect(settingRangeText(MMR())).toBe('');
+    expect(sourceText(MMR({ source: 'here', value: true }))).toBe("Set here. The server's value is Off.");
+  });
+});
