@@ -204,7 +204,10 @@ class IntentClassifier:
 
     def __init__(self, settings: Settings | None = None):
         self._settings = settings or Settings()
-        self._conditional = self._settings.context_query_mode == "conditional"
+
+    @property
+    def _conditional(self) -> bool:
+        return self._settings.context_query_mode == "conditional"  # read at each use: a stored change reaches it
 
     # F17: Extended greeting patterns with "good afternoon", "good night", "howdy", "greetings"
     _GREETING_PATTERNS = re.compile(

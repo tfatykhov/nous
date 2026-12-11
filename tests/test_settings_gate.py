@@ -187,13 +187,18 @@ def test_the_scan_reports_known_reads(found):
         for r in found.reads
         if r.field == "heartbeat_pending_kind_mode"
     )
-    fresh = {key: sorted(sites) for key, sites in found.fresh.items()}
-    assert fresh["hybrid_search_keyword_enabled"] == ["nous/heart/search.py::_resolve_keyword_enabled"]
-    assert fresh["vector_weight"] == ["nous/heart/search.py::_resolve_vector_weight"]  # read in RuntimeConfig's getter
-    assert fresh["dag_workspace_safety_enabled"] == ["nous/dag/schemas.py::DAGCreateRequest.validate_dag"]
-    assert "nous/telegram_bot.py::main" in fresh["attachments_enabled"]
-    assert "nous/cognitive/intent.py::IntentClassifier.__init__" in fresh["context_query_mode"]
-    assert not any("nous/main.py::main" in sites for sites in found.fresh.values())  # the shared object is not fresh
+    # only other processes and CLIs build their own Settings; the search resolvers and DAG validators take the
+    # registered shared one (shared_settings() or Settings()), and main() builds the shared one itself
+    assert {site for sites in found.fresh.values() for site in sites} == {
+        "nous/goals/seed.py::main",
+        "nous/mcp_client/seed.py::main",
+        "nous/observability/task_score_job.py::_run",
+        "nous/telegram_bot.py::main",
+    }
+    assert "nous/telegram_bot.py::main" in found.fresh["attachments_enabled"]
+    # the DAG validators' reads off the shared object are recorded, as reads at each use
+    assert any(r.func == "DAGCreateRequest.validate_dag" and not r.start for r in found.reads
+               if r.field == "dag_workspace_safety_enabled")
 
 
 def test_every_dynamic_getattr_is_resolved_or_allowlisted(found):
@@ -222,7 +227,7 @@ def test_the_gate_refuses_each_bad_key(monkeypatch, found, preload):
         monkeypatch,
         Setting("cache_break_detection_enabled"),  # copied in __init__, registered live
         Setting("tool_guard_enabled"),  # NEVER_REGISTER
-        Setting("hybrid_search_keyword_enabled"),  # read by a fresh Settings()
+        Setting("scorer_agent_logins"),  # read by a fresh Settings() (the scoring job)
         Setting("mcp_enabled"),  # read before the load (main())
         Setting("a2ui_compose_max_per_hour", applies="restart"),  # restart, but nothing copies it
         Setting("embedding_cache_size"),  # its env variable is read straight from the process env
@@ -232,7 +237,7 @@ def test_the_gate_refuses_each_bad_key(monkeypatch, found, preload):
     assert set(refused) == {s.key for s in registry.SETTINGS}
     assert "copied at start" in refused["cache_break_detection_enabled"][0]
     assert "NEVER_REGISTER" in refused["tool_guard_enabled"][0]
-    assert "fresh Settings()" in refused["hybrid_search_keyword_enabled"][0]
+    assert "fresh Settings()" in refused["scorer_agent_logins"][0]
     assert any("before the store load" in w for w in refused["mcp_enabled"])
     assert refused["a2ui_compose_max_per_hour"] == ["applies=restart but nothing copies it at start"]
     assert any("env variable is named" in w for w in refused["embedding_cache_size"])
@@ -297,6 +302,24 @@ def fresh_reader():
     return Settings().temporal_said_date_enabled
 
 
+def shared_reader():
+    return (shared_settings() or Settings()).rrf_k
+
+
+class EarlyCopy:
+    def __init__(self):
+        self.k = (shared_settings() or Settings()).vector_weight  # may run before the registration
+
+
+@lru_cache
+def cached_copy():
+    return (shared_settings() or Settings()).cross_encoder_enabled
+
+
+def not_or():
+    return (shared_settings() and Settings()).mmr_enabled
+
+
 LIMIT = settings.web_search_daily_limit
 
 
@@ -358,7 +381,12 @@ def test_the_scan_rules_on_a_small_source(monkeypatch):
         == {f for f in FIELDS if f.startswith("heartbeat_pending_") and f.endswith("_mode")}
         != set()
     )
-    assert dict(found.fresh) == {"temporal_said_date_enabled": {"nous/x.py::fresh_reader"}}
+    assert dict(found.fresh) == {
+        "temporal_said_date_enabled": {"nous/x.py::fresh_reader"},
+        "vector_weight": {"nous/x.py::EarlyCopy.__init__"},
+        "cross_encoder_enabled": {"nous/x.py::cached_copy"},
+        "mmr_enabled": {"nous/x.py::not_or"},
+    }  # shared_reader's rrf_k is the shared object, read at each call
     assert found.dynamic == ["nous/x.py::unknown:16"]
     # an unallowlisted dynamic site refuses every key: it may reach any of them
     _inject(monkeypatch, Setting("a2ui_compose_max_per_hour"))

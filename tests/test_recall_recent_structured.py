@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 from nous.api.tools import create_nous_tools
+from nous.config import Settings
 from nous.heart.schemas import EpisodeSummary
 
 
@@ -30,7 +31,7 @@ def _make_tool(episodes: list[EpisodeSummary]):
     heart = MagicMock()
     heart.list_episodes = AsyncMock(return_value=episodes)
     brain = MagicMock()
-    tools = create_nous_tools(brain, heart)
+    tools = create_nous_tools(brain, heart, Settings())
     return tools["recall_deep"]
 
 

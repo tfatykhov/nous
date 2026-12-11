@@ -136,7 +136,8 @@ def _cached_settings(_env_fingerprint: tuple) -> "object":
     return Settings()
 
 
-# The env vars the resolvers below read LIVE (through a fresh ``Settings()``).
+# The env vars the resolvers below read LIVE (through a fresh ``Settings()``) when the app registered no shared
+# Settings (evals, CLIs, tests).
 # A module constant so ``nous_eval.env_pin`` can be tested against it: a flag
 # added here but not published by the eval pin is read from the ambient shell
 # in every "pinned" probe.
@@ -151,9 +152,11 @@ _FINGERPRINT_VARS = (
 def _resolver_settings() -> "object | None":
     import os
 
+    from nous.config import shared_settings
+
     fingerprint = tuple(os.environ.get(var) for var in _FINGERPRINT_VARS)
     try:
-        return _cached_settings(fingerprint)
+        return shared_settings() or _cached_settings(fingerprint)
     except Exception:
         return None
 

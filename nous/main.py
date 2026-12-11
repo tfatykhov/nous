@@ -31,7 +31,7 @@ from nous.brain import Brain, continuation
 from nous.brain.embeddings import EmbeddingProvider
 from nous.cancellation import cancel_requested
 from nous.cognitive import CognitiveLayer
-from nous.config import Settings
+from nous.config import Settings, register_shared_settings
 from nous.events import Event, EventBus
 from nous.heart import Heart
 from nous.log_redaction import configure_logging
@@ -905,6 +905,7 @@ async def create_components(settings: Settings) -> dict:
     5. CognitiveLayer - orchestrator
     6. AgentRunner - LLM integration
     """
+    register_shared_settings(settings)  # readers not handed it (search resolvers, DAG validators) take it from here
     _warn_on_f098_flags(settings)
     _gate_continuation_flag(settings)  # before any component reads the flag
     # Passive undo journal: installed before anything can mutate a file,
@@ -2744,6 +2745,7 @@ async def shutdown_components(components: dict) -> None:
     team_task.set_task_loader(None)
     team_task.set_relay_credentials(None)
     team_task.set_box_start(None)
+    register_shared_settings(None)  # nothing reads it any more; a later probe in this process reads the env again
 
     database = components.get("database")
     if database:

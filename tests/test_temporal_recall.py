@@ -424,6 +424,7 @@ class TestRecallRecentTool:
         from uuid import uuid4
 
         from nous.api.tools import create_nous_tools
+        from nous.config import Settings
         from nous.heart.schemas import EpisodeSummary
 
         mock_brain = MagicMock()
@@ -448,7 +449,7 @@ class TestRecallRecentTool:
         ]
         mock_heart.list_episodes = AsyncMock(return_value=episodes)
 
-        tools = create_nous_tools(mock_brain, mock_heart)
+        tools = create_nous_tools(mock_brain, mock_heart, Settings())
         result = await tools["recall_deep"](hours=48, limit=10)
 
         text = result["content"][0]["text"]
@@ -461,12 +462,13 @@ class TestRecallRecentTool:
         from unittest.mock import AsyncMock, MagicMock
 
         from nous.api.tools import create_nous_tools
+        from nous.config import Settings
 
         mock_brain = MagicMock()
         mock_heart = MagicMock()
         mock_heart.list_episodes = AsyncMock(return_value=[])
 
-        tools = create_nous_tools(mock_brain, mock_heart)
+        tools = create_nous_tools(mock_brain, mock_heart, Settings())
         result = await tools["recall_deep"](hours=48, limit=10)
 
         text = result["content"][0]["text"]
@@ -477,12 +479,13 @@ class TestRecallRecentTool:
         from unittest.mock import AsyncMock, MagicMock
 
         from nous.api.tools import create_nous_tools
+        from nous.config import Settings
 
         mock_brain = MagicMock()
         mock_heart = MagicMock()
         mock_heart.list_episodes = AsyncMock(return_value=[])
 
-        tools = create_nous_tools(mock_brain, mock_heart)
+        tools = create_nous_tools(mock_brain, mock_heart, Settings())
         await tools["recall_deep"](hours=72, limit=5)
 
         mock_heart.list_episodes.assert_called_once_with(limit=5, hours=72)

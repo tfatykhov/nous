@@ -123,10 +123,11 @@ def _procedure(core_tools: list[str], notes: list[str] | None = None):
 @pytest.mark.asyncio
 async def test_get_procedure_renders_core_tools_under_their_current_names():
     from nous.api.tools import create_nous_tools
+    from nous.config import Settings
 
     heart = MagicMock()
     heart.get_procedure_by_name = AsyncMock(return_value=_procedure(["recall_recent", "bash", "recall_hubs"]))
-    result = await create_nous_tools(MagicMock(), heart)["get_procedure"](procedure_id="Catch up")
+    result = await create_nous_tools(MagicMock(), heart, Settings())["get_procedure"](procedure_id="Catch up")
     assert "Tools: recall_deep, bash\n" in result["content"][0]["text"] + "\n"
 
 
