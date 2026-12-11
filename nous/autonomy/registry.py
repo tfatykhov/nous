@@ -32,6 +32,7 @@ __all__ = [
     "LIMITS",
     "MAX_ADDRESSES",
     "NEVER_REGISTER",
+    "RUNTIME_CONFIG_KEYS",
     "SANDBOX",
     "SETTINGS",
     "TEAM",
@@ -1029,7 +1030,23 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("sleep_timeout", "Idle time before Nous sleeps", "seconds", 60, 604800),
     Setting("frame_context_enabled", "Read requests with the previous reply"),
     Setting("frame_carry_enabled", "Keep a short reply's frame"),
+    # Phase 1b: the RuntimeConfig keys (also written to nous_system.config, RUNTIME_CONFIG_KEYS) and the heartbeat's
+    # PUT /heartbeat/config fields. The two check intervals reach the running checks through an on_apply hook.
+    Setting("vector_weight", "Share of meaning-based search", "", 0.0, 1.0),
+    Setting("rrf_k", "Blend constant of the two searches", "", 1, 1000),
+    Setting("cross_encoder_enabled", "Rerank results with the cross-encoder"),
+    Setting("temporal_said_date_enabled", "Show the day facts were said"),
+    Setting("heartbeat_tick_interval", "Time between heartbeat rounds", "seconds", 5, 3600),
+    Setting("heartbeat_quiet_start", "Quiet hours start", "hour (UTC)", 0, 23),
+    Setting("heartbeat_quiet_end", "Quiet hours end", "hour (UTC)", 0, 23),
+    Setting("heartbeat_daily_token_budget", "Heartbeat tokens per day", "tokens", 0, 10_000_000),
+    Setting("heartbeat_health_interval", "Time between health checks", "seconds", 60, 604800),
+    Setting("heartbeat_self_initiated_interval", "Time between due-work checks", "seconds", 60, 604800),
 )
+
+# The SETTINGS keys RuntimeConfig kept in nous_system.config before Phase 1b: the store copies in a value there that its
+# saved row lacks or differs from and, until Phase 2, also writes each save there, so an older image still reads it.
+RUNTIME_CONFIG_KEYS: tuple[str, ...] = ("vector_weight", "rrf_k", "cross_encoder_enabled", "temporal_said_date_enabled")
 
 # Never registered, whatever the scan says: the host's own controls, read inside the store's build and load, and the
 # continuation switches, whose rollback runs before the store load. The last two host controls are not fields yet.

@@ -94,6 +94,12 @@ from nous.storage.database import Database
 
 logger = logging.getLogger(__name__)
 
+# Phase 1b: why an undo-journal snapshot of the heartbeat settings is not restored while the settings store is on.
+CONFIG_ON_SETTINGS = (
+    "The heartbeat settings are saved on the Settings page now, so this snapshot is not restored. Change them there; "
+    "each change there can be undone."
+)
+
 
 def create_app(
     runner: AgentRunner,
@@ -1706,17 +1712,53 @@ def create_app(
 
     async def get_search_weights(request: Request) -> JSONResponse:
         """GET /admin/search-weights — current vector/keyword weight + rrf_k + source."""
+        return JSONResponse(_search_weights())
+
+    def _search_weights() -> dict[str, Any]:
         from nous.runtime_config import RuntimeConfig
 
         rc = RuntimeConfig.get()
         vw = rc.get_vector_weight(settings)
-        source = rc.get_vector_weight_source(settings)
-        return JSONResponse({
-            "vector_weight": vw,
-            "keyword_weight": round(1.0 - vw, 4),
-            "rrf_k": rc.get_rrf_k(settings),
-            "source": source,
-        })
+        store = _settings_store()
+        if store is None or not store.settings_apply:  # the override, if any, is what the search uses then
+            source = rc.get_vector_weight_source(settings)
+        else:  # the store's words in this route's own
+            source = {"here": "runtime_override", "server": "env_var"}.get(
+                store.setting_source("vector_weight"), "default"
+            )
+        keyword_weight = round(1.0 - vw, 4)
+        rrf_k = rc.get_rrf_k(settings)
+        return {"vector_weight": vw, "keyword_weight": keyword_weight, "rrf_k": rrf_k, "source": source}
+
+    def _settings_store() -> Any | None:
+        """Phase 1b: the settings store while it is on. The RuntimeConfig keys and the heartbeat fields are then saved
+        through it (each with its record, undone on the Settings page); off, these routes work as before."""
+        return autonomy if settings.autonomy_settings_enabled and autonomy else None
+
+    async def _save_through_store(request: Request, changes: dict[str, Any]) -> JSONResponse | None:
+        """Save each of ``changes`` through the settings store, one commit each, in order, once every value has passed
+        its setting's type and range check (400 and nothing saved otherwise). The first refusal or failure is the
+        answer, with the keys saved before it (they stay saved); None when every one was saved."""
+        from nous.autonomy.registry import setting_by_key
+        from nous.autonomy.store import AutonomyRefused, setting_problem
+
+        for key, value in changes.items():
+            problem = setting_problem(setting_by_key(key), value)  # type: ignore[arg-type]
+            if problem is not None:
+                return JSONResponse({"error": problem}, status_code=400)
+        store = _settings_store()
+        saved: list[str] = []
+        for key, value in changes.items():
+            try:
+                await store.set_setting(key, value, owner_guard.proof(request))
+            except AutonomyRefused as exc:
+                return JSONResponse({"error": str(exc), "saved": saved}, status_code=exc.status)
+            except Exception as exc:
+                # The class only: an error's text can repeat what it was given.
+                logger.error("Saving the setting %s failed (%s)", key, type(exc).__name__)
+                return JSONResponse({"error": f"{key} could not be saved.", "saved": saved}, status_code=500)
+            saved.append(key)
+        return None
 
     async def set_search_weights(request: Request) -> JSONResponse:
         """POST /admin/search-weights — update vector weight and/or rrf_k at runtime."""
@@ -1728,8 +1770,9 @@ def create_app(
             return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
 
         rc = RuntimeConfig.get()
-
-        # Optional vector_weight update
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
+        # Both values are checked before either is saved.
         raw = body.get("vector_weight")
         if raw is not None:
             try:
@@ -1741,6 +1784,27 @@ def create_app(
                     {"error": "vector_weight must be between 0.0 and 1.0"},
                     status_code=400,
                 )
+        raw_k = body.get("rrf_k")
+        if raw_k is not None:
+            try:
+                rrf_k_val = int(raw_k)
+            except (TypeError, ValueError):
+                return JSONResponse({"error": "rrf_k must be an integer"}, status_code=400)
+            if rrf_k_val < 1:
+                return JSONResponse({"error": "rrf_k must be >= 1"}, status_code=400)
+        if raw is None and raw_k is None:
+            return JSONResponse(
+                {"error": "Must provide at least one of: vector_weight, rrf_k"},
+                status_code=400,
+            )
+        if _settings_store() is not None:
+            changes = {"vector_weight": vw} if raw is not None else {}
+            if raw_k is not None:
+                changes["rrf_k"] = rrf_k_val
+            refused = await _save_through_store(request, changes)
+            return refused or JSONResponse(_search_weights())
+
+        if raw is not None:
             old_vw = rc.get_vector_weight(settings)
             old_source = rc.get_vector_weight_source(settings)
             rc.set_vector_weight(vw)
@@ -1754,15 +1818,7 @@ def create_app(
                 vw, old_vw, old_source,
             )
 
-        # Optional rrf_k update
-        raw_k = body.get("rrf_k")
         if raw_k is not None:
-            try:
-                rrf_k_val = int(raw_k)
-            except (TypeError, ValueError):
-                return JSONResponse({"error": "rrf_k must be an integer"}, status_code=400)
-            if rrf_k_val < 1:
-                return JSONResponse({"error": "rrf_k must be >= 1"}, status_code=400)
             rc.set_rrf_k(rrf_k_val)
             try:
                 async with database.session() as session:
@@ -1770,19 +1826,7 @@ def create_app(
             except Exception as e:
                 logger.error("Failed to persist rrf_k: %s", e)
 
-        if raw is None and raw_k is None:
-            return JSONResponse(
-                {"error": "Must provide at least one of: vector_weight, rrf_k"},
-                status_code=400,
-            )
-
-        vw_now = rc.get_vector_weight(settings)
-        return JSONResponse({
-            "vector_weight": vw_now,
-            "keyword_weight": round(1.0 - vw_now, 4),
-            "rrf_k": rc.get_rrf_k(settings),
-            "source": rc.get_vector_weight_source(settings),
-        })
+        return JSONResponse(_search_weights())
 
     async def get_said_date(request: Request) -> JSONResponse:
         """GET /admin/said-date — whether undated facts show the day they were said (temporal_said_date_enabled), and
@@ -1804,6 +1848,22 @@ def create_app(
         if not isinstance(enabled, bool):
             return JSONResponse({"error": "enabled must be true or false"}, status_code=400)
         rc = RuntimeConfig.get()
+        store = _settings_store()
+        if store is not None:
+            from nous.autonomy.store import AutonomyRefused
+
+            persisted = True
+            try:
+                await store.set_setting("temporal_said_date_enabled", enabled, owner_guard.proof(request))
+            except AutonomyRefused as exc:
+                return JSONResponse({"error": str(exc)}, status_code=exc.status)
+            except Exception as exc:
+                # What the database holds now applies (the store reads it back); the class only.
+                persisted = False
+                logger.error("Failed to save temporal_said_date_enabled (%s)", type(exc).__name__)
+            return JSONResponse(
+                {"enabled": rc.get_said_date_enabled(settings), "persisted": persisted, **_said_date_needs()}
+            )
         # One change at a time, live set and store together: two overlapping changes could otherwise finish their
         # writes out of order and leave the live value and the stored row different.
         async with _said_date_lock:
@@ -1821,7 +1881,11 @@ def create_app(
         return JSONResponse({"enabled": now, "persisted": persisted, **_said_date_needs()})
 
     def _said_date_needs() -> dict[str, bool]:
-        return {"render_enabled": getattr(settings, "temporal_render_enabled", False) is True}
+        # settings_page: the Settings page holds it (the settings store is on), so the dashboard's card only shows it
+        return {
+            "render_enabled": getattr(settings, "temporal_render_enabled", False) is True,
+            "settings_page": _settings_store() is not None,
+        }
 
     _said_date_lock = asyncio.Lock()
 
@@ -3434,6 +3498,14 @@ def create_app(
 
         if not isinstance(body, dict):
             return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
+        if _settings_store() is not None:
+            # Saved through the store: every field named is checked first (its type and range), then each is its own
+            # commit with its record, undone on the Settings page (so no undo-journal snapshot).
+            changes = {f"heartbeat_{short}": body[short] for short in _HEARTBEAT_CONFIG_FIELDS if short in body}
+            refused = await _save_through_store(request, changes)
+            return refused or JSONResponse(
+                {"status": "updated", "fields": [key.removeprefix("heartbeat_") for key in changes]}
+            )
         changing = [
             short for short in _HEARTBEAT_CONFIG_FIELDS
             if isinstance(body.get(short), int) and body[short] >= 0
@@ -3464,13 +3536,9 @@ def create_app(
     def _apply_heartbeat_config(body: dict[str, Any]) -> list[str]:
         """Set heartbeat settings at runtime; PUT /heartbeat/config and an
         undo-journal restore both go through here."""
-        updated = []
-        # Map of config field -> check name (for propagating interval changes)
-        interval_to_check = {
-            "heartbeat_health_interval": "health",
-            "heartbeat_self_initiated_interval": "self_initiated",
-        }
+        from nous.heartbeat.registry import CHECK_INTERVALS, push_interval
 
+        updated = []
         for short in _HEARTBEAT_CONFIG_FIELDS:
             field_name = f"heartbeat_{short}"
             if short in body:
@@ -3478,12 +3546,8 @@ def create_app(
                 if isinstance(val, int) and val >= 0:
                     object.__setattr__(settings, field_name, val)
                     updated.append(short)
-                    # Propagate interval changes to running checks
-                    check_name = interval_to_check.get(field_name)
-                    if check_name:
-                        check = heartbeat_runner.registry.get_check(check_name)
-                        if check:
-                            check.interval = val
+                    if field_name in CHECK_INTERVALS:  # the running check copied it when it was built
+                        push_interval(heartbeat_runner.registry, field_name, val)
         return updated
 
     async def undo_snapshots_list(request: Request) -> JSONResponse:
@@ -3514,6 +3578,8 @@ def create_app(
             read_config=_read_heartbeat_config if heartbeat_on else None,
             apply_config=_apply_heartbeat_config if heartbeat_on else None,
             config_lock=_heartbeat_config_lock,
+            # Phase 1b: the store holds these fields, and a restore past it would not be saved or recorded.
+            config_refused=CONFIG_ON_SETTINGS if _settings_store() is not None else None,
         )
         result = await undo_journal.restore(request.path_params["id"], deps, journal)
         return JSONResponse(

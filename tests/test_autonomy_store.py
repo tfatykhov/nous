@@ -601,6 +601,11 @@ async def test_the_read_is_tried_again_with_a_growing_wait_until_it_works(db, ag
     settings = _settings(agent_id)
     store = AutonomyStore(FlakyDatabase(), settings)
     monkeypatch.setattr(store_module, "_sleep", counted_sleep)
+
+    async def no_copy() -> None:  # the Phase 1b copy opens a session of its own: each try is then one read's
+        return None
+
+    monkeypatch.setattr(store, "_copy_runtime_config", no_copy)
     await store.load()
     assert not store.loaded and tool_guard.current().hold_all
     try:

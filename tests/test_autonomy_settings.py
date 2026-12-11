@@ -14,6 +14,7 @@ import pytest
 from nous import main
 from nous.api.rest import create_app
 from nous.config import Settings
+from nous.runtime_config import RuntimeConfig
 
 ROOT = Path(__file__).resolve().parents[1]
 NEW = {
@@ -135,6 +136,7 @@ async def test_locked_tools_without_the_tool_guard_say_so(caplog, monkeypatch):
             return None
 
     monkeypatch.setattr("nous.autonomy.store.AutonomyStore", _Store)
+    monkeypatch.setattr(RuntimeConfig, "_instance", None)  # the load marks the keys owned: not for later tests
     assert isinstance(await main._load_autonomy(on, _NoDatabase()), _Store)
     said = [r.getMessage() for r in caplog.records if r.name == main.__name__]
     assert said == ["NOUS_AUTONOMY_LOCKED_TOOLS does nothing while NOUS_TOOL_GUARD_ENABLED is off"]

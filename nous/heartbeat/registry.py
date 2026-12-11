@@ -14,6 +14,13 @@ from nous.heartbeat.schemas import CheckResult, TunableParam
 
 logger = logging.getLogger(__name__)
 
+# The intervals a permanent check copies when it is built, by setting: PUT /heartbeat/config and the settings store push
+# a change to the running check (``push_interval``).
+CHECK_INTERVALS: dict[str, str] = {
+    "heartbeat_health_interval": "health",
+    "heartbeat_self_initiated_interval": "self_initiated",
+}
+
 
 class BaseCheck(ABC):
     """Abstract base for heartbeat checks."""
@@ -142,6 +149,13 @@ class BaseCheck(ABC):
 # Backstop bound on retained self-disabled run failures. Each is consumed when
 # its DAG node is marked failed; this only caps failures whose node never syncs.
 _MAX_RETAINED_DISABLED_RUN_FAILURES = 1024
+
+
+def push_interval(registry: CheckRegistry, field: str, value: int) -> None:
+    """Set the interval of the running check that copied the setting ``field`` (``CHECK_INTERVALS``), if it runs."""
+    check = registry.get_check(CHECK_INTERVALS[field])
+    if check is not None:
+        check.interval = value
 
 
 class CheckRegistry:

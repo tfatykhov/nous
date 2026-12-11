@@ -2,10 +2,11 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, cleanup } from '@testing-library/svelte';
 import SaidDate from './SaidDate.svelte';
 
-// The said-date switch over GET and POST /admin/said-date; the stand-in server answers as nous/api/rest.py does.
+// The said-date card over GET and POST /admin/said-date; the stand-in server answers as nous/api/rest.py does. With the
+// settings store off (settings_page false) the card is the switch; on, it shows the value and links to the Settings page.
 
 let calls: { method: string; url: string; body: unknown }[] = [];
-let state = { enabled: false, render_enabled: true };
+let state = { enabled: false, render_enabled: true, settings_page: false };
 let refusePost = false;
 let refuseGet = false;
 let notStored = false;
@@ -17,7 +18,7 @@ function reply(status: number, body: unknown) {
 
 beforeEach(() => {
   calls = [];
-  state = { enabled: false, render_enabled: true };
+  state = { enabled: false, render_enabled: true, settings_page: false };
   refusePost = false;
   refuseGet = false;
   notStored = false;
@@ -39,7 +40,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('SaidDate', () => {
+describe('SaidDate with the settings store off', () => {
   it('shows the saved value and says the fact dates it needs are shown', async () => {
     render(SaidDate);
     const off = await screen.findByRole('radio', { name: 'Off' });
@@ -47,6 +48,7 @@ describe('SaidDate', () => {
     expect(screen.getByRole('heading', { name: 'Date facts by when they were said' })).toBeTruthy();
     expect(screen.getByText("A fact with no date of its own shows the day it was mentioned, marked 'said'.")).toBeTruthy();
     expect(screen.getByText(/Fact dates are shown on this server/)).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Change it on the Settings page' })).toBeNull();
   });
 
   it('says it changes nothing while fact dates are off', async () => {
@@ -106,6 +108,37 @@ describe('SaidDate', () => {
     refuseGet = true;
     render(SaidDate);
     expect((await screen.findByRole('alert')).textContent).toBe('Could not read the said-date setting.');
+    expect(screen.queryByRole('radio')).toBeNull();
+  });
+});
+
+describe('SaidDate with the settings store on', () => {
+  beforeEach(() => {
+    state.settings_page = true;
+  });
+
+  it('shows the value in words, what it does, and where it is changed', async () => {
+    render(SaidDate);
+    expect((await screen.findByText('Off')).tagName).toBe('P');
+    expect(screen.getByRole('heading', { name: 'Date facts by when they were said' })).toBeTruthy();
+    expect(screen.getByText("A fact with no date of its own shows the day it was mentioned, marked 'said'.")).toBeTruthy();
+    const link = screen.getByRole('link', { name: 'Change it on the Settings page' });
+    expect(link.getAttribute('href')).toBe('#/settings');
+  });
+
+  it('offers no control and sends nothing but the read', async () => {
+    state.enabled = true;
+    render(SaidDate);
+    await screen.findByText('On');
+    expect(screen.queryByRole('radio')).toBeNull();
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(calls).toEqual([{ method: 'GET', url: '/admin/said-date', body: undefined }]);
+  });
+
+  it('says it changes nothing while fact dates are off', async () => {
+    state.render_enabled = false;
+    render(SaidDate);
+    expect(await screen.findByText(/NOUS_TEMPORAL_RENDER_ENABLED is off/)).toBeTruthy();
     expect(screen.queryByRole('radio')).toBeNull();
   });
 });

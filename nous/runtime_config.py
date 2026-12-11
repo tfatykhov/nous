@@ -8,6 +8,11 @@ the /admin API.  Resolution order for each knob:
   2. Runtime override set via API  (stored here + persisted to nous_system.config)
   3. Env var / Settings default
   4. Hardcoded fallback
+
+Settings to UI, Phase 1b: the four keys are ``SETTINGS`` rows the store sets in place on the shared Settings. Once the
+store has applied its saved settings in this run (``store_owns``, kill switch off) the getters read Settings and skip
+step 2, also if the store is lost later (Settings keeps its last values); before its first read is applied, under the
+kill switch, and in the evals (no store) step 2 holds.
 """
 
 from __future__ import annotations
@@ -38,6 +43,8 @@ class RuntimeConfig:
 
     def __init__(self) -> None:
         self._overrides: dict[str, Any] = {}
+        # Phase 1b: the settings store, set by main._load_autonomy (None without one).
+        self.store: Any = None
         # F120: each agent's tool-loading setting, and why a stored one could not be read (it is Off then).
         self._tool_loading: dict[str, ToolLoadingConfig] = {}
         self._tool_loading_problem: dict[str, str] = {}
@@ -48,6 +55,11 @@ class RuntimeConfig:
             cls._instance = cls()
         return cls._instance
 
+    @property
+    def store_owns(self) -> bool:
+        """Whether the settings store holds the four keys now, so ``_overrides`` is not read."""
+        return self.store is not None and self.store.settings_apply
+
     @classmethod
     def reset(cls) -> None:
         """Reset singleton (for tests)."""
@@ -57,13 +69,13 @@ class RuntimeConfig:
 
     def get_vector_weight(self, settings: Any) -> float:
         """Resolve vector_weight: runtime override > env/settings > default."""
-        if _KEY_VECTOR_WEIGHT in self._overrides:
+        if _KEY_VECTOR_WEIGHT in self._overrides and not self.store_owns:
             return float(self._overrides[_KEY_VECTOR_WEIGHT])
         return float(settings.vector_weight)
 
     def get_vector_weight_source(self, settings: Any) -> str:
         """Return the source of the current effective vector_weight."""
-        if _KEY_VECTOR_WEIGHT in self._overrides:
+        if _KEY_VECTOR_WEIGHT in self._overrides and not self.store_owns:
             return "runtime_override"
         if "vector_weight" in settings.model_fields_set:
             return "env_var"
@@ -81,13 +93,13 @@ class RuntimeConfig:
 
     def get_rrf_k(self, settings: Any) -> int:
         """Resolve rrf_k: runtime override > env/settings > default."""
-        if _KEY_RRF_K in self._overrides:
+        if _KEY_RRF_K in self._overrides and not self.store_owns:
             return int(self._overrides[_KEY_RRF_K])
         return int(settings.rrf_k)
 
     def get_rrf_k_source(self, settings: Any) -> str:
         """Return the source of the current effective rrf_k."""
-        if _KEY_RRF_K in self._overrides:
+        if _KEY_RRF_K in self._overrides and not self.store_owns:
             return "runtime_override"
         if "rrf_k" in settings.model_fields_set:
             return "env_var"
@@ -105,13 +117,13 @@ class RuntimeConfig:
 
     def get_cross_encoder_enabled(self, settings: Any) -> bool:
         """Resolve cross_encoder_enabled: runtime override > env/settings > default."""
-        if _KEY_CROSS_ENCODER_ENABLED in self._overrides:
+        if _KEY_CROSS_ENCODER_ENABLED in self._overrides and not self.store_owns:
             return bool(self._overrides[_KEY_CROSS_ENCODER_ENABLED])
         return bool(settings.cross_encoder_enabled)
 
     def get_cross_encoder_enabled_source(self, settings: Any) -> str:
         """Return the source of the current effective cross_encoder_enabled."""
-        if _KEY_CROSS_ENCODER_ENABLED in self._overrides:
+        if _KEY_CROSS_ENCODER_ENABLED in self._overrides and not self.store_owns:
             return "runtime_override"
         if "cross_encoder_enabled" in settings.model_fields_set:
             return "env_var"
@@ -129,7 +141,7 @@ class RuntimeConfig:
 
     def get_said_date_enabled(self, settings: Any) -> bool:
         """Resolve temporal_said_date_enabled: runtime override > env/settings > default."""
-        if _KEY_SAID_DATE in self._overrides:
+        if _KEY_SAID_DATE in self._overrides and not self.store_owns:
             return bool(self._overrides[_KEY_SAID_DATE])
         return getattr(settings, "temporal_said_date_enabled", False) is True
 

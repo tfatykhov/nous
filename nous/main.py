@@ -887,10 +887,21 @@ async def _load_autonomy(settings: Settings, database: Any) -> Any | None:
     if settings.autonomy_locked_tools.strip() and not settings.tool_guard_enabled:
         logger.warning("NOUS_AUTONOMY_LOCKED_TOOLS does nothing while NOUS_TOOL_GUARD_ENABLED is off")
     from nous.autonomy.store import AutonomyStore
+    from nous.runtime_config import RuntimeConfig
 
     store = AutonomyStore(database, settings)
+    RuntimeConfig.get().store = store  # it holds the four keys once loaded (RuntimeConfig.store_owns)
     await store.load()
     return store
+
+
+def _hook_check_intervals(store: Any, registry: Any) -> None:
+    """Phase 1b: a check interval the store sets (a save, a reset, a later load) reaches the running check, which copied
+    it when it was built."""
+    from nous.heartbeat.registry import CHECK_INTERVALS, push_interval
+
+    for field in CHECK_INTERVALS:
+        store.on_apply(field, lambda _settings, _old, new, field=field: push_interval(registry, field, new))
 
 
 async def create_components(settings: Settings) -> dict:
@@ -1991,6 +2002,8 @@ async def create_components(settings: Settings) -> dict:
                 SelfInitiatedCheck(heart, brain, settings, embeddings=embedding_provider),
                 permanent=True,
             )
+            if autonomy is not None:
+                _hook_check_intervals(autonomy, registry)
 
             # Audit HB-4: EmailCheck registration moved below, after the
             # heartbeat API client exists, so the F034.2 LLM classification tier
@@ -2746,6 +2759,9 @@ async def shutdown_components(components: dict) -> None:
     team_task.set_relay_credentials(None)
     team_task.set_box_start(None)
     register_shared_settings(None)  # nothing reads it any more; a later probe in this process reads the env again
+    from nous.runtime_config import RuntimeConfig
+
+    RuntimeConfig.get().store = None  # as the shared Settings: a later start in this process decides again
 
     database = components.get("database")
     if database:

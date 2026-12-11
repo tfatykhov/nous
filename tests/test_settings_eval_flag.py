@@ -19,7 +19,7 @@ from nous_eval.config import EvalSettings
 pytestmark = pytest.mark.postgres_only
 
 
-async def _run(monkeypatch, tmp_path: Path, agent_id: str, flag: bool) -> dict:
+async def _run(monkeypatch, tmp_path: Path, agent_id: str, flag: bool, probe=None) -> dict:
     """Run ``_run_async`` with the eval DB pointed at the test database; return what the matrix was handed."""
     s = Settings()  # the test database's connection, as the db fixture builds it
     eval_settings = EvalSettings(
@@ -38,6 +38,8 @@ async def _run(monkeypatch, tmp_path: Path, agent_id: str, flag: bool) -> dict:
 
     async def matrix(*, main_settings_template, **_kwargs):
         seen.update(mmr=main_settings_template.mmr_enabled, pin=main_settings_template.fact_pin_top_k)
+        if probe is not None:
+            seen.update(probe=probe())
         return []
 
     async def nothing(*_args, **_kwargs):
@@ -80,3 +82,41 @@ async def test_the_flag_applies_the_saved_settings_with_a_matching_record(db, mo
                 await session.execute(delete(model).where(model.agent_id == agent_id))
             await session.commit()
     assert seen == {"mmr": flag, "pin": 0}
+
+
+async def test_the_flag_puts_saved_search_weights_where_the_resolvers_read_them(db, monkeypatch, tmp_path):
+    # Phase 1b. mutant: vector_weight is set on the template only, which the search resolvers never read
+    from nous.heart.search import _resolve_vector_weight
+    from nous.runtime_config import RuntimeConfig
+
+    defaults = {
+        "NOUS_RRF_K": "60",
+        "NOUS_VECTOR_WEIGHT": "0.7",
+        "NOUS_HYBRID_SEARCH_KEYWORD_ENABLED": "true",
+        "NOUS_HYBRID_KEYWORD_OR_FALLBACK_ENABLED": "false",
+    }
+    for var, value in defaults.items():
+        monkeypatch.setenv(var, value)  # put back after the test: the flag publishes these
+    monkeypatch.setattr(RuntimeConfig, "_instance", None)
+    agent_id = f"test-settings-eval-{uuid.uuid4().hex[:12]}"
+    async with db.session() as session:
+        session.add(AutonomySetting(agent_id=agent_id, key="vector_weight", value=0.5, updated_by="owner"))
+        log = AutonomySettingLog(agent_id=agent_id, key="vector_weight", old_value=None, new_value=0.5, actor="o")
+        session.add(log)
+        await session.commit()
+    try:
+        seen = await _run(monkeypatch, tmp_path, agent_id, True, probe=_resolve_vector_weight)
+    finally:
+        async with db.session() as session:
+            for model in (AutonomySetting, AutonomySettingLog):
+                await session.execute(delete(model).where(model.agent_id == agent_id))
+            await session.commit()
+    assert seen["probe"] == 0.5
+    # A config that sets its own weight still wins over the published one (run_matrix resets RuntimeConfig per config).
+    from nous_eval.retrieval_runner import RetrievalConfig, _apply_config_flags
+
+    RuntimeConfig.reset()
+    _apply_config_flags(Settings(_env_file=None), RetrievalConfig(name="heavy", flags={"vector_weight": 0.9}))
+    assert _resolve_vector_weight() == 0.9
+    RuntimeConfig.reset()
+    assert _resolve_vector_weight() == 0.5  # a config that sets none: the saved value

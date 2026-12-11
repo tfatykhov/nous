@@ -449,6 +449,7 @@ class RestoreDeps:
     read_config: Callable[[list[str]], dict[str, Any]] | None = None
     apply_config: Callable[[dict[str, Any]], list[str]] | None = None
     config_lock: asyncio.Lock | None = None  # the lock config writers hold around read + record + apply
+    config_refused: str | None = None  # why a config snapshot is not restored here (Phase 1b: the settings store)
 
 
 async def restore(snapshot_id: str, deps: RestoreDeps, journal: UndoJournal | None = None) -> RestoreResult:
@@ -538,6 +539,8 @@ async def _restore_config(
     deps: RestoreDeps,
     record_current: Callable[[Any], Awaitable[None]],
 ) -> RestoreResult:
+    if deps.config_refused is not None:
+        return RestoreResult(False, deps.config_refused)
     if deps.read_config is None or deps.apply_config is None:
         return RestoreResult(False, "runtime config is not available")
     async with deps.config_lock or contextlib.nullcontext():
