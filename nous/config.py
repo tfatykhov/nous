@@ -520,17 +520,14 @@ class Settings(BaseSettings):
         ge=0,
         description="Token budget for the Session Profile intent leg section (line-aware truncation).",
     )
+    # Absolute RRF-score floor for the Session Profile leg (applied before the adaptive relevance filter, which pads
+    # to a >=3 minimum). 0.7 excludes vector-only nearest-neighbor noise (single-leg rank-1 tops out ~0.69 at default
+    # weights) while keeping dual-leg domain matches (~0.98). 0 disables the gate.
     profile_intent_leg_min_score: float = Field(
         default=0.7,
         ge=0.0,
         le=1.0,
-        description=(
-            "Absolute RRF-score floor for the Session Profile leg (applied "
-            "before the adaptive relevance filter, which pads to a >=3 "
-            "minimum). 0.7 excludes vector-only nearest-neighbor noise "
-            "(single-leg rank-1 tops out ~0.69 at default weights) while "
-            "keeping dual-leg domain matches (~0.98). 0 disables the gate."
-        ),
+        description="Profile facts scoring under this are not added to fit the request; 0 adds every candidate.",
     )
     # Bounded profile card (2026-11-03 spec). A sleep phase rewrites a short card of durable profile lines from the
     # tier-1 facts, each line citing its source facts. The writer and the reader land dark and separately: the
@@ -586,14 +583,13 @@ class Settings(BaseSettings):
         ge=1,
         description="Most entity keys the sleep phase considers, those with the most active facts first.",
     )
+    # Most model calls made for entity profiles in any 24 hours, by the sleep phase and the owner's rebuild alike. An
+    # entity written with a call is not written again for 24 hours, so the rows written in the last 24 hours are the
+    # calls made; the limit has no exception.
     entity_profile_max_calls_per_day: int = Field(
         default=40,
         ge=1,
-        description=(
-            "Most model calls made for entity profiles in any 24 hours, by the sleep phase and the owner's rebuild "
-            "alike. An entity written with a call is not written again for 24 hours, so the rows written in the last "
-            "24 hours are the calls made; the limit has no exception."
-        ),
+        description="The most model calls for profiles in any 24 hours, by sleep and your rebuilds together.",
     )
     entity_profile_max_lines: int = Field(
         default=8,
@@ -622,13 +618,12 @@ class Settings(BaseSettings):
         ),
     )
 
+    # F119 PR 3: whether an interactive or MCP turn whose message names a profiled entity gets its profile: off, trace
+    # (everything but the section; what would have been shown is recorded on the turn) or on. Read on every turn; any
+    # other value is off, with one warning.
     entity_profile_use: str = Field(
         default="off",
-        description=(
-            "F119 PR 3: whether an interactive or MCP turn whose message names a profiled entity gets its profile: "
-            "off, trace (everything but the section; what would have been shown is recorded on the turn) or on. Read "
-            "on every turn; any other value is off, with one warning."
-        ),
+        description="Whether a message naming a profiled thing gets its profile: off, trace (only recorded) or on.",
     )
 
     @field_validator("entity_profile_owner_keys", mode="before")
@@ -675,16 +670,14 @@ class Settings(BaseSettings):
             "fallbacks; the inoculation must sit AT the fact, not in a generic instruction."
         ),
     )
+    # K-13: end the line of a fact the agent wrote itself with [inferred] (sleep_reflection, reflection) or [merged]
+    # (cluster_consolidation, contradiction_resolution), in recall_deep and the pre-turn context (User Profile and the
+    # intent leg included). Model-facing, so it is A/B-gated. Off: the rendered text is byte-identical. Independent of
+    # the flag, facts now carry their source, so the pre-turn relevance filter's pre_prune_extraction exemption
+    # (FILTER_EXEMPT_SOURCES), dead until K-13, keeps such a fact past the gap cut.
     fact_source_marker_enabled: bool = Field(
         default=False,
-        description=(
-            "K-13: end the line of a fact the agent wrote itself with [inferred] (sleep_reflection, "
-            "reflection) or [merged] (cluster_consolidation, contradiction_resolution), in recall_deep "
-            "and the pre-turn context (User Profile and the intent leg included). Model-facing, so it "
-            "is A/B-gated. Off: the rendered text is byte-identical. Independent of the flag, facts "
-            "now carry their source, so the pre-turn relevance filter's pre_prune_extraction "
-            "exemption (FILTER_EXEMPT_SOURCES), dead until K-13, keeps such a fact past the gap cut."
-        ),
+        description="Facts Nous wrote itself end with a marker saying so (inferred or merged).",
     )
 
     # 064 R1: enumerative extraction (land-dark)
@@ -782,23 +775,20 @@ class Settings(BaseSettings):
         ge=1,
         description="R3.3: bounded allotment - max keyed facts merged per query.",
     )
+    # R3.3: score band ceiling for keyed hits (RRF [0,1] scale, below the direct-hit head). CALIBRATION NOTE (N8,
+    # 2026-08-02): 0.55 is mid-range on the [0,1] SCALE but roughly the 10th percentile of the observed DISTRIBUTION
+    # (n=2,834 primary rows: min 0.4700, p10 0.5200, median 0.7824). Sorted insertion places a row where its score
+    # puts it, so this band lands keyed hits near rank 41-53 — below every fixed-k eval cutoff in use, which is why
+    # prior nulls on this leg are unverified rather than settled (see N7). This is now a DELIBERATE below-the-read-
+    # zone choice for a land-dark leg, not a scale/distribution unit mismatch. Raise toward the median (~0.78) only as
+    # an explicit ranking decision backed by an A/B, not as a bug fix.
     keyed_fact_leg_score: float = Field(
         default=0.55,
         ge=0.0,
         le=1.0,
         description=(
-            "R3.3: score band ceiling for keyed hits (RRF [0,1] scale, below "
-            "the direct-hit head). CALIBRATION NOTE (N8, 2026-08-02): 0.55 is "
-            "mid-range on the [0,1] SCALE but roughly the 10th percentile of "
-            "the observed DISTRIBUTION (n=2,834 primary rows: min 0.4700, "
-            "p10 0.5200, median 0.7824). Sorted insertion places a row where "
-            "its score puts it, so this band lands keyed hits near rank 41-53 "
-            "— below every fixed-k eval cutoff in use, which is why prior "
-            "nulls on this leg are unverified rather than settled (see N7). "
-            "This is now a DELIBERATE below-the-read-zone choice for a "
-            "land-dark leg, not a scale/distribution unit mismatch. Raise "
-            "toward the median (~0.78) only as an explicit ranking decision "
-            "backed by an A/B, not as a bug fix."
+            "The highest score a fact found by a name in the request can get; lower puts such facts "
+            "further down the results."
         ),
     )
     keyed_fact_leg_rounds: int = Field(
@@ -824,60 +814,69 @@ class Settings(BaseSettings):
     )
 
     # --- F086 ICL exemplar mode ---
+    # F086 write-path master switch: parse-only exemplar extraction of `utterance\nlabel: N` streams into
+    # individually-embedded facts (source='exemplar_extractor'). Zero LLM.
     exemplar_extraction_enabled: bool = Field(
         default=False,
-        description="F086 write-path master switch: parse-only exemplar extraction of `utterance\\nlabel: N` streams into individually-embedded facts (source='exemplar_extractor'). Zero LLM.",
+        description=(
+            "Text made of lines of a request followed by a label is stored as separate examples, with "
+            "no model call."
+        ),
     )
+    # F086 exemplar_density score at/above which a transcript routes to exemplar extraction (checked before R1).
     exemplar_density_threshold: float = Field(
         default=0.8,
         ge=0.0,
         le=1.0,
-        description="F086 exemplar_density score at/above which a transcript routes to exemplar extraction (checked before R1).",
+        description="How closely a text must follow the request-and-label pattern to be stored as examples.",
     )
+    # F086 cap on exemplar facts stored per episode; truncation logs WARNING (never silent).
     exemplar_max_per_episode: int = Field(
         default=5000,
         ge=1,
-        description="F086 cap on exemplar facts stored per episode; truncation logs WARNING (never silent).",
+        description="The most examples stored from one conversation; the rest are skipped and a warning is logged.",
     )
+    # F086 source-aware min-content floor for exemplar facts (labels/utterances are short; global 30-char floor would
+    # reject them).
     exemplar_min_content_chars: int = Field(
         default=5,
         ge=0,
-        description="F086 source-aware min-content floor for exemplar facts (labels/utterances are short; global 30-char floor would reject them).",
+        description="Examples shorter than this many characters are not stored; 0 keeps every one.",
     )
+    # F086 read-path master switch: exemplar retrieval leg in run_recall_pipeline (land-dark).
     exemplar_mode_enabled: bool = Field(
         default=False,
-        description="F086 read-path master switch: exemplar retrieval leg in run_recall_pipeline (land-dark).",
+        description="Searches that look like a sorting question also pull in stored labelled examples.",
     )
+    # F086 max exemplars fetched/injected per query.
     exemplar_top_k: int = Field(
         default=25,
         ge=1,
-        description="F086 max exemplars fetched/injected per query.",
+        description="The most stored examples added to one search.",
     )
+    # F086 score-band ceiling for exemplar hits (below the RRF direct-hit head; per-rank decay 0.005). CALIBRATION
+    # NOTE (N8, 2026-08-02): this constant was copied from keyed_fact_leg_score — see that field for the distribution
+    # measurement. 0.55 is ~p10 of the observed RRF distribution, so exemplar hits land below every fixed-k eval
+    # cutoff in use and prior nulls on this leg are unverified. Deliberate for a land-dark leg; changing it is a
+    # ranking decision needing an A/B.
     exemplar_leg_score: float = Field(
         default=0.55,
         ge=0.0,
         le=1.0,
-        description=(
-            "F086 score-band ceiling for exemplar hits (below the RRF "
-            "direct-hit head; per-rank decay 0.005). CALIBRATION NOTE (N8, "
-            "2026-08-02): this constant was copied from "
-            "keyed_fact_leg_score — see that field for the distribution "
-            "measurement. 0.55 is ~p10 of the observed RRF distribution, so "
-            "exemplar hits land below every fixed-k eval cutoff in use and "
-            "prior nulls on this leg are unverified. Deliberate for a "
-            "land-dark leg; changing it is a ranking decision needing an A/B."
-        ),
+        description="The highest score a stored example can get; lower puts examples further down the results.",
     )
+    # F086 cosine floor -- exemplars below this similarity are not merged (bounds false-trigger displacement, gate 2).
     exemplar_min_similarity: float = Field(
         default=0.30,
         ge=0.0,
         le=1.0,
-        description="F086 cosine floor -- exemplars below this similarity are not merged (bounds false-trigger displacement, gate 2).",
+        description="Examples less alike than this to the request are left out.",
     )
+    # F086 trigger gate: queries longer than this many words are not classification-shaped.
     exemplar_max_query_words: int = Field(
         default=64,
         ge=1,
-        description="F086 trigger gate: queries longer than this many words are not classification-shaped.",
+        description="Requests longer than this many words are not treated as sorting questions.",
     )
 
     # F017: Budget scaling
@@ -1876,10 +1875,12 @@ class Settings(BaseSettings):
 
     # F065: Hub-snapshot retention (sleep handler prunes older rows).
     # Set to 0 to disable the prune phase entirely (rows accumulate).
+    # F065: days to retain brain.graph_hub_snapshots rows. Sleep handler prunes older rows. 0 disables the prune
+    # phase.
     graph_hub_snapshot_retention_days: int = Field(
         default=90,
         ge=0,
-        description="F065: days to retain brain.graph_hub_snapshots rows. Sleep handler prunes older rows. 0 disables the prune phase.",
+        description="Days a record of the most connected memories is kept; 0 never clears them.",
     )
 
     # F035.6: Consolidation Audit Diff — reviewable per-sleep-cycle changelog.
@@ -1901,11 +1902,12 @@ class Settings(BaseSettings):
     )
 
     # F065: top-N hubs the autosurface tracks.
+    # F065: size of the top-N hub list used for rank-shift detection.
     graph_hub_autosurface_top_n: int = Field(
         default=10,
         ge=1,
         le=50,
-        description="F065: size of the top-N hub list used for rank-shift detection.",
+        description="How many of the most connected memories are watched for a change of rank.",
     )
 
     # F066.1 Phase 1.5: LLM-based fix-node dispatch. When False (default),
@@ -1966,160 +1968,138 @@ class Settings(BaseSettings):
     # activation per hop — breaking the `activation <= seed_score <= 1` invariant
     # that the CTE's MAX aggregation relies on to keep spreading rows on the
     # candidates' score scale (see spreading_activation_search's docstring).
+    # F022: per-hop activation multiplier. Must be in (0, 1] — a value above 1.0 amplifies activation per hop and
+    # breaks the bounded-path invariant MAX aggregation depends on.
     spreading_activation_decay: float = Field(
         default=0.5,
         gt=0.0,
         le=1.0,
-        description=(
-            "F022: per-hop activation multiplier. Must be in (0, 1] — a value "
-            "above 1.0 amplifies activation per hop and breaks the bounded-path "
-            "invariant MAX aggregation depends on."
-        ),
+        description="The share of strength kept at each hop; lower makes far links count less.",
     )
+    # F022: max traversal hops. Bounded at 3 because the recursive CTE fans out multiplicatively with node degree
+    # (prod p99 degree 55, max 248), so each extra hop is an order-of-magnitude cost step.
     spreading_activation_max_depth: int = Field(
         default=2,
         ge=1,
         le=3,
-        description=(
-            "F022: max traversal hops. Bounded at 3 because the recursive CTE "
-            "fans out multiplicatively with node degree (prod p99 degree 55, "
-            "max 248), so each extra hop is an order-of-magnitude cost step."
-        ),
+        description="The most links followed in a row from a result; each extra hop costs much more to search.",
     )
+    # F022 C-S. When true, a spreading row scores `activation / spreading_activation_decay` instead of `activation *
+    # graph_recall_decay` — correcting an off-by-one in the decay exponent. The CTE decays EVERY hop including the
+    # first (`decay^depth`), while the 1-hop leg that spreading REPLACES scores the identical (seed, edge, neighbour)
+    # triple as `seed * w` undecayed; the extra `graph_recall_decay` made the gap 2.857x. This yields
+    # `decay^(depth-1)`: depth-1 at exact parity with 1-hop, each ADDITIONAL hop still discounted. The MAX-aggregation
+    # bound holds (depth-1 = seed * w, w clamped to 1.0, so <= seed <= 1). MEASURED over 64 prod retrievals / 848
+    # rendered spreading rows: today AND the weaker 'just drop graph_recall_decay' variant (x1.43) both put ZERO
+    # spreading rows in the top 10 — 1.43x only lifts the peak to 0.479 against a 0.72-0.83 cutline, so it is a
+    # measured no-op. Parity puts 2 there (peak 0.958) at 0.03 evictions per call. Modest, because depth-1 is 92%
+    # inferred edges averaging weight 0.41 — but it is a PREREQUISITE: while spreading rows cannot rank, upstream
+    # C-R/C-W work cannot show up. PRECONDITION (codex P2): parity is defined relative to a SCORING POLICY, so this is
+    # gated on the policy in force. `seed * w` is what the 1-hop leg returns only on its seed-score branch with no
+    # provenance penalty — i.e. `graph_neighbor_seed_score_enabled=true` AND `graph_inferred_edge_penalty >= 1.0`,
+    # which is prod. At seed 0.8 / w 0.9 the 1-hop leg returns 0.7200 there, 0.6300 with seed-score off, and 0.5040
+    # with an F065 penalty of 0.7, while the parity branch always returns 0.7200 — so ungated this flag would mean
+    # parity, a mild promotion or a large one depending on two unrelated settings, and the C-S arm could not attribute
+    # its own result. Where the policy does not match, the flag goes INERT (today's scoring) rather than silently
+    # promoting. The penalty cannot be mirrored onto a spreading row instead: an activation composes several edges of
+    # mixed provenance, so there is no single `extraction_method` to price. Default OFF: this is a ranking change and
+    # no relevance oracle exists yet to judge whether the 2 promoted rows beat what they evict. Membership-invariant
+    # by construction — the floor and cap act on `activation` BEFORE scoring — so recall@served cannot move; if it
+    # does, the harness is wrong.
     spreading_score_depth1_parity: bool = Field(
         default=False,
         description=(
-            "F022 C-S. When true, a spreading row scores "
-            "`activation / spreading_activation_decay` instead of "
-            "`activation * graph_recall_decay` — correcting an off-by-one in "
-            "the decay exponent. The CTE decays EVERY hop including the first "
-            "(`decay^depth`), while the 1-hop leg that spreading REPLACES "
-            "scores the identical (seed, edge, neighbour) triple as `seed * w` "
-            "undecayed; the extra `graph_recall_decay` made the gap 2.857x. "
-            "This yields `decay^(depth-1)`: depth-1 at exact parity with 1-hop, "
-            "each ADDITIONAL hop still discounted. The MAX-aggregation bound "
-            "holds (depth-1 = seed * w, w clamped to 1.0, so <= seed <= 1). "
-            "MEASURED over 64 prod retrievals / 848 rendered spreading rows: "
-            "today AND the weaker 'just drop graph_recall_decay' variant "
-            "(x1.43) both put ZERO spreading rows in the top 10 — 1.43x only "
-            "lifts the peak to 0.479 against a 0.72-0.83 cutline, so it is a "
-            "measured no-op. Parity puts 2 there (peak 0.958) at 0.03 evictions "
-            "per call. Modest, because depth-1 is 92% inferred edges averaging "
-            "weight 0.41 — but it is a PREREQUISITE: while spreading rows "
-            "cannot rank, upstream C-R/C-W work cannot show up. "
-            "PRECONDITION (codex P2): parity is defined relative to a SCORING "
-            "POLICY, so this is gated on the policy in force. `seed * w` is what "
-            "the 1-hop leg returns only on its seed-score branch with no "
-            "provenance penalty — i.e. `graph_neighbor_seed_score_enabled=true` "
-            "AND `graph_inferred_edge_penalty >= 1.0`, which is prod. At seed "
-            "0.8 / w 0.9 the 1-hop leg returns 0.7200 there, 0.6300 with "
-            "seed-score off, and 0.5040 with an F065 penalty of 0.7, while the "
-            "parity branch always returns 0.7200 — so ungated this flag would "
-            "mean parity, a mild promotion or a large one depending on two "
-            "unrelated settings, and the C-S arm could not attribute its own "
-            "result. Where the policy does not match, the flag goes INERT "
-            "(today's scoring) rather than silently promoting. The penalty "
-            "cannot be mirrored onto a spreading row instead: an activation "
-            "composes several edges of mixed provenance, so there is no single "
-            "`extraction_method` to price. "
-            "Default OFF: this is a ranking change and no relevance oracle "
-            "exists yet to judge whether the 2 promoted rows beat what they "
-            "evict. Membership-invariant by construction — the floor and cap "
-            "act on `activation` BEFORE scoring — so recall@served cannot move; "
-            "if it does, the harness is wrong."
+            "When on, a result one link away scores as it did before link spreading replaced the "
+            "single-link step, not discounted twice."
         ),
     )
     # A4: was a bare `activation > 0.1` literal at two sites in
     # retrieval_pipeline.py — the filter and its F091 telemetry mirror. Hoisted
     # so the floor becomes a config arm rather than a code change. Default is
     # the prior constant, so this is an exact no-op.
+    # F022: minimum activation for a spreading result to survive. Default 0.1 reproduces the previously-hardcoded
+    # literal exactly.
     spreading_activation_floor: float = Field(
         default=0.1,
         ge=0.0,
         le=1.0,
-        description=(
-            "F022: minimum activation for a spreading result to survive. "
-            "Default 0.1 reproduces the previously-hardcoded literal exactly."
-        ),
+        description="Results found through links with less strength than this are dropped.",
     )
     # F105 Task 3: fan (degree) normalisation inside the CTE. Off reproduces
     # today's SQL byte for byte (tests/test_spreading_sql_identity.py).
+    # F105: when true, activation leaving a node of eligible-edge degree d is multiplied by 1 when d <=
+    # spreading_fan_free_degree, else by (free_degree / d) ** spreading_fan_exponent, so a hub stops passing full
+    # activation to each of its neighbours. The factor is <= 1, which keeps the MAX bound activation <= seed_score.
     spreading_fan_normalisation_enabled: bool = Field(
         default=False,
         description=(
-            "F105: when true, activation leaving a node of eligible-edge degree d "
-            "is multiplied by 1 when d <= spreading_fan_free_degree, else by "
-            "(free_degree / d) ** spreading_fan_exponent, so a hub stops passing "
-            "full activation to each of its neighbours. The factor is <= 1, which "
-            "keeps the MAX bound activation <= seed_score."
+            "When on, a memory with very many links passes less strength to each, so busy memories do "
+            "not flood the results."
         ),
     )
+    # F105: D0, the degree up to which fan normalisation leaves a node undamped.
     spreading_fan_free_degree: int = Field(
         default=10,
         ge=1,
-        description="F105: D0, the degree up to which fan normalisation leaves a node undamped.",
+        description="A memory with up to this many links is not damped.",
     )
+    # F105: gamma in (D0 / d) ** gamma. 0.5 is a square-root dampener; 1.0 with free degree 1 is SYNAPSE's plain 1/d.
     spreading_fan_exponent: float = Field(
         default=0.5,
         gt=0.0,
         le=2.0,
-        description=(
-            "F105: gamma in (D0 / d) ** gamma. 0.5 is a square-root dampener; 1.0 "
-            "with free degree 1 is SYNAPSE's plain 1/d."
-        ),
+        description="How hard a memory with more links than that is damped; higher damps more.",
     )
     # F105 Task 4: associative edges in the traversal. Off reproduces today's
     # SQL byte for byte. compute_graph_density does not read it: the auto-mode
     # density gate stays builder-flag-proof.
+    # F105: when true, spreading activation also traverses associative edges (relation co_occurred, or
+    # extraction_method co_mention), each such hop multiplied by spreading_associative_weight_mult. supersedes,
+    # contradicts and happened_before stay excluded.
     spreading_associative_edges_enabled: bool = Field(
         default=False,
-        description=(
-            "F105: when true, spreading activation also traverses associative "
-            "edges (relation co_occurred, or extraction_method co_mention), each "
-            "such hop multiplied by spreading_associative_weight_mult. "
-            "supersedes, contradicts and happened_before stay excluded."
-        ),
+        description="Link spreading also follows links made because two things were mentioned together.",
     )
+    # F105: multiplier on a hop over an associative edge. le=1.0 keeps the MAX bound activation <= seed_score.
     spreading_associative_weight_mult: float = Field(
         default=0.5,
         gt=0.0,
         le=1.0,
         description=(
-            "F105: multiplier on a hop over an associative edge. le=1.0 keeps the "
-            "MAX bound activation <= seed_score."
+            "Strength kept across a co-mention link, on top of the usual loss per hop; lower ranks "
+            "them below ordinary links."
         ),
     )
     # 2026-11-03 memory review, PR-S: an eval arm that spreads over the edges
     # that carry information only. Off reproduces today's SQL byte for byte.
+    # When true, spreading activation traverses ONLY associative edges (relation co_occurred, or extraction_method
+    # co_mention), whatever spreading_associative_edges_enabled says; supersedes, contradicts and happened_before stay
+    # excluded even when such an edge carries method co_mention. spreading_associative_weight_mult is not applied: it
+    # ranks an associative hop below a regular one, and no regular hop is taken, so it would only rescale every row
+    # against the absolute activation floor.
     spreading_associative_edges_only: bool = Field(
         default=False,
         description=(
-            "When true, spreading activation traverses ONLY associative edges "
-            "(relation co_occurred, or extraction_method co_mention), whatever "
-            "spreading_associative_edges_enabled says; supersedes, contradicts and "
-            "happened_before stay excluded even when such an edge carries method "
-            "co_mention. spreading_associative_weight_mult is not applied: it ranks "
-            "an associative hop below a regular one, and no regular hop is taken, so "
-            "it would only rescale every row against the absolute activation floor."
+            "Link spreading follows only the links made from things mentioned together, whatever the "
+            "setting above it says."
         ),
     )
     # F105 Task 5: query-conditioned gate, applied to the CTE's rows in Stage 4
     # (retrieval_pipeline) before the floor and the cap. The SQL is unchanged.
+    # F105: when true, each spreading row's activation is multiplied by gate_factor(cos(node, query), cos(winning
+    # seed, query)), in [0, 1], before the activation floor and the result cap. A missing embedding is neutral (1.0);
+    # no embedder or an empty query vector skips the gate.
     spreading_query_gate_enabled: bool = Field(
         default=False,
-        description=(
-            "F105: when true, each spreading row's activation is multiplied by "
-            "gate_factor(cos(node, query), cos(winning seed, query)), in [0, 1], "
-            "before the activation floor and the result cap. A missing embedding "
-            "is neutral (1.0); no embedder or an empty query vector skips the gate."
-        ),
+        description="Results found through links count for more the closer they are to the request itself.",
     )
+    # F105: seed_relative = min(1, max(cos_node, 0) / max(cos_seed, seed_min)); quantile = clamp((cos_node - q_lo) /
+    # (q_hi - q_lo), 0, 1); raw = max(cos_node, 0).
     spreading_query_gate_mode: Literal["seed_relative", "quantile", "raw"] = Field(
         default="seed_relative",
         description=(
-            "F105: seed_relative = min(1, max(cos_node, 0) / max(cos_seed, seed_min)); "
-            "quantile = clamp((cos_node - q_lo) / (q_hi - q_lo), 0, 1); "
-            "raw = max(cos_node, 0)."
+            "How closeness to the request becomes a weight: relative to the starting result "
+            "(seed_relative), by rank among results (quantile) or as it is (raw)."
         ),
     )
     spreading_query_gate_q_lo: float = Field(
@@ -2134,105 +2114,103 @@ class Settings(BaseSettings):
         le=1.0,
         description="F105: quantile mode's upper anchor (factor 1 at or above it).",
     )
+    # F105: seed_relative mode's smallest denominator, so a seed with a low or negative query cosine still gates its
+    # rows. 0.19 is the median cos(seed, query) of the Task 5 replay (831 seeds, text-embedding-3-large at 1536
+    # dimensions); another embedding model needs its own value.
     spreading_query_gate_seed_min: float = Field(
         default=0.19,
         gt=0.0,
         le=1.0,
         description=(
-            "F105: seed_relative mode's smallest denominator, so a seed with a low "
-            "or negative query cosine still gates its rows. 0.19 is the median "
-            "cos(seed, query) of the Task 5 replay (831 seeds, text-embedding-3-large "
-            "at 1536 dimensions); another embedding model needs its own value."
+            "The smallest closeness of a starting result used to weigh results, so a starting result "
+            "far from the request still lets its links through; tuned to one embedding model."
         ),
     )
     # 2026-11-03 memory review B-7: the gate ran before the absolute floor, so
     # a typical depth-1 row with any factor below about 0.56 fell under 0.1.
+    # When true (and the query gate is on), the activation floor compares each row's RAW activation, so the gate no
+    # longer removes rows there. The gated value still orders the rows for the result cap and is still the row's score
+    # (edge_weight), so a row the gate scores 0 survives at score 0. Off: the floor sees the gated value, as before.
     spreading_query_gate_order_only: bool = Field(
         default=False,
         description=(
-            "When true (and the query gate is on), the activation floor compares each "
-            "row's RAW activation, so the gate no longer removes rows there. The gated "
-            "value still orders the rows for the result cap and is still the row's "
-            "score (edge_weight), so a row the gate scores 0 survives at score 0. Off: "
-            "the floor sees the gated value, as before."
+            "When on, the request's weight changes only the order of link results and does not drop "
+            "any below the strength floor."
         ),
     )
     # 2026-11-03 memory review B-5: a node without an embedding was neutral
     # (1.0) while an embedded one is scaled down, so unembedded nodes were
     # favoured into the result cap.
+    # The query gate's factor for a spreading row whose node has no embedding, in every gate mode. 1.0 (default) is
+    # today's neutral factor; a value below 1 stops such a row from outranking embedded rows the gate scales down. A
+    # seed without an embedding stays neutral in seed_relative mode.
     spreading_query_gate_unembedded_factor: float = Field(
         default=1.0,
         ge=0.0,
         le=1.0,
         description=(
-            "The query gate's factor for a spreading row whose node has no embedding, "
-            "in every gate mode. 1.0 (default) is today's neutral factor; a value "
-            "below 1 stops such a row from outranking embedded rows the gate scales "
-            "down. A seed without an embedding stays neutral in seed_relative mode."
+            "The weight of a link result with no meaning-search data; 1 leaves it as it is, lower "
+            "puts it below the rest."
         ),
     )
     # F105 Task 6: a budget on spreading rows in the merged recall list
     # (retrieval_pipeline._apply_spreading_budget), after the F071 filter.
+    # F105: when true, spreading rows in the merged recall list are bounded: a row scoring below the cutline (the
+    # spreading_budget_cutline_rank-th best non-spreading score) is dropped, then the spreading_budget_max_rows best
+    # of the rest are kept. Non-spreading rows and the survivors' order are untouched.
     spreading_budget_enabled: bool = Field(
         default=False,
         description=(
-            "F105: when true, spreading rows in the merged recall list are bounded: "
-            "a row scoring below the cutline (the spreading_budget_cutline_rank-th "
-            "best non-spreading score) is dropped, then the spreading_budget_max_rows "
-            "best of the rest are kept. Non-spreading rows and the survivors' order "
-            "are untouched."
+            "When on, link results are capped: those under the cut-off rank are dropped and only the "
+            "best few stay."
         ),
     )
+    # F105: how many spreading rows the budget keeps, by score. 20 is Stage 4's own result cap, so le=20.
     spreading_budget_max_rows: int = Field(
         default=5,
         ge=0,
         le=20,
-        description=(
-            "F105: how many spreading rows the budget keeps, by score. 20 is Stage 4's "
-            "own result cap, so le=20."
-        ),
+        description="The most link results kept when the cap is on; 0 keeps none.",
     )
+    # F105: 0 = no cutline. Otherwise a spreading row must score at least the score of this rank among the non-
+    # spreading rows; with fewer non-spreading rows than this, there is no cutline.
     spreading_budget_cutline_rank: int = Field(
         default=0,
         ge=0,
-        description=(
-            "F105: 0 = no cutline. Otherwise a spreading row must score at least the "
-            "score of this rank among the non-spreading rows; with fewer non-spreading "
-            "rows than this, there is no cutline."
-        ),
+        description="A link result must score at least as high as the other result at this rank; 0 sets no cut-off.",
     )
     # F105 Task 7: how the CTE combines several seeds' activation on one node.
     # "max" reproduces today's SQL byte for byte.
+    # F105: each seed's contribution to a node is its best path there (parallel edges and cycles never count twice);
+    # contributions from several seeds are combined by max (the strongest seed's, today), sat (min(1, sum)) or
+    # noisy_or (1 - prod(1 - a), a hypothesis: no fetched paper uses it). sat and noisy_or stay <= 1 but can exceed
+    # the winning seed's score.
     spreading_aggregation: Literal["max", "sat", "noisy_or"] = Field(
         default="max",
         description=(
-            "F105: each seed's contribution to a node is its best path there (parallel "
-            "edges and cycles never count twice); contributions from several seeds are "
-            "combined by max (the strongest seed's, today), sat (min(1, sum)) or noisy_or "
-            "(1 - prod(1 - a), a hypothesis: no fetched paper uses it). sat and noisy_or "
-            "stay <= 1 but can exceed the winning seed's score."
+            "How a result reached from several starting results is scored: by the strongest (max), "
+            "the sum capped at 1 (sat) or a noisy-or blend (noisy_or)."
         ),
     )
     # F105 Task 8: spreading activation re-scores the recall candidates it
     # reaches (retrieval_pipeline._apply_spreading_rescore). Off: Stage 4
     # excludes them from the CTE as before, and its SQL is unchanged.
+    # F105: when true, Stage 4 asks the spreading CTE for the activation of the existing recall candidates (not the
+    # seeds) and, before the score sort, raises each one's score to min(1, score * (1 + spreading_rescore_beta *
+    # activation)). It never lowers a score and never touches seeds or spreading rows.
     spreading_rescore_existing_enabled: bool = Field(
         default=False,
         description=(
-            "F105: when true, Stage 4 asks the spreading CTE for the activation of the "
-            "existing recall candidates (not the seeds) and, before the score sort, raises "
-            "each one's score to min(1, score * (1 + spreading_rescore_beta * activation)). "
-            "It never lowers a score and never touches seeds or spreading rows."
+            "When on, results already found are raised in score if the links also reach them; none is "
+            "ever lowered."
         ),
     )
+    # F105: the rescore's weight on activation; the same scale as graph_adjacency_boost_alpha (0.15).
     spreading_rescore_beta: float = Field(
         default=0.15,
         gt=0.0,
         le=1.0,
-        description=(
-            "F105: the rescore's weight on activation; the same scale as "
-            "graph_adjacency_boost_alpha (0.15)."
-        ),
+        description="How much a link raises a result already found; higher raises more.",
     )
 
     # F040: Graph densification — backfill
@@ -3174,49 +3152,60 @@ class Settings(BaseSettings):
         default=False,
         description="F055 master switch — enable session-scoped residual activation.",
     )
+    # F055 — decay function: geometric (decay^t) or power_law (ACT-R style).
     residual_decay_mode: Literal["geometric", "power_law"] = Field(
         default="geometric",
-        description="F055 — decay function: geometric (decay^t) or power_law (ACT-R style).",
+        description=(
+            "How carried-over memories fade: by a fixed share each turn (geometric) or along a "
+            "slowing curve (power_law)."
+        ),
     )
+    # F055 — geometric decay base; activation drops by this factor per turn.
     residual_decay_per_turn: float = Field(
         default=0.5,
         ge=0.0,
         le=1.0,
-        description="F055 — geometric decay base; activation drops by this factor per turn.",
+        description="The share of its strength a carried-over memory keeps each turn when fading is geometric.",
     )
+    # F055 — power-law decay exponent (ACT-R default 0.5).
     residual_power_law_alpha: float = Field(
         default=0.5,
         ge=0.0,
         le=2.0,
-        description="F055 — power-law decay exponent (ACT-R default 0.5).",
+        description="How fast carried-over memories fade on the slowing curve; higher fades faster.",
     )
+    # F055 — drop activations below this floor (prunes long tail).
     residual_activation_floor: float = Field(
         default=0.05,
         ge=0.0,
         le=1.0,
-        description="F055 — drop activations below this floor (prunes long tail).",
+        description="Carried-over memories weaker than this are forgotten.",
     )
+    # F055 — max activations carried forward per session.
     residual_top_k_carried: int = Field(
         default=20,
         ge=1,
-        description="F055 — max activations carried forward per session.",
+        description="The most memories carried from one turn to the next in a session.",
     )
+    # F055 — max residually-activated nodes added to F022 spreading seeds.
     residual_top_n_seeds: int = Field(
         default=5,
         ge=0,
-        description="F055 — max residually-activated nodes added to F022 spreading seeds.",
+        description="The most carried-over memories that also start a link search; 0 starts none.",
     )
+    # F055 — multiplier on activation when injecting into F022 seeds.
     residual_seed_weight: float = Field(
         default=0.3,
         ge=0.0,
         le=1.0,
-        description="F055 — multiplier on activation when injecting into F022 seeds.",
+        description="How strongly a carried-over memory counts as a start of a link search.",
     )
+    # F055 — additive boost on RRF score (applied before F042 CE rerank).
     residual_boost_weight: float = Field(
         default=0.15,
         ge=0.0,
         le=1.0,
-        description="F055 — additive boost on RRF score (applied before F042 CE rerank).",
+        description="How much a carried-over memory is raised in the results.",
     )
 
     # F050: Multi-query expansion via Haiku (spec §Config)
@@ -3228,30 +3217,37 @@ class Settings(BaseSettings):
         default="claude-haiku-5-5",
         description="F050 — Haiku model used for query expansion.",
     )
+    # F050 — per-call Haiku timeout. Blown timeout falls through to [query].
     query_expansion_timeout_seconds: float = Field(
         default=2.0,
-        description="F050 — per-call Haiku timeout. Blown timeout falls through to [query].",
+        description="How long a search waits for the extra wordings before it goes ahead with the original alone.",
     )
+    # F050 — total variants returned including the original.
     query_expansion_max_variants: int = Field(
         default=3,
-        description="F050 — total variants returned including the original.",
+        description=(
+            "How many wordings one search tries, counting the original; a repeated search may reuse "
+            "the wordings made earlier."
+        ),
     )
+    # F050 — gate threshold; queries with fewer words skip expansion.
     query_expansion_min_words: int = Field(
         default=3,
-        description="F050 — gate threshold; queries with fewer words skip expansion.",
+        description="Searches shorter than this many words are not rephrased.",
     )
+    # F050 — sliding-window budget cap on Haiku calls. Breach => fail open + WARN.
     query_expansion_max_per_hour: int = Field(
         default=500,
-        description="F050 — sliding-window budget cap on Haiku calls. Breach => fail open + WARN.",
+        description="The most searches rephrased in one hour; past it, searches run with the original wording alone.",
     )
+    # C-4. When true, the cross-variant fusion gives the original query weight 0.5 and splits 0.5 evenly across its
+    # variants, so the variants together cannot outvote it (with 3 variants and equal weights, a doc at rank 0 in the
+    # original only scores below one at rank 10 in all three). False = equal weights, as before.
     query_expansion_original_weighted: bool = Field(
         default=False,
         description=(
-            "C-4. When true, the cross-variant fusion gives the original query "
-            "weight 0.5 and splits 0.5 evenly across its variants, so the "
-            "variants together cannot outvote it (with 3 variants and equal "
-            "weights, a doc at rank 0 in the original only scores below one "
-            "at rank 10 in all three). False = equal weights, as before."
+            "When on, the original wording counts as much as all the extra wordings together; off, "
+            "every wording counts the same."
         ),
     )
 
@@ -3283,27 +3279,27 @@ class Settings(BaseSettings):
 
     # §1: event_date-only recency conflict resolver. Default OFF; inert until
     # NOUS_TEMPORAL_EXTRACTION_ENABLED populates event_date.
+    # §1: event_date-only recency conflict resolver. After retrieval, same-subject facts that conflict on a value AND
+    # both carry a non-null, DIFFERING event_date are resolved: newer => [current YYYY-MM], older => [superseded YYYY-
+    # MM] + down-ranked *0.3 (never deleted). Inert until NOUS_TEMPORAL_EXTRACTION_ENABLED populates event_date.
+    # Default OFF.
     recency_resolver_enabled: bool = Field(
         default=False,
         description=(
-            "§1: event_date-only recency conflict resolver. After retrieval, "
-            "same-subject facts that conflict on a value AND both carry a "
-            "non-null, DIFFERING event_date are resolved: newer => "
-            "[current YYYY-MM], older => [superseded YYYY-MM] + down-ranked "
-            "*0.3 (never deleted). Inert until NOUS_TEMPORAL_EXTRACTION_ENABLED "
-            "populates event_date. Default OFF."
+            "When two facts about the same thing disagree and carry different dates, the newer is "
+            "marked current and the older is ranked lower."
         ),
     )
+    # §1: difflib SequenceMatcher ratio above which two same-subject facts are treated as the SAME attribute
+    # restated/changed (so a differing event_date = supersession). Below this => different attributes => no trigger.
+    # Tuned to avoid 'Alice's role' vs 'Alice's city' false conflicts.
     recency_resolver_similarity_floor: float = Field(
         default=0.55,
         ge=0.0,
         le=1.0,
         description=(
-            "§1: difflib SequenceMatcher ratio above which two same-subject "
-            "facts are treated as the SAME attribute restated/changed (so a "
-            "differing event_date = supersession). Below this => different "
-            "attributes => no trigger. Tuned to avoid 'Alice's role' vs "
-            "'Alice's city' false conflicts."
+            "How alike two facts about one subject must be to count as the same thing restated; lower "
+            "finds more conflicts."
         ),
     )
 
@@ -3456,13 +3452,15 @@ class Settings(BaseSettings):
             "Validated on per-question isolation only; opt-in for prod."
         ),
     )
+    # F067 cap on parent episode summaries appended (deduplicated).
     recall_max_parent_episodes: int = Field(
         default=2,
-        description="F067 cap on parent episode summaries appended (deduplicated).",
+        description="The most conversations a found fact or piece can bring along with it; 0 adds none.",
     )
+    # F067 per-parent-episode summary char truncation.
     recall_parent_episode_truncate: int = Field(
         default=500,
-        description="F067 per-parent-episode summary char truncation.",
+        description="The most characters shown of each added conversation summary.",
     )
     recall_merge_history_enabled: bool = Field(
         default=False,
@@ -3495,22 +3493,19 @@ class Settings(BaseSettings):
             "rows as dropped. Empty: every leg as before."
         ),
     )
+    # Keep at most this many recall_deep rows (0 = off). The legs score on different scales (graph rows edge weight
+    # times decay or activation, keyed rows a fixed band under keyed_fact_leg_score, heart rows RRF, chunk rows their
+    # own search score, decisions normalised within the brain leg), so the cut does not re-sort by score: it keeps the
+    # first k rows of the pipeline's own final order, which is the merged score sort when rerank_by_score is on
+    # (recall_deep with chunks enabled) and stage order otherwise. Only rows the text shows for the call's scope
+    # count; a row it hides takes no slot. Applied after the F071, own-session and spreading-budget filters and before
+    # the merge-history, fact-source and reactivation steps. recall_deep's limit caps only the heart and brain legs;
+    # this caps the served list. Parent episodes are not counted (recall_max_parent_episodes caps them). An empty env
+    # value is 0.
     recall_deep_max_items: int = Field(
         default=0,
         ge=0,
-        description=(
-            "Keep at most this many recall_deep rows (0 = off). The legs score on different scales (graph rows "
-            "edge weight times decay or activation, keyed rows a fixed band under keyed_fact_leg_score, heart "
-            "rows RRF, chunk rows their own search score, decisions normalised within the brain leg), so the "
-            "cut does not re-sort by score: it keeps the first k rows of the pipeline's own final order, which "
-            "is the merged score sort when rerank_by_score is on (recall_deep with chunks enabled) and stage "
-            "order otherwise. Only rows the text shows for the call's scope count; a row it hides takes no "
-            "slot. Applied "
-            "after the F071, own-session and spreading-budget filters and before the merge-history, "
-            "fact-source and reactivation steps. recall_deep's limit caps only the heart and brain legs; this "
-            "caps the served list. Parent episodes are not counted (recall_max_parent_episodes caps them). "
-            "An empty env value is 0."
-        ),
+        description="The most items a deep recall returns; 0 means no limit.",
     )
     recall_deep_type_min: Annotated[dict[str, int], NoDecode] = Field(
         default_factory=dict,
@@ -3655,45 +3650,40 @@ class Settings(BaseSettings):
         )
 
     # --- F083 Follow-up Association ---
+    # F083 A1 kill-switch. When true, the 'conversation' frame gets a non-zero episode retrieval budget so semantic
+    # episode recall fires for follow-ups. Set false to restore episodes=0.
     followup_episode_budget_enabled: bool = Field(
         default=True,
-        description=(
-            "F083 A1 kill-switch. When true, the 'conversation' frame gets a non-zero "
-            "episode retrieval budget so semantic episode recall fires for follow-ups. "
-            "Set false to restore episodes=0."
-        ),
+        description="Follow-up messages get room for recalled past conversations.",
     )
+    # F083 C1 kill-switch. When true, on the FIRST turn of a new session a deictic/continuation follow-up ('continue
+    # what we were doing', 'the second option you mentioned') raises temporal_recency, flipping the episode-budget
+    # rescue + temporal_boost.
     followup_deictic_detection_enabled: bool = Field(
         default=True,
         description=(
-            "F083 C1 kill-switch. When true, on the FIRST turn of a new session a deictic/"
-            "continuation follow-up ('continue what we were doing', 'the second option you "
-            "mentioned') raises temporal_recency, flipping the episode-budget rescue + temporal_boost."
+            "A first message that points back, like \"continue what we were doing\", brings in recent "
+            "conversations."
         ),
     )
+    # Kill-switch. When true, a turn that starts with a greeting is judged by what follows the greeting, as any turn
+    # is (the short-input rule): if that carries a request, the turn is classified and planned as that request alone.
+    # Set false to restore the behavior from before this setting was added.
     followup_greeting_request_detection_enabled: bool = Field(
         default=True,
-        description=(
-            "Kill-switch. When true, a turn that starts with a greeting is judged by what "
-            "follows the greeting, as any turn is (the short-input rule): if that carries a "
-            "request, the turn is classified and planned as that request alone. Set false to "
-            "restore the behavior from before this setting was added."
-        ),
+        description="A message that opens with a greeting is judged by the request after it.",
     )
+    # F083 C2. When true, inject a static instruction to call recall_deep to resolve a referent before asking the user
+    # to clarify.
     recall_before_clarify_prompt: bool = Field(
         default=True,
-        description=(
-            "F083 C2. When true, inject a static instruction to call recall_deep "
-            "to resolve a referent before asking the user to clarify."
-        ),
+        description="Tells Nous to search its memory before asking you what a reference means.",
     )
+    # F083 A2 (land-dark). When true, on a verified first turn of a new session the temporal tier injects the most-
+    # recent episode's FULL summary (+ open_threads) instead of titles. Flip default after local-instance validation.
     followup_first_turn_episode: bool = Field(
         default=False,
-        description=(
-            "F083 A2 (land-dark). When true, on a verified first turn of a new session the temporal "
-            "tier injects the most-recent episode's FULL summary (+ open_threads) instead of titles. "
-            "Flip default after local-instance validation."
-        ),
+        description="On the first message of a new session the latest conversation is shown in full, not by title.",
     )
     episode_open_threads: bool = Field(
         default=False,
@@ -3711,15 +3701,12 @@ class Settings(BaseSettings):
             "episodes, procedures). Land dark; flip in dev for measurement."
         ),
     )
+    # P1.1 (2026-05-25). When true, recall_deep groups Heart Memory section items (facts/chunks/episodes) by source
+    # session_id, with section headers ('-- Session abc12345 --'). Helps the LLM synthesize across sessions for multi-
+    # session questions. Validated on labeled LME eval; opt-in for prod until A/B confirms.
     session_group_heart_section: bool = Field(
         default=False,
-        description=(
-            "P1.1 (2026-05-25). When true, recall_deep groups Heart Memory "
-            "section items (facts/chunks/episodes) by source session_id, "
-            "with section headers ('-- Session abc12345 --'). Helps the LLM "
-            "synthesize across sessions for multi-session questions. "
-            "Validated on labeled LME eval; opt-in for prod until A/B confirms."
-        ),
+        description="Deep recall groups the memories it finds under the session they came from.",
     )
     graph_adjacency_boost_enabled: bool = Field(
         default=False,
@@ -3734,25 +3721,18 @@ class Settings(BaseSettings):
         default=0.15,
         description="P2: max boost as a fraction of original score (default 0.15 = +15% for the most-connected candidate).",
     )
+    # N3 (2026-08-02): exclude extraction_method='deterministic' edges from the adjacency-boost degree sum, matching
+    # the clause its sibling _record_recall_reactivation already carries. Measured on a 60-query prod clone across 4
+    # disjoint strata: recall@10 +0.0900 (p=2.7e-5), MRR +0.0239 (p=3.3e-6), nDCG@10 +0.0709 (p=1.2e-6), all strata
+    # directionally positive. Framed as removing a known regression: the gain over disabling the boost ENTIRELY is not
+    # established (off / filtered / matched-control are statistically tied; only the current unfiltered boost is
+    # clearly worst). The MECHANISM is NOT established — the intuitive 'structural stars dominate the degree sum'
+    # account was tested and failed (degree concentration 0.511 with vs 0.497 without). Default OFF pending an A/B on
+    # a second corpus; watch degree-distribution drift when flipping, since LTP reinforcement plus a degree-based
+    # boost is a rich-get-richer loop no frozen-corpus eval can observe.
     graph_adjacency_boost_exclude_deterministic: bool = Field(
         default=False,
-        description=(
-            "N3 (2026-08-02): exclude extraction_method='deterministic' edges "
-            "from the adjacency-boost degree sum, matching the clause its "
-            "sibling _record_recall_reactivation already carries. Measured on "
-            "a 60-query prod clone across 4 disjoint strata: recall@10 +0.0900 "
-            "(p=2.7e-5), MRR +0.0239 (p=3.3e-6), nDCG@10 +0.0709 (p=1.2e-6), "
-            "all strata directionally positive. Framed as removing a known "
-            "regression: the gain over disabling the boost ENTIRELY is not "
-            "established (off / filtered / matched-control are statistically "
-            "tied; only the current unfiltered boost is clearly worst). The "
-            "MECHANISM is NOT established — the intuitive 'structural stars "
-            "dominate the degree sum' account was tested and failed (degree "
-            "concentration 0.511 with vs 0.497 without). Default OFF pending "
-            "an A/B on a second corpus; watch degree-distribution drift when "
-            "flipping, since LTP reinforcement plus a degree-based boost is a "
-            "rich-get-richer loop no frozen-corpus eval can observe."
-        ),
+        description="When on, links made by fixed rules are left out when ranking results by how connected they are.",
     )
     # F075 — Temporal fact extraction
     # All flags default OFF for dark-launch consistency (F042/F047/F067/F071 pattern).
@@ -3790,20 +3770,23 @@ class Settings(BaseSettings):
         ),
     )
     # Bi-temporal read and render (PR3). Three flags so each eval arm changes one variable.
+    # Bi-temporal date leg (R): a dated query matches every fact whose valid_from..valid_to interval overlaps the
+    # window (an open state matches every later window), not only facts whose event_date falls inside it.
     temporal_read_intervals_enabled: bool = Field(
         default=False,
         description=(
-            "Bi-temporal date leg (R): a dated query matches every fact whose valid_from..valid_to interval "
-            "overlaps the window (an open state matches every later window), not only facts whose event_date "
-            "falls inside it."
+            "A search for a date also finds facts whose stated span overlaps it, and states that have "
+            "not ended."
         ),
     )
+    # Bi-temporal recency resolver (both copies): when a span or state is involved the interval relation decides (non-
+    # overlapping facts coexist with no tag, an overlapping later start is current), two point facts keep the
+    # statement-time rule, and statement time is COALESCE(mentioned_at, learned_at).
     temporal_resolver_intervals_enabled: bool = Field(
         default=False,
         description=(
-            "Bi-temporal recency resolver (both copies): when a span or state is involved the interval relation "
-            "decides (non-overlapping facts coexist with no tag, an overlapping later start is current), two point "
-            "facts keep the statement-time rule, and statement time is COALESCE(mentioned_at, learned_at)."
+            "When facts cover spans, the spans decide which is current, and facts that do not overlap "
+            "sit side by side."
         ),
     )
     temporal_render_enabled: bool = Field(
@@ -3916,25 +3899,36 @@ class Settings(BaseSettings):
         default="claude-haiku-5-5",
         description="F075 L3: Haiku model for parsing the query's date window.",
     )
+    # F075 L3: date-leg retrieval depth (validated).
     date_leg_k: int = Field(
         default=15,
-        description="F075 L3: date-leg retrieval depth (validated).",
+        description="How many facts from the asked dates are added to a search that names a date.",
     )
+    # F075 L3: +/- days padding on the parsed window (validated).
     date_leg_pad_days: int = Field(
         default=2,
-        description="F075 L3: +/- days padding on the parsed window (validated).",
+        description=(
+            "Days added on each side of the dates a search asks for, 0 for none; a repeated search "
+            "may reuse the earlier reading until it expires."
+        ),
     )
+    # F075 L3: parser timeout; breach fails open to no-date.
     date_leg_timeout_seconds: float = Field(
         default=2.0,
-        description="F075 L3: parser timeout; breach fails open to no-date.",
+        description="How long a search waits for the date reading before it goes ahead without dates.",
     )
+    # F075 L3: per-hour Haiku budget cap on the parser.
     date_leg_max_per_hour: int = Field(
         default=500,
-        description="F075 L3: per-hour Haiku budget cap on the parser.",
+        description=(
+            "The most date readings in one hour; at 0 none are made, and past the limit searches go "
+            "ahead without dates."
+        ),
     )
+    # F075 L3: parsed-window in-process cache retention.
     date_leg_cache_ttl_days: int = Field(
         default=30,
-        description="F075 L3: parsed-window in-process cache retention.",
+        description="How long a reading of a date phrase is kept for reuse; 0 keeps none.",
     )
     date_leg_inline_rrf: bool = Field(
         default=False,
@@ -3947,70 +3941,57 @@ class Settings(BaseSettings):
             "other memory types reach 1.0. False = the second layer, as before."
         ),
     )
+    # C-1. Weight of the date list when date_leg_inline_rrf is on; the vector and keyword lists keep their split and
+    # scores are renormalised so rank 0 in all three lists is 1.0. 0.3 is the keyword list's default share. Up to
+    # 2*vector_weight - 1 (0.4 at the default 0.7), a fact outside the window that is first in the vector leg scores
+    # at least the second layer's cap. Must be > 0: at 0, in-window facts that neither leg returned would still enter
+    # the merge at the all-absent score, so 0 is not off; turn the list off with date_leg_inline_rrf=false.
     date_leg_rrf_weight: float = Field(
         default=0.3,
         gt=0.0,
         description=(
-            "C-1. Weight of the date list when date_leg_inline_rrf is on; the "
-            "vector and keyword lists keep their split and scores are "
-            "renormalised so rank 0 in all three lists is 1.0. 0.3 is the "
-            "keyword list's default share. Up to 2*vector_weight - 1 (0.4 at "
-            "the default 0.7), a fact outside the window that is first in "
-            "the vector leg scores at least the second layer's cap. Must be "
-            "> 0: at 0, in-window facts that neither leg returned would still "
-            "enter the merge at the all-absent score, so 0 is not off; turn "
-            "the list off with date_leg_inline_rrf=false."
+            "How much the date search counts against the meaning-based and word searches when they "
+            "are blended."
         ),
     )
+    # When true, the heart_graph_neighbors stage expands fact/episode seeds to neighbors of ALL node types (fact,
+    # episode, chunk, procedure, decision) instead of decisions only. Required to activate F022 cross-type + F040
+    # densification + F070 chunk edges that today have no consumer in retrieval. Opt-in until eval validates on the
+    # F051 harness; ships disabled in prod.
     heart_graph_all_types_enabled: bool = Field(
         default=False,
-        description=(
-            "When true, the heart_graph_neighbors stage expands fact/episode "
-            "seeds to neighbors of ALL node types (fact, episode, chunk, "
-            "procedure, decision) instead of decisions only. Required to "
-            "activate F022 cross-type + F040 densification + F070 chunk edges "
-            "that today have no consumer in retrieval. Opt-in until eval "
-            "validates on the F051 harness; ships disabled in prod."
-        ),
+        description="Links are followed from every kind of memory found, not only from decisions.",
     )
+    # When heart_graph_all_types_enabled is true, this is the per-seed neighbor limit (vs the 2 used by the decision-
+    # only path). Higher default reflects the larger candidate pool when all types are surfaced.
     heart_graph_neighbors_per_seed: int = Field(
         default=3,
-        description=(
-            "When heart_graph_all_types_enabled is true, this is the per-seed "
-            "neighbor limit (vs the 2 used by the decision-only path). Higher "
-            "default reflects the larger candidate pool when all types are "
-            "surfaced."
-        ),
+        description="The most linked memories taken from each starting result when links are followed from every kind.",
     )
+    # Graph-neighbor SCORING fix (eval-gated). When false (default), a Path-A graph neighbor scores edge_weight *
+    # graph_recall_decay, a hard ceiling of ~0.70 that sits BELOW the vector top-k cutline (~0.72-0.83), so graph-
+    # recovered items can never reach top-k and the whole association layer is invisible to recall@k (the F065 dead-
+    # end, measured 2026-05-30). When true, a neighbor inherits its SEED's retrieval score discounted by edge
+    # confidence (seed_score * edge_weight), putting it on the same scale as the candidate it was reached from so a
+    # strong-seed+strong-edge bridge can clear the cutline. Opt-in for eval measurement (mirrors rerank_by_score);
+    # prod adoption is a separate regression-gated decision.
     graph_neighbor_seed_score_enabled: bool = Field(
         default=False,
         description=(
-            "Graph-neighbor SCORING fix (eval-gated). When false (default), a "
-            "Path-A graph neighbor scores edge_weight * graph_recall_decay, a "
-            "hard ceiling of ~0.70 that sits BELOW the vector top-k cutline "
-            "(~0.72-0.83), so graph-recovered items can never reach top-k and "
-            "the whole association layer is invisible to recall@k (the F065 "
-            "dead-end, measured 2026-05-30). When true, a neighbor inherits its "
-            "SEED's retrieval score discounted by edge confidence "
-            "(seed_score * edge_weight), putting it on the same scale as the "
-            "candidate it was reached from so a strong-seed+strong-edge bridge "
-            "can clear the cutline. Opt-in for eval measurement (mirrors "
-            "rerank_by_score); prod adoption is a separate regression-gated "
-            "decision."
+            "When on, a memory found by a link scores from the result it came from, so it can rank "
+            "among the top results; off, it scores low."
         ),
     )
     # F106 Task 1: associative edges (co_mention, co_occurred; see
     # graph_constants.is_associative) in Path A. The gate runs in Stage 2b of
     # retrieval_pipeline; the multiplier in Brain._neighbors and
     # _score_memory_neighbor. Every default reproduces today's behaviour.
+    # F106: when true, Stage 2b (Path A) reads cos(neighbour, query) for each neighbour reached through an associative
+    # edge and gates it by graph_associative_query_gate_mode. A missing embedding is neutral; no embedder, an empty
+    # query vector or any failure leaves the neighbours ungated.
     graph_associative_query_gate_enabled: bool = Field(
         default=False,
-        description=(
-            "F106: when true, Stage 2b (Path A) reads cos(neighbour, query) for each "
-            "neighbour reached through an associative edge and gates it by "
-            "graph_associative_query_gate_mode. A missing embedding is neutral; no "
-            "embedder, an empty query vector or any failure leaves the neighbours ungated."
-        ),
+        description="Memories found through co-mention links are weighed by how close they are to the request.",
     )
     graph_associative_query_gate_mode: Literal["raw", "seed_relative"] = Field(
         default="raw",
@@ -4291,23 +4272,24 @@ class Settings(BaseSettings):
             "pass)."
         ),
     )
+    # F070.1: HNSW-bounded LIMIT for the cross-episode cosine scan per chunk. Higher = more candidates to threshold-
+    # gate; lower = tighter. 20 lands ~5 surviving neighbors per chunk in eval.
     chunk_cross_episode_top_k: int = Field(
         default=20,
         ge=1,
         description=(
-            "F070.1: HNSW-bounded LIMIT for the cross-episode cosine scan "
-            "per chunk. Higher = more candidates to threshold-gate; lower = "
-            "tighter. 20 lands ~5 surviving neighbors per chunk in eval."
+            "How many similar pieces of other conversations are looked at for each new piece before "
+            "the match cut-off."
         ),
     )
+    # J-3: run the F070.1 cross-episode chunk pass in every sleep cycle's graph backfill
+    # (GraphDensifier.run_backfill_cycle), not only from scripts/backfill_f070_chunks.py. Also needs
+    # chunk_consolidation_enabled and graph_backfill_enabled. Lands dark: the new edges enter Path A at full weight.
     chunk_cross_episode_live_enabled: bool = Field(
         default=False,
         description=(
-            "J-3: run the F070.1 cross-episode chunk pass in every sleep "
-            "cycle's graph backfill (GraphDensifier.run_backfill_cycle), not "
-            "only from scripts/backfill_f070_chunks.py. Also needs "
-            "chunk_consolidation_enabled and graph_backfill_enabled. Lands "
-            "dark: the new edges enter Path A at full weight."
+            "Each sleep links new conversation pieces to similar pieces of other conversations; it "
+            "also needs chunk consolidation and the graph backfill, switched on at the server."
         ),
     )
     chunk_cross_episode_live_max: int = Field(

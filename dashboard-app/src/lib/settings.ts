@@ -45,7 +45,7 @@ export interface SettingRow {
   /** Folded under "advanced" in a long group. */
   advanced?: boolean;
 }
-export interface SettingParent { key: string; label: string; on: boolean; own: boolean }
+export interface SettingParent { key: string; env?: string; label: string; on: boolean; own: boolean }
 
 /** `kill_switch`: the server ignores every saved value (NOUS_SETTINGS_OVERRIDES_IGNORED). */
 export interface SettingsAnswer {
@@ -88,13 +88,21 @@ export function valueText(value: SettingValue): string {
 
 const withUnit = (text: string, unit: string) => (unit ? `${text} ${unit}` : text);
 
+/** A row's value in words: a choice by its words ("Automatic"), anything else as `valueText` writes it. */
+const shownValue = (row: SettingRow, value: SettingValue) =>
+  row.type === 'choice' && typeof value === 'string' ? choiceText(value) : valueText(value);
+
+/** Whether `word` is the choice the row holds now; the server's words compare in lower case. */
+export const isChosen = (row: SettingRow, word: SettingValue) =>
+  String(row.value).toLowerCase() === String(word).toLowerCase();
+
 /** "From 1 to 200 results", "From 0 to 1"; empty for a setting without a range. */
 export const settingRangeText = (row: SettingRow) =>
   row.low === null || row.high === null ? '' : withUnit(`From ${valueText(row.low)} to ${valueText(row.high)}`, row.unit);
 
 /** Where the value comes from, in words; a value set here names the server's value beside it. */
 export function sourceText(row: SettingRow): string {
-  if (row.source === 'here') return `Set here. The server's value is ${withUnit(valueText(row.server_value), row.unit)}.`;
+  if (row.source === 'here') return `Set here. The server's value is ${withUnit(shownValue(row, row.server_value), row.unit)}.`;
   if (row.source === 'server') return `Set on the server, by ${row.env}.`;
   return 'Default.';
 }
@@ -104,7 +112,7 @@ export function unusedText(row: SettingRow, killSwitch: boolean): string {
   const saved = row.saved ?? null;
   if (saved === null || row.source === 'here') return '';
   const why = killSwitch ? 'saved values are ignored on this server' : 'it was not accepted at start, see the server log';
-  return `Saved value ${withUnit(valueText(saved), row.unit)} is not in use: ${why}.`;
+  return `Saved value ${withUnit(shownValue(row, saved), row.unit)} is not in use: ${why}.`;
 }
 
 /** Whether "Use the server's value" has something to clear: a value in use or one only stored. */
@@ -115,12 +123,12 @@ export const isStale = (err: unknown) => (err as ApiAnswerError | null)?.status 
 
 /** The sentence after a save. */
 export const savedText = (row: SettingRow, changed: boolean) =>
-  changed ? `Saved: ${withUnit(valueText(row.value), row.unit)}.` : 'That was already the saved value.';
+  changed ? `Saved: ${withUnit(shownValue(row, row.value), row.unit)}.` : 'That was already the saved value.';
 /** The sentence after "Use the server's value". */
 export const resetText = (row: SettingRow, changed: boolean) =>
   changed
-    ? `Back to the server's value: ${withUnit(valueText(row.value), row.unit)}.`
-    : `This already uses the server's value: ${withUnit(valueText(row.value), row.unit)}.`;
+    ? `Back to the server's value: ${withUnit(shownValue(row, row.value), row.unit)}.`
+    : `This already uses the server's value: ${withUnit(shownValue(row, row.value), row.unit)}.`;
 
 /** A group with this many rows or more shows its main rows and folds the rest. */
 export const FOLD_AT = 13;
@@ -163,21 +171,38 @@ export const shownRows = (rows: SettingRow[], advancedOpen: boolean) =>
   rows.length < FOLD_AT || advancedOpen ? rows : rows.filter((r) => !r.advanced);
 export const advancedCount = (rows: SettingRow[]) => (rows.length < FOLD_AT ? 0 : rows.filter((r) => r.advanced).length);
 
-/** The sentences under a row whose switch is off, in the server's words: the knob stays editable. */
-export function parentNotes(row: SettingRow): string[] {
+/** Whether a switch's value says off, as the server reads it: false, or a word that says no. */
+const isOff = (value: SettingValue) =>
+  typeof value === 'string' ? ['', '0', 'false', 'no', 'off'].includes(value.trim().toLowerCase()) : !value;
+
+/** The sentences under a row whose switch is off, in the server's words: the knob stays editable. A switch with a row
+ * of its own is read from that row in `rows` (the page's current value, so a save changes the sentence at once); one
+ * without keeps the server's word. */
+export function parentNotes(row: SettingRow, rows: SettingRow[] = []): string[] {
   return (row.depends_on ?? [])
-    .filter((p) => !p.on)
-    .map((p) => (p.own ? `No effect while "${p.label}" is off.` : `Needs ${p.label}, which is set on the server.`));
+    .filter((p) => {
+      const own = p.own ? rows.find((r) => r.key === p.key) : undefined;
+      return own ? isOff(own.value) : !p.on;
+    })
+    .map((p) =>
+      p.own
+        ? `No effect while "${p.label}" is off.`
+        : `Needs ${p.label}, which is set on the server${p.env ? ` (${p.env})` : ''}.`,
+    );
 }
 
-/** How far a row is indented under its switches: 0 for a row with none, 1 under one, 2 at most. */
+/** How far a row is indented under switches that have a row in the same group (`rows` is that group): 0 for a row
+ * with none, 2 at most. A switch in another group, or one with no row, adds no level. */
 export function indentOf(row: SettingRow, rows: SettingRow[]): number {
   let level = 0;
-  for (let at: SettingRow | undefined = row; at && (at.depends_on ?? []).length > 0 && level < 2; level += 1) {
-    const parent: string = at.depends_on![0].key;
-    at = rows.find((r) => r.key === parent);
+  let at = row;
+  while (level < 2) {
+    const parent = (at.depends_on ?? []).map((p) => rows.find((r) => r.key === p.key)).find((r) => r !== undefined);
+    if (!parent) break;
+    level += 1;
+    at = parent;
   }
-  return Math.min(level, 2);
+  return level;
 }
 
 /** The words of the choices that are not plain English; any other word is shown as it is, capitalised. */

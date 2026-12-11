@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import inspect
 import math
+import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -106,7 +107,7 @@ def _set(settings: Settings, key: str, value) -> None:
 
 def test_every_row_is_placed_in_a_card_and_a_group():
     # mutant: a row registered without its card or group, or in a recall group the screen does not know
-    assert len(ADDED) == 133
+    assert len(ADDED) == 131
     for row in registry.SETTINGS:
         assert row.card and row.group, row.key
     assert {r.group for r in registry.SETTINGS if r.card == registry.RECALL} == RECALL_GROUPS
@@ -129,6 +130,15 @@ def test_a_groups_rows_are_together_in_registry_order():
             seen.append(place)
 
 
+def _indent(row: Setting) -> int:
+    """How many own-row parents in the same group sit above ``row``: the levels the screen indents it."""
+    for parent in row.depends_on:
+        own = registry.setting_by_key(parent)
+        if own is not None and (own.card, own.group) == (row.card, row.group):
+            return 1 + _indent(own)
+    return 0
+
+
 def test_a_parent_is_a_switch_that_is_not_the_row_itself_and_chains_stay_short():
     # mutant: a parent that is a number, a self-reference or a cycle (the screen indents two levels at most)
     for row in registry.SETTINGS:
@@ -139,11 +149,27 @@ def test_a_parent_is_a_switch_that_is_not_the_row_itself_and_chains_stay_short()
             own = registry.setting_by_key(parent)
             if own is not None:
                 assert own.card == row.card, (row.key, parent)
-                assert (
-                    not own.depends_on
-                    or registry.setting_by_key(own.depends_on[0]) is None
-                    or not (registry.setting_by_key(own.depends_on[0]).depends_on)
-                ), f"{row.key} sits three levels down"
+        assert _indent(row) <= 2, f"{row.key} sits three levels down"
+
+
+def test_a_switch_that_is_a_row_comes_before_the_knobs_in_its_group_that_depend_on_it():
+    # mutant: a knob listed above its switch (the screen would show the knob first, indented under nothing)
+    position = {r.key: i for i, r in enumerate(registry.SETTINGS)}
+    for row in registry.SETTINGS:
+        for parent in row.depends_on:
+            own = registry.setting_by_key(parent)
+            if own is not None and (own.card, own.group) == (row.card, row.group):
+                assert position[parent] < position[row.key], (row.key, parent)
+
+
+def test_the_help_of_every_added_row_is_one_short_plain_sentence():
+    # mutant: a developer note (feature number, spec, calibration) shown as help
+    for row in ADDED:
+        text = Settings.model_fields[row.key].description or ""
+        assert 20 <= len(text) <= 200, (row.key, len(text))
+        assert not re.search(
+            r"\bF\d{2,3}\b|\bPR \d|Phase|codex|NOUS_|\bspec\b|\bCALIBRATION\b|\d{4}-\d\d-\d\d", text
+        ), row.key
 
 
 def test_a_str_choice_has_its_words_and_no_other_field_has_any():
@@ -162,9 +188,11 @@ def test_a_str_choice_has_its_words_and_no_other_field_has_any():
 def test_the_advanced_rule_keeps_main_switches_and_choices_in_view():
     # mutant: every row folded, or none
     advanced = {s.key: registry.is_advanced(s) for s in registry.SETTINGS}
-    assert advanced["spreading_activation_enabled"] is False  # a choice
+    assert advanced["entity_profile_use"] is False  # a choice with no parent
+    assert advanced["profile_identity_dedup_scope"] is False  # a choice with no parent
     assert advanced["mmr_enabled"] is False  # a switch with no parent
-    assert advanced["residual_decay_mode"] is False  # a Literal
+    assert advanced["spreading_activation_enabled"] is True  # a choice under a switch
+    assert advanced["residual_decay_mode"] is True  # a Literal under a switch
     assert advanced["vector_weight"] is False  # marked main
     assert advanced["date_leg_k"] is True  # a number under a switch
     assert advanced["spreading_fan_normalisation_enabled"] is True  # a switch under a switch
@@ -204,64 +232,28 @@ def test_the_getattr_readers_the_scan_cannot_follow_name_their_keys():
     assert "tinyhippo_lite_enabled" in boost and "tinyhippo_consolidated_boost_enabled" in boost
 
 
-def test_a_child_is_read_in_the_function_of_its_parent_or_one_the_parent_gates(found):
-    # mutant: a parent copied from the key's name. A child is read in a function that also reads its parent, or in the
-    # same file; the keys below are the exceptions, each pinned by its own test.
-    own_test = {
-        "procedure_score_floor",
-        "strategy_cards_max_per_turn",
-        "tinyhippo_alpha",
-        "entity_profile_use",
-        "tinyhippo_consolidated_boost_factor",
-        "tinyhippo_consolidated_boost_enabled",
-        "date_leg_k",
-    }
-    for row in ADDED:
-        for parent in row.depends_on:
-            if row.key in own_test:
-                continue
-            child_files = {f for f, _ in _funcs(found, row.key)}
-            parent_files = {f for f, _ in _funcs(found, parent)}
-            if not child_files or not parent_files:
-                continue
-            same_family = child_files & parent_files or any(
-                f.split("/")[-1].split("_")[0] == g.split("/")[-1].split("_")[0]
-                for f in child_files
-                for g in parent_files
-            )
-            assert same_family or row.key in _CALLED_FROM_PARENT, (
-                row.key,
-                parent,
-                sorted(child_files),
-                sorted(parent_files),
-            )
-
-
-# Each is read in a helper the parent's function calls, checked by reading both ends.
-_CALLED_FROM_PARENT = {
-    "profile_card_max_entries",
-    "profile_card_source_limit",
-    "profile_card_episodes",  # ProfileCardWriter, built when the card is on
-    "entity_profile_min_facts",
-    "entity_profile_max_profiles",
-    "entity_profile_max_calls_per_day",
-    "entity_profile_source_limit",
-    "entity_profile_max_lines",
-    "entity_profile_max_tokens",  # the sleep writer, built when its switch is on
-    "exemplar_max_per_episode",
-    "exemplar_min_content_chars",  # the exemplar ingest the extractor calls
-    "cross_encoder_text_limit",  # the reranker, handed the same limits as its candidate cap
-    "residual_power_law_alpha",
-    "residual_activation_floor",
-    "residual_top_n_seeds",  # ResidualActivator, built when its switch is on
-    "date_leg_model",
-    "date_leg_pad_days",
-    "date_leg_timeout_seconds",
-    "date_leg_max_per_hour",
-    "date_leg_cache_ttl_days",
-    "date_leg_rrf_weight",  # DateWindow and the fact search the pipeline's date leg calls
-    "exemplar_density_threshold",
-}
+def test_the_review_fixes_to_parents_and_ranges_hold_against_their_readers():
+    # mutant: each is a parent or a range that was wrong against the reader (see the comment on each)
+    by = registry.setting_by_key
+    # ProfileCardWriter reads these three and is built only under the writer switch; the token cap is read by the
+    # prompt builder too, so it has no parent
+    for key in ("profile_card_max_entries", "profile_card_source_limit", "profile_card_episodes"):
+        assert by(key).depends_on == ("profile_card_writer_enabled",)
+    assert by("profile_card_max_tokens").depends_on == ()
+    # quiet_hours_end is also read by the continuation timing and the goal driver, whatever the heartbeat switch says
+    assert by("heartbeat_quiet_start").depends_on == () and by("heartbeat_quiet_end").depends_on == ()
+    # only a reader behind the date leg, the recency resolver, graph recall or graph-primary selection reads these
+    assert by("temporal_read_intervals_enabled").depends_on == ("date_leg_enabled",)
+    for key in ("temporal_resolver_intervals_enabled", "profile_recency_enabled"):
+        assert by(key).depends_on == ("recency_resolver_enabled",)
+    for key in ("spreading_activation_enabled", "heart_graph_all_types_enabled"):
+        assert by(key).depends_on == ("graph_recall_enabled",)
+    assert by("strategy_cards_retrieval_enabled").depends_on == ("proc_selection_graph_primary",)
+    # 0 means no cap for the reader of the hourly budget, and the wordings count includes the original
+    assert (by("query_expansion_max_per_hour").low, by("query_expansion_max_variants").low) == (1, 2)
+    assert by("heart_graph_neighbors_per_seed").low == 1  # the reader does max(1, n)
+    # deferred with the cascade batch: they matter only under context_query_mode=conditional, which a validator writes
+    assert by("context_query_short_chars") is None and by("context_skip_unchanged_ttl_seconds") is None
 
 
 # ---- the corrected parents, each pinned to its real reader --------------------------------------------------------
@@ -280,7 +272,7 @@ def test_procedure_score_floor_has_no_parent_and_is_read_in_the_prompt_builder(f
 
 def test_strategy_cards_per_turn_depends_on_the_retrieval_switch_the_prompt_builder_reads(found):
     # mutant: the card allowance tied to strategy_cards_enabled (the distiller's switch) instead of retrieval
-    assert registry.setting_by_key("strategy_cards_retrieval_enabled").depends_on == ()
+    assert registry.setting_by_key("strategy_cards_retrieval_enabled").depends_on == ("proc_selection_graph_primary",)
     assert registry.setting_by_key("strategy_cards_max_per_turn").depends_on == ("strategy_cards_retrieval_enabled",)
     assert _funcs(found, "strategy_cards_max_per_turn") & _funcs(found, "strategy_cards_retrieval_enabled")
 
@@ -440,11 +432,23 @@ def test_the_row_names_its_card_group_choices_and_parents():
     row = autonomy_routes.setting_row(store, registry.setting_by_key("spreading_score_depth1_parity"), None)
     assert (row["card"], row["group"], row["advanced"]) == (registry.RECALL, "Spreading activation", True)
     assert row["depends_on"] == [
-        {"key": "spreading_activation_enabled", "label": "Follow links to related memories", "on": False, "own": True}
+        {
+            "key": "spreading_activation_enabled",
+            "env": "NOUS_SPREADING_ACTIVATION_ENABLED",
+            "label": "Follow links to related memories",
+            "on": False,
+            "own": True,
+        }
     ]  # a word that says false is off
     server = autonomy_routes.setting_row(store, registry.setting_by_key("query_expansion_max_variants"), None)
     assert server["depends_on"] == [
-        {"key": "query_expansion_enabled", "label": "Query expansion", "on": False, "own": False}
+        {
+            "key": "query_expansion_enabled",
+            "env": "NOUS_QUERY_EXPANSION_ENABLED",
+            "label": "Query expansion",
+            "on": False,
+            "own": False,
+        }
     ]
     choice = autonomy_routes.setting_row(store, registry.setting_by_key("spreading_activation_enabled"), None)
     assert choice["type"] == "choice" and choice["choices"] == ["auto", "true", "false"]

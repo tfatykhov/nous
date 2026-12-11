@@ -1003,14 +1003,15 @@ class Setting:
 
 
 def is_advanced(setting: Setting) -> bool:
-    """Whether the screen folds ``setting`` under "advanced" in a long group: a switch with no parent and a choice
-    stay in view, every number and every knob under a switch folds (``Setting.advanced`` decides when it is set)."""
+    """Whether the screen folds ``setting`` under "advanced" in a long group: a switch or a choice with no parent
+    stays in view, every number and every knob under a switch folds (``Setting.advanced`` decides when it is set)."""
     if setting.advanced is not None:
         return setting.advanced
     from nous.config import Settings
 
     kind = Settings.model_fields[setting.key].annotation
-    return not ((kind is bool and not setting.depends_on) or setting.choices or get_origin(kind) is Literal)
+    is_choice = bool(setting.choices) or get_origin(kind) is Literal
+    return not ((kind is bool or is_choice) and not setting.depends_on)
 
 
 RECALL = "What Nous recalls"
@@ -1039,9 +1040,9 @@ SETTINGS: tuple[Setting, ...] = (
         ),
         Setting(
             "query_expansion_max_variants",
-            "Extra wordings per search",
+            "Wordings per search, original included",
             "wordings",
-            1,
+            2,
             10,
             depends_on=("query_expansion_enabled",),
         ),
@@ -1057,7 +1058,7 @@ SETTINGS: tuple[Setting, ...] = (
             "query_expansion_max_per_hour",
             "Rephrased searches per hour",
             "per hour",
-            0,
+            1,
             100000,
             depends_on=("query_expansion_enabled",),
         ),
@@ -1138,8 +1139,12 @@ SETTINGS: tuple[Setting, ...] = (
             depends_on=("recency_resolver_enabled",),
         ),
         Setting("temporal_context_enabled", "Tell the model today's date"),
-        Setting("temporal_read_intervals_enabled", "Read the dates a fact covers"),
-        Setting("temporal_resolver_intervals_enabled", "Resolve dates a fact covers"),
+        Setting("temporal_read_intervals_enabled", "Read the dates a fact covers", depends_on=("date_leg_enabled",)),
+        Setting(
+            "temporal_resolver_intervals_enabled",
+            "Resolve dates a fact covers",
+            depends_on=("recency_resolver_enabled",),
+        ),
         Setting("temporal_said_date_enabled", "Show the day facts were said", advanced=False),
     ),
     *_group(
@@ -1282,6 +1287,7 @@ SETTINGS: tuple[Setting, ...] = (
                 "true",
                 "false",
             ),
+            depends_on=("graph_recall_enabled",),
         ),
         Setting(
             "spreading_activation_density_threshold",
@@ -1457,12 +1463,14 @@ SETTINGS: tuple[Setting, ...] = (
             50,
             depends_on=("graph_hub_autosurface_enabled",),
         ),
-        Setting("heart_graph_all_types_enabled", "Follow links from every memory kind"),
+        Setting(
+            "heart_graph_all_types_enabled", "Follow links from every memory kind", depends_on=("graph_recall_enabled",)
+        ),
         Setting(
             "heart_graph_neighbors_per_seed",
             "Linked memories per starting result",
             "memories",
-            0,
+            1,
             50,
             depends_on=("heart_graph_all_types_enabled",),
         ),
@@ -1544,6 +1552,11 @@ SETTINGS: tuple[Setting, ...] = (
         ),
         Setting("tinyhippo_recall_touch_enabled", "Count links used together", depends_on=("tinyhippo_lite_enabled",)),
         Setting(
+            "tinyhippo_consolidated_boost_enabled",
+            "Rank firm links higher",
+            depends_on=("tinyhippo_lite_enabled", "graph_adjacency_boost_enabled"),
+        ),
+        Setting(
             "tinyhippo_consolidated_boost_factor",
             "Extra weight of a firm link",
             "",
@@ -1551,11 +1564,7 @@ SETTINGS: tuple[Setting, ...] = (
             10.0,
             depends_on=("tinyhippo_consolidated_boost_enabled",),
         ),
-        Setting(
-            "tinyhippo_consolidated_boost_enabled",
-            "Rank firm links higher",
-            depends_on=("tinyhippo_lite_enabled", "graph_adjacency_boost_enabled"),
-        ),
+        Setting("tinyhippo_downscale_enabled", "Weaken links every sleep", depends_on=("tinyhippo_lite_enabled",)),
         Setting(
             "tinyhippo_alpha",
             "How much sleep weakens links",
@@ -1564,12 +1573,13 @@ SETTINGS: tuple[Setting, ...] = (
             1.0,
             depends_on=("tinyhippo_downscale_enabled",),
         ),
-        Setting("tinyhippo_downscale_enabled", "Weaken links every sleep", depends_on=("tinyhippo_lite_enabled",)),
     ),
     *_group(
         RECALL,
         "What goes into the prompt",
-        Setting("strategy_cards_retrieval_enabled", "Offer strategy cards"),
+        Setting(
+            "strategy_cards_retrieval_enabled", "Offer strategy cards", depends_on=("proc_selection_graph_primary",)
+        ),
         Setting(
             "strategy_cards_max_per_turn",
             "Strategy cards per turn",
@@ -1583,15 +1593,6 @@ SETTINGS: tuple[Setting, ...] = (
         Setting("fact_pin_top_k", "Top facts always kept", "facts", 0, 20),
         Setting("fact_source_marker_enabled", "Mark facts Nous wrote itself"),
         Setting("budget_scale_enabled", "Scale the prompt to the request"),
-        Setting("context_query_short_chars", "Longest request counted as short", "characters", 1, 2000),
-        Setting(
-            "context_skip_unchanged_ttl_seconds",
-            "Reuse an unchanged search for",
-            "seconds",
-            0,
-            86400,
-            depends_on=("context_skip_unchanged_query",),
-        ),
         Setting("context_episode_untagged_diversity_cap", "Untagged episodes shown per turn", "episodes", 0, 20),
         Setting("session_referent_enabled", "Show what the session is about"),
         Setting("followup_episode_budget_enabled", "Give follow-ups more conversation"),
@@ -1642,7 +1643,6 @@ SETTINGS: tuple[Setting, ...] = (
             "tokens",
             50,
             5000,
-            depends_on=("profile_card_enabled",),
         ),
         Setting(
             "profile_card_max_entries",
@@ -1650,7 +1650,7 @@ SETTINGS: tuple[Setting, ...] = (
             "lines",
             1,
             200,
-            depends_on=("profile_card_enabled",),
+            depends_on=("profile_card_writer_enabled",),
         ),
         Setting(
             "profile_card_source_limit",
@@ -1658,7 +1658,7 @@ SETTINGS: tuple[Setting, ...] = (
             "facts",
             1,
             1000,
-            depends_on=("profile_card_enabled",),
+            depends_on=("profile_card_writer_enabled",),
         ),
         Setting(
             "profile_card_episodes",
@@ -1666,7 +1666,7 @@ SETTINGS: tuple[Setting, ...] = (
             "conversations",
             0,
             50,
-            depends_on=("profile_card_enabled",),
+            depends_on=("profile_card_writer_enabled",),
         ),
         Setting("profile_intent_leg_enabled", "Add profile facts fitting the request"),
         Setting(
@@ -1714,7 +1714,7 @@ SETTINGS: tuple[Setting, ...] = (
             ),
         ),
         Setting("profile_fact_limit", "Facts in the user profile", "facts", 1, 200),
-        Setting("profile_recency_enabled", "Prefer newer profile facts"),
+        Setting("profile_recency_enabled", "Prefer newer profile facts", depends_on=("recency_resolver_enabled",)),
         Setting(
             "entity_profile_use",
             "Show profiles of named things",
@@ -1808,7 +1808,6 @@ SETTINGS: tuple[Setting, ...] = (
             "hour (UTC)",
             0,
             23,
-            depends_on=("heartbeat_enabled",),
             advanced=False,
         ),
         Setting(
@@ -1817,7 +1816,6 @@ SETTINGS: tuple[Setting, ...] = (
             "hour (UTC)",
             0,
             23,
-            depends_on=("heartbeat_enabled",),
             advanced=False,
         ),
         Setting(

@@ -259,8 +259,8 @@ def _parent_label(key: str) -> str:
 
 def setting_row(store: AutonomyStore, setting: Setting, last: Change | None) -> dict[str, Any]:
     """One setting as ``GET /autonomy/settings`` lists it. ``depends_on`` lists the switches it does nothing without,
-    each with its words, whether it is on now and whether it has a row of its own (``own``: the owner can turn it
-    on)."""
+    each with its environment variable, its words, whether it is on now and whether it has a row of its own
+    (``own``: the owner can turn it on)."""
     field = Settings.model_fields[setting.key]
     literal = get_origin(field.annotation) is Literal
     choices = list(get_args(field.annotation)) if literal else list(setting.choices) or None
@@ -271,6 +271,7 @@ def setting_row(store: AutonomyStore, setting: Setting, last: Change | None) -> 
         parents.append(
             {
                 "key": key,
+                "env": env_name(key),
                 "label": parent.label if parent is not None else _parent_label(key),
                 "on": _switch_on(value),
                 "own": parent is not None,

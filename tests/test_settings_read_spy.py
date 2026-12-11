@@ -30,8 +30,6 @@ READS: set[str] | None = None  # None = not armed (start-up reads are not counte
 # named, by the test of the code that reads it. A key the run does reach must come off this list (the test says so).
 _NEEDS = "needs a profile card or entity profile that is already written and shown"
 UNREACHED: dict[str, str] = {
-    "context_query_short_chars": "only with context_query_mode=conditional, no row (test_question_shaped_query)",
-    "context_skip_unchanged_ttl_seconds": "same, and needs a second identical turn (test_question_shaped_query)",
     "entity_profile_max_lines": "when a profile is settled, needs a model reply (test_entity_profile_settings)",
     "entity_profile_max_tokens": "same (test_entity_profile_settings)",
     "exemplar_density_threshold": "FactExtractor.extract_and_store, needs a model reply (test_exemplar_mode)",
@@ -64,6 +62,11 @@ class SpySettings(Settings):
         return super().__getattribute__(name)
 
 
+# Switches that hide what they sit beside when on: with mmr_skip_after_ce on, MMR is skipped whenever the cross encoder
+# reorders, so the run never reaches mmr_diversity_weight.
+_ON_HIDES = {"mmr_skip_after_ce"}
+
+
 def _change(settings: Settings, key: str, value) -> None:
     """Set a value as the screen does, while not counting the reads the store's own re-validation makes."""
     global READS
@@ -74,17 +77,20 @@ def _change(settings: Settings, key: str, value) -> None:
         READS = armed
 
 
-def _switches_on(settings: Settings) -> None:
-    """Turn on every switch a registered row depends on, as the screen would."""
+def _switches_on(settings: Settings, off: frozenset[str] = frozenset()) -> None:
+    """Turn on every switch a registered row depends on, as the screen would, then turn off those in ``off``."""
     store = AutonomyStore(None, settings)
     keys = {p for s in registry.SETTINGS for p in s.depends_on}
     keys |= {
         s.key
         for s in registry.SETTINGS
-        if Settings.model_fields[s.key].annotation is bool and not s.key.endswith("_only")
+        if Settings.model_fields[s.key].annotation is bool and not s.key.endswith("_only") and s.key not in _ON_HIDES
     }
+    for key in _ON_HIDES:
+        store._set(key, False)
     for key in keys:
-        store._set(key, "true" if Settings.model_fields[key].annotation is str else True)
+        is_text = Settings.model_fields[key].annotation is str
+        store._set(key, ("false" if is_text else False) if key in off else ("true" if is_text else True))
 
 
 async def _sweep(db, agent_id: str) -> None:
@@ -112,8 +118,9 @@ async def _sweep(db, agent_id: str) -> None:
     raise AssertionError(f"could not clean {tables}")
 
 
-@pytest.mark.postgres_only
-async def test_every_added_key_is_read_after_start(db, mock_embeddings):
+async def _workload(db, mock_embeddings, off: frozenset[str] = frozenset()) -> set[str]:
+    """Run the workload on a fresh spy with every switch on except those in ``off``; return the fields read after
+    start."""
     global READS
     from nous.api.retrieval_pipeline import run_recall_pipeline
     from nous.brain.brain import Brain
@@ -134,7 +141,7 @@ async def test_every_added_key_is_read_after_start(db, mock_embeddings):
     agent = "spy-read-spy"  # fixed: the mock vectors hash the text, so the run is the same every time
     await _sweep(db, agent)
     settings = SpySettings(_env_file=None, agent_id=agent)
-    _switches_on(settings)
+    _switches_on(settings, off)
     # Two switches no row of ours depends on, which the cross-episode pass needs besides its own.
     AutonomyStore(None, settings)._set("chunk_consolidation_enabled", True)
     register_shared_settings(settings)
@@ -142,8 +149,11 @@ async def test_every_added_key_is_read_after_start(db, mock_embeddings):
     heart = Heart(db, settings, embedding_provider=mock_embeddings)
     layer = CognitiveLayer(brain, heart, settings, identity_prompt="You are Nous.")
     activator = ResidualActivator(settings=settings, wm=heart.working_memory, db=db)
-    heart.set_residual_activator(activator)
-    heart.set_query_expander(QueryExpander(llm=object(), settings=settings, db=None))
+    # main builds each of these only under its own switch, so a run with that switch off does not build it
+    if "residual_activation_enabled" not in off:
+        heart.set_residual_activator(activator)
+    if "query_expansion_enabled" not in off:
+        heart.set_query_expander(QueryExpander(llm=object(), settings=settings, db=None))
     heart.date_window_parser = DateWindowParser(object(), settings)
     facts = [
         await heart.learn(
@@ -236,16 +246,22 @@ async def test_every_added_key_is_read_after_start(db, mock_embeddings):
                 limit=5,
                 trace=RetrievalTrace(capture_candidates=False),
             )
-            surfaced = [(f.id, "fact", 0.9 - i / 10, f.content) for i, f in enumerate(facts)]
-            await activator.record_surfaced(agent, "sess-spy", 1, surfaced)
-            acts = await activator.compute_activations(agent, "sess-spy", 2) or {f.id: 0.5 for f in facts}
-            activator.seed_for_spreading(acts)
-            activator.boost_scores([SimpleNamespace(id=f.id, score=0.4) for f in facts], acts)
-            _change(settings, "residual_decay_mode", "power_law")  # changed while running, as the screen does
-            await activator.compute_activations(agent, "sess-spy", 3)
-            _change(settings, "spreading_activation_enabled", "auto")  # the density gate reads its threshold
+            if "residual_activation_enabled" not in off:
+                surfaced = [(f.id, "fact", 0.9 - i / 10, f.content) for i, f in enumerate(facts)]
+                await activator.record_surfaced(agent, "sess-spy", 1, surfaced)
+                acts = await activator.compute_activations(agent, "sess-spy", 2) or {f.id: 0.5 for f in facts}
+                activator.seed_for_spreading(acts)
+                activator.boost_scores([SimpleNamespace(id=f.id, score=0.4) for f in facts], acts)
+                _change(settings, "residual_decay_mode", "power_law")  # changed while running, as the screen does
+                await activator.compute_activations(agent, "sess-spy", 3)
+            if "spreading_activation_enabled" not in off:
+                _change(settings, "spreading_activation_enabled", "auto")  # the density gate reads its threshold
             await run_recall_pipeline(
-                query=question, heart=heart, brain=brain, settings=settings, limit=5, apply_mmr=True
+                query=question,
+                heart=heart,
+                brain=brain,
+                settings=settings,
+                limit=5,
             )
             # the sleep pass: the blocks that hold these keys
             me = _sleep(settings)
@@ -256,24 +272,14 @@ async def test_every_added_key_is_read_after_start(db, mock_embeddings):
             ):
                 await SleepHandler._phase_stc_consolidation(me, {})
             await SleepHandler._phase_prune_hub_snapshots(me, {})
-            # a stream of labelled examples, then a classification-shaped question the exemplar leg answers
-            async with db.session() as s:
-                ep = Episode(agent_id=agent, summary="spy episode")
-                s.add(ep)
-                await s.commit()
-            stream = "\n".join(f"how do I reset my card pin {i}\nlabel: {i}" for i in range(3))
-            await ingest_exemplars(heart, settings, stream, ep.id, agent, logging.getLogger(__name__))
-            await run_recall_pipeline(
-                query="did I get charged twice", heart=heart, brain=brain, settings=settings, limit=5
-            )
             # the sleep writers, with a model that answers nothing usable: what they read before and around the call
-            for writer in (
-                EntityProfileWriter(db, settings, MagicMock(), agent),
-                ProfileCardWriter(db, settings, MagicMock(), agent),
-            ):
-                await writer.run_sleep()
-            await EntityProfileWriter(db, settings, MagicMock(), agent).rebuild("deploy")
-            await ingest_exemplars(heart, settings, stream, episode_id, agent, logging.getLogger("spy"))
+            if "entity_profile_writer_enabled" not in off:
+                await EntityProfileWriter(db, settings, MagicMock(), agent).run_sleep()
+                await EntityProfileWriter(db, settings, MagicMock(), agent).rebuild("deploy")
+            if "profile_card_writer_enabled" not in off:
+                await ProfileCardWriter(db, settings, MagicMock(), agent).run_sleep()
+            if "exemplar_extraction_enabled" not in off:
+                await ingest_exemplars(heart, settings, stream, episode_id, agent, logging.getLogger("spy"))
             await run_recall_pipeline(
                 query="did I get charged twice", heart=heart, brain=brain, settings=settings, limit=5
             )
@@ -286,9 +292,45 @@ async def test_every_added_key_is_read_after_start(db, mock_embeddings):
         await heart.close()
         await brain.close()
         await _sweep(db, agent)
+    return seen
+
+
+# Read even with the parent off, because the reader fetches the value before it looks at the switch; no effect.
+READ_BUT_NOT_USED: dict[str, str] = {
+    "keyed_fact_leg_k": "read as a default by helpers that get no rows when the leg is off",
+    "keyed_fact_leg_k2": "same",
+    "keyed_fact_leg_score": "same",
+    "mmr_skip_after_ce": "heart.recall reads it while it works out whether MMR is blocked, before it reads mmr_enabled",
+    "spreading_budget_enabled": "asked on every recall, then it cuts only rows found by links, and there are none",
+    "spreading_query_gate_order_only": "read to pick between two empty maps when the gate is off",
+    "query_expansion_original_weighted": "heart.recall reads it before it asks whether there are extra wordings",
+}
+
+
+def _depth(key: str) -> int:
+    """How many switches deep a switch is: 0 when no row makes it depend on anything."""
+    row = next((r for r in registry.SETTINGS if r.key == key), None)
+    return 0 if row is None or not row.depends_on else 1 + max(_depth(p) for p in row.depends_on)
+
+
+@pytest.mark.postgres_only
+async def test_every_added_key_is_read_after_start_and_only_with_its_parents_on(db, mock_embeddings):
+    seen = await _workload(db, mock_embeddings)
     unread = {s.key for s in ADDED if s.key not in seen}
     assert unread == set(UNREACHED), (
         f"read after start but still listed: {sorted(set(UNREACHED) - unread)}; "
         "never read after start (copied at start, or a path the run does not reach): "
         f"{sorted(unread - set(UNREACHED))}"
     )
+    # A parent is a switch the child does nothing without. One run per depth of parent, with every parent of that
+    # depth off and the rest on, so a child's other switches are on and cannot be what hides it. A child read with
+    # its parent off has the wrong parent.
+    parents = {p for s in ADDED for p in s.depends_on}
+    still_read: set[str] = set()
+    for depth in sorted({_depth(p) for p in parents}):
+        off = frozenset(p for p in parents if _depth(p) == depth)
+        reached = await _workload(db, mock_embeddings, off)
+        wrong = {s.key for s in ADDED if s.key in seen and s.key in reached and off & set(s.depends_on)}
+        assert not wrong - set(READ_BUT_NOT_USED), f"read although a parent is off ({sorted(off)}): {sorted(wrong)}"
+        still_read |= wrong
+    assert still_read == set(READ_BUT_NOT_USED), f"listed but not read: {sorted(set(READ_BUT_NOT_USED) - still_read)}"

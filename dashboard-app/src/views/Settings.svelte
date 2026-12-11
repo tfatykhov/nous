@@ -12,7 +12,7 @@
   } from '../lib/autonomy_settings';
   import {
     KILL_SWITCH_TEXT, KILL_SWITCH_TITLE, OFF_TEXT, RESET_LABEL, STALE_TEXT, SUBTITLE,
-    advancedCount, cardsOf, choiceText, groupSummary, indentOf, isStale, parentNotes, readSettings, resetSetting, resetText, savedText,
+    advancedCount, cardsOf, choiceText, groupSummary, indentOf, isChosen, isStale, parentNotes, readSettings, resetSetting, resetText, savedText,
     saveSetting, settingRangeText, shownRows, sourceText, typedNumber, resettable, unusedText, valueText,
     type SettingChanged, type SettingRow,
   } from '../lib/settings';
@@ -102,7 +102,8 @@
   function recheck() {
     for (const row of rows) {
       if (row.type !== 'bool' && row.type !== 'choice') continue;
-      const radio = document.getElementById(`set-${row.key}-${row.type === 'bool' ? (row.value ? 'on' : 'off') : row.value}`) as HTMLInputElement | null;
+      const word = row.type === 'bool' ? (row.value ? 'on' : 'off') : (row.choices ?? []).find((w) => isChosen(row, w));
+      const radio = document.getElementById(`set-${row.key}-${word}`) as HTMLInputElement | null;
       if (radio) radio.checked = true;
     }
   }
@@ -115,7 +116,8 @@
 {#snippet rowView(row: SettingRow, indent: number)}
   {@const said = notes[row.key]}
   {@const range = settingRangeText(row)}
-  {@const waiting = parentNotes(row)}
+  {@const waiting = parentNotes(row, rows)}
+  {@const described = `${waiting.length > 0 ? `set-p.${row.key} ` : ''}set-d.${row.key} set-f.${row.key}`}
   <li class="row indent-{indent}">
     <div class="what">
       {#if row.type === 'int' || row.type === 'float'}
@@ -131,7 +133,7 @@
         {#each ['off', 'on'] as word (word)}
           <label class="opt opt-{word}" class:on={row.value === (word === 'on')}>
             <input type="radio" id="set-{row.key}-{word}" name="set-{row.key}" value={word} checked={row.value === (word === 'on')}
-              disabled={busy !== null || killed} aria-describedby="set-d.{row.key} set-f.{row.key}"
+              disabled={busy !== null || killed} aria-describedby={described}
               onchange={() => void pick(row, word === 'on')} />
             <span>{SWITCH_WORDS[word]}</span>
           </label>
@@ -142,9 +144,9 @@
       <fieldset class="choice" disabled={busy !== null || killed}>
         <legend class="sr-only">{row.label}</legend>
         {#each row.choices ?? [] as word (String(word))}
-          <label class="opt" class:on={row.value === word}>
-            <input type="radio" id="set-{row.key}-{word}" name="set-{row.key}" value={String(word)} checked={row.value === word}
-              disabled={busy !== null || killed} aria-describedby="set-d.{row.key} set-f.{row.key}"
+          <label class="opt" class:on={isChosen(row, word)}>
+            <input type="radio" id="set-{row.key}-{word}" name="set-{row.key}" value={String(word)} checked={isChosen(row, word)}
+              disabled={busy !== null || killed} aria-describedby={described}
               onchange={() => void pick(row, String(word))} />
             <span>{choiceText(String(word))}</span>
           </label>
@@ -155,7 +157,7 @@
         <input id="set-i.{row.key}" class="value" type="text" inputmode={row.type === 'int' ? 'numeric' : 'decimal'}
           autocomplete="off" spellcheck="false" value={shownValue(row)} oninput={(e) => { drafts = { ...drafts, [row.key]: e.currentTarget.value }; }}
           onkeydown={(e) => { if (e.key === 'Enter' && edited(row) && !killed) void save(row); }}
-          aria-describedby="set-d.{row.key} set-f.{row.key}" disabled={busy !== null || killed} />
+          aria-describedby={described} disabled={busy !== null || killed} />
         <span class="unit">{row.unit}</span>
         <Button size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null || killed || !edited(row)}
           aria-label="Save {row.label}" onclick={() => void save(row)}>{busy === row.key ? 'Saving…' : 'Save'}</Button>
@@ -164,7 +166,9 @@
       <!-- shortcut: no setting is a free text yet, so one is shown, not edited; the batch that brings one adds its control. -->
       <span class="shown">{valueText(row.value)}</span>
     {/if}
-    {#each waiting as sentence (sentence)}<p class="source source-unused">{sentence}</p>{/each}
+    {#if waiting.length > 0}
+      <div class="waiting" id="set-p.{row.key}">{#each waiting as sentence (sentence)}<p class="source source-unused">{sentence}</p>{/each}</div>
+    {/if}
     {#if row.help}<p class="help" id="set-d.{row.key}">{row.help}</p>{/if}
     <div class="source-line">
       <p class="source source-{row.source}" id="set-f.{row.key}">{sourceText(row)}</p>
@@ -234,7 +238,7 @@
               <div class="more">
                 <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" aria-expanded={advancedOpen[group.id] === true}
                   onclick={() => { advancedOpen = toggle(advancedOpen, group.id); }}>
-                  {advancedOpen[group.id] === true ? 'Hide the advanced settings' : `Show the ${folded} advanced settings`}
+                  {advancedOpen[group.id] === true ? 'Hide the advanced settings' : `Show the ${folded} advanced ${folded === 1 ? 'setting' : 'settings'}`}
                 </Button>
               </div>
             {/if}
@@ -310,6 +314,7 @@
   .source { font-size: 0.75rem; font-weight: 600; color: var(--muted); margin: 0; overflow-wrap: anywhere; }
   .source-here { color: var(--accent-text); }
   .source-unused { color: var(--warn-text); }
+  .waiting { display: contents; }
   .note { grid-column: 1 / -1; font-size: 0.8125rem; color: var(--save-ok); margin: 0.25rem 0 0; width: fit-content;
     max-width: 100%; overflow-wrap: anywhere; }
   .note-err { color: var(--save-err); }

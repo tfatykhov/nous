@@ -6,7 +6,7 @@ import Settings from './Settings.svelte';
 import { initRouter } from '../lib/router';
 import { change } from '../lib/testing/autonomyFixtures';
 import {
-  FOLD_AT, advancedCount, cardsOf, choiceText, groupSummary, indentOf, parentNotes, shownRows, slug,
+  FOLD_AT, advancedCount, cardsOf, choiceText, groupSummary, indentOf, isChosen, parentNotes, resetText, savedText, shownRows, slug,
   type SettingParent, type SettingRow,
 } from '../lib/settings';
 
@@ -37,7 +37,7 @@ function row(key: string, over: Partial<SettingRow> = {}): SettingRow {
     last_change: null, saved: null, card: 'Card A', group: 'Group one', depends_on: [], advanced: false, ...over,
   };
 }
-const parent = (key: string, label: string, on: boolean, own = true): SettingParent => ({ key, label, on, own });
+const parent = (key: string, label: string, on: boolean, own = true, env?: string): SettingParent => ({ key, label, on, own, env });
 const SWITCH = (key: string, over: Partial<SettingRow> = {}) =>
   row(key, { type: 'bool', low: null, high: null, unit: '', value: false, server_value: false, default: false, ...over });
 const group = (card: string, label: string, n: number, over: Partial<SettingRow> = {}) =>
@@ -153,7 +153,7 @@ describe('Settings: groups', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Save Long number 0' }));
     await screen.findByText('Saved: 7 things.');
     expect(screen.queryByText('The knob')).toBeNull();
-    expect(screen.getByRole('button', { name: 'Show the 1 advanced settings' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Show the 1 advanced setting' })).toBeTruthy();
   });
 });
 
@@ -178,6 +178,23 @@ describe('Settings: knobs under a switch', () => {
     expect(within(rowOf('Query rewriting')).getByText('Needs Query expansion, which is set on the server.')).toBeTruthy();
   });
 
+  it('the sentence under a knob follows its switch at once, and the parent sentence is part of what the control says', async () => {
+    // mutant: the sentence read from the answer that came with the knob, so it stays after the switch is turned on
+    rows = [
+      SWITCH('spread', { label: 'Follow links' }),
+      row('depth', { label: 'Hops', depends_on: [parent('spread', 'Follow links', false)] }),
+    ];
+    render(Settings);
+    await fireEvent.click(await screen.findByRole('button', { name: /^Group one/ }));
+    const hops = screen.getByLabelText('Hops');
+    expect(hops.getAttribute('aria-describedby')?.split(' ')[0]).toBe('set-p.depth');
+    expect(document.getElementById('set-p.depth')?.textContent).toContain('No effect while "Follow links" is off.');
+    await fireEvent.click(screen.getByRole('radio', { name: 'On' }));
+    await screen.findByText('Saved: On.');
+    expect(screen.queryByText(/No effect while/)).toBeNull();
+    expect(screen.getByLabelText('Hops').getAttribute('aria-describedby')).toBe('set-d.depth set-f.depth');
+  });
+
   it('a choice shows each word as a radio and saves the word picked', async () => {
     rows = [row('mode', { label: 'How links are found', type: 'choice', choices: ['auto', 'true', 'false'], low: null, high: null, unit: '', value: 'auto' })];
     render(Settings);
@@ -187,7 +204,7 @@ describe('Settings: knobs under a switch', () => {
     expect(screen.getByRole('radio', { name: 'Automatic' })).toBeTruthy();
     expect((screen.getByRole('radio', { name: 'Automatic' }) as HTMLInputElement).checked).toBe(true);
     await fireEvent.click(screen.getByRole('radio', { name: 'Never' }));
-    expect(await screen.findByText('Saved: false.')).toBeTruthy();
+    expect(await screen.findByText('Saved: Never.')).toBeTruthy();
     expect(calls.find((c) => c.method === 'PUT')).toMatchObject({ url: '/autonomy/settings/mode', body: { value: 'false', expected: null } });
     expect((screen.getByRole('radio', { name: 'Never' }) as HTMLInputElement).checked).toBe(true);
   });
@@ -243,7 +260,8 @@ describe('Settings: the pure parts', () => {
     const d = row('d', { depends_on: [parent('c', 'C', true)] });
     const all = [p, a, b, c, d];
     expect([p, a, b, c, d].map((r) => indentOf(r, all))).toEqual([0, 1, 2, 2, 2]);
-    expect(indentOf(row('s', { depends_on: [parent('server', 'S', false, false)] }), all)).toBe(1);
+    expect(indentOf(row('s', { depends_on: [parent('server', 'S', false, false)] }), all)).toBe(0); // no row, no level
+    expect(indentOf(row('o', { depends_on: [parent('elsewhere', 'E', true)] }), all)).toBe(0); // another group's switch
   });
 
   it('notes name an off switch by its words, and a server switch as set on the server', () => {
@@ -253,6 +271,29 @@ describe('Settings: the pure parts', () => {
     ]);
     expect(parentNotes(row('none'))).toEqual([]);
     expect(parentNotes({ ...row('old'), depends_on: undefined })).toEqual([]);
+  });
+
+  it('a switch with a row is read from the rows as they are now, not from the answer that came with the knob', () => {
+    // mutant: the sentence taken from `on`, so it stays after the owner turned the switch on (and is missing after off)
+    const knob = row('k', { depends_on: [parent('p', 'Switch', false)] });
+    expect(parentNotes(knob, [SWITCH('p', { value: true }), knob])).toEqual([]);
+    const on = row('k', { depends_on: [parent('p', 'Switch', true)] });
+    expect(parentNotes(on, [SWITCH('p', { value: false }), on])).toEqual(['No effect while "Switch" is off.']);
+    expect(parentNotes(on, [row('p', { type: 'choice', value: 'False' }), on])).toHaveLength(1);
+    expect(parentNotes(on, [row('p', { type: 'choice', value: 'auto' }), on])).toEqual([]);
+  });
+
+  it('a server switch names its environment variable', () => {
+    const lone = row('s', { depends_on: [parent('q', 'Query expansion', false, false, 'NOUS_QUERY_EXPANSION_ENABLED')] });
+    expect(parentNotes(lone)).toEqual(['Needs Query expansion, which is set on the server (NOUS_QUERY_EXPANSION_ENABLED).']);
+  });
+
+  it('a choice is compared in lower case and its words are used in the saved sentences', () => {
+    const mode = row('mode', { type: 'choice', choices: ['auto', 'true'], value: 'AUTO', unit: '' });
+    expect(isChosen(mode, 'auto')).toBe(true);
+    expect(isChosen(mode, 'true')).toBe(false);
+    expect(savedText({ ...mode, value: 'true' }, true)).toBe('Saved: Always.');
+    expect(resetText({ ...mode, value: 'auto' }, true)).toBe("Back to the server's value: Automatic.");
   });
 
   it('choice words', () => {
