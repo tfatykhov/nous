@@ -263,6 +263,8 @@ export const REFRESH_LABEL = 'Refresh';
 export const ACTOR_WORDS: Record<string, string> = {
   proxy: 'from the dashboard',
   owner: "with the owner's secret",
+  // Settings to UI, Phase 1b: a value RuntimeConfig had saved in nous_system.config, copied into the store at start.
+  copied: 'by copying the value saved before',
 };
 
 export const SETTING_WORDS: Record<ToolSetting, string> = { allowed: 'Allowed', denied: 'Not allowed' };

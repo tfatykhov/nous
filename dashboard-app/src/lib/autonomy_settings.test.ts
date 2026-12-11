@@ -23,7 +23,11 @@ describe('autonomy settings: the words', () => {
     // Nothing on the screen says the server's own settings always win: a limit may go above the server's value.
     expect(PREFERENCES_TEXT).not.toMatch(/always win/);
     expect(SETTING_WORDS).toEqual({ allowed: 'Allowed', denied: 'Not allowed' });
-    expect(ACTOR_WORDS).toEqual({ proxy: 'from the dashboard', owner: "with the owner's secret" });
+    expect(ACTOR_WORDS).toEqual({
+      proxy: 'from the dashboard',
+      owner: "with the owner's secret",
+      copied: 'by copying the value saved before',
+    });
     expect(GROUPS.map((g) => g.words)).toEqual(['Reading', 'Writing', 'Starting work', 'Reaching outside', 'Tools from other servers']);
     expect(TOOL_FILTERS.map((f) => f.label)).toEqual(['All', 'Changed', 'Not allowed']);
     expect(OFF_TEXT).toContain('NOUS_AUTONOMY_SETTINGS_ENABLED=true');
