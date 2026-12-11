@@ -477,14 +477,14 @@ async def test_said_date_is_saved_through_the_store_and_answers_persisted(db, ag
     runtime.store = store
     app = _app(db, settings, store)
     ok = await _send(app, "POST", "/admin/said-date", headers=OWNER, json={"enabled": True})
-    assert ok.json() == {"enabled": True, "persisted": True, "render_enabled": False}
+    assert ok.json() == {"enabled": True, "persisted": True, "render_enabled": False, "settings_page": True}
     assert await _rows(db, agent_id) == {"temporal_said_date_enabled": True} and runtime._overrides == {}
     assert await _config(db) == {"temporal_said_date_enabled": True}
 
     store._db = _RaisesAtCommit(db, landed=False)
     lost = await _send(app, "POST", "/admin/said-date", headers=OWNER, json={"enabled": False})
     assert lost.status_code == 200
-    assert lost.json() == {"enabled": True, "persisted": False, "render_enabled": False}  # what the database holds
+    assert lost.json() == {"enabled": True, "persisted": False, "render_enabled": False, "settings_page": True}
     assert await _config(db) == {"temporal_said_date_enabled": True}  # the dual-write was in the lost transaction
 
 

@@ -340,14 +340,16 @@ async def test_post_admin_said_date_applies_to_the_next_render_and_is_stored(db,
     try:
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://nous") as client:
-            assert (await client.get("/admin/said-date")).json() == {"enabled": False, "render_enabled": False}
+            read = (await client.get("/admin/said-date")).json()
+            assert read == {"enabled": False, "render_enabled": False, "settings_page": False}
             bad = await client.post(
                 "/admin/said-date", json={"enabled": "yes"}, headers={"X-Nous-Owner-Secret": secret}
             )
             assert bad.status_code == 400
             ok = await client.post("/admin/said-date", json={"enabled": True}, headers={"X-Nous-Owner-Secret": secret})
-            assert ok.json() == {"enabled": True, "persisted": True, "render_enabled": False}
-            assert (await client.get("/admin/said-date")).json() == {"enabled": True, "render_enabled": False}
+            assert ok.json() == {"enabled": True, "persisted": True, "render_enabled": False, "settings_page": False}
+            read = (await client.get("/admin/said-date")).json()
+            assert read == {"enabled": True, "render_enabled": False, "settings_page": False}
         async with db.session() as s:
             row = (await s.execute(text("SELECT value FROM nous_system.config WHERE key = :k"), {"k": key})).first()
         assert row is not None and row[0] is True
@@ -392,7 +394,7 @@ async def test_post_says_when_the_change_was_not_stored(tmp_path):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://nous") as client:
         ok = await client.post("/admin/said-date", json={"enabled": True}, headers={"X-Nous-Owner-Secret": secret})
     assert ok.status_code == 200
-    assert ok.json() == {"enabled": True, "persisted": False, "render_enabled": True}
+    assert ok.json() == {"enabled": True, "persisted": False, "render_enabled": True, "settings_page": False}
     assert RuntimeConfig.get().get_said_date_enabled(settings) is True  # the live change applied
 
 

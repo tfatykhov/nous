@@ -1881,7 +1881,11 @@ def create_app(
         return JSONResponse({"enabled": now, "persisted": persisted, **_said_date_needs()})
 
     def _said_date_needs() -> dict[str, bool]:
-        return {"render_enabled": getattr(settings, "temporal_render_enabled", False) is True}
+        # settings_page: the Settings page holds it (the settings store is on), so the dashboard's card only shows it
+        return {
+            "render_enabled": getattr(settings, "temporal_render_enabled", False) is True,
+            "settings_page": _settings_store() is not None,
+        }
 
     _said_date_lock = asyncio.Lock()
 
