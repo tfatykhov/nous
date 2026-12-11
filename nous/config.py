@@ -189,7 +189,9 @@ class Settings(BaseSettings):
     # overconfidence. 1.0 captures ~90% of the available Brier gain at zero
     # inflation risk. Do not raise above 1.0 without first auditing
     # sweep-resolution leniency.
-    confidence_calibration_factor: float = 1.0
+    confidence_calibration_factor: float = Field(
+        1.0, description="Multiplies the confidence of each decision Nous records (1.0 = as stated)."
+    )
 
     # Outcome-based retrieval demotion (2026-07-27). Superseded and noise
     # decisions were outranking the current one in the "## Related Decisions"
@@ -319,7 +321,9 @@ class Settings(BaseSettings):
     hybrid_keyword_or_fallback_enabled: bool = False
 
     # F017: Relevance floor
-    relevance_floor_enabled: bool = True
+    relevance_floor_enabled: bool = Field(
+        True, description="Stop adding memories to the context after a sharp drop in relevance score."
+    )
 
     # F038-2.1: Procedure score floor (embedding mode only)
     procedure_score_floor: float = 0.40
@@ -351,7 +355,9 @@ class Settings(BaseSettings):
     # **PROD DEPLOY GATE:** do NOT ship this ON to prod until skill-path dedup lands — the
     # catalog faithfully lists duplicate procedures (51/62 audit). Pin
     # NOUS_PROC_CATALOG_ENABLED=false in the prod env until then.
-    proc_catalog_enabled: bool = True  # render the static breadth catalog (catalog-first)
+    proc_catalog_enabled: bool = Field(  # render the static breadth catalog (catalog-first)
+        True, description="List the known skills by name in each turn's context."
+    )
     proc_catalog_max: int = Field(default=100, ge=1, le=500)  # safety cap on catalog row count
     proc_catalog_desc_chars: int = Field(default=120, ge=20, le=500)  # per-row desc truncation
     proc_catalog_max_chars: int = Field(default=8000, ge=500, le=40000)  # hard total-size cap (>= header + 1 row)
@@ -373,12 +379,16 @@ class Settings(BaseSettings):
     # Sized to fit a real (full-fidelity) skill body; oversized skills are capped
     # with a pointer to get_procedure for the untruncated full body. The total is
     # still bounded by the per-frame procedure budget (build() accumulates).
-    proc_recommended_body_max_chars: int = 2500
+    proc_recommended_body_max_chars: int = Field(
+        2500, description="Longest text of a recommended skill shown in the context; a longer one is cut."
+    )
     # Graph K-line fan-out: procedure neighbors pulled per recalled seed.
     proc_graph_neighbors_per_seed: int = 3
 
     # F017: Diminishing returns cutoff (used by adaptive relevance filter)
-    relevance_drop_ratio: float = 0.5
+    relevance_drop_ratio: float = Field(
+        0.5, description="A memory scoring below this share of the one before it ends the list."
+    )
 
     # Adaptive relevance filter: per-type min/max result overrides (JSON dicts)
     # e.g. NOUS_RELEVANCE_MIN_RESULTS='{"fact": 2, "decision": 1}'
@@ -888,7 +898,9 @@ class Settings(BaseSettings):
     # 2 per key. Chat episodes carry no tags, so all of them share the "unknown" key and
     # at most 2 reach the relevance filter. This caps that untagged bucket alone (0 = no
     # cap); tagged buckets keep 2, and decisions and facts are unchanged. 2 = as before.
-    context_episode_untagged_diversity_cap: int = Field(default=2, ge=0)
+    context_episode_untagged_diversity_cap: int = Field(
+        default=2, ge=0, description="Most past conversations without a tag shown in one turn (0 = no cap)."
+    )
 
     @field_validator("effort", mode="before")
     @classmethod
@@ -904,8 +916,8 @@ class Settings(BaseSettings):
         return v
 
     # F017: Staleness penalty
-    staleness_penalty_enabled: bool = True
-    staleness_half_life_days: int = 30
+    staleness_penalty_enabled: bool = Field(True, description="Rank older facts lower than newer ones.")
+    staleness_half_life_days: int = Field(30, description="Age in days at which a fact's rank counts half.")
 
     # Sleep-cycle stale_scan phase: deactivate facts that are old AND
     # never recalled. Prior filter (active=true AND superseded_by IS NOT NULL
@@ -999,7 +1011,9 @@ class Settings(BaseSettings):
     abandoned_recovery_mark_max_per_cycle: int = 200
 
     # F025 P2-C: Transcript truncation limit for episode summarization
-    transcript_max_chars: int = 16000
+    transcript_max_chars: int = Field(
+        16000, description="Size in characters of each piece of a conversation that is summarized."
+    )
 
     # ── Memory fidelity caps (2026-07-02 non-configurable-constants scan) ──
     # Lossless-capture model: capture-side caps are SANITY BOUNDS (paste-bomb
@@ -1222,10 +1236,12 @@ class Settings(BaseSettings):
     session_idle_timeout: int = Field(
         default=1800,
         validation_alias="NOUS_SESSION_TIMEOUT",
+        description="Seconds without a message before a conversation is ended and reflected on.",
     )
     sleep_timeout: int = Field(
         default=7200,
         validation_alias="NOUS_SLEEP_TIMEOUT",
+        description="Seconds without any activity before Nous goes to sleep and tidies its memory.",
     )
     sleep_check_interval: int = Field(
         default=60,
@@ -2416,7 +2432,7 @@ class Settings(BaseSettings):
     action_gating_iterative_multiplier: float = 2.0  # Layer 3: threshold multiplier for iterative commands
 
     # F030: MMR Diversity Re-Ranking
-    mmr_enabled: bool = False
+    mmr_enabled: bool = Field(False, description="Reorder recalled memories so near-duplicates do not crowd the top.")
     mmr_diversity_weight: float = Field(
         default=0.7,
         ge=0.0,
@@ -2448,14 +2464,16 @@ class Settings(BaseSettings):
     # ad-hoc shell sessions; now persisted as the default so the win
     # doesn't silently regress when no override is supplied.
     cross_encoder_model: str = "BAAI/bge-reranker-v2-m3"
-    cross_encoder_max_candidates: int = 30
+    cross_encoder_max_candidates: int = Field(30, description="How many top results the reranker reorders.")
     cross_encoder_text_limit: int = 512
     # With the CE on, heart.recall reranks the merged head BEFORE its [:limit]
     # cut, so the CE's order decides which rows are served. True: Heart selects
     # exactly the rows it would with the CE off (RRF order, MMR gate, the same
     # cut), then the CE reorders only those, each carrying its CE sigmoid score.
     # No effect with the CE off. False (default): today's behavior, unchanged.
-    cross_encoder_order_only: bool = False
+    cross_encoder_order_only: bool = Field(
+        False, description="The reranker only reorders the results it is given and never drops one."
+    )
 
     # F024: Critic Agent
     critic_enabled: bool = True
@@ -2470,7 +2488,9 @@ class Settings(BaseSettings):
     # F110 v2 frame context. On: FrameEngine.select takes the previous assistant
     # message, and a short affirmative-led reply to an offer in its last 200
     # chars selects `task` (match_method "referent"). Off: selection unchanged.
-    frame_context_enabled: bool = False
+    frame_context_enabled: bool = Field(
+        False, description="Read a short request together with Nous's previous reply to pick its frame."
+    )
     # A reply of at most this many whitespace-separated words is short.
     frame_short_reply_max_words: int = Field(default=6, ge=1)
     # Keyword hits (single-word pattern 1, multi-word 2) at which a reply keeps
@@ -2480,7 +2500,9 @@ class Settings(BaseSettings):
     # F110 v2 frame carry. On: FrameEngine.select keeps a carried frame (strength > 0)
     # for a short affirmative-led or courtesy reply below frame_switch_min_hits hits,
     # or for any reply with no keyword hit (match_method "carried"). Off: unchanged.
-    frame_carry_enabled: bool = False
+    frame_carry_enabled: bool = Field(
+        False, description="Keep the frame of the last turns for a short follow-up reply."
+    )
     # F110 v2 session referent. On: the runner keeps each channel's last interactive
     # reply in process and, on a new session's first turn (empty conversation) on the
     # same channel, passes it to pre_turn with its age. Off: nothing kept or passed.

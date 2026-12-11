@@ -273,8 +273,9 @@ def test_the_gate_refuses_what_the_1a_store_cannot_hold(monkeypatch, found, prel
 
 
 def _row_problems(rows: tuple[Setting, ...]) -> dict[str, str]:
-    """Why a registered row is not fit for the screen: no label or one above six words, a number without a range or with
-    one outside the field's own bounds, or a key that is also a limit or an entry."""
+    """Why a registered row is not fit for the screen: no label or one above six words, no help (the field's
+    description), a number without a range or with one outside the field's own bounds, or a key that is also a limit or
+    an entry."""
     others = {limit.key for limit in LIMITS} | {entry.key for entry in ENTRIES}
     out = {}
     for row in rows:
@@ -283,6 +284,8 @@ def _row_problems(rows: tuple[Setting, ...]) -> dict[str, str]:
             out[row.key] = "label"
         elif row.key in others:
             out[row.key] = "also a limit or an entry"
+        elif not field.description:
+            out[row.key] = "help"
         elif field.annotation in (int, float):
             bounds = {type(m).__name__: m for m in field.metadata if isinstance(m, annotated_types.BaseMetadata)}
             if row.low is None or row.high is None or row.low > row.high:
@@ -304,6 +307,7 @@ def test_the_row_check_refuses_each_bad_row():
         (
             Setting("mmr_enabled"),  # no label
             Setting("rrf_k", "Seven words is one word too many"),
+            Setting("tool_guard_enabled", "Guard"),  # no description
             Setting("max_turns", "Turns", "turns", 1, 10),  # a limit
             Setting("cross_encoder_max_candidates", "Results"),  # no range
             Setting("fact_format_max_chars", "Cap", "characters", 10, 100),  # ge=50
@@ -313,6 +317,7 @@ def test_the_row_check_refuses_each_bad_row():
     ) == {
         "mmr_enabled": "label",
         "rrf_k": "label",
+        "tool_guard_enabled": "help",
         "max_turns": "also a limit or an entry",
         "cross_encoder_max_candidates": "range",
         "fact_format_max_chars": "low below the field's bound",

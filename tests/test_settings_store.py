@@ -181,6 +181,18 @@ def test_the_candidate_holds_a_new_value_of_every_registered_key(setting):
     assert getattr(store._candidate({setting.key: value}), setting.key) == value
 
 
+@pytest.mark.parametrize("setting", registry.SETTINGS, ids=lambda s: s.key)
+async def test_every_registered_key_is_saved_and_reset_through_the_store(db, agent_id, cleanup, setting):
+    # mutant: a key the write path cannot hold (an alias, a type or a validator the scan missed)
+    settings, store = await _store(db, agent_id)
+    server = store.setting_host[setting.key]
+    value = _other_value(setting, server)
+    assert await store.set_setting(setting.key, value, "owner") is True
+    assert getattr(settings, setting.key) == value and store.setting_source(setting.key) == "here"
+    assert await store.clear_setting(setting.key, "owner") is True
+    assert getattr(settings, setting.key) == server and await _rows(db, agent_id) == {}
+
+
 async def test_a_stale_expected_is_409_and_a_matching_one_lands(db, agent_id, cleanup):
     settings, store = await _store(db, agent_id)
     await store.set_setting("mmr_enabled", True, "owner", expected=None)
