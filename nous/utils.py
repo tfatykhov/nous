@@ -16,6 +16,68 @@ logger = logging.getLogger(__name__)
 # holds them, or for a kill the kernel refused.
 _KILL_WAIT_SECONDS = 5.0
 
+# The only variables a command the agent runs (ordinary bash, a DAG completion check) inherits. The process holds
+# every API key and the app's database login, which owns the memory and settings tables. GITHUB_TOKEN stays: gh and
+# git authenticate through it, and runner.sh hands it to Claude Code jobs (which read their own login from a file),
+# as it does CSTP_TOKEN and CSTP_MCP_URL, the decisions server's login and address for the jobs' forge plugin. A
+# command still runs as this process's user, so this keeps secrets out of what it inherits, not out of its reach.
+AGENT_COMMAND_ENV = frozenset(
+    {
+        "PATH",
+        "HOME",
+        "LANG",
+        "LANGUAGE",
+        "LC_ALL",
+        "LC_CTYPE",
+        "TZ",
+        "TERM",
+        "USER",
+        "LOGNAME",
+        "SHELL",
+        "TMPDIR",
+        "NO_COLOR",
+        "GITHUB_TOKEN",
+        "GH_TOKEN",
+        "GH_HOST",
+        "GH_REPO",
+        "HTTPS_PROXY",
+        "HTTP_PROXY",
+        "NO_PROXY",
+        "https_proxy",
+        "http_proxy",
+        "no_proxy",
+        "SSL_CERT_FILE",
+        "REQUESTS_CA_BUNDLE",
+        "NOUS_WORKSPACE_DIR",
+        "CLAUDE_CONFIG_DIR",
+        "CLAUDE_CODE_PLUGIN_SEED_DIR",
+        "PLAYWRIGHT_BROWSERS_PATH",
+        "HF_HOME",
+        "CSTP_TOKEN",
+        "CSTP_MCP_URL",
+        # Windows only (development): without SYSTEMROOT a child Python cannot start there.
+        "SYSTEMROOT",
+        "COMSPEC",
+        "PATHEXT",
+    }
+)
+
+
+def agent_command_env() -> dict[str, str]:
+    """The environment of a command the agent runs: the AGENT_COMMAND_ENV variables, plus the db_query tool's
+    read-only login as the PG* variables psql reads, when that login is set up (NOUS_READER_DB_PASSWORD)."""
+    env = {k: v for k, v in os.environ.items() if k in AGENT_COMMAND_ENV}
+    reader_password = os.environ.get("NOUS_READER_DB_PASSWORD", "")
+    if reader_password:
+        env.update(
+            PGHOST=os.environ.get("DB_HOST", "localhost"),
+            PGPORT=os.environ.get("DB_PORT", "5432"),
+            PGDATABASE=os.environ.get("DB_NAME", "nous"),
+            PGUSER=os.environ.get("NOUS_READER_DB_USER", "nous_reader"),
+            PGPASSWORD=reader_password,
+        )
+    return env
+
 
 def text_overlap(a: str, b: str) -> float:
     """Word overlap ratio for deduplication.

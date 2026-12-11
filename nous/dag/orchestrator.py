@@ -113,7 +113,7 @@ from nous.heart.subtasks import SubtaskQueueFull
 from nous.heartbeat.dynamic import FINAL_RUN_FINDINGS_KEY, DynamicCheckLimitReached, render_findings
 from nous.observability.github_verify import GitHubReader
 from nous.storage.models import DAGNode, ExecutionDAG
-from nous.utils import kill_process_group
+from nous.utils import agent_command_env, kill_process_group
 
 if TYPE_CHECKING:
     from nous.dag.delivery import DAGResultDelivery
@@ -2311,7 +2311,7 @@ class DAGOrchestrator:
                     check_env["GITHUB_TOKEN"] = self._settings.github_token
                 check_env.update(nous_env)
             else:
-                check_env = {**os.environ, **nous_env}
+                check_env = {**agent_command_env(), **nous_env}
         except (ValueError, OSError) as e:
             logger.warning(
                 "F064.3: completion_check workspace setup failed for node %s — %s; "

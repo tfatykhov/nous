@@ -27,7 +27,6 @@ from nous import undo_journal, worker_options
 from nous.api import tool_policy
 from nous.api.attachment_store import MIN_PDF_TEXT_CHARS
 from nous.api.call_outcome import current_outcome
-from nous.api.commitment_routes import OWNER_SECRET_ENV
 from nous.api.execution_context import BACKGROUND_BASH_TIMEOUT
 from nous.api.preamble import CLAUDE_CODE_PREAMBLE
 from nous.api.tools import ToolDispatcher, _tool_error
@@ -36,7 +35,7 @@ from nous.cognitive.execution_ledger import observed_status
 from nous.config import Settings
 from nous.observability.model_calls import CallContext, context_kwargs
 from nous.team_task import PathRefused, WriteFolder, check_room, file_in_folders
-from nous.utils import kill_process_group
+from nous.utils import agent_command_env, kill_process_group
 
 logger = logging.getLogger(__name__)
 
@@ -141,13 +140,6 @@ def _lineage_env(build: bool, gh_repo: str = "") -> dict[str, str]:
     if build:
         return {**env, **_LINEAGE_BUILD_FIXED_ENV}
     return {**env, "GH_REPO": gh_repo} if gh_repo else env
-
-
-def _agent_env() -> dict[str, str]:
-    """The environment of an ordinary (non-lineage) bash: this process's, without the variables the agent must
-    never read (F111: the owner's secret for the commitment close routes, should it be set here by mistake; F118: a
-    key only the judge uses is not passed to commands)."""
-    return {k: v for k, v in os.environ.items() if k not in (OWNER_SECRET_ENV, "TYPESAFE_API_KEY")}
 
 
 def _mcp_response(text: str) -> dict[str, Any]:
@@ -263,7 +255,7 @@ async def bash_tool(
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd=str(workspace),
-            env=_lineage_env(_lineage_build, "" if _lineage_runner else _gh_repo) if _lineage else _agent_env(),
+            env=_lineage_env(_lineage_build, "" if _lineage_runner else _gh_repo) if _lineage else agent_command_env(),
             # Own process group, so a timeout or a cancelled turn can stop the
             # whole command (``a; b``, pipelines), not only the /bin/sh parent.
             start_new_session=True,
