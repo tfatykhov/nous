@@ -119,7 +119,7 @@
   {@const said = notes[row.key]}
   {@const range = settingRangeText(row)}
   {@const waiting = [...parentNotes(row, rows), restartNote(row)].filter(Boolean)}
-  {@const described = `${waiting.length > 0 ? `set-p.${row.key} ` : ''}set-d.${row.key} set-f.${row.key}`}
+  {@const described = `${waiting.length > 0 ? `set-p.${row.key} ` : ''}set-d.${row.key} set-f.${row.key}${appliesText(row) ? ` set-a.${row.key}` : ''}`}
   <li class="row indent-{indent}">
     <div class="what">
       {#if row.type === 'int' || row.type === 'float'}
@@ -174,7 +174,7 @@
     {#if row.help}<p class="help" id="set-d.{row.key}">{row.help}</p>{/if}
     <div class="source-line">
       <p class="source source-{row.source}" id="set-f.{row.key}">{sourceText(row)}</p>
-      {#if appliesText(row)}<p class="source">{appliesText(row)}</p>{/if}
+      {#if appliesText(row)}<p class="source" id="set-a.{row.key}">{appliesText(row)}</p>{/if}
       {#if unusedText(row, killed)}<p class="source source-unused">{unusedText(row, killed)}</p>{/if}
       {#if resettable(row)}
         <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null}
@@ -321,7 +321,7 @@
   .source { font-size: 0.75rem; font-weight: 600; color: var(--muted); margin: 0; overflow-wrap: anywhere; }
   .source-here { color: var(--accent-text); }
   .source-unused { color: var(--warn-text); }
-  .waiting { display: contents; }
+  .waiting { grid-column: 1 / -1; display: grid; gap: 0.125rem; }
   .note { grid-column: 1 / -1; font-size: 0.8125rem; color: var(--save-ok); margin: 0.25rem 0 0; width: fit-content;
     max-width: 100%; overflow-wrap: anywhere; }
   .note-err { color: var(--save-err); }

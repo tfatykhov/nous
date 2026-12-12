@@ -270,6 +270,26 @@ def test_the_gate_refuses_a_restart_key_that_is_also_written_live(monkeypatch, f
         assert "applies=restart but it is also written live (RUNTIME_CONFIG_KEYS or an on_apply hook)" in refused[key]
 
 
+def test_the_gate_refuses_a_restart_key_a_validator_reads(monkeypatch, found, preload):
+    # mutant: a restart key checked by a validator: a live save is validated with the next start's restart values, so
+    # the pair that runs would never be checked together
+    assert {"tinyhippo_alpha", "continuation_debounce_seconds"} <= found.validated  # field and model validators
+    _inject(
+        monkeypatch,
+        Setting("tinyhippo_alpha", "x", "", 0, 1, applies="restart"),
+        Setting("continuation_debounce_seconds", "x", "", 0, 60, applies="restart"),
+    )
+    refused = _gate(found, preload)
+    for key in ("tinyhippo_alpha", "continuation_debounce_seconds"):
+        assert "applies=restart but a Settings validator reads it" in refused[key]
+    src = (
+        "class Settings:\n"
+        "    @field_validator('mmr_enabled')\n    def a(cls, v, info):\n        return info.data['rrf_k'] or v\n"
+        "    @model_validator(mode='after')\n    def b(self):\n        return self.vector_weight\n"
+    )
+    assert settings_reads._validator_reads(src) == {"mmr_enabled", "rrf_k", "vector_weight"}
+
+
 def test_the_gate_refuses_what_the_1a_store_cannot_hold(monkeypatch, found, preload):
     assert {"temporal_intervals_enabled", "programmatic_tools_timeout"} <= found.forced  # validators write them
     _inject(

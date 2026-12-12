@@ -1197,7 +1197,10 @@ class Settings(BaseSettings):
     episode_summary_max_tokens: int = Field(
         default=0,
         ge=0,
-        description="The longest summary reply, in tokens. 0 picks it from the switches that ask for more.",
+        description=(
+            "The longest summary reply, in tokens. 0 is automatic: the switches that ask for more get more. A small "
+            "cap can cut a summary off."
+        ),
     )
     # Pre-compaction fact extraction: total chars of the doomed-message snapshot shown to the LLM (head-truncated). Was
     # hardcoded 12000; fires once per compaction, under-capture is permanent loss.
@@ -2545,7 +2548,10 @@ class Settings(BaseSettings):
     )
     admission_threshold: float = Field(
         default=0.55,
-        description="The score (0 to 1) a new fact needs to be kept.",
+        description=(
+            "The score (0 to 1) a new fact needs to be kept. Its score adds up each weight times its part, so with "
+            "every weight at 0 no new fact is kept unless this is 0."
+        ),
     )
     admission_w_utility: float = Field(
         default=0.25,

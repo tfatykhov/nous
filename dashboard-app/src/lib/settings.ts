@@ -130,25 +130,19 @@ export const waitsForRestart = (row: SettingRow) =>
 /** The sentence under a setting that waits for a restart; empty for any other. */
 export const restartNote = (row: SettingRow) =>
   waitsForRestart(row)
-    ? `Saved: ${withUnit(shownValue(row, row.value), row.unit)}. Running now: ${withUnit(shownValue(row, row.running ?? null), row.unit)}. Applies after a restart.`
+    ? `At the next start: ${withUnit(shownValue(row, row.value), row.unit)}. Running now: ${withUnit(shownValue(row, row.running ?? null), row.unit)}. Applies after a restart.`
     : '';
 /** What a setting that applies after a restart says while nothing waits; empty for any other. */
 export const appliesText = (row: SettingRow) => (restarts(row) && !waitsForRestart(row) ? 'Applies after a restart.' : '');
 
-/** The sentence after a save. */
+/** The sentence after a save (a value that waits for a restart says so in the row's own note). */
 export const savedText = (row: SettingRow, changed: boolean) =>
-  !changed
-    ? 'That was already the saved value.'
-    : waitsForRestart(row)
-      ? `Saved: ${withUnit(shownValue(row, row.value), row.unit)}. It applies after the next restart.`
-      : `Saved: ${withUnit(shownValue(row, row.value), row.unit)}.`;
+  changed ? `Saved: ${withUnit(shownValue(row, row.value), row.unit)}.` : 'That was already the saved value.';
 /** The sentence after "Use the server's value". */
 export const resetText = (row: SettingRow, changed: boolean) =>
-  !changed
-    ? `This already uses the server's value: ${withUnit(shownValue(row, row.value), row.unit)}.`
-    : waitsForRestart(row)
-      ? `Back to the server's value: ${withUnit(shownValue(row, row.value), row.unit)}. It applies after the next restart.`
-      : `Back to the server's value: ${withUnit(shownValue(row, row.value), row.unit)}.`;
+  changed
+    ? `Back to the server's value: ${withUnit(shownValue(row, row.value), row.unit)}.`
+    : `This already uses the server's value: ${withUnit(shownValue(row, row.value), row.unit)}.`;
 
 /** A group with this many rows or more shows its main rows and folds the rest. */
 export const FOLD_AT = 13;
@@ -201,10 +195,13 @@ export function cardRestartText(rows: SettingRow[]): string {
     : `${noun(count, 'setting', 'settings')} wait for a restart. They are marked below.`;
 }
 
-/** What a long group shows when its advanced rows are folded: the main rows; a short group shows every row. */
+/** Whether a row stays out of sight while its group's advanced rows are folded (one waiting for a restart never). */
+const folds = (r: SettingRow) => r.advanced === true && !waitsForRestart(r);
+/** What a long group shows when its advanced rows are folded: the main rows and any that wait for a restart; a short
+ * group shows every row. */
 export const shownRows = (rows: SettingRow[], advancedOpen: boolean) =>
-  rows.length < FOLD_AT || advancedOpen ? rows : rows.filter((r) => !r.advanced);
-export const advancedCount = (rows: SettingRow[]) => (rows.length < FOLD_AT ? 0 : rows.filter((r) => r.advanced).length);
+  rows.length < FOLD_AT || advancedOpen ? rows : rows.filter((r) => !folds(r));
+export const advancedCount = (rows: SettingRow[]) => (rows.length < FOLD_AT ? 0 : rows.filter(folds).length);
 
 /** Whether a switch's value says off, as the server reads it: false, or a word that says no. */
 const isOff = (value: SettingValue) =>
@@ -214,16 +211,15 @@ const isOff = (value: SettingValue) =>
  * of its own is read from that row in `rows` (the page's current value, so a save changes the sentence at once; for a
  * switch that applies after a restart, the value running now); one without keeps the server's word. */
 export function parentNotes(row: SettingRow, rows: SettingRow[] = []): string[] {
-  return (row.depends_on ?? [])
-    .filter((p) => {
-      const own = p.own ? rows.find((r) => r.key === p.key) : undefined;
-      return own ? isOff(restarts(own) ? (own.running ?? null) : own.value) : !p.on;
-    })
-    .map((p) =>
-      p.own
-        ? `No effect while "${p.label}" is off.`
-        : `Needs ${p.label}, which is set on the server${p.env ? ` (${p.env})` : ''}.`,
-    );
+  return (row.depends_on ?? []).flatMap((p) => {
+    const own = p.own ? rows.find((r) => r.key === p.key) : undefined;
+    if (!(own ? isOff(restarts(own) ? (own.running ?? null) : own.value) : !p.on)) return [];
+    if (!p.own) return [`Needs ${p.label}, which is set on the server${p.env ? ` (${p.env})` : ''}.`];
+    // a restart switch saved on but still running off: the radio shows On, so "while it is off" would read wrong
+    return own && restarts(own) && !isOff(own.value)
+      ? [`No effect until the restart: "${p.label}" is saved as on but still runs off.`]
+      : [`No effect while "${p.label}" is off.`];
+  });
 }
 
 /** How far a row is indented under switches that have a row in the same group (`rows` is that group): 0 for a row

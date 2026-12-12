@@ -15,6 +15,7 @@ import pytest
 from nous.autonomy import registry
 from nous.autonomy.store import AutonomyStore
 from nous.config import Settings
+from nous.handlers import cap_candidate_facts
 from nous.heart.chunking import chunk_text, chunk_transcript
 from nous.heart.document_chunker import chunk_document
 from nous.heart.result_memory import classify_for_memory
@@ -215,6 +216,20 @@ def test_the_parents_hold_against_their_readers(found):
     for key in ("correction_input_max_chars", "correction_max_tokens", "correction_min_principle_chars"):
         assert by(key).depends_on == ("correction_extraction_enabled",)
     assert by("admission_threshold").depends_on == ("admission_control_enabled",)
+    # the attachment ingest goes through ingest_document_text, which stores nothing with document ingest off
+    for key in ("attachments_ingest_text_files", "attachments_ingest_pdfs"):
+        assert by(key).depends_on == ("attachments_enabled", "document_ingest_enabled")
+    # the undated-fact cap is used only with the broadened extraction; without it the cap is a fixed 5
+    assert by("candidate_facts_stable_limit").depends_on == ("extraction_coverage_broadened",)
+
+
+def test_the_undated_fact_cap_counts_only_with_the_broadened_extraction():
+    # mutant: candidate_facts_stable_limit shown as live with the switch off, where the reader uses a fixed 5
+    settings = Settings(_env_file=None, extraction_coverage_broadened=False, candidate_facts_stable_limit=2)
+    facts = [{"content": f"fact {i}"} for i in range(8)]
+    assert len(cap_candidate_facts(facts, settings)) == 5
+    _set(settings, "extraction_coverage_broadened", True)
+    assert len(cap_candidate_facts(facts, settings)) == 2
 
 
 def test_the_chunk_ranges_never_cross():

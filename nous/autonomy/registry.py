@@ -1757,9 +1757,16 @@ SETTINGS: tuple[Setting, ...] = (
     *_group(
         STORES,
         "Facts: what is kept",
-        Setting("candidate_facts_stable_limit", "Undated facts kept per episode", "facts", 1, 100),
         Setting("candidate_facts_event_limit", "Dated facts kept per episode", "facts", 1, 500),
         Setting("extraction_coverage_broadened", "Also keep events, states and details", advanced=False),
+        Setting(
+            "candidate_facts_stable_limit",
+            "Undated facts kept per episode",
+            "facts",
+            1,
+            100,
+            depends_on=("extraction_coverage_broadened",),
+        ),
         Setting("extraction_input_hardening_enabled", "Read conversations as data only", advanced=False),
         Setting("fact_min_content_chars", "Shortest fact kept", "characters", 0, 500),
         Setting("fact_native_cosine_threshold", "Likeness that makes a duplicate", "", 0.5, 1.0),
@@ -2110,13 +2117,13 @@ SETTINGS: tuple[Setting, ...] = (
         Setting(
             "attachments_ingest_text_files",
             "Store text files for search",
-            depends_on=("attachments_enabled",),
+            depends_on=("attachments_enabled", "document_ingest_enabled"),
             advanced=False,
         ),
         Setting(
             "attachments_ingest_pdfs",
             "Store PDF text for search",
-            depends_on=("attachments_enabled",),
+            depends_on=("attachments_enabled", "document_ingest_enabled"),
             advanced=False,
         ),
         Setting(

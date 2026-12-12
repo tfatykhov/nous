@@ -304,16 +304,16 @@ async def _workload(db, mock_embeddings, off: frozenset[str] = frozenset()) -> s
             await SleepHandler._phase_prune_hub_snapshots(me, {})
             # the sleep writers, with a model that answers nothing usable: what they read before and around the call
             if "entity_profile_writer_enabled" not in off:
-                await EntityProfileWriter(db, settings, MagicMock(), agent).run_sleep()
-                await EntityProfileWriter(db, settings, MagicMock(), agent).rebuild("deploy")
+                await _build(lambda: EntityProfileWriter(db, settings, MagicMock(), agent)).run_sleep()
+                await _build(lambda: EntityProfileWriter(db, settings, MagicMock(), agent)).rebuild("deploy")
             if "profile_card_writer_enabled" not in off:
-                await ProfileCardWriter(db, settings, MagicMock(), agent).run_sleep()
+                await _build(lambda: ProfileCardWriter(db, settings, MagicMock(), agent)).run_sleep()
             if "exemplar_extraction_enabled" not in off:
                 await ingest_exemplars(heart, settings, stream, episode_id, agent, logging.getLogger("spy"))
             await run_recall_pipeline(
                 query="did I get charged twice", heart=heart, brain=brain, settings=settings, limit=5
             )
-            dens = GraphDensifier(db, MagicMock(), None, settings, agent)
+            dens = _build(lambda: GraphDensifier(db, MagicMock(), None, settings, agent))
             await dens.backfill_chunks_cross_episode_live()
             await _stores(db, heart, brain, layer, settings, agent, off, decision)
         seen = READS

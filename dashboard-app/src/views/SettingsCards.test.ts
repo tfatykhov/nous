@@ -252,6 +252,11 @@ describe('Settings: the pure parts', () => {
     expect(shownRows(long, false)).toHaveLength(FOLD_AT - 1);
     expect(shownRows(long, true)).toHaveLength(FOLD_AT);
     expect(advancedCount(long)).toBe(1);
+    // a row that waits for a restart is never folded away, nor counted in "Show the N advanced settings"
+    const waiting = row('w', { advanced: true, applies: 'restart', value: 60, running: 30 });
+    expect(shownRows([...long, waiting], false).map((r) => r.key)).toContain('w');
+    expect(advancedCount([...long, waiting])).toBe(1);
+    expect(shownRows([...long, { ...waiting, value: 30 }], false).map((r) => r.key)).not.toContain('w');
   });
 
   it('indent is the depth of the switches, two at most', () => {

@@ -19,7 +19,7 @@ from nous.api.autonomy_routes import setting_row
 from nous.autonomy import registry
 from nous.autonomy import store as store_module
 from nous.autonomy.registry import Setting
-from nous.autonomy.store import AutonomyStore, apply_stored_settings
+from nous.autonomy.store import IGNORED_TEXT, AutonomyRefused, AutonomyStore, apply_stored_settings
 from nous.config import Settings
 from nous.storage.models import AutonomySetting, AutonomySettingLog
 from tests.test_autonomy_store import _RaisesAtCommit
@@ -209,3 +209,16 @@ async def test_the_evals_apply_restart_rows_as_a_first_start_does(db, agent_id, 
     settings = Settings(**_args(agent_id))
     assert await apply_stored_settings(db, agent_id, settings) == {RESTART: 120}
     assert getattr(settings, RESTART) == 120
+
+
+async def test_with_the_kill_switch_a_restart_row_shows_the_hosts_value_and_only_resets(db, agent_id, cleanup):
+    # mutant: the kill switch skipped for restart rows (the saved value applied at start or shown as the next one)
+    await _insert(db, agent_id, RESTART, 120, logged=120)
+    settings, store = await _store(db, agent_id, settings_overrides_ignored=True)
+    assert getattr(settings, RESTART) == 3600 and store.restart_saved == {}
+    assert _row(store) == (3600, 3600, "default")
+    with pytest.raises(AutonomyRefused) as refused:
+        await store.set_setting(RESTART, 300, "owner")
+    assert (refused.value.status, str(refused.value)) == (503, IGNORED_TEXT)
+    assert await store.clear_setting(RESTART, "owner") is True
+    assert await _rows(db, agent_id) == {} and getattr(settings, RESTART) == 3600
