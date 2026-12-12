@@ -2747,8 +2747,8 @@ SETTINGS: tuple[Setting, ...] = (
     # - event_bus_enabled: builds every event handler at start; a switch that builds components stays in env.
     *_group(
         TURNS,
-        "Models and thinking",
-        Setting("api_timeout_read", "Wait for a model reply", "seconds", 10, 1800, applies="restart"),
+        "Model calls",
+        Setting("api_timeout_read", "Wait for a model reply", "seconds", 60, 1800, applies="restart"),
         Setting("api_background_streaming_enabled", "Stream replies of background calls"),
         Setting(
             "api_background_timeout_read",
@@ -2766,8 +2766,8 @@ SETTINGS: tuple[Setting, ...] = (
         Setting("frame_carry_enabled", "Keep a short reply's frame"),
         Setting("frame_short_reply_max_words", "Most words in a short reply", "words", 1, 50),
         Setting("frame_switch_min_hits", "Keyword hits that change the frame", "hits", 1, 20),
-        Setting("session_idle_timeout", "Idle time before a conversation ends", "seconds", 60, 86400),
-        Setting("sse_ping_interval", "Time between keep-alive pings", "seconds", 1, 300),
+        Setting("session_idle_timeout", "Idle time before a conversation ends", "seconds", 300, 1800),
+        Setting("sse_ping_interval", "Time between keep-alive pings", "seconds", 5, 60),
     ),
     *_group(
         TURNS,
@@ -2787,7 +2787,7 @@ SETTINGS: tuple[Setting, ...] = (
         Setting(
             "smart_compress_max_k",
             "Lines kept from shortened output",
-            "lines",
+            "lines or items",
             5,
             1000,
             depends_on=("smart_compress_enabled",),
@@ -2826,14 +2826,14 @@ SETTINGS: tuple[Setting, ...] = (
             "programmatic_tools_max_concurrent",
             "Python runs at the same time",
             "runs",
-            1,
+            3,
             32,
             depends_on=("programmatic_tools_enabled",),
         ),
     ),
     *_group(
         TURNS,
-        "Web, browser and email",
+        "Web pages",
         Setting("web_fetch_max_chars", "Text kept from a fetched page", "characters", 1000, 200000),
     ),
     *_group(

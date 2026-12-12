@@ -44,7 +44,7 @@ KEYS_4 = RESTART_4 | frozenset(
     }
 )
 EARLIER = {"frame_context_enabled", "frame_carry_enabled"}  # on the card before this batch, with their own tests
-TURNS_GROUPS = ("Models and thinking", "A turn", "Long conversations", "Tools", "Web, browser and email")
+TURNS_GROUPS = ("Model calls", "A turn", "Long conversations", "Tools", "Web pages")
 # Kept on the server, with the reasons in the comment above this batch's groups in registry.SETTINGS.
 DEFERRED = (
     "model",
@@ -185,18 +185,19 @@ def test_the_parents_hold_against_their_readers(found):
 
 def test_the_ranges_never_reach_a_value_the_reader_misreads():
     # mutant: a range that lets 0 recent results through (tool_indices[-0:] keeps every result whole), a fetch cap
-    # above the fetch's own ceiling, or a wait of 0 seconds
+    # above the fetch's own ceiling, a pool the dashboard's reserve fills, a conversation idle time past Telegram's
+    # own, or a wait short enough to fail a plain reply or let a proxy cut a quiet stream
+    from nous.a2ui.sources import _INTERACTIVE_SLOT_RESERVE
     from nous.api.web_tools import _WEB_FETCH_CEILING_CHARS
+    from nous.telegram_bot import SESSION_TTL_SECONDS
 
     assert by("keep_last_tool_results").low >= 1
     assert by("web_fetch_max_chars").high == _WEB_FETCH_CEILING_CHARS
-    for key in (
-        "api_timeout_read",
-        "api_background_timeout_read",
-        "session_idle_timeout",
-        "sse_ping_interval",
-    ):
-        assert by(key).low >= 1, key
+    assert by("programmatic_tools_max_concurrent").low > _INTERACTIVE_SLOT_RESERVE
+    assert (by("session_idle_timeout").low, by("session_idle_timeout").high) == (300, SESSION_TTL_SECONDS)
+    assert by("api_timeout_read").low >= 60
+    assert (by("sse_ping_interval").low, by("sse_ping_interval").high) == (5, 60)
+    assert by("api_background_timeout_read").low >= 1
 
 
 def test_every_row_has_an_env_doc_row_that_points_at_the_screen():

@@ -1415,7 +1415,10 @@ class Settings(BaseSettings):
     session_idle_timeout: int = Field(
         default=1800,
         validation_alias="NOUS_SESSION_TIMEOUT",
-        description="Seconds without a message after which Nous ends a conversation and keeps it as an episode.",
+        description=(
+            "Seconds without a message after which Nous ends a conversation and keeps it as an episode. Telegram "
+            "starts a new one after 30 minutes whatever this is."
+        ),
     )
     sleep_timeout: int = Field(
         default=7200,
@@ -1573,7 +1576,10 @@ class Settings(BaseSettings):
     sse_ping_interval: int = Field(
         default=15,
         validation_alias="NOUS_SSE_PING_INTERVAL",
-        description="Seconds between the pings a streamed reply sends while it is quiet, to keep it open.",
+        description=(
+            "Seconds between the pings a streamed reply sends while it is quiet, to keep it open. An open companion "
+            "stream keeps the old value until it reconnects."
+        ),
     )  # Seconds between SSE comment-line pings on /chat/stream — keeps
     # the socket alive during stalls in pre_turn, compaction, or any
     # other non-streaming phase of stream_chat. Comment lines (`:`) are
@@ -1597,12 +1603,18 @@ class Settings(BaseSettings):
     # SmartCompress (F020 Phase 1)
     smart_compress_enabled: bool = Field(
         default=True,
-        description="Long repetitive tool output is cut to its most telling lines when it arrives; all is cached.",
+        description=(
+            "Long repetitive tool output is cut to its most telling lines when it arrives; the full output of a tool "
+            "that cannot be rerun is cached."
+        ),
     )
     # 8000, not 500: in 72 h of prod bash results, those under 2 KB saved 19.6 K chars in all (87 of 113 by dedup
     # alone) and those of 2-5 KB saved 92 K, while every cut costs a re-read; 10-20 KB results saved 613 K.
     smart_compress_min_chars: int = Field(default=8000, description="Tool output shorter than this is never shortened.")
-    smart_compress_max_k: int = Field(default=50, description="Most lines or items kept from one shortened output.")
+    smart_compress_max_k: int = Field(
+        default=50,
+        description="Most lines or items kept from one shortened output, besides error lines, which are always kept.",
+    )
     smart_compress_elbow_threshold: float = Field(
         default=0.3,
         description="A drop in line score larger than this ends the kept lines early; higher keeps more lines.",
@@ -1653,7 +1665,10 @@ class Settings(BaseSettings):
     stable_tool_set_enabled: bool = Field(
         default=True,
         validation_alias="NOUS_STABLE_TOOL_SET_ENABLED",
-        description="Every frame is offered the same tools, so the cached prompt stays valid when the frame changes.",
+        description=(
+            "Every frame but the first-run one is offered the same tools, so the cached prompt stays valid. Off, team "
+            "tasks are not given out."
+        ),
     )
     # Harness Phase 1a: what happens when the model calls a tool it was NOT
     # offered this iteration. Every per-context restriction (subtask
@@ -1696,7 +1711,9 @@ class Settings(BaseSettings):
     tool_bulk_result_chars: int = Field(
         default=50_000,
         validation_alias="NOUS_TOOL_BULK_RESULT_CHARS",
-        description="A working tool's result this long or more is cleared sooner, with a note not to rerun it; 0 is off.",
+        description=(
+            "A bash or Python result this long or more is cleared sooner, with a note not to rerun it; 0 is off."
+        ),
     )
     keep_last_tool_results: int = Field(
         default=2,
@@ -2971,7 +2988,9 @@ class Settings(BaseSettings):
     )
     # A reply of at most this many whitespace-separated words is short.
     frame_short_reply_max_words: int = Field(
-        default=6, ge=1, description="A reply of at most this many words counts as short when Nous picks its frame."
+        default=6,
+        ge=1,
+        description="Used by the two frame switches above: a reply of at most this many words counts as short.",
     )
     # Keyword hits (single-word pattern 1, multi-word 2) at which a reply keeps
     # its keyword frame over the referent rule and a carried frame: a clear new
@@ -2979,7 +2998,10 @@ class Settings(BaseSettings):
     frame_switch_min_hits: int = Field(
         default=2,
         ge=1,
-        description="Keyword hits at which a reply gets the frame its words point to, over the one it carries.",
+        description=(
+            "Used by the two frame switches above: keyword hits at which a reply gets the frame its words point to, "
+            "over the one it carries."
+        ),
     )
     # F110 v2 frame carry. On: FrameEngine.select keeps a carried frame (strength > 0)
     # for a short affirmative-led or courtesy reply below frame_switch_min_hits hits,
