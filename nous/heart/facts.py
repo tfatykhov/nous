@@ -909,6 +909,8 @@ class FactManager:
         # row r7's slot narrowing skipped is exactly as close to the
         # candidate as the routed dupe, so it is equally non-novel context).
         probed_ids: list[UUID] = []
+        # Above-threshold rows whose interval shares no day with the input's: distinct facts, kept out of novelty.
+        coexist_ids: list[UUID] = []
         if is_exemplar:
             # Codex r16 (F086): exemplar dedup is an EXACT-content probe, never
             # cosine. A byte-identical repeat (chunk-overlap copy / resample
@@ -950,6 +952,8 @@ class FactManager:
                 probed_ids=probed_ids,
                 tier1_only=input.category in _TIER1_CATEGORIES,
                 outside=input.source == OUTSIDE_REPORT_SOURCE,
+                candidate_interval=input,
+                coexist_ids=coexist_ids,
             )
             if found is not None:
                 dupe, dupe_similarity = found
@@ -1069,7 +1073,7 @@ class FactManager:
                 same_slot_ids = [row[0] for row in same_slot_rows.all()]
                 admission_excludes = list({*exclude_ids, routed_dupe_id, *same_slot_ids, *probed_ids})
             else:
-                admission_excludes = exclude_ids
+                admission_excludes = list({*exclude_ids, *coexist_ids})
             max_sim = (
                 await self._find_max_similarity(
                     embedding,
@@ -1502,7 +1506,9 @@ class FactManager:
                         if old_fact:
                             old_fact.superseded_by = new_fact_id
                             mark_fact_inactive(old_fact, "superseded")
-                            old_fact.confidence = max(0.0, (old_fact.confidence or 1.0) * 0.3)
+                            old_fact.confidence = max(
+                                0.0, (1.0 if old_fact.confidence is None else old_fact.confidence) * 0.3
+                            )
                         await self._create_graph_edge(
                             new_fact_id,
                             row.id,
@@ -1546,7 +1552,9 @@ class FactManager:
                     )
                     old_fact = await self._get_fact_orm(row.id, session)
                     if old_fact:
-                        old_fact.confidence = max(0.0, (old_fact.confidence or 1.0) - 0.2)
+                        old_fact.confidence = max(
+                            0.0, (1.0 if old_fact.confidence is None else old_fact.confidence) - 0.2
+                        )
                     # Fall through to return ContradictionWarning
 
         return ContradictionWarning(
@@ -1972,7 +1980,7 @@ class FactManager:
         if action == "supersede_old":
             dupe.superseded_by = new_fact.id
             mark_fact_inactive(dupe, "superseded")
-            dupe.confidence = max(0.0, (dupe.confidence or 1.0) * 0.3)
+            dupe.confidence = max(0.0, (1.0 if dupe.confidence is None else dupe.confidence) * 0.3)
             await self._create_graph_edge(
                 new_fact.id,
                 dupe.id,
@@ -1994,7 +2002,7 @@ class FactManager:
                 1.0,
                 session,
             )
-            dupe.confidence = max(0.0, (dupe.confidence or 1.0) - 0.2)
+            dupe.confidence = max(0.0, (1.0 if dupe.confidence is None else dupe.confidence) - 0.2)
             return ContradictionWarning(
                 existing_fact_id=dupe.id,
                 existing_content=dupe.content[:500],
@@ -2153,8 +2161,16 @@ class FactManager:
         probed_ids: list[UUID] | None = None,
         tier1_only: bool = False,
         outside: bool = False,
+        candidate_interval: HasInterval | None = None,
+        coexist_ids: list[UUID] | None = None,
     ) -> tuple[Fact, float] | None:
         """Find a near-duplicate fact by cosine similarity > threshold.
+
+        A row whose interval shares no day with ``candidate_interval``
+        (``interval_relation`` "coexist", e.g. the same stay in April and in
+        July) is a distinct fact, never a duplicate: it is dropped before
+        choosing, and its id goes into ``coexist_ids`` so admission's novelty
+        scan can leave it out too.
 
         An ``outside_report`` row is a candidate only for an input of that
         source (``outside``): folded into it, what anybody else states would
@@ -2266,7 +2282,7 @@ class FactManager:
         # the horizon and hide a genuine normal duplicate below it. IS DISTINCT
         # FROM keeps NULL-source rows.
         sql = text(f"""
-            SELECT id, event_date, subject_key, attribute_key,
+            SELECT id, event_date, valid_from, valid_to, subject_key, attribute_key,
                    1 - (embedding <=> CAST(:embedding AS vector)) AS similarity
             FROM heart.facts
             WHERE agent_id = :agent_id
@@ -2286,6 +2302,13 @@ class FactManager:
             return None
         if probed_ids is not None:
             probed_ids.extend(r.id for r in above)
+        if candidate_interval is not None:
+            coexisting = {r.id for r in above if interval_relation(r, candidate_interval) == "coexist"}
+            if coexist_ids is not None:
+                coexist_ids.extend(coexisting)
+            above = [r for r in above if r.id not in coexisting]
+            if not above:
+                return None
 
         # Codex r9: check for a same-date match across the FULL above-threshold
         # set BEFORE any slot narrowing — a date match wins outright and skips
@@ -2469,14 +2492,22 @@ class FactManager:
         return await self._confirm(fact_id, session)
 
     async def _confirm(self, fact_id: UUID, session: AsyncSession) -> FactDetail:
+        # Flush first: a caller (_confirm_duplicate) may hold unflushed changes the refresh below would discard.
+        await session.flush()
+        # One atomic, NULL-safe (P2-9) UPDATE: a read-modify-write lost increments under concurrent confirms.
+        await session.execute(
+            update(Fact)
+            .where(Fact.agent_id == self.agent_id, Fact.id == fact_id)
+            .values(
+                confirmation_count=func.coalesce(Fact.confirmation_count, 0) + 1,
+                last_confirmed=datetime.now(UTC),
+            )
+            .execution_options(synchronize_session=False)  # the refresh below syncs the session
+        )
         fact = await self._get_fact_orm(fact_id, session)
         if fact is None:
             raise ValueError(f"Fact {fact_id} not found")
-
-        # P2-9: NULL-safe counter increment
-        fact.confirmation_count = (fact.confirmation_count or 0) + 1
-        fact.last_confirmed = datetime.now(UTC)
-        await session.flush()
+        await session.refresh(fact)
 
         await self._emit_event(
             session,
@@ -3473,7 +3504,7 @@ class FactManager:
         await self._create_graph_edge(new_detail.id, fact_id, "fact", "fact", "contradicts", 1.0, session)
 
         # Reduce confidence of old fact by 0.2 (min 0.0)
-        old_confidence = old_fact.confidence or 1.0
+        old_confidence = 1.0 if old_fact.confidence is None else old_fact.confidence
         old_fact.confidence = max(0.0, old_confidence - 0.2)
         await session.flush()
 
@@ -3584,7 +3615,7 @@ class FactManager:
                 content=f.content,
                 category=f.category,
                 subject=f.subject,
-                confidence=f.confidence or 1.0,
+                confidence=1.0 if f.confidence is None else f.confidence,
                 active=f.active if f.active is not None else True,
                 score=1.0,  # Tier 1: always-on, no relevance ranking
                 actionable=f.actionable,
@@ -3802,7 +3833,7 @@ class FactManager:
                 content=f.content,
                 category=f.category,
                 subject=f.subject,
-                confidence=f.confidence or 1.0,
+                confidence=1.0 if f.confidence is None else f.confidence,
                 active=f.active if f.active is not None else True,
                 score=sims.get(f.id),
                 superseded_by=f.superseded_by,
@@ -4079,7 +4110,7 @@ class FactManager:
                 content=f.content,
                 category=f.category,
                 subject=f.subject,
-                confidence=f.confidence or 1.0,
+                confidence=1.0 if f.confidence is None else f.confidence,
                 active=f.active if f.active is not None else True,
                 score=scores.get(f.id),
                 superseded_by=f.superseded_by,
@@ -4182,7 +4213,7 @@ class FactManager:
                 content=f.content,
                 category=f.category,
                 subject=f.subject,
-                confidence=f.confidence or 1.0,
+                confidence=1.0 if f.confidence is None else f.confidence,
                 active=f.active if f.active is not None else True,
                 score=scores.get(f.id),
                 superseded_by=f.superseded_by,
@@ -4352,7 +4383,7 @@ class FactManager:
                 content=f.content,
                 category=f.category,
                 subject=f.subject,
-                confidence=f.confidence or 1.0,
+                confidence=1.0 if f.confidence is None else f.confidence,
                 active=f.active if f.active is not None else True,
                 actionable=f.actionable,
                 actionable_confidence=f.actionable_confidence,
@@ -4604,7 +4635,7 @@ class FactManager:
             content=fact.content,
             category=fact.category,
             subject=fact.subject,
-            confidence=fact.confidence or 1.0,
+            confidence=1.0 if fact.confidence is None else fact.confidence,
             source=fact.source,
             source_episode_id=fact.source_episode_id,
             source_decision_id=fact.source_decision_id,
@@ -5150,12 +5181,11 @@ class FactManager:
             # NULL on existing rows and non-override facts are stored NULL, so
             # this is the common case, not an edge one.
             #
-            # Mirrored EXACTLY, including `confidence or 1.0` mapping a genuine
-            # 0.0 to 1.0. That is odd, but it is what the primary path does;
-            # "fixing" it here would manufacture the very cross-leg discrepancy
-            # being removed. If it is wrong it is wrong in one place, upstream.
+            # Mirrored EXACTLY, including confidence: NULL reads as 1.0 and a
+            # genuine 0.0 stays 0.0, as in the primary path. Change both
+            # together, or the same fact reads differently by leg.
             vals["tags"] = list(vals["tags"] or [])
-            vals["confidence"] = vals["confidence"] or 1.0
+            vals["confidence"] = 1.0 if vals["confidence"] is None else vals["confidence"]
             vals["active"] = vals["active"] if vals["active"] is not None else True
             vals["overrides_prior"] = bool(vals["overrides_prior"] or False)
             # Match the primary leg's TYPE, not just its presence:
