@@ -267,8 +267,8 @@ ROWS_5: dict[str, tuple[float | None, float | None, tuple[str, ...]]] = {
     "goals_tick_seconds": (5, 3600, ("goals_enabled",)),
     # 0 turns the reload off
     "heartbeat_dynamic_sync_ticks": (0, 10000, ("heartbeat_enabled",)),
-    # a compose may run three rounds inside one tool call: the screen cannot go past the default of 60
-    "a2ui_compose_timeout_seconds": (5, 60, ("a2ui_enabled", "a2ui_compose_enabled")),
+    # a compose may run three rounds inside one tool call, so keep three times this under the tool time limit
+    "a2ui_compose_timeout_seconds": (5, 300, ("a2ui_enabled", "a2ui_compose_enabled")),
     "a2ui_app_stale_after_s": (60, 604800, ("a2ui_enabled", "a2ui_compose_enabled")),
     # micro apps exist only through the composer
     "a2ui_max_live_apps": (1, 50, ("a2ui_enabled", "a2ui_compose_enabled")),
