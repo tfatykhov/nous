@@ -32,7 +32,6 @@ KEYS_3 = RESTART_3 | frozenset(
         "sleep_reflection_hours",
         "sleep_reflection_summary_chars",
         "sleep_contradiction_fact_chars",
-        "stale_scan_age_days",
         "cluster_consolidation_min_facts",
         "cluster_consolidation_max_facts",
         "cluster_refusal_ttl_days",
@@ -80,8 +79,6 @@ KEYS_3 = RESTART_3 | frozenset(
         "graph_backfill_max_chunks",
         "graph_threshold_chunk_fact",
         "graph_threshold_chunk_chunk_intra",
-        "graph_threshold_chunk_fact_cross",
-        "graph_threshold_chunk_chunk_cross",
         "graph_threshold_fact_fact",
         "graph_threshold_fact_decision",
         "graph_threshold_fact_episode",
@@ -110,6 +107,7 @@ UPKEEP_GROUPS = ("Sleep cycle", "Linking memories", "Learning from experience")
 # Server settings only; the reason of each is in the registry's comment above the card.
 DEFERRED = (
     "stale_scan_excluded_categories",
+    "stale_scan_age_days",
     "intention_calibration_enabled",
     "consolidation_audit_enabled",
     "consolidation_audit_retention_days",
@@ -119,6 +117,8 @@ DEFERRED = (
     "rubric_min_dimensions",
     "rubric_max_dimensions",
     "graph_backfill_max_chunks_cross_episode",
+    "graph_threshold_chunk_fact_cross",
+    "graph_threshold_chunk_chunk_cross",
     "procedure_embed_evidence",
 )
 
@@ -141,7 +141,7 @@ def _funcs(found, key: str) -> set[tuple[str, str]]:
 
 def test_the_card_holds_this_batchs_keys_in_its_three_groups_and_six_wait_for_a_restart():
     # mutant: a key left out, put in another card, or marked to apply at once although its reader copies it at start
-    assert len(KEYS_3) == 84 and len(RESTART_3) == 6
+    assert len(KEYS_3) == 81 and len(RESTART_3) == 6
     for key in KEYS_3:
         row = by(key)
         assert row is not None, key
@@ -196,6 +196,10 @@ def test_the_deferred_keys_hold_their_reason(found):
     src = "".join(p.read_text(encoding="utf-8") for p in (Path(__file__).resolve().parents[1] / "nous").rglob("*.py"))
     assert not re.search(r"\.execute_(split|merge)\(", src)
     assert "backfill_orphan_chunks_cross_episode(" not in src.replace("def backfill_orphan_chunks_cross_episode(", "")
+    # the cross-conversation piece thresholds are read only by the pass the Recall card's switch gates
+    for key in ("graph_threshold_chunk_fact_cross", "graph_threshold_chunk_chunk_cross"):
+        assert {func for _, func in _funcs(found, key)} == {"GraphDensifier._cross_episode_pass"}, key
+    assert registry.setting_by_key("chunk_cross_episode_live_enabled").card == registry.RECALL
     # the evidence mode shapes stored procedure embeddings, which only the re-embed script rebuilds
     script = Path(__file__).resolve().parents[1] / "scripts" / "ops" / "reembed_write_quality.py"
     assert "procedure_embed_evidence" in script.read_text(encoding="utf-8")
@@ -256,7 +260,13 @@ def test_the_ranges_keep_the_readers_working():
     assert by("cluster_consolidation_min_facts").high <= by("cluster_consolidation_max_facts").low
     assert by("cluster_consolidation_min_facts").low >= 2 and by("procedure_cluster_min_size").low >= 2
     assert by("sleep_check_interval").low >= 5
-    assert by("stale_scan_age_days").low >= 14
+    # mutant: a floor that lets one slip sleep on every pause, review every procedure daily, or link unrelated memories
+    assert by("sleep_timeout").low >= 900 and by("procedure_staleness_days").low >= 7
+    for row in registry.SETTINGS:
+        if row.key.startswith(("graph_threshold_", "cross_type_threshold", "cross_type_same_threshold")):
+            assert row.low >= 0.3, row.key
+        if row.key.startswith("ce_backfill_threshold_"):
+            assert row.low >= 0.2, row.key
 
 
 # ---- read spy ------------------------------------------------------------------------------------------------------

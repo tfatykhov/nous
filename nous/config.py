@@ -250,7 +250,10 @@ class Settings(BaseSettings):
     # link_fact_to_facts). Set to 0 to disable.
     cross_type_link_min_content_chars: int = Field(
         default=40,
-        description="Facts and decisions shorter than this are not linked when saved. 0 links any length.",
+        description=(
+            "A new fact shorter than this is not linked when saved, and is not linked to a shorter fact "
+            "or decision. 0 links any length."
+        ),
     )
 
     # F058 follow-up (2026-05-01): use tool-use structured output for
@@ -1005,10 +1008,7 @@ class Settings(BaseSettings):
     # AND confidence < 0.5) was structurally impossible — the supersede flow
     # already deactivates at the same time, and prod confidence distribution
     # never goes below 0.7. New filter targets the actual stale-fact pattern.
-    stale_scan_age_days: int = Field(
-        default=60,
-        description="During sleep, a fact this old that was not recalled in that time is retired.",
-    )
+    stale_scan_age_days: int = 60
     # Categories excluded from stale_scan. `rule` represents explicit user
     # directives that may be infrequently exercised but still in force —
     # deactivating them on recall stats alone is unsafe. `person` and
@@ -1027,7 +1027,7 @@ class Settings(BaseSettings):
     # mergeable clusters get a chance.
     cluster_consolidation_min_facts: int = Field(
         default=3,
-        description="During sleep, groups of facts about one subject with at least this many are merged.",
+        description="During sleep, groups of facts about one subject with at least this many may be merged.",
     )
     cluster_consolidation_max_facts: int = Field(
         default=10,
@@ -1041,7 +1041,10 @@ class Settings(BaseSettings):
     cluster_refusal_ttl_days: int = Field(
         default=7,
         ge=0,
-        description="Days a group of facts the model refused to merge is skipped, unless it changes. 0 never skips.",
+        description=(
+            "Days a group of facts the model refused to merge is skipped, unless its number of facts "
+            "changes. At 0, refused groups are asked again every sleep and can crowd out real merges."
+        ),
     )
 
     # F057 (2026-05-04): episode re-linker — periodic backfill of F022
@@ -1236,7 +1239,7 @@ class Settings(BaseSettings):
     sleep_reflection_hours: int = Field(
         default=24,
         ge=1,
-        description="During sleep, Nous reflects on the conversations of this many past hours.",
+        description="During sleep, Nous reflects on up to ten of the newest conversations from this many past hours.",
     )
     # Per-fact chars shown to the contradiction-resolution LLM (verdicts are destructive: SUPERSEDE/REMOVE/MERGE). Was
     # hardcoded 500; 1000 matches the call's max_tokens.
@@ -1265,7 +1268,10 @@ class Settings(BaseSettings):
     graph_link_candidate_window_days: int = Field(
         default=60,
         ge=0,
-        description="Only memories from this many past days are linked to a new fact or decision. 0 has no limit.",
+        description=(
+            "A new fact is linked only to decisions, and a new decision only to facts and conversations, "
+            "from this many past days. 0 has no limit."
+        ),
     )
 
     # F025 P2-D: Fact extractor dedup threshold (raised from 0.85)
@@ -2095,17 +2101,23 @@ class Settings(BaseSettings):
     cross_type_linking_enabled: bool = Field(
         default=True,
         description=(
-            "Link each new fact, decision and procedure to related memories when it is saved. Off, recall "
-            "also stops following links from facts and conversations to decisions."
+            "Link each new fact, decision and procedure to related memories when it is saved. Off, recall"
+            " also stops following links from the memories it found."
         ),
     )
     cross_type_threshold: float = Field(
         default=0.80,
-        description="How alike (0 to 1) a new fact and a decision must be to be linked when the fact is saved.",
+        description=(
+            "How alike (0 to 1) a new fact and a decision must be to be linked when the fact is saved. At"
+            " 1, it links almost nothing."
+        ),
     )
     cross_type_same_threshold: float = Field(
         default=0.90,
-        description="How alike (0 to 1) a new fact and an older fact must be to be linked when it is saved.",
+        description=(
+            "How alike (0 to 1) a new fact and an older fact must be to be linked when it is saved. At 1,"
+            " it links almost nothing."
+        ),
     )
 
     # F022 Phase 3: Contradiction detection
@@ -2457,57 +2469,69 @@ class Settings(BaseSettings):
 
     graph_backfill_enabled: bool = Field(
         default=True,
-        description="During sleep, link memories that have no links yet to related ones.",
+        description=(
+            "During sleep, link memories that have no links yet to related ones. Needs linking on save or"
+            " conversation summaries on at start."
+        ),
     )
-    graph_backfill_max_facts: int = Field(default=50, description="The most unlinked facts linked in one sleep.")
+    graph_backfill_max_facts: int = Field(
+        default=50, description="The most unlinked facts looked at for links in one sleep."
+    )
     graph_backfill_max_decisions: int = Field(
         default=30,
-        description="The most unlinked decisions linked in one sleep.",
+        description="The most unlinked decisions looked at for links in one sleep.",
     )
     graph_backfill_max_episodes: int = Field(
         default=30,
-        description="The most unlinked conversations linked in one sleep.",
+        description="The most unlinked conversations looked at for links in one sleep.",
     )
     graph_backfill_max_procedures: int = Field(
         default=20,
-        description="The most unlinked procedures linked in one sleep.",
+        description="The most unlinked procedures looked at for links in one sleep.",
     )
 
     # F040: Per-relation thresholds
     graph_threshold_fact_fact: float = Field(
         default=0.82,
-        description="How alike (0 to 1) two facts must be to be linked in sleep while reranking is off.",
+        description=(
+            "How alike (0 to 1) two facts must be to be linked in sleep while reranking is off. Also the "
+            "upper likeness limit of improved same-conversation links; lowering it removes some."
+        ),
     )
     graph_threshold_fact_decision: float = Field(
         default=0.72,
         description=(
             "How alike (0 to 1) a fact and a decision must be to be linked: in sleep while reranking is "
-            "off, and when a decision is saved."
+            "off, and when a decision is saved. At 1, it links almost nothing."
         ),
     )
     graph_threshold_fact_episode: float = Field(
         default=0.70,
         description=(
-            "How alike (0 to 1) a fact and a conversation must be to be linked: in sleep while reranking "
-            "is off, and when a decision is saved."
+            "How alike (0 to 1) a fact and a conversation must be to be linked in sleep while reranking "
+            "is off, and a new decision and a conversation when it is saved. At 1, it links almost "
+            "nothing."
         ),
     )
     graph_threshold_decision_decision: float = Field(
         default=0.78,
-        description="How alike (0 to 1) two decisions must be to be linked in sleep while reranking is off.",
+        description=(
+            "How alike (0 to 1) two decisions must be to be linked in sleep while reranking is off. At 1,"
+            " it links almost nothing."
+        ),
     )
     graph_threshold_episode_episode: float = Field(
         default=0.75,
         description=(
             "How alike (0 to 1) two conversations must be to be linked: in sleep while reranking is off, "
-            "and when one is summarized."
+            "and when one is summarized. At 1, it links almost nothing."
         ),
     )
     graph_threshold_procedure_any: float = Field(
         default=0.70,
         description=(
             "How alike (0 to 1) a procedure and a memory must be to be linked: in sleep while reranking "
-            "is off, and when it is saved."
+            "is off, and when it is saved. At 1, it links almost nothing."
         ),
     )
 
@@ -2525,7 +2549,7 @@ class Settings(BaseSettings):
     )
     ce_backfill_min_score: float = Field(
         default=0.30,
-        description="The reranker score (0 to 1) a candidate needs to be kept.",
+        description="The reranker score (0 to 1) a candidate needs to be kept. At 1, it links almost nothing.",
     )
 
     # F045: CE-aware relaxed thresholds. Only apply when ce_backfill_enabled=True;
@@ -2540,27 +2564,45 @@ class Settings(BaseSettings):
     # addressed via the new ce_backfill_min_decision_chars guard below.
     ce_backfill_threshold_fact_fact: float = Field(
         default=0.55,
-        description="How alike (0 to 1) two facts must be to be linked in sleep while reranking is on.",
+        description=(
+            "How alike (0 to 1) two facts must be to be linked in sleep while reranking is on. At 1, it "
+            "links almost nothing."
+        ),
     )  # F054: 0.65 -> 0.55
     ce_backfill_threshold_fact_decision: float = Field(
         default=0.55,
-        description="How alike (0 to 1) a fact and a decision must be to be linked in sleep while reranking is on.",
+        description=(
+            "How alike (0 to 1) a fact and a decision must be to be linked in sleep while reranking is "
+            "on. At 1, it links almost nothing."
+        ),
     )  # KEEP STRICT (F054)
     ce_backfill_threshold_fact_episode: float = Field(
         default=0.55,
-        description="How alike (0 to 1) a fact and a conversation must be to be linked in sleep while reranking is on.",
+        description=(
+            "How alike (0 to 1) a fact and a conversation must be to be linked in sleep while reranking "
+            "is on. At 1, it links almost nothing."
+        ),
     )  # KEEP STRICT (F054)
     ce_backfill_threshold_decision_decision: float = Field(
         default=0.50,
-        description="How alike (0 to 1) two decisions must be to be linked in sleep while reranking is on.",
+        description=(
+            "How alike (0 to 1) two decisions must be to be linked in sleep while reranking is on. At 1, "
+            "it links almost nothing."
+        ),
     )  # F054: 0.60 -> 0.50
     ce_backfill_threshold_episode_episode: float = Field(
         default=0.50,
-        description="How alike (0 to 1) two conversations must be to be linked in sleep while reranking is on.",
+        description=(
+            "How alike (0 to 1) two conversations must be to be linked in sleep while reranking is on. At"
+            " 1, it links almost nothing."
+        ),
     )  # F054: 0.58 -> 0.50
     ce_backfill_threshold_procedure_any: float = Field(
         default=0.45,
-        description="How alike (0 to 1) a procedure and a memory must be to be linked in sleep while reranking is on.",
+        description=(
+            "How alike (0 to 1) a procedure and a memory must be to be linked in sleep while reranking is"
+            " on. At 1, it links almost nothing."
+        ),
     )  # F054: 0.55 -> 0.45
     # 2026-11-03 memory review J-6: a floor under every orphan-backfill and
     # cluster-bridge threshold above, so an arm can stop the densifier admitting
@@ -2571,7 +2613,11 @@ class Settings(BaseSettings):
         default=0.0,
         ge=0.0,
         le=1.0,
-        description="No sleep link is made below this likeness (0 to 1), whatever the other thresholds say.",
+        description=(
+            "Sleep links between facts, decisions, conversations and procedures need at least this "
+            "likeness (0 to 1); at 1, almost none are made. Not used for pieces, shared-name or "
+            "same-conversation links."
+        ),
     )
 
     # F045: content-length guard for CE backfill. Candidates whose content is
@@ -2627,11 +2673,17 @@ class Settings(BaseSettings):
     )
     procedure_staleness_days: int = Field(
         default=30,
-        description="A weak procedure unused for this many days is reviewed and may be retired.",
+        description=(
+            "A learned procedure not used for this many days is reviewed in sleep and may be retired. "
+            "Each review is one model call, at most 50 per sleep."
+        ),
     )
     procedure_weakness_threshold: float = Field(
         default=0.30,
-        description="A procedure that succeeds less often than this (0 to 1) counts as weak.",
+        description=(
+            "A learned procedure that succeeds less often than this (0 to 1) is reviewed in sleep, "
+            "however recent. Each review is one model call, at most 50 per sleep."
+        ),
     )
     # Recency gate for cluster eligibility — at least one cluster member
     # must be created within this window. Was hardcoded 7 days; sleep
@@ -2652,8 +2704,9 @@ class Settings(BaseSettings):
             "later runs."
         ),
     )
-    job_lessons_per_sleep: int = Field(default=2, ge=0,
-        description="The most job lessons learned in one sleep.")
+    job_lessons_per_sleep: int = Field(
+        default=2, ge=0, description="The most bad job runs reviewed for a lesson in one sleep."
+    )
     # Check-and-fix for a recurring job that keeps failing (lands dark)
     job_fixes_enabled: bool = False
 
@@ -3454,11 +3507,14 @@ class Settings(BaseSettings):
     )
     rubric_outcome_detection_enabled: bool = Field(
         default=True,
-        description="After a conversation is summarized, record whether it went well, for the rubric.",
+        description="When a conversation ends, record whether it went well, for the rubric.",
     )
     rubric_evolution_enabled: bool = Field(
         default=False,
-        description="During sleep, adjust the rubric's weights from how conversations turned out.",
+        description=(
+            "Adjust the rubric's weights from how conversations turned out, during sleep or when asked "
+            "through the API."
+        ),
     )  # Phase 1+ — start disabled
     rubric_min_episodes_for_correlation: int = Field(
         default=50,
@@ -3466,7 +3522,7 @@ class Settings(BaseSettings):
     )
     rubric_weight_change_cap: float = Field(
         default=0.05,
-        description="The most one rubric weight may change in one adjustment.",
+        description="The most (0 to 1) one rubric weight may change in one adjustment.",
     )
     rubric_min_dimensions: int = 3
     rubric_max_dimensions: int = 7
@@ -4380,7 +4436,7 @@ class Settings(BaseSettings):
     comention_max_edges_per_node: int = Field(
         default=20,
         ge=1,
-        description="The most shared-name links one fact gets.",
+        description="The most shared-name links one fact gets in one sleep; with the improved linking, in all.",
     )
     # F076: stored weight of a co-mention edge (raw INSERT, no relation multiplier). Default 0.90 (was 0.80): Path-A's
     # seed-score composition scores a recovered neighbor at seed_score x comention_weight, and the private-fact value
@@ -4391,7 +4447,10 @@ class Settings(BaseSettings):
         default=0.90,
         ge=0.0,
         le=1.0,
-        description="How strong (0 to 1) a shared-name link is when recall follows links.",
+        description=(
+            "How strong (0 to 1) a shared-name link is when recall follows links. With the improved "
+            "linking, the strongest a link can be."
+        ),
     )
     # F076: minimum normalized entity-phrase length to link on.
     comention_min_entity_chars: int = Field(
@@ -4442,7 +4501,10 @@ class Settings(BaseSettings):
         default=0.35,
         ge=0.0,
         le=1.0,
-        description="How alike (0 to 1) two facts must be for the improved linking to add a shared-name link.",
+        description=(
+            "How alike (0 to 1) two facts must be for the improved linking to add a shared-name link. At "
+            "1, it links almost nothing."
+        ),
     )
     # =========================================================================
     # Gap-1 Formation — experiential co-occurrence linking (migration 055)
@@ -4496,7 +4558,11 @@ class Settings(BaseSettings):
         default=0.30,
         ge=0.0,
         le=1.0,
-        description="With the improved linking, two facts this alike (0 to 1) from one conversation are linked.",
+        description=(
+            "With the improved linking, two facts this alike (0 to 1) from one conversation are linked. "
+            "Raising it removes existing links of this kind; lowering it rebuilds them. At 1, it links "
+            "almost nothing."
+        ),
     )
     # F106: v2 ordinal signal, two enumerated facts of one transcript chunk (same source_ordinal // 1_000_000) at most
     # this many positions apart qualify.
@@ -4538,7 +4604,10 @@ class Settings(BaseSettings):
     # F070: cosine floor for chunk→fact same-episode edges.
     graph_threshold_chunk_fact: float = Field(
         default=0.55,
-        description="How alike (0 to 1) a conversation piece and a fact from that conversation must be to be linked.",
+        description=(
+            "How alike (0 to 1) a conversation piece and a fact from that conversation must be to be "
+            "linked. At 1, it links almost nothing."
+        ),
     )
     # F070: cosine floor for non-adjacent intra-episode chunk↔chunk edges. Adjacent pairs always linked (sequential
     # edge_type, weight=1.0).
@@ -4546,27 +4615,23 @@ class Settings(BaseSettings):
         default=0.70,
         description=(
             "How alike (0 to 1) two pieces of one conversation must be to be linked, when not next to "
-            "each other."
+            "each other. At 1, it links almost nothing."
         ),
     )
-    # F070: cosine floor for cross-episode chunk↔chunk dedup edges.
     graph_threshold_chunk_chunk_cross: float = Field(
         default=0.85,
-        description=(
-            "How alike (0 to 1) pieces of two conversations must be to be linked. Needs linking new "
-            "pieces at once."
-        ),
+        description="F070: cosine floor for cross-episode chunk↔chunk dedup edges.",
     )
     # =========================================================================
     # F070.1 — Cross-episode chunk graph edges (extends F070 v1 same-episode)
     # =========================================================================
-    # F070.1: cosine floor for chunk → fact summarized_by edges ACROSS episodes. Stricter than same-episode (0.55)
-    # because cross-episode is a noisier candidate pool — only strong semantic matches should bridge sessions.
     graph_threshold_chunk_fact_cross: float = Field(
         default=0.75,
         description=(
-            "How alike (0 to 1) a piece and a fact from another conversation must be to be linked. Needs "
-            "linking new pieces at once."
+            "F070.1: cosine floor for chunk → fact summarized_by edges ACROSS "
+            "episodes. Stricter than same-episode (0.55) because cross-episode "
+            "is a noisier candidate pool — only strong semantic matches should "
+            "bridge sessions."
         ),
     )
     graph_backfill_max_chunks_cross_episode: int = Field(

@@ -2211,6 +2211,7 @@ SETTINGS: tuple[Setting, ...] = (
     ),
     # Sleep and memory upkeep (batch 3). Server settings only, each for a reason:
     # - stale_scan_excluded_categories: a list.
+    # - stale_scan_age_days: retires memories in bulk and cannot be undone.
     # - intention_calibration_enabled: a Settings validator writes it, and its parent is an autonomy switch.
     # - consolidation_audit_enabled, _retention_days, _max_inflight: an audit trail and its retention.
     # - job_fixes_enabled: it starts fix attempts on its own (an autonomy switch).
@@ -2218,11 +2219,13 @@ SETTINGS: tuple[Setting, ...] = (
     # - rubric_min_dimensions, rubric_max_dimensions: no running code reads them (rubric split and merge are never
     #   called).
     # - graph_backfill_max_chunks_cross_episode: read only by scripts/backfill_f070_chunks.py, another process.
+    # - graph_threshold_chunk_fact_cross, graph_threshold_chunk_chunk_cross: their gate is on another card (the
+    #   cross-conversation pass runs only under chunk_cross_episode_live_enabled, on the Recall card).
     # - procedure_embed_evidence: stored procedures keep the old text until a re-embed script runs (another process).
     *_group(
         UPKEEP,
         "Sleep cycle",
-        Setting("sleep_timeout", "Idle time before Nous sleeps", "seconds", 60, 604800),
+        Setting("sleep_timeout", "Idle time before Nous sleeps", "seconds", 900, 604800),
         Setting("sleep_check_interval", "How often idle time is checked", "seconds", 5, 3600),
         Setting("dead_edge_pruning_enabled", "Remove links to retired memories"),
         Setting(
@@ -2236,9 +2239,8 @@ SETTINGS: tuple[Setting, ...] = (
         Setting("sleep_reflection_hours", "Hours of conversations reflected on", "hours", 1, 720),
         Setting("sleep_reflection_summary_chars", "Summary read per conversation", "characters", 50, 5000),
         Setting("sleep_contradiction_fact_chars", "Fact text shown to settle conflicts", "characters", 100, 4000),
-        Setting("stale_scan_age_days", "Age when unused facts retire", "days", 14, 3650),
         Setting("cluster_consolidation_min_facts", "Fewest facts in a merged group", "facts", 2, 10),
-        Setting("cluster_consolidation_max_facts", "Most facts in a merged group", "facts", 10, 50),
+        Setting("cluster_consolidation_max_facts", "Most facts in a merged group", "facts", 10, 20),
         Setting("cluster_refusal_ttl_days", "Wait before retrying a refused merge", "days", 0, 365),
     ),
     *_group(
@@ -2249,7 +2251,7 @@ SETTINGS: tuple[Setting, ...] = (
             "cross_type_threshold",
             "New fact to decision likeness",
             "",
-            0.0,
+            0.3,
             1.0,
             depends_on=("cross_type_linking_enabled",),
         ),
@@ -2257,7 +2259,7 @@ SETTINGS: tuple[Setting, ...] = (
             "cross_type_same_threshold",
             "New fact to fact likeness",
             "",
-            0.0,
+            0.3,
             1.0,
             depends_on=("cross_type_linking_enabled",),
         ),
@@ -2283,7 +2285,7 @@ SETTINGS: tuple[Setting, ...] = (
             "Facts linked per sleep",
             "facts",
             1,
-            10000,
+            1000,
             depends_on=("graph_backfill_enabled",),
         ),
         Setting(
@@ -2291,7 +2293,7 @@ SETTINGS: tuple[Setting, ...] = (
             "Decisions linked per sleep",
             "decisions",
             1,
-            10000,
+            1000,
             depends_on=("graph_backfill_enabled",),
         ),
         Setting(
@@ -2299,7 +2301,7 @@ SETTINGS: tuple[Setting, ...] = (
             "Conversations linked per sleep",
             "conversations",
             1,
-            10000,
+            1000,
             depends_on=("graph_backfill_enabled",),
         ),
         Setting(
@@ -2307,7 +2309,7 @@ SETTINGS: tuple[Setting, ...] = (
             "Procedures linked per sleep",
             "procedures",
             1,
-            10000,
+            1000,
             depends_on=("graph_backfill_enabled",),
         ),
         Setting(
@@ -2324,7 +2326,7 @@ SETTINGS: tuple[Setting, ...] = (
             "Candidates kept after reranking",
             "candidates",
             1,
-            100,
+            10,
             depends_on=("ce_backfill_enabled",),
         ),
         Setting(
@@ -2355,7 +2357,7 @@ SETTINGS: tuple[Setting, ...] = (
             "ce_backfill_threshold_fact_fact",
             "Fact to fact likeness, reranked",
             "",
-            0.0,
+            0.2,
             1.0,
             depends_on=("ce_backfill_enabled",),
         ),
@@ -2363,7 +2365,7 @@ SETTINGS: tuple[Setting, ...] = (
             "ce_backfill_threshold_fact_decision",
             "Fact to decision likeness, reranked",
             "",
-            0.0,
+            0.2,
             1.0,
             depends_on=("ce_backfill_enabled",),
         ),
@@ -2371,7 +2373,7 @@ SETTINGS: tuple[Setting, ...] = (
             "ce_backfill_threshold_fact_episode",
             "Fact to conversation likeness, reranked",
             "",
-            0.0,
+            0.2,
             1.0,
             depends_on=("ce_backfill_enabled",),
         ),
@@ -2379,7 +2381,7 @@ SETTINGS: tuple[Setting, ...] = (
             "ce_backfill_threshold_decision_decision",
             "Decision to decision likeness, reranked",
             "",
-            0.0,
+            0.2,
             1.0,
             depends_on=("ce_backfill_enabled",),
         ),
@@ -2387,7 +2389,7 @@ SETTINGS: tuple[Setting, ...] = (
             "ce_backfill_threshold_episode_episode",
             "Conversation to conversation likeness, reranked",
             "",
-            0.0,
+            0.2,
             1.0,
             depends_on=("ce_backfill_enabled",),
         ),
@@ -2395,7 +2397,7 @@ SETTINGS: tuple[Setting, ...] = (
             "ce_backfill_threshold_procedure_any",
             "Procedure link likeness, reranked",
             "",
-            0.0,
+            0.2,
             1.0,
             depends_on=("ce_backfill_enabled",),
         ),
@@ -2417,7 +2419,7 @@ SETTINGS: tuple[Setting, ...] = (
             "Shared-name links per fact",
             "links",
             1,
-            200,
+            50,
             depends_on=("comention_linking_enabled",),
         ),
         Setting(
@@ -2433,7 +2435,7 @@ SETTINGS: tuple[Setting, ...] = (
             "Skip names found in more facts",
             "facts",
             2,
-            1000,
+            100,
             depends_on=("comention_linking_enabled",),
         ),
         Setting(
@@ -2441,7 +2443,7 @@ SETTINGS: tuple[Setting, ...] = (
             "Facts scanned for names per sleep",
             "facts",
             1,
-            1000000,
+            200000,
             depends_on=("comention_linking_enabled",),
         ),
         Setting(
@@ -2454,7 +2456,7 @@ SETTINGS: tuple[Setting, ...] = (
             "Facts indexed for names",
             "facts",
             100,
-            1000000,
+            200000,
             depends_on=("comention_linking_enabled", "comention_v2_enabled"),
         ),
         Setting(
@@ -2507,7 +2509,7 @@ SETTINGS: tuple[Setting, ...] = (
             "Skip conversations with more facts",
             "facts",
             2,
-            1000,
+            30,
             depends_on=("cooccurrence_linking_enabled",),
         ),
         Setting(
@@ -2557,14 +2559,14 @@ SETTINGS: tuple[Setting, ...] = (
             "Pieces linked per sleep",
             "pieces",
             1,
-            10000,
+            1000,
             depends_on=("chunk_consolidation_enabled",),
         ),
         Setting(
             "graph_threshold_chunk_fact",
             "Piece to fact likeness",
             "",
-            0.0,
+            0.3,
             1.0,
             depends_on=("chunk_consolidation_enabled",),
         ),
@@ -2572,41 +2574,25 @@ SETTINGS: tuple[Setting, ...] = (
             "graph_threshold_chunk_chunk_intra",
             "Piece to piece likeness, same conversation",
             "",
-            0.0,
+            0.3,
             1.0,
             depends_on=("chunk_consolidation_enabled",),
         ),
         Setting(
-            "graph_threshold_chunk_fact_cross",
-            "Piece to fact likeness, across conversations",
-            "",
-            0.0,
-            1.0,
-            depends_on=("chunk_consolidation_enabled",),
+            "graph_threshold_fact_fact", "Fact to fact likeness", "", 0.3, 1.0, depends_on=("graph_backfill_enabled",)
         ),
-        Setting(
-            "graph_threshold_chunk_chunk_cross",
-            "Piece to piece likeness, across conversations",
-            "",
-            0.0,
-            1.0,
-            depends_on=("chunk_consolidation_enabled",),
-        ),
-        Setting(
-            "graph_threshold_fact_fact", "Fact to fact likeness", "", 0.0, 1.0, depends_on=("graph_backfill_enabled",)
-        ),
-        Setting("graph_threshold_fact_decision", "Fact to decision likeness", "", 0.0, 1.0),
-        Setting("graph_threshold_fact_episode", "Fact to conversation likeness", "", 0.0, 1.0),
+        Setting("graph_threshold_fact_decision", "Fact to decision likeness", "", 0.3, 1.0),
+        Setting("graph_threshold_fact_episode", "Fact to conversation likeness", "", 0.3, 1.0),
         Setting(
             "graph_threshold_decision_decision",
             "Decision to decision likeness",
             "",
-            0.0,
+            0.3,
             1.0,
             depends_on=("graph_backfill_enabled",),
         ),
-        Setting("graph_threshold_episode_episode", "Conversation to conversation likeness", "", 0.0, 1.0),
-        Setting("graph_threshold_procedure_any", "Procedure link likeness", "", 0.0, 1.0),
+        Setting("graph_threshold_episode_episode", "Conversation to conversation likeness", "", 0.3, 1.0),
+        Setting("graph_threshold_procedure_any", "Procedure link likeness", "", 0.3, 1.0),
     ),
     *_group(
         UPKEEP,
@@ -2624,7 +2610,7 @@ SETTINGS: tuple[Setting, ...] = (
             "procedure_similarity_threshold",
             "Likeness of decisions grouped together",
             "",
-            0.0,
+            0.5,
             1.0,
             depends_on=("procedure_learning_enabled",),
         ),
@@ -2632,7 +2618,7 @@ SETTINGS: tuple[Setting, ...] = (
             "procedure_episode_similarity",
             "Likeness of lessons grouped together",
             "",
-            0.0,
+            0.5,
             1.0,
             depends_on=("procedure_learning_enabled",),
         ),
@@ -2640,7 +2626,7 @@ SETTINGS: tuple[Setting, ...] = (
             "procedure_success_rate_min",
             "Success rate a group needs",
             "",
-            0.0,
+            0.5,
             1.0,
             depends_on=("procedure_learning_enabled",),
         ),
@@ -2657,14 +2643,14 @@ SETTINGS: tuple[Setting, ...] = (
             "Procedures learned per sleep",
             "procedures",
             1,
-            50,
+            10,
             depends_on=("procedure_learning_enabled",),
         ),
         Setting(
             "procedure_staleness_days",
             "Unused days before a review",
             "days",
-            1,
+            7,
             3650,
             depends_on=("procedure_learning_enabled",),
         ),
@@ -2673,7 +2659,7 @@ SETTINGS: tuple[Setting, ...] = (
             "Success rate that marks one weak",
             "",
             0.0,
-            1.0,
+            0.6,
             depends_on=("procedure_learning_enabled",),
         ),
         Setting(
@@ -2689,7 +2675,7 @@ SETTINGS: tuple[Setting, ...] = (
             "Procedures learned per conversation",
             "procedures",
             0,
-            20,
+            5,
             depends_on=("procedure_learning_enabled",),
         ),
         Setting(
@@ -2703,7 +2689,7 @@ SETTINGS: tuple[Setting, ...] = (
             "Job lessons learned per sleep",
             "lessons",
             0,
-            20,
+            5,
             depends_on=("job_lessons_enabled",),
         ),
         Setting("procedure_outcome_attribution_enabled", "Blame procedures for own tools only"),
@@ -2722,7 +2708,7 @@ SETTINGS: tuple[Setting, ...] = (
             "Largest weight change per adjustment",
             "",
             0.0,
-            0.5,
+            0.3,
             depends_on=("rubric_evolution_enabled",),
         ),
         Setting(

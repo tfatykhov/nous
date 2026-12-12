@@ -76,21 +76,21 @@ async def test_the_list_save_and_reset(db, agent_id, cleanup):
     row = _row(body, "sleep_timeout")
     assert row["env"] == "NOUS_SLEEP_TIMEOUT" and row["type"] == "int" and row["unit"] == "seconds"
     assert (row["value"], row["server_value"], row["default"], row["source"]) == (900, 900, 7200, "server")
-    assert (row["low"], row["high"], row["last_change"]) == (60, 604800, None)
+    assert (row["low"], row["high"], row["last_change"]) == (900, 604800, None)
     assert _row(body, "mmr_enabled")["source"] == "default"
 
     put = await _send(
-        app, "PUT", "/autonomy/settings/sleep_timeout", headers=OWNER, json={"value": 300, "expected": None}
+        app, "PUT", "/autonomy/settings/sleep_timeout", headers=OWNER, json={"value": 1500, "expected": None}
     )
     assert put.status_code == 200 and put.json()["changed"] is True
     saved = put.json()["setting"]
-    assert (saved["value"], saved["source"], saved["last_change"]["actor"]) == (300, "here", "owner")
-    assert settings.sleep_timeout == 300
+    assert (saved["value"], saved["source"], saved["last_change"]["actor"]) == (1500, "here", "owner")
+    assert settings.sleep_timeout == 1500
 
     stale = await _send(
-        app, "PUT", "/autonomy/settings/sleep_timeout", headers=OWNER, json={"value": 400, "expected": None}
+        app, "PUT", "/autonomy/settings/sleep_timeout", headers=OWNER, json={"value": 1600, "expected": None}
     )
-    assert stale.status_code == 409 and settings.sleep_timeout == 300
+    assert stale.status_code == 409 and settings.sleep_timeout == 1500
 
     reset = await _send(
         app,
@@ -104,7 +104,7 @@ async def test_the_list_save_and_reset(db, agent_id, cleanup):
 
     log = (await _send(app, "GET", "/autonomy/log?kind=settings", headers=OWNER)).json()["changes"]
     label = "Idle time before Nous sleeps"
-    assert [(c["label"], c["new"]) for c in log] == [(label, None), (label, 300)]
+    assert [(c["label"], c["new"]) for c in log] == [(label, None), (label, 1500)]
     assert (await _send(app, "GET", "/autonomy/log?kind=limits", headers=OWNER)).json()["changes"] == []
 
 
