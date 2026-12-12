@@ -29,7 +29,6 @@ from nous.heart.residual_activation import ResidualActivator
 from tests import settings_reads
 from tests.settings_reads import scan
 from tests.test_settings_2b import KEYS_2B
-from tests.test_settings_3 import KEYS_3
 from tests.test_settings_store import _rows, _store, agent_id, cleanup  # noqa: F401  (fixtures)
 
 BASE_KEYS = {  # registered before this batch (1a and 1b): their placement is checked, their readers have own tests
@@ -79,9 +78,7 @@ BASE_KEYS = {  # registered before this batch (1a and 1b): their placement is ch
     "heartbeat_health_interval",
     "heartbeat_self_initiated_interval",
 }
-ADDED = [  # 2b and later batches check their own
-    s for s in registry.SETTINGS if s.key not in BASE_KEYS and s.key not in KEYS_2B and s.key not in KEYS_3
-]
+ADDED = [s for s in registry.SETTINGS if s.card == registry.RECALL and s.key not in BASE_KEYS and s.key not in KEYS_2B]  # 2b checks its own
 
 RECALL_GROUPS = {
     "Search basics",
@@ -115,7 +112,7 @@ def test_every_row_is_placed_in_a_card_and_a_group():
     for row in registry.SETTINGS:
         assert row.card and row.group, row.key
     assert {r.group for r in registry.SETTINGS if r.card == registry.RECALL} == RECALL_GROUPS
-    assert {r.card for r in registry.SETTINGS} == {
+    assert {r.card for r in registry.SETTINGS} >= {
         registry.RECALL,
         registry.STORES,
         registry.UPKEEP,

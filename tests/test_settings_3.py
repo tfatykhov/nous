@@ -2,10 +2,7 @@
 checked against the code that reads it, its env doc row, and a read spy that runs the sleep passes, the live linkers
 and the learners on real components and asserts each live key is read after start, and only with its parents on. Every
 key is also saved and reset through the real store by the parametrised tests of ``test_settings_store.py``. Only field
-names and plain values are asserted. Each test names the mutant it kills.
-
-Module level imports only the registry and config: ``test_settings_2a`` imports ``KEYS_3`` from here, and the read spy
-helpers import ``test_settings_2a``."""
+names and plain values are asserted. Each test names the mutant it kills."""
 
 from __future__ import annotations
 

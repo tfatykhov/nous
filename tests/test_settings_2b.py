@@ -169,11 +169,7 @@ def test_the_card_holds_this_batchs_keys_in_its_five_groups_and_ten_wait_for_a_r
             assert row.card == registry.STORES, key
     groups = [r.group for r in registry.SETTINGS if r.card == registry.STORES]
     assert tuple(dict.fromkeys(groups)) == STORES_GROUPS
-    assert not [
-        r.key
-        for r in registry.SETTINGS
-        if r.card == registry.STORES and r.applies == "restart" and r.key not in RESTART_2B
-    ]
+    assert not [r.key for r in registry.SETTINGS if r.card == registry.STORES and r.applies == "restart" and r.key not in RESTART_2B]
     for key in DEFERRED:
         assert by(key) is None, key
 
