@@ -284,6 +284,9 @@ UNREACHED: dict[str, str] = {
     "dag_fix_llm_timeout_seconds": "read when a failed step's fix is chosen inside a workflow round "
     "(test_f066_1_llm_dispatch)",
 }
+# Read with its parent off, but only for what was started while the parent was on: a refine, refresh or close of an
+# app whose action was stamped before agent actions were turned off still waits out that action's time.
+READ_BUT_NOT_USED = {"a2ui_agent_action_timeout_seconds": "a2ui_agent_actions_enabled"}
 
 
 def _subtask(**kw: Any) -> MagicMock:
@@ -445,18 +448,19 @@ async def _background(db, settings: Settings, off: frozenset[str], agent: str) -
         await service.expire_sweep()
         await service._reconcile_cap()
         _source_budget_seconds(settings, for_compose=True)
-        if on("a2ui_agent_actions_enabled"):
-            stamp = {"at": datetime.datetime.now(datetime.UTC).isoformat()}
-            a2ui_actions._stamp_is_fresh(stamp, settings)
-        if on("a2ui_push_enabled"):
-            push = spy._build(lambda: PushService(db, settings))
-            with (
-                patch.object(PushService, "configured", True),
-                patch.object(PushService, "_recipients", AsyncMock(return_value=[("i", "t")])),
-                patch.object(PushService, "_access_token", AsyncMock(return_value="token")),
-                patch.object(PushService, "_send_one", AsyncMock()),
-            ):
-                await push._send({"k": "v"}, ttl_seconds=60, high_priority=False)
+        # an app's action stamped earlier, checked when the app is refined (taps refuse with the switch off)
+        stamp = {"at": datetime.datetime.now(datetime.UTC).isoformat()}
+        a2ui_actions._stamp_is_fresh(stamp, settings)
+        # a push to the app; the service's own check (``configured``) reads the switch
+        push = spy._build(lambda: PushService(db, settings))
+        push._client_config = MagicMock()
+        spy._change(settings, "a2ui_fcm_service_account_file", "/spy/service-account.json")
+        with (
+            patch.object(PushService, "_recipients", AsyncMock(return_value=[("i", "t")])),
+            patch.object(PushService, "_access_token", AsyncMock(return_value="token")),
+            patch.object(PushService, "_send_one", AsyncMock()),
+        ):
+            await push._send({"k": "v"}, ttl_seconds=60, high_priority=False)
         if on("a2ui_compose_enabled"):
             composer = spy._build(lambda: SurfaceComposer(MagicMock(), settings, MagicMock()))
             composer._fallback("spy", "now", [], {}, "agent", 1)
@@ -480,11 +484,6 @@ async def _workload(db, off: frozenset[str] = frozenset()) -> set[str]:
     return seen
 
 
-def _depth(key: str) -> int:
-    row = by(key)
-    return 0 if row is None or not row.depends_on else 1 + max(_depth(p) for p in row.depends_on)
-
-
 @pytest.mark.postgres_only
 async def test_every_live_key_is_read_after_start_and_only_with_its_parents_on(db):
     seen = await _workload(db)
@@ -493,12 +492,15 @@ async def test_every_live_key_is_read_after_start_and_only_with_its_parents_on(d
         f"read after start but still listed: {sorted(set(UNREACHED) - unread)}; never read after start: "
         f"{sorted(unread - set(UNREACHED))}"
     )
-    parents = {p for s in CHECKED for p in s.depends_on}
-    for depth in sorted({_depth(p) for p in parents}):
-        off = frozenset(p for p in parents if _depth(p) == depth)
-        reached = await _workload(db, off)
-        wrong = {s.key for s in CHECKED if s.key in seen and s.key in reached and off & set(s.depends_on)}
-        assert not wrong, f"read although a parent is off ({sorted(off)}): {sorted(wrong)}"
+    # One parent off at a time, the rest on: a wrong parent listed beside right ones (all of them off together would
+    # hide the reader) is still caught.
+    still_read: dict[str, str] = {}
+    for parent in sorted({p for s in CHECKED for p in s.depends_on}):
+        reached = await _workload(db, frozenset({parent}))
+        wrong = {s.key for s in CHECKED if s.key in seen and s.key in reached and parent in s.depends_on}
+        still_read |= {key: parent for key in wrong if READ_BUT_NOT_USED.get(key) == parent}
+        assert not wrong - set(still_read), f"read although {parent} is off: {sorted(wrong - set(still_read))}"
+    assert still_read == READ_BUT_NOT_USED
 
 
 # ---- restart rows through the real start -------------------------------------------------------------------------
