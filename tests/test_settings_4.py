@@ -11,7 +11,7 @@ import re
 import uuid
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from sqlalchemy import text
@@ -29,13 +29,9 @@ KEYS_4 = RESTART_4 | frozenset(
         "api_background_timeout_read",
         "frame_short_reply_max_words",
         "frame_switch_min_hits",
-        "anti_hallucination_prompt",
         "session_idle_timeout",
         "sse_ping_interval",
         "compaction_structured_facts_enabled",
-        "compaction_hallucination_guard_enabled",
-        "compaction_hallucination_max_suspect_count",
-        "compaction_hallucination_fallback_enabled",
         "smart_compress_enabled",
         "smart_compress_min_chars",
         "smart_compress_max_k",
@@ -43,16 +39,13 @@ KEYS_4 = RESTART_4 | frozenset(
         "keep_last_tool_results",
         "tool_bulk_result_chars",
         "programmatic_tools_max_concurrent",
-        "web_search_daily_limit",
         "web_fetch_max_chars",
-        "browser_task_max_steps",
-        "browser_task_timeout_seconds",
         "loop_numbers_enabled",
     }
 )
 EARLIER = {"frame_context_enabled", "frame_carry_enabled"}  # on the card before this batch, with their own tests
 TURNS_GROUPS = ("Models and thinking", "A turn", "Long conversations", "Tools", "Web, browser and email")
-# Kept on the server, with the reasons in the comment under registry.SETTINGS.
+# Kept on the server, with the reasons in the comment above this batch's groups in registry.SETTINGS.
 DEFERRED = (
     "model",
     "background_model",
@@ -71,6 +64,13 @@ DEFERRED = (
     "smart_compress_exempt_tools",
     "compaction_enabled",
     "compaction_hallucination_persist_enabled",
+    "compaction_hallucination_guard_enabled",
+    "compaction_hallucination_max_suspect_count",
+    "compaction_hallucination_fallback_enabled",
+    "anti_hallucination_prompt",
+    "web_search_daily_limit",
+    "browser_task_max_steps",
+    "browser_task_timeout_seconds",
     "programmatic_tools_timeout",
     "mcp_client_max_response_bytes",
     "email_tool_enabled",
@@ -118,7 +118,7 @@ def _funcs(found: settings_reads.Scan, key: str) -> set[tuple[str, str]]:
 def test_the_two_cards_hold_this_batchs_keys_and_four_wait_for_a_restart():
     # mutant: a key left out, put on another card, marked at once although its component copies it at start, or a
     # deferred key registered
-    assert len(KEYS_4) == 27 and len(RESTART_4) == 4
+    assert len(KEYS_4) == 20 and len(RESTART_4) == 4
     for key in KEYS_4:
         row = by(key)
         assert row is not None, key
@@ -162,13 +162,11 @@ def test_the_parents_hold_against_their_readers(found):
             ("nous/cognitive/frames.py", "FrameEngine._referent_frame"),
             ("nous/cognitive/frames.py", "FrameEngine._carried_frame"),
         }
-    # the guard's knobs are read inside the guard's own block of compact()
-    for key in ("compaction_hallucination_max_suspect_count", "compaction_hallucination_fallback_enabled"):
-        assert by(key).depends_on == ("compaction_hallucination_guard_enabled",)
-        assert _funcs(found, key) == {("nous/api/compaction.py", "ConversationCompactor.compact")}
-    # compact() runs only where the runner checks compaction_enabled, a server setting
-    for key in ("compaction_structured_facts_enabled", "compaction_hallucination_guard_enabled"):
-        assert by(key).depends_on == ("compaction_enabled",)
+    # read in _summarize, which only compact() calls, and the runner calls compact() only with compaction_enabled on
+    assert by("compaction_structured_facts_enabled").depends_on == ("compaction_enabled",)
+    assert _funcs(found, "compaction_structured_facts_enabled") == {
+        ("nous/api/compaction.py", "ConversationCompactor._summarize")
+    }
     # the pruner returns at once with pruning off
     assert (
         by("keep_last_tool_results").depends_on == by("tool_bulk_result_chars").depends_on == ("tool_pruning_enabled",)
@@ -179,10 +177,7 @@ def test_the_parents_hold_against_their_readers(found):
         "HttpxAnthropicClient._aggregate",
         "SdkAnthropicClient.call_streaming_aggregated",
     }
-    # the browser task and run_python exist only with their server switches
-    for key in ("browser_task_max_steps", "browser_task_timeout_seconds"):
-        assert by(key).depends_on == ("browser_task_enabled",)
-        assert _funcs(found, key) == {("nous/browser/loop.py", "run_browser_task")}
+    # run_python exists only with its server switch
     assert by("programmatic_tools_max_concurrent").depends_on == ("programmatic_tools_enabled",)
     # the notes are judged and served only with the tool-call log on
     assert by("tool_notes_enabled").depends_on == ("tool_call_log_enabled",)
@@ -200,8 +195,6 @@ def test_the_ranges_never_reach_a_value_the_reader_misreads():
         "api_background_timeout_read",
         "session_idle_timeout",
         "sse_ping_interval",
-        "browser_task_timeout_seconds",
-        "web_search_daily_limit",
     ):
         assert by(key).low >= 1, key
 
@@ -251,18 +244,15 @@ def _tool_messages() -> list[dict[str, Any]]:
     return out
 
 
-async def _readers(settings: Settings, off: frozenset[str]) -> None:
+async def _readers(settings: Settings) -> None:
     """The real readers of this batch's live keys, each component built (and started) unarmed, each call made only where
     production makes it (its gate is named beside it)."""
-    import tempfile
-
     from nous.api import web_tools
     from nous.api.anthropic_client import HttpxAnthropicClient, SdkAnthropicClient
     from nous.api.models import Conversation, Message
     from nous.api.runner import AgentRunner
     from nous.api.smart_compress import smart_compress
     from nous.api.tools import create_programmatic_tools
-    from nous.browser import loop as browser_loop
     from nous.cognitive.frames import FrameEngine
     from nous.cognitive.schemas import CarriedFrame
     from nous.handlers.session_monitor import SessionTimeoutMonitor
@@ -316,46 +306,28 @@ async def _readers(settings: Settings, off: frozenset[str]) -> None:
     if settings.programmatic_tools_enabled:
         run_python = spy._build(lambda: create_programmatic_tools(AsyncMock(), AsyncMock(), settings))["run_python"]
         await run_python("x = 1")
-    # the web tools: a search's daily count, and a fetch refused before any request (a private address)
-    count = dict(web_tools._rate_limit)
-    try:
-        web_tools._check_rate_limit(settings)
-    finally:
-        web_tools._rate_limit.clear()
-        web_tools._rate_limit.update(count)
+    # a web fetch, refused before any request (a private address)
     await web_tools._web_fetch("http://127.0.0.1/", _settings=settings)
-    # browser_task is registered only with browser_task_enabled; no browser and no network
-    if settings.browser_task_enabled:
-        with (
-            tempfile.TemporaryDirectory() as root,
-            patch.object(browser_loop, "check_resolution", AsyncMock()),
-            patch.object(browser_loop, "_run", AsyncMock()),
-        ):
-            spy._change(settings, "workspace_dir", root)
-            await browser_loop.run_browser_task("read the page", ["example.com"], settings=settings)
 
 
-async def _run(db, mock_embeddings, off: frozenset[str] = frozenset(), *, with_context: bool = False) -> set[str]:
-    """The fields read after start: with ``with_context``, the earlier batches' run first (it builds the prompt, which
-    reads anti_hallucination_prompt), then this batch's readers on a fresh spy with every switch on except ``off``."""
-    seen = await spy._workload(db, mock_embeddings, off) if with_context else set()
+async def _run(off: frozenset[str] = frozenset()) -> set[str]:
+    """The fields this batch's readers read after start, on a fresh spy with every switch on except ``off``."""
     settings = spy.SpySettings(_env_file=None, agent_id=f"spy-4-{uuid.uuid4().hex[:8]}")
     spy._switches_on(settings, off)
     # server switches a row of ours depends on, on as in prod unless this run turns them off
-    for key in ("compaction_enabled", "programmatic_tools_enabled", "browser_task_enabled"):
+    for key in ("compaction_enabled", "programmatic_tools_enabled"):
         spy._change(settings, key, key not in off)
     spy.READS = set()
     try:
-        await _readers(settings, off)
-        seen |= spy.READS
+        await _readers(settings)
+        return spy.READS
     finally:
         spy.READS = None
-    return seen
 
 
 @pytest.mark.postgres_only
-async def test_every_live_key_is_read_after_start_and_only_with_its_parents_on(db, mock_embeddings):
-    seen = await _run(db, mock_embeddings, with_context=True)
+async def test_every_live_key_is_read_after_start_and_only_with_its_parents_on(db):
+    seen = await _run()
     unread = {s.key for s in CHECKED if s.key not in seen}
     assert unread == set(UNREACHED), (
         f"read after start but still listed: {sorted(set(UNREACHED) - unread)}; "
@@ -364,7 +336,7 @@ async def test_every_live_key_is_read_after_start_and_only_with_its_parents_on(d
     # One run per parent, with that parent off and every other switch on: a child read with its parent off has the
     # wrong parent. (Turning off all parents of a depth together would let one parent hide a child of another.)
     for parent in sorted({p for s in CHECKED for p in s.depends_on}):
-        reached = await _run(db, mock_embeddings, frozenset({parent}))
+        reached = await _run(frozenset({parent}))
         wrong = {s.key for s in CHECKED if s.key in reached and parent in s.depends_on}
         assert not wrong, f"read although {parent} is off: {sorted(wrong)}"
 

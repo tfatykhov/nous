@@ -275,19 +275,11 @@ class Settings(BaseSettings):
     # eval_compaction_fidelity.md showed worst-case substitutions:
     # `marcus.webb@acme.com` → `david.park@acmecorp.com` (authoritative-
     # looking but fabricated). This guard catches that pattern.
-    compaction_hallucination_guard_enabled: bool = Field(
-        default=True,
-        description="Flags names, addresses and versions in a summary of older messages that they never held.",
-    )
-    compaction_hallucination_max_suspect_count: int = Field(
-        default=2, description="A summary with more flagged names than this counts as unreliable."
-    )
+    compaction_hallucination_guard_enabled: bool = True
+    compaction_hallucination_max_suspect_count: int = 2
     # Fall back to truncation when suspect count exceeds the threshold.
     # Default off — gather false-positive baseline from logs first.
-    compaction_hallucination_fallback_enabled: bool = Field(
-        default=False,
-        description="An unreliable summary is dropped, and the older messages are cut without one.",
-    )
+    compaction_hallucination_fallback_enabled: bool = False
     # Persist every fire (any non-empty suspect list, threshold or not)
     # to nous_system.events for retrospective TP/FP audit. Without this,
     # Docker log rotation drops evidence we'd need to decide whether to
@@ -301,10 +293,7 @@ class Settings(BaseSettings):
     f026_persistence_enabled: bool = True
 
     # Anti-hallucination (F016 Phase 0)
-    anti_hallucination_prompt: bool = Field(
-        default=True,
-        description="The prompt tells Nous to call a tool again, never to guess, when an old result was cleared.",
-    )
+    anti_hallucination_prompt: bool = True
 
     # F025 prep: hybrid search vector weight (keyword_weight = 1 - vector_weight)
     vector_weight: float = Field(
@@ -1551,9 +1540,7 @@ class Settings(BaseSettings):
 
     # Web tools
     brave_search_api_key: str = Field("", validation_alias="BRAVE_SEARCH_API_KEY")
-    web_search_daily_limit: int = Field(
-        default=100, description="Web searches Nous may make in a day; the count starts again each day."
-    )
+    web_search_daily_limit: int = 100  # Max web searches per day
     # F069 (2026-05-26): bumped from 10000 -> 50000 so an arxiv paper /
     # long doc page is not silently truncated to 1-2 sections. Hard ceiling
     # in _web_fetch raised to 200000 in lockstep so callers can pass an
@@ -5027,13 +5014,12 @@ class Settings(BaseSettings):
         ),
     )
     browser_task_max_steps: int = Field(
-        default=30, ge=1, description="Most model steps one browser task may take."
+        default=30, ge=1, description="F100: cap on model turns per browser_task call."
     )
     browser_task_timeout_seconds: float = Field(
         default=110,
         gt=0,
-        # Clamped to NOUS_TOOL_TIMEOUT minus 25s (teardown room: 4 close steps of 5s, plus 5s), which cancels any tool.
-        description="Seconds one browser task may run; it also stops 25 seconds before a tool call's time limit.",
+        description="F100: wall-clock limit per call; clamped to NOUS_TOOL_TIMEOUT minus 25s (teardown room: 4 close steps of 5s, plus 5s), which cancels any tool.",
     )
     # Task scoring v4 (read by the scoring job, python -m nous.observability.task_score_job, not by the agent)
     scorer_agent_logins: str = Field(

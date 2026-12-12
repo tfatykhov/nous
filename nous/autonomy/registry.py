@@ -2722,6 +2722,29 @@ SETTINGS: tuple[Setting, ...] = (
         ),
         Setting("rubric_outcome_detection_enabled", "Detect how conversations turned out", applies="restart"),
     ),
+    # Batch 4: kept on the server from the cards "Models, turns and tools" and "Records and server", each with why:
+    # - model, background_model, browser_task_model, api_backend: free-text model and backend names (a picker later).
+    # - api_timeout_connect: only the httpx backend reads it, and the backend is a server setting.
+    # - web_search_daily_limit (paid searches), browser_task_max_steps and browser_task_timeout_seconds (the budget of
+    #   an autonomous browser run): raising them needs a host ceiling the store does not have yet.
+    # - anti_hallucination_prompt and compaction_hallucination_guard_enabled, _max_suspect_count, _fallback_enabled:
+    #   checks on what Nous claims; loosening one needs a confirm step the store does not have yet.
+    # - email_*: sending mail; widening it needs that confirm step.
+    # - execution_ledger_*, undo_journal_*: the record of what Nous did and how to undo it; shortening or turning it
+    #   off needs that confirm step and a lock.
+    # - tool_call_log_enabled, model_call_text_enabled, model_call_text_retention_days, tool_input_max_chars,
+    #   tool_reason_max_chars, tool_reason_enabled, model_call_log_enabled (it gates the text log),
+    #   compaction_hallucination_persist_enabled (writes the flagged names to the event log): logs that keep text,
+    #   where turning on or raising a cap needs that confirm step too.
+    # - f026_persistence_enabled: the record of the action and claim checks' verdicts, the same.
+    # - thinking_mode, thinking_budget, max_tokens, tool_timeout, keepalive_interval, tool_soft_trim_*: read by a
+    #   Settings validator; programmatic_tools_timeout: also written by one (a cascade).
+    # - mcp_client_max_response_bytes: read by a fresh Settings() (the MCP seed script).
+    # - frame_default_models, smart_compress_exempt_tools: dict and list types.
+    # - compaction_enabled: knowledge_extractor_max_chars on the What Nous stores card depends on it, and a parent
+    #   must sit on its row's card.
+    # - context_log_forks_enabled: read only when the heartbeat's fork is wired at start, which the scan does not see.
+    # - event_bus_enabled: builds every event handler at start; a switch that builds components stays in env.
     *_group(
         TURNS,
         "Models and thinking",
@@ -2743,7 +2766,6 @@ SETTINGS: tuple[Setting, ...] = (
         Setting("frame_carry_enabled", "Keep a short reply's frame"),
         Setting("frame_short_reply_max_words", "Most words in a short reply", "words", 1, 50),
         Setting("frame_switch_min_hits", "Keyword hits that change the frame", "hits", 1, 20),
-        Setting("anti_hallucination_prompt", "Re-read cleared results, never guess"),
         Setting("session_idle_timeout", "Idle time before a conversation ends", "seconds", 60, 86400),
         Setting("sse_ping_interval", "Time between keep-alive pings", "seconds", 1, 300),
     ),
@@ -2752,24 +2774,6 @@ SETTINGS: tuple[Setting, ...] = (
         "Long conversations",
         Setting(
             "compaction_structured_facts_enabled", "List facts when summing up", depends_on=("compaction_enabled",)
-        ),
-        Setting(
-            "compaction_hallucination_guard_enabled",
-            "Check summaries for invented names",
-            depends_on=("compaction_enabled",),
-        ),
-        Setting(
-            "compaction_hallucination_max_suspect_count",
-            "Invented names a summary may hold",
-            "names",
-            0,
-            100,
-            depends_on=("compaction_hallucination_guard_enabled",),
-        ),
-        Setting(
-            "compaction_hallucination_fallback_enabled",
-            "Drop a summary with too many",
-            depends_on=("compaction_hallucination_guard_enabled",),
         ),
         Setting("smart_compress_enabled", "Shorten long repetitive tool output"),
         Setting(
@@ -2830,19 +2834,7 @@ SETTINGS: tuple[Setting, ...] = (
     *_group(
         TURNS,
         "Web, browser and email",
-        Setting("web_search_daily_limit", "Web searches per day", "per day", 1, 10000),
         Setting("web_fetch_max_chars", "Text kept from a fetched page", "characters", 1000, 200000),
-        Setting(
-            "browser_task_max_steps", "Steps per browser task", "steps", 1, 200, depends_on=("browser_task_enabled",)
-        ),
-        Setting(
-            "browser_task_timeout_seconds",
-            "Longest a browser task runs",
-            "seconds",
-            10,
-            3600,
-            depends_on=("browser_task_enabled",),
-        ),
     ),
     *_group(
         HEARTBEAT,
@@ -2912,26 +2904,6 @@ SETTINGS: tuple[Setting, ...] = (
         ),
     ),
 )
-
-# Kept on the server from the cards "Models, turns and tools" and "Records and server", each with why:
-# - model, background_model, browser_task_model, api_backend: free-text model and backend names (a picker comes later).
-# - api_timeout_connect: only the httpx backend reads it, and the backend is a server setting.
-# - email_*: sending mail; widening it needs a confirm step the store does not have yet.
-# - execution_ledger_*, undo_journal_*: the record of what Nous did and how to undo it; shortening or turning it off
-#   needs a confirm step and a lock the store does not have yet.
-# - tool_call_log_enabled, model_call_text_enabled, model_call_text_retention_days, tool_input_max_chars,
-#   tool_reason_max_chars, tool_reason_enabled, model_call_log_enabled (it gates the text log),
-#   compaction_hallucination_persist_enabled (writes the flagged names to the event log): logs that keep text, where
-#   turning on or raising a cap needs that confirm step too.
-# - f026_persistence_enabled: the record of the action and claim checks' verdicts, the same.
-# - thinking_mode, thinking_budget, max_tokens, tool_timeout, keepalive_interval, tool_soft_trim_*: read by a Settings
-#   validator; programmatic_tools_timeout: also written by one (a cascade).
-# - mcp_client_max_response_bytes: read by a fresh Settings() (the MCP seed script).
-# - frame_default_models, smart_compress_exempt_tools: dict and list types.
-# - compaction_enabled: knowledge_extractor_max_chars on the What Nous stores card depends on it, and a parent must
-#   sit on its row's card.
-# - context_log_forks_enabled: read only when the heartbeat's fork is wired at start, which the scan does not see.
-# - event_bus_enabled: builds every event handler at start; a switch that builds components stays in env.
 
 # The SETTINGS keys RuntimeConfig kept in nous_system.config before Phase 1b: the store copies in a value there that its
 # saved row lacks or differs from and, until Phase 2, also writes each save there, so an older image still reads it.
