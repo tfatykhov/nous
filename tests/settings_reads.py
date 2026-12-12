@@ -432,7 +432,7 @@ def scan(srcs: dict[str, str] | None = None) -> Scan:
 
 def problems(registered: Iterable[Any], found: Scan, preload: set[str]) -> dict[str, list[str]]:
     """Why each registered ``Setting`` may not be stored, or not with its ``applies``; an empty dict is a pass."""
-    from nous.autonomy.registry import NEVER_REGISTER
+    from nous.autonomy.registry import NEVER_REGISTER, RUNTIME_CONFIG_KEYS
 
     out: dict[str, list[str]] = {}
     for setting in registered:
@@ -450,10 +450,14 @@ def problems(registered: Iterable[Any], found: Scan, preload: set[str]) -> dict[
             why.append(f"its env variable is named in {sorted(env_files)}")
         if found.dynamic:
             why.append(f"dynamic getattr/setattr not allowlisted: {found.dynamic}")
-        # What the Phase 1a store can hold: a live key (restart rows come later), one no validator writes (cascades come
-        # later), of a plain type (a stored null would collide with the record's "None means the server's value").
-        if setting.applies != "at_once":
-            why.append(f"applies={setting.applies}: the store sets only at_once keys in place")
+        # What the store can hold: a live key or a restart one (saved, applied only at the next start), one no
+        # validator writes (cascades come later), of a plain type (a stored null would collide with "None means the
+        # server's value").
+        if setting.applies not in ("at_once", "restart"):
+            why.append(f"applies={setting.applies}: the store sets keys at once or at the next start only")
+        hooked = {field for field, _, _ in HOOKED_START_READS}
+        if setting.applies == "restart" and (key in RUNTIME_CONFIG_KEYS or key in hooked):
+            why.append("applies=restart but it is also written live (RUNTIME_CONFIG_KEYS or an on_apply hook)")
         if key in found.forced:
             why.append("written by a Settings validator (a cascade)")
         kind = Settings.model_fields[key].annotation if key in FIELDS else None

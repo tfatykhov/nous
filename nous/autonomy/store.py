@@ -27,6 +27,10 @@ and the candidate's value is what is written and set in place. At start a stored
 newest record holds the same value and it passes the same checks; with ``NOUS_SETTINGS_OVERRIDES_IGNORED`` on, none is
 applied and none can be saved (a reset still works).
 
+A setting registered ``applies="restart"`` (a component copies it at start) is set in place only by the first ``load``:
+after it (``started``), a save, a reset, the background read and a failed commit's read-back only change
+``restart_saved``, the owner's values for the next start, and the value running stays as it was.
+
 When the saved settings cannot be read at start, the store is not loaded (``loaded`` is False): every limit is the
 host's (lowered to its ceiling), each setting keeps the value it had (the server's at start), the tool guard holds
 every tool from background work and a companion tap (``ToolGuard.hold_all``), a change is refused, and the store reads
@@ -217,6 +221,12 @@ def _init_name(key: str) -> str:
     return alias if isinstance(alias, str) else key
 
 
+def _restarts(key: str) -> bool:
+    """Whether ``key`` is a setting that a component copies at start (``applies="restart"``)."""
+    setting = setting_by_key(key)
+    return setting is not None and setting.applies == "restart"
+
+
 def setting_problem(setting: Setting, value: Any) -> str | None:
     """Why ``value`` cannot be the owner's value of ``setting``: not of the field's JSON type (a bool is not a number,
     ``"yes"`` is not a bool), not one of its ``choices`` or outside ``low``..``high``; else None."""
@@ -308,6 +318,10 @@ class AutonomyStore:
         self.settings_owner: dict[str, Any] = {}
         # Every stored SETTINGS row as last read or written, applied or not (shown only; it goes live only by load).
         self.saved: dict[str, Any] = {}
+        # Whether the first load has run: from then on a restart setting is never set in place.
+        self.started = False
+        # The owner's value of each restart setting for the next start (applied by the first load, or saved since).
+        self.restart_saved: dict[str, Any] = {}
         # Called as fn(settings, old, new) after a SETTINGS key is set in place, for a component that copied it.
         self._hooks: dict[str, list[Callable[[Any, Any, Any], None]]] = {}
         # The owner's entries now applied, by key.
@@ -350,8 +364,10 @@ class AutonomyStore:
 
     def on_apply(self, key: str, fn: Callable[[Any, Any, Any], None]) -> None:
         """Call ``fn(settings, old, new)`` each time the setting ``key`` is set in place (a save, a reset, a load, a
-        read-back), for a component that copied its value when it was built. Registered where that component exists."""
-        assert setting_by_key(key) is not None, key
+        read-back), for a component that copied its value when it was built. Registered where that component exists.
+        Never for a restart setting: it is not set in place after start, so a hook would not run."""
+        setting = setting_by_key(key)
+        assert setting is not None and setting.applies != "restart", key
         self._hooks.setdefault(key, []).append(fn)
 
     def _set(self, key: str, value: Any) -> None:
@@ -421,8 +437,9 @@ class AutonomyStore:
         return "clamped" if key in self.clamped else "host"
 
     def setting_source(self, key: str) -> str:
-        """``here`` for the owner's value applied now, ``server`` for one the environment set, else ``default``."""
-        if key in self.settings_owner:
+        """``here`` for the owner's value applied now (a restart setting's: saved for the next start), ``server`` for
+        one the environment set, else ``default``."""
+        if key in (self.restart_saved if _restarts(key) else self.settings_owner):
             return "here"
         return "server" if key in self.setting_from_env else "default"
 
@@ -476,9 +493,11 @@ class AutonomyStore:
                 else "every limit is the host's",
             )
             self._retry = asyncio.create_task(self._read_again(), name="autonomy-settings-read")
+            self.started = True
             return
         self.saved = saved
         self._apply(rows, tool_rows, loaded=True)
+        self.started = True
 
     async def close(self) -> None:
         """Stop reading again in the background and writing the sandbox's files (at shutdown)."""
@@ -918,7 +937,7 @@ class AutonomyStore:
                 self.saved.pop(key, None)
             else:
                 self.saved[key] = stored
-            others = {k: v for k, v in self.settings_owner.items() if k != key}
+            others = {k: v for k, v in self._owner_now().items() if k != key}
             if stored is None:
                 self._apply_settings(others)
             elif matched:
@@ -1109,8 +1128,9 @@ class AutonomyStore:
         """Apply ``stored`` (checked by ``stored_settings``) as one candidate, each key back to the server's value that
         is no longer stored. When the candidate does not validate, the keys are tried one at a time and each one that
         breaks it is skipped with a warning; so is one the candidate does not hold. When the candidate cannot be built
-        at all, nothing changes."""
-        if not stored and not self.settings_owner:
+        at all, nothing changes. After the first load a restart setting only becomes the value saved for the next start
+        (``restart_saved``), and the value running stays."""
+        if not stored and not self.settings_owner and not self.restart_saved:
             return
         try:
             try:
@@ -1135,11 +1155,26 @@ class AutonomyStore:
                 owner[key] = getattr(candidate, key)
             else:
                 logger.warning("Settings: the stored value of %s is not taken by the candidate; skipped", key)
-        for key in set(self.settings_owner) - set(owner):
+        restart = {key: value for key, value in owner.items() if _restarts(key)}
+        running: dict[str, Any] = {}
+        if self.started:
+            owner = {key: value for key, value in owner.items() if key not in restart}
+            running = {key: value for key, value in self.settings_owner.items() if _restarts(key)}
+            waiting = sorted(key for key, value in restart.items() if value != self.entry_value(key))
+            if waiting:
+                logger.warning("Settings: %s apply after a restart; the running values stay", ", ".join(waiting))
+        self.restart_saved = restart
+        for key in set(self.settings_owner) - set(owner) - set(running):
             self._set(key, self.setting_host[key])
         for key, value in owner.items():
             self._set(key, value)
-        self.settings_owner = owner
+        self.settings_owner = {**running, **owner}
+
+    def _owner_now(self) -> dict[str, Any]:
+        """The owner's values a candidate is built from: each live setting's value applied now and each restart
+        setting's value saved for the next start."""
+        live = {key: value for key, value in self.settings_owner.items() if not _restarts(key)}
+        return {**live, **self.restart_saved}
 
     @staticmethod
     def _setting(key: str) -> Setting:
@@ -1152,8 +1187,8 @@ class AutonomyStore:
         """The owner's value of the setting ``key``: refused (400) for a value of another JSON type, outside its range
         or one the candidate refuses or does not hold, (503) while the saved settings could not be read or are ignored
         (``NOUS_SETTINGS_OVERRIDES_IGNORED``), (409) when ``expected`` is not its newest change; else the candidate's
-        value written with its record in one transaction, then set in place. False, and nothing written, when it is the
-        value already saved."""
+        value written with its record in one transaction, then set in place (a restart setting's only saved for the next
+        start). False, and nothing written, when it is the value already saved."""
         setting = self._setting(key)
         self._require_loaded()
         if self._settings.settings_overrides_ignored:
@@ -1165,18 +1200,23 @@ class AutonomyStore:
 
     async def clear_setting(self, key: str, actor: str, *, expected: Any = ANY) -> bool:
         """Back to the server's value: checked by a candidate without it, the row deleted with its record in one
-        transaction, then the server's value set in place. False (and no record) when nothing is saved or applied;
-        503 while the saved settings could not be read; 409 when ``expected`` is not its newest change."""
+        transaction, then the server's value set in place (a restart setting's at the next start). False (and no
+        record) when nothing is saved or applied; 503 while the saved settings could not be read; 409 when ``expected``
+        is not its newest change."""
         setting = self._setting(key)
         self._require_loaded()
         return await asyncio.shield(self._write_setting(setting, None, actor, expected))
 
     async def _write_setting(self, setting: Setting, value: Any, actor: str, expected: Any) -> bool:
-        """Save (``value``) or reset (None) one setting; see ``set_setting``."""
+        """Save (``value``) or reset (None) one setting; see ``set_setting``. A restart setting is saved for the next
+        start only: nothing is set in place."""
         key = setting.key
+        restart = setting.applies == "restart"
         async with self._lock:
             self._require_loaded()
-            overrides = {k: v for k, v in self.settings_owner.items() if k != key}
+            # read under the lock: a load or a read-back replaces these maps
+            mine = self.restart_saved if restart else self.settings_owner
+            overrides = {k: v for k, v in self._owner_now().items() if k != key}
             if value is not None:
                 overrides[key] = value
             held = getattr(self._candidate(overrides), key)
@@ -1189,12 +1229,8 @@ class AutonomyStore:
                 async with self._db.session() as session:
                     old = await self._locked_row(session, key)
                     await self._require_newest(session, key, expected)
-                    applied = self.settings_owner.get(key)
-                    if (
-                        (old is None and key not in self.settings_owner)
-                        if value is None
-                        else (old == value and applied == value)
-                    ):
+                    applied = mine.get(key)
+                    if (old is None and key not in mine) if value is None else (old == value and applied == value):
                         await session.rollback()
                         return False
                     if value is None:
@@ -1226,12 +1262,14 @@ class AutonomyStore:
             finally:
                 if committed:
                     if value is None:
-                        self._set(key, self.setting_host[key])
-                        self.settings_owner.pop(key, None)
+                        if not restart:
+                            self._set(key, self.setting_host[key])
+                        mine.pop(key, None)
                         self.saved.pop(key, None)
                     else:
-                        self._set(key, value)
-                        self.settings_owner[key] = value
+                        if not restart:
+                            self._set(key, value)
+                        mine[key] = value
                         self.saved[key] = value
             return True
 
