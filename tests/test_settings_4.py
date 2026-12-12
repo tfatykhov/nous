@@ -22,9 +22,7 @@ from nous.config import Settings
 from tests import settings_reads
 from tests.settings_reads import scan
 
-RESTART_4 = frozenset(
-    {"api_timeout_connect", "api_timeout_read", "tool_pruning_enabled", "stable_tool_set_enabled", "tool_notes_enabled"}
-)
+RESTART_4 = frozenset({"api_timeout_read", "tool_pruning_enabled", "stable_tool_set_enabled", "tool_notes_enabled"})
 KEYS_4 = RESTART_4 | frozenset(
     {
         "api_background_streaming_enabled",
@@ -60,6 +58,7 @@ DEFERRED = (
     "background_model",
     "browser_task_model",
     "api_backend",
+    "api_timeout_connect",
     "thinking_mode",
     "thinking_budget",
     "max_tokens",
@@ -116,10 +115,10 @@ def _funcs(found: settings_reads.Scan, key: str) -> set[tuple[str, str]]:
 # ---- shape ---------------------------------------------------------------------------------------------------------
 
 
-def test_the_two_cards_hold_this_batchs_keys_and_five_wait_for_a_restart():
+def test_the_two_cards_hold_this_batchs_keys_and_four_wait_for_a_restart():
     # mutant: a key left out, put on another card, marked at once although its component copies it at start, or a
     # deferred key registered
-    assert len(KEYS_4) == 28 and len(RESTART_4) == 5
+    assert len(KEYS_4) == 27 and len(RESTART_4) == 4
     for key in KEYS_4:
         row = by(key)
         assert row is not None, key
@@ -197,7 +196,6 @@ def test_the_ranges_never_reach_a_value_the_reader_misreads():
     assert by("keep_last_tool_results").low >= 1
     assert by("web_fetch_max_chars").high == _WEB_FETCH_CEILING_CHARS
     for key in (
-        "api_timeout_connect",
         "api_timeout_read",
         "api_background_timeout_read",
         "session_idle_timeout",

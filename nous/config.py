@@ -1500,9 +1500,7 @@ class Settings(BaseSettings):
     # Direct API settings
     max_turns: int = 10  # Max tool use iterations per turn
     api_base_url: str = "https://api.anthropic.com"
-    api_timeout_connect: int = Field(
-        default=10, description="Seconds Nous waits to reach the model's service before the try fails."
-    )
+    api_timeout_connect: int = 10  # seconds
     api_timeout_read: int = Field(
         default=120, description="Seconds a call waits for more of the model's reply before it fails."
     )
@@ -1711,7 +1709,7 @@ class Settings(BaseSettings):
     tool_bulk_result_chars: int = Field(
         default=50_000,
         validation_alias="NOUS_TOOL_BULK_RESULT_CHARS",
-        description="A working tool's result at least this long is cleared sooner, with a note not to rerun it.",
+        description="A working tool's result this long or more is cleared sooner, with a note not to rerun it; 0 is off.",
     )
     keep_last_tool_results: int = Field(
         default=2,

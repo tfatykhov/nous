@@ -2725,7 +2725,6 @@ SETTINGS: tuple[Setting, ...] = (
     *_group(
         TURNS,
         "Models and thinking",
-        Setting("api_timeout_connect", "Wait to reach the model", "seconds", 1, 120, applies="restart"),
         Setting("api_timeout_read", "Wait for a model reply", "seconds", 10, 1800, applies="restart"),
         Setting("api_background_streaming_enabled", "Stream replies of background calls"),
         Setting(
@@ -2914,14 +2913,17 @@ SETTINGS: tuple[Setting, ...] = (
     ),
 )
 
-# Batch 4 keys of the cards "Models, turns and tools" and "Records and server" kept on the server, each with why:
-# - model, background_model, browser_task_model, api_backend: model and backend choices (security table, batch 6).
-# - email_*: the email family (security table: confirm to turn on or raise).
-# - execution_ledger_*, undo_journal_*: the audit trail and its switches (security table: env or confirm to shorten).
+# Kept on the server from the cards "Models, turns and tools" and "Records and server", each with why:
+# - model, background_model, browser_task_model, api_backend: free-text model and backend names (a picker comes later).
+# - api_timeout_connect: only the httpx backend reads it, and the backend is a server setting.
+# - email_*: sending mail; widening it needs a confirm step the store does not have yet.
+# - execution_ledger_*, undo_journal_*: the record of what Nous did and how to undo it; shortening or turning it off
+#   needs a confirm step and a lock the store does not have yet.
 # - tool_call_log_enabled, model_call_text_enabled, model_call_text_retention_days, tool_input_max_chars,
 #   tool_reason_max_chars, tool_reason_enabled, model_call_log_enabled (it gates the text log),
-#   compaction_hallucination_persist_enabled (writes the flagged names to the event log): logs that hold text and kin.
-# - f026_persistence_enabled: the record of the action and claim checks (security table, audit kin).
+#   compaction_hallucination_persist_enabled (writes the flagged names to the event log): logs that keep text, where
+#   turning on or raising a cap needs that confirm step too.
+# - f026_persistence_enabled: the record of the action and claim checks' verdicts, the same.
 # - thinking_mode, thinking_budget, max_tokens, tool_timeout, keepalive_interval, tool_soft_trim_*: read by a Settings
 #   validator; programmatic_tools_timeout: also written by one (a cascade).
 # - mcp_client_max_response_bytes: read by a fresh Settings() (the MCP seed script).
@@ -2929,7 +2931,7 @@ SETTINGS: tuple[Setting, ...] = (
 # - compaction_enabled: knowledge_extractor_max_chars on the What Nous stores card depends on it, and a parent must
 #   sit on its row's card.
 # - context_log_forks_enabled: read only when the heartbeat's fork is wired at start, which the scan does not see.
-# - event_bus_enabled: builds every event handler at start; the plan keeps component switches like it in env.
+# - event_bus_enabled: builds every event handler at start; a switch that builds components stays in env.
 
 # The SETTINGS keys RuntimeConfig kept in nous_system.config before Phase 1b: the store copies in a value there that its
 # saved row lacks or differs from and, until Phase 2, also writes each save there, so an older image still reads it.
