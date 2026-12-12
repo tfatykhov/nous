@@ -187,6 +187,20 @@ def test_relevance_filter_sorts_before_cutting_a_recency_demoted_list():
     assert "good" in kept
 
 
+async def test_fact_diversity_reads_the_demoted_order_with_staleness_off():
+    # The resolver demotes "old" in place ahead of "mid" and "new". Diversity
+    # (2 per subject) must drop the demoted value, not the current one.
+    engine = _engine(staleness_penalty_enabled=False, recency_resolver_enabled=True)
+    engine._heart.search_facts.return_value = [
+        FakeFact("old", 0.89, subject="price", content="the price is 10 dollars", event_date=datetime(2025, 1, 1)),
+        FakeFact("mid", 0.70, subject="price", content="the shop sells apples"),
+        FakeFact("new", 0.50, subject="price", content="the price is 12 dollars", event_date=datetime(2026, 1, 1)),
+    ]
+    result = await _build(engine)
+    assert "new" in result.recalled_ids["fact"]
+    assert "old" not in result.recalled_ids["fact"]
+
+
 # ---------------------------------------------------------------------------
 # Pinning is bounded below the fact limit and the result count
 # ---------------------------------------------------------------------------

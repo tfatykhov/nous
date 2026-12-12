@@ -1256,6 +1256,9 @@ class ContextEngine:
                     _before = facts
                     facts = self._apply_staleness_penalty(facts)
                     _tr_rescored(_before, facts, "fact", "staleness")
+                    # The recency resolver demotes in place and staleness sorts only when enabled,
+                    # but diversity keeps the first facts per subject.
+                    facts = sorted(facts, key=lambda f: getattr(f, "score", None) or 0, reverse=True)
                     # Every fact's score after all the modifiers (the usage boost
                     # below gives survivors the same values), so a re-inserted pin
                     # carries the score a survivor would, also when diversity or
