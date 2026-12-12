@@ -1019,6 +1019,7 @@ STORES = "What Nous stores"
 UPKEEP = "Sleep and memory upkeep"
 TURNS = "Models, turns and tools"
 HEARTBEAT = "Heartbeat, alerts and companion"
+RECORDS = "Records and server"
 
 
 def _group(card: str, group: str, *rows: Setting) -> tuple[Setting, ...]:
@@ -2723,9 +2724,126 @@ SETTINGS: tuple[Setting, ...] = (
     ),
     *_group(
         TURNS,
+        "Models and thinking",
+        Setting("api_timeout_connect", "Wait to reach the model", "seconds", 1, 120, applies="restart"),
+        Setting("api_timeout_read", "Wait for a model reply", "seconds", 10, 1800, applies="restart"),
+        Setting("api_background_streaming_enabled", "Stream replies of background calls"),
+        Setting(
+            "api_background_timeout_read",
+            "Wait for a background reply",
+            "seconds",
+            30,
+            3600,
+            depends_on=("api_background_streaming_enabled",),
+        ),
+    ),
+    *_group(
+        TURNS,
         "A turn",
         Setting("frame_context_enabled", "Read requests with the previous reply"),
         Setting("frame_carry_enabled", "Keep a short reply's frame"),
+        Setting("frame_short_reply_max_words", "Most words in a short reply", "words", 1, 50),
+        Setting("frame_switch_min_hits", "Keyword hits that change the frame", "hits", 1, 20),
+        Setting("anti_hallucination_prompt", "Re-read cleared results, never guess"),
+        Setting("session_idle_timeout", "Idle time before a conversation ends", "seconds", 60, 86400),
+        Setting("sse_ping_interval", "Time between keep-alive pings", "seconds", 1, 300),
+    ),
+    *_group(
+        TURNS,
+        "Long conversations",
+        Setting(
+            "compaction_structured_facts_enabled", "List facts when summing up", depends_on=("compaction_enabled",)
+        ),
+        Setting(
+            "compaction_hallucination_guard_enabled",
+            "Check summaries for invented names",
+            depends_on=("compaction_enabled",),
+        ),
+        Setting(
+            "compaction_hallucination_max_suspect_count",
+            "Invented names a summary may hold",
+            "names",
+            0,
+            100,
+            depends_on=("compaction_hallucination_guard_enabled",),
+        ),
+        Setting(
+            "compaction_hallucination_fallback_enabled",
+            "Drop a summary with too many",
+            depends_on=("compaction_hallucination_guard_enabled",),
+        ),
+        Setting("smart_compress_enabled", "Shorten long repetitive tool output"),
+        Setting(
+            "smart_compress_min_chars",
+            "Shortest output that is shortened",
+            "characters",
+            500,
+            1000000,
+            depends_on=("smart_compress_enabled",),
+        ),
+        Setting(
+            "smart_compress_max_k",
+            "Lines kept from shortened output",
+            "lines",
+            5,
+            1000,
+            depends_on=("smart_compress_enabled",),
+        ),
+        Setting(
+            "smart_compress_elbow_threshold",
+            "Score drop that ends kept lines",
+            "",
+            0.0,
+            1.0,
+            depends_on=("smart_compress_enabled",),
+        ),
+        Setting("tool_pruning_enabled", "Trim old tool results", applies="restart"),
+        Setting(
+            "keep_last_tool_results",
+            "Recent tool results left whole",
+            "results",
+            1,
+            50,
+            depends_on=("tool_pruning_enabled",),
+        ),
+        Setting(
+            "tool_bulk_result_chars",
+            "Size of a bulk tool result",
+            "characters",
+            0,
+            10000000,
+            depends_on=("tool_pruning_enabled",),
+        ),
+    ),
+    *_group(
+        TURNS,
+        "Tools",
+        Setting("stable_tool_set_enabled", "Same tools in every frame", applies="restart"),
+        Setting(
+            "programmatic_tools_max_concurrent",
+            "Python runs at the same time",
+            "runs",
+            1,
+            32,
+            depends_on=("programmatic_tools_enabled",),
+        ),
+    ),
+    *_group(
+        TURNS,
+        "Web, browser and email",
+        Setting("web_search_daily_limit", "Web searches per day", "per day", 1, 10000),
+        Setting("web_fetch_max_chars", "Text kept from a fetched page", "characters", 1000, 200000),
+        Setting(
+            "browser_task_max_steps", "Steps per browser task", "steps", 1, 200, depends_on=("browser_task_enabled",)
+        ),
+        Setting(
+            "browser_task_timeout_seconds",
+            "Longest a browser task runs",
+            "seconds",
+            10,
+            3600,
+            depends_on=("browser_task_enabled",),
+        ),
     ),
     *_group(
         HEARTBEAT,
@@ -2783,7 +2901,35 @@ SETTINGS: tuple[Setting, ...] = (
             advanced=False,
         ),
     ),
+    *_group(
+        RECORDS,
+        "What is recorded",
+        Setting("loop_numbers_enabled", "Show what finished work cost"),
+        Setting(
+            "tool_notes_enabled",
+            "Learn notes from tool mistakes",
+            applies="restart",
+            depends_on=("tool_call_log_enabled",),
+        ),
+    ),
 )
+
+# Batch 4 keys of the cards "Models, turns and tools" and "Records and server" kept on the server, each with why:
+# - model, background_model, browser_task_model, api_backend: model and backend choices (security table, batch 6).
+# - email_*: the email family (security table: confirm to turn on or raise).
+# - execution_ledger_*, undo_journal_*: the audit trail and its switches (security table: env or confirm to shorten).
+# - tool_call_log_enabled, model_call_text_enabled, model_call_text_retention_days, tool_input_max_chars,
+#   tool_reason_max_chars, tool_reason_enabled, model_call_log_enabled (it gates the text log),
+#   compaction_hallucination_persist_enabled (writes the flagged names to the event log): logs that hold text and kin.
+# - f026_persistence_enabled: the record of the action and claim checks (security table, audit kin).
+# - thinking_mode, thinking_budget, max_tokens, tool_timeout, keepalive_interval, tool_soft_trim_*: read by a Settings
+#   validator; programmatic_tools_timeout: also written by one (a cascade).
+# - mcp_client_max_response_bytes: read by a fresh Settings() (the MCP seed script).
+# - frame_default_models, smart_compress_exempt_tools: dict and list types.
+# - compaction_enabled: knowledge_extractor_max_chars on the What Nous stores card depends on it, and a parent must
+#   sit on its row's card.
+# - context_log_forks_enabled: read only when the heartbeat's fork is wired at start, which the scan does not see.
+# - event_bus_enabled: builds every event handler at start; the plan keeps component switches like it in env.
 
 # The SETTINGS keys RuntimeConfig kept in nous_system.config before Phase 1b: the store copies in a value there that its
 # saved row lacks or differs from and, until Phase 2, also writes each save there, so an older image still reads it.
