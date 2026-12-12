@@ -255,6 +255,8 @@ def test_the_ranges_stay_inside_what_the_readers_take():
         assert by(key).low > 0, key
     # task results are marked delivered when they are put into a turn: at most 20 x 8000 characters of them at once
     assert by("result_inbox_max_items").high == 20 and by("result_inbox_body_max_chars").high == 8000
+    # a compose may run three rounds inside one tool call: the screen cannot go past the default of 60
+    assert by("a2ui_compose_timeout_seconds").high == 60
 
 
 # ---- read spy ------------------------------------------------------------------------------------------------------

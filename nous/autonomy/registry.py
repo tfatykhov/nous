@@ -3056,7 +3056,7 @@ SETTINGS: tuple[Setting, ...] = (
             "Time to compose one app screen",
             "seconds",
             5,
-            120,
+            60,
             depends_on=("a2ui_enabled", "a2ui_compose_enabled"),
         ),
         Setting(
