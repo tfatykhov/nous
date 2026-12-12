@@ -219,13 +219,15 @@ def _init_name(key: str) -> str:
 
 def setting_problem(setting: Setting, value: Any) -> str | None:
     """Why ``value`` cannot be the owner's value of ``setting``: not of the field's JSON type (a bool is not a number,
-    ``"yes"`` is not a bool) or outside ``low``..``high``; else None."""
+    ``"yes"`` is not a bool), not one of its ``choices`` or outside ``low``..``high``; else None."""
     kind = Settings.model_fields[setting.key].annotation
     if get_origin(kind) is Literal:
         choices = get_args(kind)
         if not any(type(value) is type(choice) and value == choice for choice in choices):
             return f"{setting.label} must be one of {', '.join(map(str, choices))}."
         return None
+    if kind is str and setting.choices and value not in setting.choices:
+        return f"{setting.label} must be one of {', '.join(setting.choices)}."
     if kind is float:
         fits = isinstance(value, (int, float)) and not isinstance(value, bool)
     else:

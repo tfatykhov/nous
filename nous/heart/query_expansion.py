@@ -184,7 +184,9 @@ class QueryExpander:
             return [query]
 
         # Tier 2: cache lookup
-        h = canonical_input_hash(query)
+        # The stored list was cut to max_variants, so the cap is part of the key: a changed cap must not be answered
+        # from a list cut to the old one.
+        h = canonical_input_hash(f"{self._settings.query_expansion_max_variants}\x00{query}")
         cached = await self._cache_get(h)
         if cached is not None:
             self._maybe_log_success(source="cache", n_variants=len(cached))

@@ -18,7 +18,8 @@ skills that can be a role), with ``GET /autonomy/team/roles/{id}`` (the text of 
 Undo: ``POST /autonomy/log/{id}/undo`` (body ``{"confirm": true}``) restores the value a change replaced.
 
 Settings (settings to UI, ``registry.SETTINGS``): ``GET /autonomy/settings`` (each setting: its key, environment name,
-words, help, type, range and unit, its value now, the server's value, the default, where the value comes from
+words, help, type, range and unit, its card and group, the switches it depends on, its value now,
+the server's value, the default, where the value comes from
 (``default``, ``server``, ``here``) and its last change; ``kill_switch`` says whether saved settings are ignored),
 ``PUT /autonomy/settings/{key}`` (body ``{"value": ..., "expected": <the newest change id read, or null>}``) and
 ``DELETE /autonomy/settings/{key}`` (body ``{"expected": ...}``, back to the server's value). 409 when the setting
@@ -242,20 +243,54 @@ def entry_row(store: AutonomyStore, key: str, last: Change | None, settings: Any
     }
 
 
+_OFF_WORDS = frozenset({"", "0", "false", "no", "off"})
+
+
+def _switch_on(value: Any) -> bool:
+    """Whether a switch a setting depends on is on: a bool as it is, a word (``auto``, ``true``) unless it says off."""
+    return value.strip().lower() not in _OFF_WORDS if isinstance(value, str) else bool(value)
+
+
+def _parent_label(key: str) -> str:
+    """A switch with no row, in words: ``query_expansion_enabled`` is "Query expansion"."""
+    words = key.removesuffix("_enabled").replace("_", " ")
+    return words[:1].upper() + words[1:]
+
+
 def setting_row(store: AutonomyStore, setting: Setting, last: Change | None) -> dict[str, Any]:
-    """One setting as ``GET /autonomy/settings`` lists it."""
+    """One setting as ``GET /autonomy/settings`` lists it. ``depends_on`` lists the switches it does nothing without,
+    each with its environment variable, its words, whether it is on now and whether it has a row of its own
+    (``own``: the owner can turn it on)."""
     field = Settings.model_fields[setting.key]
     literal = get_origin(field.annotation) is Literal
+    choices = list(get_args(field.annotation)) if literal else list(setting.choices) or None
+    parents = []
+    for key in setting.depends_on:
+        parent = registry.setting_by_key(key)
+        value = store.entry_value(key)
+        parents.append(
+            {
+                "key": key,
+                "env": env_name(key),
+                "label": parent.label if parent is not None else _parent_label(key),
+                "on": _switch_on(value),
+                "own": parent is not None,
+            }
+        )
     return {
         "key": setting.key,
         "env": env_name(setting.key),
         "label": setting.label,
         "help": field.description or "",
-        "type": "choice" if literal else getattr(field.annotation, "__name__", "value"),
-        "choices": list(get_args(field.annotation)) if literal else None,
+        "type": "choice" if choices else getattr(field.annotation, "__name__", "value"),
+        "choices": choices,
         "low": setting.low,
         "high": setting.high,
         "unit": setting.unit,
+        "card": setting.card,
+        "group": setting.group,
+        "depends_on": parents,
+        "advanced": registry.is_advanced(setting),
         "value": store.entry_value(setting.key),
         "server_value": store.setting_host[setting.key],
         "saved": store.saved.get(setting.key),

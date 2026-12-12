@@ -17,8 +17,8 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Awaitable, Callable, Iterable, Mapping
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import dataclass, replace
+from typing import Any, Literal, get_origin
 
 from nous import worker_options
 from nous.autonomy import sandbox
@@ -983,7 +983,11 @@ class Setting:
     at most six words, and ``unit``) and, for a number, the range an owner's value must fall in (``low``/``high``,
     inside the field's own bounds). ``applies`` is ``restart`` for a field some component copies at start, else how a
     change reaches the readers (``at_once``, ...). The type, default and help text come from the field itself.
-    ``tests/test_settings_gate.py`` checks every key put in it."""
+    ``card`` and ``group`` place it on the screen (``_group`` sets them) and the order of ``SETTINGS`` is the order of
+    the rows: a switch, then the knobs under it. ``depends_on`` names the switches the setting does nothing without
+    (checked against the code that reads it; a switch with no row is a server setting). ``choices`` are the words of a
+    ``str`` field that is really a choice (a ``Literal`` field already has its own). ``advanced`` overrides the rule of
+    ``is_advanced``. ``tests/test_settings_gate.py`` checks every key put in it."""
 
     key: str
     label: str = ""
@@ -991,57 +995,841 @@ class Setting:
     low: float | None = None
     high: float | None = None
     applies: str = "at_once"
+    card: str = ""
+    group: str = ""
+    depends_on: tuple[str, ...] = ()
+    choices: tuple[str, ...] = ()
+    advanced: bool | None = None
 
 
-# Recall tuning (settings to UI, batch 1a): every reader looks the value up at each use.
+def is_advanced(setting: Setting) -> bool:
+    """Whether the screen folds ``setting`` under "advanced" in a long group: a switch or a choice with no parent
+    stays in view, every number and every knob under a switch folds (``Setting.advanced`` decides when it is set)."""
+    if setting.advanced is not None:
+        return setting.advanced
+    from nous.config import Settings
+
+    kind = Settings.model_fields[setting.key].annotation
+    is_choice = bool(setting.choices) or get_origin(kind) is Literal
+    return not ((kind is bool or is_choice) and not setting.depends_on)
+
+
+RECALL = "What Nous recalls"
+STORES = "What Nous stores"
+UPKEEP = "Sleep and memory upkeep"
+TURNS = "Models, turns and tools"
+HEARTBEAT = "Heartbeat, alerts and companion"
+
+
+def _group(card: str, group: str, *rows: Setting) -> tuple[Setting, ...]:
+    return tuple(replace(row, card=card, group=group) for row in rows)
+
+
+# Settings the owner may change live: every reader looks the value up at each use (batches 1a, 1b and 2a).
 SETTINGS: tuple[Setting, ...] = (
-    Setting("cross_encoder_max_candidates", "Results the reranker reorders", "results", 1, 200),
-    Setting("cross_encoder_order_only", "Reranker only reorders, never drops"),
-    Setting("mmr_enabled", "Spread out similar results"),
-    Setting("relevance_floor_enabled", "Cut results after a sharp drop"),
-    Setting("relevance_drop_ratio", "Score drop that cuts the rest", "", 0.0, 1.0),
-    Setting("staleness_penalty_enabled", "Rank older facts lower"),
-    Setting("staleness_half_life_days", "Age when a fact counts half", "days", 1, 3650),
-    Setting("confidence_calibration_factor", "Scale on recorded decision confidence", "", 0.1, 2.0),
-    Setting("fact_format_max_chars", "Longest fact shown before cutting", "characters", 50, 5000),
-    Setting("fact_format_full_top_n", "Top facts shown uncut", "facts", 0, 50),
-    Setting("fact_pin_top_k", "Top facts always kept", "facts", 0, 20),
-    Setting("candidate_facts_stable_limit", "Undated facts kept per episode", "facts", 1, 100),
-    Setting("context_episode_untagged_diversity_cap", "Untagged episodes shown per turn", "episodes", 0, 20),
-    Setting("proc_catalog_enabled", "List the known skills each turn"),
-    Setting("proc_recommended_body_max_chars", "Longest skill text shown", "characters", 200, 20000),
-    Setting("episode_chunk_recall_limit", "Conversation pieces recalled per search", "pieces", 1, 100),
-    Setting("episode_summary_max_chunks", "Pieces summarized per conversation", "pieces", 0, 50),
-    Setting("transcript_max_chars", "Size of one summarized piece", "characters", 1000, 200000),
-    Setting("profile_card_enabled", "Show the profile card"),
-    Setting("profile_recency_enabled", "Prefer newer profile facts"),
-    Setting("profile_core_enabled", "Show only the core profile"),
-    Setting("profile_intent_leg_enabled", "Add profile facts fitting the request"),
-    Setting("date_leg_enabled", "Search facts by date"),
-    Setting("date_leg_inline_rrf", "Blend date search into fact search"),
-    Setting("keyed_fact_leg_enabled", "Search facts by exact name"),
-    Setting("recall_backstop_enabled", "Say so when nothing is recalled"),
-    Setting("recall_include_parent_episodes", "Add the conversations facts came from"),
-    Setting("recall_merge_history_enabled", "Show where merged facts came from"),
-    Setting("chunk_hybrid_search_enabled", "Search conversation pieces by words too"),
-    Setting("graph_adjacency_boost_enabled", "Boost results linked to each other"),
-    Setting("graph_inferred_edge_penalty", "Weight of guessed links", "", 0.0, 1.0),
-    Setting("graph_associative_edge_multiplier", "Weight of associative links", "", 0.01, 1.0),
-    Setting("sleep_timeout", "Idle time before Nous sleeps", "seconds", 60, 604800),
-    Setting("frame_context_enabled", "Read requests with the previous reply"),
-    Setting("frame_carry_enabled", "Keep a short reply's frame"),
-    # Phase 1b: the RuntimeConfig keys (also written to nous_system.config, RUNTIME_CONFIG_KEYS) and the heartbeat's
-    # PUT /heartbeat/config fields. The two check intervals reach the running checks through an on_apply hook.
-    Setting("vector_weight", "Share of meaning-based search", "", 0.0, 1.0),
-    Setting("rrf_k", "Blend constant of the two searches", "", 1, 1000),
-    Setting("cross_encoder_enabled", "Rerank results with the cross-encoder"),
-    Setting("temporal_said_date_enabled", "Show the day facts were said"),
-    Setting("heartbeat_tick_interval", "Time between heartbeat rounds", "seconds", 5, 3600),
-    Setting("heartbeat_quiet_start", "Quiet hours start", "hour (UTC)", 0, 23),
-    Setting("heartbeat_quiet_end", "Quiet hours end", "hour (UTC)", 0, 23),
-    Setting("heartbeat_daily_token_budget", "Heartbeat tokens per day", "tokens", 0, 10_000_000),
-    Setting("heartbeat_health_interval", "Time between health checks", "seconds", 60, 604800),
-    Setting("heartbeat_self_initiated_interval", "Time between due-work checks", "seconds", 60, 604800),
+    *_group(
+        RECALL,
+        "Search basics",
+        Setting(
+            "query_expansion_timeout_seconds",
+            "Wait for extra search wordings",
+            "seconds",
+            0.1,
+            30.0,
+            depends_on=("query_expansion_enabled",),
+        ),
+        Setting(
+            "query_expansion_max_variants",
+            "Wordings per search, original included",
+            "wordings",
+            2,
+            10,
+            depends_on=("query_expansion_enabled",),
+        ),
+        Setting(
+            "query_expansion_min_words",
+            "Fewest words to rephrase a search",
+            "words",
+            1,
+            50,
+            depends_on=("query_expansion_enabled",),
+        ),
+        Setting(
+            "query_expansion_max_per_hour",
+            "Rephrased searches per hour",
+            "per hour",
+            1,
+            100000,
+            depends_on=("query_expansion_enabled",),
+        ),
+        Setting(
+            "query_expansion_original_weighted",
+            "Count the original wording double",
+            depends_on=("query_expansion_enabled",),
+        ),
+        Setting("vector_weight", "Share of meaning-based search", "", 0.0, 1.0, advanced=False),
+        Setting("rrf_k", "Blend constant of the two searches", "", 1, 1000, advanced=False),
+        Setting("chunk_hybrid_search_enabled", "Search conversation pieces by words too"),
+    ),
+    *_group(
+        RECALL,
+        "Ranking and cut-off",
+        Setting("cross_encoder_enabled", "Rerank results with the cross-encoder", advanced=False),
+        Setting(
+            "cross_encoder_order_only", "Reranker only reorders, never drops", depends_on=("cross_encoder_enabled",)
+        ),
+        Setting("mmr_enabled", "Spread out similar results"),
+        Setting(
+            "mmr_diversity_weight", "How hard to spread similar results", "", 0.0, 1.0, depends_on=("mmr_enabled",)
+        ),
+        Setting("mmr_skip_after_ce", "Skip spreading after reranking", depends_on=("mmr_enabled",)),
+        Setting("relevance_floor_enabled", "Cut results after a sharp drop"),
+        Setting(
+            "relevance_drop_ratio",
+            "Score drop that cuts the rest",
+            "",
+            0.0,
+            1.0,
+            depends_on=("relevance_floor_enabled",),
+        ),
+        Setting("staleness_penalty_enabled", "Rank older facts lower"),
+        Setting(
+            "staleness_half_life_days",
+            "Age when a fact counts half",
+            "days",
+            1,
+            3650,
+            depends_on=("staleness_penalty_enabled",),
+        ),
+        Setting("coherent_ranking_enabled", "Keep a conversation's results together"),
+        Setting("cross_encoder_max_candidates", "Results the reranker reorders", "results", 1, 200),
+        Setting("cross_encoder_text_limit", "Text the reranker reads per result", "characters", 50, 5000),
+    ),
+    *_group(
+        RECALL,
+        "Dates and time",
+        Setting("date_leg_enabled", "Search facts by date"),
+        Setting("date_leg_k", "Facts added by a date search", "facts", 1, 200, depends_on=("date_leg_enabled",)),
+        Setting(
+            "date_leg_pad_days", "Days added around the asked dates", "days", 0, 365, depends_on=("date_leg_enabled",)
+        ),
+        Setting(
+            "date_leg_timeout_seconds",
+            "Wait for the date reader",
+            "seconds",
+            0.1,
+            30.0,
+            depends_on=("date_leg_enabled",),
+        ),
+        Setting(
+            "date_leg_max_per_hour", "Date readings per hour", "per hour", 0, 100000, depends_on=("date_leg_enabled",)
+        ),
+        Setting(
+            "date_leg_cache_ttl_days", "Days a date reading is kept", "days", 0, 365, depends_on=("date_leg_enabled",)
+        ),
+        Setting("date_leg_inline_rrf", "Blend date search into fact search", depends_on=("date_leg_enabled",)),
+        Setting("date_leg_rrf_weight", "Weight of the date search", "", 0.01, 10.0, depends_on=("date_leg_enabled",)),
+        Setting("recency_resolver_enabled", "Prefer the newer of two facts"),
+        Setting(
+            "recency_resolver_similarity_floor",
+            "How alike two facts must be",
+            "",
+            0.0,
+            1.0,
+            depends_on=("recency_resolver_enabled",),
+        ),
+        Setting("temporal_context_enabled", "Tell the model today's date"),
+        Setting("temporal_read_intervals_enabled", "Read the dates a fact covers", depends_on=("date_leg_enabled",)),
+        Setting(
+            "temporal_resolver_intervals_enabled",
+            "Resolve dates a fact covers",
+            depends_on=("recency_resolver_enabled",),
+        ),
+        Setting("temporal_said_date_enabled", "Show the day facts were said", advanced=False),
+    ),
+    *_group(
+        RECALL,
+        "Extra search legs",
+        Setting("keyed_fact_leg_enabled", "Search facts by exact name"),
+        Setting(
+            "keyed_fact_leg_k", "Named facts added per search", "facts", 1, 100, depends_on=("keyed_fact_leg_enabled",)
+        ),
+        Setting(
+            "keyed_fact_leg_score", "Score given to named facts", "", 0.0, 1.0, depends_on=("keyed_fact_leg_enabled",)
+        ),
+        Setting(
+            "keyed_fact_leg_rounds",
+            "Rounds of named-fact search",
+            "rounds",
+            1,
+            2,
+            depends_on=("keyed_fact_leg_enabled",),
+        ),
+        Setting(
+            "keyed_fact_leg_k2",
+            "Named facts added in round two",
+            "facts",
+            1,
+            100,
+            depends_on=("keyed_fact_leg_enabled",),
+        ),
+        Setting(
+            "keyed_fact_leg_r2_max_keys",
+            "Names tried in round two",
+            "names",
+            1,
+            1000,
+            depends_on=("keyed_fact_leg_enabled",),
+        ),
+        Setting(
+            "keyed_fact_leg_r2_max_candidates",
+            "Facts fetched in round two",
+            "facts",
+            1,
+            10000,
+            depends_on=("keyed_fact_leg_enabled",),
+        ),
+        Setting("exemplar_mode_enabled", "Search the stored examples"),
+        Setting(
+            "exemplar_top_k", "Examples added per search", "examples", 1, 500, depends_on=("exemplar_mode_enabled",)
+        ),
+        Setting("exemplar_leg_score", "Score given to examples", "", 0.0, 1.0, depends_on=("exemplar_mode_enabled",)),
+        Setting(
+            "exemplar_min_similarity",
+            "How alike an example must be",
+            "",
+            0.0,
+            1.0,
+            depends_on=("exemplar_mode_enabled",),
+        ),
+        Setting(
+            "exemplar_max_query_words",
+            "Longest request searched for examples",
+            "words",
+            1,
+            1000,
+            depends_on=("exemplar_mode_enabled",),
+        ),
+        Setting("exemplar_extraction_enabled", "Store labelled examples as facts"),
+        Setting(
+            "exemplar_density_threshold",
+            "How example-like a text must be",
+            "",
+            0.0,
+            1.0,
+            depends_on=("exemplar_extraction_enabled",),
+        ),
+        Setting(
+            "exemplar_max_per_episode",
+            "Examples kept per conversation",
+            "examples",
+            1,
+            100000,
+            depends_on=("exemplar_extraction_enabled",),
+        ),
+        Setting(
+            "exemplar_min_content_chars",
+            "Shortest example kept",
+            "characters",
+            0,
+            500,
+            depends_on=("exemplar_extraction_enabled",),
+        ),
+        Setting("recall_include_parent_episodes", "Add the conversations facts came from"),
+        Setting(
+            "recall_max_parent_episodes",
+            "Conversations added per search",
+            "conversations",
+            0,
+            20,
+            depends_on=("recall_include_parent_episodes",),
+        ),
+        Setting("recall_merge_history_enabled", "Show where merged facts came from"),
+        Setting(
+            "recall_merge_history_max",
+            "Merged-from facts shown",
+            "facts",
+            1,
+            50,
+            depends_on=("recall_merge_history_enabled",),
+        ),
+        Setting("chunk_cross_episode_live_enabled", "Link new pieces at once"),
+        Setting(
+            "chunk_cross_episode_live_max",
+            "Most pieces linked at once",
+            "pieces",
+            1,
+            5000,
+            depends_on=("chunk_cross_episode_live_enabled",),
+        ),
+        Setting("recall_backstop_enabled", "Say so when nothing is recalled"),
+        Setting(
+            "episode_chunk_recall_limit",
+            "Conversation pieces recalled per search",
+            "pieces",
+            1,
+            100,
+            depends_on=("episode_chunks_enabled",),
+        ),
+        Setting("recall_deep_max_items", "Most items in a deep recall", "items", 0, 1000),
+        Setting("recall_before_clarify_prompt", "Search memory before asking back"),
+        Setting("chunk_cross_episode_top_k", "Linked pieces per piece", "pieces", 1, 200),
+        Setting("recall_parent_episode_truncate", "Longest added conversation", "characters", 50, 20000),
+    ),
+    *_group(
+        RECALL,
+        "Spreading activation",
+        Setting(
+            "spreading_activation_enabled",
+            "Follow links to related memories",
+            choices=(
+                "auto",
+                "true",
+                "false",
+            ),
+            depends_on=("graph_recall_enabled",),
+        ),
+        Setting(
+            "spreading_activation_density_threshold",
+            "Link density that turns it on",
+            "",
+            0.0,
+            100.0,
+            depends_on=("spreading_activation_enabled",),
+        ),
+        Setting(
+            "spreading_activation_decay",
+            "Strength kept per hop",
+            "",
+            0.01,
+            1.0,
+            depends_on=("spreading_activation_enabled",),
+        ),
+        Setting(
+            "spreading_activation_max_depth",
+            "Most hops followed",
+            "hops",
+            1,
+            3,
+            depends_on=("spreading_activation_enabled",),
+        ),
+        Setting(
+            "spreading_score_depth1_parity", "Score first hops as before", depends_on=("spreading_activation_enabled",)
+        ),
+        Setting(
+            "spreading_activation_floor",
+            "Weakest result kept",
+            "",
+            0.0,
+            1.0,
+            depends_on=("spreading_activation_enabled",),
+        ),
+        Setting(
+            "spreading_fan_normalisation_enabled", "Dampen busy memories", depends_on=("spreading_activation_enabled",)
+        ),
+        Setting(
+            "spreading_fan_free_degree",
+            "Links a memory has before damping",
+            "links",
+            1,
+            1000,
+            depends_on=("spreading_fan_normalisation_enabled",),
+        ),
+        Setting(
+            "spreading_fan_exponent",
+            "How hard busy memories are damped",
+            "",
+            0.01,
+            2.0,
+            depends_on=("spreading_fan_normalisation_enabled",),
+        ),
+        Setting(
+            "spreading_associative_edges_enabled",
+            "Follow co-mention links too",
+            depends_on=("spreading_activation_enabled",),
+        ),
+        Setting(
+            "spreading_associative_weight_mult",
+            "Weight of co-mention links",
+            "",
+            0.01,
+            1.0,
+            depends_on=("spreading_associative_edges_enabled",),
+        ),
+        Setting(
+            "spreading_associative_edges_only",
+            "Follow only co-mention links",
+            depends_on=("spreading_activation_enabled",),
+        ),
+        Setting(
+            "spreading_query_gate_enabled", "Weigh results by the request", depends_on=("spreading_activation_enabled",)
+        ),
+        Setting(
+            "spreading_query_gate_mode", "How the request weighs results", depends_on=("spreading_query_gate_enabled",)
+        ),
+        Setting(
+            "spreading_query_gate_seed_min",
+            "Smallest start score for weighing",
+            "",
+            0.01,
+            1.0,
+            depends_on=("spreading_query_gate_enabled",),
+        ),
+        Setting(
+            "spreading_query_gate_order_only",
+            "Weigh order only, drop nothing",
+            depends_on=("spreading_query_gate_enabled",),
+        ),
+        Setting(
+            "spreading_query_gate_unembedded_factor",
+            "Weight of results without a vector",
+            "",
+            0.0,
+            1.0,
+            depends_on=("spreading_query_gate_enabled",),
+        ),
+        Setting("spreading_budget_enabled", "Cap results found by links", depends_on=("spreading_activation_enabled",)),
+        Setting(
+            "spreading_budget_max_rows",
+            "Most link results kept",
+            "results",
+            0,
+            20,
+            depends_on=("spreading_budget_enabled",),
+        ),
+        Setting(
+            "spreading_budget_cutline_rank",
+            "Rank link results must reach",
+            "rank",
+            0,
+            100,
+            depends_on=("spreading_budget_enabled",),
+        ),
+        Setting("spreading_aggregation", "How several starts combine", depends_on=("spreading_activation_enabled",)),
+        Setting(
+            "spreading_rescore_existing_enabled",
+            "Raise results that links also reach",
+            depends_on=("spreading_activation_enabled",),
+        ),
+        Setting(
+            "spreading_rescore_beta",
+            "Size of that raise",
+            "",
+            0.01,
+            1.0,
+            depends_on=("spreading_rescore_existing_enabled",),
+        ),
+    ),
+    *_group(
+        RECALL,
+        "Graph recall",
+        Setting("graph_recall_enabled", "Add memories linked to results"),
+        Setting(
+            "graph_recall_max_expand",
+            "Results whose links are followed",
+            "results",
+            0,
+            100,
+            depends_on=("graph_recall_enabled",),
+        ),
+        Setting(
+            "graph_recall_max_neighbors",
+            "Linked memories added per result",
+            "memories",
+            0,
+            50,
+            depends_on=("graph_recall_enabled",),
+        ),
+        Setting("graph_adjacency_boost_enabled", "Boost results linked to each other"),
+        Setting(
+            "graph_adjacency_boost_alpha",
+            "Size of the linked-results boost",
+            "",
+            0.0,
+            1.0,
+            depends_on=("graph_adjacency_boost_enabled",),
+        ),
+        Setting(
+            "graph_adjacency_boost_exclude_deterministic",
+            "Ignore rule-made links in the boost",
+            depends_on=("graph_adjacency_boost_enabled",),
+        ),
+        Setting("graph_hub_autosurface_enabled", "Point out new hub memories"),
+        Setting(
+            "graph_hub_autosurface_top_n",
+            "Hub memories pointed out",
+            "memories",
+            1,
+            50,
+            depends_on=("graph_hub_autosurface_enabled",),
+        ),
+        Setting(
+            "heart_graph_all_types_enabled", "Follow links from every memory kind", depends_on=("graph_recall_enabled",)
+        ),
+        Setting(
+            "heart_graph_neighbors_per_seed",
+            "Linked memories per starting result",
+            "memories",
+            1,
+            50,
+            depends_on=("heart_graph_all_types_enabled",),
+        ),
+        Setting("graph_inferred_edge_penalty", "Weight of guessed links", "", 0.0, 1.0),
+        Setting("graph_hub_snapshot_retention_days", "Days a hub snapshot is kept", "days", 0, 3650),
+        Setting("graph_neighbor_seed_score_enabled", "Score linked memories from their start"),
+        Setting("graph_associative_query_gate_enabled", "Weigh co-mention links by the request"),
+        Setting("graph_associative_edge_multiplier", "Weight of associative links", "", 0.01, 1.0),
+        Setting("graph_recall_decay", "Score kept by a linked memory", "", 0.0, 1.0),
+    ),
+    *_group(
+        RECALL,
+        "Carry-over and memory strength",
+        Setting("residual_decay_mode", "How carried-over memories fade", depends_on=("residual_activation_enabled",)),
+        Setting(
+            "residual_decay_per_turn",
+            "Strength kept per turn",
+            "",
+            0.0,
+            1.0,
+            depends_on=("residual_activation_enabled",),
+        ),
+        Setting(
+            "residual_power_law_alpha",
+            "Fade rate of the slow curve",
+            "",
+            0.0,
+            2.0,
+            depends_on=("residual_activation_enabled",),
+        ),
+        Setting(
+            "residual_activation_floor",
+            "Weakest memory still carried",
+            "",
+            0.0,
+            1.0,
+            depends_on=("residual_activation_enabled",),
+        ),
+        Setting(
+            "residual_top_k_carried",
+            "Memories carried between turns",
+            "memories",
+            1,
+            500,
+            depends_on=("residual_activation_enabled",),
+        ),
+        Setting(
+            "residual_boost_weight",
+            "Boost for carried memories",
+            "",
+            0.0,
+            1.0,
+            depends_on=("residual_activation_enabled",),
+        ),
+        Setting("tinyhippo_lite_enabled", "Strengthen links that keep coming up"),
+        Setting(
+            "tinyhippo_prp_threshold",
+            "Repeats before a link is firm",
+            "repeats",
+            1,
+            100,
+            depends_on=("tinyhippo_lite_enabled",),
+        ),
+        Setting("tinyhippo_recall_touch_enabled", "Count links used together", depends_on=("tinyhippo_lite_enabled",)),
+        Setting(
+            "tinyhippo_consolidated_boost_enabled",
+            "Rank firm links higher",
+            depends_on=("tinyhippo_lite_enabled", "graph_adjacency_boost_enabled"),
+        ),
+        Setting(
+            "tinyhippo_consolidated_boost_factor",
+            "Extra weight of a firm link",
+            "",
+            1.0,
+            10.0,
+            depends_on=("tinyhippo_consolidated_boost_enabled",),
+        ),
+        Setting("tinyhippo_downscale_enabled", "Weaken links every sleep", depends_on=("tinyhippo_lite_enabled",)),
+        Setting(
+            "tinyhippo_alpha",
+            "How much sleep weakens links",
+            "",
+            0.05,
+            1.0,
+            depends_on=("tinyhippo_downscale_enabled",),
+        ),
+    ),
+    *_group(
+        RECALL,
+        "What goes into the prompt",
+        Setting(
+            "strategy_cards_retrieval_enabled", "Offer strategy cards", depends_on=("proc_selection_graph_primary",)
+        ),
+        Setting(
+            "strategy_cards_max_per_turn",
+            "Strategy cards per turn",
+            "cards",
+            0,
+            10,
+            depends_on=("strategy_cards_retrieval_enabled",),
+        ),
+        Setting("fact_format_max_chars", "Longest fact shown before cutting", "characters", 50, 5000),
+        Setting("fact_format_full_top_n", "Top facts shown uncut", "facts", 0, 50),
+        Setting("fact_pin_top_k", "Top facts always kept", "facts", 0, 20),
+        Setting("fact_source_marker_enabled", "Mark facts Nous wrote itself"),
+        Setting("budget_scale_enabled", "Scale the prompt to the request"),
+        Setting("context_episode_untagged_diversity_cap", "Untagged episodes shown per turn", "episodes", 0, 20),
+        Setting("session_referent_enabled", "Show what the session is about"),
+        Setting("followup_episode_budget_enabled", "Give follow-ups more conversation"),
+        Setting("followup_deictic_detection_enabled", "Spot requests that point back"),
+        Setting("followup_greeting_request_detection_enabled", "Spot a greeting with a request"),
+        Setting("followup_first_turn_episode", "Show the last conversation first"),
+        Setting("session_group_heart_section", "Group a session's memories"),
+    ),
+    *_group(
+        RECALL,
+        "Profiles of people and things",
+        Setting(
+            "entity_profile_min_facts",
+            "Facts needed to write a profile",
+            "facts",
+            1,
+            1000,
+            depends_on=("entity_profile_writer_enabled",),
+        ),
+        Setting(
+            "entity_profile_max_profiles",
+            "Profiles considered per sleep",
+            "profiles",
+            1,
+            5000,
+            depends_on=("entity_profile_writer_enabled",),
+        ),
+        Setting(
+            "entity_profile_max_calls_per_day",
+            "Profile writings per day",
+            "per day",
+            1,
+            10000,
+            depends_on=("entity_profile_writer_enabled",),
+        ),
+        Setting(
+            "entity_profile_source_limit",
+            "Facts read for one profile",
+            "facts",
+            1,
+            1000,
+            depends_on=("entity_profile_writer_enabled",),
+        ),
+        Setting("profile_card_enabled", "Show the profile card"),
+        Setting(
+            "profile_card_max_tokens",
+            "Size of the profile card",
+            "tokens",
+            50,
+            5000,
+        ),
+        Setting(
+            "profile_card_max_entries",
+            "Lines on the profile card",
+            "lines",
+            1,
+            200,
+            depends_on=("profile_card_writer_enabled",),
+        ),
+        Setting(
+            "profile_card_source_limit",
+            "Facts read to write the card",
+            "facts",
+            1,
+            1000,
+            depends_on=("profile_card_writer_enabled",),
+        ),
+        Setting(
+            "profile_card_episodes",
+            "Conversations read to write the card",
+            "conversations",
+            0,
+            50,
+            depends_on=("profile_card_writer_enabled",),
+        ),
+        Setting("profile_intent_leg_enabled", "Add profile facts fitting the request"),
+        Setting(
+            "profile_intent_leg_limit",
+            "Facts added to fit the request",
+            "facts",
+            1,
+            50,
+            depends_on=("profile_intent_leg_enabled",),
+        ),
+        Setting(
+            "profile_intent_leg_budget",
+            "Room for those facts",
+            "tokens",
+            0,
+            5000,
+            depends_on=("profile_intent_leg_enabled",),
+        ),
+        Setting(
+            "profile_intent_leg_min_score",
+            "Lowest score to add a fact",
+            "",
+            0.0,
+            1.0,
+            depends_on=("profile_intent_leg_enabled",),
+        ),
+        Setting("profile_core_enabled", "Show only the core profile"),
+        Setting(
+            "profile_core_limit", "Facts in the core profile", "facts", 1, 100, depends_on=("profile_core_enabled",)
+        ),
+        Setting(
+            "profile_core_probation_days",
+            "Probation days for new facts",
+            "days",
+            0,
+            365,
+            depends_on=("profile_core_enabled",),
+        ),
+        Setting(
+            "profile_identity_dedup_scope",
+            "How profile repeats are found",
+            choices=(
+                "line",
+                "blob",
+            ),
+        ),
+        Setting("profile_fact_limit", "Facts in the user profile", "facts", 1, 200),
+        Setting("profile_recency_enabled", "Prefer newer profile facts", depends_on=("recency_resolver_enabled",)),
+        Setting(
+            "entity_profile_use",
+            "Show profiles of named things",
+            choices=(
+                "off",
+                "trace",
+                "on",
+            ),
+        ),
+        Setting("entity_profile_max_lines", "Lines in one profile", "lines", 1, 100),
+        Setting("entity_profile_max_tokens", "Size of one profile", "tokens", 50, 5000),
+    ),
+    *_group(
+        RECALL,
+        "Procedures and skills offered",
+        Setting("proc_catalog_enabled", "List the known skills each turn"),
+        Setting("proc_catalog_max", "Skills listed", "skills", 1, 500, depends_on=("proc_catalog_enabled",)),
+        Setting(
+            "proc_catalog_desc_chars",
+            "Longest skill description listed",
+            "characters",
+            20,
+            500,
+            depends_on=("proc_catalog_enabled",),
+        ),
+        Setting(
+            "proc_catalog_max_chars",
+            "Size of the skill list",
+            "characters",
+            500,
+            40000,
+            depends_on=("proc_catalog_enabled",),
+        ),
+        Setting("proc_selection_graph_primary", "Pick skills by links first"),
+        Setting(
+            "proc_graph_neighbors_per_seed",
+            "Linked skills per match",
+            "skills",
+            0,
+            20,
+            depends_on=("proc_selection_graph_primary",),
+        ),
+        Setting("procedure_score_floor", "Lowest score to show a skill", "", 0.0, 1.0),
+        Setting("proc_awareness_cue", "Remind Nous it has skills"),
+        Setting("proc_passive_injection_enabled", "Add fitting skills unasked"),
+        Setting("proc_recommended_body_max_chars", "Longest skill text shown", "characters", 200, 20000),
+        Setting("embedding_skill_slots", "Skill slots filled by meaning", "slots", 0, 20),
+    ),
+    *_group(
+        STORES,
+        "Working memory and decisions",
+        Setting("confidence_calibration_factor", "Scale on recorded decision confidence", "", 0.1, 2.0),
+    ),
+    *_group(
+        STORES,
+        "Facts: what is kept",
+        Setting("candidate_facts_stable_limit", "Undated facts kept per episode", "facts", 1, 100),
+    ),
+    *_group(
+        STORES,
+        "Episodes and their chunks",
+        Setting("transcript_max_chars", "Size of one summarized piece", "characters", 1000, 200000),
+        Setting("episode_summary_max_chunks", "Pieces summarized per conversation", "pieces", 0, 50),
+    ),
+    *_group(
+        UPKEEP,
+        "Sleep cycle",
+        Setting("sleep_timeout", "Idle time before Nous sleeps", "seconds", 60, 604800),
+    ),
+    *_group(
+        TURNS,
+        "A turn",
+        Setting("frame_context_enabled", "Read requests with the previous reply"),
+        Setting("frame_carry_enabled", "Keep a short reply's frame"),
+    ),
+    *_group(
+        HEARTBEAT,
+        "Heartbeat",
+        Setting(
+            "heartbeat_tick_interval",
+            "Time between heartbeat rounds",
+            "seconds",
+            5,
+            3600,
+            depends_on=("heartbeat_enabled",),
+            advanced=False,
+        ),
+        Setting(
+            "heartbeat_quiet_start",
+            "Quiet hours start",
+            "hour (UTC)",
+            0,
+            23,
+            advanced=False,
+        ),
+        Setting(
+            "heartbeat_quiet_end",
+            "Quiet hours end",
+            "hour (UTC)",
+            0,
+            23,
+            advanced=False,
+        ),
+        Setting(
+            "heartbeat_daily_token_budget",
+            "Heartbeat tokens per day",
+            "tokens",
+            0,
+            10000000,
+            depends_on=("heartbeat_enabled",),
+            advanced=False,
+        ),
+        Setting(
+            "heartbeat_health_interval",
+            "Time between health checks",
+            "seconds",
+            60,
+            604800,
+            depends_on=("heartbeat_enabled",),
+            advanced=False,
+        ),
+        Setting(
+            "heartbeat_self_initiated_interval",
+            "Time between due-work checks",
+            "seconds",
+            60,
+            604800,
+            depends_on=("heartbeat_enabled",),
+            advanced=False,
+        ),
+    ),
 )
 
 # The SETTINGS keys RuntimeConfig kept in nous_system.config before Phase 1b: the store copies in a value there that its
