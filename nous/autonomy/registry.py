@@ -2850,6 +2850,17 @@ SETTINGS: tuple[Setting, ...] = (
     #   and dag_result_delivery_enabled, whose Telegram leg is on by default;
     # - watchdogs and cost caps: dag_node_reaper_enabled, dag_token_budget_enforcement_enabled;
     # - models: dag_fix_llm_model.
+    # After review, also left as server settings until batch 6:
+    # - the agent checks itself less: subtask_hardening_enabled, subtask_report_min_summary_chars,
+    #   subtask_force_tool_on_penultimate, and subtask_payload_schema_enabled, which works only with hardening on;
+    # - attempt counts of autonomous work: subtask_max_attempts;
+    # - sends: dag_delivery_agent_summary_enabled and its timeout (an extra agent turn that can send),
+    #   dag_delivery_max_attempts, dag_delivery_batch_size, promise_watcher_interval_seconds and
+    #   promise_watcher_max_items (lowering the interval mid-sleep also makes the dead man line report a watcher that
+    #   has not run), f099_quiet_hours_active_grace_minutes (widens sends in quiet hours);
+    # - watchdogs: dag_node_timeout_grace_seconds (works with the reaper and the token budget).
+    # - a record of autonomous work: subtask_outcome_persistence_enabled (turning it off drops how each task ended;
+    #   deferred as unsure, close to the audit trail family).
     # Not storable as they are: goals_enabled (read by build_app before the load), intention_cards_enabled,
     # goals_pacing_enabled (written by a validator), goals_timezone, the continuation timing four, dag_node_*_timeout,
     # the stall pair and the approval waits (read by a validator), dag_tick_timeout (the scan takes the shutdown drain
@@ -2858,45 +2869,6 @@ SETTINGS: tuple[Setting, ...] = (
     *_group(
         BACKGROUND,
         "Background tasks",
-        Setting(
-            "subtask_hardening_enabled",
-            "Check each task's final report",
-            applies="restart",
-            depends_on=("subtask_enabled",),
-        ),
-        Setting(
-            "subtask_max_attempts",
-            "Tries per task",
-            "tries",
-            1,
-            3,
-            depends_on=("subtask_hardening_enabled",),
-        ),
-        Setting(
-            "subtask_report_min_summary_chars",
-            "Shortest summary in a report",
-            "characters",
-            1,
-            2000,
-            depends_on=("subtask_hardening_enabled",),
-        ),
-        Setting(
-            "subtask_force_tool_on_penultimate",
-            "Ask for the report early",
-            depends_on=("subtask_hardening_enabled",),
-        ),
-        Setting(
-            "subtask_payload_schema_enabled",
-            "Tasks that return a set shape",
-            applies="restart",
-            depends_on=("subtask_enabled", "subtask_hardening_enabled"),
-        ),
-        Setting(
-            "subtask_outcome_persistence_enabled",
-            "Record how each task ended",
-            applies="restart",
-            depends_on=("subtask_enabled",),
-        ),
         Setting(
             "subtask_poll_interval",
             "Time between checks for new tasks",
@@ -2934,31 +2906,11 @@ SETTINGS: tuple[Setting, ...] = (
             "Results shown in one turn",
             "results",
             1,
-            50,
+            20,
             depends_on=("result_inbox_enabled",),
         ),
-        Setting("result_inbox_body_max_chars", "Length of a result's text", "characters", 200, 20000),
+        Setting("result_inbox_body_max_chars", "Length of a result's text", "characters", 200, 8000),
         Setting("status_line_enabled", "Progress line in background calls"),
-    ),
-    *_group(
-        BACKGROUND,
-        "Chains and follow-ups",
-        Setting(
-            "promise_watcher_interval_seconds",
-            "Time between overdue promise checks",
-            "seconds",
-            60,
-            86400,
-            depends_on=("heartbeat_enabled", "promise_watcher_enabled"),
-        ),
-        Setting(
-            "promise_watcher_max_items",
-            "Overdue promises looked at each check",
-            "promises",
-            1,
-            15,
-            depends_on=("heartbeat_enabled", "promise_watcher_enabled"),
-        ),
     ),
     *_group(
         BACKGROUND,
@@ -2989,35 +2941,6 @@ SETTINGS: tuple[Setting, ...] = (
             depends_on=("heartbeat_enabled", "dag_enabled", "dag_result_delivery_enabled"),
         ),
         Setting(
-            "dag_delivery_agent_summary_enabled",
-            "Nous writes the workflow summary",
-            depends_on=("heartbeat_enabled", "dag_enabled", "dag_result_delivery_enabled"),
-        ),
-        Setting(
-            "dag_delivery_agent_summary_timeout_seconds",
-            "Time to write a workflow summary",
-            "seconds",
-            10.0,
-            600.0,
-            depends_on=("heartbeat_enabled", "dag_enabled", "dag_result_delivery_enabled", "dag_delivery_agent_summary_enabled"),
-        ),
-        Setting(
-            "dag_delivery_max_attempts",
-            "Tries to deliver a workflow result",
-            "tries",
-            1,
-            20,
-            depends_on=("heartbeat_enabled", "dag_enabled", "dag_result_delivery_enabled"),
-        ),
-        Setting(
-            "dag_delivery_batch_size",
-            "Workflow results delivered per round",
-            "workflows",
-            1,
-            50,
-            depends_on=("heartbeat_enabled", "dag_enabled"),
-        ),
-        Setting(
             "dag_check_reconciliation_batch_size",
             "Finished check steps tidied per round",
             "steps",
@@ -3025,7 +2948,6 @@ SETTINGS: tuple[Setting, ...] = (
             200,
             depends_on=("heartbeat_enabled", "dag_enabled"),
         ),
-        Setting("dag_node_timeout_grace_seconds", "Grace before a late step fails", "seconds", 0, 3600),
         Setting(
             "dag_fix_llm_timeout_seconds",
             "Time to pick a step's fix",
@@ -3109,13 +3031,6 @@ SETTINGS: tuple[Setting, ...] = (
             advanced=False,
         ),
         Setting(
-            "f099_quiet_hours_active_grace_minutes",
-            "Quiet hours skipped while you chat",
-            "minutes",
-            0,
-            1440,
-        ),
-        Setting(
             "heartbeat_dynamic_sync_ticks",
             "Rounds between reloads of added checks",
             "rounds",
@@ -3129,76 +3044,10 @@ SETTINGS: tuple[Setting, ...] = (
     # interval (the heartbeat may make its own checks less sensitive), heartbeat_model and a2ui_compose_model
     # (models), a2ui_compose_max_per_hour (a cost cap), a2ui_action_rate_per_minute (the companion's guard on taps),
     # a2ui_agent_actions_enabled (execution), a2ui_push_enabled and a2ui_telegram_notify_enabled (sends). Not storable:
-    # a2ui_enabled (read by build_app before the load).
-    *_group(
-        HEARTBEAT,
-        "Fault alerts",
-        Setting(
-            "fault_detector_sleep_max_gap_hours",
-            "Longest wait for a sleep phase",
-            "hours",
-            1,
-            720,
-            depends_on=("heartbeat_enabled", "fault_detector_enabled"),
-        ),
-        Setting(
-            "fault_detector_consecutive_error_threshold",
-            "Failed runs before an alert",
-            "runs",
-            2,
-            100,
-            depends_on=("heartbeat_enabled", "fault_detector_enabled"),
-        ),
-        Setting(
-            "fault_detector_zero_change_threshold",
-            "Idle stale-fact scans before an alert",
-            "runs",
-            2,
-            100,
-            depends_on=("heartbeat_enabled", "fault_detector_enabled"),
-        ),
-        Setting(
-            "fault_detector_ratio_collapse_threshold",
-            "Share of usual output that alerts",
-            "",
-            0.05,
-            1.0,
-            depends_on=("heartbeat_enabled", "fault_detector_enabled"),
-        ),
-        Setting(
-            "fault_detector_ratio_baseline_window",
-            "Runs that set the usual output",
-            "runs",
-            5,
-            500,
-            depends_on=("heartbeat_enabled", "fault_detector_enabled"),
-        ),
-        Setting(
-            "fault_detector_canary_top_k",
-            "Results checked by the search test",
-            "results",
-            1,
-            100,
-            depends_on=("heartbeat_enabled", "fault_detector_enabled"),
-        ),
-        Setting(
-            "fault_detector_process_log_retention_days",
-            "Days sleep run records are kept",
-            "days",
-            0,
-            3650,
-            depends_on=("fault_detector_enabled",),
-        ),
-        Setting(
-            "event_loop_watchdog_timeout_seconds",
-            "Stall before Nous stops itself",
-            "seconds",
-            30,
-            3600,
-            applies="restart",
-            depends_on=("event_loop_watchdog_enabled",),
-        ),
-    ),
+    # a2ui_enabled (read by build_app before the load). After review, also left as server settings until batch 6:
+    # event_loop_watchdog_timeout_seconds (a watchdog); the seven fault_detector_* tunings (each can relax a fault
+    # alert, for example a baseline of 500 runs needs 505 runs before the alert can fire); and
+    # a2ui_agent_action_timeout_seconds (also the window that refuses a second tap).
     *_group(
         HEARTBEAT,
         "Companion app",
@@ -3208,7 +3057,7 @@ SETTINGS: tuple[Setting, ...] = (
             "seconds",
             5,
             120,
-            depends_on=("a2ui_enabled",),
+            depends_on=("a2ui_enabled", "a2ui_compose_enabled"),
         ),
         Setting(
             "a2ui_app_stale_after_s",
@@ -3218,14 +3067,13 @@ SETTINGS: tuple[Setting, ...] = (
             604800,
             depends_on=("a2ui_enabled", "a2ui_compose_enabled"),
         ),
-        Setting("a2ui_max_live_apps", "Apps kept open at once", "apps", 1, 50, depends_on=("a2ui_enabled",)),
         Setting(
-            "a2ui_agent_action_timeout_seconds",
-            "Time an app's action may take",
-            "seconds",
-            30,
-            3600,
-            depends_on=("a2ui_enabled", "a2ui_agent_actions_enabled"),
+            "a2ui_max_live_apps",
+            "Apps kept open at once",
+            "apps",
+            1,
+            50,
+            depends_on=("a2ui_enabled", "a2ui_compose_enabled"),
         ),
         Setting(
             "a2ui_push_timeout_seconds",

@@ -1590,14 +1590,13 @@ class Settings(BaseSettings):
     # on it). If the loop stops turning for this long, every thread's stack is
     # written to stderr and the process exits, so the restart policy recovers.
     event_loop_watchdog_enabled: bool = True
-    # Seconds the event loop may go without turning before the watchdog dumps all thread stacks and exits. Floor 30 s
-    # so a legitimately slow tick cannot kill a healthy process.
     event_loop_watchdog_timeout_seconds: int = Field(
         default=120,
         ge=30,
         description=(
-            "How long Nous may hang before it stops itself, writing what each part was doing, so the server "
-            "starts it again."
+            "Seconds the event loop may go without turning before the watchdog "
+            "dumps all thread stacks and exits. Floor 30 s so a legitimately "
+            "slow tick cannot kill a healthy process."
         ),
     )
 
@@ -1732,7 +1731,8 @@ class Settings(BaseSettings):
     subtask_enabled: bool = True
     subtask_workers: int = 2
     subtask_poll_interval: float = Field(
-        default=2.0, description="How long an idle task worker waits before it looks for a new task again."
+        default=2.0,
+        description="How long an idle task worker waits before it looks for a new task again. A new value takes effect after the current wait.",
     )
     subtask_default_timeout: int = 600  # F048: bumped from 120 so outer wait_for doesn't cancel inner streaming
     subtask_max_timeout: int = 3600  # F048: bumped from 900 to support long-running background streaming
@@ -1745,24 +1745,11 @@ class Settings(BaseSettings):
 
     # F061: Subtask Hardening — forced terminal-tool contract + structural validator + bounded retry.
     # All fields use plain names (no validation_alias); env_prefix="NOUS_" picks up NOUS_SUBTASK_*.
-    subtask_hardening_enabled: bool = Field(
-        default=False,
-        description="Each background task must end with a report that is checked; a task whose report fails is tried "
-        "again.",
-    )
-    subtask_max_attempts: int = Field(
-        default=2, ge=1, le=3, description="How many times a task is run when its report fails the check."
-    )
-    subtask_report_min_summary_chars: int = Field(
-        default=50, ge=1, description="The fewest characters a task's report summary needs to pass the check."
-    )
-    subtask_outcome_persistence_enabled: bool = Field(
-        default=True, description="Save how each background task ended, with its tries and tokens."
-    )
-    subtask_force_tool_on_penultimate: bool = Field(
-        default=True,
-        description="On a task's second to last round, Nous must call the report tool, so the task ends with a report.",
-    )
+    subtask_hardening_enabled: bool = False
+    subtask_max_attempts: int = Field(default=2, ge=1, le=3)
+    subtask_report_min_summary_chars: int = Field(default=50, ge=1)
+    subtask_outcome_persistence_enabled: bool = True
+    subtask_force_tool_on_penultimate: bool = True
     # F113 fixed finish checks (nous/cognitive/finish_checks.py), run on a validated final report:
     # `off` runs nothing; `shadow` records a verdict in heart.subtasks.metadata.finish_check and
     # changes nothing else.
@@ -1772,10 +1759,7 @@ class Settings(BaseSettings):
     # property on _SPAWN_TASK_SCHEMA / submit_final_report AND the post-execution
     # jsonschema.validate step inside execute_hardened. When false, F062 is
     # entirely dormant — spawn_sync is not registered as a tool.
-    subtask_payload_schema_enabled: bool = Field(
-        default=False,
-        description="Nous may ask a task to return its result in a set shape, which is checked, and wait for it.",
-    )
+    subtask_payload_schema_enabled: bool = False
 
     # F049: WM TTL safety-net sweep
     # F049: delete heart.working_memory rows older than this (0 disables)
@@ -1811,7 +1795,8 @@ class Settings(BaseSettings):
     schedule_enabled: bool = True
     schedule_check_interval: int = Field(
         default=60,
-        description="How often Nous looks for schedules that are due. A run missed by more than this is caught up.",
+        description="How often Nous looks for schedules that are due. For a schedule set to catch up, a run counts as "
+        "missed when it is later than this. A new value takes effect after the current wait.",
     )
     telegram_bot_token: str | None = None
     telegram_chat_id: str | None = None
@@ -1843,7 +1828,7 @@ class Settings(BaseSettings):
 
     # 012.2: Subtask execution guardrails (configurable constants)
     subtask_tool_call_limit: int = 20
-    inline_subtask_timeout: int = Field(
+    inline_subtask_timeout: int = Field(  # seconds
         default=90,
         description="Time limit of a task Nous waits for in the same turn, when the task names none.",
     )
@@ -2916,15 +2901,11 @@ class Settings(BaseSettings):
     # about open rows past due + grace created at or after NOUS_PROMISE_WATCHER_SINCE (ISO 8601 with an offset;
     # required: unset, empty or unparsable, the watcher logs a WARNING and does not run). Off by default.
     promise_watcher_enabled: bool = False
-    promise_watcher_interval_seconds: int = Field(
-        default=300, ge=60, description="How often Nous looks for promises it made that are past due."
-    )
+    promise_watcher_interval_seconds: int = Field(default=300, ge=60)
     promise_watcher_since: str | None = None
     # Rows listed and claimed in one ping. At most 15: a row's line is under 200 characters, so the message stays under
     # Telegram's limit (a longer one is refused on every run, and the rows would never go out).
-    promise_watcher_max_items: int = Field(
-        default=10, ge=1, le=15, description="The most overdue promises listed in one message to you."
-    )
+    promise_watcher_max_items: int = Field(default=10, ge=1, le=15)
     # F111: the most overdue promises a day (UTC) the watcher starts work on, while the owner's switch "Act on overdue
     # promises" (promise_wake_mode) is on. The host's value; the owner may change it on the Limits screen.
     promise_wake_max_per_day: int = Field(default=5, ge=0, le=20)
@@ -3093,7 +3074,7 @@ class Settings(BaseSettings):
     dag_tick_interval: int = Field(  # seconds between DAG orchestrator ticks
         default=30,
         ge=1,
-        description="How often Nous moves its workflows on: starts ready steps and checks running ones.",
+        description="How often Nous moves its workflows on: starts ready steps and checks running ones. A new value takes effect after the current wait.",
     )
     dag_tick_timeout: int = Field(default=300, ge=1)  # max seconds for a single DAG tick before log+continue
 
@@ -3107,12 +3088,7 @@ class Settings(BaseSettings):
     # F099: an owner-facing push is not held for the quiet hours while the owner has written on its channel
     # within this many minutes (0: held until the quiet hours end). A goal session's question or approval request
     # is due at once whatever this is (continuation.ask_push_after).
-    f099_quiet_hours_active_grace_minutes: int = Field(
-        default=60,
-        ge=0,
-        description="In quiet hours, a message to you still goes out if you wrote on that chat within this many "
-        "minutes. 0: it waits.",
-    )
+    f099_quiet_hours_active_grace_minutes: int = Field(default=60, ge=0)
     heartbeat_daily_token_budget: int = Field(
         default=500_000, description="Most tokens the heartbeat's own model calls may use in a day."
     )
@@ -3181,34 +3157,35 @@ class Settings(BaseSettings):
         default=3600, ge=60,
         description="Seconds between ProcessFaultCheck runs.",
     )
-    # Flag if a sleep phase has not completed in this many hours. The motivating incident (stale_scan silent for 14
-    # cycles) would have been caught at 48h with typical 3-sleeps/day cadence.
     fault_detector_sleep_max_gap_hours: int = Field(
         default=48, ge=1,
-        description="An alert when a sleep phase has not finished for this many hours.",
+        description=(
+            "Flag if a sleep phase has not completed in this many hours. "
+            "The motivating incident (stale_scan silent for 14 cycles) would "
+            "have been caught at 48h with typical 3-sleeps/day cadence."
+        ),
     )
-    # N consecutive error rows for a phase → finding.
     fault_detector_consecutive_error_threshold: int = Field(
         default=3, ge=2,
-        description="An alert when a sleep phase fails this many times in a row.",
+        description="N consecutive error rows for a phase → finding.",
     )
-    # M consecutive finished-with-zero-changes rows for stale_scan, when the eligible-fact population is non-zero →
-    # finding.
     fault_detector_zero_change_threshold: int = Field(
         default=5, ge=2,
         description=(
-            "An alert when the stale-fact scan finds facts to look at but changes nothing this many times in a row."
+            "M consecutive finished-with-zero-changes rows for stale_scan, "
+            "when the eligible-fact population is non-zero → finding."
         ),
     )
-    # Output/input ratio < this fraction of the 20-run trailing baseline → finding.
     fault_detector_ratio_collapse_threshold: float = Field(
         default=0.30, gt=0.0, le=1.0,
-        description="An alert when a sleep phase's output falls below this share (0 to 1) of its usual output.",
+        description=(
+            "Output/input ratio < this fraction of the 20-run trailing "
+            "baseline → finding."
+        ),
     )
-    # Number of runs used to compute the trailing ratio baseline.
     fault_detector_ratio_baseline_window: int = Field(
         default=20, ge=5,
-        description="How many past runs of a sleep phase set its usual output.",
+        description="Number of runs used to compute the trailing ratio baseline.",
     )
     fault_detector_canary_path: str = Field(
         default="",
@@ -3218,19 +3195,20 @@ class Settings(BaseSettings):
             "Format: one JSON per line with fields: query, gold_ids, min_recall_at_k."
         ),
     )
-    # Top-K results checked in the retrieval canary.
     fault_detector_canary_top_k: int = Field(
         default=10, ge=1,
-        description="How many search results the search test checks for the answers it expects.",
+        description="Top-K results checked in the retrieval canary.",
     )
     fault_detector_canary_interval: int = Field(
         default=3600, ge=60,
         description="Seconds between RetrievalCanaryCheck runs.",
     )
-    # Days to retain process_run_log rows. 0 disables pruning.
     fault_detector_process_log_retention_days: int = Field(
         default=90, ge=0,
-        description="Days the record of each sleep run is kept for the fault alerts. 0 keeps it.",
+        description=(
+            "Days to retain process_run_log rows. "
+            "0 disables pruning."
+        ),
     )
 
     # F035.4: Context visibility
@@ -3285,7 +3263,8 @@ class Settings(BaseSettings):
     )
     status_line_enabled: bool = Field(
         default=False,
-        description="Each model call of a background task gets one line with its round, tool calls and changes so far.",
+        description="Each model call of a background task gets one line with its round, tool calls and changes so "
+        "far. Skipped when the call asks for thinking.",
     )
 
     # F091: Retrieval telemetry. Master flag ships ON — header rows, leg
@@ -3360,29 +3339,21 @@ class Settings(BaseSettings):
     dag_delivery_telegram_enabled: bool = True
     # Costs an LLM turn per finished DAG — opt-in. On timeout or failure the
     # delivery falls back to the deterministic template and still succeeds.
-    dag_delivery_agent_summary_enabled: bool = Field(
-        default=False,
-        description="Nous writes the summary of a finished workflow itself, at the cost of one model turn, instead of "
-        "a fixed template.",
-    )
-    # Bound on the agent-authored DAG summary turn before falling back to the template.
+    dag_delivery_agent_summary_enabled: bool = False
     dag_delivery_agent_summary_timeout_seconds: float = Field(
         120.0,
         gt=0,
-        description="How long Nous may take to write a workflow's summary before the fixed template is used.",
+        description="Bound on the agent-authored DAG summary turn before falling back to the template.",
     )
-    # Delivery attempts before a DAG is marked delivered with delivery_error set (stops looping, stays visible).
     dag_delivery_max_attempts: int = Field(
         5,
         ge=1,
-        description="Tries to deliver a finished workflow's result. After the last it is marked failed and stays in "
-        "view.",
+        description="Delivery attempts before a DAG is marked delivered with delivery_error set (stops looping, stays visible).",
     )
-    # Max terminal-but-undelivered DAGs drained per tick.
     dag_delivery_batch_size: int = Field(
         5,
         ge=1,
-        description="The most finished workflows whose result is delivered in one workflow round.",
+        description="Max terminal-but-undelivered DAGs drained per tick.",
     )
 
     # codex P2 round 4: _cancel_heartbeat_check / _cancel_node / skip_and_continue
@@ -3407,13 +3378,10 @@ class Settings(BaseSettings):
     # MAX_ACTIVE_DAGS. Only fires past the node's own timeout plus the grace
     # below, i.e. in an already-broken state.
     dag_node_reaper_enabled: bool = True
-    # Grace past a node's effective timeout before the reaper fails it, so the subtask executor gets first chance to
-    # report its own richer error.
     dag_node_timeout_grace_seconds: int = Field(
         300,
         ge=0,
-        description="Time past a workflow step's time limit before it is failed, so its task can report its own "
-        "error first.",
+        description="Grace past a node's effective timeout before the reaper fails it, so the subtask executor gets first chance to report its own richer error.",
     )
 
     # F090.1: execute callback nodes instead of instantly completing them with
@@ -4921,7 +4889,10 @@ class Settings(BaseSettings):
     a2ui_app_stale_after_s: int = Field(
         default=3600,
         ge=60,
-        description="How old an app's data may be before the app shows it as stale. It changes only what is shown.",
+        description=(
+            "How old an app's data may be before the app shows it as stale. Applies to apps composed or refreshed "
+            "after the change."
+        ),
     )
     a2ui_agent_script_source_enabled: bool = Field(
         default=False,
@@ -4989,15 +4960,16 @@ class Settings(BaseSettings):
             "them, and the footer renders what the SERVER stamped."
         ),
     )
-    # F092.2: seconds an app.act subtask may run before the watcher marks the action failed on the surface
-    # (/meta/actionError) and clears the pending state. Also the freshness window for the server-side double-tap guard
-    # — a second tap inside it is rejected, because each tap spawns an LLM turn and NOUS_SUBTASK_WORKERS is small.
     a2ui_agent_action_timeout_seconds: int = Field(
         default=300,
         ge=30,
         description=(
-            "How long a task started from an app's button may run before it is marked failed. A second tap meanwhile "
-            "is refused."
+            "F092.2: seconds an app.act subtask may run before the watcher "
+            "marks the action failed on the surface (/meta/actionError) and "
+            "clears the pending state. Also the freshness window for the "
+            "server-side double-tap guard — a second tap inside it is "
+            "rejected, because each tap spawns an LLM turn and "
+            "NOUS_SUBTASK_WORKERS is small."
         ),
     )
 
