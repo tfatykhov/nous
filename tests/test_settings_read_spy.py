@@ -259,7 +259,6 @@ async def _workload(db, mock_embeddings, off: frozenset[str] = frozenset()) -> s
                 surfaced = [(f.id, "fact", 0.9 - i / 10, f.content) for i, f in enumerate(facts)]
                 await activator.record_surfaced(agent, "sess-spy", 1, surfaced)
                 acts = await activator.compute_activations(agent, "sess-spy", 2) or {f.id: 0.5 for f in facts}
-                activator.seed_for_spreading(acts)
                 activator.boost_scores([SimpleNamespace(id=f.id, score=0.4) for f in facts], acts)
                 _change(settings, "residual_decay_mode", "power_law")  # changed while running, as the screen does
                 await activator.compute_activations(agent, "sess-spy", 3)

@@ -3190,18 +3190,16 @@ class Settings(BaseSettings):
         ge=1,
         description="The most memories carried from one turn to the next in a session.",
     )
-    # F055 — max residually-activated nodes added to F022 spreading seeds.
     residual_top_n_seeds: int = Field(
         default=5,
         ge=0,
-        description="The most carried-over memories that also start a link search; 0 starts none.",
+        description="F055 — max residually-activated nodes added to F022 spreading seeds.",
     )
-    # F055 — multiplier on activation when injecting into F022 seeds.
     residual_seed_weight: float = Field(
         default=0.3,
         ge=0.0,
         le=1.0,
-        description="How strongly a carried-over memory counts as a start of a link search.",
+        description="F055 — multiplier on activation when injecting into F022 seeds.",
     )
     # F055 — additive boost on RRF score (applied before F042 CE rerank).
     residual_boost_weight: float = Field(
@@ -3228,10 +3226,7 @@ class Settings(BaseSettings):
     # F050 — total variants returned including the original.
     query_expansion_max_variants: int = Field(
         default=3,
-        description=(
-            "How many wordings one search tries, counting the original; a repeated search may reuse "
-            "the wordings made earlier."
-        ),
+        description="How many wordings one search tries, counting the original.",
     )
     # F050 — gate threshold; queries with fewer words skip expansion.
     query_expansion_min_words: int = Field(
@@ -3910,10 +3905,7 @@ class Settings(BaseSettings):
     # F075 L3: +/- days padding on the parsed window (validated).
     date_leg_pad_days: int = Field(
         default=2,
-        description=(
-            "Days added on each side of the dates a search asks for, 0 for none; a repeated search "
-            "may reuse the earlier reading until it expires."
-        ),
+        description="Days added on each side of the dates a search asks for, 0 for none.",
     )
     # F075 L3: parser timeout; breach fails open to no-date.
     date_leg_timeout_seconds: float = Field(

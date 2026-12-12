@@ -107,7 +107,7 @@ def _set(settings: Settings, key: str, value) -> None:
 
 def test_every_row_is_placed_in_a_card_and_a_group():
     # mutant: a row registered without its card or group, or in a recall group the screen does not know
-    assert len(ADDED) == 131
+    assert len(ADDED) == 129
     for row in registry.SETTINGS:
         assert row.card and row.group, row.key
     assert {r.group for r in registry.SETTINGS if r.card == registry.RECALL} == RECALL_GROUPS

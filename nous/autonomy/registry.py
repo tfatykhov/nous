@@ -1518,22 +1518,6 @@ SETTINGS: tuple[Setting, ...] = (
             depends_on=("residual_activation_enabled",),
         ),
         Setting(
-            "residual_top_n_seeds",
-            "Carried memories that start a search",
-            "memories",
-            0,
-            100,
-            depends_on=("residual_activation_enabled",),
-        ),
-        Setting(
-            "residual_seed_weight",
-            "Weight of carried search starts",
-            "",
-            0.0,
-            1.0,
-            depends_on=("residual_activation_enabled",),
-        ),
-        Setting(
             "residual_boost_weight",
             "Boost for carried memories",
             "",

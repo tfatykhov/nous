@@ -155,7 +155,10 @@ class DateWindowParser:
         # Cache key includes `today` so relative-date queries ("yesterday",
         # "last week") don't return a stale window across day boundaries (codex P2):
         # the same phrase resolves to a different window on a different day.
-        cache_key = f"{today.isoformat()}\x00{query}"
+        # The padding is applied before the window is cached, so it is part of the key: a changed pad_days must
+        # not be answered from a window padded the old way.
+        pad_days = int(getattr(self._settings, "date_leg_pad_days", 2))
+        cache_key = f"{today.isoformat()}\x00{pad_days}\x00{query}"
         hit, cached_value = self._cache_get(cache_key)
         if hit:
             return cached_value

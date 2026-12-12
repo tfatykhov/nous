@@ -260,3 +260,26 @@ class TestFuse:
         out = e._fuse(["query", "QUERY", "Query"])
         # All three normalize to the same key; only one survives
         assert len(out) == 1
+
+
+class TestCacheFollowsTheCap:
+    async def test_a_changed_max_variants_is_not_answered_from_the_cache(self):
+        # the stored list was cut to the cap in force, so a repeat query after a change must be expanded again
+        settings = _make_settings(query_expansion_max_variants=2)
+        e = _make_expander(llm=object(), settings=settings)
+        store: dict[bytes, list[str]] = {}
+
+        async def get(h):
+            return store.get(h)
+
+        async def put(h, query, variants):
+            store[h] = variants
+
+        async def haiku(_q):
+            return ["alt one", "alt two", "alt three"]
+
+        e._cache_get, e._cache_put, e._call_haiku = get, put, haiku
+        q = "what did we decide about the nightly deploy"
+        assert await e.expand(q, "a") == [q, "alt one"]
+        settings.query_expansion_max_variants = 4
+        assert await e.expand(q, "a") == [q, "alt one", "alt two", "alt three"]

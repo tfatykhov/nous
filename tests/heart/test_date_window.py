@@ -163,3 +163,17 @@ async def test_ttl_zero_disables_caching():
     await p.parse(q, TODAY)
     await p.parse(q, TODAY)
     assert len(client.calls) == 2  # no cache hit when ttl=0
+
+
+@pytest.mark.asyncio
+async def test_a_changed_pad_days_is_not_answered_from_the_cache():
+    # a window is cached padded, so a repeat query after a padding change must be read and padded again
+    client = _FakeClient({"has_date": True, "start_date": "2026-04-20", "end_date": "2026-04-30"})
+    settings = _settings(date_leg_pad_days=2)
+    p = DateWindowParser(client, settings)
+    q = "what happened in late April 2026?"
+    first = await p.parse(q, TODAY)
+    settings.date_leg_pad_days = 5
+    again = await p.parse(q, TODAY)
+    assert first == DateWindow(start=datetime.date(2026, 4, 18), end=datetime.date(2026, 5, 2))
+    assert again == DateWindow(start=datetime.date(2026, 4, 15), end=datetime.date(2026, 5, 5))
