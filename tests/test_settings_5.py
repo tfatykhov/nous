@@ -244,19 +244,55 @@ def test_the_parents_hold_against_their_readers(found):
                 assert own is None or own.card == row.card, (row.key, parent)
 
 
-def test_the_ranges_stay_inside_what_the_readers_take():
-    # mutant: a range that lets a loop spin (0 s between checks) or a value past the field's own bounds
+# Every row's (low, high) and parents, written out so a changed bound or a dropped parent fails here. Each parent was
+# checked against its reader: the switch main builds the reader's component under, or the switch the reader tests.
+ROWS_5: dict[str, tuple[float | None, float | None, tuple[str, ...]]] = {
+    # an idle worker's wait: under half a second the pool spins on the queue
+    "subtask_poll_interval": (0.5, 60.0, ("subtask_enabled",)),
+    "subtask_cleanup_timeout_seconds": (5, 600, ("subtask_enabled",)),
+    "inline_subtask_timeout": (10, 3600, ("subtask_enabled",)),
+    "result_inbox_max_age_hours": (1, 720, ("result_inbox_enabled",)),
+    # task results are marked delivered when they are put into a turn: at most 20 x 8000 characters of them at once
+    "result_inbox_max_items": (1, 20, ("result_inbox_enabled",)),
+    # also read by a team's log and the reconcilers, with or without the inbox
+    "result_inbox_body_max_chars": (200, 8000, ()),
+    "status_line_enabled": (None, None, ()),
+    "schedule_check_interval": (10, 3600, ("schedule_enabled",)),
+    # the workflow loop runs inside the heartbeat runner; it sleeps this long whether or not workflows are on
+    "dag_tick_interval": (5, 3600, ("heartbeat_enabled",)),
+    "dag_delivery_bus_enabled": (None, None, ("heartbeat_enabled", "dag_enabled", "dag_result_delivery_enabled")),
+    "dag_check_reconciliation_batch_size": (1, 200, ("heartbeat_enabled", "dag_enabled")),
+    "dag_fix_llm_timeout_seconds": (1.0, 60.0, ("heartbeat_enabled", "dag_enabled", "dag_fix_llm_dispatch_enabled")),
+    "goal_activity_enabled": (None, None, ("goals_enabled",)),
+    "goals_tick_seconds": (5, 3600, ("goals_enabled",)),
+    # 0 turns the reload off
+    "heartbeat_dynamic_sync_ticks": (0, 10000, ("heartbeat_enabled",)),
+    # a compose may run three rounds inside one tool call: the screen cannot go past the default of 60
+    "a2ui_compose_timeout_seconds": (5, 60, ("a2ui_enabled", "a2ui_compose_enabled")),
+    "a2ui_app_stale_after_s": (60, 604800, ("a2ui_enabled", "a2ui_compose_enabled")),
+    # micro apps exist only through the composer
+    "a2ui_max_live_apps": (1, 50, ("a2ui_enabled", "a2ui_compose_enabled")),
+    "a2ui_push_timeout_seconds": (1, 120, ("a2ui_enabled", "a2ui_push_enabled")),
+    "a2ui_outbox_replay_window": (1, 10000, ("a2ui_enabled",)),
+    # 0 keeps closed cards
+    "a2ui_surface_retention_days": (0, 3650, ("a2ui_enabled",)),
+    "a2ui_outbox_nonlive_retention_hours": (1, 8760, ("a2ui_enabled",)),
+}
+
+
+def test_every_rows_bounds_and_parents_are_the_checked_ones():
+    # mutant: a bound moved (a loop that spins at 0 s, a cap past what a turn holds) or a parent dropped or added. That
+    # the bounds stay inside each field's own constraints is checked by test_settings_gate for every row.
+    assert set(ROWS_5) == KEYS_5
+    assert {k: (by(k).low, by(k).high, by(k).depends_on) for k in KEYS_5} == ROWS_5
     for key in (
-        "subtask_poll_interval",
+        "subtask_cleanup_timeout_seconds",
+        "inline_subtask_timeout",
         "schedule_check_interval",
         "dag_tick_interval",
         "goals_tick_seconds",
     ):
-        assert by(key).low > 0, key
-    # task results are marked delivered when they are put into a turn: at most 20 x 8000 characters of them at once
-    assert by("result_inbox_max_items").high == 20 and by("result_inbox_body_max_chars").high == 8000
-    # a compose may run three rounds inside one tool call: the screen cannot go past the default of 60
-    assert by("a2ui_compose_timeout_seconds").high == 60
+        assert ROWS_5[key][0] > 0, key
 
 
 # ---- read spy ------------------------------------------------------------------------------------------------------
@@ -298,6 +334,24 @@ async def _once(make_loop, holder) -> None:
         await make_loop()
 
 
+async def _two_waits(loop, holder, settings: Settings, key: str, new: float) -> list[float]:
+    """Run a ``while self._running`` loop up to its second sleep, changing ``key`` at the first. A loop that reads the
+    key at each wait asks for the new value the second time; a copy taken when it was built does not."""
+    waits: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+        if len(waits) == 1:
+            spy._change(settings, key, new)
+        else:
+            holder._running = False
+
+    with patch("asyncio.sleep", sleep):
+        holder._running = True
+        await loop()
+    return waits
+
+
 async def _workflows(db, settings: Settings, agent: str) -> None:
     """One workflow round's sweeps and the delivery of a finished workflow, through a real store, as the heartbeat's
     workflow loop runs them (main builds the orchestrator under dag_enabled)."""
@@ -334,7 +388,7 @@ async def _background(db, settings: Settings, off: frozenset[str], agent: str) -
     from nous.brain import continuation
     from nous.cognitive.layer import CognitiveLayer
     from nous.handlers.subtask_worker import SubtaskWorkerPool
-    from nous.handlers.task_scheduler import _runs_due
+    from nous.handlers.task_scheduler import TaskScheduler, _runs_due
     from nous.heartbeat.runner import HeartbeatRunner
 
     def on(*keys: str) -> bool:
@@ -350,7 +404,8 @@ async def _background(db, settings: Settings, off: frozenset[str], agent: str) -
         runner.run_turn = AsyncMock(return_value=("done", MagicMock(), {}))
         pool = spy._build(lambda: SubtaskWorkerPool(runner=runner, heart=heart, settings=settings))
         await pool._execute_subtask(_subtask())
-        await _once(lambda: pool._worker_loop("w0"), pool)
+        waits = await _two_waits(lambda: pool._worker_loop("w0"), pool, settings, "subtask_poll_interval", 3.0)
+        assert waits[-1] == 3.0, waits
         tools = spy._build(lambda: create_subtask_tools(heart, settings, runner=None))
         await tools["spawn_task"](task="spy inline", await_result=True, _session_id="spy")
     # results of tasks (pre_turn reads the inbox only with it on)
@@ -379,6 +434,10 @@ async def _background(db, settings: Settings, off: frozenset[str], agent: str) -
             fire_count=0,
         )
         _runs_due(due, now, settings)
+        scheduler = spy._build(lambda: TaskScheduler(MagicMock(), settings))
+        scheduler._fire_due_tasks = AsyncMock(return_value=0)
+        waits = await _two_waits(scheduler._check_loop, scheduler, settings, "schedule_check_interval", 45)
+        assert waits[-1] == 45, waits
     # the heartbeat and what runs inside its runner (main builds it under heartbeat_enabled)
     if on("heartbeat_enabled"):
         hb = spy._build(
@@ -395,8 +454,8 @@ async def _background(db, settings: Settings, off: frozenset[str], agent: str) -
         )
         hb._tick = AsyncMock()
         await _once(hb._loop, hb)
-        with patch("asyncio.sleep", AsyncMock()):
-            await hb._sleep_one_dag_interval()
+        waits = await _two_waits(hb._dag_loop, hb, settings, "dag_tick_interval", 17)
+        assert waits[-1] == 17, waits
         if on("dag_enabled"):
             await _workflows(db, settings, agent)
     # the companion (main builds it under a2ui_enabled)
@@ -420,6 +479,18 @@ async def _background(db, settings: Settings, off: frozenset[str], agent: str) -
             composer = spy._build(lambda: SurfaceComposer(MagicMock(), settings, MagicMock()))
             _source_budget_seconds(settings, for_compose=True)
             composer._fallback("spy", "now", [], {}, "agent", 1)
+            # one compose round, with the time limit changed after the composer was built
+            spy._change(settings, "a2ui_compose_timeout_seconds", 41)
+            timeouts: list[float] = []
+
+            async def wait_for(call: Any, timeout: float) -> str:
+                call.close()
+                timeouts.append(timeout)
+                return "{}"
+
+            with patch("asyncio.wait_for", wait_for):
+                await composer._call_llm("spy")
+            assert timeouts == [41.0], timeouts
             await service._reconcile_cap()
 
 

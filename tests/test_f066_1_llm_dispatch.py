@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import uuid
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import pytest_asyncio
@@ -310,6 +310,34 @@ class TestOrchestratorLLMDispatch:
         # (because parent.error contains 'validation_failed').
         assert parent.status == "skipped"
         llm_client.call.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_timeout_changed_after_start_reaches_the_next_fix(self, store, subtask_mgr, dynamic_loader):
+        """The time limit is read when a fix is chosen, so a value set on the settings screen after the orchestrator
+        is built reaches the next call (mutant: a copy taken when the orchestrator is built)."""
+        settings = Settings().model_copy(
+            update={"dag_fix_llm_dispatch_enabled": True, "dag_fix_llm_timeout_seconds": 5.0}
+        )
+        orch = DAGOrchestrator(
+            store=store,
+            subtask_mgr=subtask_mgr,
+            dynamic_loader=dynamic_loader,
+            settings=settings,
+            llm_client=MagicMock(),
+        )
+        settings.dag_fix_llm_timeout_seconds = 7.0
+
+        dag = await store.create(_parent_with_fix_request(["retry_as_is", "skip_and_continue"]))
+        await orch.start_dag(dag.id)
+        fetched = await store.get_dag(dag.id)
+        parent = next(n for n in fetched.nodes if n.name == "parent")
+        await store.update_node(parent.id, status="failed", error="validation_failed")
+        # the call fails, so the fixed rules choose; only the time limit it was given matters here
+        choose = AsyncMock(side_effect=RuntimeError("no model in this test"))
+        with patch("nous.dag.fix_executor.choose_action_llm", choose):
+            await orch.tick()
+
+        assert choose.await_args.kwargs["timeout_seconds"] == 7.0
 
     @pytest.mark.asyncio
     async def test_llm_failure_falls_back_to_rule_based(
