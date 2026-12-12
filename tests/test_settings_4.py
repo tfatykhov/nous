@@ -355,11 +355,6 @@ async def _run(db, mock_embeddings, off: frozenset[str] = frozenset(), *, with_c
     return seen
 
 
-def _depth(key: str) -> int:
-    row = by(key)
-    return 0 if row is None or not row.depends_on else 1 + max(_depth(p) for p in row.depends_on)
-
-
 @pytest.mark.postgres_only
 async def test_every_live_key_is_read_after_start_and_only_with_its_parents_on(db, mock_embeddings):
     seen = await _run(db, mock_embeddings, with_context=True)
@@ -368,14 +363,12 @@ async def test_every_live_key_is_read_after_start_and_only_with_its_parents_on(d
         f"read after start but still listed: {sorted(set(UNREACHED) - unread)}; "
         f"never read after start (copied at start, or not reached): {sorted(unread - set(UNREACHED))}"
     )
-    # One run per depth of parent, with every parent of that depth off and the rest on: a child read with its parent
-    # off has the wrong parent.
-    parents = {p for s in CHECKED for p in s.depends_on}
-    for depth in sorted({_depth(p) for p in parents}):
-        off = frozenset(p for p in parents if _depth(p) == depth)
-        reached = await _run(db, mock_embeddings, off)
-        wrong = {s.key for s in CHECKED if s.key in reached and off & set(s.depends_on)}
-        assert not wrong, f"read although a parent is off ({sorted(off)}): {sorted(wrong)}"
+    # One run per parent, with that parent off and every other switch on: a child read with its parent off has the
+    # wrong parent. (Turning off all parents of a depth together would let one parent hide a child of another.)
+    for parent in sorted({p for s in CHECKED for p in s.depends_on}):
+        reached = await _run(db, mock_embeddings, frozenset({parent}))
+        wrong = {s.key for s in CHECKED if s.key in reached and parent in s.depends_on}
+        assert not wrong, f"read although {parent} is off: {sorted(wrong)}"
 
 
 # ---- the restart rows through the real create_components ----------------------------------------------------------
