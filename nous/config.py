@@ -248,7 +248,13 @@ class Settings(BaseSettings):
     # F054's NOUS_CE_BACKFILL_MIN_DECISION_CHARS=40 but for the live
     # event-bus linker (graph_linker.link_fact_to_decisions /
     # link_fact_to_facts). Set to 0 to disable.
-    cross_type_link_min_content_chars: int = 40
+    cross_type_link_min_content_chars: int = Field(
+        default=40,
+        description=(
+            "A new fact shorter than this is not linked when saved, and is not linked to a shorter fact "
+            "or decision. 0 links any length."
+        ),
+    )
 
     # F058 follow-up (2026-05-01): use tool-use structured output for
     # ConversationCompactor checkpoint summaries. The eval measured 31%
@@ -301,8 +307,14 @@ class Settings(BaseSettings):
     # activation walks edges only (no `active` filter) so it wastes hops
     # on dead nodes. New sleep phase prunes edges where either endpoint is
     # an inactive node, bounded per cycle to avoid long exclusive locks.
-    dead_edge_pruning_enabled: bool = True
-    dead_edge_pruning_max_per_cycle: int = 1000
+    dead_edge_pruning_enabled: bool = Field(
+        default=True,
+        description="During sleep, remove the links that point at facts or memories no longer in use.",
+    )
+    dead_edge_pruning_max_per_cycle: int = Field(
+        default=1000,
+        description="The most links to retired memories removed in one sleep.",
+    )
 
     # F054 (2026-05-03): keyword channel toggle.
     # F051 channel-isolation eval (90 nous_prod + 20 longmemeval qrels) showed
@@ -1013,19 +1025,25 @@ class Settings(BaseSettings):
     # clusters (3-5 facts each) untouched.
     # Cap cluster size so accumulating subjects are skipped and small
     # mergeable clusters get a chance.
-    cluster_consolidation_min_facts: int = 3
-    cluster_consolidation_max_facts: int = 10
+    cluster_consolidation_min_facts: int = Field(
+        default=3,
+        description="During sleep, groups of facts about one subject with at least this many may be merged.",
+    )
+    cluster_consolidation_max_facts: int = Field(
+        default=10,
+        description="Groups of facts about one subject with more than this many are left as they are.",
+    )
+    # F027 refusal memory. A cluster the merge LLM refused (should_merge=false) is skipped by cluster selection for
+    # this many days unless its member count changed, so refused clusters stop holding the five selection slots every
+    # cycle. Read from the f027_cluster_merge llm_refused events. Shorter than contradiction_recheck_cooldown_days,
+    # which covers aborted merges: a refusal is an LLM judgment that may differ on a later run, an abort follows from
+    # the stored facts. 0 disables it.
     cluster_refusal_ttl_days: int = Field(
         default=7,
         ge=0,
         description=(
-            "F027 refusal memory. A cluster the merge LLM refused (should_merge=false) is "
-            "skipped by cluster selection for this many days unless its member count "
-            "changed, so refused clusters stop holding the five selection slots every "
-            "cycle. Read from the f027_cluster_merge llm_refused events. Shorter than "
-            "contradiction_recheck_cooldown_days, which covers aborted merges: a refusal "
-            "is an LLM judgment that may differ on a later run, an abort follows from the "
-            "stored facts. 0 disables it."
+            "Days a group of facts the model refused to merge is skipped, unless its number of facts "
+            "changes. At 0, refused groups are asked again every sleep and can crowd out real merges."
         ),
     )
 
@@ -1209,24 +1227,26 @@ class Settings(BaseSettings):
         ge=1000,
         description="How much of the older messages, in characters, is read for facts before they are compacted.",
     )
+    # Per-episode summary chars fed to the sleep reflection LLM. Was hardcoded 200 (~28% of a typical summary).
     sleep_reflection_summary_chars: int = Field(
         default=500,
         ge=50,
-        description="Per-episode summary chars fed to the sleep reflection LLM. Was hardcoded 200 (~28% of a typical summary).",
+        description="How much of each conversation's summary the sleep reflection reads.",
     )
+    # Sleep reflection reads only episodes that started within this many hours, and its prompt names the window. Fewer
+    # than 2 such episodes skips the LLM call. Before this, it read the last 10 episodes of any age while the prompt
+    # said 'past 24 hours'.
     sleep_reflection_hours: int = Field(
         default=24,
         ge=1,
-        description=(
-            "Sleep reflection reads only episodes that started within this many hours, and its "
-            "prompt names the window. Fewer than 2 such episodes skips the LLM call. Before this, "
-            "it read the last 10 episodes of any age while the prompt said 'past 24 hours'."
-        ),
+        description="During sleep, Nous reflects on up to ten of the newest conversations from this many past hours.",
     )
+    # Per-fact chars shown to the contradiction-resolution LLM (verdicts are destructive: SUPERSEDE/REMOVE/MERGE). Was
+    # hardcoded 500; 1000 matches the call's max_tokens.
     sleep_contradiction_fact_chars: int = Field(
         default=1000,
         ge=100,
-        description="Per-fact chars shown to the contradiction-resolution LLM (verdicts are destructive: SUPERSEDE/REMOVE/MERGE). Was hardcoded 500; 1000 matches the call's max_tokens.",
+        description="How much of each fact the model sees when it settles two facts that conflict.",
     )
     # F038-1.2 hard floor: facts shorter than this are rejected before dedup/admission on every write path.
     fact_min_content_chars: int = Field(
@@ -1242,10 +1262,16 @@ class Settings(BaseSettings):
         le=1.0,
         description="How alike (0 to 1) a new fact about the same subject must be to replace the older one.",
     )
+    # Recency window for graph-link candidates (fact→decision evidence_for at learn time; decision→fact/episode at
+    # record time). Was hardcoded 30; 60 doubles coverage with bounded candidate growth (evidence_for precision 0.70,
+    # 2026-06-13 audit). 0 = no time cutoff.
     graph_link_candidate_window_days: int = Field(
         default=60,
         ge=0,
-        description="Recency window for graph-link candidates (fact→decision evidence_for at learn time; decision→fact/episode at record time). Was hardcoded 30; 60 doubles coverage with bounded candidate growth (evidence_for precision 0.70, 2026-06-13 audit). 0 = no time cutoff.",
+        description=(
+            "A new fact is linked only to decisions, and a new decision only to facts and conversations, "
+            "from this many past days. 0 has no limit."
+        ),
     )
 
     # F025 P2-D: Fact extractor dedup threshold (raised from 0.85)
@@ -1395,6 +1421,7 @@ class Settings(BaseSettings):
     sleep_check_interval: int = Field(
         default=60,
         validation_alias="NOUS_SLEEP_CHECK_INTERVAL",
+        description="Seconds between checks of whether Nous has been idle long enough to go to sleep.",
     )
 
     # MCP
@@ -2071,9 +2098,27 @@ class Settings(BaseSettings):
     )
 
     # F022 Phase 2: Cross-type linking
-    cross_type_linking_enabled: bool = True
-    cross_type_threshold: float = 0.80
-    cross_type_same_threshold: float = 0.90
+    cross_type_linking_enabled: bool = Field(
+        default=True,
+        description=(
+            "Link each new fact, decision and procedure to related memories when it is saved. Off, recall"
+            " also stops following links from the memories it found."
+        ),
+    )
+    cross_type_threshold: float = Field(
+        default=0.80,
+        description=(
+            "How alike (0 to 1) a new fact and a decision must be to be linked when the fact is saved. At"
+            " 1, it links almost nothing."
+        ),
+    )
+    cross_type_same_threshold: float = Field(
+        default=0.90,
+        description=(
+            "How alike (0 to 1) a new fact and an older fact must be to be linked when it is saved. At 1,"
+            " it links almost nothing."
+        ),
+    )
 
     # F022 Phase 3: Contradiction detection
     contradiction_detection: bool = Field(
@@ -2422,24 +2467,90 @@ class Settings(BaseSettings):
         description="Each sleep, weaken the links that are not yet firm, so links never used again fade.",
     )
 
-    graph_backfill_enabled: bool = True
-    graph_backfill_max_facts: int = 50
-    graph_backfill_max_decisions: int = 30
-    graph_backfill_max_episodes: int = 30
-    graph_backfill_max_procedures: int = 20
+    graph_backfill_enabled: bool = Field(
+        default=True,
+        description=(
+            "During sleep, link memories that have no links yet to related ones. Needs linking on save or"
+            " conversation summaries on at start."
+        ),
+    )
+    graph_backfill_max_facts: int = Field(
+        default=50, description="The most unlinked facts looked at for links in one sleep."
+    )
+    graph_backfill_max_decisions: int = Field(
+        default=30,
+        description="The most unlinked decisions looked at for links in one sleep.",
+    )
+    graph_backfill_max_episodes: int = Field(
+        default=30,
+        description="The most unlinked conversations looked at for links in one sleep.",
+    )
+    graph_backfill_max_procedures: int = Field(
+        default=20,
+        description="The most unlinked procedures looked at for links in one sleep.",
+    )
 
     # F040: Per-relation thresholds
-    graph_threshold_fact_fact: float = 0.82
-    graph_threshold_fact_decision: float = 0.72
-    graph_threshold_fact_episode: float = 0.70
-    graph_threshold_decision_decision: float = 0.78
-    graph_threshold_episode_episode: float = 0.75
-    graph_threshold_procedure_any: float = 0.70
+    graph_threshold_fact_fact: float = Field(
+        default=0.82,
+        description=(
+            "How alike (0 to 1) two facts must be to be linked in sleep while reranking is off. Also the "
+            "upper likeness limit of improved same-conversation links; lowering it removes some."
+        ),
+    )
+    graph_threshold_fact_decision: float = Field(
+        default=0.72,
+        description=(
+            "How alike (0 to 1) a fact and a decision must be to be linked: in sleep while reranking is "
+            "off, and when a decision is saved. At 1, it links almost nothing."
+        ),
+    )
+    graph_threshold_fact_episode: float = Field(
+        default=0.70,
+        description=(
+            "How alike (0 to 1) a fact and a conversation must be to be linked in sleep while reranking "
+            "is off, and a new decision and a conversation when it is saved. At 1, it links almost "
+            "nothing."
+        ),
+    )
+    graph_threshold_decision_decision: float = Field(
+        default=0.78,
+        description=(
+            "How alike (0 to 1) two decisions must be to be linked in sleep while reranking is off. At 1,"
+            " it links almost nothing."
+        ),
+    )
+    graph_threshold_episode_episode: float = Field(
+        default=0.75,
+        description=(
+            "How alike (0 to 1) two conversations must be to be linked: in sleep while reranking is off, "
+            "and when one is summarized. At 1, it links almost nothing."
+        ),
+    )
+    graph_threshold_procedure_any: float = Field(
+        default=0.70,
+        description=(
+            "How alike (0 to 1) a procedure and a memory must be to be linked: in sleep while reranking "
+            "is off, and when it is saved. At 1, it links almost nothing."
+        ),
+    )
 
     # F043: CE reranking for sleep-cycle graph backfill (reuses F042 reranker)
-    ce_backfill_enabled: bool = False
-    ce_backfill_top_k: int = 10
-    ce_backfill_min_score: float = 0.30
+    ce_backfill_enabled: bool = Field(
+        default=False,
+        description=(
+            "During sleep, let the reranker check link candidates first. The reranked likeness thresholds"
+            " then apply."
+        ),
+    )
+    ce_backfill_top_k: int = Field(
+        default=10,
+        description="The most candidates the reranker keeps for each memory being linked.",
+    )
+    ce_backfill_min_score: float = Field(
+        default=0.30,
+        description="The reranker score (0 to 1) a candidate needs to be kept. At 1, it links almost nothing.",
+    )
 
     # F045: CE-aware relaxed thresholds. Only apply when ce_backfill_enabled=True;
     # when CE is off, _get_threshold() falls back to the strict graph_threshold_*
@@ -2451,23 +2562,61 @@ class Settings(BaseSettings):
     # fact_episode KEPT STRICT at 0.55 because precision regressed (0.57 → 0.47)
     # when loosened — corpus-quality issue (empty brain.decisions.context),
     # addressed via the new ce_backfill_min_decision_chars guard below.
-    ce_backfill_threshold_fact_fact: float = 0.55  # F054: 0.65 -> 0.55
-    ce_backfill_threshold_fact_decision: float = 0.55  # KEEP STRICT (F054)
-    ce_backfill_threshold_fact_episode: float = 0.55  # KEEP STRICT (F054)
-    ce_backfill_threshold_decision_decision: float = 0.50  # F054: 0.60 -> 0.50
-    ce_backfill_threshold_episode_episode: float = 0.50  # F054: 0.58 -> 0.50
-    ce_backfill_threshold_procedure_any: float = 0.45  # F054: 0.55 -> 0.45
+    ce_backfill_threshold_fact_fact: float = Field(
+        default=0.55,
+        description=(
+            "How alike (0 to 1) two facts must be to be linked in sleep while reranking is on. At 1, it "
+            "links almost nothing."
+        ),
+    )  # F054: 0.65 -> 0.55
+    ce_backfill_threshold_fact_decision: float = Field(
+        default=0.55,
+        description=(
+            "How alike (0 to 1) a fact and a decision must be to be linked in sleep while reranking is "
+            "on. At 1, it links almost nothing."
+        ),
+    )  # KEEP STRICT (F054)
+    ce_backfill_threshold_fact_episode: float = Field(
+        default=0.55,
+        description=(
+            "How alike (0 to 1) a fact and a conversation must be to be linked in sleep while reranking "
+            "is on. At 1, it links almost nothing."
+        ),
+    )  # KEEP STRICT (F054)
+    ce_backfill_threshold_decision_decision: float = Field(
+        default=0.50,
+        description=(
+            "How alike (0 to 1) two decisions must be to be linked in sleep while reranking is on. At 1, "
+            "it links almost nothing."
+        ),
+    )  # F054: 0.60 -> 0.50
+    ce_backfill_threshold_episode_episode: float = Field(
+        default=0.50,
+        description=(
+            "How alike (0 to 1) two conversations must be to be linked in sleep while reranking is on. At"
+            " 1, it links almost nothing."
+        ),
+    )  # F054: 0.58 -> 0.50
+    ce_backfill_threshold_procedure_any: float = Field(
+        default=0.45,
+        description=(
+            "How alike (0 to 1) a procedure and a memory must be to be linked in sleep while reranking is"
+            " on. At 1, it links almost nothing."
+        ),
+    )  # F054: 0.55 -> 0.45
     # 2026-11-03 memory review J-6: a floor under every orphan-backfill and
     # cluster-bridge threshold above, so an arm can stop the densifier admitting
     # edges at cosine 0.45-0.55. 0.0 (default) leaves every threshold as is.
+    # Lowest cosine the densifier's orphan backfill (same-type and cross-type) and cluster discovery may admit an edge
+    # at: each per-relation threshold (strict or CE mode) is raised to this when below it. 0.0 changes nothing.
     graph_backfill_min_cosine: float = Field(
         default=0.0,
         ge=0.0,
         le=1.0,
         description=(
-            "Lowest cosine the densifier's orphan backfill (same-type and cross-type) "
-            "and cluster discovery may admit an edge at: each per-relation threshold "
-            "(strict or CE mode) is raised to this when below it. 0.0 changes nothing."
+            "Sleep links between facts, decisions, conversations and procedures need at least this "
+            "likeness (0 to 1); at 1, almost none are made. Not used for pieces, shared-name or "
+            "same-conversation links."
         ),
     )
 
@@ -2475,7 +2624,10 @@ class Settings(BaseSettings):
     # shorter than this (after strip) are dropped before CE inference — filters
     # URL-only / boilerplate facts that would otherwise co-score highly on
     # shared token shape with no semantic signal.
-    ce_backfill_min_content_chars: int = 80
+    ce_backfill_min_content_chars: int = Field(
+        default=80,
+        description="Candidates with less text than this are dropped before reranking.",
+    )
 
     # F054: content-length guard specifically for brain.decisions.context.
     # 2026-04-26 F053 edge_judge audit found ~5/9 NO/WEAK verdicts on
@@ -2484,30 +2636,77 @@ class Settings(BaseSettings):
     # Symmetric to ce_backfill_min_content_chars but applies only when the
     # candidate's entity_type == 'decision'. Default 40 chars (lower than
     # facts because decisions are naturally shorter).
-    ce_backfill_min_decision_chars: int = 40
+    ce_backfill_min_decision_chars: int = Field(
+        default=40,
+        description="Decisions with less context text than this are dropped before reranking.",
+    )
 
     # F012: Procedure Learning (K-Line auto-creation)
-    procedure_learning_enabled: bool = True
-    procedure_cluster_min_size: int = 3
-    procedure_similarity_threshold: float = 0.85
-    procedure_episode_similarity: float = 0.80
-    procedure_success_rate_min: float = 0.70
-    procedure_monitor_trigger_count: int = 3
-    procedure_max_per_sleep: int = 3
-    procedure_max_per_session: int = 1
-    procedure_staleness_days: int = 30
-    procedure_weakness_threshold: float = 0.30
+    procedure_learning_enabled: bool = Field(
+        default=True,
+        description="During sleep, turn repeated successful ways of working into procedures Nous can reuse.",
+    )
+    procedure_cluster_min_size: int = Field(
+        default=3,
+        description="How many similar cases are needed before a procedure is learned from them.",
+    )
+    procedure_similarity_threshold: float = Field(
+        default=0.85,
+        description="How alike (0 to 1) past decisions must be to count as the same way of working.",
+    )
+    procedure_episode_similarity: float = Field(
+        default=0.80,
+        description="How alike (0 to 1) lessons from conversations must be to count as the same way of working.",
+    )
+    procedure_success_rate_min: float = Field(
+        default=0.70,
+        description="The share (0 to 1) of a group's cases that must have gone well to learn a procedure.",
+    )
+    procedure_monitor_trigger_count: int = Field(
+        default=3,
+        description="After this many recoveries from tool errors in a conversation, Nous learns a procedure from them.",
+    )
+    procedure_max_per_sleep: int = Field(default=3, description="The most new procedures learned in one sleep.")
+    procedure_max_per_session: int = Field(
+        default=1,
+        description="The most procedures learned from recoveries in one conversation.",
+    )
+    procedure_staleness_days: int = Field(
+        default=30,
+        description=(
+            "A learned procedure not used for this many days is reviewed in sleep and may be retired. "
+            "Each review is one model call, at most 50 per sleep."
+        ),
+    )
+    procedure_weakness_threshold: float = Field(
+        default=0.30,
+        description=(
+            "A learned procedure that succeeds less often than this (0 to 1) is reviewed in sleep, "
+            "however recent. Each review is one model call, at most 50 per sleep."
+        ),
+    )
     # Recency gate for cluster eligibility — at least one cluster member
     # must be created within this window. Was hardcoded 7 days; sleep
     # cycle health monitor (PR #404) caught that 7 days yielded 3 of 200
     # eligible candidates, so most clusters never satisfied the gate.
     # 30 days gives ~71 of 200, making the gate meaningful instead of
     # blocking.
-    procedure_recency_days: int = 30
+    procedure_recency_days: int = Field(
+        default=30,
+        description="A group is used only if its newest case is at most this many days old.",
+    )
 
     # Job lessons: learn from the bad runs of recurring background jobs (lands dark)
-    job_lessons_enabled: bool = False
-    job_lessons_per_sleep: int = Field(default=2, ge=0)
+    job_lessons_enabled: bool = Field(
+        default=False,
+        description=(
+            "During sleep, learn lessons from the bad runs of recurring background jobs and show them to "
+            "later runs."
+        ),
+    )
+    job_lessons_per_sleep: int = Field(
+        default=2, ge=0, description="The most bad job runs reviewed for a lesson in one sleep."
+    )
     # Check-and-fix for a recurring job that keeps failing (lands dark)
     job_fixes_enabled: bool = False
 
@@ -2520,7 +2719,10 @@ class Settings(BaseSettings):
     # this on, an error in none of the procedure's core_tools records "neutral" (counted in no
     # effectiveness), while a turn error or a core-tool error is still a failure. The attribution
     # label rides on every procedure_outcome event either way.
-    procedure_outcome_attribution_enabled: bool = False
+    procedure_outcome_attribution_enabled: bool = Field(
+        default=False,
+        description="When a turn has a tool error, count it against a procedure only if one of its own tools failed.",
+    )
 
     # F102: create-time procedure dedupe (versioning itself is always on). With it, store()
     # merges a learned procedure into an active one of the same normalized name, or into an
@@ -3299,14 +3501,32 @@ class Settings(BaseSettings):
     )
 
     # F024 Phase 3b: Self-Modifying Rubrics
-    rubric_enabled: bool = True
-    rubric_outcome_detection_enabled: bool = True
-    rubric_evolution_enabled: bool = False  # Phase 1+ — start disabled
-    rubric_min_episodes_for_correlation: int = 50
-    rubric_weight_change_cap: float = 0.05
+    rubric_enabled: bool = Field(
+        default=True,
+        description="Keep a scored rubric of what makes a good answer, for rubric evolution and the dashboard.",
+    )
+    rubric_outcome_detection_enabled: bool = Field(
+        default=True,
+        description="When a conversation ends, record whether it went well, for the rubric.",
+    )
+    rubric_evolution_enabled: bool = Field(
+        default=False,
+        description=(
+            "Adjust the rubric's weights from how conversations turned out, during sleep or when asked "
+            "through the API."
+        ),
+    )  # Phase 1+ — start disabled
+    rubric_min_episodes_for_correlation: int = Field(
+        default=50,
+        description="How many recorded outcomes are needed before the rubric is adjusted.",
+    )
+    rubric_weight_change_cap: float = Field(
+        default=0.05,
+        description="The most (0 to 1) one rubric weight may change in one adjustment.",
+    )
     rubric_min_dimensions: int = 3
     rubric_max_dimensions: int = 7
-    rubric_max_versions_per_week: int = 1
+    rubric_max_versions_per_week: int = Field(default=1, description="The most new rubric versions made in one week.")
     rubric_outcome_model: str = "claude-haiku-5-5"
 
     # F047: Actionability classification
@@ -4197,208 +4417,206 @@ class Settings(BaseSettings):
     # =========================================================================
     # F076 — Co-mention / shared-entity linking (associative graph layer)
     # =========================================================================
+    # F076: during sleep, link facts that NAME the same entity (shared mention) independent of embedding cosine — the
+    # associative edge the cosine-only graph misses (the Steve Hillage orphan case). Edges are relation='related_to',
+    # extraction_method='co_mention'. Default ON (core capability). NOTE: retrieval effect requires the consumers
+    # (heart_graph_all_types_enabled / graph_adjacency_boost / graph_neighbor_seed_score) and these edges also raise
+    # global graph density (can auto-trip spreading activation).
     comention_linking_enabled: bool = Field(
         default=True,
-        description=(
-            "F076: during sleep, link facts that NAME the same entity "
-            "(shared mention) independent of embedding cosine — the associative "
-            "edge the cosine-only graph misses (the Steve Hillage orphan case). "
-            "Edges are relation='related_to', extraction_method='co_mention'. "
-            "Default ON (core capability). NOTE: retrieval effect requires the "
-            "consumers (heart_graph_all_types_enabled / graph_adjacency_boost / "
-            "graph_neighbor_seed_score) and these edges also raise global graph "
-            "density (can auto-trip spreading activation)."
-        ),
+        description="During sleep, link facts that name the same person, place or thing, even when their words differ.",
     )
+    # F076: skip hub entities mentioned in > N facts (noise bound).
     comention_max_degree: int = Field(
         default=10,
         ge=2,
-        description="F076: skip hub entities mentioned in > N facts (noise bound).",
+        description="A name found in more facts than this is too common to link on. Not used by the improved linking.",
     )
+    # F076: per-fact co-mention edge fan-out cap.
     comention_max_edges_per_node: int = Field(
         default=20,
         ge=1,
-        description="F076: per-fact co-mention edge fan-out cap.",
+        description="The most shared-name links one fact gets in one sleep; with the improved linking, in all.",
     )
+    # F076: stored weight of a co-mention edge (raw INSERT, no relation multiplier). Default 0.90 (was 0.80): Path-A's
+    # seed-score composition scores a recovered neighbor at seed_score x comention_weight, and the private-fact value
+    # harness (scripts/diag/hippo/privfact/) showed 0.80 lands a fully-vector-missed disjoint bridge at rank 11 (one
+    # short of top-10) while 0.90 clears the cutline (rank 7) with zero control displacement. Only affects retrieval
+    # once the consumer flags (heart_graph_all_types_enabled, graph_neighbor_seed_score_enabled) are on.
     comention_weight: float = Field(
         default=0.90,
         ge=0.0,
         le=1.0,
         description=(
-            "F076: stored weight of a co-mention edge (raw INSERT, no relation multiplier). "
-            "Default 0.90 (was 0.80): Path-A's seed-score composition scores a recovered "
-            "neighbor at seed_score x comention_weight, and the private-fact value harness "
-            "(scripts/diag/hippo/privfact/) showed 0.80 lands a fully-vector-missed disjoint "
-            "bridge at rank 11 (one short of top-10) while 0.90 clears the cutline (rank 7) "
-            "with zero control displacement. Only affects retrieval once the consumer flags "
-            "(heart_graph_all_types_enabled, graph_neighbor_seed_score_enabled) are on."
+            "How strong (0 to 1) a shared-name link is when recall follows links. With the improved "
+            "linking, the strongest a link can be."
         ),
     )
+    # F076: minimum normalized entity-phrase length to link on.
     comention_min_entity_chars: int = Field(
         default=6,
         ge=1,
-        description="F076: minimum normalized entity-phrase length to link on.",
+        description="Names shorter than this are not linked on.",
     )
+    # F076: max active facts scanned per sleep cycle (most-recent first); safety bound on the O(corpus) pass.
     comention_max_facts_per_cycle: int = Field(
         default=5000,
         ge=1,
-        description="F076: max active facts scanned per sleep cycle (most-recent first); safety bound on the O(corpus) pass.",
+        description="The most recent facts scanned for shared names in one sleep. Not used by the improved linking.",
     )
+    # F106: co-mention builder v2. Entity frequency and the hub gate are counted over an index of the newest
+    # comention_index_max_facts active facts (not the per-cycle window), entities pass a stoplist, the per-fact cap
+    # counts a fact's existing co_mention edges, edges are weighted by the rarity of their rarest shared entity, and a
+    # bounded maintenance pass deletes or re-weights the builder's own edges. Off: the v1 builder, unchanged.
     comention_v2_enabled: bool = Field(
         default=False,
         description=(
-            "F106: co-mention builder v2. Entity frequency and the hub gate are counted over "
-            "an index of the newest comention_index_max_facts active facts (not the "
-            "per-cycle window), entities pass a stoplist, the per-fact cap counts a fact's "
-            "existing co_mention edges, edges are weighted by the rarity of their rarest "
-            "shared entity, and a bounded maintenance pass deletes or re-weights the "
-            "builder's own edges. Off: the v1 builder, unchanged."
+            "Shared-name linking that counts names over a larger index, skips common words and tidies its"
+            " own links."
         ),
     )
+    # F106: v2 entity index size, the newest N active facts of the agent (replaces comention_max_facts_per_cycle under
+    # v2).
     comention_index_max_facts: int = Field(
         default=50000,
         ge=1,
-        description=(
-            "F106: v2 entity index size, the newest N active facts of the agent "
-            "(replaces comention_max_facts_per_cycle under v2)."
-        ),
+        description="How many of the newest facts the improved shared-name linking indexes.",
     )
+    # F106: v2 maintenance bound, the most co_mention edge deletes plus re-weights per cycle. 0 disables maintenance.
     comention_prune_max_per_cycle: int = Field(
         default=2000,
         ge=0,
-        description=(
-            "F106: v2 maintenance bound, the most co_mention edge deletes plus re-weights "
-            "per cycle. 0 disables maintenance."
-        ),
+        description="The most shared-name links removed or reweighted in one sleep. 0 tidies none.",
     )
+    # F106: the v2 hub cap, counted over the whole index. Under v2 it replaces comention_max_degree in the qualifying
+    # check (so in linking, maintenance and the rarity weight's domain); v1 keeps comention_max_degree.
     comention_v2_max_degree: int = Field(
         default=20,
         ge=2,
-        description=(
-            "F106: the v2 hub cap, counted over the whole index. Under v2 it replaces "
-            "comention_max_degree in the qualifying check (so in linking, maintenance and "
-            "the rarity weight's domain); v1 keeps comention_max_degree."
-        ),
+        description="With the improved linking, a name found in more indexed facts than this is too common to link on.",
     )
+    # F106: a new v2 co_mention link needs the pair's embedding cosine >= this. Inserts only: it never deletes an
+    # existing edge or blocks its re-weight. A pair where either fact has no embedding passes.
     comention_min_cosine: float = Field(
         default=0.35,
         ge=0.0,
         le=1.0,
         description=(
-            "F106: a new v2 co_mention link needs the pair's embedding cosine >= this. "
-            "Inserts only: it never deletes an existing edge or blocks its re-weight. A "
-            "pair where either fact has no embedding passes."
+            "How alike (0 to 1) two facts must be for the improved linking to add a shared-name link. At "
+            "1, it links almost nothing."
         ),
     )
     # =========================================================================
     # Gap-1 Formation — experiential co-occurrence linking (migration 055)
     # =========================================================================
+    # Gap-1 formation: during sleep, link facts learned from the SAME source episode (mentioned together in one
+    # occasion) with a co-activation edge — the associative link the cosine-only graph misses when two co-experienced
+    # facts share no words and aren't semantically near (no-handle case). Edges are relation='co_occurred' (carries
+    # the semantics so the agent can contextualise, unlike generic related_to), extraction_method='co_occurrence'.
+    # Default OFF (new, opt-in; flip after eval). Retrieval effect needs the consumers (heart_graph_all_types_enabled
+    # / graph_neighbor_seed_score / adjacency_boost) AND the recall_deep Graph-Connected Memories formatter section.
     cooccurrence_linking_enabled: bool = Field(
         default=False,
-        description=(
-            "Gap-1 formation: during sleep, link facts learned from the SAME source "
-            "episode (mentioned together in one occasion) with a co-activation edge — "
-            "the associative link the cosine-only graph misses when two co-experienced "
-            "facts share no words and aren't semantically near (no-handle case). Edges are "
-            "relation='co_occurred' (carries the semantics so the agent can contextualise, "
-            "unlike generic related_to), extraction_method='co_occurrence'. Default OFF "
-            "(new, opt-in; flip after eval). Retrieval effect needs the consumers "
-            "(heart_graph_all_types_enabled / graph_neighbor_seed_score / adjacency_boost) "
-            "AND the recall_deep Graph-Connected Memories formatter section."
-        ),
+        description="During sleep, link facts learned in the same conversation.",
     )
+    # Stored weight of a co_occurred edge (raw INSERT). Default 0.90 mirrors comention_weight — the weight-sweep
+    # showed a single co-occurrence needs ~0.8+ to clear the top-10 cutline via Path-A seed-score composition; lower
+    # weights rank the neighbour too low for the agent to use. Strengthen-by-use (later) replaces this fixed weight
+    # with a learned one.
     cooccurrence_weight: float = Field(
         default=0.90,
         ge=0.0,
         le=1.0,
-        description=(
-            "Stored weight of a co_occurred edge (raw INSERT). Default 0.90 mirrors "
-            "comention_weight — the weight-sweep showed a single co-occurrence needs ~0.8+ "
-            "to clear the top-10 cutline via Path-A seed-score composition; lower weights "
-            "rank the neighbour too low for the agent to use. Strengthen-by-use (later) "
-            "replaces this fixed weight with a learned one."
-        ),
+        description="How strong (0 to 1) a same-conversation link is when recall follows links.",
     )
+    # Noise gate: skip episodes that produced more than N facts. A focused conversation co-mentions a few related
+    # things; a rambling one touches many unrelated topics — linking all pairs there is noise, not association.
     cooccurrence_max_episode_facts: int = Field(
         default=6,
         ge=2,
-        description=(
-            "Noise gate: skip episodes that produced more than N facts. A focused "
-            "conversation co-mentions a few related things; a rambling one touches many "
-            "unrelated topics — linking all pairs there is noise, not association."
-        ),
+        description="Conversations that gave more facts than this are skipped. Not used by the improved linking.",
     )
+    # Safety bound: max episodes scanned per sleep cycle (most-recent first).
     cooccurrence_max_episodes_per_cycle: int = Field(
         default=2000,
         ge=1,
-        description="Safety bound: max episodes scanned per sleep cycle (most-recent first).",
+        description="The most recent conversations scanned in one sleep.",
     )
+    # F106: co-occurrence builder v2. A same-episode pair links only with a thread signal (pair cosine >=
+    # cooccurrence_min_cosine, a shared fact_entity_keys key, or enumerated facts within cooccurrence_ordinal_window
+    # in one transcript chunk) and cosine below graph_threshold_fact_fact; no episode-size gate, a lifetime per-fact
+    # cap, and a bounded maintenance pass over the builder's own edges. Off: the v1 builder, unchanged.
     cooccurrence_v2_enabled: bool = Field(
         default=False,
         description=(
-            "F106: co-occurrence builder v2. A same-episode pair links only with a thread "
-            "signal (pair cosine >= cooccurrence_min_cosine, a shared fact_entity_keys key, "
-            "or enumerated facts within cooccurrence_ordinal_window in one transcript "
-            "chunk) and cosine below graph_threshold_fact_fact; no episode-size gate, a "
-            "lifetime per-fact cap, and a bounded maintenance pass over the builder's own "
-            "edges. Off: the v1 builder, unchanged."
+            "Same-conversation linking that links only facts with a sign they belong together, and tidies"
+            " its own links."
         ),
     )
+    # F106: v2 cosine signal, a same-episode pair with cosine >= this qualifies.
     cooccurrence_min_cosine: float = Field(
         default=0.30,
         ge=0.0,
         le=1.0,
-        description="F106: v2 cosine signal, a same-episode pair with cosine >= this qualifies.",
+        description=(
+            "With the improved linking, two facts this alike (0 to 1) from one conversation are linked. "
+            "Raising it removes existing links of this kind; lowering it rebuilds them. At 1, it links "
+            "almost nothing."
+        ),
     )
+    # F106: v2 ordinal signal, two enumerated facts of one transcript chunk (same source_ordinal // 1_000_000) at most
+    # this many positions apart qualify.
     cooccurrence_ordinal_window: int = Field(
         default=3,
         ge=0,
-        description=(
-            "F106: v2 ordinal signal, two enumerated facts of one transcript chunk "
-            "(same source_ordinal // 1_000_000) at most this many positions apart qualify."
-        ),
+        description="With the improved linking, two listed facts at most this many places apart are linked.",
     )
+    # F106: v2 lifetime cap on a fact's co_occurrence edges (existing ones count).
     cooccurrence_max_edges_per_fact: int = Field(
         default=10,
         ge=1,
-        description="F106: v2 lifetime cap on a fact's co_occurrence edges (existing ones count).",
+        description="The most same-conversation links one fact gets with the improved linking.",
     )
+    # F106: v2 maintenance bound, the most co_occurrence edge deletes plus weight restores per cycle. 0 disables
+    # maintenance.
     cooccurrence_prune_max_per_cycle: int = Field(
         default=2000,
         ge=0,
-        description=(
-            "F106: v2 maintenance bound, the most co_occurrence edge deletes plus weight "
-            "restores per cycle. 0 disables maintenance."
-        ),
+        description="The most same-conversation links removed or restored in one sleep. 0 tidies none.",
     )
     # =========================================================================
     # F070 — Chunk-aware sleep consolidation (v1: edges only, no schema change)
     # =========================================================================
+    # F070 (2026-05-25). When true, the sleep-cycle graph backfill (GraphDensifier.backfill_orphan_chunks + the F070.1
+    # cross-episode pass) builds graph edges to/from heart.episode_chunks rows. Fixes the gap that chunks have zero
+    # edges (audit 2026-05-25 found 1,775 edges, all fact↔fact / procedure↔procedure). Required for adjacency boost
+    # and F022 spreading activation to reach chunks. (The EpisodeSummarizer writes chunk ROWS via F067; it never
+    # writes chunk edges.)
     chunk_consolidation_enabled: bool = Field(
         default=False,
-        description=(
-            "F070 (2026-05-25). When true, the sleep-cycle graph backfill "
-            "(GraphDensifier.backfill_orphan_chunks + the F070.1 "
-            "cross-episode pass) builds graph edges to/from "
-            "heart.episode_chunks rows. Fixes the gap that chunks have "
-            "zero edges (audit 2026-05-25 found 1,775 edges, all "
-            "fact↔fact / procedure↔procedure). Required for adjacency "
-            "boost and F022 spreading activation to reach chunks. "
-            "(The EpisodeSummarizer writes chunk ROWS via F067; it never "
-            "writes chunk edges.)"
-        ),
+        description="During sleep, link the stored pieces of conversations to facts and to each other.",
     )
+    # F070: max orphan chunks processed per sleep cycle (caps embedding/LLM cost).
     graph_backfill_max_chunks: int = Field(
         default=100,
-        description="F070: max orphan chunks processed per sleep cycle (caps embedding/LLM cost).",
+        description="The most unlinked conversation pieces linked in one sleep.",
     )
+    # F070: cosine floor for chunk→fact same-episode edges.
     graph_threshold_chunk_fact: float = Field(
         default=0.55,
-        description="F070: cosine floor for chunk→fact same-episode edges.",
+        description=(
+            "How alike (0 to 1) a conversation piece and a fact from that conversation must be to be "
+            "linked. At 1, it links almost nothing."
+        ),
     )
+    # F070: cosine floor for non-adjacent intra-episode chunk↔chunk edges. Adjacent pairs always linked (sequential
+    # edge_type, weight=1.0).
     graph_threshold_chunk_chunk_intra: float = Field(
         default=0.70,
-        description="F070: cosine floor for non-adjacent intra-episode chunk↔chunk edges. Adjacent pairs always linked (sequential edge_type, weight=1.0).",
+        description=(
+            "How alike (0 to 1) two pieces of one conversation must be to be linked, when not next to "
+            "each other. At 1, it links almost nothing."
+        ),
     )
     graph_threshold_chunk_chunk_cross: float = Field(
         default=0.85,

@@ -160,9 +160,9 @@ async def test_a_value_the_candidate_refuses_is_400_with_no_secret_and_nothing_w
 async def test_an_aliased_key_is_set_by_its_environment_name(db, agent_id, cleanup):
     # mutant: the candidate keyed by field name (extra="ignore" drops it and the old value "validates")
     settings, store = await _store(db, agent_id)
-    await store.set_setting("sleep_timeout", 120, "owner")
-    assert settings.sleep_timeout == 120
-    assert await _rows(db, agent_id) == {"sleep_timeout": 120}
+    await store.set_setting("sleep_timeout", 1200, "owner")
+    assert settings.sleep_timeout == 1200
+    assert await _rows(db, agent_id) == {"sleep_timeout": 1200}
 
 
 async def test_a_name_keyed_candidate_is_caught(db, agent_id, cleanup, monkeypatch):
@@ -170,7 +170,7 @@ async def test_a_name_keyed_candidate_is_caught(db, agent_id, cleanup, monkeypat
     monkeypatch.setattr(store_module, "_init_name", lambda key: key)
     settings, store = await _store(db, agent_id)
     with pytest.raises(AutonomyRefused) as refused:
-        await store.set_setting("sleep_timeout", 120, "owner")
+        await store.set_setting("sleep_timeout", 1200, "owner")
     assert refused.value.status == 400
     assert settings.sleep_timeout == 7200 and await _rows(db, agent_id) == {}
 
@@ -269,10 +269,10 @@ async def test_the_limits_log_leaves_out_settings_and_the_settings_log_holds_onl
 
 async def test_a_saved_setting_is_applied_at_the_next_start(db, agent_id, cleanup):
     _settings, store = await _store(db, agent_id)
-    await store.set_setting("sleep_timeout", 300, "owner")
+    await store.set_setting("sleep_timeout", 1500, "owner")
     await store.set_setting("graph_inferred_edge_penalty", 0.5, "owner")
     settings, store = await _store(db, agent_id)
-    assert (settings.sleep_timeout, settings.graph_inferred_edge_penalty) == (300, 0.5)
+    assert (settings.sleep_timeout, settings.graph_inferred_edge_penalty) == (1500, 0.5)
     assert store.setting_source("sleep_timeout") == "here"
 
 
@@ -430,9 +430,9 @@ async def test_the_real_candidate_factory_saves_and_resets(db, agent_id, cleanup
     settings = Settings(**_args(agent_id))
     store = AutonomyStore(db, settings)  # no injected make_candidate: Settings(**overrides) from this process's env
     await store.load()
-    await store.set_setting("sleep_timeout", 600, "owner")
+    await store.set_setting("sleep_timeout", 1800, "owner")
     await store.set_setting("mmr_enabled", True, "owner")
-    assert (settings.sleep_timeout, settings.mmr_enabled) == (600, True)
+    assert (settings.sleep_timeout, settings.mmr_enabled) == (1800, True)
     assert await store.clear_setting("sleep_timeout", "owner") is True
     assert settings.sleep_timeout == store.setting_host["sleep_timeout"] and settings.mmr_enabled is True
 
