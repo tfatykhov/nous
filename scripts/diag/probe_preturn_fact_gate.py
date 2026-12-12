@@ -95,7 +95,9 @@ async def probe_one(engine: ContextEngine, heart, classifier: IntentClassifier,
     stages = [
         ("recency-resolve", lambda fs: engine._resolve_recency(fs)),
         # staleness penalises no fact (FactSummary has no created_at) but re-sorts for diversity
-        ("staleness", lambda fs: engine._apply_staleness_penalty(fs)),
+        ("staleness", lambda fs: sorted(
+            engine._apply_staleness_penalty(fs), key=lambda f: getattr(f, "score", None) or 0, reverse=True
+        )),
         ("diversity", lambda fs: engine._enforce_diversity(fs, "subject", max_per_subject=2)),
     ]
     for name, fn in stages:

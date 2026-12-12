@@ -513,13 +513,14 @@ class TestContradictionWarnings:
                 (shown_a, "fact", unseen, "decision"),
                 (unseen, "decision", shown_b, "fact"),
                 (unseen, "decision", never_kept, "fact"),
+                (unseen, "decision", shown_a, "fact"),  # the reverse of an edge above: no second line
             ]
         )
 
         text_out = _format_pipeline_text(rows, stats, ["fact"])
 
         warnings = [line for line in text_out.splitlines() if line.startswith("Warning:")]
-        a, b, u = str(shown_a)[:8], str(shown_b)[:8], str(unseen)[:8]
+        a, b, u = str(shown_a)[:8], str(shown_b)[:8], str(unseen)
         assert warnings == [
             f"Warning: Contradiction detected between fact({a}) and fact({b})",
             f"Warning: fact({a}) is contradicted by decision({u}), not shown here",

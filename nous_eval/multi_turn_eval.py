@@ -606,7 +606,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     p.add_argument(
         "--configs", default="baseline,f055_on",
         help="Comma-separated config names. F055 ablations: f055_on, "
-             "f055_boost_only, f055_geom_decay_0.3, "
+             "f055_geom_decay_0.3, "
              "f055_power_alpha_0.5 (after F055 ships).",
     )
     p.add_argument(

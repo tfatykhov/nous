@@ -244,14 +244,6 @@ _DEFAULT_CONFIGS: dict[str, RetrievalConfig] = {
             "config produces baseline numbers (unknown keys ignored)."
         ),
     ),
-    "f055_boost_only": RetrievalConfig(
-        name="f055_boost_only",
-        flags={
-            "residual_activation_enabled": True,
-            "residual_boost_weight": 0.15,
-        },
-        description="F055 ablation B: post-fusion boost only, no seed injection.",
-    ),
     # ------------------------------------------------------------------
     # F055 diagnostic configs — answer "is F055 masked by CE rerank?"
     # ------------------------------------------------------------------

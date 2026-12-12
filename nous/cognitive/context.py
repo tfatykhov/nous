@@ -1700,6 +1700,13 @@ class ContextEngine:
                     _before = embedding_procedures
                     embedding_procedures = self._apply_staleness_penalty(embedding_procedures)
                     _tr_rescored(_before, embedding_procedures, "procedure", "staleness")
+                    # Keep the 1.0 cap and score order the retired frame boost applied here: the
+                    # utility boost can lift a procedure above 1.0, which would move the relevance gap cut.
+                    embedding_procedures = sorted(
+                        (_wrap_with_score(p, min(getattr(p, "score", 0) or 0, 1.0)) for p in embedding_procedures),
+                        key=lambda p: p.score,
+                        reverse=True,
+                    )
                     _before = embedding_procedures
                     embedding_procedures = await self._apply_dedup(
                         embedding_procedures, _conv_msgs, "name",

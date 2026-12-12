@@ -1548,6 +1548,7 @@ def _format_pipeline_text(
     # earlier gets no line. The examples block renders below, but every
     # exemplar row in it is shown.
     shown_or_example = shown_ids | {r.id for r in exemplar_rows}
+    one_end_seen: set[tuple] = set()  # an A->U and a U->A edge give one line, not two
     for src_id, src_type, tgt_id, tgt_type in stats.contradiction_edges:
         src_shown, tgt_shown = src_id in shown_or_example, tgt_id in shown_or_example
         if src_shown and tgt_shown:
@@ -1558,8 +1559,12 @@ def _format_pipeline_text(
         elif src_shown or tgt_shown:
             ends = [(src_id, src_type), (tgt_id, tgt_type)]
             (a_id, a_type), (b_id, b_type) = ends if src_shown else ends[::-1]
+            if (a_id, b_id) in one_end_seen:
+                continue
+            one_end_seen.add((a_id, b_id))
+            # the hidden end's full id, since it is printed nowhere else
             results_text.append(
-                f"\nWarning: {a_type}({str(a_id)[:8]}) is contradicted by {b_type}({str(b_id)[:8]}), not shown here"
+                f"\nWarning: {a_type}({str(a_id)[:8]}) is contradicted by {b_type}({b_id}), not shown here"
             )
 
     # Codex r14: a classification-shaped recall can return ONLY exemplar hits
