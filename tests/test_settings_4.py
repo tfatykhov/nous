@@ -23,26 +23,30 @@ from tests import settings_reads
 from tests.settings_reads import scan
 
 RESTART_4 = frozenset({"api_timeout_read", "tool_pruning_enabled", "stable_tool_set_enabled", "tool_notes_enabled"})
-KEYS_4 = RESTART_4 | frozenset(
-    {
-        "api_background_streaming_enabled",
-        "api_background_timeout_read",
-        "frame_short_reply_max_words",
-        "frame_switch_min_hits",
-        "session_idle_timeout",
-        "sse_ping_interval",
-        "compaction_structured_facts_enabled",
-        "smart_compress_enabled",
-        "smart_compress_min_chars",
-        "smart_compress_max_k",
-        "smart_compress_elbow_threshold",
-        "keep_last_tool_results",
-        "tool_bulk_result_chars",
-        "programmatic_tools_max_concurrent",
-        "web_fetch_max_chars",
-        "loop_numbers_enabled",
-    }
-)
+# Every row of this batch: (low, high, depends_on), pinned literally so a dropped parent or a moved bound shows
+ROWS_4: dict[str, tuple[float | None, float | None, tuple[str, ...]]] = {
+    "api_timeout_read": (60, 1800, ()),
+    "api_background_streaming_enabled": (None, None, ()),
+    "api_background_timeout_read": (30, 3600, ("api_background_streaming_enabled",)),
+    "frame_short_reply_max_words": (1, 50, ()),
+    "frame_switch_min_hits": (1, 20, ()),
+    "session_idle_timeout": (300, 1800, ()),
+    "sse_ping_interval": (5, 60, ()),
+    "compaction_structured_facts_enabled": (None, None, ("compaction_enabled",)),
+    "smart_compress_enabled": (None, None, ()),
+    "smart_compress_min_chars": (500, 1000000, ("smart_compress_enabled",)),
+    "smart_compress_max_k": (5, 1000, ("smart_compress_enabled",)),
+    "smart_compress_elbow_threshold": (0.0, 1.0, ("smart_compress_enabled",)),
+    "tool_pruning_enabled": (None, None, ()),
+    "keep_last_tool_results": (1, 50, ("tool_pruning_enabled",)),
+    "tool_bulk_result_chars": (0, 10000000, ("tool_pruning_enabled",)),
+    "stable_tool_set_enabled": (None, None, ()),
+    "programmatic_tools_max_concurrent": (3, 32, ("programmatic_tools_enabled",)),
+    "web_fetch_max_chars": (1000, 200000, ()),
+    "loop_numbers_enabled": (None, None, ()),
+    "tool_notes_enabled": (None, None, ("tool_call_log_enabled",)),
+}
+KEYS_4 = frozenset(ROWS_4)
 EARLIER = {"frame_context_enabled", "frame_carry_enabled"}  # on the card before this batch, with their own tests
 TURNS_GROUPS = ("Model calls", "A turn", "Long conversations", "Tools", "Web pages")
 # Kept on the server, with the reasons in the comment above this batch's groups in registry.SETTINGS.
@@ -126,6 +130,7 @@ def test_the_two_cards_hold_this_batchs_keys_and_four_wait_for_a_restart():
         assert row.card == (
             registry.RECORDS if key in {"loop_numbers_enabled", "tool_notes_enabled"} else registry.TURNS
         )
+    assert {k: (by(k).low, by(k).high, by(k).depends_on) for k in KEYS_4} == ROWS_4
     turns = [r.group for r in registry.SETTINGS if r.card == registry.TURNS]
     assert tuple(dict.fromkeys(turns)) == TURNS_GROUPS
     assert {r.key for r in registry.SETTINGS if r.card in (registry.TURNS, registry.RECORDS)} == KEYS_4 | EARLIER
@@ -191,13 +196,11 @@ def test_the_ranges_never_reach_a_value_the_reader_misreads():
     from nous.api.web_tools import _WEB_FETCH_CEILING_CHARS
     from nous.telegram_bot import SESSION_TTL_SECONDS
 
+    # (ROWS_4 pins every bound; these tie the ones a reader decides to the reader's own constant)
     assert by("keep_last_tool_results").low >= 1
     assert by("web_fetch_max_chars").high == _WEB_FETCH_CEILING_CHARS
     assert by("programmatic_tools_max_concurrent").low > _INTERACTIVE_SLOT_RESERVE
-    assert (by("session_idle_timeout").low, by("session_idle_timeout").high) == (300, SESSION_TTL_SECONDS)
-    assert by("api_timeout_read").low >= 60
-    assert (by("sse_ping_interval").low, by("sse_ping_interval").high) == (5, 60)
-    assert by("api_background_timeout_read").low >= 1
+    assert by("session_idle_timeout").high == SESSION_TTL_SECONDS
 
 
 def test_every_row_has_an_env_doc_row_that_points_at_the_screen():
@@ -216,12 +219,6 @@ def test_every_row_has_an_env_doc_row_that_points_at_the_screen():
 # ---- read spy -------------------------------------------------------------------------------------------------------
 
 CHECKED = [by(key) for key in sorted(KEYS_4 - RESTART_4)]
-# Read per request by routes create_app builds; the scan refuses a copy made in create_app itself (a start-style
-# function), and the named tests call the routes.
-UNREACHED: dict[str, str] = {
-    "sse_ping_interval": "read per stream by /chat/stream and the companion stream (test_rest)",
-    "loop_numbers_enabled": "read per request by GET /dashboard/loop-numbers (test_loop_numbers_route)",
-}
 
 
 @contextlib.asynccontextmanager
@@ -248,9 +245,12 @@ def _tool_messages() -> list[dict[str, Any]]:
 async def _readers(settings: Settings) -> None:
     """The real readers of this batch's live keys, each component built (and started) unarmed, each call made only where
     production makes it (its gate is named beside it)."""
+    import httpx
+
     from nous.api import web_tools
     from nous.api.anthropic_client import HttpxAnthropicClient, SdkAnthropicClient
     from nous.api.models import Conversation, Message
+    from nous.api.rest import create_app
     from nous.api.runner import AgentRunner
     from nous.api.smart_compress import smart_compress
     from nous.api.tools import create_programmatic_tools
@@ -310,6 +310,19 @@ async def _readers(settings: Settings) -> None:
     # a web fetch, refused before any request (a private address)
     await web_tools._web_fetch("http://127.0.0.1/", _settings=settings)
 
+    # the routes that read per request: the loop numbers, and a chat stream whose runner sends nothing
+    async def no_events(*_args: Any, **_kwargs: Any):
+        return
+        yield
+
+    no_db = MagicMock(session=MagicMock(side_effect=RuntimeError("no database in the spy")))
+    app = spy._build(
+        lambda: create_app(MagicMock(stream_chat=no_events), MagicMock(), MagicMock(), MagicMock(), no_db, settings)
+    )
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://nous") as client:
+        await client.get("/dashboard/loop-numbers")
+        await client.post("/chat/stream", json={"message": "hi"})
+
 
 async def _run(off: frozenset[str] = frozenset()) -> set[str]:
     """The fields this batch's readers read after start, on a fresh spy with every switch on except ``off``."""
@@ -330,16 +343,18 @@ async def _run(off: frozenset[str] = frozenset()) -> set[str]:
 async def test_every_live_key_is_read_after_start_and_only_with_its_parents_on(db):
     seen = await _run()
     unread = {s.key for s in CHECKED if s.key not in seen}
-    assert unread == set(UNREACHED), (
-        f"read after start but still listed: {sorted(set(UNREACHED) - unread)}; "
-        f"never read after start (copied at start, or not reached): {sorted(unread - set(UNREACHED))}"
-    )
-    # One run per parent, with that parent off and every other switch on: a child read with its parent off has the
-    # wrong parent. (Turning off all parents of a depth together would let one parent hide a child of another.)
-    for parent in sorted({p for s in CHECKED for p in s.depends_on}):
+    assert not unread, f"never read after start (copied at start, or not reached): {sorted(unread)}"
+    # One run per switch, with that switch off and every other on: a child read with its parent off has the wrong
+    # parent, and a row that stops being read without naming the switch is missing it. (Turning off all parents of a
+    # depth together would let one parent hide a child of another.) The compaction_enabled and
+    # programmatic_tools_enabled runs cannot find a wrong child: _readers checks those gates itself, as the runner does.
+    switches = {s.key for s in CHECKED if Settings.model_fields[s.key].annotation is bool}
+    for parent in sorted({p for s in CHECKED for p in s.depends_on} | switches):
         reached = await _run(frozenset({parent}))
         wrong = {s.key for s in CHECKED if s.key in reached and parent in s.depends_on}
         assert not wrong, f"read although {parent} is off: {sorted(wrong)}"
+        hidden = {s.key for s in CHECKED if s.key in seen and s.key not in reached and parent not in s.depends_on}
+        assert hidden <= {parent}, f"not read with {parent} off, but not under it: {sorted(hidden)}"
 
 
 # ---- the restart rows through the real create_components ----------------------------------------------------------
