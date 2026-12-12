@@ -29,13 +29,10 @@ DENIED = "read_file"
 RESTART = "decision_sweep_interval"  # DecisionReviewer.start copies it into its sweep loop
 
 
-def _restart_row(monkeypatch: pytest.MonkeyPatch) -> Setting:
-    """The restart row of ``RESTART``, registered for the test when the registry has none."""
+def _restart_row() -> Setting:
+    """The registered restart row of ``RESTART``."""
     row = registry.setting_by_key(RESTART)
-    if row is None:
-        row = Setting(RESTART, "Time between decision reviews", "seconds", 60, 86400, applies="restart")
-        monkeypatch.setattr(registry, "SETTINGS", (*registry.SETTINGS, row))
-    assert row.applies == "restart"
+    assert row is not None and row.applies == "restart"
     return row
 
 
@@ -131,7 +128,7 @@ async def _until_loaded(components: dict, seen: list[set[str]], seconds: float =
 def _boot_scenario(monkeypatch: pytest.MonkeyPatch, make_unreadable: str) -> None:
     agent_id = f"test-autonomy-boot-{uuid.uuid4().hex[:8]}"
     settings = _settings(agent_id)
-    _restart_row(monkeypatch)
+    _restart_row()
 
     async def already_migrated(engine: Any) -> None:
         async with engine.begin() as connection:
@@ -279,7 +276,7 @@ def test_a_restart_setting_reaches_its_component_at_start_and_a_later_save_waits
     read-back does not apply it."""
     agent_id = f"test-autonomy-boot-{uuid.uuid4().hex[:8]}"
     settings = _settings(agent_id)
-    row = _restart_row(monkeypatch)
+    row = _restart_row()
 
     async def already_migrated(engine: Any) -> None:
         async with engine.begin() as connection:

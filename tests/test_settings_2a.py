@@ -28,6 +28,7 @@ from nous.heart.entity_profile import use_mode
 from nous.heart.residual_activation import ResidualActivator
 from tests import settings_reads
 from tests.settings_reads import scan
+from tests.test_settings_2b import KEYS_2B
 from tests.test_settings_store import _rows, _store, agent_id, cleanup  # noqa: F401  (fixtures)
 
 BASE_KEYS = {  # registered before this batch (1a and 1b): their placement is checked, their readers have own tests
@@ -77,7 +78,7 @@ BASE_KEYS = {  # registered before this batch (1a and 1b): their placement is ch
     "heartbeat_health_interval",
     "heartbeat_self_initiated_interval",
 }
-ADDED = [s for s in registry.SETTINGS if s.key not in BASE_KEYS]
+ADDED = [s for s in registry.SETTINGS if s.key not in BASE_KEYS and s.key not in KEYS_2B]  # 2b checks its own
 
 RECALL_GROUPS = {
     "Search basics",

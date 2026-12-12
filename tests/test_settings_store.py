@@ -192,7 +192,9 @@ async def test_every_registered_key_is_saved_and_reset_through_the_store(db, age
     server = store.setting_host[setting.key]
     value = _other_value(setting, server)
     assert await store.set_setting(setting.key, value, "owner") is True
-    assert getattr(settings, setting.key) == value and store.setting_source(setting.key) == "here"
+    # a restart setting is saved for the next start and the running value stays (test_settings_restart.py)
+    running = server if setting.applies == "restart" else value
+    assert getattr(settings, setting.key) == running and store.setting_source(setting.key) == "here"
     assert await store.clear_setting(setting.key, "owner") is True
     assert getattr(settings, setting.key) == server and await _rows(db, agent_id) == {}
 
