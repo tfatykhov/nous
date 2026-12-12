@@ -1,8 +1,9 @@
 """Settings to UI, Phase 2 batch 3 "Sleep and memory upkeep": the card and group shape of its rows, each key's parent
-checked against the code that reads it, its env doc row, and a read spy that runs the sleep passes, the live linkers
-and the learners on real components and asserts each live key is read after start, and only with its parents on. Every
-key is also saved and reset through the real store by the parametrised tests of ``test_settings_store.py``. Only field
-names and plain values are asserted. Each test names the mutant it kills."""
+checked against the code that reads it, its range, its env doc row, and a read spy that runs the sleep passes, the live
+linkers and the learners on real components and asserts each live key is read on a run after start, and not with a
+parent off. The spy cannot tell a key read on every run from one read on the first run and cached; that is left to the
+AST scan of the gate. Every key is also saved and reset through the real store by the parametrised tests of
+``test_settings_store.py``. Only field names and plain values are asserted. Each test names the mutant it kills."""
 
 from __future__ import annotations
 
@@ -122,6 +123,160 @@ DEFERRED = (
     "procedure_embed_evidence",
 )
 
+PARENTS = {  # every row of the card, as the readers were checked
+    "sleep_timeout": (),
+    "sleep_check_interval": (),
+    "dead_edge_pruning_enabled": (),
+    "dead_edge_pruning_max_per_cycle": ("dead_edge_pruning_enabled",),
+    "sleep_reflection_hours": (),
+    "sleep_reflection_summary_chars": (),
+    "sleep_contradiction_fact_chars": (),
+    "cluster_consolidation_min_facts": (),
+    "cluster_consolidation_max_facts": (),
+    "cluster_refusal_ttl_days": (),
+    "cross_type_linking_enabled": (),
+    "cross_type_threshold": ("cross_type_linking_enabled",),
+    "cross_type_same_threshold": ("cross_type_linking_enabled",),
+    "cross_type_link_min_content_chars": ("cross_type_linking_enabled",),
+    "graph_link_candidate_window_days": ("cross_type_linking_enabled",),
+    "graph_backfill_enabled": (),
+    "graph_backfill_max_facts": ("graph_backfill_enabled",),
+    "graph_backfill_max_decisions": ("graph_backfill_enabled",),
+    "graph_backfill_max_episodes": ("graph_backfill_enabled",),
+    "graph_backfill_max_procedures": ("graph_backfill_enabled",),
+    "graph_backfill_min_cosine": ("graph_backfill_enabled",),
+    "ce_backfill_enabled": ("graph_backfill_enabled",),
+    "ce_backfill_top_k": ("ce_backfill_enabled",),
+    "ce_backfill_min_score": ("ce_backfill_enabled",),
+    "ce_backfill_min_content_chars": ("ce_backfill_enabled",),
+    "ce_backfill_min_decision_chars": ("ce_backfill_enabled",),
+    "ce_backfill_threshold_fact_fact": ("ce_backfill_enabled",),
+    "ce_backfill_threshold_fact_decision": ("ce_backfill_enabled",),
+    "ce_backfill_threshold_fact_episode": ("ce_backfill_enabled",),
+    "ce_backfill_threshold_decision_decision": ("ce_backfill_enabled",),
+    "ce_backfill_threshold_episode_episode": ("ce_backfill_enabled",),
+    "ce_backfill_threshold_procedure_any": ("ce_backfill_enabled",),
+    "comention_linking_enabled": ("graph_backfill_enabled",),
+    "comention_weight": ("comention_linking_enabled",),
+    "comention_max_edges_per_node": ("comention_linking_enabled",),
+    "comention_min_entity_chars": ("comention_linking_enabled",),
+    "comention_max_degree": ("comention_linking_enabled",),
+    "comention_max_facts_per_cycle": ("comention_linking_enabled",),
+    "comention_v2_enabled": ("comention_linking_enabled",),
+    "comention_index_max_facts": ("comention_linking_enabled", "comention_v2_enabled"),
+    "comention_v2_max_degree": ("comention_linking_enabled", "comention_v2_enabled"),
+    "comention_min_cosine": ("comention_linking_enabled", "comention_v2_enabled"),
+    "comention_prune_max_per_cycle": ("comention_linking_enabled", "comention_v2_enabled"),
+    "cooccurrence_linking_enabled": ("graph_backfill_enabled",),
+    "cooccurrence_weight": ("cooccurrence_linking_enabled",),
+    "cooccurrence_max_episodes_per_cycle": ("cooccurrence_linking_enabled",),
+    "cooccurrence_max_episode_facts": ("cooccurrence_linking_enabled",),
+    "cooccurrence_v2_enabled": ("cooccurrence_linking_enabled",),
+    "cooccurrence_min_cosine": ("cooccurrence_linking_enabled", "cooccurrence_v2_enabled"),
+    "cooccurrence_ordinal_window": ("cooccurrence_linking_enabled", "cooccurrence_v2_enabled"),
+    "cooccurrence_max_edges_per_fact": ("cooccurrence_linking_enabled", "cooccurrence_v2_enabled"),
+    "cooccurrence_prune_max_per_cycle": ("cooccurrence_linking_enabled", "cooccurrence_v2_enabled"),
+    "chunk_consolidation_enabled": ("graph_backfill_enabled",),
+    "graph_backfill_max_chunks": ("chunk_consolidation_enabled",),
+    "graph_threshold_chunk_fact": ("chunk_consolidation_enabled",),
+    "graph_threshold_chunk_chunk_intra": ("chunk_consolidation_enabled",),
+    "graph_threshold_fact_fact": ("graph_backfill_enabled",),
+    "graph_threshold_fact_decision": (),
+    "graph_threshold_fact_episode": (),
+    "graph_threshold_decision_decision": ("graph_backfill_enabled",),
+    "graph_threshold_episode_episode": (),
+    "graph_threshold_procedure_any": (),
+    "procedure_learning_enabled": (),
+    "procedure_cluster_min_size": ("procedure_learning_enabled",),
+    "procedure_similarity_threshold": ("procedure_learning_enabled",),
+    "procedure_episode_similarity": ("procedure_learning_enabled",),
+    "procedure_success_rate_min": ("procedure_learning_enabled",),
+    "procedure_recency_days": ("procedure_learning_enabled",),
+    "procedure_max_per_sleep": ("procedure_learning_enabled",),
+    "procedure_staleness_days": ("procedure_learning_enabled",),
+    "procedure_weakness_threshold": ("procedure_learning_enabled",),
+    "procedure_monitor_trigger_count": ("procedure_learning_enabled",),
+    "procedure_max_per_session": ("procedure_learning_enabled",),
+    "job_lessons_enabled": ("procedure_learning_enabled",),
+    "job_lessons_per_sleep": ("job_lessons_enabled",),
+    "procedure_outcome_attribution_enabled": (),
+    "rubric_enabled": (),
+    "rubric_evolution_enabled": ("rubric_enabled",),
+    "rubric_min_episodes_for_correlation": ("rubric_evolution_enabled",),
+    "rubric_weight_change_cap": ("rubric_evolution_enabled",),
+    "rubric_max_versions_per_week": ("rubric_evolution_enabled",),
+    "rubric_outcome_detection_enabled": (),
+}
+BOUNDS = {  # every row of the card with a range
+    "sleep_timeout": (900, 604800),
+    "sleep_check_interval": (5, 3600),
+    "dead_edge_pruning_max_per_cycle": (1, 100000),
+    "sleep_reflection_hours": (1, 720),
+    "sleep_reflection_summary_chars": (50, 5000),
+    "sleep_contradiction_fact_chars": (100, 4000),
+    "cluster_consolidation_min_facts": (2, 10),
+    "cluster_consolidation_max_facts": (10, 20),
+    "cluster_refusal_ttl_days": (0, 365),
+    "cross_type_threshold": (0.3, 1.0),
+    "cross_type_same_threshold": (0.3, 1.0),
+    "cross_type_link_min_content_chars": (0, 1000),
+    "graph_link_candidate_window_days": (0, 3650),
+    "graph_backfill_max_facts": (1, 1000),
+    "graph_backfill_max_decisions": (1, 1000),
+    "graph_backfill_max_episodes": (1, 1000),
+    "graph_backfill_max_procedures": (1, 1000),
+    "graph_backfill_min_cosine": (0.0, 1.0),
+    "ce_backfill_top_k": (1, 10),
+    "ce_backfill_min_score": (0.0, 1.0),
+    "ce_backfill_min_content_chars": (0, 2000),
+    "ce_backfill_min_decision_chars": (0, 2000),
+    "ce_backfill_threshold_fact_fact": (0.2, 1.0),
+    "ce_backfill_threshold_fact_decision": (0.2, 1.0),
+    "ce_backfill_threshold_fact_episode": (0.2, 1.0),
+    "ce_backfill_threshold_decision_decision": (0.2, 1.0),
+    "ce_backfill_threshold_episode_episode": (0.2, 1.0),
+    "ce_backfill_threshold_procedure_any": (0.2, 1.0),
+    "comention_weight": (0.0, 1.0),
+    "comention_max_edges_per_node": (1, 50),
+    "comention_min_entity_chars": (1, 100),
+    "comention_max_degree": (2, 100),
+    "comention_max_facts_per_cycle": (1, 200000),
+    "comention_index_max_facts": (100, 200000),
+    "comention_v2_max_degree": (2, 1000),
+    "comention_min_cosine": (0.0, 1.0),
+    "comention_prune_max_per_cycle": (0, 100000),
+    "cooccurrence_weight": (0.0, 1.0),
+    "cooccurrence_max_episodes_per_cycle": (1, 100000),
+    "cooccurrence_max_episode_facts": (2, 30),
+    "cooccurrence_min_cosine": (0.0, 1.0),
+    "cooccurrence_ordinal_window": (0, 100),
+    "cooccurrence_max_edges_per_fact": (1, 200),
+    "cooccurrence_prune_max_per_cycle": (0, 100000),
+    "graph_backfill_max_chunks": (1, 1000),
+    "graph_threshold_chunk_fact": (0.3, 1.0),
+    "graph_threshold_chunk_chunk_intra": (0.3, 1.0),
+    "graph_threshold_fact_fact": (0.3, 1.0),
+    "graph_threshold_fact_decision": (0.3, 1.0),
+    "graph_threshold_fact_episode": (0.3, 1.0),
+    "graph_threshold_decision_decision": (0.3, 1.0),
+    "graph_threshold_episode_episode": (0.3, 1.0),
+    "graph_threshold_procedure_any": (0.3, 1.0),
+    "procedure_cluster_min_size": (2, 50),
+    "procedure_similarity_threshold": (0.5, 1.0),
+    "procedure_episode_similarity": (0.5, 1.0),
+    "procedure_success_rate_min": (0.5, 1.0),
+    "procedure_recency_days": (1, 3650),
+    "procedure_max_per_sleep": (1, 10),
+    "procedure_staleness_days": (7, 3650),
+    "procedure_weakness_threshold": (0.0, 0.6),
+    "procedure_monitor_trigger_count": (1, 50),
+    "procedure_max_per_session": (0, 5),
+    "job_lessons_per_sleep": (0, 5),
+    "rubric_min_episodes_for_correlation": (5, 10000),
+    "rubric_weight_change_cap": (0.0, 0.3),
+    "rubric_max_versions_per_week": (1, 7),
+}
+
 by = registry.setting_by_key
 
 
@@ -206,6 +361,8 @@ def test_the_deferred_keys_hold_their_reason(found):
 
 
 def test_the_parents_hold_against_their_readers(found):
+    # mutant: a parent dropped, added or swapped on any row of the card
+    assert {r.key: r.depends_on for r in registry.SETTINGS if r.card == registry.UPKEEP} == PARENTS
     # mutant: each is a parent that was wrong against the reader (see the comment on each)
     # outcome attribution is read in post_turn for any recalled procedure, learner or not
     assert by("procedure_outcome_attribution_enabled").depends_on == ()
@@ -256,6 +413,10 @@ def test_the_parents_hold_against_their_readers(found):
 
 
 def test_the_ranges_keep_the_readers_working():
+    # mutant: any bound of the card moved
+    assert {
+        r.key: (r.low, r.high) for r in registry.SETTINGS if r.card == registry.UPKEEP and r.low is not None
+    } == BOUNDS
     # mutant: a range that lets the merged group's floor pass its ceiling, a busy idle loop, or a one-fact procedure
     assert by("cluster_consolidation_min_facts").high <= by("cluster_consolidation_max_facts").low
     assert by("cluster_consolidation_min_facts").low >= 2 and by("procedure_cluster_min_size").low >= 2
@@ -271,11 +432,11 @@ def test_the_ranges_keep_the_readers_working():
 
 # ---- read spy ------------------------------------------------------------------------------------------------------
 
-# Read even with the parent off, because the reader fetches the value before it looks at the switch; no effect.
+# Read even with the parent off, because the reader fetches the value before it looks at the switch.
 READ_BUT_NOT_USED: dict[str, str] = {
     "procedure_monitor_trigger_count": "read on each recovery, before the monitor asks whether a learner is wired",
     "procedure_max_per_session": "same",
-    "comention_v2_enabled": "read to report the tidy counts of a plan that is empty with linking off",
+    "comention_v2_enabled": "with linking off it only reports zero counts (the plan is empty)",
     "cooccurrence_v2_enabled": "same",
 }
 
