@@ -1,9 +1,12 @@
-"""Read spy: every setting added in Settings to UI 2a is read AFTER start, on the real code path.
+"""Read spy: every setting added in Settings to UI 2a, and every live one of 2b, is read AFTER start, on the real code
+path.
 
 The scan (tests/settings_reads.py) is a tripwire and the per-key reader tests cover the corrected parents, but a key
 copied once in an ``__init__`` would still pass both if the AST scan misses the form. This test builds the real
 components with a Settings that records every field read, arms the recorder once they are built, runs a context
-build, a recall pipeline and a sleep pass with every parent switch on, and asserts each added key was read later.
+build, a recall pipeline, a sleep pass and the writers of what Nous stores (facts, episodes, documents, files and task
+results) with every parent switch on, and asserts each added key was read later. A restart setting is left out: it is
+applied only at the next start.
 """
 
 from __future__ import annotations
@@ -18,9 +21,13 @@ from sqlalchemy import text
 
 from nous.autonomy import registry
 from nous.autonomy.store import AutonomyStore
+from nous.brain.schemas import ReasonInput, RecordInput
 from nous.config import Settings, register_shared_settings
 from nous.handlers.sleep_handler import SleepHandler
 from tests.test_settings_2a import _STATS, ADDED, _set, _sleep
+from tests.test_settings_2b import KEYS_2B
+
+CHECKED = [*ADDED, *(s for s in registry.SETTINGS if s.key in KEYS_2B and s.applies != "restart")]
 
 _FIELDS = frozenset(Settings.model_fields)
 READS: set[str] | None = None  # None = not armed (start-up reads are not counted)
@@ -32,8 +39,6 @@ _NEEDS = "needs a profile card or entity profile that is already written and sho
 UNREACHED: dict[str, str] = {
     "entity_profile_max_lines": "when a profile is settled, needs a model reply (test_entity_profile_settings)",
     "entity_profile_max_tokens": "same (test_entity_profile_settings)",
-    "exemplar_density_threshold": "FactExtractor.extract_and_store, needs a model reply (test_exemplar_mode)",
-    "exemplar_extraction_enabled": "same (test_exemplar_mode)",
     "exemplar_leg_score": "read when an exemplar hit is turned into a result, which needs a vector above the floor",
     "followup_first_turn_episode": "needs a stored earlier episode shown on a first turn (test_followup_association)",
     "graph_recall_decay": "when a neighbour of a decision hit is scored, needs a scored decision",
@@ -50,6 +55,11 @@ UNREACHED: dict[str, str] = {
     "recall_max_parent_episodes": "read by the recall_deep tool only: no test of its own, only the AST scan",
     "recall_parent_episode_truncate": "recall_deep tool and parent-episode block: no test of its own, AST scan only",
     "spreading_score_depth1_parity": "when a spread hop is scored, needs a seed with a first hop",
+    # 2b
+    "attachments_max_per_message": "read by the chat routes and the runner when a message carries files "
+    "(test_rest_attachments)",
+    "fact_band_classification_max_per_hour": "needs a near-duplicate pair inside the similarity band, which the hashed "
+    "test vectors never make (test_fact_writes_fail_closed)",
 }
 
 
@@ -77,13 +87,25 @@ def _change(settings: Settings, key: str, value) -> None:
         READS = armed
 
 
+def _build(make):
+    """Build a component as main does at start: what its constructor reads is not counted."""
+    global READS
+    armed, READS = READS, None
+    try:
+        return make()
+    finally:
+        READS = armed
+
+
 def _switches_on(settings: Settings, off: frozenset[str] = frozenset()) -> None:
-    """Turn on every switch a registered row depends on, as the screen would, then turn off those in ``off``."""
+    """Turn on every switch a registered row depends on, as the screen would, then turn off those in ``off``. A
+    restart row is left at the server's value unless a live row depends on it."""
     store = AutonomyStore(None, settings)
-    keys = {p for s in registry.SETTINGS for p in s.depends_on}
+    rows = [s for s in registry.SETTINGS if s.applies != "restart"]
+    keys = {p for s in rows for p in s.depends_on}
     keys |= {
         s.key
-        for s in registry.SETTINGS
+        for s in rows
         if Settings.model_fields[s.key].annotation is bool and not s.key.endswith("_only") and s.key not in _ON_HIDES
     }
     for key in _ON_HIDES:
@@ -282,17 +304,18 @@ async def _workload(db, mock_embeddings, off: frozenset[str] = frozenset()) -> s
             await SleepHandler._phase_prune_hub_snapshots(me, {})
             # the sleep writers, with a model that answers nothing usable: what they read before and around the call
             if "entity_profile_writer_enabled" not in off:
-                await EntityProfileWriter(db, settings, MagicMock(), agent).run_sleep()
-                await EntityProfileWriter(db, settings, MagicMock(), agent).rebuild("deploy")
+                await _build(lambda: EntityProfileWriter(db, settings, MagicMock(), agent)).run_sleep()
+                await _build(lambda: EntityProfileWriter(db, settings, MagicMock(), agent)).rebuild("deploy")
             if "profile_card_writer_enabled" not in off:
-                await ProfileCardWriter(db, settings, MagicMock(), agent).run_sleep()
+                await _build(lambda: ProfileCardWriter(db, settings, MagicMock(), agent)).run_sleep()
             if "exemplar_extraction_enabled" not in off:
                 await ingest_exemplars(heart, settings, stream, episode_id, agent, logging.getLogger("spy"))
             await run_recall_pipeline(
                 query="did I get charged twice", heart=heart, brain=brain, settings=settings, limit=5
             )
-            dens = GraphDensifier(db, MagicMock(), None, settings, agent)
+            dens = _build(lambda: GraphDensifier(db, MagicMock(), None, settings, agent))
             await dens.backfill_chunks_cross_episode_live()
+            await _stores(db, heart, brain, layer, settings, agent, off, decision)
         seen = READS
     finally:
         READS = None
@@ -301,6 +324,202 @@ async def _workload(db, mock_embeddings, off: frozenset[str] = frozenset()) -> s
         await brain.close()
         await _sweep(db, agent)
     return seen
+
+
+_NARRATIVE = (
+    "User: I spent the morning on the deploy and it went fine after a slow start.\n"
+    "Assistant: Good to hear. What slowed it down at first?\n"
+    "User: The database migration waited on a lock for a while, then it went through.\n"
+    "Assistant: That lock is the nightly report. Moving the deploy an hour later avoids it.\n"
+) * 4
+_LIST = "User: here is the stock list for the store\n" + "".join(
+    f"- shelf {i}: {n} boxes of item number {i}\n" for i, n in enumerate(range(3, 40, 3))
+)
+
+
+async def _stores(db, heart, brain, layer, settings, agent: str, off: frozenset[str], decision) -> None:
+    """The writers of what Nous stores, each built only where main builds it (its gate is named beside it), with a model
+    that answers with a fixed reply."""
+    import base64
+    import json
+    import tempfile
+    import uuid
+
+    from nous.api.attachment_store import maybe_ingest_pdf, maybe_ingest_text_file, persist_attachment
+    from nous.api.models import Attachment
+    from nous.api.tools import ingest_document_text
+    from nous.events import Event
+    from nous.handlers.episode_summarizer import EpisodeSummarizer
+    from nous.handlers.fact_extractor import FactExtractor
+    from nous.handlers.knowledge_extractor import KnowledgeExtractor
+    from nous.handlers.session_monitor import SessionTimeoutMonitor
+    from nous.heart import FactInput
+    from nous.heart.result_memory import ResultMemoryPass, ResultMemoryWriter
+    from nous.storage.models import Episode
+
+    async def episode(summary: str) -> uuid.UUID:
+        async with db.session() as s:
+            ep = Episode(agent_id=agent, summary=summary)
+            s.add(ep)
+            await s.commit()
+            return ep.id
+
+    summary_reply = json.dumps({"summary": "The deploy went fine after a lock wait.", "candidate_facts": []})
+    facts_reply = json.dumps(
+        {
+            "facts": [
+                {
+                    "content": f"Shelf {i} holds {n} boxes of item number {i}",
+                    "subject": f"shelf {i}",
+                    "subject_key": f"shelf {i}",
+                    "attribute_key": "boxes",
+                    "entities": [f"shelf {i}", f"item number {i}"],
+                }
+                for i, n in enumerate(range(3, 40, 3))
+            ]
+        }
+    )
+    known_reply = json.dumps([{"content": "The nightly report holds a database lock", "category": "technical"}])
+    lesson_reply = json.dumps(
+        {"principle": "Check the report schedule before a deploy", "subject": "deploy", "confidence": 0.9}
+    )
+    with (
+        patch(
+            "nous.heart.facts.FactManager._classify_fact_pair",
+            AsyncMock(return_value={"relation": "UPDATE", "confidence": 0.95}),
+        ),
+        patch("nous.handlers.episode_summarizer.call_background_llm", AsyncMock(return_value=summary_reply)),
+        patch(
+            "nous.handlers.enumerative_extractor.call_background_llm_structured",
+            AsyncMock(return_value=json.loads(facts_reply)),
+        ),
+        patch("nous.handlers.knowledge_extractor.call_background_llm", AsyncMock(return_value=known_reply)),
+        patch("nous.handlers.fact_extractor.call_background_llm", AsyncMock(return_value=known_reply)),
+        patch("nous.handlers.call_background_llm", AsyncMock(return_value=lesson_reply)),
+        patch("nous.api.attachment_store._transcribe_and_ingest_pdf", AsyncMock()),
+        tempfile.TemporaryDirectory() as root,
+    ):
+        # decisions: the links of a new decision, and of one whose text is rewritten
+        await brain.record(
+            RecordInput(
+                description="Run the deploy an hour later",
+                confidence=0.8,
+                category="architecture",
+                stakes="low",
+                reasons=[ReasonInput(type="analysis", text="the report lock")],
+                session_id="sess-spy",
+            )
+        )
+        await brain.update(decision.id, description="Run the deploy nightly, after the report")
+        # the working-note sweep of the session monitor
+        monitor = _build(lambda: SessionTimeoutMonitor(MagicMock(), settings, heart=heart))
+        monitor._last_wm_sweep = float("-inf")
+        await monitor._check_timeouts()
+        # facts: a value that replaces another of the same detail, and one about a subject only
+        for value in ("HP 400", "Canon 200"):
+            await heart.learn(
+                FactInput(
+                    content=f"The office printer model is {value}",
+                    category="technical",
+                    subject="office printer",
+                    subject_key="office printer",
+                    attribute_key="model",
+                    entity_keys=["office printer"],
+                    confidence=0.9,
+                )
+            )
+        await heart.learn(
+            FactInput(
+                content="The deploy now runs at two in the morning",
+                category="technical",
+                subject="deploy",
+                confidence=0.9,
+            )
+        )
+        # episodes: the summary with its chunks (main builds the summarizer under episode_summary_enabled)
+        summarizer = None
+        if "episode_summary_enabled" not in off:
+            summarizer = _build(lambda: EpisodeSummarizer(heart, brain, settings, MagicMock(), llm_client=MagicMock()))
+            await summarizer.summarize_episode(await episode("spy narrative"), _NARRATIVE, agent_id=agent)
+        # facts from an episode, a narrative one and a list-like one (main builds it under fact_extraction_enabled)
+        if "fact_extraction_enabled" not in off:
+            extractor = _build(lambda: FactExtractor(heart, settings, None, llm_client=MagicMock()))
+            told = [
+                {"content": "The deploy waits on the nightly report lock", "category": "technical", "confidence": 0.9}
+            ]
+            await extractor.extract_and_store(
+                {"summary": "deploy"},
+                str(await episode("spy story")),
+                _NARRATIVE,
+                candidate_facts=told,
+                session_id="sess-spy",
+            )
+            await extractor.extract_and_store(
+                {"summary": "stock"}, str(await episode("spy list")), _LIST, candidate_facts=[], session_id="sess-spy"
+            )
+        # a correction the owner makes (the monitor checks its own switch)
+        layer._monitor._llm_client = MagicMock()
+        await layer._monitor.detect_and_extract_correction(
+            "No, actually the deploy is weekly, not nightly", "The deploy runs nightly.", "sess-spy"
+        )
+        # facts kept before older messages are compacted (main builds it under compaction_enabled)
+        if "compaction_enabled" not in off:
+            snapshot = [{"role": "user", "content": "The nightly report holds a database lock for an hour."}] * 4
+            knower = _build(lambda: KnowledgeExtractor(heart, settings, MagicMock(), llm_client=MagicMock()))
+            await knower.handle(
+                Event(type="conversation_compacting", agent_id=agent, data={"message_snapshot": snapshot})
+            )
+        # a stored document, and files sent with a message (the runner reads files only under attachments_enabled)
+        await ingest_document_text(
+            heart, settings, content=_NARRATIVE * 3, source_ref="spy-doc", episode_id=str(await episode("spy doc"))
+        )
+        if "attachments_enabled" not in off:
+            _change(settings, "attachments_dir", root)
+            note = Attachment(
+                "note.txt", "text/plain", base64.b64encode(_NARRATIVE.encode()).decode(), content_type="text_file"
+            )
+            await persist_attachment(note, session_id="sess-spy", settings=settings)
+            ep = str(await episode("spy files"))
+            await maybe_ingest_text_file(heart, settings, note, session_id="sess-spy", episode_id=ep)
+            scan = Attachment(
+                "scan.pdf", "application/pdf", base64.b64encode(b"%PDF-1.4 no text").decode(), content_type="document"
+            )
+            await maybe_ingest_pdf(heart, settings, scan, session_id="sess-spy", episode_id=ep, llm_client=MagicMock())
+        # task results (the writer checks result_memory_enabled; the reconciler registers the pass only under it)
+        writer = _build(lambda: ResultMemoryWriter(heart))
+        now = datetime.datetime.now(datetime.UTC)
+        for origin, notify in (("sess-spy", False), (None, True)):  # one a conversation asked for, one scheduled
+            task = SimpleNamespace(
+                id=uuid.uuid4(),
+                task="check the deploy",
+                result=_NARRATIVE,
+                status="completed",
+                error=None,
+                metadata_={},
+                dag_node_id=None,
+                worker_id="w1",
+                parent_channel=None,
+                parent_session_id=origin,
+                notify=notify,
+                final_outcome=None,
+                frame_type=None,
+                completed_at=now,
+            )
+            assert await writer.record(task) == ("written" if "result_memory_enabled" not in off else None)
+        if "result_memory_enabled" not in off:
+            await _build(lambda: ResultMemoryPass(writer, settings)).run(limit=5)
+        # the sleep passes that store: key conflicts, relinks, left conversations, merges
+        sleep = _build(lambda: SleepHandler(brain, heart, settings, MagicMock(), llm_client=MagicMock()))
+        sleep._episode_summarizer = summarizer
+        for phase in (
+            sleep._phase_sweep_key_conflicts,
+            sleep._phase_relink_open_episodes,
+            sleep._phase_recover_abandoned_episodes,
+            sleep._phase_cluster_consolidation,
+        ):
+            await phase({})
+        # the end of a conversation
+        await layer.end_session(agent, "sess-spy", reflection="The deploy should wait for the report lock.")
 
 
 # Read even with the parent off, because the reader fetches the value before it looks at the switch; no effect.
@@ -312,6 +531,7 @@ READ_BUT_NOT_USED: dict[str, str] = {
     "spreading_budget_enabled": "asked on every recall, then it cuts only rows found by links, and there are none",
     "spreading_query_gate_order_only": "read to pick between two empty maps when the gate is off",
     "query_expansion_original_weighted": "heart.recall reads it before it asks whether there are extra wordings",
+    "abandoned_recovery_mark_age_days": "the recovery pass reads all its values before it looks at the retire switch",
 }
 
 
@@ -324,7 +544,7 @@ def _depth(key: str) -> int:
 @pytest.mark.postgres_only
 async def test_every_added_key_is_read_after_start_and_only_with_its_parents_on(db, mock_embeddings):
     seen = await _workload(db, mock_embeddings)
-    unread = {s.key for s in ADDED if s.key not in seen}
+    unread = {s.key for s in CHECKED if s.key not in seen}
     assert unread == set(UNREACHED), (
         f"read after start but still listed: {sorted(set(UNREACHED) - unread)}; "
         "never read after start (copied at start, or a path the run does not reach): "
@@ -333,12 +553,12 @@ async def test_every_added_key_is_read_after_start_and_only_with_its_parents_on(
     # A parent is a switch the child does nothing without. One run per depth of parent, with every parent of that
     # depth off and the rest on, so a child's other switches are on and cannot be what hides it. A child read with
     # its parent off has the wrong parent.
-    parents = {p for s in ADDED for p in s.depends_on}
+    parents = {p for s in CHECKED for p in s.depends_on}
     still_read: set[str] = set()
     for depth in sorted({_depth(p) for p in parents}):
         off = frozenset(p for p in parents if _depth(p) == depth)
         reached = await _workload(db, mock_embeddings, off)
-        wrong = {s.key for s in ADDED if s.key in seen and s.key in reached and off & set(s.depends_on)}
+        wrong = {s.key for s in CHECKED if s.key in seen and s.key in reached and off & set(s.depends_on)}
         assert not wrong - set(READ_BUT_NOT_USED), f"read although a parent is off ({sorted(off)}): {sorted(wrong)}"
         still_read |= wrong
     assert still_read == set(READ_BUT_NOT_USED), f"listed but not read: {sorted(set(READ_BUT_NOT_USED) - still_read)}"

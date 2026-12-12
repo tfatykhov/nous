@@ -154,14 +154,20 @@ class Settings(BaseSettings):
 
     # Brain settings
     openai_api_key: str = Field("", validation_alias="OPENAI_API_KEY")
-    auto_link_threshold: float = 0.85
-    auto_link_max: int = 3
+    auto_link_threshold: float = Field(
+        default=0.85,
+        description="How alike two decisions must be (0 to 1) before a new decision is linked to an older one.",
+    )
+    auto_link_max: int = Field(default=3, description="The most older decisions a new decision is linked to.")
     # A deliberated decision is recorded under a "Plan: <user message>" placeholder and linked on that
     # text; finalize writes the real description later. With this on, an update that changes the
     # description (and re-embeds it) links the decision again on the new text: related_to edges here
     # and the evidence_for / discussed_in edges of DecisionGraphLinker. Add-only: the placeholder's
     # edges stay, and a re-derived edge does not count as LTP reinforcement.
-    decision_relink_on_update_enabled: bool = False
+    decision_relink_on_update_enabled: bool = Field(
+        default=False,
+        description="When a decision's text is rewritten, link it again by its new text. Older links stay.",
+    )
     # BR-1: removed `quality_block_threshold` — it had zero readers (decision
     # quality_score is advisory for human review; nothing gates on it). A stale
     # NOUS_QUALITY_BLOCK_THRESHOLD in an operator .env is harmless (extra=ignore).
@@ -644,13 +650,14 @@ class Settings(BaseSettings):
             "Remedy for the counterfactual-fact injection miss (2026-07-13 plan)."
         ),
     )
+    # Annotate pre-turn injected facts that supersede an earlier fact: 'tag' = generic [current — supersedes an earlier
+    # belief] marker; 'named' = quotes the superseded content (anchoring risk — A/B before prod); 'off' = byte-identical
+    # legacy rendering.
     supersession_lineage_mode: Literal["off", "tag", "named"] = Field(
         default="off",
         description=(
-            "Annotate pre-turn injected facts that supersede an earlier fact: "
-            "'tag' = generic [current — supersedes an earlier belief] marker; "
-            "'named' = quotes the superseded content (anchoring risk — A/B before prod); "
-            "'off' = byte-identical legacy rendering."
+            "How a fact that replaced an older one is marked in the prompt: not at all, with a short tag, or quoting "
+            "the older fact."
         ),
     )
     recall_backstop_enabled: bool = Field(
@@ -661,14 +668,12 @@ class Settings(BaseSettings):
             "memory questions. Deterministic trigger (empty set), no score thresholds."
         ),
     )
+    # R2.4: render facts whose stored value contradicts common world knowledge (overrides_prior=true) with an explicit
+    # trust marker in pre-turn context. Evidence: 12/12 MAB flip-failures were parametric fallbacks; the inoculation
+    # must sit AT the fact, not in a generic instruction.
     override_prior_marking_enabled: bool = Field(
         default=False,
-        description=(
-            "R2.4: render facts whose stored value contradicts common world "
-            "knowledge (overrides_prior=true) with an explicit trust marker in "
-            "pre-turn context. Evidence: 12/12 MAB flip-failures were parametric "
-            "fallbacks; the inoculation must sit AT the fact, not in a generic instruction."
-        ),
+        description="Mark facts that go against common knowledge, so Nous trusts the saved fact over what it assumes.",
     )
     # K-13: end the line of a fact the agent wrote itself with [inferred] (sleep_reflection, reflection) or [merged]
     # (cluster_consolidation, contradiction_resolution), in recall_deep and the pre-turn context (User Profile and the
@@ -681,90 +686,110 @@ class Settings(BaseSettings):
     )
 
     # 064 R1: enumerative extraction (land-dark)
+    # R1: extract atomic facts from raw transcript chunks when the density heuristic classifies the episode as
+    # enumerable. Modal — enumerable episodes route fact storage through the enumerative leg INSTEAD of the
+    # candidate/summary leg (summary candidates in the profile categories person/preference/rule are still stored);
+    # narrative episodes and background sessions (DAG, subtask, heartbeat, continuation, job reports) keep the current
+    # path unchanged. Requires background LLM.
     extraction_enumerative_enabled: bool = Field(
         default=False,
-        description=(
-            "R1: extract atomic facts from raw transcript chunks when the "
-            "density heuristic classifies the episode as enumerable. Modal — "
-            "enumerable episodes route fact storage through the enumerative leg "
-            "INSTEAD of the candidate/summary leg (summary candidates in the "
-            "profile categories person/preference/rule are still stored); "
-            "narrative episodes and background sessions (DAG, subtask, heartbeat, "
-            "continuation, job reports) keep the current path unchanged. Requires "
-            "background LLM."
-        ),
+        description="Read list-like conversations line by line and keep each item as its own fact.",
     )
+    # Share of lines outside Assistant turns that are list items, key: value lines or short statements above which a
+    # transcript is enumerable (conservative default).
     enumerative_density_threshold: float = Field(
         default=0.6,
         ge=0.0,
         le=1.0,
         description=(
-            "Share of lines outside Assistant turns that are list items, key: value lines or short "
-            "statements above which a transcript is enumerable (conservative default)."
+            "Share (0 to 1) of list lines, key: value lines or short statements that makes a conversation list-like."
         ),
     )
+    # R1.3 cap on enumerative facts per episode; 0 = unlimited. Truncation logs WARNING (never silent).
     enumerative_max_facts_per_episode: int = Field(
         default=1000,
         ge=0,
-        description="R1.3 cap on enumerative facts per episode; 0 = unlimited. Truncation logs WARNING (never silent).",
+        description="The most facts kept from one list-like conversation.",
     )
+    # Hard bound on extraction LLM calls per episode (one per chunk); 0 = unlimited. Truncation logs WARNING.
     enumerative_max_chunks_per_episode: int = Field(
         default=200,
         ge=0,
-        description="Hard bound on extraction LLM calls per episode (one per chunk); 0 = unlimited. Truncation logs WARNING.",
+        description="The most pieces of one list-like conversation read by the model.",
     )
+    # Hourly in-process cap on enumerative extraction LLM calls (mirrors *_max_per_hour pattern); 0 disables.
     enumerative_extraction_max_per_hour: int = Field(
         default=1000,
         ge=0,
-        description="Hourly in-process cap on enumerative extraction LLM calls (mirrors *_max_per_hour pattern); 0 disables.",
+        description="The most model calls per hour that read list-like conversations.",
     )
+    # Density mode selection: 'heuristic' (no LLM) or 'off' (never enumerable). 'llm' reserved for v2.
     enumerative_classifier: Literal["heuristic", "off"] = Field(
         default="heuristic",
-        description="Density mode selection: 'heuristic' (no LLM) or 'off' (never enumerable). 'llm' reserved for v2.",
+        description="How a list-like conversation is found: by counting its lines, or never.",
     )
+    # Min-content floor for source='enumerative_extractor' facts (atomic statements are often <30 chars).
     enumerative_min_content_chars: int = Field(
         default=15,
         ge=0,
-        description="Min-content floor for source='enumerative_extractor' facts (atomic statements are often <30 chars).",
+        description="The shortest fact, in characters, kept from a list-like conversation.",
     )
 
     # 064 R2: store-time supersession resolution (land-dark)
+    # R2.1: resolve same-(subject_key, attribute_key) conflicts at write time via the F027 classifier + policy.
     supersession_key_resolution_enabled: bool = Field(
         default=False,
-        description="R2.1: resolve same-(subject_key, attribute_key) conflicts at write time via the F027 classifier + policy.",
+        description=(
+            "When a new fact gives another value for the same detail of the same thing, settle which one holds when it"
+            " is saved."
+        ),
     )
+    # R2.2 winner rule: 'ordinal' (higher source_ordinal wins, same-episode only; falls back to recency) or 'recency'
+    # (later learned_at wins). 'authority' reserved.
     supersession_policy: Literal["ordinal", "recency"] = Field(
         default="ordinal",
-        description="R2.2 winner rule: 'ordinal' (higher source_ordinal wins, same-episode only; falls back to recency) or 'recency' (later learned_at wins). 'authority' reserved.",
+        description=(
+            "Which fact wins a conflict: the one stated later in the same conversation, or the one learned last."
+        ),
     )
+    # RC-3: max same-key active candidates examined per insert (newest first).
     supersession_key_candidates_cap: int = Field(
         default=8,
         ge=1,
-        description="RC-3: max same-key active candidates examined per insert (newest first).",
+        description="The most older facts about the same detail compared with each new fact.",
     )
+    # RC-5: hourly in-process cap on key-conflict classifier (Haiku) calls; 0 disables the cap.
     supersession_classifier_max_per_hour: int = Field(
         default=500,
         ge=0,
-        description="RC-5: hourly in-process cap on key-conflict classifier (Haiku) calls; 0 disables the cap.",
+        description="The most model checks per hour that decide whether a new fact replaces an older one.",
     )
+    # R2.1 sleep sweep: max same-key conflict pairs processed per cycle (resumable by construction).
     supersession_sweep_max_pairs: int = Field(
         default=25,
         ge=0,
-        description="R2.1 sleep sweep: max same-key conflict pairs processed per cycle (resumable by construction).",
+        description="The most conflicting pairs of facts settled in one sleep cycle.",
     )
+    # Gate-1 D2 kill-switch: same-(subject_key, attribute_key) pairs with differing values route to conflict resolution
+    # instead of dedup-drop. Default ON (correctness fix).
     same_slot_conflict_routing_enabled: bool = Field(
         default=True,
-        description="Gate-1 D2 kill-switch: same-(subject_key, attribute_key) pairs with differing values route to conflict resolution instead of dedup-drop. Default ON (correctness fix).",
+        description=(
+            "Two facts that give different values for one detail are judged as a conflict, not dropped as duplicates."
+        ),
     )
+    # R3.1 (F085): max entity-key index rows per fact (subject key always included).
     entity_keys_max_per_fact: int = Field(
         default=8,
         ge=1,
-        description="R3.1 (F085): max entity-key index rows per fact (subject key always included).",
+        description="The most search keys (names of people and things) stored for one fact.",
     )
+    # R3.1 (F085): stop-policy floor - normalized entity keys shorter than this are not indexed (applies to subject keys
+    # too).
     entity_key_min_chars: int = Field(
         default=3,
         ge=1,
-        description="R3.1 (F085): stop-policy floor - normalized entity keys shorter than this are not indexed (applies to subject keys too).",
+        description="Search keys shorter than this many characters are not stored.",
     )
     keyed_fact_leg_enabled: bool = Field(
         default=False,
@@ -1016,9 +1041,21 @@ class Settings(BaseSettings):
     # episodes older than min_age_hours, fetches their fact/decision anchors,
     # and calls graph_linker.link_episode_deterministic; only the linker's
     # outputs change.
-    episode_relink_enabled: bool = True
-    episode_relink_min_age_hours: int = 24  # skip recent — live linker handles
-    episode_relink_max_per_cycle: int = 30
+    episode_relink_enabled: bool = Field(
+        default=True,
+        description=(
+            "In each sleep cycle, link older conversations that were never linked to their facts and decisions."
+        ),
+    )
+    # skip recent — live linker handles
+    episode_relink_min_age_hours: int = Field(
+        default=24,
+        description="Conversations younger than this many hours are left to the live linker.",
+    )
+    episode_relink_max_per_cycle: int = Field(
+        default=30,
+        description="The most conversations linked again in one sleep cycle.",
+    )
 
     # F060 (2026-05-05): abandoned-episode recovery — sleep-cycle phase that
     # finds active episodes with NULL structured_summary AND last activity >
@@ -1030,12 +1067,24 @@ class Settings(BaseSettings):
     # session has no working-memory activity inside min_age_hours. Keep
     # working_memory_ttl_hours >= abandoned_recovery_min_age_hours: a
     # working-memory row removed by the TTL sweep reads as an idle session.
-    abandoned_recovery_enabled: bool = True
-    abandoned_recovery_min_age_hours: int = 24
-    abandoned_recovery_max_per_cycle: int = 50
+    abandoned_recovery_enabled: bool = Field(
+        default=True,
+        description="In each sleep cycle, summarize conversations that were left without a summary.",
+    )
+    abandoned_recovery_min_age_hours: int = Field(
+        default=24,
+        description="Hours without activity before a conversation counts as left.",
+    )
+    abandoned_recovery_max_per_cycle: int = Field(
+        default=50,
+        description="The most left conversations summarized in one sleep cycle.",
+    )
     # Minimum transcript length to bother summarizing — short transcripts
     # produce low-quality summaries (per F051.5 summarize_episode skip).
-    abandoned_recovery_min_transcript_chars: int = 50
+    abandoned_recovery_min_transcript_chars: int = Field(
+        default=50,
+        description="Transcripts shorter than this many characters are not summarized.",
+    )
 
     # F060.1 (2026-05-05): fallback to plain `summary` when `transcript` is
     # missing. Prod audit found 0/103 stuck-open episodes had transcripts
@@ -1043,8 +1092,14 @@ class Settings(BaseSettings):
     # usually just the user's first message — degraded input vs a full
     # transcript, but produces a usable structured_summary (title, topics)
     # and is strictly better than leaving the row stuck forever.
-    abandoned_recovery_summary_fallback_enabled: bool = True
-    abandoned_recovery_min_summary_chars: int = 20
+    abandoned_recovery_summary_fallback_enabled: bool = Field(
+        default=True,
+        description="Summarize from the short summary when a left conversation has no transcript.",
+    )
+    abandoned_recovery_min_summary_chars: int = Field(
+        default=20,
+        description="A short summary shorter than this many characters is not used.",
+    )
 
     # F060.2 (2026-05-05): mark truly unrecoverable episodes as abandoned.
     # An episode with NULL structured_summary AND no usable transcript AND
@@ -1053,9 +1108,18 @@ class Settings(BaseSettings):
     # and stops the recovery loop from re-querying them every cycle.
     # Separate age threshold (days, not hours) so we give recovery enough
     # cycles to attempt before giving up.
-    abandoned_recovery_mark_abandoned_enabled: bool = True
-    abandoned_recovery_mark_age_days: int = 7
-    abandoned_recovery_mark_max_per_cycle: int = 200
+    abandoned_recovery_mark_abandoned_enabled: bool = Field(
+        default=True,
+        description="Retire left conversations that have nothing to summarize, so they leave search.",
+    )
+    abandoned_recovery_mark_age_days: int = Field(
+        default=7,
+        description="Days before a left conversation with nothing to summarize is retired.",
+    )
+    abandoned_recovery_mark_max_per_cycle: int = Field(
+        default=200,
+        description="The most left conversations closed or retired in one sleep cycle.",
+    )
 
     # F025 P2-C: Transcript truncation limit for episode summarization
     transcript_max_chars: int = Field(
@@ -1069,60 +1133,81 @@ class Settings(BaseSettings):
     # episode_summary_max_chunks (LLM call count) and
     # episode_chunk_max_per_episode (F067 embedding volume). Destructive and
     # admission gates keep their prior literals.
+    # SANITY per-message bound when capturing User:/Assistant: lines into the episode transcript (layer.py capture seam
+    # — sole source for stored transcript, summary, facts, F067 chunks). Was hardcoded 500. Tune cost via
+    # episode_summary_max_chunks / episode_chunk_max_per_episode, not this.
     transcript_message_max_chars: int = Field(
         default=8000,
         ge=50,
-        description="SANITY per-message bound when capturing User:/Assistant: lines into the episode transcript (layer.py capture seam — sole source for stored transcript, summary, facts, F067 chunks). Was hardcoded 500. Tune cost via episode_summary_max_chunks / episode_chunk_max_per_episode, not this.",
+        description="The longest message, in characters, kept in a conversation's transcript.",
     )
+    # SANITY bound on the end-of-session reflection stored as episodes.lessons_learned. Was hardcoded 500.
     episode_lessons_max_chars: int = Field(
         default=8000,
         ge=50,
-        description="SANITY bound on the end-of-session reflection stored as episodes.lessons_learned. Was hardcoded 500.",
+        description="The longest reflection, in characters, kept at the end of a conversation.",
     )
     episode_summary_max_chunks: int = Field(
         default=4,
         ge=0,
         description="Max transcript chunks (each <= transcript_max_chars) summarized per episode — bounds summarizer LLM call count. Selection is head+tail (first N-1 + final chunk); dropped chunks are logged and remain raw in episodes.transcript. 0 = unlimited (pre-2026-07-02 behavior).",
     )
+    # F067: max chunks embedded into heart.episode_chunks per episode — bounds embedding volume. Tail beyond the cap
+    # stays raw in episodes.transcript. 0 = unlimited (pre-2026-07-02 behavior).
     episode_chunk_max_per_episode: int = Field(
         default=100,
         ge=0,
-        description="F067: max chunks embedded into heart.episode_chunks per episode — bounds embedding volume. Tail beyond the cap stays raw in episodes.transcript. 0 = unlimited (pre-2026-07-02 behavior).",
+        description="The most pieces of one conversation stored for search. The rest stays in the transcript.",
     )
+    # Chars of the first user message used as the episode's seed summary. Was hardcoded 200.
     episode_seed_summary_chars: int = Field(
         default=500,
         ge=50,
-        description="Chars of the first user message used as the episode's seed summary. Was hardcoded 200.",
+        description="How much of the first message, in characters, is kept as the conversation's first summary.",
     )
+    # Min combined user+assistant chars for a single-turn no-tool session to keep its episode (below = soft-deleted as
+    # trivial).
     episode_min_content_length: int = Field(
         default=200,
         ge=0,
-        description="Min combined user+assistant chars for a single-turn no-tool session to keep its episode (below = soft-deleted as trivial).",
+        description="A one-turn conversation with no tools and fewer characters than this is not kept.",
     )
+    # F039: chars of the user message and AI response shown to the correction-extraction LLM. Was hardcoded 1000.
     correction_input_max_chars: int = Field(
         default=2000,
         ge=100,
-        description="F039: chars of the user message and AI response shown to the correction-extraction LLM. Was hardcoded 1000.",
+        description="How much of the owner's message and Nous's answer, in characters, is read to find a correction.",
     )
+    # F039: output budget for correction extraction. Raised from hardcoded 512 (F031 bug class: truncated JSON silently
+    # drops the correction).
     correction_max_tokens: int = Field(
         default=1024,
         ge=256,
-        description="F039: output budget for correction extraction. Raised from hardcoded 512 (F031 bug class: truncated JSON silently drops the correction).",
+        description="The longest reply, in tokens, of the model that finds a correction.",
     )
+    # F039: min length of an extracted principle before it is stored as a fact (below = silently dropped). Was hardcoded
+    # 30, which dropped terse corrections like 'Always use uv, not pip.' (24 chars).
     correction_min_principle_chars: int = Field(
         default=20,
         ge=0,
-        description="F039: min length of an extracted principle before it is stored as a fact (below = silently dropped). Was hardcoded 30, which dropped terse corrections like 'Always use uv, not pip.' (24 chars).",
+        description="A lesson from a correction shorter than this many characters is not kept.",
     )
+    # Override for the episode-summarization LLM max_tokens. 0 = auto (3000 when coverage/open-threads prompts are on,
+    # else 1500).
     episode_summary_max_tokens: int = Field(
         default=0,
         ge=0,
-        description="Override for the episode-summarization LLM max_tokens. 0 = auto (3000 when coverage/open-threads prompts are on, else 1500).",
+        description=(
+            "The longest summary reply, in tokens. 0 is automatic: the switches that ask for more get more. A small "
+            "cap can cut a summary off."
+        ),
     )
+    # Pre-compaction fact extraction: total chars of the doomed-message snapshot shown to the LLM (head-truncated). Was
+    # hardcoded 12000; fires once per compaction, under-capture is permanent loss.
     knowledge_extractor_max_chars: int = Field(
         default=24000,
         ge=1000,
-        description="Pre-compaction fact extraction: total chars of the doomed-message snapshot shown to the LLM (head-truncated). Was hardcoded 12000; fires once per compaction, under-capture is permanent loss.",
+        description="How much of the older messages, in characters, is read for facts before they are compacted.",
     )
     sleep_reflection_summary_chars: int = Field(
         default=500,
@@ -1143,16 +1228,19 @@ class Settings(BaseSettings):
         ge=100,
         description="Per-fact chars shown to the contradiction-resolution LLM (verdicts are destructive: SUPERSEDE/REMOVE/MERGE). Was hardcoded 500; 1000 matches the call's max_tokens.",
     )
+    # F038-1.2 hard floor: facts shorter than this are rejected before dedup/admission on every write path.
     fact_min_content_chars: int = Field(
         default=30,
         ge=0,
-        description="F038-1.2 hard floor: facts shorter than this are rejected before dedup/admission on every write path.",
+        description="Facts shorter than this many characters are not kept. 0 keeps every fact.",
     )
+    # Same-subject supersession cosine gate in _supersede_same_subject (deactivates the old fact). Sibling of
+    # fact_native_cosine_threshold.
     fact_supersession_threshold: float = Field(
         default=0.80,
         ge=0.0,
         le=1.0,
-        description="Same-subject supersession cosine gate in _supersede_same_subject (deactivates the old fact). Sibling of fact_native_cosine_threshold.",
+        description="How alike (0 to 1) a new fact about the same subject must be to replace the older one.",
     )
     graph_link_candidate_window_days: int = Field(
         default=60,
@@ -1162,14 +1250,20 @@ class Settings(BaseSettings):
 
     # F025 P2-D: Fact extractor dedup threshold (raised from 0.85)
     # Leg 1 (hybrid-search RRF pre-check) at fact_extractor.py:243-248
-    fact_dedup_threshold: float = 0.92
+    fact_dedup_threshold: float = Field(
+        default=0.92,
+        description="How alike (0 to 1) an extracted fact must be to a saved one to count as a duplicate.",
+    )
 
     # F056 #377: Leg 2 (native cosine in Heart.learn) at facts.py:683-691.
     # Was hardcoded 0.95; now env-tunable so the dedup eval (and operators)
     # can sweep both legs. F056 PR #2 smoke showed 0.95 misses ALL paraphrases —
     # text-embedding-3-small cosine on semantic paraphrases sits ~0.85-0.93.
     # Default kept 0.95 for backwards-compat.
-    fact_native_cosine_threshold: float = 0.95
+    fact_native_cosine_threshold: float = Field(
+        default=0.95,
+        description="How alike in meaning (0 to 1) a new fact must be to a saved one to count as a duplicate.",
+    )
 
     # F377: Leg-1 dedup tiebreaker. When a fact's hybrid-search (RRF) pre-check
     # flags it as a duplicate, a same-vs-distinct Haiku classifier confirms the
@@ -1178,14 +1272,22 @@ class Settings(BaseSettings):
     # cannot separate (sweep 0.92/0.95/0.97 = byte-identical). Fires only on the
     # RRF-dup path, fails open (None/error -> dedup as before). Reuses
     # contradiction_model. Default OFF (land dark; flip after the dedup eval).
-    fact_dedup_tiebreaker_enabled: bool = False
+    fact_dedup_tiebreaker_enabled: bool = Field(
+        default=False,
+        description=(
+            "Before an extracted fact is dropped as a duplicate, a model checks that the two really say the same."
+        ),
+    )
 
     # 1a (2026-06-13 audit): the in-band contradiction classifier now fires for
     # every dedup hit in [native_cosine_threshold, 0.95) — at the prod 0.80
     # threshold that includes [0.80, 0.85), previously blind-confirmed. Cap the
     # resulting Haiku calls per hour (advisory in-process counter); on exhaustion
     # the band falls open to confirm (today's behaviour). 0 disables the cap.
-    fact_band_classification_max_per_hour: int = 1000
+    fact_band_classification_max_per_hour: int = Field(
+        default=1000,
+        description="The most model checks per hour of facts that are nearly but not quite duplicates.",
+    )
 
     # Runtime
     host: str = "0.0.0.0"
@@ -1214,21 +1316,19 @@ class Settings(BaseSettings):
     fact_extraction_enabled: bool = True
     sleep_enabled: bool = True
     decision_review_enabled: bool = True
+    # Seconds between periodic decision review sweeps (default: 1 hour)
     decision_sweep_interval: int = Field(
-        default=3600, description="Seconds between periodic decision review sweeps (default: 1 hour)"
+        default=3600,
+        description="Seconds between the regular reviews of past decisions.",
     )
+    # 2026-07-28: populate brain.decisions.session_id from the record_decision tool path (RecordInput.session_id has
+    # always existed; the tool never passed it, so 718 of 1005 prod rows are NULL). Default OFF because turning it on
+    # changes a WRITE path: session-scoped decisions enter DeliberationProtocol._is_duplicate's pool
+    # (deliberation.py:245-260) for the first time, where a match silently drops the deliberation decision at DEBUG
+    # level (deliberation.py:106-110). With this off, every session_id-keyed join stays as empty as it is today.
     decision_session_id_enabled: bool = Field(
         default=False,
-        description=(
-            "2026-07-28: populate brain.decisions.session_id from the record_decision "
-            "tool path (RecordInput.session_id has always existed; the tool never passed "
-            "it, so 718 of 1005 prod rows are NULL). Default OFF because turning it on "
-            "changes a WRITE path: session-scoped decisions enter "
-            "DeliberationProtocol._is_duplicate's pool (deliberation.py:245-260) for the "
-            "first time, where a match silently drops the deliberation decision at DEBUG "
-            "level (deliberation.py:106-110). With this off, every session_id-keyed join "
-            "stays as empty as it is today."
-        ),
+        description="Record which conversation each decision was made in, so it can be found by conversation.",
     )
     # F118 outside judge (nous/judge/): a decision the agent resolved as success, partial or failure is judged later,
     # in a background queue, from its record and the tool calls that were run; the verdict is stored beside the
@@ -1376,12 +1476,28 @@ class Settings(BaseSettings):
     # 011.2 / F024 — Inbound multimodal attachments
     attachments_enabled: bool = True  # master switch (on by default; requires a vision-capable NOUS_MODEL)
     attachments_dir: str = ""  # empty => computed as f"{workspace_dir}/attachments"
-    attachments_max_per_message: int = 5
-    attachments_persist: bool = True  # save originals to disk + record fact reference
-    attachments_ingest_text_files: bool = True  # chunk text/code bodies into episode_chunks
-    attachments_ingest_pdfs: bool = True  # extract + chunk-ingest PDF text for recall
+    attachments_max_per_message: int = Field(default=5, description="The most files read from one message.")
+    # save originals to disk + record fact reference
+    attachments_persist: bool = Field(
+        default=True,
+        description="Keep the original files sent to Nous on disk, with a fact that points to each.",
+    )
+    # chunk text/code bodies into episode_chunks
+    attachments_ingest_text_files: bool = Field(
+        default=True,
+        description="Store the text of text and code files sent to Nous for search.",
+    )
+    # extract + chunk-ingest PDF text for recall
+    attachments_ingest_pdfs: bool = Field(
+        default=True,
+        description="Store the text of PDF files sent to Nous for search.",
+    )
     attachments_pdf_transcription_model: str = "claude-haiku-5-5"  # scanned-PDF fallback
-    attachments_pdf_max_transcription_tokens: int = 8000  # output cap for the fallback transcription
+    # output cap for the fallback transcription
+    attachments_pdf_max_transcription_tokens: int = Field(
+        default=8000,
+        description="The longest reply, in tokens, when a model reads a scanned PDF.",
+    )
     attachments_default_prompt: str = "What can you tell me about this?"
 
     # Web tools
@@ -1566,20 +1682,23 @@ class Settings(BaseSettings):
     subtask_payload_schema_enabled: bool = False
 
     # F049: WM TTL safety-net sweep
+    # F049: delete heart.working_memory rows older than this (0 disables)
     working_memory_ttl_hours: int = Field(
         default=24,
         validation_alias="NOUS_WORKING_MEMORY_TTL_HOURS",
-        description="F049: delete heart.working_memory rows older than this (0 disables)",
+        description="Working notes older than this many hours are deleted. 0 keeps them.",
     )
+    # F049: minimum seconds between WM TTL safety-net sweeps
     working_memory_sweep_interval_seconds: int = Field(
         default=3600,
         validation_alias="NOUS_WORKING_MEMORY_SWEEP_INTERVAL_SECONDS",
-        description="F049: minimum seconds between WM TTL safety-net sweeps",
+        description="The shortest time in seconds between two cleanups of old working notes.",
     )
+    # F049: rows per DELETE batch during WM sweep
     working_memory_sweep_batch_size: int = Field(
         default=5000,
         validation_alias="NOUS_WORKING_MEMORY_SWEEP_BATCH_SIZE",
-        description="F049: rows per DELETE batch during WM sweep",
+        description="How many old working notes one cleanup deletes at a time.",
     )
 
     # F046: DAG node timeouts
@@ -1830,13 +1949,33 @@ class Settings(BaseSettings):
     # pass return at once and nothing is written, not even log rows.
     result_memory_enabled: bool = False
     # Tier 2: scheduled notify=true results (launcher stubs filtered out).
-    result_memory_scheduled: bool = False
-    result_memory_min_chars: int = Field(default=200, ge=0)
-    result_memory_summary_chars: int = Field(default=800, ge=100)
+    result_memory_scheduled: bool = Field(default=False, description="Also remember the results of scheduled jobs.")
+    result_memory_min_chars: int = Field(
+        default=200,
+        ge=0,
+        description="Results shorter than this many characters are not remembered.",
+    )
+    result_memory_summary_chars: int = Field(
+        default=800,
+        ge=100,
+        description="The length, in characters, of the summary kept for a remembered result.",
+    )
     # Text beyond this is cut (with a marker) before chunking: bounds embedding cost.
-    result_memory_max_chars: int = Field(default=200_000, ge=1000)
-    result_memory_sweep_lookback_hours: int = Field(default=72, ge=1)
-    result_memory_max_attempts: int = Field(default=3, ge=1)
+    result_memory_max_chars: int = Field(
+        default=200_000,
+        ge=1000,
+        description="Result text beyond this many characters is cut before it is stored.",
+    )
+    result_memory_sweep_lookback_hours: int = Field(
+        default=72,
+        ge=1,
+        description="How many hours back the regular pass looks for results not yet remembered.",
+    )
+    result_memory_max_attempts: int = Field(
+        default=3,
+        ge=1,
+        description="How many times Nous tries to remember one result.",
+    )
 
     # F022: Graph-Augmented Recall
     graph_recall_enabled: bool = Field(
@@ -1937,24 +2076,23 @@ class Settings(BaseSettings):
     cross_type_same_threshold: float = 0.90
 
     # F022 Phase 3: Contradiction detection
-    contradiction_detection: bool = True
+    contradiction_detection: bool = Field(
+        default=True,
+        description="Flag recalled facts and decisions that contradict each other, so the answer can say which holds.",
+    )
     contradiction_similarity_threshold: float = 0.85
     contradiction_model: str = "claude-haiku-5-5"
+    # F031 re-check cooldown (2026-06-14 audit). find_contradiction_candidates had no 'already-resolved' filter, so
+    # genuine-KEEP_BOTH pairs (both stay active) were re-fetched + re-resolved every sleep cycle forever — wasted LLM
+    # calls, and at scale they fill the ORDER BY similarity LIMIT slots and starve new candidates. When > 0, a pair with
+    # an f031_contradiction_resolution event within this many days is skipped (re-evaluated after the window, so a
+    # changed pair still gets reconsidered). The same window skips a pair or an F027 cluster (of unchanged size) whose
+    # sleep merge was aborted because the merged content confirmed a third fact or the merged fact went inactive. 0
+    # disables the cooldown.
     contradiction_recheck_cooldown_days: int = Field(
         default=30,
         ge=0,
-        description=(
-            "F031 re-check cooldown (2026-06-14 audit). find_contradiction_candidates "
-            "had no 'already-resolved' filter, so genuine-KEEP_BOTH pairs (both stay "
-            "active) were re-fetched + re-resolved every sleep cycle forever — wasted "
-            "LLM calls, and at scale they fill the ORDER BY similarity LIMIT slots and "
-            "starve new candidates. When > 0, a pair with an f031_contradiction_resolution "
-            "event within this many days is skipped (re-evaluated after the window, so a "
-            "changed pair still gets reconsidered). The same window skips a pair or an "
-            "F027 cluster (of unchanged size) whose sleep merge was aborted because the "
-            "merged content confirmed a third fact or the merged fact went inactive. "
-            "0 disables the cooldown."
-        ),
+        description="Days before a pair of facts already judged is checked again. 0 checks every sleep cycle.",
     )
 
     # F022 Phase 4: Spreading activation
@@ -2400,14 +2538,41 @@ class Settings(BaseSettings):
     censor_embed_text_mode: Literal["legacy", "reason"] = "legacy"
 
     # F023: Memory Admission Control (A-MAC)
-    admission_control_enabled: bool = True
-    admission_shadow_mode: bool = True
-    admission_threshold: float = 0.55
-    admission_w_utility: float = 0.25
-    admission_w_confidence: float = 0.15
-    admission_w_novelty: float = 0.20
-    admission_w_recency: float = 0.10
-    admission_w_type_prior: float = 0.30
+    admission_control_enabled: bool = Field(
+        default=True,
+        description="Score each new fact for use, confidence and newness before it is kept.",
+    )
+    admission_shadow_mode: bool = Field(
+        default=True,
+        description="Only record the scores and keep every fact.",
+    )
+    admission_threshold: float = Field(
+        default=0.55,
+        description=(
+            "The score (0 to 1) a new fact needs to be kept. Its score adds up each weight times its part, so with "
+            "every weight at 0 no new fact is kept unless this is 0."
+        ),
+    )
+    admission_w_utility: float = Field(
+        default=0.25,
+        description="How much usefulness counts in a fact's score.",
+    )
+    admission_w_confidence: float = Field(
+        default=0.15,
+        description="How much confidence counts in a fact's score.",
+    )
+    admission_w_novelty: float = Field(
+        default=0.20,
+        description="How much newness counts in a fact's score.",
+    )
+    admission_w_recency: float = Field(
+        default=0.10,
+        description="How much recency counts in a fact's score.",
+    )
+    admission_w_type_prior: float = Field(
+        default=0.30,
+        description="How much the kind of fact counts in a fact's score.",
+    )
     admission_recency_lambda: float = 0.01
     admission_utility_model: str = ""
     admission_utility_llm_enabled: bool = True
@@ -3128,7 +3293,10 @@ class Settings(BaseSettings):
         return v
 
     # F039: Correction Learning Pipeline
-    correction_extraction_enabled: bool = True
+    correction_extraction_enabled: bool = Field(
+        default=True,
+        description="When the owner corrects Nous, keep the lesson as a fact.",
+    )
 
     # F024 Phase 3b: Self-Modifying Rubrics
     rubric_enabled: bool = True
@@ -3314,28 +3482,26 @@ class Settings(BaseSettings):
             "transcript and embeds chunks into heart.episode_chunks. Default OFF."
         ),
     )
+    # F067 chunk size in chars (sliding window). At least 44.
+    # nous.heart.chunking.MIN_TURN_AWARE_CHUNK_SIZE: the turn-aware chunker
+    # (episode_chunk_turn_aware) rejects smaller sizes.
     episode_chunk_size: int = Field(
         default=600,
-        # nous.heart.chunking.MIN_TURN_AWARE_CHUNK_SIZE: the turn-aware chunker
-        # (episode_chunk_turn_aware) rejects smaller sizes.
         ge=44,
-        description="F067 chunk size in chars (sliding window). At least 44.",
+        description="The size, in characters, of a conversation piece stored for search.",
     )
+    # F067 chunk overlap in chars to avoid splitting key tokens.
     episode_chunk_overlap: int = Field(
         default=80,
-        description="F067 chunk overlap in chars to avoid splitting key tokens.",
+        description="Characters two neighbouring conversation pieces share, so a word on the edge is in both.",
     )
+    # H-7: chunk NEW episodes' transcripts with chunk_transcript (whole turns packed up to episode_chunk_size, a
+    # question never split from the start of its answer, role label on every fragment of a long turn; overlap only at
+    # hard cuts) instead of the raw chunk_text window. Changes chunk text, count and embeddings, so what the chunk leg
+    # retrieves. Existing chunks are not rewritten. Default OFF until the LongMemEval and shared-corpus evals.
     episode_chunk_turn_aware: bool = Field(
         default=False,
-        description=(
-            "H-7: chunk NEW episodes' transcripts with chunk_transcript (whole turns "
-            "packed up to episode_chunk_size, a question never split from the start "
-            "of its answer, role label on every fragment of a long turn; overlap "
-            "only at hard cuts) instead of the raw chunk_text window. Changes chunk "
-            "text, count and embeddings, so what the chunk leg retrieves. Existing "
-            "chunks are not rewritten. Default OFF until the LongMemEval and "
-            "shared-corpus evals."
-        ),
+        description="Cut a new conversation into whole turns, keeping a question with its answer.",
     )
     episode_chunk_recall_limit: int = Field(
         default=10,
@@ -3407,9 +3573,10 @@ class Settings(BaseSettings):
             "generalizes. Land dark; flip after the retrieval A/B gate."
         ),
     )
+    # F067 minimum transcript length to chunk (shorter transcripts are skipped).
     episode_chunk_min_transcript_chars: int = Field(
         default=50,
-        description="F067 minimum transcript length to chunk (shorter transcripts are skipped).",
+        description="Transcripts shorter than this many characters are not cut into pieces.",
     )
 
     # ── F069: document-aware ingestion ───────────────────────────────────
@@ -3418,29 +3585,29 @@ class Settings(BaseSettings):
     # than the dialogue chunker provides. Opt-in surface: the agent calls
     # `ingest_document(content, source_ref)` with text it has already
     # extracted (e.g. via run_python + pypdf).
+    # F069 master switch for the ingest_document tool. When false, the tool refuses calls; existing dialogue chunks
+    # (F067) are unaffected. Default ON because the tool is opt-in at call time — no auto-classification in v1.
     document_ingest_enabled: bool = Field(
         default=True,
-        description=(
-            "F069 master switch for the ingest_document tool. When false, "
-            "the tool refuses calls; existing dialogue chunks (F067) are "
-            "unaffected. Default ON because the tool is opt-in at call "
-            "time — no auto-classification in v1."
-        ),
+        description="Let Nous store the text of documents it reads, in pieces it can search later.",
     )
+    # F069 target chunk size in chars (~250 words).
     document_chunk_size: int = Field(
         default=1500,
         ge=200,
-        description="F069 target chunk size in chars (~250 words).",
+        description="The size, in characters, of a stored document piece.",
     )
+    # F069 overlap chars between document chunks.
     document_chunk_overlap: int = Field(
         default=200,
         ge=0,
-        description="F069 overlap chars between document chunks.",
+        description="Characters two neighbouring document pieces share.",
     )
+    # F069 minimum doc length to chunk (shorter ingests rejected).
     document_chunk_min_chars: int = Field(
         default=100,
         ge=10,
-        description="F069 minimum doc length to chunk (shorter ingests rejected).",
+        description="Documents shorter than this many characters are not stored.",
     )
     recall_include_parent_episodes: bool = Field(
         default=False,
@@ -3683,12 +3850,11 @@ class Settings(BaseSettings):
         default=False,
         description="On the first message of a new session the latest conversation is shown in full, not by title.",
     )
+    # F083 B (land-dark). When true, the episode summarizer extracts an 'open_threads' array (unfinished items / next
+    # steps) into structured_summary. Flip default after validation.
     episode_open_threads: bool = Field(
         default=False,
-        description=(
-            "F083 B (land-dark). When true, the episode summarizer extracts an 'open_threads' array "
-            "(unfinished items / next steps) into structured_summary. Flip default after validation."
-        ),
+        description="Note the unfinished items and next steps of a conversation in its summary.",
     )
 
     recall_exclude_context_ids: bool = Field(
@@ -3804,42 +3970,33 @@ class Settings(BaseSettings):
             "on the Settings page."
         ),
     )
+    # F075: per-episode cap on date-anchored candidate facts merged across chunks (before FactExtractor). Stable facts
+    # stay capped at 5. Default 30 covers BEAM-100K-shaped multi-day projects with daily check-ins.
     candidate_facts_event_limit: int = Field(
         default=30,
         ge=0,
-        description=(
-            "F075: per-episode cap on date-anchored candidate facts merged "
-            "across chunks (before FactExtractor). Stable facts stay capped "
-            "at 5. Default 30 covers BEAM-100K-shaped multi-day projects "
-            "with daily check-ins."
-        ),
+        description="The most dated facts kept from one conversation.",
     )
+    # Coverage fix (2026-06-14 audit: 0.70 extraction coverage; status_state 0.54 / dated_event 0.45 / preference 0.36
+    # missed). When True, the summarizer appends a coverage-expansion block that extracts queryable specifics (events,
+    # status/state, personal facts, named details) beyond reusable engineering knowledge, raises the summary max_tokens,
+    # and uses candidate_facts_stable_limit instead of the hardcoded 5. Land dark; flip after the coverage A/B confirms
+    # a lift with no QA regression from noise.
     extraction_coverage_broadened: bool = Field(
         default=False,
         description=(
-            "Coverage fix (2026-06-14 audit: 0.70 extraction coverage; "
-            "status_state 0.54 / dated_event 0.45 / preference 0.36 missed). "
-            "When True, the summarizer appends a coverage-expansion block that "
-            "extracts queryable specifics (events, status/state, personal facts, "
-            "named details) beyond reusable engineering knowledge, raises the "
-            "summary max_tokens, and uses candidate_facts_stable_limit instead of "
-            "the hardcoded 5. Land dark; flip after the coverage A/B confirms a "
-            "lift with no QA regression from noise."
+            "Also keep dated events, states and personal details from a conversation, not only lasting knowledge."
         ),
     )
+    # S2 hardening (2026-07-02 MAB audit): wrap the transcript/conversation fed to the episode summarizer and knowledge
+    # extractor in explicit <transcript>/<conversation> delimiters, append a DATA/INSTRUCTION boundary guard to their
+    # prompts, and drop candidate facts that verbatim-echo the extraction prompt itself. Fixes instruction-like input
+    # (e.g. 'Please remember the following... (part 1/9)') making the extractor LLM regurgitate its own prompt as facts
+    # (observed: 11/11 prompt-echo facts, 0 content facts on a 274k-char ingest). Default ON — kill-switch only.
     extraction_input_hardening_enabled: bool = Field(
         default=True,
         description=(
-            "S2 hardening (2026-07-02 MAB audit): wrap the transcript/"
-            "conversation fed to the episode summarizer and knowledge "
-            "extractor in explicit <transcript>/<conversation> delimiters, "
-            "append a DATA/INSTRUCTION boundary guard to their prompts, and "
-            "drop candidate facts that verbatim-echo the extraction prompt "
-            "itself. Fixes instruction-like input (e.g. 'Please remember the "
-            "following... (part 1/9)') making the extractor LLM regurgitate "
-            "its own prompt as facts (observed: 11/11 prompt-echo facts, 0 "
-            "content facts on a 274k-char ingest). Default ON — kill-switch "
-            "only."
+            "Mark the conversation as data when facts are read from it, so instructions in it are not followed."
         ),
     )
     candidate_facts_stable_limit: int = Field(

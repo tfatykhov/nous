@@ -198,8 +198,11 @@ def test_the_scan_reports_known_reads(found):
     }
     assert "nous/telegram_bot.py::main" in found.fresh["attachments_enabled"]
     # the DAG validators' reads off the shared object are recorded, as reads at each use
-    assert any(r.func == "DAGCreateRequest.validate_dag" and not r.start for r in found.reads
-               if r.field == "dag_workspace_safety_enabled")
+    assert any(
+        r.func == "DAGCreateRequest.validate_dag" and not r.start
+        for r in found.reads
+        if r.field == "dag_workspace_safety_enabled"
+    )
 
 
 def test_every_dynamic_getattr_is_resolved_or_allowlisted(found):
@@ -246,14 +249,45 @@ def test_the_gate_refuses_each_bad_key(monkeypatch, found, preload):
 
 
 def test_the_gate_takes_a_live_key_and_a_restart_key(monkeypatch, found, preload):
-    """The control: the gate is not refusing everything. A restart key that something copies at start is refused only
-    because the Phase 1a store sets at_once keys alone."""
+    """The control: the gate is not refusing everything. A restart key that something copies at start is taken (the
+    store saves it and applies it only at the next start)."""
     _inject(
         monkeypatch, Setting("a2ui_compose_max_per_hour"), Setting("cache_break_detection_enabled", applies="restart")
     )
-    assert _gate(found, preload) == {
-        "cache_break_detection_enabled": ["applies=restart: the store sets only at_once keys in place"]
-    }
+    assert _gate(found, preload) == {}
+
+
+def test_the_gate_refuses_a_restart_key_that_is_also_written_live(monkeypatch, found, preload):
+    # mutant: a restart key kept in RUNTIME_CONFIG_KEYS (the store writes it there too) or given an on_apply hook (it
+    # would be pushed to the running check), so the running value and the saved one would mix
+    _inject(
+        monkeypatch,
+        Setting("vector_weight", "x", "", 0, 1, applies="restart"),
+        Setting("heartbeat_health_interval", "x", "", 60, 600, applies="restart"),
+    )
+    refused = _gate(found, preload)
+    for key in ("vector_weight", "heartbeat_health_interval"):
+        assert "applies=restart but it is also written live (RUNTIME_CONFIG_KEYS or an on_apply hook)" in refused[key]
+
+
+def test_the_gate_refuses_a_restart_key_a_validator_reads(monkeypatch, found, preload):
+    # mutant: a restart key checked by a validator: a live save is validated with the next start's restart values, so
+    # the pair that runs would never be checked together
+    assert {"tinyhippo_alpha", "continuation_debounce_seconds"} <= found.validated  # field and model validators
+    _inject(
+        monkeypatch,
+        Setting("tinyhippo_alpha", "x", "", 0, 1, applies="restart"),
+        Setting("continuation_debounce_seconds", "x", "", 0, 60, applies="restart"),
+    )
+    refused = _gate(found, preload)
+    for key in ("tinyhippo_alpha", "continuation_debounce_seconds"):
+        assert "applies=restart but a Settings validator reads it" in refused[key]
+    src = (
+        "class Settings:\n"
+        "    @field_validator('mmr_enabled')\n    def a(cls, v, info):\n        return info.data['rrf_k'] or v\n"
+        "    @model_validator(mode='after')\n    def b(self):\n        return self.vector_weight\n"
+    )
+    assert settings_reads._validator_reads(src) == {"mmr_enabled", "rrf_k", "vector_weight"}
 
 
 def test_the_gate_refuses_what_the_1a_store_cannot_hold(monkeypatch, found, preload):
@@ -266,7 +300,9 @@ def test_the_gate_refuses_what_the_1a_store_cannot_hold(monkeypatch, found, prel
         Setting("heart_rrf_penalty_limit"),  # int | None
     )
     refused = _gate(found, preload)
-    assert refused["a2ui_compose_max_per_hour"] == ["applies=next_turn: the store sets only at_once keys in place"]
+    assert refused["a2ui_compose_max_per_hour"] == [
+        "applies=next_turn: the store sets keys at once or at the next start only"
+    ]
     assert "written by a Settings validator (a cascade)" in refused["programmatic_tools_timeout"]
     assert any("is not bool, int, float, str or a Literal" in w for w in refused["relevance_min_results"])
     assert any("is not bool, int, float, str or a Literal" in w for w in refused["heart_rrf_penalty_limit"])

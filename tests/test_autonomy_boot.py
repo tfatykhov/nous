@@ -14,15 +14,42 @@ import pytest
 from sqlalchemy import text
 
 import nous.main as main
+from nous.api.autonomy_routes import setting_row
 from nous.api.execution_context import ExecutionContext
+from nous.autonomy import registry, tool_guard
 from nous.autonomy import store as store_module
-from nous.autonomy import tool_guard
+from nous.autonomy.registry import Setting
 from nous.autonomy.tool_guard import HARNESS_TOOLS
 from nous.config import shared_settings
+from tests.test_autonomy_store import _RaisesAtCommit
 
 pytestmark = pytest.mark.postgres_only
 
 DENIED = "read_file"
+RESTART = "decision_sweep_interval"  # DecisionReviewer.start copies it into its sweep loop
+
+
+def _restart_row() -> Setting:
+    """The registered restart row of ``RESTART``."""
+    row = registry.setting_by_key(RESTART)
+    assert row is not None and row.applies == "restart"
+    return row
+
+
+def _seed_restart(agent_id: str, value: int) -> tuple[tuple[str, dict], ...]:
+    """A saved restart row with its matching record, as the store writes them."""
+    return (
+        (
+            "INSERT INTO nous_system.autonomy_settings (agent_id, key, value, updated_by) "
+            "VALUES (:a, :k, CAST(:v AS jsonb), 'owner')",
+            {"a": agent_id, "k": RESTART, "v": str(value)},
+        ),
+        (
+            "INSERT INTO nous_system.autonomy_settings_log (agent_id, key, old_value, new_value, actor) "
+            "VALUES (:a, :k, NULL, CAST(:v AS jsonb), 'owner')",
+            {"a": agent_id, "k": RESTART, "v": str(value)},
+        ),
+    )
 
 
 def _run(scenario: Callable[[], Awaitable[None]], seconds: float = 120.0) -> None:
@@ -101,6 +128,7 @@ async def _until_loaded(components: dict, seen: list[set[str]], seconds: float =
 def _boot_scenario(monkeypatch: pytest.MonkeyPatch, make_unreadable: str) -> None:
     agent_id = f"test-autonomy-boot-{uuid.uuid4().hex[:8]}"
     settings = _settings(agent_id)
+    _restart_row()
 
     async def already_migrated(engine: Any) -> None:
         async with engine.begin() as connection:
@@ -138,6 +166,7 @@ def _boot_scenario(monkeypatch: pytest.MonkeyPatch, make_unreadable: str) -> Non
                 "VALUES (:a, 'max_turns', '40', 'owner')",
                 {"a": agent_id},
             ),
+            *_seed_restart(agent_id, 120),
         )
         moved = False
         components: dict | None = None
@@ -165,6 +194,8 @@ def _boot_scenario(monkeypatch: pytest.MonkeyPatch, make_unreadable: str) -> Non
             assert store.loaded and not tool_guard.current().hold_all
             assert tool_guard.current().denied == frozenset({DENIED})
             assert settings.max_turns == 40
+            # mutant: the background read applies a restart row the components were built without
+            assert getattr(settings, RESTART) == 3600 and store.restart_saved == {RESTART: 120}
             assert all(DENIED not in offered for offered in seen)
             assert len(seen[-1]) > 5 and DENIED not in seen[-1]
         finally:
@@ -177,6 +208,7 @@ def _boot_scenario(monkeypatch: pytest.MonkeyPatch, make_unreadable: str) -> Non
                 settings,
                 ("DELETE FROM nous_system.tool_guard WHERE agent_id = :a", {"a": agent_id}),
                 ("DELETE FROM nous_system.autonomy_settings WHERE agent_id = :a", {"a": agent_id}),
+                ("DELETE FROM nous_system.autonomy_settings_log WHERE agent_id = :a", {"a": agent_id}),
                 ("DELETE FROM heart.rubric_versions WHERE agent_id = :a", {"a": agent_id}),
                 ("DELETE FROM nous_system.agents WHERE id = :a", {"a": agent_id}),
             )
@@ -235,3 +267,92 @@ def test_a_locked_name_that_matches_no_registered_tool_is_named_at_start(monkeyp
     # Named after the tools were registered: the registered one is not named, and an MCP name may connect later.
     assert len(said) == 1 and "no_such_tool" in said[0]
     assert DENIED not in said[0] and "mcp__" not in said[0]
+
+
+def test_a_restart_setting_reaches_its_component_at_start_and_a_later_save_waits_for_the_next(monkeypatch):
+    """Settings to UI 2b, through the real create_components: a saved restart row is applied by the first load, before
+    the decision reviewer copies it; a save after start changes neither the setting nor the component, the screen's
+    row shows the saved value beside the running one, a repeat writes no second record, and a failed commit's
+    read-back does not apply it."""
+    agent_id = f"test-autonomy-boot-{uuid.uuid4().hex[:8]}"
+    settings = _settings(agent_id)
+    row = _restart_row()
+
+    async def already_migrated(engine: Any) -> None:
+        async with engine.begin() as connection:
+            await connection.execute(
+                text("INSERT INTO nous_system.agents (id, name, config) VALUES (:id, 'x', '{}')"), {"id": agent_id}
+            )
+
+    monkeypatch.setattr(main, "run_migrations", already_migrated)
+    copied: list[int] = []
+
+    async def sweep_loop(self: Any, interval: int) -> None:
+        copied.append(interval)
+        await asyncio.Event().wait()
+
+    from nous.handlers.decision_reviewer import DecisionReviewer
+
+    monkeypatch.setattr(DecisionReviewer, "_sweep_loop", sweep_loop)
+
+    async def records() -> int:
+        from nous.storage.database import Database
+
+        database = Database(settings)
+        await database.connect()
+        try:
+            async with database.session() as session:
+                return (
+                    await session.execute(
+                        text("SELECT count(*) FROM nous_system.autonomy_settings_log WHERE agent_id = :a AND key = :k"),
+                        {"a": agent_id, "k": RESTART},
+                    )
+                ).scalar_one()
+        finally:
+            await database.disconnect()
+
+    async def scenario() -> None:
+        await _sql(settings, *_seed_restart(agent_id, 120))
+        components: dict | None = None
+        try:
+            components = await main.create_components(settings)
+            store = components["autonomy"]
+            await asyncio.sleep(0)  # the sweep task's first step
+            # mutant: the first load skips restart rows (the component starts with the server's value)
+            assert copied == [120] and getattr(settings, RESTART) == 120
+            shown = setting_row(store, row, None)
+            assert (shown["value"], shown["running"], shown["source"]) == (120, 120, "here")
+            # mutant: a save after start sets the restart key in place
+            assert await store.set_setting(RESTART, 300, "owner") is True
+            assert getattr(settings, RESTART) == 120 and copied == [120]
+            shown = setting_row(store, row, None)
+            assert (shown["value"], shown["running"], shown["source"]) == (300, 120, "here")
+            # mutant: the repeat check reads the running value, so the same save writes a second record
+            assert await store.set_setting(RESTART, 300, "owner") is False
+            assert await records() == 2
+            # mutant: the read-back after a failed commit applies what it read back
+            real_db = store._db
+            store._db = _RaisesAtCommit(real_db, landed=True)
+            try:
+                with pytest.raises(ConnectionError):
+                    await store.set_setting(RESTART, 900, "owner")
+            finally:
+                store._db = real_db
+            assert getattr(settings, RESTART) == 120 and store.restart_saved == {RESTART: 900}
+            # a reset after start: the server's value is saved for the next start, the running one stays
+            assert await store.clear_setting(RESTART, "owner") is True
+            shown = setting_row(store, row, None)
+            assert (shown["value"], shown["running"], shown["source"]) == (3600, 120, "default")
+        finally:
+            if components is not None:
+                await main.shutdown_components(components)
+            await _sql(
+                settings,
+                ("DELETE FROM nous_system.autonomy_settings WHERE agent_id = :a", {"a": agent_id}),
+                ("DELETE FROM nous_system.autonomy_settings_log WHERE agent_id = :a", {"a": agent_id}),
+                ("DELETE FROM heart.rubric_versions WHERE agent_id = :a", {"a": agent_id}),
+                ("DELETE FROM nous_system.agents WHERE id = :a", {"a": agent_id}),
+            )
+            tool_guard.install(None)
+
+    _run(scenario)

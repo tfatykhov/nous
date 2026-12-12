@@ -97,6 +97,7 @@ class Scan:
     allowed: list[tuple[str, str]] = field(default_factory=list)  # allowlisted sites seen
     env_named: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))  # field -> files naming its env
     forced: set[str] = field(default_factory=set)  # fields a Settings validator writes (a cascade)
+    validated: set[str] = field(default_factory=set)  # fields a Settings validator reads or is declared on
 
     def start_reads(self, key: str) -> list[Read]:
         return [r for r in self.reads if r.field == key and r.start]
@@ -389,6 +390,28 @@ def _validator_writes(src: str) -> set[str]:
     return out & FIELDS
 
 
+def _validator_reads(src: str) -> set[str]:
+    """Fields a ``Settings`` validator reads: off ``self`` or ``info.data``, or named in a ``field_validator``."""
+    out = set()
+    for fn in _settings_class(src).body:
+        kinds = ("model_validator", "field_validator")
+        validators = [d for d in getattr(fn, "decorator_list", ()) if _name(d) in kinds]
+        if not isinstance(fn, ast.FunctionDef) or not validators:
+            continue
+        out |= _fields_off(fn, {"self"})
+        for d in validators:
+            if isinstance(d, ast.Call) and _name(d) == "field_validator":
+                out |= {a.value for a in d.args if isinstance(a, ast.Constant)}
+        for n in ast.walk(fn):
+            if isinstance(n, ast.Subscript) and ast.unparse(n.value).endswith(".data"):
+                if isinstance(n.slice, ast.Constant):
+                    out.add(n.slice.value)
+            elif isinstance(n, ast.Call) and ast.unparse(n.func).endswith(".data.get") and n.args:
+                if isinstance(n.args[0], ast.Constant):
+                    out.add(n.args[0].value)
+    return out & FIELDS
+
+
 def _config_reads(src: str) -> list[Read]:
     """Fields a ``Settings`` property or validator reads: they take effect through construction."""
     cls = _settings_class(src)
@@ -422,6 +445,7 @@ def scan(srcs: dict[str, str] | None = None) -> Scan:
         if rel == "nous/config.py":
             out.reads += _config_reads(srcs[rel])
             out.forced = _validator_writes(srcs[rel])
+            out.validated = _validator_reads(srcs[rel])
             continue
         _Visitor(rel, out, defs, _factories(tree)).visit(tree)
         for n in ast.walk(tree):
@@ -432,7 +456,7 @@ def scan(srcs: dict[str, str] | None = None) -> Scan:
 
 def problems(registered: Iterable[Any], found: Scan, preload: set[str]) -> dict[str, list[str]]:
     """Why each registered ``Setting`` may not be stored, or not with its ``applies``; an empty dict is a pass."""
-    from nous.autonomy.registry import NEVER_REGISTER
+    from nous.autonomy.registry import NEVER_REGISTER, RUNTIME_CONFIG_KEYS
 
     out: dict[str, list[str]] = {}
     for setting in registered:
@@ -450,12 +474,20 @@ def problems(registered: Iterable[Any], found: Scan, preload: set[str]) -> dict[
             why.append(f"its env variable is named in {sorted(env_files)}")
         if found.dynamic:
             why.append(f"dynamic getattr/setattr not allowlisted: {found.dynamic}")
-        # What the Phase 1a store can hold: a live key (restart rows come later), one no validator writes (cascades come
-        # later), of a plain type (a stored null would collide with the record's "None means the server's value").
-        if setting.applies != "at_once":
-            why.append(f"applies={setting.applies}: the store sets only at_once keys in place")
+        # What the store can hold: a live key or a restart one (saved, applied only at the next start), one no
+        # validator writes (cascades come later), of a plain type (a stored null would collide with "None means the
+        # server's value").
+        if setting.applies not in ("at_once", "restart"):
+            why.append(f"applies={setting.applies}: the store sets keys at once or at the next start only")
+        hooked = {field for field, _, _ in HOOKED_START_READS}
+        if setting.applies == "restart" and (key in RUNTIME_CONFIG_KEYS or key in hooked):
+            why.append("applies=restart but it is also written live (RUNTIME_CONFIG_KEYS or an on_apply hook)")
         if key in found.forced:
             why.append("written by a Settings validator (a cascade)")
+        # A live save is validated with the restart values of the next start, so a validator over a restart key and
+        # another would never check the pair that runs.
+        if setting.applies == "restart" and key in found.validated:
+            why.append("applies=restart but a Settings validator reads it")
         kind = Settings.model_fields[key].annotation if key in FIELDS else None
         if key in FIELDS and kind not in (bool, int, float, str) and get_origin(kind) is not Literal:
             why.append(f"type {kind} is not bool, int, float, str or a Literal")

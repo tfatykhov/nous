@@ -218,9 +218,11 @@ def test_the_memory_tools_say_when_to_use_another(tools):
     assert all(word in action for word in ("steer", "refuse", "abort"))
 
 
-def test_ingest_document_states_its_minimum_from_the_setting(tools):
+def test_ingest_document_names_no_minimum_the_owner_can_change(tools):
+    # the minimum is a live setting: a number in the schema would go stale; the refusal states the real one
     content = tools["ingest_document"]["input_schema"]["properties"]["content"]["description"]
-    assert f"{Settings.model_fields['document_chunk_min_chars'].default} characters" in content
+    assert "shorter than the stored minimum" in content
+    assert str(Settings.model_fields["document_chunk_min_chars"].default) not in content
 
 
 def test_the_learn_skill_format_is_the_one_the_parser_accepts(tools):

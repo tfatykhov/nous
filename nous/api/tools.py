@@ -3347,10 +3347,7 @@ _INGEST_DOCUMENT_SCHEMA: dict[str, Any] = {
     "properties": {
         "content": {
             "type": "string",
-            "description": (
-                "The document's plain text, at least "
-                f"{Settings.model_fields['document_chunk_min_chars'].default} characters."
-            ),
+            "description": "The document's plain text. A text shorter than the stored minimum is refused.",
         },
         "source_ref": {
             "type": "string",
