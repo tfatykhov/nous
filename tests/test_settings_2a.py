@@ -112,12 +112,14 @@ def test_every_row_is_placed_in_a_card_and_a_group():
     for row in registry.SETTINGS:
         assert row.card and row.group, row.key
     assert {r.group for r in registry.SETTINGS if r.card == registry.RECALL} == RECALL_GROUPS
-    assert {r.card for r in registry.SETTINGS} >= {
+    assert {r.card for r in registry.SETTINGS} == {
         registry.RECALL,
         registry.STORES,
         registry.UPKEEP,
         registry.TURNS,
+        registry.BACKGROUND,
         registry.HEARTBEAT,
+        registry.RECORDS,
     }
 
 

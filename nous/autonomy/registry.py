@@ -1018,6 +1018,7 @@ RECALL = "What Nous recalls"
 STORES = "What Nous stores"
 UPKEEP = "Sleep and memory upkeep"
 TURNS = "Models, turns and tools"
+BACKGROUND = "Background work and goals"
 HEARTBEAT = "Heartbeat, alerts and companion"
 RECORDS = "Records and server"
 
@@ -2836,6 +2837,144 @@ SETTINGS: tuple[Setting, ...] = (
         "Web pages",
         Setting("web_fetch_max_chars", "Text kept from a fetched page", "characters", 1000, 200000),
     ),
+    # Batch 5, Background work and goals. Left as server settings until batch 6 (confirm to weaken, ceilings):
+    # - autonomy switches and their counts: subtask_workers, intentions_enabled, goals_max_active_sessions,
+    #   goals_reserved_slots, goals_queue_headroom, schedule_continuation_enabled, schedule_max_continuation_turns,
+    #   schedule_catch_up_cap, schedule_policies_enabled and schedule_active_run_max_age_seconds (the overlap guard of
+    #   scheduled runs), work_queue_max_dags_per_tick, continuation_max_concurrent, continuation_max_attempts,
+    #   dag_frame_concurrency_enabled; continuation_enabled and result_inbox_enabled are in NEVER_REGISTER;
+    # - approvals and execution: dag_approval_nodes_enabled, dag_approval_proceed_default_enabled, dag_max_parked_dags,
+    #   dag_callback_execution_enabled, dag_workspace_safety_enabled, goal_tool_grants_enabled, schedule_guards_enabled,
+    #   dag_fix_llm_dispatch_enabled (a model rewrites a failed step's prompt and reruns it);
+    # - other sends: dag_delivery_telegram_enabled, result_inbox_dag_scheduled (scheduled workflow results to Telegram),
+    #   and dag_result_delivery_enabled, whose Telegram leg is on by default;
+    # - watchdogs and cost caps: dag_node_reaper_enabled, dag_token_budget_enforcement_enabled;
+    # - models: dag_fix_llm_model.
+    # After review, also left as server settings until batch 6:
+    # - the agent checks itself less: subtask_hardening_enabled, subtask_report_min_summary_chars,
+    #   subtask_force_tool_on_penultimate, and subtask_payload_schema_enabled, which works only with hardening on;
+    # - attempt counts of autonomous work: subtask_max_attempts;
+    # - sends: dag_delivery_agent_summary_enabled and its timeout (an extra agent turn that can send),
+    #   dag_delivery_max_attempts, dag_delivery_batch_size, promise_watcher_interval_seconds and
+    #   promise_watcher_max_items (lowering the interval mid-sleep also makes the dead man line report a watcher that
+    #   has not run), f099_quiet_hours_active_grace_minutes (widens sends in quiet hours);
+    # - watchdogs: dag_node_timeout_grace_seconds (works with the reaper and the token budget).
+    # - a record of autonomous work: subtask_outcome_persistence_enabled (turning it off drops how each task ended;
+    #   deferred as unsure, close to the audit trail family).
+    # Not storable as they are: goals_enabled (read by build_app before the load), intention_cards_enabled,
+    # goals_pacing_enabled (written by a validator), goals_timezone, the continuation timing four, dag_node_*_timeout,
+    # the stall pair and the approval waits (read by a validator), dag_tick_timeout (the scan takes the shutdown drain
+    # deadline for a start copy), promise_watcher_since (may be empty), dag_global_max_concurrent_by_frame and
+    # schedule_guard_commands (maps). The limits of background work are on the Limits screen.
+    *_group(
+        BACKGROUND,
+        "Background tasks",
+        Setting(
+            "subtask_poll_interval",
+            "Time between checks for new tasks",
+            "seconds",
+            0.5,
+            60.0,
+            depends_on=("subtask_enabled",),
+        ),
+        Setting(
+            "subtask_cleanup_timeout_seconds",
+            "Wait to close a finished task",
+            "seconds",
+            5,
+            600,
+            depends_on=("subtask_enabled",),
+        ),
+        Setting(
+            "inline_subtask_timeout",
+            "Time limit of a task awaited",
+            "seconds",
+            10,
+            3600,
+            depends_on=("subtask_enabled",),
+        ),
+        Setting(
+            "result_inbox_max_age_hours",
+            "Age when a result stops showing",
+            "hours",
+            1,
+            720,
+            depends_on=("result_inbox_enabled",),
+        ),
+        Setting(
+            "result_inbox_max_items",
+            "Results shown in one turn",
+            "results",
+            1,
+            20,
+            depends_on=("result_inbox_enabled",),
+        ),
+        Setting("result_inbox_body_max_chars", "Length of a result's text", "characters", 200, 8000),
+        Setting("status_line_enabled", "Progress line in background calls"),
+    ),
+    *_group(
+        BACKGROUND,
+        "Schedules",
+        Setting(
+            "schedule_check_interval",
+            "Time between schedule checks",
+            "seconds",
+            10,
+            3600,
+            depends_on=("schedule_enabled",),
+        ),
+    ),
+    *_group(
+        BACKGROUND,
+        "Workflows",
+        Setting(
+            "dag_tick_interval",
+            "Time between workflow rounds",
+            "seconds",
+            5,
+            3600,
+            depends_on=("heartbeat_enabled",),
+        ),
+        Setting(
+            "dag_delivery_bus_enabled",
+            "Announce finished workflows inside Nous",
+            depends_on=("heartbeat_enabled", "dag_enabled", "dag_result_delivery_enabled"),
+        ),
+        Setting(
+            "dag_check_reconciliation_batch_size",
+            "Finished check steps tidied per round",
+            "steps",
+            1,
+            200,
+            depends_on=("heartbeat_enabled", "dag_enabled"),
+        ),
+        Setting(
+            "dag_fix_llm_timeout_seconds",
+            "Time to pick a step's fix",
+            "seconds",
+            1.0,
+            60.0,
+            depends_on=("heartbeat_enabled", "dag_enabled", "dag_fix_llm_dispatch_enabled"),
+        ),
+    ),
+    *_group(
+        BACKGROUND,
+        "Goals and teams",
+        Setting(
+            "goal_activity_enabled",
+            "Show what a goal does now",
+            depends_on=("goals_enabled",),
+        ),
+        Setting(
+            "goals_tick_seconds",
+            "Time between goal checks",
+            "seconds",
+            5,
+            3600,
+            applies="restart",
+            depends_on=("goals_enabled",),
+        ),
+    ),
     *_group(
         HEARTBEAT,
         "Heartbeat",
@@ -2890,6 +3029,83 @@ SETTINGS: tuple[Setting, ...] = (
             604800,
             depends_on=("heartbeat_enabled",),
             advanced=False,
+        ),
+        Setting(
+            "heartbeat_dynamic_sync_ticks",
+            "Rounds between reloads of added checks",
+            "rounds",
+            0,
+            10000,
+            depends_on=("heartbeat_enabled",),
+        ),
+    ),
+    # Batch 5, Heartbeat, alerts and companion. Left as server settings until batch 6: heartbeat_enabled,
+    # event_loop_watchdog_enabled and memory_write_health_enabled (watchdogs), heartbeat_tuning_enabled and its
+    # interval (the heartbeat may make its own checks less sensitive), heartbeat_model and a2ui_compose_model
+    # (models), a2ui_compose_max_per_hour (a cost cap), a2ui_action_rate_per_minute (the companion's guard on taps),
+    # a2ui_agent_actions_enabled (execution), a2ui_push_enabled and a2ui_telegram_notify_enabled (sends). Not storable:
+    # a2ui_enabled (read by build_app before the load). After review, also left as server settings until batch 6:
+    # event_loop_watchdog_timeout_seconds (a watchdog); the seven fault_detector_* tunings (each can relax a fault
+    # alert, for example a baseline of 500 runs needs 505 runs before the alert can fire); and
+    # a2ui_agent_action_timeout_seconds (also the window that refuses a second tap).
+    *_group(
+        HEARTBEAT,
+        "Companion app",
+        Setting(
+            "a2ui_compose_timeout_seconds",
+            "Time to compose one app screen",
+            "seconds",
+            5,
+            60,
+            depends_on=("a2ui_enabled", "a2ui_compose_enabled"),
+        ),
+        Setting(
+            "a2ui_app_stale_after_s",
+            "When an app shows as stale",
+            "seconds",
+            60,
+            604800,
+            depends_on=("a2ui_enabled", "a2ui_compose_enabled"),
+        ),
+        Setting(
+            "a2ui_max_live_apps",
+            "Apps kept open at once",
+            "apps",
+            1,
+            50,
+            depends_on=("a2ui_enabled", "a2ui_compose_enabled"),
+        ),
+        Setting(
+            "a2ui_push_timeout_seconds",
+            "Wait for phone notifications",
+            "seconds",
+            1,
+            120,
+            depends_on=("a2ui_enabled", "a2ui_push_enabled"),
+        ),
+        Setting(
+            "a2ui_outbox_replay_window",
+            "Updates resent when the app reconnects",
+            "updates",
+            1,
+            10000,
+            depends_on=("a2ui_enabled",),
+        ),
+        Setting(
+            "a2ui_surface_retention_days",
+            "Days a closed card is kept",
+            "days",
+            0,
+            3650,
+            depends_on=("a2ui_enabled",),
+        ),
+        Setting(
+            "a2ui_outbox_nonlive_retention_hours",
+            "Hours closed cards' updates are kept",
+            "hours",
+            1,
+            8760,
+            depends_on=("a2ui_enabled",),
         ),
     ),
     *_group(
