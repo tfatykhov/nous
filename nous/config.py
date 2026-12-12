@@ -262,7 +262,10 @@ class Settings(BaseSettings):
     # forces the model to enumerate facts in an array that can't be
     # paraphrased away. Set to false to revert to the legacy free-form
     # prompt path.
-    compaction_structured_facts_enabled: bool = True
+    compaction_structured_facts_enabled: bool = Field(
+        default=True,
+        description="When older messages are summed up, the facts in them are listed one by one so none is lost.",
+    )
 
     # F059 (2026-05-05): defense-in-depth hallucination guard on compaction
     # output. Extracts entity tokens (emails, IPs, version strings, file
@@ -1412,6 +1415,10 @@ class Settings(BaseSettings):
     session_idle_timeout: int = Field(
         default=1800,
         validation_alias="NOUS_SESSION_TIMEOUT",
+        description=(
+            "Seconds without a message after which Nous ends a conversation and keeps it as an episode. Telegram "
+            "starts a new one after 30 minutes whatever this is."
+        ),
     )
     sleep_timeout: int = Field(
         default=7200,
@@ -1486,11 +1493,18 @@ class Settings(BaseSettings):
     max_turns: int = 10  # Max tool use iterations per turn
     api_base_url: str = "https://api.anthropic.com"
     api_timeout_connect: int = 10  # seconds
-    api_timeout_read: int = 120  # seconds
+    api_timeout_read: int = Field(
+        default=120, description="Seconds a call waits for more of the model's reply before it fails."
+    )
 
     # F048: Background streaming aggregation (Mechanism B)
-    api_background_streaming_enabled: bool = True
-    api_background_timeout_read: int = 600  # seconds — read timeout for background streaming aggregator
+    api_background_streaming_enabled: bool = Field(
+        default=True,
+        description="Background calls get the model's reply as a stream, so a long reply keeps the connection.",
+    )
+    api_background_timeout_read: int = Field(
+        default=600, description="Seconds a background call waits for more of a streamed reply before it fails."
+    )
 
     # F048: TCP keep-alive on httpx transports (Mechanism A)
     api_socket_keepalive_enabled: bool = True
@@ -1536,7 +1550,9 @@ class Settings(BaseSettings):
     # explicit max_chars=200000 when they intend to ingest a full document
     # (e.g. before calling ingest_document). Pure dialogue web_fetch calls
     # are still soft-trimmed downstream by tool_soft_trim_chars.
-    web_fetch_max_chars: int = 50000
+    web_fetch_max_chars: int = Field(
+        default=50000, description="Characters of a fetched page Nous keeps when the call asks for no other amount."
+    )
     # F103: flag-only prompt-injection + secret screen over web_fetch results and the
     # browser_task summary (nous/api/injection_screen.py). off = no screen; flag = log a
     # WARNING and emit an injection_screen_flagged event; the content is never changed.
@@ -1558,7 +1574,12 @@ class Settings(BaseSettings):
         default=10, validation_alias="NOUS_KEEPALIVE_INTERVAL"
     )  # Seconds between keepalive events during tool execution
     sse_ping_interval: int = Field(
-        default=15, validation_alias="NOUS_SSE_PING_INTERVAL"
+        default=15,
+        validation_alias="NOUS_SSE_PING_INTERVAL",
+        description=(
+            "Seconds between the pings a streamed reply sends while it is quiet, to keep it open. An open companion "
+            "stream keeps the old value until it reconnects."
+        ),
     )  # Seconds between SSE comment-line pings on /chat/stream — keeps
     # the socket alive during stalls in pre_turn, compaction, or any
     # other non-streaming phase of stream_chat. Comment lines (`:`) are
@@ -1580,17 +1601,24 @@ class Settings(BaseSettings):
     )
 
     # SmartCompress (F020 Phase 1)
-    smart_compress_enabled: bool = Field(default=True, description="Enable ingestion-time tool output compression")
-    smart_compress_min_chars: int = Field(
-        default=8000,
+    smart_compress_enabled: bool = Field(
+        default=True,
         description=(
-            "Below this, never compress. 8000, not 500: in 72 h of prod bash results, those under 2 KB "
-            "saved 19.6 K chars in all (87 of 113 by dedup alone) and those of 2-5 KB saved 92 K, while "
-            "every cut costs a re-read; 10-20 KB results saved 613 K."
+            "Long repetitive tool output is cut to its most telling lines when it arrives; the full output of a tool "
+            "that cannot be rerun is cached."
         ),
     )
-    smart_compress_max_k: int = Field(default=50, description="Max items to keep per compressed result")
-    smart_compress_elbow_threshold: float = Field(default=0.3, description="Score cliff threshold for adaptive K")
+    # 8000, not 500: in 72 h of prod bash results, those under 2 KB saved 19.6 K chars in all (87 of 113 by dedup
+    # alone) and those of 2-5 KB saved 92 K, while every cut costs a re-read; 10-20 KB results saved 613 K.
+    smart_compress_min_chars: int = Field(default=8000, description="Tool output shorter than this is never shortened.")
+    smart_compress_max_k: int = Field(
+        default=50,
+        description="Most lines or items kept from one shortened output, besides error lines, which are always kept.",
+    )
+    smart_compress_elbow_threshold: float = Field(
+        default=0.3,
+        description="A drop in line score larger than this ends the kept lines early; higher keeps more lines.",
+    )
     smart_compress_exempt_tools: list[str] = Field(
         default=["recall_deep", "recall_recent", "read_file", "dag_manage", "db_query"],
         description=(
@@ -1634,7 +1662,14 @@ class Settings(BaseSettings):
     cache_split_system_prompt: bool = Field(default=True, validation_alias="NOUS_CACHE_SPLIT_SYSTEM_PROMPT")
     cache_single_breakpoint: bool = Field(default=True, validation_alias="NOUS_CACHE_SINGLE_BREAKPOINT")
     tool_schema_cache_enabled: bool = Field(default=True, validation_alias="NOUS_TOOL_SCHEMA_CACHE_ENABLED")
-    stable_tool_set_enabled: bool = Field(default=True, validation_alias="NOUS_STABLE_TOOL_SET_ENABLED")
+    stable_tool_set_enabled: bool = Field(
+        default=True,
+        validation_alias="NOUS_STABLE_TOOL_SET_ENABLED",
+        description=(
+            "Every frame but the first-run one is offered the same tools, so the cached prompt stays valid. Off, team "
+            "tasks are not given out."
+        ),
+    )
     # Harness Phase 1a: what happens when the model calls a tool it was NOT
     # offered this iteration. Every per-context restriction (subtask
     # exclusions, tool_filter, F078 refuse) edits only the schema list; the
@@ -1661,7 +1696,11 @@ class Settings(BaseSettings):
     decision_resolution_enabled: bool = Field(default=True, validation_alias="NOUS_DECISION_RESOLUTION_ENABLED")
 
     # Compaction: Layer 1 (Tool Pruning)
-    tool_pruning_enabled: bool = Field(default=True, validation_alias="NOUS_TOOL_PRUNING_ENABLED")
+    tool_pruning_enabled: bool = Field(
+        default=True,
+        validation_alias="NOUS_TOOL_PRUNING_ENABLED",
+        description="In a long turn, older tool results are shortened step by step so the prompt stays small.",
+    )
     tool_soft_trim_chars: int = Field(default=4000, validation_alias="NOUS_TOOL_SOFT_TRIM_CHARS")
     tool_soft_trim_head: int = Field(default=1500, validation_alias="NOUS_TOOL_SOFT_TRIM_HEAD")
     tool_soft_trim_tail: int = Field(default=1500, validation_alias="NOUS_TOOL_SOFT_TRIM_TAIL")
@@ -1669,8 +1708,18 @@ class Settings(BaseSettings):
     # #179: results at/above this size (original size, pre-trim) are treated
     # as bulk operations — escalated to the aggressive 'bulk' decay profile
     # with anti-replay stub text. 0 disables bulk detection.
-    tool_bulk_result_chars: int = Field(default=50_000, validation_alias="NOUS_TOOL_BULK_RESULT_CHARS")
-    keep_last_tool_results: int = Field(default=2, validation_alias="NOUS_KEEP_LAST_TOOL_RESULTS")
+    tool_bulk_result_chars: int = Field(
+        default=50_000,
+        validation_alias="NOUS_TOOL_BULK_RESULT_CHARS",
+        description=(
+            "A bash or Python result this long or more is cleared sooner, with a note not to rerun it; 0 is off."
+        ),
+    )
+    keep_last_tool_results: int = Field(
+        default=2,
+        validation_alias="NOUS_KEEP_LAST_TOOL_RESULTS",
+        description="The newest tool results that are always kept whole in a long turn.",
+    )
     tool_metadata_degrade_after: int = Field(default=8, validation_alias="NOUS_TOOL_METADATA_DEGRADE_AFTER")
 
     # Compaction: Layer 2 (History Compaction) — Phase 2
@@ -1764,11 +1813,9 @@ class Settings(BaseSettings):
     programmatic_tools_max_concurrent: int = Field(
         4,
         ge=1,
-        description=(
-            "Max concurrent run_python executions. Each run occupies a thread in "
-            "the API process; a run that ignores its deadline (blocking C call) "
-            "keeps its slot until it returns, bounding the blast radius."
-        ),
+        # Each run occupies a thread in the API process; a run that ignores its deadline (blocking C call) keeps its
+        # slot until it returns, bounding the blast radius.
+        description="Python runs Nous may have going at the same time; a run beyond them is refused for now.",
     )
 
     # 012.2: Subtask execution guardrails (configurable constants)
@@ -2940,11 +2987,22 @@ class Settings(BaseSettings):
         False, description="Read a short request together with Nous's previous reply to pick its frame."
     )
     # A reply of at most this many whitespace-separated words is short.
-    frame_short_reply_max_words: int = Field(default=6, ge=1)
+    frame_short_reply_max_words: int = Field(
+        default=6,
+        ge=1,
+        description="Used by the two frame switches above: a reply of at most this many words counts as short.",
+    )
     # Keyword hits (single-word pattern 1, multi-word 2) at which a reply keeps
     # its keyword frame over the referent rule and a carried frame: a clear new
     # topic always wins.
-    frame_switch_min_hits: int = Field(default=2, ge=1)
+    frame_switch_min_hits: int = Field(
+        default=2,
+        ge=1,
+        description=(
+            "Used by the two frame switches above: keyword hits at which a reply gets the frame its words point to, "
+            "over the one it carries."
+        ),
+    )
     # F110 v2 frame carry. On: FrameEngine.select keeps a carried frame (strength > 0)
     # for a short affirmative-led or courtesy reply below frame_switch_min_hits hits,
     # or for any reply with no keyword hit (match_method "carried"). Off: unchanged.
@@ -3144,7 +3202,10 @@ class Settings(BaseSettings):
     tool_reason_max_chars: int = 500
     # F108 Phase 3: tool notes. A sleep step reads the tool-call log for tool mistakes that repeat, asks one model call
     # (purpose tool_notes) for at most 8 short notes, and keeps at most 3 per tool and 40 in all. Needs the tool-call log.
-    tool_notes_enabled: bool = False
+    tool_notes_enabled: bool = Field(
+        default=False,
+        description="During sleep, tool mistakes that repeat in the tool-call log become short notes on the tool.",
+    )
     # F108, the model-call numbers: one row per model call (nous_system.model_call_log) with its HTTP attempts
     # (nous_system.model_call_attempt), and one row per minute of embedding or rerank calls.
     model_call_log_enabled: bool = False
@@ -3166,7 +3227,10 @@ class Settings(BaseSettings):
     # off, it answers {"enabled": false} and reads nothing. The status line adds one short line to each model call of a
     # task, workflow step, scheduled run or continuation turn: the round, the tool calls used and the changes made so
     # far (nous/api/status_line.py). It is sent in that call only, never saved; off, every call is as before.
-    loop_numbers_enabled: bool = False
+    loop_numbers_enabled: bool = Field(
+        default=False,
+        description="The dashboard shows what finished tasks cost in tokens and how many nobody outside checked.",
+    )
     status_line_enabled: bool = False
 
     # F091: Retrieval telemetry. Master flag ships ON — header rows, leg

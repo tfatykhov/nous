@@ -103,10 +103,12 @@ def test_every_top_level_property_is_described(tools):
 # -- the file and shell tools ---------------------------------------------------------------------------------
 
 
-def test_bash_points_at_the_file_tools_and_states_the_compress_threshold(tools):
+def test_bash_points_at_the_file_tools_and_names_no_compress_threshold(tools):
     text = tools["bash"]["description"]
     assert "read_file" in text and "write_file" in text and "cache_retrieve" in text
-    assert f"{Settings.model_fields['smart_compress_min_chars'].default:,} characters" in text
+    # the threshold is a live setting: a number in the description would go stale
+    default = Settings.model_fields["smart_compress_min_chars"].default
+    assert f"{default:,}" not in text and str(default) not in text
 
 
 def test_read_file_states_its_page_caps_from_the_constants(tools):
@@ -192,7 +194,9 @@ def test_web_fetch_states_its_ceiling_from_the_constant(tools):
     schema = tools["web_fetch"]["input_schema"]["properties"]["max_chars"]
     assert schema["maximum"] == web_tools._WEB_FETCH_CEILING_CHARS
     assert f"{web_tools._WEB_FETCH_CEILING_CHARS:,}" in schema["description"]
-    assert f"{Settings.model_fields['web_fetch_max_chars'].default:,}" in schema["description"]
+    # the default is a live setting: a number in the schema would go stale
+    default = Settings.model_fields["web_fetch_max_chars"].default
+    assert f"{default:,}" not in schema["description"] and str(default) not in schema["description"]
     assert "web_fetch" in tools["web_search"]["description"] and "web_search" in tools["web_fetch"]["description"]
 
 
