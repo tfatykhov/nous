@@ -1169,15 +1169,12 @@ async def write_file_tool(
 # Tool schemas
 # ---------------------------------------------------------------------------
 
-# Where SmartCompress starts to cut a tool result, by default (a deployment can raise it).
-_COMPRESS_MIN_CHARS: int = Settings.model_fields["smart_compress_min_chars"].default
-
 _BASH_SCHEMA: dict[str, Any] = {
     "type": "object",
     "description": (
         "Run a shell command in the workspace: builds, tests, git and gh, processes. Read files with read_file "
-        "and write them with write_file, not cat/head/tail/sed or heredocs. Output over "
-        f"{_COMPRESS_MIN_CHARS:,} characters may be cut; the marker names a cache_retrieve key for the rest."
+        "and write them with write_file, not cat/head/tail/sed or heredocs. Long output may be cut; the marker "
+        "names a cache_retrieve key for the rest."
     ),
     "properties": {
         "command": {"type": "string", "description": "Shell command to execute"},

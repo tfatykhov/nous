@@ -274,7 +274,7 @@ _WEB_FETCH_SCHEMA: dict[str, Any] = {
         "max_chars": {
             "type": "integer",
             "description": (
-                f"Maximum characters to return (default {Settings.model_fields['web_fetch_max_chars'].default:,}). "
+                "Maximum characters to return; omitted: the server's default. "
                 f"Pass up to {_WEB_FETCH_CEILING_CHARS:,} for a whole document you will pass to ingest_document."
             ),
             "maximum": _WEB_FETCH_CEILING_CHARS,
