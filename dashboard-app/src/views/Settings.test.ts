@@ -2,7 +2,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup, within } from '@testing-library/svelte';
 import Settings from './Settings.svelte';
 import { change } from '../lib/testing/autonomyFixtures';
-import { settingRangeText, sourceText, typedNumber, valueText, type SettingRow, type SettingsAnswer } from '../lib/settings';
+import {
+  SUBTITLE, appliesText, cardRestartText, choiceText, groupSummary, parentNotes, resetText, restartNote, savedText,
+  settingRangeText, sourceText, typedNumber, valueText, waitsForRestart, type SettingRow, type SettingsAnswer,
+} from '../lib/settings';
 
 // Settings to UI, Phase 1a: the Settings screen over GET, PUT and DELETE /autonomy/settings. The fixtures have the
 // shapes nous/api/autonomy_routes.py `setting_row` answers with; every value is made up.
@@ -243,6 +246,71 @@ describe('Settings: a stored value not in use', () => {
     await screen.findByText('Default.');
     expect(screen.queryByText(/is not in use/)).toBeNull();
     expect(screen.queryByRole('button', { name: /Use the server's value/ })).toBeNull();
+  });
+});
+
+// A setting that applies after a restart: `value` is what the next start uses, `running` what runs now.
+const SWEEP = (over: Partial<SettingRow> = {}) => row({
+  key: 'decision_sweep_interval', env: 'NOUS_DECISION_SWEEP_INTERVAL', label: 'Time between decision reviews', help: '',
+  low: 60, high: 604800, unit: 'seconds', value: 3600, server_value: 3600, default: 3600, applies: 'restart', running: 3600,
+  card: 'What Nous stores', group: 'Working memory and decisions', ...over,
+});
+const ADMIT = (over: Partial<SettingRow> = {}) => MMR({
+  key: 'admission_control_enabled', env: 'NOUS_ADMISSION_CONTROL_ENABLED', label: 'Score facts before keeping them',
+  applies: 'restart', value: true, running: true, card: 'What Nous stores', group: 'Facts: what is kept', ...over,
+});
+
+describe('Settings: a setting that applies after a restart', () => {
+  it('says so, and while its saved value waits names both values; the group and the card count it', async () => {
+    rows = [SWEEP(), ADMIT({ value: false, source: 'here', saved: false })];
+    serve();
+    await shown();
+    expect(within(rowOf('Time between decision reviews')).getByText('Applies after a restart.')).toBeTruthy();
+    expect(within(rowOf('Score facts before keeping them')).getByText('Saved: Off. Running now: On. Applies after a restart.')).toBeTruthy();
+    expect(screen.getByText('1 setting waits for a restart. It is marked below.')).toBeTruthy();
+    expect(screen.getByText('1 setting. 1 changed here. 1 waiting for a restart.')).toBeTruthy();
+    // the control shows the saved value, not the running one
+    expect((document.getElementById('set-admission_control_enabled-off') as HTMLInputElement).checked).toBe(true);
+    expect(screen.getByText(SUBTITLE)).toBeTruthy();
+  });
+
+  it('a save says it applies after the next restart, and the answer row says what runs', async () => {
+    rows = [SWEEP()];
+    serve();
+    handlers['PUT /autonomy/settings/decision_sweep_interval'] = () =>
+      [200, { enabled: true, changed: true, setting: SWEEP({ value: 600, source: 'here', saved: 600, last_change: change({ id: 7, new: 600 }) }) }];
+    await shown();
+    const input = (await screen.findByLabelText('Time between decision reviews')) as HTMLInputElement;
+    await fireEvent.input(input, { target: { value: '600' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save Time between decision reviews' }));
+    expect(await screen.findByText('Saved: 600 seconds. It applies after the next restart.')).toBeTruthy();
+    expect(screen.getByText('Saved: 600 seconds. Running now: 3,600 seconds. Applies after a restart.')).toBeTruthy();
+    expect(screen.getByText('1 setting waits for a restart. It is marked below.')).toBeTruthy();
+  });
+
+  it('words: waiting compares the server words in lower case; a knob reads the running value of its restart switch', () => {
+    expect(waitsForRestart(SWEEP())).toBe(false);
+    expect(waitsForRestart(SWEEP({ value: 60 }))).toBe(true);
+    expect(waitsForRestart(row({ value: 60, running: 30 }))).toBe(false); // applies at once: never waits
+    expect(waitsForRestart(SWEEP({ value: 60, running: null }))).toBe(false); // an older server sends no running value
+    expect(waitsForRestart(row({ type: 'choice', applies: 'restart', value: 'On', running: 'on' }))).toBe(false);
+    expect(restartNote(SWEEP())).toBe('');
+    expect(appliesText(SWEEP())).toBe('Applies after a restart.');
+    expect(appliesText(SWEEP({ value: 60 }))).toBe('');
+    expect(appliesText(row())).toBe('');
+    expect(savedText(SWEEP({ value: 600 }), true)).toBe('Saved: 600 seconds. It applies after the next restart.');
+    expect(savedText(SWEEP(), true)).toBe('Saved: 3,600 seconds.'); // saved back to what runs: nothing waits
+    expect(resetText(SWEEP({ running: 120 }), true)).toBe("Back to the server's value: 3,600 seconds. It applies after the next restart.");
+    expect(resetText(SWEEP(), true)).toBe("Back to the server's value: 3,600 seconds.");
+    expect(groupSummary([SWEEP({ value: 60 }), SWEEP({ key: 'b' })])).toBe('2 settings. 1 waiting for a restart.');
+    expect(cardRestartText([SWEEP()])).toBe('');
+    expect(cardRestartText([SWEEP({ value: 60 }), ADMIT({ value: false })])).toBe('2 settings wait for a restart. They are marked below.');
+    const knob = row({ key: 'admission_threshold', depends_on: [{ key: 'admission_control_enabled', label: 'Score facts before keeping them', on: true, own: true }] });
+    // saved on but still running off: the knob has no effect yet; saved off but running on: it still works
+    expect(parentNotes(knob, [ADMIT({ value: true, running: false }), knob])).toEqual(['No effect while "Score facts before keeping them" is off.']);
+    expect(parentNotes(knob, [ADMIT({ value: false, running: true }), knob])).toEqual([]);
+    expect(choiceText('ordinal')).toBe('Stated later');
+    expect(choiceText('heuristic')).toBe('By counting lines');
   });
 });
 

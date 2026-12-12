@@ -25,14 +25,16 @@ export interface SettingRow {
   high: number | null;
   /** May be empty (a score). */
   unit: string;
-  /** What the readers use now. */
+  /** What the readers use now; for a setting that applies after a restart, what the next start will use. */
   value: SettingValue;
   /** From the environment, or the default. */
   server_value: SettingValue;
   default: SettingValue;
   source: SettingSource;
-  /** A machine word (`at_once`), never shown as it is. */
+  /** A machine word (`at_once`, `restart`), never shown as it is. */
   applies: string;
+  /** A `restart` setting's value in use until the next start (null or absent for any other). */
+  running?: SettingValue;
   /** Its newest change; its id is what a save or a reset sends as `expected`. */
   last_change: Change | null;
   /** The value stored for it, null when none. Stored but not `here`: the readers do not use it. */
@@ -121,14 +123,32 @@ export const resettable = (row: SettingRow) => row.source === 'here' || (row.sav
 /** Whether a 409 says the setting changed since the page was read. */
 export const isStale = (err: unknown) => (err as ApiAnswerError | null)?.status === 409;
 
+const restarts = (row: SettingRow) => row.applies === 'restart' && row.running !== undefined && row.running !== null;
+/** Whether a setting that applies after a restart holds a value the running server does not use yet. */
+export const waitsForRestart = (row: SettingRow) =>
+  restarts(row) && String(row.value).toLowerCase() !== String(row.running).toLowerCase();
+/** The sentence under a setting that waits for a restart; empty for any other. */
+export const restartNote = (row: SettingRow) =>
+  waitsForRestart(row)
+    ? `Saved: ${withUnit(shownValue(row, row.value), row.unit)}. Running now: ${withUnit(shownValue(row, row.running ?? null), row.unit)}. Applies after a restart.`
+    : '';
+/** What a setting that applies after a restart says while nothing waits; empty for any other. */
+export const appliesText = (row: SettingRow) => (restarts(row) && !waitsForRestart(row) ? 'Applies after a restart.' : '');
+
 /** The sentence after a save. */
 export const savedText = (row: SettingRow, changed: boolean) =>
-  changed ? `Saved: ${withUnit(shownValue(row, row.value), row.unit)}.` : 'That was already the saved value.';
+  !changed
+    ? 'That was already the saved value.'
+    : waitsForRestart(row)
+      ? `Saved: ${withUnit(shownValue(row, row.value), row.unit)}. It applies after the next restart.`
+      : `Saved: ${withUnit(shownValue(row, row.value), row.unit)}.`;
 /** The sentence after "Use the server's value". */
 export const resetText = (row: SettingRow, changed: boolean) =>
-  changed
-    ? `Back to the server's value: ${withUnit(shownValue(row, row.value), row.unit)}.`
-    : `This already uses the server's value: ${withUnit(shownValue(row, row.value), row.unit)}.`;
+  !changed
+    ? `This already uses the server's value: ${withUnit(shownValue(row, row.value), row.unit)}.`
+    : waitsForRestart(row)
+      ? `Back to the server's value: ${withUnit(shownValue(row, row.value), row.unit)}. It applies after the next restart.`
+      : `Back to the server's value: ${withUnit(shownValue(row, row.value), row.unit)}.`;
 
 /** A group with this many rows or more shows its main rows and folds the rest. */
 export const FOLD_AT = 13;
@@ -160,10 +180,25 @@ const noun = (n: number, one: string, many: string) => `${n.toLocaleString('en-U
 export function groupSummary(rows: SettingRow[]): string {
   const here = rows.filter((r) => r.source === 'here').length;
   const server = rows.filter((r) => r.source === 'server').length;
-  return [noun(rows.length, 'setting', 'settings'), here && `${here} changed here`, server && `${server} set on the server`]
+  const restart = rows.filter(waitsForRestart).length;
+  return [
+    noun(rows.length, 'setting', 'settings'),
+    here && `${here} changed here`,
+    server && `${server} set on the server`,
+    restart && `${restart} waiting for a restart`,
+  ]
     .filter(Boolean)
     .map((part) => `${part}.`)
     .join(' ');
+}
+
+/** The line under a card's title while some of its settings wait for a restart; empty when none does. */
+export function cardRestartText(rows: SettingRow[]): string {
+  const count = rows.filter(waitsForRestart).length;
+  if (count === 0) return '';
+  return count === 1
+    ? '1 setting waits for a restart. It is marked below.'
+    : `${noun(count, 'setting', 'settings')} wait for a restart. They are marked below.`;
 }
 
 /** What a long group shows when its advanced rows are folded: the main rows; a short group shows every row. */
@@ -176,13 +211,13 @@ const isOff = (value: SettingValue) =>
   typeof value === 'string' ? ['', '0', 'false', 'no', 'off'].includes(value.trim().toLowerCase()) : !value;
 
 /** The sentences under a row whose switch is off, in the server's words: the knob stays editable. A switch with a row
- * of its own is read from that row in `rows` (the page's current value, so a save changes the sentence at once); one
- * without keeps the server's word. */
+ * of its own is read from that row in `rows` (the page's current value, so a save changes the sentence at once; for a
+ * switch that applies after a restart, the value running now); one without keeps the server's word. */
 export function parentNotes(row: SettingRow, rows: SettingRow[] = []): string[] {
   return (row.depends_on ?? [])
     .filter((p) => {
       const own = p.own ? rows.find((r) => r.key === p.key) : undefined;
-      return own ? isOff(own.value) : !p.on;
+      return own ? isOff(restarts(own) ? (own.running ?? null) : own.value) : !p.on;
     })
     .map((p) =>
       p.own
@@ -210,11 +245,13 @@ const CHOICE_WORDS: Record<string, string> = {
   auto: 'Automatic', true: 'Always', false: 'Never', line: 'Line by line', blob: 'Whole text', off: 'Off',
   trace: 'Record only', on: 'On', geometric: 'Geometric', power_law: 'Power law', seed_relative: 'Relative to the start',
   quantile: 'By quantile', raw: 'Raw score', max: 'Best path', sat: 'Saturating sum', noisy_or: 'Noisy OR',
+  tag: 'Short tag', named: 'Quote the older fact', ordinal: 'Stated later', recency: 'Learned last',
+  heuristic: 'By counting lines',
 };
 export const choiceText = (word: string) => CHOICE_WORDS[word] ?? word.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
 
 export const TITLE = 'Settings';
-export const SUBTITLE = 'Change how Nous works. A change applies at once, without a restart.';
+export const SUBTITLE = 'Change how Nous works. Most changes apply at once. A few say they wait for a restart.';
 export const OFF_TEXT =
   "Set NOUS_AUTONOMY_SETTINGS_ENABLED=true on the server to change these settings here. Until then every setting is the server's own value.";
 export const KILL_SWITCH_TITLE = 'Saved values are ignored on this server.';

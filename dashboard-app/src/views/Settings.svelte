@@ -12,7 +12,7 @@
   } from '../lib/autonomy_settings';
   import {
     KILL_SWITCH_TEXT, KILL_SWITCH_TITLE, OFF_TEXT, RESET_LABEL, STALE_TEXT, SUBTITLE,
-    advancedCount, cardsOf, choiceText, groupSummary, indentOf, isChosen, isStale, parentNotes, readSettings, resetSetting, resetText, savedText,
+    advancedCount, appliesText, cardRestartText, cardsOf, choiceText, groupSummary, indentOf, isChosen, isStale, parentNotes, readSettings, resetSetting, resetText, restartNote, savedText,
     saveSetting, settingRangeText, shownRows, sourceText, typedNumber, resettable, unusedText, valueText,
     type SettingChanged, type SettingRow,
   } from '../lib/settings';
@@ -26,6 +26,8 @@
   // The rows come in cards (a link each, `#/settings/<card>`, shown when there is more than one) and, inside a card, in
   // groups that start closed. A group of 13 rows or more shows its main rows and folds the rest. What is open is kept in
   // memory for the tab, never stored. A knob sits under the switch it depends on and says when that switch is off.
+  // A setting that applies after a restart shows its saved value in the control and, while that differs from the
+  // value running now, says both; its group and its card count the settings waiting.
 
   /** Saves and resets answered so far. A read remembers the count it started at. */
   let answered = 0;
@@ -116,7 +118,7 @@
 {#snippet rowView(row: SettingRow, indent: number)}
   {@const said = notes[row.key]}
   {@const range = settingRangeText(row)}
-  {@const waiting = parentNotes(row, rows)}
+  {@const waiting = [...parentNotes(row, rows), restartNote(row)].filter(Boolean)}
   {@const described = `${waiting.length > 0 ? `set-p.${row.key} ` : ''}set-d.${row.key} set-f.${row.key}`}
   <li class="row indent-{indent}">
     <div class="what">
@@ -172,6 +174,7 @@
     {#if row.help}<p class="help" id="set-d.{row.key}">{row.help}</p>{/if}
     <div class="source-line">
       <p class="source source-{row.source}" id="set-f.{row.key}">{sourceText(row)}</p>
+      {#if appliesText(row)}<p class="source">{appliesText(row)}</p>{/if}
       {#if unusedText(row, killed)}<p class="source source-unused">{unusedText(row, killed)}</p>{/if}
       {#if resettable(row)}
         <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null}
@@ -225,6 +228,9 @@
     {#if card}
       <section class="card" aria-labelledby="set-top">
         <h2 id="set-top">{card.label}</h2>
+        {#if cardRestartText(card.groups.flatMap((g) => g.rows))}
+          <p class="card-note" role="status">{cardRestartText(card.groups.flatMap((g) => g.rows))}</p>
+        {/if}
         {#each card.groups as group (group.id)}
           {@const folded = advancedCount(group.rows)}
           <SettingsGroup id={group.id} title={group.label} summary={groupSummary(group.rows)} open={open[group.id] === true}
@@ -272,6 +278,7 @@
   .hint { font-size: 0.75rem; color: var(--muted); margin: 0; }
   .card { background: var(--surface); border: var(--card-border); border-radius: var(--card-radius); box-shadow: var(--card-shadow);
     padding: 1.125rem 1.25rem; min-width: 0; }
+  .card-note { font-size: 0.8125rem; font-weight: 600; color: var(--warn-text); margin: 0 0 0.5rem; }
   .rows { list-style: none; margin: 0.5rem 0 0; padding: 0; }
   .more { margin-top: 0.75rem; }
   /* A knob sits under its switch: one level, or two, indented (one level on a phone). */
