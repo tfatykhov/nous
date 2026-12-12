@@ -319,6 +319,18 @@ async def test_the_lineage_switch_is_read_on_each_pass(db, agent):
     assert [row["subject_id"] for row in await _rows(db, agent)] == [lineage]
 
 
+async def test_lineage_grades_come_after_the_fixed_signals(db, agent):
+    # mutant: f099 ranked with the fixed signals, so five newer lineage grades crowd an older signal out of the pass
+    for _ in range(5):
+        await _decision(db, agent, "f099", reviewed_at=NOW - timedelta(days=1))
+    signal = await _decision(db, agent, "auto", reviewed_at=NOW - timedelta(days=20))
+    service, _d, _r = _service(db, agent, reports=False)
+    service.start()
+    assert await _pass(service) == 5
+    await service.close()
+    assert signal in {row["subject_id"] for row in await _rows(db, agent)}
+
+
 async def test_a_subject_with_a_final_row_is_not_taken_and_a_failed_one_is_until_its_third_attempt(db, agent):
     judged = await _decision(db, agent, "a2ui")
     await _verdict(db, agent, judged)

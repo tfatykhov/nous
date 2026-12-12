@@ -236,6 +236,8 @@ def _sweep_rank(grader: str) -> int:
         return 0
     if grader == store.AGENT_GRADER:
         return 1
+    if grader == store.LINEAGE_GRADER:
+        return 5  # last, so lineage grades fill spare room without crowding out fixed-signal ones
     return 3 if grader == store.EXTERNAL_GRADER else 4
 
 

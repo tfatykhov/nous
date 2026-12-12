@@ -365,7 +365,7 @@ _SWEEP_DECISIONS = text(
     "AND v.subject_kind = 'decision' AND v.subject_id = d.id AND v.judge_name = :name "
     f"AND v.judge_version = :version AND {_SWEEP_HELD}) "
     "ORDER BY CASE WHEN d.reviewer IN :owners THEN 0 WHEN d.reviewer = :agent_grader THEN 1 "
-    "WHEN d.reviewer = :external_grader THEN 2 ELSE 3 END, "
+    "WHEN d.reviewer = :external_grader THEN 2 WHEN d.reviewer = :lineage_grader THEN 4 ELSE 3 END, "
     "d.reviewed_at DESC, d.id LIMIT :limit"
 ).bindparams(bindparam("graders", expanding=True), bindparam("owners", expanding=True))
 _SWEEP_REPORTS = text(
@@ -400,8 +400,8 @@ async def sweep_decisions(
     """Up to ``limit`` of this agent's decisions graded success, partial or failure (not the abandoned mark) without a
     final row at this judge name and version (nor a failed one tried within ``SWEEP_RETRY_AFTER``), in the sweep's
     order: graded by the owner in the last 30 days, by the agent in an interactive turn in the last 7, through the
-    review route in the last 30, by a fixed signal or (with ``lineage``) a continuation's lineage in the last 30;
-    newest first in each. Each is a dict of ``id``,
+    review route in the last 30, by a fixed signal in the last 30, then (with ``lineage``) a continuation's lineage
+    in the last 30; newest first in each. Each is a dict of ``id``,
     ``grader`` (``grader_of``), ``grade``, ``note`` and ``graded_at``. Read-only."""
     params = {
         "agent": agent_id,
@@ -411,6 +411,7 @@ async def sweep_decisions(
         "owners": list(OWNER_GRADERS),
         "agent_grader": AGENT_GRADER,
         "external_grader": EXTERNAL_GRADER,
+        "lineage_grader": LINEAGE_GRADER,
         "name": judge_name,
         "version": judge_version,
         "retry_after": now - SWEEP_RETRY_AFTER,
