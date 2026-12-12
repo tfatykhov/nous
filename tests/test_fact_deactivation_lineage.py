@@ -199,6 +199,48 @@ async def test_the_stale_scan_keeps_person_and_preference_facts_and_stamps_stale
             await s.commit()
 
 
+@pytest.mark.postgres_only
+async def test_the_stale_scan_keeps_a_fact_confirmed_within_the_window(heart):
+    from nous.handlers.sleep_handler import SleepHandler
+
+    agent_id = f"test-stale-confirmed-{uuid4()}"
+    orig_heart_agent, orig_facts_agent = heart.agent_id, heart.facts.agent_id
+    heart.agent_id = agent_id
+    heart.facts.agent_id = agent_id
+    aged = datetime.now(UTC) - timedelta(days=heart.settings.stale_scan_age_days + 15)
+    confirmed, unconfirmed = uuid4(), uuid4()
+    try:
+        async with heart.db.session() as s:
+            for fid, last_confirmed in ((confirmed, datetime.now(UTC)), (unconfirmed, None)):
+                s.add(
+                    Fact(
+                        id=fid,
+                        agent_id=agent_id,
+                        subject="stale-scan confirmation",
+                        content=f"An aged technical fact {fid} that search never recalled.",
+                        category="technical",
+                        active=True,
+                        created_at=aged,
+                        last_recalled_at=None,
+                        last_confirmed=last_confirmed,
+                    )
+                )
+            await s.commit()
+
+        handler = SleepHandler(MagicMock(), heart, heart.settings, MagicMock(), llm_client=None)
+        assert await handler._phase_stale_scan({}) is True
+
+        async with heart.db.session() as s:
+            assert (await s.get(Fact, confirmed)).active is True
+            assert (await s.get(Fact, unconfirmed)).active is False
+    finally:
+        heart.agent_id = orig_heart_agent
+        heart.facts.agent_id = orig_facts_agent
+        async with heart.db.session() as s:
+            await s.execute(text("DELETE FROM heart.facts WHERE agent_id = :a"), {"a": agent_id})
+            await s.commit()
+
+
 # ---------------------------------------------------------------------------
 # The three primitives (K-5)
 # ---------------------------------------------------------------------------

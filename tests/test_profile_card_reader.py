@@ -96,7 +96,7 @@ async def test_a_line_whose_facts_are_inactive_or_superseded_is_hidden(db, mock_
             await session.execute(update(Fact).where(Fact.id == old.id).values(superseded_by=new.id))
             await session.commit()
         profile = _profile_section(await _build(engine, s))
-        assert profile.content == "- The user prefers tea.\n- The user likes tea and Porto."
+        assert profile.content == "- The user prefers tea."
     finally:
         await heart.close()
 
@@ -171,38 +171,58 @@ async def test_a_full_size_card_is_not_cut_by_the_smaller_profile_budget(db, moc
         await heart.close()
 
 
-async def test_the_session_profile_leg_skips_every_fact_the_card_cites(db, mock_embeddings, settings):
+def _hit(f: Fact) -> FactSummary:
+    return FactSummary(
+        id=f.id, content=f.content, category="preference", subject="user", confidence=1.0, active=True, score=0.95
+    )
+
+
+async def test_the_session_profile_leg_skips_every_fact_a_shown_line_cites(db, mock_embeddings, settings):
     engine, heart, s = await _engine(
         db, mock_embeddings, settings, profile_card_enabled=True, profile_intent_leg_enabled=True
     )
     try:
-        cited, gone, other = await _facts(
-            db, s.agent_id, "sails a Contessa 32", "races dinghies", "moors the boat in Cascais"
-        )
-        await _card(db, s.agent_id, _entry("The user sails a Contessa 32.", cited), _entry("Races.", gone))
-        async with db.session() as session:
-            await session.execute(update(Fact).where(Fact.id == gone.id).values(active=False))
-            await session.commit()
-
-        def _hit(f: Fact) -> FactSummary:
-            return FactSummary(
-                id=f.id,
-                content=f.content,
-                category="preference",
-                subject="user",
-                confidence=1.0,
-                active=True,
-                score=0.95,
-            )
+        cited, other = await _facts(db, s.agent_id, "sails a Contessa 32", "moors the boat in Cascais")
+        await _card(db, s.agent_id, _entry("The user sails a Contessa 32.", cited))
 
         async def _search(*args, **kwargs):
-            return [_hit(cited), _hit(gone), _hit(other)] if kwargs.get("include_categories") else []
+            return [_hit(cited), _hit(other)] if kwargs.get("include_categories") else []
 
         heart.search_facts = _search
         result = await _build(engine, s, "tell me about sailing")
         leg = next(sec for sec in result.sections if sec.label == "Session Profile")
         assert "Cascais" in leg.content
-        assert "Contessa" not in leg.content and "dinghies" not in leg.content
+        assert "Contessa" not in leg.content
+    finally:
+        await heart.close()
+
+
+async def test_a_line_with_one_superseded_fact_is_dropped_and_hides_none_of_its_facts(db, mock_embeddings, settings):
+    engine, heart, s = await _engine(
+        db, mock_embeddings, settings, profile_card_enabled=True, profile_intent_leg_enabled=True
+    )
+    try:
+        oslo, employer, bergen, tea = await _facts(
+            db, s.agent_id, "lives in Oslo", "works at Equinor", "lives in Bergen", "prefers tea"
+        )
+        await _card(
+            db,
+            s.agent_id,
+            _entry("The user lives in Oslo and works at Equinor.", oslo, employer),
+            _entry("The user prefers tea.", tea),
+        )
+        async with db.session() as session:
+            await session.execute(update(Fact).where(Fact.id == oslo.id).values(superseded_by=bergen.id))
+            await session.commit()
+
+        async def _search(*args, **kwargs):
+            return [_hit(employer)] if kwargs.get("include_categories") else []
+
+        heart.search_facts = _search
+        result = await _build(engine, s, "where do I work")
+        assert _profile_section(result).content == "- The user prefers tea."
+        leg = next(sec for sec in result.sections if sec.label == "Session Profile")
+        assert "works at Equinor" in leg.content
     finally:
         await heart.close()
 

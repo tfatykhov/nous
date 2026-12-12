@@ -2407,9 +2407,9 @@ class ContextEngine:
     async def _profile_card_section(
         self, user_profile_budget: int, session: AsyncSession | None, tr: Any
     ) -> tuple[ContextSection | None, set[str]]:
-        """The User Profile section built from the profile card, with every fact id the card cites.
+        """The User Profile section built from the profile card, with the fact ids its shown lines cite.
 
-        Renders the card's live lines (each cites an active, unsuperseded fact and is not rejected) as ``- text``,
+        Renders the card's live lines (every cited fact active and unsuperseded, the line not rejected) as ``- text``,
         without their citations, and skips identity dedup and the recency pass. Returns ``(None, set())`` when there
         is no card, no live line, or the card cannot be read, so the profile facts render instead. The trace leg
         ``context_profile_card`` says which source was used.
