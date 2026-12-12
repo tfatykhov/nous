@@ -288,7 +288,9 @@ async def test_a_pass_keeps_to_its_windows_and_its_graders(db, agent):
     taken = await _decision(db, agent, "a2ui", reviewed_at=NOW - timedelta(days=29))
     for reviewer, days in (("a2ui", 31), ("agent", 8), ("auto", 31)):
         await _decision(db, agent, reviewer, reviewed_at=NOW - timedelta(days=days))
-    for reviewer in ("agent-background", "f099", None):
+    lineage = await _decision(db, agent, "f099", reviewed_at=NOW - timedelta(days=29))
+    await _decision(db, agent, "f099", reviewed_at=NOW - timedelta(days=31))
+    for reviewer in ("agent-background", None):
         await _decision(db, agent, reviewer)
     await _decision(db, agent, "a2ui", outcome="noise")
     await _decision(db, agent, "a2ui", outcome="superseded")
@@ -300,9 +302,33 @@ async def test_a_pass_keeps_to_its_windows_and_its_graders(db, agent):
     await _task(db, f"{agent}-other")
     service, _d, _r = _service(db, agent)
     service.start()
+    assert await _pass(service) == 2
+    await service.close()
+    assert {row["subject_id"] for row in await _rows(db, agent)} == {taken, lineage}
+
+
+async def test_the_lineage_switch_is_read_on_each_pass(db, agent):
+    # mutant: the switch ignored, or read once at start so a change waits for a restart
+    lineage = await _decision(db, agent, "f099", reviewed_at=NOW - timedelta(days=1))
+    service, _d, _r = _service(db, agent, outside_judge_lineage_grades_enabled=False)
+    service.start()
+    assert await _pass(service) == 0
+    service._settings.outside_judge_lineage_grades_enabled = True
     assert await _pass(service) == 1
     await service.close()
-    assert [row["subject_id"] for row in await _rows(db, agent)] == [taken]
+    assert [row["subject_id"] for row in await _rows(db, agent)] == [lineage]
+
+
+async def test_lineage_grades_come_after_the_fixed_signals(db, agent):
+    # mutant: f099 ranked with the fixed signals, so five newer lineage grades crowd an older signal out of the pass
+    for _ in range(5):
+        await _decision(db, agent, "f099", reviewed_at=NOW - timedelta(days=1))
+    signal = await _decision(db, agent, "auto", reviewed_at=NOW - timedelta(days=20))
+    service, _d, _r = _service(db, agent, reports=False)
+    service.start()
+    assert await _pass(service) == 5
+    await service.close()
+    assert signal in {row["subject_id"] for row in await _rows(db, agent)}
 
 
 async def test_a_subject_with_a_final_row_is_not_taken_and_a_failed_one_is_until_its_third_attempt(db, agent):

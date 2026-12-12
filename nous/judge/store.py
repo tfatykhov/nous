@@ -342,6 +342,7 @@ OWNER_GRADERS = ("a2ui",)  # the owner's tap on a companion card
 AGENT_GRADER = "agent"  # the agent in an interactive turn: what a restart lost
 EXTERNAL_GRADER = "external"  # the review route (the owner's or the proxy's secret): its own group, not the owner's
 SIGNAL_GRADER = "auto"  # the decision reviewer's fixed signals
+LINEAGE_GRADER = "f099"  # nous.brain.intention_calibration.INTENTION_REVIEWER: a continuation's grade from its own rows
 # The decision reviewer also grades failure from the low confidence the agent itself stated when it recorded the
 # decision (``ErrorSignal`` in nous/handlers/decision_reviewer.py, whose note starts with this text). That grade is not
 # an outcome: it is stored under its own grader name and kept out of the agreement with outcome grades.
@@ -364,7 +365,7 @@ _SWEEP_DECISIONS = text(
     "AND v.subject_kind = 'decision' AND v.subject_id = d.id AND v.judge_name = :name "
     f"AND v.judge_version = :version AND {_SWEEP_HELD}) "
     "ORDER BY CASE WHEN d.reviewer IN :owners THEN 0 WHEN d.reviewer = :agent_grader THEN 1 "
-    "WHEN d.reviewer = :external_grader THEN 2 ELSE 3 END, "
+    "WHEN d.reviewer = :external_grader THEN 2 WHEN d.reviewer = :lineage_grader THEN 4 ELSE 3 END, "
     "d.reviewed_at DESC, d.id LIMIT :limit"
 ).bindparams(bindparam("graders", expanding=True), bindparam("owners", expanding=True))
 _SWEEP_REPORTS = text(
@@ -387,21 +388,30 @@ def grader_of(reviewer: str, outcome: str, note: str | None) -> str:
 
 
 async def sweep_decisions(
-    session: AsyncSession, agent_id: str, *, judge_name: str, judge_version: str, now: datetime, limit: int
+    session: AsyncSession,
+    agent_id: str,
+    *,
+    judge_name: str,
+    judge_version: str,
+    now: datetime,
+    limit: int,
+    lineage: bool = True,
 ) -> list[dict[str, Any]]:
     """Up to ``limit`` of this agent's decisions graded success, partial or failure (not the abandoned mark) without a
     final row at this judge name and version (nor a failed one tried within ``SWEEP_RETRY_AFTER``), in the sweep's
     order: graded by the owner in the last 30 days, by the agent in an interactive turn in the last 7, through the
-    review route in the last 30, by a fixed signal in the last 30; newest first in each. Each is a dict of ``id``,
+    review route in the last 30, by a fixed signal in the last 30, then (with ``lineage``) a continuation's lineage
+    in the last 30; newest first in each. Each is a dict of ``id``,
     ``grader`` (``grader_of``), ``grade``, ``note`` and ``graded_at``. Read-only."""
     params = {
         "agent": agent_id,
         "since": now - timedelta(days=SWEEP_DECISION_DAYS),
         "agent_since": now - timedelta(days=SWEEP_AGENT_DAYS),
-        "graders": [*OWNER_GRADERS, EXTERNAL_GRADER, SIGNAL_GRADER],
+        "graders": [*OWNER_GRADERS, EXTERNAL_GRADER, SIGNAL_GRADER, *((LINEAGE_GRADER,) if lineage else ())],
         "owners": list(OWNER_GRADERS),
         "agent_grader": AGENT_GRADER,
         "external_grader": EXTERNAL_GRADER,
+        "lineage_grader": LINEAGE_GRADER,
         "name": judge_name,
         "version": judge_version,
         "retry_after": now - SWEEP_RETRY_AFTER,

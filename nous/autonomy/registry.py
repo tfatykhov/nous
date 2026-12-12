@@ -2191,6 +2191,7 @@ SETTINGS: tuple[Setting, ...] = (
         Setting("auto_link_max", "Links made per new decision", "links", 0, 50),
         Setting("decision_relink_on_update_enabled", "Link a decision again when edited"),
         Setting("decision_session_id_enabled", "Record each decision's conversation"),
+        Setting("outside_judge_lineage_grades_enabled", "Outside judge checks follow-up task grades"),
         Setting(
             "decision_sweep_interval",
             "Time between decision reviews",

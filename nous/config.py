@@ -1386,6 +1386,11 @@ class Settings(BaseSettings):
     # and none past half its daily limit; a second judge, when one runs, runs the same sweep over decisions at its own
     # limit. Off: neither.
     outside_judge_reports_enabled: bool = False
+    # Whether that sweep also takes decisions graded by a continuation's own lineage (reviewer f099). Read on each pass.
+    outside_judge_lineage_grades_enabled: bool = Field(
+        True,
+        description="Let the outside judge also check the grades follow-up tasks get from their own record.",
+    )
     temporal_context_enabled: bool = Field(
         True,
         description="Tell the model today's date and time in each turn's context.",

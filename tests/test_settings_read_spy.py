@@ -60,6 +60,8 @@ UNREACHED: dict[str, str] = {
     "(test_rest_attachments)",
     "fact_band_classification_max_per_hour": "needs a near-duplicate pair inside the similarity band, which the hashed "
     "test vectors never make (test_fact_writes_fail_closed)",
+    "outside_judge_lineage_grades_enabled": "read by the outside judge's hourly sweep, which the run never starts "
+    "(test_outside_judge_sweep)",
 }
 
 
