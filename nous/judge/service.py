@@ -227,7 +227,7 @@ def _shown_claim(claim: Claim) -> Claim | None:
 
 
 # The sweep's order: decisions graded by the owner, then what a restart lost (decisions the agent resolved, then
-# finished reports), then decisions graded through the review route, then decisions graded by a fixed signal.
+# finished reports), then decisions graded through the review route, then by a fixed signal or a continuation's lineage.
 _REPORT_RANK = 2
 
 
@@ -564,8 +564,9 @@ class OutsideJudge:
         final row at this service's judge names and versions (``store.sweep_decisions``, ``store.sweep_reports``, the
         latter only with a report judge): decisions graded by the owner, then what a restart lost (decisions the agent
         resolved in an interactive turn, finished reports), then decisions graded through the review route, then by a
-        fixed signal, newest first in each. A decision's claim is its grade as it stands now, at the time it was
-        graded. Nothing is queued once today's calls of the judge reach half its daily limit, so the day's own
+        fixed signal or a continuation's lineage (f099, while ``outside_judge_lineage_grades_enabled`` is on, read each
+        pass), newest first in each. A decision's claim is its grade as it stands now, at the time it was graded.
+        Nothing is queued once today's calls of the judge reach half its daily limit, so the day's own
         subjects keep the other half; nor when that count cannot be read; a subject whose last attempt failed within
         ``store.SWEEP_RETRY_AFTER`` waits. A subject already queued is passed over. It reads ``brain.decisions`` and
         ``heart.subtasks`` and writes neither. Never raises: a failure is one WARNING with the class name, counted (a
@@ -590,6 +591,7 @@ class OutsideJudge:
                     judge_version=self.judge.version,
                     now=now,
                     limit=room,
+                    lineage=bool(getattr(self._settings, "outside_judge_lineage_grades_enabled", True)),
                 )
                 reports = []
                 if self.report_judge is not None:

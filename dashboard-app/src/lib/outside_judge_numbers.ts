@@ -242,6 +242,7 @@ export const GRADER_WORDS: Record<string, { label: string; by: string }> = {
   agent: { label: 'Nous itself, in a conversation', by: 'Nous itself' },
   external: { label: 'The review route', by: 'the review route' },
   auto: { label: "The reviewer's fixed signals", by: "the reviewer's fixed signals" },
+  f099: { label: 'A follow-up task, graded from its own record', by: "a follow-up task's own record" },
   'auto:stated_confidence': { label: "Nous's stated confidence (not an outcome)", by: "Nous's stated confidence" },
   None: { label: 'Not recorded', by: 'an unrecorded grader' },
 };
