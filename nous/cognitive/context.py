@@ -37,7 +37,6 @@ from nous.heart.profile_card import ProfileCardStore
 from nous.heart.schemas import always_marked, fact_source_marker, is_job_lesson, is_strategy_card
 from nous.heart.search import (
     _wrap_with_score,
-    apply_frame_boost,
     summarize_keyword_stats,
     with_keyword_stats,
 )
@@ -399,14 +398,13 @@ class ContextEngine:
         8. Related episodes from Heart.search_episodes()
 
         Pipeline order per memory type (F10):
-        retrieve -> apply_frame_boost -> dedup -> usage_boost -> truncate
+        retrieve -> dedup -> usage_boost -> truncate
         """
         budget = ContextBudget.for_frame(
             frame.frame_id,
             overrides=self._settings.context_budget_overrides or None,
         )
         sections: list[ContextSection] = []
-        _active_censor_names: list[str] = []
         recalled_ids: dict[str, list[str]] = {
             "decision": [],
             "fact": [],
@@ -534,8 +532,8 @@ class ContextEngine:
         def _tr_rescored(before: list, after: list, mem_type: str, stage: str) -> None:
             """Record each score ``stage`` changed by more than 1% as a mutation.
 
-            For the score modifiers (staleness, frame boost, episode recency,
-            usage boost), which re-score items without removing them. A later
+            For the score modifiers (staleness, episode recency, usage
+            boost), which re-score items without removing them. A later
             gap cut names the last mutation in its drop label. The 1% floor
             keeps nudges (episode recency touches every episode a little on
             every turn) out of the trace.
@@ -1056,7 +1054,6 @@ class ContextEngine:
             try:
                 censors = await self._heart.list_censors(session=session)
                 if censors:
-                    _active_censor_names = [str(getattr(c, "id", "")) for c in censors]
                     censor_text = self._format_censors(censors)
                     # Line-aware + strict: an enforcement rule must never be
                     # char-sliced mid-sentence (a partial "Do not sell..." can
@@ -1197,7 +1194,7 @@ class ContextEngine:
                 _failed_legs.append(("decision recall", e))
 
         facts_injected = False
-        # 6. Facts (F10: retrieve -> apply_frame_boost -> dedup -> usage_boost -> truncate)
+        # 6. Facts (F10: retrieve -> dedup -> usage_boost -> truncate)
         if not (budget.facts > 0 and "fact" not in skip_types):
             _tr_skip("context_facts", budget.facts, "fact")
         if budget.facts > 0 and "fact" not in skip_types:
@@ -1259,10 +1256,6 @@ class ContextEngine:
                     _before = facts
                     facts = self._apply_staleness_penalty(facts)
                     _tr_rescored(_before, facts, "fact", "staleness")
-                    # F10: apply_frame_boost (preserved from existing pipeline)
-                    _before = facts
-                    facts = apply_frame_boost(facts, frame.frame_id, _active_censor_names)
-                    _tr_rescored(_before, facts, "fact", "frame_boost")
                     # Every fact's score after all the modifiers (the usage boost
                     # below gives survivors the same values), so a re-inserted pin
                     # carries the score a survivor would, also when diversity or
@@ -1700,15 +1693,10 @@ class ContextEngine:
                 # dashboard would imply no procedures were even considered.
                 _tr_enter(embedding_procedures or [], "procedure", "context_procedures", query=proc_q_text)
                 if embedding_procedures:
-                    # Standard pipeline: staleness -> frame boost -> dedup -> usage boost -> relevance
+                    # Standard pipeline: staleness -> dedup -> usage boost -> relevance
                     _before = embedding_procedures
                     embedding_procedures = self._apply_staleness_penalty(embedding_procedures)
                     _tr_rescored(_before, embedding_procedures, "procedure", "staleness")
-                    _before = embedding_procedures
-                    embedding_procedures = apply_frame_boost(
-                        embedding_procedures, frame.frame_id, _active_censor_names,
-                    )
-                    _tr_rescored(_before, embedding_procedures, "procedure", "frame_boost")
                     _before = embedding_procedures
                     embedding_procedures = await self._apply_dedup(
                         embedding_procedures, _conv_msgs, "name",
@@ -1953,10 +1941,6 @@ class ContextEngine:
                     _before = episodes
                     episodes = self._apply_episode_recency(episodes)
                     _tr_rescored(_before, episodes, "episode", "episode_recency")
-                    # F10: apply_frame_boost
-                    _before = episodes
-                    episodes = apply_frame_boost(episodes, frame.frame_id, _active_censor_names)
-                    _tr_rescored(_before, episodes, "episode", "frame_boost")
 
                     # 007.2: Diversity filter — use first tag as topic key. Chat
                     # episodes have no tags; E-17 caps their shared bucket apart.
@@ -2157,9 +2141,9 @@ class ContextEngine:
             wrapped = _wrap_with_score(item, (getattr(item, "score", 0) or 0) * boost)
             boosted.append((wrapped, boost))
 
-        # 3a: sort by the boosted score, not the usage multiplier (same fix as
-        # apply_frame_boost — this is the LAST sort before the gap-cut, so a
-        # multiplier-order here re-corrupts the relevance order the gap-cut reads).
+        # 3a: sort by the boosted score, not the usage multiplier — this is the
+        # LAST sort before the gap-cut, so a multiplier-order here re-corrupts
+        # the relevance order the gap-cut reads.
         boosted.sort(key=lambda x: x[0].score, reverse=True)
         return [item for item, _ in boosted]
 
@@ -2298,6 +2282,9 @@ class ContextEngine:
         Uses linear decay instead of exponential staleness:
         final_score = score * max(0.5, 1.0 - (age_days / 60))
         Episodes >60 days old get 0.5x penalty, recent ones ~1.0x.
+
+        Returns the episodes re-sorted by score, descending and stable: the
+        diversity stage after it keeps the first items per tag.
         """
         now = datetime.now(UTC)
         adjusted = []
@@ -2313,6 +2300,7 @@ class ContextEngine:
             age_days = (now - started).total_seconds() / 86400
             decay = max(0.5, 1.0 - (age_days / 60))
             adjusted.append(_wrap_with_score(ep, score * decay))
+        adjusted.sort(key=lambda e: getattr(e, "score", None) or 0, reverse=True)
         return adjusted
 
     def _enforce_diversity(

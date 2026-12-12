@@ -51,7 +51,7 @@ ARM_SETTINGS = frozenset(
         "coherent_ranking_enabled", "cross_encoder_enabled", "cross_encoder_max_candidates", "cross_encoder_text_limit",
         "cross_encoder_order_only", "recall_deep_disabled_legs", "recall_deep_section_order",
         "residual_activation_enabled", "residual_decay_mode", "residual_decay_per_turn", "residual_power_law_alpha",
-        "residual_activation_floor", "residual_top_k_carried", "residual_top_n_seeds", "residual_seed_weight",
+        "residual_activation_floor", "residual_top_k_carried",
         "residual_boost_weight", "query_expansion_enabled", "query_expansion_timeout_seconds",
         "query_expansion_max_variants", "query_expansion_min_words", "epistemic_gate_enabled",
         "epistemic_gate_timeout_seconds", "recency_resolver_enabled", "recency_resolver_similarity_floor",
@@ -94,8 +94,8 @@ ARM_SETTINGS = frozenset(
         "contradiction_similarity_threshold", "contradiction_recheck_cooldown_days", "correction_extraction_enabled",
         "rubric_outcome_detection_enabled",
         # temporal
-        "temporal_extraction_enabled", "happened_before_relatedness_threshold", "date_aware_boost_enabled",
-        "date_aware_boost_factor", "date_aware_boost_window_pad_days", "date_leg_enabled", "date_leg_k",
+        "temporal_extraction_enabled", "happened_before_relatedness_threshold",
+        "date_leg_enabled", "date_leg_k",
         "date_leg_pad_days", "date_leg_timeout_seconds",
         # sleep and consolidation
         "sleep_reflection_hours", "sleep_reflection_summary_chars", "sleep_contradiction_fact_chars",

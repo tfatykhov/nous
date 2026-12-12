@@ -1,10 +1,9 @@
 """F055 — Cross-Turn Residual Activation tests.
 
 Covers:
-1. Settings defaults (9 new fields)
+1. Settings defaults (7 fields)
 2. Decay math: geometric + power_law
 3. compute_activations: floor pruning + top-K bound + decay applied
-4. seed_for_spreading: top-N + seed_weight multiplier
 5. boost_scores: additive bounded boost on RecallResult.score
 6. boost_scores: clamped to 1.0
 7. record_surfaced: fire-and-forget shape (rank-norm + UUID stringify)
@@ -33,7 +32,7 @@ from nous.heart.residual_activation import ResidualActivator
 
 
 def test_settings_residual_activation_defaults() -> None:
-    """All 9 F055 Settings fields have correct defaults."""
+    """All 7 F055 Settings fields have correct defaults."""
     s = Settings()
     assert s.residual_activation_enabled is False
     assert s.residual_decay_mode == "geometric"
@@ -41,8 +40,6 @@ def test_settings_residual_activation_defaults() -> None:
     assert s.residual_power_law_alpha == 0.5
     assert s.residual_activation_floor == 0.05
     assert s.residual_top_k_carried == 20
-    assert s.residual_top_n_seeds == 5
-    assert s.residual_seed_weight == 0.3
     assert s.residual_boost_weight == 0.15
 
 
@@ -142,33 +139,6 @@ async def test_compute_activations_skips_items_missing_residual_keys() -> None:
     activator = ResidualActivator(settings=s, wm=wm, db=MagicMock())
     out = await activator.compute_activations("a", "s", current_turn=0)
     assert len(out) == 1
-
-
-# ---------------------------------------------------------------------------
-# 4. seed_for_spreading
-# ---------------------------------------------------------------------------
-
-
-def test_seed_for_spreading_top_n_with_weight() -> None:
-    """Returns top-N by activation, multiplied by seed_weight."""
-    s = Settings(residual_top_n_seeds=2, residual_seed_weight=0.3)
-    activator = ResidualActivator(settings=s, wm=MagicMock(), db=MagicMock())
-    a, b, c = uuid4(), uuid4(), uuid4()
-    activations = {a: 0.9, b: 0.5, c: 0.7}
-    seeds = activator.seed_for_spreading(activations)
-    assert len(seeds) == 2
-    # Top-2 = a (0.9), c (0.7)
-    seed_ids = {s[0] for s in seeds}
-    assert seed_ids == {a, c}
-    # Weight applied
-    a_seed = next(s for s in seeds if s[0] == a)
-    assert a_seed[2] == pytest.approx(0.9 * 0.3)
-
-
-def test_seed_for_spreading_empty_dict() -> None:
-    """Empty activations → empty seed list (no extra seeds for F022)."""
-    activator = ResidualActivator(settings=Settings(), wm=MagicMock(), db=MagicMock())
-    assert activator.seed_for_spreading({}) == []
 
 
 # ---------------------------------------------------------------------------

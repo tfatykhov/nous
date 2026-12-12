@@ -6,8 +6,8 @@
 - fact_pin_top_k is bounded below both the plan's fact limit and the number of
   facts returned, so pinning never re-inserts the whole result set and the
   diversity / dedup / relevance pipeline still decides at least one fact.
-- A re-inserted pin carries the score a survivor would (after frame and usage
-  boost), and finalizes as rendered with stage ``pinned``.
+- A re-inserted pin carries the score a survivor would (after staleness and
+  usage boost), and finalizes as rendered with stage ``pinned``.
 - Score modifiers are traced as mutations when they move a score by more than
   1%, and a gap cut names the modifier that last moved the dropped item.
 - Abandoned episodes are never rendered, so they are filtered before they take
@@ -35,7 +35,7 @@ NOW = datetime.now(UTC)
 
 
 class FakeFact:
-    def __init__(self, id, score, subject=None, content=None, event_date=None, encoded_frame=None):
+    def __init__(self, id, score, subject=None, content=None, event_date=None):
         self.id = id
         self.score = score
         self.subject = subject
@@ -47,7 +47,6 @@ class FakeFact:
         self.recency_status = None
         self.recency_date = None
         self.event_date = event_date
-        self.encoded_frame = encoded_frame
 
 
 class FakeDecision:
@@ -263,19 +262,22 @@ async def test_reinserted_pinned_fact_carries_its_boosted_score():
 
 
 async def test_pin_dropped_at_diversity_carries_the_score_a_survivor_would():
-    # Frame boost (1.3x) lifts f1 and f2 above the pinned f0, so diversity (2
-    # per subject) drops f0 before the usage boost runs. Re-inserted, f0 must
-    # still carry its usage-boosted score (0.6 * 0.5), like the survivors.
+    # Staleness (90 days: 0.3x) sinks the pinned f0 below f1 and f2, so
+    # diversity (2 per subject) drops f0 before the usage boost runs.
+    # Re-inserted, f0 must still carry its penalised, usage-boosted score
+    # (0.6 * 0.3 * 0.5), like the survivors.
     engine = _engine(fact_pin_top_k=1)
+    f0 = FakeFact("f0", 0.60, subject="same")
+    f0.created_at = NOW - timedelta(days=90)
     engine._heart.search_facts.return_value = [
-        FakeFact("f0", 0.60, subject="same"),
-        FakeFact("f1", 0.58, subject="same", encoded_frame="question"),
-        FakeFact("f2", 0.55, subject="same", encoded_frame="question"),
+        f0,
+        FakeFact("f1", 0.58, subject="same"),
+        FakeFact("f2", 0.55, subject="same"),
     ]
     result = await _build(engine, usage_tracker=FakeUsageTracker({"f0": 0.5}))
     assert _cands(result)["f0"]["restored_from"] == "filter_dropped@diversity"
-    assert result.recalled_score_map["f0"] == pytest.approx(0.30)
-    assert result.recalled_score_map["f1"] == pytest.approx(0.58 * 1.3)
+    assert result.recalled_score_map["f0"] == pytest.approx(0.09)
+    assert result.recalled_score_map["f1"] == pytest.approx(0.58)
 
 
 async def test_gap_cut_names_the_usage_boost_that_sank_the_item():
@@ -325,18 +327,20 @@ async def test_episode_decay_is_traced_as_a_mutation():
     assert cands["e-new"]["mutations"] == []
 
 
-async def test_frame_boost_is_traced_and_named_in_the_gap_cut():
+async def test_episode_diversity_reads_the_decayed_order():
+    # e-old leads the search but recency halves it (50 days: 0.5x). Diversity
+    # (2 per tag) must see the decayed order and drop e-old, not e-b.
     engine = _engine()
-    engine._heart.search_facts.return_value = [
-        FakeFact("a", 0.95, subject="s0"),
-        FakeFact("b", 0.93, subject="s1"),
-        FakeFact("c", 0.90, subject="s2"),
-        FakeFact("low", 0.10, subject="s3", encoded_frame="question"),
+    old = FakeEpisode("e-old", 0.95, tags=["t"])
+    old.started_at = NOW - timedelta(days=50)
+    engine._heart.search_episodes.return_value = [
+        old,
+        FakeEpisode("e-a", 0.90, tags=["t"]),
+        FakeEpisode("e-b", 0.85, tags=["t"]),
     ]
     result = await _build(engine)
-    low = _cands(result)["low"]
-    assert low["disposition_stage"] == "relevance_filter:score_gap<0.5x|after:frame_boost"
-    assert [m["stage"] for m in low["mutations"]] == ["frame_boost"]
+    assert result.recalled_ids["episode"] == ["e-a", "e-b"]
+    assert _cands(result)["e-old"]["disposition"] == "filter_dropped"
 
 
 # ---------------------------------------------------------------------------

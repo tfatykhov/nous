@@ -244,20 +244,10 @@ _DEFAULT_CONFIGS: dict[str, RetrievalConfig] = {
             "config produces baseline numbers (unknown keys ignored)."
         ),
     ),
-    "f055_seed_only": RetrievalConfig(
-        name="f055_seed_only",
-        flags={
-            "residual_activation_enabled": True,
-            "residual_seed_weight": 0.3,
-            "residual_boost_weight": 0.0,  # post-fusion boost off
-        },
-        description="F055 ablation A: seed injection only, no post-fusion boost.",
-    ),
     "f055_boost_only": RetrievalConfig(
         name="f055_boost_only",
         flags={
             "residual_activation_enabled": True,
-            "residual_seed_weight": 0.0,  # seed injection off
             "residual_boost_weight": 0.15,
         },
         description="F055 ablation B: post-fusion boost only, no seed injection.",

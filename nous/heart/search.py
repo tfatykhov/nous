@@ -929,8 +929,8 @@ def _rrf_merge_n(
     Normalization is **byte-identical** to ``_rrf_merge`` at N=1: the
     theoretical max of the unnormalized sum is ``N * (1/N) * (1/k) = 1/k``
     regardless of N, and we divide by ``1/k`` so the returned scores live
-    in the same ``[0, 1]`` range every downstream consumer (frame boost,
-    MMR, CE rerank, F017 relevance floor) already expects.
+    in the same ``[0, 1]`` range every downstream consumer (MMR, CE
+    rerank, F017 relevance floor) already expects.
 
     ``return_limit`` (default = ``limit``) decouples HOW MANY rows come back
     from the ``limit`` that defines ``penalty_rank`` — the same escape hatch
@@ -1174,50 +1174,6 @@ class _ScoredWrapper:
 def _wrap_with_score(item, score: float):
     """Wrap an item with an overridden score."""
     return _ScoredWrapper(item, score)
-
-
-def apply_frame_boost(
-    results: list,
-    current_frame: str | None = None,
-    current_censors: list[str] | None = None,
-) -> list:
-    """Re-rank results with frame and censor boost (003.2).
-
-    Same-frame memories get 1.3x boost. Censor overlap adds up to 1.2x.
-    NULL encoded_frame/encoded_censors = neutral (no boost/penalty).
-    """
-    if not current_frame and not current_censors:
-        return results
-
-    boosted = []
-    for item in results:
-        boost = 1.0
-
-        # Frame boost (D3): same frame → 1.3x
-        encoded_frame = getattr(item, "encoded_frame", None)
-        if encoded_frame and current_frame and encoded_frame == current_frame:
-            boost *= 1.3
-
-        # Censor overlap boost (D4): Jaccard * 0.2 + 1.0
-        enc_censors = set(getattr(item, "encoded_censors", None) or [])
-        cur_censors = set(current_censors or [])
-        if enc_censors and cur_censors:
-            union = enc_censors | cur_censors
-            if union:
-                jaccard = len(enc_censors & cur_censors) / len(union)
-                boost *= 1.0 + 0.2 * jaccard
-
-        wrapped = _wrap_with_score(item, min((getattr(item, "score", 0) or 0) * boost, 1.0))
-        boosted.append((wrapped, boost))
-
-    # 3a (2026-06-13 audit, eval-gated): sort by the BOOSTED SCORE, not the boost
-    # multiplier. The old `key=x[1]` produced a frame-tier order — every same-frame
-    # item ranked above every non-frame item regardless of relevance, so a 0.3-
-    # relevance frame match buried a 0.95-relevance non-match. Frame match is a
-    # boost on relevance, not an override of it; sort by the boosted score so a
-    # close-relevance frame match still wins but a large relevance gap dominates.
-    boosted.sort(key=lambda x: x[0].score, reverse=True)
-    return [item for item, _ in boosted]
 
 
 # --- F030: MMR Diversity Re-Ranking ---

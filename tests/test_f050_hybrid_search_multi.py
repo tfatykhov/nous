@@ -4,7 +4,7 @@ The MANDATORY regression from plan v2 P1-1 (convergent arch + devil P1) is
 ``test_rrf_merge_n_n1_byte_identical_to_rrf_merge``. Without byte-identity
 between the single-query path (``_rrf_merge`` inside ``hybrid_search``) and
 the multi-query N=1 path (``_rrf_merge_n`` inside ``hybrid_search_multi``),
-downstream consumers — frame boost (heart.search.apply_frame_boost), MMR
+downstream consumers — MMR
 (F030), CE rerank (F042/F045), and the F017 relevance floor — read different
 score magnitudes for single- vs multi-query callers and the eval gate decision
 becomes incomparable across configs.

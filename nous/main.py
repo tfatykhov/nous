@@ -1072,11 +1072,10 @@ async def create_components(settings: Settings) -> dict:
         )
         heart.set_residual_activator(residual_activator)
         logger.info(
-            "F055: ResidualActivator wired (decay_mode=%s, decay=%.2f, top_k=%d, seed_weight=%.2f, boost_weight=%.2f)",
+            "F055: ResidualActivator wired (decay_mode=%s, decay=%.2f, top_k=%d, boost_weight=%.2f)",
             settings.residual_decay_mode,
             settings.residual_decay_per_turn,
             settings.residual_top_k_carried,
-            settings.residual_seed_weight,
             settings.residual_boost_weight,
         )
 
