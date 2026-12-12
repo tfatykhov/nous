@@ -1178,7 +1178,8 @@ class Settings(BaseSettings):
     episode_chunk_max_per_episode: int = Field(
         default=100,
         ge=0,
-        description="The most pieces of one conversation stored for search. The rest stays in the transcript.",
+        description="The most pieces of one conversation stored for search. The rest stays in the transcript. 0 means "
+        "no limit.",
     )
     # Chars of the first user message used as the episode's seed summary. Was hardcoded 200.
     episode_seed_summary_chars: int = Field(

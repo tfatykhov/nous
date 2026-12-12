@@ -1998,7 +1998,7 @@ SETTINGS: tuple[Setting, ...] = (
             "episode_chunk_max_per_episode",
             "Most pieces stored per conversation",
             "pieces",
-            1,
+            0,
             10000,
             depends_on=("episode_summary_enabled", "episode_chunks_enabled"),
         ),
@@ -3056,7 +3056,7 @@ SETTINGS: tuple[Setting, ...] = (
             "Time to compose one app screen",
             "seconds",
             5,
-            60,
+            300,
             depends_on=("a2ui_enabled", "a2ui_compose_enabled"),
         ),
         Setting(
