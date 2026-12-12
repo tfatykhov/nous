@@ -132,6 +132,26 @@ async def test_order_only_scores_a_lone_selected_row(db, stand_in_ce):
     assert only[0].score != pytest.approx(off[0].score)
 
 
+@pytest.mark.postgres_only
+@pytest.mark.asyncio
+async def test_order_only_ranks_every_reranked_row_above_the_unreranked_tail(db, stand_in_ce):
+    """limit > max_candidates: the CE scores only the first 20 selected rows. The rest keep their selection order
+    below every reranked row, the lowest-scored one included, and no score above it."""
+    agent = _agent()
+    await _seed(db, agent, MockEmbeddingProvider())
+    try:
+        off = await _heart_recall(db, agent, limit=30, cross_encoder_enabled=False)
+        only = await _heart_recall(db, agent, limit=30, **CE, cross_encoder_order_only=True)
+    finally:
+        await _clear(db, agent)
+    key = lambda r: (r.type, r.id)  # noqa: E731
+    assert len(off) > 20, "the selection must outgrow the reranked head, or this test proves nothing"
+    assert {key(r) for r in only[:20]} == {key(r) for r in off[:20]}
+    assert {key(r) for r in only[20:]} == {key(r) for r in off[20:]}
+    lowest = min(r.score for r in only[:20])
+    assert all(r.score <= lowest for r in only[20:])
+
+
 class _FailingModel:
     def predict(self, pairs):
         raise RuntimeError("stand-in predict failure")

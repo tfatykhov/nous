@@ -1514,6 +1514,12 @@ class Heart:
                 # included, rather than re-sort it by the selection scores.
                 if reranked is not merged:
                     merged = reranked
+                    # Rows past the reranked head keep their selection score, on another scale than the
+                    # sigmoid: cap each at the lowest scored head row so none outranks a reranked row.
+                    head_n = self.settings.cross_encoder_max_candidates
+                    floor = min(r.score for r in merged[:head_n] if r.score != float("-inf"))
+                    for r in merged[head_n:]:
+                        r.score = min(r.score, floor)
                     merged.sort(key=lambda r: r.score, reverse=True)
                 logger.info(
                     "Cross-encoder (order only): reordered the %d selected, reordered=%s",
