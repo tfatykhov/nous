@@ -37,7 +37,7 @@ from nous.heart.search import (
     hybrid_search_multi,
     set_local_ef_search,
 )
-from nous.heart.temporal import HasInterval, Interval, IntervalRelation, close_before, interval_relation
+from nous.heart.temporal import HasInterval, Interval, IntervalRelation, close_before, interval_relation, is_span
 from nous.storage.database import Database
 from nous.storage.models import Episode, Event, Fact, FactEntityKey, GraphEdge
 from nous.utils import note_stage_error
@@ -909,7 +909,8 @@ class FactManager:
         # row r7's slot narrowing skipped is exactly as close to the
         # candidate as the routed dupe, so it is equally non-novel context).
         probed_ids: list[UUID] = []
-        # Above-threshold rows whose interval shares no day with the input's: distinct facts, kept out of novelty.
+        # Above-threshold rows whose interval shares no day with the input's, a span on one side at least:
+        # distinct facts, kept out of novelty.
         coexist_ids: list[UUID] = []
         if is_exemplar:
             # Codex r16 (F086): exemplar dedup is an EXACT-content probe, never
@@ -2166,11 +2167,12 @@ class FactManager:
     ) -> tuple[Fact, float] | None:
         """Find a near-duplicate fact by cosine similarity > threshold.
 
-        A row whose interval shares no day with ``candidate_interval``
-        (``interval_relation`` "coexist", e.g. the same stay in April and in
-        July) is a distinct fact, never a duplicate: it is dropped before
-        choosing, and its id goes into ``coexist_ids`` so admission's novelty
-        scan can leave it out too.
+        A row whose interval shares no day with ``candidate_interval``, where
+        at least one side is a span (``interval_relation`` "coexist", e.g. the
+        same stay in April and in July, or a July day outside an April stay),
+        is a distinct fact, never a duplicate: it is dropped before choosing,
+        and its id goes into ``coexist_ids`` so admission's novelty scan can
+        leave it out too. Two one-day events are left to F075 as before.
 
         An ``outside_report`` row is a candidate only for an input of that
         source (``outside``): folded into it, what anybody else states would
@@ -2303,7 +2305,12 @@ class FactManager:
         if probed_ids is not None:
             probed_ids.extend(r.id for r in above)
         if candidate_interval is not None:
-            coexisting = {r.id for r in above if interval_relation(r, candidate_interval) == "coexist"}
+            # Spans only: two one-day events keep F075's post-selection event_date check in _learn.
+            coexisting = {
+                r.id
+                for r in above
+                if (is_span(r) or is_span(candidate_interval)) and interval_relation(r, candidate_interval) == "coexist"
+            }
             if coexist_ids is not None:
                 coexist_ids.extend(coexisting)
             above = [r for r in above if r.id not in coexisting]

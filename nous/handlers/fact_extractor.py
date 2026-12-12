@@ -46,7 +46,7 @@ from nous.heart.category_prompts import TIER1_CATEGORY_GUIDANCE
 from nous.heart.exemplars import is_exemplar_stream
 from nous.heart.heart import Heart
 from nous.heart.schemas import OUTSIDE_REPORT_SOURCE, FactDetail, FactInput, FactRejected, date_was_dropped
-from nous.heart.temporal import HasInterval, interval_relation
+from nous.heart.temporal import HasInterval, interval_relation, is_span
 
 logger = logging.getLogger(__name__)
 
@@ -263,12 +263,17 @@ class FactExtractor:
     ) -> bool:
         """F075: True when both sides carry a distinct event_date (= distinct
         events, never a duplicate), or when their intervals share no day (the
-        same stay in April and in July). Missing dates on either side → not distinct."""
+        same stay in April and in July, or a July day outside an April stay; a
+        span on one side at least). Missing dates on either side → not distinct."""
         return (
             candidate_event_date is not None
             and hit.event_date is not None
             and candidate_event_date != hit.event_date
-        ) or (candidate_interval is not None and interval_relation(hit, candidate_interval) == "coexist")
+        ) or (
+            candidate_interval is not None
+            and (is_span(hit) or is_span(candidate_interval))
+            and interval_relation(hit, candidate_interval) == "coexist"
+        )
 
     async def extract_and_store(
         self,

@@ -78,6 +78,37 @@ class TestDisjointSpans:
         assert len(await _active_rows(session, content)) == 2
 
     @pytest.mark.asyncio
+    async def test_point_vs_point_keeps_f075_path(self, heart, session, mock_embeddings):
+        """Two one-day events are not filtered before selection: the nearest, a different-day point row, is
+        chosen and F075 inserts a new row, never merging into a lower undated paraphrase."""
+        content = "The user called the Lisbon office about the lease"
+        july2 = await heart.learn(
+            FactInput(content=content, source="user_direct", event_date=date(2026, 7, 2)), session=session
+        )
+        para = await heart.learn(
+            FactInput(content="The user phoned the Lisbon office regarding the lease", source="user_direct"),
+            session=session,
+        )
+        # The paraphrase sits just under the exact copy: cosine ~0.98, above the 0.95 dedup threshold.
+        base, other = await mock_embeddings.embed(content), await mock_embeddings.embed("unrelated")
+        mixed = [0.98 * b + 0.2 * o for b, o in zip(base, other, strict=True)]
+        norm = sum(x * x for x in mixed) ** 0.5
+        vec = "[" + ",".join(str(x / norm) for x in mixed) + "]"
+        await session.execute(
+            text("UPDATE heart.facts SET embedding = CAST(:e AS vector) WHERE id = :id"), {"e": vec, "id": para.id}
+        )
+        july4 = await heart.learn(
+            FactInput(content=content, source="user_direct", event_date=date(2026, 7, 4)), session=session
+        )
+        assert july4.id not in (july2.id, para.id)
+        row = (
+            await session.execute(
+                text("SELECT event_date, confirmation_count FROM heart.facts WHERE id = :id"), {"id": para.id}
+            )
+        ).one()
+        assert row.event_date is None and not row.confirmation_count
+
+    @pytest.mark.asyncio
     async def test_disjoint_row_does_not_zero_admission_novelty(self, heart_with_admission, session, monkeypatch):
         h = heart_with_admission
         april = await h.learn(
