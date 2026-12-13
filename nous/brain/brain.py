@@ -18,7 +18,7 @@ from uuid import UUID
 from sqlalchemy import ColumnElement, and_, case, delete, exists, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import aliased, selectinload
 
 from nous.brain.bridge import BridgeExtractor
 from nous.brain.calibration import CalibrationEngine
@@ -1736,6 +1736,41 @@ class Brain:
             # is honoured verbatim.
             source_q = source_q.where(GraphEdge.relation.notin_(RETRIEVAL_EXCLUDED_RELATIONS))
             target_q = target_q.where(GraphEdge.relation.notin_(RETRIEVAL_EXCLUDED_RELATIONS))
+            # Graph fixes 2026-12-13, both before the LIMIT window below. The guard: a fact or procedure neighbour
+            # must be an active row of this agent (graph_constants.live_node_sql), so retired ones never take the
+            # window. The veto: no neighbour joined to this node by a contradicts edge, either direction, typed.
+            if getattr(self.settings, "graph_skip_inactive_walk_enabled", False) is True:
+                _live_f = select(Fact.id).where(Fact.agent_id == self.agent_id, Fact.active == True)  # noqa: E712
+                _live_p = select(Procedure.id).where(
+                    Procedure.agent_id == self.agent_id, Procedure.active == True  # noqa: E712
+                )
+
+                def _live(nid: Any, ntype: Any) -> ColumnElement[bool]:
+                    return or_(
+                        ntype.notin_(("fact", "procedure")),
+                        and_(ntype == "fact", nid.in_(_live_f)),
+                        and_(ntype == "procedure", nid.in_(_live_p)),
+                    )
+
+                source_q = source_q.where(_live(GraphEdge.target_id, GraphEdge.target_type))
+                target_q = target_q.where(_live(GraphEdge.source_id, GraphEdge.source_type))
+            if getattr(self.settings, "graph_contradiction_veto_enabled", False) is True:
+                _ce = aliased(GraphEdge)
+
+                def _no_conflict(nid: Any, ntype: Any) -> ColumnElement[bool]:
+                    return ~exists().where(
+                        _ce.agent_id == self.agent_id,
+                        _ce.relation == "contradicts",
+                        or_(
+                            and_(_ce.source_id == node_id, _ce.source_type == node_type,
+                                 _ce.target_id == nid, _ce.target_type == ntype),
+                            and_(_ce.source_id == nid, _ce.source_type == ntype,
+                                 _ce.target_id == node_id, _ce.target_type == node_type),
+                        ),
+                    )
+
+                source_q = source_q.where(_no_conflict(GraphEdge.target_id, GraphEdge.target_type))
+                target_q = target_q.where(_no_conflict(GraphEdge.source_id, GraphEdge.source_type))
 
         # F070 fix: push the neighbor-type filter into SQL so LIMIT N
         # returns N rows of the requested type, not N rows that may all

@@ -16,6 +16,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from nous.brain.graph_constants import (
     associative_edge_sql,
     autobehavior_exclusion_sql,
+    live_endpoints_sql,
+    live_node_sql,
+    no_conflict_sql,
     spreading_exclusion_sql,
 )
 from nous.config import Settings
@@ -305,10 +308,24 @@ async def spreading_activation_search(
     # row against the absolute floor, so it is not applied in this mode.
     associative_only = bool(getattr(settings, "spreading_associative_edges_only", False))
 
+    # Graph fixes 2026-12-13: both are "" while off, so the SQL stays byte-identical. The guard also drops stale
+    # seeds; both apply to the traversal and the fan count alike.
+    skip_inactive = getattr(settings, "graph_skip_inactive_walk_enabled", False) is True
+    veto = getattr(settings, "graph_contradiction_veto_enabled", False) is True
+
     def edge_filter(col_prefix: str) -> str:
-        return spreading_exclusion_sql(
+        sql = spreading_exclusion_sql(
             col_prefix, allow_associative=allow_associative, associative_only=associative_only,
         )
+        if skip_inactive:
+            sql += f" AND {live_endpoints_sql(col_prefix)}"
+        if veto:
+            sql += f" AND {no_conflict_sql(col_prefix)}"
+        return sql
+
+    seed_where = (
+        f"\n            WHERE {live_node_sql('seeds.id', 'seeds.node_type')}" if skip_inactive else ""
+    )
 
     excl_e = edge_filter("e.")
 
@@ -410,7 +427,7 @@ async def spreading_activation_search(
     sql = text(f"""
         WITH RECURSIVE activation AS (
             SELECT id, node_type, score AS activation, 0 AS depth, id AS seed_id{seed_parent}
-            FROM (VALUES {values_clause}) AS seeds(id, node_type, score)
+            FROM (VALUES {values_clause}) AS seeds(id, node_type, score){seed_where}
 
             UNION ALL
 

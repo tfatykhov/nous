@@ -30,6 +30,7 @@ KEYS_3 = RESTART_3 | frozenset(
         "sleep_check_interval",
         "dead_edge_pruning_enabled",
         "dead_edge_pruning_max_per_cycle",
+        "graph_prune_keep_history_enabled",
         "sleep_reflection_hours",
         "sleep_reflection_summary_chars",
         "sleep_contradiction_fact_chars",
@@ -128,6 +129,7 @@ PARENTS = {  # every row of the card, as the readers were checked
     "sleep_check_interval": (),
     "dead_edge_pruning_enabled": (),
     "dead_edge_pruning_max_per_cycle": ("dead_edge_pruning_enabled",),
+    "graph_prune_keep_history_enabled": ("dead_edge_pruning_enabled",),
     "sleep_reflection_hours": (),
     "sleep_reflection_summary_chars": (),
     "sleep_contradiction_fact_chars": (),
@@ -296,7 +298,7 @@ def _funcs(found, key: str) -> set[tuple[str, str]]:
 
 def test_the_card_holds_this_batchs_keys_in_its_three_groups_and_six_wait_for_a_restart():
     # mutant: a key left out, put in another card, or marked to apply at once although its reader copies it at start
-    assert len(KEYS_3) == 81 and len(RESTART_3) == 6
+    assert len(KEYS_3) == 82 and len(RESTART_3) == 6
     for key in KEYS_3:
         row = by(key)
         assert row is not None, key
