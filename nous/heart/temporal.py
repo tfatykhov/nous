@@ -69,7 +69,7 @@ def is_span(x: HasInterval) -> bool:
 
 
 _MONTH_YEAR = re.compile(
-    r"\b(?:(january|february|march|april|may|june|july|august|september|october|november|december"
+    r"\b(since\s+)?(?:(january|february|march|april|may|june|july|august|september|october|november|december"
     r"|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)\.?\s+)?((?:19|20)\d\d)\b",
     re.IGNORECASE,
 )
@@ -80,13 +80,15 @@ def name_different_periods(a: str, b: str) -> bool:
 
     "in February 2026" and "in May 2026" do; "Feb 2026" and "February 2026" do not, nor do
     "February 2026" and "2026" (a bare year holds every month). Under W a month or a year is
-    no longer a stored span, so this keeps two stays in different months out of dedup.
+    no longer a stored span, so this keeps two stays in different months out of dedup. A period
+    after "since" is a state start, not read: two starts overlapped as spans too, so a corrected
+    start still reaches dedup and the conflict checks.
     shortcut: English month names before a 4-digit year only ("in February" alone is not read),
-    upgrade if undated repeats in other forms are seen collapsing.
+    and any 19xx/20xx number counts as a year ("2000 users"); upgrade if either misfires.
     """
 
     def periods(text: str) -> set[tuple[str | None, str]]:
-        return {(m[:3].lower() or None, y) for m, y in _MONTH_YEAR.findall(text)}
+        return {(m[:3].lower() or None, y) for since, m, y in _MONTH_YEAR.findall(text) if not since}
 
     pa, pb = periods(a), periods(b)
     return bool(pa and pb) and not any(

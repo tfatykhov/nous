@@ -194,7 +194,9 @@ async def test_leg1_keeps_a_stay_in_another_month_under_w(w):
         ("in Feb 2026", "in February 2026", False),
         ("in Sept. 2025", "in September 2025", False),
         ("in February 2026", "in 2026", False),
-        ("since 2018", "since 2019", True),
+        ("since 2018", "since 2019", False),  # a corrected start is not a second fact
+        ("since March 2024", "since May 2024", False),
+        ("in May 2024", "since March 2024", False),  # the skipped start is not re-read as 2024
         ("in March 2024", "in March 2025", True),
         ("in February 2026", "in Lima", False),  # one side names no period
         ("the marketing 2026 plan", "the May 2026 plan", False),  # "mar" inside a word is no month
