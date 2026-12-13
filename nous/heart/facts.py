@@ -451,8 +451,8 @@ class FactManager:
     def _correction_ok(cls: dict, old: Fact, new: Fact) -> bool:
         """A CORRECTION verdict at confidence >= 0.8 that names ``old``'s claim and ``new``'s different value.
 
-        A date must be each row's own start; any other value must be words of ``old``'s text, and words of
-        ``new``'s text that ``old`` does not already say."""
+        The new text must restate the old claim: a date must be each row's own start, and the new text must name
+        the old day again; any other value must be words of both texts, replaced by words only ``new`` says."""
         try:
             conf = float(cls.get("confidence", 0.0))
         except (TypeError, ValueError):
@@ -462,10 +462,16 @@ class FactManager:
         if cls.get("relation") != "CORRECTION" or conf < 0.8 or not said or not to or said == to:
             return False
         was, now = as_date(said), as_date(to)
-        if was is not None or now is not None:
-            return None not in (was, now) and was == period(old).valid_from and now == period(new).valid_from != was
         old_text, new_text = (old.content or "").casefold(), (new.content or "").casefold()
-        return said in old_text and to in new_text and to not in old_text
+        if was is not None or now is not None:  # the new text must name the old day again ("..., not June 9")
+            start = period(old).valid_from
+            return (
+                None not in (was, now, start)
+                and was == start
+                and now == period(new).valid_from != was
+                and names_day(new_text, start)
+            )
+        return said in old_text and said in new_text and to in new_text and to not in old_text
 
     async def _apply_correction(self, cls: dict, old: Fact, new: Fact, session: AsyncSession) -> bool:
         """A CORRECTION verdict (switch on): ``new`` replaces ``old`` with lineage and no end stamped when the
@@ -1680,7 +1686,7 @@ class FactManager:
                 if relation == "UNRELATED":
                     return None
 
-                if relation == "CORRECTION":  # switch on only; not validated, both stay flagged and warned
+                if relation == "CORRECTION" and self._exact_days_on():  # not validated: both stay, flagged and warned
                     old_fact = await self._get_fact_orm(row.id, session)
                     new_fact = await self._get_fact_orm(new_fact_id, session)
                     if old_fact is not None and new_fact is not None:
@@ -1951,7 +1957,7 @@ class FactManager:
                             continue
                         if relation == "UNRELATED":
                             continue  # Skip — not actually related
-                        if relation == "CORRECTION":  # switch on only
+                        if relation == "CORRECTION" and self._exact_days_on():
                             new_fact = await self._get_fact_orm(new_fact_id, session)
                             if new_fact is not None:
                                 if not await self._apply_correction(classification, old, new_fact, session):
@@ -2161,7 +2167,7 @@ class FactManager:
         # the metadata over. Everything else confirms without it.
         # shortcut: a CORRECTION (switch on) in the band is kept and flagged like a CONTRADICTION, never validated
         # here; route it to _apply_correction if band corrections are seen in the replay.
-        if relation == "CORRECTION":
+        if relation == "CORRECTION" and self._exact_days_on():
             return "contradiction"
         if similarity < self.CONTRADICTION_SIMILARITY_MIN:
             if relation == "CONTRADICTION":
@@ -3416,7 +3422,7 @@ class FactManager:
             except (TypeError, ValueError):
                 # Malformed confidence (e.g. "high") → fail-open: KEEP BOTH.
                 conf = 0.0
-            if relation == "CORRECTION":  # switch on only: validated, else both stay flagged
+            if relation == "CORRECTION" and self._exact_days_on():  # validated, else both stay flagged
                 replaced = await self._apply_correction(cls, f_old, f_new, session)
                 await session.commit()
                 return replaced
@@ -3532,7 +3538,7 @@ class FactManager:
             except (TypeError, ValueError):
                 # Malformed confidence (e.g. "high") → fail-open: KEEP BOTH.
                 conf = 0.0
-            if relation == "CORRECTION":  # switch on only
+            if relation == "CORRECTION" and self._exact_days_on():
                 if not await self._apply_correction(cls, old, fact, session) and keep_both_ids is not None:
                     keep_both_ids.append(old.id)
                 continue

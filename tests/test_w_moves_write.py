@@ -546,3 +546,66 @@ def test_names_day(text, named):
     from nous.heart.temporal import names_day
 
     assert names_day(text, D(2026, 1, 15)) is named
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("keys", [False, True], ids=["subject", "keyed"])
+@pytest.mark.parametrize(
+    ("second", "to"),
+    [((BOGOTA, "2026-07-01"), "2026-07-01"), ((QUITO_SINCE_10, "2026-01-10"), "2026-01-10")],
+    ids=["move", "ambiguous_same_city_start"],
+)
+@pytest.mark.usefixtures("own_agent")
+async def test_a_correction_whose_new_text_never_names_the_old_day_keeps_both_flagged(
+    heart, monkeypatch, second, to, keys
+):
+    """A judge that copies both starts into a CORRECTION at 0.99 is not enough: the new text must restate the claim."""
+    verdict = {**CORRECTED, "confidence": 0.99, "corrected_claim": "2026-01-15", "corrected_to": to}
+    _setup(heart, monkeypatch, s=True, keys=keys, verdict=verdict)
+    old, new = await _pair(heart, (QUITO, "2026-01-15"), second, keys)
+    assert old.active and old.superseded_by is None and new.active
+    assert new.contradiction_of == old.id
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize(
+    ("keys", "band"), [(False, False), (True, False), (False, True)], ids=["subject", "keyed", "dedup_band"]
+)
+@pytest.mark.usefixtures("own_agent")
+async def test_with_the_switch_off_a_correction_verdict_is_an_unknown_label_as_on_main(heart, monkeypatch, keys, band):
+    """Switch off, cosine 0.90: a stray CORRECTION neither replaces nor flags. In the dedup band (threshold 0.85)
+    main confirms the second into the first."""
+    _setup(heart, monkeypatch, s=True, keys=keys, switch=False, verdict=CORRECTED)
+    if band:
+        _flags(heart, s=True, r2=False, fact_native_cosine_threshold=0.85, **MAIN)
+        monkeypatch.setattr(heart.facts, "_band_budget_ok", lambda: True)
+    a = await _learn(heart, None, JUNE_9, 1.0, keys=keys, valid_from="2026-06-09")
+    b = await _learn(heart, None, JUNE_2, 0.9, keys=keys, valid_from="2026-06-02")
+    if band:
+        assert a == b
+        return
+    async with heart.db.session() as session:
+        old, new = await _row(session, a), await _row(session, b)
+    assert old.active and old.superseded_by is None and new.active and new.contradiction_of is None
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("point", [False, True], ids=["corrected_start", "old_point"])
+@pytest.mark.usefixtures("own_agent")
+async def test_a_correction_in_the_judged_band_with_a_low_dedup_threshold(heart, monkeypatch, point):
+    """Prod-like dedup (0.85) and cosine 0.90, subject path, S on."""
+    first, second = (
+        ((QUITO, "2026-01-15"), (POINT_CORRECTION, "2026-01-10"))
+        if point
+        else (
+            (JUNE_9, "2026-06-09"),
+            (JUNE_2, "2026-06-02"),
+        )
+    )
+    verdict = {**CORRECTED, "corrected_claim": first[1], "corrected_to": second[1]}
+    _setup(heart, monkeypatch, s=True, verdict=verdict)
+    _flags(heart, s=True, r2=False, fact_native_cosine_threshold=0.85, **EXACT)
+    monkeypatch.setattr(heart.facts, "_band_budget_ok", lambda: True)
+    old, new = await _pair(heart, first, second, False, sim=0.9, point=point)
+    assert old.active is False and old.superseded_by == new.id
+    assert new.active and (new.valid_from, new.valid_to) == (date.fromisoformat(second[1]), None)
