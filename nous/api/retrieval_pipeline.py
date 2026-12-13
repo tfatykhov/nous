@@ -2797,7 +2797,8 @@ async def _apply_source_rules(
     ``recall_deep_chunk_per_episode_enabled``: a dialogue chunk whose cosine to an earlier kept chunk of its
     conversation is at least ``recall_deep_chunk_repeat_threshold``, or that comes after
     ``recall_deep_chunk_per_episode_max`` kept chunks of it (0 = no cap), is recorded ``DEDUPED``. Document chunks and
-    chunks of an unknown conversation are left alone. ``recall_deep_correction_labels_enabled``: a dialogue chunk or episode summary that repeats the old
+    chunks of an unknown conversation are left alone.
+    ``recall_deep_correction_labels_enabled``: a dialogue chunk or episode summary that repeats the old
     claim of a superseded fact whose successor the text shows on ``search_types`` (``_CORRECTED_PASSAGES_SQL``) gets
     ``metadata["correction_label"]`` (and ``["correction_of"]``, for ``_apply_max_items`` to reword) and moves below
     the successor in ``results``; its score is unchanged and it is never dropped. The dedup runs first, on the
