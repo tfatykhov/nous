@@ -2412,6 +2412,21 @@ class SleepHandler:
             from nous.brain._entity_config import _ENTITY_CONFIG
             from nous.brain.graph_constants import episode_dead_sql
 
+            # Graph fixes 2026-12-13: retention implies the guard, so turning the guard off alone brings the prune
+            # back. `is True`: tests that mock settings as a bare MagicMock keep today's SQL.
+            keep_history = (
+                self._settings.graph_prune_keep_history_enabled is True
+                and self._settings.graph_skip_inactive_walk_enabled is True
+            )
+            # shortcut: refines is not kept, retired refinements would skew auto density, orphan repair and
+            # clusters (Codex review); keep it once those consumers check liveness.
+            history_clause = (
+                "\n                          AND NOT (e.relation IN ('contradicts', 'happened_before')"
+                " AND e.source_type = 'fact' AND e.target_type = 'fact')"
+                if keep_history
+                else ""
+            )
+
             async with self._heart.db.session() as session:
                 # `brain.decisions` has no `active` column today — decisions
                 # are append-only and reviewed-not-deleted. If/when a soft-
@@ -2451,7 +2466,7 @@ class SleepHandler:
                           -- marked inactive in the same cycle the edge is
                           -- written). recall stays safe because brain._neighbors
                           -- filters inactive facts out of expansion.
-                          AND e.relation <> 'supersedes'
+                          AND e.relation <> 'supersedes'{history_clause}
                           AND (
                             (e.source_type, e.source_id) IN (
                               SELECT node_type, id FROM inactive_nodes

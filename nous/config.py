@@ -318,6 +318,22 @@ class Settings(BaseSettings):
         default=1000,
         description="The most links to retired memories removed in one sleep.",
     )
+    # Graph fixes 2026-12-13 (Codex GRAPH-FIXES-DESIGN-REVIEW). The guard: spreading (seeds, each hop, the fan count)
+    # and the untyped one-hop window only cross facts and procedures that are active rows of this agent. Off: today.
+    graph_skip_inactive_walk_enabled: bool = Field(
+        default=False,
+        description="Links are never followed through retired facts or procedures.",
+    )
+    # Retention: the dead-edge prune keeps fact-to-fact contradicts and happened_before links to retired facts. Only
+    # in effect while graph_skip_inactive_walk_enabled is on (retention implies the guard, so a rollback of the guard
+    # alone brings the prune back). Off: today.
+    graph_prune_keep_history_enabled: bool = Field(
+        default=False,
+        description=(
+            "Sleep keeps conflict and time-order links between facts when one is retired, but only while "
+            "'Never walk through retired memories' is on."
+        ),
+    )
 
     # F054 (2026-05-03): keyword channel toggle.
     # F051 channel-isolation eval (90 nous_prod + 20 longmemeval qrels) showed
@@ -4287,6 +4303,19 @@ class Settings(BaseSettings):
     graph_adjacency_boost_exclude_deterministic: bool = Field(
         default=False,
         description="When on, links made by fixed rules are left out when ranking results by how connected they are.",
+    )
+    # Graph fixes 2026-12-13: two results linked by several rows (refines + related_to, both directions) count once,
+    # with their heaviest row, instead of the sum of the rows. Off: today's sum.
+    graph_adjacency_max_per_pair_enabled: bool = Field(
+        default=False,
+        description="Two results joined by several links count once, by their strongest link, in the linked boost.",
+    )
+    # Graph fixes 2026-12-13: a pair with a contradicts edge (either direction) gets no positive link between them in
+    # the adjacency boost, one-hop expansion, spreading or the recall touch; with it on, contradiction warnings are
+    # checked from each shown end on its own, so a partner reached only by the vetoed link still warns. Off: today.
+    graph_contradiction_veto_enabled: bool = Field(
+        default=False,
+        description="Memories that contradict each other never lift or lead to one another through their other links.",
     )
     # F075 — Temporal fact extraction
     # All flags default OFF for dark-launch consistency (F042/F047/F067/F071 pattern).
