@@ -18,6 +18,7 @@ from uuid import uuid4
 
 import pytest
 
+from nous.heart.facts import FactManager
 from nous.heart.schemas import FactInput
 from nous.heart.temporal import Interval, compare_assertions, one_interval, restates
 from nous.storage.models import Fact
@@ -1113,3 +1114,199 @@ async def test_a_kept_move_record_is_ignored_with_the_switch_off(heart, monkeypa
     async with heart.db.session() as s:
         o = await s.get(Fact, old.id)
     assert o.active is False and o.superseded_by == new.id
+
+
+# W6 (Codex release review 2026-12-13): a correction is bound to the old claim, and is marked, not inferred.
+
+
+def _fact(content: str, start: date, slot: tuple[str, str] | None = None, subject: str = "office") -> SimpleNamespace:
+    keys = slot or (None, None)
+    return SimpleNamespace(
+        content=content,
+        subject=subject,
+        subject_key=keys[0],
+        attribute_key=keys[1],
+        valid_from=start,
+        valid_to=None,
+        event_date=None,
+    )
+
+
+TWO_MOVES = "The office moved to Lima on April 1 and then to Quito on July 1, not by train."
+LIMA_2025 = "The user has been based in Lima since 2025-06-09."
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "claim", "expected"),
+    [
+        # positive controls: the retraction is bound to the old day or value
+        ((JUNE_9, D(2026, 6, 9)), (JUNE_2, D(2026, 6, 2)), None, True),
+        ((JUNE_9, D(2026, 6, 9)), ("In Lima since 2026-06-02, not on 2026-06-09.", D(2026, 6, 2)), None, True),
+        ((JUNE_9, D(2026, 6, 9)), ("In Lima since June 2 instead of 9 June.", D(2026, 6, 2)), None, True),
+        ((JUNE_9, D(2026, 6, 9)), ("Actually it was June 2, not the 9th of June.", D(2026, 6, 2)), None, True),
+        ((LIMA_2025, D(2025, 6, 9)), ("Correction: since June 2, 2026, not June 9, 2025.", D(2026, 6, 2)), None, True),
+        (("The office is in Lima.", None), ("Correction: the office is in Quito, not Lima.", None), "value", True),
+        # Codex: an unrelated "not" binds nothing
+        ((LIMA, D(2026, 4, 1)), (TWO_MOVES, D(2026, 7, 1)), ("2026-04-01", "2026-07-01"), False),
+        ((JUNE_9, D(2026, 6, 9)), ("Correction: since 2026-06-02, June 9 was not right.", D(2026, 6, 2)), None, False),
+        ((JUNE_9, D(2026, 6, 9)), ("Not since June 2, but since June 9 it was Lima.", D(2026, 6, 2)), None, False),
+        (("The office is in Lima.", None), ("Correction: Quito, not by train, Lima.", None), "value", False),
+        # Codex: the two written years swapped
+        ((LIMA_2025, D(2025, 6, 9)), ("Correction: since June 2, 2025, not June 9, 2026.", D(2026, 6, 2)), None, False),
+        ((LIMA_2025, D(2025, 6, 9)), ("Correction: since June 2, not June 9, 2026.", D(2026, 6, 2)), None, False),
+        ((LIMA_2025, D(2025, 6, 9)), ("Correction: since June 2, 2025, not June 9.", D(2026, 6, 2)), None, False),
+    ],
+    ids=[
+        *("bound_not", "not_on_iso", "instead_of", "actually_not_the", "years_matched", "value_bound"),
+        *("unrelated_not", "not_after_day", "not_before_new_day", "value_unbound"),
+        *("years_swapped", "old_day_wrong_year", "new_day_wrong_year"),
+    ],
+)
+def test_a_correction_retracts_the_old_claim_itself(old, new, claim, expected):
+    if claim == "value":
+        claim = ("lima", "quito")
+    elif claim is None:
+        claim = (old[1].isoformat(), new[1].isoformat())
+    verdict = {**CORRECTED, "confidence": 0.99, "corrected_claim": claim[0], "corrected_to": claim[1]}
+    old_row, new_row = _fact(old[0], old[1]), _fact(new[0], new[1])
+    assert FactManager._correction_ok(verdict, old_row, new_row) is expected
+
+
+@pytest.mark.parametrize(
+    ("old_slot", "new_slot", "expected"),
+    [
+        (("office", "opening"), ("office", "hiring"), False),  # Codex: a shared subject overrode two keys
+        (("office", "opening"), ("office", "opening"), True),
+        (("office", "opening"), None, True),  # one row unkeyed: the shared subject decides
+    ],
+    ids=["two_keys", "one_slot", "one_unkeyed"],
+)
+def test_a_shared_subject_never_corrects_across_two_full_keys(old_slot, new_slot, expected):
+    verdict = {**CORRECTED, "confidence": 0.99}
+    old_row, new_row = _fact(JUNE_9, D(2026, 6, 9), old_slot), _fact(JUNE_2, D(2026, 6, 2), new_slot)
+    assert FactManager._correction_ok(verdict, old_row, new_row) is expected
+
+
+async def _learn_as(heart, content: str, start: str, sim: float, slot: tuple[str, str] | None, subject: str):
+    keys = {"subject_key": slot[0], "attribute_key": slot[1]} if slot else {}
+    detail = await heart.learn(
+        FactInput(content=content, subject=subject, source="episode_summarizer", valid_from=start, **keys),
+        precomputed_embedding=_vec(sim),
+    )
+    return detail.id
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("s", [False, True], ids=["s_off", "s_on"])
+@pytest.mark.parametrize(
+    ("first", "second", "claim", "slots"),
+    [
+        (
+            ("The office opening has been planned since 2026-06-09.", "2026-06-09"),
+            ("Correction: the office hiring has been planned since 2026-06-02, not June 9.", "2026-06-02"),
+            ("2026-06-09", "2026-06-02"),
+            (("office", "opening"), ("office", "hiring")),
+        ),
+        ((LIMA, "2026-04-01"), (TWO_MOVES, "2026-07-01"), ("2026-04-01", "2026-07-01"), (None, None)),
+        (
+            (LIMA_2025, "2025-06-09"),
+            ("Correction: the user has been based in Lima since June 2, 2025, not June 9, 2026.", "2026-06-02"),
+            ("2025-06-09", "2026-06-02"),
+            (None, None),
+        ),
+    ],
+    ids=["conflicting_keys", "unrelated_not", "years_swapped"],
+)
+@pytest.mark.usefixtures("own_agent")
+async def test_codex_false_corrections_keep_both(heart, monkeypatch, first, second, claim, slots, s):
+    """Codex's three counterexamples through ``learn`` at cosine 0.90, a 0.99 CORRECTION with current_fact=new:
+    the old row is never retired."""
+    verdict = {**CORRECTED, "confidence": 0.99, "corrected_claim": claim[0], "corrected_to": claim[1]}
+    cls = _setup(heart, monkeypatch, s=s, keys=slots[0] is not None, verdict=verdict)
+    a = await _learn_as(heart, *first, 1.0, slots[0], "office location")
+    b = await _learn_as(heart, *second, 0.9, slots[1], "office location")
+    assert a != b and cls.await_count >= 1
+    async with heart.db.session() as session:
+        old, new = await _row(session, a), await _row(session, b)
+    assert old.active and old.superseded_by is None
+    assert new.active and new.superseded_by is None
+
+
+@pytest.mark.postgres_only
+@pytest.mark.usefixtures("own_agent")
+async def test_years_matched_to_their_own_days_still_replace(heart, monkeypatch):
+    """Positive control for the swapped years: the same pair, each year beside its own day, replaces."""
+    verdict = {**CORRECTED, "confidence": 0.99, "corrected_claim": "2025-06-09", "corrected_to": "2026-06-02"}
+    _setup(heart, monkeypatch, s=True, verdict=verdict)
+    a = await _learn_as(heart, LIMA_2025, "2025-06-09", 1.0, None, "office location")
+    text = "Correction: the user has been based in Lima since June 2, 2026, not June 9, 2025."
+    b = await _learn_as(heart, text, "2026-06-02", 0.9, None, "office location")
+    async with heart.db.session() as session:
+        old, new = await _row(session, a), await _row(session, b)
+    assert old.active is False and old.superseded_by == b and old.valid_to is None
+    assert new.active
+
+
+@pytest.mark.postgres_only
+@pytest.mark.usefixtures("own_agent")
+async def test_close_false_without_the_marker_is_not_a_correction(heart, monkeypatch):
+    """Switch on, S off: an earlier start does not displace a dated row. Only ``corrected=True`` does; ``close=False``
+    alone no longer counts as a correction."""
+    _flags(heart, s=False, **EXACT)
+    agent = heart.facts.agent_id
+    old = await _stored(heart, agent, QUITO, datetime(2026, 11, 1, tzinfo=UTC), valid_from=D(2026, 1, 15))
+    new = await _stored(heart, agent, QUITO_SINCE_10, datetime(2026, 11, 2, tzinfo=UTC), valid_from=D(2026, 1, 10))
+    async with heart.db.session() as s:
+        assert await heart.facts.apply_supersession(new.id, old.id, s, close=False) is False
+        assert await heart.facts.apply_supersession(new.id, old.id, s, close=False, corrected=True) is True
+        await s.commit()
+    async with heart.db.session() as s:
+        o = await s.get(Fact, old.id)
+    assert o.active is False and o.superseded_by == new.id and o.valid_to is None
+
+
+NAN_MOVE = {**UPDATE_NEW, "confidence": float("nan")}
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("keys", [False, True], ids=["subject", "keyed"])
+@pytest.mark.usefixtures("own_agent")
+async def test_a_nan_verdict_on_two_starts_changes_no_interval_on_write(heart, monkeypatch, keys):
+    """S on, an UPDATE at NaN confidence: the subject path (keys off) and the keyed path (keys on) keep both open."""
+    _setup(heart, monkeypatch, s=True, keys=keys, verdict=NAN_MOVE)
+    old, new = await _pair(heart, (QUITO, "2026-01-15"), (BOGOTA, "2026-07-01"), keys)
+    assert old.active and old.superseded_by is None and old.valid_to is None
+    assert new.active and new.valid_to is None
+
+
+@pytest.mark.postgres_only
+@pytest.mark.usefixtures("own_agent")
+async def test_a_nan_verdict_on_two_starts_changes_no_interval_in_the_sweep(heart, monkeypatch):
+    cls, _budget, old, new = await _kept_pair(heart, monkeypatch, s=True, verdict=NAN_MOVE)
+    assert await _sweep(heart) == [False]
+    assert cls.await_count == 1
+    async with heart.db.session() as s:
+        o, n = await s.get(Fact, old.id), await s.get(Fact, new.id)
+    assert o.active and o.valid_to is None and n.active and n.valid_to is None
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize(
+    ("s", "verdict", "recorded"),
+    [
+        (True, {**CONTRADICTION, "confidence": 0.99}, 1),
+        (False, {**CORRECTED, "confidence": 0.99}, 1),  # names June 9, neither row's start: refused
+        (True, {**CORRECTED, "confidence": 0.99}, 1),
+        (True, UPDATE_NEW, 0),  # a move under S: closed, so the sweep's SQL leaves the pair out
+    ],
+    ids=["s_on_contradiction", "refused_correction_s_off", "refused_correction_s_on", "s_on_move"],
+)
+@pytest.mark.usefixtures("own_agent")
+async def test_a_judged_pair_both_keep_is_judged_once_over_two_sweeps(heart, monkeypatch, s, verdict, recorded):
+    cls, budget, old, new = await _kept_pair(heart, monkeypatch, s=s, verdict=verdict)
+    assert await _sweep(heart) == [False]
+    await _sweep(heart)
+    assert (cls.await_count, budget.call_count, await _kept_records(heart)) == (1, 1, recorded)
+    async with heart.db.session() as s_:
+        o, n = await s_.get(Fact, old.id), await s_.get(Fact, new.id)
+    assert o.active and n.active
