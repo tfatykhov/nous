@@ -393,3 +393,105 @@ async def test_the_summary_route_with_no_subject_judges_different_starts_above_t
     else:
         assert first.active and first.superseded_by is None and first.valid_to is None
         assert second.active and second.valid_to == date(2026, 6, 30)
+
+
+# Keyed sweep, switch on, S off: a judged move both keep is recorded and not judged again while it holds.
+
+
+async def _kept_pair(heart, monkeypatch, *, s: bool = False, flags: dict = EXACT):
+    from datetime import UTC, datetime
+
+    _flags(heart, s=s, **flags)
+    cls = _classifier(monkeypatch, heart, UPDATE_NEW)
+    budget = MagicMock(return_value=True)
+    monkeypatch.setattr(heart.facts, "_key_budget_ok", budget)
+    agent = heart.facts.agent_id
+    old = await _stored(heart, agent, QUITO, datetime(2026, 11, 1, tzinfo=UTC), valid_from=D(2026, 1, 15))
+    new = await _stored(heart, agent, BOGOTA, datetime(2026, 11, 2, tzinfo=UTC), valid_from=D(2026, 7, 1))
+    return cls, budget, old, new
+
+
+async def _sweep(heart) -> list[bool]:
+    pairs = await heart.facts.find_key_conflict_pairs(limit=10)
+    return [await heart.facts.resolve_key_conflict_pair(p["id1"], p["id2"], p["c1"], p["c2"]) for p in pairs]
+
+
+async def _kept_records(heart) -> int:
+    from sqlalchemy import text
+
+    q = "SELECT count(*) FROM nous_system.events WHERE agent_id = :a AND event_type = 'key_sweep_keep_both'"
+    async with heart.db.session() as s:
+        return (await s.execute(text(q), {"a": heart.facts.agent_id})).scalar_one()
+
+
+async def _edit(heart, fact_id, **cols) -> None:
+    async with heart.db.session() as s:
+        row = await s.get(Fact, fact_id)
+        for k, v in cols.items():
+            setattr(row, k, v)
+        await s.commit()
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("change", ["text", "date", "s"])
+@pytest.mark.usefixtures("own_agent")
+async def test_a_kept_move_is_not_judged_again_until_it_changes(heart, monkeypatch, change):
+    cls, budget, old, new = await _kept_pair(heart, monkeypatch)
+    assert await _sweep(heart) == [False]
+    assert (cls.await_count, budget.call_count, await _kept_records(heart)) == (1, 1, 1)
+    assert await _sweep(heart) == [False]  # the pair is still read, but costs no call and no budget
+    assert (cls.await_count, budget.call_count) == (1, 1)
+    async with heart.db.session() as s:
+        o, n = await s.get(Fact, old.id), await s.get(Fact, new.id)
+    assert o.active and n.active and o.valid_to is None and n.valid_to is None
+    if change == "text":
+        await _edit(heart, old.id, content="The office moved to Quito, Ecuador, on 2026-01-15.")
+    elif change == "date":
+        await _edit(heart, new.id, valid_from=D(2026, 7, 2))
+    else:
+        _flags(heart, s=True, **EXACT)
+    await _sweep(heart)
+    assert cls.await_count == 2  # eligible again
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("failure", ["error", "budget"])
+@pytest.mark.usefixtures("own_agent")
+async def test_an_error_or_a_budget_deferral_is_not_recorded(heart, monkeypatch, failure):
+    cls, budget, _old, _new = await _kept_pair(heart, monkeypatch)
+    if failure == "error":
+        cls.side_effect = [None, UPDATE_NEW, UPDATE_NEW]
+    else:
+        budget.side_effect = [False, True, True]
+    assert await _sweep(heart) == [False]
+    assert (cls.await_count, await _kept_records(heart)) == (int(failure == "error"), 0)
+    await _sweep(heart)  # judged again, now kept and recorded
+    calls = cls.await_count
+    assert await _kept_records(heart) == 1
+    await _sweep(heart)
+    assert cls.await_count == calls
+
+
+@pytest.mark.postgres_only
+@pytest.mark.usefixtures("own_agent")
+async def test_a_stale_page_text_is_neither_judged_nor_recorded(heart, monkeypatch):
+    cls, budget, old, _new = await _kept_pair(heart, monkeypatch)
+    (p,) = await heart.facts.find_key_conflict_pairs(limit=10)
+    await _edit(heart, old.id, content="The office moved to Quito, Ecuador, on 2026-01-15.")
+    assert await heart.facts.resolve_key_conflict_pair(p["id1"], p["id2"], p["c1"], p["c2"]) is False
+    assert (cls.await_count, budget.call_count, await _kept_records(heart)) == (0, 0, 0)
+
+
+@pytest.mark.postgres_only
+@pytest.mark.usefixtures("own_agent")
+async def test_a_kept_move_record_is_ignored_with_the_switch_off(heart, monkeypatch):
+    """Recorded under the switch, then rolled back: S off, main's sweep judges the pair and supersedes the move."""
+    cls, _budget, old, new = await _kept_pair(heart, monkeypatch)
+    await _sweep(heart)
+    assert (cls.await_count, await _kept_records(heart)) == (1, 1)
+    _flags(heart, s=False, **MAIN)
+    assert await _sweep(heart) == [True]
+    assert cls.await_count == 2
+    async with heart.db.session() as s:
+        o = await s.get(Fact, old.id)
+    assert o.active is False and o.superseded_by == new.id

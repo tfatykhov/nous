@@ -306,7 +306,9 @@ async def audit_f027(
     for a in actions:
         d = a["data"]
         ids = d.get("source_fact_ids", []) or []
-        source_count = d.get("source_count", len(ids))
+        # The sources the action used. source_count is the whole cluster's size (the
+        # cooldown key), more than the sources when protected members were left out.
+        source_count = len(ids)
         source_facts = []
         for sid in ids[:sample_cap]:
             try:
@@ -339,7 +341,7 @@ async def audit_f027(
             event_type="f027_cluster_merge",
             action_summary=(
                 f"{d.get('outcome', '?')} on {d.get('subject', '?')[:40]} "
-                f"({d.get('source_count', len(ids))} facts)"
+                f"({source_count} facts)"
             ),
             verdict=verdict.get("verdict", "ambiguous"),
             reason=verdict.get("reason", ""),
