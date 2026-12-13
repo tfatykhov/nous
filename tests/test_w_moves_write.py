@@ -462,12 +462,26 @@ def _keyed(interval: Interval, subject: str | None, attribute: str | None) -> Si
         (ANA, ANA.replace("Ana", "Eva"), None, None, False),  # a first word that is a value is read
         ("He moved to the capital on 2026-04-01.", "She moved to the capital on 2026-04-01.", None, None, False),
         (LIMA, LIMA.replace("The office", "the office"), None, None, True),  # a sentence-case "The"
+        (ANA, ANA.replace("moved to", "lives in"), None, None, True),  # another verb of the fixed set
+        (LIMA, LIMA.replace("moved", "has moved"), None, None, False),  # any other rewording keeps both
+        # a symbol is part of the claim, never skipped
+        ("The Acme fee was $5 on 2026-04-01.", "The Acme fee was €5 on 2026-04-01.", None, None, False),
+        (
+            "The Acme crate is under <5 kg on 2026-04-01.",
+            "The Acme crate is under >5 kg on 2026-04-01.",
+            None,
+            None,
+            False,
+        ),
+        ("Acme switched to C++ on 2026-04-01.", "Acme switched to C on 2026-04-01.", None, None, False),
+        ("The Acme beam is 5' on 2026-04-01.", 'The Acme beam is 5" on 2026-04-01.', None, None, False),
     ],
     ids=[
         *("relocated", "month_name", "quito", "quito_keyed", "other_slot", "half_key", "one_keyed", "sign", "none"),
         *("from", "not", "fourth_fifth", "fourth_four", "fourth_from", "fourth_same"),
         *("kg_mg", "kg_mg_keyed", "route_reversed", "route_reversed_keyed", "branch", "branch_keyed"),
-        *("verb_only", "first_word_value", "pronoun", "sentence_case"),
+        *("verb_only", "first_word_value", "pronoun", "sentence_case", "lives_in", "other_rewording"),
+        *("currency", "less_more", "c_plus_plus", "feet_inches"),
     ],
 )
 def test_restates_needs_positive_evidence_of_one_claim(stored_text, new_text, stored_slot, new_slot, expected):

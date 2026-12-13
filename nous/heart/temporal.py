@@ -280,7 +280,7 @@ _DATE_PHRASE = re.compile(
 # A paraphrase of one state, read as one marker "~": "moved to", "relocated to", "lives in", "has been on", "sits on".
 # Never a negation or a direction ("not", "from", "left"): those stay words of the claim.
 _PARAPHRASE = re.compile(
-    r"\b(?:moved|relocated|lives|lived|is located|was located|is based|was based|has been|had been|is|was|sits|sat)"
+    r"\b(?:moved|relocated|lives|has been|sits)"
     r"(?:\s+(?:to|in|at|on))?\b",
     re.IGNORECASE,
 )
@@ -288,8 +288,8 @@ _PARAPHRASE = re.compile(
 _OPENER = frozenset(
     "the a an this that these those it its i my we our you your he his she her they their in on at since".split()
 )
-# A word, a signed number with its sign, decimals and percent ("+5%", "2,000"; a unit is the next word), or "~".
-_TOKEN = re.compile(r"[+\-−]?\d[\d.,]*%?|\w[\w'’-]*|~")
+# Sentence punctuation around a word; any other symbol ("$5", "<5", "C++", 5') stays part of the claim.
+_PUNCT = ".,;:!?"
 _NUMBER_WORD = re.compile(
     r"\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen"
     r"|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand"
@@ -300,9 +300,10 @@ _NUMBER_WORD = re.compile(
 
 
 def _claim(text: str) -> list[str]:
-    """The words of ``text`` in order, its date phrases dropped, a paraphrase verb read as "~" and an opening
-    function word casefolded."""
-    words = [w.rstrip(".,") for w in _TOKEN.findall(_PARAPHRASE.sub(" ~ ", _DATE_PHRASE.sub(" ", text)))]
+    """The whitespace-separated words of ``text`` in order (sentence punctuation stripped), its date phrases
+    dropped, a paraphrase verb read as "~" and an opening function word casefolded."""
+    chunks = _PARAPHRASE.sub(" ~ ", _DATE_PHRASE.sub(" ", text)).split()
+    words = [w for w in (c.strip(_PUNCT) for c in chunks) if w]
     if words and words[0].casefold() in _OPENER:
         words[0] = words[0].casefold()
     return words
@@ -311,13 +312,13 @@ def _claim(text: str) -> list[str]:
 def same_value(a: str | None, b: str | None) -> bool:
     """Positive evidence that two texts state one claim: the same words in the same order once date phrases are
     dropped and the fixed paraphrase verbs of ``_PARAPHRASE`` read as one, with at least one value among them (a
-    capitalised word other than an opening function word, a signed number, a number word or an ordinal).
+    capitalised word other than an opening function word, a word with a digit, a number word or an ordinal).
     "moved to Lima" and "relocated to Lima" do; "Lima" and "Quito", "5 kg" and "5 mg", "+5%" and "-5%", "from
-    Lima to Quito" and "from Quito to Lima", "to Lima" and "from Lima" or "not to Lima", "He" and "She", or two
-    texts with no value do not. Any other rewording keeps both."""
+    Lima to Quito" and "from Quito to Lima", "to Lima" and "from Lima" or "not to Lima", "He" and "She", "$5" and
+    "€5", or two texts with no value do not. Any other rewording or symbol keeps both."""
     words = _claim(a or "")
     return words == _claim(b or "") and any(
-        w[:1].isupper() or w[:1].isdigit() or w[:1] in "+-−" or _NUMBER_WORD.fullmatch(w) for w in words
+        w[:1].isupper() or any(c.isdigit() for c in w) or _NUMBER_WORD.fullmatch(w) for w in words
     )
 
 
