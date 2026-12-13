@@ -15,7 +15,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, and_, case, delete, exists, func, or_, select, text, update
+from sqlalchemy import ColumnElement, and_, case, delete, exists, func, literal, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, selectinload
@@ -1752,8 +1752,10 @@ class Brain:
                         and_(ntype == "procedure", nid.in_(_live_p)),
                     )
 
-                source_q = source_q.where(_live(GraphEdge.target_id, GraphEdge.target_type))
-                target_q = target_q.where(_live(GraphEdge.source_id, GraphEdge.source_type))
+                # The seed too: a retired fact must not reach a live one over a retained happened_before.
+                seed_live = _live(literal(node_id), literal(node_type))
+                source_q = source_q.where(seed_live, _live(GraphEdge.target_id, GraphEdge.target_type))
+                target_q = target_q.where(seed_live, _live(GraphEdge.source_id, GraphEdge.source_type))
             if getattr(self.settings, "graph_contradiction_veto_enabled", False) is True:
                 _ce = aliased(GraphEdge)
 
