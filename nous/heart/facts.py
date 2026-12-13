@@ -218,6 +218,8 @@ _SENTINEL_SUBJECTS = frozenset({"lesson_learned", "daily_reflection", "reflectio
 # Legacy same-subject supersession judges at most this many nearest candidates.
 # F031 candidate pages read to refill the slots of pairs that name different event periods (exact-day dates).
 _F031_PERIOD_PAGES = 5
+# Bump when the period rule changes, so pairs skipped under the old rule are read again.
+_F031_PERIOD_RULE = "w-exact-1"
 _SUBJECT_SUPERSESSION_CANDIDATES = 5
 
 
@@ -4759,7 +4761,9 @@ class FactManager:
         """
         if session is None:
             async with self.db.session() as session:
-                return await self._find_contradiction_candidates(limit, session)
+                rows = await self._find_contradiction_candidates(limit, session)
+                await session.commit()  # exact-day dates: the period skip records
+                return rows
         return await self._find_contradiction_candidates(limit, session)
 
     async def current_pair(self, id1: UUID, id2: UUID) -> list[Fact] | None:
@@ -4779,10 +4783,39 @@ class FactManager:
         limit: int,
         session: AsyncSession,
     ) -> list[dict]:
-        params: dict = {"agent_id": self.agent_id, "limit": limit, "temporal": self._temporal_supersession_on()}
         exact_days = self._exact_days_on()
-        period_cols = "f1.valid_from AS valid_from1, f2.valid_from AS valid_from2," if exact_days else ""
-        offset_clause = "OFFSET :offset" if exact_days else ""
+        # Exact-day dates: intervals that share no day leave the pair out with S off too.
+        params: dict = {
+            "agent_id": self.agent_id,
+            "limit": limit,
+            "temporal": self._temporal_supersession_on() or exact_days,
+        }
+        period_cols = offset_clause = skip_clause = ""
+        tie_order = ""
+        if exact_days:
+            # A pair once found to name different periods is skipped before LIMIT until either
+            # fact's text or dates, or the rule, change; the key covers all of them.
+            period_key = (
+                "md5(concat_ws('|', CAST(:period_rule AS text), f1.id::text, f2.id::text, f1.content, f2.content,"
+                " COALESCE(f1.valid_from::text, ''), COALESCE(f1.valid_to::text, ''),"
+                " COALESCE(f1.event_date::text, ''), COALESCE(f2.valid_from::text, ''),"
+                " COALESCE(f2.valid_to::text, ''), COALESCE(f2.event_date::text, '')))"
+            )
+            params["period_rule"] = _F031_PERIOD_RULE
+            period_cols = (
+                "f1.valid_from AS valid_from1, f1.valid_to AS valid_to1, f1.event_date AS event_date1,"
+                " f2.valid_from AS valid_from2, f2.valid_to AS valid_to2, f2.event_date AS event_date2,"
+                f" {period_key} AS period_key,"
+            )
+            skip_clause = f"""
+              AND NOT EXISTS (
+                  SELECT 1 FROM nous_system.events e
+                  WHERE e.agent_id = :agent_id
+                    AND e.event_type = 'f031_period_skip'
+                    AND e.data->>'key' = {period_key}
+              )"""
+            offset_clause = "OFFSET :offset"
+            tie_order = ", f1.id, f2.id"
         # F031 re-check cooldown: skip pairs resolved within the cooldown window
         # so genuine-KEEP_BOTH pairs aren't re-resolved every sleep cycle (wasted
         # LLM calls + LIMIT-slot starvation). Reuses the persisted resolution
@@ -4879,7 +4912,8 @@ class FactManager:
               AND f1.source IS DISTINCT FROM 'exemplar_extractor'
               AND f1.source IS DISTINCT FROM 'outside_report'
               {cooldown_clause}
-            ORDER BY similarity DESC
+              {skip_clause}
+            ORDER BY similarity DESC{tie_order}
             LIMIT :limit {offset_clause}
         """)
         if not exact_days:
@@ -4904,23 +4938,46 @@ class FactManager:
     async def _candidate_pages(self, sql: Any, params: dict, limit: int, session: AsyncSession) -> list:
         """Exact-day dates: F031 candidates with pairs naming different event periods dropped before
         judgment (a SUPERSEDE, MERGE or REMOVE verdict would lose one of two real events); a dropped
-        pair's slot is refilled from the next page.
-        shortcut: at most _F031_PERIOD_PAGES pages a cycle; such pairs write no cooldown event,
-        so they are paged past every cycle. Raise the bound if they crowd out real pairs."""
+        pair's slot is refilled from the next page, and the pair gets an ``f031_period_skip`` record
+        (not a verdict) that keeps it out of later cycles until its texts, dates or the rule change.
+        shortcut: at most _F031_PERIOD_PAGES pages a cycle; later cycles move past the recorded pairs."""
+        started = time.monotonic()
         rows: list = []
+        skipped: list = []
         params["offset"] = 0
-        for _ in range(_F031_PERIOD_PAGES):
+        pages = 0
+        cap_hit = False
+        for pages in range(1, _F031_PERIOD_PAGES + 1):
             page = (await session.execute(sql, params)).all()
-            rows += [
-                r
-                for r in page
-                if not self.periods_differ(
-                    r.content1, r.content2, Interval(r.valid_from1, None), Interval(r.valid_from2, None)
-                )
-            ]
+            for r in page:
+                one = Interval(r.valid_from1, r.valid_to1) if r.valid_from1 else Interval(r.event_date1, r.event_date1)
+                two = Interval(r.valid_from2, r.valid_to2) if r.valid_from2 else Interval(r.event_date2, r.event_date2)
+                # Both dated: the intervals decide, as the S clause in SQL does (the text rule abstains).
+                if interval_relation(one, two) == "coexist" or self.periods_differ(r.content1, r.content2, one, two):
+                    skipped.append(r)
+                else:
+                    rows.append(r)
             if len(rows) >= limit or len(page) < limit:
                 break
             params["offset"] += limit
+        else:
+            cap_hit = True
+        # Recorded after paging: a record written mid-loop would shift the OFFSET past unread pairs.
+        for r in skipped:
+            await self._emit_event(
+                session,
+                "f031_period_skip",
+                {"key": r.period_key, "fact1_id": str(r.fact1_id), "fact2_id": str(r.fact2_id)},
+            )
+        await session.flush()
+        logger.info(
+            "F031 candidates (exact-day dates): pages=%d skipped=%d cap_hit=%s eligible=%d ms=%d",
+            pages,
+            len(skipped),
+            cap_hit,
+            len(rows),
+            (time.monotonic() - started) * 1000,
+        )
         return rows
 
     async def entity_key_vocabulary(self, limit: int = 50_000) -> frozenset[str]:

@@ -415,6 +415,7 @@ async def own_agent(heart):
         async with heart.db.session() as s:
             await s.execute(text("DELETE FROM heart.facts WHERE agent_id = :a"), {"a": agent})
             await s.execute(text("DELETE FROM brain.graph_edges WHERE agent_id = :a"), {"a": agent})
+            await s.execute(text("DELETE FROM nous_system.events WHERE agent_id = :a"), {"a": agent})
             await s.commit()
 
 
@@ -722,6 +723,78 @@ async def test_f031_refills_the_slot_a_different_period_pair_held(heart, own_age
     (pair,) = await heart.facts.find_contradiction_candidates(limit=1)
     # Switch off: main's one query, the nearest pair first.
     assert {pair["fact1_id"], pair["fact2_id"]} == ({a.id, b.id} if switch else {feb.id, may.id})
+
+
+JAN_17 = date(2026, 1, 17)
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("s", [False, True], ids=["s_off", "s_on"])
+async def test_f031_reads_the_end_of_a_dated_point(heart, own_agent, s):
+    """Recheck #1067: a Jan 17 point read as open-ended covered the undated February stay."""
+    _flags(heart, s=s, **EXACT)
+    point = {"valid_from": JAN_17, "valid_to": JAN_17, "event_date": JAN_17}
+    await _stored(heart, own_agent, "The user visited Lima.", T, subject="Lima trips", embedding=_vec(1.0), **point)
+    await _stored(heart, own_agent, FEB_TRIP, T, subject="Lima trips", embedding=_vec(0.9))
+    assert await heart.facts.find_contradiction_candidates(limit=10) == []
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("switch", [True, False], ids=["switch_on", "switch_off"])
+async def test_f031_leaves_two_dated_events_alone_with_s_off(heart, own_agent, switch):
+    """W on, S off: the text rule abstains when both facts are dated, so the intervals decide."""
+    _flags(heart, s=False, **(EXACT if switch else MAIN))
+    for day, sim in ((JAN_17, 1.0), (date(2026, 1, 20), 0.9)):
+        point = {"valid_from": day, "valid_to": day, "event_date": day}
+        await _stored(heart, own_agent, "The user visited Lima.", T, subject="Lima trips", embedding=_vec(sim), **point)
+    assert len(await heart.facts.find_contradiction_candidates(limit=10)) == (0 if switch else 1)
+
+
+def _axis_vec(i: int, base: float = 0.91) -> list[float]:
+    """Pairwise cosine ``base`` between any two of these (distinct ``i``)."""
+    v = [0.0] * 1536
+    v[0] = math.sqrt(base)
+    v[1 + i] = math.sqrt(1.0 - base)
+    return v
+
+
+@pytest.mark.postgres_only
+async def test_f031_moves_past_many_different_period_pairs(heart, own_agent):
+    """Recheck #1067: 55 protected pairs at 0.91 ahead of one eligible pair at 0.78 returned 0, 0 at limit 10."""
+    _flags(heart, s=False, **EXACT)
+    months = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October")
+    for i, month in enumerate((*months, "November")):
+        content = f"The user stayed in Lima in {month} 2026."
+        await _stored(heart, own_agent, content, T, subject="Lima trips", embedding=_axis_vec(i))
+    a = await _stored(heart, own_agent, PARIS, T, subject="Tim home", embedding=_vec(1.0))
+    b = await _stored(heart, own_agent, BERLIN, T, subject="Tim home", embedding=_vec(0.78))
+    first = await heart.facts.find_contradiction_candidates(limit=10)
+    second = await heart.facts.find_contradiction_candidates(limit=10)
+    assert first == []
+    assert [{p["fact1_id"], p["fact2_id"]} for p in second] == [{a.id, b.id}]
+
+
+@pytest.mark.postgres_only
+async def test_a_period_skip_lapses_when_the_text_or_the_rule_changes(heart, own_agent, monkeypatch):
+    _flags(heart, s=False, **EXACT)
+    feb = await _stored(heart, own_agent, FEB_TRIP, T, subject="Lima trips", embedding=_vec(1.0))
+    await _stored(heart, own_agent, MAY_TRIP, T, subject="Lima trips", embedding=_vec(0.9))
+
+    async def skips() -> int:
+        async with heart.db.session() as sess:
+            q = "SELECT count(*) FROM nous_system.events WHERE agent_id = :a AND event_type = 'f031_period_skip'"
+            return (await sess.execute(text(q), {"a": own_agent})).scalar_one()
+
+    assert await heart.facts.find_contradiction_candidates(limit=10) == []
+    assert await heart.facts.find_contradiction_candidates(limit=10) == []
+    assert await skips() == 1  # the second pass read nothing
+    monkeypatch.setattr("nous.heart.facts._F031_PERIOD_RULE", "next-rule")
+    assert await heart.facts.find_contradiction_candidates(limit=10) == []
+    assert await skips() == 2
+    async with heart.db.session() as sess:
+        (await sess.get(Fact, feb.id)).content = "The user stayed in Lima in May 2026."
+        await sess.commit()
+    assert len(await heart.facts.find_contradiction_candidates(limit=10)) == 1
 
 
 @pytest.mark.postgres_only
