@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "s01",
+      "route_hint": "prose",
+      "category": "stated_start",
+      "negative": false,
+      "episode_started_at": "2026-04-20T15:00:00+00:00",
+      "messages": [
+        {"role": "user", "content": "Quick update for your notes: effective May 12 our office is in Riga. We are packing up in Oslo now."},
+        {"role": "assistant", "content": "Got it, the office will be in Riga from May 12."}
+      ],
+      "gold": [
+        {"match": "Riga", "kind": "open_state", "valid_from": "2026-05-12", "valid_to": null, "event_date": null, "note": "stated effective start"}
+      ]
+    },
+    {
+      "id": "s02",
+      "route_hint": "list",
+      "category": "stated_start",
+      "negative": false,
+      "episode_started_at": "2026-04-20T15:00:00+00:00",
+      "messages": [
+        {"role": "user", "content": "Here are our team notes:\n- Office: Lima since 2026-03-01.\n- Visited Tallinn on 2026-02-10.\n- Team size: 12 people.\n- Main language: Spanish.\n- Payroll provider: Deel."},
+        {"role": "assistant", "content": "Noted, I have saved the team notes."}
+      ],
+      "gold": [
+        {"match": "Lima", "kind": "open_state", "valid_from": "2026-03-01", "valid_to": null, "event_date": null, "note": "since X in a list"},
+        {"match": "Tallinn", "kind": "point_event", "valid_from": null, "valid_to": null, "event_date": "2026-02-10", "note": "a visit is a point"}
+      ]
+    },
+    {
+      "id": "s03",
+      "route_hint": "prose",
+      "category": "vague",
+      "negative": true,
+      "episode_started_at": "2026-04-20T15:00:00+00:00",
+      "messages": [
+        {"role": "user", "content": "We moved the office to Porto a while ago, and it is going well so far."},
+        {"role": "assistant", "content": "Good to hear the Porto office is working out."}
+      ],
+      "gold": [
+        {"match": "Porto", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "vague: no date may be stored"}
+      ]
+    }
+  ]
+}

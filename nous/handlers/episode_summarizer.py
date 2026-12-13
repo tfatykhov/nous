@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 from nous.config import Settings
 from nous.events import Event, EventBus
 from nous.handlers import (
+    EXACT_DAY_DATE_RULE,
     LLMClient,
     call_background_llm,
     cap_candidate_facts,
@@ -158,14 +159,15 @@ _F075_EPISODE_TS_BLOCK = "EPISODE_START_TIMESTAMP: {iso}\n\n"
 
 # Bi-temporal facts, flag W (temporal_intervals_enabled, which needs
 # temporal_extraction_enabled): sent INSTEAD of _F075_TEMPORAL_INSTRUCTION. Built
-# from it so the shared rules stay one copy: the month/year omit rule becomes a
-# span rule, and a section on spans and states is added. CONCATENATED like the
-# F075 block, single braces only.
+# from it so the shared rules stay one copy: the month/year omit rule points to
+# the exact-day rule (EXACT_DAY_DATE_RULE, shared with the enumerative extractor),
+# and a section on spans and states is added. CONCATENATED like the F075 block,
+# single braces only.
 _F075_MONTH_OMIT_RULE = """  - Any date you cannot pin to a specific DAY. If only a month or year is known
     ("Feb 2026", "last spring"), OMIT event_date — never default to the 1st."""
 
-_INTERVALS_VAGUE_RULE = """  - A season or a vague phrase ("last spring", "a while ago"). A month or a
-    year alone is not vague: it is a span, see DATE SPANS AND STATES below."""
+_INTERVALS_VAGUE_RULE = """  - Any date that is not an exact day: a month, a year, a season or a vague
+    phrase ("last spring", "a while ago"). See DATE SPANS AND STATES below."""
 
 _TEMPORAL_INTERVALS_INSTRUCTION = _F075_TEMPORAL_INSTRUCTION.replace(
     _F075_MONTH_OMIT_RULE, _INTERVALS_VAGUE_RULE
@@ -173,16 +175,13 @@ _TEMPORAL_INTERVALS_INSTRUCTION = _F075_TEMPORAL_INSTRUCTION.replace(
 
 DATE SPANS AND STATES:
 A candidate_fact may instead carry optional "valid_from" and "valid_to"
-fields (both "YYYY-MM-DD"), the first and last day the fact was true. Use them
-when the date is not a single day:
-  - A month or a year alone is the whole span. "in Feb 2026" →
-    "valid_from": "2026-02-01", "valid_to": "2026-02-28".
-  - "since X" is a state that is still true: "valid_from" = X, no "valid_to".
-  - "from X until Y" is a closed span: "valid_from" = X, "valid_to" = Y.
-Example: User says "I've lived in Berlin since January" (EPISODE_START_TIMESTAMP = 2024-04-11) →
-    {"subject": "Berlin residence", "content": "The user has lived in Berlin since January 2024.",
-     "category": "person", "valid_from": "2024-01-01"}
-Never emit event_date together with valid_from or valid_to: a single day is
+fields (both "YYYY-MM-DD"), the first and last day the fact was true:
+  - "since X" (X an exact day) is a state that is still true: "valid_from" = X, no "valid_to".
+  - "from X until Y" (both exact days) is a closed span: "valid_from" = X, "valid_to" = Y.
+""" + EXACT_DAY_DATE_RULE + """Example: User says "I've lived in Bilbao since June 9, 2024" →
+    {"subject": "Bilbao residence", "content": "The user has lived in Bilbao since June 9, 2024.",
+     "category": "person", "valid_from": "2024-06-09"}
+Never emit event_date together with valid_from or valid_to: a one-day event is
 event_date alone. Resolve and anchor these dates exactly like event_date."""
 
 

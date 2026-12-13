@@ -16,7 +16,7 @@ from datetime import UTC, datetime
 
 # Imported at module top so monkeypatch("...enumerative_extractor.call_background_llm_structured")
 # can find the attribute in this module's namespace.
-from nous.handlers import call_background_llm_structured  # noqa: E402
+from nous.handlers import EXACT_DAY_DATE_RULE, call_background_llm_structured  # noqa: E402
 from nous.heart.chunking import chunk_text
 from nous.heart.schemas import FactInput, FactRejected, date_was_dropped
 
@@ -174,10 +174,15 @@ For each fact also list its participating named entities (subject and object sid
 _EXTRACTION_SCHEMA_INTERVALS = copy.deepcopy(_EXTRACTION_SCHEMA)
 _EXTRACTION_SCHEMA_INTERVALS["properties"]["facts"]["items"]["properties"].update(
     {
+        "event_date": {
+            "type": ["string", "null"],
+            "description": "ISO YYYY-MM-DD day of a one-day event, ONLY when an exact day is given; else null.",
+        },
         "valid_from": {
             "type": ["string", "null"],
             "description": (
-                "ISO YYYY-MM-DD first day the statement was true, when its date is not a single day; else null."
+                "ISO YYYY-MM-DD first day a state or span was true, ONLY when an exact day is given; "
+                "null for a month or a year alone."
             ),
         },
         "valid_to": {
@@ -199,22 +204,22 @@ _EVENT_DATE_RULE = (
 # With the observation date: relative dates resolve against it.
 _EVENT_DATE_RULE_OBSERVED = (
     "Observation date: {iso} (when the text was written).\n"
-    "Report event_date in ISO YYYY-MM-DD format when the statement is anchored to a single day: an explicit "
-    "date, or a relative one (\"yesterday\", \"last Tuesday\") resolved against the observation date; "
-    "omit otherwise.\n"
+    "Report event_date in ISO YYYY-MM-DD format when the statement is a one-day event anchored to a "
+    "single day: an explicit date, or a relative one (\"yesterday\", \"last Tuesday\") resolved against "
+    "the observation date; omit otherwise.\n"
 )
 
 # Without it: explicit dates only, as with W off.
 _EVENT_DATE_RULE_UNOBSERVED = (
     "Report event_date in ISO YYYY-MM-DD format ONLY when the statement itself carries an explicit "
-    "single-day date; omit otherwise.\n"
+    "single-day date and is a one-day event; omit otherwise.\n"
 )
 
 _INTERVALS_RULES = (
-    "When a statement's date is not a single day, report valid_from and valid_to "
-    "(ISO YYYY-MM-DD) instead of event_date: a month or year alone is the whole span "
-    "(\"Feb 2026\" is 2026-02-01 to 2026-02-28), \"since X\" gives valid_from only, "
-    "\"from X until Y\" gives both. Never report event_date together with valid_from or valid_to.\n"
+    "For a state or a span, report valid_from and valid_to (ISO YYYY-MM-DD) instead of event_date: "
+    "\"since X\" gives valid_from only, \"from X until Y\" gives both. "
+    + EXACT_DAY_DATE_RULE
+    + "Never report event_date together with valid_from or valid_to.\n"
 )
 
 

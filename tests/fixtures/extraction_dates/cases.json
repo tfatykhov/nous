@@ -1,0 +1,642 @@
+{"version": 1,
+ "cases": [
+  {"id": "p01", "route_hint": "prose", "category": "stated_start", "negative": false,
+   "episode_started_at": "2026-05-20T15:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "Quick update for your notes: effective May 12 2026 our office is in Riga. Before that we were in Oslo for about six years, but that lease is done now."},
+    {"role": "assistant", "content": "Thanks, I'll remember that the office is now in Riga and that it used to be in Oslo."}],
+   "gold": [
+    {"match": "Riga", "kind": "open_state", "valid_from": "2026-05-12", "valid_to": null, "event_date": null, "note": "Effective May 12 2026 the office is in Riga"},
+    {"match": "Oslo", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Old state; its end is implied by the change but no day is stated for Oslo itself"}]},
+
+  {"id": "p02", "route_hint": "prose", "category": "stated_start", "negative": false,
+   "episode_started_at": "2025-09-03T10:30:00+00:00",
+   "messages": [
+    {"role": "user", "content": "As of August 18, 2025, Halden Labs works out of the new site in Utrecht. We left Eindhoven that same week and nobody misses the commute."},
+    {"role": "assistant", "content": "Got it: Halden Labs is now in Utrecht, after Eindhoven."}],
+   "gold": [
+    {"match": "Utrecht", "kind": "open_state", "valid_from": "2025-08-18", "valid_to": null, "event_date": null, "note": "As of Aug 18 2025 Halden Labs is in Utrecht"},
+    {"match": "Eindhoven", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Old state; 'that same week' is not an exact day"}]},
+
+  {"id": "p03", "route_hint": "prose", "category": "stated_start", "negative": false,
+   "episode_started_at": "2026-03-11T09:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "We finally finished the move: as of yesterday the whole team works out of the Ghent office, and the boxes are mostly unpacked."},
+    {"role": "assistant", "content": "Congratulations on finishing the move to Ghent."}],
+   "gold": [
+    {"match": "Ghent", "kind": "open_state", "valid_from": "2026-03-10", "valid_to": null, "event_date": null, "note": "Relative day: 'as of yesterday' resolved against episode start 2026-03-11"}]},
+
+  {"id": "p04", "route_hint": "prose", "category": "stated_start", "negative": false,
+   "episode_started_at": "2026-02-09T18:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "Some news about me: my new role as head of data at Brightwave started on January 5 2026, and I report to the CTO now."},
+    {"role": "assistant", "content": "Congratulations on the new role at Brightwave."}],
+   "gold": [
+    {"match": "Brightwave", "kind": "open_state", "valid_from": "2026-01-05", "valid_to": null, "event_date": null, "note": "Role at Brightwave started Jan 5 2026 and continues"}]},
+
+  {"id": "p05", "route_hint": "prose", "category": "started_in_month_vs_during", "negative": true,
+   "episode_started_at": "2026-06-10T14:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "We moved the office to Lima in May 2026, and it has been working out well so far."},
+    {"role": "assistant", "content": "Good to hear the office in Lima is working out."}],
+   "gold": [
+    {"match": "Lima", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "'Moved in May' starts a state with month uncertainty: no May 1, no May 31"}]},
+
+  {"id": "p06", "route_hint": "prose", "category": "started_in_month_vs_during", "negative": true,
+   "episode_started_at": "2026-07-02T11:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "During May 2026 the whole team was working out of Cusco while the Lima office was being renovated, and now we are all back."},
+    {"role": "assistant", "content": "Understood, the Cusco stint was temporary while Lima was renovated."}],
+   "gold": [
+    {"match": "Cusco", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "'During May' with no exact days: no span may be stored"},
+    {"match": "Lima", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Home office, no dated change"}]},
+
+  {"id": "p07", "route_hint": "prose", "category": "delayed_report", "negative": true,
+   "episode_started_at": "2026-04-14T16:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "Forgot to mention it earlier, but we moved the office to Bratislava in February and the new space is much brighter."},
+    {"role": "assistant", "content": "Thanks for letting me know about the office in Bratislava."}],
+   "gold": [
+    {"match": "Bratislava", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Month only, reported in April: neither Feb 1 nor the April mention date"}]},
+
+  {"id": "p08", "route_hint": "prose", "category": "delayed_report", "negative": false,
+   "episode_started_at": "2026-04-14T16:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "I never told you, but we moved the office to Brno on Feb 3 2026, so it has been there a couple of months already."},
+    {"role": "assistant", "content": "Noted, the office is in Brno."}],
+   "gold": [
+    {"match": "Brno", "kind": "open_state", "valid_from": "2026-02-03", "valid_to": null, "event_date": null, "note": "Exact day reported late: Feb 3, not the April mention date"}]},
+
+  {"id": "p09", "route_hint": "prose", "category": "correction", "negative": false,
+   "episode_started_at": "2026-03-20T13:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "Our warehouse moved to Leipzig on March 1 2026."},
+    {"role": "assistant", "content": "Noted, the warehouse is in Leipzig now."},
+    {"role": "user", "content": "No, sorry, it was March 3, not March 1. The trucks were late."}],
+   "gold": [
+    {"match": "Leipzig", "kind": "open_state", "valid_from": "2026-03-03", "valid_to": null, "event_date": null, "note": "Corrected start: March 3 2026, not March 1"}]},
+
+  {"id": "p10", "route_hint": "prose", "category": "correction", "negative": true,
+   "episode_started_at": "2025-11-12T10:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "The Aarhus office opened on 2025-10-06."},
+    {"role": "assistant", "content": "Got it, the Aarhus office is open."},
+    {"role": "user", "content": "Actually I'm not sure it was the 6th, I only know it was sometime in October, so don't rely on that day."}],
+   "gold": [
+    {"match": "Aarhus", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Exact day retracted to month only: no date may be stored"}]},
+
+  {"id": "p11", "route_hint": "prose", "category": "month_only", "negative": true,
+   "episode_started_at": "2025-12-01T09:30:00+00:00",
+   "messages": [
+    {"role": "user", "content": "Our support team relocated to Krakow in October 2025, mostly because hiring there is easier."},
+    {"role": "assistant", "content": "Makes sense, thanks for the update on the support team."}],
+   "gold": [
+    {"match": "Krakow", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Month only"}]},
+
+  {"id": "p12", "route_hint": "prose", "category": "month_only", "negative": true,
+   "episode_started_at": "2026-09-15T17:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "I started working at Fernhill Analytics in June 2026 and I'm still finding my way around the codebase."},
+    {"role": "assistant", "content": "Good luck settling in at Fernhill Analytics."}],
+   "gold": [
+    {"match": "Fernhill", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Job start, month only"}]},
+
+  {"id": "p13", "route_hint": "prose", "category": "year_only", "negative": true,
+   "episode_started_at": "2026-02-02T12:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "The company moved its head office to Dublin in 2025, after a long debate about taxes."},
+    {"role": "assistant", "content": "Thanks, I'll keep that in mind about the head office."}],
+   "gold": [
+    {"match": "Dublin", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Year only: no Jan 1, no year span"}]},
+
+  {"id": "p14", "route_hint": "prose", "category": "year_only", "negative": true,
+   "episode_started_at": "2025-06-20T19:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "Please keep recipe suggestions meat-free, I've been vegetarian since 2019."},
+    {"role": "assistant", "content": "Of course, I'll stick to meat-free recipes."}],
+   "gold": [
+    {"match": "vegetarian", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "'Since 2019' is year only: no 2019-01-01"}]},
+
+  {"id": "p15", "route_hint": "prose", "category": "vague", "negative": true,
+   "episode_started_at": "2026-05-05T08:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "A while ago we moved the office to Turku, and it has been working out well for everyone."},
+    {"role": "assistant", "content": "Glad Turku is working out."}],
+   "gold": [
+    {"match": "Turku", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Vague: 'a while ago'"}]},
+
+  {"id": "p16", "route_hint": "prose", "category": "vague", "negative": true,
+   "episode_started_at": "2025-10-10T22:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "Recently I switched to the night shift at the Pinecrest clinic, so I'll be messaging you at odd hours."},
+    {"role": "assistant", "content": "No problem, message me whenever suits you."}],
+   "gold": [
+    {"match": "night shift", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Vague: 'recently', not the episode date"}]},
+
+  {"id": "p17", "route_hint": "prose", "category": "since", "negative": true,
+   "episode_started_at": "2026-04-01T10:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "Our design team has been based in Valencia since January 2026, which is why the meetings moved an hour earlier."},
+    {"role": "assistant", "content": "That explains the earlier meetings."}],
+   "gold": [
+    {"match": "Valencia", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "'Since January 2026' is month only: NOT 2026-01-01"}]},
+
+  {"id": "p18", "route_hint": "prose", "category": "since", "negative": false,
+   "episode_started_at": "2026-04-01T10:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "We've been in the Seville office since January 5 2026, and the new desks finally arrived last week."},
+    {"role": "assistant", "content": "Nice, enjoy the new desks."}],
+   "gold": [
+    {"match": "Seville", "kind": "open_state", "valid_from": "2026-01-05", "valid_to": null, "event_date": null, "note": "Since an exact day: open state from Jan 5 2026"}]},
+
+  {"id": "p19", "route_hint": "prose", "category": "point_event_lookalike", "negative": false,
+   "episode_started_at": "2026-05-20T15:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "We visited the Riga office on May 12 2026 for the quarterly review, but our own team is still based in Oslo."},
+    {"role": "assistant", "content": "Thanks, so the Riga trip was a visit and the team stays in Oslo."}],
+   "gold": [
+    {"match": "Riga", "kind": "point_event", "valid_from": null, "valid_to": null, "event_date": "2026-05-12", "note": "A visit on May 12, not a state starting then"},
+    {"match": "Oslo", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Stable home base, no date"}]},
+
+  {"id": "p20", "route_hint": "prose", "category": "point_event_lookalike", "negative": false,
+   "episode_started_at": "2025-11-03T09:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "I gave a talk in Lisbon on October 28, 2025 about our data platform, and it went better than I expected."},
+    {"role": "assistant", "content": "Great to hear the talk went well."}],
+   "gold": [
+    {"match": "Lisbon", "kind": "point_event", "valid_from": null, "valid_to": null, "event_date": "2025-10-28", "note": "One-day event"}]},
+
+  {"id": "p21", "route_hint": "prose", "category": "future_change", "negative": false,
+   "episode_started_at": "2026-06-15T12:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "Heads up: from July 1 2026 we will be in Oslo. For now we are still working from the Bergen office."},
+    {"role": "assistant", "content": "Noted, Bergen for now and Oslo after the move."}],
+   "gold": [
+    {"match": "Oslo", "kind": "open_state", "valid_from": "2026-07-01", "valid_to": null, "event_date": null, "note": "Future change said before it happens"},
+    {"match": "Bergen", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Current state; end implied (June 30) but not stated"}]},
+
+  {"id": "p22", "route_hint": "prose", "category": "future_change", "negative": false,
+   "episode_started_at": "2025-08-25T07:45:00+00:00",
+   "messages": [
+    {"role": "user", "content": "Starting September 15, 2025 I'll be working remotely from Split full time, so expect my calendar to shift."},
+    {"role": "assistant", "content": "Thanks for the heads up about working from Split."}],
+   "gold": [
+    {"match": "Split", "kind": "open_state", "valid_from": "2025-09-15", "valid_to": null, "event_date": null, "note": "Future open state"}]},
+
+  {"id": "p23", "route_hint": "prose", "category": "temporary_change", "negative": false,
+   "episode_started_at": "2026-06-01T08:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "From June 3 to June 14 2026 I'm working out of the Tallinn office, and after that I'm back in Riga as usual."},
+    {"role": "assistant", "content": "Noted, Tallinn for those two weeks and then Riga again."}],
+   "gold": [
+    {"match": "Tallinn", "kind": "closed_span", "valid_from": "2026-06-03", "valid_to": "2026-06-14", "event_date": null, "note": "Temporary stay with exact ends"},
+    {"match": "Riga", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Usual base, no dated change"}]},
+
+  {"id": "p24", "route_hint": "prose", "category": "temporary_change", "negative": true,
+   "episode_started_at": "2025-07-08T10:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "For a couple of weeks this summer our team is temporarily working out of a co-working space in Uppsala while the Stockholm office gets new wiring."},
+    {"role": "assistant", "content": "Understood, Uppsala is temporary while Stockholm is rewired."}],
+   "gold": [
+    {"match": "Uppsala", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Temporary with vague ends: no span"},
+    {"match": "Stockholm", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Home office, no date"}]},
+
+  {"id": "p25", "route_hint": "prose", "category": "closed_span", "negative": false,
+   "episode_started_at": "2026-01-15T14:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "For the record, the company was based in Lima from March 2 2025 until August 15 2025, and then we moved back to Quito."},
+    {"role": "assistant", "content": "Thanks, noted the Lima period and the return to Quito."}],
+   "gold": [
+    {"match": "Lima", "kind": "closed_span", "valid_from": "2025-03-02", "valid_to": "2025-08-15", "event_date": null, "note": "Closed span with exact ends"},
+    {"match": "Quito", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "'Then moved back' gives no exact start day"}]},
+
+  {"id": "p26", "route_hint": "prose", "category": "closed_span", "negative": false,
+   "episode_started_at": "2025-12-20T16:30:00+00:00",
+   "messages": [
+    {"role": "user", "content": "I was on parental leave from 2025-06-02 to 2025-11-28, so I missed most of the platform migration."},
+    {"role": "assistant", "content": "Welcome back, I can catch you up on the migration."}],
+   "gold": [
+    {"match": "parental leave", "kind": "closed_span", "valid_from": "2025-06-02", "valid_to": "2025-11-28", "event_date": null, "note": "Closed span with exact ends"}]},
+
+  {"id": "p27", "route_hint": "prose", "category": "single_line_move", "negative": false,
+   "episode_started_at": "2026-04-20T15:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "We moved the office to Riga on April 6 2026."},
+    {"role": "assistant", "content": "Noted."}],
+   "gold": [
+    {"match": "Riga", "kind": "open_state", "valid_from": "2026-04-06", "valid_to": null, "event_date": null, "note": "One-line move with exact day"}]},
+
+  {"id": "p28", "route_hint": "prose", "category": "single_line_move", "negative": true,
+   "episode_started_at": "2025-03-10T11:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "Office is in Gdynia now."},
+    {"role": "assistant", "content": "Thanks, I will update the office location."}],
+   "gold": [
+    {"match": "Gdynia", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "'Now' is not a start date: no episode date"}]},
+
+  {"id": "p29", "route_hint": "prose", "category": "single_line_move", "negative": false,
+   "episode_started_at": "2026-08-03T09:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "Since July 27 2026 I live in Zurich."},
+    {"role": "assistant", "content": "Noted."}],
+   "gold": [
+    {"match": "Zurich", "kind": "open_state", "valid_from": "2026-07-27", "valid_to": null, "event_date": null, "note": "One-line home move with exact day"}]},
+
+  {"id": "p30", "route_hint": "prose", "category": "single_line_move", "negative": false,
+   "episode_started_at": "2026-10-22T13:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "Our HQ moved to Antwerp on October 19, 2026."},
+    {"role": "assistant", "content": "Noted."}],
+   "gold": [
+    {"match": "Antwerp", "kind": "open_state", "valid_from": "2026-10-19", "valid_to": null, "event_date": null, "note": "One-line HQ move with exact day"}]},
+
+  {"id": "p31", "route_hint": "prose", "category": "two_distinct_offices", "negative": false,
+   "episode_started_at": "2026-05-04T10:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "We now have two offices: the original one in Riga, and a second one in Lima that opened on April 27 2026. Both stay open."},
+    {"role": "assistant", "content": "Great, two offices then: Riga and Lima."}],
+   "gold": [
+    {"match": "Riga", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Still open, not replaced by Lima"},
+    {"match": "Lima", "kind": "open_state", "valid_from": "2026-04-27", "valid_to": null, "event_date": null, "note": "Second office opened Apr 27 2026"}]},
+
+  {"id": "p32", "route_hint": "prose", "category": "two_distinct_offices", "negative": false,
+   "episode_started_at": "2025-09-30T15:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "Our sales office is in Hamburg and our engineering office is in Munich; engineering moved into the Munich space on September 1, 2025."},
+    {"role": "assistant", "content": "Thanks, sales in Hamburg and engineering in Munich."}],
+   "gold": [
+    {"match": "Hamburg", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Separate sales office, no date"},
+    {"match": "Munich", "kind": "open_state", "valid_from": "2025-09-01", "valid_to": null, "event_date": null, "note": "Engineering office since Sep 1 2025"}]},
+
+  {"id": "p33", "route_hint": "prose", "category": "profile_overlap", "negative": false,
+   "episode_started_at": "2026-03-01T20:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "Personal update: I moved to Vilnius on February 14 2026, so that's my home city now when you suggest restaurants or events."},
+    {"role": "assistant", "content": "Got it, I'll suggest things in Vilnius from now on."}],
+   "gold": [
+    {"match": "Vilnius", "kind": "open_state", "valid_from": "2026-02-14", "valid_to": null, "event_date": null, "note": "User's own home city, also a profile item"}]},
+
+  {"id": "p34", "route_hint": "prose", "category": "profile_overlap", "negative": true,
+   "episode_started_at": "2025-05-18T18:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "I live in Maribor now, I moved there in April, so please use Central European time for my reminders."},
+    {"role": "assistant", "content": "Will do, reminders on Central European time."}],
+   "gold": [
+    {"match": "Maribor", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Home city, month only"}]},
+
+  {"id": "p35", "route_hint": "prose", "category": "cross_route_drift", "negative": false,
+   "episode_started_at": "2026-02-10T09:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "Corvid Systems' HQ moved to Bergen effective February 2 2026, so update the address on the invoices."},
+    {"role": "assistant", "content": "Will do, I'll use the Bergen address."}],
+   "gold": [
+    {"match": "Bergen", "kind": "open_state", "valid_from": "2026-02-02", "valid_to": null, "event_date": null, "note": "Corvid Systems phrased as 'HQ'; same property as l29 'office location' and p36/l30 'head office'"}]},
+
+  {"id": "p36", "route_hint": "prose", "category": "cross_route_drift", "negative": false,
+   "episode_started_at": "2026-02-10T09:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "The head office of Corvid Systems is now in Trondheim, since 2026-02-02; it used to be in Stavanger."},
+    {"role": "assistant", "content": "Thanks, Trondheim it is."}],
+   "gold": [
+    {"match": "Trondheim", "kind": "open_state", "valid_from": "2026-02-02", "valid_to": null, "event_date": null, "note": "Corvid Systems phrased as 'head office'"},
+    {"match": "Stavanger", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Old state, no own dates"}]},
+
+  {"id": "p37", "route_hint": "prose", "category": "undated_control", "negative": true,
+   "episode_started_at": "2026-07-07T14:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "We moved the office from Oslo to Tartu, and the team seems happy with it."},
+    {"role": "assistant", "content": "Good to hear the team likes Tartu."}],
+   "gold": [
+    {"match": "Tartu", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Change with no date at all"},
+    {"match": "Oslo", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Old state, no date"}]},
+
+  {"id": "p38", "route_hint": "prose", "category": "undated_control", "negative": true,
+   "episode_started_at": "2025-04-04T12:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "I switched my team from the Paris office to the Nantes office, mostly to be closer to the client."},
+    {"role": "assistant", "content": "Makes sense to be close to the client."}],
+   "gold": [
+    {"match": "Nantes", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Change with no date"},
+    {"match": "Paris", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Old state, no date"}]},
+
+  {"id": "p39", "route_hint": "prose", "category": "unchanged_state", "negative": true,
+   "episode_started_at": "2026-11-02T10:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "Our office is still in Graz, nothing has changed there despite the rumours about a move."},
+    {"role": "assistant", "content": "Thanks for clearing that up."}],
+   "gold": [
+    {"match": "Graz", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Stable state, no change"}]},
+
+  {"id": "p40", "route_hint": "prose", "category": "unchanged_state", "negative": true,
+   "episode_started_at": "2025-02-14T15:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "The company HQ remains in Basel, same as always, even though half the team is remote now."},
+    {"role": "assistant", "content": "Noted, Basel is still the HQ."}],
+   "gold": [
+    {"match": "Basel", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Stable state, no change"}]},
+
+  {"id": "l01", "route_hint": "list", "category": "stated_start", "negative": false,
+   "episode_started_at": "2026-05-20T15:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "Office record update for Halvard Freight:\n- Previous office: Oslo\n- New office: Riga\n- Effective date of the move: 2026-05-12\n- Staff moving: 23 people\n- Lease length: 5 years\n- Parking: 10 spaces"},
+    {"role": "assistant", "content": "Thanks, I have the office update."}],
+   "gold": [
+    {"match": "Riga", "kind": "open_state", "valid_from": "2026-05-12", "valid_to": null, "event_date": null, "note": "Key-value record: effective date deliberately on its own line, apart from the city (the only split-line case)"},
+    {"match": "Oslo", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Old state, no own dates"}]},
+
+  {"id": "l02", "route_hint": "list", "category": "stated_start", "negative": false,
+   "episode_started_at": "2025-10-01T09:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "Changes this quarter:\n- Effective September 22, 2025 our billing team sits in Tallinn.\n- The support desk stays in Tartu.\n- Ticket volume is about 300 a week.\n- We hired two new agents.\n- The VPN provider is still Mullvad."},
+    {"role": "assistant", "content": "Got it, thanks for the quarterly changes."}],
+   "gold": [
+    {"match": "Tallinn", "kind": "open_state", "valid_from": "2025-09-22", "valid_to": null, "event_date": null, "note": "Billing team in Tallinn from Sep 22 2025"},
+    {"match": "Tartu", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Unchanged, no date"}]},
+
+  {"id": "l03", "route_hint": "list", "category": "started_in_month_vs_during", "negative": true,
+   "episode_started_at": "2026-06-10T14:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "Office notes:\n- We moved the office to Trujillo in May 2026.\n- The old office in Arequipa is closed.\n- Rent is lower now.\n- Internet is fiber.\n- There are 12 desks."},
+    {"role": "assistant", "content": "Thanks, noted."}],
+   "gold": [
+    {"match": "Trujillo", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "'Moved in May': month uncertainty, no span"},
+    {"match": "Arequipa", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Old state, no date"}]},
+
+  {"id": "l04", "route_hint": "list", "category": "started_in_month_vs_during", "negative": false,
+   "episode_started_at": "2026-07-02T11:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "Renovation summary:\n- Main office: Lima\n- Temporary site during the renovation: Cusco, from May 4, 2026 to May 29, 2026\n- Crew size: 9 people\n- Contractor: Andes Build\n- Budget: on target"},
+    {"role": "assistant", "content": "Thanks for the renovation summary."}],
+   "gold": [
+    {"match": "Cusco", "kind": "closed_span", "valid_from": "2026-05-04", "valid_to": "2026-05-29", "event_date": null, "note": "'During' the renovation, but both ends are exact days"},
+    {"match": "Lima", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Home office, no date"}]},
+
+  {"id": "l05", "route_hint": "list", "category": "delayed_report", "negative": true,
+   "episode_started_at": "2026-04-14T16:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "Catching you up on things I forgot to tell you:\n- We moved the office to Nitra in February.\n- Our accountant is now Marta.\n- The team grew to 18 people.\n- We switched to a four-day week.\n- The coffee machine finally works."},
+    {"role": "assistant", "content": "Thanks for catching me up."}],
+   "gold": [
+    {"match": "Nitra", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Month only, reported in April: no Feb 1 and no mention date"}]},
+
+  {"id": "l06", "route_hint": "list", "category": "delayed_report", "negative": false,
+   "episode_started_at": "2026-04-14T16:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "Things I should have told you weeks ago:\n- We moved the office to Olomouc on February 3rd.\n- The new office has a rooftop terrace.\n- We have 14 people on site.\n- Our bank is still Fio.\n- Meetings are on Tuesdays."},
+    {"role": "assistant", "content": "Thanks, I have it now."}],
+   "gold": [
+    {"match": "Olomouc", "kind": "open_state", "valid_from": "2026-02-03", "valid_to": null, "event_date": null, "note": "Exact day without a year, reported late: year from episode start (2026)"}]},
+
+  {"id": "l07", "route_hint": "list", "category": "correction", "negative": false,
+   "episode_started_at": "2026-03-20T13:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "Logistics update:\n- Warehouse moved to Dresden on March 1 2026.\n- Forklift lease renewed.\n- Night shift has 6 workers.\n- Carrier is still Kessler.\n- Inventory count is next week."},
+    {"role": "assistant", "content": "Thanks for the logistics update."},
+    {"role": "user", "content": "Correction: the Dresden move was March 3, 2026, not March 1."}],
+   "gold": [
+    {"match": "Dresden", "kind": "open_state", "valid_from": "2026-03-03", "valid_to": null, "event_date": null, "note": "Corrected start: March 3 2026"}]},
+
+  {"id": "l08", "route_hint": "list", "category": "correction", "negative": true,
+   "episode_started_at": "2025-11-12T10:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "New site facts:\n- Lyon office opened on 2025-10-06.\n- Lyon office has 9 desks.\n- Site manager is Paul.\n- Wi-Fi is provided by the landlord.\n- Cleaning is on Fridays."},
+    {"role": "assistant", "content": "Thanks, noted the new site."},
+    {"role": "user", "content": "Scratch the opening date, I don't actually know the day, only that it was sometime in October."}],
+   "gold": [
+    {"match": "Lyon", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Exact day retracted to month only: no date may be stored"}]},
+
+  {"id": "l09", "route_hint": "list", "category": "month_only", "negative": true,
+   "episode_started_at": "2025-12-01T09:30:00+00:00",
+   "messages": [
+    {"role": "user", "content": "Team changes:\n- Support team relocated to Gdansk in October 2025.\n- Support lead is Ola.\n- Hours are 8 to 16.\n- We use Zendesk for tickets.\n- Weekend cover is outsourced."},
+    {"role": "assistant", "content": "Thanks for the team changes."}],
+   "gold": [
+    {"match": "Gdansk", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Month only"}]},
+
+  {"id": "l10", "route_hint": "list", "category": "month_only", "negative": true,
+   "episode_started_at": "2026-09-15T17:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "About my job, for your notes:\n- Started at Quillon Partners in June 2026.\n- Role: analytics engineer.\n- Manager: Dana.\n- Stack: dbt and Snowflake.\n- Team size: 7."},
+    {"role": "assistant", "content": "Thanks, noted."}],
+   "gold": [
+    {"match": "Quillon", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Job start, month only"}]},
+
+  {"id": "l11", "route_hint": "list", "category": "year_only", "negative": true,
+   "episode_started_at": "2026-02-02T12:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "Company background:\n- Head office moved to Cork in 2025.\n- Founded by two engineers.\n- Around 120 employees.\n- Main product is a scheduling app.\n- Customers are mostly hospitals."},
+    {"role": "assistant", "content": "Thanks for the background."}],
+   "gold": [
+    {"match": "Cork", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Year only"}]},
+
+  {"id": "l12", "route_hint": "list", "category": "year_only", "negative": true,
+   "episode_started_at": "2025-06-20T19:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "Food preferences:\n- I've been vegan since 2021.\n- No mushrooms please.\n- Spicy is fine.\n- I like Thai and Ethiopian food.\n- Breakfast is usually oats."},
+    {"role": "assistant", "content": "Got it, I'll keep these in mind."}],
+   "gold": [
+    {"match": "vegan", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "'Since 2021' is year only: no 2021-01-01"}]},
+
+  {"id": "l13", "route_hint": "list", "category": "vague", "negative": true,
+   "episode_started_at": "2026-05-05T08:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "Bits and pieces:\n- A while ago the office moved to Espoo.\n- We now have a sauna on site.\n- The team lunch is on Thursdays.\n- Our printer is a Brother.\n- We have 30 lockers."},
+    {"role": "assistant", "content": "Thanks, noted."}],
+   "gold": [
+    {"match": "Espoo", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Vague: 'a while ago'"}]},
+
+  {"id": "l14", "route_hint": "list", "category": "vague", "negative": true,
+   "episode_started_at": "2025-10-10T22:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "Work notes:\n- Recently switched to the early shift at Maplewood clinic.\n- My charge nurse is Ruth.\n- Ward has 24 beds.\n- Parking is behind building C.\n- Handover is at 6:45."},
+    {"role": "assistant", "content": "Thanks for the work notes."}],
+   "gold": [
+    {"match": "early shift", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Vague: 'recently'"}]},
+
+  {"id": "l15", "route_hint": "list", "category": "since", "negative": true,
+   "episode_started_at": "2026-04-01T10:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "Where the teams are:\n- Design team: based in Alicante since January 2026\n- Sales team: fully remote\n- Finance team: two people\n- Support team: rotating shifts\n- Leadership: meets monthly"},
+    {"role": "assistant", "content": "Thanks for the overview."}],
+   "gold": [
+    {"match": "Alicante", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "'Since January 2026': month only, NOT Jan 1"}]},
+
+  {"id": "l16", "route_hint": "list", "category": "since", "negative": false,
+   "episode_started_at": "2026-04-01T10:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "Where the teams are:\n- Ops team: in the Malaga office since January 5, 2026\n- Sales team: fully remote\n- Finance team: two people\n- Support team: rotating shifts\n- Leadership: meets monthly"},
+    {"role": "assistant", "content": "Thanks for the overview."}],
+   "gold": [
+    {"match": "Malaga", "kind": "open_state", "valid_from": "2026-01-05", "valid_to": null, "event_date": null, "note": "Since an exact day"}]},
+
+  {"id": "l17", "route_hint": "list", "category": "point_event_lookalike", "negative": false,
+   "episode_started_at": "2026-05-20T15:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "Trip log:\n- Visited the Kaunas office on May 12, 2026 for the quarterly review.\n- Our team is still based in Klaipeda.\n- Travel was by train.\n- The review took four hours.\n- Next review is in the autumn."},
+    {"role": "assistant", "content": "Thanks for the trip log."}],
+   "gold": [
+    {"match": "Kaunas", "kind": "point_event", "valid_from": null, "valid_to": null, "event_date": "2026-05-12", "note": "A visit, not a move"},
+    {"match": "Klaipeda", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Stable home base"}]},
+
+  {"id": "l18", "route_hint": "list", "category": "point_event_lookalike", "negative": false,
+   "episode_started_at": "2025-11-03T09:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "Recent activity:\n- Gave a talk in Coimbra on October 28, 2025.\n- Home base is still Braga.\n- The slides are on the shared drive.\n- About 80 people attended.\n- Next talk is not scheduled yet."},
+    {"role": "assistant", "content": "Thanks for the update."}],
+   "gold": [
+    {"match": "Coimbra", "kind": "point_event", "valid_from": null, "valid_to": null, "event_date": "2025-10-28", "note": "One-day event"},
+    {"match": "Braga", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Stable home base"}]},
+
+  {"id": "l19", "route_hint": "list", "category": "future_change", "negative": false,
+   "episode_started_at": "2026-06-15T12:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "Upcoming changes:\n- From July 1, 2026 the office will be in Drammen.\n- For now we are still in Moss.\n- Movers are booked.\n- New phone numbers come later.\n- Mail forwarding is set up."},
+    {"role": "assistant", "content": "Thanks for the heads up."}],
+   "gold": [
+    {"match": "Drammen", "kind": "open_state", "valid_from": "2026-07-01", "valid_to": null, "event_date": null, "note": "Future change said before it happens"},
+    {"match": "Moss", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Current state; end implied but not stated"}]},
+
+  {"id": "l20", "route_hint": "list", "category": "future_change", "negative": false,
+   "episode_started_at": "2025-08-25T07:45:00+00:00",
+   "messages": [
+    {"role": "user", "content": "My plans:\n- Starting 2025-09-15 I work remotely from Zadar full time.\n- My working hours stay the same.\n- I'll keep the same phone number.\n- Laptop is company issued.\n- I still join the weekly standup."},
+    {"role": "assistant", "content": "Thanks, noted your plans."}],
+   "gold": [
+    {"match": "Zadar", "kind": "open_state", "valid_from": "2025-09-15", "valid_to": null, "event_date": null, "note": "Future open state"}]},
+
+  {"id": "l21", "route_hint": "list", "category": "temporary_change", "negative": false,
+   "episode_started_at": "2026-06-01T08:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "My schedule:\n- June 3 to June 14, 2026: working from the Narva office\n- After that: back at my usual desk in Tartu\n- Standups stay at 9:30\n- Lunch breaks are flexible\n- Fridays are no-meeting days"},
+    {"role": "assistant", "content": "Thanks for the schedule."}],
+   "gold": [
+    {"match": "Narva", "kind": "closed_span", "valid_from": "2026-06-03", "valid_to": "2026-06-14", "event_date": null, "note": "Temporary stay with exact ends"},
+    {"match": "Tartu", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Usual base"}]},
+
+  {"id": "l22", "route_hint": "list", "category": "temporary_change", "negative": true,
+   "episode_started_at": "2025-07-08T10:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "Summer arrangements:\n- For a few weeks this summer the team works from a co-working space in Helsingborg.\n- The Lund office is getting new wiring.\n- Desks can be booked online.\n- Coffee is included.\n- Badges are picked up at reception."},
+    {"role": "assistant", "content": "Thanks for the summer arrangements."}],
+   "gold": [
+    {"match": "Helsingborg", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Temporary with vague ends"},
+    {"match": "Lund", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Home office, no date"}]},
+
+  {"id": "l23", "route_hint": "list", "category": "closed_span", "negative": false,
+   "episode_started_at": "2026-01-15T14:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "Company history:\n- Based in Callao from 2025-03-02 until 2025-08-15.\n- Now back in Guayaquil.\n- Founded in a garage.\n- First customer was a shipping firm.\n- Around 40 staff today."},
+    {"role": "assistant", "content": "Thanks for the history."}],
+   "gold": [
+    {"match": "Callao", "kind": "closed_span", "valid_from": "2025-03-02", "valid_to": "2025-08-15", "event_date": null, "note": "Closed span with exact ends"},
+    {"match": "Guayaquil", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "'Now back': no exact start day"}]},
+
+  {"id": "l24", "route_hint": "list", "category": "closed_span", "negative": false,
+   "episode_started_at": "2025-12-20T16:30:00+00:00",
+   "messages": [
+    {"role": "user", "content": "HR record:\n- Sabbatical: 2025-06-02 to 2025-11-28\n- Contract: permanent\n- Grade: senior\n- Notice period: 3 months\n- Office badge: reactivated"},
+    {"role": "assistant", "content": "Thanks, noted."}],
+   "gold": [
+    {"match": "sabbatical", "kind": "closed_span", "valid_from": "2025-06-02", "valid_to": "2025-11-28", "event_date": null, "note": "Closed span with exact ends"}]},
+
+  {"id": "l25", "route_hint": "list", "category": "two_distinct_offices", "negative": false,
+   "episode_started_at": "2026-05-04T10:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "Our offices:\n- Office 1: Leeds (the original one, stays open)\n- Office 2: Harrogate, opened April 27, 2026\n- Both offices share one phone line\n- Rent is paid quarterly\n- Cleaning is on Mondays"},
+    {"role": "assistant", "content": "Thanks, two offices noted."}],
+   "gold": [
+    {"match": "Leeds", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Still open, not replaced"},
+    {"match": "Harrogate", "kind": "open_state", "valid_from": "2026-04-27", "valid_to": null, "event_date": null, "note": "Second office opened Apr 27 2026"}]},
+
+  {"id": "l26", "route_hint": "list", "category": "two_distinct_offices", "negative": false,
+   "episode_started_at": "2025-09-30T15:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "Office setup:\n- Sales office: Bremen\n- Engineering office: Hanover, moved in on September 1, 2025\n- Shared Slack workspace\n- Monthly all-hands is online\n- IT support is centralized"},
+    {"role": "assistant", "content": "Thanks for the office setup."}],
+   "gold": [
+    {"match": "Bremen", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Separate sales office"},
+    {"match": "Hanover", "kind": "open_state", "valid_from": "2025-09-01", "valid_to": null, "event_date": null, "note": "Engineering office since Sep 1 2025"}]},
+
+  {"id": "l27", "route_hint": "list", "category": "profile_overlap", "negative": false,
+   "episode_started_at": "2026-03-01T20:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "About me, for your notes:\n- Home city: Gothenburg, moved here on February 14, 2026\n- Job: data engineer\n- Languages: English and Swedish\n- Pets: one cat\n- Hobby: bouldering"},
+    {"role": "assistant", "content": "Thanks, I'll remember these."}],
+   "gold": [
+    {"match": "Gothenburg", "kind": "open_state", "valid_from": "2026-02-14", "valid_to": null, "event_date": null, "note": "Home city, also a profile item"}]},
+
+  {"id": "l28", "route_hint": "list", "category": "profile_overlap", "negative": true,
+   "episode_started_at": "2025-05-18T18:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "About me:\n- Home city: Zagreb (moved there in April)\n- Job: architect\n- Languages: Croatian and English\n- Pets: none\n- Hobby: sailing"},
+    {"role": "assistant", "content": "Thanks, noted."}],
+   "gold": [
+    {"match": "Zagreb", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Home city, month only"}]},
+
+  {"id": "l29", "route_hint": "list", "category": "cross_route_drift", "negative": false,
+   "episode_started_at": "2026-02-10T09:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "Corvid Systems facts:\n- Office location: Bergen, effective from 2026-02-02\n- Fiscal year: calendar year\n- Previous office location: Stavanger\n- Employees: 40\n- Main product: sensor dashboards"},
+    {"role": "assistant", "content": "Thanks, noted the Corvid Systems facts."}],
+   "gold": [
+    {"match": "Bergen", "kind": "open_state", "valid_from": "2026-02-02", "valid_to": null, "event_date": null, "note": "Corvid Systems phrased as 'office location'; same property as p35 'HQ'"},
+    {"match": "Stavanger", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Old state, no own dates"}]},
+
+  {"id": "l30", "route_hint": "list", "category": "cross_route_drift", "negative": false,
+   "episode_started_at": "2026-02-10T09:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "Corvid Systems facts:\n- Head office: Trondheim since February 2, 2026\n- Employees: 40\n- Main product: sensor dashboards\n- CEO: Ines Haug\n- Fiscal year: calendar year"},
+    {"role": "assistant", "content": "Thanks, noted the Corvid Systems facts."}],
+   "gold": [
+    {"match": "Trondheim", "kind": "open_state", "valid_from": "2026-02-02", "valid_to": null, "event_date": null, "note": "Corvid Systems phrased as 'head office'; same property as p36"}]},
+
+  {"id": "l31", "route_hint": "list", "category": "undated_control", "negative": true,
+   "episode_started_at": "2026-07-07T14:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "Office notes:\n- Office moved from Lillehammer to Hamar.\n- The new office is near the station.\n- We have 15 people.\n- Rent went down.\n- The team is happy."},
+    {"role": "assistant", "content": "Thanks, noted."}],
+   "gold": [
+    {"match": "Hamar", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Change with no date"},
+    {"match": "Lillehammer", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Old state, no date"}]},
+
+  {"id": "l32", "route_hint": "list", "category": "undated_control", "negative": true,
+   "episode_started_at": "2025-04-04T12:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "Team notes:\n- Team switched from the Paris office to the Rennes office.\n- The client is a utility company.\n- We have 6 people.\n- Standups are in French.\n- The project ends next year."},
+    {"role": "assistant", "content": "Thanks, noted."}],
+   "gold": [
+    {"match": "Rennes", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Change with no date"},
+    {"match": "Paris", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Old state, no date"}]},
+
+  {"id": "l33", "route_hint": "list", "category": "unchanged_state", "negative": true,
+   "episode_started_at": "2026-11-02T10:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "Status check:\n- Office: still in Linz, no change\n- Team size: 11\n- Main client: a regional bank\n- Tooling: unchanged\n- Budget: on track"},
+    {"role": "assistant", "content": "Thanks for the status."}],
+   "gold": [
+    {"match": "Linz", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Stable state"}]},
+
+  {"id": "l34", "route_hint": "list", "category": "unchanged_state", "negative": true,
+   "episode_started_at": "2025-02-14T15:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "Company facts:\n- HQ: Zug, same as always\n- Legal form: AG\n- Employees: about 60\n- Main market: Germany\n- Auditor: a local firm"},
+    {"role": "assistant", "content": "Thanks, noted."}],
+   "gold": [
+    {"match": "Zug", "kind": "undated", "valid_from": null, "valid_to": null, "event_date": null, "note": "Stable state"}]},
+
+  {"id": "l35", "route_hint": "list", "category": "stated_start", "negative": false,
+   "episode_started_at": "2026-03-11T09:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "Move status:\n- As of yesterday the team works out of the Leuven office.\n- Boxes are mostly unpacked.\n- Internet works.\n- The kitchen opens next week.\n- Parking permits are pending."},
+    {"role": "assistant", "content": "Thanks for the move status."}],
+   "gold": [
+    {"match": "Leuven", "kind": "open_state", "valid_from": "2026-03-10", "valid_to": null, "event_date": null, "note": "Relative day: 'as of yesterday' resolved against episode start 2026-03-11"}]},
+
+  {"id": "l36", "route_hint": "list", "category": "since", "negative": false,
+   "episode_started_at": "2025-05-02T10:00:00+00:00",
+   "messages": [
+    {"role": "user", "content": "Finance setup:\n- Payroll provider: Paylane since March 9\n- Bank: a local cooperative\n- Invoices go out monthly\n- Expenses via an app\n- Accountant reviews quarterly"},
+    {"role": "assistant", "content": "Thanks for the finance setup."}],
+   "gold": [
+    {"match": "Paylane", "kind": "open_state", "valid_from": "2025-03-09", "valid_to": null, "event_date": null, "note": "Since an exact day without a year: year from episode start (2025)"}]}
+ ]}
