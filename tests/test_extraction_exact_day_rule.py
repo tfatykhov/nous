@@ -264,3 +264,67 @@ def test_structured_dates_win_over_the_text():
     feb, may = Interval(date(2026, 2, 1), None), Interval(date(2026, 5, 1), None)
     assert name_different_periods("in February 2026", "in May 2026", feb, may) is False  # intervals decide
     assert name_different_periods("in February 2026", "in May 2026", Interval(None, None), may) is True
+
+
+def test_an_undated_text_period_against_the_other_facts_structured_dates():
+    from datetime import date
+
+    from nous.heart.temporal import Interval, name_different_periods
+
+    stay, undated = "The user stayed in Lima in February 2026.", Interval(None, None)
+    move = "The office moved to Lima on 2026-05-12."
+    assert name_different_periods(stay, move, undated, Interval(date(2026, 5, 12), None)) is True
+    assert name_different_periods(move, stay, Interval(date(2026, 5, 12), None), undated) is True
+    # A state from January 15 covers February: no proof.
+    assert name_different_periods(stay, move, undated, Interval(date(2026, 1, 15), None)) is False
+    assert name_different_periods(stay, "x", undated, Interval(date(2026, 9, 10), date(2026, 9, 10))) is True
+
+
+STAY = "The user stayed in Lima in February 2026."
+MOVE = "The office moved to Lima on 2026-05-12."
+
+
+@pytest.mark.postgres_only
+async def test_a_stay_and_a_later_move_stay_separate_with_their_own_dates(heart, session, mock_embeddings, monkeypatch):
+    """Replay loss 2: the undated stay absorbed a move and took its valid_from."""
+    from datetime import date
+
+    from sqlalchemy import text
+
+    from nous.heart.schemas import FactInput
+
+    monkeypatch.setattr(
+        heart.facts, "_settings", heart.facts._settings.model_copy(update={"temporal_intervals_enabled": True})
+    )
+    real = mock_embeddings.embed
+
+    async def embed(t: str, fail_fast: bool = False) -> list[float]:
+        if t != MOVE:
+            return await real(t)
+        base, other = await real(STAY), await real("unrelated")
+        mixed = [0.98 * b + 0.2 * o for b, o in zip(base, other, strict=True)]
+        norm = sum(x * x for x in mixed) ** 0.5
+        return [x / norm for x in mixed]
+
+    monkeypatch.setattr(mock_embeddings, "embed", embed)
+    stay = await heart.learn(FactInput(content=STAY, source="fact_extractor"), session=session)
+    move = await heart.learn(FactInput(content=MOVE, source="fact_extractor", valid_from="2026-05-12"), session=session)
+    assert move.id != stay.id
+    rows = {
+        r.content: r
+        for r in await session.execute(
+            text("SELECT content, valid_from, valid_to, active FROM heart.facts WHERE id IN (:a, :b)"),
+            {"a": stay.id, "b": move.id},
+        )
+    }
+    assert rows[STAY].active and (rows[STAY].valid_from, rows[STAY].valid_to) == (None, None)
+    assert rows[MOVE].active and (rows[MOVE].valid_from, rows[MOVE].valid_to) == (date(2026, 5, 12), None)
+
+    # The stamping itself, reached directly: refused for the move, kept for an input with no proof.
+    from nous.storage.models import Fact
+
+    dupe = await session.get(Fact, stay.id)
+    await heart.facts._confirm_duplicate(dupe, FactInput(content=MOVE, valid_from="2026-05-12"), session)
+    assert dupe.valid_from is None
+    await heart.facts._confirm_duplicate(dupe, FactInput(content=MOVE, valid_from="2026-01-15"), session)
+    assert dupe.valid_from == date(2026, 1, 15)

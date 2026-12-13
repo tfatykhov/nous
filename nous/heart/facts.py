@@ -2093,7 +2093,14 @@ class FactManager:
         # span or a state, flag W) fills the same way, with no event_date.
         # FactInput's validator gives every event_date its interval, so
         # valid_from is set whenever either is.
-        if input.valid_from is not None and dupe.event_date is None and dupe.valid_from is None:
+        # W: never onto a row whose text names a period outside the input's dates (a February stay
+        # is not stamped with a May move's start).
+        if (
+            input.valid_from is not None
+            and dupe.event_date is None
+            and dupe.valid_from is None
+            and not self.periods_differ(dupe.content, input.content, dupe, input)
+        ):
             dupe.event_date = input.event_date
             dupe.event_date_classified_at = input.event_date_classified_at or datetime.now(UTC)
             dupe.valid_from = input.valid_from

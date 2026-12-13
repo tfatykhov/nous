@@ -122,7 +122,9 @@ def name_different_periods(
     """True only when both texts clearly name different event periods; False means no proof.
 
     Structured dates win: when both facts carry a ``valid_from`` the interval rules decide, and
-    the text is not read.
+    the text is not read. When one does, its interval stands for it, and the other's text periods
+    must all fall outside it ("in February 2026" vs a state from 2026-05-12; not vs one from
+    2026-01-15, which covers February).
 
     "in February 2026" and "in May 2026" differ; "in Feb 2026" and "in February 2026" do not,
     nor do "in February 2026" and "in 2026" (a year holds its months). Months win over a bare
@@ -133,9 +135,12 @@ def name_different_periods(
     shortcut: English month names and 4-digit years only ("in February" alone, "FY24" are not read);
     upgrade if undated repeats in other forms are seen merging.
     """
-    if a_interval is not None and b_interval is not None:
-        if a_interval.valid_from is not None and b_interval.valid_from is not None:
-            return False
+    a_dated = a_interval is not None and a_interval.valid_from is not None
+    b_dated = b_interval is not None and b_interval.valid_from is not None
+    if a_dated and b_dated:
+        return False
+    if a_dated or b_dated:
+        return _text_outside_interval(b, a_interval) if a_dated else _text_outside_interval(a, b_interval)
     pa, pb = _named_periods(a), _named_periods(b)
     if pa is None or pb is None:
         return False
@@ -151,6 +156,20 @@ def name_different_periods(
         if overlap:
             return False
     return True
+
+
+def _text_outside_interval(text: str, interval: HasInterval) -> bool:
+    """The calendar periods ``text`` names (its months, else its years) all share no day with ``interval``."""
+    found = _named_periods(text)
+    if not found or "cal" not in found:
+        return False
+    months, years = found["cal"]
+    spans = (
+        [(date(y, m, 1), date(y, m, calendar.monthrange(y, m)[1])) for y, m in months]
+        if months
+        else [(date(y, 1, 1), date(y, 12, 31)) for y in years]
+    )
+    return all(end < interval.valid_from or start > _end(interval) for start, end in spans)
 
 
 def close_before(start: date) -> date:
