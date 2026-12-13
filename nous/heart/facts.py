@@ -378,14 +378,9 @@ class FactManager:
         """``exact_day_dates_on``; off, every write and sleep path here is main's."""
         return exact_day_dates_on(getattr(self, "_settings", None))
 
-    def _exact_moves_on(self) -> bool:
-        """The move rules (``compare_assertions``): the switch under temporal extraction and W, all three read
-        per call. Off, dedup and the resolvers are main's."""
-        return self._exact_days_on() and getattr(self._settings, "temporal_extraction_enabled", False) is True
-
     def _compare(self, old: HasInterval, new: HasInterval, old_text: str | None, new_text: str | None) -> str:
-        """``compare_assertions`` with the move rules on, else "confirm" (no objection, main's behaviour)."""
-        return compare_assertions(old, new, old_text or "", new_text or "") if self._exact_moves_on() else "confirm"
+        """``compare_assertions`` with exact-day dates on, else "confirm" (no objection, main's behaviour)."""
+        return compare_assertions(old, new, old_text or "", new_text or "") if self._exact_days_on() else "confirm"
 
     async def _resolve_adjudicated(self, relation: str, old: Fact, new: Fact, session: AsyncSession) -> Fact | None:
         """A judged UPDATE or CONTRADICTION between two spans with different starts. Returns the loser, else None.
@@ -1512,7 +1507,7 @@ class FactManager:
         scan_limit = 5 if exact_days else 1
         # Move rules: different starts above the band were never confirmed as duplicates, so they are judged here.
         sim_max_clause = (
-            "" if self._exact_moves_on() else "AND 1 - (embedding <=> CAST(:embedding AS vector)) <= :sim_max"
+            "" if self._exact_days_on() else "AND 1 - (embedding <=> CAST(:embedding AS vector)) <= :sim_max"
         )
         params: dict = {
             "embedding": embedding_str,
@@ -2486,9 +2481,10 @@ class FactManager:
                 if (is_span(r) or is_span(candidate_interval)) and interval_relation(r, candidate_interval) == "coexist"
             }
             # Move rules: never confirmed automatically, but kept visible to the resolvers (not in period_ids).
-            coexisting |= {
-                r.id for r in above if self._compare(r, candidate_interval, r.content, candidate_text) != "confirm"
-            }
+            if exact_days:  # content is selected only then
+                coexisting |= {
+                    r.id for r in above if self._compare(r, candidate_interval, r.content, candidate_text) != "confirm"
+                }
             if coexist_ids is not None:
                 coexist_ids.extend(coexisting)
             above = [r for r in above if r.id not in coexisting]
@@ -2828,7 +2824,7 @@ class FactManager:
         if winner is None or winner.active is False or winner.superseded_by is not None:
             logger.debug("apply_supersession: skip %s — winner %s is not current", loser_id, winner_id)
             return False
-        if self._exact_moves_on() and is_span(loser) and winner.valid_from is not None and not is_span(winner):
+        if self._exact_days_on() and is_span(loser) and winner.valid_from is not None and not is_span(winner):
             logger.info("apply_supersession: skip %s — the one-day event %s does not end it", loser_id, winner_id)
             return False
         # S (forward update): the winner started later, so the loser's open

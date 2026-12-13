@@ -228,7 +228,6 @@ class FactExtractor:
             if (
                 candidate_interval is not None
                 and self._exact_days_on()
-                and getattr(self._settings, "temporal_extraction_enabled", False) is True
                 and compare_assertions(cand, candidate_interval, cand.content, content) != "confirm"
             ):
                 continue  # move rules: another start or kind is never confirmed here; Leg 2 and the resolvers judge it
