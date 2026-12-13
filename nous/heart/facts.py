@@ -42,6 +42,7 @@ from nous.heart.temporal import (
     Interval,
     IntervalRelation,
     close_before,
+    compare_assertions,
     exact_day_dates_on,
     interval_relation,
     is_span,
@@ -369,6 +370,53 @@ class FactManager:
     def _exact_days_on(self) -> bool:
         """``exact_day_dates_on``; off, every write and sleep path here is main's."""
         return exact_day_dates_on(getattr(self, "_settings", None))
+
+    def _exact_moves_on(self) -> bool:
+        """The move rules (``compare_assertions``): the switch under temporal extraction and W, all three read
+        per call. Off, dedup and the resolvers are main's."""
+        return self._exact_days_on() and getattr(self._settings, "temporal_extraction_enabled", False) is True
+
+    def _compare(self, old: HasInterval, new: HasInterval, old_text: str | None, new_text: str | None) -> str:
+        """``compare_assertions`` with the move rules on, else "confirm" (no objection, main's behaviour)."""
+        return compare_assertions(old, new, old_text or "", new_text or "") if self._exact_moves_on() else "confirm"
+
+    async def _resolve_adjudicated(self, relation: str, old: Fact, new: Fact, session: AsyncSession) -> Fact | None:
+        """A judged UPDATE or CONTRADICTION between two spans with different starts. Returns the loser, else None.
+
+        A CONTRADICTION is a corrected start: the later statement replaces the other with lineage, even when
+        its start is earlier, and no end is stamped; with no statement order both stay, flagged. An UPDATE is a
+        move: both stay. Under S the earlier start is closed the day before the later one (never widened), and a
+        move arriving in the middle also closes the rows its successor already superseded.
+        """
+        if relation == "CONTRADICTION":
+            winner = self._pick_contradiction_winner(old, new)
+            if winner is None:
+                await self._flag_contradiction_pair(old, new, session)
+                return None
+            loser = old if winner is new else new
+            return loser if await self.apply_supersession(winner.id, loser.id, session, close=False) else None
+        # shortcut: the CONTRADICTION label alone marks a corrected start (no CORRECTION verdict exists), so a
+        # mislabelled move is replaced by statement order; add a verdict if real judges are seen doing it.
+        if not self._temporal_supersession_on():
+            return None
+        earlier, later = (old, new) if old.valid_from < new.valid_from else (new, old)
+        end = close_before(later.valid_from)
+        if earlier.valid_to is None or end < earlier.valid_to:
+            earlier.valid_to = end
+        if earlier is new:
+            # The successor's inactive predecessors that started before the middle move and run past its start.
+            await session.execute(
+                update(Fact)
+                .where(
+                    Fact.agent_id == self.agent_id,
+                    Fact.superseded_by == old.id,
+                    Fact.valid_from < new.valid_from,
+                    or_(Fact.valid_to.is_(None), Fact.valid_to >= new.valid_from),
+                )
+                .values(valid_to=close_before(new.valid_from))
+                .execution_options(synchronize_session="fetch")
+            )
+        return None
 
     def _time_relation(self, old: HasInterval, new: HasInterval) -> IntervalRelation | None:
         """The pair's event-time relation under flag S, None with S off.
@@ -1453,8 +1501,12 @@ class FactManager:
 
         new_interval = new_interval or Interval(None, None)
         exact_days = self._exact_days_on()
-        period_cols = " valid_from, valid_to," if exact_days else ""
+        period_cols = " event_date, valid_from, valid_to," if exact_days else ""
         scan_limit = 5 if exact_days else 1
+        # Move rules: different starts above the band were never confirmed as duplicates, so they are judged here.
+        sim_max_clause = (
+            "" if self._exact_moves_on() else "AND 1 - (embedding <=> CAST(:embedding AS vector)) <= :sim_max"
+        )
         params: dict = {
             "embedding": embedding_str,
             "agent_id": self.agent_id,
@@ -1493,7 +1545,7 @@ class FactManager:
               AND embedding IS NOT NULL
               AND source IS DISTINCT FROM 'exemplar_extractor'
               AND 1 - (embedding <=> CAST(:embedding AS vector)) > :sim_min
-              AND 1 - (embedding <=> CAST(:embedding AS vector)) <= :sim_max
+              {sim_max_clause}
               AND (CAST(:new_event_date AS date) IS NULL OR event_date IS NULL
                    OR event_date = CAST(:new_event_date AS date))
               AND NOT (CAST(:temporal AS boolean)
@@ -1511,12 +1563,24 @@ class FactManager:
             # A row naming a different event period is never a contradiction, so it must not
             # hide the next one: the nearest eligible row of a small batch is judged, once.
             row = next(
-                (r for r in result.all() if not self.periods_differ(r.content, new_content, r, new_interval)), None
+                (
+                    r
+                    for r in result.all()
+                    if not self.periods_differ(r.content, new_content, r, new_interval)
+                    and self._compare(r, new_interval, r.content, new_content)
+                    in (
+                        ("confirm", "adjudicate")
+                        if r.similarity <= self.CONTRADICTION_SIMILARITY_MAX
+                        else ("adjudicate",)
+                    )
+                ),
+                None,
             )
         else:
             row = result.first()
         if row is None:
             return None
+        verdict = self._compare(row, new_interval, row.content, new_content)  # moves on implies the period columns
 
         # F027: LLM classification for precise routing
         if self._llm is not None and new_fact_id is not None:
@@ -1545,6 +1609,13 @@ class FactManager:
             if classification:
                 if relation == "UNRELATED":
                     return None
+
+                if verdict == "adjudicate" and relation in ("UPDATE", "CONTRADICTION") and conf >= 0.8:
+                    old_fact = await self._get_fact_orm(row.id, session)
+                    new_fact = await self._get_fact_orm(new_fact_id, session)
+                    if old_fact is not None and new_fact is not None:
+                        await self._resolve_adjudicated(relation, old_fact, new_fact, session)
+                        return None
 
                 if relation == "REFINEMENT":
                     await self._create_graph_edge(
@@ -1772,6 +1843,9 @@ class FactManager:
                 continue  # S: intervals that share no day coexist
             if self.periods_differ(old.content, new_content, old, new_interval):
                 continue  # exact-day dates: a different event period, found here without the dedup probe
+            verdict = self._compare(old, new_interval, old.content, new_content)
+            if verdict == "independent":
+                continue  # move rules: a visit or a stay beside a state, never judged against it
             # F075: skip supersession on date-disagreement.
             if new_event_date is not None and old.event_date is not None and new_event_date != old.event_date:
                 continue
@@ -1780,7 +1854,8 @@ class FactManager:
                 if similarity > _supersession_threshold:
                     # F027: LLM disambiguation for ambiguous range. Fail
                     # closed: without a confident verdict both facts stay.
-                    if similarity <= 0.95:
+                    # Move rules: different starts are judged at any similarity, never replaced unjudged.
+                    if similarity <= 0.95 or verdict == "adjudicate":
                         # Each judged candidate spends a slot from the same
                         # hourly pool the keyed resolver (R2) uses: up to
                         # _SUBJECT_SUPERSESSION_CANDIDATES per learn.
@@ -1810,6 +1885,17 @@ class FactManager:
                                 session,
                             )
                             continue  # Keep both
+                        if verdict == "adjudicate" and relation in ("UPDATE", "CONTRADICTION"):
+                            new_fact = await self._get_fact_orm(new_fact_id, session)
+                            if new_fact is None or conf < 0.8:
+                                continue  # an unsure verdict keeps both, and never orders them by date
+                            lost = await self._resolve_adjudicated(relation, old, new_fact, session)
+                            if lost is new_fact:
+                                return True
+                            if lost is None and keep_both_ids is not None:
+                                keep_both_ids.append(old.id)
+                            new_interval = Interval(new_fact.valid_from, new_fact.valid_to)
+                            continue
                         if relation == "UPDATE":
                             if conf < 0.8 or current not in ("new", "old"):
                                 continue
@@ -2392,6 +2478,10 @@ class FactManager:
                 for r in above
                 if (is_span(r) or is_span(candidate_interval)) and interval_relation(r, candidate_interval) == "coexist"
             }
+            # Move rules: never confirmed automatically, but kept visible to the resolvers (not in period_ids).
+            coexisting |= {
+                r.id for r in above if self._compare(r, candidate_interval, r.content, candidate_text) != "confirm"
+            }
             if coexist_ids is not None:
                 coexist_ids.extend(coexisting)
             above = [r for r in above if r.id not in coexisting]
@@ -2694,8 +2784,12 @@ class FactManager:
         session: AsyncSession,
         *,
         reason: FactDeactivationReason = "superseded",
+        close: bool = True,
     ) -> bool:
         """064 R2: shared supersession primitive extracted from sleep _apply_supersede.
+
+        ``close=False`` (a corrected start) never stamps the loser's end. With the move rules on, a one-day
+        event never supersedes a span: a visit does not end a residence (refused, as by the clobber guard).
 
         Sets ``loser.superseded_by = winner_id``, ``loser.active = False``
         (recording ``reason`` on the row), and writes the ``supersedes`` graph
@@ -2727,11 +2821,15 @@ class FactManager:
         if winner is None or winner.active is False or winner.superseded_by is not None:
             logger.debug("apply_supersession: skip %s — winner %s is not current", loser_id, winner_id)
             return False
+        if self._exact_moves_on() and is_span(loser) and winner.valid_from is not None and not is_span(winner):
+            logger.info("apply_supersession: skip %s — the one-day event %s does not end it", loser_id, winner_id)
+            return False
         # S (forward update): the winner started later, so the loser's open
         # interval ends the day before. Only a strictly later known start
         # stamps: a tie or an unknown start never does.
         if (
-            self._temporal_supersession_on()
+            close
+            and self._temporal_supersession_on()
             and loser.valid_to is None
             and loser.valid_from is not None
             and winner.valid_from is not None
@@ -3206,6 +3304,9 @@ class FactManager:
             time_relation = self._time_relation(f_old, f_new)
             if time_relation == "coexist" or self.periods_differ(f_old.content, f_new.content, f_old, f_new):
                 return False  # exact-day dates: a different period coexists too; returns before the budget
+            verdict = self._compare(f_old, f_new, f_old.content, f_new.content)
+            if verdict == "independent":
+                return False  # move rules: a visit or a stay beside a state, never judged
             # Budget check after staleness guard (codex r8): stale pairs must
             # not consume a classifier slot — dense clusters of already-resolved
             # pairs would otherwise exhaust the hourly cap on no-ops.
@@ -3222,6 +3323,12 @@ class FactManager:
                 conf = 0.0
             if relation not in ("UPDATE", "CONTRADICTION") or conf < 0.8:
                 return False
+            if verdict == "adjudicate":
+                # shortcut: with S off a judged move stays open, so each sweep judges the pair again;
+                # record a keep-both skip if the sweep's classifier spend shows it.
+                lost = await self._resolve_adjudicated(relation, f_old, f_new, session)
+                await session.commit()
+                return lost is not None
             if time_relation == "old_later":
                 # S: f_new arrived later but started first. It is closed the day
                 # before f_old starts, both stay, and the pair now coexists, so
@@ -3309,6 +3416,9 @@ class FactManager:
                 continue  # S: intervals that share no day, never supersede
             if self.periods_differ(old.content, fact.content, old, fact):
                 continue  # exact-day dates: a different event period, never supersede
+            verdict = self._compare(old, fact, old.content, fact.content)
+            if verdict == "independent":
+                continue  # move rules: a visit or a stay beside a state, never judged against it
             if input.event_date is not None and old.event_date is not None and input.event_date != old.event_date:
                 continue  # F075 precedence: distinct events, never supersede
             if not self._key_budget_ok():
@@ -3325,6 +3435,13 @@ class FactManager:
                 conf = 0.0
             if relation not in ("UPDATE", "CONTRADICTION") or conf < 0.8:
                 continue  # not a confirmed same-slot conflict
+            if verdict == "adjudicate":
+                lost = await self._resolve_adjudicated(relation, old, fact, session)
+                if lost is fact:
+                    return True
+                if lost is None and keep_both_ids is not None:
+                    keep_both_ids.append(old.id)
+                continue
             if time_relation == "old_later":
                 # S: the new fact arrived late and started first. It is closed
                 # the day before ``old`` starts, and both stay current.
