@@ -47,6 +47,7 @@ from nous.heart.temporal import (
     as_date,
     close_before,
     compare_assertions,
+    displaces,
     exact_day_dates_on,
     interval_relation,
     is_span,
@@ -260,6 +261,16 @@ _F031_PERIOD_PAGES = 5
 _F031_PERIOD_RULE = "w-exact-2"
 # A skip record lapses after this many days, so a pair is read again even when nothing changed.
 _F031_PERIOD_SKIP_DAYS = 30
+# A number keeps its sign, currency symbol, decimal point and percent ("+5%" is not "-5%"); other punctuation
+# and case are ignored, so a sentence-final "." does not count.
+_CLAIM_TOKEN = re.compile(r"[-+\u2212]?[$\u20ac\u00a3\u00a5]?\d+(?:\.\d+)*%?|\w+")
+
+
+def _claim_tokens(text: str) -> list[str]:
+    """F031 MERGE: the words and signed numbers of ``text``, casefolded."""
+    return _CLAIM_TOKEN.findall(text.casefold())
+
+
 # The columns of a fact an F031 judgment rests on (FactManager._f031_state).
 _F031_STATE_COLS = ("content", "valid_from", "valid_to", "event_date", "subject_key", "attribute_key")
 # Keyed sweep, exact-day dates with S off: a judged move or contradiction both keep is recorded under this event
@@ -417,6 +428,13 @@ class FactManager:
     def _exact_days_on(self) -> bool:
         """``exact_day_dates_on``; off, every write and sleep path here is main's."""
         return exact_day_dates_on(getattr(self, "_settings", None))
+
+    def may_displace(self, old: HasInterval, new: HasInterval, *, corrected: bool = False) -> bool:
+        """The one displacement check before an automatic deactivation or supersession of ``old`` by ``new``:
+        ``displaces`` when exact-day dates are on and ``old`` carries a date (``period``); else True, main's."""
+        if not self._exact_days_on() or period(old).valid_from is None:
+            return True
+        return displaces(old, new, corrected=corrected, moves_on=self._temporal_supersession_on())
 
     def _compare(self, old: HasInterval, new: HasInterval, old_text: str | None, new_text: str | None) -> str:
         """``compare_assertions`` with exact-day dates on, else "confirm" (no objection, main's behaviour)."""
@@ -1721,9 +1739,18 @@ class FactManager:
                     return None
 
                 if relation == "UPDATE" and conf >= 0.8:
+                    old_fact = await self._get_fact_orm(row.id, session) if current == "new" else None
+                    # A dated row the new one does not displace stays: the plain warning below flags the pair.
+                    if (
+                        old_fact is not None
+                        and self._exact_days_on()
+                        and not self.may_displace(
+                            old_fact, await self._get_fact_orm(new_fact_id, session) or new_interval
+                        )
+                    ):
+                        current = ""
                     if current == "new":
                         # Supersede old fact
-                        old_fact = await self._get_fact_orm(row.id, session)
                         if old_fact:
                             old_fact.superseded_by = new_fact_id
                             mark_fact_inactive(old_fact, "superseded")
@@ -2051,12 +2078,12 @@ class FactManager:
                                     winner = new_fact  # S: the later start is current
                                 else:
                                     winner = self._pick_contradiction_winner(old, new_fact)
-                                if winner is None:
+                                loser = None if winner is None else old if winner is new_fact else new_fact
+                                if winner is None or not self.may_displace(loser, winner):
                                     await self._flag_contradiction_pair(old, new_fact, session)
                                     if keep_both_ids is not None:
                                         keep_both_ids.append(old.id)
                                 else:
-                                    loser = old if winner is new_fact else new_fact
                                     await self.apply_supersession(winner.id, loser.id, session)
                                     if loser is new_fact:
                                         # Codex r11 FIX 2: new fact lost —
@@ -2066,6 +2093,11 @@ class FactManager:
                         else:
                             continue  # unknown relation: keep both
 
+                    new_fact = await self._get_fact_orm(new_fact_id, session) if self._exact_days_on() else None
+                    if new_fact is not None and not self.may_displace(old, new_fact):
+                        if keep_both_ids is not None:
+                            keep_both_ids.append(old.id)
+                        continue  # a dated row this one does not displace stays (an UPDATE or unjudged: unflagged)
                     if self._temporal_supersession_on():
                         # S: through the shared primitive, which also closes
                         # the old fact's open interval when the new one
@@ -2239,6 +2271,8 @@ class FactManager:
                 session,
             )
             return None
+        if action == "supersede_old" and not self.may_displace(dupe, new_fact):
+            return None  # a dated row this one does not displace stays; an UPDATE keeps both unflagged
         if action == "supersede_old":
             dupe.superseded_by = new_fact.id
             mark_fact_inactive(dupe, "superseded")
@@ -2911,8 +2945,9 @@ class FactManager:
     ) -> bool:
         """064 R2: shared supersession primitive extracted from sleep _apply_supersede.
 
-        ``close=False`` (a corrected start) never stamps the loser's end. With the move rules on, a one-day
-        event never supersedes a span: a visit does not end a residence (refused, as by the clobber guard).
+        ``close=False`` (a corrected start: only ``_apply_correction``, after ``_correction_ok``) never stamps the
+        loser's end. With the move rules on, a one-day event never supersedes a span: a visit does not end a
+        residence (refused, as by the clobber guard), and a dated loser goes only as ``may_displace`` allows.
 
         Sets ``loser.superseded_by = winner_id``, ``loser.active = False``
         (recording ``reason`` on the row), and writes the ``supersedes`` graph
@@ -2946,6 +2981,9 @@ class FactManager:
             return False
         if self._exact_days_on() and is_span(loser) and winner.valid_from is not None and not is_span(winner):
             logger.info("apply_supersession: skip %s — the one-day event %s does not end it", loser_id, winner_id)
+            return False
+        if not self.may_displace(loser, winner, corrected=not close):
+            logger.info("apply_supersession: skip %s — %s does not displace a dated row", loser_id, winner_id)
             return False
         # S (forward update): the winner started later, so the loser's open
         # interval ends the day before. Only a strictly later known start
@@ -3501,6 +3539,11 @@ class FactManager:
                 loser = f_old if winner is f_new else f_new
             else:
                 winner, loser = self._pick_winner(f_new, f_old, cls)
+            if not self.may_displace(loser, winner):  # a dated row this one does not displace stays
+                if relation == "CONTRADICTION":  # flagged; an UPDATE keeps both unflagged
+                    await self._flag_contradiction_pair(f_old, f_new, session)
+                    await session.commit()
+                return False
             ok = await self.apply_supersession(winner.id, loser.id, session)
             if ok:
                 # R2.6 sampled precision audit hook: caller logs the texts.
@@ -3638,6 +3681,12 @@ class FactManager:
                 loser = old if winner is fact else fact
             else:  # UPDATE — mutable state; ordinal (reading order) is the authority signal
                 winner, loser = self._pick_winner(fact, old, cls)
+            if not self.may_displace(loser, winner):  # a dated row this one does not displace stays
+                if relation == "CONTRADICTION":  # flagged; an UPDATE keeps both unflagged
+                    await self._flag_contradiction_pair(old, fact, session)
+                if keep_both_ids is not None:
+                    keep_both_ids.append(old.id)
+                continue
             await self.apply_supersession(winner.id, loser.id, session)
             if loser.id == fact.id:
                 return True  # codex r11: new fact lost — it is inactive; stop scanning
@@ -5071,11 +5120,11 @@ class FactManager:
         pair carries a date and is not comparable, which takes the same interval and the same
         (subject_key, attribute_key) slot. Two open states with different starts, or a visit inside a
         state, so stay active. With the judged ``action``, a comparable dated pair also needs that
-        verdict's own evidence: a MERGE the same claim in both texts (the same words, case and
-        punctuation aside; the dedup tiebreaker is a model call that fails open, so not a gate), a
-        SUPERSEDE displacement evidence and a REMOVE independent grounds. Quito and Lima from one
-        start in one slot so stay active. An undated pair is judged as on main. Always False with
-        the switch off."""
+        verdict's own evidence: a MERGE the same claim in both texts (the same ``_claim_tokens``: case and
+        punctuation aside, a number's sign, currency, decimal point and % kept; the dedup tiebreaker is
+        a model call that fails open, so not a gate), a SUPERSEDE displacement evidence and a REMOVE
+        independent grounds. Quito and Lima from one start in one slot so stay active. An undated pair
+        is judged as on main. Always False with the switch off."""
         if not self._exact_days_on():
             return False
         if rows is None:
@@ -5090,11 +5139,24 @@ class FactManager:
         if not (one_interval([a, b]) and all(slot) and slot == (b.subject_key, b.attribute_key)):
             return True
         if action == "MERGE":
-            return re.findall(r"\w+", a.content.casefold()) != re.findall(r"\w+", b.content.casefold())
+            return _claim_tokens(a.content) != _claim_tokens(b.content)
         # shortcut: no row carries displacement evidence (a correction naming the old claim, W item 2) or grounds
         # to remove one independent of the pair, so a dated SUPERSEDE or REMOVE keeps both; read them here once
         # they exist.
         return action is not None and action != "KEEP_BOTH"
+
+    async def record_f031_skip(self, pair: dict) -> None:
+        """Exact-day dates: a judged ``pair`` refused on dates gets an ``f031_period_skip`` record, so it is not
+        judged again until its texts, dates or slot change, the rule changes or the record expires."""
+        if "period_key" not in pair:
+            return
+        async with self.db.session() as session:
+            await self._emit_event(
+                session,
+                "f031_period_skip",
+                {"key": pair["period_key"], "fact1_id": str(pair["fact1_id"]), "fact2_id": str(pair["fact2_id"])},
+            )
+            await session.commit()
 
     async def current_pair(self, id1: UUID, id2: UUID) -> list[Fact] | None:
         """F031: re-read a candidate pair just before it is judged.
@@ -5266,6 +5328,7 @@ class FactManager:
             }
             if exact_days:  # what the judgment rests on, checked again on the fresh rows (f031_refuses)
                 pair["state1"], pair["state2"] = (self._f031_state(s) for s in self._f031_sides(row))
+                pair["period_key"] = row.period_key
             pairs.append(pair)
         return pairs
 
