@@ -413,6 +413,7 @@ def test_restates_only_a_same_start_open_copy_of_a_closed_span(stored, new, expe
     assert restates(stored, new, LIMA, "The office relocated to Lima on 2026-04-01.") is expected
 
 
+FOURTH = "The Acme office has been on the fourth floor since 2026-04-01."
 CLOSED, OPEN = Interval(D(2026, 4, 1), D(2026, 6, 30)), Interval(D(2026, 4, 1), None)
 
 
@@ -436,10 +437,14 @@ def _keyed(interval: Interval, subject: str | None, attribute: str | None) -> Si
         ("the office moved on 2026-04-01.", "the office moved on 2026-04-01.", None, None, False),  # no value
         (LIMA, "The office moved from Lima on 2026-04-01.", None, None, False),  # a direction away
         (LIMA, "The office did not move to Lima on 2026-04-01.", None, None, False),  # a negation
+        (FOURTH, "The Acme office has been on the fifth floor since 2026-04-01.", None, None, False),  # ordinals
+        (FOURTH, "The Acme office has been on floor four since 2026-04-01.", None, None, False),  # a word less
+        (FOURTH, "The Acme office is on the fourth floor from April 1, 2026.", None, None, False),  # "from" differs
+        (FOURTH, "The Acme office sits on the fourth floor since 2026-04-01.", None, None, True),  # one ordinal
     ],
     ids=[
         *("relocated", "month_name", "quito", "quito_keyed", "other_slot", "half_key", "one_keyed", "sign", "none"),
-        *("from", "not"),
+        *("from", "not", "fourth_fifth", "fourth_four", "fourth_from", "fourth_same"),
     ],
 )
 def test_restates_needs_positive_evidence_of_one_claim(stored_text, new_text, stored_slot, new_slot, expected):

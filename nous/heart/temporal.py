@@ -281,22 +281,29 @@ _DATE_PHRASE = re.compile(
 _TURN = re.compile(r"\b(?:not|never|no|from|left|former|formerly)\b|n't", re.IGNORECASE)
 # A value: a signed number ("+5%", "-5%", "2,000") or a capitalised word ("Lima", "Acme").
 _VALUE = re.compile(r"[+\-−]?\d[\d.,]*%?|\b[A-Z][\w'-]*")
+_NUMBER_WORD = re.compile(
+    r"\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen"
+    r"|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand"
+    r"|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|thirteenth|fourteenth"
+    r"|fifteenth|sixteenth|seventeenth|eighteenth|nineteenth|twentieth)\b",
+    re.IGNORECASE,
+)
 
 
 def _values(text: str) -> set[str]:
     """The value tokens of ``text`` outside its date phrases, its first word aside (capitalised as a sentence's)."""
     rest = _DATE_PHRASE.sub(" ", text).strip()
     rest = re.sub(r"^\W*\w+", " ", rest)
-    return {v.rstrip(".,") for v in _VALUE.findall(rest)}
+    return {v.rstrip(".,") for v in _VALUE.findall(rest)} | {w.casefold() for w in _NUMBER_WORD.findall(rest)}
 
 
 def same_value(a: str | None, b: str | None) -> bool:
     """Positive evidence that two texts state one value: the same non-empty set of value tokens (capitalised
-    words, signed numbers) once date phrases are dropped. "moved to Lima" and "relocated to Lima" do;
-    "Lima" and "Quito", "+5%" and "-5%", "to Lima" and "from Lima" or "not to Lima", or two texts with no value
-    token at all do not.
-    shortcut: a lowercase value ("fourth floor" vs "fifth floor" beside a shared name) is not read and folds;
-    upgrade if same-start restatements of lowercase values are seen merging."""
+    words, signed numbers, number words and ordinals) once date phrases are dropped. "moved to Lima" and
+    "relocated to Lima" do; "Lima" and "Quito", "+5%" and "-5%", "fourth floor" and "fifth floor", "to Lima" and
+    "from Lima" or "not to Lima", or two texts with no value token at all do not.
+    shortcut: another lowercase value ("blue" vs "red" beside a shared name) is not read and folds; upgrade if
+    same-start restatements of such values are seen merging."""
     a, b = a or "", b or ""
     va = _values(a)
     turns = [sorted(t.casefold() for t in _TURN.findall(x)) for x in (a, b)]
