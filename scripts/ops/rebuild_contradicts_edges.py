@@ -7,8 +7,10 @@ writes ``holder -> referenced fact`` (the live writers' direction), weight 1, th
 (the live writers' helper), unless a ``contradicts`` edge already joins the two facts in either direction. Two
 pointers at each other give one edge. No confidence is touched.
 
-It prints aggregate counts only. With ``--apply`` it then reads the pairs back: a pair without an edge is a failure
-(exit 1), and a pair with edges both ways means a live writer raced it (reported, not fixed). A second run adds zero.
+It connects with the app's own settings (on a deployment with database roles, the ``nous_app`` login, which may
+write ``brain.graph_edges``; the read-only ``nous_reader`` cannot). It prints aggregate counts only. With ``--apply``
+it then reads the pairs back: a pair without an edge is a failure (exit 1), and a pair with edges both ways means a
+live writer raced it (reported, not fixed). A second run adds zero.
 
 Usage::
 

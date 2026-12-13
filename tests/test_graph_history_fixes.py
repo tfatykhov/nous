@@ -431,3 +431,62 @@ async def test_rebuild_script_dry_run_counts_then_adds_once(db):
             both = {"a": agent, "b": f"{agent}-other"}
             await s.execute(text("DELETE FROM heart.facts WHERE agent_id IN (:a, :b)"), both)
             await s.commit()
+
+
+async def test_with_the_veto_one_served_fact_still_reaches_the_rendered_warning():
+    # Stage 5 runs for a single served id only with the veto on, and its one-end edge reaches the recall_deep text.
+    # The fake session returns the edge whatever the statement says: the SQL is pinned by the test above.
+    from nous.api.tools import _format_pipeline_text
+    from nous.heart.schemas import RecallResult
+    from tests.test_retrieval_pipeline import _FakeContradictionEdge, _make_brain, _make_heart, _make_settings
+    from tests.test_retrieval_pipeline import run_recall_pipeline as run
+
+    shown, hidden = uuid4(), uuid4()
+
+    async def warnings(veto: bool) -> list[str]:
+        heart = _make_heart(recall_results=[RecallResult(type="fact", id=shown, summary="shown fact", score=0.9)])
+        brain = _make_brain(
+            neighbors_by_node={},
+            contradictions=[_FakeContradictionEdge(hidden, "fact", shown, "fact")],
+            decision_results=[],
+        )
+        settings = _make_settings()
+        settings.graph_contradiction_veto_enabled = veto
+        results, stats = await run(query="q", heart=heart, brain=brain, settings=settings, limit=10)
+        text_out = _format_pipeline_text(results, stats, ["fact"])
+        return [line for line in text_out.splitlines() if line.startswith("Warning:")]
+
+    assert await warnings(False) == []
+    assert await warnings(True) == [
+        f"Warning: fact({str(shown)[:8]}) is contradicted by fact({hidden}), not shown here"
+    ]
+
+
+@pytest.mark.postgres_only
+async def test_a_three_decision_group_with_one_conflict_renders_the_vetoed_winner(db):
+    # Codex's eval fixture as a test: three near-identical decisions all linked, the oldest and newest in conflict.
+    # Grouping keeps the conflicting two apart either way; the veto changes the boost, so the group shows another row.
+    from tests.test_recall_decision_grouping import _clear, _decisions, _group, _rows
+
+    agent = _agent()
+    descs = ["Hold SOL now", "Hold SOL today", "Hold SOL here"]
+    d1, d2, d3 = await _decisions(
+        db, agent, [(descs[0], 0, 0, 10, "pending"), (descs[1], 5, 0, 9, "pending"), (descs[2], -5, 0, 8, "pending")]
+    )
+    try:
+        async with db.session() as s:
+            for x, y in ((d1, d2), (d2, d3), (d1, d3)):
+                await insert_edge(s, agent, x, y, weight=0.9)
+            await insert_edge(s, agent, d3, d1, relation="contradicts")
+            await s.commit()
+
+        async def rendered(**flags: Any) -> list[UUID]:
+            brain = SimpleNamespace(agent_id=agent, settings=_settings(agent, **flags), db=db)
+            boosted = await _apply_graph_adjacency_boost(brain, _rows([d1, d2, d3], descs))  # type: ignore[arg-type]
+            out, _ = await _group(db, agent, boosted)
+            return [r.id for r in out]
+
+        assert await rendered() == [d1, d3]  # equal boosts: the newest stands for its group
+        assert await rendered(graph_contradiction_veto_enabled=True) == [d2, d3]
+    finally:
+        await _clear(db, agent)

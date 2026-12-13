@@ -2413,10 +2413,10 @@ class SleepHandler:
             from nous.brain.graph_constants import episode_dead_sql
 
             # Graph fixes 2026-12-13: retention implies the guard, so turning the guard off alone brings the prune
-            # back. `is True`: tests that mock settings as a bare MagicMock keep today's SQL.
+            # back. getattr + `is True`: a stub or bare MagicMock settings keeps today's SQL.
             keep_history = (
-                self._settings.graph_prune_keep_history_enabled is True
-                and self._settings.graph_skip_inactive_walk_enabled is True
+                getattr(self._settings, "graph_prune_keep_history_enabled", False) is True
+                and getattr(self._settings, "graph_skip_inactive_walk_enabled", False) is True
             )
             # shortcut: refines is not kept, retired refinements would skew auto density, orphan repair and
             # clusters (Codex review); keep it once those consumers check liveness.
