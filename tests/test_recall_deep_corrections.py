@@ -48,6 +48,8 @@ def _settings(**on) -> SimpleNamespace:
         recall_deep_source_dates_enabled=on.get("dates", False),
         recall_deep_chunk_per_episode_enabled=on.get("per_episode", False),
         recall_deep_correction_label_min_similarity=0.6,
+        recall_deep_chunk_repeat_threshold=on.get("repeat", 0.9),
+        recall_deep_chunk_per_episode_max=on.get("cap", 0),
     )
 
 
@@ -189,6 +191,26 @@ async def test_two_chunks_of_one_episode_become_one(world):
     assert await _apply_source_rules(world.heart, rows, _settings(), tr) is rows  # off: untouched, no query
 
 
+async def test_a_different_piece_of_the_same_episode_stays_and_the_cap_holds(world):
+    ep = await world.episode(3)
+    best = await world.chunk(ep, _vec(1, 0), index=0)
+    other = await world.chunk(ep, _vec(0, 1), index=1)  # cosine 0 to best: says something else
+    near = await world.chunk(ep, _vec(1, 0.3), index=2)  # cosine 0.958 to best: a repeat at 0.9
+    third = await world.chunk(ep, _vec(0, 0, 1), index=3)
+    rows = [_row(c, "chunk", 0.9 - i / 10) for i, c in enumerate((best, other, near, third))]
+    tr = _Trace()
+    out = await _apply_source_rules(world.heart, rows, _settings(per_episode=True), tr)
+    assert [r.id for r in out] == [best, other, third]
+    assert [(d[0], d[2], d[3]) for d in tr.drops] == [(near, "deduped", "chunk_per_episode")]
+    tr = _Trace()  # a higher threshold keeps the near repeat too
+    out = await _apply_source_rules(world.heart, rows, _settings(per_episode=True, repeat=0.99), tr)
+    assert [r.id for r in out] == [best, other, near, third] and tr.drops == []
+    tr = _Trace()  # the cap keeps the first two kept pieces of the conversation
+    out = await _apply_source_rules(world.heart, rows, _settings(per_episode=True, cap=2), tr)
+    assert [r.id for r in out] == [best, other]
+    assert [d[0] for d in tr.drops] == [near, third]
+
+
 # ---------------------------------------------------------------------------
 # Correction labels
 # ---------------------------------------------------------------------------
@@ -291,7 +313,7 @@ async def test_one_chunk_per_conversation_keeps_the_best_ranked_before_the_label
     best, sibling, correction = await _corrected_world(world)
     rows = [_row(best, "chunk", 0.9), _row(sibling, "chunk", 0.85), _row(correction, "fact", 0.7)]
     tr = _Trace()
-    out = await _apply_source_rules(world.heart, rows, _settings(labels=True, per_episode=True), tr)
+    out = await _apply_source_rules(world.heart, rows, _settings(labels=True, per_episode=True, cap=1), tr)
     assert [r.id for r in out] == [correction, best]
     assert "correction_label" in out[1].metadata
     assert [(d[0], d[2]) for d in tr.drops] == [(sibling, "deduped")]

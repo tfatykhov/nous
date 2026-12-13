@@ -2782,9 +2782,10 @@ async def _apply_source_rules(
 ) -> list[PipelineResult]:
     """Conversation passages in a deep recall, three switches, each read per call.
 
-    ``recall_deep_chunk_per_episode_enabled``: of the dialogue chunks of one conversation only the first in
-    ``results`` stays; the rest are recorded ``DEDUPED``. Document chunks and chunks of an unknown conversation are
-    left alone. ``recall_deep_correction_labels_enabled``: a dialogue chunk or episode summary that repeats the old
+    ``recall_deep_chunk_per_episode_enabled``: a dialogue chunk whose cosine to an earlier kept chunk of its
+    conversation is at least ``recall_deep_chunk_repeat_threshold``, or that comes after
+    ``recall_deep_chunk_per_episode_max`` kept chunks of it (0 = no cap), is recorded ``DEDUPED``. Document chunks and
+    chunks of an unknown conversation are left alone. ``recall_deep_correction_labels_enabled``: a dialogue chunk or episode summary that repeats the old
     claim of a superseded fact whose successor the text shows on ``search_types`` (``_CORRECTED_PASSAGES_SQL``) gets
     ``metadata["correction_label"]`` (and ``["correction_of"]``, for ``_apply_max_items`` to reword) and moves below
     the successor in ``results``; its score is unchanged and it is never dropped. The dedup runs first, on the
@@ -2826,6 +2827,19 @@ async def _apply_source_rules(
                         "corr_sources": list(_CORRECTION_SOURCES),
                     })
                 }
+            # Pairs of shown chunks of one conversation at cosine >= the threshold; a missing embedding is no repeat.
+            repeats: set[frozenset[str]] = set()
+            if per_episode and len(cids) > 1:
+                repeats = {
+                    frozenset((str(row[0]), str(row[1])))
+                    for row in await s.execute(sa_text(
+                        "SELECT a.id, b.id FROM heart.episode_chunks a JOIN heart.episode_chunks b "
+                        "ON b.episode_id = a.episode_id AND b.id > a.id AND b.agent_id = a.agent_id "
+                        "WHERE a.agent_id = :a AND a.id = ANY(CAST(:cids AS uuid[])) "
+                        "AND b.id = ANY(CAST(:cids AS uuid[])) AND 1 - (a.embedding <=> b.embedding) >= :t"
+                    ), {"a": heart.agent_id, "cids": cids,
+                        "t": float(getattr(settings, "recall_deep_chunk_repeat_threshold", 0.9))})
+                }
     except Exception as exc:
         logger.warning("recall_deep source lookup failed; passages render unlabelled", exc_info=True)
         note_stage_error(stage_errors, stage_error_msgs, "source_rules", exc)
@@ -2842,15 +2856,17 @@ async def _apply_source_rules(
         out.append(replace(r, metadata={**r.metadata, **meta}) if meta else r)
 
     if per_episode:
-        seen: set[str] = set()
+        cap = int(getattr(settings, "recall_deep_chunk_per_episode_max", 0))
+        shown: dict[str, list[str]] = {}  # conversation -> ids of its chunks kept so far
         kept: list[PipelineResult] = []
         for r in out:
             ep = src.get(str(r.id), (None,))[0] if r.type == "chunk" else None
-            if ep is not None and ep in seen:
-                tr.drop(r.id, r.type, DEDUPED, "chunk_per_episode")
-                continue
             if ep is not None:
-                seen.add(ep)
+                mine = shown.setdefault(ep, [])
+                if (cap and len(mine) >= cap) or any(frozenset((c, str(r.id))) in repeats for c in mine):
+                    tr.drop(r.id, r.type, DEDUPED, "chunk_per_episode")
+                    continue
+                mine.append(str(r.id))
             kept.append(r)
         out = kept
 

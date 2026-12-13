@@ -4052,7 +4052,19 @@ class Settings(BaseSettings):
     )
     recall_deep_chunk_per_episode_enabled: bool = Field(
         default=False,
-        description="Keep only the best-ranked conversation piece from each conversation in a deep recall.",
+        description="Drop a conversation piece that repeats a better-ranked piece of the same conversation in a deep "
+        "recall.",
+    )
+    recall_deep_chunk_repeat_threshold: float = Field(
+        default=0.9,
+        ge=0.0,
+        le=1.0,
+        description="How alike two pieces of one conversation must be before the lower-ranked one counts as a repeat.",
+    )
+    recall_deep_chunk_per_episode_max: int = Field(
+        default=0,
+        ge=0,
+        description="Most pieces of one conversation a deep recall shows, its best-ranked ones; 0 is no limit.",
     )
     recall_deep_source_dates_enabled: bool = Field(
         default=False,
