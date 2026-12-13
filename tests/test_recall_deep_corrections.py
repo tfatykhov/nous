@@ -205,7 +205,7 @@ async def test_f041_old_chunk_is_labelled_below_the_correction_and_its_own_chunk
     correction = await world.fact(
         _vec(0, 1), source="inline_correction", episode=corr_ep, said=NOW - timedelta(days=1) + timedelta(minutes=5)
     )
-    await world.fact(_vec(1, 0), active=False, superseded_by=correction, reason="superseded")
+    await world.fact(_vec(1, 0), episode=old_ep, active=False, superseded_by=correction, reason="superseded")
     rows = [
         _row(old_chunk, "chunk", 0.9),
         _row(quoting_chunk, "chunk", 0.85),
@@ -227,7 +227,9 @@ async def test_f041_old_chunk_is_labelled_below_the_correction_and_its_own_chunk
 async def test_wrong_episode_summary_is_labelled_and_plain_update_says_newer(world):
     old_ep = await world.episode(10, vec=_vec(1, 0.1))
     newer = await world.fact(_vec(0, 1), said=NOW)  # a plain update, not a correction
-    await world.fact(_vec(1, 0), active=False, superseded_by=newer, reason=None)  # pre-094 loser: NULL reason
+    # pre-094 loser (NULL reason) with no source episode, said during the summarised conversation
+    said = NOW - timedelta(days=10) + timedelta(minutes=30)
+    await world.fact(_vec(1, 0), said=said, active=False, superseded_by=newer)
     out = await _apply_source_rules(
         world.heart, [_row(old_ep, "episode", 0.9), _row(newer, "fact", 0.5)], _settings(labels=True), _Trace()
     )
@@ -242,9 +244,9 @@ async def test_no_label_without_evidence(world):
     result, document chunk, below the floor: none labelled."""
     old_ep, late_ep = await world.episode(10), await world.episode(0.01)
     merged_into = await world.fact(_vec(0, 1), said=NOW - timedelta(days=1))
-    await world.fact(_vec(1, 0), active=False, superseded_by=merged_into, reason="merged")
+    await world.fact(_vec(1, 0), episode=old_ep, active=False, superseded_by=merged_into, reason="merged")
     corr = await world.fact(_vec(0, 1, 0.2), source="inline_correction", said=NOW - timedelta(days=1))
-    await world.fact(_vec(1, 0, 0.2), active=False, superseded_by=corr, reason="superseded")
+    await world.fact(_vec(1, 0, 0.2), episode=old_ep, active=False, superseded_by=corr, reason="superseded")
     closer_to_new = await world.chunk(old_ep, _vec(0.5, 1))
     newer_passage = await world.chunk(late_ep, _vec(1, 0))
     document = await world.chunk(old_ep, _vec(1, 0), "document", 1)
@@ -253,6 +255,34 @@ async def test_no_label_without_evidence(world):
     rows += [_row(merged_into, "fact", 0.5), _row(corr, "fact", 0.4)]
     out = await _apply_source_rules(world.heart, rows, _settings(labels=True), _Trace())
     assert out == rows
+
+
+async def test_next_entry_of_a_recurring_log_labels_no_other_conversation(world):
+    """A sweep log: the Jul 19 entry (stated in another conversation, or with no source and said outside this one) is
+    superseded by the next entry. A Jul 25 conversation about its own sweep, alike to the old entry, is not labelled:
+    it never stated the old entry. The conversation that did state it is labelled, as before."""
+    talk, other, own = await world.episode(10), await world.episode(12), await world.episode(14)
+    passage = await world.chunk(talk, _vec(1, 0.05))
+    owner = await world.chunk(own, _vec(1, 0.05))
+    next_entry = await world.fact(_vec(0, 1), said=NOW - timedelta(days=1))
+    await world.fact(_vec(1, 0), episode=other, active=False, superseded_by=next_entry, reason="superseded")
+    no_source = await world.fact(_vec(0, 1, 0.1), said=NOW - timedelta(days=1))
+    await world.fact(_vec(1, 0, 0.1), said=NOW - timedelta(days=12), active=False, superseded_by=no_source)
+    rows = [_row(passage, "chunk", 0.9), _row(next_entry, "fact", 0.5), _row(no_source, "fact", 0.4)]
+    assert await _apply_source_rules(world.heart, rows, _settings(labels=True), _Trace()) == rows
+    await world.fact(_vec(1, 0), episode=own, active=False, superseded_by=next_entry, reason="superseded")
+    out = await _apply_source_rules(world.heart, rows + [_row(owner, "chunk", 0.3)], _settings(labels=True), _Trace())
+    assert "correction_label" not in out[0].metadata
+    assert out[-1].id == owner and str(next_entry)[:8] in out[-1].metadata["correction_label"]
+
+
+async def test_a_reflection_restating_the_claim_labels_nothing(world):
+    old_ep = await world.episode(10)
+    passage = await world.chunk(old_ep, _vec(1, 0.05))
+    restated = await world.fact(_vec(0, 1), source="sleep_reflection", said=NOW - timedelta(days=1))
+    await world.fact(_vec(1, 0), episode=old_ep, active=False, superseded_by=restated, reason="superseded")
+    rows = [_row(passage, "chunk", 0.9), _row(restated, "fact", 0.5)]
+    assert await _apply_source_rules(world.heart, rows, _settings(labels=True), _Trace()) == rows
 
 
 # ---------------------------------------------------------------------------
@@ -268,7 +298,7 @@ async def _corrected_world(world):
     correction = await world.fact(
         _vec(0, 1), source="inline_correction", episode=corr_ep, said=NOW - timedelta(days=1) + timedelta(minutes=5)
     )
-    await world.fact(_vec(1, 0), active=False, superseded_by=correction, reason="superseded")
+    await world.fact(_vec(1, 0), episode=old_ep, active=False, superseded_by=correction, reason="superseded")
     return best, sibling, correction
 
 
