@@ -1730,7 +1730,8 @@ class FactManager:
             LIMIT {scan_limit}
         """)
 
-        rows = (await session.execute(sql, params)).all()
+        result = await session.execute(sql, params)
+        rows = result.all() if exact_days else []  # the batch, for both neighbours of a move
         if exact_days:
             # A row naming a different event period is never a contradiction, so it must not
             # hide the next one: the nearest eligible row of a small batch is judged, once.
@@ -1749,7 +1750,7 @@ class FactManager:
                 None,
             )
         else:
-            row = rows[0] if rows else None
+            row = result.first()
         if row is None:
             return None
         verdict = self._compare(row, new_interval, row.content, new_content)  # moves on implies the period columns
@@ -1888,7 +1889,8 @@ class FactManager:
     async def _resolve_other_neighbour(self, rows: list, resolved: Fact, new: Fact, session: AsyncSession) -> None:
         """S, the subjectless scan: a move judged against the row on one side of its start also meets the nearest
         eligible row of the batch on the other side, judged and resolved the same way, so a late middle move leaves
-        neither its predecessor nor its successor overlapping it (Codex #1070)."""
+        neither its predecessor nor its successor overlapping it (Codex #1070).
+        shortcut: only a neighbour in the scan's batch (5 rows above 0.85) is found; upgrade if overlaps remain."""
         interval, later = Interval(new.valid_from, new.valid_to), resolved.valid_from > new.valid_from
         other = next(
             (
