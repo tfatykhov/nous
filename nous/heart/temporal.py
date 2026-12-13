@@ -338,11 +338,24 @@ def close_before(start: date) -> date:
     return start - timedelta(days=1)
 
 
+def _day_pattern(day: date) -> str:
+    month = rf"(?:{calendar.month_name[day.month]}|{calendar.month_abbr[day.month]})\.?"
+    return rf"\b{month}\s+{day.day}(?!\d)|(?<!\d){day.day}(?:st|nd|rd|th)?\s+(?:of\s+)?{month}(?!\w)"
+
+
 def names_day(text: str, day: date) -> bool:
     """``text`` names ``day``: "2026-01-15", "January 15", "Jan. 15" or "15th of January"."""
-    month = rf"(?:{calendar.month_name[day.month]}|{calendar.month_abbr[day.month]})\.?"
-    pattern = rf"\b{month}\s+{day.day}(?!\d)|(?<!\d){day.day}(?:st|nd|rd|th)?\s+(?:of\s+)?{month}(?!\w)"
-    return day.isoformat() in text or re.search(pattern, text, re.IGNORECASE) is not None
+    return day.isoformat() in text or re.search(_day_pattern(day), text, re.IGNORECASE) is not None
+
+
+def day_mentions(text: str, day: date) -> list[tuple[int, int | None]]:
+    """Where ``text`` names ``day`` (as ``names_day``): each mention's start and the year written with it ("June 9,
+    2026", "9 June 2026"; an ISO date carries its own), or None when no year follows."""
+    found = [(m.start(), day.year) for m in re.finditer(re.escape(day.isoformat()), text)]
+    year = r"(?:st|nd|rd|th)?,?\s+((?:19|20)\d\d)(?!\d)"
+    for m in re.finditer(rf"(?:{_day_pattern(day)})(?:{year})?", text, re.IGNORECASE):
+        found.append((m.start(), int(m.group(1)) if m.group(1) else None))
+    return found
 
 
 _MONTH_NUMBERS = {n.casefold(): i for i in range(1, 13) for n in (calendar.month_name[i], calendar.month_abbr[i])}

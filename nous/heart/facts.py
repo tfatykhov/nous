@@ -47,6 +47,7 @@ from nous.heart.temporal import (
     as_date,
     close_before,
     compare_assertions,
+    day_mentions,
     displaces,
     exact_day_dates_on,
     interval_relation,
@@ -274,15 +275,24 @@ def _claim_tokens(text: str) -> list[str]:
 
 # The columns of a fact an F031 judgment rests on (FactManager._f031_state).
 _F031_STATE_COLS = ("content", "valid_from", "valid_to", "event_date", "subject_key", "attribute_key")
-# Keyed sweep, exact-day dates with S off: a judged move or contradiction both keep is recorded under this event
-# type and not judged again while its key holds. Bump the rule when the adjudicate policy changes.
+# Keyed sweep, exact-day dates: a judged pair both keep (a move with S off, a flagged contradiction, a refused
+# correction or displacement) is recorded under this event type and not judged again while its key holds. Bump
+# the rule when the adjudicate policy changes.
 _KEY_KEEP_EVENT = "key_sweep_keep_both"
-_KEY_KEEP_RULE = "w-keyed-keep-3"
+_KEY_KEEP_RULE = "w-keyed-keep-4"
 _KEY_KEEP_DAYS = 30
 _SUBJECT_SUPERSESSION_CANDIDATES = 5
 # A CORRECTION's new text must retract something: "not June 9", "actually", "Correction:", "instead of".
 _RETRACTION = re.compile(r"\b(?:not|actually|correction|instead of)\b", re.IGNORECASE)
 _WRITTEN_YEAR = re.compile(r"(?<!\d)((?:19|20)\d\d)(?!\d)")
+# The retraction bound to the claim right after it: "not" or "instead of", then at most two words ("not on the
+# 15th of January", "not Lima", "instead of 15 January"). A "not" anywhere else ("..., not by train") binds nothing.
+_BOUND_RETRACTION = re.compile(r"\b(?:not|instead\s+of)(?:\s+[\w'-]+){0,2}\s+$", re.IGNORECASE)
+
+
+def _retracts_at(text: str, starts: list[int]) -> bool:
+    """A bound retraction ends right before one of ``starts`` (where ``text`` names the old claim)."""
+    return any(_BOUND_RETRACTION.search(text, 0, i) for i in starts)
 
 
 # Migration 094: why a fact went inactive (heart.facts.deactivation_reason and
@@ -440,6 +450,11 @@ class FactManager:
             return True
         return displaces(old, new, corrected=corrected, moves_on=self._temporal_supersession_on())
 
+    def _unsure(self, conf: float) -> bool:
+        """A judged verdict too unsure to act on: with exact-day dates on, outside [0.8, 1] (so NaN too); off,
+        main's ``conf < 0.8``."""
+        return not 0.8 <= conf <= 1.0 if self._exact_days_on() else conf < 0.8
+
     def _compare(self, old: HasInterval, new: HasInterval, old_text: str | None, new_text: str | None) -> str:
         """``compare_assertions`` with exact-day dates on, else "confirm" (no objection, main's behaviour)."""
         return compare_assertions(old, new, old_text or "", new_text or "") if self._exact_days_on() else "confirm"
@@ -480,12 +495,14 @@ class FactManager:
     @staticmethod
     def _correction_ok(cls: dict, old: Fact, new: Fact) -> bool:
         """A CORRECTION verdict that ``new`` is current, at a confidence in [0.8, 1] (never NaN), on ``old``'s claim
-        (the same slot, or the same subject), whose new text retracts (``_RETRACTION``) and names ``old``'s claim and
-        ``new``'s different value.
+        (the same slot, or the same subject when the two rows do not carry different full keys), whose new text
+        retracts ``old``'s claim itself (``_BOUND_RETRACTION``: "not June 9", "instead of Lima") and names ``new``'s
+        different value.
 
-        The new text must restate the old claim: a date must be each row's own start, the new text must name the
-        old day again, and any year it writes must be one of the two starts' years; any other value must be words of
-        both texts, replaced by words only ``new`` says."""
+        The new text must restate the old claim: a date must be each row's own start, the new text must retract the
+        old day, any year it writes must be one of the two starts' years, and a year written beside the old or the
+        new day must be that row's own; any other value must be words of both texts, replaced by words only ``new``
+        says. Anything else is unsure, and the caller keeps both."""
         try:
             conf = float(cls.get("confidence", 0.0))
         except (TypeError, ValueError):
@@ -493,8 +510,8 @@ class FactManager:
         said = str(cls.get("corrected_claim") or "").strip().casefold()
         to = str(cls.get("corrected_to") or "").strip().casefold()
         old_text, new_text = (old.content or "").casefold(), (new.content or "").casefold()
-        slot = (old.subject_key, old.attribute_key)
-        same_claim = (all(slot) and slot == (new.subject_key, new.attribute_key)) or bool(
+        slot, new_slot = (old.subject_key, old.attribute_key), (new.subject_key, new.attribute_key)
+        same_claim = (all(slot) and slot == new_slot) or bool(
             old.subject and old.subject.casefold() == (new.subject or "").casefold()
         )
         if (
@@ -505,20 +522,27 @@ class FactManager:
             or not to
             or said == to
             or not same_claim
-            or not _RETRACTION.search(new_text)
+            or (all(slot) and all(new_slot) and slot != new_slot)  # a shared subject never overrides two keys
         ):
             return False
         was, now = as_date(said), as_date(to)
-        if was is not None or now is not None:  # the new text must name the old day again ("..., not June 9")
+        if was is not None or now is not None:  # the new text must retract the old day ("..., not June 9")
             start = period(old).valid_from
+            if None in (was, now, start) or was != start or now != period(new).valid_from or now == was:
+                return False
+            olds, news = day_mentions(new_text, was), day_mentions(new_text, now)
             return (
-                None not in (was, now, start)
-                and was == start
-                and now == period(new).valid_from != was
-                and names_day(new_text, start)
+                _retracts_at(new_text, [i for i, _ in olds])
+                and all(y in (None, was.year) for _, y in olds)
+                and all(y in (None, now.year) for _, y in news)
                 and {int(y) for y in _WRITTEN_YEAR.findall(new_text)} <= {was.year, now.year}
             )
-        return said in old_text and said in new_text and to in new_text and to not in old_text
+        return (
+            said in old_text
+            and to in new_text
+            and to not in old_text
+            and _retracts_at(new_text, [m.start() for m in re.finditer(re.escape(said), new_text)])
+        )
 
     async def _apply_correction(self, cls: dict, old: Fact, new: Fact, session: AsyncSession) -> bool:
         """A CORRECTION verdict (switch on): ``new`` replaces ``old`` with lineage and no end stamped when the
@@ -528,7 +552,7 @@ class FactManager:
             self._correction_ok(cls, old, new)
             and not await self._start_shared(old, new, session)
             and self._pick_contradiction_winner(old, new) is new
-            and await self.apply_supersession(new.id, old.id, session, close=False)
+            and await self.apply_supersession(new.id, old.id, session, close=False, corrected=True)
         ):
             return True
         await self._flag_contradiction_pair(old, new, session)
@@ -1765,7 +1789,7 @@ class FactManager:
                         if await self._apply_correction(classification, old_fact, new_fact, session):
                             return None
 
-                if verdict == "adjudicate" and relation in ("UPDATE", "CONTRADICTION") and conf >= 0.8:
+                if verdict == "adjudicate" and relation in ("UPDATE", "CONTRADICTION") and not self._unsure(conf):
                     old_fact = await self._get_fact_orm(row.id, session)
                     new_fact = await self._get_fact_orm(new_fact_id, session)
                     if old_fact is not None and new_fact is not None:
@@ -2099,7 +2123,7 @@ class FactManager:
                             continue  # Keep both
                         if verdict == "adjudicate" and relation in ("UPDATE", "CONTRADICTION"):
                             new_fact = await self._get_fact_orm(new_fact_id, session)
-                            if new_fact is None or conf < 0.8:
+                            if new_fact is None or self._unsure(conf):
                                 continue  # an unsure verdict keeps both, and never orders them by date
                             lost = await self._resolve_adjudicated(relation, old, new_fact, session)
                             if lost is new_fact:
@@ -2109,7 +2133,7 @@ class FactManager:
                             new_interval = Interval(new_fact.valid_from, new_fact.valid_to)
                             continue
                         if relation == "UPDATE":
-                            if conf < 0.8 or current not in ("new", "old"):
+                            if self._unsure(conf) or current not in ("new", "old"):
                                 continue
                             if time_relation == "old_later":
                                 new_interval = await self._late_arrival_by_id(new_fact_id, old, session, keep_both_ids)
@@ -3012,12 +3036,15 @@ class FactManager:
         *,
         reason: FactDeactivationReason = "superseded",
         close: bool = True,
+        corrected: bool = False,
     ) -> bool:
         """064 R2: shared supersession primitive extracted from sleep _apply_supersede.
 
-        ``close=False`` (a corrected start: only ``_apply_correction``, after ``_correction_ok``) never stamps the
-        loser's end. With the move rules on, a one-day event never supersedes a span: a visit does not end a
-        residence (refused, as by the clobber guard), and a dated loser goes only as ``may_displace`` allows.
+        ``close=False`` never stamps the loser's end. ``corrected=True`` is the explicit mark of a validated
+        CORRECTION (only ``_apply_correction``, after ``_correction_ok``, which also passes ``close=False``): it
+        alone lets ``may_displace`` replace a dated row it would otherwise keep. With the move rules on, a one-day
+        event never supersedes a span: a visit does not end a residence (refused, as by the clobber guard), and a
+        dated loser goes only as ``may_displace`` allows.
 
         Sets ``loser.superseded_by = winner_id``, ``loser.active = False``
         (recording ``reason`` on the row), and writes the ``supersedes`` graph
@@ -3052,7 +3079,7 @@ class FactManager:
         if self._exact_days_on() and is_span(loser) and winner.valid_from is not None and not is_span(winner):
             logger.info("apply_supersession: skip %s — the one-day event %s does not end it", loser_id, winner_id)
             return False
-        if not self.may_displace(loser, winner, corrected=not close):
+        if not self.may_displace(loser, winner, corrected=corrected):
             logger.info("apply_supersession: skip %s — %s does not displace a dated row", loser_id, winner_id)
             return False
         # S (forward update): the winner started later, so the loser's open
@@ -3513,11 +3540,11 @@ class FactManager:
         — consuming; (3) classify; (4) adjudicate + apply_supersession + commit.
         Stale/missing pairs therefore never burn a classifier slot.
 
-        Exact-day dates with S off: a judged UPDATE or CONTRADICTION between two starts keeps both (the
-        contradiction flagged); with S on or off, so does a judged dated pair ``may_displace`` refuses. Either
-        pair gets a ``key_sweep_keep_both`` record, checked before step (2) for every dated pair,
-        so it is not judged again until its texts, dates, slot, statement order, S or the rule change, or the
-        record expires. Errors and budget deferrals are never recorded.
+        Exact-day dates: a judged CONTRADICTION between two starts keeps both, flagged, and so does a refused
+        CORRECTION; with S off so does a judged UPDATE between two starts; with S on or off, so does a judged dated
+        pair ``may_displace`` refuses. Each such pair gets a ``key_sweep_keep_both`` record, checked before step (2)
+        for every dated pair, so it is not judged again until its texts, dates, slot, statement order, S or the rule
+        change, or the record expires. Errors and budget deferrals are never recorded.
         """
         async with self.db.session() as session:
             f_old = await self._get_fact_orm(id1, session)
@@ -3572,20 +3599,21 @@ class FactManager:
             except (TypeError, ValueError):
                 # Malformed confidence (e.g. "high") → fail-open: KEEP BOTH.
                 conf = 0.0
+            keep = {"key": keep_key, "fact1_id": str(id1), "fact2_id": str(id2)}
             if relation == "CORRECTION" and self._exact_days_on():  # validated, else both stay flagged
                 replaced = await self._apply_correction(cls, f_old, f_new, session)
+                if keep_key and not replaced:  # a refused correction is not judged again while unchanged
+                    await self._emit_event(session, _KEY_KEEP_EVENT, keep)
                 await session.commit()
                 return replaced
-            if relation not in ("UPDATE", "CONTRADICTION") or conf < 0.8:
+            if relation not in ("UPDATE", "CONTRADICTION") or self._unsure(conf):
                 return False
             if verdict == "adjudicate":
                 lost = await self._resolve_adjudicated(relation, f_old, f_new, session)
-                if keep_key and lost is None and not self._temporal_supersession_on():
-                    # With S off a judged move or flagged contradiction stays open; the record keeps it out of
-                    # later sweeps.
-                    await self._emit_event(
-                        session, _KEY_KEEP_EVENT, {"key": keep_key, "fact1_id": str(id1), "fact2_id": str(id2)}
-                    )
+                if keep_key and lost is None and (relation == "CONTRADICTION" or not self._temporal_supersession_on()):
+                    # A flagged contradiction (S on or off) or, with S off, a judged move stays open; the record
+                    # keeps it out of later sweeps. Under S a move is closed, and the sweep's SQL leaves it out.
+                    await self._emit_event(session, _KEY_KEEP_EVENT, keep)
                 await session.commit()
                 return lost is not None
             if time_relation == "old_later":
@@ -3615,9 +3643,7 @@ class FactManager:
                 if relation == "CONTRADICTION":  # flagged; an UPDATE keeps both unflagged
                     await self._flag_contradiction_pair(f_old, f_new, session)
                 if keep_key:  # not judged again while unchanged
-                    await self._emit_event(
-                        session, _KEY_KEEP_EVENT, {"key": keep_key, "fact1_id": str(id1), "fact2_id": str(id2)}
-                    )
+                    await self._emit_event(session, _KEY_KEEP_EVENT, keep)
                 await session.commit()
                 return False
             ok = await self.apply_supersession(winner.id, loser.id, session)
@@ -3725,7 +3751,7 @@ class FactManager:
                 if not await self._apply_correction(cls, old, fact, session) and keep_both_ids is not None:
                     keep_both_ids.append(old.id)
                 continue
-            if verdict == "independent" or relation not in ("UPDATE", "CONTRADICTION") or conf < 0.8:
+            if verdict == "independent" or relation not in ("UPDATE", "CONTRADICTION") or self._unsure(conf):
                 continue  # not a confirmed same-slot conflict; a point beside a span needs a correction
             if verdict == "adjudicate":
                 lost = await self._resolve_adjudicated(relation, old, fact, session)
