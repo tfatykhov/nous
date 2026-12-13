@@ -55,6 +55,7 @@ ROUTES = {"episode_summarizer": "summary", "fact_extractor": "fallback", "enumer
 FORCED = {
     "temporal_extraction_enabled": True,
     "temporal_intervals_enabled": True,
+    "temporal_exact_day_dates_enabled": True,  # the rule under measurement; off, the W prompts are main's
     "extraction_enumerative_enabled": True,
     "enumerative_classifier": "heuristic",
     "exemplar_extraction_enabled": False,  # would divert label streams before any route

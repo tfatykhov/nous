@@ -159,18 +159,41 @@ _F075_EPISODE_TS_BLOCK = "EPISODE_START_TIMESTAMP: {iso}\n\n"
 
 # Bi-temporal facts, flag W (temporal_intervals_enabled, which needs
 # temporal_extraction_enabled): sent INSTEAD of _F075_TEMPORAL_INSTRUCTION. Built
-# from it so the shared rules stay one copy: the month/year omit rule points to
-# the exact-day rule (EXACT_DAY_DATE_RULE, shared with the enumerative extractor),
-# and a section on spans and states is added. CONCATENATED like the F075 block,
-# single braces only.
+# from it so the shared rules stay one copy: the month/year omit rule becomes a
+# span rule, and a section on spans and states is added. CONCATENATED like the
+# F075 block, single braces only.
 _F075_MONTH_OMIT_RULE = """  - Any date you cannot pin to a specific DAY. If only a month or year is known
     ("Feb 2026", "last spring"), OMIT event_date — never default to the 1st."""
 
-_INTERVALS_VAGUE_RULE = """  - Any date that is not an exact day: a month, a year, a season or a vague
-    phrase ("last spring", "a while ago"). See DATE SPANS AND STATES below."""
+_INTERVALS_VAGUE_RULE = """  - A season or a vague phrase ("last spring", "a while ago"). A month or a
+    year alone is not vague: it is a span, see DATE SPANS AND STATES below."""
 
 _TEMPORAL_INTERVALS_INSTRUCTION = _F075_TEMPORAL_INSTRUCTION.replace(
     _F075_MONTH_OMIT_RULE, _INTERVALS_VAGUE_RULE
+) + """
+
+DATE SPANS AND STATES:
+A candidate_fact may instead carry optional "valid_from" and "valid_to"
+fields (both "YYYY-MM-DD"), the first and last day the fact was true. Use them
+when the date is not a single day:
+  - A month or a year alone is the whole span. "in Feb 2026" →
+    "valid_from": "2026-02-01", "valid_to": "2026-02-28".
+  - "since X" is a state that is still true: "valid_from" = X, no "valid_to".
+  - "from X until Y" is a closed span: "valid_from" = X, "valid_to" = Y.
+Example: User says "I've lived in Berlin since January" (EPISODE_START_TIMESTAMP = 2024-04-11) →
+    {"subject": "Berlin residence", "content": "The user has lived in Berlin since January 2024.",
+     "category": "person", "valid_from": "2024-01-01"}
+Never emit event_date together with valid_from or valid_to: a single day is
+event_date alone. Resolve and anchor these dates exactly like event_date."""
+
+# temporal_exact_day_dates_enabled (under W): sent INSTEAD of the W block above. The
+# month/year omit rule points to the exact-day rule (EXACT_DAY_DATE_RULE, shared with
+# the enumerative extractor), and spans and states take exact days only.
+_EXACT_DAYS_VAGUE_RULE = """  - Any date that is not an exact day: a month, a year, a season or a vague
+    phrase ("last spring", "a while ago"). See DATE SPANS AND STATES below."""
+
+_TEMPORAL_EXACT_DAYS_INSTRUCTION = _F075_TEMPORAL_INSTRUCTION.replace(
+    _F075_MONTH_OMIT_RULE, _EXACT_DAYS_VAGUE_RULE
 ) + """
 
 DATE SPANS AND STATES:
@@ -693,7 +716,12 @@ class EpisodeSummarizer:
             # 097 flag W: the same block with spans and states (`is True`, so a
             # duck-typed settings object never turns it on by accident).
             intervals = getattr(self._settings, "temporal_intervals_enabled", False) is True
-            prompt = prompt + (_TEMPORAL_INTERVALS_INSTRUCTION if intervals else _F075_TEMPORAL_INSTRUCTION)
+            if not intervals:
+                prompt = prompt + _F075_TEMPORAL_INSTRUCTION
+            elif getattr(self._settings, "temporal_exact_day_dates_enabled", False) is True:
+                prompt = prompt + _TEMPORAL_EXACT_DAYS_INSTRUCTION
+            else:
+                prompt = prompt + _TEMPORAL_INTERVALS_INSTRUCTION
         if getattr(self._settings, "extraction_coverage_broadened", False):
             prompt = prompt + _COVERAGE_EXPANSION_INSTRUCTION
         if getattr(self._settings, "episode_open_threads", False):
@@ -813,9 +841,10 @@ class EpisodeSummarizer:
             getattr(self._settings, "extraction_input_hardening_enabled", False)
             and result.get("candidate_facts")
         ):
+            exact_days = getattr(self._settings, "temporal_exact_day_dates_enabled", False) is True
             result["candidate_facts"] = drop_prompt_echo_facts(
                 result["candidate_facts"],
-                _ECHO_GUARD_TEMPLATES,
+                (*_ECHO_GUARD_TEMPLATES, _TEMPORAL_EXACT_DAYS_INSTRUCTION) if exact_days else _ECHO_GUARD_TEMPLATES,
                 source="episode_summarizer",
                 transcript=transcript,
             )

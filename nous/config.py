@@ -4230,16 +4230,19 @@ class Settings(BaseSettings):
         default=False,
         description=(
             "Bi-temporal facts (W): the extraction prompts also ask for valid_from/"
-            "valid_to, for exact days only (a month or a year alone stays undated), "
-            "so 'since <exact day>' is an open state (read it with temporal_read_intervals_enabled: a "
-            "state start is valid_from, not event_date), "
-            "the enumerative extractor gets the observation date, and sleep "
-            "merges keep dated events verbatim and inherit their sources' interval. Dedup and conflict "
-            "resolution keep facts that clearly name different months or years apart, and the "
-            "list extractor's overlap key "
-            "includes the interval. "
+            "valid_to, so a month or year becomes a span and 'since X' an open "
+            "state, the enumerative extractor gets the observation date, and sleep "
+            "merges keep dated events verbatim and inherit their sources' interval. "
+            "Exact-day dates are a separate switch, temporal_exact_day_dates_enabled. "
             "Needs temporal_extraction_enabled. Off: facts still store mentioned_at "
             "and a dated fact still gets its one-day interval."
+        ),
+    )
+    temporal_exact_day_dates_enabled: bool = Field(
+        default=False,
+        description=(
+            "Store a fact's date only for an exact day and keep facts that name different months or years "
+            "apart; works only with the date-span setting on."
         ),
     )
     temporal_supersession_enabled: bool = Field(

@@ -1,9 +1,10 @@
-"""Flag W prompts store a date only for an exact day (extraction dates, stage 1).
+"""Exact-day dates (temporal_exact_day_dates_enabled, under flag W): the prompts store a
+date only for an exact day (extraction dates, stage 1).
 
-With W off every extraction prompt is byte-identical to main at 88692afa (hashes
-below were computed there with these same inputs). With W on, the summarizer and
-the enumerative extractor carry the one shared rule, and the month/year-to-span
-wording is gone.
+With the switch off every extraction prompt is byte-identical to main at 88692afa under
+every W combination (hashes below were computed there with these same inputs). With it
+on under W, the summarizer and the enumerative extractor carry the one shared rule, and
+the month/year-to-span wording is gone.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ import pytest
 from nous.handlers import EXACT_DAY_DATE_RULE
 from nous.handlers.enumerative_extractor import (
     _EXTRACTION_SCHEMA,
+    _EXTRACTION_SCHEMA_EXACT_DAYS,
     _EXTRACTION_SCHEMA_INTERVALS,
     _extraction_prompt,
 )
@@ -57,6 +59,47 @@ def test_w_off_prompts_are_byte_identical_to_main():
         "b719a76ca6439683687ea350249620115455498bf52a81b230ba0ce3a434255b"
     )
     assert _sha(_EXTRACT_PROMPT) == "c7830e8fcbaa443a672e6af4199820870ecf0ae9ffe562e9f857219a2bb49dbd"
+    # The switch does nothing without W.
+    for ext in (True, False):
+        flags = {"temporal_extraction_enabled": ext, "temporal_intervals_enabled": False}
+        assert _summary_prompt(**flags, temporal_exact_day_dates_enabled=True) == _summary_prompt(**flags)
+
+
+@pytest.mark.parametrize("switch", [False, None], ids=["switch_off", "switch_absent"])
+def test_w_prompts_with_the_switch_off_are_byte_identical_to_main(switch):
+    extra = {} if switch is None else {"temporal_exact_day_dates_enabled": switch}
+    summary = _summary_prompt(temporal_extraction_enabled=True, temporal_intervals_enabled=True, **extra)
+    assert _sha(summary) == "0b807893c80702c7afd0b1221109ad0422a90e11d1c22c15a6912395ae6d29df"
+    assert _sha(_extraction_prompt("C", intervals=True, ref_time=T0, exact_days=bool(switch))) == (
+        "9b6e6502f15d804bacc650123b9036e7dacf4ed3b983a7c78af630fdeb4852f8"
+    )
+    assert _sha(_extraction_prompt("C", intervals=True, ref_time=None)) == (
+        "ae26c3517461ba0cd1f4de66d9078d65f60adc2d0067a3d78165614493b0acbd"
+    )
+    assert _sha(json.dumps(_EXTRACTION_SCHEMA_INTERVALS, sort_keys=True)) == (
+        "61e06d0bc89cdb9f7b2baa050b801b377e5acda2d08d94d863977c52df4f6fed"
+    )
+
+
+@pytest.mark.parametrize(("w", "switch", "exact"), [(True, True, True), (True, False, False), (False, True, False)])
+async def test_the_list_extractor_sends_the_exact_day_prompt_only_with_w_and_the_switch(w, switch, exact):
+    from unittest.mock import AsyncMock, patch
+
+    from nous.handlers.enumerative_extractor import EnumerativeExtractor
+
+    ext = EnumerativeExtractor.__new__(EnumerativeExtractor)
+    ext._llm = None
+    ext._settings = SimpleNamespace(
+        temporal_extraction_enabled=True,
+        temporal_intervals_enabled=w,
+        temporal_exact_day_dates_enabled=switch,
+        background_model="m",
+    )
+    with patch("nous.handlers.enumerative_extractor.call_background_llm_structured", AsyncMock()) as call:
+        await ext._extract_chunk("C", ref_time=T0)
+    kw = call.call_args.kwargs
+    assert (EXACT_DAY_DATE_RULE in kw["user_message"]) is exact
+    assert (kw["output_schema"] is _EXTRACTION_SCHEMA_EXACT_DAYS) is exact
 
 
 def test_the_shared_rule_has_no_braces_and_no_month_span():
@@ -64,11 +107,18 @@ def test_the_shared_rule_has_no_braces_and_no_month_span():
     assert "2024-03-01" not in EXACT_DAY_DATE_RULE and "2024-03-31" not in EXACT_DAY_DATE_RULE
 
 
+EXACT = {
+    "temporal_extraction_enabled": True,
+    "temporal_intervals_enabled": True,
+    "temporal_exact_day_dates_enabled": True,
+}
+
+
 def _w_prompts() -> list[str]:
     return [
-        _summary_prompt(temporal_extraction_enabled=True, temporal_intervals_enabled=True),
-        _extraction_prompt("C", intervals=True, ref_time=T0),
-        _extraction_prompt("C", intervals=True, ref_time=None),
+        _summary_prompt(**EXACT),
+        _extraction_prompt("C", intervals=True, ref_time=T0, exact_days=True),
+        _extraction_prompt("C", intervals=True, ref_time=None, exact_days=True),
     ]
 
 
@@ -89,7 +139,7 @@ def test_the_rule_contrasts_a_state_start_with_a_one_day_event():
 
 
 def test_the_w_summary_prompt_has_an_open_state_json_example():
-    prompt = _summary_prompt(temporal_extraction_enabled=True, temporal_intervals_enabled=True)
+    prompt = _summary_prompt(**EXACT)
     assert '"category": "person", "valid_from": "2024-06-09"}' in prompt
     assert "a single day is\nevent_date alone" not in prompt  # it read as "a state start is an event"
     assert "a one-day event is\nevent_date alone" in prompt
@@ -97,20 +147,21 @@ def test_the_w_summary_prompt_has_an_open_state_json_example():
 
 def test_the_w_list_event_date_rules_name_a_one_day_event():
     for ref_time in (T0, None):
-        assert "is a one-day event" in _extraction_prompt("C", intervals=True, ref_time=ref_time)
+        assert "is a one-day event" in _extraction_prompt("C", intervals=True, ref_time=ref_time, exact_days=True)
 
 
 def test_the_w_list_schema_asks_for_exact_days_only():
-    item = _EXTRACTION_SCHEMA_INTERVALS["properties"]["facts"]["items"]["properties"]
+    item = _EXTRACTION_SCHEMA_EXACT_DAYS["properties"]["facts"]["items"]["properties"]
     assert "exact day" in item["valid_from"]["description"]
     assert "exact day" in item["event_date"]["description"]
-    # The W-off schema keeps its own event_date wording.
-    base = _EXTRACTION_SCHEMA["properties"]["facts"]["items"]["properties"]
-    assert "exact day" not in base["event_date"]["description"]
+    # The W-off and switch-off schemas keep their own event_date wording.
+    for schema in (_EXTRACTION_SCHEMA, _EXTRACTION_SCHEMA_INTERVALS):
+        base = schema["properties"]["facts"]["items"]["properties"]
+        assert "exact day" not in base["event_date"]["description"]
 
 
 def test_the_w_list_prompt_formats_a_chunk_with_braces():
-    prompt = _extraction_prompt('{"x": {y}} and {0}', intervals=True, ref_time=T0)
+    prompt = _extraction_prompt('{"x": {y}} and {0}', intervals=True, ref_time=T0, exact_days=True)
     assert '{"x": {y}} and {0}' in prompt
 
 
@@ -122,15 +173,20 @@ FEB = "The user stayed in Lima in February 2026."
 MAY = "The user stayed in Lima again in May 2026."
 
 
-async def _learn_close_pair(heart, session, mock_embeddings, monkeypatch, *, w: bool, spans: bool = False):
+def _exact_days(heart, monkeypatch, *, w: bool = True, switch: bool = True) -> None:
+    update = {"temporal_intervals_enabled": w, "temporal_exact_day_dates_enabled": switch}
+    monkeypatch.setattr(heart.facts, "_settings", heart.facts._settings.model_copy(update=update))
+
+
+async def _learn_close_pair(
+    heart, session, mock_embeddings, monkeypatch, *, w: bool, spans: bool = False, switch: bool = True
+):
     """Learn FEB then MAY, with MAY's embedding at cosine ~0.98 to FEB's (above both dedup thresholds)."""
     from sqlalchemy import text
 
     from nous.heart.schemas import FactInput
 
-    monkeypatch.setattr(
-        heart.facts, "_settings", heart.facts._settings.model_copy(update={"temporal_intervals_enabled": w})
-    )
+    _exact_days(heart, monkeypatch, w=w, switch=switch)
     real = mock_embeddings.embed
 
     async def embed(t: str, fail_fast: bool = False) -> list[float]:
@@ -162,12 +218,15 @@ async def test_two_stays_in_different_months_both_survive_native_dedup_under_w(
 
 
 @pytest.mark.postgres_only
-async def test_with_w_off_native_dedup_is_unchanged(heart, session, mock_embeddings, monkeypatch):
-    assert await _learn_close_pair(heart, session, mock_embeddings, monkeypatch, w=False) == [FEB]
+@pytest.mark.parametrize(("w", "switch"), [(False, True), (True, False)], ids=["w_off", "switch_off"])
+async def test_with_w_or_the_switch_off_native_dedup_is_main(heart, session, mock_embeddings, monkeypatch, w, switch):
+    assert await _learn_close_pair(heart, session, mock_embeddings, monkeypatch, w=w, switch=switch) == [FEB]
 
 
-@pytest.mark.parametrize("w", [True, False], ids=["w_on", "w_off"])
-async def test_leg1_keeps_a_stay_in_another_month_under_w(w):
+@pytest.mark.parametrize(
+    ("w", "switch"), [(True, True), (False, True), (True, False)], ids=["on", "w_off", "switch_off"]
+)
+async def test_leg1_keeps_a_stay_in_another_month_under_w(w, switch):
     from unittest.mock import AsyncMock, MagicMock
     from uuid import uuid4
 
@@ -181,10 +240,11 @@ async def test_leg1_keeps_a_stay_in_another_month_under_w(w):
         fact_dedup_threshold=0.92,
         temporal_extraction_enabled=True,
         temporal_intervals_enabled=w,
+        temporal_exact_day_dates_enabled=switch,
     )
     ext = FactExtractor(heart=heart, settings=settings, bus=None, llm_client=None, dedup_via_search=True)
     canonical, _ = await ext._resolve_dedup(MAY, None, None, None)
-    assert canonical == (None if w else hit.id)
+    assert canonical == (None if w and switch else hit.id)
 
 
 @pytest.mark.parametrize(
@@ -285,17 +345,18 @@ MOVE = "The office moved to Lima on 2026-05-12."
 
 
 @pytest.mark.postgres_only
-async def test_a_stay_and_a_later_move_stay_separate_with_their_own_dates(heart, session, mock_embeddings, monkeypatch):
-    """Replay loss 2: the undated stay absorbed a move and took its valid_from."""
+@pytest.mark.parametrize("switch", [True, False], ids=["switch_on", "switch_off"])
+async def test_a_stay_and_a_later_move_stay_separate_with_their_own_dates(
+    heart, session, mock_embeddings, monkeypatch, switch
+):
+    """Replay loss 2: the undated stay absorbed a move and took its valid_from (still so with the switch off)."""
     from datetime import date
 
     from sqlalchemy import text
 
     from nous.heart.schemas import FactInput
 
-    monkeypatch.setattr(
-        heart.facts, "_settings", heart.facts._settings.model_copy(update={"temporal_intervals_enabled": True})
-    )
+    _exact_days(heart, monkeypatch, switch=switch)
     real = mock_embeddings.embed
 
     async def embed(t: str, fail_fast: bool = False) -> list[float]:
@@ -309,6 +370,10 @@ async def test_a_stay_and_a_later_move_stay_separate_with_their_own_dates(heart,
     monkeypatch.setattr(mock_embeddings, "embed", embed)
     stay = await heart.learn(FactInput(content=STAY, source="fact_extractor"), session=session)
     move = await heart.learn(FactInput(content=MOVE, source="fact_extractor", valid_from="2026-05-12"), session=session)
+    if not switch:  # main: the move folds into the stay and stamps its start onto it
+        row = (await session.execute(text("SELECT valid_from FROM heart.facts WHERE id = :a"), {"a": stay.id})).one()
+        assert move.id == stay.id and row.valid_from == date(2026, 5, 12)
+        return
     assert move.id != stay.id
     rows = {
         r.content: r

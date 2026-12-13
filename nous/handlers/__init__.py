@@ -448,8 +448,8 @@ def drop_prompt_echo_facts(
     return kept
 
 
-# Flag W (temporal_intervals_enabled): the one date-precision rule, shared by the
-# summarizer's and the enumerative extractor's W prompts. Plain text with no braces:
+# Exact-day dates (temporal_exact_day_dates_enabled, under W): the one date-precision rule,
+# shared by the summarizer's and the enumerative extractor's exact-day prompts. Plain text with no braces:
 # the enumerative prompt goes through str.format.
 EXACT_DAY_DATE_RULE = (
     "Dates are exact calendar days only. Give a date only when the text states a day "
