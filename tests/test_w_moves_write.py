@@ -694,11 +694,11 @@ async def test_a_correction_in_the_judged_band_with_a_low_dedup_threshold(heart,
 # Keyed sweep, switch on, S off: a judged move both keep is recorded and not judged again while it holds.
 
 
-async def _kept_pair(heart, monkeypatch, *, s: bool = False, flags: dict = EXACT):
+async def _kept_pair(heart, monkeypatch, *, s: bool = False, flags: dict = EXACT, verdict: dict = UPDATE_NEW):
     from datetime import UTC, datetime
 
     _flags(heart, s=s, **flags)
-    cls = _classifier(monkeypatch, heart, UPDATE_NEW)
+    cls = _classifier(monkeypatch, heart, verdict)
     budget = MagicMock(return_value=True)
     monkeypatch.setattr(heart.facts, "_key_budget_ok", budget)
     agent = heart.facts.agent_id
@@ -746,6 +746,25 @@ async def test_a_kept_move_is_not_judged_again_until_it_changes(heart, monkeypat
         await _edit(heart, new.id, valid_from=D(2026, 7, 2))
     else:
         _flags(heart, s=True, **EXACT)
+    await _sweep(heart)
+    assert cls.await_count == 2  # eligible again
+
+
+@pytest.mark.postgres_only
+@pytest.mark.usefixtures("own_agent")
+async def test_a_flagged_contradiction_is_not_judged_again_until_it_changes(heart, monkeypatch):
+    """Switch on, S off: a confident CONTRADICTION between two starts keeps both, flagged, and is cached like a
+    kept move."""
+    verdict = {**CONTRADICTION, "confidence": 0.99}
+    cls, budget, old, new = await _kept_pair(heart, monkeypatch, verdict=verdict)
+    assert await _sweep(heart) == [False]
+    assert (cls.await_count, budget.call_count, await _kept_records(heart)) == (1, 1, 1)
+    async with heart.db.session() as s:
+        o, n = await s.get(Fact, old.id), await s.get(Fact, new.id)
+    assert o.active and n.active and n.contradiction_of == o.id
+    assert await _sweep(heart) == [False]
+    assert (cls.await_count, budget.call_count) == (1, 1)  # zero classifier calls on the second sweep
+    await _edit(heart, new.id, content="The office moved to Bogota, Colombia, on 2026-07-01.")
     await _sweep(heart)
     assert cls.await_count == 2  # eligible again
 

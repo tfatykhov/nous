@@ -261,10 +261,10 @@ _F031_PERIOD_RULE = "w-exact-2"
 _F031_PERIOD_SKIP_DAYS = 30
 # The columns of a fact an F031 judgment rests on (FactManager._f031_state).
 _F031_STATE_COLS = ("content", "valid_from", "valid_to", "event_date", "subject_key", "attribute_key")
-# Keyed sweep, exact-day dates with S off: a judged move both keep is recorded under this event type and
-# not judged again while its key holds. Bump the rule when the adjudicate policy changes.
+# Keyed sweep, exact-day dates with S off: a judged move or contradiction both keep is recorded under this event
+# type and not judged again while its key holds. Bump the rule when the adjudicate policy changes.
 _KEY_KEEP_EVENT = "key_sweep_keep_both"
-_KEY_KEEP_RULE = "w-keyed-keep-1"
+_KEY_KEEP_RULE = "w-keyed-keep-2"
 _KEY_KEEP_DAYS = 30
 _SUBJECT_SUPERSESSION_CANDIDATES = 5
 
@@ -3386,10 +3386,10 @@ class FactManager:
         — consuming; (3) classify; (4) adjudicate + apply_supersession + commit.
         Stale/missing pairs therefore never burn a classifier slot.
 
-        Exact-day dates with S off: a judged UPDATE between two starts keeps both, and the pair gets a
-        ``key_sweep_keep_both`` record, checked before step (2), so it is not judged again until its texts,
-        dates, slot, statement order, S or the rule change, or the record expires. Errors and budget
-        deferrals are never recorded.
+        Exact-day dates with S off: a judged UPDATE or CONTRADICTION between two starts keeps both (the
+        contradiction flagged), and the pair gets a ``key_sweep_keep_both`` record, checked before step (2),
+        so it is not judged again until its texts, dates, slot, statement order, S or the rule change, or the
+        record expires. Errors and budget deferrals are never recorded.
         """
         async with self.db.session() as session:
             f_old = await self._get_fact_orm(id1, session)
@@ -3451,8 +3451,9 @@ class FactManager:
                 return False
             if verdict == "adjudicate":
                 lost = await self._resolve_adjudicated(relation, f_old, f_new, session)
-                if keep_key and relation == "UPDATE" and lost is None:
-                    # With S off a judged move stays open; the record keeps it out of later sweeps.
+                if keep_key and lost is None:
+                    # With S off a judged move or flagged contradiction stays open; the record keeps it out of
+                    # later sweeps.
                     await self._emit_event(
                         session, _KEY_KEEP_EVENT, {"key": keep_key, "fact1_id": str(id1), "fact2_id": str(id2)}
                     )
