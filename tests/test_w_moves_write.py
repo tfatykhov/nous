@@ -1505,3 +1505,21 @@ async def test_codex_corrections_through_learn(heart, monkeypatch, first, second
         old, new = await _row(session, a), await _row(session, b)
     assert (old.active is False and old.superseded_by == b) is replaced
     assert new.active
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("switch", [False, True], ids=["switch_off", "switch_on"])
+@pytest.mark.usefixtures("own_agent")
+async def test_a_refused_subject_update_logs_as_on_main_with_the_switch_off(heart, monkeypatch, caplog, switch):
+    """Merge review: an UPDATE that falls through to the shared supersede, refused by apply_supersession under S.
+    Switch off, main's one line (logged before the call, so it says superseded); on, the real action."""
+    _setup(heart, monkeypatch, s=True, switch=switch)
+    monkeypatch.setattr(heart.facts, "apply_supersession", AsyncMock(return_value=False))
+    caplog.set_level("INFO", logger="nous.heart.facts")
+    await _learn(heart, None, "The head office is located in the city of Quito.", 1.0)
+    await _learn(heart, None, "The head office is located in the city of Bogota.", 0.9)
+    lines = [m for m in caplog.messages if m.startswith("F027 classifier verdict: path=same_subject")]
+    action = "kept_both" if switch else "superseded"
+    assert lines == [
+        f"F027 classifier verdict: path=same_subject relation=UPDATE confidence=0.9 current_fact=new action={action}"
+    ]

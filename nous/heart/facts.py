@@ -2294,8 +2294,12 @@ class FactManager:
                                     return True
                                 self._log_verdict("same_subject", classification, "kept_both")
                                 continue
-                            # UPDATE + current=="new" falls through to supersede, logged with its result.
-                            judged_update = classification
+                            # UPDATE + current=="new" falls through to supersede. Switch off: main's line, logged
+                            # before the shared supersede (which can still refuse under S); on, with its result.
+                            if self._exact_days_on():
+                                judged_update = classification
+                            else:
+                                self._log_verdict("same_subject", classification, "superseded")
                         elif relation == "CONTRADICTION":
                             # Gate-1 D1 (codex r10): the legacy path DOES
                             # have ordering data whenever it's actually
