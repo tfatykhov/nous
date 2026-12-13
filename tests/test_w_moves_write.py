@@ -266,6 +266,8 @@ ROUTE = "The Acme office moved from Lima to Quito on 2026-04-01."
 ROUTE_REVERSED = "The Acme office moved from Quito to Lima on 2026-04-01."
 BRANCH = "Lima opened a branch of Acme on 2026-04-01."
 ANA = "Ana moved to the capital on 2026-04-01."
+MAY_BRANCH = "May opened a branch of Acme on 2026-04-01."
+KG_HALF = KG.replace("5 kg", ".5 kg")
 
 
 @pytest.mark.postgres_only
@@ -281,8 +283,15 @@ ANA = "Ana moved to the capital on 2026-04-01."
         (ROUTE, ROUTE_REVERSED, "2026-04-01", False),
         (BRANCH, BRANCH.replace("Lima", "Quito"), "2026-04-01", False),
         (ANA, ANA.replace("moved", "relocated"), "2026-04-01", True),  # positive control: only the verb differs
+        # Codex before activation, item 2: a decimal point and a standalone month name are part of the claim
+        (KG_HALF, KG, "2026-04-01", False),
+        (MAY_BRANCH, MAY_BRANCH.replace("May", "June"), "2026-04-01", False),
+        (MAY_BRANCH, MAY_BRANCH.replace("2026-04-01", "April 1, 2026"), "2026-04-01", True),  # a true duplicate
     ],
-    ids=["replay_dup", "quito_same_start", "restart_june_30", "kg_mg", "route_reversed", "branch", "verb_only"],
+    ids=[
+        *("replay_dup", "quito_same_start", "restart_june_30", "kg_mg", "route_reversed", "branch", "verb_only"),
+        *("decimal_point", "month_name_value", "month_name_dup"),
+    ],
 )
 @pytest.mark.parametrize("switch", [True, False], ids=["exact", "main"])
 async def test_a_restatement_needs_the_same_claim_not_just_the_same_start(
@@ -495,6 +504,12 @@ def _keyed(interval: Interval, subject: str | None, attribute: str | None) -> Si
         ),
         ("Acme switched to C++ on 2026-04-01.", "Acme switched to C on 2026-04-01.", None, None, False),
         ("The Acme beam is 5' on 2026-04-01.", 'The Acme beam is 5" on 2026-04-01.', None, None, False),
+        # Codex before activation, item 2
+        (KG_HALF, KG, None, None, False),
+        (KG_HALF, KG_HALF.replace("2026-04-01", "April 1, 2026"), None, None, True),
+        (MAY_BRANCH, MAY_BRANCH.replace("May", "June"), None, None, False),
+        (MAY_BRANCH, MAY_BRANCH.replace("2026-04-01", "April 1, 2026"), None, None, True),
+        ("The office moved to Lima in May.", "The office moved to Lima in June.", None, None, False),
     ],
     ids=[
         *("relocated", "month_name", "quito", "quito_keyed", "other_slot", "half_key", "one_keyed", "sign", "none"),
@@ -502,6 +517,7 @@ def _keyed(interval: Interval, subject: str | None, attribute: str | None) -> Si
         *("kg_mg", "kg_mg_keyed", "route_reversed", "route_reversed_keyed", "branch", "branch_keyed"),
         *("verb_only", "first_word_value", "pronoun", "sentence_case", "lives_in", "other_rewording"),
         *("currency", "less_more", "c_plus_plus", "feet_inches"),
+        *("decimal_point", "decimal_point_dup", "month_name_value", "month_name_dup", "bare_months"),
     ],
 )
 def test_restates_needs_positive_evidence_of_one_claim(stored_text, new_text, stored_slot, new_slot, expected):
@@ -1350,3 +1366,126 @@ async def test_a_judged_pair_both_keep_is_judged_once_over_two_sweeps(heart, mon
     async with heart.db.session() as s_:
         o, n = await s_.get(Fact, old.id), await s_.get(Fact, new.id)
     assert o.active and n.active
+
+
+# Codex before activation (W-PHASE2-FOLLOWUP-REVIEW-ANSWERS 2026-12-13), switch on, S on, R2 off.
+JAN_QUITO = "The office moved to Quito on 2026-01-01."
+APR_LIMA = "The office moved to Lima on 2026-04-01."
+JUL_BOGOTA = "The office moved to Bogota on 2026-07-01."
+OCT_ROME = "The office moved to Rome on 2026-10-01."
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("lima_sim", [0.999, 0.996], ids=["predecessor_nearest", "successor_nearest"])
+async def test_a_middle_move_closes_at_its_nearest_dated_neighbours(heart, session, monkeypatch, lima_sim):
+    """Codex item 1: Quito Jan 1 (s=1), Bogota Jul 1 (.93), Rome Oct 1 (.995), then Lima Apr 1, subject "unknown",
+    UPDATE at .99. At .999 Quito is nearest and Rome (by cosine) was judged as Lima's successor: Lima ended Sep 30.
+    At .996 Rome is nearest, so Lima was judged against Rome first. Either way Lima ends Jun 30."""
+    cls = _setup(heart, monkeypatch, s=True, verdict={**UPDATE_NEW, "confidence": 0.99})
+    ids = {}
+    for content, start, sim in (
+        (JAN_QUITO, date(2026, 1, 1), 1.0),
+        (JUL_BOGOTA, date(2026, 7, 1), 0.93),
+        (OCT_ROME, date(2026, 10, 1), 0.995),
+        (APR_LIMA, date(2026, 4, 1), lima_sim),
+    ):
+        detail = await heart.learn(
+            FactInput(content=content, subject="unknown", source="user_stated", valid_from=start),
+            session=session,
+            precomputed_embedding=_vec(sim),
+        )
+        ids[content] = detail.id
+    await session.flush()
+    ends = {JAN_QUITO: date(2026, 3, 31), APR_LIMA: date(2026, 6, 30), JUL_BOGOTA: date(2026, 9, 30), OCT_ROME: None}
+    for content, end in ends.items():
+        row = await _row(session, ids[content])
+        assert row.active and row.superseded_by is None and row.valid_to == end, content
+    assert cls.await_count == 4  # one judgment per earlier move, two for Lima: the budget does not grow
+
+
+INVALID_MOVE = {**UPDATE_NEW, "confidence": 1.2}  # out of the schema's [0, 1]
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("subject", ["office location", "unknown"], ids=["subject_path", "scan"])
+@pytest.mark.parametrize("keys", [False, True], ids=["unkeyed", "keyed"])
+@pytest.mark.usefixtures("own_agent")
+async def test_an_out_of_schema_confidence_changes_nothing_on_write(heart, monkeypatch, keys, subject):
+    """Codex item 4: an UPDATE at 1.2 with current_fact=new was refused by ``_unsure`` and then acted on by the
+    plain ``conf >= 0.8`` fallback, retiring the earlier same-key state. Invalid, it is never acted on."""
+    _setup(heart, monkeypatch, s=True, verdict=INVALID_MOVE)
+    slot = ("office", "location") if keys else None
+    a = await _learn_as(heart, QUITO, "2026-01-15", 1.0, slot, subject)
+    b = await _learn_as(heart, BOGOTA, "2026-07-01", 0.97, slot, subject)
+    async with heart.db.session() as session:
+        old, new = await _row(session, a), await _row(session, b)
+    assert old.active and old.superseded_by is None and old.valid_to is None
+    assert new.active and new.valid_to is None
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("switch", [True, False], ids=["switch_on", "switch_off"])
+@pytest.mark.usefixtures("own_agent")
+async def test_an_out_of_schema_confidence_in_the_judged_band(heart, monkeypatch, switch):
+    """Codex item 4, the band checks: two undated facts at 0.90 with dedup at 0.85 and an UPDATE at 1.2. Switch
+    on, nothing is retired; off, main supersedes the old fact."""
+    _setup(heart, monkeypatch, s=True, verdict=INVALID_MOVE, switch=switch)
+    _flags(heart, s=True, r2=False, fact_native_cosine_threshold=0.85, **(EXACT if switch else MAIN))
+    monkeypatch.setattr(heart.facts, "_band_budget_ok", lambda: True)
+    a = await _learn(heart, None, "The head office is located in the city of Quito.", 1.0)
+    b = await _learn(heart, None, "The head office is located in the city of Bogota.", 0.9)
+    async with heart.db.session() as session:
+        old, new = await _row(session, a), await _row(session, b)
+    assert new.active and old.active is switch
+
+
+QUITO_APR = "The office moved to Quito on 2026-04-01."
+LIMA_APR = "The office moved to Lima on 2026-04-01."
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "expected"),
+    [
+        # Codex item 3: the retracted day sits in another clause, about something else
+        (QUITO_APR, ("The office moved to Quito on July 1. Repairs did not start until April 1.", 7, 1), False),
+        (QUITO_APR, ("Repairs did not start until April 1 but the office moved to Quito on July 1.", 7, 1), False),
+        # Codex item 3: no replacement day is written at all
+        (LIMA_APR, ("The office moved to Lima, not April 1, but the date is unknown.", 7, 1), False),
+        # Codex item 3: the same day in two years, each year beside its own row's day
+        (QUITO_APR, ("The office moved to Quito on April 1, 2027, not April 1, 2026.", 4, 1, 2027), True),
+        (QUITO_APR, ("The office moved to Quito on April 1, 2026, not April 1, 2027.", 4, 1, 2027), False),
+        (QUITO_APR, ("The office moved to Quito on April 1, not April 1, 2026.", 4, 1, 2027), False),
+    ],
+    ids=[
+        *("other_clause", "other_clause_but", "no_new_day"),
+        *("same_day_new_year", "same_day_years_swapped", "same_day_no_new_year"),
+    ],
+)
+def test_a_correction_binds_both_days_to_the_claim(old, new, expected):
+    text, *ymd = new
+    start = D(2026, ymd[0], ymd[1]) if len(ymd) == 2 else D(ymd[2], ymd[0], ymd[1])
+    verdict = {**CORRECTED, "confidence": 0.99, "corrected_claim": "2026-04-01", "corrected_to": start.isoformat()}
+    assert FactManager._correction_ok(verdict, _fact(old, D(2026, 4, 1)), _fact(text, start)) is expected
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize(
+    ("first", "second", "start", "replaced"),
+    [
+        (QUITO_APR, "The office moved to Quito on July 1. Repairs did not start until April 1.", "2026-07-01", False),
+        (LIMA_APR, "The office moved to Lima, not April 1, but the date is unknown.", "2026-07-01", False),
+        (QUITO_APR, "The office moved to Quito on April 1, 2027, not April 1, 2026.", "2027-04-01", True),
+    ],
+    ids=["other_clause", "no_new_day", "same_day_new_year"],
+)
+@pytest.mark.usefixtures("own_agent")
+async def test_codex_corrections_through_learn(heart, monkeypatch, first, second, start, replaced):
+    """Codex item 3 at cosine 0.90, a 0.99 CORRECTION from Apr 1 with current_fact=new, S on."""
+    verdict = {**CORRECTED, "confidence": 0.99, "corrected_claim": "2026-04-01", "corrected_to": start}
+    _setup(heart, monkeypatch, s=True, verdict=verdict)
+    a = await _learn_as(heart, first, "2026-04-01", 1.0, None, "office location")
+    b = await _learn_as(heart, second, start, 0.9, None, "office location")
+    async with heart.db.session() as session:
+        old, new = await _row(session, a), await _row(session, b)
+    assert (old.active is False and old.superseded_by == b) is replaced
+    assert new.active

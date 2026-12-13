@@ -295,6 +295,15 @@ def _retracts_at(text: str, starts: list[int]) -> bool:
     return any(_BOUND_RETRACTION.search(text, 0, i) for i in starts)
 
 
+# Where a clause ends: sentence punctuation (not "Jan. 15" or "Apr. 2026"), or a joining word ("..., but ...").
+_CLAUSE_BREAK = re.compile(r";|[.!?](?=\s+[^\s\d])|\b(?:but|and|while|whereas|although|though|because)\b", re.I)
+
+
+def _clause_at(text: str, i: int) -> int:
+    """The clause of ``text`` that position ``i`` falls in, counted from 0."""
+    return sum(1 for m in _CLAUSE_BREAK.finditer(text) if m.start() < i)
+
+
 # Migration 094: why a fact went inactive (heart.facts.deactivation_reason and
 # its CHECK constraint chk_facts_deactivation_reason).
 FactDeactivationReason = Literal["stale", "superseded", "merged", "removed", "user", "rollback"]
@@ -455,6 +464,12 @@ class FactManager:
         main's ``conf < 0.8``."""
         return not 0.8 <= conf <= 1.0 if self._exact_days_on() else conf < 0.8
 
+    def _invalid(self, conf: float, relation: str) -> bool:
+        """With exact-day dates on, a confidence outside the schema's [0, 1] (or NaN) is no judgment at all, acted on
+        by no fallback; off, main's (none is invalid). A CORRECTION goes on to its own check, which refuses it and
+        keeps both flagged."""
+        return self._exact_days_on() and relation != "CORRECTION" and not 0.0 <= conf <= 1.0
+
     def _compare(self, old: HasInterval, new: HasInterval, old_text: str | None, new_text: str | None) -> str:
         """``compare_assertions`` with exact-day dates on, else "confirm" (no objection, main's behaviour)."""
         return compare_assertions(old, new, old_text or "", new_text or "") if self._exact_days_on() else "confirm"
@@ -500,8 +515,9 @@ class FactManager:
         different value.
 
         The new text must restate the old claim: a date must be each row's own start, the new text must retract the
-        old day, any year it writes must be one of the two starts' years, and a year written beside the old or the
-        new day must be that row's own; any other value must be words of both texts, replaced by words only ``new``
+        old day and write the new day in that same clause, any year it writes must be one of the two starts' years,
+        and a year written beside the old or the new day must be that row's own (one month and day in two years is
+        told apart by those years); any other value must be words of both texts, replaced by words only ``new``
         says. Anything else is unsure, and the caller keeps both."""
         try:
             conf = float(cls.get("confidence", 0.0))
@@ -530,9 +546,14 @@ class FactManager:
             start = period(old).valid_from
             if None in (was, now, start) or was != start or now != period(new).valid_from or now == was:
                 return False
-            olds, news = day_mentions(new_text, was), day_mentions(new_text, now)
+            text = new.content or ""
+            # One month and day in two years: each mention belongs to the row whose year is written beside it.
+            same_day = (was.month, was.day) == (now.month, now.day)
+            olds = [(i, y) for i, y in day_mentions(text, was) if not same_day or y == was.year]
+            news = [(i, y) for i, y in day_mentions(text, now) if not same_day or y == now.year]
+            retracted = {_clause_at(text, i) for i, _ in olds if _retracts_at(text, [i])}
             return (
-                _retracts_at(new_text, [i for i, _ in olds])
+                bool(retracted & {_clause_at(text, i) for i, _ in news})  # the new day written in the same clause
                 and all(y in (None, was.year) for _, y in olds)
                 and all(y in (None, now.year) for _, y in news)
                 and {int(y) for y in _WRITTEN_YEAR.findall(new_text)} <= {was.year, now.year}
@@ -1749,6 +1770,12 @@ class FactManager:
                 ),
                 None,
             )
+            if (
+                row is not None
+                and self._temporal_supersession_on()
+                and self._compare(row, new_interval, row.content, new_content) == "adjudicate"
+            ):
+                row = self._closest_start(rows, new_interval, new_content, row.valid_from > new_interval.valid_from)
         else:
             row = result.first()
         if row is None:
@@ -1776,7 +1803,7 @@ class FactManager:
                 # through to the plain ContradictionWarning is the
                 # conservative pre-classifier behavior. (UPDATE keeps its
                 # stricter 0.8 gate below.)
-                if classification is not None and conf < 0.5:
+                if classification is not None and (conf < 0.5 or self._invalid(conf, relation)):
                     classification = None
 
             if classification:
@@ -1886,23 +1913,26 @@ class FactManager:
             f"Existing fact: '{row.content[:100]}' — review and resolve.",
         )
 
+    def _closest_start(self, rows: list, new: Interval, new_content: str, later: bool) -> Any:
+        """S, the subjectless scan: of the batch's rows judged as moves against ``new`` (both starts known, unequal)
+        on one side of its start (``later``), the one whose start is closest to it, not the nearest by cosine, so a
+        move meets its neighbours on the timeline (Codex, before activation). None if that side has none."""
+        side = [
+            r
+            for r in rows
+            if not self.periods_differ(r.content, new_content, r, new)
+            and self._compare(r, new, r.content, new_content) == "adjudicate"
+            and (r.valid_from > new.valid_from) == later
+        ]
+        return min(side, key=lambda r: abs(r.valid_from - new.valid_from), default=None)
+
     async def _resolve_other_neighbour(self, rows: list, resolved: Fact, new: Fact, session: AsyncSession) -> None:
         """S, the subjectless scan: a move judged against the row on one side of its start also meets the nearest
         eligible row of the batch on the other side, judged and resolved the same way, so a late middle move leaves
         neither its predecessor nor its successor overlapping it (Codex #1070).
         shortcut: only a neighbour in the scan's batch (5 rows above 0.85) is found; upgrade if overlaps remain."""
-        interval, later = Interval(new.valid_from, new.valid_to), resolved.valid_from > new.valid_from
-        other = next(
-            (
-                r
-                for r in rows
-                if r.id != resolved.id
-                and not self.periods_differ(r.content, new.content, r, interval)
-                and self._compare(r, interval, r.content, new.content) == "adjudicate"  # both starts known, unequal
-                and (r.valid_from < new.valid_from) == later
-            ),
-            None,
-        )
+        interval = Interval(new.valid_from, new.valid_to)
+        other = self._closest_start(rows, interval, new.content, not resolved.valid_from > new.valid_from)
         if other is None or not self._key_budget_ok():
             return
         cls = await self._classify_fact_pair(other.content, new.content) or {}
@@ -2128,7 +2158,7 @@ class FactManager:
                             conf = float(classification.get("confidence", 0.0))
                         except (TypeError, ValueError):
                             continue
-                        if conf < 0.5:
+                        if conf < 0.5 or self._invalid(conf, relation):
                             continue
                         if relation == "UNRELATED":
                             continue  # Skip — not actually related
@@ -2331,7 +2361,7 @@ class FactManager:
         # existing fact's confidence. UPDATE keeps the stricter 0.8 gate it
         # has always had (it deactivates a fact — the most destructive
         # action); the others gate at 0.5.
-        if conf < 0.5:
+        if conf < 0.5 or self._invalid(conf, relation):
             return None
         # codex P1 (PR #519, round 2): in the EXTENDED range [threshold, 0.85) —
         # below the true contradiction band — the classifier has no DUPLICATE

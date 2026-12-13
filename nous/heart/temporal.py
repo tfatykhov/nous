@@ -273,10 +273,12 @@ def restates(stored: HasInterval, new: HasInterval, stored_text: str | None, new
     )
 
 
-# A date phrase, dropped before a claim is read: "2026-04-01", "April 1, 2026", "1st of April", "Apr. 2026".
+# A date phrase, dropped before a claim is read: "2026-04-01", "April 1, 2026", "1st of April", "Apr. 2026". A month
+# name with no day or year beside it ("May opened a branch") is a word of the claim, never dropped.
+_DAY = r"\d{1,2}(?:st|nd|rd|th)?"
 _DATE_PHRASE = re.compile(
-    rf"\b{_ISO}|\b(?:\d{{1,2}}(?:st|nd|rd|th)?\s+(?:of\s+)?)?{_MONTH}\b\.?(?:\s+\d{{1,2}}(?:st|nd|rd|th)?\b)?"
-    rf"(?:,?\s+{_YEAR}\b)?",
+    rf"\b{_ISO}|\b{_DAY}\s+(?:of\s+)?{_MONTH}\b\.?(?:,?\s+{_YEAR}\b)?"
+    rf"|\b{_MONTH}\b\.?(?:\s+{_DAY}\b(?:,?\s+{_YEAR}\b)?|,?\s+{_YEAR}\b)",
     re.IGNORECASE,
 )
 # A paraphrase of one state, read as one marker "~": "moved to", "relocated to", "lives in", "has been on", "sits on".
@@ -305,7 +307,8 @@ def _claim(text: str) -> list[str]:
     """The whitespace-separated words of ``text`` in order (sentence punctuation stripped), its date phrases
     dropped, a paraphrase verb read as "~" and an opening function word casefolded."""
     chunks = _PARAPHRASE.sub(" ~ ", _DATE_PHRASE.sub(" ", text)).split()
-    words = [w for w in (c.strip(_PUNCT) for c in chunks) if w]
+    # A leading decimal point is part of the number: ".5 kg" is not "5 kg".
+    words = [w for w in (c.rstrip(_PUNCT) if re.match(r"\.\d", c) else c.strip(_PUNCT) for c in chunks) if w]
     if words and words[0].casefold() in _OPENER:
         words[0] = words[0].casefold()
     return words
