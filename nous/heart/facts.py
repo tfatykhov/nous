@@ -42,12 +42,14 @@ from nous.heart.temporal import (
     HasInterval,
     Interval,
     IntervalRelation,
+    as_date,
     close_before,
     compare_assertions,
     exact_day_dates_on,
     interval_relation,
     is_span,
     name_different_periods,
+    names_day,
     one_interval,
     period,
 )
@@ -153,6 +155,34 @@ _SUPERSESSION_CLASSIFIER_SCHEMA: dict[str, Any] = {
         },
     },
     "required": ["relation", "current_fact", "confidence"],
+}
+
+# Exact-day dates (switch on only): an explicit correction, which the code validates before it replaces anything.
+# The switch-off prompt and schema above are unchanged.
+_CORRECTION_PROMPT_TEMPLATE = _SUPERSESSION_CLASSIFIER_PROMPT_TEMPLATE + (
+    "\n\nOne more label, checked before Step 2: CORRECTION — the NEW fact explicitly says the OLD fact's "
+    "claim was wrong ('Correction: ...', '... not ...', 'actually ...') and restates that same claim with a "
+    "different date or value. Two facts that only disagree, or a change over time, are never a CORRECTION. "
+    "For CORRECTION set `corrected_claim` to the OLD fact's value being corrected and `corrected_to` to the "
+    "NEW fact's replacement: a date as YYYY-MM-DD, any other value as words copied exactly from that fact."
+)
+_CORRECTION_CLASSIFIER_SCHEMA: dict[str, Any] = {
+    **_SUPERSESSION_CLASSIFIER_SCHEMA,
+    "properties": {
+        **_SUPERSESSION_CLASSIFIER_SCHEMA["properties"],
+        "relation": {
+            **_SUPERSESSION_CLASSIFIER_SCHEMA["properties"]["relation"],
+            "enum": ["UPDATE", "CONTRADICTION", "REFINEMENT", "UNRELATED", "CORRECTION"],
+        },
+        "corrected_claim": {
+            "type": "string",
+            "description": "CORRECTION only: the OLD fact's corrected value (a date as YYYY-MM-DD, else its words)",
+        },
+        "corrected_to": {
+            "type": "string",
+            "description": "CORRECTION only: the NEW fact's replacement value (a date as YYYY-MM-DD, else its words)",
+        },
+    },
 }
 
 
@@ -385,22 +415,17 @@ class FactManager:
         return compare_assertions(old, new, old_text or "", new_text or "") if self._exact_days_on() else "confirm"
 
     async def _resolve_adjudicated(self, relation: str, old: Fact, new: Fact, session: AsyncSession) -> Fact | None:
-        """A judged UPDATE or CONTRADICTION between two spans with different starts. Returns the loser, else None.
+        """A judged UPDATE or CONTRADICTION between two spans with different starts. Never replaces: returns None.
 
-        A CONTRADICTION is a corrected start: the later statement replaces the other with lineage, even when
-        its start is earlier, and no end is stamped; with no statement order both stay, flagged. An UPDATE is a
-        move: both stay. Under S the earlier start is closed the day before the later one (never widened), and a
-        move arriving in the middle also closes the rows its successor already superseded.
+        A CONTRADICTION is not evidence of a corrected start (incompatible claims need no retraction, so
+        statement order alone would retire a real move): both stay, flagged. Only a validated CORRECTION
+        (``_apply_correction``) replaces. An UPDATE is a move: both stay. Under S the earlier start is closed the
+        day before the later one (never widened), and a move arriving in the middle also closes the rows its
+        successor already superseded.
         """
         if relation == "CONTRADICTION":
-            winner = self._pick_contradiction_winner(old, new)
-            if winner is None:
-                await self._flag_contradiction_pair(old, new, session)
-                return None
-            loser = old if winner is new else new
-            return loser if await self.apply_supersession(winner.id, loser.id, session, close=False) else None
-        # shortcut: the CONTRADICTION label alone marks a corrected start (no CORRECTION verdict exists), so a
-        # mislabelled move is replaced by statement order; add a verdict if real judges are seen doing it.
+            await self._flag_contradiction_pair(old, new, session)
+            return None
         if not self._temporal_supersession_on():
             return None
         earlier, later = (old, new) if old.valid_from < new.valid_from else (new, old)
@@ -421,6 +446,51 @@ class FactManager:
                 .execution_options(synchronize_session="fetch")
             )
         return None
+
+    @staticmethod
+    def _correction_ok(cls: dict, old: Fact, new: Fact) -> bool:
+        """A CORRECTION verdict at confidence >= 0.8 that names ``old``'s claim and ``new``'s different value.
+
+        The new text must restate the old claim: a date must be each row's own start, and the new text must name
+        the old day again; any other value must be words of both texts, replaced by words only ``new`` says."""
+        try:
+            conf = float(cls.get("confidence", 0.0))
+        except (TypeError, ValueError):
+            return False
+        said = str(cls.get("corrected_claim") or "").strip().casefold()
+        to = str(cls.get("corrected_to") or "").strip().casefold()
+        if cls.get("relation") != "CORRECTION" or conf < 0.8 or not said or not to or said == to:
+            return False
+        was, now = as_date(said), as_date(to)
+        old_text, new_text = (old.content or "").casefold(), (new.content or "").casefold()
+        if was is not None or now is not None:  # the new text must name the old day again ("..., not June 9")
+            start = period(old).valid_from
+            return (
+                None not in (was, now, start)
+                and was == start
+                and now == period(new).valid_from != was
+                and names_day(new_text, start)
+            )
+        return said in old_text and said in new_text and to in new_text and to not in old_text
+
+    async def _apply_correction(self, cls: dict, old: Fact, new: Fact, session: AsyncSession) -> bool:
+        """A CORRECTION verdict (switch on): ``new`` replaces ``old`` with lineage and no end stamped when the
+        verdict validates and ``new`` is the later statement. Anything else keeps both, flagged. True if replaced.
+        """
+        if (
+            self._correction_ok(cls, old, new)
+            and self._pick_contradiction_winner(old, new) is new
+            and await self.apply_supersession(new.id, old.id, session, close=False)
+        ):
+            return True
+        await self._flag_contradiction_pair(old, new, session)
+        return False
+
+    def _corrects_a_point(self, old: HasInterval, new: HasInterval, new_text: str | None) -> bool:
+        """An old one-day event and a new span whose text names that day again: the only point/span pair judged,
+        and only a validated CORRECTION acts on it (a visit beside a state is otherwise never judged)."""
+        day = period(old).valid_from
+        return day is not None and period(old).valid_to == day and is_span(new) and names_day(new_text or "", day)
 
     def _time_relation(self, old: HasInterval, new: HasInterval) -> IntervalRelation | None:
         """The pair's event-time relation under flag S, None with S off.
@@ -624,7 +694,9 @@ class FactManager:
 
         from nous.handlers import call_background_llm_structured
 
-        prompt = _SUPERSESSION_CLASSIFIER_PROMPT_TEMPLATE.format(
+        corrections = self._exact_days_on()
+        template = _CORRECTION_PROMPT_TEMPLATE if corrections else _SUPERSESSION_CLASSIFIER_PROMPT_TEMPLATE
+        prompt = template.format(
             old=old_content[:500],
             new=new_content[:500],
         )
@@ -636,7 +708,7 @@ class FactManager:
             user_message=prompt,
             tool_name="classify_facts",
             tool_description="Classify the relationship between two facts.",
-            output_schema=_SUPERSESSION_CLASSIFIER_SCHEMA,
+            output_schema=_CORRECTION_CLASSIFIER_SCHEMA if corrections else _SUPERSESSION_CLASSIFIER_SCHEMA,
             max_tokens=300,
             purpose="contradiction",
         )
@@ -1614,6 +1686,13 @@ class FactManager:
                 if relation == "UNRELATED":
                     return None
 
+                if relation == "CORRECTION" and self._exact_days_on():  # not validated: both stay, flagged and warned
+                    old_fact = await self._get_fact_orm(row.id, session)
+                    new_fact = await self._get_fact_orm(new_fact_id, session)
+                    if old_fact is not None and new_fact is not None:
+                        if await self._apply_correction(classification, old_fact, new_fact, session):
+                            return None
+
                 if verdict == "adjudicate" and relation in ("UPDATE", "CONTRADICTION") and conf >= 0.8:
                     old_fact = await self._get_fact_orm(row.id, session)
                     new_fact = await self._get_fact_orm(new_fact_id, session)
@@ -1848,7 +1927,7 @@ class FactManager:
             if self.periods_differ(old.content, new_content, old, new_interval):
                 continue  # exact-day dates: a different event period, found here without the dedup probe
             verdict = self._compare(old, new_interval, old.content, new_content)
-            if verdict == "independent":
+            if verdict == "independent" and not self._corrects_a_point(old, new_interval, new_content):
                 continue  # move rules: a visit or a stay beside a state, never judged against it
             # F075: skip supersession on date-disagreement.
             if new_event_date is not None and old.event_date is not None and new_event_date != old.event_date:
@@ -1859,7 +1938,7 @@ class FactManager:
                     # F027: LLM disambiguation for ambiguous range. Fail
                     # closed: without a confident verdict both facts stay.
                     # Move rules: different starts are judged at any similarity, never replaced unjudged.
-                    if similarity <= 0.95 or verdict == "adjudicate":
+                    if similarity <= 0.95 or verdict != "confirm":
                         # Each judged candidate spends a slot from the same
                         # hourly pool the keyed resolver (R2) uses: up to
                         # _SUBJECT_SUPERSESSION_CANDIDATES per learn.
@@ -1878,6 +1957,15 @@ class FactManager:
                             continue
                         if relation == "UNRELATED":
                             continue  # Skip — not actually related
+                        if relation == "CORRECTION" and self._exact_days_on():
+                            new_fact = await self._get_fact_orm(new_fact_id, session)
+                            if new_fact is not None:
+                                if not await self._apply_correction(classification, old, new_fact, session):
+                                    if keep_both_ids is not None:
+                                        keep_both_ids.append(old.id)
+                            continue
+                        if verdict == "independent":
+                            continue  # a point beside a span: only a validated correction acts
                         if relation == "REFINEMENT":
                             await self._create_graph_edge(
                                 new_fact_id,
@@ -2077,6 +2165,10 @@ class FactManager:
         # insert. A REFINEMENT gets the binary F377 tiebreaker, which does have
         # a DUPLICATE verdict; "duplicate" tells the caller to confirm and hand
         # the metadata over. Everything else confirms without it.
+        # shortcut: a CORRECTION (switch on) in the band is kept and flagged like a CONTRADICTION, never validated
+        # here; route it to _apply_correction if band corrections are seen in the replay.
+        if relation == "CORRECTION" and self._exact_days_on():
+            return "contradiction"
         if similarity < self.CONTRADICTION_SIMILARITY_MIN:
             if relation == "CONTRADICTION":
                 return "contradiction"
@@ -3330,6 +3422,10 @@ class FactManager:
             except (TypeError, ValueError):
                 # Malformed confidence (e.g. "high") → fail-open: KEEP BOTH.
                 conf = 0.0
+            if relation == "CORRECTION" and self._exact_days_on():  # validated, else both stay flagged
+                replaced = await self._apply_correction(cls, f_old, f_new, session)
+                await session.commit()
+                return replaced
             if relation not in ("UPDATE", "CONTRADICTION") or conf < 0.8:
                 return False
             if verdict == "adjudicate":
@@ -3426,7 +3522,7 @@ class FactManager:
             if self.periods_differ(old.content, fact.content, old, fact):
                 continue  # exact-day dates: a different event period, never supersede
             verdict = self._compare(old, fact, old.content, fact.content)
-            if verdict == "independent":
+            if verdict == "independent" and not self._corrects_a_point(old, fact, fact.content):
                 continue  # move rules: a visit or a stay beside a state, never judged against it
             if input.event_date is not None and old.event_date is not None and input.event_date != old.event_date:
                 continue  # F075 precedence: distinct events, never supersede
@@ -3442,8 +3538,12 @@ class FactManager:
             except (TypeError, ValueError):
                 # Malformed confidence (e.g. "high") → fail-open: KEEP BOTH.
                 conf = 0.0
-            if relation not in ("UPDATE", "CONTRADICTION") or conf < 0.8:
-                continue  # not a confirmed same-slot conflict
+            if relation == "CORRECTION" and self._exact_days_on():
+                if not await self._apply_correction(cls, old, fact, session) and keep_both_ids is not None:
+                    keep_both_ids.append(old.id)
+                continue
+            if verdict == "independent" or relation not in ("UPDATE", "CONTRADICTION") or conf < 0.8:
+                continue  # not a confirmed same-slot conflict; a point beside a span needs a correction
             if verdict == "adjudicate":
                 lost = await self._resolve_adjudicated(relation, old, fact, session)
                 if lost is fact:
