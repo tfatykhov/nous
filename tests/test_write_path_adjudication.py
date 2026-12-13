@@ -2009,12 +2009,23 @@ async def _refines_edge_exists(session, source_id, target_id) -> bool:
     return row.scalars().first() is not None
 
 
+def _verdict_lines(caplog) -> list[str]:
+    """The verdict log lines, reduced to path, relation and action."""
+    import re
+
+    return [
+        " ".join(re.findall(r"(?:path|relation|action)=\S+", m))
+        for m in caplog.messages
+        if m.startswith("F027 classifier verdict")
+    ]
+
+
 @pytest.mark.postgres_only
 class TestKeyedRefinement:
     """A REFINEMENT verdict on the keyed paths writes a refines edge, as the scan
     and band paths do, and deactivates nothing."""
 
-    async def test_keyed_write_path_writes_refines_edge(self, heart, session, monkeypatch):
+    async def test_keyed_write_path_writes_refines_edge(self, heart, session, monkeypatch, caplog):
         monkeypatch.setattr(heart.facts, "_classify_fact_pair", AsyncMock(return_value=_REFINEMENT))
         s = heart.facts._settings.model_copy(update={"supersession_key_resolution_enabled": True})
         monkeypatch.setattr(heart.facts, "_settings", s)
@@ -2023,15 +2034,17 @@ class TestKeyedRefinement:
             content="The office router runs firmware version 2.1 from the vendor.", **keys,
         ), session=session, precomputed_embedding=_unit_vec(0))
         # Orthogonal vector: no dedup or scan hit, so only the keyed path sees the pair.
-        r2 = await heart.learn(FactInput(
-            content="The office router runs firmware version 2.1 with the security patch.", **keys,
-        ), session=session, precomputed_embedding=_unit_vec(1))
+        with caplog.at_level("INFO", logger="nous.heart.facts"):
+            r2 = await heart.learn(FactInput(
+                content="The office router runs firmware version 2.1 with the security patch.", **keys,
+            ), session=session, precomputed_embedding=_unit_vec(1))
         await session.flush()
+        assert _verdict_lines(caplog) == ["path=keyed_write relation=REFINEMENT action=edge_written"]
         assert (await _get_fact(heart, r1.id, session)).active
         assert (await _get_fact(heart, r2.id, session)).active
         assert await _refines_edge_exists(session, r2.id, r1.id)
 
-    async def test_sweep_writes_refines_edge(self, heart, monkeypatch):
+    async def test_sweep_writes_refines_edge(self, heart, monkeypatch, caplog):
         heart.facts.agent_id = f"refine-{uuid4().hex[:8]}"
         f1 = await heart.learn(FactInput(
             content="The build server has sixteen gigabytes of memory installed.",
@@ -2043,10 +2056,28 @@ class TestKeyedRefinement:
         ))
         monkeypatch.setattr(heart.facts, "_classify_fact_pair", AsyncMock(return_value=_REFINEMENT))
 
-        assert await heart.facts.resolve_key_conflict_pair(f1.id, f2.id, f1.content, f2.content) is False
+        with caplog.at_level("INFO", logger="nous.heart.facts"):
+            assert await heart.facts.resolve_key_conflict_pair(f1.id, f2.id, f1.content, f2.content) is False
+        assert _verdict_lines(caplog) == ["path=keyed_sweep relation=REFINEMENT action=edge_written"]
         assert (await _get_fact(heart, f1.id)).active and (await _get_fact(heart, f2.id)).active
         async with heart.db.session() as s:  # fresh session: the sweep committed
             assert await _refines_edge_exists(s, f2.id, f1.id)
+
+    async def test_sweep_logs_a_dropped_verdict(self, heart, monkeypatch, caplog):
+        heart.facts.agent_id = f"refine-{uuid4().hex[:8]}"
+        f1 = await heart.learn(FactInput(
+            content="The staging database runs PostgreSQL version 16 on one node.",
+            subject_key="staging_db", attribute_key="version",
+        ))
+        f2 = await heart.learn(FactInput(
+            content="The staging database runs PostgreSQL version 17 on one node.",
+            subject_key="staging_db", attribute_key="version",
+        ))
+        monkeypatch.setattr(heart.facts, "_classify_fact_pair", AsyncMock(return_value=_UNRELATED))
+        with caplog.at_level("INFO", logger="nous.heart.facts"):
+            assert await heart.facts.resolve_key_conflict_pair(f1.id, f2.id, f1.content, f2.content) is False
+        assert _verdict_lines(caplog) == ["path=keyed_sweep relation=UNRELATED action=discarded"]
+        assert "staging" not in caplog.text  # never fact text
 
 
 # Gate-1 D1 ───────────────────────────────────────────────────────────────────

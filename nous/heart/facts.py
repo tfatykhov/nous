@@ -125,6 +125,14 @@ _SUPERSESSION_CLASSIFIER_PROMPT_TEMPLATE = (
 
 
 # F027: JSON schema for structured supersession classifier output
+# A band action (_band_action) as the verdict log's action; None and "duplicate" confirm, so the verdict is discarded.
+_BAND_LOG_ACTIONS = {
+    "refines": "edge_written",
+    "contradiction": "edge_written",
+    "supersede_old": "superseded",
+    "unrelated": "kept_both",
+}
+
 _SUPERSESSION_CLASSIFIER_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -577,7 +585,7 @@ class FactManager:
             new=new_content[:500],
         )
 
-        result = await call_background_llm_structured(
+        return await call_background_llm_structured(
             client=self._llm,
             model=self._llm_model,
             system_prompt="You are a memory management classifier. Analyze fact relationships precisely.",
@@ -588,16 +596,25 @@ class FactManager:
             max_tokens=300,
             purpose="contradiction",
         )
-        if result:
-            # The model-call row has no field for the verdict, so verdicts are counted from
-            # this line. Labels only, never fact text.
-            logger.info(
-                "F027 classifier verdict: relation=%.20s confidence=%.20s current_fact=%.20s",
-                result.get("relation"),
-                result.get("confidence"),
-                result.get("current_fact"),
-            )
-        return result
+
+    @staticmethod
+    def _log_verdict(path: str, verdict: dict, action: str) -> None:
+        """One INFO line per classifier verdict: the path that asked and what followed.
+
+        The model-call row has no field for the verdict, so verdicts are counted from
+        this line. Labels only, never fact text. ``action`` is one of: edge_written
+        (a refines or contradicts edge, both facts stay), superseded (one fact
+        deactivated), kept_both (acted on but both stay: late arrival closed,
+        supersession refused, band insert), discarded (verdict not acted on).
+        """
+        logger.info(
+            "F027 classifier verdict: path=%s relation=%.20s confidence=%.20s current_fact=%.20s action=%s",
+            path,
+            verdict.get("relation"),
+            verdict.get("confidence"),
+            verdict.get("current_fact"),
+            action,
+        )
 
     async def is_distinct_fact(self, existing_content: str, candidate_content: str) -> bool | None:
         """F377 dedup tiebreaker for the Leg-1 (RRF pre-check) path.
@@ -1531,6 +1548,7 @@ class FactManager:
         # F027: LLM classification for precise routing
         if self._llm is not None and new_fact_id is not None:
             classification = await self._classify_fact_pair(row.content, new_content)
+            verdict = classification
             if classification:
                 relation = classification.get("relation", "")
                 current = classification.get("current_fact", "")
@@ -1551,9 +1569,12 @@ class FactManager:
                 # stricter 0.8 gate below.)
                 if classification is not None and conf < 0.5:
                     classification = None
+                if verdict and not classification:
+                    self._log_verdict("scan", verdict, "discarded")
 
             if classification:
                 if relation == "UNRELATED":
+                    self._log_verdict("scan", classification, "discarded")
                     return None
 
                 if relation == "REFINEMENT":
@@ -1566,6 +1587,7 @@ class FactManager:
                         0.8,
                         session,
                     )
+                    self._log_verdict("scan", classification, "edge_written")
                     return None
 
                 if relation == "UPDATE" and conf >= 0.8:
@@ -1587,6 +1609,7 @@ class FactManager:
                             1.0,
                             session,
                         )
+                        self._log_verdict("scan", classification, "superseded")
                         return None
                     if current == "old":
                         # Old is current: the new fact loses, with lineage.
@@ -1597,6 +1620,9 @@ class FactManager:
                                 new_fact_id,
                                 row.id,
                             )
+                            self._log_verdict("scan", classification, "kept_both")
+                        else:
+                            self._log_verdict("scan", classification, "superseded")
                         return None
                     # Unknown direction: fall through to the plain warning.
 
@@ -1625,6 +1651,10 @@ class FactManager:
                             0.0, (1.0 if old_fact.confidence is None else old_fact.confidence) - 0.2
                         )
                     # Fall through to return ContradictionWarning
+
+                # Reached only by CONTRADICTION, or an UPDATE below 0.8 or without a direction.
+                scan_action = "edge_written" if relation == "CONTRADICTION" else "discarded"
+                self._log_verdict("scan", classification, scan_action)
 
         return ContradictionWarning(
             existing_fact_id=row.id,
@@ -1804,10 +1834,13 @@ class FactManager:
                         try:
                             conf = float(classification.get("confidence", 0.0))
                         except (TypeError, ValueError):
+                            self._log_verdict("same_subject", classification, "discarded")
                             continue
                         if conf < 0.5:
+                            self._log_verdict("same_subject", classification, "discarded")
                             continue
                         if relation == "UNRELATED":
+                            self._log_verdict("same_subject", classification, "discarded")
                             continue  # Skip — not actually related
                         if relation == "REFINEMENT":
                             await self._create_graph_edge(
@@ -1819,12 +1852,15 @@ class FactManager:
                                 0.8,
                                 session,
                             )
+                            self._log_verdict("same_subject", classification, "edge_written")
                             continue  # Keep both
                         if relation == "UPDATE":
                             if conf < 0.8 or current not in ("new", "old"):
+                                self._log_verdict("same_subject", classification, "discarded")
                                 continue
                             if time_relation == "old_later":
                                 new_interval = await self._late_arrival_by_id(new_fact_id, old, session, keep_both_ids)
+                                self._log_verdict("same_subject", classification, "kept_both")
                                 continue
                             # S: a later-starting new fact is current, whatever
                             # the classifier's direction.
@@ -1835,9 +1871,14 @@ class FactManager:
                                     # stop scanning remaining candidates (an
                                     # inactive fact must not go on to supersede
                                     # others) and signal the loss to _learn.
+                                    self._log_verdict("same_subject", classification, "superseded")
                                     return True
+                                self._log_verdict("same_subject", classification, "kept_both")
                                 continue
-                            # UPDATE + current=="new" falls through to supersede
+                            # UPDATE + current=="new" falls through to supersede.
+                            # shortcut: logged before the shared supersede below, which can still refuse
+                            # when temporal supersession is on (off in prod); log its result if that turns on.
+                            self._log_verdict("same_subject", classification, "superseded")
                         elif relation == "CONTRADICTION":
                             # Gate-1 D1 (codex r10): the legacy path DOES
                             # have ordering data whenever it's actually
@@ -1857,8 +1898,11 @@ class FactManager:
                             # (apply_supersession) the keyed paths use.
                             if time_relation == "old_later":
                                 new_interval = await self._late_arrival_by_id(new_fact_id, old, session, keep_both_ids)
+                                self._log_verdict("same_subject", classification, "kept_both")
                                 continue
                             new_fact = await self._get_fact_orm(new_fact_id, session)
+                            if new_fact is None:
+                                self._log_verdict("same_subject", classification, "discarded")
                             if new_fact is not None:
                                 if time_relation == "new_later":
                                     winner = new_fact  # S: the later start is current
@@ -1866,17 +1910,21 @@ class FactManager:
                                     winner = self._pick_contradiction_winner(old, new_fact)
                                 if winner is None:
                                     await self._flag_contradiction_pair(old, new_fact, session)
+                                    self._log_verdict("same_subject", classification, "edge_written")
                                     if keep_both_ids is not None:
                                         keep_both_ids.append(old.id)
                                 else:
                                     loser = old if winner is new_fact else new_fact
-                                    await self.apply_supersession(winner.id, loser.id, session)
+                                    ok = await self.apply_supersession(winner.id, loser.id, session)
+                                    action = "superseded" if ok else "kept_both"
+                                    self._log_verdict("same_subject", classification, action)
                                     if loser is new_fact:
                                         # Codex r11 FIX 2: new fact lost —
                                         # stop scanning, signal the loss.
                                         return True
                             continue  # keep scanning remaining candidates
                         else:
+                            self._log_verdict("same_subject", classification, "discarded")
                             continue  # unknown relation: keep both
 
                     if self._temporal_supersession_on():
@@ -1969,6 +2017,12 @@ class FactManager:
         classification = await self._classify_fact_pair(dupe.content, input.content)
         if not classification:
             return None
+        action = await self._band_action(classification, dupe, input, similarity)
+        self._log_verdict("band", classification, _BAND_LOG_ACTIONS.get(action, "discarded"))
+        return action
+
+    async def _band_action(self, classification: dict, dupe: Fact, input: FactInput, similarity: float) -> str | None:
+        """Route one band verdict to the action _apply_band_action takes (None confirms)."""
         relation = classification.get("relation", "")
         current = classification.get("current_fact", "")
         try:
@@ -3234,8 +3288,10 @@ class FactManager:
                 # Same edge and floor as the scan and band paths; both facts stay.
                 await self._create_graph_edge(f_new.id, f_old.id, "fact", "fact", "refines", 0.8, session)
                 await session.commit()
+                self._log_verdict("keyed_sweep", cls, "edge_written")
                 return False
             if relation not in ("UPDATE", "CONTRADICTION") or conf < 0.8:
+                self._log_verdict("keyed_sweep", cls, "discarded")
                 return False
             if time_relation == "old_later":
                 # S: f_new arrived later but started first. It is closed the day
@@ -3243,6 +3299,7 @@ class FactManager:
                 # later sweeps leave it alone.
                 self._close_late_arrival(f_new, f_old)
                 await session.commit()
+                self._log_verdict("keyed_sweep", cls, "kept_both")
                 return False
             if time_relation == "new_later":
                 winner, loser = f_new, f_old  # S: the later start is current
@@ -3256,11 +3313,13 @@ class FactManager:
                     # does NOT auto-commit, so an uncommitted KEEP-BOTH flag
                     # would be silently rolled back on close.
                     await session.commit()
+                    self._log_verdict("keyed_sweep", cls, "edge_written")
                     return False  # KEEP-BOTH + flag
                 loser = f_old if winner is f_new else f_new
             else:
                 winner, loser = self._pick_winner(f_new, f_old, cls)
             ok = await self.apply_supersession(winner.id, loser.id, session)
+            self._log_verdict("keyed_sweep", cls, "superseded" if ok else "kept_both")
             if ok:
                 # R2.6 sampled precision audit hook: caller logs the texts.
                 logger.info(
@@ -3341,13 +3400,16 @@ class FactManager:
             if relation == "REFINEMENT" and conf >= 0.5:
                 # Same edge and floor as the scan and band paths; both facts stay.
                 await self._create_graph_edge(fact.id, old.id, "fact", "fact", "refines", 0.8, session)
+                self._log_verdict("keyed_write", cls, "edge_written")
                 continue
             if relation not in ("UPDATE", "CONTRADICTION") or conf < 0.8:
+                self._log_verdict("keyed_write", cls, "discarded")
                 continue  # not a confirmed same-slot conflict
             if time_relation == "old_later":
                 # S: the new fact arrived late and started first. It is closed
                 # the day before ``old`` starts, and both stay current.
                 self._close_late_arrival(fact, old)
+                self._log_verdict("keyed_write", cls, "kept_both")
                 if keep_both_ids is not None:
                     keep_both_ids.append(old.id)
                 continue
@@ -3361,13 +3423,15 @@ class FactManager:
                 winner = self._pick_contradiction_winner(old, fact)
                 if winner is None:
                     await self._flag_contradiction_pair(old, fact, session)
+                    self._log_verdict("keyed_write", cls, "edge_written")
                     if keep_both_ids is not None:
                         keep_both_ids.append(old.id)
                     continue  # KEEP-BOTH + flag
                 loser = old if winner is fact else fact
             else:  # UPDATE — mutable state; ordinal (reading order) is the authority signal
                 winner, loser = self._pick_winner(fact, old, cls)
-            await self.apply_supersession(winner.id, loser.id, session)
+            ok = await self.apply_supersession(winner.id, loser.id, session)
+            self._log_verdict("keyed_write", cls, "superseded" if ok else "kept_both")
             if loser.id == fact.id:
                 return True  # codex r11: new fact lost — it is inactive; stop scanning
         return False
