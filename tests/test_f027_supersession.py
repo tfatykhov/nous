@@ -201,6 +201,15 @@ class TestClassifyFactPair:
         result = await fm._classify_fact_pair("old content", "new content")
         assert result == expected
 
+    def test_log_verdict_line_has_path_and_action(self, caplog):
+        verdict = {"relation": "CONTRADICTION", "current_fact": "old", "confidence": 0.7}
+        with caplog.at_level("INFO", logger="nous.heart.facts"):
+            FactManager._log_verdict("keyed_sweep", verdict, "edge_written")
+        assert caplog.messages == [
+            "F027 classifier verdict: path=keyed_sweep relation=CONTRADICTION confidence=0.7"
+            " current_fact=old action=edge_written"
+        ]
+
     @pytest.mark.asyncio
     async def test_returns_none_on_failure(self):
         client = AsyncMock()
@@ -243,7 +252,7 @@ class TestFindContradictionLLMRouting:
         assert result is None
 
     @pytest.mark.asyncio
-    async def test_unrelated_returns_none(self):
+    async def test_unrelated_returns_none(self, caplog):
         """UNRELATED classification -> return None (no contradiction)."""
         fm = self._make_fm({"relation": "UNRELATED", "current_fact": "new", "confidence": 0.9})
         session = AsyncMock()
@@ -255,14 +264,19 @@ class TestFindContradictionLLMRouting:
         fm._create_graph_edge = AsyncMock()
         fm._get_fact_orm = AsyncMock(return_value=None)
 
-        result = await fm._find_contradiction(
-            embedding=[0.1] * 1536,
-            new_content="test",
-            exclude_ids=[],
-            session=session,
-            new_fact_id=uuid4(),
-        )
+        with caplog.at_level("INFO", logger="nous.heart.facts"):
+            result = await fm._find_contradiction(
+                embedding=[0.1] * 1536,
+                new_content="test",
+                exclude_ids=[],
+                session=session,
+                new_fact_id=uuid4(),
+            )
         assert result is None
+        assert [m for m in caplog.messages if "classifier verdict" in m] == [
+            "F027 classifier verdict: path=scan relation=UNRELATED confidence=0.9 current_fact=new action=discarded"
+        ]
+        assert "existing" not in caplog.text  # never fact text
 
     @pytest.mark.asyncio
     async def test_refinement_creates_edge_returns_none(self):

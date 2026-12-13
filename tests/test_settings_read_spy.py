@@ -70,6 +70,9 @@ UNREACHED: dict[str, str] = {
     # recall quality A
     "recall_deep_decision_grouping_threshold": "read when a recall shows two or more decisions with grouping on "
     "(test_recall_decision_grouping)",
+    # recall quality C
+    "recall_deep_chunk_repeat_threshold": "read when a recall shows two or more dialogue chunks with the dedup on "
+    "(test_recall_deep_corrections)",
 }
 
 

@@ -2729,35 +2729,47 @@ def _apply_max_items(
 # Sources whose facts are corrections of a stated error (F039), not plain updates.
 _CORRECTION_SOURCES = ("inline_correction", "correction_extraction")
 
+# Successor sources that only restate what was known (sleep re-summaries): never evidence that a claim changed.
+_RESTATING_SOURCES = ("reflection", "sleep_reflection")
+
 # Conversation passages (dialogue chunks, episode summaries) that repeat the old claim of a superseded fact whose
-# active successor is in the result. All of: the predecessor was not merged away; the passage's conversation ENDED
-# before the successor was said (so the correction's own conversation, which quotes the mistake, never qualifies,
-# nor does one with an unknown end); it is not the successor's source conversation; it is at least :min alike to the
-# old claim AND closer to the old claim than to the new one (cheap evidence that it asserts the old claim).
+# active successor is in the result. All of: the predecessor was not merged away; the old claim was stated IN the
+# passage's conversation (its source episode, or, with none recorded, said between the conversation's start and end),
+# since a superseded_by link alone also joins the next entry of a recurring log or a restatement; the successor is
+# not a reflection; the two facts do not name different event days (a later entry is not an update, as F075 skips
+# supersession on date disagreement); the passage's conversation ENDED before the successor was said (so the
+# correction's own conversation, which quotes the mistake, never qualifies, nor does one with an unknown end); it is
+# not the successor's source conversation; it is at least :min alike to the old claim AND closer to the old claim
+# than to the new one (cheap evidence that it asserts the old claim).
 _CORRECTED_PASSAGES_SQL = """
 WITH succ AS (
-    SELECT f.id, f.embedding, COALESCE(f.mentioned_at, f.learned_at) AS said_at, f.source_episode_id,
+    SELECT f.id, f.embedding, COALESCE(f.mentioned_at, f.learned_at) AS said_at, f.source_episode_id, f.event_date,
            (f.source = ANY(CAST(:corr_sources AS text[])) OR 'correction' = ANY(COALESCE(f.tags, '{}'))) AS is_corr
     FROM heart.facts f
     WHERE f.agent_id = :a AND f.id = ANY(CAST(:fids AS uuid[])) AND f.active AND f.embedding IS NOT NULL
+        AND COALESCE(f.source, '') <> ALL(CAST(:restating AS text[]))
 ), pairs AS (
-    SELECT s.id AS succ_id, s.embedding AS s_emb, s.said_at, s.source_episode_id, s.is_corr, p.embedding AS p_emb
+    SELECT s.id AS succ_id, s.embedding AS s_emb, s.said_at, s.source_episode_id, s.is_corr, p.embedding AS p_emb,
+           p.source_episode_id AS p_episode, COALESCE(p.mentioned_at, p.learned_at) AS p_said_at
     FROM succ s
     JOIN heart.facts p ON p.agent_id = :a AND p.superseded_by = s.id AND NOT p.active
         AND p.deactivation_reason IS DISTINCT FROM 'merged' AND p.embedding IS NOT NULL
+        AND (p.event_date IS NULL OR s.event_date IS NULL OR p.event_date = s.event_date)
 ), passages AS (
-    SELECT c.id, c.embedding, e.id AS episode_id, e.ended_at
+    SELECT c.id, c.embedding, e.id AS episode_id, e.started_at, e.ended_at
     FROM heart.episode_chunks c JOIN heart.episodes e ON e.id = c.episode_id
     WHERE c.agent_id = :a AND c.id = ANY(CAST(:cids AS uuid[])) AND c.source_kind = 'dialogue'
         AND c.embedding IS NOT NULL
     UNION ALL
-    SELECT e.id, e.embedding, e.id, e.ended_at
+    SELECT e.id, e.embedding, e.id, e.started_at, e.ended_at
     FROM heart.episodes e
     WHERE e.agent_id = :a AND e.id = ANY(CAST(:eids AS uuid[])) AND e.embedding IS NOT NULL
 )
 SELECT DISTINCT ON (x.id) x.id, pr.succ_id, pr.is_corr
 FROM passages x
 JOIN pairs pr ON x.ended_at < pr.said_at AND x.episode_id IS DISTINCT FROM pr.source_episode_id
+    AND (pr.p_episode = x.episode_id
+         OR (pr.p_episode IS NULL AND pr.p_said_at BETWEEN x.started_at AND x.ended_at))
 WHERE 1 - (x.embedding <=> pr.p_emb) >= :min AND (x.embedding <=> pr.p_emb) < (x.embedding <=> pr.s_emb)
 ORDER BY x.id, x.embedding <=> pr.p_emb
 """
@@ -2782,9 +2794,11 @@ async def _apply_source_rules(
 ) -> list[PipelineResult]:
     """Conversation passages in a deep recall, three switches, each read per call.
 
-    ``recall_deep_chunk_per_episode_enabled``: of the dialogue chunks of one conversation only the first in
-    ``results`` stays; the rest are recorded ``DEDUPED``. Document chunks and chunks of an unknown conversation are
-    left alone. ``recall_deep_correction_labels_enabled``: a dialogue chunk or episode summary that repeats the old
+    ``recall_deep_chunk_per_episode_enabled``: a dialogue chunk whose cosine to an earlier kept chunk of its
+    conversation is at least ``recall_deep_chunk_repeat_threshold``, or that comes after
+    ``recall_deep_chunk_per_episode_max`` kept chunks of it (0 = no cap), is recorded ``DEDUPED``. Document chunks and
+    chunks of an unknown conversation are left alone.
+    ``recall_deep_correction_labels_enabled``: a dialogue chunk or episode summary that repeats the old
     claim of a superseded fact whose successor the text shows on ``search_types`` (``_CORRECTED_PASSAGES_SQL``) gets
     ``metadata["correction_label"]`` (and ``["correction_of"]``, for ``_apply_max_items`` to reword) and moves below
     the successor in ``results``; its score is unchanged and it is never dropped. The dedup runs first, on the
@@ -2823,8 +2837,21 @@ async def _apply_source_rules(
                     str(row[0]): (str(row[1]), bool(row[2]))
                     for row in await s.execute(sa_text(_CORRECTED_PASSAGES_SQL), {
                         "a": heart.agent_id, "fids": fids, "cids": cids, "eids": eids, "min": min_sim,
-                        "corr_sources": list(_CORRECTION_SOURCES),
+                        "corr_sources": list(_CORRECTION_SOURCES), "restating": list(_RESTATING_SOURCES),
                     })
+                }
+            # Pairs of shown chunks of one conversation at cosine >= the threshold; a missing embedding is no repeat.
+            repeats: set[frozenset[str]] = set()
+            if per_episode and len(cids) > 1:
+                repeats = {
+                    frozenset((str(row[0]), str(row[1])))
+                    for row in await s.execute(sa_text(
+                        "SELECT a.id, b.id FROM heart.episode_chunks a JOIN heart.episode_chunks b "
+                        "ON b.episode_id = a.episode_id AND b.id > a.id AND b.agent_id = a.agent_id "
+                        "WHERE a.agent_id = :a AND a.id = ANY(CAST(:cids AS uuid[])) "
+                        "AND b.id = ANY(CAST(:cids AS uuid[])) AND 1 - (a.embedding <=> b.embedding) >= :t"
+                    ), {"a": heart.agent_id, "cids": cids,
+                        "t": float(getattr(settings, "recall_deep_chunk_repeat_threshold", 0.9))})
                 }
     except Exception as exc:
         logger.warning("recall_deep source lookup failed; passages render unlabelled", exc_info=True)
@@ -2842,15 +2869,17 @@ async def _apply_source_rules(
         out.append(replace(r, metadata={**r.metadata, **meta}) if meta else r)
 
     if per_episode:
-        seen: set[str] = set()
+        cap = int(getattr(settings, "recall_deep_chunk_per_episode_max", 0))
+        shown: dict[str, list[str]] = {}  # conversation -> ids of its chunks kept so far
         kept: list[PipelineResult] = []
         for r in out:
             ep = src.get(str(r.id), (None,))[0] if r.type == "chunk" else None
-            if ep is not None and ep in seen:
-                tr.drop(r.id, r.type, DEDUPED, "chunk_per_episode")
-                continue
             if ep is not None:
-                seen.add(ep)
+                mine = shown.setdefault(ep, [])
+                if (cap and len(mine) >= cap) or any(frozenset((c, str(r.id))) in repeats for c in mine):
+                    tr.drop(r.id, r.type, DEDUPED, "chunk_per_episode")
+                    continue
+                mine.append(str(r.id))
             kept.append(r)
         out = kept
 
