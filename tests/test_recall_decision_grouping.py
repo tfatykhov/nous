@@ -14,7 +14,6 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import text
 
-from nous.observability.retrieval_trace import NULL_TRACE
 from tests.test_recall_deep_precision import D1, GOLDEN, _agent, _row_ids, corpus_settings, render_corpus
 
 
@@ -69,7 +68,7 @@ def _rows(ids: list, descs: list[str]) -> list:
     ]
 
 
-async def _group(db, agent: str, rows: list, query: str = "SOL", threshold: float = 0.90):
+async def _group(db, agent: str, rows: list, query: str = "SOL", threshold: float = 0.90, contradictions=()):
     from nous.api.retrieval_pipeline import _group_decisions
     from nous.observability.retrieval_trace import RetrievalTrace
 
@@ -79,7 +78,7 @@ async def _group(db, agent: str, rows: list, query: str = "SOL", threshold: floa
     settings = SimpleNamespace(
         recall_deep_decision_grouping_enabled=True, recall_deep_decision_grouping_threshold=threshold
     )
-    acc = SimpleNamespace(stage_errors={}, stage_error_msgs={})
+    acc = SimpleNamespace(stage_errors={}, stage_error_msgs={}, contradictions=list(contradictions))
     out = await _group_decisions(SimpleNamespace(db=db, agent_id=agent), rows, settings, tr, ["all"], query, acc)
     assert acc.stage_errors == {}
     tr.finalize(out)
@@ -182,6 +181,9 @@ async def test_grouping_is_not_transitive(db):
         assert out[0].metadata["similar"] == (1, "2026-12-09", "2026-12-10")
         assert "similar" not in out[1].metadata
         assert cands[str(ids[1])]["grouped_under"] == str(ids[0])
+        # the threshold is the setting's: at 0.95 A~B (0.94) is no longer a pair
+        out, _ = await _group(db, agent, _rows(ids, descs), threshold=0.95)
+        assert [r.id for r in out] == ids
     finally:
         await _clear(db, agent)
 
@@ -226,21 +228,58 @@ def test_dates_and_clock_times_do_not_split_a_restatement():
     assert not _may_group("Don't add to SOL", "Add to SOL")
 
 
+@pytest.mark.postgres_only
 @pytest.mark.asyncio
-async def test_the_brain_hit_keeps_its_own_place_over_a_graph_copy():
-    from nous.api.retrieval_pipeline import PipelineResult, _group_decisions
-
-    x, y = uuid4(), uuid4()
-    graph_x = PipelineResult(
-        id=x,
-        type="decision",
-        description="X",
-        score=0.1,
-        source="graph_expanded",
-        metadata={"stage_origin": "heart_graph"},
+async def test_a_supersession_or_a_contradiction_blocks_grouping(db):
+    agent = _agent()
+    descs = ["Hold SOL this cycle"] * 2 + ["Rotate into ETH"] * 2 + ["Trim the stable sleeve"] * 2
+    ids = await _decisions(
+        db,
+        agent,
+        [
+            (d, 0, plane, day, "pending")
+            for plane in (0, 1, 2)
+            for d, day in ((descs[2 * plane], 10), (descs[2 * plane], 9))
+        ],
     )
-    brain_y, brain_x = _rows([y, x], ["Y", "X"])
-    settings = SimpleNamespace(recall_deep_decision_grouping_enabled=True)
-    acc = SimpleNamespace(stage_errors={}, stage_error_msgs={})
-    out = await _group_decisions(None, [graph_x, brain_y, brain_x], settings, NULL_TRACE, ["all"], "q", acc)
-    assert out == [brain_y, brain_x]
+    try:
+        async with db.session() as s:
+            # pair 0: the older is superseded by an outside decision; pair 1: the newer supersedes one outside
+            outside = await _decisions(db, agent, [("Unrelated", 0, 5, 1, "pending")] * 2)
+            await s.execute(
+                text("UPDATE brain.decisions SET superseded_by = :o WHERE id = :i"), {"o": outside[0], "i": ids[1]}
+            )
+            await s.execute(
+                text("UPDATE brain.decisions SET superseded_by = :n WHERE id = :i"), {"n": ids[2], "i": outside[1]}
+            )
+            await s.commit()
+        # pair 2: joined by a contradicts edge
+        out, _ = await _group(db, agent, _rows(ids, descs), contradictions=[(ids[5], "decision", ids[4], "decision")])
+        assert [r.id for r in out] == ids
+        out, _ = await _group(db, agent, _rows(ids, descs))
+        assert [r.id for r in out] == [*ids[:4], ids[4]]  # without the edge, pair 2 groups
+    finally:
+        await _clear(db, agent)
+
+
+@pytest.mark.postgres_only
+@pytest.mark.asyncio
+async def test_the_brain_hit_keeps_its_own_place_over_a_graph_copy(db):
+    from nous.api.retrieval_pipeline import PipelineResult
+
+    agent = _agent()
+    ids = await _decisions(db, agent, [("X", 0, 0, 10, "pending"), ("Y", 0, 1, 10, "pending")])
+    try:
+        graph_x = PipelineResult(
+            id=ids[0],
+            type="decision",
+            description="X",
+            score=0.1,
+            source="graph_expanded",
+            metadata={"stage_origin": "heart_graph"},
+        )
+        brain_y, brain_x = _rows([ids[1], ids[0]], ["Y", "X"])
+        out, _ = await _group(db, agent, [graph_x, brain_y, brain_x])
+        assert out == [brain_y, brain_x]
+    finally:
+        await _clear(db, agent)

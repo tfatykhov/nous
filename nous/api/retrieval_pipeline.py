@@ -2445,8 +2445,8 @@ async def _group_decisions(
     place with its own score (its line carries the outcome); without a Brain hit the first copy stays. The trace keeps
     every leg on the candidate (``also_via``). (2) Near-duplicate decisions: pairs at cosine >=
     recall_deep_decision_grouping_threshold (one pgvector query) are candidates; a pair groups only with the same
-    outcome, neither side superseding or superseded, the same numbers (dates and times aside) and the same negation
-    words. Newest first and non-transitive: a decision
+    outcome, neither side superseding or superseded, no ``contradicts`` edge between them, the same numbers (dates and
+    times aside) and the same negation words. Newest first and non-transitive: a decision
     joins the most similar kept representative it pairs with, else it becomes one. The representative (the newest)
     takes its group's best place and gets ``metadata["similar"]``; the others are dropped ``GROUPED``. A query that
     asks for history is not grouped. A failed query leaves the decisions ungrouped.
@@ -2491,11 +2491,12 @@ async def _group_decisions(
         note_stage_error(acc.stage_errors, acc.stage_error_msgs, "decision_grouping", exc)
         return out
 
+    contradicting = {frozenset((s, t)) for s, _st, t, _tt in acc.contradictions}
     cos: dict[tuple[UUID, UUID], float] = {}
     created: dict[UUID, datetime] = {}
     for a, b, c, a_at, b_at, a_desc, b_desc in pairs:
         created[a], created[b] = a_at, b_at
-        if _may_group(a_desc, b_desc):
+        if _may_group(a_desc, b_desc) and frozenset((a, b)) not in contradicting:
             cos[a, b] = cos[b, a] = float(c)
     members: dict[UUID, list[UUID]] = {}
     for d in sorted(created, key=lambda i: (created[i], str(i)), reverse=True):

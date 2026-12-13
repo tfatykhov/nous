@@ -450,8 +450,7 @@ class RetrievalTrace:
         """Register a candidate at its point of entry.
 
         First leg to report an id wins ``entry_leg`` — a later leg surfacing
-        the same id is corroboration, and the pipeline records that separately
-        as a ``deduped`` drop of the later copy.
+        the same id is corroboration, listed in ``also_via``; it is not a drop.
         """
         if not self._capture_candidates:
             return
