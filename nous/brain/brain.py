@@ -1740,16 +1740,17 @@ class Brain:
             # must be an active row of this agent (graph_constants.live_node_sql), so retired ones never take the
             # window. The veto: no neighbour joined to this node by a contradicts edge, either direction, typed.
             if getattr(self.settings, "graph_skip_inactive_walk_enabled", False) is True:
-                _live_f = select(Fact.id).where(Fact.agent_id == self.agent_id, Fact.active == True)  # noqa: E712
-                _live_p = select(Procedure.id).where(
-                    Procedure.agent_id == self.agent_id, Procedure.active == True  # noqa: E712
-                )
-
+                # Correlated EXISTS on the primary key, as live_node_sql: an IN (SELECT ...) here became a hashed
+                # subplan over every active fact of the agent, ~10 ms a call on prod.
                 def _live(nid: Any, ntype: Any) -> ColumnElement[bool]:
                     return or_(
                         ntype.notin_(("fact", "procedure")),
-                        and_(ntype == "fact", nid.in_(_live_f)),
-                        and_(ntype == "procedure", nid.in_(_live_p)),
+                        and_(ntype == "fact", exists().where(
+                            Fact.id == nid, Fact.agent_id == self.agent_id, Fact.active == True  # noqa: E712
+                        )),
+                        and_(ntype == "procedure", exists().where(
+                            Procedure.id == nid, Procedure.agent_id == self.agent_id, Procedure.active == True  # noqa: E712
+                        )),
                     )
 
                 # The seed too: a retired fact must not reach a live one over a retained happened_before.
