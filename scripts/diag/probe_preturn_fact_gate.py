@@ -7,7 +7,6 @@ gold fact's rank/score after each stage, or the stage that dropped it. Read-only
 
 Fidelity caveats (prod build() differs in ways this probe cannot replay):
 - usage-boost stage omitted (needs a live per-session tracker);
-- frame boost runs WITHOUT live censor names (censor-overlap boost can reorder);
 - conversation-dedup is a NO-OP here (no deduplicator, empty history);
 - settings.context_budget_overrides not re-applied after plan overrides.
 A prod drop caused by any of these will show as SURVIVES here — treat SURVIVES
@@ -35,7 +34,6 @@ from nous.cognitive.context import (
     DEFAULT_FETCH_LIMITS,
     TIER1_FACT_CATEGORIES,
 )
-from nous.heart.search import apply_frame_boost  # defined in heart.search; not re-exported from context
 from nous.cognitive.intent import IntentClassifier
 from nous.cognitive.schemas import ContextBudget, FrameSelection
 from nous.config import Settings
@@ -96,8 +94,10 @@ async def probe_one(engine: ContextEngine, heart, classifier: IntentClassifier,
 
     stages = [
         ("recency-resolve", lambda fs: engine._resolve_recency(fs)),
-        # staleness omitted: phantom for facts (FactSummary has no created_at)
-        ("frame-boost", lambda fs: apply_frame_boost(fs, frame.frame_id, [])),
+        # staleness penalises no fact (FactSummary has no created_at) but re-sorts for diversity
+        ("staleness", lambda fs: sorted(
+            engine._apply_staleness_penalty(fs), key=lambda f: getattr(f, "score", None) or 0, reverse=True
+        )),
         ("diversity", lambda fs: engine._enforce_diversity(fs, "subject", max_per_subject=2)),
     ]
     for name, fn in stages:

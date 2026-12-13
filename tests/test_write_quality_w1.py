@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 
 import pytest
 from conftest import MockEmbeddingProvider
@@ -25,7 +26,7 @@ from nous.events import Event as BusEvent
 from nous.events import EventBus
 from nous.handlers.decision_graph_linker import DecisionGraphLinker
 from nous.heart import CensorInput, ProcedureInput
-from nous.storage.models import Event, Fact
+from nous.storage.models import Episode, Event, Fact
 
 _PLACEHOLDER = "Plan: deploy the cache layer tonight"
 _FINAL = ("Use Redis for the cache layer", "Compared Redis with Memcached", "Prefer mature stores")
@@ -281,6 +282,27 @@ async def test_graph_linker_links_facts_to_the_new_description(db, settings, ses
     await _drain(bus)
 
     assert await _edges(session, fact.id, decision.id) == [("evidence_for", 0)]
+
+
+@pytest.mark.postgres_only
+async def test_graph_linker_links_a_closed_episode_but_not_a_dead_one(db, settings, session):
+    brain, _, _, handler = await _linked_setup(db, settings, session)
+    emb = await handler._embedder.embed(_FINAL[0])
+    now = datetime.now(UTC)
+    episodes = {
+        "closed": Episode(
+            agent_id=brain.agent_id, summary=_FINAL[0], embedding=emb, active=False, ended_at=now, outcome="success"
+        ),
+        "abandoned": Episode(agent_id=brain.agent_id, summary=_FINAL[0], embedding=emb, outcome="abandoned"),
+        "discarded": Episode(agent_id=brain.agent_id, summary=_FINAL[0], embedding=emb, active=False),
+    }
+    session.add_all(episodes.values())
+    await session.flush()
+    decision = await brain.record(_record(_FINAL[0]), session=session)
+    event = BusEvent(type="decision_recorded", agent_id=brain.agent_id, data={"decision_id": str(decision.id)})
+    await handler.handle(event)
+    linked = {name for name, ep in episodes.items() if await _edges(session, ep.id, decision.id)}
+    assert linked == {"closed"}
 
 
 @pytest.mark.postgres_only

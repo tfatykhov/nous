@@ -3,14 +3,13 @@
 Per-session, decaying activation boost on memories surfaced in recent recalls.
 Implements the "train of thought" property that current memoryless recall lacks.
 
-Two mechanisms (both flag-gated):
-
-  A. Seed injection: top-N residually-activated nodes added to F022's
-     spreading activation seed list at the recall_deep call-site.
-  B. Post-fusion boost: additive bounded boost on RRF-normalized scores
-     applied AFTER RRF/graph merge but BEFORE F042 cross-encoder rerank
-     (per spec §B — boost biases CE's head-cut input rather than overriding
-     CE's sigmoid-normalized output).
+Mechanism (flag-gated): an additive bounded boost on RRF-normalized scores
+applied AFTER RRF/graph merge but BEFORE F042 cross-encoder rerank (per spec
+§B — boost biases CE's head-cut input rather than overriding CE's
+sigmoid-normalized output). The spec's other mechanism, seed injection into
+F022 spreading activation, never had a caller and was removed: a residual
+seed would enter at ``activation * 0.3`` and need an edge weight > 0.67 to
+clear the default 0.1 floor at depth 1 (dominant-relation average 0.410).
 
 State is session-scoped:
   - ``ConversationState.turn_count`` (already populated by conversation pipeline)
@@ -28,15 +27,9 @@ Production wiring:
     calls ``compute_activations`` (``tools.py:1374``), and passes
     ``residual_activations`` through ``run_recall_pipeline`` into
     ``Heart.recall``.
-  - ``seed_for_spreading`` has NO caller. It shapes residual activations into
-    F022 spreading seeds, but ``run_recall_pipeline``'s Stage 4 builds its seed
-    list only from the current query's decisions + top-3 facts, so cross-turn
-    context never reaches the graph walk. (This docstring previously claimed
-    ``recall_deep`` consumed it; it does not, and never has.) Wiring it is
-    gated on the activation floor, not on the score path: a residual seed
-    enters at ``activation * residual_seed_weight`` (<= 0.3), which needs an
-    edge weight > 0.67 to clear the default 0.1 floor at depth 1 — against a
-    dominant-relation average of 0.410. It would die inside the CTE.
+  - ``run_recall_pipeline``'s Stage 4 builds its F022 seed list only from the
+    current query's decisions + top-3 facts; cross-turn context does not reach
+    the graph walk.
   - ``Heart._recall`` calls ``boost_scores`` on merged candidates BEFORE
     F042 CE rerank (preserves CE sigmoid scoring on its own output).
   - After recall, ``recall_deep`` fires ``record_surfaced`` as
@@ -170,25 +163,6 @@ class ResidualActivator:
         # Top-K bound + sort descending.
         scored.sort(key=lambda x: x[1], reverse=True)
         return dict(scored[:top_k])
-
-    def seed_for_spreading(
-        self,
-        activations: dict[UUID, float],
-    ) -> list[tuple[UUID, str, float]]:
-        """Top-N seeds for F022 spreading_activation_search.
-
-        F022's seeds are typed (id, type, score). We don't track per-item
-        type in the activations dict, so default to "fact" — the spreading
-        CTE handles unknown types as opaque starting points.
-
-        Empty dict → empty list (no extra seeds, F022 uses query-only seeds).
-        """
-        if not activations:
-            return []
-        top_n = int(getattr(self._settings, "residual_top_n_seeds", 5))
-        seed_weight = float(getattr(self._settings, "residual_seed_weight", 0.3))
-        sorted_items = sorted(activations.items(), key=lambda x: x[1], reverse=True)[:top_n]
-        return [(node_id, "fact", a * seed_weight) for node_id, a in sorted_items]
 
     def boost_scores(
         self,

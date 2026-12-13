@@ -62,6 +62,11 @@ def interval_relation(old: HasInterval, new: HasInterval) -> IntervalRelation:
     return "tie"
 
 
+def is_span(x: HasInterval) -> bool:
+    """A known interval longer than one day: a range, or open-ended. A one-day event is not a span."""
+    return x.valid_from is not None and x.valid_to != x.valid_from
+
+
 def close_before(start: date) -> date:
     """The ``valid_to`` that ends an interval the day before ``start``."""
     return start - timedelta(days=1)

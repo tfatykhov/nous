@@ -19,6 +19,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from nous.brain.brain import Brain
 from nous.brain.embeddings import EmbeddingProvider
+from nous.brain.graph_constants import episode_live_sql
 from nous.brain.graph_linker import GraphLinker, common_template_text
 from nous.config import Settings
 from nous.events import Event, EventBus
@@ -138,12 +139,13 @@ class DecisionGraphLinker:
 
                 # 2. Find episodes discussing this topic
                 ep_threshold = self._settings.graph_threshold_fact_episode
-                ep_sql = text("""
+                # Live, not active: closing an episode sets active false as its final embedding is written.
+                ep_sql = text(f"""
                     SELECT id, summary,
                            1 - (embedding <=> CAST(:embedding AS vector)) AS similarity
                     FROM heart.episodes
                     WHERE agent_id = :agent_id
-                      AND active = true
+                      AND {episode_live_sql()}
                       AND embedding IS NOT NULL
                       AND started_at >= :cutoff
                       AND 1 - (embedding <=> CAST(:embedding AS vector)) >= :threshold

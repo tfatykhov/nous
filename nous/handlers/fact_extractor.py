@@ -46,6 +46,7 @@ from nous.heart.category_prompts import TIER1_CATEGORY_GUIDANCE
 from nous.heart.exemplars import is_exemplar_stream
 from nous.heart.heart import Heart
 from nous.heart.schemas import OUTSIDE_REPORT_SOURCE, FactDetail, FactInput, FactRejected, date_was_dropped
+from nous.heart.temporal import HasInterval, interval_relation, is_span
 
 logger = logging.getLogger(__name__)
 
@@ -151,7 +152,11 @@ class FactExtractor:
         return True
 
     async def _resolve_dedup(
-        self, content: str, candidate_event_date: "date | None", category: str | None = None
+        self,
+        content: str,
+        candidate_event_date: "date | None",
+        category: str | None = None,
+        candidate_interval: HasInterval | None = None,
     ) -> "tuple[UUID | None, list[UUID]]":
         """Resolve the Leg-1 dedup decision for a candidate.
 
@@ -209,7 +214,7 @@ class FactExtractor:
         for cand in hits:
             if cand.score is None or cand.score <= threshold:
                 break  # similarity-descending: nothing further can clear it
-            if self._event_date_differs(cand, candidate_event_date):
+            if self._event_date_differs(cand, candidate_event_date, candidate_interval):
                 continue  # F075: distinct dates = distinct events
             if profile_only and cand.category not in TIER1_FACT_CATEGORIES:
                 continue  # a profile fact is never folded into a non-profile one
@@ -253,13 +258,21 @@ class FactExtractor:
         return getattr(self._settings, "temporal_intervals_enabled", False) is True
 
     @staticmethod
-    def _event_date_differs(hit: "FactSummary", candidate_event_date: "date | None") -> bool:
+    def _event_date_differs(
+        hit: "FactSummary", candidate_event_date: "date | None", candidate_interval: HasInterval | None = None
+    ) -> bool:
         """F075: True when both sides carry a distinct event_date (= distinct
-        events, never a duplicate). Missing dates on either side → not distinct."""
+        events, never a duplicate), or when their intervals share no day (the
+        same stay in April and in July, or a July day outside an April stay; a
+        span on one side at least). Missing dates on either side → not distinct."""
         return (
             candidate_event_date is not None
             and hit.event_date is not None
             and candidate_event_date != hit.event_date
+        ) or (
+            candidate_interval is not None
+            and (is_span(hit) or is_span(candidate_interval))
+            and interval_relation(hit, candidate_interval) == "coexist"
         )
 
     async def extract_and_store(
@@ -448,18 +461,16 @@ class FactExtractor:
             # don't trip on LLM format drift (raw "2024-3-10" vs validated
             # date(2024,3,10) would be unequal as strings). Round-trip
             # through FactInput's validator: get back a date | None.
-            raw_event_date = fact.get("event_date")
-            candidate_event_date = (
-                FactInput(content="_", event_date=raw_event_date).event_date
-                if raw_event_date is not None
-                else None
-            )
+            dates = FactInput(content="_", event_date=fact.get("event_date"))
+            candidate_event_date = dates.event_date
 
             # Dedup: check if similar fact exists (production paraphrase guard).
             # _resolve_dedup examines all above-threshold RRF hits (F377) and
             # applies the F075 distinct-event_date bypass; None = store as new.
             content = fact.get("content", "")
-            canonical, exclude_ids = await self._resolve_dedup(content, candidate_event_date, fact.get("category"))
+            canonical, exclude_ids = await self._resolve_dedup(
+                content, candidate_event_date, fact.get("category"), dates
+            )
             if canonical is not None:
                 stored_ids.append(canonical)
                 logger.debug(
@@ -602,7 +613,7 @@ class FactExtractor:
             # Dedup: check if similar fact exists. _resolve_dedup examines all
             # above-threshold RRF hits (F377) + the F075 distinct-date bypass;
             # None = store as new.
-            canonical, exclude_ids = await self._resolve_dedup(content, candidate_event_date, category)
+            canonical, exclude_ids = await self._resolve_dedup(content, candidate_event_date, category, dates)
             if canonical is not None:
                 stored_ids.append(canonical)
                 logger.debug("Dedup skip (candidate) — adding canonical UUID %s for: %s", canonical, content[:50])

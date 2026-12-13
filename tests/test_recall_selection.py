@@ -491,8 +491,9 @@ class TestScoreSpaceLabels:
 
 
 class TestContradictionWarnings:
-    def test_only_edges_between_two_shown_rows_are_printed(self):
+    def test_a_shown_row_is_warned_of_its_hidden_counterpart(self):
         shown_a, shown_b, unseen = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+        never_kept = uuid.uuid4()
         rows = [
             PipelineResult(id=shown_a, type="fact", description="fact a", score=0.9, source="heart"),
             PipelineResult(id=shown_b, type="fact", description="fact b", score=0.8, source="heart"),
@@ -510,14 +511,20 @@ class TestContradictionWarnings:
             contradiction_edges=[
                 (shown_a, "fact", shown_b, "fact"),
                 (shown_a, "fact", unseen, "decision"),
+                (unseen, "decision", shown_b, "fact"),
+                (unseen, "decision", never_kept, "fact"),
+                (unseen, "decision", shown_a, "fact"),  # the reverse of an edge above: no second line
             ]
         )
 
         text_out = _format_pipeline_text(rows, stats, ["fact"])
 
-        warnings = [line for line in text_out.splitlines() if line.startswith("Warning: Contradiction")]
+        warnings = [line for line in text_out.splitlines() if line.startswith("Warning:")]
+        a, b, u = str(shown_a)[:8], str(shown_b)[:8], str(unseen)
         assert warnings == [
-            f"Warning: Contradiction detected between fact({str(shown_a)[:8]}) and fact({str(shown_b)[:8]})"
+            f"Warning: Contradiction detected between fact({a}) and fact({b})",
+            f"Warning: fact({a}) is contradicted by decision({u}), not shown here",
+            f"Warning: fact({b}) is contradicted by decision({u}), not shown here",
         ]
 
 

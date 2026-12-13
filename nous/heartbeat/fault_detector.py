@@ -291,7 +291,9 @@ class ProcessFaultCheck(BaseCheck):
                         "  AND active = TRUE "
                         "  AND created_at < now() - make_interval(days => :days) "
                         "  AND (last_recalled_at IS NULL "
-                        "       OR last_recalled_at < now() - make_interval(days => :days))" + exc_clause
+                        "       OR last_recalled_at < now() - make_interval(days => :days)) "
+                        "  AND (last_confirmed IS NULL "
+                        "       OR last_confirmed < now() - make_interval(days => :days))" + exc_clause
                     ),
                     {"agent_id": self._agent_id, "days": age_days, **exc_params},
                 )

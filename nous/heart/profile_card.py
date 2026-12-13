@@ -194,8 +194,8 @@ class ProfileCardStore:
     async def live_entries(self, session: AsyncSession | None = None) -> dict | None:
         """The lines the pre-turn User Profile section may render, or None when there is no card.
 
-        A line is shown when it cites at least one active, unsuperseded fact and is not in ``rejected``. Returns
-        ``entries`` (the shown lines, in card order), ``cited`` (every fact id any line cites), ``dropped_inactive``
+        A line is shown when it cites facts, every one active and unsuperseded, and is not in ``rejected``. Returns
+        ``entries`` (the shown lines, in card order), ``cited`` (the fact ids shown lines cite), ``dropped_inactive``
         and ``dropped_rejected``. An entry without a text is skipped, and only string fact ids count.
         """
         async with _session_scope(self._db, session) as s:
@@ -227,17 +227,19 @@ class ProfileCardStore:
                 live = {str(i) for i in (await s.execute(stmt)).scalars()}
             banned = {_norm(t) for t in (row.rejected if isinstance(row.rejected, list) else []) if isinstance(t, str)}
             shown: list[dict] = []
+            shown_ids: set[str] = set()
             dropped_inactive = dropped_rejected = 0
             for entry, fact_ids in lines:
                 if _norm(entry["text"]) in banned:
                     dropped_rejected += 1
-                elif not live.intersection(fact_ids):
+                elif not fact_ids or not live.issuperset(fact_ids):
                     dropped_inactive += 1
                 else:
                     shown.append(entry)
+                    shown_ids.update(fact_ids)
             return {
                 "entries": shown,
-                "cited": cited,
+                "cited": shown_ids,
                 "dropped_inactive": dropped_inactive,
                 "dropped_rejected": dropped_rejected,
             }

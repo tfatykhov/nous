@@ -1806,6 +1806,7 @@ class SleepHandler:
                     select(Fact)
                     .where(*aged)
                     .where((Fact.last_recalled_at.is_(None)) | (Fact.last_recalled_at < cutoff))
+                    .where((Fact.last_confirmed.is_(None)) | (Fact.last_confirmed < cutoff))
                 )
                 result = await session.execute(stmt)
                 stale_facts = result.scalars().all()

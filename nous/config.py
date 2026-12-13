@@ -3685,17 +3685,6 @@ class Settings(BaseSettings):
         ge=1,
         description="The most memories carried from one turn to the next in a session.",
     )
-    residual_top_n_seeds: int = Field(
-        default=5,
-        ge=0,
-        description="F055 — max residually-activated nodes added to F022 spreading seeds.",
-    )
-    residual_seed_weight: float = Field(
-        default=0.3,
-        ge=0.0,
-        le=1.0,
-        description="F055 — multiplier on activation when injecting into F022 seeds.",
-    )
     # F055 — additive boost on RRF score (applied before F042 CE rerank).
     residual_boost_weight: float = Field(
         default=0.15,
@@ -4351,25 +4340,6 @@ class Settings(BaseSettings):
             "sample 0.45 cleanly separated related sequences (>=0.50) from unrelated "
             "co-episode facts (<=0.37). 0 disables the gate (pre-fix date-order-only)."
         ),
-    )
-    # Layer 3 (deferred — settings declared so plumbing is in place for F075.x)
-    date_aware_boost_enabled: bool = Field(
-        default=False,
-        description=(
-            "F075 Layer 3 (deferred): multiplicative boost on facts with event_date "
-            "in query's inferred date window. Ships disabled until measurement "
-            "shows Layer 1+2+4 alone falls short of acceptance criterion #5."
-        ),
-    )
-    date_aware_boost_factor: float = Field(
-        default=1.20,
-        ge=1.0,
-        le=2.0,
-        description="F075 Layer 3: multiplier applied to in-window facts. 1.0 = no boost.",
-    )
-    date_aware_boost_window_pad_days: int = Field(
-        default=30,
-        description="F075 Layer 3: pad days around the inferred query date window.",
     )
     # F075 Layer 3 — Date-window retrieval leg (land-dark; flip after A/B gate)
     date_leg_enabled: bool = Field(

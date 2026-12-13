@@ -1542,16 +1542,30 @@ def _format_pipeline_text(
     # ------------------------------------------------------------------
     # Contradiction warnings (F022 Phase 3)
     # ------------------------------------------------------------------
-    # Only edges whose two ends this output shows: a warning naming a row the
-    # reader cannot see tells it nothing. The examples block renders below, but
-    # every exemplar row in it is shown.
+    # An edge with both ends shown gets the pair warning; with one end shown,
+    # the shown row is flagged with its hidden counterpart's short id. Edges
+    # only cover rows the pipeline kept, so a counterpart Heart's limit cut
+    # earlier gets no line. The examples block renders below, but every
+    # exemplar row in it is shown.
     shown_or_example = shown_ids | {r.id for r in exemplar_rows}
+    one_end_seen: set[tuple] = set()  # an A->U and a U->A edge give one line, not two
     for src_id, src_type, tgt_id, tgt_type in stats.contradiction_edges:
-        if src_id not in shown_or_example or tgt_id not in shown_or_example:
-            continue
-        results_text.append(
-            f"\nWarning: Contradiction detected between {src_type}({str(src_id)[:8]}) and {tgt_type}({str(tgt_id)[:8]})"
-        )
+        src_shown, tgt_shown = src_id in shown_or_example, tgt_id in shown_or_example
+        if src_shown and tgt_shown:
+            results_text.append(
+                f"\nWarning: Contradiction detected between {src_type}({str(src_id)[:8]}) and "
+                f"{tgt_type}({str(tgt_id)[:8]})"
+            )
+        elif src_shown or tgt_shown:
+            ends = [(src_id, src_type), (tgt_id, tgt_type)]
+            (a_id, a_type), (b_id, b_type) = ends if src_shown else ends[::-1]
+            if (a_id, b_id) in one_end_seen:
+                continue
+            one_end_seen.add((a_id, b_id))
+            # the hidden end's full id, since it is printed nowhere else
+            results_text.append(
+                f"\nWarning: {a_type}({str(a_id)[:8]}) is contradicted by {b_type}({b_id}), not shown here"
+            )
 
     # Codex r14: a classification-shaped recall can return ONLY exemplar hits
     # (the target path) — heart_results/decisions are then empty but the
@@ -3242,7 +3256,10 @@ _RECALL_DEEP_SCHEMA: dict[str, Any] = {
         },
         "limit": {
             "type": "integer",
-            "description": "Maximum results to return (with query and hours, for each)",
+            "description": (
+                "Maximum results from each source (facts, conversations, decisions; with query and hours, for "
+                "each); conversation excerpts and linked items can add more, so the reply may hold more rows"
+            ),
             "default": 10,
             "minimum": 1,
             "maximum": 50,
