@@ -234,6 +234,13 @@ def close_before(start: date) -> date:
     return start - timedelta(days=1)
 
 
+def names_day(text: str, day: date) -> bool:
+    """``text`` names ``day``: "2026-01-15", "January 15", "Jan. 15" or "15th of January"."""
+    month = rf"(?:{calendar.month_name[day.month]}|{calendar.month_abbr[day.month]})\.?"
+    pattern = rf"\b{month}\s+{day.day}(?!\d)|(?<!\d){day.day}(?:st|nd|rd|th)?\s+(?:of\s+)?{month}(?!\w)"
+    return day.isoformat() in text or re.search(pattern, text, re.IGNORECASE) is not None
+
+
 def as_date(value: object) -> date | None:
     """``value`` as a date: a date as is, a datetime's date, an ISO date or datetime string parsed; else None."""
     if isinstance(value, datetime):

@@ -3,8 +3,9 @@
 With the switch on, two facts with different structured starts are never confirmed as one
 another's duplicate, and a one-day event or an undated month stay beside a span is a separate
 fact, never judged against it. A judged UPDATE between two starts keeps both (under S the earlier
-is closed the day before the later starts); a judged CONTRADICTION is a corrected start, the
-later statement replaces the other with lineage. With the switch off the write path is main's.
+is closed the day before the later starts); a judged CONTRADICTION keeps both, flagged. Only a
+validated CORRECTION verdict (the old claim and the corrected date, checked against both rows)
+replaces, with lineage. With the switch off the write path is main's.
 """
 
 from __future__ import annotations
@@ -76,6 +77,13 @@ async def test_three_moves_in_any_arrival_order_keep_one_timeline(heart, session
 
 JUNE_9 = "The user has been based in Lima since 2026-06-09."
 JUNE_2 = "Correction: the user has been based in Lima since 2026-06-02, not June 9."
+CORRECTED = {
+    "relation": "CORRECTION",
+    "current_fact": "new",
+    "confidence": 0.9,
+    "corrected_claim": "2026-06-09",
+    "corrected_to": "2026-06-02",
+}
 
 
 @pytest.mark.postgres_only
@@ -83,9 +91,9 @@ JUNE_2 = "Correction: the user has been based in Lima since 2026-06-02, not June
 @pytest.mark.parametrize("s", [False, True], ids=["s_off", "s_on"])
 @pytest.mark.usefixtures("own_agent")
 async def test_a_corrected_start_replaces_the_first_with_lineage(heart, monkeypatch, s, keys):
-    """The classifier's CONTRADICTION is the correction verdict: no June 2-8 residence before a second one.
+    """A validated CORRECTION: no June 2-8 residence before a second one.
     Two commits, so statement order is known (one transaction gives both rows the same learned_at)."""
-    _setup(heart, monkeypatch, s=s, keys=keys, verdict=CONTRADICTION)
+    _setup(heart, monkeypatch, s=s, keys=keys, verdict=CORRECTED)
     first = await _learn(heart, None, JUNE_9, 1.0, keys=keys, valid_from="2026-06-09")
     second = await _learn(heart, None, JUNE_2, 0.97, keys=keys, valid_from="2026-06-02")
     assert first != second
@@ -302,7 +310,7 @@ async def test_a_late_middle_move_repairs_an_inactive_predecessor(heart, session
     ("verdict", "first", "second"),
     [
         (UPDATE_NEW, (QUITO, D(2026, 1, 15)), (BOGOTA, D(2026, 7, 1))),
-        (CONTRADICTION, (JUNE_9, D(2026, 6, 9)), (JUNE_2, D(2026, 6, 2))),
+        (CORRECTED, (JUNE_9, D(2026, 6, 9)), (JUNE_2, D(2026, 6, 2))),
     ],
     ids=["move", "correction"],
 )
@@ -370,7 +378,7 @@ async def test_an_unsure_verdict_on_two_starts_keeps_both_without_ends(heart, se
 @pytest.mark.usefixtures("own_agent")
 async def test_the_summary_route_with_no_subject_judges_different_starts_above_the_band(heart, monkeypatch, correction):
     """Subject "unknown", no keys, cosine 0.97: no resolver but the contradiction scan, which now takes the pair."""
-    verdict = CONTRADICTION if correction else UPDATE_NEW
+    verdict = CORRECTED if correction else UPDATE_NEW
     cls = _setup(heart, monkeypatch, s=True, verdict=verdict)
     pair = (
         [(JUNE_9, "2026-06-09"), (JUNE_2, "2026-06-02")]
@@ -393,3 +401,148 @@ async def test_the_summary_route_with_no_subject_judges_different_starts_above_t
     else:
         assert first.active and first.superseded_by is None and first.valid_to is None
         assert second.active and second.valid_to == date(2026, 6, 30)
+
+
+QUITO_SINCE_10 = "The office has been in Quito since 2026-01-10."
+
+
+async def _pair(heart, first: tuple[str, str], second: tuple[str, str], keys: bool, sim=0.97, point=False):
+    """Two commits, so statement order is known. ``point``: the first is a one-day event. Returns (old, new)."""
+    a = await _learn(heart, None, first[0], 1.0, keys=keys, **{"event_date" if point else "valid_from": first[1]})
+    b = await _learn(heart, None, second[0], sim, keys=keys, valid_from=second[1])
+    assert a != b
+    async with heart.db.session() as session:
+        return await _row(session, a), await _row(session, b)
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("keys", [False, True], ids=["subject", "keyed"])
+@pytest.mark.parametrize("s", [False, True], ids=["s_off", "s_on"])
+@pytest.mark.parametrize(
+    "second",
+    [(BOGOTA, "2026-07-01"), (QUITO_SINCE_10, "2026-01-10")],
+    ids=["mislabelled_move", "ambiguous_same_city_start"],
+)
+@pytest.mark.usefixtures("own_agent")
+async def test_a_contradiction_between_two_starts_keeps_both_flagged(heart, monkeypatch, second, s, keys):
+    """Codex item 2: a CONTRADICTION at 0.99 is no evidence of a correction, so statement order no longer retires
+    the first start. Both stay open and active, flagged."""
+    _setup(heart, monkeypatch, s=s, keys=keys, verdict={**CONTRADICTION, "confidence": 0.99})
+    old, new = await _pair(heart, (QUITO, "2026-01-15"), second, keys)
+    assert old.active and old.superseded_by is None and old.valid_to is None
+    assert new.active and new.superseded_by is None and new.valid_to is None
+    assert new.contradiction_of == old.id
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("keys", [False, True], ids=["subject", "keyed"])
+@pytest.mark.parametrize("s", [False, True], ids=["s_off", "s_on"])
+@pytest.mark.parametrize(
+    "verdict",
+    [
+        {**CORRECTED, "corrected_claim": "2026-01-15"},  # names another claim's date, not this row's
+        {**CORRECTED, "corrected_to": "2026-06-09"},  # restates the old date
+        {**CORRECTED, "corrected_to": "2026-06-03"},  # a date the new row does not start on
+        {**CORRECTED, "corrected_claim": "Lima", "corrected_to": "Cusco"},  # a value the new text never says
+        {**CORRECTED, "corrected_claim": "", "corrected_to": ""},  # names nothing
+        {**CORRECTED, "confidence": 0.7},
+    ],
+    ids=["wrong_row", "same_date", "other_date", "value_not_said", "empty", "unsure"],
+)
+@pytest.mark.usefixtures("own_agent")
+async def test_a_correction_that_does_not_validate_keeps_both_flagged(heart, monkeypatch, verdict, s, keys):
+    _setup(heart, monkeypatch, s=s, keys=keys, verdict=verdict)
+    old, new = await _pair(heart, (JUNE_9, "2026-06-09"), (JUNE_2, "2026-06-02"), keys)
+    assert old.active and old.superseded_by is None and old.valid_to is None
+    assert new.active and new.superseded_by is None
+    assert new.contradiction_of == old.id
+
+
+POINT_CORRECTION = "Correction: the office has been in Quito since 2026-01-10, not January 15."
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("keys", [False, True], ids=["subject", "keyed"])
+@pytest.mark.parametrize("s", [False, True], ids=["s_off", "s_on"])
+@pytest.mark.usefixtures("own_agent")
+async def test_an_old_point_is_replaced_by_a_validated_correction_to_a_state(heart, monkeypatch, s, keys):
+    """Old point -> new state: judged only because the new text names the point's day, and replaced only by a
+    validated CORRECTION. The point keeps its own day and its history."""
+    verdict = {**CORRECTED, "corrected_claim": "2026-01-15", "corrected_to": "2026-01-10"}
+    cls = _setup(heart, monkeypatch, s=s, keys=keys, verdict=verdict)
+    old, new = await _pair(heart, (QUITO, "2026-01-15"), (POINT_CORRECTION, "2026-01-10"), keys, point=True)
+    assert cls.await_count == 1
+    assert old.active is False and old.superseded_by == new.id
+    assert (old.valid_from, old.valid_to) == (D(2026, 1, 15), D(2026, 1, 15))
+    assert new.active and (new.valid_from, new.valid_to) == (D(2026, 1, 10), None)
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("keys", [False, True], ids=["subject", "keyed"])
+@pytest.mark.usefixtures("own_agent")
+async def test_an_old_point_and_a_state_kept_on_any_other_verdict(heart, monkeypatch, keys):
+    """The same pair judged a CONTRADICTION at 0.99: a point beside a span is never replaced or flagged by it."""
+    _setup(heart, monkeypatch, s=True, keys=keys, verdict={**CONTRADICTION, "confidence": 0.99})
+    old, new = await _pair(heart, (QUITO, "2026-01-15"), (POINT_CORRECTION, "2026-01-10"), keys, point=True)
+    assert old.active and old.superseded_by is None and new.active and new.contradiction_of is None
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("keys", [False, True], ids=["subject", "keyed"])
+@pytest.mark.parametrize("s", [False, True], ids=["s_off", "s_on"])
+@pytest.mark.usefixtures("own_agent")
+async def test_with_the_switch_off_a_contradiction_resolves_as_on_main(heart, monkeypatch, s, keys):
+    """Switch off, judged band (cosine 0.90): main resolves a confident CONTRADICTION by statement order."""
+    cls = _setup(heart, monkeypatch, s=s, keys=keys, switch=False, verdict={**CONTRADICTION, "confidence": 0.99})
+    old, new = await _pair(heart, (QUITO, "2026-01-15"), (BOGOTA, "2026-07-01"), keys, sim=0.9)
+    assert cls.await_count >= 1
+    assert old.active is False and old.superseded_by == new.id
+    assert old.valid_to == (D(2026, 6, 30) if s else None)
+    assert new.active and new.valid_to is None
+
+
+# sha256 of main's (3e000658) classifier prompt template and schema: the switch-off leaf call must not change.
+_MAIN_PROMPT_SHA = "474d2c64e8fdddad75d6ecdd04389178313fd03d61b8d080e9367ae40b43a48a"
+_MAIN_SCHEMA_SHA = "ed580a660f518ee9691569663d62ec94be46f2bc452040aa2000b5fba56b7d05"
+
+
+@pytest.mark.parametrize("switch", [False, True], ids=["switch_off", "switch_on"])
+async def test_the_classifier_offers_a_correction_only_with_the_switch_on(monkeypatch, switch):
+    import hashlib
+    import json
+
+    import nous.handlers
+    from nous.heart import facts as F
+
+    leaf = AsyncMock(return_value=None)
+    monkeypatch.setattr(nous.handlers, "call_background_llm_structured", leaf)
+    fm = F.FactManager.__new__(F.FactManager)
+    fm._llm, fm._llm_model, fm._settings = object(), "m", SimpleNamespace(**(EXACT if switch else MAIN))
+    await fm._classify_fact_pair("OLD", "NEW")
+    kw = leaf.await_args.kwargs
+    base, schema = F._SUPERSESSION_CLASSIFIER_PROMPT_TEMPLATE, F._SUPERSESSION_CLASSIFIER_SCHEMA
+    assert hashlib.sha256(base.encode()).hexdigest() == _MAIN_PROMPT_SHA
+    assert hashlib.sha256(json.dumps(schema, sort_keys=True).encode()).hexdigest() == _MAIN_SCHEMA_SHA
+    if switch:
+        assert kw["user_message"].startswith(base.format(old="OLD", new="NEW")) and "CORRECTION" in kw["user_message"]
+        assert "CORRECTION" in kw["output_schema"]["properties"]["relation"]["enum"]
+    else:
+        assert kw["user_message"] == base.format(old="OLD", new="NEW") and kw["output_schema"] is schema
+
+
+@pytest.mark.parametrize(
+    ("text", "named"),
+    [
+        ("since 2026-01-10, not January 15.", True),
+        ("not Jan. 15", True),
+        ("not the 15th of January", True),
+        ("moved on 2026-01-15", True),
+        ("since January 150", False),
+        ("visited on January 17", False),
+        ("115 January", False),
+    ],
+)
+def test_names_day(text, named):
+    from nous.heart.temporal import names_day
+
+    assert names_day(text, D(2026, 1, 15)) is named
