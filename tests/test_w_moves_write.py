@@ -239,18 +239,20 @@ async def test_native_dedup_never_confirms_the_same_start_with_another_end(heart
         ({"valid_from": "2026-04-01"}, True),  # restates Lima: the stored row keeps the end S gave it
         ({"valid_from": "2026-04-01", "valid_to": "2026-05-31"}, False),  # another known end
         ({"valid_from": "2026-04-02"}, False),  # another start
+        ({"valid_from": "2026-04-01", "subject_key": "office", "attribute_key": "head office"}, False),  # other slot
     ],
-    ids=["same_start_open", "other_end", "other_start"],
+    ids=["same_start_open", "other_end", "other_start", "other_slot"],
 )
 async def test_native_dedup_confirms_a_restated_move_into_its_closed_row(heart, session, monkeypatch, dup, folds, keys):
     """W replay: under S, Bogota closes Lima, then an exact restatement of Lima (open, the same start) arrives.
-    It is Lima, not a new open Lima beside it; Lima keeps its end. Another end or start stays apart."""
+    It is Lima, not a new open Lima beside it; Lima keeps its end. Another end, start or slot stays apart."""
     cls = _setup(heart, monkeypatch, s=True, keys=keys)
     lima = await _learn(heart, session, LIMA, 0.99, keys=keys, valid_from=MOVES[LIMA][0])
     await _learn(heart, session, BOGOTA, 0.98, keys=keys, valid_from=MOVES[BOGOTA][0])
     cls.return_value = CONTRADICTION  # a kept copy is flagged, never closes Lima
     monkeypatch.setattr(heart.facts, "is_distinct_fact", AsyncMock(return_value=False))  # keyed: the same value
-    again = await _learn(heart, session, "The office relocated to Lima on 2026-04-01.", 0.99, keys=keys, **dup)
+    keyed = keys and "attribute_key" not in dup  # other_slot carries its own keys
+    again = await _learn(heart, session, "The office relocated to Lima on 2026-04-01.", 0.99, keys=keyed, **dup)
     assert (again == lima) is folds
     row = await _row(session, lima)
     assert row.active and (row.valid_from, row.valid_to) == (date(2026, 4, 1), date(2026, 6, 30))
