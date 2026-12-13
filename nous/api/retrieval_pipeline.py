@@ -294,6 +294,8 @@ class _PipelineAccumulator:
 
     # Stage 2: cross-type graph neighbors from Heart seeds (F022 Phase 2)
     heart_graph_decisions: list["NeighborResult"] = field(default_factory=list)
+    # Recall quality B: linked decisions below the hard cutoff; Stage 4 must not bring them back.
+    linked_decisions_dropped: set[UUID] = field(default_factory=set)
     # Stage 2b: non-decision graph neighbors from Heart/chunk seeds.
     # Path A (heart_graph_all_types_enabled): when set, this collects
     # fact/episode/chunk/procedure neighbors that previously had no consumer.
@@ -1784,6 +1786,7 @@ async def _run_stages(
                             tr.add(n.id, "decision", "heart_graph",
                                    score=_score_memory_neighbor(n, settings), content=n.description)
                             tr.drop(n.id, "decision", BELOW_FLOOR, "linked_decision_min_similarity")
+                            acc.linked_decisions_dropped.add(n.id)
                             continue
                         prev = seen_graph.get(n.id)
                         if prev is n:
@@ -1800,9 +1803,10 @@ async def _run_stages(
                             # Stage 2b :578-596) is part of the seed-score
                             # mechanism — flag-gated so flag-off dedup
                             # stays first-seed-wins, byte-identical to the
-                            # pre-plan-1.2 behavior.
+                            # pre-plan-1.2 behavior. Recall quality B also
+                            # compares: its factor differs per seed.
                             if (
-                                getattr(settings, "graph_neighbor_seed_score_enabled", False)
+                                (getattr(settings, "graph_neighbor_seed_score_enabled", False) or dec_gate is not None)
                                 and _score_memory_neighbor(n, settings)
                                 > _score_memory_neighbor(prev, settings)
                             ):
@@ -2034,6 +2038,8 @@ async def _run_stages(
             | {n.id for n in acc.heart_graph_decisions}
             | {n.id for n in acc.heart_graph_memory_neighbors}
             | keyed_ids
+            # a linked decision B cut stays cut here; a direct Brain hit is served by Stage 3 regardless
+            | acc.linked_decisions_dropped
         )
 
         # F022 Phase 4: density-gated spreading activation
@@ -2465,18 +2471,28 @@ def _apply_spreading_budget(
     return out
 
 
-# recall_deep_decision_grouping vetoes. Dates and clock times are dropped before the numbers are compared, so a
-# timestamp alone does not split two restatements; every other number (a price, a percent, a count) must match.
+# recall_deep_decision_grouping vetoes. Tick timestamps (a date with a clock time, or a clock time) are dropped
+# before the numbers are compared, so a timestamp alone does not split two restatements; every other number (a
+# price, a signed percent, a deadline's date, a count) must match, and so must the actions and comparison words.
 _TIMESTAMP = re.compile(
-    r"\d{4}-\d\d-\d\d(?:[T ]\d\d?:\d\d(?::\d\d(?:\.\d+)?)?)?(?:Z|[+-]\d\d:?\d\d|\s?UTC)?|\b\d\d?:\d\d(?::\d\d)?\b"
+    r"\d{4}-\d\d-\d\d[T ]\d\d?:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d|\s?UTC)?|\b\d\d?:\d\d(?::\d\d)?\b"
 )
-_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+_NUMBER = re.compile(r"(?<![\w.])[-−]?\d+(?:[.,]\d+)*|\d+(?:[.,]\d+)*")
 _NEGATION = re.compile(r"\b(?:not|never|no|nor|cannot|without)\b|n['’]t\b", re.I)
+_TERMS = re.compile(
+    r"\b(?:(hold|buy|sell|exit|enter|trim|short|clos)\w*|(add)(?:s|ed|ing)?"
+    r"|(above|below|over|under|greater|less|higher|lower|exceed)s?)\b|([<>≤≥])",
+    re.I,
+)
 _HISTORY_QUERY = re.compile(r"\b(?:history|historical|timeline|over time|every time|each time|how often)\b", re.I)
 
 
 def _numbers(desc: str) -> list[str]:
-    return sorted(n.replace(",", "") for n in _NUMBER.findall(_TIMESTAMP.sub(" ", desc)))
+    return sorted(n.replace(",", "").replace("−", "-") for n in _NUMBER.findall(_TIMESTAMP.sub(" ", desc)))
+
+
+def _terms(desc: str) -> set[str]:
+    return {next(g for g in m.groups() if g).lower() for m in _TERMS.finditer(desc)}
 
 
 def _negations(desc: str) -> list[str]:
@@ -2484,8 +2500,12 @@ def _negations(desc: str) -> list[str]:
 
 
 def _may_group(a_desc: str, b_desc: str) -> bool:
-    """A restatement, not a changed term or a reversal: the same numbers and the same negations."""
-    return _numbers(a_desc) == _numbers(b_desc) and _negations(a_desc) == _negations(b_desc)
+    """A restatement, not a changed term or a reversal: the same numbers, negations, actions and comparisons."""
+    return (
+        _numbers(a_desc) == _numbers(b_desc)
+        and _negations(a_desc) == _negations(b_desc)
+        and _terms(a_desc) == _terms(b_desc)
+    )
 
 
 async def _group_decisions(
@@ -2503,11 +2523,13 @@ async def _group_decisions(
     place with its own score (its line carries the outcome); without a Brain hit the first copy stays. The trace keeps
     every leg on the candidate (``also_via``). (2) Near-duplicate decisions: pairs at cosine >=
     recall_deep_decision_grouping_threshold (one pgvector query) are candidates; a pair groups only with the same
-    outcome, neither side superseding or superseded, no ``contradicts`` edge between them, the same numbers (dates and
-    times aside) and the same negation words. Newest first and non-transitive: a decision
-    joins the most similar kept representative it pairs with, else it becomes one. The representative (the newest)
-    takes its group's best place and gets ``metadata["similar"]``; the others are dropped ``GROUPED``. A query that
-    asks for history is not grouped. A failed query leaves the decisions ungrouped.
+    outcome, neither side superseding or superseded, no ``contradicts`` edge between them (``brain.graph_edges``, read
+    in the same query), the same numbers (tick timestamps aside), negations, actions and comparison words. Newest
+    first and non-transitive: a decision joins the most similar kept group whose every member it pairs with, else it
+    starts one. The group's strongest row (highest score, so after B's gating; the newest on a tie) is the one shown,
+    at the group's best place, with ``metadata["similar"]`` (the count and the first and newest days) and
+    ``["grouped_ids"]``; the others are dropped ``GROUPED`` under it. A query that asks for history is not grouped. A
+    failed query leaves the decisions ungrouped.
     """
     if not getattr(settings, "recall_deep_decision_grouping_enabled", False):
         return results
@@ -2561,7 +2583,8 @@ async def _group_decisions(
             cos[a, b] = cos[b, a] = float(c)
     members: dict[UUID, list[UUID]] = {}
     for d in sorted(created, key=lambda i: (created[i], str(i)), reverse=True):
-        best = max((r for r in members if (d, r) in cos), key=lambda r: cos[d, r], default=None)
+        fits = (r for r in members if (d, r) in cos and all((d, m) in cos for m in members[r]))
+        best = max(fits, key=lambda r: cos[d, r], default=None)
         if best is None:
             members[d] = []
         else:
@@ -2572,6 +2595,8 @@ async def _group_decisions(
 
     shown = [r.type == "decision" and section_shown(text_section(r), search_types) for r in out]
     row_of = {r.id: r for r, sh in zip(out, shown) if sh}
+    # Shown: the strongest row of each group (membership above stays newest first; max keeps the newest on a tie).
+    top_of = {rep: max((rep, *ms), key=lambda i: row_of[i].score or 0.0) for rep, ms in members.items() if ms}
     grouped: list[PipelineResult] = []
     placed: set[UUID] = set()
     for r, sh in zip(out, shown):
@@ -2582,12 +2607,13 @@ async def _group_decisions(
         if rep not in placed:  # the group's best place
             placed.add(rep)
             days = sorted(created[i].date().isoformat() for i in (rep, *members[rep]))
-            rep_row = row_of[rep]
-            rep_row.metadata["similar"] = (len(members[rep]), days[0], days[-1])
-            rep_row.metadata["grouped_ids"] = list(members[rep])  # the formatter's contradiction warnings name the rep
-            grouped.append(rep_row)
-        if r.id != rep:
-            tr.group(r.id, rep, "recall_deep_decision_grouping")
+            top = row_of[top_of[rep]]
+            top.metadata["similar"] = (len(members[rep]), days[0], days[-1])
+            # contradiction warnings name the shown row for these
+            top.metadata["grouped_ids"] = [str(i) for i in (rep, *members[rep]) if i != top.id]
+            grouped.append(top)
+        if r.id != top_of[rep]:
+            tr.group(r.id, top_of[rep], "recall_deep_decision_grouping")
     return grouped
 
 
@@ -3056,7 +3082,7 @@ class _LinkedDecisionGate:
         for n in decisions:
             n.query_gate_factor = factors[n.id]
             c = cos.get(n.id)
-            if c is not None and c < min_cosine:
+            if min_cosine > 0 and c is not None and c < min_cosine:  # 0 is off, even for a negative cosine
                 dropped.add(n.id)
         return {n.id: cos.get(n.id) for n in decisions}, dropped
 

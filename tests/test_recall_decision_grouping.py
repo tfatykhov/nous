@@ -7,6 +7,7 @@ between them) and explicit dates, and ``_group_decisions`` runs against them in 
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from uuid import uuid4
@@ -323,10 +324,79 @@ def test_a_contradiction_with_a_grouped_decision_names_its_representative():
 
     rep, member, other, gone = uuid4(), uuid4(), uuid4(), uuid4()
     rows = _rows([rep, other], ["Keep holding SOL", "Sell ETH"])
-    rows[0].metadata.update(similar=(1, "2026-12-09", "2026-12-10"), grouped_ids=[member])
+    rows[0].metadata.update(similar=(1, "2026-12-09", "2026-12-10"), grouped_ids=[str(member)])
     edges = [(other, "decision", member, "decision"), (gone, "decision", other, "decision")]
     stats = SimpleNamespace(contradiction_edges=edges, n_stage_errors={}, stage_error_msgs={})
     txt = _format_pipeline_text(rows, stats, ["decision"])
     grouped = f"is contradicted by decision({member}), grouped under decision({str(rep)[:8]})"
     assert f"decision({str(other)[:8]}) {grouped}" in txt
     assert f"decision({str(other)[:8]}) is contradicted by decision({gone}), not shown here" in txt
+
+
+def test_signs_deadlines_actions_and_comparisons_block_grouping():
+    from nous.api.retrieval_pipeline import _may_group
+
+    assert not _may_group("HOLD SOL at -5%", "HOLD SOL at +5%")
+    assert not _may_group("HOLD SOL until 2026-05-01", "HOLD SOL until 2026-06-01")
+    assert not _may_group("HOLD SOL above 100", "SELL SOL below 100")
+    assert not _may_group("HOLD SOL above 100", "HOLD SOL below 100")
+    assert _may_group("Hold SOL this cycle", "Keep holding SOL for now")
+
+
+@pytest.mark.postgres_only
+@pytest.mark.asyncio
+async def test_a_join_must_pair_with_every_member_of_the_group(db):
+    agent = _agent()
+    descs = ["Hold SOL now", "Hold SOL today", "Hold SOL here"]
+    # all three within 10 degrees (cosine >= 0.98), but the two older ones contradict each other
+    ids = await _decisions(
+        db, agent, [(descs[0], 0, 0, 10, "pending"), (descs[1], 5, 0, 9, "pending"), (descs[2], -5, 0, 8, "pending")]
+    )
+    try:
+        async with db.session() as s:
+            await s.execute(
+                text(
+                    "INSERT INTO brain.graph_edges (source_id, target_id, agent_id, relation) "
+                    "VALUES (:s, :t, :a, 'contradicts')"
+                ),
+                {"s": ids[1], "t": ids[2], "a": agent},
+            )
+            await s.commit()
+        out, cands = await _group(db, agent, _rows(ids, descs))
+        assert [r.id for r in out] == [ids[0], ids[2]]
+        assert out[0].metadata["similar"] == (1, "2026-12-09", "2026-12-10")
+        assert cands[str(ids[2])]["disposition"] == "rendered"
+    finally:
+        await _clear(db, agent)
+
+
+@pytest.mark.postgres_only
+@pytest.mark.asyncio
+async def test_the_group_shows_its_strongest_row_not_the_newest(db):
+    """Codex's repro: an older Brain hit 0.88, another decision 0.80, a newer equivalent graph hit B scaled to 0.04.
+    The group shows the 0.88 row with the newest day in its summary, and a one-row cap keeps it."""
+    from nous.api.retrieval_pipeline import PipelineResult, _apply_max_items
+
+    agent = _agent()
+    ids = await _decisions(
+        db, agent, [("Hold SOL", 0, 0, 8, "pending"), ("Trim ETH", 0, 1, 9, "pending"), ("Hold SOL", 0, 0, 10, None)]
+    )
+    try:
+        brain_hit, other = (replace(r, score=x) for r, x in zip(_rows(ids[:2], ["Hold SOL", "Trim ETH"]), (0.88, 0.8)))
+        graph_hit = PipelineResult(
+            id=ids[2],
+            type="decision",
+            description="Hold SOL",
+            score=0.04,
+            source="graph_expanded",
+            metadata={"stage_origin": "heart_graph"},
+        )
+        out, cands = await _group(db, agent, [brain_hit, other, graph_hit])
+        assert [(r.id, r.score) for r in out] == [(ids[0], 0.88), (ids[1], 0.80)]
+        assert out[0].metadata["similar"] == (1, "2026-12-08", "2026-12-10")
+        assert out[0].metadata["grouped_ids"] == [str(ids[2])]
+        assert cands[str(ids[2])]["grouped_under"] == str(ids[0])
+        cap = SimpleNamespace(recall_deep_max_items=1, recall_deep_type_min={})
+        assert [r.score for r in _apply_max_items(out, cap, SimpleNamespace(drop=lambda *a: None), ["all"])] == [0.88]
+    finally:
+        await _clear(db, agent)

@@ -88,7 +88,7 @@ async def _link(world, fact_id: uuid.UUID, decision_id: uuid.UUID, weight: float
         await s.commit()
 
 
-async def _recall(world, seeds: list[uuid.UUID], **switches):
+async def _recall(world, seeds: list[uuid.UUID], memory_types=("fact",), **switches):
     settings = _make_settings()
     settings.graph_neighbor_seed_score_enabled = True
     settings.graph_inferred_edge_penalty = 1.0
@@ -102,7 +102,8 @@ async def _recall(world, seeds: list[uuid.UUID], **switches):
     )
     tr = RetrievalTrace(query="q")
     results, _stats = await run_recall_pipeline(
-        query="q", heart=heart, brain=world.brain, settings=settings, limit=10, memory_types=["fact"], trace=tr,
+        query="q", heart=heart, brain=world.brain, settings=settings, limit=10, memory_types=list(memory_types),
+        trace=tr,
         rerank_by_score=True,
     )
     return results, tr, embedder
@@ -177,6 +178,57 @@ class TestLinkedDecisionRelevance:
         cand = {c["id"]: c for c in tr.to_dict()["candidates"]}
         assert cand[str(ids["U"])]["disposition"] == "below_floor"
         assert cand[str(ids["U"])]["disposition_stage"] == "linked_decision_min_similarity"
+
+    async def test_a_cut_decision_does_not_come_back_through_a_brain_hits_link(self, world, linked, monkeypatch):
+        from nous.brain.schemas import DecisionSummary
+
+        seed, ids = linked
+        hit = await _decision(world, 0.9, "brain hit")
+        async with world.db.session() as s:
+            await s.execute(
+                text(
+                    "INSERT INTO brain.graph_edges (source_id, target_id, agent_id, relation, weight) "
+                    "VALUES (:s, :t, :a, 'supports', 0.9)"
+                ),
+                {"s": hit, "t": ids["U"], "a": world.agent_id},
+            )
+            await s.commit()
+        summary = DecisionSummary(
+            id=hit, description="brain hit", confidence=0.8, category="process", stakes="low", outcome="pending",
+            score=0.9, created_at=datetime.now(UTC),
+        )
+
+        async def only_the_hit(*_a, **_k):
+            return [summary]
+
+        monkeypatch.setattr(world.brain, "query", only_the_hit)
+        on = dict(recall_deep_linked_decision_relevance_enabled=True, recall_deep_linked_decision_min_similarity=0.2)
+        results, tr, _emb = await _recall(world, seed, memory_types=("fact", "decision"), **on)
+        got = {r.id for r in results}
+        assert hit in got and ids["U"] not in got
+        # without the cutoff the 1-hop leg reaches it, so the test exercises that path
+        results, _tr, _emb = await _recall(world, seed, memory_types=("fact", "decision"))
+        assert ids["U"] in {r.id for r in results}
+
+    async def test_with_seed_scoring_off_the_best_gated_path_wins(self, world):
+        weak, strong = await _seed_fact(world, 0.8), await _seed_fact(world, 0.4)
+        d = await _decision(world, 0.3, "linked twice")
+        await _link(world, weak, d)
+        await _link(world, strong, d)
+        on = dict(recall_deep_linked_decision_relevance_enabled=True, graph_neighbor_seed_score_enabled=False)
+        both = _decision_scores((await _recall(world, [weak, strong], **on))[0])[d]
+        alone = _decision_scores((await _recall(world, [strong], **on))[0])[d]
+        # factor 0.3/0.4 through the second seed, not 0.3/0.8 through the first
+        assert both == pytest.approx(alone) and both > 0
+
+    async def test_a_zero_cutoff_keeps_a_negative_cosine(self, world):
+        s1 = await _seed_fact(world, 0.8)
+        neg = await _decision(world, -0.2, "opposite")
+        await _link(world, s1, neg)
+        results, tr, _emb = await _recall(world, [s1], recall_deep_linked_decision_relevance_enabled=True)
+        assert neg in {r.id for r in results}
+        cand = {c["id"]: c for c in tr.to_dict()["candidates"]}
+        assert cand[str(neg)]["disposition"] != "below_floor"
 
 
 # ---------------------------------------------------------------------------

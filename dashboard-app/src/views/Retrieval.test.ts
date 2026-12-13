@@ -22,7 +22,7 @@ const T = new Date().toISOString();
 const counts = Object.fromEntries(DISPOSITIONS.map((d, i) => [d, i + 1]));
 const ENTRY = {
   id: 'r-1', session_id: 's-1', turn_number: 3, trace_id: null, timestamp: T, path: 'pipeline', query: QUERY,
-  duration_ms: 1200, legs: [], excluded_types: [], n_candidates: 78, n_rendered: 1, n_expansions: 3,
+  duration_ms: 1200, legs: [], excluded_types: [], n_candidates: 91, n_rendered: 1, n_expansions: 3,
   disposition_counts: counts, truncated: false, has_candidates: true,
 };
 const LIST = {

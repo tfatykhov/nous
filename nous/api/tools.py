@@ -1578,7 +1578,7 @@ def _format_pipeline_text(
                 continue
             one_end_seen.add((a_id, b_id))
             # the hidden end's full id, since it is printed nowhere else
-            rep = grouped_into.get(b_id)
+            rep = grouped_into.get(str(b_id))
             where = f"grouped under {b_type}({str(rep)[:8]})" if rep in shown_ids else "not shown here"
             results_text.append(f"\nWarning: {a_type}({str(a_id)[:8]}) is contradicted by {b_type}({b_id}), {where}")
 

@@ -4060,7 +4060,7 @@ class Settings(BaseSettings):
     )
     recall_deep_correction_labels_enabled: bool = Field(
         default=False,
-        description="Mark an older passage that repeats a replaced fact, and list it below the newer fact.",
+        description="Mark an older passage that repeats a replaced fact, and name the newer fact.",
     )
     recall_deep_correction_label_min_similarity: float = Field(
         default=0.6,

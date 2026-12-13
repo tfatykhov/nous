@@ -539,6 +539,8 @@ class RetrievalTrace:
         cand.disposition_stage = stage
         if item_type == "decision":
             # A representative dropped after grouping (the cap) takes its group with it; grouped_under stays as history.
+            # shortcut: a representative an earlier gate already dropped returns above, so its group stays grouped;
+            # move this above the first-wins return if such a row is ever seen cut.
             for m in self._candidates.values():
                 if m.grouped_under == cand.id and m.disposition == GROUPED:
                     m.disposition, m.disposition_stage = disposition, stage
