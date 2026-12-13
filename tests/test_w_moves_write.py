@@ -260,28 +260,38 @@ async def test_native_dedup_confirms_a_restated_move_into_its_closed_row(heart, 
 
 ACME_LIMA = "The Acme office moved to Lima on 2026-04-01."  # the replay's texts (test_w_arrival_order_replay)
 ACME_BOGOTA = "The Acme office moved to Bogota on 2026-07-01."
+KG = "The Acme crate weighed 5 kg on 2026-04-01."
+ROUTE = "The Acme office moved from Lima to Quito on 2026-04-01."
+ROUTE_REVERSED = "The Acme office moved from Quito to Lima on 2026-04-01."
+BRANCH = "Lima opened a branch of Acme on 2026-04-01."
+ANA = "Ana moved to the capital on 2026-04-01."
 
 
 @pytest.mark.postgres_only
 @pytest.mark.parametrize("keys", [False, True], ids=["unkeyed", "keyed"])
 @pytest.mark.parametrize(
-    ("text", "start", "folds"),
+    ("first", "text", "start", "folds"),
     [
-        ("The Acme office relocated to Lima on 2026-04-01.", "2026-04-01", True),  # the replay's true duplicate
-        ("The Acme office moved to Quito on 2026-04-01.", "2026-04-01", False),  # Codex: another city, one start
-        ("The Acme office moved to Lima on 2026-06-30.", "2026-06-30", False),  # a restart on Lima's last day
+        (ACME_LIMA, "The Acme office relocated to Lima on 2026-04-01.", "2026-04-01", True),  # the replay's dup
+        (ACME_LIMA, "The Acme office moved to Quito on 2026-04-01.", "2026-04-01", False),  # Codex: another city
+        (ACME_LIMA, "The Acme office moved to Lima on 2026-06-30.", "2026-06-30", False),  # a restart on its last day
+        # Codex release review 2026-12-13: each folded into one id with zero judgments
+        (KG, KG.replace("5 kg", "5 mg"), "2026-04-01", False),
+        (ROUTE, ROUTE_REVERSED, "2026-04-01", False),
+        (BRANCH, BRANCH.replace("Lima", "Quito"), "2026-04-01", False),
+        (ANA, ANA.replace("moved", "relocated"), "2026-04-01", True),  # positive control: only the verb differs
     ],
-    ids=["replay_dup", "quito_same_start", "restart_june_30"],
+    ids=["replay_dup", "quito_same_start", "restart_june_30", "kg_mg", "route_reversed", "branch", "verb_only"],
 )
 @pytest.mark.parametrize("switch", [True, False], ids=["exact", "main"])
 async def test_a_restatement_needs_the_same_claim_not_just_the_same_start(
-    heart, session, monkeypatch, keys, text, start, folds, switch
+    heart, session, monkeypatch, keys, first, text, start, folds, switch
 ):
     """Codex W-final item 1: an open claim with a closed row's start folded into it at cosine 0.99 because two
     missing keys compared equal (one Lima id, zero judgments). Now only the same value folds and keeps the end;
     another city, keyed or not, is a second row. With the switch off the write path is main's."""
     cls = _setup(heart, monkeypatch, s=True, keys=keys, switch=switch)
-    lima = await _learn(heart, session, ACME_LIMA, 0.99, keys=keys, valid_from="2026-04-01")
+    lima = await _learn(heart, session, first, 0.99, keys=keys, valid_from="2026-04-01")
     await _learn(heart, session, ACME_BOGOTA, 0.98, keys=keys, valid_from="2026-07-01")
     cls.return_value = CONTRADICTION  # a kept claim is flagged, never closes Lima
     monkeypatch.setattr(heart.facts, "is_distinct_fact", AsyncMock(return_value=False))  # text alone decides
@@ -441,10 +451,37 @@ def _keyed(interval: Interval, subject: str | None, attribute: str | None) -> Si
         (FOURTH, "The Acme office has been on floor four since 2026-04-01.", None, None, False),  # a word less
         (FOURTH, "The Acme office is on the fourth floor from April 1, 2026.", None, None, False),  # "from" differs
         (FOURTH, "The Acme office sits on the fourth floor since 2026-04-01.", None, None, True),  # one ordinal
+        # Codex release review 2026-12-13: a unit, the order of two values, the first word are part of the claim
+        (KG, KG.replace("5 kg", "5 mg"), None, None, False),
+        (KG, KG.replace("5 kg", "5 mg"), ("crate", "weight"), ("crate", "weight"), False),
+        (ROUTE, ROUTE_REVERSED, None, None, False),
+        (ROUTE, ROUTE_REVERSED, ("office", "location"), ("office", "location"), False),
+        (BRANCH, BRANCH.replace("Lima", "Quito"), None, None, False),
+        (BRANCH, BRANCH.replace("Lima", "Quito"), ("acme", "branch"), ("acme", "branch"), False),
+        (ANA, ANA.replace("moved", "relocated"), None, None, True),  # only the verb differs: one claim
+        (ANA, ANA.replace("Ana", "Eva"), None, None, False),  # a first word that is a value is read
+        ("He moved to the capital on 2026-04-01.", "She moved to the capital on 2026-04-01.", None, None, False),
+        (LIMA, LIMA.replace("The office", "the office"), None, None, True),  # a sentence-case "The"
+        (ANA, ANA.replace("moved to", "lives in"), None, None, True),  # another verb of the fixed set
+        (LIMA, LIMA.replace("moved", "has moved"), None, None, False),  # any other rewording keeps both
+        # a symbol is part of the claim, never skipped
+        ("The Acme fee was $5 on 2026-04-01.", "The Acme fee was €5 on 2026-04-01.", None, None, False),
+        (
+            "The Acme crate is under <5 kg on 2026-04-01.",
+            "The Acme crate is under >5 kg on 2026-04-01.",
+            None,
+            None,
+            False,
+        ),
+        ("Acme switched to C++ on 2026-04-01.", "Acme switched to C on 2026-04-01.", None, None, False),
+        ("The Acme beam is 5' on 2026-04-01.", 'The Acme beam is 5" on 2026-04-01.', None, None, False),
     ],
     ids=[
         *("relocated", "month_name", "quito", "quito_keyed", "other_slot", "half_key", "one_keyed", "sign", "none"),
         *("from", "not", "fourth_fifth", "fourth_four", "fourth_from", "fourth_same"),
+        *("kg_mg", "kg_mg_keyed", "route_reversed", "route_reversed_keyed", "branch", "branch_keyed"),
+        *("verb_only", "first_word_value", "pronoun", "sentence_case", "lives_in", "other_rewording"),
+        *("currency", "less_more", "c_plus_plus", "feet_inches"),
     ],
 )
 def test_restates_needs_positive_evidence_of_one_claim(stored_text, new_text, stored_slot, new_slot, expected):
