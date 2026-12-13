@@ -216,7 +216,8 @@ def compare_assertions(a: HasInterval, b: HasInterval, a_text: str = "", b_text:
 
     Equal-interval rule: two dated facts confirm only with one interval. The same start with another end is
     ``independent``, never ``adjudicate``: a judged move would close one the day before their shared start.
-    An unknown end beside a known one is not taken as enrichment, since no confirm path copies the end over.
+    An unknown end beside a known one is not taken as enrichment, since no confirm path copies the end over
+    (only dedup, through ``restates``, confirms a same-slot restatement into the row that keeps the end).
     An inverted interval (``is_inverted``) is ``independent`` of everything: kept, never confirmed or judged.
     An unknown date is not a point: an undated fact compares only through a period its text names.
     """
@@ -249,6 +250,19 @@ def one_interval(facts: list[HasInterval]) -> bool:
     "confirm"; stricter only in refusing a dated row beside an undated one. Comparability, not sameness: F031
     asks more of each verdict (``FactManager.f031_refuses``)."""
     return all(compare_assertions(facts[0], f) == "confirm" and period(f) == period(facts[0]) for f in facts[1:])
+
+
+def restates(stored: HasInterval, new: HasInterval) -> bool:
+    """``new`` restates ``stored`` with less: the same start, ``stored``'s end known (under S, a move the next one
+    closed) and ``new``'s unknown. Dedup may confirm it, keeping ``stored`` and its end: nothing is copied or
+    shortened. Never a point, an inverted interval, two known ends, or an open ``stored`` beside a known end."""
+    return (
+        is_span(stored)
+        and not is_inverted(stored)
+        and stored.valid_to is not None
+        and new.valid_to is None
+        and new.valid_from == stored.valid_from
+    )
 
 
 def close_before(start: date) -> date:

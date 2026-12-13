@@ -19,7 +19,7 @@ from uuid import uuid4
 import pytest
 
 from nous.heart.schemas import FactInput
-from nous.heart.temporal import Interval, compare_assertions, one_interval
+from nous.heart.temporal import Interval, compare_assertions, one_interval, restates
 from nous.storage.models import Fact
 from tests.test_temporal_supersession import (
     CONTRADICTION,
@@ -232,6 +232,33 @@ async def test_native_dedup_never_confirms_the_same_start_with_another_end(heart
 
 
 @pytest.mark.postgres_only
+@pytest.mark.parametrize("keys", [False, True], ids=["subject", "keyed"])
+@pytest.mark.parametrize(
+    ("dup", "folds"),
+    [
+        ({"valid_from": "2026-04-01"}, True),  # restates Lima: the stored row keeps the end S gave it
+        ({"valid_from": "2026-04-01", "valid_to": "2026-05-31"}, False),  # another known end
+        ({"valid_from": "2026-04-02"}, False),  # another start
+        ({"valid_from": "2026-04-01", "subject_key": "office", "attribute_key": "head office"}, False),  # other slot
+    ],
+    ids=["same_start_open", "other_end", "other_start", "other_slot"],
+)
+async def test_native_dedup_confirms_a_restated_move_into_its_closed_row(heart, session, monkeypatch, dup, folds, keys):
+    """W replay: under S, Bogota closes Lima, then an exact restatement of Lima (open, the same start) arrives.
+    It is Lima, not a new open Lima beside it; Lima keeps its end. Another end, start or slot stays apart."""
+    cls = _setup(heart, monkeypatch, s=True, keys=keys)
+    lima = await _learn(heart, session, LIMA, 0.99, keys=keys, valid_from=MOVES[LIMA][0])
+    await _learn(heart, session, BOGOTA, 0.98, keys=keys, valid_from=MOVES[BOGOTA][0])
+    cls.return_value = CONTRADICTION  # a kept copy is flagged, never closes Lima
+    monkeypatch.setattr(heart.facts, "is_distinct_fact", AsyncMock(return_value=False))  # keyed: the same value
+    keyed = keys and "attribute_key" not in dup  # other_slot carries its own keys
+    again = await _learn(heart, session, "The office relocated to Lima on 2026-04-01.", 0.99, keys=keyed, **dup)
+    assert (again == lima) is folds
+    row = await _row(session, lima)
+    assert row.active and (row.valid_from, row.valid_to) == (date(2026, 4, 1), date(2026, 6, 30))
+
+
+@pytest.mark.postgres_only
 @pytest.mark.usefixtures("own_agent")
 @pytest.mark.parametrize("switch", [True, False], ids=["switch_on", "switch_off"])
 async def test_native_dedup_never_confirms_an_undated_fact_into_an_inverted_row(heart, session, monkeypatch, switch):
@@ -330,6 +357,21 @@ def test_one_interval_is_stricter_than_confirm(a, b, expected):
     assert not expected or compare_assertions(a, b) == "confirm"
     if a.valid_from is not None and b.valid_from is not None:  # two dated rows: confirm and the gate agree
         assert (compare_assertions(a, b) == "confirm") is expected
+
+
+@pytest.mark.parametrize(
+    ("stored", "new", "expected"),
+    [
+        (Interval(D(2026, 4, 1), D(2026, 6, 30)), Interval(D(2026, 4, 1), None), True),  # a closed move restated
+        (Interval(D(2026, 4, 1), None), Interval(D(2026, 4, 1), D(2026, 6, 30)), False),  # the stored row has no end
+        (Interval(D(2026, 4, 1), D(2026, 6, 30)), Interval(D(2026, 4, 1), D(2026, 5, 31)), False),  # two known ends
+        (Interval(D(2026, 4, 1), D(2026, 6, 30)), Interval(D(2026, 4, 2), None), False),  # another start
+        (Interval(D(2026, 4, 1), D(2026, 4, 1)), Interval(D(2026, 4, 1), None), False),  # a point, not a state
+        (Interval(D(2026, 4, 10), D(2026, 4, 1)), Interval(D(2026, 4, 10), None), False),  # inverted
+    ],
+)
+def test_restates_only_a_same_start_open_copy_of_a_closed_span(stored, new, expected):
+    assert restates(stored, new) is expected
 
 
 @pytest.mark.postgres_only
@@ -689,6 +731,76 @@ async def test_a_correction_in_the_judged_band_with_a_low_dedup_threshold(heart,
     old, new = await _pair(heart, first, second, False, sim=0.9, point=point)
     assert old.active is False and old.superseded_by == new.id
     assert new.active and (new.valid_from, new.valid_to) == (date.fromisoformat(second[1]), None)
+
+
+def _axis(sim: float, axis: int) -> list[float]:
+    """A unit vector at cosine ``sim`` to e0, off along its own ``axis``."""
+    v = [0.0] * 1536
+    v[0], v[axis] = sim, (1 - sim * sim) ** 0.5
+    return v
+
+
+CROWD_CORRECTION = "Correction: the office moved to Quito on 2026-01-12, not on 2026-01-15."
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("point", [False, True], ids=["state", "old_point"])
+@pytest.mark.parametrize("switch", [True, False], ids=["switch_on", "switch_off"])
+@pytest.mark.parametrize("keys", [False, True], ids=["summary", "list"])
+@pytest.mark.usefixtures("own_agent")
+async def test_a_correction_reaches_the_row_it_names_behind_five_nearer_rows(heart, monkeypatch, keys, switch, point):
+    """W replay, summary and list routes (R2 off): five same-subject rows sit nearer the correction than Quito, so
+    the subject path's nearest-five never judged Quito. Switch on, the row whose start the correction names is
+    judged too and replaced; switch off, main judges the nearest five only."""
+    agent = heart.facts.agent_id
+    verdict = {**CORRECTED, "corrected_claim": "2026-01-15", "corrected_to": "2026-01-12"}
+    cls = _setup(heart, monkeypatch, s=False, keys=keys, switch=switch)
+    cls.side_effect = lambda old, new: verdict if old == QUITO else {**UPDATE_NEW, "relation": "UNRELATED"}
+    _flags(heart, s=False, r2=False, **(EXACT if switch else MAIN))
+    slot = {"subject_key": "office", "attribute_key": "location"} if keys else {}
+    dates = {"event_date": D(2026, 1, 15)} if point else {"valid_from": D(2026, 1, 15)}
+    async with heart.db.session() as s:  # stored directly: no write-time judging among them
+        quito = Fact(agent_id=agent, content=QUITO, subject="office location", embedding=_axis(0.85, 10), **slot)
+        quito.learned_at, quito.active, quito.category = datetime(2026, 11, 1, tzinfo=UTC), True, "technical"
+        for k, v in dates.items():
+            setattr(quito, k, v)
+        if point:
+            quito.valid_from = quito.valid_to = D(2026, 1, 15)
+        s.add(quito)
+        for i in range(5):
+            row = Fact(
+                agent_id=agent,
+                content=f"The office has desk number {i + 1}.",
+                subject="office location",
+                embedding=_axis(0.9 + 0.01 * i, 20 + i),
+                learned_at=datetime(2026, 11, 2, tzinfo=UTC),
+                active=True,
+                category="technical",
+                **slot,
+            )
+            s.add(row)
+        await s.commit()
+        quito_id = quito.id
+    detail = await heart.learn(
+        FactInput(
+            content=CROWD_CORRECTION,
+            subject="office location",
+            source="episode_summarizer",
+            valid_from=D(2026, 1, 12),
+            **slot,
+        ),
+        precomputed_embedding=_axis(1.0, 1),
+    )
+    judged = [c.args[0] for c in cls.await_args_list]
+    async with heart.db.session() as session:
+        old = await _row(session, quito_id)
+    if switch:
+        assert QUITO in judged
+        assert old.active is False and old.superseded_by == detail.id
+    else:
+        desks = [f"The office has desk number {i}." for i in (5, 4, 3, 2, 1)]
+        assert judged == [*desks, desks[0]]  # main: the nearest five, then the scan's nearest one
+        assert old.active and old.superseded_by is None
 
 
 # Keyed sweep, switch on, S off: a judged move both keep is recorded and not judged again while it holds.
