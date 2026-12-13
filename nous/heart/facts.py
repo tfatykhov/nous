@@ -1971,7 +1971,7 @@ class FactManager:
         candidates = list(result.scalars().all())
         if self._exact_days_on() and _RETRACTION.search(new_content):
             # A correction restates the old start ("not on 2026-01-15"): the row starting that day is found by its
-            # day and judged first, within the same five. Two or more such rows: ambiguous, none is judged.
+            # day and judged first, within the same five judgments. Two or more such rows: ambiguous, none is judged.
             def names_start(r: Fact) -> bool:
                 return (start := period(r).valid_from) not in (None, new_interval.valid_from) and names_day(
                     new_content, start
@@ -1991,8 +1991,7 @@ class FactManager:
             )
             named = [r for r in found.scalars().all() if names_start(r)]
             if len(named) == 1:
-                rest = [r for r in candidates if r.id != named[0].id]
-                candidates = [named[0], *rest][:_SUBJECT_SUPERSESSION_CANDIDATES]
+                candidates = [named[0], *(r for r in candidates if r.id != named[0].id)]
             elif named:
                 logger.warning("Correction %s names a day more than one row starts on: none judged", new_fact_id)
                 new_fact = await self._get_fact_orm(new_fact_id, session)
@@ -2001,6 +2000,7 @@ class FactManager:
                 if keep_both_ids is not None:
                     keep_both_ids.extend(r.id for r in named)
                 candidates = [r for r in candidates if not names_start(r)]
+        judged = 0  # the budget counts classifier calls: a row skipped unjudged (a visit, a stay) spends none
         for old in candidates:
             # Audit S11: a fact the F377 tiebreaker (or the S3 band
             # classifier) just ruled DISTINCT must not be superseded —
@@ -2029,8 +2029,14 @@ class FactManager:
                         # Each judged candidate spends a slot from the same
                         # hourly pool the keyed resolver (R2) uses: up to
                         # _SUBJECT_SUPERSESSION_CANDIDATES per learn.
-                        if self._llm is None or not new_content or not self._key_budget_ok():
+                        if (
+                            self._llm is None
+                            or not new_content
+                            or judged >= _SUBJECT_SUPERSESSION_CANDIDATES
+                            or not self._key_budget_ok()
+                        ):
                             continue
+                        judged += 1
                         classification = await self._classify_fact_pair(old.content, new_content)
                         if not classification:
                             continue
