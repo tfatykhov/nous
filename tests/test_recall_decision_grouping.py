@@ -402,15 +402,28 @@ async def test_the_group_shows_its_strongest_row_not_the_newest(db):
         await _clear(db, agent)
 
 
-def test_session_and_arrival_counters_and_plain_month_days_do_not_split_a_restatement():
+def test_only_producer_metadata_is_ignored():
     from nous.api.retrieval_pipeline import _may_group
 
-    assert _may_group("session 412: HOLD SOL, no exit signal", "session 413: HOLD SOL, no exit signal")
-    assert _may_group("arrival #7 on Nov 3: HOLD SOL", "arrival #9 on Nov 4, 2026: HOLD SOL")
-    assert _may_group("Session 12: risk 2% per trade", "session #30: risk 2% per trade")
-    # goal and feature ids, deadlines and the counts that matter still block
-    assert not _may_group("session 412: HOLD SOL for G-0017", "session 413: HOLD SOL for G-0018")
+    # prod shapes: the F099 arrival sequence, a goal header's session counter, a leading session counter
+    a = "F099 arrival 1 on 'Goal G-0005, session 20: Keep the site up to date': continue"
+    b = "F099 arrival 2 on 'Goal G-0005, session 21: Keep the site up to date': continue"
+    assert _may_group(a, b)
+    assert _may_group("session 412: HOLD SOL, no exit signal", "session #413: HOLD SOL, no exit signal")
+    assert _may_group("14:30 UTC: HOLD SOL", "2026-12-11T15:00:05Z: HOLD SOL")
+    # an explicitly labelled observed spot price
+    assert _may_group("HOLD SOL, price: 123.4", "HOLD SOL, price: 125.0")
+    assert _may_group("HOLD SOL, spot 123.4", "HOLD SOL, spot $125")
+    assert _may_group("HOLD SOL at $123.4 (live)", "HOLD SOL at $125.10 (live)")
+    # kept: goal and feature ids, free-text counters and dates, deadlines, policy prices, operators, asset pairs
+    assert not _may_group(a, a.replace("G-0005", "G-0006"))
     assert not _may_group("Ship F041 docs", "Ship F042 docs")
+    assert not _may_group("session 412 had 3 errors", "session 413 had 3 errors")
+    assert not _may_group("Nov 8 launch for SOL bot", "Nov 9 launch for SOL bot")
     assert not _may_group("HOLD SOL until Nov 30", "HOLD SOL until Dec 15")
-    assert not _may_group("HOLD SOL by Nov 30", "HOLD SOL by Nov 29")
-    assert not _may_group("session 412: risk 2% per trade", "session 413: risk 3% per trade")
+    assert not _may_group("HOLD SOL until 14:00", "HOLD SOL until 16:00")
+    assert not _may_group("HOLD SOL until 2026-12-10 14:00 UTC", "HOLD SOL until 2026-12-11 14:00 UTC")
+    assert not _may_group("SELL SOL above $150", "SELL SOL above $160")
+    assert not _may_group("SELL SOL if price >100", "SELL SOL if price >=100")
+    assert not _may_group("buy SOL sell ETH", "buy ETH sell SOL")
+    assert not _may_group("baseline 40, error_count 3: HOLD", "baseline 40, error_count 4: HOLD")

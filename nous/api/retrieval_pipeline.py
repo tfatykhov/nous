@@ -1455,6 +1455,8 @@ async def _run_stages(
                 rare_first = {}
                 if getattr(settings, "keyed_fact_leg_rare_first_enabled", False):
                     rare_first["common_key_limit"] = int(getattr(settings, "keyed_fact_leg_common_key_limit", 25))
+                    # F071 drops these after the merge: a rare hit among them must not push the common keys out
+                    rare_first["exclude_fact_ids"] = {UUID(s) for s in (exclude_ids or {}).get("fact", set())}
                 acc.keyed_results = await heart.facts.fetch_by_entity_keys(
                     candidates, limit=getattr(settings, "keyed_fact_leg_k", 8), **rare_first
                 )
@@ -2471,39 +2473,45 @@ def _apply_spreading_budget(
     return out
 
 
-# recall_deep_decision_grouping vetoes. Bookkeeping is dropped before the numbers are compared, so it alone does not
-# split two restatements: tick timestamps (a date with a clock time, or a clock time), "session N" / "arrival N"
-# counters, and "Nov 3" / "Nov 3, 2026" dates not after until/by/before/after/deadline/expires/due. Every other
-# number (a price, a signed percent, a deadline's date, a goal or feature id, a count) must match, and so must the
-# actions and comparison words. Prod 2026-12-13: 650 of 654 same-outcome pairs at cosine >= 0.90 were split by these.
-_TIMESTAMP = re.compile(
-    r"\d{4}-\d\d-\d\d[T ]\d\d?:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d|\s?UTC)?|\b\d\d?:\d\d(?::\d\d)?\b"
-)
-_COUNTER = re.compile(r"\b(?:session|arrival)\s*#?\s*\d+\b", re.I)
-_MONTH_DAY = re.compile(
-    r"(\b(?:until|by|before|after|deadline|expires?|due)\s+)?"
-    r"\b(?:jan|january|feb|february|mar|march|apr|april|may|jun|june|jul|july|aug|august|sep|sept|september"
-    r"|oct|october|nov|november|dec|december)\.?\s+\d{1,2}(?:st|nd|rd|th)?\b(?:,?\s+\d{4}\b)?",
+# recall_deep_decision_grouping vetoes. Only known producer metadata is dropped before the comparison, so it alone
+# does not split two restatements: a leading or goal-header "session N:", the "arrival N on" sequence field (F099
+# arrivals), a tick header's timestamp (at the start, or after "tick"), and an explicitly labelled observed spot price
+# ("price: 123.4", "spot 123.4", "$123.4 (live)"). Everything else stays: policy prices, thresholds, signed
+# percents, dates and clock times in free text (deadlines), goal and feature ids, counts. Actions are compared with
+# the asset they act on, comparisons with their full operator. Prod 2026-12-13: 650 of 654 same-outcome pairs at
+# cosine >= 0.90 were split, mostly by session and arrival counters.
+_PRODUCER_META = re.compile(
+    r"(?:^\W*|\btick\s+)(?:\d{4}-\d\d-\d\d[T ])?\d\d?:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d|\s?UTC)?"
+    r"|(?:^\W*|(?<=,\s))session\s*#?\d+:"
+    r"|(?<=\barrival\s)#?\d+(?=\s+on\b)"
+    r"|\b(?:spot(?:\s+price)?|price)\s*[:=]\s*\$?\d+(?:[.,]\d+)*|\bspot\s+\$?\d+(?:[.,]\d+)*"
+    r"|\$?\d+(?:[.,]\d+)*\s*\(live\)",
     re.I,
 )
 _NUMBER = re.compile(r"(?<![\w.])[-−]?\d+(?:[.,]\d+)*|\d+(?:[.,]\d+)*")
 _NEGATION = re.compile(r"\b(?:not|never|no|nor|cannot|without)\b|n['’]t\b", re.I)
-_TERMS = re.compile(
-    r"\b(?:(hold|buy|sell|exit|enter|trim|short|clos)\w*|(add)(?:s|ed|ing)?"
-    r"|(above|below|over|under|greater|less|higher|lower|exceed)s?)\b|([<>≤≥])",
-    re.I,
-)
+_ACTION = re.compile(r"\b(?:(hold|buy|sell|exit|enter|trim|short|clos)\w*|(add)(?:s|ed|ing)?)\b", re.I)
+_COMPARE = re.compile(r"\b(above|below|over|under|greater|less|higher|lower|exceed)s?\b|([<>]=?|[≤≥])", re.I)
+_TICKER = re.compile(r"\b[A-Z]{2,6}\b")
 _HISTORY_QUERY = re.compile(r"\b(?:history|historical|timeline|over time|every time|each time|how often)\b", re.I)
 
 
 def _numbers(desc: str) -> list[str]:
-    desc = _COUNTER.sub(" ", _TIMESTAMP.sub(" ", desc))
-    desc = _MONTH_DAY.sub(lambda m: m.group(0) if m.group(1) else " ", desc)  # a deadline's date stays
     return sorted(n.replace(",", "").replace("−", "-") for n in _NUMBER.findall(desc))
 
 
-def _terms(desc: str) -> set[str]:
-    return {next(g for g in m.groups() if g).lower() for m in _TERMS.finditer(desc)}
+def _terms(desc: str) -> set:
+    """Comparison words and operators, and each action with its asset: the first ticker after it (before the next
+    action), else the last one before it, so "buy SOL sell ETH" differs from "buy ETH sell SOL"."""
+    out: set = {(m.group(1) or m.group(2)).lower() for m in _COMPARE.finditer(desc)}
+    acts = list(_ACTION.finditer(desc))
+    tickers = [(m.start(), m.group(0)) for m in _TICKER.finditer(desc) if not _ACTION.fullmatch(m.group(0))]
+    for i, a in enumerate(acts):
+        stop = acts[i + 1].start() if i + 1 < len(acts) else len(desc)
+        after = [t for p, t in tickers if a.end() <= p < stop]
+        before = [t for p, t in tickers if p < a.start()]
+        out.add(((a.group(1) or a.group(2)).lower(), after[0] if after else before[-1] if before else ""))
+    return out
 
 
 def _negations(desc: str) -> list[str]:
@@ -2511,12 +2519,10 @@ def _negations(desc: str) -> list[str]:
 
 
 def _may_group(a_desc: str, b_desc: str) -> bool:
-    """A restatement, not a changed term or a reversal: the same numbers, negations, actions and comparisons."""
-    return (
-        _numbers(a_desc) == _numbers(b_desc)
-        and _negations(a_desc) == _negations(b_desc)
-        and _terms(a_desc) == _terms(b_desc)
-    )
+    """A restatement, not a changed term or a reversal: once producer metadata is dropped, the same numbers,
+    negations, action-asset pairs and comparisons."""
+    a, b = _PRODUCER_META.sub(" ", a_desc), _PRODUCER_META.sub(" ", b_desc)
+    return _numbers(a) == _numbers(b) and _negations(a) == _negations(b) and _terms(a) == _terms(b)
 
 
 async def _group_decisions(

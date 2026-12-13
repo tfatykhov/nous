@@ -318,5 +318,10 @@ class TestKeyedRareFirst:
             got = {r.id for r in on}
             assert not set(ids["common"]) & got
             assert set(ids["rare"]) <= got
+            # the rare facts are already in the prompt (F071): the common facts come back
+            in_prompt = {"fact": {str(i) for i in ids["rare"]}}
+            on, _ = await run_recall_pipeline(query, heart, brain, on_settings, exclude_ids=in_prompt)
+            got = {r.id for r in on}
+            assert set(ids["common"]) & got and not set(ids["rare"]) & got
         finally:
             await brain.close()

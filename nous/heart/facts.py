@@ -4935,9 +4935,10 @@ class FactManager:
 
         Recall quality B: with ``common_key_limit`` set, one grouped count gives
         each key's number of active facts for this agent (before exclusions).
-        When at least one matched key is on at most that many facts, keys above
-        it are left out of the fetch (before the LIMIT); a request whose keys
-        are all common keeps them. Rows rank by their rarest matched key, then
+        When at least one matched key is on at most that many facts and still has
+        a fact outside ``exclude_fact_ids``, keys above it are left out of the
+        fetch (before the LIMIT); a request whose keys are all common, or whose
+        rare keys' facts are all excluded, keeps them. Rows rank by their rarest matched key, then
         matched-key count, then recency. None: the SQL above, unchanged.
         """
         if not keys:
@@ -4952,13 +4953,19 @@ class FactManager:
                 head, key_join, rarest, order = "", "", "", "ORDER BY matched DESC, "
             else:
                 params["common"] = common_key_limit
+                # eligible: the key's facts this call can still return
+                eligible = (
+                    "COUNT(*) FILTER (WHERE NOT (f.id = ANY(CAST(:exclude_ids AS uuid[]))))"
+                    if exclude_fact_ids
+                    else "COUNT(*)"
+                )
                 head = (
-                    "WITH kf AS (SELECT ek.entity_key, COUNT(*) AS n "
+                    f"WITH kf AS (SELECT ek.entity_key, COUNT(*) AS n, {eligible} AS e "
                     "  FROM heart.fact_entity_keys ek JOIN heart.facts f ON f.id = ek.fact_id "
                     "  WHERE ek.agent_id = :a AND ek.entity_key = ANY(:keys) "
                     "    AND f.active = true AND f.agent_id = :a GROUP BY ek.entity_key), "
                     "used AS (SELECT entity_key, n FROM kf WHERE n <= :common "
-                    "  OR NOT EXISTS (SELECT 1 FROM kf WHERE n <= :common)) "
+                    "  OR NOT EXISTS (SELECT 1 FROM kf WHERE n <= :common AND e > 0)) "
                 )
                 key_join = "JOIN used u ON u.entity_key = ek.entity_key "
                 rarest = ", MIN(u.n) AS rarest "
