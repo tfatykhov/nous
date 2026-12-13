@@ -4231,7 +4231,9 @@ class Settings(BaseSettings):
         description=(
             "Bi-temporal facts (W): the extraction prompts also ask for valid_from/"
             "valid_to, for exact days only (a month or a year alone stays undated), "
-            "so 'since X' is an open state, the enumerative extractor gets the observation date, and sleep "
+            "so 'since <exact day>' is an open state (read it with temporal_read_intervals_enabled: a "
+            "state start is valid_from, not event_date), "
+            "the enumerative extractor gets the observation date, and sleep "
             "merges keep dated events verbatim and inherit their sources' interval. "
             "Needs temporal_extraction_enabled. Off: facts still store mentioned_at "
             "and a dated fact still gets its one-day interval."
