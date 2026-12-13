@@ -18,7 +18,7 @@ from uuid import uuid4
 import pytest
 
 from nous.heart.schemas import FactInput
-from nous.heart.temporal import Interval, compare_assertions
+from nous.heart.temporal import Interval, compare_assertions, one_interval
 from nous.storage.models import Fact
 from tests.test_temporal_supersession import (
     CONTRADICTION,
@@ -214,6 +214,24 @@ UNDATED = Interval(None, None)
 def test_compare_assertions_case_table(a, b, b_text, expected):
     assert compare_assertions(a, b, "", b_text) == expected
     assert compare_assertions(b, a, b_text, "") == expected  # symmetric
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "expected"),
+    [
+        (Interval(D(2026, 1, 15), None), Interval(D(2026, 1, 15), None), True),  # one open interval
+        (POINT, LEGACY_POINT, True),  # the same day, one not yet backfilled
+        (UNDATED, UNDATED, True),
+        (Interval(D(2026, 1, 15), None), Interval(D(2026, 1, 15), D(2026, 3, 31)), False),  # confirm, other ends
+        (Interval(D(2026, 1, 15), None), UNDATED, False),  # confirm, but dated beside undated
+        (Interval(D(2026, 1, 15), None), Interval(D(2026, 7, 1), None), False),  # adjudicate
+        (Interval(D(2026, 1, 15), None), POINT, False),  # independent
+    ],
+)
+def test_one_interval_is_stricter_than_confirm(a, b, expected):
+    """The destructive gate (F031, same_interval, F027's one assertion) over the same comparison."""
+    assert one_interval([a, b]) is expected and one_interval([b, a]) is expected
+    assert not expected or compare_assertions(a, b) == "confirm"
 
 
 @pytest.mark.postgres_only

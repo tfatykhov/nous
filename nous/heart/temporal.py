@@ -188,9 +188,11 @@ def _text_outside_interval(text: str, interval: HasInterval) -> bool:
 TemporalVerdict = Literal["confirm", "independent", "adjudicate"]
 
 
-def _start(x: HasInterval) -> date | None:
-    """A fact's known start: ``valid_from``, else a row's ``event_date`` (one not yet backfilled)."""
-    return x.valid_from if x.valid_from is not None else getattr(x, "event_date", None)
+def period(x: HasInterval) -> Interval:
+    """A fact's event interval; a row with only an ``event_date`` (not yet backfilled) is that day."""
+    if x.valid_from is not None:
+        return Interval(x.valid_from, x.valid_to)
+    return Interval(getattr(x, "event_date", None), getattr(x, "event_date", None))
 
 
 def compare_assertions(a: HasInterval, b: HasInterval, a_text: str = "", b_text: str = "") -> TemporalVerdict:
@@ -206,7 +208,7 @@ def compare_assertions(a: HasInterval, b: HasInterval, a_text: str = "", b_text:
 
     An unknown date is not a point: an undated fact compares only through a period its text names.
     """
-    sa, sb = _start(a), _start(b)
+    sa, sb = period(a).valid_from, period(b).valid_from
     if sa is not None and sb is not None:
         if is_span(a) != is_span(b) or interval_relation(a, b) == "coexist":
             return "independent"
@@ -218,6 +220,13 @@ def compare_assertions(a: HasInterval, b: HasInterval, a_text: str = "", b_text:
     dated, text = (a, b_text) if sa is not None else (b, a_text)
     found = _named_periods(text) if is_span(dated) else None
     return "independent" if found and "cal" in found else "confirm"
+
+
+def one_interval(facts: list[HasInterval]) -> bool:
+    """Positive interval evidence for a destructive fold (an F031 verdict, a merge): ``compare_assertions``
+    confirms each pair and all share one ``period`` (all undated counts as one). Stricter than "confirm",
+    which allows different ends and a dated row beside an undated one."""
+    return all(compare_assertions(facts[0], f) == "confirm" and period(f) == period(facts[0]) for f in facts[1:])
 
 
 def close_before(start: date) -> date:
@@ -305,5 +314,8 @@ def merge_safe_members[F: _DatedFact](facts: list[F]) -> list[F]:
     stable = [f for f in facts if _dates(f) == (None, None, None) and _named_periods(f.content) == {}]
     if len(stable) == len(facts):
         return list(facts)
-    one_assertion = len({(_dates(f), " ".join(f.content.casefold().split())) for f in facts}) == 1
+    # One assertion: one interval, and beyond it the same raw dates and the same text.
+    one_assertion = (
+        one_interval(facts) and len({(_dates(f), " ".join(f.content.casefold().split())) for f in facts}) == 1
+    )
     return list(facts) if not stable and one_assertion else stable

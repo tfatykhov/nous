@@ -48,6 +48,8 @@ from nous.heart.temporal import (
     interval_relation,
     is_span,
     name_different_periods,
+    one_interval,
+    period,
 )
 from nous.storage.database import Database
 from nous.storage.models import Episode, Event, Fact, FactEntityKey, GraphEdge
@@ -4889,11 +4891,6 @@ class FactManager:
         return await self._find_contradiction_candidates(limit, session)
 
     @staticmethod
-    def _period(f: Any) -> Interval:
-        """A row's event interval; a row with only an event_date (not yet backfilled) is that day."""
-        return Interval(f.valid_from, f.valid_to) if f.valid_from is not None else Interval(f.event_date, f.event_date)
-
-    @staticmethod
     def _f031_state(f: Any) -> tuple:
         """What an F031 judgment of ``f`` rests on: its text, dates and slot."""
         return tuple(getattr(f, c) for c in _F031_STATE_COLS)
@@ -4902,7 +4899,7 @@ class FactManager:
         """Exact-day dates: rows a merge may combine, all with one interval (all undated counts as one).
         A merged fact keeps one interval, so a merge of different ones would erase a boundary.
         True with the switch off."""
-        return not self._exact_days_on() or len({self._period(r) for r in rows}) <= 1
+        return not self._exact_days_on() or one_interval(list(rows))
 
     def f031_refuses(self, pair: dict, rows: list[Any] | None) -> bool:
         """Exact-day dates: True when F031 must not supersede, merge or remove ``pair``, given its
@@ -4918,11 +4915,11 @@ class FactManager:
         a, b = rows
         if "state1" in pair and (pair["state1"], pair["state2"]) != (self._f031_state(a), self._f031_state(b)):
             return True
-        pa, pb = self._period(a), self._period(b)
-        if pa.valid_from is None and pb.valid_from is None:
+        if period(a).valid_from is None and period(b).valid_from is None:
             return False
         slot = (a.subject_key, a.attribute_key)
-        return not (pa == pb and all(slot) and slot == (b.subject_key, b.attribute_key))
+        # Unlike a merge (same_interval), F031 also needs the same full (subject_key, attribute_key) slot.
+        return not (one_interval([a, b]) and all(slot) and slot == (b.subject_key, b.attribute_key))
 
     async def current_pair(self, id1: UUID, id2: UUID) -> list[Fact] | None:
         """F031: re-read a candidate pair just before it is judged.
@@ -5120,7 +5117,7 @@ class FactManager:
             page = (await session.execute(sql, params)).all()
             for r in page:
                 one, two = self._f031_sides(r)
-                differ = self.periods_differ(one.content, two.content, self._period(one), self._period(two))
+                differ = self.periods_differ(one.content, two.content, period(one), period(two))
                 (skipped if differ or self.f031_refuses({}, [one, two]) else rows).append(r)
             if len(rows) >= limit or len(page) < limit:
                 break
