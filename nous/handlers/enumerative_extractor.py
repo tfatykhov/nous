@@ -284,7 +284,15 @@ class EnumerativeExtractor:
         # Two facts with the same content but DIFFERENT event_dates are distinct events
         # and must both be stored — extending the key to include event_date preserves
         # the F075 dated-pair guard while still deduplicating plain overlap copies.
-        seen_contents: set = set()  # key: (normalized_content, event_date)
+        # Under W the key also holds the interval: two open states with different
+        # valid_from have no event_date, and one would be dropped.
+        intervals = self._intervals_on()
+
+        def _overlap_key(fi: FactInput) -> tuple:
+            norm = " ".join(fi.content.lower().split())
+            return (norm, fi.event_date, fi.valid_from, fi.valid_to) if intervals else (norm, fi.event_date)
+
+        seen_contents: set = set()  # key: _overlap_key
         for chunk_index, chunk in enumerate(chunks):
             if cap and len(stored_ids) >= cap:
                 truncated = True
@@ -318,8 +326,7 @@ class EnumerativeExtractor:
                 # R10: drop overlap duplicates — keep first-occurrence ordinal.
                 filtered: list = []
                 for inp in inputs:
-                    norm = " ".join(inp.content.lower().split())
-                    if (norm, inp.event_date) not in seen_contents:
+                    if _overlap_key(inp) not in seen_contents:
                         filtered.append(inp)
                 skipped = len(inputs) - len(filtered)
                 if skipped > 0:
@@ -340,10 +347,7 @@ class EnumerativeExtractor:
                 # transient Heart.learn failures (r9 per-fact isolation) do not
                 # permanently block the same content from being retried in a
                 # later chunk.
-                seen_contents.update(
-                    (" ".join(fi.content.lower().split()), fi.event_date)
-                    for fi, _ in stored_pairs
-                )
+                seen_contents.update(_overlap_key(fi) for fi, _ in stored_pairs)
                 if store_failed:
                     logger.warning(
                         "R1: mid-batch store failure at chunk %d for episode %s — "

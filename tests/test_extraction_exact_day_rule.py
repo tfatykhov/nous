@@ -112,3 +112,96 @@ def test_the_w_list_schema_asks_for_exact_days_only():
 def test_the_w_list_prompt_formats_a_chunk_with_braces():
     prompt = _extraction_prompt('{"x": {y}} and {0}', intervals=True, ref_time=T0)
     assert '{"x": {y}} and {0}' in prompt
+
+
+# ---------------------------------------------------------------------------
+# Codex #1067 review 1: a repeated stay in different months, now undated
+# ---------------------------------------------------------------------------
+
+FEB = "The user stayed in Lima in February 2026."
+MAY = "The user stayed in Lima again in May 2026."
+
+
+async def _learn_close_pair(heart, session, mock_embeddings, monkeypatch, *, w: bool, spans: bool = False):
+    """Learn FEB then MAY, with MAY's embedding at cosine ~0.98 to FEB's (above both dedup thresholds)."""
+    from sqlalchemy import text
+
+    from nous.heart.schemas import FactInput
+
+    monkeypatch.setattr(
+        heart.facts, "_settings", heart.facts._settings.model_copy(update={"temporal_intervals_enabled": w})
+    )
+    real = mock_embeddings.embed
+
+    async def embed(t: str, fail_fast: bool = False) -> list[float]:
+        if t != MAY:
+            return await real(t)
+        base, other = await real(FEB), await real("unrelated")
+        mixed = [0.98 * b + 0.2 * o for b, o in zip(base, other, strict=True)]
+        norm = sum(x * x for x in mixed) ** 0.5
+        return [x / norm for x in mixed]
+
+    monkeypatch.setattr(mock_embeddings, "embed", embed)
+    feb = {"valid_from": "2026-02-01", "valid_to": "2026-02-28"} if spans else {}
+    may = {"valid_from": "2026-05-01", "valid_to": "2026-05-31"} if spans else {}
+    await heart.learn(FactInput(content=FEB, source="fact_extractor", **feb), session=session)
+    await heart.learn(FactInput(content=MAY, source="fact_extractor", **may), session=session)
+    rows = await session.execute(
+        text("SELECT content FROM heart.facts WHERE content IN (:a, :b) AND active ORDER BY content"),
+        {"a": FEB, "b": MAY},
+    )
+    return [r.content for r in rows]
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("spans", [True, False], ids=["month_spans", "undated"])
+async def test_two_stays_in_different_months_both_survive_native_dedup_under_w(
+    heart, session, mock_embeddings, monkeypatch, spans
+):
+    assert await _learn_close_pair(heart, session, mock_embeddings, monkeypatch, w=True, spans=spans) == [MAY, FEB]
+
+
+@pytest.mark.postgres_only
+async def test_with_w_off_native_dedup_is_unchanged(heart, session, mock_embeddings, monkeypatch):
+    assert await _learn_close_pair(heart, session, mock_embeddings, monkeypatch, w=False) == [FEB]
+
+
+@pytest.mark.parametrize("w", [True, False], ids=["w_on", "w_off"])
+async def test_leg1_keeps_a_stay_in_another_month_under_w(w):
+    from unittest.mock import AsyncMock, MagicMock
+    from uuid import uuid4
+
+    from nous.handlers.fact_extractor import FactExtractor
+
+    hit = SimpleNamespace(id=uuid4(), content=FEB, score=0.99, event_date=None, valid_from=None, valid_to=None)
+    heart = MagicMock()
+    heart.find_similar_facts = AsyncMock(return_value=[hit])
+    settings = SimpleNamespace(
+        fact_dedup_tiebreaker_enabled=False,
+        fact_dedup_threshold=0.92,
+        temporal_extraction_enabled=True,
+        temporal_intervals_enabled=w,
+    )
+    ext = FactExtractor(heart=heart, settings=settings, bus=None, llm_client=None, dedup_via_search=True)
+    canonical, _ = await ext._resolve_dedup(MAY, None, None, None)
+    assert canonical == (None if w else hit.id)
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "different"),
+    [
+        ("in February 2026", "again in May 2026", True),
+        ("in Feb 2026", "in February 2026", False),
+        ("in Sept. 2025", "in September 2025", False),
+        ("in February 2026", "in 2026", False),
+        ("since 2018", "since 2019", True),
+        ("in March 2024", "in March 2025", True),
+        ("in February 2026", "in Lima", False),  # one side names no period
+        ("the marketing 2026 plan", "the May 2026 plan", False),  # "mar" inside a word is no month
+    ],
+)
+def test_name_different_periods(a, b, different):
+    from nous.heart.temporal import name_different_periods
+
+    assert name_different_periods(a, b) is different
+    assert name_different_periods(b, a) is different

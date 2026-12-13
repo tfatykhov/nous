@@ -37,7 +37,15 @@ from nous.heart.search import (
     hybrid_search_multi,
     set_local_ef_search,
 )
-from nous.heart.temporal import HasInterval, Interval, IntervalRelation, close_before, interval_relation, is_span
+from nous.heart.temporal import (
+    HasInterval,
+    Interval,
+    IntervalRelation,
+    close_before,
+    interval_relation,
+    is_span,
+    name_different_periods,
+)
 from nous.storage.database import Database
 from nous.storage.models import Episode, Event, Fact, FactEntityKey, GraphEdge
 from nous.utils import note_stage_error
@@ -955,6 +963,9 @@ class FactManager:
                 outside=input.source == OUTSIDE_REPORT_SOURCE,
                 candidate_interval=input,
                 coexist_ids=coexist_ids,
+                candidate_text=(
+                    input.content if getattr(self._settings, "temporal_intervals_enabled", False) is True else None
+                ),
             )
             if found is not None:
                 dupe, dupe_similarity = found
@@ -2164,6 +2175,7 @@ class FactManager:
         outside: bool = False,
         candidate_interval: HasInterval | None = None,
         coexist_ids: list[UUID] | None = None,
+        candidate_text: str | None = None,
     ) -> tuple[Fact, float] | None:
         """Find a near-duplicate fact by cosine similarity > threshold.
 
@@ -2173,6 +2185,8 @@ class FactManager:
         is a distinct fact, never a duplicate: it is dropped before choosing,
         and its id goes into ``coexist_ids`` so admission's novelty scan can
         leave it out too. Two one-day events are left to F075 as before.
+        ``candidate_text`` (given under W) does the same for a row whose text
+        names a different month or year (``name_different_periods``).
 
         An ``outside_report`` row is a candidate only for an input of that
         source (``outside``): folded into it, what anybody else states would
@@ -2284,7 +2298,7 @@ class FactManager:
         # the horizon and hide a genuine normal duplicate below it. IS DISTINCT
         # FROM keeps NULL-source rows.
         sql = text(f"""
-            SELECT id, event_date, valid_from, valid_to, subject_key, attribute_key,
+            SELECT id, content, event_date, valid_from, valid_to, subject_key, attribute_key,
                    1 - (embedding <=> CAST(:embedding AS vector)) AS similarity
             FROM heart.facts
             WHERE agent_id = :agent_id
@@ -2309,7 +2323,11 @@ class FactManager:
             coexisting = {
                 r.id
                 for r in above
-                if (is_span(r) or is_span(candidate_interval)) and interval_relation(r, candidate_interval) == "coexist"
+                if (
+                    (is_span(r) or is_span(candidate_interval))
+                    and interval_relation(r, candidate_interval) == "coexist"
+                )
+                or (candidate_text is not None and name_different_periods(r.content, candidate_text))
             }
             if coexist_ids is not None:
                 coexist_ids.extend(coexisting)

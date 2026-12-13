@@ -398,8 +398,13 @@ async def test_the_enumerative_extractor_under_w_without_a_reference_time(monkey
         monkeypatch, {"temporal_extraction_enabled": True, "temporal_intervals_enabled": True}, None
     )
     message = calls[0]["user_message"]
-    # No observation date: explicit dates only, and nothing refers to one.
-    assert "observation date" not in message.lower()
+    # No observation date: explicit dates only, and nothing refers to one, except
+    # the shared exact-day rule, which names it only "when one is given".
+    from nous.handlers import EXACT_DAY_DATE_RULE
+
+    assert message.count(EXACT_DAY_DATE_RULE) == 1
+    assert "observation date above), when one is given" in EXACT_DAY_DATE_RULE
+    assert "observation date" not in message.replace(EXACT_DAY_DATE_RULE, "").lower()
     assert "ONLY when the statement itself carries an explicit single-day date" in message
     assert message.count("Report event_date") == 1 and "valid_from" in message
     assert all(fi.mentioned_at is None for fi in inputs)
@@ -425,6 +430,36 @@ async def test_a_malformed_span_leaves_the_row_backfill_eligible(monkeypatch):
     ]
     (fi,) = ex._to_fact_inputs(raw, 0, None)
     assert fi.valid_from is None and fi.event_date_classified_at is None
+
+
+@pytest.mark.parametrize(("w", "stored"), [(True, 2), (False, 1)], ids=["w_on", "w_off"])
+async def test_the_list_overlap_key_holds_the_interval_under_w(monkeypatch, w, stored):
+    """Same text in two chunks: a different valid_from is a second state under W; the same one is overlap."""
+    from nous.handlers.enumerative_extractor import EnumerativeExtractor
+
+    office = {"content": "The office is in Bilbao.", "subject_key": "office", "attribute_key": "city", "entities": []}
+    replies = iter(
+        [
+            [{**office, "valid_from": "2024-05-12"}],
+            [{**office, "valid_from": "2025-01-03"}, {**office, "valid_from": "2024-05-12"}],
+        ]
+    )
+
+    async def _llm(**_kw):
+        return {"facts": next(replies)}
+
+    monkeypatch.setattr("nous.handlers.enumerative_extractor.call_background_llm_structured", _llm)
+    heart = AsyncMock()
+    heart.learn = AsyncMock(side_effect=lambda fi, **_kw: SimpleNamespace(id=uuid4()))
+    settings = _enumerative_settings(temporal_extraction_enabled=True, temporal_intervals_enabled=w)
+    ex = EnumerativeExtractor(heart=heart, settings=settings, llm_client=object(), embedder=None)
+    transcript = "".join(f"{i}. The team met about the quarterly roadmap and its many open items.\n" for i in range(14))
+    await ex.process_transcript(transcript, uuid4(), ref_time=EPISODE_START)
+    assert next(replies, None) is None  # both chunks were extracted
+    learned = [c.args[0] for c in heart.learn.call_args_list]
+    assert len(learned) == stored
+    if w:
+        assert [fi.valid_from for fi in learned] == [date(2024, 5, 12), date(2025, 1, 3)]
 
 
 def test_the_merge_prompts_keep_dated_events_only_under_w():

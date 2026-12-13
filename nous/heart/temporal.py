@@ -16,6 +16,7 @@ reader sees) and ``sort_dated`` (date order that leaves undated items in place).
 from __future__ import annotations
 
 import calendar
+import re
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from typing import Literal, NamedTuple, Protocol
@@ -65,6 +66,32 @@ def interval_relation(old: HasInterval, new: HasInterval) -> IntervalRelation:
 def is_span(x: HasInterval) -> bool:
     """A known interval longer than one day: a range, or open-ended. A one-day event is not a span."""
     return x.valid_from is not None and x.valid_to != x.valid_from
+
+
+_MONTH_YEAR = re.compile(
+    r"\b(?:(january|february|march|april|may|june|july|august|september|october|november|december"
+    r"|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)\.?\s+)?((?:19|20)\d\d)\b",
+    re.IGNORECASE,
+)
+
+
+def name_different_periods(a: str, b: str) -> bool:
+    """Both texts name a month or a year, and none of one's can be one of the other's.
+
+    "in February 2026" and "in May 2026" do; "Feb 2026" and "February 2026" do not, nor do
+    "February 2026" and "2026" (a bare year holds every month). Under W a month or a year is
+    no longer a stored span, so this keeps two stays in different months out of dedup.
+    shortcut: English month names before a 4-digit year only ("in February" alone is not read),
+    upgrade if undated repeats in other forms are seen collapsing.
+    """
+
+    def periods(text: str) -> set[tuple[str | None, str]]:
+        return {(m[:3].lower() or None, y) for m, y in _MONTH_YEAR.findall(text)}
+
+    pa, pb = periods(a), periods(b)
+    return bool(pa and pb) and not any(
+        ya == yb and (ma is None or mb is None or ma == mb) for ma, ya in pa for mb, yb in pb
+    )
 
 
 def close_before(start: date) -> date:
