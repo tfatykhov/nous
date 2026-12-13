@@ -48,6 +48,7 @@ from nous.heart.heart import Heart
 from nous.heart.schemas import OUTSIDE_REPORT_SOURCE, FactDetail, FactInput, FactRejected, date_was_dropped
 from nous.heart.temporal import (
     HasInterval,
+    Interval,
     compare_assertions,
     exact_day_dates_on,
     interval_relation,
@@ -225,10 +226,8 @@ class FactExtractor:
                 continue  # F075: distinct dates = distinct events
             if self._exact_days_on() and name_different_periods(cand.content, content, cand, candidate_interval):
                 continue  # exact-day dates: a month or a year is undated, so read it from the text
-            if (
-                candidate_interval is not None
-                and self._exact_days_on()
-                and compare_assertions(cand, candidate_interval, cand.content, content) != "confirm"
+            if self._exact_days_on() and (
+                compare_assertions(cand, candidate_interval or Interval(None, None), cand.content, content) != "confirm"
             ):
                 continue  # move rules: another start or kind is never confirmed here; Leg 2 and the resolvers judge it
             if profile_only and cand.category not in TIER1_FACT_CATEGORIES:

@@ -902,21 +902,88 @@ async def test_f031_refuses_a_verdict_when_a_row_changed_during_judgment(heart, 
 @pytest.mark.parametrize("verdict", ["SUPERSEDE_A", "MERGE", "REMOVE_B"])
 @pytest.mark.parametrize("switch", [True, False], ids=["switch_on", "switch_off"])
 async def test_f031_still_acts_on_one_assertion_for_one_interval(heart, own_agent, monkeypatch, switch, verdict):
-    """Not a blanket keep-both: same interval and slot, and the verdict applies.
+    """Not a blanket keep-both: one claim (the same words) for one interval and slot merges. A SUPERSEDE or a
+    REMOVE needs evidence no row carries yet (a correction, a degenerate text), so both stay.
     Off, an overlapping pair is judged as on main."""
     _flags(heart, s=False, **(EXACT if switch else MAIN))
     rows = (
         [
             ("Tim lives in Paris.", {"valid_from": LISBON_FROM}),
-            ("Tim lives in Paris, France.", {"valid_from": LISBON_FROM}),
+            ("tim lives in  Paris", {"valid_from": LISBON_FROM}),
         ]
         if switch
         else OVERLAPPING["two_open_states"]
     )
     active, judged = await _f031_pass(heart, own_agent, monkeypatch, verdict, rows)
     assert judged == 1
-    # One row superseded or removed (whichever the pair put first), or both merged into a third.
-    assert sorted(active) == ([False, False] if verdict == "MERGE" else [False, True])
+    if switch and verdict != "MERGE":
+        assert active == [True, True]
+    else:  # one row superseded or removed (whichever the pair put first), or both merged into a third
+        assert sorted(active) == ([False, False] if verdict == "MERGE" else [False, True])
+
+
+QUITO_LIMA = [
+    ("Tim lives in Quito.", {"valid_from": LISBON_FROM}),
+    ("Tim lives in Lima.", {"valid_from": LISBON_FROM}),
+]
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("verdict", VERDICTS)
+@pytest.mark.parametrize("switch", [True, False], ids=["switch_on", "switch_off"])
+async def test_f031_one_slot_and_interval_is_comparable_not_the_same_claim(
+    heart, own_agent, monkeypatch, switch, verdict
+):
+    """Codex: two cities with one open start and one slot passed f031_refuses. On, no verdict acts on them:
+    the texts state different things, and nothing displaces or disqualifies either. Off, main's behaviour."""
+    _flags(heart, s=False, **(EXACT if switch else MAIN))
+    active, judged = await _f031_pass(heart, own_agent, monkeypatch, verdict, QUITO_LIMA)
+    assert judged == 1
+    if switch:
+        assert active == [True, True]
+    else:
+        assert sorted(active) == ([False, False] if verdict == "MERGE" else [False, True])
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("verdict", VERDICTS)
+async def test_f031_never_acts_on_an_inverted_interval_inside_a_wider_span(heart, own_agent, monkeypatch, verdict):
+    _flags(heart, s=False, **EXACT)
+    rows = [
+        ("Tim lives in Quito.", {"valid_from": LISBON_FROM}),
+        ("Tim stayed in Quito.", {"valid_from": date(2024, 3, 10), "valid_to": date(2024, 3, 1)}),
+    ]
+    active, _judged = await _f031_pass(heart, own_agent, monkeypatch, verdict, rows)
+    assert active == [True, True]
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("relation", [CONTRADICTION, UPDATE_NEW], ids=["contradiction", "update"])
+@pytest.mark.parametrize("s", [True, False], ids=["s_on", "s_off"])
+async def test_a_stored_inverted_interval_is_kept_on_the_write_path(heart, session, monkeypatch, relation, s):
+    """Codex probe: a reversed interval inside a wider span was adjudicated, so a judged conflict replaced it.
+    The schema drops a reversed valid_to on write, so the row is stored directly, as an old row would be."""
+    _flags(heart, s=s, **EXACT)
+    cls = _classifier(monkeypatch, heart, relation)
+    inverted = Fact(
+        id=uuid4(),
+        agent_id=heart.facts.agent_id,
+        content="Tim stayed in Quito, in the old town, for a week.",
+        subject_key="tim",
+        attribute_key="residence",
+        valid_from=date(2024, 3, 10),
+        valid_to=date(2024, 3, 1),
+        learned_at=T,
+        active=True,
+    )
+    session.add(inverted)
+    await session.flush()
+    new = await _keyed(heart, session, "Tim lives in Quito, Ecuador, near the old town.", valid_from=JAN)
+    row = await _row(session, inverted.id)
+    assert row.active and row.superseded_by is None
+    assert (row.valid_from, row.valid_to) == (date(2024, 3, 10), date(2024, 3, 1))  # kept as stored
+    assert (await _row(session, new)).active
+    assert cls.await_count == 0  # never judged against it
 
 
 @pytest.mark.postgres_only

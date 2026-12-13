@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from collections.abc import Iterable, Sequence
 from datetime import UTC, date, datetime, timedelta
@@ -5001,13 +5002,17 @@ class FactManager:
         True with the switch off."""
         return not self._exact_days_on() or one_interval(list(rows))
 
-    def f031_refuses(self, pair: dict, rows: list[Any] | None) -> bool:
+    def f031_refuses(self, pair: dict, rows: list[Any] | None, action: str | None = None) -> bool:
         """Exact-day dates: True when F031 must not supersede, merge or remove ``pair``, given its
         fresh ``rows`` (``current_pair``): a row is gone or changed since the candidate query, or the
-        pair carries a date without positive evidence that both state one thing for one time, which
-        is the same interval and the same (subject_key, attribute_key) slot. Two open states with
-        different starts, or a visit inside a state, so stay active. An undated pair is judged as on
-        main. Always False with the switch off."""
+        pair carries a date and is not comparable, which takes the same interval and the same
+        (subject_key, attribute_key) slot. Two open states with different starts, or a visit inside a
+        state, so stay active. With the judged ``action``, a comparable dated pair also needs that
+        verdict's own evidence: a MERGE the same claim in both texts (the same words, case and
+        punctuation aside; the dedup tiebreaker is a model call that fails open, so not a gate), a
+        SUPERSEDE displacement evidence and a REMOVE independent grounds. Quito and Lima from one
+        start in one slot so stay active. An undated pair is judged as on main. Always False with
+        the switch off."""
         if not self._exact_days_on():
             return False
         if rows is None:
@@ -5019,7 +5024,14 @@ class FactManager:
             return False
         slot = (a.subject_key, a.attribute_key)
         # Unlike a merge (same_interval), F031 also needs the same full (subject_key, attribute_key) slot.
-        return not (one_interval([a, b]) and all(slot) and slot == (b.subject_key, b.attribute_key))
+        if not (one_interval([a, b]) and all(slot) and slot == (b.subject_key, b.attribute_key)):
+            return True
+        if action == "MERGE":
+            return re.findall(r"\w+", a.content.casefold()) != re.findall(r"\w+", b.content.casefold())
+        # shortcut: no row carries displacement evidence (a correction naming the old claim, W item 2) or grounds
+        # to remove one independent of the pair, so a dated SUPERSEDE or REMOVE keeps both; read them here once
+        # they exist.
+        return action is not None and action != "KEEP_BOTH"
 
     async def current_pair(self, id1: UUID, id2: UUID) -> list[Fact] | None:
         """F031: re-read a candidate pair just before it is judged.

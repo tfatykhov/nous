@@ -1432,13 +1432,21 @@ class SleepHandler:
                 if downgraded_by_floor or downgraded_due_to_missing_content or downgraded_tier1:
                     action = "KEEP_BOTH"
                 # Exact-day dates: re-read the pair after judgment; a destructive verdict applies only to the
-                # rows judged, and only with the same interval and slot (f031_refuses). Off, never refused.
+                # rows judged, with the same interval and slot, and with the verdict's own evidence (f031_refuses).
+                # Off, never refused.
                 downgraded_temporal = action != "KEEP_BOTH" and (
-                    self._heart.facts.f031_refuses(pair, await self._heart.facts.current_pair(fact1_id, fact2_id))
+                    self._heart.facts.f031_refuses(
+                        pair, await self._heart.facts.current_pair(fact1_id, fact2_id), action
+                    )
                     is True
                 )
                 if downgraded_temporal:
-                    logger.info("F031 resolve: %s of %s/%s refused on dates, keeping both", action, fact1_id, fact2_id)
+                    logger.info(
+                        "F031 resolve: %s of %s/%s refused on dates or evidence, keeping both",
+                        action,
+                        fact1_id,
+                        fact2_id,
+                    )
                     action = "KEEP_BOTH"
 
                 # F031 persistence — log every resolution decision so a

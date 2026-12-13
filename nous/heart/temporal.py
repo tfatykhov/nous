@@ -16,10 +16,13 @@ reader sees) and ``sort_dated`` (date order that leaves undated items in place).
 from __future__ import annotations
 
 import calendar
+import logging
 import re
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from typing import Literal, NamedTuple, Protocol
+
+logger = logging.getLogger(__name__)
 
 IntervalRelation = Literal["unknown", "coexist", "new_later", "old_later", "tie"]
 
@@ -61,6 +64,11 @@ def interval_relation(old: HasInterval, new: HasInterval) -> IntervalRelation:
     if new.valid_from < old.valid_from:
         return "old_later"
     return "tie"
+
+
+def is_inverted(x: HasInterval) -> bool:
+    """``valid_to`` before ``valid_from``: an anomaly. FactInput drops one on write; an old row may hold one."""
+    return x.valid_from is not None and x.valid_to is not None and x.valid_to < x.valid_from
 
 
 def is_span(x: HasInterval) -> bool:
@@ -203,17 +211,30 @@ def compare_assertions(a: HasInterval, b: HasInterval, a_text: str = "", b_text:
       span beside an undated text naming a month or a year (a stay inside a state is still a stay).
     - ``adjudicate``: two overlapping spans with different starts. Never confirmed automatically: only a
       judged verdict says whether it is a move or a corrected start.
-    - ``confirm``: the dates raise no objection (the same start and kind, or no comparable date). Never proof
-      of sameness by itself.
+    - ``confirm``: the dates raise no objection (the same interval, or no comparable date). Never proof of
+      sameness by itself.
 
+    Equal-interval rule: two dated facts confirm only with one interval. The same start with another end is
+    ``independent``, never ``adjudicate``: a judged move would close one the day before their shared start.
+    An unknown end beside a known one is not taken as enrichment, since no confirm path copies the end over.
+    An inverted interval (``is_inverted``) is ``independent`` of everything: kept, never confirmed or judged.
     An unknown date is not a point: an undated fact compares only through a period its text names.
     """
+    if is_inverted(a) or is_inverted(b):
+        bad = a if is_inverted(a) else b
+        logger.warning(
+            "bi-temporal: inverted interval %s..%s on fact %s, kept and never compared",
+            bad.valid_from,
+            bad.valid_to,
+            getattr(bad, "id", None),
+        )
+        return "independent"
     sa, sb = period(a).valid_from, period(b).valid_from
     if sa is not None and sb is not None:
         if is_span(a) != is_span(b) or interval_relation(a, b) == "coexist":
             return "independent"
         if sa == sb:
-            return "confirm"
+            return "confirm" if period(a) == period(b) else "independent"
         return "adjudicate" if is_span(a) else "independent"
     if sa is None and sb is None:
         return "confirm"
@@ -224,8 +245,9 @@ def compare_assertions(a: HasInterval, b: HasInterval, a_text: str = "", b_text:
 
 def one_interval(facts: list[HasInterval]) -> bool:
     """Positive interval evidence for a destructive fold (an F031 verdict, a merge): ``compare_assertions``
-    confirms each pair and all share one ``period`` (all undated counts as one). Stricter than "confirm",
-    which allows different ends and a dated row beside an undated one."""
+    confirms each pair and all share one ``period`` (all undated counts as one). For two dated rows the same as
+    "confirm"; stricter only in refusing a dated row beside an undated one. Comparability, not sameness: F031
+    asks more of each verdict (``FactManager.f031_refuses``)."""
     return all(compare_assertions(facts[0], f) == "confirm" and period(f) == period(facts[0]) for f in facts[1:])
 
 
