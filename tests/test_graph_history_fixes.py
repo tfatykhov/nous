@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import contextlib
 import re
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -518,6 +519,63 @@ async def test_one_hop_guard_does_not_fan_out_from_a_retired_seed(db, session):
     assert await ids(retired, **guard) == []
     assert await ids(foreign, **guard) == []  # another agent's fact is no seed either
     assert await ids(retired, "happened_before", **guard) == [live]  # explicit relation inspection is unchanged
+
+
+@pytest.mark.postgres_only
+async def test_one_hop_guard_with_retired_and_live_facts_and_procedures_both_ways(db, session):
+    agent = _agent()
+    n = await _fact(session, agent)
+    f_out, f_in, p_out, p_in = (await _fact(session, agent), await _fact(session, agent),
+                                await _proc(session, agent), await _proc(session, agent))
+    await _ff(session, agent, n, f_out, weight=0.5)
+    await _ff(session, agent, f_in, n, weight=0.5)
+    await insert_edge(session, agent, n, p_out, src_type="fact", tgt_type="procedure", weight=0.5)
+    await insert_edge(session, agent, p_in, n, src_type="procedure", tgt_type="fact", weight=0.5)
+    for _ in range(2):  # heavier dead rows, both ways: retired facts and procedures, another agent's fact
+        await _ff(session, agent, n, await _fact(session, agent, active=False), weight=0.9)
+        await _ff(session, agent, await _fact(session, agent, active=False), n, weight=0.9)
+        await insert_edge(session, agent, n, await _proc(session, agent, active=False),
+                          src_type="fact", tgt_type="procedure", weight=0.9)
+        await insert_edge(session, agent, await _proc(session, agent, active=False), n,
+                          src_type="procedure", tgt_type="fact", weight=0.9)
+        await _ff(session, agent, n, await _fact(session, "someone-else"), weight=0.9)
+        await _ff(session, agent, await _fact(session, "someone-else"), n, weight=0.9)
+    retired_p = await _proc(session, agent, active=False)
+    await insert_edge(session, agent, retired_p, f_out, src_type="procedure", tgt_type="fact")
+
+    async def ids(seed: UUID, seed_type: str, **flags: Any) -> set[UUID]:
+        brain = Brain(database=db, settings=_settings(agent, **flags))
+        return {r.id for r in await brain.neighbors(seed, seed_type, limit=4, session=session)}
+
+    assert await ids(n, "fact") == set()  # off: the window is all dead rows
+    assert await ids(n, "fact", graph_skip_inactive_walk_enabled=True) == {f_out, f_in, p_out, p_in}
+    assert await ids(retired_p, "procedure") == {f_out}
+    assert await ids(retired_p, "procedure", graph_skip_inactive_walk_enabled=True) == set()
+
+
+NEIGHBORS_SNAPSHOT = Path(__file__).parent / "fixtures" / "neighbors_sql_default.sql"
+
+
+async def _neighbors_sql(**flags: Any) -> str:
+    from sqlalchemy.dialects import postgresql
+
+    stmts: list[Any] = []
+
+    async def execute(stmt: Any, params: Any = None) -> Any:
+        stmts.append(stmt)
+        return SimpleNamespace(all=lambda: [])
+
+    brain = Brain(database=None, settings=_settings(**flags))  # type: ignore[arg-type]
+    seed = UUID("00000000-0000-0000-0000-0000000000c1")
+    await brain.neighbors(seed, "fact", session=SimpleNamespace(execute=execute))  # type: ignore[arg-type]
+    (stmt,) = stmts
+    return re.sub(r"::[A-Z]+", "", str(stmt.compile(dialect=postgresql.dialect())))
+
+
+async def test_one_hop_sql_with_every_switch_off_is_the_snapshot():
+    assert await _neighbors_sql(**dict.fromkeys(FLAGS, False)) == NEIGHBORS_SNAPSHOT.read_text(encoding="utf-8")
+    on = await _neighbors_sql(graph_skip_inactive_walk_enabled=True)
+    assert on.count("EXISTS (SELECT") == 8 and "IN (SELECT heart.facts.id" not in on  # correlated, per row
 
 
 async def _reused_id_graph(session, agent: str) -> tuple[UUID, UUID]:
