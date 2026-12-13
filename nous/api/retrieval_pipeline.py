@@ -424,6 +424,7 @@ _NOTE_EXEMPT_STAGE_ERRORS = frozenset(
         "recall_reactivation",  # write-side bookkeeping, after results are final
         "fact_source_episodes",  # formatter session grouping only
         "exemplar_strip",  # stray exemplar rows stay in the results
+        "decision_grouping",  # every decision still renders, ungrouped
         "query_expansion",  # the original query is still searched
         "query_expansion_embed_fallback",  # same: the single-query path runs
         "merge_history",  # merged facts render without their sources, as with the flag off
@@ -969,6 +970,11 @@ async def run_recall_pipeline(
         before = len(results)
         results = _apply_spreading_budget(results, settings, tr)
         n_budget_cut = before - len(results)
+
+    # recall_deep_decision_grouping: one row per (type, id), then near-duplicate
+    # decisions as one row. After the filters, so a filtered row is never a
+    # representative; before the cap, so a group takes one slot.
+    results = await _group_decisions(brain, results, settings, tr, memory_types or ["all"], query, acc)
 
     # recall_deep_max_items / recall_deep_type_min: after every filter, so a
     # filtered row takes no slot; before the lookups below, so only served rows
@@ -2399,6 +2405,127 @@ def _apply_spreading_budget(
         else:
             out.append(r)
     return out
+
+
+# recall_deep_decision_grouping vetoes. Dates and clock times are dropped before the numbers are compared, so a
+# timestamp alone does not split two restatements; every other number (a price, a percent, a count) must match.
+_TIMESTAMP = re.compile(
+    r"\d{4}-\d\d-\d\d(?:[T ]\d\d?:\d\d(?::\d\d(?:\.\d+)?)?)?(?:Z|[+-]\d\d:?\d\d|\s?UTC)?|\b\d\d?:\d\d(?::\d\d)?\b"
+)
+_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+_NEGATION = re.compile(r"\b(?:not|never|no|nor|cannot|without)\b|n['’]t\b", re.I)
+_HISTORY_QUERY = re.compile(r"\b(?:history|historical|timeline|over time|every time|each time|how often)\b", re.I)
+
+
+def _numbers(desc: str) -> list[str]:
+    return sorted(n.replace(",", "") for n in _NUMBER.findall(_TIMESTAMP.sub(" ", desc)))
+
+
+def _negations(desc: str) -> list[str]:
+    return sorted(m.lower().replace("’", "'") for m in _NEGATION.findall(desc))
+
+
+def _may_group(a_desc: str, b_desc: str) -> bool:
+    """A restatement, not a changed term or a reversal: the same numbers and the same negations."""
+    return _numbers(a_desc) == _numbers(b_desc) and _negations(a_desc) == _negations(b_desc)
+
+
+async def _group_decisions(
+    brain: "Brain",
+    results: list[PipelineResult],
+    settings: "Settings",
+    tr: Any,
+    search_types: list[str],
+    query: str,
+    acc: "_PipelineAccumulator",
+) -> list[PipelineResult]:
+    """recall_deep_decision_grouping (off: ``results`` itself). Two steps on the rows the text shows.
+
+    (1) One row per (type, id): a decision found by Stage 2 and by Stage 3 renders once, as the Brain hit at its own
+    place with its own score (its line carries the outcome); without a Brain hit the first copy stays. The trace keeps
+    every leg on the candidate (``also_via``). (2) Near-duplicate decisions: pairs at cosine >=
+    recall_deep_decision_grouping_threshold (one pgvector query) are candidates; a pair groups only with the same
+    outcome, neither side superseding or superseded, the same numbers (dates and times aside) and the same negation
+    words. Newest first and non-transitive: a decision
+    joins the most similar kept representative it pairs with, else it becomes one. The representative (the newest)
+    takes its group's best place and gets ``metadata["similar"]``; the others are dropped ``GROUPED``. A query that
+    asks for history is not grouped. A failed query leaves the decisions ungrouped.
+    """
+    if not getattr(settings, "recall_deep_decision_grouping_enabled", False):
+        return results
+    is_shown = [section_shown(text_section(r), search_types) for r in results]
+    # A Brain search hit keeps its own place and score; another leg's copy of it goes.
+    brain_hits = {r.id for r, sh in zip(results, is_shown) if sh and r.source == "brain"}
+    first: set[tuple[str, UUID]] = set()
+    out: list[PipelineResult] = []
+    for r, sh in zip(results, is_shown):
+        k = (r.type, r.id)
+        if sh:
+            if k in first or (r.type == "decision" and r.id in brain_hits and r.source != "brain"):
+                continue
+            first.add(k)
+        out.append(r)
+
+    ids = [str(i) for t, i in first if t == "decision"]
+    if len(ids) < 2 or _HISTORY_QUERY.search(query):
+        return out
+    threshold = float(getattr(settings, "recall_deep_decision_grouping_threshold", 0.90))
+    from sqlalchemy import text as sa_text
+
+    try:
+        async with brain.db.session() as s:
+            pairs = (await s.execute(sa_text(
+                "SELECT a.id, b.id, 1 - (a.embedding <=> b.embedding), a.created_at, b.created_at, "
+                "       a.description, b.description "
+                "FROM brain.decisions a JOIN brain.decisions b ON b.agent_id = a.agent_id AND a.id < b.id "
+                "WHERE a.agent_id = :a AND a.id = ANY(CAST(:ids AS uuid[])) AND b.id = ANY(CAST(:ids AS uuid[])) "
+                "  AND (a.embedding <=> b.embedding) <= :d "
+                "  AND COALESCE(a.outcome, 'pending') = COALESCE(b.outcome, 'pending') "
+                "  AND a.superseded_by IS NULL AND b.superseded_by IS NULL "
+                "  AND a.created_at IS NOT NULL AND b.created_at IS NOT NULL "
+                "  AND NOT EXISTS (SELECT 1 FROM brain.decisions x "
+                "                  WHERE x.agent_id = a.agent_id AND x.superseded_by IN (a.id, b.id))"
+            ), {"a": brain.agent_id, "ids": ids, "d": 1.0 - threshold})).all()
+    except Exception as exc:
+        logger.warning("Decision grouping query failed; decisions stay ungrouped", exc_info=True)
+        note_stage_error(acc.stage_errors, acc.stage_error_msgs, "decision_grouping", exc)
+        return out
+
+    cos: dict[tuple[UUID, UUID], float] = {}
+    created: dict[UUID, datetime] = {}
+    for a, b, c, a_at, b_at, a_desc, b_desc in pairs:
+        created[a], created[b] = a_at, b_at
+        if _may_group(a_desc, b_desc):
+            cos[a, b] = cos[b, a] = float(c)
+    members: dict[UUID, list[UUID]] = {}
+    for d in sorted(created, key=lambda i: (created[i], str(i)), reverse=True):
+        best = max((r for r in members if (d, r) in cos), key=lambda r: cos[d, r], default=None)
+        if best is None:
+            members[d] = []
+        else:
+            members[best].append(d)
+    rep_of = {m: rep for rep, ms in members.items() if ms for m in (rep, *ms)}
+    if not rep_of:
+        return out
+
+    shown = [r.type == "decision" and section_shown(text_section(r), search_types) for r in out]
+    row_of = {r.id: r for r, sh in zip(out, shown) if sh}
+    grouped: list[PipelineResult] = []
+    placed: set[UUID] = set()
+    for r, sh in zip(out, shown):
+        rep = rep_of.get(r.id) if sh else None
+        if rep is None:
+            grouped.append(r)
+            continue
+        if rep not in placed:  # the group's best place
+            placed.add(rep)
+            days = sorted(created[i].date().isoformat() for i in (rep, *members[rep]))
+            rep_row = row_of[rep]
+            rep_row.metadata["similar"] = (len(members[rep]), days[0], days[-1])
+            grouped.append(rep_row)
+        if r.id != rep:
+            tr.group(r.id, rep, "recall_deep_decision_grouping")
+    return grouped
 
 
 def _apply_max_items(

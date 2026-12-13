@@ -4009,6 +4009,20 @@ class Settings(BaseSettings):
         ),
     )
 
+    # Read at each call by retrieval_pipeline._group_decisions, before recall_deep_max_items.
+    recall_deep_decision_grouping_enabled: bool = Field(
+        default=False,
+        description=(
+            "Show a decision found twice once, and near-identical decisions as one line with a count and date range."
+        ),
+    )
+    recall_deep_decision_grouping_threshold: float = Field(
+        default=0.90,
+        ge=0.5,
+        le=1.0,
+        description="How similar two decisions must be to share a line; higher groups fewer.",
+    )
+
     @field_validator("recall_deep_disabled_legs", "recall_deep_section_order", mode="before")
     @classmethod
     def _split_recall_deep_list(cls, v: object) -> object:

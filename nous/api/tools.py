@@ -1405,8 +1405,16 @@ def _format_pipeline_text(
     # re-sorts the list and would otherwise break a position-based gate.
     heart_graph: list = _rows_in("graph_decisions")
 
+    def _similar_tag(r: Any) -> str:
+        # recall_deep_decision_grouping: a representative's near-duplicates. Empty without it.
+        sim = r.metadata.get("similar")
+        return f" (+{sim[0]} similar, {sim[1]}–{sim[2]})" if sim else ""
+
     def _graph_line(i: int, n: Any, tag: str = "") -> str:
-        return f"{i}. {tag}[via {n.edge_relation}] {n.description} (id: {n.id}, score: {n.score:.3f} {_score_tag(n)})"
+        return (
+            f"{i}. {tag}[via {n.edge_relation}] {n.description}{_similar_tag(n)} "
+            f"(id: {n.id}, score: {n.score:.3f} {_score_tag(n)})"
+        )
 
     def _graph_decisions_section() -> None:
         if heart_graph:
@@ -1461,14 +1469,14 @@ def _format_pipeline_text(
         # snapshot (whose fixtures are all pending) intact.
         outcome_str = f"[{outcome}] " if outcome and outcome != "pending" else ""
         return (
-            f"{i}. {tag}{outcome_str}{dec.description} | {category} | {stakes} | "
+            f"{i}. {tag}{outcome_str}{dec.description}{_similar_tag(dec)} | {category} | {stakes} | "
             f"confidence: {confidence:.2f}{pattern_str} "
             f"(id: {dec.id}{score_str})"
         )
 
     def _brain_graph_line(j: int, n: Any, tag: str = "") -> str:
         return (
-            f"{j}. {tag}[via graph: {n.edge_relation}] {n.description} "
+            f"{j}. {tag}[via graph: {n.edge_relation}] {n.description}{_similar_tag(n)} "
             f"(id: {n.id}, score: {n.score:.3f} {_score_tag(n)})"
         )
 

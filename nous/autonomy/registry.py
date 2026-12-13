@@ -1266,6 +1266,15 @@ SETTINGS: tuple[Setting, ...] = (
             depends_on=("chunk_cross_episode_live_enabled",),
         ),
         Setting("recall_backstop_enabled", "Say so when nothing is recalled"),
+        Setting("recall_deep_decision_grouping_enabled", "Group near-identical decisions"),
+        Setting(
+            "recall_deep_decision_grouping_threshold",
+            "Similarity to group decisions",
+            "",
+            0.8,
+            0.99,
+            depends_on=("recall_deep_decision_grouping_enabled",),
+        ),
         Setting(
             "episode_chunk_recall_limit",
             "Conversation pieces recalled per search",

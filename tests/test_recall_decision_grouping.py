@@ -1,0 +1,246 @@
+"""recall_deep_decision_grouping: one row per (type, id), then near-duplicate decisions as one line.
+
+Off, the text is the P1 golden. On, the decisions are inserted with hand-built vectors (cosine = cos of the angle
+between them) and explicit dates, and ``_group_decisions`` runs against them in Postgres.
+"""
+
+from __future__ import annotations
+
+import math
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import text
+
+from nous.observability.retrieval_trace import NULL_TRACE
+from tests.test_recall_deep_precision import D1, GOLDEN, _agent, _row_ids, corpus_settings, render_corpus
+
+
+def _vec(deg: float, plane: int = 0) -> str:
+    v = [0.0] * 1536
+    v[2 * plane], v[2 * plane + 1] = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+    return "[" + ",".join(f"{x:.6f}" for x in v) + "]"
+
+
+async def _decisions(db, agent: str, rows: list[tuple]) -> list:
+    """Insert (description, angle, plane, day, outcome) rows; return their ids in the same order."""
+    ids = [uuid4() for _ in rows]
+    async with db.session() as s:
+        for did, (desc, deg, plane, day, outcome) in zip(ids, rows):
+            await s.execute(
+                text(
+                    "INSERT INTO brain.decisions (id, agent_id, description, confidence, category, stakes, outcome, "
+                    "embedding, created_at) VALUES (:id, :a, :d, 0.7, 'process', 'medium', :o, CAST(:v AS vector), :t)"
+                ),
+                {
+                    "id": did,
+                    "a": agent,
+                    "d": desc,
+                    "o": outcome,
+                    "v": _vec(deg, plane),
+                    "t": datetime(2026, 12, day, 12, tzinfo=UTC),
+                },
+            )
+        await s.commit()
+    return ids
+
+
+async def _clear(db, agent: str) -> None:
+    async with db.session() as s:
+        await s.execute(text("DELETE FROM brain.decisions WHERE agent_id = :a"), {"a": agent})
+        await s.commit()
+
+
+def _rows(ids: list, descs: list[str]) -> list:
+    from nous.api.retrieval_pipeline import PipelineResult
+
+    return [
+        PipelineResult(
+            id=i,
+            type="decision",
+            description=d,
+            score=0.9,
+            source="brain",
+            metadata={"category": "process", "stakes": "medium", "confidence": 0.7, "raw_score": 0.9},
+        )
+        for i, d in zip(ids, descs)
+    ]
+
+
+async def _group(db, agent: str, rows: list, query: str = "SOL", threshold: float = 0.90):
+    from nous.api.retrieval_pipeline import _group_decisions
+    from nous.observability.retrieval_trace import RetrievalTrace
+
+    tr = RetrievalTrace(query=query)
+    for r in rows:
+        tr.add(r.id, r.type, "brain", score=r.score)
+    settings = SimpleNamespace(
+        recall_deep_decision_grouping_enabled=True, recall_deep_decision_grouping_threshold=threshold
+    )
+    acc = SimpleNamespace(stage_errors={}, stage_error_msgs={})
+    out = await _group_decisions(SimpleNamespace(db=db, agent_id=agent), rows, settings, tr, ["all"], query, acc)
+    assert acc.stage_errors == {}
+    tr.finalize(out)
+    cands = {c["id"]: c for c in tr.to_dict()["candidates"]}
+    return out, cands
+
+
+@pytest.mark.postgres_only
+@pytest.mark.asyncio
+async def test_switch_off_text_is_byte_identical(db):
+    s = corpus_settings(
+        _agent(), recall_deep_decision_grouping_enabled=False, recall_deep_decision_grouping_threshold=0.95
+    )
+    txt, _ = await render_corpus(db, s)
+    assert txt == GOLDEN.read_text(encoding="utf-8")
+
+
+@pytest.mark.postgres_only
+@pytest.mark.asyncio
+async def test_a_decision_found_by_two_legs_renders_once_as_the_brain_row(db):
+    golden_ids = _row_ids(GOLDEN.read_text(encoding="utf-8"))
+    assert golden_ids.count(str(D1)) == 2  # Graph-Connected Decisions and Brain Decisions
+    txt, emitted = await render_corpus(db, corpus_settings(_agent(), recall_deep_decision_grouping_enabled=True))
+    assert _row_ids(txt).count(str(D1)) == 1
+    assert [e for e in emitted if e[0] == D1] == [(D1, "decision")]
+    assert "=== Graph-Connected Decisions ===" not in txt
+    assert "Chose Grundfos drip irrigation for the orchard over sprinklers | architecture |" in txt
+    # nothing else changed: the other rows are the golden's, in its order
+    assert [i for i in _row_ids(txt)] == [i for k, i in enumerate(golden_ids) if not (i == str(D1) and k < 17)]
+
+
+def test_the_trace_keeps_every_leg_that_found_a_row():
+    from nous.observability.retrieval_trace import RetrievalTrace
+
+    tr = RetrievalTrace()
+    tr.add(D1, "decision", "heart_graph")
+    tr.add(D1, "decision", "brain")
+    tr.add(D1, "decision", "brain")
+    (c,) = tr.to_dict()["candidates"]
+    assert (c["entry_leg"], c["also_via"]) == ("heart_graph", ["brain"])
+    tr2 = RetrievalTrace()
+    tr2.add(D1, "decision", "brain")
+    assert "also_via" not in tr2.to_dict()["candidates"][0]
+
+
+@pytest.mark.postgres_only
+@pytest.mark.asyncio
+async def test_three_paraphrases_group_under_the_newest_and_the_rule_stays(db):
+    from nous.api.tools import _format_pipeline_text
+
+    agent = _agent()
+    descs = [
+        "Hold SOL this cycle",  # oldest, best rank
+        "Exit any position that falls 8% below entry",  # the rule: cosine 0.5 to the others
+        "Continue holding the SOL position",
+        "Keep holding SOL for now",  # newest
+    ]
+    ids = await _decisions(
+        db,
+        agent,
+        [
+            (descs[0], 15, 0, 8, "pending"),
+            (descs[1], 60, 0, 9, "pending"),
+            (descs[2], 8, 0, 9, None),
+            (descs[3], 0, 0, 10, "pending"),
+        ],
+    )
+    try:
+        # a query that asks for history keeps every row
+        out, _ = await _group(db, agent, _rows(ids, descs), query="history of the SOL decisions")
+        assert [r.id for r in out] == ids
+        out, cands = await _group(db, agent, _rows(ids, descs))
+        # the newest represents the group, at the group's best place (the oldest's)
+        assert [r.id for r in out] == [ids[3], ids[1]]
+        assert out[0].metadata["similar"] == (2, "2026-12-08", "2026-12-10")
+        for gid in (ids[0], ids[2]):
+            assert (cands[str(gid)]["disposition"], cands[str(gid)]["grouped_under"]) == ("grouped", str(ids[3]))
+        assert cands[str(ids[3])]["disposition"] == "rendered"
+        stats = SimpleNamespace(contradiction_edges=[], n_stage_errors={}, stage_error_msgs={})
+        txt = _format_pipeline_text(out, stats, ["decision"])
+        assert "1. Keep holding SOL for now (+2 similar, 2026-12-08–2026-12-10) | process |" in txt
+        assert "2. Exit any position that falls 8% below entry | process |" in txt
+        assert "Hold SOL this cycle" not in txt and "Continue holding" not in txt
+    finally:
+        await _clear(db, agent)
+
+
+@pytest.mark.postgres_only
+@pytest.mark.asyncio
+async def test_grouping_is_not_transitive(db):
+    agent = _agent()
+    descs = ["Plan alpha for the rollout", "Plan beta for the rollout", "Plan gamma for the rollout"]
+    # A (newest) ~ B 0.94, B ~ C 0.94, A ~ C 0.77: C does not join A's group through B
+    ids = await _decisions(
+        db, agent, [(descs[0], 0, 0, 10, "pending"), (descs[1], 20, 0, 9, "pending"), (descs[2], 40, 0, 8, "pending")]
+    )
+    try:
+        out, cands = await _group(db, agent, _rows(ids, descs))
+        assert [r.id for r in out] == [ids[0], ids[2]]
+        assert out[0].metadata["similar"] == (1, "2026-12-09", "2026-12-10")
+        assert "similar" not in out[1].metadata
+        assert cands[str(ids[1])]["grouped_under"] == str(ids[0])
+    finally:
+        await _clear(db, agent)
+
+
+@pytest.mark.postgres_only
+@pytest.mark.asyncio
+async def test_a_changed_number_a_negation_or_an_outcome_blocks_grouping(db):
+    agent = _agent()
+    descs = [
+        "SOL: HOLD position until price recovers to $150",
+        "SOL: HOLD position until price recovers to $160",
+        "SOL: HOLD position. Do not lower the exit threshold",
+        "SOL: HOLD position. Lower the exit threshold",
+        "Rebalance the stable sleeve",
+        "Rebalance the stable sleeve",
+    ]
+    ids = await _decisions(
+        db,
+        agent,
+        [
+            (descs[0], 0, 0, 10, "pending"),
+            (descs[1], 5, 0, 9, "pending"),
+            (descs[2], 0, 1, 10, "pending"),
+            (descs[3], 5, 1, 9, "pending"),
+            (descs[4], 0, 2, 10, "pending"),
+            (descs[5], 0, 2, 9, "failure"),
+        ],
+    )
+    try:
+        out, _ = await _group(db, agent, _rows(ids, descs))
+        assert [r.id for r in out] == ids
+        assert not any("similar" in r.metadata for r in out)
+    finally:
+        await _clear(db, agent)
+
+
+def test_dates_and_clock_times_do_not_split_a_restatement():
+    from nous.api.retrieval_pipeline import _may_group
+
+    assert _may_group("SOL HOLD, tick 2026-12-10 14:30 UTC", "SOL HOLD, tick 2026-12-11T15:00:05Z")
+    assert not _may_group("Risk 2% per trade", "Risk 3% per trade")
+    assert not _may_group("Don't add to SOL", "Add to SOL")
+
+
+@pytest.mark.asyncio
+async def test_the_brain_hit_keeps_its_own_place_over_a_graph_copy():
+    from nous.api.retrieval_pipeline import PipelineResult, _group_decisions
+
+    x, y = uuid4(), uuid4()
+    graph_x = PipelineResult(
+        id=x,
+        type="decision",
+        description="X",
+        score=0.1,
+        source="graph_expanded",
+        metadata={"stage_origin": "heart_graph"},
+    )
+    brain_y, brain_x = _rows([y, x], ["Y", "X"])
+    settings = SimpleNamespace(recall_deep_decision_grouping_enabled=True)
+    acc = SimpleNamespace(stage_errors={}, stage_error_msgs={})
+    out = await _group_decisions(None, [graph_x, brain_y, brain_x], settings, NULL_TRACE, ["all"], "q", acc)
+    assert out == [brain_y, brain_x]

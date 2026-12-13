@@ -57,6 +57,8 @@ DEDUPED = "deduped"
 SUPERSEDED = "superseded"
 REPLACED_AT_MERGE = "replaced_at_merge"
 TYPE_EXCLUDED = "type_excluded"
+# recall_deep_decision_grouping: a near-duplicate decision shown as "+N similar" on its group's representative.
+GROUPED = "grouped"
 # Returned to a `run_python` script rather than to the model. `finalize` treats
 # its `results` as authoritative about what REACHED THE MODEL, which is true on
 # the tool path and false on the script path: the script is what decides whether
@@ -71,7 +73,7 @@ UNACCOUNTED = "unaccounted"
 DISPOSITIONS = frozenset({
     RENDERED, SLICED_OFF, BELOW_FLOOR, FILTER_DROPPED, BUDGET_TRUNCATED,
     F071_EXCLUDED, DEDUPED, SUPERSEDED, REPLACED_AT_MERGE, TYPE_EXCLUDED,
-    RETURNED_TO_SCRIPT, UNACCOUNTED,
+    RETURNED_TO_SCRIPT, UNACCOUNTED, GROUPED,
 })
 
 _DEFAULT_SNIPPET_CHARS = 200
@@ -118,9 +120,13 @@ class Candidate:
     # was needed for — but the item DID reach the model, so `disposition` must
     # say `rendered` or the accounting lies about what the prompt contained.
     restored_from: str | None = None
+    # Later legs that surfaced the same (type, id); entry_leg is the first.
+    also_via: list[str] = field(default_factory=list)
+    # A GROUPED decision: the id of the representative it is shown under.
+    grouped_under: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        d = {
             "id": self.id,
             "type": self.type,
             "entry_leg": self.entry_leg,
@@ -133,6 +139,12 @@ class Candidate:
             "disposition_stage": self.disposition_stage,
             "restored_from": self.restored_from,
         }
+        # Only when set, so a trace without them serialises as before.
+        if self.also_via:
+            d["also_via"] = list(self.also_via)
+        if self.grouped_under is not None:
+            d["grouped_under"] = self.grouped_under
+        return d
 
 
 # Leg fields that are serialized only when known (A4).
@@ -445,6 +457,9 @@ class RetrievalTrace:
             return
         k = _key(item_id, item_type)
         if k in self._candidates:
+            cand = self._candidates[k]
+            if leg != cand.entry_leg and leg not in cand.also_via:
+                cand.also_via.append(leg)
             return
         if len(self._candidates) >= self._max_candidates:
             if not self._truncated:
@@ -523,6 +538,13 @@ class RetrievalTrace:
             return
         cand.disposition = disposition
         cand.disposition_stage = stage
+
+    def group(self, item_id: Any, rep_id: Any, stage: str) -> None:
+        """A decision shown under representative ``rep_id`` instead of its own row (``GROUPED``)."""
+        cand = self._candidates.get(_key(item_id, "decision"))
+        self.drop(item_id, "decision", GROUPED, stage)
+        if cand is not None and cand.disposition == GROUPED:
+            cand.grouped_under = str(rep_id)
 
     def mark_rendered(self, item_id: Any, item_type: str, stage: str) -> None:
         """Mark an item that reached the model but was registered AFTER
@@ -743,6 +765,7 @@ class NullTrace:
     def last_mutation_stage(self, *a: Any, **k: Any) -> None: return None
     def drop(self, *a: Any, **k: Any) -> None: ...
     def drop_all(self, *a: Any, **k: Any) -> None: ...
+    def group(self, *a: Any, **k: Any) -> None: ...
     def mark_rendered(self, *a: Any, **k: Any) -> None: ...
     def mark_not_delivered(self, *a: Any, **k: Any) -> None: ...
     def undeliver_all(self, *a: Any, **k: Any) -> None: ...
@@ -763,5 +786,5 @@ __all__ = [
     "NULL_TRACE", "NullTrace", "RetrievalTrace",
     "DISPOSITIONS", "RENDERED", "SLICED_OFF", "BELOW_FLOOR", "FILTER_DROPPED",
     "BUDGET_TRUNCATED", "F071_EXCLUDED", "DEDUPED", "SUPERSEDED",
-    "REPLACED_AT_MERGE", "TYPE_EXCLUDED", "RETURNED_TO_SCRIPT", "UNACCOUNTED",
+    "REPLACED_AT_MERGE", "TYPE_EXCLUDED", "RETURNED_TO_SCRIPT", "UNACCOUNTED", "GROUPED",
 ]

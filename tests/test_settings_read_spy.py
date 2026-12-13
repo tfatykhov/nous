@@ -62,6 +62,9 @@ UNREACHED: dict[str, str] = {
     "test vectors never make (test_fact_writes_fail_closed)",
     "outside_judge_lineage_grades_enabled": "read by the outside judge's hourly sweep, which the run never starts "
     "(test_outside_judge_sweep)",
+    # recall quality A
+    "recall_deep_decision_grouping_threshold": "read when a recall shows two or more decisions with grouping on "
+    "(test_recall_decision_grouping)",
 }
 
 
