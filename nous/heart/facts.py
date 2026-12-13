@@ -628,7 +628,13 @@ class FactManager:
         """An old one-day event and a new span whose text names that day again: the only point/span pair judged,
         and only a validated CORRECTION acts on it (a visit beside a state is otherwise never judged)."""
         day = period(old).valid_from
-        return day is not None and period(old).valid_to == day and is_span(new) and names_day(new_text or "", day)
+        return (
+            self._exact_days_on()
+            and day is not None
+            and period(old).valid_to == day
+            and is_span(new)
+            and names_day(new_text or "", day)
+        )
 
     def _time_relation(self, old: HasInterval, new: HasInterval) -> IntervalRelation | None:
         """The pair's event-time relation under flag S, None with S off.
@@ -2181,8 +2187,8 @@ class FactManager:
             if old.id in excluded:
                 continue
             time_relation = self._time_relation(old, new_interval)
-            if time_relation == "coexist":
-                continue  # S: intervals that share no day coexist
+            if time_relation == "coexist" and not self._corrects_a_point(old, new_interval, new_content):
+                continue  # S: intervals that share no day coexist (a point the new text corrects is judged)
             if self.periods_differ(old.content, new_content, old, new_interval):
                 continue  # exact-day dates: a different event period, found here without the dedup probe
             verdict = self._compare(old, new_interval, old.content, new_content)
@@ -3900,8 +3906,8 @@ class FactManager:
                 continue
             # S: ``fact`` carries its interval, closed below if it arrives late.
             time_relation = self._time_relation(old, fact)
-            if time_relation == "coexist":
-                continue  # S: intervals that share no day, never supersede
+            if time_relation == "coexist" and not self._corrects_a_point(old, fact, fact.content):
+                continue  # S: intervals that share no day, never supersede (a point the new text corrects is judged)
             if self.periods_differ(old.content, fact.content, old, fact):
                 continue  # exact-day dates: a different event period, never supersede
             verdict = self._compare(old, fact, old.content, fact.content)

@@ -788,17 +788,20 @@ POINT_CORRECTION = "Correction: the office has been in Quito since 2026-01-10, n
 @pytest.mark.postgres_only
 @pytest.mark.parametrize("keys", [False, True], ids=["subject", "keyed"])
 @pytest.mark.parametrize("s", [False, True], ids=["s_off", "s_on"])
+@pytest.mark.parametrize("start", ["2026-01-10", "2026-01-20"], ids=["state_holds_the_point", "codex_1070_after"])
 @pytest.mark.usefixtures("own_agent")
-async def test_an_old_point_is_replaced_by_a_validated_correction_to_a_state(heart, monkeypatch, s, keys):
+async def test_an_old_point_is_replaced_by_a_validated_correction_to_a_state(heart, monkeypatch, s, keys, start):
     """Old point -> new state: judged only because the new text names the point's day, and replaced only by a
-    validated CORRECTION. The point keeps its own day and its history."""
-    verdict = {**CORRECTED, "corrected_claim": "2026-01-15", "corrected_to": "2026-01-10"}
+    validated CORRECTION. The point keeps its own day and its history. Codex #1070: a state starting after the
+    point shares no day with it, which under S coexists; the correction still gets through."""
+    verdict = {**CORRECTED, "corrected_claim": "2026-01-15", "corrected_to": start}
     cls = _setup(heart, monkeypatch, s=s, keys=keys, verdict=verdict)
-    old, new = await _pair(heart, (QUITO, "2026-01-15"), (POINT_CORRECTION, "2026-01-10"), keys, point=True)
+    text = POINT_CORRECTION.replace("2026-01-10", start)
+    old, new = await _pair(heart, (QUITO, "2026-01-15"), (text, start), keys, point=True)
     assert cls.await_count == 1
     assert old.active is False and old.superseded_by == new.id
     assert (old.valid_from, old.valid_to) == (D(2026, 1, 15), D(2026, 1, 15))
-    assert new.active and (new.valid_from, new.valid_to) == (D(2026, 1, 10), None)
+    assert new.active and (new.valid_from, new.valid_to) == (D.fromisoformat(start), None)
 
 
 @pytest.mark.postgres_only
@@ -1376,18 +1379,25 @@ OCT_ROME = "The office moved to Rome on 2026-10-01."
 
 
 @pytest.mark.postgres_only
-@pytest.mark.parametrize("lima_sim", [0.999, 0.996], ids=["predecessor_nearest", "successor_nearest"])
-async def test_a_middle_move_closes_at_its_nearest_dated_neighbours(heart, session, monkeypatch, lima_sim):
+@pytest.mark.parametrize(
+    "sims",
+    [(1.0, 0.93, 0.995, 0.999), (1.0, 0.93, 0.995, 0.996), (0.93, 0.95, 1.0, 0.999)],
+    ids=["predecessor_nearest", "successor_nearest", "codex_1070_far_neighbours"],
+)
+async def test_a_middle_move_closes_at_its_nearest_dated_neighbours(heart, session, monkeypatch, sims, caplog):
     """Codex item 1: Quito Jan 1 (s=1), Bogota Jul 1 (.93), Rome Oct 1 (.995), then Lima Apr 1, subject "unknown",
     UPDATE at .99. At .999 Quito is nearest and Rome (by cosine) was judged as Lima's successor: Lima ended Sep 30.
-    At .996 Rome is nearest, so Lima was judged against Rome first. Either way Lima ends Jun 30."""
+    At .996 Rome is nearest, so Lima was judged against Rome first. Either way Lima ends Jun 30.
+    Codex #1070 (nearest temporal successor): Rome nearest by far and Bogota nearer than Quito by cosine, so the
+    cosine pick on each side is the wrong row on both; the timeline neighbours, Quito and Bogota, are resolved."""
     cls = _setup(heart, monkeypatch, s=True, verdict={**UPDATE_NEW, "confidence": 0.99})
+    caplog.set_level("INFO", logger="nous.heart.facts")
     ids = {}
-    for content, start, sim in (
-        (JAN_QUITO, date(2026, 1, 1), 1.0),
-        (JUL_BOGOTA, date(2026, 7, 1), 0.93),
-        (OCT_ROME, date(2026, 10, 1), 0.995),
-        (APR_LIMA, date(2026, 4, 1), lima_sim),
+    for content, start, sim in zip(
+        (JAN_QUITO, JUL_BOGOTA, OCT_ROME, APR_LIMA),
+        (date(2026, 1, 1), date(2026, 7, 1), date(2026, 10, 1), date(2026, 4, 1)),
+        sims,
+        strict=True,
     ):
         detail = await heart.learn(
             FactInput(content=content, subject="unknown", source="user_stated", valid_from=start),
@@ -1401,6 +1411,8 @@ async def test_a_middle_move_closes_at_its_nearest_dated_neighbours(heart, sessi
         row = await _row(session, ids[content])
         assert row.active and row.superseded_by is None and row.valid_to == end, content
     assert cls.await_count == 4  # one judgment per earlier move, two for Lima: the budget does not grow
+    lines = [m for m in caplog.messages if m.startswith("F027 classifier verdict")]
+    assert len(lines) == 4 and all("path=scan relation=UPDATE" in m and "action=kept_both" in m for m in lines)
 
 
 INVALID_MOVE = {**UPDATE_NEW, "confidence": 1.2}  # out of the schema's [0, 1]
