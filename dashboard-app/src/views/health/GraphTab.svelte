@@ -432,9 +432,9 @@
 
   </div>
 
-  <!-- ── Backfill progress ───────────────────────────────────────────────── -->
+  <!-- ── Automatic edges created (every auto_linked edge, live and sleep) ── -->
   <section class="chart-card mt">
-    <h2>Backfill progress (last 7 days)</h2>
+    <h2>Automatic edges created (last 7 days)</h2>
     <table class="data-table">
       <thead>
         <tr><th>Date</th><th class="num">Auto-linked edges</th></tr>
@@ -446,7 +446,7 @@
             <td class="num">{row.edges.toLocaleString()}</td>
           </tr>
         {:else}
-          <tr><td colspan="2" class="empty-cell">No backfill activity</td></tr>
+          <tr><td colspan="2" class="empty-cell">No automatic edges created</td></tr>
         {/each}
       </tbody>
     </table>

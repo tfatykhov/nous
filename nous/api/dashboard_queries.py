@@ -2488,7 +2488,7 @@ async def get_density_data(session: AsyncSession, agent_id: str) -> dict:
     # Average degree
     avg_degree = round(total_edges / connected_nodes, 2) if connected_nodes > 0 else 0.0
 
-    # Backfill progress: auto-linked edges per day over last 7 days
+    # Automatic edges created per day over the last 7 days (every auto_linked edge, not only backfill)
     result = await session.execute(
         text("""
             SELECT DATE(created_at) AS day, COUNT(*) AS cnt

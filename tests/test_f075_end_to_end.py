@@ -413,46 +413,61 @@ async def test_happened_before_edges_built_for_dated_chain(
     """GraphDensifier._build_happened_before_edges chains dated facts in episode order."""
     import uuid
     from sqlalchemy import select, text
-    from nous.brain.brain import Brain
     from nous.brain.graph_densifier import GraphDensifier
     from nous.brain.graph_linker import GraphLinker
     from nous.storage.models import GraphEdge
 
+    # Committed on its own session: heart.learn writes on other connections,
+    # which cannot see the rolled-back ``session`` fixture's rows (FK on episode).
     episode_id = uuid.uuid4()
-    await session.execute(
-        text(
-            "INSERT INTO heart.episodes (id, agent_id, summary, started_at, ended_at) "
-            "VALUES (:id, :agent, :summary, NOW(), NOW())"
-        ),
-        {"id": episode_id, "agent": heart.agent_id, "summary": "test episode"},
-    )
-    await session.commit()
-
-    fids = []
-    for d in [date(2024, 3, 10), date(2024, 3, 11), date(2024, 3, 12)]:
-        fi = FactInput(
-            content=f"Event on {d.isoformat()}",
-            subject="Project milestone",
-            source_episode_id=episode_id,
-            event_date=d,
+    async with db.session() as s:
+        await s.execute(
+            text(
+                "INSERT INTO heart.episodes (id, agent_id, summary, started_at, ended_at) "
+                "VALUES (:id, :agent, :summary, NOW(), NOW())"
+            ),
+            {"id": episode_id, "agent": heart.agent_id, "summary": "test episode"},
         )
-        detail = await heart.learn(fi)
-        fids.append(detail.id)
+        await s.commit()
 
-    brain = Brain(db, settings, embedding_provider=mock_embeddings)
-    linker = GraphLinker(db, mock_embeddings, settings, heart.agent_id)
-    densifier = GraphDensifier(db, linker, mock_embeddings, settings, heart.agent_id)
-    count = await densifier._build_happened_before_edges()
-    assert count >= 2
+    # Contents clear the 30-character floor. The hash mock makes different texts
+    # unrelated, so pin related vectors: a shared axis gives pairwise cosine 0.6,
+    # above the 0.45 relatedness gate and below the 0.80 dedup band.
+    fids = []
+    try:
+        for i, d in enumerate([date(2024, 3, 10), date(2024, 3, 11), date(2024, 3, 12)]):
+            fi = FactInput(
+                content=f"The project reached milestone {i + 1} of the rollout on {d.isoformat()}.",
+                subject="Project milestone",
+                source_episode_id=episode_id,
+                event_date=d,
+            )
+            emb = [0.0] * 1536
+            emb[0], emb[i + 1] = 0.6 ** 0.5, 0.4 ** 0.5
+            detail = await heart.learn(fi, precomputed_embedding=emb)
+            fids.append(detail.id)
 
-    # Re-running is idempotent
-    count2 = await densifier._build_happened_before_edges()
-    edges = (await session.execute(
-        select(GraphEdge).where(
-            GraphEdge.relation == "happened_before",
-            GraphEdge.agent_id == heart.agent_id,
-        ),
-    )).scalars().all()
-    assert len(edges) >= 2
-    # ON CONFLICT DO NOTHING — second run adds no new rows
-    assert count2 == 0
+        linker = GraphLinker(db, mock_embeddings, settings, heart.agent_id)
+        densifier = GraphDensifier(db, linker, mock_embeddings, settings, heart.agent_id)
+        count = await densifier._build_happened_before_edges()
+        assert count >= 2
+
+        # Re-running is idempotent
+        count2 = await densifier._build_happened_before_edges()
+        edges = (await session.execute(
+            select(GraphEdge).where(
+                GraphEdge.relation == "happened_before",
+                GraphEdge.agent_id == heart.agent_id,
+            ),
+        )).scalars().all()
+        assert len(edges) >= 2
+        # ON CONFLICT DO NOTHING — second run adds no new rows
+        assert count2 == 0
+    finally:
+        # Soft-delete so a rerun on the same DB is not deduplicated onto these facts.
+        async with db.session() as s:
+            await s.execute(
+                text("UPDATE heart.facts SET active = false WHERE id = ANY(:ids)"),
+                {"ids": fids},
+            )
+            await s.commit()
