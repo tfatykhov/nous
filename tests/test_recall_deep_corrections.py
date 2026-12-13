@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import math
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -48,6 +48,8 @@ def _settings(**on) -> SimpleNamespace:
         recall_deep_source_dates_enabled=on.get("dates", False),
         recall_deep_chunk_per_episode_enabled=on.get("per_episode", False),
         recall_deep_correction_label_min_similarity=0.6,
+        recall_deep_chunk_repeat_threshold=on.get("repeat", 0.9),
+        recall_deep_chunk_per_episode_max=on.get("cap", 0),
     )
 
 
@@ -90,13 +92,22 @@ class _World:
         return cid
 
     async def fact(
-        self, vec: str, *, source="user_direct", episode=None, said=None, active=True, superseded_by=None, reason=None
+        self,
+        vec: str,
+        *,
+        source="user_direct",
+        episode=None,
+        said=None,
+        active=True,
+        superseded_by=None,
+        reason=None,
+        event_date=None,
     ):
         fid = uuid4()
         await self._run(
             "INSERT INTO heart.facts (id, agent_id, content, category, source, source_episode_id, mentioned_at, "
-            "embedding, active, superseded_by, deactivation_reason) "
-            "VALUES (:id, :a, 'claim', 'technical', :src, :ep, :said, CAST(:v AS vector), :act, :sup, :r)",
+            "embedding, active, superseded_by, deactivation_reason, event_date) "
+            "VALUES (:id, :a, 'claim', 'technical', :src, :ep, :said, CAST(:v AS vector), :act, :sup, :r, :day)",
             id=fid,
             src=source,
             ep=episode,
@@ -105,6 +116,7 @@ class _World:
             act=active,
             sup=superseded_by,
             r=reason,
+            day=event_date,
         )
         return fid
 
@@ -189,6 +201,26 @@ async def test_two_chunks_of_one_episode_become_one(world):
     assert await _apply_source_rules(world.heart, rows, _settings(), tr) is rows  # off: untouched, no query
 
 
+async def test_a_different_piece_of_the_same_episode_stays_and_the_cap_holds(world):
+    ep = await world.episode(3)
+    best = await world.chunk(ep, _vec(1, 0), index=0)
+    other = await world.chunk(ep, _vec(0, 1), index=1)  # cosine 0 to best: says something else
+    near = await world.chunk(ep, _vec(1, 0.3), index=2)  # cosine 0.958 to best: a repeat at 0.9
+    third = await world.chunk(ep, _vec(0, 0, 1), index=3)
+    rows = [_row(c, "chunk", 0.9 - i / 10) for i, c in enumerate((best, other, near, third))]
+    tr = _Trace()
+    out = await _apply_source_rules(world.heart, rows, _settings(per_episode=True), tr)
+    assert [r.id for r in out] == [best, other, third]
+    assert [(d[0], d[2], d[3]) for d in tr.drops] == [(near, "deduped", "chunk_per_episode")]
+    tr = _Trace()  # a higher threshold keeps the near repeat too
+    out = await _apply_source_rules(world.heart, rows, _settings(per_episode=True, repeat=0.99), tr)
+    assert [r.id for r in out] == [best, other, near, third] and tr.drops == []
+    tr = _Trace()  # the cap keeps the first two kept pieces of the conversation
+    out = await _apply_source_rules(world.heart, rows, _settings(per_episode=True, cap=2), tr)
+    assert [r.id for r in out] == [best, other]
+    assert [d[0] for d in tr.drops] == [near, third]
+
+
 # ---------------------------------------------------------------------------
 # Correction labels
 # ---------------------------------------------------------------------------
@@ -205,7 +237,7 @@ async def test_f041_old_chunk_is_labelled_below_the_correction_and_its_own_chunk
     correction = await world.fact(
         _vec(0, 1), source="inline_correction", episode=corr_ep, said=NOW - timedelta(days=1) + timedelta(minutes=5)
     )
-    await world.fact(_vec(1, 0), active=False, superseded_by=correction, reason="superseded")
+    await world.fact(_vec(1, 0), episode=old_ep, active=False, superseded_by=correction, reason="superseded")
     rows = [
         _row(old_chunk, "chunk", 0.9),
         _row(quoting_chunk, "chunk", 0.85),
@@ -227,7 +259,9 @@ async def test_f041_old_chunk_is_labelled_below_the_correction_and_its_own_chunk
 async def test_wrong_episode_summary_is_labelled_and_plain_update_says_newer(world):
     old_ep = await world.episode(10, vec=_vec(1, 0.1))
     newer = await world.fact(_vec(0, 1), said=NOW)  # a plain update, not a correction
-    await world.fact(_vec(1, 0), active=False, superseded_by=newer, reason=None)  # pre-094 loser: NULL reason
+    # pre-094 loser (NULL reason) with no source episode, said during the summarised conversation
+    said = NOW - timedelta(days=10) + timedelta(minutes=30)
+    await world.fact(_vec(1, 0), said=said, active=False, superseded_by=newer)
     out = await _apply_source_rules(
         world.heart, [_row(old_ep, "episode", 0.9), _row(newer, "fact", 0.5)], _settings(labels=True), _Trace()
     )
@@ -242,9 +276,9 @@ async def test_no_label_without_evidence(world):
     result, document chunk, below the floor: none labelled."""
     old_ep, late_ep = await world.episode(10), await world.episode(0.01)
     merged_into = await world.fact(_vec(0, 1), said=NOW - timedelta(days=1))
-    await world.fact(_vec(1, 0), active=False, superseded_by=merged_into, reason="merged")
+    await world.fact(_vec(1, 0), episode=old_ep, active=False, superseded_by=merged_into, reason="merged")
     corr = await world.fact(_vec(0, 1, 0.2), source="inline_correction", said=NOW - timedelta(days=1))
-    await world.fact(_vec(1, 0, 0.2), active=False, superseded_by=corr, reason="superseded")
+    await world.fact(_vec(1, 0, 0.2), episode=old_ep, active=False, superseded_by=corr, reason="superseded")
     closer_to_new = await world.chunk(old_ep, _vec(0.5, 1))
     newer_passage = await world.chunk(late_ep, _vec(1, 0))
     document = await world.chunk(old_ep, _vec(1, 0), "document", 1)
@@ -253,6 +287,48 @@ async def test_no_label_without_evidence(world):
     rows += [_row(merged_into, "fact", 0.5), _row(corr, "fact", 0.4)]
     out = await _apply_source_rules(world.heart, rows, _settings(labels=True), _Trace())
     assert out == rows
+
+
+async def test_next_entry_of_a_recurring_log_labels_no_other_conversation(world):
+    """A sweep log: the Jul 19 entry (stated in another conversation, or with no source and said outside this one) is
+    superseded by the next entry. A Jul 25 conversation about its own sweep, alike to the old entry, is not labelled:
+    it never stated the old entry."""
+    talk, other = await world.episode(10), await world.episode(12)
+    passage = await world.chunk(talk, _vec(1, 0.05))
+    next_entry = await world.fact(_vec(0, 1), said=NOW - timedelta(days=1))
+    await world.fact(_vec(1, 0), episode=other, active=False, superseded_by=next_entry, reason="superseded")
+    no_source = await world.fact(_vec(0, 1, 0.1), said=NOW - timedelta(days=1))
+    await world.fact(_vec(1, 0, 0.1), said=NOW - timedelta(days=12), active=False, superseded_by=no_source)
+    rows = [_row(passage, "chunk", 0.9), _row(next_entry, "fact", 0.5), _row(no_source, "fact", 0.4)]
+    assert await _apply_source_rules(world.heart, rows, _settings(labels=True), _Trace()) == rows
+
+
+async def test_a_dated_log_entry_is_not_updated_by_the_next_days_entry(world):
+    """The conversation that wrote the Jul 30 entry, against the Jul 31 entry: different event days, no label.
+    Known residual: with no event day on either fact, that conversation is still labelled."""
+    own = await world.episode(10)
+    passage = await world.chunk(own, _vec(1, 0.05))
+    jul31 = await world.fact(_vec(0, 1), said=NOW - timedelta(days=1), event_date=date(2026, 7, 31))
+    await world.fact(
+        _vec(1, 0), episode=own, active=False, superseded_by=jul31, reason="superseded", event_date=date(2026, 7, 30)
+    )
+    rows = [_row(passage, "chunk", 0.9), _row(jul31, "fact", 0.5)]
+    assert await _apply_source_rules(world.heart, rows, _settings(labels=True), _Trace()) == rows
+    undated = await world.fact(_vec(0, 1, 0.1), said=NOW - timedelta(days=1))
+    await world.fact(_vec(1, 0, 0.1), episode=own, active=False, superseded_by=undated, reason="superseded")
+    out = await _apply_source_rules(
+        world.heart, [_row(passage, "chunk", 0.9), _row(undated, "fact", 0.5)], _settings(labels=True), _Trace()
+    )
+    assert str(undated)[:8] in out[-1].metadata["correction_label"]
+
+
+async def test_a_reflection_restating_the_claim_labels_nothing(world):
+    old_ep = await world.episode(10)
+    passage = await world.chunk(old_ep, _vec(1, 0.05))
+    restated = await world.fact(_vec(0, 1), source="sleep_reflection", said=NOW - timedelta(days=1))
+    await world.fact(_vec(1, 0), episode=old_ep, active=False, superseded_by=restated, reason="superseded")
+    rows = [_row(passage, "chunk", 0.9), _row(restated, "fact", 0.5)]
+    assert await _apply_source_rules(world.heart, rows, _settings(labels=True), _Trace()) == rows
 
 
 # ---------------------------------------------------------------------------
@@ -268,7 +344,7 @@ async def _corrected_world(world):
     correction = await world.fact(
         _vec(0, 1), source="inline_correction", episode=corr_ep, said=NOW - timedelta(days=1) + timedelta(minutes=5)
     )
-    await world.fact(_vec(1, 0), active=False, superseded_by=correction, reason="superseded")
+    await world.fact(_vec(1, 0), episode=old_ep, active=False, superseded_by=correction, reason="superseded")
     return best, sibling, correction
 
 
@@ -291,7 +367,7 @@ async def test_one_chunk_per_conversation_keeps_the_best_ranked_before_the_label
     best, sibling, correction = await _corrected_world(world)
     rows = [_row(best, "chunk", 0.9), _row(sibling, "chunk", 0.85), _row(correction, "fact", 0.7)]
     tr = _Trace()
-    out = await _apply_source_rules(world.heart, rows, _settings(labels=True, per_episode=True), tr)
+    out = await _apply_source_rules(world.heart, rows, _settings(labels=True, per_episode=True, cap=1), tr)
     assert [r.id for r in out] == [correction, best]
     assert "correction_label" in out[1].metadata
     assert [(d[0], d[2]) for d in tr.drops] == [(sibling, "deduped")]
