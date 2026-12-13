@@ -402,28 +402,55 @@ async def test_the_group_shows_its_strongest_row_not_the_newest(db):
         await _clear(db, agent)
 
 
-def test_only_producer_metadata_is_ignored():
+def _f099(n: int, task: str, decision: str) -> str:
+    return f"F099 arrival {n} on '{task[:120]}': {decision}"  # nous/brain/continuation.py's shape
+
+
+def test_f099_arrivals_group_only_on_the_same_goal_task_and_decision():
     from nous.api.retrieval_pipeline import _may_group
 
-    # prod shapes: the F099 arrival sequence, a goal header's session counter, a leading session counter
-    a = "F099 arrival 1 on 'Goal G-0005, session 20: Keep the site up to date': continue"
-    b = "F099 arrival 2 on 'Goal G-0005, session 21: Keep the site up to date': continue"
-    assert _may_group(a, b)
+    task = "Goal G-0005, session 20: Keep the site up to date"
+    assert _may_group(_f099(1, task, "continue"), _f099(2, task.replace("session 20", "session 21"), "continue"))
+    decisions = ("continue", "revise", "drop", "report", "ask")
+    for i, x in enumerate(decisions):
+        for y in decisions[i + 1 :]:
+            assert not _may_group(_f099(1, task, x), _f099(2, task, y)), (x, y)
+    assert not _may_group(_f099(1, task, "continue"), _f099(2, task.replace("G-0005", "G-0006"), "continue"))
+    # Codex's merged pairs: the task text must match exactly
+    for old, new in (
+        ("Set exit price: 150", "Set exit price: 160"),
+        ("Inspect arrival 3 on Monday", "Inspect arrival 4 on Monday"),
+        ("Launch Nov 8", "Launch Dec 8"),
+        ("Start the sync", "stop the sync"),
+    ):
+        assert not _may_group(_f099(1, old, "continue"), _f099(2, new, "continue")), old
+    # a task cut at 120 characters groups only on the same recorded root intention
+    long_task = "Goal G-0019, session 1: " + "review the memory system " * 6
+    a, b = _f099(1, long_task, "continue"), _f099(2, long_task, "continue")
+    assert not _may_group(a, b)
+    assert not _may_group(a, b, "root-1", "root-2")
+    assert _may_group(a, b, "root-1", "root-1")
+
+
+def test_other_decisions_keep_the_vetoes():
+    from nous.api.retrieval_pipeline import _f099_root, _may_group
+
     assert _may_group("session 412: HOLD SOL, no exit signal", "session #413: HOLD SOL, no exit signal")
     assert _may_group("14:30 UTC: HOLD SOL", "2026-12-11T15:00:05Z: HOLD SOL")
-    # an explicitly labelled observed spot price
-    assert _may_group("HOLD SOL, price: 123.4", "HOLD SOL, price: 125.0")
-    assert _may_group("HOLD SOL, spot 123.4", "HOLD SOL, spot $125")
-    assert _may_group("HOLD SOL at $123.4 (live)", "HOLD SOL at $125.10 (live)")
-    # kept: goal and feature ids, free-text counters and dates, deadlines, policy prices, operators, asset pairs
-    assert not _may_group(a, a.replace("G-0005", "G-0006"))
+    # Codex's four, outside F099 too
+    assert not _may_group("Set exit price: 150", "Set exit price: 160")
+    assert not _may_group("Inspect arrival 3 on Monday", "Inspect arrival 4 on Monday")
+    assert not _may_group("Launch Nov 8", "Launch Dec 8")
+    assert not _may_group("Start the sync", "stop the sync")
+    # no spot-price producer exists in the code, so a labelled price is a policy price
+    assert not _may_group("HOLD SOL, price: 123.4", "HOLD SOL, price: 125.0")
     assert not _may_group("Ship F041 docs", "Ship F042 docs")
     assert not _may_group("session 412 had 3 errors", "session 413 had 3 errors")
     assert not _may_group("Nov 8 launch for SOL bot", "Nov 9 launch for SOL bot")
-    assert not _may_group("HOLD SOL until Nov 30", "HOLD SOL until Dec 15")
     assert not _may_group("HOLD SOL until 14:00", "HOLD SOL until 16:00")
     assert not _may_group("HOLD SOL until 2026-12-10 14:00 UTC", "HOLD SOL until 2026-12-11 14:00 UTC")
-    assert not _may_group("SELL SOL above $150", "SELL SOL above $160")
     assert not _may_group("SELL SOL if price >100", "SELL SOL if price >=100")
     assert not _may_group("buy SOL sell ETH", "buy ETH sell SOL")
     assert not _may_group("baseline 40, error_count 3: HOLD", "baseline 40, error_count 4: HOLD")
+    assert _f099_root('{"root_id": "r1", "arrival_n": 2}') == "r1"
+    assert _f099_root(None) is None and _f099_root("not json") is None

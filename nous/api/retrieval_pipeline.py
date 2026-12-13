@@ -23,6 +23,7 @@ Byte-identical text output is a hard invariant of the refactor; see
 from __future__ import annotations
 
 import difflib
+import json
 import logging
 import re
 import time
@@ -2473,25 +2474,32 @@ def _apply_spreading_budget(
     return out
 
 
-# recall_deep_decision_grouping vetoes. Only known producer metadata is dropped before the comparison, so it alone
-# does not split two restatements: a leading or goal-header "session N:", the "arrival N on" sequence field (F099
-# arrivals), a tick header's timestamp (at the start, or after "tick"), and an explicitly labelled observed spot price
-# ("price: 123.4", "spot 123.4", "$123.4 (live)"). Everything else stays: policy prices, thresholds, signed
-# percents, dates and clock times in free text (deadlines), goal and feature ids, counts. Actions are compared with
-# the asset they act on, comparisons with their full operator. Prod 2026-12-13: 650 of 654 same-outcome pairs at
-# cosine >= 0.90 were split, mostly by session and arrival counters.
-_PRODUCER_META = re.compile(
-    r"(?:^\W*|\btick\s+)(?:\d{4}-\d\d-\d\d[T ])?\d\d?:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d|\s?UTC)?"
-    r"|(?:^\W*|(?<=,\s))session\s*#?\d+:"
-    r"|(?<=\barrival\s)#?\d+(?=\s+on\b)"
-    r"|\b(?:spot(?:\s+price)?|price)\s*[:=]\s*\$?\d+(?:[.,]\d+)*|\bspot\s+\$?\d+(?:[.,]\d+)*"
-    r"|\$?\d+(?:[.,]\d+)*\s*\(live\)",
-    re.I,
+# recall_deep_decision_grouping vetoes. An F099 arrival ("F099 arrival N on '<intent[:120]>': <decision>",
+# brain/continuation.py) is parsed once: its arrival number and a leading "Goal G-x, session N:" counter are dropped,
+# then the task text and the decision must be the same (and, when the task may be cut at 120 characters, the same
+# recorded root intention). Any other decision keeps the vetoes: only a leading "session N:" / goal-session counter and
+# a tick header's timestamp (at the start, or after "tick") are dropped; every other number, date, month, clock time,
+# goal or feature id, count, comparison operator and action (with the asset it acts on) must match. No code records a
+# spot price, so none is stripped. Prod 2026-12-13: 650 of 654 same-outcome pairs at cosine >= 0.90 were split, mostly
+# by F099 arrival and session counters.
+_F099 = re.compile(r"F099 arrival \d+ on '(.*)': (\w+)", re.S)
+_F099_INTENT_CHARS = 120  # continuation.py records intent[:120]
+_GOAL_SESSION = re.compile(r"^(\W*(?:Goal G-\d+, )?session )#?\d+:", re.I)
+_TICK_TIME = re.compile(
+    r"(?:^\W*|\btick\s+)(?:\d{4}-\d\d-\d\d[T ])?\d\d?:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d|\s?UTC)?", re.I
 )
 _NUMBER = re.compile(r"(?<![\w.])[-−]?\d+(?:[.,]\d+)*|\d+(?:[.,]\d+)*")
 _NEGATION = re.compile(r"\b(?:not|never|no|nor|cannot|without)\b|n['’]t\b", re.I)
-_ACTION = re.compile(r"\b(?:(hold|buy|sell|exit|enter|trim|short|clos)\w*|(add)(?:s|ed|ing)?)\b", re.I)
+_ACTION = re.compile(
+    r"\b(?:(hold|buy|sell|exit|enter|trim|short|clos|start|stop|paus|resum|enabl|disabl|open|approv|reject|accept"
+    r"|declin|remov|rais|increas|decreas|allow|block|deploy|revert|launch|cancel|delet)\w*|(add)(?:s|ed|ing)?)\b",
+    re.I,
+)
 _COMPARE = re.compile(r"\b(above|below|over|under|greater|less|higher|lower|exceed)s?\b|([<>]=?|[≤≥])", re.I)
+_MONTH = re.compile(
+    r"\b(Jan|January|Feb|February|Mar|March|Apr|April|May|June?|July?|Aug|August|Sept?|September|Oct|October|Nov"
+    r"|November|Dec|December)\b"
+)
 _TICKER = re.compile(r"\b[A-Z]{2,6}\b")
 _HISTORY_QUERY = re.compile(r"\b(?:history|historical|timeline|over time|every time|each time|how often)\b", re.I)
 
@@ -2501,11 +2509,16 @@ def _numbers(desc: str) -> list[str]:
 
 
 def _terms(desc: str) -> set:
-    """Comparison words and operators, and each action with its asset: the first ticker after it (before the next
-    action), else the last one before it, so "buy SOL sell ETH" differs from "buy ETH sell SOL"."""
+    """Comparison words and operators, months, and each action with its asset: the first ticker after it (before the
+    next action), else the last one before it, so "buy SOL sell ETH" differs from "buy ETH sell SOL"."""
     out: set = {(m.group(1) or m.group(2)).lower() for m in _COMPARE.finditer(desc)}
+    out |= {("month", m.group(1)[:3]) for m in _MONTH.finditer(desc)}
     acts = list(_ACTION.finditer(desc))
-    tickers = [(m.start(), m.group(0)) for m in _TICKER.finditer(desc) if not _ACTION.fullmatch(m.group(0))]
+    tickers = [
+        (m.start(), m.group(0))
+        for m in _TICKER.finditer(desc)
+        if not _ACTION.fullmatch(m.group(0)) and not _MONTH.fullmatch(m.group(0))
+    ]
     for i, a in enumerate(acts):
         stop = acts[i + 1].start() if i + 1 < len(acts) else len(desc)
         after = [t for p, t in tickers if a.end() <= p < stop]
@@ -2518,11 +2531,29 @@ def _negations(desc: str) -> list[str]:
     return sorted(m.lower().replace("’", "'") for m in _NEGATION.findall(desc))
 
 
-def _may_group(a_desc: str, b_desc: str) -> bool:
-    """A restatement, not a changed term or a reversal: once producer metadata is dropped, the same numbers,
-    negations, action-asset pairs and comparisons."""
-    a, b = _PRODUCER_META.sub(" ", a_desc), _PRODUCER_META.sub(" ", b_desc)
+def _may_group(a_desc: str, b_desc: str, a_root: str | None = None, b_root: str | None = None) -> bool:
+    """A restatement, not a changed term or a reversal (see the vetoes above). ``a_root``/``b_root``: the F099 root
+    intention each decision recorded (its ``context``), needed when an F099 task may be cut."""
+    fa, fb = _F099.fullmatch(a_desc.strip()), _F099.fullmatch(b_desc.strip())
+    if fa or fb:
+        if not (fa and fb) or fa.group(2) != fb.group(2):
+            return False
+        ta, tb = (" ".join(_GOAL_SESSION.sub(r"\1N:", f.group(1)).split()) for f in (fa, fb))
+        if ta != tb:
+            return False
+        cut = max(len(fa.group(1)), len(fb.group(1))) >= _F099_INTENT_CHARS
+        return not cut or (a_root is not None and a_root == b_root)
+    a, b = (_TICK_TIME.sub(" ", _GOAL_SESSION.sub(r"\1N:", d)) for d in (a_desc, b_desc))
     return _numbers(a) == _numbers(b) and _negations(a) == _negations(b) and _terms(a) == _terms(b)
+
+
+def _f099_root(context: str | None) -> str | None:
+    """The root intention an F099 decision recorded in its ``context`` JSON, or None."""
+    try:
+        root = json.loads(context or "").get("root_id")
+    except (ValueError, AttributeError):
+        return None
+    return str(root) if root else None
 
 
 async def _group_decisions(
@@ -2573,7 +2604,7 @@ async def _group_decisions(
         async with brain.db.session() as s:
             pairs = (await s.execute(sa_text(
                 "SELECT a.id, b.id, 1 - (a.embedding <=> b.embedding), a.created_at, b.created_at, "
-                "       a.description, b.description "
+                "       a.description, b.description, a.context, b.context "
                 "FROM brain.decisions a JOIN brain.decisions b ON b.agent_id = a.agent_id AND a.id < b.id "
                 "WHERE a.agent_id = :a AND a.id = ANY(CAST(:ids AS uuid[])) AND b.id = ANY(CAST(:ids AS uuid[])) "
                 "  AND (a.embedding <=> b.embedding) <= :d "
@@ -2594,9 +2625,9 @@ async def _group_decisions(
 
     cos: dict[tuple[UUID, UUID], float] = {}
     created: dict[UUID, datetime] = {}
-    for a, b, c, a_at, b_at, a_desc, b_desc in pairs:
+    for a, b, c, a_at, b_at, a_desc, b_desc, a_ctx, b_ctx in pairs:
         created[a], created[b] = a_at, b_at
-        if _may_group(a_desc, b_desc):
+        if _may_group(a_desc, b_desc, _f099_root(a_ctx), _f099_root(b_ctx)):
             cos[a, b] = cos[b, a] = float(c)
     members: dict[UUID, list[UUID]] = {}
     for d in sorted(created, key=lambda i: (created[i], str(i)), reverse=True):
