@@ -277,6 +277,27 @@ def names_day(text: str, day: date) -> bool:
     return day.isoformat() in text or re.search(pattern, text, re.IGNORECASE) is not None
 
 
+_MONTH_NUMBERS = {n.casefold(): i for i in range(1, 13) for n in (calendar.month_name[i], calendar.month_abbr[i])}
+_MONTH_NAME = "|".join(sorted(_MONTH_NUMBERS, key=len, reverse=True))
+_MONTH_DAY = re.compile(
+    rf"\b({_MONTH_NAME})\.?\s+([1-9]\d?)(?!\d)|(?<!\d)([1-9]\d?)(?:st|nd|rd|th)?\s+(?:of\s+)?({_MONTH_NAME})\.?(?!\w)",
+    re.IGNORECASE,
+)
+
+
+def named_days(text: str) -> tuple[set[date], set[str]]:
+    """The days ``names_day`` finds in ``text``: ISO dates, and "MM-DD" for a day named by its month, any year."""
+    isos: set[date] = set()
+    for found in re.findall(r"\d{4}-\d\d-\d\d", text):
+        try:
+            isos.add(date.fromisoformat(found))
+        except ValueError:
+            pass
+    pairs = _MONTH_DAY.findall(text)
+    month_days = {f"{_MONTH_NUMBERS[(m1 or m2).casefold()]:02d}-{int(d1 or d2):02d}" for m1, d1, d2, m2 in pairs}
+    return isos, month_days
+
+
 def as_date(value: object) -> date | None:
     """``value`` as a date: a date as is, a datetime's date, an ISO date or datetime string parsed; else None."""
     if isinstance(value, datetime):

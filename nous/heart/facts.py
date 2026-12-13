@@ -51,6 +51,7 @@ from nous.heart.temporal import (
     interval_relation,
     is_span,
     name_different_periods,
+    named_days,
     names_day,
     one_interval,
     period,
@@ -268,6 +269,9 @@ _KEY_KEEP_EVENT = "key_sweep_keep_both"
 _KEY_KEEP_RULE = "w-keyed-keep-2"
 _KEY_KEEP_DAYS = 30
 _SUBJECT_SUPERSESSION_CANDIDATES = 5
+# A CORRECTION's new text must retract something: "not June 9", "actually", "Correction:", "instead of".
+_RETRACTION = re.compile(r"\b(?:not|actually|correction|instead of)\b", re.IGNORECASE)
+_WRITTEN_YEAR = re.compile(r"(?<!\d)((?:19|20)\d\d)(?!\d)")
 
 
 # Migration 094: why a fact went inactive (heart.facts.deactivation_reason and
@@ -457,20 +461,36 @@ class FactManager:
 
     @staticmethod
     def _correction_ok(cls: dict, old: Fact, new: Fact) -> bool:
-        """A CORRECTION verdict at confidence >= 0.8 that names ``old``'s claim and ``new``'s different value.
+        """A CORRECTION verdict that ``new`` is current, at a confidence in [0.8, 1] (never NaN), on ``old``'s claim
+        (the same slot, or the same subject), whose new text retracts (``_RETRACTION``) and names ``old``'s claim and
+        ``new``'s different value.
 
-        The new text must restate the old claim: a date must be each row's own start, and the new text must name
-        the old day again; any other value must be words of both texts, replaced by words only ``new`` says."""
+        The new text must restate the old claim: a date must be each row's own start, the new text must name the
+        old day again, and any year it writes must be one of the two starts' years; any other value must be words of
+        both texts, replaced by words only ``new`` says."""
         try:
             conf = float(cls.get("confidence", 0.0))
         except (TypeError, ValueError):
             return False
         said = str(cls.get("corrected_claim") or "").strip().casefold()
         to = str(cls.get("corrected_to") or "").strip().casefold()
-        if cls.get("relation") != "CORRECTION" or conf < 0.8 or not said or not to or said == to:
+        old_text, new_text = (old.content or "").casefold(), (new.content or "").casefold()
+        slot = (old.subject_key, old.attribute_key)
+        same_claim = (all(slot) and slot == (new.subject_key, new.attribute_key)) or bool(
+            old.subject and old.subject.casefold() == (new.subject or "").casefold()
+        )
+        if (
+            cls.get("relation") != "CORRECTION"
+            or cls.get("current_fact") != "new"
+            or not 0.8 <= conf <= 1.0  # False for NaN
+            or not said
+            or not to
+            or said == to
+            or not same_claim
+            or not _RETRACTION.search(new_text)
+        ):
             return False
         was, now = as_date(said), as_date(to)
-        old_text, new_text = (old.content or "").casefold(), (new.content or "").casefold()
         if was is not None or now is not None:  # the new text must name the old day again ("..., not June 9")
             start = period(old).valid_from
             return (
@@ -478,6 +498,7 @@ class FactManager:
                 and was == start
                 and now == period(new).valid_from != was
                 and names_day(new_text, start)
+                and {int(y) for y in _WRITTEN_YEAR.findall(new_text)} <= {was.year, now.year}
             )
         return said in old_text and said in new_text and to in new_text and to not in old_text
 
@@ -487,12 +508,37 @@ class FactManager:
         """
         if (
             self._correction_ok(cls, old, new)
+            and not await self._start_shared(old, new, session)
             and self._pick_contradiction_winner(old, new) is new
             and await self.apply_supersession(new.id, old.id, session, close=False)
         ):
             return True
         await self._flag_contradiction_pair(old, new, session)
         return False
+
+    async def _start_shared(self, old: Fact, new: Fact, session: AsyncSession) -> bool:
+        """Another active row of ``old``'s claim (its subject or slot) starts on ``old``'s day: a correction naming
+        that day does not say which row it means, so it replaces none."""
+        start = period(old).valid_from
+        claim = [func.lower(Fact.subject) == old.subject.lower()] if old.subject else []
+        if old.subject_key and old.attribute_key:
+            claim.append(and_(Fact.subject_key == old.subject_key, Fact.attribute_key == old.attribute_key))
+        if start is None or not claim:
+            return False
+        twin = await session.scalar(
+            select(Fact.id)
+            .where(
+                Fact.agent_id == self.agent_id,
+                Fact.active == True,  # noqa: E712
+                Fact.id.notin_([old.id, new.id]),
+                func.coalesce(Fact.valid_from, Fact.event_date) == start,
+                or_(*claim),
+            )
+            .limit(1)
+        )
+        if twin is not None:
+            logger.warning("Correction %s names %s, the start of more than one row: nothing replaced", new.id, start)
+        return twin is not None
 
     def _corrects_a_point(self, old: HasInterval, new: HasInterval, new_text: str | None) -> bool:
         """An old one-day event and a new span whose text names that day again: the only point/span pair judged,
@@ -1919,20 +1965,42 @@ class FactManager:
             conditions.append(or_(Fact.event_date.is_(None), Fact.event_date == new_event_date))
         # Only the nearest few candidates, served by the HNSW index.
         await set_local_ef_search(session, 100)
-        exact_days = self._exact_days_on()
-        # shortcut: a named row is found only within the nearest 20, widen if corrections are seen missed past it
-        horizon = 20 if exact_days and new_content else _SUBJECT_SUPERSESSION_CANDIDATES
-        result = await session.execute(select(Fact).where(*conditions).order_by(distance).limit(horizon))
+        result = await session.execute(
+            select(Fact).where(*conditions).order_by(distance).limit(_SUBJECT_SUPERSESSION_CANDIDATES)
+        )
         candidates = list(result.scalars().all())
-        if exact_days:  # a correction restates the old start ("not on 2026-01-15"): that row is judged too
-            nearest = candidates[:_SUBJECT_SUPERSESSION_CANDIDATES]
-            named = [
-                r
-                for r in candidates[_SUBJECT_SUPERSESSION_CANDIDATES:]
-                if (start := period(r).valid_from) not in (None, new_interval.valid_from)
-                and names_day(new_content, start)
-            ]
-            candidates = nearest + named
+        if self._exact_days_on() and _RETRACTION.search(new_content):
+            # A correction restates the old start ("not on 2026-01-15"): the row starting that day is found by its
+            # day and judged first, within the same five. Two or more such rows: ambiguous, none is judged.
+            def names_start(r: Fact) -> bool:
+                return (start := period(r).valid_from) not in (None, new_interval.valid_from) and names_day(
+                    new_content, start
+                )
+
+            isos, month_days = named_days(new_content)
+            start_col = func.coalesce(Fact.valid_from, Fact.event_date)
+            found = await session.execute(
+                select(Fact)
+                .where(
+                    *conditions,
+                    or_(start_col.in_(isos), func.to_char(start_col, "MM-DD").in_(month_days)),
+                    start_col.is_distinct_from(new_interval.valid_from),
+                )
+                .order_by(distance)
+                .limit(2)
+            )
+            named = [r for r in found.scalars().all() if names_start(r)]
+            if len(named) == 1:
+                rest = [r for r in candidates if r.id != named[0].id]
+                candidates = [named[0], *rest][:_SUBJECT_SUPERSESSION_CANDIDATES]
+            elif named:
+                logger.warning("Correction %s names a day more than one row starts on: none judged", new_fact_id)
+                new_fact = await self._get_fact_orm(new_fact_id, session)
+                if new_fact is not None:
+                    await self._flag_contradiction_pair(named[0], new_fact, session)
+                if keep_both_ids is not None:
+                    keep_both_ids.extend(r.id for r in named)
+                candidates = [r for r in candidates if not names_start(r)]
         for old in candidates:
             # Audit S11: a fact the F377 tiebreaker (or the S3 band
             # classifier) just ruled DISTINCT must not be superseded —

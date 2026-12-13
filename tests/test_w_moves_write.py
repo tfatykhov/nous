@@ -568,8 +568,11 @@ async def test_a_contradiction_between_two_starts_keeps_both_flagged(heart, monk
         {**CORRECTED, "corrected_claim": "Lima", "corrected_to": "Cusco"},  # a value the new text never says
         {**CORRECTED, "corrected_claim": "", "corrected_to": ""},  # names nothing
         {**CORRECTED, "confidence": 0.7},
+        {**CORRECTED, "current_fact": "old"},
+        {**CORRECTED, "confidence": float("nan")},
+        {**CORRECTED, "confidence": 1.5},
     ],
-    ids=["wrong_row", "same_date", "other_date", "value_not_said", "empty", "unsure"],
+    ids=["wrong_row", "same_date", "other_date", "value_not_said", "empty", "unsure", "current_old", "nan", "over_one"],
 )
 @pytest.mark.usefixtures("own_agent")
 async def test_a_correction_that_does_not_validate_keeps_both_flagged(heart, monkeypatch, verdict, s, keys):
@@ -578,6 +581,32 @@ async def test_a_correction_that_does_not_validate_keeps_both_flagged(heart, mon
     assert old.active and old.superseded_by is None and old.valid_to is None
     assert new.active and new.superseded_by is None
     assert new.contradiction_of == old.id
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("keys", [False, True], ids=["subject", "keyed"])
+@pytest.mark.parametrize(
+    ("first", "second", "verdict"),
+    [
+        # Codex: a sentence of two moves restates the first day without retracting it
+        (
+            (LIMA, "2026-04-01"),
+            ("The office moved to Lima on April 1 and then to Quito on July 1.", "2026-07-01"),
+            {**CORRECTED, "corrected_claim": "2026-04-01", "corrected_to": "2026-07-01"},
+        ),
+        # the written year contradicts the corrected dates
+        ((JUNE_9, "2026-06-09"), ("Correction: in Lima since June 2, 2025, not June 9.", "2026-06-02"), CORRECTED),
+    ],
+    ids=["two_moves_no_retraction", "conflicting_year"],
+)
+@pytest.mark.usefixtures("own_agent")
+async def test_a_correction_the_new_text_does_not_retract_cleanly_keeps_both_flagged(
+    heart, monkeypatch, first, second, verdict, keys
+):
+    _setup(heart, monkeypatch, s=True, keys=keys, verdict=verdict)
+    old, new = await _pair(heart, first, second, keys)
+    assert old.active and old.superseded_by is None
+    assert new.active and new.contradiction_of == old.id
 
 
 POINT_CORRECTION = "Correction: the office has been in Quito since 2026-01-10, not January 15."
@@ -665,9 +694,11 @@ async def test_the_classifier_offers_a_correction_only_with_the_switch_on(monkey
     ],
 )
 def test_names_day(text, named):
-    from nous.heart.temporal import names_day
+    from nous.heart.temporal import named_days, names_day
 
     assert names_day(text, D(2026, 1, 15)) is named
+    isos, month_days = named_days(text)  # the subject path's lookup finds the same day
+    assert (D(2026, 1, 15) in isos or "01-15" in month_days) is named
 
 
 @pytest.mark.postgres_only
@@ -749,9 +780,9 @@ CROWD_CORRECTION = "Correction: the office moved to Quito on 2026-01-12, not on 
 @pytest.mark.parametrize("keys", [False, True], ids=["summary", "list"])
 @pytest.mark.usefixtures("own_agent")
 async def test_a_correction_reaches_the_row_it_names_behind_five_nearer_rows(heart, monkeypatch, keys, switch, point):
-    """W replay, summary and list routes (R2 off): five same-subject rows sit nearer the correction than Quito, so
-    the subject path's nearest-five never judged Quito. Switch on, the row whose start the correction names is
-    judged too and replaced; switch off, main judges the nearest five only."""
+    """W replay, summary and list routes (R2 off): 21 same-subject rows sit nearer the correction than Quito, so
+    the subject path's nearest-five never judged Quito. Switch on, the one row whose start the correction names is
+    found by its day, judged first within the five, and replaced; switch off, main judges the nearest five only."""
     agent = heart.facts.agent_id
     verdict = {**CORRECTED, "corrected_claim": "2026-01-15", "corrected_to": "2026-01-12"}
     cls = _setup(heart, monkeypatch, s=False, keys=keys, switch=switch)
@@ -767,12 +798,12 @@ async def test_a_correction_reaches_the_row_it_names_behind_five_nearer_rows(hea
         if point:
             quito.valid_from = quito.valid_to = D(2026, 1, 15)
         s.add(quito)
-        for i in range(5):
+        for i in range(21):
             row = Fact(
                 agent_id=agent,
                 content=f"The office has desk number {i + 1}.",
                 subject="office location",
-                embedding=_axis(0.9 + 0.01 * i, 20 + i),
+                embedding=_axis(0.9 + 0.002 * i, 20 + i),
                 learned_at=datetime(2026, 11, 2, tzinfo=UTC),
                 active=True,
                 category="technical",
@@ -795,12 +826,56 @@ async def test_a_correction_reaches_the_row_it_names_behind_five_nearer_rows(hea
     async with heart.db.session() as session:
         old = await _row(session, quito_id)
     if switch:
-        assert QUITO in judged
+        assert QUITO in judged and len(judged) <= 6  # within main's budget: five, then the scan's one
         assert old.active is False and old.superseded_by == detail.id
     else:
-        desks = [f"The office has desk number {i}." for i in (5, 4, 3, 2, 1)]
+        desks = [f"The office has desk number {i}." for i in (21, 20, 19, 18, 17)]
         assert judged == [*desks, desks[0]]  # main: the nearest five, then the scan's nearest one
         assert old.active and old.superseded_by is None
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("switch", [True, False], ids=["switch_on", "switch_off"])
+@pytest.mark.usefixtures("own_agent")
+async def test_a_correction_naming_a_day_many_rows_share_replaces_nothing(heart, monkeypatch, switch):
+    """Codex item 2: 25 same-subject rows start on the day the correction names, and the judge calls every pair a
+    valid CORRECTION. Which row is meant is ambiguous: none is replaced, the correction is flagged, and the
+    classifier is called no more than main's budget (the nearest five, then the scan's one)."""
+    from nous.heart.facts import _SUBJECT_SUPERSESSION_CANDIDATES
+
+    agent = heart.facts.agent_id
+    verdict = {**CORRECTED, "corrected_claim": "2026-01-15", "corrected_to": "2026-01-12"}
+    cls = _setup(heart, monkeypatch, s=False, switch=switch, verdict=verdict)
+    async with heart.db.session() as s:
+        rows = [
+            Fact(
+                agent_id=agent,
+                content=f"The office moved to Quito on 2026-01-15 (record {i}).",
+                subject="office location",
+                embedding=_axis(0.86 + 0.003 * i, 20 + i),
+                learned_at=datetime(2026, 11, 1, tzinfo=UTC),
+                active=True,
+                category="technical",
+                valid_from=D(2026, 1, 15),
+            )
+            for i in range(25)
+        ]
+        s.add_all(rows)
+        await s.commit()
+        ids = [r.id for r in rows]
+    detail = await heart.learn(
+        FactInput(
+            content=CROWD_CORRECTION, subject="office location", source="episode_summarizer", valid_from=D(2026, 1, 12)
+        ),
+        precomputed_embedding=_axis(1.0, 1),
+    )
+    assert cls.await_count <= _SUBJECT_SUPERSESSION_CANDIDATES + 1
+    async with heart.db.session() as session:
+        kept = [await _row(session, i) for i in ids]
+        new = await _row(session, detail.id)
+    assert all(r.active and r.superseded_by is None for r in kept)
+    if switch:
+        assert new.active and new.contradiction_of in ids
 
 
 # Keyed sweep, switch on, S off: a judged move both keep is recorded and not judged again while it holds.
