@@ -434,8 +434,13 @@ def _keyed(interval: Interval, subject: str | None, attribute: str | None) -> Si
         (LIMA, LIMA, None, ("office", "location"), False),  # one keyed, one not
         ("Revenue grew +5% from 2026-04-01.", "Revenue grew -5% from 2026-04-01.", None, None, False),  # signs
         ("the office moved on 2026-04-01.", "the office moved on 2026-04-01.", None, None, False),  # no value
+        (LIMA, "The office moved from Lima on 2026-04-01.", None, None, False),  # a direction away
+        (LIMA, "The office did not move to Lima on 2026-04-01.", None, None, False),  # a negation
     ],
-    ids=["relocated", "month_name", "quito", "quito_keyed", "other_slot", "half_key", "one_keyed", "sign", "none"],
+    ids=[
+        *("relocated", "month_name", "quito", "quito_keyed", "other_slot", "half_key", "one_keyed", "sign", "none"),
+        *("from", "not"),
+    ],
 )
 def test_restates_needs_positive_evidence_of_one_claim(stored_text, new_text, stored_slot, new_slot, expected):
     """Codex W-final item 1: the same start and two missing keys are not one claim; the texts must state one value."""

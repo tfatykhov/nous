@@ -277,6 +277,8 @@ _DATE_PHRASE = re.compile(
     rf"(?:,?\s+{_YEAR}\b)?",
     re.IGNORECASE,
 )
+# A negation or a direction away: "did not move to Lima" and "moved from Lima" state another claim with one value.
+_TURN = re.compile(r"\b(?:not|never|no|from|left|former|formerly)\b|n't", re.IGNORECASE)
 # A value: a signed number ("+5%", "-5%", "2,000") or a capitalised word ("Lima", "Acme").
 _VALUE = re.compile(r"[+\-−]?\d[\d.,]*%?|\b[A-Z][\w'-]*")
 
@@ -291,11 +293,14 @@ def _values(text: str) -> set[str]:
 def same_value(a: str | None, b: str | None) -> bool:
     """Positive evidence that two texts state one value: the same non-empty set of value tokens (capitalised
     words, signed numbers) once date phrases are dropped. "moved to Lima" and "relocated to Lima" do;
-    "Lima" and "Quito", "+5%" and "-5%", or two texts with no value token at all do not.
+    "Lima" and "Quito", "+5%" and "-5%", "to Lima" and "from Lima" or "not to Lima", or two texts with no value
+    token at all do not.
     shortcut: a lowercase value ("fourth floor" vs "fifth floor" beside a shared name) is not read and folds;
     upgrade if same-start restatements of lowercase values are seen merging."""
-    va = _values(a or "")
-    return bool(va) and va == _values(b or "")
+    a, b = a or "", b or ""
+    va = _values(a)
+    turns = [sorted(t.casefold() for t in _TURN.findall(x)) for x in (a, b)]
+    return bool(va) and va == _values(b) and turns[0] == turns[1]
 
 
 def close_before(start: date) -> date:
