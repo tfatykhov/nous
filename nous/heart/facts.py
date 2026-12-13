@@ -4848,13 +4848,15 @@ class FactManager:
                 ", ".join(f"{f}.{c} AS {c}{n}" for n, f in ((1, "f1"), (2, "f2")) for c in _F031_STATE_COLS[1:])
                 + f", {period_key} AS period_key,"
             )
+            # NOT IN over an uncorrelated set, so the keys are hashed once a query; a correlated NOT EXISTS
+            # took a nested loop under asyncpg's generic plan, a full pass over the skips per candidate pair.
             skip_clause = f"""
-              AND NOT EXISTS (
-                  SELECT 1 FROM nous_system.events e
+              AND {period_key} NOT IN (
+                  SELECT e.data->>'key' FROM nous_system.events e
                   WHERE e.agent_id = :agent_id
                     AND e.event_type = 'f031_period_skip'
                     AND e.created_at > now() - (:period_skip_days * interval '1 day')
-                    AND e.data->>'key' = {period_key}
+                    AND e.data->>'key' IS NOT NULL
               )"""
             offset_clause = "OFFSET :offset"
             tie_order = ", f1.id, f2.id"
