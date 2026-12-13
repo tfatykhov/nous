@@ -15,6 +15,7 @@ Each switch off is today's behaviour (the spreading SQL snapshot pins the text).
 from __future__ import annotations
 
 import contextlib
+import re
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -306,7 +307,8 @@ async def test_with_the_veto_a_served_end_warns_alone_but_never_about_a_retired_
     await _ff(session, agent, shown, retired, "contradicts")
 
     async def edges(ids: set[UUID], veto: bool) -> set[tuple[UUID, UUID]]:
-        rows = (await session.execute(_contradiction_select(agent, ids, veto=veto))).scalars().all()
+        nodes = {(i, "fact") for i in ids}
+        rows = (await session.execute(_contradiction_select(agent, nodes, veto=veto))).scalars().all()
         return {(r.source_id, r.target_id) for r in rows}
 
     assert await edges({shown, other}, veto=False) == set()
@@ -390,6 +392,10 @@ async def test_rebuild_script_dry_run_counts_then_adds_once(db):
             other = await _fact(s, agent)
             await s.execute(sql, {"i": str(other), "t": str(f[0])})
             await _ff(s, agent, f[0], other, "contradicts")  # already linked, reverse direction
+            g0, g1 = await _fact(s, agent), await _fact(s, agent)
+            await s.execute(sql, {"i": str(g0), "t": str(g1)})
+            await _ff(s, agent, g0, g1, "contradicts")  # already linked both ways
+            await _ff(s, agent, g1, g0, "contradicts")
             await s.commit()
         conf_sql = text("SELECT id, confidence FROM heart.facts WHERE agent_id = :a")
         async with db.session() as s:
@@ -397,20 +403,20 @@ async def test_rebuild_script_dry_run_counts_then_adds_once(db):
 
         dry = await mod.run(db, agent, apply=False)
         assert dry == {
-            "pointers": 6,
+            "pointers": 7,
             "self": 1,
             "missing_fact": 1,
-            "already_linked": 2,
+            "already_linked": 3,
             "to_add": 2,
             "added": 0,
             "raced": 0,
             "failed": 0,
-            "both_ways": 0,
+            "both_ways": 1,
         }
         applied = await mod.run(db, agent, apply=True)
-        assert (applied["to_add"], applied["added"], applied["failed"], applied["both_ways"]) == (2, 2, 0, 0)
+        assert (applied["to_add"], applied["added"], applied["failed"], applied["both_ways"]) == (2, 2, 0, 1)
         again = await mod.run(db, agent, apply=True)
-        assert (again["to_add"], again["added"], again["already_linked"]) == (0, 0, 4)
+        assert (again["to_add"], again["added"], again["already_linked"], again["both_ways"]) == (0, 0, 5, 1)
         async with db.session() as s:
             rows = await s.execute(
                 text(
@@ -420,7 +426,7 @@ async def test_rebuild_script_dry_run_counts_then_adds_once(db):
                 {"a": agent},
             )
             got = {(r.source_id, r.target_id, float(r.weight)) for r in rows}
-        assert (f[0], f[1], 1.0) in got and len(got) == 3  # one edge for the two pointers at each other
+        assert (f[0], f[1], 1.0) in got and len(got) == 5  # one edge for the two pointers at each other
         assert {(f[2], f[3], 1.0), (f[3], f[2], 1.0)} & got
         async with db.session() as s:  # the script touches no confidence
             assert set((await s.execute(conf_sql, {"a": agent})).all()) == before
@@ -490,3 +496,106 @@ async def test_a_three_decision_group_with_one_conflict_renders_the_vetoed_winne
         assert await rendered(graph_contradiction_veto_enabled=True) == [d2, d3]
     finally:
         await _clear(db, agent)
+
+
+# ---- Codex post-merge review of #1073 (2026-12-13) -----------------------------------------------------------------
+
+
+@pytest.mark.postgres_only
+async def test_one_hop_guard_does_not_fan_out_from_a_retired_seed(db, session):
+    agent = _agent()
+    retired, live = await _fact(session, agent, active=False), await _fact(session, agent)
+    await _ff(session, agent, retired, live, "happened_before", method="deterministic")
+    foreign = await _fact(session, "someone-else")
+    await _ff(session, agent, foreign, live)
+
+    async def ids(seed: UUID, relation: str | None = None, **flags: Any) -> list[UUID]:
+        brain = Brain(database=db, settings=_settings(agent, **flags))
+        return [r.id for r in await brain.neighbors(seed, "fact", relation=relation, session=session)]
+
+    guard = {"graph_skip_inactive_walk_enabled": True}
+    assert await ids(retired) == [live]
+    assert await ids(retired, **guard) == []
+    assert await ids(foreign, **guard) == []  # another agent's fact is no seed either
+    assert await ids(retired, "happened_before", **guard) == [live]  # explicit relation inspection is unchanged
+
+
+async def _reused_id_graph(session, agent: str) -> tuple[UUID, UUID]:
+    """Codex's repro: facts A and B conflict, and decision D, which reuses A's UUID, links positively to B."""
+    a, b = await _fact(session, agent), await _fact(session, agent)
+    await _ff(session, agent, a, b, "contradicts")
+    await insert_edge(session, agent, a, b, tgt_type="fact", weight=0.9)  # (a, decision) -> (b, fact)
+    return a, b
+
+
+ALL_ON = dict.fromkeys(("graph_skip_inactive_walk_enabled", "graph_contradiction_veto_enabled"), True)
+
+
+@pytest.mark.postgres_only
+async def test_a_reused_id_of_another_type_does_not_spread_past_the_veto(session):
+    agent = _agent()
+    a, b = await _reused_id_graph(session, agent)
+    assert b in await _spread(session, agent, [(a, "fact", 0.8)])  # off: today's untyped walk
+    assert await _spread(session, agent, [(a, "fact", 0.8)], **ALL_ON) == {a: 0}
+    assert b in await _spread(session, agent, [(a, "decision", 0.8)], **ALL_ON)  # D's own link still walks
+
+
+@pytest.mark.postgres_only
+async def test_a_reused_id_of_another_type_stays_out_of_the_fan_count(session):
+    agent = _agent()
+    s, h = uuid4(), uuid4()
+    leaves = [uuid4() for _ in range(10)]
+    await insert_edge(session, agent, s, h)
+    for leaf in leaves:
+        await insert_edge(session, agent, h, leaf)
+    for _ in range(5):  # an episode that reuses the hub's id
+        await insert_edge(session, agent, h, uuid4(), src_type="episode")
+    flags = {"spreading_fan_normalisation_enabled": True, "graph_contradiction_veto_enabled": True}
+    rows = await spreading_activation_search(
+        session, agent, [(s, "decision", 0.8)], _settings(agent, **flags), limit=100
+    )
+    assert {r[0]: r[2] for r in rows}[leaves[0]] == pytest.approx(0.8 * 0.5 * 0.5 * (10 / 11) ** 0.5)
+
+
+@pytest.mark.postgres_only
+async def test_a_reused_id_of_another_type_neither_boosts_nor_touches_a_conflicting_pair(session):
+    agent = _agent()
+    a, b = await _reused_id_graph(session, agent)
+    on = {**ALL_ON, "graph_adjacency_max_per_pair_enabled": True}
+    assert await _boost(session, agent, (a, b), **on) == pytest.approx({a: 1.0, b: 1.0})
+    assert await _boost(session, agent, (a, b), graph_contradiction_veto_enabled=True) == pytest.approx(
+        {a: 1.0, b: 1.0}
+    )
+
+    brain = SimpleNamespace(agent_id=agent, settings=_settings(agent, **on), db=_Db(session))
+    with patch("nous.brain.tinyhippo_lite.record_recall_touches") as rec:
+        await _record_recall_reactivation(brain, _results(a, b))  # type: ignore[arg-type]
+    assert not rec.called
+
+
+@pytest.mark.postgres_only
+async def test_with_the_veto_stage5_matches_a_served_end_by_type(session):
+    agent = _agent()
+    a, b = await _reused_id_graph(session, agent)
+
+    async def edges(nodes: set[tuple[UUID, str]], veto: bool) -> set[tuple[UUID, UUID]]:
+        rows = (await session.execute(_contradiction_select(agent, nodes, veto=veto))).scalars().all()
+        return {(r.source_id, r.target_id) for r in rows}
+
+    assert await edges({(a, "decision")}, veto=True) == set()
+    assert await edges({(a, "fact")}, veto=True) == {(a, b)}
+    assert await edges({(a, "decision"), (b, "fact")}, veto=False) == {(a, b)}  # off: ids only, as today
+
+
+def test_stage5_sql_with_the_veto_off_is_unchanged():
+    from sqlalchemy.dialects import postgresql
+
+    sql = str(_contradiction_select("x", {(uuid4(), "fact"), (uuid4(), "decision")}, veto=False).compile(
+        dialect=postgresql.dialect()
+    ))
+    sql = re.sub(r"::[A-Z]+", "", sql)  # newer SQLAlchemy (CI) renders bind casts such as ::VARCHAR
+    assert sql.endswith(
+        "FROM brain.graph_edges \nWHERE brain.graph_edges.agent_id = %(agent_id_1)s AND brain.graph_edges.relation = "
+        "%(relation_1)s AND brain.graph_edges.source_id IN (__[POSTCOMPILE_source_id_1]) AND "
+        "brain.graph_edges.target_id IN (__[POSTCOMPILE_target_id_1])"
+    )

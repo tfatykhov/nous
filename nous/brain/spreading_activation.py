@@ -90,7 +90,12 @@ def should_use_spreading_activation(
     return cached_density >= settings.spreading_activation_density_threshold
 
 
-def _fan_factor_sql(edge_filter_sql: str) -> str:
+def _type_at_a(col_prefix: str, end: str, typed: bool) -> str:
+    """Graph fixes: the edge's ``end`` ("source" or "target") also has frontier node ``a``'s type; "" while off."""
+    return f" AND {col_prefix}{end}_type = a.node_type" if typed else ""
+
+
+def _fan_factor_sql(edge_filter_sql: str, typed: bool = False) -> str:
     """F105: the fan factor of the frontier node ``a``, as a one-row subquery.
 
     For ``a``'s degree ``d`` (edges where it is ``source_id`` or ``target_id``,
@@ -102,13 +107,15 @@ def _fan_factor_sql(edge_filter_sql: str) -> str:
     10 / 41 to 0. It is joined LATERAL before the edge join so that it runs
     once per frontier row; EXPLAIN on realistic graphs shows that plan. The
     planner may still evaluate it once per joined edge (it does on very small
-    graphs), which changes the cost only, never the value.
+    graphs), which changes the cost only, never the value. ``typed`` (graph
+    fixes) also matches ``a``'s node type at each end.
     """
     return (
         "SELECT CASE WHEN COUNT(*) <= CAST(:fan_free AS FLOAT) THEN 1.0"
         " ELSE POWER(CAST(:fan_free AS FLOAT) / COUNT(*), CAST(:fan_exp AS FLOAT)) END AS factor"
         " FROM brain.graph_edges e2"
-        " WHERE (e2.source_id = a.id OR e2.target_id = a.id)"
+        f" WHERE (e2.source_id = a.id{_type_at_a('e2.', 'source', typed)}"
+        f" OR e2.target_id = a.id{_type_at_a('e2.', 'target', typed)})"
         " AND e2.agent_id = :agent_id"
         f" AND {edge_filter_sql}"
     )
@@ -312,6 +319,10 @@ async def spreading_activation_search(
     # seeds; both apply to the traversal and the fan count alike.
     skip_inactive = getattr(settings, "graph_skip_inactive_walk_enabled", False) is True
     veto = getattr(settings, "graph_contradiction_veto_enabled", False) is True
+    # With either one on, a frontier node is matched by type and id (a decision reusing a fact's UUID is another node)
+    # in the join, the direction choice and the fan count.
+    typed = skip_inactive or veto
+    e_src, e_tgt = _type_at_a("e.", "source", typed), _type_at_a("e.", "target", typed)
 
     def edge_filter(col_prefix: str) -> str:
         sql = spreading_exclusion_sql(
@@ -341,7 +352,7 @@ async def spreading_activation_search(
     if getattr(settings, "spreading_fan_normalisation_enabled", False):
         params["fan_free"] = int(getattr(settings, "spreading_fan_free_degree", 10))
         params["fan_exp"] = float(getattr(settings, "spreading_fan_exponent", 0.5))
-        fan_join = f"\n            CROSS JOIN LATERAL ({_fan_factor_sql(edge_filter('e2.'))}) fan"
+        fan_join = f"\n            CROSS JOIN LATERAL ({_fan_factor_sql(edge_filter('e2.'), typed)}) fan"
         fan_mult = "\n                    * fan.factor"
     seed_parent = step_parent = ranked_parent = final_parent = ""
     if parent_out is not None:
@@ -432,8 +443,8 @@ async def spreading_activation_search(
             UNION ALL
 
             SELECT
-                CASE WHEN e.source_id = a.id THEN e.target_id ELSE e.source_id END,
-                CASE WHEN e.source_id = a.id THEN e.target_type ELSE e.source_type END,
+                CASE WHEN e.source_id = a.id{e_src} THEN e.target_id ELSE e.source_id END,
+                CASE WHEN e.source_id = a.id{e_src} THEN e.target_type ELSE e.source_type END,
                 -- Clamp the weight term at 1.0 (no DB CHECK on
                 -- graph_edges.weight). CASE, not LEAST: the suite's default
                 -- SQLite backend has no LEAST() (codex PR #558 P2).
@@ -445,7 +456,7 @@ async def spreading_activation_search(
                 a.seed_id{step_parent}
             FROM activation a{fan_join}
             JOIN brain.graph_edges e
-                ON (e.source_id = a.id OR e.target_id = a.id)
+                ON (e.source_id = a.id{e_src} OR e.target_id = a.id{e_tgt})
             WHERE a.depth < :max_depth
                 -- 2b: exclude non-associative edges (lineage supersedes,
                 -- negative contradicts, temporal happened_before, builder

@@ -9,8 +9,9 @@ pointers at each other give one edge. No confidence is touched.
 
 It connects with the app's own settings (on a deployment with database roles, the ``nous_app`` login, which may
 write ``brain.graph_edges``; the read-only ``nous_reader`` cannot). It prints aggregate counts only. With ``--apply``
-it then reads the pairs back: a pair without an edge is a failure (exit 1), and a pair with edges both ways means a
-live writer raced it (reported, not fixed). A second run adds zero.
+it then reads the pairs back: a pair without an edge is a failure (exit 1). ``both_ways`` counts every valid pointer
+pair, already linked or just written, with edges in both directions (a live writer raced, or an older write; reported,
+not fixed). A second run adds zero.
 
 Usage::
 
@@ -49,6 +50,10 @@ async def _linked(session, agent_id: str) -> set[tuple[UUID, UUID]]:
     return {(r.source_id, r.target_id) for r in await session.execute(_LINKED, {"a": agent_id})}
 
 
+def _both_ways(pairs: set[frozenset], linked: set[tuple[UUID, UUID]]) -> int:
+    return sum((a, b) in linked and (b, a) in linked for a, b in map(tuple, pairs))
+
+
 async def run(db: Database, agent_id: str, *, apply: bool) -> dict[str, int]:
     """Count (and with ``apply`` write and verify) the missing edges; returns the counts."""
     counts = dict.fromkeys(
@@ -57,7 +62,7 @@ async def run(db: Database, agent_id: str, *, apply: bool) -> dict[str, int]:
     todo: list[tuple[UUID, UUID]] = []
     async with db.session() as session:
         linked = await _linked(session, agent_id)
-        seen: set[frozenset] = set()
+        valid: set[frozenset] = set()  # unique pairs of two existing facts
         for r in await session.execute(_POINTERS, {"a": agent_id}):
             counts["pointers"] += 1
             pair = frozenset((r.holder, r.target))
@@ -65,13 +70,15 @@ async def run(db: Database, agent_id: str, *, apply: bool) -> dict[str, int]:
                 counts["self"] += 1
             elif not r.target_exists:
                 counts["missing_fact"] += 1
-            elif (r.holder, r.target) in linked or (r.target, r.holder) in linked or pair in seen:
+            elif (r.holder, r.target) in linked or (r.target, r.holder) in linked or pair in valid:
                 counts["already_linked"] += 1
+                valid.add(pair)
             else:
-                seen.add(pair)
+                valid.add(pair)
                 todo.append((r.holder, r.target))
         counts["to_add"] = len(todo)
         if not apply or not todo:
+            counts["both_ways"] = _both_ways(valid, linked)
             return counts
         facts = FactManager(db, None, agent_id)
         for holder, target in todo:
@@ -83,7 +90,7 @@ async def run(db: Database, agent_id: str, *, apply: bool) -> dict[str, int]:
         forward, back = (holder, target) in after, (target, holder) in after
         # raced: only the reverse edge is there, a live writer linked the pair first (explained, not a failure)
         counts["added" if forward else "raced" if back else "failed"] += 1
-        counts["both_ways"] += forward and back
+    counts["both_ways"] = _both_ways(valid, after)
     return counts
 
 
