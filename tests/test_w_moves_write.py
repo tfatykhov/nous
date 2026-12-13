@@ -154,6 +154,16 @@ async def test_with_the_switch_off_two_moves_fold_as_on_main(heart, session, mon
     assert cls.await_count == 0
 
 
+@pytest.mark.postgres_only
+async def test_with_the_switch_off_an_undated_near_duplicate_is_confirmed_as_on_main(heart, session, monkeypatch):
+    """Prod's configuration (W on, switch off): the dedup probe selects no content, and must not read it."""
+    cls = _setup(heart, monkeypatch, s=False, switch=False)
+    first = await _learn(heart, session, "The office is in the Torres building in Quito, second floor.", 1.0)
+    again = await _learn(heart, session, "The office is on the second floor of the Torres building in Quito.", 0.97)
+    assert again == first
+    assert cls.await_count == 0
+
+
 @pytest.mark.parametrize("switch", [True, False], ids=["switch_on", "switch_off"])
 @pytest.mark.parametrize(
     ("hit", "candidate"),
@@ -317,6 +327,27 @@ async def test_the_keyed_sweep_resolves_different_starts_by_verdict(heart, monke
         assert await heart.facts.find_key_conflict_pairs(limit=10) == []  # converged under S
     else:  # a corrected start: the later statement wins although its start is earlier, no end stamped
         assert superseded is True and o.active is False and o.superseded_by == new.id and o.valid_to is None
+
+
+@pytest.mark.postgres_only
+@pytest.mark.usefixtures("own_agent")
+async def test_with_the_switch_off_the_keyed_sweep_supersedes_a_move_as_on_main(heart, monkeypatch):
+    """W on, switch off, S on: main's sweep supersedes the earlier start and closes it the day before."""
+    from datetime import UTC, datetime
+
+    _flags(heart, s=True, **MAIN)
+    _classifier(monkeypatch, heart, UPDATE_NEW)
+    agent = heart.facts.agent_id
+    old = await _stored(heart, agent, QUITO, datetime(2026, 11, 1, tzinfo=UTC), valid_from=D(2026, 1, 15))
+    new = await _stored(heart, agent, BOGOTA, datetime(2026, 11, 2, tzinfo=UTC), valid_from=D(2026, 7, 1))
+    pairs = await heart.facts.find_key_conflict_pairs(limit=10)
+    assert [(p["id1"], p["id2"]) for p in pairs] == [(old.id, new.id)]
+    p = pairs[0]
+    assert await heart.facts.resolve_key_conflict_pair(p["id1"], p["id2"], p["c1"], p["c2"]) is True
+    async with heart.db.session() as s:
+        o, n = await s.get(Fact, old.id), await s.get(Fact, new.id)
+    assert o.active is False and o.superseded_by == new.id and o.valid_to == D(2026, 6, 30)
+    assert n.active and n.valid_to is None
 
 
 @pytest.mark.postgres_only
