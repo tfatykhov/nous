@@ -1432,8 +1432,13 @@ async def _run_stages(
                 # attribution corrected for the graph seed loops.
                 acc.attempted_legs.add("keyed")
                 acc.keyed_leg_used = True
+                # Recall quality B: rare keys first, common keys give way. Round 1 only:
+                # round 2 hops from these rows and never re-queries the request's own keys.
+                rare_first = {}
+                if getattr(settings, "keyed_fact_leg_rare_first_enabled", False):
+                    rare_first["common_key_limit"] = int(getattr(settings, "keyed_fact_leg_common_key_limit", 25))
                 acc.keyed_results = await heart.facts.fetch_by_entity_keys(
-                    candidates, limit=getattr(settings, "keyed_fact_leg_k", 8)
+                    candidates, limit=getattr(settings, "keyed_fact_leg_k", 8), **rare_first
                 )
         except Exception as exc:
             note_stage_error(acc.stage_errors, acc.stage_error_msgs, "keyed", exc)
@@ -1699,6 +1704,12 @@ async def _run_stages(
         if any(hr.type in ("fact", "episode") for hr in acc.heart_results[:3]):
             acc.attempted_legs.add("heart_graph")
         seen_graph: dict[UUID, "NeighborResult"] = {}
+        # Recall quality B: one gate per recall, so the query is embedded at most once.
+        dec_gate = (
+            _LinkedDecisionGate(brain, query, settings, acc)
+            if getattr(settings, "recall_deep_linked_decision_relevance_enabled", False)
+            else None
+        )
         for hr in acc.heart_results[:3]:
             if hr.type in ("fact", "episode"):
                 try:
@@ -1715,11 +1726,31 @@ async def _run_stages(
                         limit=2,
                         neighbor_type="decision",
                     )
+                    # Recall quality B: gate BEFORE the best-path comparison below.
+                    dec_cos: dict[UUID, float | None] = {}
+                    dec_drop: set[UUID] = set()
+                    if dec_gate is not None:
+                        dec_cos, dec_drop = await dec_gate.apply(hr.id, hr.type, neighbors)
                     for n in neighbors:
                         if n.node_type != "decision":
                             continue
                         # F091: every field below already exists on the
                         # NeighborResult at this point — pure capture, no query.
+                        if n.id in dec_cos:
+                            n_gate = getattr(n, "query_gate_factor", None)
+                            # A decision without an embedding shows as factor 1.0 with no cosine.
+                            gate_fields: dict[str, Any] = {
+                                "query_gate_factor": n_gate,
+                                "query_cosine": dec_cos[n.id],
+                                "query_gate_dropped": n.id in dec_drop,
+                            }
+                            path_strength = 0.0 if n.id in dec_drop else (
+                                (hr.score or 0.0) * (n.edge_weight or 0.0)
+                                * (n_gate if n_gate is not None else 1.0)
+                            )
+                        else:
+                            gate_fields = {}
+                            path_strength = (hr.score or 0.0) * (n.edge_weight or 0.0)
                         tr.expansion(
                             seed_id=hr.id, seed_type=hr.type, seed_score=hr.score,
                             neighbor_id=n.id, neighbor_type=n.node_type,
@@ -1727,8 +1758,17 @@ async def _run_stages(
                             edge_relation=n.edge_relation,
                             edge_weight=n.edge_weight,
                             extraction_method=getattr(n, "extraction_method", None),
-                            path_strength=(hr.score or 0.0) * (n.edge_weight or 0.0),
+                            path_strength=path_strength,
+                            **gate_fields,
                         )
+                        if n.id in dec_drop:
+                            # Below the hard cutoff: registered and dropped so the
+                            # trace says why; never appended, never replaces a path.
+                            n.seed_score = hr.score
+                            tr.add(n.id, "decision", "heart_graph",
+                                   score=_score_memory_neighbor(n, settings), content=n.description)
+                            tr.drop(n.id, "decision", BELOW_FLOOR, "linked_decision_min_similarity")
+                            continue
                         prev = seen_graph.get(n.id)
                         if prev is n:
                             # Aliasing guard: the same object reached again
@@ -1754,6 +1794,8 @@ async def _run_stages(
                                 prev.edge_weight = n.edge_weight
                                 prev.edge_relation = n.edge_relation
                                 prev.extraction_method = n.extraction_method
+                                if dec_gate is not None:
+                                    prev.query_gate_factor = getattr(n, "query_gate_factor", None)
                             continue
                         acc.heart_graph_decisions.append(n)
                         seen_graph[n.id] = n
@@ -2773,6 +2815,67 @@ class _PathAAssociativeGate:
         for n in assoc:
             n.query_gate_factor = factors[n.id]
         return {n.id: cos.get(n.id) for n in assoc}, dropped
+
+
+class _LinkedDecisionGate:
+    """Recall quality B: weigh Stage 2 decisions by their own closeness to the query.
+
+    Built once per recall when ``recall_deep_linked_decision_relevance_enabled``.
+    :meth:`apply` runs on each seed's ``brain.neighbors`` batch before the best-path
+    comparison: it sets each decision's ``query_gate_factor`` to F105's
+    ``seed_relative`` factor (so ``_score_memory_neighbor`` scales the inherited score,
+    and the later adjacency boost only multiplies the scaled one) and returns the ids
+    below ``recall_deep_linked_decision_min_similarity`` (0 drops none). A decision
+    without an embedding keeps factor 1.0 and cosine None. The query is embedded once;
+    no embedder, an empty vector or any failure leaves the batch ungated, counted in
+    ``acc.stage_errors["linked_decision_gate"]``.
+    """
+
+    def __init__(self, brain: Brain, query: str, settings: Settings, acc: _PipelineAccumulator) -> None:
+        self.brain = brain
+        self.query = query
+        self.acc = acc
+        self.settings = settings
+        self._query_vec: list[float] | None = None
+        self._embedded = False
+
+    async def apply(
+        self, seed_id: UUID, seed_type: str, neighbors: list[NeighborResult],
+    ) -> tuple[dict[UUID, float | None], set[UUID]]:
+        decisions = [n for n in neighbors if n.node_type == "decision"]
+        # Read at each use, so a change on the settings screen applies at once.
+        seed_min = float(getattr(self.settings, "graph_associative_query_gate_seed_min", 0.19))
+        min_cosine = float(getattr(self.settings, "recall_deep_linked_decision_min_similarity", 0.0))
+        embedder = getattr(self.brain, "embeddings", None)
+        if not decisions or embedder is None:
+            return {}, set()
+        try:
+            from nous.brain.spreading_activation import gate_factor, query_cosines
+
+            if not self._embedded:
+                self._embedded = True
+                self._query_vec = await embedder.embed(self.query, fail_fast=True)
+            if not self._query_vec:
+                return {}, set()
+            nodes = [(n.id, "decision") for n in decisions] + [(seed_id, seed_type)]
+            async with self.brain.db.session() as session:
+                async with session.begin_nested():
+                    cos = await query_cosines(session, self.brain.agent_id, nodes, self._query_vec)
+            factors = {
+                n.id: gate_factor(cos.get(n.id), cos.get(seed_id), "seed_relative", 0.0, 1.0, seed_min)
+                for n in decisions
+            }
+        except Exception as exc:
+            logger.debug("Linked-decision gate failed; the batch stays ungated", exc_info=True)
+            note_stage_error(self.acc.stage_errors, self.acc.stage_error_msgs, "linked_decision_gate", exc)
+            return {}, set()
+        dropped: set[UUID] = set()
+        for n in decisions:
+            n.query_gate_factor = factors[n.id]
+            c = cos.get(n.id)
+            if c is not None and c < min_cosine:
+                dropped.add(n.id)
+        return {n.id: cos.get(n.id) for n in decisions}, dropped
 
 
 async def _apply_graph_adjacency_boost(
