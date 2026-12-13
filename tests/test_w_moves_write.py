@@ -9,7 +9,7 @@ later statement replaces the other with lineage. With the switch off the write p
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, date, datetime
 from itertools import permutations
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -195,6 +195,76 @@ async def test_leg1_never_confirms_a_different_assertion(hit, candidate, switch)
     canonical, distinct = await ext._resolve_dedup(BOGOTA, candidate[1], None, interval)
     assert canonical == (None if switch else found.id)
     assert distinct == []  # never excluded from the resolvers
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("s", [False, True], ids=["s_off", "s_on"])
+async def test_native_dedup_never_confirms_the_same_start_with_another_end(heart, session, monkeypatch, s):
+    """Codex: compare_assertions confirmed the same start with different ends that one_interval refused."""
+    cls = _setup(heart, monkeypatch, s=s)
+    open_ = await _learn(heart, session, "The office has been in Quito since 2026-01-15.", 1.0, valid_from="2026-01-15")
+    closed = await _learn(
+        heart,
+        session,
+        "The office was in Quito from 2026-01-15 to 2026-03-31.",
+        0.97,
+        valid_from="2026-01-15",
+        valid_to="2026-03-31",
+    )
+    assert closed != open_
+    o, c = await _row(session, open_), await _row(session, closed)
+    assert o.active and c.active
+    assert (o.valid_from, o.valid_to, c.valid_from, c.valid_to) == (
+        date(2026, 1, 15),
+        None,
+        date(2026, 1, 15),
+        date(2026, 3, 31),
+    )
+    assert cls.await_count == 0  # independent: never judged against each other
+
+
+@pytest.mark.postgres_only
+@pytest.mark.usefixtures("own_agent")
+@pytest.mark.parametrize("switch", [True, False], ids=["switch_on", "switch_off"])
+async def test_native_dedup_never_confirms_an_undated_fact_into_an_inverted_row(heart, session, monkeypatch, switch):
+    """An inverted row (stored directly: FactInput drops a reversed end) is never confirmed, even by an undated
+    candidate, which compares no dates. Off, main's dedup confirms it."""
+    _setup(heart, monkeypatch, s=False, switch=switch)
+    inverted = await _stored(
+        heart,
+        heart.facts.agent_id,
+        "The office was in Quito, in the old town.",
+        datetime(2026, 11, 1, tzinfo=UTC),
+        subject="office location",
+        embedding=_vec(1.0),
+        valid_from=date(2026, 3, 10),
+        valid_to=date(2026, 3, 1),
+    )
+    again = await _learn(heart, session, "The office was in Quito, in the old town, for a while.", 0.97)
+    assert (again != inverted.id) is switch
+    row = await _row(session, inverted.id)
+    assert row.active and (row.valid_from, row.valid_to) == (date(2026, 3, 10), date(2026, 3, 1))
+
+
+@pytest.mark.parametrize("switch", [True, False], ids=["switch_on", "switch_off"])
+async def test_leg1_never_confirms_an_undated_fact_into_an_inverted_row(switch):
+    from nous.handlers.fact_extractor import FactExtractor
+
+    found = SimpleNamespace(
+        id=uuid4(), content=QUITO, score=0.99, event_date=None, valid_from=date(2026, 3, 10), valid_to=date(2026, 3, 1)
+    )
+    heart = MagicMock()
+    heart.find_similar_facts = AsyncMock(return_value=[found])
+    settings = SimpleNamespace(
+        fact_dedup_tiebreaker_enabled=False,
+        fact_dedup_threshold=0.92,
+        temporal_extraction_enabled=True,
+        temporal_intervals_enabled=True,
+        temporal_exact_day_dates_enabled=switch,
+    )
+    ext = FactExtractor(heart=heart, settings=settings, bus=None, llm_client=None, dedup_via_search=True)
+    canonical, _distinct = await ext._resolve_dedup(BOGOTA, None, None, None)
+    assert canonical == (None if switch else found.id)
 
 
 D = date
