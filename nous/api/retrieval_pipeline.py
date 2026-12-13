@@ -970,6 +970,14 @@ async def run_recall_pipeline(
         results = _apply_spreading_budget(results, settings, tr)
         n_budget_cut = before - len(results)
 
+    # Correction labels, conversation dates, one chunk per conversation (three
+    # switches, default off): after every filter, so only served rows are
+    # compared, and before the cap, so a dropped duplicate takes no slot.
+    results = await _apply_source_rules(
+        heart, results, settings, tr,
+        stage_errors=acc.stage_errors, stage_error_msgs=acc.stage_error_msgs,
+    )
+
     # recall_deep_max_items / recall_deep_type_min: after every filter, so a
     # filtered row takes no slot; before the lookups below, so only served rows
     # cost one, and before the reactivation read, so a cut row is not treated
@@ -2441,6 +2449,145 @@ def _apply_max_items(
             tr.drop(r.id, r.type, SLICED_OFF, "recall_deep_max_items")
         else:
             out.append(r)
+    return out
+
+
+# Sources whose facts are corrections of a stated error (F039), not plain updates.
+_CORRECTION_SOURCES = ("inline_correction", "correction_extraction")
+
+# Conversation passages (dialogue chunks, episode summaries) that repeat the old claim of a superseded fact whose
+# active successor is in the result. All of: the predecessor was not merged away; the passage's conversation ENDED
+# before the successor was said (so the correction's own conversation, which quotes the mistake, never qualifies,
+# nor does one with an unknown end); it is not the successor's source conversation; it is at least :min alike to the
+# old claim AND closer to the old claim than to the new one (cheap evidence that it asserts the old claim).
+_CORRECTED_PASSAGES_SQL = """
+WITH succ AS (
+    SELECT f.id, f.embedding, COALESCE(f.mentioned_at, f.learned_at) AS said_at, f.source_episode_id,
+           (f.source = ANY(CAST(:corr_sources AS text[])) OR 'correction' = ANY(COALESCE(f.tags, '{}'))) AS is_corr
+    FROM heart.facts f
+    WHERE f.agent_id = :a AND f.id = ANY(CAST(:fids AS uuid[])) AND f.active AND f.embedding IS NOT NULL
+), pairs AS (
+    SELECT s.id AS succ_id, s.embedding AS s_emb, s.said_at, s.source_episode_id, s.is_corr, p.embedding AS p_emb
+    FROM succ s
+    JOIN heart.facts p ON p.agent_id = :a AND p.superseded_by = s.id AND NOT p.active
+        AND p.deactivation_reason IS DISTINCT FROM 'merged' AND p.embedding IS NOT NULL
+), passages AS (
+    SELECT c.id, c.embedding, e.id AS episode_id, e.ended_at
+    FROM heart.episode_chunks c JOIN heart.episodes e ON e.id = c.episode_id
+    WHERE c.agent_id = :a AND c.id = ANY(CAST(:cids AS uuid[])) AND c.source_kind = 'dialogue'
+        AND c.embedding IS NOT NULL
+    UNION ALL
+    SELECT e.id, e.embedding, e.id, e.ended_at
+    FROM heart.episodes e
+    WHERE e.agent_id = :a AND e.id = ANY(CAST(:eids AS uuid[])) AND e.embedding IS NOT NULL
+)
+SELECT DISTINCT ON (x.id) x.id, pr.succ_id, pr.is_corr
+FROM passages x
+JOIN pairs pr ON x.ended_at < pr.said_at AND x.episode_id IS DISTINCT FROM pr.source_episode_id
+WHERE 1 - (x.embedding <=> pr.p_emb) >= :min AND (x.embedding <=> pr.p_emb) < (x.embedding <=> pr.s_emb)
+ORDER BY x.id, x.embedding <=> pr.p_emb
+"""
+
+
+async def _apply_source_rules(
+    heart: Heart,
+    results: list[PipelineResult],
+    settings: Settings,
+    tr: Any,
+    *,
+    stage_errors: dict[str, int] | None = None,
+    stage_error_msgs: dict[str, str] | None = None,
+) -> list[PipelineResult]:
+    """Conversation passages in a deep recall, three switches, each read per call.
+
+    ``recall_deep_correction_labels_enabled``: a dialogue chunk or episode summary that repeats the old claim of a
+    superseded fact whose successor is in ``results`` (``_CORRECTED_PASSAGES_SQL``) gets
+    ``metadata["correction_label"]`` and moves to just below the successor; its score is unchanged and it is never
+    dropped. ``recall_deep_source_dates_enabled``: dialogue chunks and episodes get ``metadata["episode_date"]``, the
+    conversation's start day (a chunk's own time can be its ingestion). ``recall_deep_chunk_per_episode_enabled``: of
+    the dialogue chunks of one conversation only the first in ``results`` stays; the rest are recorded ``DEDUPED``.
+    Document chunks and chunks of an unknown conversation are left alone. All off: ``results`` itself, no query. A
+    failed lookup leaves ``results`` as it is.
+    """
+    labels = getattr(settings, "recall_deep_correction_labels_enabled", False) is True
+    dates = getattr(settings, "recall_deep_source_dates_enabled", False) is True
+    per_episode = getattr(settings, "recall_deep_chunk_per_episode_enabled", False) is True
+    cids = [str(r.id) for r in results if r.type == "chunk"]
+    eids = [str(r.id) for r in results if r.type == "episode"]
+    if not (labels or dates or per_episode) or not (cids or eids):
+        return results
+    from sqlalchemy import text as sa_text
+
+    try:
+        async with heart.db.session() as s:
+            # id -> (episode id, conversation start); only dialogue chunks and episodes are listed.
+            src = {
+                str(row[0]): (str(row[1]), row[2])
+                for row in await s.execute(sa_text(
+                    "SELECT c.id, c.episode_id, e.started_at FROM heart.episode_chunks c "
+                    "JOIN heart.episodes e ON e.id = c.episode_id "
+                    "WHERE c.agent_id = :a AND c.id = ANY(CAST(:cids AS uuid[])) AND c.source_kind = 'dialogue' "
+                    "UNION ALL SELECT e.id, e.id, e.started_at FROM heart.episodes e "
+                    "WHERE e.agent_id = :a AND e.id = ANY(CAST(:eids AS uuid[]))"
+                ), {"a": heart.agent_id, "cids": cids, "eids": eids})
+            }
+            corrected: dict[str, tuple[str, bool]] = {}
+            fids = [str(r.id) for r in results if r.type == "fact"]
+            if labels and fids:
+                min_sim = float(getattr(settings, "recall_deep_correction_label_min_similarity", 0.6))
+                corrected = {
+                    str(row[0]): (str(row[1]), bool(row[2]))
+                    for row in await s.execute(sa_text(_CORRECTED_PASSAGES_SQL), {
+                        "a": heart.agent_id, "fids": fids, "cids": cids, "eids": eids, "min": min_sim,
+                        "corr_sources": list(_CORRECTION_SOURCES),
+                    })
+                }
+    except Exception as exc:
+        logger.warning("recall_deep source lookup failed; passages render unlabelled", exc_info=True)
+        note_stage_error(stage_errors, stage_error_msgs, "source_rules", exc)
+        return results
+
+    out: list[PipelineResult] = []
+    for r in results:
+        key, meta = str(r.id), {}
+        if dates and key in src and r.type in ("chunk", "episode"):
+            meta["episode_date"] = src[key][1].astimezone(UTC).date().isoformat()
+        if key in corrected:
+            succ, is_corr = corrected[key]
+            meta["correction_label"] = (
+                f"older; corrected later by fact {succ[:8]}"
+                if is_corr
+                else f"older; a newer fact exists (fact {succ[:8]})"
+            )
+        out.append(replace(r, metadata={**r.metadata, **meta}) if meta else r)
+
+    if corrected:
+        # A labelled passage above its successor moves to just below it.
+        fact_pos = {str(r.id): i for i, r in enumerate(out) if r.type == "fact"}
+        waiting: dict[str, list[PipelineResult]] = {}
+        moved: list[PipelineResult] = []
+        for i, r in enumerate(out):
+            succ = corrected[str(r.id)][0] if str(r.id) in corrected and r.type in ("chunk", "episode") else None
+            if succ is not None and fact_pos.get(succ, -1) > i:
+                waiting.setdefault(succ, []).append(r)
+                continue
+            moved.append(r)
+            if r.type == "fact":
+                moved.extend(waiting.pop(str(r.id), []))
+        out = moved
+
+    if per_episode:
+        seen: set[str] = set()
+        kept: list[PipelineResult] = []
+        for r in out:
+            ep = src.get(str(r.id), (None,))[0] if r.type == "chunk" else None
+            if ep is not None and ep in seen:
+                tr.drop(r.id, r.type, DEDUPED, "chunk_per_episode")
+                continue
+            if ep is not None:
+                seen.add(ep)
+            kept.append(r)
+        out = kept
     return out
 
 

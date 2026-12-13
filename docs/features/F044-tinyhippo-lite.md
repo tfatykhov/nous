@@ -1,9 +1,9 @@
 # F044 — tinyHippo-Lite: Algorithmic Sleep Consolidation
 
-> **Status:** Draft
+> **Status:** Shipped in #531 (master switch `NOUS_TINYHIPPO_LITE_ENABLED`, default off)
 > **Priority:** P2
 > **Depends on:** F031-b (Consolidation Orient & Resolve — shipped), F040 (Graph Densification — shipped)
-> **Related:** F041 (SNN Sleep Densification — Draft, .h5 ingestion), F053 (Density-Eval Harness — shipped, used by the Run A/B/C harness), tinyHippo (github.com/max-talanov/tinyHippo)
+> **Related:** F041 (SNN Sleep Densification — spec only, not built: no SNN runs), F053 (Density-Eval Harness — shipped, used by the Run A/B/C harness), tinyHippo (github.com/max-talanov/tinyHippo)
 > **Author:** Nous + Tim
 > **Created:** 2026-05-08
 > **Updated:** 2026-05-08

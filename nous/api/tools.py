@@ -1243,6 +1243,11 @@ def _format_pipeline_text(
 
     def _date_tag(r: Any) -> str:
         # temporal_render_enabled: " [2024-03-10]", " [2026-02]", " [since 2024-01-05]"; facts only.
+        # Conversation pieces and summaries carry their conversation's day and a correction label only when the
+        # pipeline set them (recall_deep_source_dates_enabled, recall_deep_correction_labels_enabled).
+        if r.type in ("chunk", "episode"):
+            day, label = r.metadata.get("episode_date"), r.metadata.get("correction_label")
+            return (f" [{day}]" if day else "") + (f" ({label})" if label else "")
         if _fact_start(r) is None:
             if not (said_date and temporal_render and r.type == "fact") or r.metadata.get("valid_to"):
                 return ""
