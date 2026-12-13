@@ -172,6 +172,41 @@ def _text_outside_interval(text: str, interval: HasInterval) -> bool:
     return all(end < interval.valid_from or start > _end(interval) for start, end in spans)
 
 
+TemporalVerdict = Literal["confirm", "independent", "adjudicate"]
+
+
+def _start(x: HasInterval) -> date | None:
+    """A fact's known start: ``valid_from``, else a row's ``event_date`` (one not yet backfilled)."""
+    return x.valid_from if x.valid_from is not None else getattr(x, "event_date", None)
+
+
+def compare_assertions(a: HasInterval, b: HasInterval, a_text: str = "", b_text: str = "") -> TemporalVerdict:
+    """Exact-day dates: what two facts' dates alone say before one is folded into or judged against the other.
+
+    - ``independent``: they cannot be one assertion; both are kept, never confirmed or judged against each
+      other. A one-day event beside a span or beside another day's event, intervals that share no day, or a
+      span beside an undated text naming a month or a year (a stay inside a state is still a stay).
+    - ``adjudicate``: two overlapping spans with different starts. Never confirmed automatically: only a
+      judged verdict says whether it is a move or a corrected start.
+    - ``confirm``: the dates raise no objection (the same start and kind, or no comparable date). Never proof
+      of sameness by itself.
+
+    An unknown date is not a point: an undated fact compares only through a period its text names.
+    """
+    sa, sb = _start(a), _start(b)
+    if sa is not None and sb is not None:
+        if is_span(a) != is_span(b) or interval_relation(a, b) == "coexist":
+            return "independent"
+        if sa == sb:
+            return "confirm"
+        return "adjudicate" if is_span(a) else "independent"
+    if sa is None and sb is None:
+        return "confirm"
+    dated, text = (a, b_text) if sa is not None else (b, a_text)
+    found = _named_periods(text) if is_span(dated) else None
+    return "independent" if found and "cal" in found else "confirm"
+
+
 def close_before(start: date) -> date:
     """The ``valid_to`` that ends an interval the day before ``start``."""
     return start - timedelta(days=1)
