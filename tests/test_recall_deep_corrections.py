@@ -19,7 +19,7 @@ import pytest_asyncio
 from sqlalchemy import text
 from test_recall_deep_precision import GOLDEN, _agent, corpus_settings, render_corpus
 
-from nous.api.retrieval_pipeline import PipelineResult, PipelineStats, _apply_source_rules
+from nous.api.retrieval_pipeline import PipelineResult, PipelineStats, _apply_max_items, _apply_source_rules
 from nous.api.tools import _format_pipeline_text
 
 pytestmark = [pytest.mark.postgres_only, pytest.mark.asyncio]
@@ -217,7 +217,8 @@ async def test_f041_old_chunk_is_labelled_below_the_correction_and_its_own_chunk
     assert out[-1].score == 0.9  # moved, not rescored
     txt = _text(out)
     assert _line(txt, old_chunk).endswith(
-        f"(older; corrected later by fact {str(correction)[:8]}) (id: {old_chunk}, score: 0.900 [chunk])"
+        f"(older; corrected later by fact {str(correction)[:8]}, listed in this result) "
+        f"(id: {old_chunk}, score: 0.900 [chunk])"
     )
     assert "older" not in _line(txt, quoting_chunk) and "older" not in _line(txt, unrelated)
     assert txt.index(str(correction)) < txt.index(str(old_chunk))
@@ -231,7 +232,9 @@ async def test_wrong_episode_summary_is_labelled_and_plain_update_says_newer(wor
         world.heart, [_row(old_ep, "episode", 0.9), _row(newer, "fact", 0.5)], _settings(labels=True), _Trace()
     )
     assert [r.id for r in out] == [newer, old_ep]
-    assert out[1].metadata["correction_label"] == f"older; a newer fact exists (fact {str(newer)[:8]})"
+    assert out[1].metadata["correction_label"] == (
+        f"older; a newer fact exists (fact {str(newer)[:8]}, listed in this result)"
+    )
 
 
 async def test_no_label_without_evidence(world):
@@ -249,4 +252,57 @@ async def test_no_label_without_evidence(world):
     rows = [_row(c, "chunk", 0.9) for c in (closer_to_new, newer_passage, document, weak)]
     rows += [_row(merged_into, "fact", 0.5), _row(corr, "fact", 0.4)]
     out = await _apply_source_rules(world.heart, rows, _settings(labels=True), _Trace())
+    assert out == rows
+
+
+# ---------------------------------------------------------------------------
+# Across switches: the cap, one chunk per conversation, scope
+# ---------------------------------------------------------------------------
+
+
+async def _corrected_world(world):
+    """An old conversation whose best chunk repeats the old claim and whose other chunk does not, and a correction."""
+    old_ep, corr_ep = await world.episode(10), await world.episode(1)
+    best = await world.chunk(old_ep, _vec(1, 0.05))
+    sibling = await world.chunk(old_ep, _vec(0.4, 0, 1), index=1)  # too weak to be labelled
+    correction = await world.fact(
+        _vec(0, 1), source="inline_correction", episode=corr_ep, said=NOW - timedelta(days=1) + timedelta(minutes=5)
+    )
+    await world.fact(_vec(1, 0), active=False, superseded_by=correction, reason="superseded")
+    return best, sibling, correction
+
+
+async def test_a_label_whose_fact_the_cap_cut_says_not_shown_here(world):
+    best, _sibling, correction = await _corrected_world(world)
+    rows = await _apply_source_rules(
+        world.heart, [_row(best, "chunk", 0.9), _row(correction, "fact", 0.7)], _settings(labels=True), _Trace()
+    )
+    assert [r.id for r in rows] == [correction, best]
+    cap = SimpleNamespace(recall_deep_max_items=1, recall_deep_type_min={}, recall_deep_min_chunks=1)
+    out = _apply_max_items(rows, cap, _Trace(), ["all"])
+    assert [r.id for r in out] == [best]
+    assert out[0].metadata["correction_label"] == f"older; corrected later by fact {correction}, not shown here"
+    # the fact kept: the label is unchanged
+    cap.recall_deep_max_items, cap.recall_deep_min_chunks = 2, 0
+    assert _apply_max_items(rows + [_row(uuid4(), "fact", 0.1)], cap, _Trace(), ["all"])[1] is rows[1]
+
+
+async def test_one_chunk_per_conversation_keeps_the_best_ranked_before_the_label_moves_it(world):
+    best, sibling, correction = await _corrected_world(world)
+    rows = [_row(best, "chunk", 0.9), _row(sibling, "chunk", 0.85), _row(correction, "fact", 0.7)]
+    tr = _Trace()
+    out = await _apply_source_rules(world.heart, rows, _settings(labels=True, per_episode=True), tr)
+    assert [r.id for r in out] == [correction, best]
+    assert "correction_label" in out[1].metadata
+    assert [(d[0], d[2]) for d in tr.drops] == [(sibling, "deduped")]
+
+
+async def test_a_fact_the_text_does_not_show_anchors_no_label(world):
+    best, _sibling, correction = await _corrected_world(world)
+    hidden = PipelineResult(id=correction, type="fact", description="fact", score=0.7, source="graph_expanded")
+    rows = [_row(best, "chunk", 0.9), hidden]
+    assert await _apply_source_rules(world.heart, rows, _settings(labels=True), _Trace()) == rows
+    # the same fact on a heart row, but a decision-only scope: the text shows no heart row
+    rows = [_row(best, "chunk", 0.9), _row(correction, "fact", 0.7)]
+    out = await _apply_source_rules(world.heart, rows, _settings(labels=True), _Trace(), search_types=["decision"])
     assert out == rows

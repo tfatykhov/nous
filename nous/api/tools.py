@@ -1562,6 +1562,8 @@ def _format_pipeline_text(
     # exemplar row in it is shown.
     shown_or_example = shown_ids | {r.id for r in exemplar_rows}
     one_end_seen: set[tuple] = set()  # an A->U and a U->A edge give one line, not two
+    # recall_deep_decision_grouping: a decision grouped away is shown as its representative's "+N similar".
+    grouped_into = {m: r.id for r in results for m in r.metadata.get("grouped_ids", ())}
     for src_id, src_type, tgt_id, tgt_type in stats.contradiction_edges:
         src_shown, tgt_shown = src_id in shown_or_example, tgt_id in shown_or_example
         if src_shown and tgt_shown:
@@ -1576,9 +1578,9 @@ def _format_pipeline_text(
                 continue
             one_end_seen.add((a_id, b_id))
             # the hidden end's full id, since it is printed nowhere else
-            results_text.append(
-                f"\nWarning: {a_type}({str(a_id)[:8]}) is contradicted by {b_type}({b_id}), not shown here"
-            )
+            rep = grouped_into.get(b_id)
+            where = f"grouped under {b_type}({str(rep)[:8]})" if rep in shown_ids else "not shown here"
+            results_text.append(f"\nWarning: {a_type}({str(a_id)[:8]}) is contradicted by {b_type}({b_id}), {where}")
 
     # Codex r14: a classification-shaped recall can return ONLY exemplar hits
     # (the target path) — heart_results/decisions are then empty but the

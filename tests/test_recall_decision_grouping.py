@@ -48,6 +48,7 @@ async def _decisions(db, agent: str, rows: list[tuple]) -> list:
 
 async def _clear(db, agent: str) -> None:
     async with db.session() as s:
+        await s.execute(text("DELETE FROM brain.graph_edges WHERE agent_id = :a"), {"a": agent})
         await s.execute(text("DELETE FROM brain.decisions WHERE agent_id = :a"), {"a": agent})
         await s.commit()
 
@@ -68,7 +69,7 @@ def _rows(ids: list, descs: list[str]) -> list:
     ]
 
 
-async def _group(db, agent: str, rows: list, query: str = "SOL", threshold: float = 0.90, contradictions=()):
+async def _group(db, agent: str, rows: list, query: str = "SOL", threshold: float = 0.90):
     from nous.api.retrieval_pipeline import _group_decisions
     from nous.observability.retrieval_trace import RetrievalTrace
 
@@ -78,7 +79,7 @@ async def _group(db, agent: str, rows: list, query: str = "SOL", threshold: floa
     settings = SimpleNamespace(
         recall_deep_decision_grouping_enabled=True, recall_deep_decision_grouping_threshold=threshold
     )
-    acc = SimpleNamespace(stage_errors={}, stage_error_msgs={}, contradictions=list(contradictions))
+    acc = SimpleNamespace(stage_errors={}, stage_error_msgs={})  # no Stage 5 edges: the grouping reads its own
     out = await _group_decisions(SimpleNamespace(db=db, agent_id=agent), rows, settings, tr, ["all"], query, acc)
     assert acc.stage_errors == {}
     tr.finalize(out)
@@ -253,11 +254,20 @@ async def test_a_supersession_or_a_contradiction_blocks_grouping(db):
                 text("UPDATE brain.decisions SET superseded_by = :n WHERE id = :i"), {"n": ids[2], "i": outside[1]}
             )
             await s.commit()
-        # pair 2: joined by a contradicts edge
-        out, _ = await _group(db, agent, _rows(ids, descs), contradictions=[(ids[5], "decision", ids[4], "decision")])
-        assert [r.id for r in out] == ids
         out, _ = await _group(db, agent, _rows(ids, descs))
-        assert [r.id for r in out] == [*ids[:4], ids[4]]  # without the edge, pair 2 groups
+        assert [r.id for r in out] == [*ids[:4], ids[4]]  # without an edge, pair 2 groups
+        # pair 2 joined by a contradicts edge (older -> newer), with contradiction detection off
+        async with db.session() as s:
+            await s.execute(
+                text(
+                    "INSERT INTO brain.graph_edges (source_id, target_id, agent_id, relation) "
+                    "VALUES (:s, :t, :a, 'contradicts')"
+                ),
+                {"s": ids[5], "t": ids[4], "a": agent},
+            )
+            await s.commit()
+        out, _ = await _group(db, agent, _rows(ids, descs))
+        assert [r.id for r in out] == ids
     finally:
         await _clear(db, agent)
 
@@ -283,3 +293,40 @@ async def test_the_brain_hit_keeps_its_own_place_over_a_graph_copy(db):
         assert out == [brain_y, brain_x]
     finally:
         await _clear(db, agent)
+
+
+def test_a_representative_the_cap_cuts_takes_its_group_with_it():
+    from nous.observability.retrieval_trace import RetrievalTrace
+
+    rep, member, other = uuid4(), uuid4(), uuid4()
+    tr = RetrievalTrace()
+    for i in (rep, member, other):
+        tr.add(i, "decision", "brain")
+    tr.group(member, rep, "recall_deep_decision_grouping")
+    tr.drop(other, "decision", "sliced_off", "recall_deep_max_items")
+
+    def cand():
+        return {x["id"]: x for x in tr.to_dict()["candidates"]}[str(member)]
+
+    assert cand()["disposition"] == "grouped"  # another row's cut leaves the group alone
+    tr.drop(rep, "decision", "sliced_off", "recall_deep_max_items")
+    c = cand()
+    assert (c["disposition"], c["disposition_stage"], c["grouped_under"]) == (
+        "sliced_off",
+        "recall_deep_max_items",
+        str(rep),
+    )
+
+
+def test_a_contradiction_with_a_grouped_decision_names_its_representative():
+    from nous.api.tools import _format_pipeline_text
+
+    rep, member, other, gone = uuid4(), uuid4(), uuid4(), uuid4()
+    rows = _rows([rep, other], ["Keep holding SOL", "Sell ETH"])
+    rows[0].metadata.update(similar=(1, "2026-12-09", "2026-12-10"), grouped_ids=[member])
+    edges = [(other, "decision", member, "decision"), (gone, "decision", other, "decision")]
+    stats = SimpleNamespace(contradiction_edges=edges, n_stage_errors={}, stage_error_msgs={})
+    txt = _format_pipeline_text(rows, stats, ["decision"])
+    grouped = f"is contradicted by decision({member}), grouped under decision({str(rep)[:8]})"
+    assert f"decision({str(other)[:8]}) {grouped}" in txt
+    assert f"decision({str(other)[:8]}) is contradicted by decision({gone}), not shown here" in txt

@@ -537,6 +537,11 @@ class RetrievalTrace:
             return
         cand.disposition = disposition
         cand.disposition_stage = stage
+        if item_type == "decision":
+            # A representative dropped after grouping (the cap) takes its group with it; grouped_under stays as history.
+            for m in self._candidates.values():
+                if m.grouped_under == cand.id and m.disposition == GROUPED:
+                    m.disposition, m.disposition_stage = disposition, stage
 
     def group(self, item_id: Any, rep_id: Any, stage: str) -> None:
         """A decision shown under representative ``rep_id`` instead of its own row (``GROUPED``)."""

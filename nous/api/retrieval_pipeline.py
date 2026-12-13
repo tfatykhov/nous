@@ -425,6 +425,8 @@ _NOTE_EXEMPT_STAGE_ERRORS = frozenset(
         "fact_source_episodes",  # formatter session grouping only
         "exemplar_strip",  # stray exemplar rows stay in the results
         "decision_grouping",  # every decision still renders, ungrouped
+        "source_rules",  # passages render unlabelled and undated, none lost
+        "linked_decision_gate",  # linked decisions stay ungated, none lost
         "query_expansion",  # the original query is still searched
         "query_expansion_embed_fallback",  # same: the single-query path runs
         "merge_history",  # merged facts render without their sources, as with the flag off
@@ -979,7 +981,7 @@ async def run_recall_pipeline(
     # switches, default off): after every filter, so only served rows are
     # compared, and before the cap, so a dropped duplicate takes no slot.
     results = await _apply_source_rules(
-        heart, results, settings, tr,
+        heart, results, settings, tr, search_types=memory_types or ["all"],
         stage_errors=acc.stage_errors, stage_error_msgs=acc.stage_error_msgs,
     )
 
@@ -989,10 +991,11 @@ async def run_recall_pipeline(
     # as co-retrieved. Off (0) returns ``results`` itself.
     # Order before this cap (recall quality review 2026-12-12): visibility and
     # path relevance, merged ids with provenance, decision grouping (design A:
-    # a group must take one slot, so it runs above this line), corrections
-    # first, chunk selection; then the cap. Contradiction warnings need no
+    # a group must take one slot, so it runs above this line), chunk
+    # selection, corrections; then the cap. Contradiction warnings need no
     # recheck here: the formatter words an edge whose other end was cut as
-    # one-end ("..., not shown here").
+    # one-end ("..., not shown here"); the cap rewords a correction label
+    # whose fact it cut the same way.
     results = _apply_max_items(results, settings, tr, memory_types or ["all"])
 
     # K-6: the dated sources of the top merged facts. After every sort and
@@ -2539,19 +2542,22 @@ async def _group_decisions(
                 "  AND a.superseded_by IS NULL AND b.superseded_by IS NULL "
                 "  AND a.created_at IS NOT NULL AND b.created_at IS NOT NULL "
                 "  AND NOT EXISTS (SELECT 1 FROM brain.decisions x "
-                "                  WHERE x.agent_id = a.agent_id AND x.superseded_by IN (a.id, b.id))"
+                "                  WHERE x.agent_id = a.agent_id AND x.superseded_by IN (a.id, b.id)) "
+                "  AND NOT EXISTS (SELECT 1 FROM brain.graph_edges g "
+                "                  WHERE g.agent_id = a.agent_id AND g.relation = 'contradicts' "
+                "                    AND ((g.source_id = a.id AND g.target_id = b.id) "
+                "                      OR (g.source_id = b.id AND g.target_id = a.id)))"
             ), {"a": brain.agent_id, "ids": ids, "d": 1.0 - threshold})).all()
     except Exception as exc:
         logger.warning("Decision grouping query failed; decisions stay ungrouped", exc_info=True)
         note_stage_error(acc.stage_errors, acc.stage_error_msgs, "decision_grouping", exc)
         return out
 
-    contradicting = {frozenset((s, t)) for s, _st, t, _tt in acc.contradictions}
     cos: dict[tuple[UUID, UUID], float] = {}
     created: dict[UUID, datetime] = {}
     for a, b, c, a_at, b_at, a_desc, b_desc in pairs:
         created[a], created[b] = a_at, b_at
-        if _may_group(a_desc, b_desc) and frozenset((a, b)) not in contradicting:
+        if _may_group(a_desc, b_desc):
             cos[a, b] = cos[b, a] = float(c)
     members: dict[UUID, list[UUID]] = {}
     for d in sorted(created, key=lambda i: (created[i], str(i)), reverse=True):
@@ -2578,6 +2584,7 @@ async def _group_decisions(
             days = sorted(created[i].date().isoformat() for i in (rep, *members[rep]))
             rep_row = row_of[rep]
             rep_row.metadata["similar"] = (len(members[rep]), days[0], days[-1])
+            rep_row.metadata["grouped_ids"] = list(members[rep])  # the formatter's contradiction warnings name the rep
             grouped.append(rep_row)
         if r.id != rep:
             tr.group(r.id, rep, "recall_deep_decision_grouping")
@@ -2636,6 +2643,12 @@ def _apply_max_items(
             tr.drop(r.id, r.type, SLICED_OFF, "recall_deep_max_items")
         else:
             out.append(r)
+    # A correction label whose fact was cut says so, as a one-end contradiction warning does.
+    facts = {str(r.id) for r in out if r.type == "fact" and section_shown(text_section(r), search_types)}
+    for i, r in enumerate(out):
+        succ = r.metadata.get("correction_of")
+        if succ and succ[0] not in facts:
+            out[i] = replace(r, metadata={**r.metadata, "correction_label": _correction_label(*succ, shown=False)})
     return out
 
 
@@ -2676,25 +2689,34 @@ ORDER BY x.id, x.embedding <=> pr.p_emb
 """
 
 
+def _correction_label(succ: str, is_corr: bool, shown: bool = True) -> str:
+    """The words of a correction label. The text may list the fact anywhere (temporal sorting and session grouping
+    reorder rows), so the label never says where; a fact the cap cut gets its full id and "not shown here"."""
+    where = f"{succ[:8]}, listed in this result" if shown else f"{succ}, not shown here"
+    return f"older; corrected later by fact {where}" if is_corr else f"older; a newer fact exists (fact {where})"
+
+
 async def _apply_source_rules(
     heart: Heart,
     results: list[PipelineResult],
     settings: Settings,
     tr: Any,
     *,
+    search_types: list[str] | None = None,
     stage_errors: dict[str, int] | None = None,
     stage_error_msgs: dict[str, str] | None = None,
 ) -> list[PipelineResult]:
     """Conversation passages in a deep recall, three switches, each read per call.
 
-    ``recall_deep_correction_labels_enabled``: a dialogue chunk or episode summary that repeats the old claim of a
-    superseded fact whose successor is in ``results`` (``_CORRECTED_PASSAGES_SQL``) gets
-    ``metadata["correction_label"]`` and moves to just below the successor; its score is unchanged and it is never
-    dropped. ``recall_deep_source_dates_enabled``: dialogue chunks and episodes get ``metadata["episode_date"]``, the
-    conversation's start day (a chunk's own time can be its ingestion). ``recall_deep_chunk_per_episode_enabled``: of
-    the dialogue chunks of one conversation only the first in ``results`` stays; the rest are recorded ``DEDUPED``.
-    Document chunks and chunks of an unknown conversation are left alone. All off: ``results`` itself, no query. A
-    failed lookup leaves ``results`` as it is.
+    ``recall_deep_chunk_per_episode_enabled``: of the dialogue chunks of one conversation only the first in
+    ``results`` stays; the rest are recorded ``DEDUPED``. Document chunks and chunks of an unknown conversation are
+    left alone. ``recall_deep_correction_labels_enabled``: a dialogue chunk or episode summary that repeats the old
+    claim of a superseded fact whose successor the text shows on ``search_types`` (``_CORRECTED_PASSAGES_SQL``) gets
+    ``metadata["correction_label"]`` (and ``["correction_of"]``, for ``_apply_max_items`` to reword) and moves below
+    the successor in ``results``; its score is unchanged and it is never dropped. The dedup runs first, on the
+    original ranking. ``recall_deep_source_dates_enabled``: dialogue chunks and episodes get
+    ``metadata["episode_date"]``, the conversation's start day (a chunk's own time can be its ingestion). All off:
+    ``results`` itself, no query. A failed lookup leaves ``results`` as it is.
     """
     labels = getattr(settings, "recall_deep_correction_labels_enabled", False) is True
     dates = getattr(settings, "recall_deep_source_dates_enabled", False) is True
@@ -2719,7 +2741,8 @@ async def _apply_source_rules(
                 ), {"a": heart.agent_id, "cids": cids, "eids": eids})
             }
             corrected: dict[str, tuple[str, bool]] = {}
-            fids = [str(r.id) for r in results if r.type == "fact"]
+            types = search_types or ["all"]
+            fids = [str(r.id) for r in results if r.type == "fact" and section_shown(text_section(r), types)]
             if labels and fids:
                 min_sim = float(getattr(settings, "recall_deep_correction_label_min_similarity", 0.6))
                 corrected = {
@@ -2740,28 +2763,9 @@ async def _apply_source_rules(
         if dates and key in src and r.type in ("chunk", "episode"):
             meta["episode_date"] = src[key][1].astimezone(UTC).date().isoformat()
         if key in corrected:
-            succ, is_corr = corrected[key]
-            meta["correction_label"] = (
-                f"older; corrected later by fact {succ[:8]}"
-                if is_corr
-                else f"older; a newer fact exists (fact {succ[:8]})"
-            )
+            meta["correction_of"] = corrected[key]
+            meta["correction_label"] = _correction_label(*corrected[key])
         out.append(replace(r, metadata={**r.metadata, **meta}) if meta else r)
-
-    if corrected:
-        # A labelled passage above its successor moves to just below it.
-        fact_pos = {str(r.id): i for i, r in enumerate(out) if r.type == "fact"}
-        waiting: dict[str, list[PipelineResult]] = {}
-        moved: list[PipelineResult] = []
-        for i, r in enumerate(out):
-            succ = corrected[str(r.id)][0] if str(r.id) in corrected and r.type in ("chunk", "episode") else None
-            if succ is not None and fact_pos.get(succ, -1) > i:
-                waiting.setdefault(succ, []).append(r)
-                continue
-            moved.append(r)
-            if r.type == "fact":
-                moved.extend(waiting.pop(str(r.id), []))
-        out = moved
 
     if per_episode:
         seen: set[str] = set()
@@ -2775,6 +2779,21 @@ async def _apply_source_rules(
                 seen.add(ep)
             kept.append(r)
         out = kept
+
+    if corrected:
+        # A labelled passage above its successor moves to below it (in the list; the text may reorder rows).
+        fact_pos = {str(r.id): i for i, r in enumerate(out) if str(r.id) in fids}
+        waiting: dict[str, list[PipelineResult]] = {}
+        moved: list[PipelineResult] = []
+        for i, r in enumerate(out):
+            succ = corrected[str(r.id)][0] if str(r.id) in corrected and r.type in ("chunk", "episode") else None
+            if succ is not None and fact_pos.get(succ, -1) > i:
+                waiting.setdefault(succ, []).append(r)
+                continue
+            moved.append(r)
+            if r.type == "fact":
+                moved.extend(waiting.pop(str(r.id), []))
+        out = moved
     return out
 
 
