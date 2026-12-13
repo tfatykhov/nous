@@ -1243,6 +1243,11 @@ def _format_pipeline_text(
 
     def _date_tag(r: Any) -> str:
         # temporal_render_enabled: " [2024-03-10]", " [2026-02]", " [since 2024-01-05]"; facts only.
+        # Conversation pieces and summaries carry their conversation's day and a correction label only when the
+        # pipeline set them (recall_deep_source_dates_enabled, recall_deep_correction_labels_enabled).
+        if r.type in ("chunk", "episode"):
+            day, label = r.metadata.get("episode_date"), r.metadata.get("correction_label")
+            return (f" [{day}]" if day else "") + (f" ({label})" if label else "")
         if _fact_start(r) is None:
             if not (said_date and temporal_render and r.type == "fact") or r.metadata.get("valid_to"):
                 return ""
@@ -1405,8 +1410,16 @@ def _format_pipeline_text(
     # re-sorts the list and would otherwise break a position-based gate.
     heart_graph: list = _rows_in("graph_decisions")
 
+    def _similar_tag(r: Any) -> str:
+        # recall_deep_decision_grouping: a representative's near-duplicates. Empty without it.
+        sim = r.metadata.get("similar")
+        return f" (+{sim[0]} similar, {sim[1]}–{sim[2]})" if sim else ""
+
     def _graph_line(i: int, n: Any, tag: str = "") -> str:
-        return f"{i}. {tag}[via {n.edge_relation}] {n.description} (id: {n.id}, score: {n.score:.3f} {_score_tag(n)})"
+        return (
+            f"{i}. {tag}[via {n.edge_relation}] {n.description}{_similar_tag(n)} "
+            f"(id: {n.id}, score: {n.score:.3f} {_score_tag(n)})"
+        )
 
     def _graph_decisions_section() -> None:
         if heart_graph:
@@ -1461,14 +1474,14 @@ def _format_pipeline_text(
         # snapshot (whose fixtures are all pending) intact.
         outcome_str = f"[{outcome}] " if outcome and outcome != "pending" else ""
         return (
-            f"{i}. {tag}{outcome_str}{dec.description} | {category} | {stakes} | "
+            f"{i}. {tag}{outcome_str}{dec.description}{_similar_tag(dec)} | {category} | {stakes} | "
             f"confidence: {confidence:.2f}{pattern_str} "
             f"(id: {dec.id}{score_str})"
         )
 
     def _brain_graph_line(j: int, n: Any, tag: str = "") -> str:
         return (
-            f"{j}. {tag}[via graph: {n.edge_relation}] {n.description} "
+            f"{j}. {tag}[via graph: {n.edge_relation}] {n.description}{_similar_tag(n)} "
             f"(id: {n.id}, score: {n.score:.3f} {_score_tag(n)})"
         )
 
@@ -1549,6 +1562,8 @@ def _format_pipeline_text(
     # exemplar row in it is shown.
     shown_or_example = shown_ids | {r.id for r in exemplar_rows}
     one_end_seen: set[tuple] = set()  # an A->U and a U->A edge give one line, not two
+    # recall_deep_decision_grouping: a decision grouped away is shown as its representative's "+N similar".
+    grouped_into = {m: r.id for r in results for m in r.metadata.get("grouped_ids", ())}
     for src_id, src_type, tgt_id, tgt_type in stats.contradiction_edges:
         src_shown, tgt_shown = src_id in shown_or_example, tgt_id in shown_or_example
         if src_shown and tgt_shown:
@@ -1563,9 +1578,9 @@ def _format_pipeline_text(
                 continue
             one_end_seen.add((a_id, b_id))
             # the hidden end's full id, since it is printed nowhere else
-            results_text.append(
-                f"\nWarning: {a_type}({str(a_id)[:8]}) is contradicted by {b_type}({b_id}), not shown here"
-            )
+            rep = grouped_into.get(str(b_id))
+            where = f"grouped under {b_type}({str(rep)[:8]})" if rep in shown_ids else "not shown here"
+            results_text.append(f"\nWarning: {a_type}({str(a_id)[:8]}) is contradicted by {b_type}({b_id}), {where}")
 
     # Codex r14: a classification-shaped recall can return ONLY exemplar hits
     # (the target path) — heart_results/decisions are then empty but the

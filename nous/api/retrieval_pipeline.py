@@ -23,6 +23,7 @@ Byte-identical text output is a hard invariant of the refactor; see
 from __future__ import annotations
 
 import difflib
+import json
 import logging
 import re
 import time
@@ -294,6 +295,8 @@ class _PipelineAccumulator:
 
     # Stage 2: cross-type graph neighbors from Heart seeds (F022 Phase 2)
     heart_graph_decisions: list["NeighborResult"] = field(default_factory=list)
+    # Recall quality B: linked decisions below the hard cutoff; Stage 4 must not bring them back.
+    linked_decisions_dropped: set[UUID] = field(default_factory=set)
     # Stage 2b: non-decision graph neighbors from Heart/chunk seeds.
     # Path A (heart_graph_all_types_enabled): when set, this collects
     # fact/episode/chunk/procedure neighbors that previously had no consumer.
@@ -424,6 +427,9 @@ _NOTE_EXEMPT_STAGE_ERRORS = frozenset(
         "recall_reactivation",  # write-side bookkeeping, after results are final
         "fact_source_episodes",  # formatter session grouping only
         "exemplar_strip",  # stray exemplar rows stay in the results
+        "decision_grouping",  # every decision still renders, ungrouped
+        "source_rules",  # passages render unlabelled and undated, none lost
+        "linked_decision_gate",  # linked decisions stay ungated, none lost
         "query_expansion",  # the original query is still searched
         "query_expansion_embed_fallback",  # same: the single-query path runs
         "merge_history",  # merged facts render without their sources, as with the flag off
@@ -970,10 +976,29 @@ async def run_recall_pipeline(
         results = _apply_spreading_budget(results, settings, tr)
         n_budget_cut = before - len(results)
 
+    # recall_deep_decision_grouping: one row per (type, id), then near-duplicate
+    # decisions as one row. After the filters, so a filtered row is never a
+    # representative; before the cap, so a group takes one slot.
+    results = await _group_decisions(brain, results, settings, tr, memory_types or ["all"], query, acc)
+    # Correction labels, conversation dates, one chunk per conversation (three
+    # switches, default off): after every filter, so only served rows are
+    # compared, and before the cap, so a dropped duplicate takes no slot.
+    results = await _apply_source_rules(
+        heart, results, settings, tr, search_types=memory_types or ["all"],
+        stage_errors=acc.stage_errors, stage_error_msgs=acc.stage_error_msgs,
+    )
+
     # recall_deep_max_items / recall_deep_type_min: after every filter, so a
     # filtered row takes no slot; before the lookups below, so only served rows
     # cost one, and before the reactivation read, so a cut row is not treated
     # as co-retrieved. Off (0) returns ``results`` itself.
+    # Order before this cap (recall quality review 2026-12-12): visibility and
+    # path relevance, merged ids with provenance, decision grouping (design A:
+    # a group must take one slot, so it runs above this line), chunk
+    # selection, corrections; then the cap. Contradiction warnings need no
+    # recheck here: the formatter words an edge whose other end was cut as
+    # one-end ("..., not shown here"); the cap rewords a correction label
+    # whose fact it cut the same way.
     results = _apply_max_items(results, settings, tr, memory_types or ["all"])
 
     # K-6: the dated sources of the top merged facts. After every sort and
@@ -1426,8 +1451,15 @@ async def _run_stages(
                 # attribution corrected for the graph seed loops.
                 acc.attempted_legs.add("keyed")
                 acc.keyed_leg_used = True
+                # Recall quality B: rare keys first, common keys give way. Round 1 only:
+                # round 2 hops from these rows and never re-queries the request's own keys.
+                rare_first = {}
+                if getattr(settings, "keyed_fact_leg_rare_first_enabled", False):
+                    rare_first["common_key_limit"] = int(getattr(settings, "keyed_fact_leg_common_key_limit", 25))
+                    # F071 drops these after the merge: a rare hit among them must not push the common keys out
+                    rare_first["exclude_fact_ids"] = {UUID(s) for s in (exclude_ids or {}).get("fact", set())}
                 acc.keyed_results = await heart.facts.fetch_by_entity_keys(
-                    candidates, limit=getattr(settings, "keyed_fact_leg_k", 8)
+                    candidates, limit=getattr(settings, "keyed_fact_leg_k", 8), **rare_first
                 )
         except Exception as exc:
             note_stage_error(acc.stage_errors, acc.stage_error_msgs, "keyed", exc)
@@ -1693,6 +1725,12 @@ async def _run_stages(
         if any(hr.type in ("fact", "episode") for hr in acc.heart_results[:3]):
             acc.attempted_legs.add("heart_graph")
         seen_graph: dict[UUID, "NeighborResult"] = {}
+        # Recall quality B: one gate per recall, so the query is embedded at most once.
+        dec_gate = (
+            _LinkedDecisionGate(brain, query, settings, acc)
+            if getattr(settings, "recall_deep_linked_decision_relevance_enabled", False)
+            else None
+        )
         for hr in acc.heart_results[:3]:
             if hr.type in ("fact", "episode"):
                 try:
@@ -1709,11 +1747,31 @@ async def _run_stages(
                         limit=2,
                         neighbor_type="decision",
                     )
+                    # Recall quality B: gate BEFORE the best-path comparison below.
+                    dec_cos: dict[UUID, float | None] = {}
+                    dec_drop: set[UUID] = set()
+                    if dec_gate is not None:
+                        dec_cos, dec_drop = await dec_gate.apply(hr.id, hr.type, neighbors)
                     for n in neighbors:
                         if n.node_type != "decision":
                             continue
                         # F091: every field below already exists on the
                         # NeighborResult at this point — pure capture, no query.
+                        if n.id in dec_cos:
+                            n_gate = getattr(n, "query_gate_factor", None)
+                            # A decision without an embedding shows as factor 1.0 with no cosine.
+                            gate_fields: dict[str, Any] = {
+                                "query_gate_factor": n_gate,
+                                "query_cosine": dec_cos[n.id],
+                                "query_gate_dropped": n.id in dec_drop,
+                            }
+                            path_strength = 0.0 if n.id in dec_drop else (
+                                (hr.score or 0.0) * (n.edge_weight or 0.0)
+                                * (n_gate if n_gate is not None else 1.0)
+                            )
+                        else:
+                            gate_fields = {}
+                            path_strength = (hr.score or 0.0) * (n.edge_weight or 0.0)
                         tr.expansion(
                             seed_id=hr.id, seed_type=hr.type, seed_score=hr.score,
                             neighbor_id=n.id, neighbor_type=n.node_type,
@@ -1721,8 +1779,18 @@ async def _run_stages(
                             edge_relation=n.edge_relation,
                             edge_weight=n.edge_weight,
                             extraction_method=getattr(n, "extraction_method", None),
-                            path_strength=(hr.score or 0.0) * (n.edge_weight or 0.0),
+                            path_strength=path_strength,
+                            **gate_fields,
                         )
+                        if n.id in dec_drop:
+                            # Below the hard cutoff: registered and dropped so the
+                            # trace says why; never appended, never replaces a path.
+                            n.seed_score = hr.score
+                            tr.add(n.id, "decision", "heart_graph",
+                                   score=_score_memory_neighbor(n, settings), content=n.description)
+                            tr.drop(n.id, "decision", BELOW_FLOOR, "linked_decision_min_similarity")
+                            acc.linked_decisions_dropped.add(n.id)
+                            continue
                         prev = seen_graph.get(n.id)
                         if prev is n:
                             # Aliasing guard: the same object reached again
@@ -1738,9 +1806,10 @@ async def _run_stages(
                             # Stage 2b :578-596) is part of the seed-score
                             # mechanism — flag-gated so flag-off dedup
                             # stays first-seed-wins, byte-identical to the
-                            # pre-plan-1.2 behavior.
+                            # pre-plan-1.2 behavior. Recall quality B also
+                            # compares: its factor differs per seed.
                             if (
-                                getattr(settings, "graph_neighbor_seed_score_enabled", False)
+                                (getattr(settings, "graph_neighbor_seed_score_enabled", False) or dec_gate is not None)
                                 and _score_memory_neighbor(n, settings)
                                 > _score_memory_neighbor(prev, settings)
                             ):
@@ -1748,6 +1817,8 @@ async def _run_stages(
                                 prev.edge_weight = n.edge_weight
                                 prev.edge_relation = n.edge_relation
                                 prev.extraction_method = n.extraction_method
+                                if dec_gate is not None:
+                                    prev.query_gate_factor = getattr(n, "query_gate_factor", None)
                             continue
                         acc.heart_graph_decisions.append(n)
                         seen_graph[n.id] = n
@@ -1970,6 +2041,8 @@ async def _run_stages(
             | {n.id for n in acc.heart_graph_decisions}
             | {n.id for n in acc.heart_graph_memory_neighbors}
             | keyed_ids
+            # a linked decision B cut stays cut here; a direct Brain hit is served by Stage 3 regardless
+            | acc.linked_decisions_dropped
         )
 
         # F022 Phase 4: density-gated spreading activation
@@ -2401,6 +2474,197 @@ def _apply_spreading_budget(
     return out
 
 
+# recall_deep_decision_grouping vetoes. An F099 arrival ("F099 arrival N on '<intent[:120]>': <decision>",
+# brain/continuation.py) is parsed once: its arrival number and a leading "Goal G-x, session N:" counter are dropped,
+# then the task text and the decision must be the same (and, when the task may be cut at 120 characters, the same
+# recorded root intention). Any other decision keeps the vetoes: only a leading "session N:" / goal-session counter and
+# a tick header's timestamp (at the start, or after "tick") are dropped; every other number, date, month, clock time,
+# goal or feature id, count, comparison operator and action (with the asset it acts on) must match. No code records a
+# spot price, so none is stripped. Prod 2026-12-13: 650 of 654 same-outcome pairs at cosine >= 0.90 were split, mostly
+# by F099 arrival and session counters.
+_F099 = re.compile(r"F099 arrival \d+ on '(.*)': (\w+)", re.S)
+_F099_INTENT_CHARS = 120  # continuation.py records intent[:120]
+_GOAL_SESSION = re.compile(r"^(\W*(?:Goal G-\d+, )?session )#?\d+:", re.I)
+_TICK_TIME = re.compile(
+    r"(?:^\W*|\btick\s+)(?:\d{4}-\d\d-\d\d[T ])?\d\d?:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d|\s?UTC)?", re.I
+)
+_NUMBER = re.compile(r"(?<![\w.])[-−]?\d+(?:[.,]\d+)*|\d+(?:[.,]\d+)*")
+_NEGATION = re.compile(r"\b(?:not|never|no|nor|cannot|without)\b|n['’]t\b", re.I)
+_ACTION = re.compile(
+    r"\b(?:(hold|buy|sell|exit|enter|trim|short|clos|start|stop|paus|resum|enabl|disabl|open|approv|reject|accept"
+    r"|declin|remov|rais|increas|decreas|allow|block|deploy|revert|launch|cancel|delet)\w*|(add)(?:s|ed|ing)?)\b",
+    re.I,
+)
+_COMPARE = re.compile(r"\b(above|below|over|under|greater|less|higher|lower|exceed)s?\b|([<>]=?|[≤≥])", re.I)
+_MONTH = re.compile(
+    r"\b(Jan|January|Feb|February|Mar|March|Apr|April|May|June?|July?|Aug|August|Sept?|September|Oct|October|Nov"
+    r"|November|Dec|December)\b"
+)
+_TICKER = re.compile(r"\b[A-Z]{2,6}\b")
+_HISTORY_QUERY = re.compile(r"\b(?:history|historical|timeline|over time|every time|each time|how often)\b", re.I)
+
+
+def _numbers(desc: str) -> list[str]:
+    return sorted(n.replace(",", "").replace("−", "-") for n in _NUMBER.findall(desc))
+
+
+def _terms(desc: str) -> set:
+    """Comparison words and operators, months, and each action with its asset: the first ticker after it (before the
+    next action), else the last one before it, so "buy SOL sell ETH" differs from "buy ETH sell SOL"."""
+    out: set = {(m.group(1) or m.group(2)).lower() for m in _COMPARE.finditer(desc)}
+    out |= {("month", m.group(1)[:3]) for m in _MONTH.finditer(desc)}
+    acts = list(_ACTION.finditer(desc))
+    tickers = [
+        (m.start(), m.group(0))
+        for m in _TICKER.finditer(desc)
+        if not _ACTION.fullmatch(m.group(0)) and not _MONTH.fullmatch(m.group(0))
+    ]
+    for i, a in enumerate(acts):
+        stop = acts[i + 1].start() if i + 1 < len(acts) else len(desc)
+        after = [t for p, t in tickers if a.end() <= p < stop]
+        before = [t for p, t in tickers if p < a.start()]
+        out.add(((a.group(1) or a.group(2)).lower(), after[0] if after else before[-1] if before else ""))
+    return out
+
+
+def _negations(desc: str) -> list[str]:
+    return sorted(m.lower().replace("’", "'") for m in _NEGATION.findall(desc))
+
+
+def _may_group(a_desc: str, b_desc: str, a_root: str | None = None, b_root: str | None = None) -> bool:
+    """A restatement, not a changed term or a reversal (see the vetoes above). ``a_root``/``b_root``: the F099 root
+    intention each decision recorded (its ``context``), needed when an F099 task may be cut."""
+    fa, fb = _F099.fullmatch(a_desc.strip()), _F099.fullmatch(b_desc.strip())
+    if fa or fb:
+        if not (fa and fb) or fa.group(2) != fb.group(2):
+            return False
+        ta, tb = (" ".join(_GOAL_SESSION.sub(r"\1N:", f.group(1)).split()) for f in (fa, fb))
+        if ta != tb:
+            return False
+        cut = max(len(fa.group(1)), len(fb.group(1))) >= _F099_INTENT_CHARS
+        return not cut or (a_root is not None and a_root == b_root)
+    a, b = (_TICK_TIME.sub(" ", _GOAL_SESSION.sub(r"\1N:", d)) for d in (a_desc, b_desc))
+    return _numbers(a) == _numbers(b) and _negations(a) == _negations(b) and _terms(a) == _terms(b)
+
+
+def _f099_root(context: str | None) -> str | None:
+    """The root intention an F099 decision recorded in its ``context`` JSON, or None."""
+    try:
+        root = json.loads(context or "").get("root_id")
+    except (ValueError, AttributeError):
+        return None
+    return str(root) if root else None
+
+
+async def _group_decisions(
+    brain: "Brain",
+    results: list[PipelineResult],
+    settings: "Settings",
+    tr: Any,
+    search_types: list[str],
+    query: str,
+    acc: "_PipelineAccumulator",
+) -> list[PipelineResult]:
+    """recall_deep_decision_grouping (off: ``results`` itself). Two steps on the rows the text shows.
+
+    (1) One row per (type, id): a decision found by Stage 2 and by Stage 3 renders once, as the Brain hit at its own
+    place with its own score (its line carries the outcome); without a Brain hit the first copy stays. The trace keeps
+    every leg on the candidate (``also_via``). (2) Near-duplicate decisions: pairs at cosine >=
+    recall_deep_decision_grouping_threshold (one pgvector query) are candidates; a pair groups only with the same
+    outcome, neither side superseding or superseded, no ``contradicts`` edge between them (``brain.graph_edges``, read
+    in the same query), the same numbers (tick timestamps aside), negations, actions and comparison words. Newest
+    first and non-transitive: a decision joins the most similar kept group whose every member it pairs with, else it
+    starts one. The group's strongest row (highest score, so after B's gating; the newest on a tie) is the one shown,
+    at the group's best place, with ``metadata["similar"]`` (the count and the first and newest days) and
+    ``["grouped_ids"]``; the others are dropped ``GROUPED`` under it. A query that asks for history is not grouped. A
+    failed query leaves the decisions ungrouped.
+    """
+    if not getattr(settings, "recall_deep_decision_grouping_enabled", False):
+        return results
+    is_shown = [section_shown(text_section(r), search_types) for r in results]
+    # A Brain search hit keeps its own place and score; another leg's copy of it goes.
+    brain_hits = {r.id for r, sh in zip(results, is_shown) if sh and r.source == "brain"}
+    first: set[tuple[str, UUID]] = set()
+    out: list[PipelineResult] = []
+    for r, sh in zip(results, is_shown):
+        k = (r.type, r.id)
+        if sh:
+            if k in first or (r.type == "decision" and r.id in brain_hits and r.source != "brain"):
+                continue
+            first.add(k)
+        out.append(r)
+
+    ids = [str(i) for t, i in first if t == "decision"]
+    if len(ids) < 2 or _HISTORY_QUERY.search(query):
+        return out
+    threshold = float(getattr(settings, "recall_deep_decision_grouping_threshold", 0.90))
+    from sqlalchemy import text as sa_text
+
+    try:
+        async with brain.db.session() as s:
+            pairs = (await s.execute(sa_text(
+                "SELECT a.id, b.id, 1 - (a.embedding <=> b.embedding), a.created_at, b.created_at, "
+                "       a.description, b.description, a.context, b.context "
+                "FROM brain.decisions a JOIN brain.decisions b ON b.agent_id = a.agent_id AND a.id < b.id "
+                "WHERE a.agent_id = :a AND a.id = ANY(CAST(:ids AS uuid[])) AND b.id = ANY(CAST(:ids AS uuid[])) "
+                "  AND (a.embedding <=> b.embedding) <= :d "
+                "  AND COALESCE(a.outcome, 'pending') = COALESCE(b.outcome, 'pending') "
+                "  AND a.superseded_by IS NULL AND b.superseded_by IS NULL "
+                "  AND a.created_at IS NOT NULL AND b.created_at IS NOT NULL "
+                "  AND NOT EXISTS (SELECT 1 FROM brain.decisions x "
+                "                  WHERE x.agent_id = a.agent_id AND x.superseded_by IN (a.id, b.id)) "
+                "  AND NOT EXISTS (SELECT 1 FROM brain.graph_edges g "
+                "                  WHERE g.agent_id = a.agent_id AND g.relation = 'contradicts' "
+                "                    AND ((g.source_id = a.id AND g.target_id = b.id) "
+                "                      OR (g.source_id = b.id AND g.target_id = a.id)))"
+            ), {"a": brain.agent_id, "ids": ids, "d": 1.0 - threshold})).all()
+    except Exception as exc:
+        logger.warning("Decision grouping query failed; decisions stay ungrouped", exc_info=True)
+        note_stage_error(acc.stage_errors, acc.stage_error_msgs, "decision_grouping", exc)
+        return out
+
+    cos: dict[tuple[UUID, UUID], float] = {}
+    created: dict[UUID, datetime] = {}
+    for a, b, c, a_at, b_at, a_desc, b_desc, a_ctx, b_ctx in pairs:
+        created[a], created[b] = a_at, b_at
+        if _may_group(a_desc, b_desc, _f099_root(a_ctx), _f099_root(b_ctx)):
+            cos[a, b] = cos[b, a] = float(c)
+    members: dict[UUID, list[UUID]] = {}
+    for d in sorted(created, key=lambda i: (created[i], str(i)), reverse=True):
+        fits = (r for r in members if (d, r) in cos and all((d, m) in cos for m in members[r]))
+        best = max(fits, key=lambda r: cos[d, r], default=None)
+        if best is None:
+            members[d] = []
+        else:
+            members[best].append(d)
+    rep_of = {m: rep for rep, ms in members.items() if ms for m in (rep, *ms)}
+    if not rep_of:
+        return out
+
+    shown = [r.type == "decision" and section_shown(text_section(r), search_types) for r in out]
+    row_of = {r.id: r for r, sh in zip(out, shown) if sh}
+    # Shown: the strongest row of each group (membership above stays newest first; max keeps the newest on a tie).
+    top_of = {rep: max((rep, *ms), key=lambda i: row_of[i].score or 0.0) for rep, ms in members.items() if ms}
+    grouped: list[PipelineResult] = []
+    placed: set[UUID] = set()
+    for r, sh in zip(out, shown):
+        rep = rep_of.get(r.id) if sh else None
+        if rep is None:
+            grouped.append(r)
+            continue
+        if rep not in placed:  # the group's best place
+            placed.add(rep)
+            days = sorted(created[i].date().isoformat() for i in (rep, *members[rep]))
+            top = row_of[top_of[rep]]
+            top.metadata["similar"] = (len(members[rep]), days[0], days[-1])
+            # contradiction warnings name the shown row for these
+            top.metadata["grouped_ids"] = [str(i) for i in (rep, *members[rep]) if i != top.id]
+            grouped.append(top)
+        if r.id != top_of[rep]:
+            tr.group(r.id, top_of[rep], "recall_deep_decision_grouping")
+    return grouped
+
+
 def _apply_max_items(
     results: list[PipelineResult], settings: "Settings", tr: Any, search_types: list[str]
 ) -> list[PipelineResult]:
@@ -2413,7 +2677,9 @@ def _apply_max_items(
     ``results``, the pipeline's final order. Each floored type first keeps its
     first n shown rows (all of them when fewer exist); the slots left of k go
     to the remaining shown rows in order. When the floors add up to more than
-    k, the floors win. Survivors keep their relative order; every cut row is
+    k, the floors win: the total is then the rows the floors keep, above k.
+    The floors are ``recall_deep_type_min`` with the screen's
+    ``recall_deep_min_*`` replacing its entry when above 0. Survivors keep their relative order; every cut row is
     recorded ``SLICED_OFF``. Off (k <= 0), or nothing to cut, returns
     ``results`` itself.
     """
@@ -2423,9 +2689,19 @@ def _apply_max_items(
     shown = [i for i, r in enumerate(results) if section_shown(text_section(r), search_types)]
     if len(shown) <= k:
         return results
-    floors = getattr(settings, "recall_deep_type_min", None)
+    env_floors = getattr(settings, "recall_deep_type_min", None)
+    floors = dict(env_floors) if isinstance(env_floors, dict) else {}
+    # The screen's per-type floors, read at each cut: one above 0 replaces the env list's entry for its type.
+    for rtype, n in (
+        ("fact", getattr(settings, "recall_deep_min_facts", 0)),
+        ("chunk", getattr(settings, "recall_deep_min_chunks", 0)),
+        ("decision", getattr(settings, "recall_deep_min_decisions", 0)),
+        ("episode", getattr(settings, "recall_deep_min_episodes", 0)),
+    ):
+        if isinstance(n, int) and not isinstance(n, bool) and n > 0:
+            floors[rtype] = n
     keep: set[int] = set()
-    for rtype, n in (floors.items() if isinstance(floors, dict) else ()):
+    for rtype, n in floors.items():
         keep.update([i for i in shown if results[i].type == rtype][:n])
     room = k - len(keep)
     for i in shown:
@@ -2441,6 +2717,157 @@ def _apply_max_items(
             tr.drop(r.id, r.type, SLICED_OFF, "recall_deep_max_items")
         else:
             out.append(r)
+    # A correction label whose fact was cut says so, as a one-end contradiction warning does.
+    facts = {str(r.id) for r in out if r.type == "fact" and section_shown(text_section(r), search_types)}
+    for i, r in enumerate(out):
+        succ = r.metadata.get("correction_of")
+        if succ and succ[0] not in facts:
+            out[i] = replace(r, metadata={**r.metadata, "correction_label": _correction_label(*succ, shown=False)})
+    return out
+
+
+# Sources whose facts are corrections of a stated error (F039), not plain updates.
+_CORRECTION_SOURCES = ("inline_correction", "correction_extraction")
+
+# Conversation passages (dialogue chunks, episode summaries) that repeat the old claim of a superseded fact whose
+# active successor is in the result. All of: the predecessor was not merged away; the passage's conversation ENDED
+# before the successor was said (so the correction's own conversation, which quotes the mistake, never qualifies,
+# nor does one with an unknown end); it is not the successor's source conversation; it is at least :min alike to the
+# old claim AND closer to the old claim than to the new one (cheap evidence that it asserts the old claim).
+_CORRECTED_PASSAGES_SQL = """
+WITH succ AS (
+    SELECT f.id, f.embedding, COALESCE(f.mentioned_at, f.learned_at) AS said_at, f.source_episode_id,
+           (f.source = ANY(CAST(:corr_sources AS text[])) OR 'correction' = ANY(COALESCE(f.tags, '{}'))) AS is_corr
+    FROM heart.facts f
+    WHERE f.agent_id = :a AND f.id = ANY(CAST(:fids AS uuid[])) AND f.active AND f.embedding IS NOT NULL
+), pairs AS (
+    SELECT s.id AS succ_id, s.embedding AS s_emb, s.said_at, s.source_episode_id, s.is_corr, p.embedding AS p_emb
+    FROM succ s
+    JOIN heart.facts p ON p.agent_id = :a AND p.superseded_by = s.id AND NOT p.active
+        AND p.deactivation_reason IS DISTINCT FROM 'merged' AND p.embedding IS NOT NULL
+), passages AS (
+    SELECT c.id, c.embedding, e.id AS episode_id, e.ended_at
+    FROM heart.episode_chunks c JOIN heart.episodes e ON e.id = c.episode_id
+    WHERE c.agent_id = :a AND c.id = ANY(CAST(:cids AS uuid[])) AND c.source_kind = 'dialogue'
+        AND c.embedding IS NOT NULL
+    UNION ALL
+    SELECT e.id, e.embedding, e.id, e.ended_at
+    FROM heart.episodes e
+    WHERE e.agent_id = :a AND e.id = ANY(CAST(:eids AS uuid[])) AND e.embedding IS NOT NULL
+)
+SELECT DISTINCT ON (x.id) x.id, pr.succ_id, pr.is_corr
+FROM passages x
+JOIN pairs pr ON x.ended_at < pr.said_at AND x.episode_id IS DISTINCT FROM pr.source_episode_id
+WHERE 1 - (x.embedding <=> pr.p_emb) >= :min AND (x.embedding <=> pr.p_emb) < (x.embedding <=> pr.s_emb)
+ORDER BY x.id, x.embedding <=> pr.p_emb
+"""
+
+
+def _correction_label(succ: str, is_corr: bool, shown: bool = True) -> str:
+    """The words of a correction label. The text may list the fact anywhere (temporal sorting and session grouping
+    reorder rows), so the label never says where; a fact the cap cut gets its full id and "not shown here"."""
+    where = f"{succ[:8]}, listed in this result" if shown else f"{succ}, not shown here"
+    return f"older; corrected later by fact {where}" if is_corr else f"older; a newer fact exists (fact {where})"
+
+
+async def _apply_source_rules(
+    heart: Heart,
+    results: list[PipelineResult],
+    settings: Settings,
+    tr: Any,
+    *,
+    search_types: list[str] | None = None,
+    stage_errors: dict[str, int] | None = None,
+    stage_error_msgs: dict[str, str] | None = None,
+) -> list[PipelineResult]:
+    """Conversation passages in a deep recall, three switches, each read per call.
+
+    ``recall_deep_chunk_per_episode_enabled``: of the dialogue chunks of one conversation only the first in
+    ``results`` stays; the rest are recorded ``DEDUPED``. Document chunks and chunks of an unknown conversation are
+    left alone. ``recall_deep_correction_labels_enabled``: a dialogue chunk or episode summary that repeats the old
+    claim of a superseded fact whose successor the text shows on ``search_types`` (``_CORRECTED_PASSAGES_SQL``) gets
+    ``metadata["correction_label"]`` (and ``["correction_of"]``, for ``_apply_max_items`` to reword) and moves below
+    the successor in ``results``; its score is unchanged and it is never dropped. The dedup runs first, on the
+    original ranking. ``recall_deep_source_dates_enabled``: dialogue chunks and episodes get
+    ``metadata["episode_date"]``, the conversation's start day (a chunk's own time can be its ingestion). All off:
+    ``results`` itself, no query. A failed lookup leaves ``results`` as it is.
+    """
+    labels = getattr(settings, "recall_deep_correction_labels_enabled", False) is True
+    dates = getattr(settings, "recall_deep_source_dates_enabled", False) is True
+    per_episode = getattr(settings, "recall_deep_chunk_per_episode_enabled", False) is True
+    cids = [str(r.id) for r in results if r.type == "chunk"]
+    eids = [str(r.id) for r in results if r.type == "episode"]
+    if not (labels or dates or per_episode) or not (cids or eids):
+        return results
+    from sqlalchemy import text as sa_text
+
+    try:
+        async with heart.db.session() as s:
+            # id -> (episode id, conversation start); only dialogue chunks and episodes are listed.
+            src = {
+                str(row[0]): (str(row[1]), row[2])
+                for row in await s.execute(sa_text(
+                    "SELECT c.id, c.episode_id, e.started_at FROM heart.episode_chunks c "
+                    "JOIN heart.episodes e ON e.id = c.episode_id "
+                    "WHERE c.agent_id = :a AND c.id = ANY(CAST(:cids AS uuid[])) AND c.source_kind = 'dialogue' "
+                    "UNION ALL SELECT e.id, e.id, e.started_at FROM heart.episodes e "
+                    "WHERE e.agent_id = :a AND e.id = ANY(CAST(:eids AS uuid[]))"
+                ), {"a": heart.agent_id, "cids": cids, "eids": eids})
+            }
+            corrected: dict[str, tuple[str, bool]] = {}
+            types = search_types or ["all"]
+            fids = [str(r.id) for r in results if r.type == "fact" and section_shown(text_section(r), types)]
+            if labels and fids:
+                min_sim = float(getattr(settings, "recall_deep_correction_label_min_similarity", 0.6))
+                corrected = {
+                    str(row[0]): (str(row[1]), bool(row[2]))
+                    for row in await s.execute(sa_text(_CORRECTED_PASSAGES_SQL), {
+                        "a": heart.agent_id, "fids": fids, "cids": cids, "eids": eids, "min": min_sim,
+                        "corr_sources": list(_CORRECTION_SOURCES),
+                    })
+                }
+    except Exception as exc:
+        logger.warning("recall_deep source lookup failed; passages render unlabelled", exc_info=True)
+        note_stage_error(stage_errors, stage_error_msgs, "source_rules", exc)
+        return results
+
+    out: list[PipelineResult] = []
+    for r in results:
+        key, meta = str(r.id), {}
+        if dates and key in src and r.type in ("chunk", "episode"):
+            meta["episode_date"] = src[key][1].astimezone(UTC).date().isoformat()
+        if key in corrected:
+            meta["correction_of"] = corrected[key]
+            meta["correction_label"] = _correction_label(*corrected[key])
+        out.append(replace(r, metadata={**r.metadata, **meta}) if meta else r)
+
+    if per_episode:
+        seen: set[str] = set()
+        kept: list[PipelineResult] = []
+        for r in out:
+            ep = src.get(str(r.id), (None,))[0] if r.type == "chunk" else None
+            if ep is not None and ep in seen:
+                tr.drop(r.id, r.type, DEDUPED, "chunk_per_episode")
+                continue
+            if ep is not None:
+                seen.add(ep)
+            kept.append(r)
+        out = kept
+
+    if corrected:
+        # A labelled passage above its successor moves to below it (in the list; the text may reorder rows).
+        fact_pos = {str(r.id): i for i, r in enumerate(out) if str(r.id) in fids}
+        waiting: dict[str, list[PipelineResult]] = {}
+        moved: list[PipelineResult] = []
+        for i, r in enumerate(out):
+            succ = corrected[str(r.id)][0] if str(r.id) in corrected and r.type in ("chunk", "episode") else None
+            if succ is not None and fact_pos.get(succ, -1) > i:
+                waiting.setdefault(succ, []).append(r)
+                continue
+            moved.append(r)
+            if r.type == "fact":
+                moved.extend(waiting.pop(str(r.id), []))
+        out = moved
     return out
 
 
@@ -2645,6 +3072,67 @@ class _PathAAssociativeGate:
         for n in assoc:
             n.query_gate_factor = factors[n.id]
         return {n.id: cos.get(n.id) for n in assoc}, dropped
+
+
+class _LinkedDecisionGate:
+    """Recall quality B: weigh Stage 2 decisions by their own closeness to the query.
+
+    Built once per recall when ``recall_deep_linked_decision_relevance_enabled``.
+    :meth:`apply` runs on each seed's ``brain.neighbors`` batch before the best-path
+    comparison: it sets each decision's ``query_gate_factor`` to F105's
+    ``seed_relative`` factor (so ``_score_memory_neighbor`` scales the inherited score,
+    and the later adjacency boost only multiplies the scaled one) and returns the ids
+    below ``recall_deep_linked_decision_min_similarity`` (0 drops none). A decision
+    without an embedding keeps factor 1.0 and cosine None. The query is embedded once;
+    no embedder, an empty vector or any failure leaves the batch ungated, counted in
+    ``acc.stage_errors["linked_decision_gate"]``.
+    """
+
+    def __init__(self, brain: Brain, query: str, settings: Settings, acc: _PipelineAccumulator) -> None:
+        self.brain = brain
+        self.query = query
+        self.acc = acc
+        self.settings = settings
+        self._query_vec: list[float] | None = None
+        self._embedded = False
+
+    async def apply(
+        self, seed_id: UUID, seed_type: str, neighbors: list[NeighborResult],
+    ) -> tuple[dict[UUID, float | None], set[UUID]]:
+        decisions = [n for n in neighbors if n.node_type == "decision"]
+        # Read at each use, so a change on the settings screen applies at once.
+        seed_min = float(getattr(self.settings, "graph_associative_query_gate_seed_min", 0.19))
+        min_cosine = float(getattr(self.settings, "recall_deep_linked_decision_min_similarity", 0.0))
+        embedder = getattr(self.brain, "embeddings", None)
+        if not decisions or embedder is None:
+            return {}, set()
+        try:
+            from nous.brain.spreading_activation import gate_factor, query_cosines
+
+            if not self._embedded:
+                self._embedded = True
+                self._query_vec = await embedder.embed(self.query, fail_fast=True)
+            if not self._query_vec:
+                return {}, set()
+            nodes = [(n.id, "decision") for n in decisions] + [(seed_id, seed_type)]
+            async with self.brain.db.session() as session:
+                async with session.begin_nested():
+                    cos = await query_cosines(session, self.brain.agent_id, nodes, self._query_vec)
+            factors = {
+                n.id: gate_factor(cos.get(n.id), cos.get(seed_id), "seed_relative", 0.0, 1.0, seed_min)
+                for n in decisions
+            }
+        except Exception as exc:
+            logger.debug("Linked-decision gate failed; the batch stays ungated", exc_info=True)
+            note_stage_error(self.acc.stage_errors, self.acc.stage_error_msgs, "linked_decision_gate", exc)
+            return {}, set()
+        dropped: set[UUID] = set()
+        for n in decisions:
+            n.query_gate_factor = factors[n.id]
+            c = cos.get(n.id)
+            if min_cosine > 0 and c is not None and c < min_cosine:  # 0 is off, even for a negative cosine
+                dropped.add(n.id)
+        return {n.id: cos.get(n.id) for n in decisions}, dropped
 
 
 async def _apply_graph_adjacency_boost(
