@@ -987,6 +987,12 @@ async def run_recall_pipeline(
     # filtered row takes no slot; before the lookups below, so only served rows
     # cost one, and before the reactivation read, so a cut row is not treated
     # as co-retrieved. Off (0) returns ``results`` itself.
+    # Order before this cap (recall quality review 2026-12-12): visibility and
+    # path relevance, merged ids with provenance, decision grouping (design A:
+    # a group must take one slot, so it runs above this line), corrections
+    # first, chunk selection; then the cap. Contradiction warnings need no
+    # recheck here: the formatter words an edge whose other end was cut as
+    # one-end ("..., not shown here").
     results = _apply_max_items(results, settings, tr, memory_types or ["all"])
 
     # K-6: the dated sources of the top merged facts. After every sort and
@@ -2590,7 +2596,9 @@ def _apply_max_items(
     ``results``, the pipeline's final order. Each floored type first keeps its
     first n shown rows (all of them when fewer exist); the slots left of k go
     to the remaining shown rows in order. When the floors add up to more than
-    k, the floors win. Survivors keep their relative order; every cut row is
+    k, the floors win: the total is then the rows the floors keep, above k.
+    The floors are ``recall_deep_type_min`` with the screen's
+    ``recall_deep_min_*`` replacing its entry when above 0. Survivors keep their relative order; every cut row is
     recorded ``SLICED_OFF``. Off (k <= 0), or nothing to cut, returns
     ``results`` itself.
     """
@@ -2600,9 +2608,19 @@ def _apply_max_items(
     shown = [i for i, r in enumerate(results) if section_shown(text_section(r), search_types)]
     if len(shown) <= k:
         return results
-    floors = getattr(settings, "recall_deep_type_min", None)
+    env_floors = getattr(settings, "recall_deep_type_min", None)
+    floors = dict(env_floors) if isinstance(env_floors, dict) else {}
+    # The screen's per-type floors, read at each cut: one above 0 replaces the env list's entry for its type.
+    for rtype, n in (
+        ("fact", getattr(settings, "recall_deep_min_facts", 0)),
+        ("chunk", getattr(settings, "recall_deep_min_chunks", 0)),
+        ("decision", getattr(settings, "recall_deep_min_decisions", 0)),
+        ("episode", getattr(settings, "recall_deep_min_episodes", 0)),
+    ):
+        if isinstance(n, int) and not isinstance(n, bool) and n > 0:
+            floors[rtype] = n
     keep: set[int] = set()
-    for rtype, n in (floors.items() if isinstance(floors, dict) else ()):
+    for rtype, n in floors.items():
         keep.update([i for i in shown if results[i].type == rtype][:n])
     room = k - len(keep)
     for i in shown:

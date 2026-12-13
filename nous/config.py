@@ -4011,8 +4011,34 @@ class Settings(BaseSettings):
             "config.RECALL_DEEP_ITEM_TYPES). The first n shown rows of each listed type, in pipeline order, are kept "
             "whenever the cut runs and that many exist (fewer if fewer exist); the remaining slots go to the "
             "other rows in order. When the floors add up to more than max_items, the floors win. No effect "
-            "with recall_deep_max_items 0. A type listed twice is an error."
+            "with recall_deep_max_items 0. A type listed twice is an error. A per-type field below that is above 0 "
+            "replaces its type's entry here."
         ),
+    )
+    # The screen's floors for the four types recall_deep serves most; procedure and censor stay env-only (above).
+    # Read at each cut, so a change applies on the next recall. Each is 0 (off) by default.
+    recall_deep_min_facts: int = Field(
+        default=0,
+        ge=0,
+        description="Fewest facts a capped deep recall keeps, its best-ranked ones; 0 leaves it to the start-up list.",
+    )
+    recall_deep_min_chunks: int = Field(
+        default=0,
+        ge=0,
+        description="Fewest conversation pieces a capped deep recall keeps, its best-ranked ones; 0 leaves it to the "
+        "start-up list.",
+    )
+    recall_deep_min_decisions: int = Field(
+        default=0,
+        ge=0,
+        description="Fewest decisions a capped deep recall keeps, its best-ranked ones; 0 leaves it to the start-up "
+        "list.",
+    )
+    recall_deep_min_episodes: int = Field(
+        default=0,
+        ge=0,
+        description="Fewest conversations a capped deep recall keeps, its best-ranked ones; 0 leaves it to the "
+        "start-up list.",
     )
     recall_deep_section_order: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: list(RECALL_DEEP_SECTIONS),

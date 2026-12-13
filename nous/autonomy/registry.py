@@ -1295,6 +1295,33 @@ SETTINGS: tuple[Setting, ...] = (
             depends_on=("episode_chunks_enabled",),
         ),
         Setting("recall_deep_max_items", "Most items in a deep recall", "items", 0, 1000),
+        Setting(
+            "recall_deep_min_facts", "Facts always kept", "facts", 0, 1000, depends_on=("recall_deep_max_items",)
+        ),
+        Setting(
+            "recall_deep_min_chunks",
+            "Conversation pieces always kept",
+            "pieces",
+            0,
+            1000,
+            depends_on=("recall_deep_max_items",),
+        ),
+        Setting(
+            "recall_deep_min_decisions",
+            "Decisions always kept",
+            "decisions",
+            0,
+            1000,
+            depends_on=("recall_deep_max_items",),
+        ),
+        Setting(
+            "recall_deep_min_episodes",
+            "Conversations always kept",
+            "conversations",
+            0,
+            1000,
+            depends_on=("recall_deep_max_items",),
+        ),
         Setting("recall_deep_chunk_per_episode_enabled", "One piece per conversation"),
         Setting("recall_deep_source_dates_enabled", "Show conversation dates"),
         Setting("recall_deep_correction_labels_enabled", "Mark passages a newer fact replaced"),
