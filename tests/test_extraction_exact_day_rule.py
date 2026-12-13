@@ -193,13 +193,32 @@ async def test_leg1_keeps_a_stay_in_another_month_under_w(w):
         ("in February 2026", "again in May 2026", True),
         ("in Feb 2026", "in February 2026", False),
         ("in Sept. 2025", "in September 2025", False),
-        ("in February 2026", "in 2026", False),
-        ("since 2018", "since 2019", False),  # a corrected start is not a second fact
-        ("since March 2024", "since May 2024", False),
-        ("in May 2024", "since March 2024", False),  # the skipped start is not re-read as 2024
+        ("in February 2026", "in 2026", False),  # a year holds its months
         ("in March 2024", "in March 2025", True),
+        ("in 2018", "in 2019", True),
         ("in February 2026", "in Lima", False),  # one side names no period
-        ("the marketing 2026 plan", "the May 2026 plan", False),  # "mar" inside a word is no month
+        # Amounts and bare numbers are not years.
+        ("paid USD 2026", "paid USD 2025", False),
+        ("the marketing 2026 plan", "the May 2026 plan", False),
+        # A range is one interval, never separate dates.
+        ("in February\u2013May 2026", "in March 2026", False),
+        ("in February-May 2026", "in March 2026", False),
+        ("from 2024 to 2025", "in 2026", False),
+        # Fiscal and ISO-month periods; fiscal compares only with fiscal.
+        ("revenue for FY2024", "revenue for FY2025", True),
+        ("revenue for fiscal year 2024", "revenue for FY2024", False),
+        ("revenue in FY2024", "revenue in 2025", False),
+        ("closed 2026-02", "closed 2026-05", True),
+        ("closed 2026-02-14", "closed in February 2026", False),
+        # Months win over an incidental shared year.
+        ("met in February 2026 to plan the trip in 2027", "met in May 2026 to plan the trip in 2027", True),
+        # State starts abstain: a changed start still needs correction handling.
+        ("since 2018", "since 2019", False),
+        ("since early May 2025", "since early March 2026", False),
+        ("in May 2024", "since March 2024", False),
+        ("from May 2025 the office is in Bilbao", "in March 2026", False),
+        ("the office moved to Bilbao in May 2025", "the office moved to Bilbao in March 2026", False),
+        ("flew from Lima in February 2026", "flew from Lima in May 2026", True),  # "from" a place is no start
     ],
 )
 def test_name_different_periods(a, b, different):
@@ -207,3 +226,28 @@ def test_name_different_periods(a, b, different):
 
     assert name_different_periods(a, b) is different
     assert name_different_periods(b, a) is different
+
+
+# Codex #1067 review: an undated month fact now competes in the stable pool. Budgets unchanged
+# (legacy 5, broadened 15); these count what overflows at each cap so a change is visible.
+@pytest.mark.parametrize("feb_first", [False, True], ids=["feb_last", "feb_first"])
+@pytest.mark.parametrize(("broadened", "cap"), [(False, 5), (True, 15)], ids=["cap_5", "cap_15"])
+def test_stable_pool_overflow_at_its_cap(broadened, cap, feb_first):
+    from nous.handlers import cap_candidate_facts
+
+    profile = [{"content": f"The user prefers editor {i}.", "category": "preference"} for i in range(cap)]
+    undated = {"content": FEB, "category": "person"}
+    span = {**undated, "valid_from": "2026-02-01", "valid_to": "2026-02-28"}
+    settings = SimpleNamespace(
+        temporal_intervals_enabled=True, extraction_coverage_broadened=broadened, candidate_facts_stable_limit=15
+    )
+
+    def overflow(feb: dict) -> tuple[int, int]:
+        candidates = [feb, *profile] if feb_first else [*profile, feb]
+        kept = cap_candidate_facts(candidates, settings)
+        return len(candidates) - len(kept), sum(p not in kept for p in profile)
+
+    assert overflow(span) == (0, 0)  # before: a month was a span, in the dated pool
+    # Now one fact overflows: the stay itself when it comes last, an unrelated profile fact when it comes first.
+    assert overflow(undated) == (1, 1 if feb_first else 0)
+    assert cap_candidate_facts(profile[:-1] + [undated], settings) == profile[:-1] + [undated]  # under the cap: none

@@ -581,3 +581,67 @@ async def test_f031_leaves_a_closed_late_arrival_alone_across_sleep_cycles(heart
         async with heart.db.session() as session:
             await session.execute(text("DELETE FROM nous_system.events WHERE agent_id = :a"), {"a": own_agent})
             await session.commit()
+
+
+# ---------------------------------------------------------------------------
+# W (#1067): undated stays in different months share a subject, never a conflict
+# ---------------------------------------------------------------------------
+
+FEB_TRIP = "The user stayed in Lima in February 2026."
+MAY_TRIP = "The user stayed in Lima again in May 2026."
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("s", [False, True], ids=["s_off", "s_on"])
+@pytest.mark.parametrize("sim", [0.98, 0.9], ids=["above_dedup", "judged_band"])
+@pytest.mark.parametrize("feb_first", [True, False], ids=["feb_first", "may_first"])
+@pytest.mark.parametrize("keys", [False, True], ids=["subject", "keyed"])
+async def test_two_stays_in_different_months_stay_active_after_write_and_sweep(
+    heart, own_agent, monkeypatch, keys, feb_first, sim, s
+):
+    _flags(heart, s=s, r2=keys, temporal_extraction_enabled=True, temporal_intervals_enabled=True)
+    monkeypatch.setattr(heart.facts, "_llm", object())
+    cls = _classifier(monkeypatch, heart, UPDATE_NEW)  # would supersede if the pair were ever judged
+    slot = {"subject_key": "lima", "attribute_key": "trip"} if keys else {}
+    ids = []
+    for content, vec in zip((FEB_TRIP, MAY_TRIP) if feb_first else (MAY_TRIP, FEB_TRIP), (1.0, sim), strict=True):
+        detail = await heart.learn(
+            FactInput(content=content, subject="Lima trips", source="user_stated", **slot),
+            precomputed_embedding=_vec(vec),
+        )
+        ids.append(detail.id)
+
+    async def active() -> set:
+        async with heart.db.session() as sess:
+            rows = await sess.execute(
+                select(Fact.id).where(Fact.id.in_(ids), Fact.active == True, Fact.superseded_by.is_(None))  # noqa: E712
+            )
+            return set(rows.scalars())
+
+    assert await active() == set(ids)
+    pairs = await heart.facts.find_key_conflict_pairs(limit=10)
+    assert bool(pairs) is keys  # the sweep still sees the keyed pair, and leaves it alone
+    for p in pairs:
+        assert await heart.facts.resolve_key_conflict_pair(p["id1"], p["id2"], p["c1"], p["c2"]) is False
+    assert await active() == set(ids)
+    assert cls.await_count == 0
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize(
+    ("later", "judged"),
+    [(MAY_TRIP, False), ("The user stayed in Lima in 2026.", True)],
+    ids=["different_month", "same_year_judged"],
+)
+async def test_the_sweep_leaves_a_stored_pair_of_different_months_alone_under_w(
+    heart, own_agent, monkeypatch, later, judged
+):
+    """A pair written before W's text rule reappears in the sweep: it is not judged; a pair without proof still is."""
+    _flags(heart, s=False, temporal_intervals_enabled=True)
+    cls = _classifier(monkeypatch, heart, UPDATE_NEW)
+    feb = await _stored(heart, own_agent, FEB_TRIP, T)
+    new = await _stored(heart, own_agent, later, datetime(2026, 11, 2, tzinfo=UTC))
+    await heart.facts.resolve_key_conflict_pair(feb.id, new.id, FEB_TRIP, later)
+    assert (cls.await_count > 0) is judged
+    async with heart.db.session() as sess:
+        assert (await sess.get(Fact, feb.id)).active is not judged

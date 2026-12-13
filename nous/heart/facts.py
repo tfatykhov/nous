@@ -342,6 +342,18 @@ class FactManager:
         """Flag S. `is True`, so a duck-typed settings object never enables it."""
         return getattr(getattr(self, "_settings", None), "temporal_supersession_enabled", False) is True
 
+    def _periods_differ(self, old_content: str | None, new_content: str | None) -> bool:
+        """W: the two texts name clearly different event periods ("in February 2026" vs "in May 2026").
+
+        A month or a year is no longer stored as a span under W, so the pair is told apart
+        from its text: never a duplicate and never a conflict, like intervals that share no day.
+        """
+        return (
+            getattr(self._settings, "temporal_intervals_enabled", False) is True
+            and bool(old_content and new_content)
+            and name_different_periods(old_content, new_content)
+        )
+
     def _time_relation(self, old: HasInterval, new: HasInterval) -> IntervalRelation | None:
         """The pair's event-time relation under flag S, None with S off.
 
@@ -920,6 +932,8 @@ class FactManager:
         # Above-threshold rows whose interval shares no day with the input's, a span on one side at least:
         # distinct facts, kept out of novelty.
         coexist_ids: list[UUID] = []
+        # W: above-threshold rows naming a different event period; kept out of conflict resolution too.
+        period_ids: list[UUID] = []
         if is_exemplar:
             # Codex r16 (F086): exemplar dedup is an EXACT-content probe, never
             # cosine. A byte-identical repeat (chunk-overlap copy / resample
@@ -963,9 +977,8 @@ class FactManager:
                 outside=input.source == OUTSIDE_REPORT_SOURCE,
                 candidate_interval=input,
                 coexist_ids=coexist_ids,
-                candidate_text=(
-                    input.content if getattr(self._settings, "temporal_intervals_enabled", False) is True else None
-                ),
+                candidate_text=input.content,
+                period_ids=period_ids,
             )
             if found is not None:
                 dupe, dupe_similarity = found
@@ -1285,6 +1298,8 @@ class FactManager:
         # not re-discover and re-decrement the same already-flagged pair.
         keep_both_ids: list[UUID] = []
         new_fact_lost = False  # codex r11: set True when either resolver deactivates the new fact
+        # W: a row naming a different event period is a separate fact, never a conflict.
+        resolve_excludes = [*exclude_ids, *period_ids]
         if (
             check_contradictions
             and not is_exemplar
@@ -1307,7 +1322,7 @@ class FactManager:
                 session,
                 new_content=input.content,
                 new_event_date=input.event_date,
-                exclude_ids=exclude_ids,
+                exclude_ids=resolve_excludes,
                 keep_both_ids=keep_both_ids,
                 new_category=input.category,
                 new_interval=Interval(input.valid_from, input.valid_to),
@@ -1323,7 +1338,7 @@ class FactManager:
                 fact,
                 input,
                 session,
-                exclude_ids,
+                resolve_excludes,
                 keep_both_ids=keep_both_ids,
             )
 
@@ -1351,7 +1366,7 @@ class FactManager:
                 # visible, this scan would re-match the same active pair and
                 # re-run its own (non-idempotent) CONTRADICTION handling.
                 safe_excludes = (
-                    list(exclude_ids) + [fact.id] + ([routed_dupe_id] if routed_dupe_id else []) + keep_both_ids
+                    resolve_excludes + [fact.id] + ([routed_dupe_id] if routed_dupe_id else []) + keep_both_ids
                 )
                 contradiction = await self._find_contradiction(
                     embedding,
@@ -1468,7 +1483,10 @@ class FactManager:
 
         result = await session.execute(sql, params)
         row = result.first()
-        if row is None:
+        # W: a row naming a different event period is never a contradiction.
+        # shortcut: it still takes the single slot, so a contradiction behind it waits for the next scan;
+        # fetch a few rows if that is seen to hide real ones.
+        if row is None or self._periods_differ(row.content, new_content):
             return None
 
         # F027: LLM classification for precise routing
@@ -1723,6 +1741,8 @@ class FactManager:
             time_relation = self._time_relation(old, new_interval)
             if time_relation == "coexist":
                 continue  # S: intervals that share no day coexist
+            if self._periods_differ(old.content, new_content):
+                continue  # W: a different event period, found here without the dedup probe
             # F075: skip supersession on date-disagreement.
             if new_event_date is not None and old.event_date is not None and new_event_date != old.event_date:
                 continue
@@ -2176,6 +2196,7 @@ class FactManager:
         candidate_interval: HasInterval | None = None,
         coexist_ids: list[UUID] | None = None,
         candidate_text: str | None = None,
+        period_ids: list[UUID] | None = None,
     ) -> tuple[Fact, float] | None:
         """Find a near-duplicate fact by cosine similarity > threshold.
 
@@ -2185,8 +2206,9 @@ class FactManager:
         is a distinct fact, never a duplicate: it is dropped before choosing,
         and its id goes into ``coexist_ids`` so admission's novelty scan can
         leave it out too. Two one-day events are left to F075 as before.
-        ``candidate_text`` (given under W) does the same for a row whose text
-        names a different month or year (``name_different_periods``).
+        Under W a row whose text names a different event period than
+        ``candidate_text`` (``_periods_differ``) is dropped the same way, and
+        its id also goes into ``period_ids``, for conflict resolution.
 
         An ``outside_report`` row is a candidate only for an input of that
         source (``outside``): folded into it, what anybody else states would
@@ -2320,14 +2342,13 @@ class FactManager:
             probed_ids.extend(r.id for r in above)
         if candidate_interval is not None:
             # Spans only: two one-day events keep F075's post-selection event_date check in _learn.
-            coexisting = {
+            periods = {r.id for r in above if self._periods_differ(r.content, candidate_text)}
+            if period_ids is not None:
+                period_ids.extend(periods)
+            coexisting = periods | {
                 r.id
                 for r in above
-                if (
-                    (is_span(r) or is_span(candidate_interval))
-                    and interval_relation(r, candidate_interval) == "coexist"
-                )
-                or (candidate_text is not None and name_different_periods(r.content, candidate_text))
+                if (is_span(r) or is_span(candidate_interval)) and interval_relation(r, candidate_interval) == "coexist"
             }
             if coexist_ids is not None:
                 coexist_ids.extend(coexisting)
@@ -3141,8 +3162,8 @@ class FactManager:
             # leaves such pairs out, but a page goes stale when an earlier pair
             # on it closed one side, so check again before spending a slot.
             time_relation = self._time_relation(f_old, f_new)
-            if time_relation == "coexist":
-                return False
+            if time_relation == "coexist" or self._periods_differ(f_old.content, f_new.content):
+                return False  # W: a different event period coexists too; returns before the budget
             # Budget check after staleness guard (codex r8): stale pairs must
             # not consume a classifier slot — dense clusters of already-resolved
             # pairs would otherwise exhaust the hourly cap on no-ops.
@@ -3244,6 +3265,8 @@ class FactManager:
             time_relation = self._time_relation(old, fact)
             if time_relation == "coexist":
                 continue  # S: intervals that share no day, never supersede
+            if self._periods_differ(old.content, fact.content):
+                continue  # W: a different event period, never supersede
             if input.event_date is not None and old.event_date is not None and input.event_date != old.event_date:
                 continue  # F075 precedence: distinct events, never supersede
             if not self._key_budget_ok():

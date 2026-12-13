@@ -68,32 +68,78 @@ def is_span(x: HasInterval) -> bool:
     return x.valid_from is not None and x.valid_to != x.valid_from
 
 
-_MONTH_YEAR = re.compile(
-    r"\b(since\s+)?(?:(january|february|march|april|may|june|july|august|september|october|november|december"
-    r"|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)\.?\s+)?((?:19|20)\d\d)\b",
+_MONTH = (
+    r"(?:january|february|march|april|may|june|july|august|september|october|november|december"
+    r"|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)"
+)
+_YEAR = r"(?:19|20)\d\d"
+# Event time only: a month or a year after "in", "during" or "throughout" ("in May 2026"),
+# never a bare number ("USD 2026", "2000 users").
+_EVENT_PERIOD = re.compile(
+    rf"\b(?:in|during|throughout)\s+(?:(?:early|mid|late)[- ]?\s*)?(?:({_MONTH})\.?\s+)?({_YEAR})\b", re.IGNORECASE
+)
+_ISO_MONTH = re.compile(rf"\b({_YEAR})-(0[1-9]|1[0-2])\b")
+_FISCAL = re.compile(rf"\b(?:FY\s?|fiscal year\s+)({_YEAR})\b", re.IGNORECASE)
+# Abstain: a state start ("since", "moved", "from May 2025") or end, or a range
+# ("February-May 2026", "2024 to 2025"), which is one interval, never separate dates.
+_ABSTAIN = re.compile(
+    rf"\b(?:since|as of|starting|started|starts|began|begins|moved|relocated|joined|opened)\b"
+    rf"|\b(?:from|until|till)\s+(?:(?:early|mid|late)[- ]?\s*)?(?:{_MONTH}|{_YEAR})\b"
+    rf"|\b(?:{_MONTH}\.?(?:\s+{_YEAR})?|{_YEAR})\s*(?:-|\u2013|\u2014|to|until|through|thru|and)\s*(?:{_MONTH}|{_YEAR})\b",
     re.IGNORECASE,
 )
 
 
+def _named_periods(text: str) -> dict[str, tuple[set[tuple[int, int]], set[int]]] | None:
+    """Per kind ("cal", "fy"): the (year, month) periods and the bare years a text names; None to abstain."""
+    if _ABSTAIN.search(text):
+        return None
+    found: dict[str, tuple[set[tuple[int, int]], set[int]]] = {}
+    for month, year in _EVENT_PERIOD.findall(text):
+        months, years = found.setdefault("cal", (set(), set()))
+        if month:
+            months.add((int(year), _MONTH_NUMBER[month[:3].lower()]))
+        else:
+            years.add(int(year))
+    for year, month in _ISO_MONTH.findall(text):
+        found.setdefault("cal", (set(), set()))[0].add((int(year), int(month)))
+    for year in _FISCAL.findall(text):
+        found.setdefault("fy", (set(), set()))[1].add(int(year))
+    return found
+
+
+_MONTH_NUMBER = {
+    m: i for i, m in enumerate(("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), 1)
+}
+
+
 def name_different_periods(a: str, b: str) -> bool:
-    """Both texts name a month or a year, and none of one's can be one of the other's.
+    """True only when both texts clearly name different event periods; False means no proof.
 
-    "in February 2026" and "in May 2026" do; "Feb 2026" and "February 2026" do not, nor do
-    "February 2026" and "2026" (a bare year holds every month). Under W a month or a year is
-    no longer a stored span, so this keeps two stays in different months out of dedup. A period
-    after "since" is a state start, not read: two starts overlapped as spans too, so a corrected
-    start still reaches dedup and the conflict checks.
-    shortcut: English month names before a 4-digit year only ("in February" alone is not read),
-    and any 19xx/20xx number counts as a year ("2000 users"); upgrade if either misfires.
+    "in February 2026" and "in May 2026" differ; "in Feb 2026" and "in February 2026" do not,
+    nor do "in February 2026" and "in 2026" (a year holds its months). Months win over a bare
+    year in the same text, so an incidental shared year does not hide different months.
+    Fiscal years compare only with fiscal years. Under W a month or a year is no longer a stored
+    span, so this keeps two stays in different months apart in dedup and conflict handling.
+    Abstains on state starts ("since", "from"), ranges and numbers outside an event phrase.
+    shortcut: English month names and 4-digit years only ("in February" alone, "FY24" are not read);
+    upgrade if undated repeats in other forms are seen merging.
     """
-
-    def periods(text: str) -> set[tuple[str | None, str]]:
-        return {(m[:3].lower() or None, y) for since, m, y in _MONTH_YEAR.findall(text) if not since}
-
-    pa, pb = periods(a), periods(b)
-    return bool(pa and pb) and not any(
-        ya == yb and (ma is None or mb is None or ma == mb) for ma, ya in pa for mb, yb in pb
-    )
+    pa, pb = _named_periods(a), _named_periods(b)
+    if pa is None or pb is None:
+        return False
+    shared = pa.keys() & pb.keys()
+    if not shared:
+        return False
+    for kind in shared:
+        (ma, ya), (mb, yb) = pa[kind], pb[kind]
+        if ma and mb:
+            overlap = not ma.isdisjoint(mb)
+        else:  # a year on one side at least: compare years, a month counting as its year
+            overlap = not ({y for y, _ in ma} | ya).isdisjoint({y for y, _ in mb} | yb)
+        if overlap:
+            return False
+    return True
 
 
 def close_before(start: date) -> date:
