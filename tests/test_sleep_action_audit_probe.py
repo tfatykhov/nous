@@ -230,3 +230,33 @@ def test_audit_imports_safety_floor_from_sleep_handler():
     )
     # Sanity: the constant mentions the load-bearing 0.7 floor.
     assert "0.7" in F031_SAFETY_FLOOR_DESCRIPTION
+
+
+@pytest.mark.parametrize(("n_ids", "note"), [(3, None), (8, "showing 6 of 8")])
+async def test_f027_audit_counts_the_sources_it_received(monkeypatch, n_ids, note):
+    """A partial merge's source_count is the whole cluster (8); the audit counts and samples the ids it got."""
+    from unittest.mock import AsyncMock
+    from uuid import uuid4
+
+    from nous_eval.probes import sleep_action_audit as audit
+
+    data = {
+        "subject": "s",
+        "source_fact_ids": [str(uuid4()) for _ in range(n_ids)],
+        "source_count": 8,
+        "cluster_count": 8,
+        "outcome": "merged",
+    }
+    prompts: list[str] = []
+
+    async def judge_one(_client, _model, prompt, _limiter):
+        prompts.append(prompt)
+        return {"verdict": "correct", "reason": ""}
+
+    monkeypatch.setattr(audit, "fetch_recent_actions", AsyncMock(return_value=[{"data": data}]))
+    monkeypatch.setattr(audit, "fetch_fact_content", AsyncMock(return_value="fact"))
+    monkeypatch.setattr(audit, "_judge_one", judge_one)
+    (judged,) = await audit.audit_f027(None, None, None, "m", None, "agent", 7, 10)
+    assert judged.action_summary.endswith(f"({n_ids} facts)")
+    assert f"Source facts ({n_ids}):" in prompts[0] and prompts[0].count("- fact") == min(n_ids, 6)
+    assert (note in prompts[0]) if note else ("NOTE: showing" not in prompts[0])

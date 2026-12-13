@@ -7,6 +7,7 @@ All methods follow Brain's session injection pattern (P1-1).
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import re
 import time
@@ -260,6 +261,11 @@ _F031_PERIOD_RULE = "w-exact-2"
 _F031_PERIOD_SKIP_DAYS = 30
 # The columns of a fact an F031 judgment rests on (FactManager._f031_state).
 _F031_STATE_COLS = ("content", "valid_from", "valid_to", "event_date", "subject_key", "attribute_key")
+# Keyed sweep, exact-day dates with S off: a judged move both keep is recorded under this event type and
+# not judged again while its key holds. Bump the rule when the adjudicate policy changes.
+_KEY_KEEP_EVENT = "key_sweep_keep_both"
+_KEY_KEEP_RULE = "w-keyed-keep-1"
+_KEY_KEEP_DAYS = 30
 _SUBJECT_SUPERSESSION_CANDIDATES = 5
 
 
@@ -3379,6 +3385,11 @@ class FactManager:
         guard + staleness guard — free, no budget consumed; (2) _key_budget_ok()
         — consuming; (3) classify; (4) adjudicate + apply_supersession + commit.
         Stale/missing pairs therefore never burn a classifier slot.
+
+        Exact-day dates with S off: a judged UPDATE between two starts keeps both, and the pair gets a
+        ``key_sweep_keep_both`` record, checked before step (2), so it is not judged again until its texts,
+        dates, slot, statement order, S or the rule change, or the record expires. Errors and budget
+        deferrals are never recorded.
         """
         async with self.db.session() as session:
             f_old = await self._get_fact_orm(id1, session)
@@ -3409,6 +3420,15 @@ class FactManager:
             verdict = self._compare(f_old, f_new, f_old.content, f_new.content)
             if verdict == "independent":
                 return False  # move rules: a visit or a stay beside a state, never judged
+            keep_key = None
+            if verdict == "adjudicate" and not self._temporal_supersession_on():
+                # The page's texts must still be the rows' texts, or a verdict on the old text would be
+                # recorded under the new one; the pair is read again next cycle.
+                if (c1, c2) != (f_old.content, f_new.content):
+                    return False
+                keep_key = self._keep_both_key(f_old, f_new)
+                if await self._keep_both_recorded(keep_key, session):
+                    return False  # a move both kept, unchanged since: not judged again
             # Budget check after staleness guard (codex r8): stale pairs must
             # not consume a classifier slot — dense clusters of already-resolved
             # pairs would otherwise exhaust the hourly cap on no-ops.
@@ -3430,9 +3450,12 @@ class FactManager:
             if relation not in ("UPDATE", "CONTRADICTION") or conf < 0.8:
                 return False
             if verdict == "adjudicate":
-                # shortcut: with S off a judged move stays open, so each sweep judges the pair again;
-                # record a keep-both skip if the sweep's classifier spend shows it.
                 lost = await self._resolve_adjudicated(relation, f_old, f_new, session)
+                if keep_key and relation == "UPDATE" and lost is None:
+                    # With S off a judged move stays open; the record keeps it out of later sweeps.
+                    await self._emit_event(
+                        session, _KEY_KEEP_EVENT, {"key": keep_key, "fact1_id": str(id1), "fact2_id": str(id2)}
+                    )
                 await session.commit()
                 return lost is not None
             if time_relation == "old_later":
@@ -3468,6 +3491,26 @@ class FactManager:
                 )
             await session.commit()
             return ok
+
+    def _keep_both_key(self, old: Fact, new: Fact) -> str:
+        """What a kept move's judgment rests on: both rows' texts, dates, slot and statement times (sorted by
+        id), which is the older, S, the classifier model and the rule."""
+        rows = sorted((old, new), key=lambda f: str(f.id))
+        states = [(str(f.id), self._f031_state(f), f.learned_at) for f in rows]
+        parts = (_KEY_KEEP_RULE, self._llm_model, self.agent_id, self._temporal_supersession_on(), rows[0] is old)
+        return hashlib.sha256(repr((parts, states)).encode()).hexdigest()
+
+    async def _keep_both_recorded(self, key: str, session: AsyncSession) -> bool:
+        """A ``key_sweep_keep_both`` record for ``key`` within ``_KEY_KEEP_DAYS``."""
+        sql = text("""
+            SELECT 1 FROM nous_system.events
+            WHERE agent_id = :agent_id AND event_type = :event_type
+              AND created_at > now() - (:days * interval '1 day')
+              AND data->>'key' = :key
+            LIMIT 1
+        """)
+        params = {"agent_id": self.agent_id, "event_type": _KEY_KEEP_EVENT, "days": _KEY_KEEP_DAYS, "key": key}
+        return (await session.execute(sql, params)).first() is not None
 
     async def _resolve_key_conflicts(
         self,

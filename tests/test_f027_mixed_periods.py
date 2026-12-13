@@ -160,6 +160,42 @@ async def test_one_dated_move_beside_stable_facts(f027, stable):
 
 
 @pytest.mark.postgres_only
+async def test_a_partial_merge_counts_its_sources_apart_from_the_cluster(f027, monkeypatch):
+    """Three merged plus two protected: cluster_count and source_count (the cooldown key) are 5, the sources 3,
+    and the audit shows the judge 3 sources, no truncation note."""
+    from nous_eval.probes import sleep_action_audit as audit
+
+    handler = f027.configure(EXACT)
+    await f027.add("The user moved to Lima.", valid_from=LIMA)
+    await f027.add("The user moved to Quito.", valid_from=QUITO)
+    for c in STABLE:
+        await f027.add(c)
+    await f027.cycle(handler)
+    assert f027.judge.await_count == 1
+    assert "moved to" not in f027.judge.call_args.kwargs["user_message"]
+    async with handler._heart.db.session() as s:
+        q = select(Event.data).where(Event.agent_id == handler._heart.agent_id)
+        (data,) = (await s.execute(q.where(Event.event_type == "f027_cluster_merge"))).scalars().all()
+    assert data["outcome"] == "merged"
+    assert (data["cluster_count"], data["source_count"]) == (5, 5)
+    assert (len(data["source_fact_ids"]), len(data["protected_fact_ids"])) == (3, 2)
+
+    prompts: list[str] = []
+
+    async def judge_one(_client, _model, prompt, _limiter):
+        prompts.append(prompt)
+        return {"verdict": "correct", "reason": ""}
+
+    monkeypatch.setattr(audit, "fetch_recent_actions", AsyncMock(return_value=[{"data": data}]))
+    monkeypatch.setattr(audit, "fetch_fact_content", AsyncMock(return_value="a source fact"))
+    monkeypatch.setattr(audit, "_judge_one", judge_one)
+    (judged,) = await audit.audit_f027(None, None, None, "m", None, "agent", 7, 10)
+    assert judged.action_summary.endswith("(3 facts)")
+    assert "Source facts (3):" in prompts[0] and prompts[0].count("- a source fact") == 3
+    assert "NOTE: showing" not in prompts[0]
+
+
+@pytest.mark.postgres_only
 @pytest.mark.parametrize(
     "temporal",
     ["The user stayed in Lima in February 2026.", "The user has lived in Quito since 2024."],
