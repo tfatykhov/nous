@@ -160,6 +160,22 @@ async def test_one_dated_move_beside_stable_facts(f027, stable):
 
 
 @pytest.mark.postgres_only
+@pytest.mark.parametrize(
+    "temporal",
+    ["The user stayed in Lima in February 2026.", "The user has lived in Quito since 2024."],
+    ids=["undated_stay", "undated_state"],
+)
+async def test_a_period_named_only_in_the_text_is_protected_like_a_date(f027, temporal):
+    """Replay shape: staff and phone beside an undated stay. The pair alone is below the threshold."""
+    handler = f027.configure(EXACT)
+    ids = [(await f027.add(temporal)).id] + [(await f027.add(c)).id for c in STABLE[:2]]
+    await f027.cycle(handler)
+    assert f027.judge.await_count == 0
+    assert all(r.active and r.superseded_by is None for r in await f027.rows(ids))
+    assert await f027.skips() == 1
+
+
+@pytest.mark.postgres_only
 async def test_a_summary_that_restates_the_move_neither_confirms_nor_replaces_it(f027):
     handler = f027.configure(EXACT)
     said = "The user moved to Lima, Peru, for a new job."
@@ -188,6 +204,15 @@ async def test_a_skip_holds_until_a_date_or_a_member_changes(f027, change):
     await f027.cycle(handler)
     assert await f027.skips() == 2  # checked again
     assert f027.judge.await_count == 0
+
+
+@pytest.mark.postgres_only
+async def test_a_skip_recorded_under_the_switch_is_ignored_after_a_rollback(f027):
+    await _moves(f027)
+    await f027.cycle(f027.configure(EXACT))
+    assert (await f027.skips(), f027.judge.await_count) == (1, 0)
+    await f027.cycle(f027.configure(MAIN))
+    assert f027.judge.await_count == 1  # main's F027 judges the cluster, as if the switch had never been on
 
 
 @pytest.mark.postgres_only

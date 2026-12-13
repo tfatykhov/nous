@@ -2020,17 +2020,10 @@ class SleepHandler:
                 cluster_size = len(facts)
                 protected_ids: list = []
                 if exact_days:
-                    # Dated rows are never folded with others; the undated rest is merged alone when it
-                    # still makes a cluster and names no different periods.
+                    # Rows with a date, or a period or state start in their text, are never folded with
+                    # others; the stable rest is merged alone when it still makes a cluster.
                     safe = merge_safe_members(facts)
-                    if (
-                        (len(safe) < cluster_size and len(safe) < max(3, min_facts))
-                        or any(
-                            self._heart.facts.periods_differ(a.content, b.content, a, b) is True  # a mock reads as no
-                            for i, a in enumerate(safe)
-                            for b in safe[i + 1 :]
-                        )
-                    ):
+                    if len(safe) < cluster_size and len(safe) < max(3, min_facts):
                         self._emit_action_event(
                             "f027_cluster_merge",
                             {
