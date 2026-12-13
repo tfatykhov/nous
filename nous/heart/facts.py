@@ -42,6 +42,7 @@ from nous.heart.temporal import (
     Interval,
     IntervalRelation,
     close_before,
+    exact_day_dates_on,
     interval_relation,
     is_span,
     name_different_periods,
@@ -366,13 +367,8 @@ class FactManager:
         )
 
     def _exact_days_on(self) -> bool:
-        """temporal_exact_day_dates_enabled, under W only. Read per call, so a change applies at once;
-        off, every write and sleep path here is main's."""
-        settings = getattr(self, "_settings", None)
-        return (
-            getattr(settings, "temporal_intervals_enabled", False) is True
-            and getattr(settings, "temporal_exact_day_dates_enabled", False) is True
-        )
+        """``exact_day_dates_on``; off, every write and sleep path here is main's."""
+        return exact_day_dates_on(getattr(self, "_settings", None))
 
     def _time_relation(self, old: HasInterval, new: HasInterval) -> IntervalRelation | None:
         """The pair's event-time relation under flag S, None with S off.
@@ -2359,8 +2355,10 @@ class FactManager:
         # LIMIT-20 ANN horizon — means 20+ nearer exemplars can no longer starve
         # the horizon and hide a genuine normal duplicate below it. IS DISTINCT
         # FROM keeps NULL-source rows.
+        exact_days = self._exact_days_on()
+        content_col = "content, " if exact_days else ""
         sql = text(f"""
-            SELECT id, content, event_date, valid_from, valid_to, subject_key, attribute_key,
+            SELECT id, {content_col}event_date, valid_from, valid_to, subject_key, attribute_key,
                    1 - (embedding <=> CAST(:embedding AS vector)) AS similarity
             FROM heart.facts
             WHERE agent_id = :agent_id
@@ -2382,7 +2380,11 @@ class FactManager:
             probed_ids.extend(r.id for r in above)
         if candidate_interval is not None:
             # Spans only: two one-day events keep F075's post-selection event_date check in _learn.
-            periods = {r.id for r in above if self.periods_differ(r.content, candidate_text, r, candidate_interval)}
+            periods = (
+                {r.id for r in above if self.periods_differ(r.content, candidate_text, r, candidate_interval)}
+                if exact_days
+                else set()
+            )
             if period_ids is not None:
                 period_ids.extend(periods)
             coexisting = periods | {

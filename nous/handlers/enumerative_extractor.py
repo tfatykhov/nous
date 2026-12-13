@@ -19,6 +19,7 @@ from datetime import UTC, datetime
 from nous.handlers import EXACT_DAY_DATE_RULE, call_background_llm_structured  # noqa: E402
 from nous.heart.chunking import chunk_text
 from nous.heart.schemas import FactInput, FactRejected, date_was_dropped
+from nous.heart.temporal import exact_day_dates_on
 
 logger = logging.getLogger(__name__)
 
@@ -438,12 +439,11 @@ class EnumerativeExtractor:
         )
 
     def _exact_days_on(self) -> bool:
-        """temporal_exact_day_dates_enabled, under W only (`is True`, read per call)."""
-        return self._intervals_on() and getattr(self._settings, "temporal_exact_day_dates_enabled", False) is True
+        return exact_day_dates_on(self._settings)
 
     async def _extract_chunk(self, chunk: str, *, ref_time: datetime | None = None) -> list[dict] | None:
         intervals = self._intervals_on()
-        exact_days = intervals and self._exact_days_on()
+        exact_days = self._exact_days_on()
         schema = _EXTRACTION_SCHEMA_EXACT_DAYS if exact_days else _EXTRACTION_SCHEMA_INTERVALS
         result = await call_background_llm_structured(
             client=self._llm,

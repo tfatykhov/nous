@@ -31,6 +31,7 @@ from nous.brain.brain import Brain
 from nous.brain.graph_linker import GraphLinker
 from nous.heart.category_prompts import TIER1_CATEGORY_GUIDANCE
 from nous.heart.heart import Heart
+from nous.heart.temporal import exact_day_dates_on
 
 logger = logging.getLogger(__name__)
 
@@ -718,7 +719,7 @@ class EpisodeSummarizer:
             intervals = getattr(self._settings, "temporal_intervals_enabled", False) is True
             if not intervals:
                 prompt = prompt + _F075_TEMPORAL_INSTRUCTION
-            elif getattr(self._settings, "temporal_exact_day_dates_enabled", False) is True:
+            elif exact_day_dates_on(self._settings):
                 prompt = prompt + _TEMPORAL_EXACT_DAYS_INSTRUCTION
             else:
                 prompt = prompt + _TEMPORAL_INTERVALS_INSTRUCTION
@@ -841,7 +842,7 @@ class EpisodeSummarizer:
             getattr(self._settings, "extraction_input_hardening_enabled", False)
             and result.get("candidate_facts")
         ):
-            exact_days = getattr(self._settings, "temporal_exact_day_dates_enabled", False) is True
+            exact_days = exact_day_dates_on(self._settings)
             result["candidate_facts"] = drop_prompt_echo_facts(
                 result["candidate_facts"],
                 (*_ECHO_GUARD_TEMPLATES, _TEMPORAL_EXACT_DAYS_INSTRUCTION) if exact_days else _ECHO_GUARD_TEMPLATES,

@@ -116,6 +116,19 @@ _MONTH_NUMBER = {
 }
 
 
+def exact_day_dates_on(settings: object) -> bool:
+    """The one check for exact-day dates (#1067): the switch works only with temporal extraction and W on
+    (`is True`: a duck-typed settings object never turns it on).
+
+    shortcut: the switch applies after a restart (registry ``applies="restart"``), because a prompt and the filter
+    of one operation read it on either side of an await; live switching waits for a per-episode policy snapshot."""
+    return (
+        getattr(settings, "temporal_extraction_enabled", False) is True
+        and getattr(settings, "temporal_intervals_enabled", False) is True
+        and getattr(settings, "temporal_exact_day_dates_enabled", False) is True
+    )
+
+
 def name_different_periods(
     a: str, b: str, a_interval: HasInterval | None = None, b_interval: HasInterval | None = None
 ) -> bool:

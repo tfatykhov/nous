@@ -39,6 +39,7 @@ from nous.heart.category_prompts import TIER1_CATEGORY_GUIDANCE
 from nous.heart.facts import latest_statement_time, mark_fact_inactive
 from nous.heart.heart import Heart
 from nous.heart.schemas import OUTSIDE_REPORT_SOURCE, FactDetail, FactInput, FactRejected
+from nous.heart.temporal import exact_day_dates_on
 from nous.storage.models import Event as EventRow
 from nous.storage.models import Fact
 from nous.tool_markup import clean_model_text
@@ -1909,7 +1910,7 @@ class SleepHandler:
                 # later run). Filtered before the LIMIT so these clusters cannot
                 # hold the five slots. A window of 0 days turns its arm off.
                 now = datetime.now(UTC)
-                exact_days = getattr(settings, "temporal_exact_day_dates_enabled", False) is True
+                exact_days = exact_day_dates_on(settings)
                 windows = [
                     (outcomes, days)
                     for outcomes, days in (

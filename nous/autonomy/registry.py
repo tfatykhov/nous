@@ -1149,7 +1149,9 @@ SETTINGS: tuple[Setting, ...] = (
             depends_on=("recency_resolver_enabled",),
         ),
         Setting("temporal_said_date_enabled", "Show the day facts were said", advanced=False),
-        Setting("temporal_exact_day_dates_enabled", "Dates only for exact days"),
+        # shortcut: applies after a restart, since a prompt and the filter of one operation read it on either side of
+        # an await; back to live once a per-episode policy snapshot exists (phase 2).
+        Setting("temporal_exact_day_dates_enabled", "Dates only for exact days", applies="restart"),
     ),
     *_group(
         RECALL,

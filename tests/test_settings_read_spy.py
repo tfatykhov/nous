@@ -27,7 +27,7 @@ from nous.handlers.sleep_handler import SleepHandler
 from tests.test_settings_2a import _STATS, ADDED, _set, _sleep
 from tests.test_settings_2b import KEYS_2B
 
-CHECKED = [*ADDED, *(s for s in registry.SETTINGS if s.key in KEYS_2B and s.applies != "restart")]
+CHECKED = [s for s in [*ADDED, *(s for s in registry.SETTINGS if s.key in KEYS_2B)] if s.applies != "restart"]
 
 _FIELDS = frozenset(Settings.model_fields)
 READS: set[str] | None = None  # None = not armed (start-up reads are not counted)

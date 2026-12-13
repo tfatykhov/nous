@@ -589,8 +589,12 @@ async def test_f031_leaves_a_closed_late_arrival_alone_across_sleep_cycles(heart
 
 FEB_TRIP = "The user stayed in Lima in February 2026."
 MAY_TRIP = "The user stayed in Lima again in May 2026."
-EXACT = {"temporal_intervals_enabled": True, "temporal_exact_day_dates_enabled": True}
-MAIN = {"temporal_intervals_enabled": True, "temporal_exact_day_dates_enabled": False}  # W on, switch off
+EXACT = {
+    "temporal_extraction_enabled": True,
+    "temporal_intervals_enabled": True,
+    "temporal_exact_day_dates_enabled": True,
+}
+MAIN = {**EXACT, "temporal_exact_day_dates_enabled": False}  # W on, switch off
 
 
 @pytest.mark.postgres_only
@@ -601,7 +605,7 @@ MAIN = {"temporal_intervals_enabled": True, "temporal_exact_day_dates_enabled": 
 async def test_two_stays_in_different_months_stay_active_after_write_and_sweep(
     heart, own_agent, monkeypatch, keys, feb_first, sim, s
 ):
-    _flags(heart, s=s, r2=keys, temporal_extraction_enabled=True, **EXACT)
+    _flags(heart, s=s, r2=keys, **EXACT)
     monkeypatch.setattr(heart.facts, "_llm", object())
     cls = _classifier(monkeypatch, heart, UPDATE_NEW)  # would supersede if the pair were ever judged
     slot = {"subject_key": "lima", "attribute_key": "trip"} if keys else {}
@@ -731,7 +735,7 @@ async def test_f031_refills_the_slot_a_different_period_pair_held(heart, own_age
 async def test_f027_skips_a_cluster_that_mixes_event_periods(heart, own_agent, monkeypatch, w, switch):
     from nous.handlers.sleep_handler import SleepHandler
 
-    _flags(heart, s=False, temporal_intervals_enabled=w, temporal_exact_day_dates_enabled=switch)
+    _flags(heart, s=False, **{**EXACT, "temporal_intervals_enabled": w, "temporal_exact_day_dates_enabled": switch})
     saved_heart_agent = heart.agent_id
     heart.agent_id = own_agent
     subject = f"Lima trips {uuid4().hex[:8]}"

@@ -46,7 +46,7 @@ from nous.heart.category_prompts import TIER1_CATEGORY_GUIDANCE
 from nous.heart.exemplars import is_exemplar_stream
 from nous.heart.heart import Heart
 from nous.heart.schemas import OUTSIDE_REPORT_SOURCE, FactDetail, FactInput, FactRejected, date_was_dropped
-from nous.heart.temporal import HasInterval, interval_relation, is_span, name_different_periods
+from nous.heart.temporal import HasInterval, exact_day_dates_on, interval_relation, is_span, name_different_periods
 
 logger = logging.getLogger(__name__)
 
@@ -260,8 +260,7 @@ class FactExtractor:
         return getattr(self._settings, "temporal_intervals_enabled", False) is True
 
     def _exact_days_on(self) -> bool:
-        """temporal_exact_day_dates_enabled under W, read per call (`is True`)."""
-        return self._intervals_on() and getattr(self._settings, "temporal_exact_day_dates_enabled", False) is True
+        return exact_day_dates_on(self._settings)
 
     @staticmethod
     def _event_date_differs(

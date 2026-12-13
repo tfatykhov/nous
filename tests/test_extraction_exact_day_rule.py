@@ -174,7 +174,11 @@ MAY = "The user stayed in Lima again in May 2026."
 
 
 def _exact_days(heart, monkeypatch, *, w: bool = True, switch: bool = True) -> None:
-    update = {"temporal_intervals_enabled": w, "temporal_exact_day_dates_enabled": switch}
+    update = {
+        "temporal_extraction_enabled": True,
+        "temporal_intervals_enabled": w,
+        "temporal_exact_day_dates_enabled": switch,
+    }
     monkeypatch.setattr(heart.facts, "_settings", heart.facts._settings.model_copy(update=update))
 
 
@@ -393,3 +397,86 @@ async def test_a_stay_and_a_later_move_stay_separate_with_their_own_dates(
     assert dupe.valid_from is None
     await heart.facts._confirm_duplicate(dupe, FactInput(content=MOVE, valid_from="2026-01-15"), session)
     assert dupe.valid_from == date(2026, 1, 15)
+
+
+# ---------------------------------------------------------------------------
+# Codex 536b7b3f review: one effective check; the switch alone (W off) is main
+# ---------------------------------------------------------------------------
+
+BILBAO = "The user has lived in Bilbao since June 9, 2024."  # the exact-day block's scripted example
+
+
+@pytest.mark.parametrize(
+    ("extraction", "w", "dropped"),
+    [(True, True, True), (True, False, False), (False, True, False)],
+    ids=["all_on", "w_off", "extraction_off"],
+)
+async def test_the_echo_guard_takes_the_exact_day_block_only_under_the_effective_check(
+    monkeypatch, extraction, w, dropped
+):
+    """Codex repro: hardening on, W off, switch on dropped a real Bilbao fact as an echo of a block never sent."""
+    import json as _json
+
+    from nous.handlers.episode_summarizer import EpisodeSummarizer
+
+    s = EpisodeSummarizer.__new__(EpisodeSummarizer)
+    s._settings = SimpleNamespace(
+        background_model="m",
+        episode_summary_max_tokens=0,
+        extraction_coverage_broadened=False,
+        episode_open_threads=False,
+        extraction_input_hardening_enabled=True,
+        temporal_extraction_enabled=extraction,
+        temporal_intervals_enabled=w,
+        temporal_exact_day_dates_enabled=True,
+    )
+    s._llm = None
+    fact = {"subject": "Bilbao residence", "content": BILBAO}
+
+    async def fake_llm(*_a, **_kw):
+        return _json.dumps({"title": "T", "summary": "S", "candidate_facts": [fact]})
+
+    monkeypatch.setattr("nous.handlers.episode_summarizer.call_background_llm", fake_llm)
+    result = await s._summarize_single("User: hello", "")
+    assert result["candidate_facts"] == ([] if dropped else [fact])
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        {"temporal_extraction_enabled": True, "temporal_intervals_enabled": False},
+        {"temporal_extraction_enabled": False, "temporal_intervals_enabled": True},
+    ],
+    ids=["w_off", "extraction_off"],
+)
+def test_every_reader_of_the_switch_goes_through_the_one_check(flags):
+    from unittest.mock import MagicMock
+
+    from nous.handlers.enumerative_extractor import EnumerativeExtractor
+    from nous.handlers.fact_extractor import FactExtractor
+    from nous.heart.facts import FactManager
+    from nous.heart.temporal import exact_day_dates_on
+
+    settings = SimpleNamespace(**flags, temporal_exact_day_dates_enabled=True)
+    assert exact_day_dates_on(settings) is False
+    assert exact_day_dates_on(
+        SimpleNamespace(**{**flags, **dict.fromkeys(flags, True)}, temporal_exact_day_dates_enabled=True)
+    )
+    ext = EnumerativeExtractor.__new__(EnumerativeExtractor)
+    ext._settings = settings
+    fx = FactExtractor(heart=MagicMock(), settings=settings, bus=None, llm_client=None)
+    fm = FactManager.__new__(FactManager)
+    fm._settings = settings
+    assert not ext._exact_days_on() and not fx._exact_days_on() and not fm._exact_days_on()
+    assert fm.periods_differ("in February 2026", "in May 2026") is False
+
+
+def test_the_sleep_cooldown_and_the_summarizer_read_the_one_check():
+    import inspect
+
+    from nous.handlers import episode_summarizer, sleep_handler
+
+    for mod in (episode_summarizer, sleep_handler):
+        src = inspect.getsource(mod)
+        assert "exact_day_dates_on(" in src
+        assert '"temporal_exact_day_dates_enabled"' not in src, mod.__name__
