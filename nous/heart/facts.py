@@ -1832,7 +1832,7 @@ class FactManager:
         if self._llm is not None and new_fact_id is not None:
             classification = await self._classify_fact_pair(row.content, new_content)
             raw_verdict = classification  # ``verdict`` is the date comparison, still read below
-            flagged = False  # a refused correction flags the pair
+            refused = None  # the log action when a refusal below keeps both: flagged or unflagged
             if classification:
                 relation = classification.get("relation", "")
                 current = classification.get("current_fact", "")
@@ -1868,7 +1868,7 @@ class FactManager:
                         if await self._apply_correction(classification, old_fact, new_fact, session):
                             self._log_verdict("scan", classification, "superseded")
                             return None
-                        flagged = True
+                        refused = "edge_written"  # flagged by _apply_correction
 
                 if verdict == "adjudicate" and relation in ("UPDATE", "CONTRADICTION") and not self._unsure(conf):
                     old_fact = await self._get_fact_orm(row.id, session)
@@ -1904,6 +1904,7 @@ class FactManager:
                         )
                     ):
                         current = ""
+                        refused = "kept_both"
                     if current == "new":
                         # Supersede old fact
                         if old_fact:
@@ -1964,8 +1965,9 @@ class FactManager:
                         )
                     # Fall through to return ContradictionWarning
 
-                # Reached only by CONTRADICTION, a refused CORRECTION, or an UPDATE below 0.8 or without a direction.
-                scan_action = "edge_written" if relation == "CONTRADICTION" or flagged else "discarded"
+                # Reached only by CONTRADICTION, a refused CORRECTION or displacement, or an UPDATE below 0.8 or
+                # without a direction.
+                scan_action = refused or ("edge_written" if relation == "CONTRADICTION" else "discarded")
                 self._log_verdict("scan", classification, scan_action)
 
         return ContradictionWarning(
