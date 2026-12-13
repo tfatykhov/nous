@@ -2471,11 +2471,20 @@ def _apply_spreading_budget(
     return out
 
 
-# recall_deep_decision_grouping vetoes. Tick timestamps (a date with a clock time, or a clock time) are dropped
-# before the numbers are compared, so a timestamp alone does not split two restatements; every other number (a
-# price, a signed percent, a deadline's date, a count) must match, and so must the actions and comparison words.
+# recall_deep_decision_grouping vetoes. Bookkeeping is dropped before the numbers are compared, so it alone does not
+# split two restatements: tick timestamps (a date with a clock time, or a clock time), "session N" / "arrival N"
+# counters, and "Nov 3" / "Nov 3, 2026" dates not after until/by/before/after/deadline/expires/due. Every other
+# number (a price, a signed percent, a deadline's date, a goal or feature id, a count) must match, and so must the
+# actions and comparison words. Prod 2026-12-13: 650 of 654 same-outcome pairs at cosine >= 0.90 were split by these.
 _TIMESTAMP = re.compile(
     r"\d{4}-\d\d-\d\d[T ]\d\d?:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d|\s?UTC)?|\b\d\d?:\d\d(?::\d\d)?\b"
+)
+_COUNTER = re.compile(r"\b(?:session|arrival)\s*#?\s*\d+\b", re.I)
+_MONTH_DAY = re.compile(
+    r"(\b(?:until|by|before|after|deadline|expires?|due)\s+)?"
+    r"\b(?:jan|january|feb|february|mar|march|apr|april|may|jun|june|jul|july|aug|august|sep|sept|september"
+    r"|oct|october|nov|november|dec|december)\.?\s+\d{1,2}(?:st|nd|rd|th)?\b(?:,?\s+\d{4}\b)?",
+    re.I,
 )
 _NUMBER = re.compile(r"(?<![\w.])[-−]?\d+(?:[.,]\d+)*|\d+(?:[.,]\d+)*")
 _NEGATION = re.compile(r"\b(?:not|never|no|nor|cannot|without)\b|n['’]t\b", re.I)
@@ -2488,7 +2497,9 @@ _HISTORY_QUERY = re.compile(r"\b(?:history|historical|timeline|over time|every t
 
 
 def _numbers(desc: str) -> list[str]:
-    return sorted(n.replace(",", "").replace("−", "-") for n in _NUMBER.findall(_TIMESTAMP.sub(" ", desc)))
+    desc = _COUNTER.sub(" ", _TIMESTAMP.sub(" ", desc))
+    desc = _MONTH_DAY.sub(lambda m: m.group(0) if m.group(1) else " ", desc)  # a deadline's date stays
+    return sorted(n.replace(",", "").replace("−", "-") for n in _NUMBER.findall(desc))
 
 
 def _terms(desc: str) -> set[str]:

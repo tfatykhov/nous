@@ -400,3 +400,17 @@ async def test_the_group_shows_its_strongest_row_not_the_newest(db):
         assert [r.score for r in _apply_max_items(out, cap, SimpleNamespace(drop=lambda *a: None), ["all"])] == [0.88]
     finally:
         await _clear(db, agent)
+
+
+def test_session_and_arrival_counters_and_plain_month_days_do_not_split_a_restatement():
+    from nous.api.retrieval_pipeline import _may_group
+
+    assert _may_group("session 412: HOLD SOL, no exit signal", "session 413: HOLD SOL, no exit signal")
+    assert _may_group("arrival #7 on Nov 3: HOLD SOL", "arrival #9 on Nov 4, 2026: HOLD SOL")
+    assert _may_group("Session 12: risk 2% per trade", "session #30: risk 2% per trade")
+    # goal and feature ids, deadlines and the counts that matter still block
+    assert not _may_group("session 412: HOLD SOL for G-0017", "session 413: HOLD SOL for G-0018")
+    assert not _may_group("Ship F041 docs", "Ship F042 docs")
+    assert not _may_group("HOLD SOL until Nov 30", "HOLD SOL until Dec 15")
+    assert not _may_group("HOLD SOL by Nov 30", "HOLD SOL by Nov 29")
+    assert not _may_group("session 412: risk 2% per trade", "session 413: risk 3% per trade")
