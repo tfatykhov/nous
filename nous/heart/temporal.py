@@ -255,7 +255,7 @@ def one_interval(facts: list[HasInterval]) -> bool:
 def restates(stored: HasInterval, new: HasInterval, stored_text: str | None, new_text: str | None) -> bool:
     """``new`` restates ``stored`` with less: the same start, ``stored``'s end known (under S, a move the next one
     closed) and ``new``'s unknown, and positive evidence of one claim: when either row has a key, both share the
-    full (subject_key, attribute_key) slot, and in every case the texts state the same value (``same_value``).
+    full (subject_key, attribute_key) slot, and in every case the texts state the same claim (``same_value``).
     Missing keys are no evidence. Dedup may confirm it, keeping ``stored`` and its end: nothing is copied or
     shortened. Never a point, an inverted interval, two known ends, or an open ``stored`` beside a known end."""
     slots = [(getattr(x, "subject_key", None), getattr(x, "attribute_key", None)) for x in (stored, new)]
@@ -271,16 +271,25 @@ def restates(stored: HasInterval, new: HasInterval, stored_text: str | None, new
     )
 
 
-# A date phrase, dropped before values are read: "2026-04-01", "April 1, 2026", "1st of April", "Apr. 2026".
+# A date phrase, dropped before a claim is read: "2026-04-01", "April 1, 2026", "1st of April", "Apr. 2026".
 _DATE_PHRASE = re.compile(
     rf"\b{_ISO}|\b(?:\d{{1,2}}(?:st|nd|rd|th)?\s+(?:of\s+)?)?{_MONTH}\b\.?(?:\s+\d{{1,2}}(?:st|nd|rd|th)?\b)?"
     rf"(?:,?\s+{_YEAR}\b)?",
     re.IGNORECASE,
 )
-# A negation or a direction away: "did not move to Lima" and "moved from Lima" state another claim with one value.
-_TURN = re.compile(r"\b(?:not|never|no|from|left|former|formerly)\b|n't", re.IGNORECASE)
-# A value: a signed number ("+5%", "-5%", "2,000") or a capitalised word ("Lima", "Acme").
-_VALUE = re.compile(r"[+\-−]?\d[\d.,]*%?|\b[A-Z][\w'-]*")
+# A paraphrase of one state, read as one marker "~": "moved to", "relocated to", "lives in", "has been on", "sits on".
+# Never a negation or a direction ("not", "from", "left"): those stay words of the claim.
+_PARAPHRASE = re.compile(
+    r"\b(?:moved|relocated|lives|lived|is located|was located|is based|was based|has been|had been|is|was|sits|sat)"
+    r"(?:\s+(?:to|in|at|on))?\b",
+    re.IGNORECASE,
+)
+# A sentence-case function word or pronoun opening a text: casefolded ("The" is "the"), never read as a value.
+_OPENER = frozenset(
+    "the a an this that these those it its i my we our you your he his she her they their in on at since".split()
+)
+# A word, a signed number with its sign, decimals and percent ("+5%", "2,000"; a unit is the next word), or "~".
+_TOKEN = re.compile(r"[+\-−]?\d[\d.,]*%?|\w[\w'’-]*|~")
 _NUMBER_WORD = re.compile(
     r"\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen"
     r"|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand"
@@ -290,24 +299,26 @@ _NUMBER_WORD = re.compile(
 )
 
 
-def _values(text: str) -> set[str]:
-    """The value tokens of ``text`` outside its date phrases, its first word aside (capitalised as a sentence's)."""
-    rest = _DATE_PHRASE.sub(" ", text).strip()
-    rest = re.sub(r"^\W*\w+", " ", rest)
-    return {v.rstrip(".,") for v in _VALUE.findall(rest)} | {w.casefold() for w in _NUMBER_WORD.findall(rest)}
+def _claim(text: str) -> list[str]:
+    """The words of ``text`` in order, its date phrases dropped, a paraphrase verb read as "~" and an opening
+    function word casefolded."""
+    words = [w.rstrip(".,") for w in _TOKEN.findall(_PARAPHRASE.sub(" ~ ", _DATE_PHRASE.sub(" ", text)))]
+    if words and words[0].casefold() in _OPENER:
+        words[0] = words[0].casefold()
+    return words
 
 
 def same_value(a: str | None, b: str | None) -> bool:
-    """Positive evidence that two texts state one value: the same non-empty set of value tokens (capitalised
-    words, signed numbers, number words and ordinals) once date phrases are dropped. "moved to Lima" and
-    "relocated to Lima" do; "Lima" and "Quito", "+5%" and "-5%", "fourth floor" and "fifth floor", "to Lima" and
-    "from Lima" or "not to Lima", or two texts with no value token at all do not.
-    shortcut: another lowercase value ("blue" vs "red" beside a shared name) is not read and folds; upgrade if
-    same-start restatements of such values are seen merging."""
-    a, b = a or "", b or ""
-    va = _values(a)
-    turns = [sorted(t.casefold() for t in _TURN.findall(x)) for x in (a, b)]
-    return bool(va) and va == _values(b) and turns[0] == turns[1]
+    """Positive evidence that two texts state one claim: the same words in the same order once date phrases are
+    dropped and the fixed paraphrase verbs of ``_PARAPHRASE`` read as one, with at least one value among them (a
+    capitalised word other than an opening function word, a signed number, a number word or an ordinal).
+    "moved to Lima" and "relocated to Lima" do; "Lima" and "Quito", "5 kg" and "5 mg", "+5%" and "-5%", "from
+    Lima to Quito" and "from Quito to Lima", "to Lima" and "from Lima" or "not to Lima", "He" and "She", or two
+    texts with no value do not. Any other rewording keeps both."""
+    words = _claim(a or "")
+    return words == _claim(b or "") and any(
+        w[:1].isupper() or w[:1].isdigit() or w[:1] in "+-−" or _NUMBER_WORD.fullmatch(w) for w in words
+    )
 
 
 def displaces(old: HasInterval, new: HasInterval, *, corrected: bool, moves_on: bool) -> bool:
