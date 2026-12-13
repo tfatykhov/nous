@@ -399,6 +399,8 @@ class FactManager:
                 return None
             loser = old if winner is new else new
             return loser if await self.apply_supersession(winner.id, loser.id, session, close=False) else None
+        # shortcut: the CONTRADICTION label alone marks a corrected start (no CORRECTION verdict exists), so a
+        # mislabelled move is replaced by statement order; add a verdict if real judges are seen doing it.
         if not self._temporal_supersession_on():
             return None
         earlier, later = (old, new) if old.valid_from < new.valid_from else (new, old)
@@ -1505,6 +1507,10 @@ class FactManager:
         exact_days = self._exact_days_on()
         period_cols = " event_date, valid_from, valid_to," if exact_days else ""
         scan_limit = 5 if exact_days else 1
+        # Move rules: different starts above the band were never confirmed as duplicates, so they are judged here.
+        sim_max_clause = (
+            "" if self._exact_moves_on() else "AND 1 - (embedding <=> CAST(:embedding AS vector)) <= :sim_max"
+        )
         params: dict = {
             "embedding": embedding_str,
             "agent_id": self.agent_id,
@@ -1543,7 +1549,7 @@ class FactManager:
               AND embedding IS NOT NULL
               AND source IS DISTINCT FROM 'exemplar_extractor'
               AND 1 - (embedding <=> CAST(:embedding AS vector)) > :sim_min
-              AND 1 - (embedding <=> CAST(:embedding AS vector)) <= :sim_max
+              {sim_max_clause}
               AND (CAST(:new_event_date AS date) IS NULL OR event_date IS NULL
                    OR event_date = CAST(:new_event_date AS date))
               AND NOT (CAST(:temporal AS boolean)
@@ -1565,7 +1571,12 @@ class FactManager:
                     r
                     for r in result.all()
                     if not self.periods_differ(r.content, new_content, r, new_interval)
-                    and self._compare(r, new_interval, r.content, new_content) != "independent"
+                    and self._compare(r, new_interval, r.content, new_content)
+                    in (
+                        ("confirm", "adjudicate")
+                        if r.similarity <= self.CONTRADICTION_SIMILARITY_MAX
+                        else ("adjudicate",)
+                    )
                 ),
                 None,
             )

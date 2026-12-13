@@ -314,3 +314,33 @@ async def test_an_unsure_verdict_on_two_starts_keeps_both_without_ends(heart, se
     for fid in (first, amb):
         row = await _row(session, fid)
         assert row.active and row.superseded_by is None and row.valid_to is None
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("correction", [False, True], ids=["move", "correction"])
+@pytest.mark.usefixtures("own_agent")
+async def test_the_summary_route_with_no_subject_judges_different_starts_above_the_band(heart, monkeypatch, correction):
+    """Subject "unknown", no keys, cosine 0.97: no resolver but the contradiction scan, which now takes the pair."""
+    verdict = CONTRADICTION if correction else UPDATE_NEW
+    cls = _setup(heart, monkeypatch, s=True, verdict=verdict)
+    pair = (
+        [(JUNE_9, "2026-06-09"), (JUNE_2, "2026-06-02")]
+        if correction
+        else [(BOGOTA, "2026-07-01"), (QUITO, "2026-01-15")]
+    )
+    ids = []
+    for (content, start), sim in zip(pair, (1.0, 0.97), strict=True):
+        detail = await heart.learn(
+            FactInput(content=content, subject="unknown", source="episode_summarizer", valid_from=start),
+            precomputed_embedding=_vec(sim),
+        )
+        ids.append(detail.id)
+    assert ids[0] != ids[1] and cls.await_count == 1
+    async with heart.db.session() as session:
+        first, second = await _row(session, ids[0]), await _row(session, ids[1])
+    if correction:
+        assert first.active is False and first.superseded_by == second.id and first.valid_to is None
+        assert second.active and second.valid_to is None
+    else:
+        assert first.active and first.superseded_by is None and first.valid_to is None
+        assert second.active and second.valid_to == date(2026, 6, 30)
