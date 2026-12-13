@@ -2595,15 +2595,11 @@ class FactManager:
             }
             # Move rules: never confirmed automatically, but kept visible to the resolvers (not in period_ids).
             if exact_days:  # content is selected only then
-                slot = (
-                    getattr(candidate_interval, "subject_key", None),
-                    getattr(candidate_interval, "attribute_key", None),
-                )
                 coexisting |= {
                     r.id
                     for r in above
                     if self._compare(r, candidate_interval, r.content, candidate_text) != "confirm"
-                    and not (restates(r, candidate_interval) and (r.subject_key, r.attribute_key) == slot)
+                    and not restates(r, candidate_interval, r.content, candidate_text)
                 }
             if coexist_ids is not None:
                 coexist_ids.extend(coexisting)

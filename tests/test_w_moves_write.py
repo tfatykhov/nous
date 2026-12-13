@@ -258,6 +258,45 @@ async def test_native_dedup_confirms_a_restated_move_into_its_closed_row(heart, 
     assert row.active and (row.valid_from, row.valid_to) == (date(2026, 4, 1), date(2026, 6, 30))
 
 
+ACME_LIMA = "The Acme office moved to Lima on 2026-04-01."  # the replay's texts (test_w_arrival_order_replay)
+ACME_BOGOTA = "The Acme office moved to Bogota on 2026-07-01."
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("keys", [False, True], ids=["unkeyed", "keyed"])
+@pytest.mark.parametrize(
+    ("text", "start", "folds"),
+    [
+        ("The Acme office relocated to Lima on 2026-04-01.", "2026-04-01", True),  # the replay's true duplicate
+        ("The Acme office moved to Quito on 2026-04-01.", "2026-04-01", False),  # Codex: another city, one start
+        ("The Acme office moved to Lima on 2026-06-30.", "2026-06-30", False),  # a restart on Lima's last day
+    ],
+    ids=["replay_dup", "quito_same_start", "restart_june_30"],
+)
+@pytest.mark.parametrize("switch", [True, False], ids=["exact", "main"])
+async def test_a_restatement_needs_the_same_claim_not_just_the_same_start(
+    heart, session, monkeypatch, keys, text, start, folds, switch
+):
+    """Codex W-final item 1: an open claim with a closed row's start folded into it at cosine 0.99 because two
+    missing keys compared equal (one Lima id, zero judgments). Now only the same value folds and keeps the end;
+    another city, keyed or not, is a second row. With the switch off the write path is main's."""
+    cls = _setup(heart, monkeypatch, s=True, keys=keys, switch=switch)
+    lima = await _learn(heart, session, ACME_LIMA, 0.99, keys=keys, valid_from="2026-04-01")
+    await _learn(heart, session, ACME_BOGOTA, 0.98, keys=keys, valid_from="2026-07-01")
+    cls.return_value = CONTRADICTION  # a kept claim is flagged, never closes Lima
+    monkeypatch.setattr(heart.facts, "is_distinct_fact", AsyncMock(return_value=False))  # text alone decides
+    again = await _learn(heart, session, text, 0.99, keys=keys, valid_from=start)
+    row = await _row(session, lima)
+    if not switch:  # main, as on f5556d76: a summary write folds by cosine, a keyed one replaces Lima
+        assert (again == lima) is (not keys) and row.active is (not keys)
+        return
+    assert (again == lima) is folds
+    assert row.active and (row.valid_from, row.valid_to) == (date(2026, 4, 1), date(2026, 6, 30))
+    if not folds:
+        other = await _row(session, again)
+        assert other.active and other.content == text
+
+
 @pytest.mark.postgres_only
 @pytest.mark.usefixtures("own_agent")
 @pytest.mark.parametrize("switch", [True, False], ids=["switch_on", "switch_off"])
@@ -371,7 +410,37 @@ def test_one_interval_is_stricter_than_confirm(a, b, expected):
     ],
 )
 def test_restates_only_a_same_start_open_copy_of_a_closed_span(stored, new, expected):
-    assert restates(stored, new) is expected
+    assert restates(stored, new, LIMA, "The office relocated to Lima on 2026-04-01.") is expected
+
+
+CLOSED, OPEN = Interval(D(2026, 4, 1), D(2026, 6, 30)), Interval(D(2026, 4, 1), None)
+
+
+def _keyed(interval: Interval, subject: str | None, attribute: str | None) -> SimpleNamespace:
+    return SimpleNamespace(
+        valid_from=interval.valid_from, valid_to=interval.valid_to, subject_key=subject, attribute_key=attribute
+    )
+
+
+@pytest.mark.parametrize(
+    ("stored_text", "new_text", "stored_slot", "new_slot", "expected"),
+    [
+        (LIMA, "The office relocated to Lima on 2026-04-01.", None, None, True),  # one value, other words
+        (LIMA, "The office moved to Lima on April 1, 2026.", None, None, True),  # another date phrase
+        (LIMA, "The office moved to Quito on 2026-04-01.", None, None, False),  # Codex: missing keys, other city
+        (LIMA, "The office moved to Quito on 2026-04-01.", ("office", "location"), ("office", "location"), False),
+        (LIMA, LIMA, ("office", "location"), ("office", "head office"), False),  # another slot
+        (LIMA, LIMA, ("office", None), ("office", None), False),  # a half key is no slot
+        (LIMA, LIMA, None, ("office", "location"), False),  # one keyed, one not
+        ("Revenue grew +5% from 2026-04-01.", "Revenue grew -5% from 2026-04-01.", None, None, False),  # signs
+        ("the office moved on 2026-04-01.", "the office moved on 2026-04-01.", None, None, False),  # no value
+    ],
+    ids=["relocated", "month_name", "quito", "quito_keyed", "other_slot", "half_key", "one_keyed", "sign", "none"],
+)
+def test_restates_needs_positive_evidence_of_one_claim(stored_text, new_text, stored_slot, new_slot, expected):
+    """Codex W-final item 1: the same start and two missing keys are not one claim; the texts must state one value."""
+    stored, new = _keyed(CLOSED, *(stored_slot or (None, None))), _keyed(OPEN, *(new_slot or (None, None)))
+    assert restates(stored, new, stored_text, new_text) is expected
 
 
 @pytest.mark.postgres_only

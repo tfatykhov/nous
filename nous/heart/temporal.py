@@ -252,17 +252,50 @@ def one_interval(facts: list[HasInterval]) -> bool:
     return all(compare_assertions(facts[0], f) == "confirm" and period(f) == period(facts[0]) for f in facts[1:])
 
 
-def restates(stored: HasInterval, new: HasInterval) -> bool:
+def restates(stored: HasInterval, new: HasInterval, stored_text: str | None, new_text: str | None) -> bool:
     """``new`` restates ``stored`` with less: the same start, ``stored``'s end known (under S, a move the next one
-    closed) and ``new``'s unknown. Dedup may confirm it, keeping ``stored`` and its end: nothing is copied or
+    closed) and ``new``'s unknown, and positive evidence of one claim: when either row has a key, both share the
+    full (subject_key, attribute_key) slot, and in every case the texts state the same value (``same_value``).
+    Missing keys are no evidence. Dedup may confirm it, keeping ``stored`` and its end: nothing is copied or
     shortened. Never a point, an inverted interval, two known ends, or an open ``stored`` beside a known end."""
+    slots = [(getattr(x, "subject_key", None), getattr(x, "attribute_key", None)) for x in (stored, new)]
+    keyed = any(k is not None for slot in slots for k in slot)
     return (
         is_span(stored)
         and not is_inverted(stored)
         and stored.valid_to is not None
         and new.valid_to is None
         and new.valid_from == stored.valid_from
+        and (not keyed or (all(slots[0]) and slots[0] == slots[1]))
+        and same_value(stored_text, new_text)
     )
+
+
+# A date phrase, dropped before values are read: "2026-04-01", "April 1, 2026", "1st of April", "Apr. 2026".
+_DATE_PHRASE = re.compile(
+    rf"\b{_ISO}|\b(?:\d{{1,2}}(?:st|nd|rd|th)?\s+(?:of\s+)?)?{_MONTH}\b\.?(?:\s+\d{{1,2}}(?:st|nd|rd|th)?\b)?"
+    rf"(?:,?\s+{_YEAR}\b)?",
+    re.IGNORECASE,
+)
+# A value: a signed number ("+5%", "-5%", "2,000") or a capitalised word ("Lima", "Acme").
+_VALUE = re.compile(r"[+\-−]?\d[\d.,]*%?|\b[A-Z][\w'-]*")
+
+
+def _values(text: str) -> set[str]:
+    """The value tokens of ``text`` outside its date phrases, its first word aside (capitalised as a sentence's)."""
+    rest = _DATE_PHRASE.sub(" ", text).strip()
+    rest = re.sub(r"^\W*\w+", " ", rest)
+    return {v.rstrip(".,") for v in _VALUE.findall(rest)}
+
+
+def same_value(a: str | None, b: str | None) -> bool:
+    """Positive evidence that two texts state one value: the same non-empty set of value tokens (capitalised
+    words, signed numbers) once date phrases are dropped. "moved to Lima" and "relocated to Lima" do;
+    "Lima" and "Quito", "+5%" and "-5%", or two texts with no value token at all do not.
+    shortcut: a lowercase value ("fourth floor" vs "fifth floor" beside a shared name) is not read and folds;
+    upgrade if same-start restatements of lowercase values are seen merging."""
+    va = _values(a or "")
+    return bool(va) and va == _values(b or "")
 
 
 def close_before(start: date) -> date:
