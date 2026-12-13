@@ -1433,12 +1433,17 @@ class SleepHandler:
                     action = "KEEP_BOTH"
                 # Exact-day dates: re-read the pair after judgment; a destructive verdict applies only to the
                 # rows judged, with the same interval and slot, and with the verdict's own evidence (f031_refuses).
-                # Off, never refused.
-                downgraded_temporal = action != "KEEP_BOTH" and (
-                    self._heart.facts.f031_refuses(
-                        pair, await self._heart.facts.current_pair(fact1_id, fact2_id), action
+                # Off, never refused, and no second read: main's queries.
+                exact_days = self._heart.facts._exact_days_on() is True  # the switch f031_refuses reads
+                downgraded_temporal = (
+                    exact_days
+                    and action != "KEEP_BOTH"
+                    and (
+                        self._heart.facts.f031_refuses(
+                            pair, await self._heart.facts.current_pair(fact1_id, fact2_id), action
+                        )
+                        is True
                     )
-                    is True
                 )
                 if downgraded_temporal:
                     logger.info(
@@ -1466,7 +1471,8 @@ class SleepHandler:
                                 "downgraded_by_floor": downgraded_by_floor,
                                 "downgraded_due_to_missing_content": downgraded_due_to_missing_content,
                                 "downgraded_tier1": downgraded_tier1,
-                                "downgraded_temporal": downgraded_temporal,
+                                # Switch off: main's payload, without the new field.
+                                **({"downgraded_temporal": downgraded_temporal} if exact_days else {}),
                                 "merged_content_present": bool(merged_content),
                                 "fact1_id": str(fact1_id),
                                 "fact2_id": str(fact2_id),
@@ -2058,7 +2064,9 @@ class SleepHandler:
                     if len(safe) < cluster_size:
                         protected_ids = [f.id for f in facts if f not in safe]
                         facts = safe
+                # Switch off: main's payload, without the new fields.
                 protected = {"protected_fact_ids": [str(i) for i in protected_ids]} if protected_ids else {}
+                protected = {"cluster_count": cluster_size, **protected} if exact_days else {}
 
                 facts_text = "\n".join(f"- [{f.category or 'unknown'}] {f.content}" for f in facts)
 
@@ -2139,7 +2147,6 @@ class SleepHandler:
                             "subject": str(subject)[:200],
                             "source_fact_ids": [str(f.id) for f in facts],
                             "source_count": cluster_size,
-                            "cluster_count": cluster_size,
                             **protected,
                             "merged_content": None,
                             "merged_fact_id": None,
@@ -2186,7 +2193,6 @@ class SleepHandler:
                                 "subject": str(subject)[:200],
                                 "source_fact_ids": [str(f.id) for f in facts],
                                 "source_count": cluster_size,
-                                "cluster_count": cluster_size,
                                 **protected,
                                 "merged_content": str(merge_result.get("merged_content", ""))[:500],
                                 "merged_fact_id": None,
@@ -2256,7 +2262,6 @@ class SleepHandler:
                         "subject": str(subject)[:200],
                         "source_fact_ids": [str(f.id) for f in facts],
                         "source_count": cluster_size,
-                        "cluster_count": cluster_size,
                         **protected,
                         "merged_content": str(merge_result.get("merged_content", ""))[:500],
                         "merged_fact_id": merged_fact_id,
