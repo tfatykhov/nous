@@ -170,8 +170,9 @@ async def test_with_the_switch_off_an_undated_near_duplicate_is_confirmed_as_on_
     [
         ((date(2026, 1, 15), None, None), (date(2026, 7, 1), None)),  # two moves
         ((date(2026, 1, 15), None, None), (date(2026, 1, 17), date(2026, 1, 17))),  # a visit inside the state
+        ((date(2026, 1, 15), None, None), (date(2026, 1, 15), date(2026, 3, 31))),  # same start, another end
     ],
-    ids=["different_starts", "visit_in_state"],
+    ids=["different_starts", "visit_in_state", "same_start_other_end"],
 )
 async def test_leg1_never_confirms_a_different_assertion(hit, candidate, switch):
     from nous.handlers.fact_extractor import FactExtractor
@@ -208,6 +209,12 @@ UNDATED = Interval(None, None)
         (Interval(D(2026, 1, 15), None), Interval(D(2026, 7, 1), None), "", "adjudicate"),  # two moves
         (Interval(D(2026, 6, 9), None), Interval(D(2026, 6, 2), None), "", "adjudicate"),  # a corrected start
         (Interval(D(2026, 1, 15), None), Interval(D(2026, 1, 15), None), "", "confirm"),  # same start and kind
+        # Equal interval: the same start with another end is never confirmed (no confirm path copies the end over).
+        (Interval(D(2026, 1, 15), None), Interval(D(2026, 1, 15), D(2026, 3, 31)), "", "independent"),
+        (Interval(D(2026, 1, 15), D(2026, 2, 28)), Interval(D(2026, 1, 15), D(2026, 3, 31)), "", "independent"),
+        # An inverted interval (valid_to before valid_from) is never confirmed or judged, inside a wider span or not.
+        (Interval(D(2026, 3, 10), D(2026, 3, 1)), Interval(D(2026, 1, 1), None), "", "independent"),
+        (Interval(D(2026, 3, 10), D(2026, 3, 1)), UNDATED, "lives in Quito", "independent"),
         (Interval(D(2026, 1, 15), None), POINT, "", "independent"),  # a visit inside the state
         (Interval(D(2026, 1, 17), None), POINT, "", "independent"),  # a point and a state the same day
         (Interval(D(2026, 1, 15), None), LEGACY_POINT, "", "independent"),  # a point not yet backfilled
@@ -232,7 +239,8 @@ def test_compare_assertions_case_table(a, b, b_text, expected):
         (Interval(D(2026, 1, 15), None), Interval(D(2026, 1, 15), None), True),  # one open interval
         (POINT, LEGACY_POINT, True),  # the same day, one not yet backfilled
         (UNDATED, UNDATED, True),
-        (Interval(D(2026, 1, 15), None), Interval(D(2026, 1, 15), D(2026, 3, 31)), False),  # confirm, other ends
+        (Interval(D(2026, 1, 15), None), Interval(D(2026, 1, 15), D(2026, 3, 31)), False),  # same start, other ends
+        (Interval(D(2026, 3, 10), D(2026, 3, 1)), Interval(D(2026, 3, 10), D(2026, 3, 1)), False),  # inverted
         (Interval(D(2026, 1, 15), None), UNDATED, False),  # confirm, but dated beside undated
         (Interval(D(2026, 1, 15), None), Interval(D(2026, 7, 1), None), False),  # adjudicate
         (Interval(D(2026, 1, 15), None), POINT, False),  # independent
@@ -242,6 +250,8 @@ def test_one_interval_is_stricter_than_confirm(a, b, expected):
     """The destructive gate (F031, same_interval, F027's one assertion) over the same comparison."""
     assert one_interval([a, b]) is expected and one_interval([b, a]) is expected
     assert not expected or compare_assertions(a, b) == "confirm"
+    if a.valid_from is not None and b.valid_from is not None:  # two dated rows: confirm and the gate agree
+        assert (compare_assertions(a, b) == "confirm") is expected
 
 
 @pytest.mark.postgres_only
