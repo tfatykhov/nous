@@ -46,7 +46,15 @@ from nous.heart.category_prompts import TIER1_CATEGORY_GUIDANCE
 from nous.heart.exemplars import is_exemplar_stream
 from nous.heart.heart import Heart
 from nous.heart.schemas import OUTSIDE_REPORT_SOURCE, FactDetail, FactInput, FactRejected, date_was_dropped
-from nous.heart.temporal import HasInterval, exact_day_dates_on, interval_relation, is_span, name_different_periods
+from nous.heart.temporal import (
+    HasInterval,
+    Interval,
+    compare_assertions,
+    exact_day_dates_on,
+    interval_relation,
+    is_span,
+    name_different_periods,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -218,6 +226,10 @@ class FactExtractor:
                 continue  # F075: distinct dates = distinct events
             if self._exact_days_on() and name_different_periods(cand.content, content, cand, candidate_interval):
                 continue  # exact-day dates: a month or a year is undated, so read it from the text
+            if self._exact_days_on() and (
+                compare_assertions(cand, candidate_interval or Interval(None, None), cand.content, content) != "confirm"
+            ):
+                continue  # move rules: another start or kind is never confirmed here; Leg 2 and the resolvers judge it
             if profile_only and cand.category not in TIER1_FACT_CATEGORIES:
                 continue  # a profile fact is never folded into a non-profile one
             if await self._confirm_dedup(cand.content, content):
