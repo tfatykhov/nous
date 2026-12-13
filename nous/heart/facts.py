@@ -4865,6 +4865,7 @@ class FactManager:
         *,
         track: bool = True,
         exclude_fact_ids: list[UUID] | set[UUID] | None = None,
+        common_key_limit: int | None = None,
     ):
         """R3.3: active facts matching any entity key, ranked by matched-key
         count then recency/ordinal. MUST join facts on active=true (entity
@@ -4931,6 +4932,14 @@ class FactManager:
         Binds the raw UUID list cast to ``uuid[]`` (mirrors
         ``entity_keys_for_facts``'s r4 fix) so the exclusion doesn't
         damage the index either.
+
+        Recall quality B: with ``common_key_limit`` set, one grouped count gives
+        each key's number of active facts for this agent (before exclusions).
+        When at least one matched key is on at most that many facts and still has
+        a fact outside ``exclude_fact_ids``, keys above it are left out of the
+        fetch (before the LIMIT); a request whose keys are all common, or whose
+        rare keys' facts are all excluded, keeps them. Rows rank by their rarest matched key, then
+        matched-key count, then recency. None: the SQL above, unchanged.
         """
         if not keys:
             return []
@@ -4940,22 +4949,47 @@ class FactManager:
             if exclude_fact_ids:
                 exclude_clause = "  AND NOT (f.id = ANY(CAST(:exclude_ids AS uuid[]))) "
                 params["exclude_ids"] = [str(i) for i in exclude_fact_ids]
+            if common_key_limit is None:
+                head, key_join, rarest, order = "", "", "", "ORDER BY matched DESC, "
+            else:
+                params["common"] = common_key_limit
+                # eligible: the key's facts this call can still return
+                eligible = (
+                    "COUNT(*) FILTER (WHERE NOT (f.id = ANY(CAST(:exclude_ids AS uuid[]))))"
+                    if exclude_fact_ids
+                    else "COUNT(*)"
+                )
+                head = (
+                    f"WITH kf AS (SELECT ek.entity_key, COUNT(*) AS n, {eligible} AS e "
+                    "  FROM heart.fact_entity_keys ek JOIN heart.facts f ON f.id = ek.fact_id "
+                    "  WHERE ek.agent_id = :a AND ek.entity_key = ANY(:keys) "
+                    "    AND f.active = true AND f.agent_id = :a GROUP BY ek.entity_key), "
+                    "used AS (SELECT entity_key, n FROM kf WHERE n <= :common "
+                    "  OR NOT EXISTS (SELECT 1 FROM kf WHERE n <= :common AND e > 0)) "
+                )
+                key_join = "JOIN used u ON u.entity_key = ek.entity_key "
+                rarest = ", MIN(u.n) AS rarest "
+                order = "ORDER BY rarest, matched DESC, "
             rows = await session.execute(
                 text(
-                    "SELECT f.id, f.content, f.learned_at, f.source_ordinal, "
+                    head
+                    + "SELECT f.id, f.content, f.learned_at, f.source_ordinal, "
                     "       f.subject, f.event_date, f.valid_from, f.valid_to, f.mentioned_at, "
                     "       f.source_episode_id::text AS source_episode_id, "
                     "       f.attribute_key, f.subject_key, f.source, "
                     "       COUNT(DISTINCT ek.entity_key) AS matched "
-                    "FROM heart.fact_entity_keys ek "
+                    + rarest
+                    + "FROM heart.fact_entity_keys ek "
                     "JOIN heart.facts f ON f.id = ek.fact_id "
-                    "WHERE ek.agent_id = :a AND ek.entity_key = ANY(:keys) "
+                    + key_join
+                    + "WHERE ek.agent_id = :a AND ek.entity_key = ANY(:keys) "
                     "  AND f.active = true AND f.agent_id = :a "
                     + exclude_clause
                     + "GROUP BY f.id, f.content, f.learned_at, f.source_ordinal, "
                     "         f.subject, f.event_date, f.valid_from, f.valid_to, f.mentioned_at, f.source_episode_id, "
                     "         f.attribute_key, f.subject_key, f.source "
-                    "ORDER BY matched DESC, f.learned_at DESC, "
+                    + order
+                    + "f.learned_at DESC, "
                     "         f.source_ordinal DESC NULLS LAST, f.id "
                     "LIMIT :lim"
                 ),

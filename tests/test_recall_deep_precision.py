@@ -504,11 +504,11 @@ def _rows(types: str) -> list:
     ]
 
 
-def _cut(rows, k, floors=None, search_types=("all",)):
+def _cut(rows, k, floors=None, search_types=("all",), **screen):
     from nous.api.retrieval_pipeline import _apply_max_items
 
     tr = _Trace()
-    s = SimpleNamespace(recall_deep_max_items=k, recall_deep_type_min=floors or {})
+    s = SimpleNamespace(recall_deep_max_items=k, recall_deep_type_min=floors or {}, **screen)
     return _apply_max_items(rows, s, tr, list(search_types)), tr
 
 
@@ -598,6 +598,112 @@ def test_floors_beyond_k_win():
     assert out == [rows[2], rows[3], rows[4], rows[5]]
 
 
+_START = {  # the screen floors to evaluate first (design review 2026-12-12)
+    "recall_deep_min_facts": 12,
+    "recall_deep_min_chunks": 8,
+    "recall_deep_min_decisions": 4,
+    "recall_deep_min_episodes": 4,
+}
+
+
+def test_a_fact_floor_keeps_facts_ranked_past_the_cap():
+    """Most prod fact rows rank 41+; max 40 alone serves none of them, a fact floor of 12 serves the best 12."""
+    rows = _rows("dddddddddd" "cccccccccccccccccccc" "eeeeeeeeee" + "f" * 20)  # 40 others, then 20 facts
+    plain, _ = _cut(rows, 40)
+    assert [r.type for r in plain].count("fact") == 0
+    out, tr = _cut(rows, 40, **_START)
+    assert len(out) == 40
+    assert out[-12:] == rows[40:52]  # the 12 best-ranked facts
+    assert [r.type for r in out].count("chunk") >= 8 and [r.type for r in out].count("episode") >= 4
+    assert len(tr.dropped) == 20
+
+
+def test_floors_above_the_cap_win_and_the_total_is_what_they_keep():
+    rows = _rows("f" * 15 + "c" * 10 + "d" * 5 + "e" * 5)
+    out, _ = _cut(rows, 20, **_START)  # 12 + 8 + 4 + 4 = 28 > 20
+    assert len(out) == 28
+    assert out == rows[:12] + rows[15:23] + rows[25:29] + rows[30:34]
+
+
+def test_a_screen_floor_replaces_its_env_entry_and_zero_leaves_it():
+    rows = _rows("ffffdddd")
+    assert [r.type for r in _cut(rows, 2, {"decision": 1})[0]].count("decision") == 1
+    assert [r.type for r in _cut(rows, 2, {"decision": 1}, recall_deep_min_decisions=2)[0]].count("decision") == 2
+    assert [r.type for r in _cut(rows, 2, {"decision": 1}, recall_deep_min_decisions=0)[0]].count("decision") == 1
+
+
+def test_a_warning_whose_other_end_the_cap_cut_uses_the_one_end_wording():
+    from nous.api.retrieval_pipeline import PipelineStats
+    from nous.api.tools import _format_pipeline_text
+
+    rows = _rows("ff")
+    a, b = rows[0].id, rows[1].id
+    out, _ = _cut(rows, 1)
+    text = _format_pipeline_text(out, PipelineStats(contradiction_edges=[(a, "fact", b, "fact")]), ["all"])
+    warnings = [line for line in text.splitlines() if line.startswith("Warning:")]
+    assert warnings == [f"Warning: fact({str(a)[:8]}) is contradicted by fact({b}), not shown here"]
+
+
+@pytest.mark.postgres_only
+@pytest.mark.asyncio
+async def test_screen_floors_apply_on_the_next_recall_and_go_back_without_a_restart(db):
+    """One Settings object and one set of tools for the whole test, as in a running process: each save or reset
+    through the real store changes the very next recall_deep. On, then off, then back to the default."""
+    import nous.api.tools as tools_mod
+    from nous.brain.brain import Brain
+    from nous.heart import Heart
+    from nous.storage.models import AutonomySetting, AutonomySettingLog
+    from tests.test_settings_store import _store
+
+    agent = _agent()
+    settings, store = await _store(db, agent, **BASE_SETTINGS, recall_deep_section_order="ranked")  # pipeline order
+    emb = MockEmbeddingProvider()
+    await _seed(db, agent, emb)
+    heart = Heart(db, settings, embedding_provider=emb)
+    brain = Brain(database=db, settings=settings, embedding_provider=emb)
+    emitted: list = []
+    orig = tools_mod._format_pipeline_text
+
+    def capture(*a, **kw):
+        kw["emitted_out"] = []
+        out = orig(*a, **kw)
+        emitted[:] = list(kw["emitted_out"])
+        return out
+
+    tools_mod._format_pipeline_text = capture
+    try:
+        recall = tools_mod.create_nous_tools(brain=brain, heart=heart, settings=settings)["recall_deep"]
+
+        async def types() -> list[str]:
+            await recall(query="irrigation", limit=10)
+            return [t for _, t in emitted]
+
+        full = await types()
+        k = full.index("decision")  # the rows before the first decision
+        assert k >= 3
+        assert await store.set_setting("recall_deep_max_items", k, "owner") is True
+        capped = await types()
+        assert capped == full[:k]
+        assert await store.set_setting("recall_deep_min_decisions", 2, "owner") is True
+        on = await types()
+        assert on.count("decision") == 2 and len(on) == k
+        assert await store.set_setting("recall_deep_max_items", 0, "owner") is True  # off: the floor does nothing
+        assert await types() == full
+        assert await store.clear_setting("recall_deep_max_items", "owner") is True
+        assert await store.clear_setting("recall_deep_min_decisions", "owner") is True
+        assert (settings.recall_deep_max_items, settings.recall_deep_min_decisions) == (0, 0)
+        assert await types() == full
+    finally:
+        tools_mod._format_pipeline_text = orig
+        await _clear(db, agent)
+        await heart.close()
+        await brain.close()
+        async with db.session() as session:
+            for model in (AutonomySetting, AutonomySettingLog):
+                await session.execute(model.__table__.delete().where(model.agent_id == agent))
+            await session.commit()
+
+
 # ---------------------------------------------------------------------------
 # recall_deep_section_order
 # ---------------------------------------------------------------------------
@@ -683,7 +789,9 @@ def test_env_values_parse(monkeypatch):
     monkeypatch.setenv("NOUS_RECALL_DEEP_MAX_ITEMS", "30")
     monkeypatch.setenv("NOUS_RECALL_DEEP_TYPE_MIN", "decision:2, episode:2,chunk:2")
     monkeypatch.setenv("NOUS_RECALL_DEEP_SECTION_ORDER", "ranked")
+    monkeypatch.setenv("NOUS_RECALL_DEEP_MIN_FACTS", "12")
     s = Settings(_env_file=None)
+    assert s.recall_deep_min_facts == 12 and s.recall_deep_min_chunks == 0
     assert s.recall_deep_disabled_legs == ["keyed_r2", "parent_episode"]
     assert s.recall_deep_max_items == 30
     assert s.recall_deep_type_min == {"decision": 2, "episode": 2, "chunk": 2}

@@ -55,6 +55,11 @@ UNREACHED: dict[str, str] = {
     "recall_max_parent_episodes": "read by the recall_deep tool only: no test of its own, only the AST scan",
     "recall_parent_episode_truncate": "recall_deep tool and parent-episode block: no test of its own, AST scan only",
     "spreading_score_depth1_parity": "when a spread hop is scored, needs a seed with a first hop",
+    "recall_deep_min_chunks": "read only when the deep-recall cap cuts, and the run leaves the cap off "
+    "(test_recall_deep_precision)",
+    "recall_deep_min_decisions": "same (test_recall_deep_precision)",
+    "recall_deep_min_episodes": "same (test_recall_deep_precision)",
+    "recall_deep_min_facts": "same (test_recall_deep_precision)",
     # 2b
     "attachments_max_per_message": "read by the chat routes and the runner when a message carries files "
     "(test_rest_attachments)",
@@ -62,6 +67,9 @@ UNREACHED: dict[str, str] = {
     "test vectors never make (test_fact_writes_fail_closed)",
     "outside_judge_lineage_grades_enabled": "read by the outside judge's hourly sweep, which the run never starts "
     "(test_outside_judge_sweep)",
+    # recall quality A
+    "recall_deep_decision_grouping_threshold": "read when a recall shows two or more decisions with grouping on "
+    "(test_recall_decision_grouping)",
 }
 
 

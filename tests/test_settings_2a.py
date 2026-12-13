@@ -108,7 +108,7 @@ def _set(settings: Settings, key: str, value) -> None:
 
 def test_every_row_is_placed_in_a_card_and_a_group():
     # mutant: a row registered without its card or group, or in a recall group the screen does not know
-    assert len(ADDED) == 129
+    assert len(ADDED) == 143
     for row in registry.SETTINGS:
         assert row.card and row.group, row.key
     assert {r.group for r in registry.SETTINGS if r.card == registry.RECALL} == RECALL_GROUPS
@@ -148,7 +148,9 @@ def test_a_parent_is_a_switch_that_is_not_the_row_itself_and_chains_stay_short()
         for parent in row.depends_on:
             assert parent != row.key and parent in Settings.model_fields, row.key
             kind = Settings.model_fields[parent].annotation
-            assert kind is bool or parent == "spreading_activation_enabled", (row.key, parent)
+            # recall_deep_max_items is a number whose 0 means off, so it is a switch to the floors under it
+            non_bool_switch = parent in ("spreading_activation_enabled", "recall_deep_max_items")
+            assert kind is bool or non_bool_switch, (row.key, parent)
             own = registry.setting_by_key(parent)
             if own is not None:
                 assert own.card == row.card, (row.key, parent)

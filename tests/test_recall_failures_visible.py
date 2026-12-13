@@ -435,6 +435,8 @@ class TestRecallDeepFailureNote:
         from nous.api.retrieval_pipeline import _NOTE_EXEMPT_STAGE_ERRORS, PipelineStats, failure_note
 
         assert failure_note(PipelineStats()) is None
+        # recall quality B and C: a failure there loses no row
+        assert {"source_rules", "linked_decision_gate"} <= _NOTE_EXEMPT_STAGE_ERRORS
         harmless = dict.fromkeys(_NOTE_EXEMPT_STAGE_ERRORS, 1)
         harmless["heart_graph_memory_duplicates"] = 9
         assert failure_note(PipelineStats(n_stage_errors=harmless)) is None
