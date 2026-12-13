@@ -4062,7 +4062,7 @@ class Settings(BaseSettings):
         description="How alike two pieces of one conversation must be before the lower-ranked one counts as a repeat.",
     )
     recall_deep_chunk_per_episode_max: int = Field(
-        default=0,
+        default=5,
         ge=0,
         description="Most pieces of one conversation a deep recall shows, its best-ranked ones; 0 is no limit.",
     )
