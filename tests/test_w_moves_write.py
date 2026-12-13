@@ -19,7 +19,7 @@ from uuid import uuid4
 import pytest
 
 from nous.heart.schemas import FactInput
-from nous.heart.temporal import Interval, compare_assertions, one_interval
+from nous.heart.temporal import Interval, compare_assertions, one_interval, restates
 from nous.storage.models import Fact
 from tests.test_temporal_supersession import (
     CONTRADICTION,
@@ -232,6 +232,31 @@ async def test_native_dedup_never_confirms_the_same_start_with_another_end(heart
 
 
 @pytest.mark.postgres_only
+@pytest.mark.parametrize("keys", [False, True], ids=["subject", "keyed"])
+@pytest.mark.parametrize(
+    ("dup", "folds"),
+    [
+        ({"valid_from": "2026-04-01"}, True),  # restates Lima: the stored row keeps the end S gave it
+        ({"valid_from": "2026-04-01", "valid_to": "2026-05-31"}, False),  # another known end
+        ({"valid_from": "2026-04-02"}, False),  # another start
+    ],
+    ids=["same_start_open", "other_end", "other_start"],
+)
+async def test_native_dedup_confirms_a_restated_move_into_its_closed_row(heart, session, monkeypatch, dup, folds, keys):
+    """W replay: under S, Bogota closes Lima, then an exact restatement of Lima (open, the same start) arrives.
+    It is Lima, not a new open Lima beside it; Lima keeps its end. Another end or start stays apart."""
+    cls = _setup(heart, monkeypatch, s=True, keys=keys)
+    lima = await _learn(heart, session, LIMA, 0.99, keys=keys, valid_from=MOVES[LIMA][0])
+    await _learn(heart, session, BOGOTA, 0.98, keys=keys, valid_from=MOVES[BOGOTA][0])
+    cls.return_value = CONTRADICTION  # a kept copy is flagged, never closes Lima
+    monkeypatch.setattr(heart.facts, "is_distinct_fact", AsyncMock(return_value=False))  # keyed: the same value
+    again = await _learn(heart, session, "The office relocated to Lima on 2026-04-01.", 0.99, keys=keys, **dup)
+    assert (again == lima) is folds
+    row = await _row(session, lima)
+    assert row.active and (row.valid_from, row.valid_to) == (date(2026, 4, 1), date(2026, 6, 30))
+
+
+@pytest.mark.postgres_only
 @pytest.mark.usefixtures("own_agent")
 @pytest.mark.parametrize("switch", [True, False], ids=["switch_on", "switch_off"])
 async def test_native_dedup_never_confirms_an_undated_fact_into_an_inverted_row(heart, session, monkeypatch, switch):
@@ -330,6 +355,21 @@ def test_one_interval_is_stricter_than_confirm(a, b, expected):
     assert not expected or compare_assertions(a, b) == "confirm"
     if a.valid_from is not None and b.valid_from is not None:  # two dated rows: confirm and the gate agree
         assert (compare_assertions(a, b) == "confirm") is expected
+
+
+@pytest.mark.parametrize(
+    ("stored", "new", "expected"),
+    [
+        (Interval(D(2026, 4, 1), D(2026, 6, 30)), Interval(D(2026, 4, 1), None), True),  # a closed move restated
+        (Interval(D(2026, 4, 1), None), Interval(D(2026, 4, 1), D(2026, 6, 30)), False),  # the stored row has no end
+        (Interval(D(2026, 4, 1), D(2026, 6, 30)), Interval(D(2026, 4, 1), D(2026, 5, 31)), False),  # two known ends
+        (Interval(D(2026, 4, 1), D(2026, 6, 30)), Interval(D(2026, 4, 2), None), False),  # another start
+        (Interval(D(2026, 4, 1), D(2026, 4, 1)), Interval(D(2026, 4, 1), None), False),  # a point, not a state
+        (Interval(D(2026, 4, 10), D(2026, 4, 1)), Interval(D(2026, 4, 10), None), False),  # inverted
+    ],
+)
+def test_restates_only_a_same_start_open_copy_of_a_closed_span(stored, new, expected):
+    assert restates(stored, new) is expected
 
 
 @pytest.mark.postgres_only

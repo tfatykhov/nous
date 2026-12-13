@@ -54,6 +54,7 @@ from nous.heart.temporal import (
     names_day,
     one_interval,
     period,
+    restates,
 )
 from nous.storage.database import Database
 from nous.storage.models import Episode, Event, Fact, FactEntityKey, GraphEdge
@@ -2583,8 +2584,15 @@ class FactManager:
             }
             # Move rules: never confirmed automatically, but kept visible to the resolvers (not in period_ids).
             if exact_days:  # content is selected only then
+                slot = (
+                    getattr(candidate_interval, "subject_key", None),
+                    getattr(candidate_interval, "attribute_key", None),
+                )
                 coexisting |= {
-                    r.id for r in above if self._compare(r, candidate_interval, r.content, candidate_text) != "confirm"
+                    r.id
+                    for r in above
+                    if self._compare(r, candidate_interval, r.content, candidate_text) != "confirm"
+                    and not (restates(r, candidate_interval) and (r.subject_key, r.attribute_key) == slot)
                 }
             if coexist_ids is not None:
                 coexist_ids.extend(coexisting)
