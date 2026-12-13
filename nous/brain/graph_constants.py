@@ -99,6 +99,43 @@ def spreading_exclusion_sql(
     return always
 
 
+def live_node_sql(id_col: str, type_col: str) -> str:
+    """SQL boolean fragment (graph_skip_inactive_walk_enabled): the typed node is walkable. A ``fact`` or
+    ``procedure`` must be an active row of ``:agent_id`` (a retired, missing or foreign one is not); other types
+    pass, closed episodes included. Same rule as ``Brain._neighbors``'s active-fact/procedure pushdown."""
+    i, t = id_col, type_col
+    return (
+        f"({t} NOT IN ('fact', 'procedure')"
+        f" OR ({t} = 'fact' AND EXISTS (SELECT 1 FROM heart.facts lf"
+        f" WHERE lf.id = {i} AND lf.agent_id = :agent_id AND lf.active))"
+        f" OR ({t} = 'procedure' AND EXISTS (SELECT 1 FROM heart.procedures lp"
+        f" WHERE lp.id = {i} AND lp.agent_id = :agent_id AND lp.active)))"
+    )
+
+
+def live_endpoints_sql(col_prefix: str = "") -> str:
+    """:func:`live_node_sql` for both typed ends of a ``graph_edges`` row."""
+    p = col_prefix
+    return (
+        f"{live_node_sql(f'{p}source_id', f'{p}source_type')}"
+        f" AND {live_node_sql(f'{p}target_id', f'{p}target_type')}"
+    )
+
+
+def no_conflict_sql(col_prefix: str = "") -> str:
+    """SQL boolean fragment (graph_contradiction_veto_enabled): no ``contradicts`` edge of ``:agent_id`` joins the
+    edge's two typed ends, in either direction. Read from every row, whatever its extraction method."""
+    p = col_prefix
+    return (
+        "NOT EXISTS (SELECT 1 FROM brain.graph_edges ce"
+        " WHERE ce.agent_id = :agent_id AND ce.relation = 'contradicts' AND ("
+        f"(ce.source_id = {p}source_id AND ce.source_type = {p}source_type"
+        f" AND ce.target_id = {p}target_id AND ce.target_type = {p}target_type)"
+        f" OR (ce.source_id = {p}target_id AND ce.source_type = {p}target_type"
+        f" AND ce.target_id = {p}source_id AND ce.target_type = {p}source_type)))"
+    )
+
+
 def associative_edge_sql(col_prefix: str = "") -> str:
     """SQL boolean fragment, true for an associative (builder co-occurrence) edge:
     relation ``co_occurred``, or extraction method ``co_mention`` (whose relation

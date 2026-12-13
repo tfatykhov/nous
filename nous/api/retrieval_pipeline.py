@@ -2399,19 +2399,11 @@ async def _run_stages(
                 | {n.id for n in acc.heart_graph_memory_neighbors}
             )
 
-            if len(all_ids) >= 2:
+            veto = getattr(settings, "graph_contradiction_veto_enabled", False) is True
+            if len(all_ids) >= (1 if veto else 2):  # with the veto one served end can warn on its own
                 acc.contradiction_checks_ran = True
-                from nous.storage.models import GraphEdge as GE
-
                 async with brain.db.session() as cs:
-                    cr = await cs.execute(
-                        select(GE).where(
-                            GE.agent_id == brain.agent_id,
-                            GE.relation == "contradicts",
-                            GE.source_id.in_(all_ids),
-                            GE.target_id.in_(all_ids),
-                        )
-                    )
+                    cr = await cs.execute(_contradiction_select(brain.agent_id, all_ids, veto=veto))
                     for c in cr.scalars().all():
                         acc.contradictions.append(
                             (c.source_id, c.source_type, c.target_id, c.target_type)
@@ -3211,19 +3203,28 @@ async def _apply_graph_adjacency_boost(
         )
         else ""
     )
+    settings = getattr(brain, "settings", None)
+    max_pair = getattr(settings, "graph_adjacency_max_per_pair_enabled", False) is True
+    veto = getattr(settings, "graph_contradiction_veto_enabled", False) is True
     try:
         async with brain.db.session() as s:
-            # Codex round-5 P2: exclude `contradicts` so mutually
-            # inconsistent candidates don't reinforce each other.
-            rows = (await s.execute(sa_text(
-                "SELECT source_id::text, target_id::text, weight, consolidation_state "
-                "FROM brain.graph_edges "
-                "WHERE agent_id = :a "
-                "  AND relation != 'contradicts' "
-                f"{deterministic_clause}"
-                "  AND source_id = ANY(CAST(:ids AS uuid[])) "
-                "  AND target_id = ANY(CAST(:ids AS uuid[]))"
-            ), {"a": brain.agent_id, "ids": candidate_ids})).all()
+            if max_pair or veto:
+                rows = _eligible_pair_rows(
+                    await _edges_among(s, brain.agent_id, candidate_ids),
+                    exclude_deterministic=bool(deterministic_clause), veto=veto,
+                )
+            else:
+                # Codex round-5 P2: exclude `contradicts` so mutually
+                # inconsistent candidates don't reinforce each other.
+                rows = (await s.execute(sa_text(
+                    "SELECT source_id::text, target_id::text, weight, consolidation_state "
+                    "FROM brain.graph_edges "
+                    "WHERE agent_id = :a "
+                    "  AND relation != 'contradicts' "
+                    f"{deterministic_clause}"
+                    "  AND source_id = ANY(CAST(:ids AS uuid[])) "
+                    "  AND target_id = ANY(CAST(:ids AS uuid[]))"
+                ), {"a": brain.agent_id, "ids": candidate_ids})).all()
     except Exception as exc:
         # R-11: fail-open (boost is a refinement) but log — previously silent,
         # so a broken graph table degraded ranking with no operator signal.
@@ -3252,11 +3253,24 @@ async def _apply_graph_adjacency_boost(
     # above). With raw-max normalization a consolidated-connected candidate's
     # ratio exceeds 1.0 and the factor actually bites. When stc is off,
     # degree == raw_degree, so OFF behavior is byte-identical to pre-F044.
+    contribs: list[tuple[str, str, float, float]] = []  # (src, tgt, effective, raw)
+    for row in rows:
+        w = float(row[2] or 0.0)
+        eff = w * cons_factor if (stc_on and len(row) > 3 and row[3] == "consolidated") else w
+        contribs.append((row[0], row[1], eff, w))
+    if max_pair:
+        # graph_adjacency_max_per_pair_enabled: parallel and reverse rows of one unordered typed pair count once,
+        # with the pair's largest effective weight in the numerator and its largest raw weight in the normaliser.
+        best: dict[frozenset, tuple[str, str, float, float]] = {}
+        for row, (src, tgt, eff, w) in zip(rows, contribs, strict=True):
+            key = _pair_key(row)
+            prev = best.get(key)
+            best[key] = (src, tgt, max(eff, prev[2]), max(w, prev[3])) if prev else (src, tgt, eff, w)
+        contribs = list(best.values())
+
     degree: dict[str, float] = {}
     raw_degree: dict[str, float] = {}
-    for row in rows:
-        src, tgt, w = row[0], row[1], float(row[2] or 0.0)
-        eff = w * cons_factor if (stc_on and len(row) > 3 and row[3] == "consolidated") else w
+    for src, tgt, eff, w in contribs:
         degree[src] = degree.get(src, 0.0) + eff
         degree[tgt] = degree.get(tgt, 0.0) + eff
         raw_degree[src] = raw_degree.get(src, 0.0) + w
@@ -3275,6 +3289,59 @@ async def _apply_graph_adjacency_boost(
         boosted.append(replace(r, score=(r.score or 0.0) * boost))
     boosted.sort(key=lambda r: r.score or 0.0, reverse=True)
     return boosted
+
+
+def _contradiction_select(agent_id: str, ids: set[UUID], *, veto: bool) -> Any:
+    """Stage 5's query: this agent's ``contradicts`` edges with both ends among ``ids``. With ``veto``
+    (graph_contradiction_veto_enabled), which can leave out the partner its positive link used to bring in, either end
+    among ``ids`` is enough, and a fact end must be active: a retired partner is never shown as a live conflict."""
+    from sqlalchemy import or_
+
+    from nous.storage.models import Fact
+    from nous.storage.models import GraphEdge as GE
+
+    ends = [GE.source_id.in_(ids), GE.target_id.in_(ids)]
+    if veto:
+        live_fact = select(Fact.id).where(Fact.agent_id == agent_id, Fact.active == True)  # noqa: E712
+        ends = [
+            or_(*ends),
+            or_(GE.source_type != "fact", GE.source_id.in_(live_fact)),
+            or_(GE.target_type != "fact", GE.target_id.in_(live_fact)),
+        ]
+    return select(GE).where(GE.agent_id == agent_id, GE.relation == "contradicts", *ends)
+
+
+async def _edges_among(session: Any, agent_id: str, ids: list[str]) -> list[Any]:
+    """Every ``graph_edges`` row of ``agent_id`` with both ends in ``ids``, any relation or method (graph fixes
+    2026-12-13: conflicts are read before negative or deterministic rows are left out). Columns: source_id,
+    target_id (text), weight, consolidation_state, source_type, target_type, relation, extraction_method."""
+    from sqlalchemy import text as sa_text
+
+    return (await session.execute(sa_text(
+        "SELECT source_id::text, target_id::text, weight, consolidation_state, "
+        "       source_type, target_type, relation, extraction_method "
+        "FROM brain.graph_edges "
+        "WHERE agent_id = :a "
+        "  AND source_id = ANY(CAST(:ids AS uuid[])) "
+        "  AND target_id = ANY(CAST(:ids AS uuid[]))"
+    ), {"a": agent_id, "ids": ids})).all()
+
+
+def _pair_key(row: Any) -> frozenset:
+    """The unordered typed pair of an :func:`_edges_among` row."""
+    return frozenset({(row[0], row[4]), (row[1], row[5])})
+
+
+def _eligible_pair_rows(rows: list[Any], *, exclude_deterministic: bool, veto: bool) -> list[Any]:
+    """The positive rows the adjacency boost and the recall touch may use: never ``contradicts``, no deterministic
+    row when ``exclude_deterministic``, and with ``veto`` no row of a pair that also has a ``contradicts`` row."""
+    conflicts = {_pair_key(r) for r in rows if r[6] == "contradicts"} if veto else set()
+    return [
+        r for r in rows
+        if r[6] != "contradicts"
+        and not (exclude_deterministic and r[7] == "deterministic")
+        and _pair_key(r) not in conflicts
+    ]
 
 
 def _apply_spreading_rescore(
@@ -3327,17 +3394,27 @@ async def _record_recall_reactivation(
     if not results or len(results) < 2:
         return
     candidate_ids = [str(r.id) for r in results]
+    settings = getattr(brain, "settings", None)
+    veto = getattr(settings, "graph_contradiction_veto_enabled", False) is True
     try:
         async with brain.db.session() as s:
-            rows = (await s.execute(sa_text(
-                "SELECT source_id::text, target_id::text, relation "
-                "FROM brain.graph_edges "
-                "WHERE agent_id = :a "
-                "  AND relation != 'contradicts' "
-                "  AND extraction_method IS DISTINCT FROM 'deterministic' "
-                "  AND source_id = ANY(CAST(:ids AS uuid[])) "
-                "  AND target_id = ANY(CAST(:ids AS uuid[]))"
-            ), {"a": brain.agent_id, "ids": candidate_ids})).all()
+            if veto:
+                # graph_contradiction_veto_enabled: a conflicting pair's positive rows are not reinforced either.
+                rows = [
+                    (r[0], r[1], r[6]) for r in _eligible_pair_rows(
+                        await _edges_among(s, brain.agent_id, candidate_ids), exclude_deterministic=True, veto=True,
+                    )
+                ]
+            else:
+                rows = (await s.execute(sa_text(
+                    "SELECT source_id::text, target_id::text, relation "
+                    "FROM brain.graph_edges "
+                    "WHERE agent_id = :a "
+                    "  AND relation != 'contradicts' "
+                    "  AND extraction_method IS DISTINCT FROM 'deterministic' "
+                    "  AND source_id = ANY(CAST(:ids AS uuid[])) "
+                    "  AND target_id = ANY(CAST(:ids AS uuid[]))"
+                ), {"a": brain.agent_id, "ids": candidate_ids})).all()
     except Exception as exc:
         logger.warning("F044 recall reactivation read failed; skipping", exc_info=True)
         note_stage_error(stage_errors, stage_error_msgs, "recall_reactivation", exc)

@@ -1540,6 +1540,13 @@ SETTINGS: tuple[Setting, ...] = (
             "Ignore rule-made links in the boost",
             depends_on=("graph_adjacency_boost_enabled",),
         ),
+        Setting(
+            "graph_adjacency_max_per_pair_enabled",
+            "Count each linked pair once",
+            depends_on=("graph_adjacency_boost_enabled",),
+        ),
+        Setting("graph_contradiction_veto_enabled", "Keep conflicting memories apart"),
+        Setting("graph_skip_inactive_walk_enabled", "Never walk through retired memories"),
         Setting("graph_hub_autosurface_enabled", "Point out new hub memories"),
         Setting(
             "graph_hub_autosurface_top_n",
@@ -2327,6 +2334,11 @@ SETTINGS: tuple[Setting, ...] = (
             "links",
             1,
             100000,
+            depends_on=("dead_edge_pruning_enabled",),
+        ),
+        Setting(
+            "graph_prune_keep_history_enabled",
+            "Keep conflict and time-order links",
             depends_on=("dead_edge_pruning_enabled",),
         ),
         Setting("sleep_reflection_hours", "Hours of conversations reflected on", "hours", 1, 720),
