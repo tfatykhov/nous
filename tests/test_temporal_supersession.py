@@ -759,19 +759,188 @@ def _axis_vec(i: int, base: float = 0.91) -> list[float]:
 
 
 @pytest.mark.postgres_only
-async def test_f031_moves_past_many_different_period_pairs(heart, own_agent):
-    """Recheck #1067: 55 protected pairs at 0.91 ahead of one eligible pair at 0.78 returned 0, 0 at limit 10."""
+async def test_f031_moves_past_many_different_period_pairs(heart, own_agent, monkeypatch):
+    """Recheck #1067: 55 protected pairs tied at 0.91 ahead of one eligible pair at 0.78 returned 0, 0 at limit 10.
+
+    Cycle by cycle through the sleep phase, a new handler each time (a restart), with an edit in between."""
+    from nous.handlers.sleep_handler import SleepHandler
+
     _flags(heart, s=False, **EXACT)
+    saved_heart_agent = heart.agent_id
+    heart.agent_id = own_agent
     months = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October")
-    for i, month in enumerate((*months, "November")):
-        content = f"The user stayed in Lima in {month} 2026."
-        await _stored(heart, own_agent, content, T, subject="Lima trips", embedding=_axis_vec(i))
+    visits = [
+        await _stored(
+            heart, own_agent, f"The user stayed in Lima in {m} 2026.", T, subject="Lima trips", embedding=_axis_vec(i)
+        )
+        for i, m in enumerate((*months, "November"))
+    ]
     a = await _stored(heart, own_agent, PARIS, T, subject="Tim home", embedding=_vec(1.0))
     b = await _stored(heart, own_agent, BERLIN, T, subject="Tim home", embedding=_vec(0.78))
-    first = await heart.facts.find_contradiction_candidates(limit=10)
-    second = await heart.facts.find_contradiction_candidates(limit=10)
-    assert first == []
-    assert [{p["fact1_id"], p["fact2_id"]} for p in second] == [{a.id, b.id}]
+    llm = AsyncMock(return_value={"action": "KEEP_BOTH", "confidence": 0.9, "reason": "stub"})
+    monkeypatch.setattr("nous.handlers.sleep_handler.call_background_llm_structured", llm)
+
+    async def cycle() -> None:
+        handler = SleepHandler(AsyncMock(), heart, heart.facts._settings, AsyncMock(), llm_client=object())
+        assert await handler._phase_resolve_contradictions({}) is True
+
+    try:
+        await cycle()
+        assert llm.await_count == 0  # 50 protected pairs read, none judged
+        async with heart.db.session() as sess:  # an edit re-opens the January visit's ten pairs
+            (await sess.get(Fact, visits[0].id)).content = "The user stayed in Lima in January 2026 with friends."
+            await sess.commit()
+        await cycle()
+        assert llm.await_count == 1
+        prompt = llm.await_args.kwargs["user_message"]
+        assert "Paris" in prompt and "Berlin" in prompt
+        async with heart.db.session() as sess:
+            assert all([(await sess.get(Fact, f.id)).active for f in (*visits, a, b)])
+    finally:
+        heart.agent_id = saved_heart_agent
+
+
+@pytest.mark.postgres_only
+async def test_a_lost_skip_record_costs_only_a_reread(heart, own_agent, monkeypatch):
+    _flags(heart, s=False, **EXACT)
+    await _stored(heart, own_agent, FEB_TRIP, T, subject="Lima trips", embedding=_vec(1.0))
+    await _stored(heart, own_agent, MAY_TRIP, T, subject="Lima trips", embedding=_vec(0.9))
+    a = await _stored(heart, own_agent, PARIS, T, subject="Tim home", embedding=_vec(1.0))
+    b = await _stored(heart, own_agent, BERLIN, T, subject="Tim home", embedding=_vec(0.85))
+    q = "SELECT count(*) FROM nous_system.events WHERE agent_id = :a AND event_type = 'f031_period_skip'"
+    with monkeypatch.context() as m:
+        m.setattr(heart.facts, "_emit_event", AsyncMock(side_effect=RuntimeError("insert failed")))
+        (pair,) = await heart.facts.find_contradiction_candidates(limit=10)
+    assert {pair["fact1_id"], pair["fact2_id"]} == {a.id, b.id}
+    async with heart.db.session() as sess:
+        assert (await sess.execute(text(q), {"a": own_agent})).scalar_one() == 0
+    assert len(await heart.facts.find_contradiction_candidates(limit=10)) == 1
+    async with heart.db.session() as sess:
+        assert (await sess.execute(text(q), {"a": own_agent})).scalar_one() == 1
+
+
+LISBON_FROM = date(2024, 1, 1)
+OVERLAPPING = {
+    "two_open_states": [
+        ("Tim lives in Paris.", {"valid_from": LISBON_FROM}),
+        ("Tim lives in Berlin.", {"valid_from": date(2024, 6, 1)}),
+    ],
+    "visit_inside_state": [
+        ("Tim lives in Lisbon.", {"valid_from": LISBON_FROM}),
+        (
+            "Tim visited Lisbon.",
+            {"valid_from": date(2024, 3, 10), "valid_to": date(2024, 3, 10), "event_date": date(2024, 3, 10)},
+        ),
+    ],
+}
+VERDICTS = ["SUPERSEDE_A", "SUPERSEDE_B", "MERGE", "REMOVE_A", "REMOVE_B"]
+
+
+async def _f031_pass(heart, own_agent, monkeypatch, verdict: str, rows, side_effect=None):
+    """One F031 pass over a pair stored from ``rows``; the judge always returns ``verdict``. The rows' active flags."""
+    from nous.handlers.sleep_handler import SleepHandler
+
+    saved_heart_agent = heart.agent_id
+    heart.agent_id = own_agent
+    ids = [
+        (await _stored(heart, own_agent, c, T, subject="Tim home", embedding=_vec(sim), **cols)).id
+        for (c, cols), sim in zip(rows, (1.0, 0.9), strict=True)
+    ]
+    merged = "Tim lives in Paris, the capital of France."
+    result = {"action": verdict, "confidence": 0.99, "reason": "stub", "merged_content": merged}
+
+    async def judge(**_kw):
+        if side_effect is not None:
+            await side_effect(ids)
+        return result
+
+    llm = AsyncMock(side_effect=judge)
+    monkeypatch.setattr("nous.handlers.sleep_handler.call_background_llm_structured", llm)
+    handler = SleepHandler(AsyncMock(), heart, heart.facts._settings, AsyncMock(), llm_client=object())
+    try:
+        assert await handler._phase_resolve_contradictions({}) is True
+        async with heart.db.session() as sess:
+            return [(await sess.get(Fact, i)).active for i in ids], llm.await_count
+    finally:
+        heart.agent_id = saved_heart_agent
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("case", list(OVERLAPPING))
+@pytest.mark.parametrize("verdict", VERDICTS)
+async def test_f031_verdict_alone_never_acts_on_an_overlapping_dated_pair(heart, own_agent, monkeypatch, case, verdict):
+    _flags(heart, s=False, **EXACT)
+    active, _judged = await _f031_pass(heart, own_agent, monkeypatch, verdict, OVERLAPPING[case])
+    assert active == [True, True]
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("verdict", VERDICTS)
+async def test_f031_refuses_a_verdict_when_a_row_changed_during_judgment(heart, own_agent, monkeypatch, verdict):
+    """Same interval and slot is judged; the judged row then moves its start, and the verdict no longer applies."""
+    _flags(heart, s=False, **EXACT)
+    same = [
+        ("Tim lives in Paris.", {"valid_from": LISBON_FROM}),
+        ("Tim lives in Paris, France.", {"valid_from": LISBON_FROM}),
+    ]
+
+    async def move_start(ids):
+        async with heart.db.session() as sess:
+            (await sess.get(Fact, ids[1])).valid_from = date(2024, 6, 1)
+            await sess.commit()
+
+    active, judged = await _f031_pass(heart, own_agent, monkeypatch, verdict, same, side_effect=move_start)
+    assert judged == 1
+    assert active == [True, True]
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("verdict", ["SUPERSEDE_A", "MERGE", "REMOVE_B"])
+@pytest.mark.parametrize("switch", [True, False], ids=["switch_on", "switch_off"])
+async def test_f031_still_acts_on_one_assertion_for_one_interval(heart, own_agent, monkeypatch, switch, verdict):
+    """Not a blanket keep-both: same interval and slot, and the verdict applies.
+    Off, an overlapping pair is judged as on main."""
+    _flags(heart, s=False, **(EXACT if switch else MAIN))
+    rows = (
+        [
+            ("Tim lives in Paris.", {"valid_from": LISBON_FROM}),
+            ("Tim lives in Paris, France.", {"valid_from": LISBON_FROM}),
+        ]
+        if switch
+        else OVERLAPPING["two_open_states"]
+    )
+    active, judged = await _f031_pass(heart, own_agent, monkeypatch, verdict, rows)
+    assert judged == 1
+    # One row superseded or removed (whichever the pair put first), or both merged into a third.
+    assert sorted(active) == ([False, False] if verdict == "MERGE" else [False, True])
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize(
+    ("second", "switch", "refused"),
+    [
+        ({"valid_from": LISBON_FROM}, True, False),
+        ({"valid_from": date(2024, 6, 1)}, True, True),
+        ({"valid_from": LISBON_FROM, "valid_to": date(2024, 5, 31)}, True, True),
+        ({"valid_from": date(2024, 6, 1)}, False, False),
+    ],
+    ids=["same_interval", "different_start", "different_end", "switch_off"],
+)
+async def test_a_merge_of_different_intervals_is_refused(heart, own_agent, second, switch, refused):
+    _flags(heart, s=False, **(EXACT if switch else MAIN))
+    src = [
+        (await _stored(heart, own_agent, c, T, **cols)).id
+        for c, cols in (("Tim lives in Paris.", {"valid_from": LISBON_FROM}), ("Tim lives in Paris, France.", second))
+    ]
+    merged = (await _stored(heart, own_agent, "Tim lives in Paris, France.", T)).id
+    async with heart.db.session() as sess:
+        if refused:
+            with pytest.raises(ValueError, match="different intervals"):
+                await heart.facts.inherit_conflict_slot_keys(merged, src, sess, inherit_temporal=True)
+        else:
+            await heart.facts.inherit_conflict_slot_keys(merged, src, sess, inherit_temporal=True)
+            await sess.commit()
+            assert (await sess.get(Fact, merged)).valid_from == LISBON_FROM
 
 
 @pytest.mark.postgres_only
