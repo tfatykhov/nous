@@ -1730,14 +1730,14 @@ class FactManager:
             LIMIT {scan_limit}
         """)
 
-        result = await session.execute(sql, params)
+        rows = (await session.execute(sql, params)).all()
         if exact_days:
             # A row naming a different event period is never a contradiction, so it must not
             # hide the next one: the nearest eligible row of a small batch is judged, once.
             row = next(
                 (
                     r
-                    for r in result.all()
+                    for r in rows
                     if not self.periods_differ(r.content, new_content, r, new_interval)
                     and self._compare(r, new_interval, r.content, new_content)
                     in (
@@ -1749,7 +1749,7 @@ class FactManager:
                 None,
             )
         else:
-            row = result.first()
+            row = rows[0] if rows else None
         if row is None:
             return None
         verdict = self._compare(row, new_interval, row.content, new_content)  # moves on implies the period columns
@@ -1794,6 +1794,8 @@ class FactManager:
                     new_fact = await self._get_fact_orm(new_fact_id, session)
                     if old_fact is not None and new_fact is not None:
                         await self._resolve_adjudicated(relation, old_fact, new_fact, session)
+                        if relation == "UPDATE" and self._temporal_supersession_on():
+                            await self._resolve_other_neighbour(rows, old_fact, new_fact, session)
                         return None
 
                 if relation == "REFINEMENT":
@@ -1882,6 +1884,33 @@ class FactManager:
             message=f"Potential contradiction detected (similarity {row.similarity:.2f}). "
             f"Existing fact: '{row.content[:100]}' — review and resolve.",
         )
+
+    async def _resolve_other_neighbour(self, rows: list, resolved: Fact, new: Fact, session: AsyncSession) -> None:
+        """S, the subjectless scan: a move judged against the row on one side of its start also meets the nearest
+        eligible row of the batch on the other side, judged and resolved the same way, so a late middle move leaves
+        neither its predecessor nor its successor overlapping it (Codex #1070)."""
+        interval, later = Interval(new.valid_from, new.valid_to), resolved.valid_from > new.valid_from
+        other = next(
+            (
+                r
+                for r in rows
+                if r.id != resolved.id
+                and not self.periods_differ(r.content, new.content, r, interval)
+                and self._compare(r, interval, r.content, new.content) == "adjudicate"  # both starts known, unequal
+                and (r.valid_from < new.valid_from) == later
+            ),
+            None,
+        )
+        if other is None or not self._key_budget_ok():
+            return
+        cls = await self._classify_fact_pair(other.content, new.content) or {}
+        try:
+            conf = float(cls.get("confidence", 0.0))
+        except (TypeError, ValueError):
+            return
+        old = await self._get_fact_orm(other.id, session)
+        if cls.get("relation") in ("UPDATE", "CONTRADICTION") and not self._unsure(conf) and old is not None:
+            await self._resolve_adjudicated(cls["relation"], old, new, session)
 
     async def _check_domain_threshold(
         self,

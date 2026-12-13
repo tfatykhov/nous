@@ -257,11 +257,13 @@ def restates(stored: HasInterval, new: HasInterval, stored_text: str | None, new
     closed) and ``new``'s unknown, and positive evidence of one claim: when either row has a key, both share the
     full (subject_key, attribute_key) slot, and in every case the texts state the same claim (``same_value``).
     Missing keys are no evidence. Dedup may confirm it, keeping ``stored`` and its end: nothing is copied or
-    shortened. Never a point, an inverted interval, two known ends, or an open ``stored`` beside a known end."""
+    shortened. Never a point, an inverted interval, two known ends, or an open ``stored`` beside a known end. A
+    state a move closed on its first day (one day, no ``event_date``; a point carries its own) is not a point."""
     slots = [(getattr(x, "subject_key", None), getattr(x, "attribute_key", None)) for x in (stored, new)]
     keyed = any(k is not None for slot in slots for k in slot)
+    one_day_state = stored.valid_from is not None and hasattr(stored, "event_date") and stored.event_date is None
     return (
-        is_span(stored)
+        (is_span(stored) or one_day_state)
         and not is_inverted(stored)
         and stored.valid_to is not None
         and new.valid_to is None

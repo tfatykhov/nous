@@ -1255,7 +1255,9 @@ class SleepHandler:
                         confidence=0.8,
                         category=fact.get("category", "concept"),
                         mentioned_at=ref_time,
-                    )
+                    ),
+                    # A dated match kept beside the update is never its duplicate: dedup must not fold the update in.
+                    exclude_ids=[best_match.id] if dated_match else None,
                 )
                 if not isinstance(result, FactRejected):
                     sleep_stats["facts_created"] += 1

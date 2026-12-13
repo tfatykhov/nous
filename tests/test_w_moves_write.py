@@ -353,6 +353,7 @@ async def test_leg1_never_confirms_an_undated_fact_into_an_inverted_row(switch):
 
 
 D = date
+OPEN_APR = Interval(D(2026, 4, 1), None)
 POINT = SimpleNamespace(valid_from=D(2026, 1, 17), valid_to=D(2026, 1, 17), event_date=D(2026, 1, 17))
 LEGACY_POINT = SimpleNamespace(valid_from=None, valid_to=None, event_date=D(2026, 1, 17))
 UNDATED = Interval(None, None)
@@ -417,11 +418,29 @@ def test_one_interval_is_stricter_than_confirm(a, b, expected):
         (Interval(D(2026, 4, 1), D(2026, 6, 30)), Interval(D(2026, 4, 1), D(2026, 5, 31)), False),  # two known ends
         (Interval(D(2026, 4, 1), D(2026, 6, 30)), Interval(D(2026, 4, 2), None), False),  # another start
         (Interval(D(2026, 4, 1), D(2026, 4, 1)), Interval(D(2026, 4, 1), None), False),  # a point, not a state
+        (POINT, Interval(D(2026, 1, 17), None), False),  # a point row carries its event_date
+        # Codex #1070: a state a move closed on its first day (no event_date) is still a state
+        (SimpleNamespace(valid_from=D(2026, 4, 1), valid_to=D(2026, 4, 1), event_date=None), OPEN_APR, True),
         (Interval(D(2026, 4, 10), D(2026, 4, 1)), Interval(D(2026, 4, 10), None), False),  # inverted
     ],
 )
 def test_restates_only_a_same_start_open_copy_of_a_closed_span(stored, new, expected):
     assert restates(stored, new, LIMA, "The office relocated to Lima on 2026-04-01.") is expected
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("keys", [False, True], ids=["subject", "keyed"])
+async def test_a_state_closed_on_its_first_day_is_confirmed_by_its_restatement(heart, session, monkeypatch, keys):
+    """Codex #1070: Bogota the next day closes Lima on Apr 1 (start == end). Replaying Lima folds into it."""
+    cls = _setup(heart, monkeypatch, s=True, keys=keys)
+    lima = await _learn(heart, session, LIMA, 0.99, keys=keys, valid_from="2026-04-01")
+    await _learn(heart, session, BOGOTA, 0.98, keys=keys, valid_from="2026-04-02")
+    assert (await _row(session, lima)).valid_to == date(2026, 4, 1)
+    cls.return_value = CONTRADICTION  # a kept copy is flagged, never closes Lima
+    monkeypatch.setattr(heart.facts, "is_distinct_fact", AsyncMock(return_value=False))
+    assert await _learn(heart, session, LIMA, 0.99, keys=keys, valid_from="2026-04-01") == lima
+    row = await _row(session, lima)
+    assert row.active and (row.valid_from, row.valid_to) == (date(2026, 4, 1), date(2026, 4, 1))
 
 
 FOURTH = "The Acme office has been on the fourth floor since 2026-04-01."
@@ -542,6 +561,27 @@ async def test_a_late_middle_move_repairs_an_inactive_predecessor(heart, session
     assert q.valid_to == date(2026, 3, 31) and q.superseded_by == bogota
     assert li.active and li.valid_to == date(2026, 6, 30)
     assert b.active and b.valid_to is None
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("sim", [0.92, 0.99], ids=["successor_nearest", "predecessor_nearest"])
+async def test_a_late_middle_move_without_a_subject_repairs_both_neighbours(heart, session, monkeypatch, sim):
+    """Codex #1070: subject "unknown" (no subject resolver). Quito and Bogota first (Quito closed Jun 30), then
+    Lima. The scan judged only the nearest of the two and left the other overlapping Lima."""
+    cls = _setup(heart, monkeypatch, s=True)
+    ids = {}
+    for content, vec in ((QUITO, 1.0), (BOGOTA, 0.9), (LIMA, sim)):
+        detail = await heart.learn(
+            FactInput(content=content, subject="unknown", source="user_stated", valid_from=MOVES[content][0]),
+            session=session,
+            precomputed_embedding=_vec(vec),
+        )
+        ids[content] = detail.id
+    await session.flush()  # the last change is pending: _row's refresh would discard it, a commit writes it
+    for content, end in TIMELINE.items():
+        row = await _row(session, ids[content])
+        assert row.active and row.superseded_by is None and row.valid_to == end, content
+    assert cls.await_count == 3
 
 
 @pytest.mark.postgres_only

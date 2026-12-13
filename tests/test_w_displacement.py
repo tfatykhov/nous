@@ -259,6 +259,8 @@ async def test_an_updates_line_never_displaces_a_dated_fact(switch):
     assert ok is True
     assert heart.supersede_fact.await_count == (0 if switch else 1)
     assert heart.learn.await_count == (1 if switch else 0)
+    if switch:  # Codex #1070: the kept match is excluded, so dedup cannot fold the update into it
+        assert heart.learn.await_args.kwargs["exclude_ids"] == [match.id]
 
 
 async def test_the_band_action_itself_never_retires_a_dated_row():
