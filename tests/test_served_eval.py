@@ -1416,6 +1416,67 @@ async def test_recall_hands_each_inputs_source_session_to_the_own_session_bounda
     assert stats["own_session_queries"] == 1 and stats["own_session_rows"] == 1
 
 
+async def test_recall_row_keeps_unshown_candidates_groups_and_raw_decision_emissions() -> None:
+    """A fake recall result: the row lists every non-rendered candidate by disposition without its
+    snippet, one group per representative (rep cut by the cap: not rendered), and the decision
+    emissions before the read-order collapse."""
+    from nous_eval.served import recall
+
+    stack = SimpleNamespace(
+        db=None,
+        recorder=SimpleNamespace(_entries=[]),
+        ce_calls=[],
+        render_orders=[],
+        render_captures=[],
+        date_parser=None,
+        source_session=None,
+    )
+    cands = [
+        {"type": "decision", "id": "d1", "disposition": "rendered", "entry_leg": "brain"},
+        {"type": "decision", "id": "d2", "disposition": "grouped", "grouped_under": "d1", "snippet": "secret"},
+        {"type": "decision", "id": "d3", "disposition": "sliced_off", "disposition_stage": "recall_deep_max_items"},
+        {"type": "decision", "id": "d4", "disposition": "sliced_off", "grouped_under": "d3"},
+        {
+            "type": "decision",
+            "id": "d5",
+            "disposition": "below_floor",
+            "disposition_stage": "linked_decision_min_similarity",
+            "also_via": ["graph"],
+            "mutations": [{"stage": "path_relevance", "score_before": 0.5, "score_after": 0.2}],
+        },
+        {"type": "fact", "id": "f1", "disposition": "rendered", "entry_leg": "heart_primary"},
+    ]
+
+    async def recall_deep(query, limit, memory_types):
+        stack.recorder._entries.append({"candidates": cands, "legs": []})
+        stack.render_orders.append([("decision", "d1"), ("fact", "f1")])
+        stack.render_captures.append(
+            {
+                "lines": None,
+                "at": [],
+                "emissions": [("d1", "decision"), ("f1", "fact"), ("d1", "decision")],
+                "exemplar": set(),
+                "parents": [],
+            }
+        )
+        return {"content": [{"type": "text", "text": "x"}]}
+
+    stack.tools = {"recall_deep": recall_deep}
+    row = await recall.one_call(stack, "q")
+    assert row["decision_emissions_raw"] == 2 and row["decision_emissions_unique"] == 1
+    assert row["unshown_counts"] == {"grouped": 1, "sliced_off": 2, "below_floor": 1}
+    by_k = {u["k"]: u for u in row["unshown"]}
+    assert set(by_k) == {"decision:d2", "decision:d3", "decision:d4", "decision:d5"}
+    assert "secret" not in json.dumps(row)
+    assert by_k["decision:d2"]["grouped_under"] == "d1"
+    assert by_k["decision:d5"]["also_via"] == ["graph"] and by_k["decision:d5"]["mutations"] == ["path_relevance"]
+    assert row["decision_groups"] == [
+        {"rep": "decision:d1", "members": ["decision:d2"], "rep_rendered": True},
+        {"rep": "decision:d3", "members": ["decision:d4"], "rep_rendered": False},
+    ]
+    assert recall.decision_emissions(None)["decision_emissions_raw"] is None
+
+
 def test_preturn_boundary_sees_the_source_session_not_the_build_id(monkeypatch: pytest.MonkeyPatch) -> None:
     import nous.cognitive.context as ctx_mod
     from nous_eval.served.stack import _route_source_session

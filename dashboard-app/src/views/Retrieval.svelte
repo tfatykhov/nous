@@ -228,6 +228,7 @@
     filter_dropped:     { color: 'var(--disp-filter-dropped)', family: 'quality',    order: 5 },
     // redundancy/scope — deliberately not included, nothing is wrong
     deduped:            { color: 'var(--disp-deduped)', family: 'redundancy', order: 6 },
+    grouped:            { color: 'var(--disp-deduped)', family: 'redundancy', order: 6.5 },
     superseded:         { color: 'var(--disp-superseded)', family: 'redundancy', order: 7 },
     replaced_at_merge:  { color: 'var(--disp-replaced-at-merge)', family: 'redundancy', order: 8 },
     f071_excluded:      { color: 'var(--disp-f071-excluded)', family: 'redundancy', order: 9 },
@@ -253,6 +254,7 @@
     budget_truncated: 'Dropped by token-budget truncation',
     f071_excluded: 'Already in this turn’s system prompt',
     deduped: 'Same id already present from another leg',
+    grouped: 'A near-identical decision, shown as +N similar on a newer one',
     superseded: 'Demoted by the recency resolver',
     replaced_at_merge: 'Stripped by exemplar replace-at-merge',
     type_excluded: 'Its whole type was removed before search',

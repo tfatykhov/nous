@@ -1038,6 +1038,29 @@ async def test_a_period_skip_lapses_when_the_text_or_the_rule_changes(heart, own
 
 
 @pytest.mark.postgres_only
+async def test_f031_reads_a_one_day_event_with_its_end(heart, own_agent):
+    """Codex P2: a dated one-day visit must not become an open interval covering May."""
+    _flags(heart, s=False, **EXACT)
+    day = date(2026, 2, 14)
+    await _stored(
+        heart,
+        own_agent,
+        "The user visited Lima.",
+        T,
+        subject="Lima trips",
+        embedding=_vec(1.0),
+        valid_from=day,
+        valid_to=day,
+        event_date=day,
+    )
+    await _stored(heart, own_agent, MAY_TRIP, T, subject="Lima trips", embedding=_vec(0.94))
+    a = await _stored(heart, own_agent, PARIS, T, subject="Tim home", embedding=_vec(1.0))
+    b = await _stored(heart, own_agent, BERLIN, T, subject="Tim home", embedding=_vec(0.85))
+    (pair,) = await heart.facts.find_contradiction_candidates(limit=1)
+    assert {pair["fact1_id"], pair["fact2_id"]} == {a.id, b.id}
+
+
+@pytest.mark.postgres_only
 @pytest.mark.parametrize(
     ("w", "switch"), [(True, True), (False, True), (True, False)], ids=["on", "w_off", "switch_off"]
 )

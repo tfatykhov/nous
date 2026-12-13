@@ -13,15 +13,16 @@ const SRC = readFileSync(join(__dirname, 'Retrieval.svelte'), 'utf-8');
 
 /** The dispositions in segment order. */
 const DISPOSITIONS = ['rendered', 'returned_to_script', 'sliced_off', 'budget_truncated', 'below_floor', 'filter_dropped',
-  'deduped', 'superseded', 'replaced_at_merge', 'f071_excluded', 'type_excluded', 'unaccounted'];
-const token = (d: string) => `--disp-${d.replace(/_/g, '-')}`;
+  'deduped', 'grouped', 'superseded', 'replaced_at_merge', 'f071_excluded', 'type_excluded', 'unaccounted'];
+// `grouped` shares the dedup token (Retrieval.svelte DISPOSITION_META).
+const token = (d: string) => `--disp-${(d === 'grouped' ? 'deduped' : d).replace(/_/g, '-')}`;
 
 const QUERY = 'q'.repeat(1000);
 const T = new Date().toISOString();
 const counts = Object.fromEntries(DISPOSITIONS.map((d, i) => [d, i + 1]));
 const ENTRY = {
   id: 'r-1', session_id: 's-1', turn_number: 3, trace_id: null, timestamp: T, path: 'pipeline', query: QUERY,
-  duration_ms: 1200, legs: [], excluded_types: [], n_candidates: 78, n_rendered: 1, n_expansions: 3,
+  duration_ms: 1200, legs: [], excluded_types: [], n_candidates: 91, n_rendered: 1, n_expansions: 3,
   disposition_counts: counts, truncated: false, has_candidates: true,
 };
 const LIST = {
@@ -61,18 +62,18 @@ async function openDetail(container: HTMLElement) {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe('Retrieval on the paper look', () => {
-  it('the legend names all twelve dispositions in segment order, each dot a --disp token', async () => {
+  it('the legend names all thirteen dispositions in segment order, each dot a --disp token', async () => {
     install();
     const { container } = render(Retrieval);
-    await waitFor(() => expect(container.querySelectorAll('.disp-legend li:not(.fam-sep)')).toHaveLength(12));
+    await waitFor(() => expect(container.querySelectorAll('.disp-legend li:not(.fam-sep)')).toHaveLength(13));
     const items = Array.from(container.querySelectorAll('.disp-legend li:not(.fam-sep)'));
     expect(items.map((li) => li.querySelector('.k')?.textContent)).toEqual(DISPOSITIONS);
     expect(items.map((li) => li.querySelector('.dot')?.getAttribute('style'))).toEqual(DISPOSITIONS.map((d) => `background: var(${token(d)});`));
     const segs = Array.from(container.querySelectorAll('.funnel-seg'));
-    expect(segs).toHaveLength(12);
+    expect(segs).toHaveLength(13);
     for (const [i, s] of segs.entries()) expect(s.getAttribute('style'), DISPOSITIONS[i]).toContain(`background: var(${token(DISPOSITIONS[i])})`);
     // The count sits on the bar in --seg-ink (white on paper, every fill is 4.5:1 or more against it).
-    expect(container.querySelectorAll('.funnel-seg .seg-label')).toHaveLength(11);
+    expect(container.querySelectorAll('.funnel-seg .seg-label')).toHaveLength(12);
     expect(styleBlocks(SRC)).toMatch(/\.seg-label \{[^}]*color: var\(--seg-ink\);/);
   });
 
@@ -86,7 +87,7 @@ describe('Retrieval on the paper look', () => {
     const { container } = render(Retrieval);
     await waitFor(() => expect(container.querySelector('.rbar-n')).not.toBeNull());
     // The same words as the funnel's accessible name ("N of M candidates reached the model").
-    expect(container.querySelector('.rbar-n')?.textContent?.replace(/\s+/g, ' ').trim()).toBe('1 of 78 reached the model');
+    expect(container.querySelector('.rbar-n')?.textContent?.replace(/\s+/g, ' ').trim()).toBe('1 of 91 reached the model');
     await openDetail(container);
     const text = document.body.textContent ?? '';
     expect(text).not.toMatch(/[→←×▸▾]/);
@@ -101,7 +102,7 @@ describe('Retrieval on the paper look', () => {
     const { container } = render(Retrieval);
     await openDetail(container);
     const summaries = Array.from(container.querySelectorAll('details > summary'));
-    expect(summaries.length).toBe(12 + 3); // a group per disposition, one per seed
+    expect(summaries.length).toBe(13 + 3); // a group per disposition, one per seed
     for (const s of summaries) expect(s.classList.contains('disp-head') || s.classList.contains('seed-head')).toBe(true);
     const css = styleBlocks(SRC);
     expect(css).not.toMatch(/details-marker|content: '[^']/);

@@ -10,6 +10,7 @@ of its episode, so episode gold can count a chunk of the gold episode."""
 
 from __future__ import annotations
 
+import collections
 import datetime
 import hashlib
 import json
@@ -177,6 +178,55 @@ def own_session_dropped(candidates: list[dict]) -> int:
     return sum(1 for c in candidates if c.get("disposition_stage") == "own_session")
 
 
+def unshown(candidates: list[dict]) -> dict[str, Any]:
+    """What the trace kept but the model did not see, ids and stages only (no snippet, no memory
+    text): ``unshown`` one entry per non-rendered candidate, ``unshown_counts`` per disposition, and
+    ``decision_groups`` one per representative a decision was grouped under (rep, members, and
+    whether the rep, the group's strongest row, was rendered; None when the trace lacks it)."""
+    out, groups = [], {}
+    disp = {str(c.get("id")): c.get("disposition") for c in candidates if c.get("type") == "decision"}
+    for c in candidates:
+        if c.get("grouped_under") is not None:
+            groups.setdefault(str(c["grouped_under"]), []).append(f"decision:{c['id']}")
+        if c.get("disposition") == "rendered":
+            continue
+        row = {
+            "k": f"{c.get('type')}:{c.get('id')}",
+            "leg": c.get("entry_leg"),
+            "entry_rank": c.get("entry_rank"),
+            "entry_score": c.get("entry_score"),
+            "final_rank": c.get("final_rank"),
+            "disposition": c.get("disposition"),
+            "disposition_stage": c.get("disposition_stage"),
+            "mutations": [m.get("stage") for m in c.get("mutations") or []],
+        }
+        for f in ("grouped_under", "also_via"):
+            if c.get(f) is not None:
+                row[f] = c[f]
+        out.append(row)
+    return {
+        "unshown": out,
+        "unshown_counts": dict(collections.Counter(r["disposition"] for r in out)),
+        "decision_groups": [
+            {
+                "rep": f"decision:{rep}",
+                "members": ms,
+                "rep_rendered": None if rep not in disp else disp[rep] == "rendered",
+            }
+            for rep, ms in groups.items()
+        ],
+    }
+
+
+def decision_emissions(cap: dict | None) -> dict[str, int | None]:
+    """Decision rows the formatter emitted, raw and by unique id, before render_order's collapse
+    (a decision in two sections, or two legs' copies of it, is emitted twice)."""
+    if cap is None:
+        return {"decision_emissions_raw": None, "decision_emissions_unique": None}
+    ids = [i for i, t in cap["emissions"] if t == "decision"]
+    return {"decision_emissions_raw": len(ids), "decision_emissions_unique": len(set(ids))}
+
+
 def input_day(it: dict) -> datetime.date | None:
     """The date an input's relative date phrases resolve against (its ``as_of``)."""
     return datetime.date.fromisoformat(it["as_of"]) if it.get("as_of") else None
@@ -238,6 +288,8 @@ async def one_call(
         "leg_errors": {n: lg["error"] for n, lg in legs.items() if lg.get("error")},
         "date": stack.date_parser.last if stack.date_parser is not None else None,
         "ce": list(stack.ce_calls),
+        **decision_emissions(stack.render_captures[-1] if stack.render_captures else None),
+        **unshown(tr.get("candidates") or []),
     }
 
 

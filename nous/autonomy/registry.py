@@ -1161,6 +1161,17 @@ SETTINGS: tuple[Setting, ...] = (
             "keyed_fact_leg_k", "Named facts added per search", "facts", 1, 100, depends_on=("keyed_fact_leg_enabled",)
         ),
         Setting(
+            "keyed_fact_leg_rare_first_enabled", "Put rare names first", depends_on=("keyed_fact_leg_enabled",)
+        ),
+        Setting(
+            "keyed_fact_leg_common_key_limit",
+            "Facts that make a name common",
+            "facts",
+            1,
+            10000,
+            depends_on=("keyed_fact_leg_enabled", "keyed_fact_leg_rare_first_enabled"),
+        ),
+        Setting(
             "keyed_fact_leg_score", "Score given to named facts", "", 0.0, 1.0, depends_on=("keyed_fact_leg_enabled",)
         ),
         Setting(
@@ -1277,7 +1288,54 @@ SETTINGS: tuple[Setting, ...] = (
             100,
             depends_on=("episode_chunks_enabled",),
         ),
+        Setting("recall_deep_decision_grouping_enabled", "Group near-identical decisions"),
+        Setting(
+            "recall_deep_decision_grouping_threshold",
+            "Similarity to group decisions",
+            "",
+            0.8,
+            0.99,
+            depends_on=("recall_deep_decision_grouping_enabled",),
+        ),
         Setting("recall_deep_max_items", "Most items in a deep recall", "items", 0, 1000),
+        Setting(
+            "recall_deep_min_facts", "Facts always kept", "facts", 0, 1000, depends_on=("recall_deep_max_items",)
+        ),
+        Setting(
+            "recall_deep_min_chunks",
+            "Conversation pieces always kept",
+            "pieces",
+            0,
+            1000,
+            depends_on=("recall_deep_max_items",),
+        ),
+        Setting(
+            "recall_deep_min_decisions",
+            "Decisions always kept",
+            "decisions",
+            0,
+            1000,
+            depends_on=("recall_deep_max_items",),
+        ),
+        Setting(
+            "recall_deep_min_episodes",
+            "Conversations always kept",
+            "conversations",
+            0,
+            1000,
+            depends_on=("recall_deep_max_items",),
+        ),
+        Setting("recall_deep_chunk_per_episode_enabled", "One piece per conversation"),
+        Setting("recall_deep_source_dates_enabled", "Show conversation dates"),
+        Setting("recall_deep_correction_labels_enabled", "Mark passages a newer fact replaced"),
+        Setting(
+            "recall_deep_correction_label_min_similarity",
+            "Likeness needed to mark a passage",
+            "",
+            0.0,
+            1.0,
+            depends_on=("recall_deep_correction_labels_enabled",),
+        ),
         Setting("recall_before_clarify_prompt", "Search memory before asking back"),
         Setting("chunk_cross_episode_top_k", "Linked pieces per piece", "pieces", 1, 200),
         Setting("recall_parent_episode_truncate", "Longest added conversation", "characters", 50, 20000),
@@ -1490,6 +1548,19 @@ SETTINGS: tuple[Setting, ...] = (
         Setting("graph_hub_snapshot_retention_days", "Days a hub snapshot is kept", "days", 0, 3650),
         Setting("graph_neighbor_seed_score_enabled", "Score linked memories from their start"),
         Setting("graph_associative_query_gate_enabled", "Weigh co-mention links by the request"),
+        Setting(
+            "recall_deep_linked_decision_relevance_enabled",
+            "Weigh linked decisions by the request",
+            depends_on=("graph_recall_enabled",),
+        ),
+        Setting(
+            "recall_deep_linked_decision_min_similarity",
+            "Least closeness of a linked decision",
+            "",
+            0.0,
+            1.0,
+            depends_on=("graph_recall_enabled", "recall_deep_linked_decision_relevance_enabled"),
+        ),
         Setting("graph_associative_edge_multiplier", "Weight of associative links", "", 0.01, 1.0),
         Setting("graph_recall_decay", "Score kept by a linked memory", "", 0.0, 1.0),
     ),
