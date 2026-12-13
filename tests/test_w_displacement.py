@@ -271,3 +271,33 @@ async def test_the_band_action_itself_never_retires_a_dated_row():
     new = Fact(content=QUITO_OPEN, valid_from=APR, active=True)
     assert await fm._apply_band_action(new, dupe, "supersede_old", 0.9, session=None) is None
     assert dupe.active and dupe.superseded_by is None and (dupe.valid_from, dupe.valid_to) == (APR, JUN_30)
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("s", [False, True], ids=["s_off", "s_on"])
+async def test_a_refused_sweep_pair_is_not_judged_again_until_it_changes(heart, own_agent, monkeypatch, s):  # noqa: F811
+    """A keyed sweep pair refused by displaces() after judgment is cached: the next sweep makes no classifier call.
+    An S flip or an edit makes it eligible again; with the switch off the cache is ignored (main's)."""
+    _flags(heart, s=s, r2=True, **EXACT)
+    monkeypatch.setattr(heart.facts, "_llm", object())
+    cls = AsyncMock(return_value=UPDATE_NEW)
+    monkeypatch.setattr(heart.facts, "_classify_fact_pair", cls)
+    monkeypatch.setattr(heart.facts, "_key_budget_ok", lambda: True)
+    a = await _stored(heart, own_agent, "Tim lives in Quito.", T, valid_from=LISBON_FROM)
+    b = await _stored(heart, own_agent, "Tim lives in Lima.", T.replace(hour=1), valid_from=LISBON_FROM)
+
+    async def sweep(c2: str = b.content) -> bool:
+        return await heart.facts.resolve_key_conflict_pair(a.id, b.id, a.content, c2)
+
+    assert await sweep() is False and cls.await_count == 1
+    assert await sweep() is False and cls.await_count == 1  # cached
+    _flags(heart, s=not s, r2=True, **EXACT)
+    assert await sweep() is False and cls.await_count == 2  # S flipped: judged again
+    _flags(heart, s=s, r2=True, **EXACT)
+    assert await sweep() is False and cls.await_count == 2
+    async with heart.db.session() as sess:
+        (await sess.get(Fact, b.id)).content = "Tim lives in Lima, Peru."
+        await sess.commit()
+    assert await sweep("Tim lives in Lima, Peru.") is False and cls.await_count == 3  # edited: judged again
+    _flags(heart, s=s, r2=True, **MAIN)
+    assert await sweep("Tim lives in Lima, Peru.") is True and cls.await_count == 4  # switch off: main's

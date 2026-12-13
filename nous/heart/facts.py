@@ -276,7 +276,7 @@ _F031_STATE_COLS = ("content", "valid_from", "valid_to", "event_date", "subject_
 # Keyed sweep, exact-day dates with S off: a judged move or contradiction both keep is recorded under this event
 # type and not judged again while its key holds. Bump the rule when the adjudicate policy changes.
 _KEY_KEEP_EVENT = "key_sweep_keep_both"
-_KEY_KEEP_RULE = "w-keyed-keep-2"
+_KEY_KEEP_RULE = "w-keyed-keep-3"
 _KEY_KEEP_DAYS = 30
 _SUBJECT_SUPERSESSION_CANDIDATES = 5
 
@@ -3444,7 +3444,8 @@ class FactManager:
         Stale/missing pairs therefore never burn a classifier slot.
 
         Exact-day dates with S off: a judged UPDATE or CONTRADICTION between two starts keeps both (the
-        contradiction flagged), and the pair gets a ``key_sweep_keep_both`` record, checked before step (2),
+        contradiction flagged); with S on or off, so does a judged dated pair ``may_displace`` refuses. Either
+        pair gets a ``key_sweep_keep_both`` record, checked before step (2) for every dated pair,
         so it is not judged again until its texts, dates, slot, statement order, S or the rule change, or the
         record expires. Errors and budget deferrals are never recorded.
         """
@@ -3478,14 +3479,15 @@ class FactManager:
             if verdict == "independent":
                 return False  # move rules: a visit or a stay beside a state, never judged
             keep_key = None
-            if verdict == "adjudicate" and not self._temporal_supersession_on():
-                # The page's texts must still be the rows' texts, or a verdict on the old text would be
-                # recorded under the new one; the pair is read again next cycle.
+            if self._exact_days_on() and (period(f_old).valid_from, period(f_new).valid_from) != (None, None):
+                # A dated pair may end kept (a move with S off, or a refused displacement). The page's texts must
+                # still be the rows' texts, or a verdict on the old text would be recorded under the new one; the
+                # pair is read again next cycle.
                 if (c1, c2) != (f_old.content, f_new.content):
                     return False
                 keep_key = self._keep_both_key(f_old, f_new)
                 if await self._keep_both_recorded(keep_key, session):
-                    return False  # a move both kept, unchanged since: not judged again
+                    return False  # kept after judgment, unchanged since: not judged again
             # Budget check after staleness guard (codex r8): stale pairs must
             # not consume a classifier slot — dense clusters of already-resolved
             # pairs would otherwise exhaust the hourly cap on no-ops.
@@ -3508,7 +3510,7 @@ class FactManager:
                 return False
             if verdict == "adjudicate":
                 lost = await self._resolve_adjudicated(relation, f_old, f_new, session)
-                if keep_key and lost is None:
+                if keep_key and lost is None and not self._temporal_supersession_on():
                     # With S off a judged move or flagged contradiction stays open; the record keeps it out of
                     # later sweeps.
                     await self._emit_event(
@@ -3542,7 +3544,11 @@ class FactManager:
             if not self.may_displace(loser, winner):  # a dated row this one does not displace stays
                 if relation == "CONTRADICTION":  # flagged; an UPDATE keeps both unflagged
                     await self._flag_contradiction_pair(f_old, f_new, session)
-                    await session.commit()
+                if keep_key:  # not judged again while unchanged
+                    await self._emit_event(
+                        session, _KEY_KEEP_EVENT, {"key": keep_key, "fact1_id": str(id1), "fact2_id": str(id2)}
+                    )
+                await session.commit()
                 return False
             ok = await self.apply_supersession(winner.id, loser.id, session)
             if ok:
