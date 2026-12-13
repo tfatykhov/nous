@@ -45,6 +45,7 @@ from nous.heart.temporal import (
     Interval,
     IntervalRelation,
     as_date,
+    claim_marks,
     close_before,
     compare_assertions,
     day_mentions,
@@ -515,7 +516,8 @@ class FactManager:
         different value.
 
         The new text must restate the old claim: a date must be each row's own start, the new text must retract the
-        old day and write the new day in that same clause, any year it writes must be one of the two starts' years,
+        old day and write the new day in that same clause (one naming the old claim's value or verb, when the new
+        text names either anywhere), any year it writes must be one of the two starts' years,
         and a year written beside the old or the new day must be that row's own (one month and day in two years is
         told apart by those years); any other value must be words of both texts, replaced by words only ``new``
         says. Anything else is unsure, and the caller keeps both."""
@@ -551,9 +553,14 @@ class FactManager:
             same_day = (was.month, was.day) == (now.month, now.day)
             olds = [(i, y) for i, y in day_mentions(text, was) if not same_day or y == was.year]
             news = [(i, y) for i, y in day_mentions(text, now) if not same_day or y == now.year]
-            retracted = {_clause_at(text, i) for i, _ in olds if _retracts_at(text, [i])}
+            both = {_clause_at(text, i) for i, _ in olds if _retracts_at(text, [i])}
+            both &= {_clause_at(text, i) for i, _ in news}  # the new day written in the retraction's clause
+            # When the new text names the old claim's value or verb, that clause must be one that names it.
+            marks = claim_marks(old.content or "")
+            named = {k for k, c in enumerate(_CLAUSE_BREAK.split(text)) if claim_marks(c) & marks}
             return (
-                bool(retracted & {_clause_at(text, i) for i, _ in news})  # the new day written in the same clause
+                bool(both)
+                and (not named or bool(both & named))
                 and all(y in (None, was.year) for _, y in olds)
                 and all(y in (None, now.year) for _, y in news)
                 and {int(y) for y in _WRITTEN_YEAR.findall(new_text)} <= {was.year, now.year}

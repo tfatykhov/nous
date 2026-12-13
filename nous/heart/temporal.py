@@ -322,9 +322,16 @@ def same_value(a: str | None, b: str | None) -> bool:
     Lima to Quito" and "from Quito to Lima", "to Lima" and "from Lima" or "not to Lima", "He" and "She", "$5" and
     "€5", or two texts with no value do not. Any other rewording or symbol keeps both."""
     words = _claim(a or "")
-    return words == _claim(b or "") and any(
-        w[:1].isupper() or any(c.isdigit() for c in w) or _NUMBER_WORD.fullmatch(w) for w in words
-    )
+    return words == _claim(b or "") and any(_is_value(w) for w in words)
+
+
+def _is_value(word: str) -> bool:
+    return bool(word[:1].isupper() or any(c.isdigit() for c in word) or _NUMBER_WORD.fullmatch(word))
+
+
+def claim_marks(text: str) -> set[str]:
+    """The values of ``text``'s claim (as ``same_value`` reads them) and its paraphrase verb ("~"), casefolded."""
+    return {w.casefold() for w in _claim(text) if w == "~" or _is_value(w)}
 
 
 def displaces(old: HasInterval, new: HasInterval, *, corrected: bool, moves_on: bool) -> bool:

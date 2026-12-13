@@ -1449,6 +1449,9 @@ LIMA_APR = "The office moved to Lima on 2026-04-01."
         # Codex item 3: the retracted day sits in another clause, about something else
         (QUITO_APR, ("The office moved to Quito on July 1. Repairs did not start until April 1.", 7, 1), False),
         (QUITO_APR, ("Repairs did not start until April 1 but the office moved to Quito on July 1.", 7, 1), False),
+        (QUITO_APR, ("The office moved to Quito. Repairs started July 1, not April 1.", 7, 1), False),
+        (QUITO_APR, ("The office moved to Quito, and repairs started July 1, not April 1.", 7, 1), False),
+        (QUITO_APR, ("Correction: the office moved to Quito on July 1, not April 1.", 7, 1), True),
         # Codex item 3: no replacement day is written at all
         (LIMA_APR, ("The office moved to Lima, not April 1, but the date is unknown.", 7, 1), False),
         # Codex item 3: the same day in two years, each year beside its own row's day
@@ -1457,7 +1460,8 @@ LIMA_APR = "The office moved to Lima on 2026-04-01."
         (QUITO_APR, ("The office moved to Quito on April 1, not April 1, 2026.", 4, 1, 2027), False),
     ],
     ids=[
-        *("other_clause", "other_clause_but", "no_new_day"),
+        *("other_clause", "other_clause_but", "claim_in_other_sentence", "claim_before_and", "bound"),
+        *("no_new_day",),
         *("same_day_new_year", "same_day_years_swapped", "same_day_no_new_year"),
     ],
 )
