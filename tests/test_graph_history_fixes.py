@@ -15,6 +15,7 @@ Each switch off is today's behaviour (the spreading SQL snapshot pins the text).
 from __future__ import annotations
 
 import contextlib
+import re
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -592,6 +593,7 @@ def test_stage5_sql_with_the_veto_off_is_unchanged():
     sql = str(_contradiction_select("x", {(uuid4(), "fact"), (uuid4(), "decision")}, veto=False).compile(
         dialect=postgresql.dialect()
     ))
+    sql = re.sub(r"::[A-Z]+", "", sql)  # newer SQLAlchemy (CI) renders bind casts such as ::VARCHAR
     assert sql.endswith(
         "FROM brain.graph_edges \nWHERE brain.graph_edges.agent_id = %(agent_id_1)s AND brain.graph_edges.relation = "
         "%(relation_1)s AND brain.graph_edges.source_id IN (__[POSTCOMPILE_source_id_1]) AND "
