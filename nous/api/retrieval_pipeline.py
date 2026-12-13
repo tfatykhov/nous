@@ -2736,13 +2736,14 @@ _RESTATING_SOURCES = ("reflection", "sleep_reflection")
 # active successor is in the result. All of: the predecessor was not merged away; the old claim was stated IN the
 # passage's conversation (its source episode, or, with none recorded, said between the conversation's start and end),
 # since a superseded_by link alone also joins the next entry of a recurring log or a restatement; the successor is
-# not a reflection; the passage's conversation ENDED before the successor was said (so the correction's own
-# conversation, which quotes the mistake, never qualifies, nor does one with an unknown end); it is not the
-# successor's source conversation; it is at least :min alike to the old claim AND closer to the old claim than to the
-# new one (cheap evidence that it asserts the old claim).
+# not a reflection; the two facts do not name different event days (a later entry is not an update, as F075 skips
+# supersession on date disagreement); the passage's conversation ENDED before the successor was said (so the
+# correction's own conversation, which quotes the mistake, never qualifies, nor does one with an unknown end); it is
+# not the successor's source conversation; it is at least :min alike to the old claim AND closer to the old claim
+# than to the new one (cheap evidence that it asserts the old claim).
 _CORRECTED_PASSAGES_SQL = """
 WITH succ AS (
-    SELECT f.id, f.embedding, COALESCE(f.mentioned_at, f.learned_at) AS said_at, f.source_episode_id,
+    SELECT f.id, f.embedding, COALESCE(f.mentioned_at, f.learned_at) AS said_at, f.source_episode_id, f.event_date,
            (f.source = ANY(CAST(:corr_sources AS text[])) OR 'correction' = ANY(COALESCE(f.tags, '{}'))) AS is_corr
     FROM heart.facts f
     WHERE f.agent_id = :a AND f.id = ANY(CAST(:fids AS uuid[])) AND f.active AND f.embedding IS NOT NULL
@@ -2753,6 +2754,7 @@ WITH succ AS (
     FROM succ s
     JOIN heart.facts p ON p.agent_id = :a AND p.superseded_by = s.id AND NOT p.active
         AND p.deactivation_reason IS DISTINCT FROM 'merged' AND p.embedding IS NOT NULL
+        AND (p.event_date IS NULL OR s.event_date IS NULL OR p.event_date = s.event_date)
 ), passages AS (
     SELECT c.id, c.embedding, e.id AS episode_id, e.started_at, e.ended_at
     FROM heart.episode_chunks c JOIN heart.episodes e ON e.id = c.episode_id
