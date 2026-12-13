@@ -1996,6 +1996,59 @@ async def test_r2_row11_keyed_fact_skips_legacy_when_r2_on(heart, session, monke
     sentinel.assert_not_called()
 
 
+_REFINEMENT = {"relation": "REFINEMENT", "current_fact": "new", "confidence": 0.9}
+
+
+async def _refines_edge_exists(session, source_id, target_id) -> bool:
+    row = await session.execute(
+        select(GraphEdge)
+        .where(GraphEdge.source_id == source_id)
+        .where(GraphEdge.target_id == target_id)
+        .where(GraphEdge.relation == "refines")
+    )
+    return row.scalars().first() is not None
+
+
+@pytest.mark.postgres_only
+class TestKeyedRefinement:
+    """A REFINEMENT verdict on the keyed paths writes a refines edge, as the scan
+    and band paths do, and deactivates nothing."""
+
+    async def test_keyed_write_path_writes_refines_edge(self, heart, session, monkeypatch):
+        monkeypatch.setattr(heart.facts, "_classify_fact_pair", AsyncMock(return_value=_REFINEMENT))
+        s = heart.facts._settings.model_copy(update={"supersession_key_resolution_enabled": True})
+        monkeypatch.setattr(heart.facts, "_settings", s)
+        keys = {"subject_key": f"router-{uuid4().hex[:8]}", "attribute_key": "firmware"}
+        r1 = await heart.learn(FactInput(
+            content="The office router runs firmware version 2.1 from the vendor.", **keys,
+        ), session=session, precomputed_embedding=_unit_vec(0))
+        # Orthogonal vector: no dedup or scan hit, so only the keyed path sees the pair.
+        r2 = await heart.learn(FactInput(
+            content="The office router runs firmware version 2.1 with the security patch.", **keys,
+        ), session=session, precomputed_embedding=_unit_vec(1))
+        await session.flush()
+        assert (await _get_fact(heart, r1.id, session)).active
+        assert (await _get_fact(heart, r2.id, session)).active
+        assert await _refines_edge_exists(session, r2.id, r1.id)
+
+    async def test_sweep_writes_refines_edge(self, heart, monkeypatch):
+        heart.facts.agent_id = f"refine-{uuid4().hex[:8]}"
+        f1 = await heart.learn(FactInput(
+            content="The build server has sixteen gigabytes of memory installed.",
+            subject_key="build_server", attribute_key="memory",
+        ))
+        f2 = await heart.learn(FactInput(
+            content="The build server has sixteen gigabytes of ECC memory installed.",
+            subject_key="build_server", attribute_key="memory",
+        ))
+        monkeypatch.setattr(heart.facts, "_classify_fact_pair", AsyncMock(return_value=_REFINEMENT))
+
+        assert await heart.facts.resolve_key_conflict_pair(f1.id, f2.id, f1.content, f2.content) is False
+        assert (await _get_fact(heart, f1.id)).active and (await _get_fact(heart, f2.id)).active
+        async with heart.db.session() as s:  # fresh session: the sweep committed
+            assert await _refines_edge_exists(s, f2.id, f1.id)
+
+
 # Gate-1 D1 ───────────────────────────────────────────────────────────────────
 # CONTRADICTION resolves by statement order, never by which claim the
 # classifier believes is true (F085 Gate-1 fixes plan, Task 1).

@@ -202,6 +202,17 @@ class TestClassifyFactPair:
         assert result == expected
 
     @pytest.mark.asyncio
+    async def test_logs_verdict_labels_without_fact_text(self, caplog):
+        client = _mock_llm_response({"relation": "CONTRADICTION", "current_fact": "old", "confidence": 0.7})
+        fm = FactManager(db=MagicMock(), embeddings=None, agent_id="test")
+        fm.set_llm_client(client)
+        with caplog.at_level("INFO", logger="nous.heart.facts"):
+            await fm._classify_fact_pair("secret old fact", "secret new fact")
+        verdicts = [r.getMessage() for r in caplog.records if "classifier verdict" in r.getMessage()]
+        assert verdicts == ["F027 classifier verdict: relation=CONTRADICTION confidence=0.7 current_fact=old"]
+        assert "secret" not in caplog.text
+
+    @pytest.mark.asyncio
     async def test_returns_none_on_failure(self):
         client = AsyncMock()
         client.call = AsyncMock(side_effect=Exception("LLM error"))

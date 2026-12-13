@@ -577,7 +577,7 @@ class FactManager:
             new=new_content[:500],
         )
 
-        return await call_background_llm_structured(
+        result = await call_background_llm_structured(
             client=self._llm,
             model=self._llm_model,
             system_prompt="You are a memory management classifier. Analyze fact relationships precisely.",
@@ -588,6 +588,16 @@ class FactManager:
             max_tokens=300,
             purpose="contradiction",
         )
+        if result:
+            # The model-call row has no field for the verdict, so verdicts are counted from
+            # this line. Labels only, never fact text.
+            logger.info(
+                "F027 classifier verdict: relation=%.20s confidence=%.20s current_fact=%.20s",
+                result.get("relation"),
+                result.get("confidence"),
+                result.get("current_fact"),
+            )
+        return result
 
     async def is_distinct_fact(self, existing_content: str, candidate_content: str) -> bool | None:
         """F377 dedup tiebreaker for the Leg-1 (RRF pre-check) path.
@@ -3220,6 +3230,11 @@ class FactManager:
             except (TypeError, ValueError):
                 # Malformed confidence (e.g. "high") → fail-open: KEEP BOTH.
                 conf = 0.0
+            if relation == "REFINEMENT" and conf >= 0.5:
+                # Same edge and floor as the scan and band paths; both facts stay.
+                await self._create_graph_edge(f_new.id, f_old.id, "fact", "fact", "refines", 0.8, session)
+                await session.commit()
+                return False
             if relation not in ("UPDATE", "CONTRADICTION") or conf < 0.8:
                 return False
             if time_relation == "old_later":
@@ -3323,6 +3338,10 @@ class FactManager:
             except (TypeError, ValueError):
                 # Malformed confidence (e.g. "high") → fail-open: KEEP BOTH.
                 conf = 0.0
+            if relation == "REFINEMENT" and conf >= 0.5:
+                # Same edge and floor as the scan and band paths; both facts stay.
+                await self._create_graph_edge(fact.id, old.id, "fact", "fact", "refines", 0.8, session)
+                continue
             if relation not in ("UPDATE", "CONTRADICTION") or conf < 0.8:
                 continue  # not a confirmed same-slot conflict
             if time_relation == "old_later":
