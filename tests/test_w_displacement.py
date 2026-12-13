@@ -180,6 +180,7 @@ def test_f031_merge_text_keeps_numbers_signs_and_currency():
     assert _claim_tokens("Rent rose +5%.") != _claim_tokens("Rent rose -5%.")
     assert _claim_tokens("It costs $5.50") != _claim_tokens("It costs 5.50")
     assert _claim_tokens("It costs $5.50") != _claim_tokens("It costs $550")
+    assert _claim_tokens("It costs 5\u20ac") != _claim_tokens("It costs 5$")
     assert _claim_tokens("Tim lives in Paris.") == _claim_tokens("tim lives in  Paris")
 
 
@@ -208,8 +209,10 @@ async def test_f031_does_not_judge_an_unchanged_refused_pair_again(heart, own_ag
         "Tim visited Lima last Thursday.",
         "Tim met Ana yesterday.",
         "Tim flies to Lima next week.",
-        "Tim moved here two years ago.",
-        "Tim recently started climbing.",
+        "Tim was in Lima two years ago.",
+        "Tim recently visited Lima.",
+        "Tim is in Lima today.",
+        "Tim flies to Lima tomorrow.",
         "Tim is in Lima this month.",
     ],
 )
@@ -256,3 +259,15 @@ async def test_an_updates_line_never_displaces_a_dated_fact(switch):
     assert ok is True
     assert heart.supersede_fact.await_count == (0 if switch else 1)
     assert heart.learn.await_count == (1 if switch else 0)
+
+
+async def test_the_band_action_itself_never_retires_a_dated_row():
+    """Direct: whatever reaches the band action, an UPDATE never retires a dated row with equal starts."""
+    from nous.heart.facts import FactManager
+
+    fm = FactManager.__new__(FactManager)
+    fm._settings = SimpleNamespace(**EXACT, temporal_supersession_enabled=True)
+    dupe = Fact(content=LIMA_CLOSED, valid_from=APR, valid_to=JUN_30, active=True)
+    new = Fact(content=QUITO_OPEN, valid_from=APR, active=True)
+    assert await fm._apply_band_action(new, dupe, "supersede_old", 0.9, session=None) is None
+    assert dupe.active and dupe.superseded_by is None and (dupe.valid_from, dupe.valid_to) == (APR, JUN_30)

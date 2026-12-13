@@ -263,7 +263,7 @@ _F031_PERIOD_RULE = "w-exact-2"
 _F031_PERIOD_SKIP_DAYS = 30
 # A number keeps its sign, currency symbol, decimal point and percent ("+5%" is not "-5%"); other punctuation
 # and case are ignored, so a sentence-final "." does not count.
-_CLAIM_TOKEN = re.compile(r"[-+\u2212]?[$\u20ac\u00a3\u00a5]?\d+(?:\.\d+)*%?|\w+")
+_CLAIM_TOKEN = re.compile(r"[-+\u2212]?[$\u20ac\u00a3\u00a5]?\d+(?:\.\d+)*[%$\u20ac\u00a3\u00a5]?|\w+")
 
 
 def _claim_tokens(text: str) -> list[str]:
