@@ -123,7 +123,7 @@ const tabsNav = () => screen.getByRole('navigation', { name: 'Memory health view
 const GRAPH_HEADINGS = [
   'Graph density over time', 'Edge creation rate', 'Node degree distribution', 'Orphan nodes over time',
   'Auto vs manual edges', 'Orphan breakdown by type', 'Orphan rate by type', 'Edge distribution',
-  'Backfill progress (last 7 days)',
+  'Automatic edges created (last 7 days)',
 ];
 const statLabel = (label: string) => screen.queryAllByText(label, { selector: '.stat-label' });
 const statValue = (label: string) => screen.getByText(label, { selector: '.stat-label' }).previousElementSibling?.textContent?.trim();
@@ -181,7 +181,7 @@ describe('Memory health: Graph tab', () => {
     const { container } = render(Health);
     const edges = (await screen.findByRole('heading', { level: 2, name: 'Edge distribution' })).closest('section') as HTMLElement;
     expect(within(edges).getByText('related_to')).toBeTruthy();
-    const backfill = screen.getByRole('heading', { level: 2, name: 'Backfill progress (last 7 days)' }).closest('section') as HTMLElement;
+    const backfill = screen.getByRole('heading', { level: 2, name: 'Automatic edges created (last 7 days)' }).closest('section') as HTMLElement;
     expect(within(backfill).getByText('Nov 8')).toBeTruthy(); // the one day format (design batch 1)
     const orphans = screen.getByRole('heading', { level: 2, name: 'Orphan breakdown by type' }).closest('section') as HTMLElement;
     expect(within(orphans).getByText('facts')).toBeTruthy();
