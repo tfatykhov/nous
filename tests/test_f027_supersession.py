@@ -231,7 +231,7 @@ class TestFindContradictionLLMRouting:
         fm = self._make_fm()
         session = AsyncMock()
         result_mock = MagicMock()
-        result_mock.first.return_value = None
+        result_mock.all.return_value = []
         session.execute = AsyncMock(return_value=result_mock)
 
         result = await fm._find_contradiction(
@@ -249,7 +249,7 @@ class TestFindContradictionLLMRouting:
         session = AsyncMock()
         row = SimpleNamespace(id=uuid4(), content="existing", similarity=0.88)
         result_mock = MagicMock()
-        result_mock.first.return_value = row
+        result_mock.all.return_value = [row]
         session.execute = AsyncMock(return_value=result_mock)
 
         fm._create_graph_edge = AsyncMock()
@@ -272,7 +272,7 @@ class TestFindContradictionLLMRouting:
         existing_id = uuid4()
         row = SimpleNamespace(id=existing_id, content="existing", similarity=0.88)
         result_mock = MagicMock()
-        result_mock.first.return_value = row
+        result_mock.all.return_value = [row]
         session.execute = AsyncMock(return_value=result_mock)
 
         fm._create_graph_edge = AsyncMock()
@@ -298,7 +298,7 @@ class TestFindContradictionLLMRouting:
         existing_id = uuid4()
         row = SimpleNamespace(id=existing_id, content="existing fact", similarity=0.88)
         result_mock = MagicMock()
-        result_mock.first.return_value = row
+        result_mock.all.return_value = [row]
         session.execute = AsyncMock(return_value=result_mock)
 
         new_fact_id = uuid4()
@@ -338,7 +338,7 @@ class TestFindContradictionLLMRouting:
         existing_id = uuid4()
         row = SimpleNamespace(id=existing_id, content="existing", similarity=0.88)
         result_mock = MagicMock()
-        result_mock.first.return_value = row
+        result_mock.all.return_value = [row]
         session.execute = AsyncMock(return_value=result_mock)
 
         fm._create_graph_edge = AsyncMock()
@@ -362,7 +362,7 @@ class TestFindContradictionLLMRouting:
         existing_id = uuid4()
         row = SimpleNamespace(id=existing_id, content="existing", similarity=0.88)
         result_mock = MagicMock()
-        result_mock.first.return_value = row
+        result_mock.all.return_value = [row]
         session.execute = AsyncMock(return_value=result_mock)
 
         result = await fm._find_contradiction(

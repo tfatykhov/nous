@@ -78,14 +78,17 @@ _YEAR = r"(?:19|20)\d\d"
 _EVENT_PERIOD = re.compile(
     rf"\b(?:in|during|throughout)\s+(?:(?:early|mid|late)[- ]?\s*)?(?:({_MONTH})\.?\s+)?({_YEAR})\b", re.IGNORECASE
 )
-_ISO_MONTH = re.compile(rf"\b({_YEAR})-(0[1-9]|1[0-2])\b")
+# An ISO month or day ("2026-02", "2026-02-14"); a day counts as its month.
+_ISO = rf"{_YEAR}-(?:0[1-9]|1[0-2])(?:-(?:0[1-9]|[12]\d|3[01]))?(?![\d-])"
+_ISO_MONTH = re.compile(rf"\b({_YEAR})-(0[1-9]|1[0-2])(?:-(?:0[1-9]|[12]\d|3[01]))?(?![\d-])")
 _FISCAL = re.compile(rf"\b(?:FY\s?|fiscal year\s+)({_YEAR})\b", re.IGNORECASE)
 # Abstain: a state start ("since", "moved", "from May 2025") or end, or a range
-# ("February-May 2026", "2024 to 2025"), which is one interval, never separate dates.
+# ("February-May 2026", "2024 to 2025", "2026-02 to 2026-05"), one interval, never separate dates.
 _ABSTAIN = re.compile(
     rf"\b(?:since|as of|starting|started|starts|began|begins|moved|relocated|joined|opened)\b"
     rf"|\b(?:from|until|till)\s+(?:(?:early|mid|late)[- ]?\s*)?(?:{_MONTH}|{_YEAR})\b"
-    rf"|\b(?:{_MONTH}\.?(?:\s+{_YEAR})?|{_YEAR})\s*(?:-|\u2013|\u2014|to|until|through|thru|and)\s*(?:{_MONTH}|{_YEAR})\b",
+    rf"|\b(?:{_ISO}|{_MONTH}\.?(?:\s+{_YEAR})?|{_YEAR})\s*(?:-|\u2013|\u2014|to|until|through|thru|and)\s*"
+    rf"(?:{_ISO}|{_MONTH}|{_YEAR})\b",
     re.IGNORECASE,
 )
 
@@ -113,8 +116,13 @@ _MONTH_NUMBER = {
 }
 
 
-def name_different_periods(a: str, b: str) -> bool:
+def name_different_periods(
+    a: str, b: str, a_interval: HasInterval | None = None, b_interval: HasInterval | None = None
+) -> bool:
     """True only when both texts clearly name different event periods; False means no proof.
+
+    Structured dates win: when both facts carry a ``valid_from`` the interval rules decide, and
+    the text is not read.
 
     "in February 2026" and "in May 2026" differ; "in Feb 2026" and "in February 2026" do not,
     nor do "in February 2026" and "in 2026" (a year holds its months). Months win over a bare
@@ -125,6 +133,9 @@ def name_different_periods(a: str, b: str) -> bool:
     shortcut: English month names and 4-digit years only ("in February" alone, "FY24" are not read);
     upgrade if undated repeats in other forms are seen merging.
     """
+    if a_interval is not None and b_interval is not None:
+        if a_interval.valid_from is not None and b_interval.valid_from is not None:
+            return False
     pa, pb = _named_periods(a), _named_periods(b)
     if pa is None or pb is None:
         return False

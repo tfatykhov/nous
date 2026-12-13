@@ -216,7 +216,7 @@ class FactExtractor:
                 break  # similarity-descending: nothing further can clear it
             if self._event_date_differs(cand, candidate_event_date, candidate_interval):
                 continue  # F075: distinct dates = distinct events
-            if self._intervals_on() and name_different_periods(cand.content, content):
+            if self._intervals_on() and name_different_periods(cand.content, content, cand, candidate_interval):
                 continue  # W: a month or a year is undated now, so read it from the text
             if profile_only and cand.category not in TIER1_FACT_CATEGORIES:
                 continue  # a profile fact is never folded into a non-profile one

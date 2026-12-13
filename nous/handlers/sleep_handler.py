@@ -56,6 +56,9 @@ _MERGE_ABORT_OUTCOMES = (_MERGE_CONFIRMED_THIRD_FACT, _MERGE_TARGET_INACTIVE)
 # The F027 merge LLM said should_merge=false. F027 cluster selection skips the
 # cluster for cluster_refusal_ttl_days unless its size changed.
 _LLM_REFUSED = "llm_refused"
+# W: the cluster names different event periods ("in February 2026", "in May 2026"); merged,
+# the separate events would no longer be retrievable alone. Skipped like an aborted merge.
+_MIXED_PERIODS = "mixed_periods"
 
 _REFLECTION_PROMPT = (
     """You are an AI agent reviewing your recent activity. Analyze the following
@@ -1909,7 +1912,10 @@ class SleepHandler:
                 windows = [
                     (outcomes, days)
                     for outcomes, days in (
-                        (_MERGE_ABORT_OUTCOMES, int(getattr(settings, "contradiction_recheck_cooldown_days", 30))),
+                        (
+                            (*_MERGE_ABORT_OUTCOMES, _MIXED_PERIODS),
+                            int(getattr(settings, "contradiction_recheck_cooldown_days", 30)),
+                        ),
                         ((_LLM_REFUSED,), int(getattr(settings, "cluster_refusal_ttl_days", 7))),
                     )
                     if days > 0
@@ -1967,6 +1973,25 @@ class SleepHandler:
                     facts = fact_result.scalars().all()
 
                 if len(facts) < 3:
+                    continue
+                if any(
+                    self._heart.facts.periods_differ(a.content, b.content, a, b) is True  # a mock reads as no
+                    for i, a in enumerate(facts)
+                    for b in facts[i + 1 :]
+                ):
+                    self._emit_action_event(
+                        "f027_cluster_merge",
+                        {
+                            "subject": str(subject)[:200],
+                            "source_fact_ids": [str(f.id) for f in facts],
+                            "source_count": len(facts),
+                            "merged_content": None,
+                            "merged_fact_id": None,
+                            "confidence": None,
+                            "refuse_reason": None,
+                            "outcome": _MIXED_PERIODS,
+                        },
+                    )
                     continue
 
                 facts_text = "\n".join(f"- [{f.category or 'unknown'}] {f.content}" for f in facts)

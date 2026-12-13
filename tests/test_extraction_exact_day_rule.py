@@ -209,7 +209,10 @@ async def test_leg1_keeps_a_stay_in_another_month_under_w(w):
         ("revenue for fiscal year 2024", "revenue for FY2024", False),
         ("revenue in FY2024", "revenue in 2025", False),
         ("closed 2026-02", "closed 2026-05", True),
-        ("closed 2026-02-14", "closed in February 2026", False),
+        ("closed 2026-02-14", "closed in February 2026", False),  # a day counts as its month
+        ("visited Lima on 2026-09-10", "stayed in Lima in February 2026", True),
+        ("stayed 2026-02 to 2026-05", "stayed 2026-03", False),  # an ISO range is one interval
+        ("stayed 2026-02-01 to 2026-05-31", "stayed in March 2026", False),
         # Months win over an incidental shared year.
         ("met in February 2026 to plan the trip in 2027", "met in May 2026 to plan the trip in 2027", True),
         # State starts abstain: a changed start still needs correction handling.
@@ -251,3 +254,13 @@ def test_stable_pool_overflow_at_its_cap(broadened, cap, feb_first):
     # Now one fact overflows: the stay itself when it comes last, an unrelated profile fact when it comes first.
     assert overflow(undated) == (1, 1 if feb_first else 0)
     assert cap_candidate_facts(profile[:-1] + [undated], settings) == profile[:-1] + [undated]  # under the cap: none
+
+
+def test_structured_dates_win_over_the_text():
+    from datetime import date
+
+    from nous.heart.temporal import Interval, name_different_periods
+
+    feb, may = Interval(date(2026, 2, 1), None), Interval(date(2026, 5, 1), None)
+    assert name_different_periods("in February 2026", "in May 2026", feb, may) is False  # intervals decide
+    assert name_different_periods("in February 2026", "in May 2026", Interval(None, None), may) is True
