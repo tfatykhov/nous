@@ -11,6 +11,7 @@ import logging
 import time
 from collections.abc import Iterable, Sequence
 from datetime import UTC, date, datetime, timedelta
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 from uuid import UUID
 
@@ -220,6 +221,12 @@ _SENTINEL_SUBJECTS = frozenset({"lesson_learned", "daily_reflection", "reflectio
 # Legacy same-subject supersession judges at most this many nearest candidates.
 # F031 candidate pages read to refill the slots of pairs that name different event periods (exact-day dates).
 _F031_PERIOD_PAGES = 5
+# Bump when the period rule changes, so pairs skipped under the old rule are read again.
+_F031_PERIOD_RULE = "w-exact-2"
+# A skip record lapses after this many days, so a pair is read again even when nothing changed.
+_F031_PERIOD_SKIP_DAYS = 30
+# The columns of a fact an F031 judgment rests on (FactManager._f031_state).
+_F031_STATE_COLS = ("content", "valid_from", "valid_to", "event_date", "subject_key", "attribute_key")
 _SUBJECT_SUPERSESSION_CANDIDATES = 5
 
 
@@ -3121,6 +3128,10 @@ class FactManager:
         ).all()
         if row is None or not sources:
             return
+        if not self.same_interval(sources):
+            # Exact-day dates: an envelope over different intervals erases their boundaries. The callers
+            # check same_interval first; raising here rolls the merge's transaction back.
+            raise ValueError(f"merge of {len(sources)} facts with different intervals refused (exact-day dates)")
         values: dict[str, Any] = {}
         if row.mentioned_at is None:
             values["mentioned_at"] = latest_statement_time(s.mentioned_at or s.learned_at for s in sources)
@@ -4881,6 +4892,42 @@ class FactManager:
                 return await self._find_contradiction_candidates(limit, session)
         return await self._find_contradiction_candidates(limit, session)
 
+    @staticmethod
+    def _period(f: Any) -> Interval:
+        """A row's event interval; a row with only an event_date (not yet backfilled) is that day."""
+        return Interval(f.valid_from, f.valid_to) if f.valid_from is not None else Interval(f.event_date, f.event_date)
+
+    @staticmethod
+    def _f031_state(f: Any) -> tuple:
+        """What an F031 judgment of ``f`` rests on: its text, dates and slot."""
+        return tuple(getattr(f, c) for c in _F031_STATE_COLS)
+
+    def same_interval(self, rows: Iterable[Any]) -> bool:
+        """Exact-day dates: rows a merge may combine, all with one interval (all undated counts as one).
+        A merged fact keeps one interval, so a merge of different ones would erase a boundary.
+        True with the switch off."""
+        return not self._exact_days_on() or len({self._period(r) for r in rows}) <= 1
+
+    def f031_refuses(self, pair: dict, rows: list[Any] | None) -> bool:
+        """Exact-day dates: True when F031 must not supersede, merge or remove ``pair``, given its
+        fresh ``rows`` (``current_pair``): a row is gone or changed since the candidate query, or the
+        pair carries a date without positive evidence that both state one thing for one time, which
+        is the same interval and the same (subject_key, attribute_key) slot. Two open states with
+        different starts, or a visit inside a state, so stay active. An undated pair is judged as on
+        main. Always False with the switch off."""
+        if not self._exact_days_on():
+            return False
+        if rows is None:
+            return True
+        a, b = rows
+        if "state1" in pair and (pair["state1"], pair["state2"]) != (self._f031_state(a), self._f031_state(b)):
+            return True
+        pa, pb = self._period(a), self._period(b)
+        if pa.valid_from is None and pb.valid_from is None:
+            return False
+        slot = (a.subject_key, a.attribute_key)
+        return not (pa == pb and all(slot) and slot == (b.subject_key, b.attribute_key))
+
     async def current_pair(self, id1: UUID, id2: UUID) -> list[Fact] | None:
         """F031: re-read a candidate pair just before it is judged.
 
@@ -4898,10 +4945,40 @@ class FactManager:
         limit: int,
         session: AsyncSession,
     ) -> list[dict]:
-        params: dict = {"agent_id": self.agent_id, "limit": limit, "temporal": self._temporal_supersession_on()}
         exact_days = self._exact_days_on()
-        period_cols = "f1.valid_from AS valid_from1, f2.valid_from AS valid_from2," if exact_days else ""
-        offset_clause = "OFFSET :offset" if exact_days else ""
+        # Exact-day dates: intervals that share no day leave the pair out with S off too.
+        params: dict = {
+            "agent_id": self.agent_id,
+            "limit": limit,
+            "temporal": self._temporal_supersession_on() or exact_days,
+        }
+        period_cols = offset_clause = skip_clause = ""
+        tie_order = ""
+        if exact_days:
+            # A pair once found to name different periods is skipped before LIMIT until either
+            # fact's text or dates, or the rule, change; the key covers all of them.
+            # A pair once found unfit for judgment is skipped before LIMIT until either fact's text, dates
+            # or slot change, the rule changes, or the record expires; the key covers all of them.
+            key_inputs = ", ".join(f"COALESCE({f}.{c}::text, '')" for f in ("f1", "f2") for c in _F031_STATE_COLS)
+            period_key = f"md5(concat_ws('|', CAST(:period_rule AS text), f1.id::text, f2.id::text, {key_inputs}))"
+            params["period_rule"] = _F031_PERIOD_RULE
+            params["period_skip_days"] = _F031_PERIOD_SKIP_DAYS
+            period_cols = (
+                ", ".join(f"{f}.{c} AS {c}{n}" for n, f in ((1, "f1"), (2, "f2")) for c in _F031_STATE_COLS[1:])
+                + f", {period_key} AS period_key,"
+            )
+            # NOT IN over an uncorrelated set, so the keys are hashed once a query; a correlated NOT EXISTS
+            # took a nested loop under asyncpg's generic plan, a full pass over the skips per candidate pair.
+            skip_clause = f"""
+              AND {period_key} NOT IN (
+                  SELECT e.data->>'key' FROM nous_system.events e
+                  WHERE e.agent_id = :agent_id
+                    AND e.event_type = 'f031_period_skip'
+                    AND e.created_at > now() - (:period_skip_days * interval '1 day')
+                    AND e.data->>'key' IS NOT NULL
+              )"""
+            offset_clause = "OFFSET :offset"
+            tie_order = ", f1.id, f2.id"
         # F031 re-check cooldown: skip pairs resolved within the cooldown window
         # so genuine-KEEP_BOTH pairs aren't re-resolved every sleep cycle (wasted
         # LLM calls + LIMIT-slot starvation). Reuses the persisted resolution
@@ -4998,15 +5075,17 @@ class FactManager:
               AND f1.source IS DISTINCT FROM 'exemplar_extractor'
               AND f1.source IS DISTINCT FROM 'outside_report'
               {cooldown_clause}
-            ORDER BY similarity DESC
+              {skip_clause}
+            ORDER BY similarity DESC{tie_order}
             LIMIT :limit {offset_clause}
         """)
         if not exact_days:
             rows = (await session.execute(sql, params)).all()
         else:
             rows = await self._candidate_pages(sql, params, limit, session)
-        return [
-            {
+        pairs = []
+        for row in rows[:limit]:
+            pair = {
                 "fact1_id": row.fact1_id,
                 "fact2_id": row.fact2_id,
                 "content1": row.content1,
@@ -5017,29 +5096,63 @@ class FactManager:
                 "category": row.category,
                 "similarity": float(row.similarity),
             }
-            for row in rows[:limit]
-        ]
+            if exact_days:  # what the judgment rests on, checked again on the fresh rows (f031_refuses)
+                pair["state1"], pair["state2"] = (self._f031_state(s) for s in self._f031_sides(row))
+            pairs.append(pair)
+        return pairs
+
+    @staticmethod
+    def _f031_sides(r: Any) -> list[SimpleNamespace]:
+        """The two facts of a candidate row, with the columns ``_f031_state`` reads."""
+        return [SimpleNamespace(**{c: getattr(r, f"{c}{n}") for c in _F031_STATE_COLS}) for n in (1, 2)]
 
     async def _candidate_pages(self, sql: Any, params: dict, limit: int, session: AsyncSession) -> list:
-        """Exact-day dates: F031 candidates with pairs naming different event periods dropped before
-        judgment (a SUPERSEDE, MERGE or REMOVE verdict would lose one of two real events); a dropped
-        pair's slot is refilled from the next page.
-        shortcut: at most _F031_PERIOD_PAGES pages a cycle; such pairs write no cooldown event,
-        so they are paged past every cycle. Raise the bound if they crowd out real pairs."""
+        """Exact-day dates: F031 candidates without the pairs no verdict may act on, dropped before
+        judgment: pairs naming different event periods (a SUPERSEDE, MERGE or REMOVE verdict would lose
+        one of two real events) and dated pairs ``f031_refuses``. A dropped pair's slot is refilled from
+        the next page, and the pair gets an ``f031_period_skip`` record (not a verdict) that keeps it out
+        of later cycles until its texts, dates or slot change, the rule changes or the record expires.
+        A record lost to a failed write costs only a re-read next cycle.
+        shortcut: at most _F031_PERIOD_PAGES pages a cycle; later cycles move past the recorded pairs."""
+        started = time.monotonic()
         rows: list = []
+        skipped: list = []
         params["offset"] = 0
-        for _ in range(_F031_PERIOD_PAGES):
+        pages = 0
+        cap_hit = False
+        for pages in range(1, _F031_PERIOD_PAGES + 1):
             page = (await session.execute(sql, params)).all()
-            rows += [
-                r
-                for r in page
-                if not self.periods_differ(
-                    r.content1, r.content2, Interval(r.valid_from1, None), Interval(r.valid_from2, None)
-                )
-            ]
+            for r in page:
+                one, two = self._f031_sides(r)
+                differ = self.periods_differ(one.content, two.content, self._period(one), self._period(two))
+                (skipped if differ or self.f031_refuses({}, [one, two]) else rows).append(r)
             if len(rows) >= limit or len(page) < limit:
                 break
             params["offset"] += limit
+        else:
+            cap_hit = True
+        # Recorded after paging (a record written mid-loop would shift the OFFSET past unread pairs), in a
+        # session of its own, so a failed write leaves the candidates as read.
+        try:
+            if skipped:
+                async with self.db.session() as skip_session:
+                    for r in skipped:
+                        await self._emit_event(
+                            skip_session,
+                            "f031_period_skip",
+                            {"key": r.period_key, "fact1_id": str(r.fact1_id), "fact2_id": str(r.fact2_id)},
+                        )
+                    await skip_session.commit()
+        except Exception:
+            logger.warning("F031: %d skip records not written, the pairs are read again", len(skipped), exc_info=True)
+        logger.info(
+            "F031 candidates (exact-day dates): pages=%d skipped=%d cap_hit=%s eligible=%d ms=%d",
+            pages,
+            len(skipped),
+            cap_hit,
+            len(rows),
+            (time.monotonic() - started) * 1000,
+        )
         return rows
 
     async def entity_key_vocabulary(self, limit: int = 50_000) -> frozenset[str]:
