@@ -26,7 +26,8 @@ import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, literal_column, null, or_, select
+from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from nous.brain.brain import Brain
@@ -39,6 +40,7 @@ from nous.heart.category_prompts import TIER1_CATEGORY_GUIDANCE
 from nous.heart.facts import latest_statement_time, mark_fact_inactive
 from nous.heart.heart import Heart
 from nous.heart.schemas import OUTSIDE_REPORT_SOURCE, FactDetail, FactInput, FactRejected
+from nous.heart.temporal import merge_safe_members
 from nous.storage.models import Event as EventRow
 from nous.storage.models import Fact
 from nous.tool_markup import clean_model_text
@@ -59,6 +61,8 @@ _LLM_REFUSED = "llm_refused"
 # Exact-day dates (under W): the cluster names different event periods ("in February 2026", "in May 2026"); merged,
 # the separate events would no longer be retrievable alone. Skipped like an aborted merge.
 _MIXED_PERIODS = "mixed_periods"
+# Part of a mixed_periods skip's fingerprint: a change to the rule that decides the skip re-checks every cluster.
+_MIXED_PERIODS_RULE = "mixed_periods/2"
 
 _REFLECTION_PROMPT = (
     """You are an AI agent reviewing your recent activity. Analyze the following
@@ -1874,6 +1878,36 @@ class SleepHandler:
             settings = self._heart.settings
             min_facts = settings.cluster_consolidation_min_facts
             max_facts = settings.cluster_consolidation_max_facts
+            # Exact-day dates, effective only with extraction and W on; off, this phase is main's.
+            exact_days = (
+                getattr(settings, "temporal_exact_day_dates_enabled", False) is True
+                and getattr(settings, "temporal_intervals_enabled", False) is True
+                and getattr(settings, "temporal_extraction_enabled", False) is True
+            )
+            # A mixed_periods skip holds while this fingerprint holds: the same members, texts and dates.
+            fingerprint = (
+                func.md5(
+                    func.concat(
+                        literal_column(f"'{_MIXED_PERIODS_RULE}'"),
+                        func.string_agg(
+                            func.concat(
+                                Fact.id,
+                                literal_column("'|'"),
+                                func.md5(Fact.content),
+                                literal_column("'|'"),
+                                Fact.valid_from,
+                                literal_column("'|'"),
+                                Fact.valid_to,
+                                literal_column("'|'"),
+                                Fact.event_date,
+                            ),
+                            aggregate_order_by(literal_column("';'"), Fact.id),
+                        ),
+                    )
+                )
+                if exact_days
+                else null()
+            )
             async with self._heart.db.session() as session:
                 # Find subjects with min_facts <= count <= max_facts active facts.
                 # Codex r9 (F086): exemplar facts share subject=utterance[:200]
@@ -1887,7 +1921,7 @@ class SleepHandler:
                 # into the always-on User Profile, and recategorizing instead would
                 # drop genuine profile facts out of it. NULL category stays in scope.
                 grouped = (
-                    select(Fact.subject.label("subject"), func.count().label("cnt"))
+                    select(Fact.subject.label("subject"), func.count().label("cnt"), fingerprint.label("fp"))
                     .where(
                         Fact.agent_id == self._heart.agent_id,
                         Fact.active == True,  # noqa: E712
@@ -1901,23 +1935,31 @@ class SleepHandler:
                     .having(func.count() <= max_facts)
                     .subquery()
                 )
-                stmt = select(grouped.c.subject, grouped.c.cnt)
+                stmt = select(grouped.c.subject, grouped.c.cnt, grouped.c.fp)
                 # A cluster whose merge was aborted would abort again: skip it
                 # for the F031 re-check window unless its size changed. A
                 # cluster the LLM refused is skipped the same way for its own,
                 # shorter window (a refusal is a judgment that may differ on a
-                # later run). Filtered before the LIMIT so these clusters cannot
-                # hold the five slots. A window of 0 days turns its arm off.
+                # later run). A mixed_periods skip shares the re-check window
+                # while its fingerprint holds. Filtered before the LIMIT so these
+                # clusters cannot hold the five slots. A window of 0 days turns
+                # its arm off.
                 now = datetime.now(UTC)
-                exact_days = getattr(settings, "temporal_exact_day_dates_enabled", False) is True
+                recheck_days = int(getattr(settings, "contradiction_recheck_cooldown_days", 30))
+                same_size = and_(
+                    EventRow.data["subject"].astext == func.left(grouped.c.subject, 200),
+                    EventRow.data["source_count"].as_integer() == grouped.c.cnt,
+                )
                 windows = [
-                    (outcomes, days)
-                    for outcomes, days in (
-                        (
-                            (*_MERGE_ABORT_OUTCOMES, _MIXED_PERIODS) if exact_days else _MERGE_ABORT_OUTCOMES,
-                            int(getattr(settings, "contradiction_recheck_cooldown_days", 30)),
+                    (outcomes, days, match)
+                    for outcomes, days, match in (
+                        (_MERGE_ABORT_OUTCOMES, recheck_days, same_size),
+                        ((_LLM_REFUSED,), int(getattr(settings, "cluster_refusal_ttl_days", 7)), same_size),
+                        *(
+                            [((_MIXED_PERIODS,), recheck_days, EventRow.data["fingerprint"].astext == grouped.c.fp)]
+                            if exact_days
+                            else []
                         ),
-                        ((_LLM_REFUSED,), int(getattr(settings, "cluster_refusal_ttl_days", 7))),
                     )
                     if days > 0
                 ]
@@ -1926,8 +1968,9 @@ class SleepHandler:
                         and_(
                             EventRow.data["outcome"].astext.in_(outcomes),
                             EventRow.created_at > now - timedelta(days=days),
+                            match,
                         )
-                        for outcomes, days in windows
+                        for outcomes, days, match in windows
                     ]
                     stmt = stmt.where(
                         ~select(EventRow.id)
@@ -1936,10 +1979,8 @@ class SleepHandler:
                             EventRow.event_type == "f027_cluster_merge",
                             # The widest window, outside the OR, keeps a range
                             # scan on idx_events_created available.
-                            EventRow.created_at > now - timedelta(days=max(days for _, days in windows)),
+                            EventRow.created_at > now - timedelta(days=max(days for _, days, _ in windows)),
                             or_(*arms),
-                            EventRow.data["subject"].astext == func.left(grouped.c.subject, 200),
-                            EventRow.data["source_count"].as_integer() == grouped.c.cnt,
                         )
                         .exists()
                     )
@@ -1953,7 +1994,7 @@ class SleepHandler:
                 return True
 
             merged_count = 0
-            for subject, _count in clusters:
+            for subject, _count, fingerprint_value in clusters:
                 if self._interrupted:
                     break
 
@@ -1975,28 +2016,40 @@ class SleepHandler:
 
                 if len(facts) < 3:
                     continue
-                if (
-                    exact_days
-                    and any(
-                        self._heart.facts.periods_differ(a.content, b.content, a, b) is True  # a mock reads as no
-                        for i, a in enumerate(facts)
-                        for b in facts[i + 1 :]
-                    )
-                ):
-                    self._emit_action_event(
-                        "f027_cluster_merge",
-                        {
-                            "subject": str(subject)[:200],
-                            "source_fact_ids": [str(f.id) for f in facts],
-                            "source_count": len(facts),
-                            "merged_content": None,
-                            "merged_fact_id": None,
-                            "confidence": None,
-                            "refuse_reason": None,
-                            "outcome": _MIXED_PERIODS,
-                        },
-                    )
-                    continue
+                # The cooldown keys on the whole cluster's size, also when only part of it is merged.
+                cluster_size = len(facts)
+                protected_ids: list = []
+                if exact_days:
+                    # Dated rows are never folded with others; the undated rest is merged alone when it
+                    # still makes a cluster and names no different periods.
+                    safe = merge_safe_members(facts)
+                    if (
+                        (len(safe) < cluster_size and len(safe) < max(3, min_facts))
+                        or any(
+                            self._heart.facts.periods_differ(a.content, b.content, a, b) is True  # a mock reads as no
+                            for i, a in enumerate(safe)
+                            for b in safe[i + 1 :]
+                        )
+                    ):
+                        self._emit_action_event(
+                            "f027_cluster_merge",
+                            {
+                                "subject": str(subject)[:200],
+                                "source_fact_ids": [str(f.id) for f in facts],
+                                "source_count": cluster_size,
+                                "merged_content": None,
+                                "merged_fact_id": None,
+                                "confidence": None,
+                                "refuse_reason": None,
+                                "outcome": _MIXED_PERIODS,
+                                "fingerprint": fingerprint_value,
+                            },
+                        )
+                        continue
+                    if len(safe) < cluster_size:
+                        protected_ids = [f.id for f in facts if f not in safe]
+                        facts = safe
+                protected = {"protected_fact_ids": [str(i) for i in protected_ids]} if protected_ids else {}
 
                 facts_text = "\n".join(f"- [{f.category or 'unknown'}] {f.content}" for f in facts)
 
@@ -2076,7 +2129,8 @@ class SleepHandler:
                         {
                             "subject": str(subject)[:200],
                             "source_fact_ids": [str(f.id) for f in facts],
-                            "source_count": len(facts),
+                            "source_count": cluster_size,
+                            **protected,
                             "merged_content": None,
                             "merged_fact_id": None,
                             "confidence": (float(merge_result.get("confidence", 0.0)) if merge_result else None),
@@ -2104,7 +2158,8 @@ class SleepHandler:
                             category=facts[0].category,
                         ),
                         session=session,
-                        exclude_ids=[f.id for f in facts],
+                        # A protected row is never confirmed or replaced by the summary either.
+                        exclude_ids=[f.id for f in facts] + protected_ids,
                     )
 
                     # A third fact confirmed, or a merged fact that is already
@@ -2120,7 +2175,8 @@ class SleepHandler:
                             {
                                 "subject": str(subject)[:200],
                                 "source_fact_ids": [str(f.id) for f in facts],
-                                "source_count": len(facts),
+                                "source_count": cluster_size,
+                                **protected,
                                 "merged_content": str(merge_result.get("merged_content", ""))[:500],
                                 "merged_fact_id": None,
                                 "learned_fact_id": None if rejected else str(merged_detail.id),
@@ -2188,7 +2244,8 @@ class SleepHandler:
                     {
                         "subject": str(subject)[:200],
                         "source_fact_ids": [str(f.id) for f in facts],
-                        "source_count": len(facts),
+                        "source_count": cluster_size,
+                        **protected,
                         "merged_content": str(merge_result.get("merged_content", ""))[:500],
                         "merged_fact_id": merged_fact_id,
                         "confidence": float(merge_result.get("confidence", 0.8)),

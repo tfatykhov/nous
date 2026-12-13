@@ -564,7 +564,7 @@ class TestPhaseClusterConsolidation:
         cluster_session.__aenter__ = AsyncMock(return_value=cluster_session)
         cluster_session.__aexit__ = AsyncMock(return_value=False)
         cluster_result = MagicMock()
-        cluster_result.all.return_value = [("test_subject", 3)]
+        cluster_result.all.return_value = [("test_subject", 3, None)]  # subject, count, mixed_periods fingerprint
         cluster_session.execute = AsyncMock(return_value=cluster_result)
 
         # Second session: fact fetch

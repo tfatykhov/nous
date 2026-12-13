@@ -231,3 +231,29 @@ def sort_dated[T](items: list[T], date_of: Callable[[T], date | None]) -> list[T
     for slot, item in zip(slots, ordered, strict=True):
         out[slot] = item
     return out
+
+
+class _DatedFact(HasInterval, Protocol):
+    @property
+    def event_date(self) -> date | None: ...
+
+    @property
+    def content(self) -> str: ...
+
+
+def _dates(f: _DatedFact) -> tuple[date | None, date | None, date | None]:
+    return (f.valid_from, f.valid_to, f.event_date)
+
+
+def merge_safe_members[F: _DatedFact](facts: list[F]) -> list[F]:
+    """The cluster members a destructive merge may fold: all of them when none has a structured date, or when all
+    have the same dates and the same text (one assertion, one interval); otherwise only the undated ones.
+
+    A dated row is an event or a state of its own. Folded into one fact with others, its interval is lost: dated
+    moves, a visit and a stay starting the same day, different ends, one dated move beside stable facts.
+    """
+    undated = [f for f in facts if _dates(f) == (None, None, None)]
+    if len(undated) == len(facts):
+        return list(facts)
+    one_assertion = len({(_dates(f), " ".join(f.content.casefold().split())) for f in facts}) == 1
+    return list(facts) if not undated and one_assertion else undated

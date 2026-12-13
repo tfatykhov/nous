@@ -731,7 +731,13 @@ async def test_f031_refills_the_slot_a_different_period_pair_held(heart, own_age
 async def test_f027_skips_a_cluster_that_mixes_event_periods(heart, own_agent, monkeypatch, w, switch):
     from nous.handlers.sleep_handler import SleepHandler
 
-    _flags(heart, s=False, temporal_intervals_enabled=w, temporal_exact_day_dates_enabled=switch)
+    _flags(
+        heart,
+        s=False,
+        temporal_extraction_enabled=True,
+        temporal_intervals_enabled=w,
+        temporal_exact_day_dates_enabled=switch,
+    )
     saved_heart_agent = heart.agent_id
     heart.agent_id = own_agent
     subject = f"Lima trips {uuid4().hex[:8]}"
