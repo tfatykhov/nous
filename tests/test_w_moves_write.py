@@ -43,7 +43,7 @@ TIMELINE = {QUITO: date(2026, 3, 31), LIMA: date(2026, 6, 30), BOGOTA: None}
 def _setup(heart, monkeypatch, *, s: bool, keys: bool = False, switch: bool = True, verdict: dict = UPDATE_NEW):
     if not heart.facts.agent_id.startswith("test-t2-sweep-"):  # own_agent already isolates committed rows
         monkeypatch.setattr(heart.facts, "agent_id", f"test-w-moves-{uuid4()}")
-    _flags(heart, s=s, r2=keys, temporal_extraction_enabled=True, **(EXACT if switch else MAIN))
+    _flags(heart, s=s, r2=keys, **(EXACT if switch else MAIN))
     monkeypatch.setattr(heart.facts, "_llm", object())
     return _classifier(monkeypatch, heart, verdict)
 
@@ -222,7 +222,7 @@ async def test_the_direct_band_action_never_replaces_a_move(heart, session, monk
     """Dedup at 0.85 put a 0.90 pair in the band action, which superseded Bogota by an earlier Quito. Now the
     pair reaches the contradiction scan as a move (subject "unknown": no subject resolver)."""
     cls = _setup(heart, monkeypatch, s=s)
-    _flags(heart, s=s, r2=False, temporal_extraction_enabled=True, fact_native_cosine_threshold=0.85, **EXACT)
+    _flags(heart, s=s, r2=False, fact_native_cosine_threshold=0.85, **EXACT)
     monkeypatch.setattr(heart.facts, "_band_budget_ok", lambda: True)
     ids = []
     for content, sim in ((BOGOTA, 1.0), (QUITO, 0.9)):
@@ -243,7 +243,7 @@ async def test_the_direct_band_action_never_replaces_a_move(heart, session, monk
 async def test_an_unjudged_subject_replacement_is_judged_for_different_starts(heart, session, monkeypatch, s):
     """Dedup off (0.99), cosine 0.97: the subject path replaced Bogota by the late Quito without a verdict."""
     cls = _setup(heart, monkeypatch, s=s)
-    _flags(heart, s=s, r2=False, temporal_extraction_enabled=True, fact_native_cosine_threshold=0.99, **EXACT)
+    _flags(heart, s=s, r2=False, fact_native_cosine_threshold=0.99, **EXACT)
     bogota = await _learn(heart, session, BOGOTA, 1.0, valid_from=MOVES[BOGOTA][0])
     quito = await _learn(heart, session, QUITO, 0.97, valid_from=MOVES[QUITO][0])
     b, q = await _row(session, bogota), await _row(session, quito)
@@ -261,7 +261,7 @@ async def test_a_late_middle_move_repairs_an_inactive_predecessor(heart, session
     bogota = await _learn(heart, session, BOGOTA, 0.9, valid_from=MOVES[BOGOTA][0])
     q = await _row(session, quito)
     assert q.active is False and q.superseded_by == bogota and q.valid_to == date(2026, 6, 30)
-    _flags(heart, s=True, r2=False, temporal_extraction_enabled=True, **EXACT)
+    _flags(heart, s=True, r2=False, **EXACT)
     lima = await _learn(heart, session, LIMA, 0.95, valid_from=MOVES[LIMA][0])
     q, li, b = await _row(session, quito), await _row(session, lima), await _row(session, bogota)
     assert q.valid_to == date(2026, 3, 31) and q.superseded_by == bogota
@@ -282,7 +282,7 @@ async def test_a_late_middle_move_repairs_an_inactive_predecessor(heart, session
 async def test_the_keyed_sweep_resolves_different_starts_by_verdict(heart, monkeypatch, verdict, first, second):
     from datetime import UTC, datetime
 
-    _flags(heart, s=True, temporal_extraction_enabled=True, **EXACT)
+    _flags(heart, s=True, **EXACT)
     _classifier(monkeypatch, heart, verdict)
     agent = heart.facts.agent_id
     old = await _stored(heart, agent, first[0], datetime(2026, 11, 1, tzinfo=UTC), valid_from=first[1])
