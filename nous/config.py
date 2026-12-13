@@ -4024,6 +4024,24 @@ class Settings(BaseSettings):
             "warnings, Parent Episode Context and stored examples stay after the sections."
         ),
     )
+    recall_deep_chunk_per_episode_enabled: bool = Field(
+        default=False,
+        description="Keep only the best-ranked conversation piece from each conversation in a deep recall.",
+    )
+    recall_deep_source_dates_enabled: bool = Field(
+        default=False,
+        description="Show the conversation's date on conversation pieces and conversation summaries in a deep recall.",
+    )
+    recall_deep_correction_labels_enabled: bool = Field(
+        default=False,
+        description="Mark an older passage that repeats a replaced fact, and list it below the newer fact.",
+    )
+    recall_deep_correction_label_min_similarity: float = Field(
+        default=0.6,
+        ge=0.0,
+        le=1.0,
+        description="How alike a passage must be to the replaced fact before it is marked as older.",
+    )
 
     # Read at each call by retrieval_pipeline._group_decisions, before recall_deep_max_items.
     recall_deep_decision_grouping_enabled: bool = Field(
