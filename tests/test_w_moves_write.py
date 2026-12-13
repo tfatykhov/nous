@@ -691,6 +691,76 @@ async def test_a_correction_in_the_judged_band_with_a_low_dedup_threshold(heart,
     assert new.active and (new.valid_from, new.valid_to) == (date.fromisoformat(second[1]), None)
 
 
+def _axis(sim: float, axis: int) -> list[float]:
+    """A unit vector at cosine ``sim`` to e0, off along its own ``axis``."""
+    v = [0.0] * 1536
+    v[0], v[axis] = sim, (1 - sim * sim) ** 0.5
+    return v
+
+
+CROWD_CORRECTION = "Correction: the office moved to Quito on 2026-01-12, not on 2026-01-15."
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("point", [False, True], ids=["state", "old_point"])
+@pytest.mark.parametrize("switch", [True, False], ids=["switch_on", "switch_off"])
+@pytest.mark.parametrize("keys", [False, True], ids=["summary", "list"])
+@pytest.mark.usefixtures("own_agent")
+async def test_a_correction_reaches_the_row_it_names_behind_five_nearer_rows(heart, monkeypatch, keys, switch, point):
+    """W replay, summary and list routes (R2 off): five same-subject rows sit nearer the correction than Quito, so
+    the subject path's nearest-five never judged Quito. Switch on, the row whose start the correction names is
+    judged too and replaced; switch off, main judges the nearest five only."""
+    agent = heart.facts.agent_id
+    verdict = {**CORRECTED, "corrected_claim": "2026-01-15", "corrected_to": "2026-01-12"}
+    cls = _setup(heart, monkeypatch, s=False, keys=keys, switch=switch)
+    cls.side_effect = lambda old, new: verdict if old == QUITO else {**UPDATE_NEW, "relation": "UNRELATED"}
+    _flags(heart, s=False, r2=False, **(EXACT if switch else MAIN))
+    slot = {"subject_key": "office", "attribute_key": "location"} if keys else {}
+    dates = {"event_date": D(2026, 1, 15)} if point else {"valid_from": D(2026, 1, 15)}
+    async with heart.db.session() as s:  # stored directly: no write-time judging among them
+        quito = Fact(agent_id=agent, content=QUITO, subject="office location", embedding=_axis(0.85, 10), **slot)
+        quito.learned_at, quito.active, quito.category = datetime(2026, 11, 1, tzinfo=UTC), True, "technical"
+        for k, v in dates.items():
+            setattr(quito, k, v)
+        if point:
+            quito.valid_from = quito.valid_to = D(2026, 1, 15)
+        s.add(quito)
+        for i in range(5):
+            row = Fact(
+                agent_id=agent,
+                content=f"The office has desk number {i + 1}.",
+                subject="office location",
+                embedding=_axis(0.9 + 0.01 * i, 20 + i),
+                learned_at=datetime(2026, 11, 2, tzinfo=UTC),
+                active=True,
+                category="technical",
+                **slot,
+            )
+            s.add(row)
+        await s.commit()
+        quito_id = quito.id
+    detail = await heart.learn(
+        FactInput(
+            content=CROWD_CORRECTION,
+            subject="office location",
+            source="episode_summarizer",
+            valid_from=D(2026, 1, 12),
+            **slot,
+        ),
+        precomputed_embedding=_axis(1.0, 1),
+    )
+    judged = [c.args[0] for c in cls.await_args_list]
+    async with heart.db.session() as session:
+        old = await _row(session, quito_id)
+    if switch:
+        assert QUITO in judged
+        assert old.active is False and old.superseded_by == detail.id
+    else:
+        desks = [f"The office has desk number {i}." for i in (5, 4, 3, 2, 1)]
+        assert judged == [*desks, desks[0]]  # main: the nearest five, then the scan's nearest one
+        assert old.active and old.superseded_by is None
+
+
 # Keyed sweep, switch on, S off: a judged move both keep is recorded and not judged again while it holds.
 
 
