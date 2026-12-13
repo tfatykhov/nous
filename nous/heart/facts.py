@@ -4783,7 +4783,12 @@ class FactManager:
     ) -> list[dict]:
         params: dict = {"agent_id": self.agent_id, "limit": limit, "temporal": self._temporal_supersession_on()}
         exact_days = self._exact_days_on()
-        period_cols = "f1.valid_from AS valid_from1, f2.valid_from AS valid_from2," if exact_days else ""
+        period_cols = (
+            "f1.valid_from AS valid_from1, f1.valid_to AS valid_to1, "
+            "f2.valid_from AS valid_from2, f2.valid_to AS valid_to2,"
+            if exact_days
+            else ""
+        )
         offset_clause = "OFFSET :offset" if exact_days else ""
         # F031 re-check cooldown: skip pairs resolved within the cooldown window
         # so genuine-KEEP_BOTH pairs aren't re-resolved every sleep cycle (wasted
@@ -4917,7 +4922,7 @@ class FactManager:
                 r
                 for r in page
                 if not self.periods_differ(
-                    r.content1, r.content2, Interval(r.valid_from1, None), Interval(r.valid_from2, None)
+                    r.content1, r.content2, Interval(r.valid_from1, r.valid_to1), Interval(r.valid_from2, r.valid_to2)
                 )
             ]
             if len(rows) >= limit or len(page) < limit:
