@@ -1919,10 +1919,21 @@ class FactManager:
             conditions.append(or_(Fact.event_date.is_(None), Fact.event_date == new_event_date))
         # Only the nearest few candidates, served by the HNSW index.
         await set_local_ef_search(session, 100)
-        result = await session.execute(
-            select(Fact).where(*conditions).order_by(distance).limit(_SUBJECT_SUPERSESSION_CANDIDATES)
-        )
-        for old in result.scalars().all():
+        exact_days = self._exact_days_on()
+        # shortcut: a named row is found only within the nearest 20, widen if corrections are seen missed past it
+        horizon = 20 if exact_days and new_content else _SUBJECT_SUPERSESSION_CANDIDATES
+        result = await session.execute(select(Fact).where(*conditions).order_by(distance).limit(horizon))
+        candidates = list(result.scalars().all())
+        if exact_days:  # a correction restates the old start ("not on 2026-01-15"): that row is judged too
+            nearest = candidates[:_SUBJECT_SUPERSESSION_CANDIDATES]
+            named = [
+                r
+                for r in candidates[_SUBJECT_SUPERSESSION_CANDIDATES:]
+                if (start := period(r).valid_from) not in (None, new_interval.valid_from)
+                and names_day(new_content, start)
+            ]
+            candidates = nearest + named
+        for old in candidates:
             # Audit S11: a fact the F377 tiebreaker (or the S3 band
             # classifier) just ruled DISTINCT must not be superseded —
             # at similarity > 0.95 this path skips LLM disambiguation
