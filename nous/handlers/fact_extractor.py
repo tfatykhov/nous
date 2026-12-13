@@ -46,7 +46,7 @@ from nous.heart.category_prompts import TIER1_CATEGORY_GUIDANCE
 from nous.heart.exemplars import is_exemplar_stream
 from nous.heart.heart import Heart
 from nous.heart.schemas import OUTSIDE_REPORT_SOURCE, FactDetail, FactInput, FactRejected, date_was_dropped
-from nous.heart.temporal import HasInterval, interval_relation, is_span
+from nous.heart.temporal import HasInterval, exact_day_dates_on, interval_relation, is_span, name_different_periods
 
 logger = logging.getLogger(__name__)
 
@@ -216,6 +216,8 @@ class FactExtractor:
                 break  # similarity-descending: nothing further can clear it
             if self._event_date_differs(cand, candidate_event_date, candidate_interval):
                 continue  # F075: distinct dates = distinct events
+            if self._exact_days_on() and name_different_periods(cand.content, content, cand, candidate_interval):
+                continue  # exact-day dates: a month or a year is undated, so read it from the text
             if profile_only and cand.category not in TIER1_FACT_CATEGORIES:
                 continue  # a profile fact is never folded into a non-profile one
             if await self._confirm_dedup(cand.content, content):
@@ -256,6 +258,9 @@ class FactExtractor:
     def _intervals_on(self) -> bool:
         """097 flag W. `is True`, so a duck-typed settings object never enables it."""
         return getattr(self._settings, "temporal_intervals_enabled", False) is True
+
+    def _exact_days_on(self) -> bool:
+        return exact_day_dates_on(self._settings)
 
     @staticmethod
     def _event_date_differs(

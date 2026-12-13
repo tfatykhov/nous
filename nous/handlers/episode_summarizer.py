@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 from nous.config import Settings
 from nous.events import Event, EventBus
 from nous.handlers import (
+    EXACT_DAY_DATE_RULE,
     LLMClient,
     call_background_llm,
     cap_candidate_facts,
@@ -30,6 +31,7 @@ from nous.brain.brain import Brain
 from nous.brain.graph_linker import GraphLinker
 from nous.heart.category_prompts import TIER1_CATEGORY_GUIDANCE
 from nous.heart.heart import Heart
+from nous.heart.temporal import exact_day_dates_on
 
 logger = logging.getLogger(__name__)
 
@@ -183,6 +185,27 @@ Example: User says "I've lived in Berlin since January" (EPISODE_START_TIMESTAMP
     {"subject": "Berlin residence", "content": "The user has lived in Berlin since January 2024.",
      "category": "person", "valid_from": "2024-01-01"}
 Never emit event_date together with valid_from or valid_to: a single day is
+event_date alone. Resolve and anchor these dates exactly like event_date."""
+
+# temporal_exact_day_dates_enabled (under W): sent INSTEAD of the W block above. The
+# month/year omit rule points to the exact-day rule (EXACT_DAY_DATE_RULE, shared with
+# the enumerative extractor), and spans and states take exact days only.
+_EXACT_DAYS_VAGUE_RULE = """  - Any date that is not an exact day: a month, a year, a season or a vague
+    phrase ("last spring", "a while ago"). See DATE SPANS AND STATES below."""
+
+_TEMPORAL_EXACT_DAYS_INSTRUCTION = _F075_TEMPORAL_INSTRUCTION.replace(
+    _F075_MONTH_OMIT_RULE, _EXACT_DAYS_VAGUE_RULE
+) + """
+
+DATE SPANS AND STATES:
+A candidate_fact may instead carry optional "valid_from" and "valid_to"
+fields (both "YYYY-MM-DD"), the first and last day the fact was true:
+  - "since X" (X an exact day) is a state that is still true: "valid_from" = X, no "valid_to".
+  - "from X until Y" (both exact days) is a closed span: "valid_from" = X, "valid_to" = Y.
+""" + EXACT_DAY_DATE_RULE + """Example: User says "I've lived in Bilbao since June 9, 2024" →
+    {"subject": "Bilbao residence", "content": "The user has lived in Bilbao since June 9, 2024.",
+     "category": "person", "valid_from": "2024-06-09"}
+Never emit event_date together with valid_from or valid_to: a one-day event is
 event_date alone. Resolve and anchor these dates exactly like event_date."""
 
 
@@ -694,7 +717,12 @@ class EpisodeSummarizer:
             # 097 flag W: the same block with spans and states (`is True`, so a
             # duck-typed settings object never turns it on by accident).
             intervals = getattr(self._settings, "temporal_intervals_enabled", False) is True
-            prompt = prompt + (_TEMPORAL_INTERVALS_INSTRUCTION if intervals else _F075_TEMPORAL_INSTRUCTION)
+            if not intervals:
+                prompt = prompt + _F075_TEMPORAL_INSTRUCTION
+            elif exact_day_dates_on(self._settings):
+                prompt = prompt + _TEMPORAL_EXACT_DAYS_INSTRUCTION
+            else:
+                prompt = prompt + _TEMPORAL_INTERVALS_INSTRUCTION
         if getattr(self._settings, "extraction_coverage_broadened", False):
             prompt = prompt + _COVERAGE_EXPANSION_INSTRUCTION
         if getattr(self._settings, "episode_open_threads", False):
@@ -814,9 +842,10 @@ class EpisodeSummarizer:
             getattr(self._settings, "extraction_input_hardening_enabled", False)
             and result.get("candidate_facts")
         ):
+            exact_days = exact_day_dates_on(self._settings)
             result["candidate_facts"] = drop_prompt_echo_facts(
                 result["candidate_facts"],
-                _ECHO_GUARD_TEMPLATES,
+                (*_ECHO_GUARD_TEMPLATES, _TEMPORAL_EXACT_DAYS_INSTRUCTION) if exact_days else _ECHO_GUARD_TEMPLATES,
                 source="episode_summarizer",
                 transcript=transcript,
             )

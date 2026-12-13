@@ -16,6 +16,7 @@ reader sees) and ``sort_dated`` (date order that leaves undated items in place).
 from __future__ import annotations
 
 import calendar
+import re
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from typing import Literal, NamedTuple, Protocol
@@ -65,6 +66,123 @@ def interval_relation(old: HasInterval, new: HasInterval) -> IntervalRelation:
 def is_span(x: HasInterval) -> bool:
     """A known interval longer than one day: a range, or open-ended. A one-day event is not a span."""
     return x.valid_from is not None and x.valid_to != x.valid_from
+
+
+_MONTH = (
+    r"(?:january|february|march|april|may|june|july|august|september|october|november|december"
+    r"|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)"
+)
+_YEAR = r"(?:19|20)\d\d"
+# Event time only: a month or a year after "in", "during" or "throughout" ("in May 2026"),
+# never a bare number ("USD 2026", "2000 users").
+_EVENT_PERIOD = re.compile(
+    rf"\b(?:in|during|throughout)\s+(?:(?:early|mid|late)[- ]?\s*)?(?:({_MONTH})\.?\s+)?({_YEAR})\b", re.IGNORECASE
+)
+# An ISO month or day ("2026-02", "2026-02-14"); a day counts as its month.
+_ISO = rf"{_YEAR}-(?:0[1-9]|1[0-2])(?:-(?:0[1-9]|[12]\d|3[01]))?(?![\d-])"
+_ISO_MONTH = re.compile(rf"\b({_YEAR})-(0[1-9]|1[0-2])(?:-(?:0[1-9]|[12]\d|3[01]))?(?![\d-])")
+_FISCAL = re.compile(rf"\b(?:FY\s?|fiscal year\s+)({_YEAR})\b", re.IGNORECASE)
+# Abstain: a state start ("since", "moved", "from May 2025") or end, or a range
+# ("February-May 2026", "2024 to 2025", "2026-02 to 2026-05"), one interval, never separate dates.
+_ABSTAIN = re.compile(
+    rf"\b(?:since|as of|starting|started|starts|began|begins|moved|relocated|joined|opened)\b"
+    rf"|\b(?:from|until|till)\s+(?:(?:early|mid|late)[- ]?\s*)?(?:{_MONTH}|{_YEAR})\b"
+    rf"|\b(?:{_ISO}|{_MONTH}\.?(?:\s+{_YEAR})?|{_YEAR})\s*(?:-|\u2013|\u2014|to|until|through|thru|and)\s*"
+    rf"(?:{_ISO}|{_MONTH}|{_YEAR})\b",
+    re.IGNORECASE,
+)
+
+
+def _named_periods(text: str) -> dict[str, tuple[set[tuple[int, int]], set[int]]] | None:
+    """Per kind ("cal", "fy"): the (year, month) periods and the bare years a text names; None to abstain."""
+    if _ABSTAIN.search(text):
+        return None
+    found: dict[str, tuple[set[tuple[int, int]], set[int]]] = {}
+    for month, year in _EVENT_PERIOD.findall(text):
+        months, years = found.setdefault("cal", (set(), set()))
+        if month:
+            months.add((int(year), _MONTH_NUMBER[month[:3].lower()]))
+        else:
+            years.add(int(year))
+    for year, month in _ISO_MONTH.findall(text):
+        found.setdefault("cal", (set(), set()))[0].add((int(year), int(month)))
+    for year in _FISCAL.findall(text):
+        found.setdefault("fy", (set(), set()))[1].add(int(year))
+    return found
+
+
+_MONTH_NUMBER = {
+    m: i for i, m in enumerate(("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), 1)
+}
+
+
+def exact_day_dates_on(settings: object) -> bool:
+    """The one check for exact-day dates (#1067): the switch works only with temporal extraction and W on
+    (`is True`: a duck-typed settings object never turns it on).
+
+    shortcut: the switch applies after a restart (registry ``applies="restart"``), because a prompt and the filter
+    of one operation read it on either side of an await; live switching waits for a per-episode policy snapshot."""
+    return (
+        getattr(settings, "temporal_extraction_enabled", False) is True
+        and getattr(settings, "temporal_intervals_enabled", False) is True
+        and getattr(settings, "temporal_exact_day_dates_enabled", False) is True
+    )
+
+
+def name_different_periods(
+    a: str, b: str, a_interval: HasInterval | None = None, b_interval: HasInterval | None = None
+) -> bool:
+    """True only when both texts clearly name different event periods; False means no proof.
+
+    Structured dates win: when both facts carry a ``valid_from`` the interval rules decide, and
+    the text is not read. When one does, its interval stands for it, and the other's text periods
+    must all fall outside it ("in February 2026" vs a state from 2026-05-12; not vs one from
+    2026-01-15, which covers February).
+
+    "in February 2026" and "in May 2026" differ; "in Feb 2026" and "in February 2026" do not,
+    nor do "in February 2026" and "in 2026" (a year holds its months). Months win over a bare
+    year in the same text, so an incidental shared year does not hide different months.
+    Fiscal years compare only with fiscal years. Under W a month or a year is no longer a stored
+    span, so this keeps two stays in different months apart in dedup and conflict handling.
+    Abstains on state starts ("since", "from"), ranges and numbers outside an event phrase.
+    shortcut: English month names and 4-digit years only ("in February" alone, "FY24" are not read);
+    upgrade if undated repeats in other forms are seen merging.
+    """
+    a_dated = a_interval is not None and a_interval.valid_from is not None
+    b_dated = b_interval is not None and b_interval.valid_from is not None
+    if a_dated and b_dated:
+        return False
+    if a_dated or b_dated:
+        return _text_outside_interval(b, a_interval) if a_dated else _text_outside_interval(a, b_interval)
+    pa, pb = _named_periods(a), _named_periods(b)
+    if pa is None or pb is None:
+        return False
+    shared = pa.keys() & pb.keys()
+    if not shared:
+        return False
+    for kind in shared:
+        (ma, ya), (mb, yb) = pa[kind], pb[kind]
+        if ma and mb:
+            overlap = not ma.isdisjoint(mb)
+        else:  # a year on one side at least: compare years, a month counting as its year
+            overlap = not ({y for y, _ in ma} | ya).isdisjoint({y for y, _ in mb} | yb)
+        if overlap:
+            return False
+    return True
+
+
+def _text_outside_interval(text: str, interval: HasInterval) -> bool:
+    """The calendar periods ``text`` names (its months, else its years) all share no day with ``interval``."""
+    found = _named_periods(text)
+    if not found or "cal" not in found:
+        return False
+    months, years = found["cal"]
+    spans = (
+        [(date(y, m, 1), date(y, m, calendar.monthrange(y, m)[1])) for y, m in months]
+        if months
+        else [(date(y, 1, 1), date(y, 12, 31)) for y in years]
+    )
+    return all(end < interval.valid_from or start > _end(interval) for start, end in spans)
 
 
 def close_before(start: date) -> date:

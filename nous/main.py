@@ -34,6 +34,7 @@ from nous.cognitive import CognitiveLayer
 from nous.config import Settings, register_shared_settings
 from nous.events import Event, EventBus
 from nous.heart import Heart
+from nous.heart.temporal import exact_day_dates_on
 from nous.log_redaction import configure_logging
 from nous.loop_watchdog import start_event_loop_watchdog, stop_event_loop_watchdog
 from nous.storage.database import Database
@@ -1528,6 +1529,13 @@ async def create_components(settings: Settings) -> dict:
             "NOUS_STRATEGY_CARDS_ENABLED=true but NOUS_EVENT_BUS_ENABLED=false: "
             "strategy card distillation requires the event bus to receive "
             "decision_reviewed events. No cards will be distilled this session."
+        )
+
+    # Exact-day dates work only under W and temporal extraction: say so at start (the switch applies after a restart).
+    if settings.temporal_exact_day_dates_enabled and not exact_day_dates_on(settings):
+        logger.warning(
+            "NOUS_TEMPORAL_EXACT_DAY_DATES_ENABLED does nothing while NOUS_TEMPORAL_INTERVALS_ENABLED or "
+            "NOUS_TEMPORAL_EXTRACTION_ENABLED is off"
         )
 
     # F039: Wire LLM client into monitor for inline correction detection

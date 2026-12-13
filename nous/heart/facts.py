@@ -37,7 +37,16 @@ from nous.heart.search import (
     hybrid_search_multi,
     set_local_ef_search,
 )
-from nous.heart.temporal import HasInterval, Interval, IntervalRelation, close_before, interval_relation, is_span
+from nous.heart.temporal import (
+    HasInterval,
+    Interval,
+    IntervalRelation,
+    close_before,
+    exact_day_dates_on,
+    interval_relation,
+    is_span,
+    name_different_periods,
+)
 from nous.storage.database import Database
 from nous.storage.models import Episode, Event, Fact, FactEntityKey, GraphEdge
 from nous.utils import note_stage_error
@@ -208,6 +217,8 @@ def latest_statement_time(times: Iterable[datetime | None]) -> datetime | None:
 _SENTINEL_SUBJECTS = frozenset({"lesson_learned", "daily_reflection", "reflection", "unknown"})
 
 # Legacy same-subject supersession judges at most this many nearest candidates.
+# F031 candidate pages read to refill the slots of pairs that name different event periods (exact-day dates).
+_F031_PERIOD_PAGES = 5
 _SUBJECT_SUPERSESSION_CANDIDATES = 5
 
 
@@ -334,6 +345,31 @@ class FactManager:
         """Flag S. `is True`, so a duck-typed settings object never enables it."""
         return getattr(getattr(self, "_settings", None), "temporal_supersession_enabled", False) is True
 
+    def periods_differ(
+        self,
+        old_content: str | None,
+        new_content: str | None,
+        old: HasInterval | None = None,
+        new: HasInterval | None = None,
+    ) -> bool:
+        """Exact-day dates (under W): the two texts name clearly different event periods ("in February
+        2026" vs "in May 2026"). Always False with the switch off.
+
+        A month or a year is no longer stored as a span with exact-day dates, so the pair is told apart
+        from its text: never a duplicate and never a conflict, like intervals that share no day.
+        When both facts carry structured dates (``old``/``new`` with a ``valid_from``) those decide.
+        Shared by dedup, the write-time resolvers, the contradiction scan and the sleep phases.
+        """
+        return (
+            self._exact_days_on()
+            and bool(old_content and new_content)
+            and name_different_periods(old_content, new_content, old, new)
+        )
+
+    def _exact_days_on(self) -> bool:
+        """``exact_day_dates_on``; off, every write and sleep path here is main's."""
+        return exact_day_dates_on(getattr(self, "_settings", None))
+
     def _time_relation(self, old: HasInterval, new: HasInterval) -> IntervalRelation | None:
         """The pair's event-time relation under flag S, None with S off.
 
@@ -343,10 +379,16 @@ class FactManager:
         """
         return interval_relation(old, new) if self._temporal_supersession_on() else None
 
-    @staticmethod
-    def _close_late_arrival(late: Fact, stored: HasInterval) -> None:
+    def _close_late_arrival(self, late: Fact, stored: HasInterval) -> None:
         """S: a fact that arrives after ``stored`` but started before it is closed the
-        day before ``stored`` starts. Both stay active, and the pair now coexists."""
+        day before ``stored`` starts. Both stay active, and the pair now coexists.
+
+        With exact-day dates a one-day event never closes a state or span: a visit on a day
+        does not end a residence.
+        """
+        if self._exact_days_on() and not is_span(stored) and is_span(late):
+            logger.info("Temporal supersession: %s not closed by the one-day event %s", late.id, stored.valid_from)
+            return
         late.valid_to = close_before(stored.valid_from)
         logger.info(
             "Temporal supersession: late arrival %s closed at %s (stored fact starts %s)",
@@ -912,6 +954,8 @@ class FactManager:
         # Above-threshold rows whose interval shares no day with the input's, a span on one side at least:
         # distinct facts, kept out of novelty.
         coexist_ids: list[UUID] = []
+        # Exact-day dates: above-threshold rows naming a different event period; kept out of conflict resolution too.
+        period_ids: list[UUID] = []
         if is_exemplar:
             # Codex r16 (F086): exemplar dedup is an EXACT-content probe, never
             # cosine. A byte-identical repeat (chunk-overlap copy / resample
@@ -955,6 +999,8 @@ class FactManager:
                 outside=input.source == OUTSIDE_REPORT_SOURCE,
                 candidate_interval=input,
                 coexist_ids=coexist_ids,
+                candidate_text=input.content,
+                period_ids=period_ids,
             )
             if found is not None:
                 dupe, dupe_similarity = found
@@ -1274,6 +1320,8 @@ class FactManager:
         # not re-discover and re-decrement the same already-flagged pair.
         keep_both_ids: list[UUID] = []
         new_fact_lost = False  # codex r11: set True when either resolver deactivates the new fact
+        # Exact-day dates: a row naming a different event period is a separate fact, never a conflict.
+        resolve_excludes = [*exclude_ids, *period_ids]
         if (
             check_contradictions
             and not is_exemplar
@@ -1296,7 +1344,7 @@ class FactManager:
                 session,
                 new_content=input.content,
                 new_event_date=input.event_date,
-                exclude_ids=exclude_ids,
+                exclude_ids=resolve_excludes,
                 keep_both_ids=keep_both_ids,
                 new_category=input.category,
                 new_interval=Interval(input.valid_from, input.valid_to),
@@ -1312,7 +1360,7 @@ class FactManager:
                 fact,
                 input,
                 session,
-                exclude_ids,
+                resolve_excludes,
                 keep_both_ids=keep_both_ids,
             )
 
@@ -1340,7 +1388,7 @@ class FactManager:
                 # visible, this scan would re-match the same active pair and
                 # re-run its own (non-idempotent) CONTRADICTION handling.
                 safe_excludes = (
-                    list(exclude_ids) + [fact.id] + ([routed_dupe_id] if routed_dupe_id else []) + keep_both_ids
+                    resolve_excludes + [fact.id] + ([routed_dupe_id] if routed_dupe_id else []) + keep_both_ids
                 )
                 contradiction = await self._find_contradiction(
                     embedding,
@@ -1404,6 +1452,9 @@ class FactManager:
         embedding_str = "[" + ",".join(str(float(v)) for v in embedding) + "]"
 
         new_interval = new_interval or Interval(None, None)
+        exact_days = self._exact_days_on()
+        period_cols = " valid_from, valid_to," if exact_days else ""
+        scan_limit = 5 if exact_days else 1
         params: dict = {
             "embedding": embedding_str,
             "agent_id": self.agent_id,
@@ -1434,7 +1485,7 @@ class FactManager:
         # (symmetric half of FIX 1). source IS DISTINCT FROM keeps NULL-source
         # normal facts in scope.
         sql = text(f"""
-            SELECT id, content,
+            SELECT id, content,{period_cols}
                    1 - (embedding <=> CAST(:embedding AS vector)) AS similarity
             FROM heart.facts
             WHERE agent_id = :agent_id
@@ -1452,11 +1503,18 @@ class FactManager:
                             OR COALESCE(CAST(:new_valid_to AS date), DATE 'infinity') < valid_from))
               {exclude_clause}
             ORDER BY embedding <=> CAST(:embedding AS vector)
-            LIMIT 1
+            LIMIT {scan_limit}
         """)
 
         result = await session.execute(sql, params)
-        row = result.first()
+        if exact_days:
+            # A row naming a different event period is never a contradiction, so it must not
+            # hide the next one: the nearest eligible row of a small batch is judged, once.
+            row = next(
+                (r for r in result.all() if not self.periods_differ(r.content, new_content, r, new_interval)), None
+            )
+        else:
+            row = result.first()
         if row is None:
             return None
 
@@ -1712,6 +1770,8 @@ class FactManager:
             time_relation = self._time_relation(old, new_interval)
             if time_relation == "coexist":
                 continue  # S: intervals that share no day coexist
+            if self.periods_differ(old.content, new_content, old, new_interval):
+                continue  # exact-day dates: a different event period, found here without the dedup probe
             # F075: skip supersession on date-disagreement.
             if new_event_date is not None and old.event_date is not None and new_event_date != old.event_date:
                 continue
@@ -2047,7 +2107,14 @@ class FactManager:
         # span or a state, flag W) fills the same way, with no event_date.
         # FactInput's validator gives every event_date its interval, so
         # valid_from is set whenever either is.
-        if input.valid_from is not None and dupe.event_date is None and dupe.valid_from is None:
+        # Exact-day dates: never onto a row whose text names a period outside the input's dates (a February stay
+        # is not stamped with a May move's start).
+        if (
+            input.valid_from is not None
+            and dupe.event_date is None
+            and dupe.valid_from is None
+            and not self.periods_differ(dupe.content, input.content, dupe, input)
+        ):
             dupe.event_date = input.event_date
             dupe.event_date_classified_at = input.event_date_classified_at or datetime.now(UTC)
             dupe.valid_from = input.valid_from
@@ -2164,6 +2231,8 @@ class FactManager:
         outside: bool = False,
         candidate_interval: HasInterval | None = None,
         coexist_ids: list[UUID] | None = None,
+        candidate_text: str | None = None,
+        period_ids: list[UUID] | None = None,
     ) -> tuple[Fact, float] | None:
         """Find a near-duplicate fact by cosine similarity > threshold.
 
@@ -2173,6 +2242,9 @@ class FactManager:
         is a distinct fact, never a duplicate: it is dropped before choosing,
         and its id goes into ``coexist_ids`` so admission's novelty scan can
         leave it out too. Two one-day events are left to F075 as before.
+        With exact-day dates a row whose text names a different event period than
+        ``candidate_text`` (``periods_differ``) is dropped the same way, and
+        its id also goes into ``period_ids``, for conflict resolution.
 
         An ``outside_report`` row is a candidate only for an input of that
         source (``outside``): folded into it, what anybody else states would
@@ -2283,8 +2355,10 @@ class FactManager:
         # LIMIT-20 ANN horizon — means 20+ nearer exemplars can no longer starve
         # the horizon and hide a genuine normal duplicate below it. IS DISTINCT
         # FROM keeps NULL-source rows.
+        exact_days = self._exact_days_on()
+        content_col = "content, " if exact_days else ""
         sql = text(f"""
-            SELECT id, event_date, valid_from, valid_to, subject_key, attribute_key,
+            SELECT id, {content_col}event_date, valid_from, valid_to, subject_key, attribute_key,
                    1 - (embedding <=> CAST(:embedding AS vector)) AS similarity
             FROM heart.facts
             WHERE agent_id = :agent_id
@@ -2306,7 +2380,14 @@ class FactManager:
             probed_ids.extend(r.id for r in above)
         if candidate_interval is not None:
             # Spans only: two one-day events keep F075's post-selection event_date check in _learn.
-            coexisting = {
+            periods = (
+                {r.id for r in above if self.periods_differ(r.content, candidate_text, r, candidate_interval)}
+                if exact_days
+                else set()
+            )
+            if period_ids is not None:
+                period_ids.extend(periods)
+            coexisting = periods | {
                 r.id
                 for r in above
                 if (is_span(r) or is_span(candidate_interval)) and interval_relation(r, candidate_interval) == "coexist"
@@ -3123,8 +3204,8 @@ class FactManager:
             # leaves such pairs out, but a page goes stale when an earlier pair
             # on it closed one side, so check again before spending a slot.
             time_relation = self._time_relation(f_old, f_new)
-            if time_relation == "coexist":
-                return False
+            if time_relation == "coexist" or self.periods_differ(f_old.content, f_new.content, f_old, f_new):
+                return False  # exact-day dates: a different period coexists too; returns before the budget
             # Budget check after staleness guard (codex r8): stale pairs must
             # not consume a classifier slot — dense clusters of already-resolved
             # pairs would otherwise exhaust the hourly cap on no-ops.
@@ -3226,6 +3307,8 @@ class FactManager:
             time_relation = self._time_relation(old, fact)
             if time_relation == "coexist":
                 continue  # S: intervals that share no day, never supersede
+            if self.periods_differ(old.content, fact.content, old, fact):
+                continue  # exact-day dates: a different event period, never supersede
             if input.event_date is not None and old.event_date is not None and input.event_date != old.event_date:
                 continue  # F075 precedence: distinct events, never supersede
             if not self._key_budget_ok():
@@ -4699,6 +4782,14 @@ class FactManager:
         session: AsyncSession,
     ) -> list[dict]:
         params: dict = {"agent_id": self.agent_id, "limit": limit, "temporal": self._temporal_supersession_on()}
+        exact_days = self._exact_days_on()
+        period_cols = (
+            "f1.valid_from AS valid_from1, f1.valid_to AS valid_to1, "
+            "f2.valid_from AS valid_from2, f2.valid_to AS valid_to2,"
+            if exact_days
+            else ""
+        )
+        offset_clause = "OFFSET :offset" if exact_days else ""
         # F031 re-check cooldown: skip pairs resolved within the cooldown window
         # so genuine-KEEP_BOTH pairs aren't re-resolved every sleep cycle (wasted
         # LLM calls + LIMIT-slot starvation). Reuses the persisted resolution
@@ -4746,6 +4837,7 @@ class FactManager:
         sql = text(f"""
             SELECT f1.id AS fact1_id, f2.id AS fact2_id,
                    f1.content AS content1, f2.content AS content2,
+                   {period_cols}
                    -- Codex r8: learned_at, not created_at -- the statement-order
                    -- resolver prompt (and all Gate-1 order semantics) key on
                    -- learned_at. A backfilled/imported fact's created_at is
@@ -4795,9 +4887,12 @@ class FactManager:
               AND f1.source IS DISTINCT FROM 'outside_report'
               {cooldown_clause}
             ORDER BY similarity DESC
-            LIMIT :limit
+            LIMIT :limit {offset_clause}
         """)
-        result = await session.execute(sql, params)
+        if not exact_days:
+            rows = (await session.execute(sql, params)).all()
+        else:
+            rows = await self._candidate_pages(sql, params, limit, session)
         return [
             {
                 "fact1_id": row.fact1_id,
@@ -4810,8 +4905,30 @@ class FactManager:
                 "category": row.category,
                 "similarity": float(row.similarity),
             }
-            for row in result.all()
+            for row in rows[:limit]
         ]
+
+    async def _candidate_pages(self, sql: Any, params: dict, limit: int, session: AsyncSession) -> list:
+        """Exact-day dates: F031 candidates with pairs naming different event periods dropped before
+        judgment (a SUPERSEDE, MERGE or REMOVE verdict would lose one of two real events); a dropped
+        pair's slot is refilled from the next page.
+        shortcut: at most _F031_PERIOD_PAGES pages a cycle; such pairs write no cooldown event,
+        so they are paged past every cycle. Raise the bound if they crowd out real pairs."""
+        rows: list = []
+        params["offset"] = 0
+        for _ in range(_F031_PERIOD_PAGES):
+            page = (await session.execute(sql, params)).all()
+            rows += [
+                r
+                for r in page
+                if not self.periods_differ(
+                    r.content1, r.content2, Interval(r.valid_from1, r.valid_to1), Interval(r.valid_from2, r.valid_to2)
+                )
+            ]
+            if len(rows) >= limit or len(page) < limit:
+                break
+            params["offset"] += limit
+        return rows
 
     async def entity_key_vocabulary(self, limit: int = 50_000) -> frozenset[str]:
         """R3.3: distinct entity keys of ACTIVE facts for this agent (NER-lite

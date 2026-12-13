@@ -448,6 +448,29 @@ def drop_prompt_echo_facts(
     return kept
 
 
+# Exact-day dates (temporal_exact_day_dates_enabled, under W): the one date-precision rule,
+# shared by the summarizer's and the enumerative extractor's exact-day prompts. Plain text with no braces:
+# the enumerative prompt goes through str.format.
+EXACT_DAY_DATE_RULE = (
+    "Dates are exact calendar days only. Give a date only when the text states a day "
+    "(\"June 9, 2024\") or a relative day (\"yesterday\", \"last Tuesday\") that resolves "
+    "against the conversation date (the episode start or observation date above), when one is given. "
+    "A month, a year or a season is not a day: "
+    "\"in March 2024\", \"since March 2024\", \"since 2018\", \"during March 2024\", "
+    "\"early March 2024\" and \"sometime in March 2024\" get no event_date, no valid_from and "
+    "no valid_to; keep the words in the fact text. Never turn a month or a year into its first "
+    "or last day, and never use the conversation date as a start the text does not state. "
+    "This overrides any earlier instruction to give every dated event an event_date: "
+    "with exact days, a lasting state that starts on a day is an open state: valid_from only, "
+    "no valid_to and no event_date. \"From 2024-05-12 the office is in Bilbao\" and \"the office "
+    "moved to Bilbao on 2024-05-12\" give valid_from 2024-05-12; \"the Salta office opened on "
+    "2024-04-27\" gives valid_from 2024-04-27; \"since June 9, 2024\" gives valid_from 2024-06-09. "
+    "A one-day event that does not last gets event_date only: \"we visited Bilbao on 2024-05-12\" "
+    "gives event_date 2024-05-12. \"From November 4, 2024 until December 16, 2024\" is a closed "
+    "span (valid_from 2024-11-04, valid_to 2024-12-16).\n"
+)
+
+
 def cap_candidate_facts(candidates: list, settings: Any) -> list:
     """Partition candidate_facts into dated/stable pools and apply per-pool caps.
 

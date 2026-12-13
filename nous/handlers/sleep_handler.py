@@ -39,6 +39,7 @@ from nous.heart.category_prompts import TIER1_CATEGORY_GUIDANCE
 from nous.heart.facts import latest_statement_time, mark_fact_inactive
 from nous.heart.heart import Heart
 from nous.heart.schemas import OUTSIDE_REPORT_SOURCE, FactDetail, FactInput, FactRejected
+from nous.heart.temporal import exact_day_dates_on
 from nous.storage.models import Event as EventRow
 from nous.storage.models import Fact
 from nous.tool_markup import clean_model_text
@@ -56,6 +57,9 @@ _MERGE_ABORT_OUTCOMES = (_MERGE_CONFIRMED_THIRD_FACT, _MERGE_TARGET_INACTIVE)
 # The F027 merge LLM said should_merge=false. F027 cluster selection skips the
 # cluster for cluster_refusal_ttl_days unless its size changed.
 _LLM_REFUSED = "llm_refused"
+# Exact-day dates (under W): the cluster names different event periods ("in February 2026", "in May 2026"); merged,
+# the separate events would no longer be retrievable alone. Skipped like an aborted merge.
+_MIXED_PERIODS = "mixed_periods"
 
 _REFLECTION_PROMPT = (
     """You are an AI agent reviewing your recent activity. Analyze the following
@@ -1906,10 +1910,14 @@ class SleepHandler:
                 # later run). Filtered before the LIMIT so these clusters cannot
                 # hold the five slots. A window of 0 days turns its arm off.
                 now = datetime.now(UTC)
+                exact_days = exact_day_dates_on(settings)
                 windows = [
                     (outcomes, days)
                     for outcomes, days in (
-                        (_MERGE_ABORT_OUTCOMES, int(getattr(settings, "contradiction_recheck_cooldown_days", 30))),
+                        (
+                            (*_MERGE_ABORT_OUTCOMES, _MIXED_PERIODS) if exact_days else _MERGE_ABORT_OUTCOMES,
+                            int(getattr(settings, "contradiction_recheck_cooldown_days", 30)),
+                        ),
                         ((_LLM_REFUSED,), int(getattr(settings, "cluster_refusal_ttl_days", 7))),
                     )
                     if days > 0
@@ -1967,6 +1975,28 @@ class SleepHandler:
                     facts = fact_result.scalars().all()
 
                 if len(facts) < 3:
+                    continue
+                if (
+                    exact_days
+                    and any(
+                        self._heart.facts.periods_differ(a.content, b.content, a, b) is True  # a mock reads as no
+                        for i, a in enumerate(facts)
+                        for b in facts[i + 1 :]
+                    )
+                ):
+                    self._emit_action_event(
+                        "f027_cluster_merge",
+                        {
+                            "subject": str(subject)[:200],
+                            "source_fact_ids": [str(f.id) for f in facts],
+                            "source_count": len(facts),
+                            "merged_content": None,
+                            "merged_fact_id": None,
+                            "confidence": None,
+                            "refuse_reason": None,
+                            "outcome": _MIXED_PERIODS,
+                        },
+                    )
                     continue
 
                 facts_text = "\n".join(f"- [{f.category or 'unknown'}] {f.content}" for f in facts)

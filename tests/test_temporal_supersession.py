@@ -581,3 +581,244 @@ async def test_f031_leaves_a_closed_late_arrival_alone_across_sleep_cycles(heart
         async with heart.db.session() as session:
             await session.execute(text("DELETE FROM nous_system.events WHERE agent_id = :a"), {"a": own_agent})
             await session.commit()
+
+
+# ---------------------------------------------------------------------------
+# W (#1067): undated stays in different months share a subject, never a conflict
+# ---------------------------------------------------------------------------
+
+FEB_TRIP = "The user stayed in Lima in February 2026."
+MAY_TRIP = "The user stayed in Lima again in May 2026."
+EXACT = {
+    "temporal_extraction_enabled": True,
+    "temporal_intervals_enabled": True,
+    "temporal_exact_day_dates_enabled": True,
+}
+MAIN = {**EXACT, "temporal_exact_day_dates_enabled": False}  # W on, switch off
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("s", [False, True], ids=["s_off", "s_on"])
+@pytest.mark.parametrize("sim", [0.98, 0.9], ids=["above_dedup", "judged_band"])
+@pytest.mark.parametrize("feb_first", [True, False], ids=["feb_first", "may_first"])
+@pytest.mark.parametrize("keys", [False, True], ids=["subject", "keyed"])
+async def test_two_stays_in_different_months_stay_active_after_write_and_sweep(
+    heart, own_agent, monkeypatch, keys, feb_first, sim, s
+):
+    _flags(heart, s=s, r2=keys, **EXACT)
+    monkeypatch.setattr(heart.facts, "_llm", object())
+    cls = _classifier(monkeypatch, heart, UPDATE_NEW)  # would supersede if the pair were ever judged
+    slot = {"subject_key": "lima", "attribute_key": "trip"} if keys else {}
+    ids = []
+    for content, vec in zip((FEB_TRIP, MAY_TRIP) if feb_first else (MAY_TRIP, FEB_TRIP), (1.0, sim), strict=True):
+        detail = await heart.learn(
+            FactInput(content=content, subject="Lima trips", source="user_stated", **slot),
+            precomputed_embedding=_vec(vec),
+        )
+        ids.append(detail.id)
+
+    async def active() -> set:
+        async with heart.db.session() as sess:
+            rows = await sess.execute(
+                select(Fact.id).where(Fact.id.in_(ids), Fact.active == True, Fact.superseded_by.is_(None))  # noqa: E712
+            )
+            return set(rows.scalars())
+
+    assert await active() == set(ids)
+    pairs = await heart.facts.find_key_conflict_pairs(limit=10)
+    assert bool(pairs) is keys  # the sweep still sees the keyed pair, and leaves it alone
+    for p in pairs:
+        assert await heart.facts.resolve_key_conflict_pair(p["id1"], p["id2"], p["c1"], p["c2"]) is False
+    assert await active() == set(ids)
+    assert cls.await_count == 0
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("switch", [True, False], ids=["switch_on", "switch_off"])
+@pytest.mark.parametrize(
+    ("later", "judged"),
+    [(MAY_TRIP, False), ("The user stayed in Lima in 2026.", True)],
+    ids=["different_month", "same_year_judged"],
+)
+async def test_the_sweep_leaves_a_stored_pair_of_different_months_alone_under_w(
+    heart, own_agent, monkeypatch, later, judged, switch
+):
+    """A pair written before W's text rule reappears in the sweep: it is not judged; a pair without proof still is.
+    With the switch off every pair is judged, as on main."""
+    judged = judged or not switch
+    _flags(heart, s=False, **(EXACT if switch else MAIN))
+    cls = _classifier(monkeypatch, heart, UPDATE_NEW)
+    feb = await _stored(heart, own_agent, FEB_TRIP, T)
+    new = await _stored(heart, own_agent, later, datetime(2026, 11, 2, tzinfo=UTC))
+    await heart.facts.resolve_key_conflict_pair(feb.id, new.id, FEB_TRIP, later)
+    assert (cls.await_count > 0) is judged
+    async with heart.db.session() as sess:
+        assert (await sess.get(Fact, feb.id)).active is not judged
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("s", [False, True], ids=["s_off", "s_on"])
+@pytest.mark.parametrize("action", ["SUPERSEDE_A", "SUPERSEDE_B", "MERGE", "REMOVE_A", "REMOVE_B"])
+async def test_f031_never_judges_two_stays_in_different_months(heart, own_agent, monkeypatch, action, s):
+    """Recheck #1067: at cosine 0.90 the pair reached F031, and a SUPERSEDE verdict left one row."""
+    from nous.handlers.sleep_handler import SleepHandler
+
+    _flags(heart, s=s, **EXACT)
+    saved_heart_agent = heart.agent_id
+    heart.agent_id = own_agent
+    feb = await _stored(heart, own_agent, FEB_TRIP, T, subject="Lima trips", embedding=_vec(1.0))
+    may = await _stored(
+        heart, own_agent, MAY_TRIP, datetime(2026, 11, 2, tzinfo=UTC), subject="Lima trips", embedding=_vec(0.9)
+    )
+    verdict = {"action": action, "confidence": 0.99, "reason": "stub", "merged_content": "Lima stays."}
+    llm = AsyncMock(return_value=verdict)
+    monkeypatch.setattr("nous.handlers.sleep_handler.call_background_llm_structured", llm)
+    handler = SleepHandler(AsyncMock(), heart, heart.facts._settings, AsyncMock(), llm_client=object())
+    try:
+        assert await heart.facts.find_contradiction_candidates(limit=10) == []
+        assert await handler._phase_resolve_contradictions({}) is True
+        assert llm.await_count == 0
+        async with heart.db.session() as sess:
+            rows = [await sess.get(Fact, i) for i in (feb.id, may.id)]
+            assert all(r.active and r.superseded_by is None for r in rows)
+        # An intentional correction still applies: the guard sits before judgment, not in the primitive.
+        async with heart.db.session() as sess:
+            assert await heart.facts.apply_supersession(may.id, feb.id, sess) is True
+            await sess.commit()
+        async with heart.db.session() as sess:
+            assert (await sess.get(Fact, feb.id)).active is False
+    finally:
+        heart.agent_id = saved_heart_agent
+
+
+@pytest.mark.postgres_only
+async def test_with_the_switch_off_a_sleep_pass_judges_the_two_stays_as_main_does(heart, own_agent, monkeypatch):
+    from nous.handlers.sleep_handler import SleepHandler
+
+    _flags(heart, s=False, **MAIN)
+    saved_heart_agent = heart.agent_id
+    heart.agent_id = own_agent
+    feb = await _stored(heart, own_agent, FEB_TRIP, T, subject="Lima trips", embedding=_vec(1.0))
+    may = await _stored(
+        heart, own_agent, MAY_TRIP, datetime(2026, 11, 2, tzinfo=UTC), subject="Lima trips", embedding=_vec(0.9)
+    )
+    llm = AsyncMock(return_value={"action": "SUPERSEDE_B", "confidence": 0.99, "reason": "stub"})
+    monkeypatch.setattr("nous.handlers.sleep_handler.call_background_llm_structured", llm)
+    handler = SleepHandler(AsyncMock(), heart, heart.facts._settings, AsyncMock(), llm_client=object())
+    try:
+        assert len(await heart.facts.find_contradiction_candidates(limit=10)) == 1
+        assert await handler._phase_resolve_contradictions({}) is True
+        assert llm.await_count == 1
+        async with heart.db.session() as sess:
+            assert sorted([(await sess.get(Fact, i)).active for i in (feb.id, may.id)]) == [False, True]
+    finally:
+        heart.agent_id = saved_heart_agent
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("switch", [True, False], ids=["switch_on", "switch_off"])
+async def test_f031_refills_the_slot_a_different_period_pair_held(heart, own_agent, switch):
+    _flags(heart, s=False, **(EXACT if switch else MAIN))
+    feb = await _stored(heart, own_agent, FEB_TRIP, T, subject="Lima trips", embedding=_vec(1.0))
+    may = await _stored(heart, own_agent, MAY_TRIP, T, subject="Lima trips", embedding=_vec(0.94))
+    a = await _stored(heart, own_agent, PARIS, T, subject="Tim home", embedding=_vec(1.0))
+    b = await _stored(heart, own_agent, BERLIN, T, subject="Tim home", embedding=_vec(0.85))
+    (pair,) = await heart.facts.find_contradiction_candidates(limit=1)
+    # Switch off: main's one query, the nearest pair first.
+    assert {pair["fact1_id"], pair["fact2_id"]} == ({a.id, b.id} if switch else {feb.id, may.id})
+
+
+@pytest.mark.postgres_only
+async def test_f031_reads_a_one_day_event_with_its_end(heart, own_agent):
+    """Codex P2: a dated one-day visit must not become an open interval covering May."""
+    _flags(heart, s=False, **EXACT)
+    day = date(2026, 2, 14)
+    await _stored(
+        heart,
+        own_agent,
+        "The user visited Lima.",
+        T,
+        subject="Lima trips",
+        embedding=_vec(1.0),
+        valid_from=day,
+        valid_to=day,
+        event_date=day,
+    )
+    await _stored(heart, own_agent, MAY_TRIP, T, subject="Lima trips", embedding=_vec(0.94))
+    a = await _stored(heart, own_agent, PARIS, T, subject="Tim home", embedding=_vec(1.0))
+    b = await _stored(heart, own_agent, BERLIN, T, subject="Tim home", embedding=_vec(0.85))
+    (pair,) = await heart.facts.find_contradiction_candidates(limit=1)
+    assert {pair["fact1_id"], pair["fact2_id"]} == {a.id, b.id}
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize(
+    ("w", "switch"), [(True, True), (False, True), (True, False)], ids=["on", "w_off", "switch_off"]
+)
+async def test_f027_skips_a_cluster_that_mixes_event_periods(heart, own_agent, monkeypatch, w, switch):
+    from nous.handlers.sleep_handler import SleepHandler
+
+    _flags(heart, s=False, **{**EXACT, "temporal_intervals_enabled": w, "temporal_exact_day_dates_enabled": switch})
+    saved_heart_agent = heart.agent_id
+    heart.agent_id = own_agent
+    subject = f"Lima trips {uuid4().hex[:8]}"
+    third = "The user likes the food in Lima."
+    ids = [
+        (await _stored(heart, own_agent, c, T, subject=subject, embedding=_vec(1.0))).id
+        for c in (FEB_TRIP, MAY_TRIP, third)
+    ]
+    llm = AsyncMock(return_value={"should_merge": False, "refuse_reason": "stub", "confidence": 0.9})
+    monkeypatch.setattr("nous.handlers.sleep_handler.call_background_llm_structured", llm)
+    settings = heart.facts._settings.model_copy(
+        update={"cluster_consolidation_min_facts": 3, "cluster_consolidation_max_facts": 10}
+    )
+    monkeypatch.setattr(heart, "settings", settings)
+    handler = SleepHandler(AsyncMock(), heart, heart.facts._settings, AsyncMock(), llm_client=object())
+    try:
+        assert await handler._phase_cluster_consolidation({}) is True
+        assert (llm.await_count == 0) is (w and switch)
+        async with heart.db.session() as sess:
+            assert [(await sess.get(Fact, i)).active for i in ids] == [True] * 3
+    finally:
+        heart.agent_id = saved_heart_agent
+        async with heart.db.session() as sess:
+            await sess.execute(text("DELETE FROM nous_system.events WHERE agent_id = :a"), {"a": own_agent})
+            await sess.commit()
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("switch", [True, False], ids=["switch_on", "switch_off"])
+async def test_the_contradiction_scan_judges_the_next_row_past_a_different_period(heart, session, monkeypatch, switch):
+    """Codex repro: a February row at 0.94 must not hide an opposing May statement at 0.90.
+    Switch off: main's scan judges the nearest row only, the February one."""
+    _flags(heart, s=False, r2=False, **(EXACT if switch else MAIN))
+    monkeypatch.setattr(heart.facts, "_llm", object())
+    cls = _classifier(monkeypatch, heart, CONTRADICTION)
+    opposing = "The user did not stay in Lima in May 2026."
+    feb = await heart.learn(
+        FactInput(content=FEB_TRIP, source="user_stated"), session=session, precomputed_embedding=_vec(0.94)
+    )
+    opp = await heart.learn(
+        FactInput(content=opposing, source="user_stated"), session=session, precomputed_embedding=_vec(0.9)
+    )
+    cls.reset_mock()
+    probe = await heart.learn(
+        FactInput(content=MAY_TRIP, source="user_stated"), session=session, precomputed_embedding=_vec(1.0)
+    )
+    assert cls.await_count == 1
+    assert probe.contradiction_warning is not None
+    assert probe.contradiction_warning.existing_fact_id == (opp.id if switch else feb.id)
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("switch", [True, False], ids=["switch_on", "switch_off"])
+async def test_a_one_day_event_never_closes_a_state(heart, session, monkeypatch, switch):
+    """Replay: the visit was stored first; a move arriving after it started earlier and must stay open.
+    Switch off: main closes the move the day before the visit."""
+    _flags(heart, s=True, **(EXACT if switch else MAIN))
+    monkeypatch.setattr(heart.facts, "_llm", object())
+    _classifier(monkeypatch, heart, UPDATE_NEW)
+    visit = await _keyed(heart, session, "Tim visited Lima on 2024-09-10.", event_date="2024-09-10")
+    move = await _keyed(heart, session, BERLIN, valid_from=JUN)
+    v, m = await _row(session, visit), await _row(session, move)
+    assert v.active and m.active and (m.valid_to is None) is switch
