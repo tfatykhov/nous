@@ -852,6 +852,22 @@ class Settings(BaseSettings):
         ge=1,
         description="R3v2 fan-out guard: hard cap on round-2 candidates fetched before ranking (the p90-587 lesson).",
     )
+    # Recall quality B (2026-12-12): round 1 orders matched facts by their rarest matched key (fewest active facts of
+    # this agent carrying it), then matched-key count, then recency; and when the request also matched a key carried
+    # by at most keyed_fact_leg_common_key_limit active facts, keys above that limit are left out of the fetch. A
+    # request whose keys are all common (a lookup of one person) keeps them. Off: today's SQL, unchanged.
+    keyed_fact_leg_rare_first_enabled: bool = Field(
+        default=False,
+        description="Facts found by a rare name come first, and very common names give way to rarer ones.",
+    )
+    keyed_fact_leg_common_key_limit: int = Field(
+        default=25,
+        ge=1,
+        description=(
+            "A name on more active facts than this is left out of the named-fact search when the request "
+            "also names something rarer."
+        ),
+    )
 
     # --- F086 ICL exemplar mode ---
     # F086 write-path master switch: parse-only exemplar extraction of `utterance\nlabel: N` streams into
@@ -4410,6 +4426,23 @@ class Settings(BaseSettings):
     heart_graph_all_types_enabled: bool = Field(
         default=False,
         description="Links are followed from every kind of memory found, not only from decisions.",
+    )
+    # Recall quality B (2026-12-12): Stage 2 decisions linked to a fact/episode seed are weighed by their own closeness
+    # to the request: the inherited score is multiplied by F105's seed_relative gate_factor (seed minimum
+    # graph_associative_query_gate_seed_min) before the best path is chosen, so the adjacency boost only multiplies the
+    # scaled score. A decision without an embedding keeps factor 1.0 and is counted in the trace. Off: today's scores.
+    recall_deep_linked_decision_relevance_enabled: bool = Field(
+        default=False,
+        description="Decisions found through a link are weighed by how close they are to the request.",
+    )
+    # Optional hard cutoff on cos(decision, query); 0 = none. Not calibrated: Codex's MiniLM probe put an unrelated
+    # linked note at -0.045..0.174 (0.20 dropped it), and F106's 0.31 was tuned on another model. Tune on positive
+    # link-only controls in the served eval before raising it.
+    recall_deep_linked_decision_min_similarity: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=1.0,
+        description="Decisions found through a link and less alike than this to the request are left out; 0 keeps all.",
     )
     # When heart_graph_all_types_enabled is true, this is the per-seed neighbor limit (vs the 2 used by the decision-
     # only path). Higher default reflects the larger candidate pool when all types are surfaced.
