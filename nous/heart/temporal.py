@@ -310,6 +310,29 @@ def same_value(a: str | None, b: str | None) -> bool:
     return bool(va) and va == _values(b) and turns[0] == turns[1]
 
 
+def displaces(old: HasInterval, new: HasInterval, *, corrected: bool, moves_on: bool) -> bool:
+    """Exact-day dates: may ``new`` automatically deactivate or supersede the dated row ``old``?
+
+    Only (a) a validated CORRECTION (``corrected``, the caller's ``_correction_ok``), or (b) under S (``moves_on``)
+    the legal move: two states (spans, neither inverted) in one full (subject_key, attribute_key) slot, ``new``
+    starting strictly after ``old``, so closing ``old`` the day before ``new`` starts can never invert it.
+    Anything else keeps both: equal starts, an earlier start, a point, an undated row, no keys or two slots."""
+    if corrected:
+        return True
+    a, b = period(old), period(new)
+    slot = (getattr(old, "subject_key", None), getattr(old, "attribute_key", None))
+    return (
+        moves_on
+        and all(slot)
+        and slot == (getattr(new, "subject_key", None), getattr(new, "attribute_key", None))
+        and is_span(a)
+        and is_span(b)
+        and not is_inverted(a)
+        and not is_inverted(b)
+        and b.valid_from > a.valid_from
+    )
+
+
 def close_before(start: date) -> date:
     """The ``valid_to`` that ends an interval the day before ``start``."""
     return start - timedelta(days=1)
@@ -386,6 +409,15 @@ class _DatedFact(HasInterval, Protocol):
     def content(self) -> str: ...
 
 
+# A relative time ("last Thursday", "yesterday", "two years ago"): an event or a state, never a stable fact.
+# Read only by merge_safe_members; dedup and conflict rules read _named_periods, which abstains on none of these.
+_RELATIVE_TIME = re.compile(
+    r"\b(?:(?:last|next|this)\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|weekend|week|month"
+    r"|year|spring|summer|autumn|fall|winter)|yesterday|today|tonight|tomorrow|ago|recently)\b",
+    re.IGNORECASE,
+)
+
+
 def _dates(f: _DatedFact) -> tuple[date | None, date | None, date | None]:
     return (f.valid_from, f.valid_to, f.event_date)
 
@@ -394,12 +426,16 @@ def merge_safe_members[F: _DatedFact](facts: list[F]) -> list[F]:
     """The cluster members a destructive merge may fold: all of them when all are stable, or when all have the same
     dates and the same text (one assertion, one interval); otherwise only the stable ones.
 
-    Stable: no structured date, and a text that names no event period and no state start or range ("in May
-    2026", "moved", "since"). Any other row is an event or a state of its own; folded into one fact with others,
-    its interval is lost: dated moves, a visit and a stay starting the same day, different ends, an undated stay,
-    one dated move beside stable facts.
+    Stable: no structured date, and a text that names no event period, no state start or range and no relative
+    time ("in May 2026", "moved", "since", "last Thursday"). Any other row is an event or a state of its own;
+    folded into one fact with others, its interval is lost: dated moves, a visit and a stay starting the same
+    day, different ends, an undated stay, one dated move beside stable facts.
     """
-    stable = [f for f in facts if _dates(f) == (None, None, None) and _named_periods(f.content) == {}]
+    stable = [
+        f
+        for f in facts
+        if _dates(f) == (None, None, None) and _named_periods(f.content) == {} and not _RELATIVE_TIME.search(f.content)
+    ]
     if len(stable) == len(facts):
         return list(facts)
     # One assertion: one interval, and beyond it the same raw dates and the same text.

@@ -40,7 +40,7 @@ from nous.heart.category_prompts import TIER1_CATEGORY_GUIDANCE
 from nous.heart.facts import latest_statement_time, mark_fact_inactive
 from nous.heart.heart import Heart
 from nous.heart.schemas import OUTSIDE_REPORT_SOURCE, FactDetail, FactInput, FactRejected
-from nous.heart.temporal import exact_day_dates_on, merge_safe_members
+from nous.heart.temporal import Interval, exact_day_dates_on, merge_safe_members
 from nous.storage.models import Event as EventRow
 from nous.storage.models import Fact
 from nous.tool_markup import clean_model_text
@@ -1236,7 +1236,11 @@ class SleepHandler:
             # A tier-1 (person/preference/rule) fact is never replaced by an
             # UPDATES: line, whose category may differ; learn it beside it.
             tier1_match = getattr(best_match, "category", None) in TIER1_FACT_CATEGORIES
-            if low_score or tier1_match:
+            # Exact-day dates: an undated UPDATES: line never displaces a dated fact; learn it beside it.
+            dated_match = exact_day_dates_on(self._settings) and not self._heart.facts.may_displace(
+                best_match, Interval(None, None)
+            )
+            if low_score or tier1_match or dated_match:
                 logger.debug(
                     "UPDATES: best match %s (score %s, category %s), learning as new fact",
                     best_match.id,
@@ -1255,7 +1259,13 @@ class SleepHandler:
                 )
                 if not isinstance(result, FactRejected):
                     sleep_stats["facts_created"] += 1
-                    rationale = "UPDATES: low score" if low_score else "UPDATES: tier-1 match kept"
+                    rationale = (
+                        "UPDATES: low score"
+                        if low_score
+                        else "UPDATES: tier-1 match kept"
+                        if tier1_match
+                        else "UPDATES: dated match kept"
+                    )
                     self._record_reflect_learn(result, referenced_content, fact["content"], rationale)
                     return True
                 return False
@@ -1453,6 +1463,10 @@ class SleepHandler:
                         fact2_id,
                     )
                     action = "KEEP_BOTH"
+                    try:  # not judged again while the pair is unchanged
+                        await self._heart.facts.record_f031_skip(pair)
+                    except Exception:
+                        logger.warning("F031: skip record not written, the pair is judged again", exc_info=True)
 
                 # F031 persistence — log every resolution decision so a
                 # retrospective accuracy eval can run against real prod data
