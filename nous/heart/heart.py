@@ -295,6 +295,7 @@ class Heart:
         encoded_censors: list[str] | None = None,
         exclude_ids: list[UUID] | None = None,
         precomputed_embedding: list[float] | None = None,
+        unjudged_ids: list[UUID] | None = None,
     ) -> FactDetail | FactRejected:
         """Store a new fact with deduplication.
 
@@ -310,6 +311,8 @@ class Heart:
                 silently re-merge them.
             precomputed_embedding: Pre-computed vector to use verbatim instead
                 of calling the embedder.  Enables RC-2 batched ingest (Task 4).
+            unjudged_ids: Exact-day dates: hits the fact extractor's tiebreaker
+                gave no verdict on (``FactManager.learn``).
         """
         result = await self.facts.learn(
             input,
@@ -318,6 +321,7 @@ class Heart:
             encoded_censors=encoded_censors,
             exclude_ids=exclude_ids,
             precomputed_embedding=precomputed_embedding,
+            **({"unjudged_ids": unjudged_ids} if unjudged_ids else {}),
         )
 
         # F023: Skip event emission for rejected facts (FactRejected has no .id)

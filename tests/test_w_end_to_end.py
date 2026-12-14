@@ -39,7 +39,7 @@ from nous.handlers.fact_extractor import FactExtractor
 from nous.handlers.sleep_handler import SleepHandler
 from nous.heart import Heart
 from nous.heart.date_window import DateWindow
-from nous.heart.schemas import EpisodeInput
+from nous.heart.schemas import EpisodeInput, FactInput
 from nous.storage.models import Fact
 from tests.test_w_arrival_order_replay import _Embedder, _NoModel
 
@@ -81,6 +81,46 @@ SAID = {
         {"event_date": "2026-03-01"},
         datetime(2026, 3, 2, 9, tzinfo=UTC),
     ),
+    # Summary route, live shape (Codex round-2 answers, item 5): each fact under its own subject, and the correction
+    # stored as a one-day move whose text drops the "not ..." the user said.
+    "home": (
+        "Finally settled: I moved to Valencia on April 14, and the flat is still full of boxes.",
+        "The user lives in Valencia, having moved there on April 14, 2026.",
+        {"valid_from": "2026-04-14", "subject": "User's residence", "category": "person"},
+        datetime(2026, 4, 16, 9, tzinfo=UTC),
+    ),
+    "home_fix": (
+        "Small correction about my move: I actually moved to Valencia on April 9, not April 14. "
+        "The 14th was when the furniture arrived.",
+        "The user moved to Valencia on April 9, 2026.",
+        {"event_date": "2026-04-09", "subject": "Move to Valencia", "category": "event"},
+        datetime(2026, 4, 20, 9, tzinfo=UTC),
+    ),
+    "home_visit": (  # same city, a day before the start, nothing retracted: a visit, never judged
+        "Before the move I took a day trip and visited Valencia on April 9 to look at a few flats.",
+        "The user visited Valencia on April 9, 2026.",
+        {"event_date": "2026-04-09", "subject": "Trip to Valencia", "category": "event"},
+        datetime(2026, 4, 20, 9, tzinfo=UTC),
+    ),
+    "home_other": (  # retracts the start's day, but of another claim (another city)
+        "Small correction about my trip: I actually flew to Madrid on April 9, not April 14, for the conference.",
+        "The user flew to Madrid on April 9, 2026.",
+        {"event_date": "2026-04-09", "subject": "Trip to Madrid", "category": "event"},
+        datetime(2026, 4, 20, 9, tzinfo=UTC),
+    ),
+    "home_since": (  # the correction stored as an open state under another subject, the "not ..." only said
+        "Quick correction on the move: I actually moved to Valencia on April 9, not April 14; the 14th was only "
+        "the furniture.",
+        "The user has lived in Valencia since April 9, 2026.",
+        {"valid_from": "2026-04-09", "subject": "Move to Valencia", "category": "event"},
+        datetime(2026, 4, 20, 9, tzinfo=UTC),
+    ),
+    "home_trip": (  # retracts the start's day, same city, but a visit: no move, so no evidence of the state
+        "Small correction about my trip: I actually visited Valencia on April 9, not April 14, to see the flat.",
+        "The user visited Valencia to see the flat on April 9, 2026.",
+        {"event_date": "2026-04-09", "subject": "Valencia flat visit", "category": "event"},
+        datetime(2026, 4, 20, 9, tzinfo=UTC),
+    ),
 }
 _BY_TEXT = {stored: key for key, (_u, stored, _d, _t) in SAID.items()}
 CORRECTION_VERDICT = {
@@ -99,7 +139,14 @@ JUDGE = {
     ("orig", "ambiguous"): {"relation": "REFINEMENT", "current_fact": "new", "confidence": 0.8},
     ("orig", "negation"): {"relation": "UNRELATED", "current_fact": "new", "confidence": 0.9},
     ("orig", "visit"): {"relation": "UNRELATED", "current_fact": "new", "confidence": 0.9},
+    # the state against the correction as the user said it (the stored point dropped the "not April 14")
+    ("home", "home_fix:said"): {**CORRECTION_VERDICT, "corrected_claim": "2026-04-14", "corrected_to": "2026-04-09"},
+    ("home", "home_since:said"): {**CORRECTION_VERDICT, "corrected_claim": "2026-04-14", "corrected_to": "2026-04-09"},
+    # the two stored states alone read as a move (no retraction in either text): judged so, it would close the
+    # correction the day before the wrong start
+    ("home", "home_since"): {"relation": "UPDATE", "current_fact": "new", "confidence": 0.9},
 }
+_BY_UTTERANCE = {utterance: f"{key}:said" for key, (utterance, *_r) in SAID.items()}
 
 
 def _vectors(cos: float) -> dict[str, list[float]]:
@@ -143,7 +190,8 @@ def _model(calls: list):
 
     async def call(**kw) -> dict:
         message = kw["user_message"]
-        found = sorted((message.find(stored), key) for stored, key in _BY_TEXT.items() if stored in message)
+        said = {**_BY_TEXT, **_BY_UTTERANCE}  # a stored text, or a user turn the stored text dropped words of
+        found = sorted((message.find(t), key) for t, key in said.items() if t in message)
         if kw["tool_name"] == "classify_dedup":
             return {"verdict": "DISTINCT"}
         assert kw["tool_name"] == "classify_facts" and len(found) == 2, kw["tool_name"]
@@ -177,7 +225,11 @@ async def _episode(heart: Heart, key: str, route: str, settings: Settings, spent
     transcript = f"user: {utterance}\nassistant: Noted."
     ep = await heart.start_episode(EpisodeInput(summary=f"episode {key}"))
     async with heart.db.session() as s:
-        await s.execute(text("UPDATE heart.episodes SET started_at = :t WHERE id = :i"), {"t": said_at, "i": ep.id})
+        # The transcript is on the episode before its facts are extracted, as end_episode leaves it in prod.
+        await s.execute(
+            text("UPDATE heart.episodes SET started_at = :t, transcript = :tr WHERE id = :i"),
+            {"t": said_at, "tr": transcript, "i": ep.id},
+        )
         await s.commit()
     if spent:  # this hour's classifier calls are used up
         heart.facts._key_bucket, heart.facts._key_calls = int(time.monotonic() // 3600), 10**6
@@ -281,11 +333,11 @@ def _expected(case: str, route: str, cos: str, s: bool) -> tuple[dict, list, boo
         trail = [[], [], judged] if cos == "far" else [judged, judged, judged * (1 + (route == "list"))]
         return {}, trail, True
     if case == "point_backfill":
-        if route == "list" and s:  # the sweep orients the pair point first, by statement time
+        if s:  # statement time puts the stored correction last: judged point first (summary: deferred, then sleep)
             return {"orig_point": "correction"}, [[], [], [("orig_point", "correction")]], False
-        # S off, learned_at puts the point last: no reliable order, left alone. Summary route, S on: open gap, the
-        # write paths judge a point/span pair only point first, and the stored span is never reoriented.
-        return {}, [[], [], []], False
+        # S off, learned_at puts the point last: no reliable order. The subject path (summary) sees the stored span
+        # retract the point's day and flags both unjudged; the keyed sweep (list) leaves them alone.
+        return {}, [[], [], []], route == "summary"
     if case == "ambiguous":  # a REFINEMENT: both stay; the keyed sweep judges it again each time it runs
         judged = [("orig", "ambiguous")]
         if cos == "far":
@@ -379,5 +431,322 @@ async def test_utterances_to_rendered_recall(db, monkeypatch, case, route, cos, 
         await heart.close()
 
 
+HOME_DAYS = (D(2026, 4, 8), D(2026, 4, 9), D(2026, 4, 12), D(2026, 4, 14))  # before, on, between, on the wrong start
+HOME_INTERVALS = {
+    "home": (D(2026, 4, 14), None),
+    "home_fix": (D(2026, 4, 9), D(2026, 4, 9)),
+    "home_visit": (D(2026, 4, 9), D(2026, 4, 9)),
+    "home_other": (D(2026, 4, 9), D(2026, 4, 9)),
+    "home_trip": (D(2026, 4, 9), D(2026, 4, 9)),
+    "home_since": (D(2026, 4, 9), None),
+}
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("spent", [False, True], ids=["budget", "spent"])
+@pytest.mark.parametrize("s", [False, True], ids=["s_off", "s_on"])
+@pytest.mark.parametrize("order", ["forward", "backfill"])
+@pytest.mark.parametrize("other", ["home_fix", "home_since", "home_visit", "home_other", "home_trip"])
+async def test_summary_point_corrects_a_state_start(db, monkeypatch, other, order, s, spent):
+    """The summary route's corrected start (Codex round-2 answers, item 5): the state "lives in Valencia since April
+    14" and the correction stored as a one-day move on April 9, each under its own subject, the stored point without
+    the "not April 14" the user said. Judged only because the user's turn retracts the state's start; recovered in
+    either ingestion order when statement order is reliable (forward; backfill under S), the point becoming the state
+    from April 9 and the wrong state retired into it. S off backfill: both stay, flagged, unjudged. A visit, a
+    retraction about another city, or a retracted visit (no move: no evidence of the state) is never judged."""
+    episodes = ("home", other) if order == "forward" else (other, "home")
+    corrects = other in ("home_fix", "home_since")
+    recovers = corrects and (order == "forward" or s)
+    pair = [("home", f"{other}:said")] if recovers else []
+    trail = [[], [], pair] if spent else [pair] * 3
+    flagged = corrects and not recovers
+    intervals = dict(HOME_INTERVALS)
+    if recovers:
+        intervals[other] = (D(2026, 4, 9), None)
+    tags = {k: f"[since {v[0]}]" if v[1] is None else f"[{v[0]}]" for k, v in intervals.items()}
+    active = set(episodes) - ({"home"} if recovers else set())
+    settings = Settings().model_copy(
+        update={
+            "agent_id": f"w-e2e-{uuid4().hex[:12]}",
+            "temporal_extraction_enabled": True,
+            "temporal_intervals_enabled": True,
+            "temporal_exact_day_dates_enabled": True,
+            "temporal_render_enabled": True,
+            "temporal_supersession_enabled": s,
+            "temporal_read_intervals_enabled": True,
+            "date_leg_enabled": True,
+            "supersession_key_resolution_enabled": True,
+            "extraction_enumerative_enabled": False,
+            "admission_control_enabled": False,
+            "episode_chunks_enabled": False,
+        }
+    )
+    heart = Heart(db, settings, embedding_provider=_Embed(_vectors(0.84)), owns_embeddings=False)
+    dates = _Dates()
+    heart.date_window_parser = dates
+    calls: list = []
+    monkeypatch.setattr(summarizer_module, "call_background_llm", _summarizer)
+    monkeypatch.setattr(handlers_module, "call_background_llm_structured", _model(calls))
+    monkeypatch.setattr(sleep_module, "call_background_llm_structured", _sleep_judge)
+    monkeypatch.setattr(heart.facts, "_llm", _NoModel())
+    try:
+        await _episode(heart, episodes[0], "summary", settings, spent=False)
+        await _episode(heart, episodes[1], "summary", settings, spent=spent)
+        seen = [list(calls)]
+        await _sleep(heart, settings)  # interrupted: the budget is still spent
+        seen.append(list(calls))
+        heart.facts._key_bucket = -1  # the hour rolls over: the budget is back
+        await _sleep(heart, settings)
+        seen.append(list(calls))
+        assert seen == trail
+        await _sleep(heart, settings)  # settled: a later sleep judges nothing again
+        assert calls == seen[-1]
+
+        async with heart.db.session() as ses:
+            rows = (await ses.execute(select(Fact).where(Fact.agent_id == settings.agent_id))).scalars().all()
+        by_key = {_BY_TEXT[r.content]: r for r in rows}
+        assert set(by_key) == set(episodes)  # every utterance stored once, nothing merged
+        assert {k for k, r in by_key.items() if r.active} == active
+        retired = {k: _key_of(by_key, r.superseded_by) for k, r in by_key.items() if not r.active}
+        assert retired == ({"home": other} if recovers else {})
+        a, b = (by_key[k] for k in episodes)
+        assert (a.contradiction_of == b.id or b.contradiction_of == a.id) is flagged
+        for key in episodes:
+            assert (by_key[key].valid_from, by_key[key].valid_to) == intervals[key]
+        if recovers:  # the corrected state keeps the residence's subject and class (a profile fact)
+            fixed = by_key[other]
+            assert (fixed.subject, fixed.category, fixed.event_date) == ("User's residence", "person", None)
+
+        def on(key: str, day: date) -> bool:
+            start, end = intervals[key]
+            return start <= day and (end is None or day <= end)
+
+        current, found = await _render(heart, settings, dates, None)
+        assert found == active
+        for key in active:
+            assert f"{SAID[key][1]} {tags[key]}" in current, current
+        for day in HOME_DAYS:  # every row valid that day is shown; any other row's tag says it was not valid then
+            as_of, found = await _render(heart, settings, dates, day)
+            assert {k for k in active if on(k, day)} <= found <= active, (day, as_of)
+            for key in found:
+                (tag,) = re.findall(re.escape(SAID[key][1]) + r" (\[[^\]]*\])", as_of)
+                assert tag == tags[key] and _tag_holds_on(tag, day) is on(key, day), (key, day, as_of)
+            if recovers:  # the answer: in Valencia from April 9 on, not before
+                shown = [k for k in found if on(k, day)]
+                assert shown == ([other] if day >= D(2026, 4, 9) else []), (day, as_of)
+    finally:
+        async with db.session() as ses:
+            for table in ("heart.facts", "heart.episodes", "nous_system.events", "brain.graph_edges"):
+                await ses.execute(text(f"DELETE FROM {table} WHERE agent_id = :a"), {"a": settings.agent_id})
+            await ses.commit()
+        await heart.close()
+
+
 def _key_of(by_key: dict, fact_id) -> str | None:
     return next((k for k, r in by_key.items() if r.id == fact_id), None)
+
+
+# ---------------------------------------------------------------------------
+# Start corrections, written directly (no extraction): the lookup's abstentions and the judge's dates
+# ---------------------------------------------------------------------------
+
+HOME = "The user lives in Valencia, having moved there on April 14, 2026."
+FIX_SAID = "Small correction about my move: I actually moved to Valencia on April 9, not April 14."
+START_VERDICT = {**CORRECTION_VERDICT, "corrected_claim": "2026-04-14", "corrected_to": "2026-04-09"}
+
+
+async def _start_heart(db, monkeypatch, *, s: bool = False, switch: bool = True, verdict: dict | None = START_VERDICT):
+    settings = Settings().model_copy(
+        update={
+            "agent_id": f"w-start-{uuid4().hex[:12]}",
+            "temporal_extraction_enabled": True,
+            "temporal_intervals_enabled": True,
+            "temporal_exact_day_dates_enabled": switch,
+            "temporal_supersession_enabled": s,
+            "supersession_key_resolution_enabled": True,
+            "admission_control_enabled": False,
+        }
+    )
+    heart = Heart(db, settings, embedding_provider=_Embed({}), owns_embeddings=False)
+    monkeypatch.setattr(heart.facts, "_llm", _NoModel())
+    cls = AsyncMock(return_value=verdict)
+    monkeypatch.setattr(heart.facts, "_classify_fact_pair", cls)
+    return heart, cls
+
+
+_AXIS = iter(range(10, 10**6))
+
+
+async def _told(heart: Heart, user: str, *facts: dict, assistant: str = "Noted.", at: datetime | None = None) -> list:
+    """One exchange (its transcript on the episode, as in prod) and the facts stored from it, each on its own axis:
+    no other path pairs them."""
+    ep = await heart.start_episode(EpisodeInput(summary="told"))
+    async with heart.db.session() as s:
+        transcript = f"User: {user}\n\nAssistant: {assistant}"
+        await s.execute(
+            text("UPDATE heart.episodes SET transcript = :tr WHERE id = :i"), {"tr": transcript, "i": ep.id}
+        )
+        await s.commit()
+    ids = []
+    for fact in facts:
+        v = [0.0] * 1536
+        v[next(_AXIS) % 1536] = 1.0
+        mentioned = {"mentioned_at": at} if at else {}
+        detail = await heart.learn(
+            FactInput(source="episode_summarizer", source_episode_id=ep.id, **mentioned, **fact),
+            precomputed_embedding=v,
+        )
+        ids.append(detail.id)
+    return ids
+
+
+def _home(**kw) -> dict:
+    return {"content": HOME, "subject": "User's residence", "category": "person", "valid_from": "2026-04-14", **kw}
+
+
+def _fix(content: str = "The user moved to Valencia on April 9, 2026.", **kw) -> dict:
+    return {
+        "content": content,
+        "subject": "Move to Valencia",
+        "category": "event",
+        **(kw or {"event_date": "2026-04-09"}),
+    }
+
+
+async def _rows(heart: Heart) -> dict:
+    async with heart.db.session() as s:
+        rows = (await s.execute(select(Fact).where(Fact.agent_id == heart.facts.agent_id))).scalars().all()
+    return {r.id: r for r in rows}
+
+
+async def _clear(heart: Heart, db) -> None:
+    async with db.session() as ses:
+        for table in ("heart.facts", "heart.episodes", "nous_system.events", "brain.graph_edges"):
+            await ses.execute(text(f"DELETE FROM {table} WHERE agent_id = :a"), {"a": heart.facts.agent_id})
+        await ses.commit()
+    await heart.close()
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("states", [1, 2])
+async def test_a_start_correction_is_judged_only_beside_one_open_state_on_the_retracted_day(db, monkeypatch, states):
+    """Two open states starting on the retracted day (another claim too): the lookup abstains, nothing is judged."""
+    heart, cls = await _start_heart(db, monkeypatch)
+    try:
+        (home,) = await _told(heart, "I moved to Valencia on April 14.", _home())
+        if states == 2:
+            job = {"content": "The user has worked at Lumen since April 14, 2026.", "subject": "User's job"}
+            await _told(heart, "I started at Lumen on April 14.", {**job, "valid_from": "2026-04-14"})
+        (fix,) = await _told(heart, FIX_SAID, _fix())
+        rows = await _rows(heart)
+        assert cls.await_count == (1 if states == 1 else 0)
+        assert rows[home].superseded_by == (fix if states == 1 else None)
+        assert all(r.contradiction_of is None for r in rows.values())
+    finally:
+        await _clear(heart, db)
+
+
+@pytest.mark.postgres_only
+async def test_a_retraction_only_the_assistant_said_is_never_judged(db, monkeypatch):
+    heart, cls = await _start_heart(db, monkeypatch)
+    try:
+        (home,) = await _told(heart, "I moved to Valencia on April 14.", _home())
+        echo = "Got it: you moved to Valencia on April 9, not April 14."
+        await _told(heart, "To be precise, I moved to Valencia on April 9.", _fix(), assistant=echo)
+        rows = await _rows(heart)
+        assert cls.await_count == 0 and rows[home].active
+    finally:
+        await _clear(heart, db)
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize(
+    ("claim", "to", "replaced"),
+    [("2026-04-14", "2026-04-09", True), ("2026-04-14", "2025-04-09", False), ("2026-04-15", "2026-04-09", False)],
+    ids=["stored_days", "another_year", "another_start"],
+)
+async def test_the_corrected_start_is_the_stored_day_never_the_judges(db, monkeypatch, claim, to, replaced):
+    """The user's turn names no year: a judge's date that is not the rows' own abstains (nothing replaced, nothing
+    flagged); the corrected state starts on the corrector's stored day."""
+    verdict = {**START_VERDICT, "corrected_claim": claim, "corrected_to": to}
+    heart, cls = await _start_heart(db, monkeypatch, verdict=verdict)
+    try:
+        (home,) = await _told(heart, "I moved to Valencia on April 14.", _home())
+        (fix,) = await _told(heart, FIX_SAID, _fix())
+        rows = await _rows(heart)
+        assert cls.await_count == 1
+        assert rows[home].superseded_by == (fix if replaced else None)
+        assert all(r.contradiction_of is None for r in rows.values())
+        assert (rows[fix].valid_from, rows[fix].valid_to) == (D(2026, 4, 9), None if replaced else D(2026, 4, 9))
+    finally:
+        await _clear(heart, db)
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("order", ["forward", "backfill"])
+async def test_an_open_state_on_the_replacement_day_corrects_the_start_too(db, monkeypatch, order):
+    """The corrector may be stored as an open state ("since April 9") under another subject: the same gate, and it
+    ends as the one corrected state. Under S statement time orders a backfill."""
+    heart, cls = await _start_heart(db, monkeypatch, s=True)
+    since = _fix("The user has lived in Valencia since April 9, 2026.", valid_from="2026-04-09")
+    first, second = (
+        ("I moved to Valencia on April 14.", _home(), datetime(2026, 4, 16, tzinfo=UTC)),
+        (FIX_SAID, since, datetime(2026, 4, 20, tzinfo=UTC)),
+    )
+    try:
+        told = [first, second] if order == "forward" else [second, first]
+        ids = {}
+        for user, fact, at in told:
+            (ids[fact["content"]],) = await _told(heart, user, fact, at=at)
+        rows = await _rows(heart)
+        home, fix = rows[ids[HOME]], rows[ids[since["content"]]]
+        assert cls.await_count == 1
+        assert home.superseded_by == fix.id and fix.active
+        assert (fix.valid_from, fix.valid_to, fix.subject, fix.category) == (
+            D(2026, 4, 9),
+            None,
+            "User's residence",
+            "person",
+        )
+    finally:
+        await _clear(heart, db)
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("spent", [False, True], ids=["budget", "spent"])
+async def test_a_correction_stored_by_both_routes_retires_the_state_once_or_abstains(db, monkeypatch, spent):
+    """Cross-route: one correcting turn stored as a keyed list state and as a summary point, both on the corrected
+    day. Judged at write, the first one stored is the one corrected state and the second finds nothing left to
+    correct; deferred, both exist when the retry looks again: two targets, nothing judged."""
+    heart, cls = await _start_heart(db, monkeypatch)
+    try:
+        (home,) = await _told(heart, "I moved to Valencia on April 14.", _home())
+        if spent:
+            monkeypatch.setattr(heart.facts, "_key_budget_ok", lambda: False)
+        keyed = _fix("The user moved to Valencia on April 9, 2026, not April 14.", valid_from="2026-04-09")
+        listed, summary = await _told(
+            heart, FIX_SAID, {**keyed, "subject_key": "user", "attribute_key": "residence"}, _fix()
+        )
+        monkeypatch.setattr(heart.facts, "_key_budget_ok", lambda: True)
+        await heart.facts.retry_deferred_corrections()
+        rows = await _rows(heart)
+        retired = [r for r in rows.values() if not r.active]
+        assert cls.await_count == (0 if spent else 1)
+        assert [r.id for r in retired] == ([] if spent else [home])
+        assert rows[home].superseded_by == (None if spent else listed)
+        assert rows[summary].active and rows[listed].active
+    finally:
+        await _clear(heart, db)
+
+
+@pytest.mark.postgres_only
+async def test_with_the_switch_off_no_start_correction_is_looked_up(db, monkeypatch):
+    heart, cls = await _start_heart(db, monkeypatch, switch=False)
+    monkeypatch.setattr(heart.facts, "_user_turns", AsyncMock(side_effect=AssertionError("looked up")))
+    try:
+        (home,) = await _told(heart, "I moved to Valencia on April 14.", _home())
+        await _told(heart, FIX_SAID, _fix())
+        rows = await _rows(heart)
+        assert cls.await_count == 0 and rows[home].active
+    finally:
+        await _clear(heart, db)
