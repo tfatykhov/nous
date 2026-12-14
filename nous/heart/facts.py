@@ -3611,6 +3611,9 @@ class FactManager:
         arrival closed by ``resolve_key_conflict_pair`` becomes such a pair, so
         the sweep converges instead of re-judging it every cycle.
 
+        Exact-day dates (only then is the text changed) keep an older one-day event beside a newer span for
+        ``resolve_key_conflict_pair``'s point-correction check (``_corrects_a_point``), as on the write path.
+
         Args:
             after: Optional paging cursor ``(ts1, id1, ts2, id2)`` — the
                    full 4-tuple of the last pair processed.  The 4-tuple
@@ -3624,8 +3627,14 @@ class FactManager:
             List of dicts with keys ``id1``, ``id2``, ``c1``, ``c2``,
             ``ts1`` (f1.learned_at), ``ts2`` (f2.learned_at).
         """
+        point = (
+            "\n                           AND NOT (f1.valid_to IS NOT DISTINCT FROM f1.valid_from"
+            "\n                                    AND f2.valid_to IS DISTINCT FROM f2.valid_from)"
+            if self._exact_days_on()
+            else ""
+        )
         if after is not None:
-            sql = text("""
+            sql = text(f"""
                 SELECT f1.id AS id1, f2.id AS id2,
                        f1.content AS c1, f2.content AS c2,
                        f1.learned_at AS ts1, f2.learned_at AS ts2
@@ -3645,7 +3654,7 @@ class FactManager:
                   AND NOT (CAST(:temporal AS boolean)
                            AND f1.valid_from IS NOT NULL AND f2.valid_from IS NOT NULL
                            AND (COALESCE(f1.valid_to, DATE 'infinity') < f2.valid_from
-                                OR COALESCE(f2.valid_to, DATE 'infinity') < f1.valid_from))
+                                OR COALESCE(f2.valid_to, DATE 'infinity') < f1.valid_from){point})
                   AND (f1.learned_at, f1.id, f2.learned_at, f2.id)
                       > (:after_ts1, :after_id1, :after_ts2, :after_id2)
                 ORDER BY f1.learned_at ASC, f1.id ASC,
@@ -3662,7 +3671,7 @@ class FactManager:
                 "temporal": self._temporal_supersession_on(),
             }
         else:
-            sql = text("""
+            sql = text(f"""
                 SELECT f1.id AS id1, f2.id AS id2,
                        f1.content AS c1, f2.content AS c2,
                        f1.learned_at AS ts1, f2.learned_at AS ts2
@@ -3682,7 +3691,7 @@ class FactManager:
                   AND NOT (CAST(:temporal AS boolean)
                            AND f1.valid_from IS NOT NULL AND f2.valid_from IS NOT NULL
                            AND (COALESCE(f1.valid_to, DATE 'infinity') < f2.valid_from
-                                OR COALESCE(f2.valid_to, DATE 'infinity') < f1.valid_from))
+                                OR COALESCE(f2.valid_to, DATE 'infinity') < f1.valid_from){point})
                 ORDER BY f1.learned_at ASC, f1.id ASC,
                          f2.learned_at ASC, f2.id ASC
                 LIMIT :limit
@@ -3715,9 +3724,11 @@ class FactManager:
 
         Exact-day dates: a judged CONTRADICTION between two starts keeps both, flagged, and so does a refused
         CORRECTION; with S off so does a judged UPDATE between two starts; with S on or off, so does a judged dated
-        pair ``may_displace`` refuses. Each such pair gets a ``key_sweep_keep_both`` record, checked before step (2)
-        for every dated pair, so it is not judged again until its texts, dates, slot, statement order, S or the rule
-        change, or the record expires. Errors and budget deferrals are never recorded.
+        pair ``may_displace`` refuses, and so does an older one-day event beside a newer span naming its day
+        (``_corrects_a_point``) on any verdict but a validated CORRECTION. Each such pair gets a
+        ``key_sweep_keep_both`` record, checked before step (2) for every dated pair, so it is not judged again until
+        its texts, dates, slot, statement order, S or the rule change, or the record expires. Errors and budget
+        deferrals are never recorded.
         """
         async with self.db.session() as session:
             f_old = await self._get_fact_orm(id1, session)
@@ -3743,10 +3754,13 @@ class FactManager:
             # leaves such pairs out, but a page goes stale when an earlier pair
             # on it closed one side, so check again before spending a slot.
             time_relation = self._time_relation(f_old, f_new)
-            if time_relation == "coexist" or self.periods_differ(f_old.content, f_new.content, f_old, f_new):
+            point = self._corrects_a_point(f_old, f_new, f_new.content)  # judged, but only a CORRECTION acts
+            if (time_relation == "coexist" and not point) or self.periods_differ(
+                f_old.content, f_new.content, f_old, f_new
+            ):
                 return False  # exact-day dates: a different period coexists too; returns before the budget
             verdict = self._compare(f_old, f_new, f_old.content, f_new.content)
-            if verdict == "independent":
+            if verdict == "independent" and not point:
                 return False  # move rules: a visit or a stay beside a state, never judged
             keep_key = None
             if self._exact_days_on() and (period(f_old).valid_from, period(f_new).valid_from) != (None, None):
@@ -3780,6 +3794,11 @@ class FactManager:
                 await session.commit()
                 self._log_verdict("keyed_sweep", cls, "superseded" if replaced else "edge_written")
                 return replaced
+            if point:  # a point beside a state: any other verdict keeps both, and is not judged again unchanged
+                await self._emit_event(session, _KEY_KEEP_EVENT, keep)
+                await session.commit()
+                self._log_verdict("keyed_sweep", cls, "discarded")
+                return False
             if relation == "REFINEMENT" and conf >= 0.5 and not self._invalid(conf, relation):
                 # Same edge and floor as the scan and band paths; both facts stay.
                 await self._create_graph_edge(f_new.id, f_old.id, "fact", "fact", "refines", 0.8, session)
