@@ -205,6 +205,7 @@ _CORRECTION_CLASSIFIER_SCHEMA: dict[str, Any] = {
         },
     },
 }
+_CORRECTION_LABELS = frozenset(_CORRECTION_CLASSIFIER_SCHEMA["properties"]["relation"]["enum"])
 
 
 # F377: Leg-1 dedup tiebreaker prompt. Purpose-built binary same-vs-distinct
@@ -481,9 +482,20 @@ class FactManager:
 
     def _invalid(self, conf: float, relation: str) -> bool:
         """With exact-day dates on, a confidence outside the schema's [0, 1] (or NaN) is no judgment at all, acted on
-        by no fallback; off, main's (none is invalid). A CORRECTION goes on to its own check, which refuses it and
-        keeps both flagged."""
+        by no fallback; off, main's (none is invalid). ``_judged`` already drops such a reply as malformed."""
         return self._exact_days_on() and relation != "CORRECTION" and not 0.0 <= conf <= 1.0
+
+    def _judged(self, path: str, cls: dict | None) -> dict | None:
+        """With exact-day dates on, a reply whose relation is not one of the schema's labels, or whose confidence is
+        not a number in [0, 1], is malformed: logged as such and handled as a missing reply (retried, never recorded,
+        flagged or penalised). Off, ``cls`` unchanged."""
+        if not cls or not self._exact_days_on():
+            return cls
+        conf = cls.get("confidence")
+        if cls.get("relation") in _CORRECTION_LABELS and type(conf) in (int, float) and 0.0 <= conf <= 1.0:
+            return cls  # type(): a bool or a numeric string is not a number here
+        self._log_verdict(path, cls, "malformed")
+        return None
 
     def _compare(self, old: HasInterval, new: HasInterval, old_text: str | None, new_text: str | None) -> str:
         """``compare_assertions`` with exact-day dates on, else "confirm" (no objection, main's behaviour)."""
@@ -1830,7 +1842,7 @@ class FactManager:
 
         # F027: LLM classification for precise routing
         if self._llm is not None and new_fact_id is not None:
-            classification = await self._classify_fact_pair(row.content, new_content)
+            classification = self._judged("scan", await self._classify_fact_pair(row.content, new_content))
             raw_verdict = classification  # ``verdict`` is the date comparison, still read below
             refused = None  # the log action when a refusal below keeps both: flagged or unflagged
             if classification:
@@ -2000,7 +2012,7 @@ class FactManager:
         other = self._closest_start(rows, interval, new.content, not resolved.valid_from > new.valid_from)
         if other is None or not self._key_budget_ok():
             return
-        cls = await self._classify_fact_pair(other.content, new.content) or {}
+        cls = self._judged("scan", await self._classify_fact_pair(other.content, new.content)) or {}
         try:
             conf = float(cls.get("confidence", 0.0))
         except (TypeError, ValueError):
@@ -2218,7 +2230,9 @@ class FactManager:
                         ):
                             continue
                         judged += 1
-                        classification = await self._classify_fact_pair(old.content, new_content)
+                        classification = self._judged(
+                            "same_subject", await self._classify_fact_pair(old.content, new_content)
+                        )
                         if not classification:
                             continue
                         relation = classification.get("relation", "")
@@ -2447,7 +2461,7 @@ class FactManager:
         # Haiku budget is spent.
         if not self._band_budget_ok():
             return None
-        classification = await self._classify_fact_pair(dupe.content, input.content)
+        classification = self._judged("band", await self._classify_fact_pair(dupe.content, input.content))
         if not classification:
             return None
         action = await self._band_action(classification, dupe, input, similarity)
@@ -3611,8 +3625,9 @@ class FactManager:
         arrival closed by ``resolve_key_conflict_pair`` becomes such a pair, so
         the sweep converges instead of re-judging it every cycle.
 
-        Exact-day dates (only then is the text changed) keep an older one-day event beside a newer span for
-        ``resolve_key_conflict_pair``'s point-correction check (``_corrects_a_point``), as on the write path.
+        Exact-day dates (only then is the text changed) keep a one-day event beside a span, in either order, for
+        ``resolve_key_conflict_pair``'s point-correction check (``_corrects_a_point``), as on the write path. The
+        page stays in database order; the resolver orients such a pair by statement order.
 
         Args:
             after: Optional paging cursor ``(ts1, id1, ts2, id2)`` — the
@@ -3627,9 +3642,9 @@ class FactManager:
             List of dicts with keys ``id1``, ``id2``, ``c1``, ``c2``,
             ``ts1`` (f1.learned_at), ``ts2`` (f2.learned_at).
         """
-        point = (
-            "\n                           AND NOT (f1.valid_to IS NOT DISTINCT FROM f1.valid_from"
-            "\n                                    AND f2.valid_to IS DISTINCT FROM f2.valid_from)"
+        point = (  # exactly one of the two is a one-day event, in either database order
+            "\n                           AND (f1.valid_to IS NOT DISTINCT FROM f1.valid_from)"
+            "\n                               = (f2.valid_to IS NOT DISTINCT FROM f2.valid_from)"
             if self._exact_days_on()
             else ""
         )
@@ -3724,11 +3739,13 @@ class FactManager:
 
         Exact-day dates: a judged CONTRADICTION between two starts keeps both, flagged, and so does a refused
         CORRECTION; with S off so does a judged UPDATE between two starts; with S on or off, so does a judged dated
-        pair ``may_displace`` refuses, and so does an older one-day event beside a newer span naming its day
-        (``_corrects_a_point``) on any verdict but a validated CORRECTION. Each such pair gets a
-        ``key_sweep_keep_both`` record, checked before step (2) for every dated pair, so it is not judged again until
-        its texts, dates, slot, statement order, S or the rule change, or the record expires. Errors and budget
-        deferrals are never recorded.
+        pair ``may_displace`` refuses, and so does a one-day event beside a span naming its day
+        (``_corrects_a_point``) on any verdict but a validated CORRECTION. Such a point/span pair is judged point
+        first whichever row the page lists first, and only when ``_pick_contradiction_winner`` says the span was stated
+        later; otherwise both stay, unjudged. Each kept pair gets a ``key_sweep_keep_both`` record, checked before
+        step (2) for every dated pair, so it is not judged again until its texts, dates, slot, statement order, S or
+        the rule change, or the record expires. Errors, malformed replies (``_judged``) and budget deferrals are never
+        recorded.
         """
         async with self.db.session() as session:
             f_old = await self._get_fact_orm(id1, session)
@@ -3750,11 +3767,21 @@ class FactManager:
                     id2,
                 )
                 return False
+            point = self._corrects_a_point(f_old, f_new, f_new.content)  # judged, but only a CORRECTION acts
+            if point or self._corrects_a_point(f_new, f_old, f_old.content):
+                # A point and a span naming its day, in either database order: judged point first, and only when
+                # the span was stated later. With no reliable statement order both stay, unjudged and unrecorded.
+                if (c1, c2) != (f_old.content, f_new.content):
+                    return False
+                if not point:
+                    f_old, f_new, c1, c2, id1, id2 = f_new, f_old, c2, c1, id2, id1
+                    point = True
+                if self._pick_contradiction_winner(f_old, f_new) is not f_new:
+                    return False
             # S: a pair that shares no day coexists. The sweep's SQL already
             # leaves such pairs out, but a page goes stale when an earlier pair
             # on it closed one side, so check again before spending a slot.
             time_relation = self._time_relation(f_old, f_new)
-            point = self._corrects_a_point(f_old, f_new, f_new.content)  # judged, but only a CORRECTION acts
             if (time_relation == "coexist" and not point) or self.periods_differ(
                 f_old.content, f_new.content, f_old, f_new
             ):
@@ -3777,7 +3804,7 @@ class FactManager:
             # pairs would otherwise exhaust the hourly cap on no-ops.
             if not self._key_budget_ok():
                 return False
-            cls = await self._classify_fact_pair(c1, c2)
+            cls = self._judged("keyed_sweep", await self._classify_fact_pair(c1, c2))
             if not cls:
                 return False
             relation = cls.get("relation", "")
@@ -3943,7 +3970,7 @@ class FactManager:
             if not self._key_budget_ok():
                 logger.warning("R2: key-conflict classifier hourly budget spent — deferring to sleep sweep")
                 return False
-            cls = await self._classify_fact_pair(old.content, input.content)
+            cls = self._judged("keyed_write", await self._classify_fact_pair(old.content, input.content))
             if not cls:
                 continue  # fail-open: KEEP BOTH
             relation = cls.get("relation", "")
