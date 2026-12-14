@@ -178,6 +178,35 @@ class TestTrackAccess:
         # Should not raise
         await fm.track_access([uuid4()])
 
+    @pytest.mark.postgres_only
+    async def test_skips_a_row_another_transaction_holds(self, db):
+        """Access counting never waits for a row lock, so it cannot close a deadlock with a write or a DELETE that
+        locks the same rows in another order (the intermittent cleanup deadlock of
+        test_summary_point_corrects_a_state_start): the held row is skipped, the free one counted."""
+        from sqlalchemy import select, text
+
+        from nous.storage.models import Fact
+
+        agent = f"track-{uuid4().hex[:12]}"
+        rows = [Fact(agent_id=agent, content=f"fact {n}", active=True) for n in range(2)]
+        try:
+            async with db.session() as s:
+                s.add_all(rows)
+                await s.commit()
+            free, held = (r.id for r in rows)
+            fm = FactManager(db=db, embeddings=None, agent_id=agent)
+            async with db.session() as holder:
+                await holder.execute(select(Fact.id).where(Fact.id == held).with_for_update())
+                await asyncio.wait_for(fm.track_access([free, held]), timeout=10)
+                await holder.rollback()
+            async with db.session() as s:
+                counts = dict((await s.execute(select(Fact.id, Fact.recall_count).where(Fact.agent_id == agent))).all())
+            assert (counts[free], counts[held]) == (1, 0)
+        finally:
+            async with db.session() as s:
+                await s.execute(text("DELETE FROM heart.facts WHERE agent_id = :a"), {"a": agent})
+                await s.commit()
+
 
 # ===========================================================================
 # TestClassifyFactPair
