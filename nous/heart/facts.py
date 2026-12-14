@@ -7060,10 +7060,10 @@ class FactManager:
         into the formatter's "-- Other --" session bucket under
         session-grouped display.
 
-        codex P2 round 10: fires access tracking (recall_count,
-        last_recalled_at) for every returned row, in the SAME
-        session/transaction as the SELECT — retrieval == access, mirroring
-        ``search()``'s semantics. This is deliberately the OPPOSITE of
+        codex P2 round 10: tracks access (recall_count, last_recalled_at) for
+        every returned row, awaited through ``track_access`` once the SELECT's
+        session is closed (its lock order, its time budget) — retrieval ==
+        access, mirroring ``search()``'s semantics. This is deliberately the OPPOSITE of
         ``find_similar_facts``'s dedup probe, which opts OUT of tracking
         (audit S9: a dedup probe never surfaces to a consumer, so tracking
         it inflates the counters for nothing). A keyed hit DOES surface —
@@ -7172,24 +7172,9 @@ class FactManager:
                 params,
             )
             result_rows = list(rows)
-            if track and result_rows:
-                try:
-                    await session.execute(
-                        update(Fact)
-                        .where(Fact.id.in_([r.id for r in result_rows]))
-                        .values(
-                            recall_count=Fact.recall_count + 1,
-                            last_recalled_at=datetime.now(UTC),
-                        )
-                    )
-                    await session.commit()
-                except Exception:
-                    logger.warning(
-                        "R3.3: keyed-leg access tracking failed for %d facts",
-                        len(result_rows),
-                        exc_info=True,
-                    )
-            return result_rows
+        if track and result_rows:
+            await self.track_access([r.id for r in result_rows])
+        return result_rows
 
     async def entity_keys_for_facts(self, fact_ids: list[UUID]) -> dict[UUID, list[str]]:
         """R3v2: the fact_entity_keys rows of the given facts, grouped by fact,
