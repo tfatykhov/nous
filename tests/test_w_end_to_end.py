@@ -1007,7 +1007,8 @@ async def test_a_deferred_start_correction_rechecks_its_evidence_under_the_lock(
 @pytest.mark.postgres_only
 async def test_start_evidence_is_a_checked_place_in_the_transcript_never_its_text(db, monkeypatch):
     """Codex round-4 answers, item 3: only a user's sentence that may correct a move is kept, as its span in the
-    episode's transcript and a digest; a second end replaces it; an edited transcript voids it."""
+    episode's transcript and a digest; a second end appends (events are never deleted) and the read keeps each
+    sentence once; an edited transcript voids it."""
     heart, _cls = await _start_heart(db, monkeypatch)
     entries = [
         f"User: {FIX_SAID} The 14th was when the furniture arrived. My appointment is not April 14.",
@@ -1022,7 +1023,7 @@ async def test_start_evidence_is_a_checked_place_in_the_transcript_never_its_tex
                 {"tr": "\n\n".join(entries), "i": ep.id},
             )
             await s.commit()
-        for _again in range(2):  # a replayed end keeps one event a sentence
+        for _again in range(2):  # a replayed end appends its own events: the read keeps the sentence once
             await heart.facts.record_start_evidence(ep.id, entries)
         async with db.session() as s:
             found = await s.execute(
@@ -1036,7 +1037,7 @@ async def test_start_evidence_is_a_checked_place_in_the_transcript_never_its_tex
                 {"i": ep.id},
             )
             assert await heart.facts._user_turns(fix, s) is None
-        assert [(d["turn"], d["part"]) for d in kept] == [(0, 0)]
+        assert [(d["turn"], d["part"]) for d in kept] == [(0, 0), (0, 0)]
         assert not any(FIX_SAID in str(v) or "Valencia" in str(v) for d in kept for v in d.values())
     finally:
         await _clear(heart, db)

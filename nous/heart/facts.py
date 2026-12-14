@@ -17,7 +17,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 from uuid import UUID
 
-from sqlalchemy import and_, delete, func, or_, select, text, update
+from sqlalchemy import and_, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -732,7 +732,8 @@ class FactManager:
         messages ("User: ...", "Assistant: ..."), which the episode stores joined by blank lines. Each sentence of a
         user message that may correct a move's start (``_users_move``) becomes one ``start_evidence`` event: the
         episode, the message and sentence index, its span in the stored transcript and a digest. Never its text, never
-        the assistant's words. A second end of the same episode replaces the episode's events: one per sentence."""
+        the assistant's words. Events are append-only: a second end adds its own, and the read keeps only spans that
+        still match the stored transcript, once each."""
         if not self._exact_days_on():
             return
         rows, at = [], 0
@@ -750,13 +751,6 @@ class FactManager:
                 await self.record_start_evidence(episode_id, entries, session)
                 await session.commit()
             return
-        await session.execute(
-            delete(Event).where(
-                Event.agent_id == self.agent_id,
-                Event.event_type == _START_EVIDENCE_EVENT,
-                Event.data["episode_id"].astext == str(episode_id),
-            )
-        )
         for row in rows:
             await self._emit_event(session, _START_EVIDENCE_EVENT, row)
 
