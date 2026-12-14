@@ -316,18 +316,62 @@ _WRITTEN_YEAR = re.compile(r"(?<!\d)((?:19|20)\d\d)(?!\d)")
 _BOUND_RETRACTION = re.compile(r"\b(?:not|instead\s+of)(?:\s+[\w'-]+){0,2}\s+$", re.IGNORECASE)
 
 
-# A start correction promotes only the user's own move (Codex round-3 answers, item 2): a move starts a continuing
-# state, a visit does not, and a clause or row with both abstains.
-_MOVE_VERB = re.compile(r"\b(?:moved|relocated|settled|lives|lived|living|based|resides|resided)\b", re.IGNORECASE)
+# A start correction promotes only the user's own home (Codex round-3 answers item 2, round-4 answers item 2): the
+# user, after nothing but auxiliaries or adverbs, moves to or lives in a named place ("The user lives in Valencia",
+# "I actually moved to Valencia", "I've been living in Porto"). "moved from", "moved my office to", "my sister moved",
+# "The user's sister ...", "works in" and "visited" are not; a visit anywhere in the clause or a row abstains.
+_PLACE = r"[A-Z][\w'\u2019-]*(?:\s+[A-Z][\w'\u2019-]*)*"
+_RESIDENCE = re.compile(
+    r"(?i:(?:the\s+)?user|I(?:['\u2019](?:ve|m|d))?)\s+"
+    r"(?i:(?:has|have|had|is|am|was|been|just|finally|actually|officially|now|already|really|eventually)\s+)*"
+    rf"(?:(?i:(?P<move>moved|relocated)\s+(?:to|into))\s+(?P<to>{_PLACE})"
+    rf"|(?i:live[sd]?|living|resides?|resided|based|settled)\s+(?i:in|at)\s+(?P<at>{_PLACE})"
+    # "I moved on March 9": the move with no place of its own, a day right after "on" (never "moved on from ..."),
+    # the rows' place stands
+    r"|(?i:(?P<bare>moved|relocated)(?:\s+there)?\s+on)"
+    r"(?=\s+(?:\d|(?i:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d)))"
+)
 _VISIT_VERB = re.compile(r"\b(?:visit\w*|trips?|flew|fly|flights?|travel\w*|stay\w*|holidays?|vacations?|went)\b", re.I)
-# The user as a stored row's actor ("The user moved ...", never "The user's sister ...") and as a turn's ("I ...").
-_USER_ACTOR = re.compile(r"^\W*(?:the\s+)?user\b(?!['\u2019]s)", re.IGNORECASE)
+# Reported or hedged speech: what someone else said, or what the user only believes, is no correction of the user's own.
+# "as I said before" is the user's own word.
+_HEARSAY = re.compile(
+    r"\b(?:think|thinks|thought|believes?|believed|guess|heard|apparently|maybe|perhaps|probably|supposedly)\b"
+    r"|(?<![\w'\u2019])(?!I\b|I['\u2019])\w+\s+(?:said|says|told|tells)\b",
+    re.IGNORECASE,
+)
 _FIRST_PERSON = re.compile(r"\bI\b")
 _FIRST_PERSON_WORD = re.compile(r"i(?:['\u2019]\w+)?")  # "I", "I've", "I'm" as claim_marks reads them
-# A user's sentence that retracts something and names a day, kept at the episode's end under this event type with its
-# episode and turn: a start correction's only evidence (``record_start_evidence``). Never pruned.
+# A user's sentence that may correct the start of a move ("..., not April 14", a day and the user's own home), kept at
+# the episode's end under this event type as its place in the transcript and a digest, never its text: a start
+# correction's only evidence (``record_start_evidence``). Never pruned.
 _START_EVIDENCE_EVENT = "start_evidence"
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[^\s\d])")  # not "Jan. 15" or "Apr. 2026"
+
+
+def _home_of(text: str) -> tuple[str | None, bool] | None:
+    """The place of the user's own home ``text`` opens with (``_RESIDENCE``), casefolded (None for "I moved on ..."),
+    and whether it says the move ("moved to") rather than the living there; None when it does not open with one."""
+    found = _RESIDENCE.match(text.lstrip())
+    if found is None:
+        return None
+    place = found["to"] or found["at"]
+    return (place.casefold() if place else None, bool(found["move"] or found["bare"]))
+
+
+def _said_home(text: str) -> tuple[int, tuple[str | None, bool]] | None:
+    """Where in ``text`` an "I" opens the user's own home (``_home_of``), the first such, and that home. Only the first
+    "I" after the start or a colon or semicolon ("Sorry, I misspoke: I moved to ..."), never one an earlier "I" leads
+    up to ("I wish I had moved", "I doubt I moved", "I'm not sure I moved")."""
+    for part in re.finditer(r"[^:;]+", text):
+        actor = _FIRST_PERSON.search(text, part.start(), part.end())
+        if actor and (home := _home_of(text[actor.start() :])):
+            return actor.start(), home
+    return None
+
+
+def _users_move(sentence: str) -> bool:
+    """``sentence`` retracts something, names a day and has an "I" that opens the user's own home."""
+    return bool(_RETRACTION.search(sentence)) and any(named_days(sentence)) and _said_home(sentence) is not None
 
 
 def _retracts_at(text: str, starts: list[int]) -> bool:
@@ -682,68 +726,94 @@ class FactManager:
         )
 
     async def record_start_evidence(
-        self, episode_id: UUID, turns: list[str], session: AsyncSession | None = None
+        self, episode_id: UUID, entries: list[str], session: AsyncSession | None = None
     ) -> None:
-        """Exact-day dates, an episode's end, while each message's role is known: every sentence of the user's
-        ``turns`` that retracts something and names a day ("..., not April 14") becomes one ``start_evidence`` event
-        with the episode and the turn's index. Only those sentences, never a whole turn or the assistant's words."""
+        """Exact-day dates, an episode's end, while each message's role is known: ``entries`` are the transcript's
+        messages ("User: ...", "Assistant: ..."), which the episode stores joined by blank lines. Each sentence of a
+        user message that may correct a move's start (``_users_move``) becomes one ``start_evidence`` event: the
+        episode, the message and sentence index, its span in the stored transcript and a digest. Never its text, never
+        the assistant's words. Events are append-only: a second end adds its own, and the read keeps only spans that
+        still match the stored transcript, once each."""
         if not self._exact_days_on():
             return
-        rows = [
-            {"episode_id": str(episode_id), "turn": n, "part": k, "sentence": said}
-            for n, turn in enumerate(turns)
-            for k, said in enumerate(_SENTENCE_END.split(turn))
-            if _RETRACTION.search(said) and any(named_days(said))
-        ]
+        rows, at = [], 0
+        for n, entry in enumerate(entries):
+            ends = [m.span() for m in _SENTENCE_END.finditer(entry)] + [(len(entry), len(entry))]
+            starts = [len("User: ")] + [e for _s, e in ends[:-1]]
+            for k, (start, (end, _e)) in enumerate(zip(starts, ends, strict=True)):
+                if entry.startswith("User: ") and _users_move(sentence := entry[start:end]):
+                    digest = hashlib.sha256(sentence.encode()).hexdigest()
+                    span = {"start": at + start, "end": at + end, "digest": digest}
+                    rows.append({"episode_id": str(episode_id), "turn": n, "part": k, **span})
+            at += len(entry) + len("\n\n")
         if session is None:
             async with self.db.session() as session:
-                await self.record_start_evidence(episode_id, turns, session)
+                await self.record_start_evidence(episode_id, entries, session)
                 await session.commit()
             return
         for row in rows:
             await self._emit_event(session, _START_EVIDENCE_EVENT, row)
 
     async def _user_turns(self, fact: Fact, session: AsyncSession) -> list[str] | None:
-        """The user's retracting sentences of ``fact``'s source episode, in the order said (``record_start_evidence``);
-        None when it kept none (an episode before the switch, another route, or no such sentence)."""
+        """The user's sentences of ``fact``'s source episode that may correct a move's start, in the order said: each
+        ``start_evidence`` span read from the episode's own transcript, kept only while its digest still matches.
+        None when there is none (an episode before the switch, another route, no such sentence, or a transcript
+        missing or changed since)."""
         if fact.source_episode_id is None:
             return None
-        found = await session.scalars(
-            select(Event.data).where(
-                Event.agent_id == self.agent_id,
-                Event.event_type == _START_EVIDENCE_EVENT,
-                Event.data["episode_id"].astext == str(fact.source_episode_id),
+        found = list(
+            await session.scalars(
+                select(Event.data).where(
+                    Event.agent_id == self.agent_id,
+                    Event.event_type == _START_EVIDENCE_EVENT,
+                    Event.data["episode_id"].astext == str(fact.source_episode_id),
+                )
             )
         )
-        rows = sorted(found, key=lambda d: (d["turn"], d["part"]))
-        return list(dict.fromkeys(d["sentence"] for d in rows)) or None
+        transcript = found and await session.scalar(
+            select(Episode.transcript).where(Episode.id == fact.source_episode_id, Episode.agent_id == self.agent_id)
+        )
+        said = []
+        for d in sorted(found, key=lambda d: (d.get("turn", 0), d.get("part", 0))):
+            start, end, digest = d.get("start"), d.get("end"), d.get("digest")
+            text_at = transcript[start:end] if transcript and isinstance(start, int) and isinstance(end, int) else ""
+            if text_at and hashlib.sha256(text_at.encode()).hexdigest() == digest:
+                said.append(text_at)
+        return list(dict.fromkeys(said)) or None
 
     @staticmethod
     def _retracts_start(said: str, state: Fact, corrector: Fact) -> bool:
         """The clause of ``said`` that retracts ``state``'s start ("..., not April 14") is the user's own move to the
-        rows' place on ``corrector``'s day, and nothing else (Codex round-3 answers, item 2). The clause: names
-        ``corrector``'s day unretracted, says "I", a move verb and no visit, and from its "I" on names exactly the
-        values both rows carry ("Valencia"; another place or person abstains). Both rows: the user as the actor ("The
-        user ..."), no visit; a one-day corrector says the move itself. No two different full keys."""
+        rows' place on ``corrector``'s day, and nothing else (Codex round-3 answers item 2, round-4 answers item 2).
+        The clause: names ``corrector``'s day unretracted, no visit and no hearsay ("I think", "she said"), and from
+        its first "I" on states the user's own home (``_RESIDENCE``) and names exactly the values both rows carry
+        ("Valencia"; another place or person abstains). Both rows: open with the user's own home in that same place,
+        no visit; a one-day corrector says the move itself ("moved to"). No two different full keys."""
         slots = [(f.subject_key, f.attribute_key) for f in (state, corrector)]
         gone = [i for i, _ in day_mentions(said, state.valid_from) if _retracts_at(said, [i])]
         if not gone or (all(slots[0]) and all(slots[1]) and slots[0] != slots[1]):
             return False
         clause = _clause_of(said, gone[0])
-        actor = _FIRST_PERSON.search(clause)
+        found = _said_home(clause)
         values = claim_marks(state.content or "") - {"~", "user"}  # the actor is checked below
         rows = (state.content or "", corrector.content or "")
+        if found is None:
+            return False
+        at, said_home = found
+        homes = [said_home, *map(_home_of, rows)]
+        said_values = {m for m in claim_marks(clause[at:]) if m != "~" and not _FIRST_PERSON_WORD.fullmatch(m)}
+        # The state names the place; the clause and the corrector name it too, or no place at all ("I moved on ...").
         return (
             any(not _retracts_at(clause, [i]) for i, _ in day_mentions(clause, corrector.valid_from))
-            and actor is not None
-            and bool(_MOVE_VERB.search(clause))
+            and None not in homes
+            and {h[0] for h in homes} - {None} == {homes[1][0]}  # the state's place, so never None
             and not _VISIT_VERB.search(clause)
+            and not _HEARSAY.search(clause)
             and bool(values)
-            and {m for m in claim_marks(clause[actor.start() :]) if m != "~" and not _FIRST_PERSON_WORD.fullmatch(m)}
-            == values
-            == claim_marks(rows[1]) - {"~", "user"}
-            and all(_USER_ACTOR.match(r) and not _VISIT_VERB.search(r) for r in rows)
-            and (corrector.valid_to is None or bool(_MOVE_VERB.search(rows[1])))
+            and said_values in (values, set())
+            and claim_marks(rows[1]) - {"~", "user"} in (values, set())
+            and not any(_VISIT_VERB.search(r) for r in rows)
+            and (corrector.valid_to is None or homes[2][1])
         )
 
     def _live_rows(self, *not_ids: UUID) -> list:
@@ -858,6 +928,37 @@ class FactManager:
             return None
         return pairs[0]
 
+    async def _lock_days(self, session: AsyncSession, *facts: Fact | None, wait: bool = True) -> bool:
+        """Exact-day dates: a transaction advisory lock per (agent, start day) of ``facts``, in sorted order. Dated
+        inserts (``_learn``) and corrections take them before their final check, so a correction's check sees a twin
+        written on its day, or the twin waits until the correction commits. ``wait=False`` (a transaction that may
+        already hold its own insert's day, so out of order) only tries, and returns False when a day is held."""
+        days = sorted({d for f in facts if f is not None and (d := period(f).valid_from) is not None})
+        fn = "pg_advisory_xact_lock" if wait else "pg_try_advisory_xact_lock"
+        lifted = wait and bool(days) and bool(getattr(self.db, "lock_timeout_seconds", 0))
+        if lifted:  # as the same-content lock in ``_learn``: a waiting write waits, never fails on the timeout
+            await session.execute(text("SET LOCAL lock_timeout = 0"))
+        for day in days:
+            got = await session.scalar(
+                text(f"SELECT {fn}(hashtextextended(:k, 0))"), {"k": f"fact-day:{self.agent_id}:{day}"}
+            )
+            if got is False:
+                return False
+        if lifted:
+            await session.execute(text("SET LOCAL lock_timeout = DEFAULT"))
+        return True
+
+    async def _lock_pair(self, session: AsyncSession, *ids: UUID) -> dict[UUID, Fact]:
+        """``ids``' rows of this agent locked in id order and read fresh (their ORM copies refreshed)."""
+        locked = await session.execute(
+            select(Fact)
+            .where(Fact.agent_id == self.agent_id, Fact.id.in_(ids))
+            .order_by(Fact.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        return {f.id: f for f in locked.scalars()}
+
     def _start_key(self, state: Fact, corrector: Fact, said: str) -> str:
         """A start correction's deferred record key: its own kind (a done record of one kind never ends the other),
         both rows (``_deferred_key``) and the user's turn it rests on."""
@@ -898,13 +999,22 @@ class FactManager:
         if self._llm is None:
             return other
         cls = None
+        key = self._start_key(state, corrector, said)  # what the judgment rests on, taken before it
         if self._key_budget_ok():
             judged = await self._classify_fact_pair(state.content, self._start_judged(corrector, said))
             cls = self._judged("start_correction", judged)
-        if not cls:
-            key = self._start_key(state, corrector, said)
+        # The rows as they are after the judgment (Codex round-4 answers, item 2): both days and both rows locked,
+        # the rows read fresh and the lookup run again; a row edited or a twin written meanwhile abstains. A day
+        # another writer holds defers it to the retry, which locks from a fresh transaction.
+        if not cls or not await self._lock_days(session, state, corrector, wait=False):
             data = {"key": key, "old_id": str(state.id), "new_id": str(corrector.id)}
             await self._emit_event(session, _CORRECTION_DEFER_EVENT, {**data, "kind": "start"})
+            return other
+        await self._lock_pair(session, state.id, corrector.id)
+        said = await self._start_evidence(key, state, corrector, session)
+        if said is None:
+            logger.info("Start correction %s: its rows changed during the judgment, nothing applied", corrector.id)
+            self._log_verdict("start_correction", cls, "discarded")
             return other
         self._log_verdict(
             "start_correction", cls, await self._apply_start_correction(cls, state, corrector, said, session)
@@ -1871,6 +1981,8 @@ class FactManager:
             source_ordinal=input.source_ordinal,
             overrides_prior=input.overrides_prior if input.overrides_prior else None,
         )
+        if self._exact_days_on():  # a correction checking this day for a twin waits for this insert, or it for it
+            await self._lock_days(session, fact)
         session.add(fact)
         await session.flush()
 
@@ -4448,14 +4560,8 @@ class FactManager:
                         await self._emit_event(session, _CORRECTION_TRIED_EVENT, {"key": rec.key})
                         await session.commit()
                         continue
-                    locked = await session.execute(
-                        select(Fact)
-                        .where(Fact.agent_id == self.agent_id, Fact.id.in_(ids))
-                        .order_by(Fact.id)
-                        .with_for_update()
-                        .execution_options(populate_existing=True)
-                    )
-                    rows = {f.id: f for f in locked.scalars()}
+                    await self._lock_days(session, old, new)  # their start days, as read before the judgment
+                    rows = await self._lock_pair(session, *ids)
                     old, new = rows.get(ids[0]), rows.get(ids[1])
                     done = await session.scalar(
                         select(Event.id)

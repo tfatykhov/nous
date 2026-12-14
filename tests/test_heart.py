@@ -450,20 +450,21 @@ async def test_events_emitted(heart, db):
         found = any(e.data.get("episode_id") == str(episode.id) for e in events)
         assert found, "episode_started event not found with correct episode_id"
 
-    # Learn a fact — should emit fact_learned (content must be >= 30 chars)
-    await heart.learn(
-        _fact_input(content="Event emission test fact for verifying event bus"),
-        session=session,
-    )
-
-    result2 = await session.execute(
-        select(Event).where(
-            Event.agent_id == heart.agent_id,
-            Event.event_type == "fact_learned",
+        # Inside the session block: after it closes, a reuse opens a transaction only gc releases
+        # Learn a fact — should emit fact_learned (content must be >= 30 chars)
+        await heart.learn(
+            _fact_input(content="Event emission test fact for verifying event bus"),
+            session=session,
         )
-    )
-    fact_events = result2.scalars().all()
-    assert len(fact_events) >= 1
+
+        result2 = await session.execute(
+            select(Event).where(
+                Event.agent_id == heart.agent_id,
+                Event.event_type == "fact_learned",
+            )
+        )
+        fact_events = result2.scalars().all()
+        assert len(fact_events) >= 1
 
 
 # ---------------------------------------------------------------------------

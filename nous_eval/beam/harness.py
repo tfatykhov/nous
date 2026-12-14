@@ -316,10 +316,15 @@ async def open_stack(
 # ---------------------------------------------------------------------------
 
 
-def render_transcript(session: Session, max_chars: int) -> str:
-    """layer.py's transcript: one ``User:``/``Assistant:`` line per message, capped, blank-line joined."""
+def render_entries(session: Session, max_chars: int) -> list[str]:
+    """layer.py's transcript messages: one ``User:``/``Assistant:`` line per message, capped."""
     label = {"user": "User", "assistant": "Assistant"}
-    return "\n\n".join(f"{label.get(m.role, m.role.title())}: {m.content[:max_chars]}" for m in session.messages)
+    return [f"{label.get(m.role, m.role.title())}: {m.content[:max_chars]}" for m in session.messages]
+
+
+def render_transcript(session: Session, max_chars: int) -> str:
+    """layer.py's transcript: ``render_entries`` blank-line joined."""
+    return "\n\n".join(render_entries(session, max_chars))
 
 
 async def count_rows(stack: Stack) -> dict[str, int]:
@@ -418,9 +423,9 @@ async def ingest_transcript(stack: Stack, session_id: str, session: Session, end
         await heart.deactivate_episode(episode.id)
     else:
         await heart.end_episode(episode.id, outcome="success", transcript=transcript)
-        if exact_day_dates_on(settings):  # as end_session: the user's retracting sentences, while roles are known
-            said = [m.content[: settings.transcript_message_max_chars] for m in session.messages if m.role == "user"]
-            await heart.facts.record_start_evidence(episode.id, said)
+        if exact_day_dates_on(settings):  # as end_session: a start correction's evidence, while roles are known
+            entries = render_entries(session, settings.transcript_message_max_chars)
+            await heart.facts.record_start_evidence(episode.id, entries)
         await _set_episode_times(stack, episode.id, session.started_at, ended)
     event = Event(
         type="session_ended",
