@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import time
 from datetime import UTC, date, datetime
 from unittest.mock import AsyncMock, MagicMock
@@ -202,27 +203,30 @@ async def _sleep(heart: Heart, settings: Settings) -> dict:
     return stats
 
 
-_QUERY_VECTOR = [1.0] + [0.0] * 1535  # what the stub embedder returns for the query
-
-
 async def _render(heart: Heart, settings: Settings, dates: _Dates, day: date | None) -> tuple[str, set[str]]:
-    """The read as ``recall_deep`` renders it, with dates. With ``day``: only the rows the date-window leg finds
-    for that day (the as-of answer); also returns their keys."""
+    """The read as ``recall_deep`` renders it, with dates, and the keys of the rows it shows. With ``day`` the
+    question names that day and the date-window parser returns it; the date leg is fused with the other legs, never
+    a filter, so the output is taken as it is."""
     dates.day = day
     brain = MagicMock(db=heart.db, agent_id=settings.agent_id)  # the real contradiction query
     for name in ("neighbors", "query", "_query", "get_contradictions"):
         setattr(brain, name, AsyncMock(return_value=[]))
-    results, stats = await run_recall_pipeline(
-        "Where is the office?", heart, brain, settings, limit=10, memory_types=["fact"]
-    )
-    if day is not None:
-        async with heart.db.session() as ses:
-            hits = await heart.facts._date_window_leg(ses, _QUERY_VECTOR, DateWindow(start=day, end=day), 50)
-        in_window = {i for i, _score in hits}
-        results = [r for r in results if r.id in in_window]
+    query = f"Where was the office on {day:%B} {day.day}, {day.year}?" if day else "Where is the office?"
+    results, stats = await run_recall_pipeline(query, heart, brain, settings, limit=10, memory_types=["fact"])
     rendered = _format_pipeline_text(results, stats, ["fact"], temporal_render=True)
     assert "check failed" not in rendered, rendered
     return rendered, {_BY_TEXT[r.description] for r in results}
+
+
+_TAG = re.compile(r"\[(since )?(\d{4}-\d{2}-\d{2})\]")
+
+
+def _tag_holds_on(tag: str, day: date) -> bool:
+    """What a rendered date tag says about ``day``: "[2026-02-03]" is that day only, "[since 2026-01-12]" from then
+    on."""
+    since, start = _TAG.fullmatch(tag).groups()
+    start = date.fromisoformat(start)
+    return start <= day if since else start == day
 
 
 D = date
@@ -259,20 +263,20 @@ COSINES = {"near": 0.9, "far": 0.3}
 def _expected(case: str, route: str, cos: str, s: bool) -> tuple[dict, list, bool]:
     """(retired row -> successor, the judgment trail at write / interrupted sleep / restored sleep, flagged).
 
-    Written from the rules before the run. Known gaps, reported and pinned as they are:
-    - a two-start correction ingested before the claim it corrects ("backfill") is judged with that claim as NEW
-      (two starts are judged in learned_at order; only a point/span pair is reoriented), so the CORRECTION label,
-      which reads NEW corrects OLD, never applies: both stay, flagged as a contradiction;
-    - on the summary route a point correction deferred by the key budget is never judged again: the contradiction
-      scan leaves a point beside a state alone, and rows without keys never reach the keyed sweep."""
+    Written from the rules before the run. A two-start correction ingested before the claim it corrects
+    ("backfill") is judged in statement order, the correction as NEW, when that order is reliable: under S the
+    episode times (``mentioned_at``); with S off only ``learned_at``, which puts the original last, so both stay,
+    flagged. A summary-route correction the key budget deferred is recorded and judged by the next sleep with
+    budget."""
     if case == "correction":  # near: the contradiction scan, which no key budget gates, replaces at write
         trail = [[], [], [("orig", "correction")]] if cos == "far" else [[("orig", "correction")]] * 3
         return {"orig": "correction"}, trail, False
-    if case == "point_correction":
-        if route == "summary":
-            return {}, [[], [], []], False
+    if case == "point_correction":  # summary: deferred by the budget at write, retried by sleep
         return {"orig_point": "correction"}, [[], [], [("orig_point", "correction")]], False
     if case == "backfill":
+        if s:  # statement order puts the correction last: judged as NEW, at write (near) or by the sweep (far)
+            judged = [("orig", "correction")]
+            return {"orig": "correction"}, ([[], [], judged] if cos == "far" else [judged] * 3), False
         judged = [("correction", "orig")]
         trail = [[], [], judged] if cos == "far" else [judged, judged, judged * (1 + (route == "list"))]
         return {}, trail, True
@@ -337,6 +341,9 @@ async def test_utterances_to_rendered_recall(db, monkeypatch, case, route, cos, 
         await _sleep(heart, settings)
         seen.append(list(calls))
         assert seen == trail
+        if retired:  # resolved: a later sleep judges nothing again
+            await _sleep(heart, settings)
+            assert calls == seen[-1]
 
         async with heart.db.session() as ses:
             rows = (await ses.execute(select(Fact).where(Fact.agent_id == settings.agent_id))).scalars().all()
@@ -354,11 +361,14 @@ async def test_utterances_to_rendered_recall(db, monkeypatch, case, route, cos, 
         assert found == active
         for key in active:
             assert f"{SAID[key][1]} {TAGS[key]}".strip() in current, current
-        for day in days:
+        for day in days:  # every row valid that day is shown; any other row's tag says it was not valid then
             as_of, found = await _render(heart, settings, dates, day)
-            assert found == {k for k in active if _on(k, day)}, (day, as_of)
+            assert {k for k in active if _on(k, day)} <= found <= active, (day, as_of)
             for key in found:
-                assert f"{SAID[key][1]} {TAGS[key]}" in as_of, as_of
+                assert f"{SAID[key][1]} {TAGS[key]}".strip() in as_of, as_of
+                if INTERVALS[key] is not None:  # the tag as rendered, read against the asked day
+                    (tag,) = re.findall(re.escape(SAID[key][1]) + r" (\[[^\]]*\])", as_of)
+                    assert _tag_holds_on(tag, day) is _on(key, day), (key, day, as_of)
     finally:
         async with db.session() as ses:
             for table in ("heart.facts", "heart.episodes", "nous_system.events", "brain.graph_edges"):
