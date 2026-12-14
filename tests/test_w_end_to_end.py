@@ -50,6 +50,12 @@ SAID = {
         {"valid_from": "2026-01-15"},
         datetime(2026, 1, 16, 9, tzinfo=UTC),
     ),
+    "orig_point": (  # the old one-day shape a correction to a state must still reach (Codex #1070)
+        "The movers finished at last and the office moved into its Quito site on January 15, a long day for all.",
+        "The office moved into its Quito site on 2026-01-15.",
+        {"event_date": "2026-01-15"},
+        datetime(2026, 1, 16, 9, tzinfo=UTC),
+    ),
     "correction": (
         "Correction to what I told you: the office moved to Quito on January 12, not January 15. Sorry about that.",
         "Correction: the office moved to Quito on 2026-01-12, not on 2026-01-15.",
@@ -86,6 +92,7 @@ CORRECTION_VERDICT = {
 # (old, new) -> what a faithful judge says. Anything not listed is a pair no path should judge.
 JUDGE = {
     ("orig", "correction"): CORRECTION_VERDICT,
+    ("orig_point", "correction"): CORRECTION_VERDICT,
     # backfill: the correction stored first; the original is no correction of it, the two disagree
     ("correction", "orig"): {"relation": "CONTRADICTION", "current_fact": "old", "confidence": 0.9},
     ("orig", "ambiguous"): {"relation": "REFINEMENT", "current_fact": "new", "confidence": 0.8},
@@ -195,7 +202,12 @@ async def _sleep(heart: Heart, settings: Settings) -> dict:
     return stats
 
 
-async def _render(heart: Heart, settings: Settings, dates: _Dates, day: date | None) -> str:
+_QUERY_VECTOR = [1.0] + [0.0] * 1535  # what the stub embedder returns for the query
+
+
+async def _render(heart: Heart, settings: Settings, dates: _Dates, day: date | None) -> tuple[str, set[str]]:
+    """The read as ``recall_deep`` renders it, with dates. With ``day``: only the rows the date-window leg finds
+    for that day (the as-of answer); also returns their keys."""
     dates.day = day
     brain = MagicMock(db=heart.db, agent_id=settings.agent_id)  # the real contradiction query
     for name in ("neighbors", "query", "_query", "get_contradictions"):
@@ -203,37 +215,92 @@ async def _render(heart: Heart, settings: Settings, dates: _Dates, day: date | N
     results, stats = await run_recall_pipeline(
         "Where is the office?", heart, brain, settings, limit=10, memory_types=["fact"]
     )
-    return _format_pipeline_text(results, stats, ["fact"], temporal_render=True)
+    if day is not None:
+        async with heart.db.session() as ses:
+            hits = await heart.facts._date_window_leg(ses, _QUERY_VECTOR, DateWindow(start=day, end=day), 50)
+        in_window = {i for i, _score in hits}
+        results = [r for r in results if r.id in in_window]
+    rendered = _format_pipeline_text(results, stats, ["fact"], temporal_render=True)
+    assert "check failed" not in rendered, rendered
+    return rendered, {_BY_TEXT[r.description] for r in results}
 
 
-CASES = {
-    # case: (episodes in ingestion order, rows active afterwards, retired row -> its successor)
-    "correction": (("orig", "correction"), {"correction"}, {"orig": "correction"}),
-    "visit": (("orig", "visit"), {"orig", "visit"}, {}),
-    "ambiguous": (("orig", "ambiguous"), {"orig", "ambiguous"}, {}),
-    "negation": (("orig", "negation"), {"orig", "negation"}, {}),
-    "backfill": (("correction", "orig"), {"correction"}, {"orig": "correction"}),
+D = date
+# Each stored row's own dates, which no case here changes (nothing is closed).
+INTERVALS = {
+    "orig": (D(2026, 1, 15), None),
+    "orig_point": (D(2026, 1, 15), D(2026, 1, 15)),
+    "correction": (D(2026, 1, 12), None),
+    "visit": (D(2026, 2, 3), D(2026, 2, 3)),
+    "negation": (D(2026, 3, 1), D(2026, 3, 1)),
+    "ambiguous": None,
 }
-# Gap (reported, not fixed here): a correction stored before the claim it corrects is judged with that claim as
-# NEW, and the CORRECTION label only reads "NEW corrects OLD", so both stay (flagged) on every route.
-_BACKFILL_GAP = pytest.mark.xfail(strict=True, reason="a correction ingested before its claim is never applied")
-# What each kept row renders as, S on or off (a visit or a stay never ends a state; S off invents no end).
 TAGS = {
     "orig": "[since 2026-01-15]",
+    "orig_point": "[2026-01-15]",
     "correction": "[since 2026-01-12]",
     "visit": "[2026-02-03]",
     "ambiguous": "",
     "negation": "[2026-03-01]",
 }
+# case: (episodes in ingestion order, as-of days that tell the rows apart)
+CASES = {
+    "correction": (("orig", "correction"), (D(2026, 1, 11), D(2026, 1, 13), D(2026, 1, 15))),
+    "point_correction": (("orig_point", "correction"), (D(2026, 1, 11), D(2026, 1, 13), D(2026, 1, 15))),
+    "backfill": (("correction", "orig"), (D(2026, 1, 11), D(2026, 1, 13), D(2026, 1, 15))),
+    "point_backfill": (("correction", "orig_point"), (D(2026, 1, 11), D(2026, 1, 13), D(2026, 1, 15))),
+    "visit": (("orig", "visit"), (D(2026, 1, 14), D(2026, 2, 3), D(2026, 2, 4))),
+    "ambiguous": (("orig", "ambiguous"), (D(2026, 1, 14), D(2026, 1, 20))),
+    "negation": (("orig", "negation"), (D(2026, 1, 14), D(2026, 3, 1), D(2026, 3, 2))),
+}
 COSINES = {"near": 0.9, "far": 0.3}
+
+
+def _expected(case: str, route: str, cos: str, s: bool) -> tuple[dict, list, bool]:
+    """(retired row -> successor, the judgment trail at write / interrupted sleep / restored sleep, flagged).
+
+    Written from the rules before the run. Known gaps, reported and pinned as they are:
+    - a two-start correction ingested before the claim it corrects ("backfill") is judged with that claim as NEW
+      (two starts are judged in learned_at order; only a point/span pair is reoriented), so the CORRECTION label,
+      which reads NEW corrects OLD, never applies: both stay, flagged as a contradiction;
+    - on the summary route a point correction deferred by the key budget is never judged again: the contradiction
+      scan leaves a point beside a state alone, and rows without keys never reach the keyed sweep."""
+    if case == "correction":  # near: the contradiction scan, which no key budget gates, replaces at write
+        trail = [[], [], [("orig", "correction")]] if cos == "far" else [[("orig", "correction")]] * 3
+        return {"orig": "correction"}, trail, False
+    if case == "point_correction":
+        if route == "summary":
+            return {}, [[], [], []], False
+        return {"orig_point": "correction"}, [[], [], [("orig_point", "correction")]], False
+    if case == "backfill":
+        judged = [("correction", "orig")]
+        trail = [[], [], judged] if cos == "far" else [judged, judged, judged * (1 + (route == "list"))]
+        return {}, trail, True
+    if case == "point_backfill":
+        if route == "list" and s:  # the sweep orients the pair point first, by statement time
+            return {"orig_point": "correction"}, [[], [], [("orig_point", "correction")]], False
+        return {}, [[], [], []], False  # S off: learned_at puts the point last, no reliable order; left alone
+    if case == "ambiguous":  # a REFINEMENT: both stay; the keyed sweep judges it again each time it runs
+        judged = [("orig", "ambiguous")]
+        if cos == "far":
+            return {}, [[], [], judged], False
+        return {}, [judged, judged, judged * (1 + (route == "list"))], False
+    return {}, [[], [], []], False  # a visit or a negated move on another day: never judged against the state
+
+
+def _on(key: str, day: date) -> bool:
+    span = INTERVALS[key]
+    return span is not None and span[0] <= day and (span[1] is None or day <= span[1])
 
 
 @pytest.mark.postgres_only
 @pytest.mark.parametrize("s", [False, True], ids=["s_off", "s_on"])
 @pytest.mark.parametrize(("route", "cos"), [("summary", "near"), ("list", "near"), ("list", "far")])
-@pytest.mark.parametrize("case", [*list(CASES)[:-1], pytest.param("backfill", marks=_BACKFILL_GAP)])
+@pytest.mark.parametrize("case", list(CASES))
 async def test_utterances_to_rendered_recall(db, monkeypatch, case, route, cos, s):
-    episodes, active, retired = CASES[case]
+    episodes, days = CASES[case]
+    retired, trail, flagged = _expected(case, route, cos, s)
+    active = set(episodes) - set(retired)
     settings = Settings().model_copy(
         update={
             "agent_id": f"w-e2e-{uuid4().hex[:12]}",
@@ -263,38 +330,35 @@ async def test_utterances_to_rendered_recall(db, monkeypatch, case, route, cos, 
     try:
         await _episode(heart, episodes[0], route, settings, spent=False)
         await _episode(heart, episodes[1], route, settings, spent=True)
-        steps = [(await _active(heart, settings), list(calls))]
+        seen = [list(calls)]
         await _sleep(heart, settings)  # interrupted: the budget is still spent
-        steps.append((await _active(heart, settings), list(calls)))
+        seen.append(list(calls))
         heart.facts._key_bucket = -1  # the hour rolls over: the budget is back
         await _sleep(heart, settings)
-        steps.append((await _active(heart, settings), list(calls)))
-        if case == "correction":
-            # Near, the contradiction scan (which no key budget gates) replaces at write on either route. Far, only
-            # the keys link the pair: the write defers, the interrupted sleep defers, the restored sleep replaces.
-            deferred = cos == "far"
-            judged = [("orig", "correction")]
-            kept = ({"orig", "correction"}, []) if deferred else ({"correction"}, judged)
-            assert steps == [kept, kept, ({"correction"}, judged)]
-        elif case in ("visit", "negation"):
-            assert [c for _a, c in steps] == [[], [], []]  # a point beside a state is never judged against it
+        seen.append(list(calls))
+        assert seen == trail
 
         async with heart.db.session() as ses:
             rows = (await ses.execute(select(Fact).where(Fact.agent_id == settings.agent_id))).scalars().all()
         by_key = {_BY_TEXT[r.content]: r for r in rows}
         assert set(by_key) == set(episodes)  # every utterance stored once, nothing merged
         assert all((r.subject_key is not None) is (route == "list") for r in rows)  # the route that stored it
-        assert {k for k, r in by_key.items() if r.active} == active, steps
+        assert {k for k, r in by_key.items() if r.active} == active
         assert {k: _key_of(by_key, r.superseded_by) for k, r in by_key.items() if not r.active} == retired
+        a, b = (by_key[k] for k in episodes)
+        assert (a.contradiction_of == b.id or b.contradiction_of == a.id) is flagged
+        for key in episodes:  # nothing closed: each row keeps its own dates
+            assert (by_key[key].valid_from, by_key[key].valid_to) == (INTERVALS[key] or (None, None))
 
-        current = await _render(heart, settings, dates, None)
-        as_of = await _render(heart, settings, dates, date(2026, 1, 13))
-        for text_ in (current, as_of):
-            for key in episodes:
-                stored = SAID[key][1]
-                assert (stored in text_) is (key in active), (key, text_)
-                if key in active and TAGS[key]:
-                    assert f"{stored} {TAGS[key]}" in text_, text_
+        current, found = await _render(heart, settings, dates, None)
+        assert found == active
+        for key in active:
+            assert f"{SAID[key][1]} {TAGS[key]}".strip() in current, current
+        for day in days:
+            as_of, found = await _render(heart, settings, dates, day)
+            assert found == {k for k in active if _on(k, day)}, (day, as_of)
+            for key in found:
+                assert f"{SAID[key][1]} {TAGS[key]}" in as_of, as_of
     finally:
         async with db.session() as ses:
             for table in ("heart.facts", "heart.episodes", "nous_system.events", "brain.graph_edges"):
@@ -305,9 +369,3 @@ async def test_utterances_to_rendered_recall(db, monkeypatch, case, route, cos, 
 
 def _key_of(by_key: dict, fact_id) -> str | None:
     return next((k for k, r in by_key.items() if r.id == fact_id), None)
-
-
-async def _active(heart, settings) -> set[str]:
-    async with heart.db.session() as ses:
-        rows = (await ses.execute(select(Fact).where(Fact.agent_id == settings.agent_id))).scalars().all()
-    return {_BY_TEXT[r.content] for r in rows if r.active}
