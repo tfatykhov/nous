@@ -386,6 +386,7 @@ FACT_SOURCE_MARKERS: dict[str, str] = {
     "reflection": "inferred",
     "cluster_consolidation": "merged",
     "contradiction_resolution": "merged",
+    "start_correction": "merged",  # a start correction's derived successor (facts._START_SUCCESSOR_SOURCE)
     OUTSIDE_REPORT_SOURCE: "outside",
 }
 

@@ -10,13 +10,15 @@ replaces, with lineage. With the switch off the write path is main's.
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, date, datetime
 from itertools import permutations
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
+import sqlalchemy as sa
 from sqlalchemy import select
 
 from nous.heart.facts import FactManager
@@ -632,6 +634,48 @@ async def test_the_keyed_sweep_resolves_different_starts_by_verdict(heart, monke
         assert await heart.facts.find_key_conflict_pairs(limit=10) == []  # converged under S
     else:  # a corrected start: the later statement wins although its start is earlier, no end stamped
         assert superseded is True and o.active is False and o.superseded_by == new.id and o.valid_to is None
+
+
+# Live gate 2026-12-14: the list extractor wrote a correction as "... (corrected from <old day>)".
+CORRECTED_FROM = "The user has been based in Lima since 2026-06-02 (corrected from June 9)."
+CORRECTED_FROM_OTHER = "The user has been based in Lima since 2026-06-02 (corrected from June 7)."  # not the old day
+# res-3's wording (Codex round 7): words naming the earlier statement sit between "from" and the old day
+CORRECTED_FROM_EARLIER = JUNE_9.replace("2026-06-09.", "2026-06-02 (corrected from the earlier stated June 9).")
+# another milestone on the old day is not the old claim
+CORRECTED_FROM_MILESTONE = JUNE_9.replace("2026-06-09.", "2026-06-02 (corrected from the lease signing on June 9).")
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("s", [False, True], ids=["s_off", "s_on"])
+@pytest.mark.parametrize("path", ["write", "sweep"])
+@pytest.mark.parametrize(
+    ("text", "replaced"),
+    [
+        (CORRECTED_FROM, True),
+        (CORRECTED_FROM_EARLIER, True),
+        (CORRECTED_FROM_OTHER, False),
+        (CORRECTED_FROM_MILESTONE, False),
+    ],
+    ids=["corrected_from", "earlier_stated", "other_day", "milestone"],
+)
+@pytest.mark.usefixtures("own_agent")
+async def test_corrected_from_retracts_the_old_day_on_both_keyed_paths(heart, monkeypatch, s, path, text, replaced):
+    if path == "write":
+        _setup(heart, monkeypatch, s=s, keys=True, verdict=CORRECTED)
+        a = await _learn(heart, None, JUNE_9, 1.0, keys=True, valid_from="2026-06-09")
+        b = await _learn(heart, None, text, 0.97, keys=True, valid_from="2026-06-02")
+    else:
+        _flags(heart, s=s, **EXACT)
+        _classifier(monkeypatch, heart, CORRECTED)
+        agent = heart.facts.agent_id
+        a = (await _stored(heart, agent, JUNE_9, datetime(2026, 11, 1, tzinfo=UTC), valid_from=D(2026, 6, 9))).id
+        b = (await _stored(heart, agent, text, datetime(2026, 11, 2, tzinfo=UTC), valid_from=D(2026, 6, 2))).id
+        (p,) = await heart.facts.find_key_conflict_pairs(limit=10)
+        assert await heart.facts.resolve_key_conflict_pair(p["id1"], p["id2"], p["c1"], p["c2"]) is replaced
+    async with heart.db.session() as session:
+        old, new = await _row(session, a), await _row(session, b)
+    assert (old.active is False and old.superseded_by == b) is replaced
+    assert old.active is not replaced and new.active
 
 
 @pytest.mark.postgres_only
@@ -1400,7 +1444,15 @@ LIMA_2025 = "The user has been based in Lima since 2025-06-09."
         ((JUNE_9, D(2026, 6, 9)), ("Actually it was June 2, not the 9th of June.", D(2026, 6, 2)), None, True),
         ((LIMA_2025, D(2025, 6, 9)), ("Correction: since June 2, 2026, not June 9, 2025.", D(2026, 6, 2)), None, True),
         (("The office is in Lima.", None), ("Correction: the office is in Quito, not Lima.", None), "value", True),
+        ((JUNE_9, D(2026, 6, 9)), (CORRECTED_FROM, D(2026, 6, 2)), None, True),
+        ((JUNE_9, D(2026, 6, 9)), (CORRECTED_FROM_EARLIER, D(2026, 6, 2)), None, True),
+        (("The office is in Lima.", None), ("The office is in Quito (corrected from Lima).", None), "value", True),
         # Codex: an unrelated "not" binds nothing
+        ((JUNE_9, D(2026, 6, 9)), (CORRECTED_FROM_OTHER, D(2026, 6, 2)), None, False),
+        ((JUNE_9, D(2026, 6, 9)), (CORRECTED_FROM_MILESTONE, D(2026, 6, 2)), None, False),
+        (("The office is in Lima.", None), ("The office is in Quito (corrected from Cusco).", None), "value", False),
+        # an undated old row never matches the old day (Codex round 7: no NULL as a match)
+        (("The user is based in Lima.", None), (CORRECTED_FROM, D(2026, 6, 2)), ("2026-06-09", "2026-06-02"), False),
         ((LIMA, D(2026, 4, 1)), (TWO_MOVES, D(2026, 7, 1)), ("2026-04-01", "2026-07-01"), False),
         ((JUNE_9, D(2026, 6, 9)), ("Correction: since 2026-06-02, June 9 was not right.", D(2026, 6, 2)), None, False),
         ((JUNE_9, D(2026, 6, 9)), ("Not since June 2, but since June 9 it was Lima.", D(2026, 6, 2)), None, False),
@@ -1412,6 +1464,8 @@ LIMA_2025 = "The user has been based in Lima since 2025-06-09."
     ],
     ids=[
         *("bound_not", "not_on_iso", "instead_of", "actually_not_the", "years_matched", "value_bound"),
+        *("corrected_from_day", "corrected_from_earlier", "corrected_from_value"),
+        *("corrected_from_other_day", "corrected_from_milestone", "corrected_from_other_value", "undated_old"),
         *("unrelated_not", "not_after_day", "not_before_new_day", "value_unbound"),
         *("years_swapped", "old_day_wrong_year", "new_day_wrong_year"),
     ],
@@ -2428,3 +2482,516 @@ async def test_a_weak_band_verdict_never_folds_a_claim_leg1_left_unjudged(
     assert sorted(r.content for r in rows) == ([OFFICE_QUITO] if b == a else sorted([OFFICE_QUITO, second]))
     reason = "band_weak_verdict" if native <= sim < 0.95 else "leg1_tiebreaker_no_verdict"  # the band ran
     assert _keep_both_lines(caplog) == ([] if b == a else [f"reason={reason} same_subject=True"])
+
+
+# Codex round-5 answers, item 2: a row edited while the judge ran is never retired on the verdict about its old text.
+JUNE_9_QUITO = JUNE_9.replace("Lima", "Quito")
+
+
+def _editing_judge(heart, fact_id, change: str, verdict: dict = CORRECTED, said: str = "Lima", to: str = JUNE_9_QUITO):
+    """A judge that, on its first call, commits an edit of ``fact_id`` to ``to`` from a second connection (or, for
+    the control, only opens one), then rules ``verdict`` on an old text naming ``said`` and UNRELATED on any other."""
+    edited = []
+
+    async def judge(old: str, new: str) -> dict:
+        if not edited:
+            edited.append(True)
+            if change == "edited":
+                await _edit(heart, fact_id, content=to)
+            else:
+                async with heart.db.session() as s:
+                    await s.get(Fact, fact_id)
+        return dict(verdict) if said in old else dict(UNRELATED)
+
+    return judge
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("change", ["edited", "none"])
+@pytest.mark.parametrize("path", ["subject", "keyed", "scan"])
+@pytest.mark.usefixtures("own_agent")
+async def test_a_correction_rechecks_its_rows_after_the_judgment(heart, monkeypatch, path, change):
+    """S off: Lima from June 9, then the June 2 correction at cosine 0.97. While the judge runs a second connection
+    edits the original to Quito: the verdict on the Lima text retires nothing. Unchanged, it still replaces."""
+    cls = _setup(heart, monkeypatch, s=False, keys=path == "keyed", verdict=CORRECTED)
+    subject = "unknown" if path == "scan" else "office location"
+    slot = ("user", "residence") if path == "keyed" else None
+    first = await _learn_as(heart, JUNE_9, "2026-06-09", 1.0, slot, subject)
+    cls.side_effect = _editing_judge(heart, first, change)
+    second = await _learn_as(heart, JUNE_2, "2026-06-02", 0.97, slot, subject)
+    async with heart.db.session() as session:
+        old, new = await _row(session, first), await _row(session, second)
+    assert cls.await_count >= 1 and new.active and new.superseded_by is None
+    if change == "edited":
+        assert old.active and old.superseded_by is None and old.content == JUNE_9_QUITO
+        assert new.contradiction_of is None  # abstained: a verdict on another text flags nothing
+    else:
+        assert old.active is False and old.superseded_by == second
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("change", ["edited", "none"])
+@pytest.mark.usefixtures("own_agent")
+async def test_a_swept_correction_rechecks_its_rows_after_the_judgment(heart, monkeypatch, change):
+    """The keyed sweep, S off: the same edit during the judgment leaves the original and records no keep-both."""
+    cls, _budget, old, new = await _kept_pair(heart, monkeypatch, verdict=CORRECTED)
+    await _edit(heart, old.id, content=JUNE_9, valid_from=D(2026, 6, 9))
+    await _edit(heart, new.id, content=JUNE_2, valid_from=D(2026, 6, 2))
+    cls.side_effect = _editing_judge(heart, old.id, change)
+    assert await _sweep(heart) == [change == "none"]
+    async with heart.db.session() as session:
+        o = await _row(session, old.id)
+    assert cls.await_count == 1
+    if change == "edited":
+        assert o.active and o.superseded_by is None and o.content == JUNE_9_QUITO
+        assert await _kept_records(heart) == 0  # abstained, so judged again on its new text
+    else:
+        assert o.active is False and o.superseded_by == new.id
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("keys", [False, True], ids=["subject", "keyed"])
+@pytest.mark.usefixtures("own_agent")
+async def test_a_correction_whose_day_is_held_is_deferred_to_the_retry(heart, monkeypatch, keys):
+    """Another transaction holds June 9: the write never waits for it (it holds its own day, out of order), retires
+    nothing and records the pair; the retry, once the day is free, replaces the original."""
+    from sqlalchemy import text
+
+    cls = _setup(heart, monkeypatch, s=False, keys=keys, verdict=CORRECTED)
+    first = await _learn(heart, None, JUNE_9, 1.0, keys=keys, valid_from="2026-06-09")
+    async with heart.db.session() as holder:
+        key = f"fact-day:{heart.facts.agent_id}:2026-06-09"
+        await holder.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"), {"k": key})
+        second = await _learn(heart, None, JUNE_2, 0.97, keys=keys, valid_from="2026-06-02")
+        async with heart.db.session() as session:
+            assert (await _row(session, first)).active
+        await holder.rollback()
+    assert await heart.facts.retry_deferred_corrections() == 1
+    async with heart.db.session() as session:
+        assert (await _row(session, first)).superseded_by == second
+    assert cls.await_count >= 2
+
+
+# The same race for the other writes a judgment makes: the shared UPDATE supersede (one start, or none), the
+# adjudicated UPDATE that closes the earlier start under S, and the adjudicated CONTRADICTION that flags both.
+HEAD_QUITO = "The head office is located in the city of Quito."
+HEAD_BOGOTA = "The head office is located in the city of Bogota."
+WRITES = {
+    "update": (False, UPDATE_NEW, (HEAD_QUITO, None), (HEAD_BOGOTA, None), 0.9),
+    "adjudicated_update": (True, UPDATE_NEW, (QUITO, "2026-01-15"), (BOGOTA, "2026-07-01"), 0.97),
+    "adjudicated_contradiction": (
+        False,
+        {**CONTRADICTION, "confidence": 0.99},
+        (QUITO, "2026-01-15"),
+        (BOGOTA, "2026-07-01"),
+        0.97,
+    ),
+}
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("change", ["edited", "none"])
+@pytest.mark.parametrize("path", ["subject", "keyed", "scan"])
+@pytest.mark.parametrize("write", list(WRITES))
+@pytest.mark.usefixtures("own_agent")
+async def test_a_judged_write_rechecks_its_rows_after_the_judgment(heart, monkeypatch, write, path, change):
+    """While the judge runs a second connection edits the first row to Lima: the verdict on the Quito text neither
+    retires, closes nor flags it. Unchanged, each write still happens."""
+    s, verdict, first, second, sim = WRITES[write]
+    cls = _setup(heart, monkeypatch, s=s, keys=path == "keyed", verdict=verdict)
+    subject = "unknown" if path == "scan" else "office location"
+    slot = ("office", "location") if path == "keyed" else None
+    a = await _learn_as(heart, first[0], first[1], 1.0, slot, subject)
+    cls.side_effect = _editing_judge(heart, a, change, verdict, "Quito", first[0].replace("Quito", "Lima"))
+    b = await _learn_as(heart, second[0], second[1], sim, slot, subject)
+    async with heart.db.session() as session:
+        old, new = await _row(session, a), await _row(session, b)
+    assert cls.await_count >= 1 and new.active and new.superseded_by is None
+    done = {
+        "update": old.active is False and old.superseded_by == b,
+        "adjudicated_update": old.active and old.valid_to == D(2026, 6, 30),
+        "adjudicated_contradiction": old.active and new.contradiction_of == a,
+    }[write]
+    assert done is (change == "none")
+    if change == "edited":
+        assert old.active and old.valid_to is None and new.contradiction_of is None and "Lima" in old.content
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("change", ["edited", "none"])
+@pytest.mark.usefixtures("own_agent")
+async def test_a_swept_move_rechecks_its_rows_after_the_judgment(heart, monkeypatch, change):
+    """The keyed sweep, S on: an UPDATE on the Quito text closes nothing once the row was edited meanwhile."""
+    cls, _budget, old, _new = await _kept_pair(heart, monkeypatch, s=True)
+    cls.side_effect = _editing_judge(heart, old.id, change, UPDATE_NEW, "Quito", QUITO.replace("Quito", "Lima"))
+    await _sweep(heart)
+    async with heart.db.session() as session:
+        o = await _row(session, old.id)
+    assert cls.await_count == 1 and o.active
+    assert o.valid_to == (None if change == "edited" else D(2026, 6, 30))
+
+
+UNDATED_QUITO = "The office is in Quito, in the old town near the main square."
+BOGOTA_UPDATE = "The office is in Bogota now, in the old town near the main square."
+
+
+async def _undated_quito(heart, monkeypatch):
+    """Codex round-6 answers, item 2: dedup 0.80, S off, an undated Quito row stored and committed."""
+    cls = _setup(heart, monkeypatch, s=False)
+    _flags(heart, s=False, r2=False, fact_native_cosine_threshold=0.80, **EXACT)
+    monkeypatch.setattr(heart.facts, "_band_budget_ok", lambda: True)
+    return cls, await _learn(heart, None, UNDATED_QUITO, 1.0)
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("change", ["confirmed_and_dated", "none"])
+@pytest.mark.usefixtures("own_agent")
+async def test_a_band_verdict_on_a_dupe_dated_during_its_judgment_is_discarded(heart, monkeypatch, change):
+    """While a 0.90 Bogota UPDATE was judged against undated Quito, a second learn confirmed Quito with June 9 and
+    committed; the first writer then retired Quito and cut its confidence from the stale row. Now the dupe is
+    locked and read fresh after the judgment: the verdict is discarded, Bogota still stored. The control applies."""
+    cls, quito = await _undated_quito(heart, monkeypatch)
+
+    async def judge(old: str, new: str) -> dict:
+        if change != "none":  # a write outside the agent's lock (a learn now waits for it), committed meanwhile
+            async with heart.db.session() as s:
+                row = await s.get(Fact, quito)
+                row.valid_from = row.valid_to = row.event_date = D(2026, 6, 9)
+                await s.commit()
+        return dict(UPDATE_NEW)
+
+    cls.side_effect = judge
+    bogota = await _learn(heart, None, BOGOTA_UPDATE, 0.9)
+    async with heart.db.session() as session:
+        q, b = await _row(session, quito), await _row(session, bogota)
+    assert cls.await_count == 1 and b.active and bogota != quito
+    if change == "none":
+        assert q.active is False and q.superseded_by == bogota and q.confidence == pytest.approx(0.3)
+    else:
+        assert q.active and q.superseded_by is None and q.confidence == 1.0
+        assert (q.valid_from, q.event_date) == (D(2026, 6, 9), D(2026, 6, 9))
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("change", ["retired", "dated", "none"])
+@pytest.mark.usefixtures("own_agent")
+async def test_a_date_copy_rechecks_the_dupe_under_its_row_lock(heart, monkeypatch, change):
+    """A dated restatement confirms undated Quito and copies June 9 onto it. A second connection retiring Quito or
+    dating it June 10 after the dedup read: no date is written onto a retired row or over another date, and since
+    round 8 the restatement is kept as its own June 9 claim (the confirmation's recheck). The control copies June 9."""
+    _cls, quito = await _undated_quito(heart, monkeypatch)
+    band = heart.facts._classify_dupe_in_band
+
+    async def racing_band(dupe, *args):
+        async with heart.db.session() as s:
+            row = await s.get(Fact, quito)
+            if change == "retired":
+                row.active = False
+            elif change == "dated":
+                row.valid_from = row.valid_to = row.event_date = D(2026, 6, 10)
+            await s.commit()
+        return await band(dupe, *args)
+
+    monkeypatch.setattr(heart.facts, "_classify_dupe_in_band", racing_band)
+    again = await _learn(heart, None, UNDATED_QUITO, 1.0, event_date=D(2026, 6, 9))
+    async with heart.db.session() as session:
+        q, a = await _row(session, quito), await _row(session, again)
+    assert (again == quito) is (change == "none")
+    expected = {"retired": None, "dated": D(2026, 6, 10), "none": D(2026, 6, 9)}[change]
+    assert (q.valid_from, q.event_date) == (expected, expected)
+    assert a.active and a.event_date == D(2026, 6, 9)
+
+
+@pytest.mark.postgres_only
+@pytest.mark.usefixtures("own_agent")
+async def test_a_failed_band_recheck_keeps_the_new_fact(heart, monkeypatch):
+    """The recheck's row lock fails (a lock timeout or deadlock, here a failing statement): its savepoint undoes
+    only the check, the verdict is discarded and Bogota is still stored. Before, the whole learn failed."""
+    cls, quito = await _undated_quito(heart, monkeypatch)
+    cls.return_value = dict(UPDATE_NEW)
+
+    async def failing_lock(session, *ids):
+        await session.execute(sa.text("SELECT 1 / 0"))
+
+    monkeypatch.setattr(heart.facts, "_lock_pair", failing_lock)
+    bogota = await _learn(heart, None, BOGOTA_UPDATE, 0.9)
+    async with heart.db.session() as session:
+        q, b = await _row(session, quito), await _row(session, bogota)
+    assert cls.await_count == 1 and b.active and q.active and q.superseded_by is None and q.confidence == 1.0
+
+
+QUITO_AGAIN = "The office is in Quito, in the old town by the main square, as before."
+QUITO_ONCE_MORE = "The office is in Quito, in the old town close to the main square."
+REFINES = {"relation": "REFINEMENT", "current_fact": "", "confidence": 0.9}
+
+
+async def _restating_quito(heart, monkeypatch, sim: float):
+    """Codex round-7 answers, item 1: S off, dedup 0.80, undated Quito. At 0.82 the band's tiebreaker rules the
+    restatement a duplicate (scripted); at 0.99 no classifier is asked."""
+    cls, quito = await _undated_quito(heart, monkeypatch)
+    if sim < 0.95:
+        cls.return_value = dict(REFINES)
+        monkeypatch.setattr(heart.facts, "is_distinct_fact", AsyncMock(return_value=False))
+    else:
+        monkeypatch.setattr(heart.facts, "_llm", None)
+    return quito
+
+
+async def _count(heart, fact_id) -> int:
+    async with heart.db.session() as session:
+        return (await _row(session, fact_id)).confirmation_count
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("race", ["other_day", "retired", "same_day", "learned"])
+@pytest.mark.parametrize("sim", [0.82, 0.99])
+@pytest.mark.usefixtures("own_agent")
+async def test_a_confirmation_rechecks_a_dupe_changed_after_its_duplicate_read(heart, monkeypatch, sim, race):
+    """A June 10 restatement of undated Quito is paused after its duplicate read. Meanwhile a write outside the
+    agent's lock dates Quito June 9, or retires it. Before, the first learn then confirmed that same row: June 10
+    was lost, and the count rose on a June 9 or retired row. Now it keeps June 10 as its own claim. The same-day
+    control, Quito dated June 10, still merges. A second learn of June 9 (Codex's repro) now waits for the first's
+    commit (round 9, the agent's writers one at a time) and is stored beside it."""
+    quito = await _restating_quito(heart, monkeypatch, sim)
+    find, after = heart.facts._find_duplicate, {}
+
+    async def race_now() -> None:
+        if race == "learned":
+            second = _learn(heart, None, QUITO_ONCE_MORE, sim, event_date=D(2026, 6, 9))
+            after["second"] = asyncio.create_task(second)
+            await asyncio.wait({after["second"]}, timeout=1)  # it waits for this writer's commit
+        else:
+            async with heart.db.session() as s:
+                row = await s.get(Fact, quito)
+                if race == "retired":
+                    row.active = False
+                else:
+                    row.valid_from = row.valid_to = row.event_date = D(2026, 6, 9 if race == "other_day" else 10)
+                await s.commit()
+        after["count"] = await _count(heart, quito)
+
+    async def paused(*args, **kwargs):
+        found = await find(*args, **kwargs)
+        if not after:  # the first learn only: the second's own read passes through
+            after["race"] = True
+            await asyncio.wait_for(race_now(), 30)
+        return found
+
+    monkeypatch.setattr(heart.facts, "_find_duplicate", paused)
+    first = await asyncio.wait_for(_learn(heart, None, QUITO_AGAIN, sim, event_date=D(2026, 6, 10)), 60)
+    second = await asyncio.wait_for(after["second"], 60) if race == "learned" else None
+    async with heart.db.session() as session:
+        q, a = await _row(session, quito), await _row(session, first)
+        b = await _row(session, second) if second else None
+    if race in ("same_day", "learned"):
+        assert first == quito and q.confirmation_count == after["count"] + 1
+        assert (q.valid_from, q.event_date) == (D(2026, 6, 10), D(2026, 6, 10))
+        if b is not None:
+            assert second != quito and b.active and b.event_date == D(2026, 6, 9)
+        return
+    assert first != quito and a.active and (a.valid_from, a.event_date) == (D(2026, 6, 10), D(2026, 6, 10))
+    assert q.confirmation_count == after["count"]  # no count, no metadata from the June 10 claim
+    if race == "retired":
+        assert q.active is False and q.event_date is None
+    else:
+        assert q.active and (q.valid_from, q.event_date) == (D(2026, 6, 9), D(2026, 6, 9))
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("sim", [0.82, 0.99])
+@pytest.mark.usefixtures("own_agent")
+async def test_sequential_restatements_on_two_days_store_both_dates(heart, monkeypatch, sim):
+    """The control for the race above: June 9 confirms undated Quito, then June 10 is stored beside it."""
+    quito = await _restating_quito(heart, monkeypatch, sim)
+    assert await _learn(heart, None, QUITO_ONCE_MORE, sim, event_date=D(2026, 6, 9)) == quito
+    first = await _learn(heart, None, QUITO_AGAIN, sim, event_date=D(2026, 6, 10))
+    async with heart.db.session() as session:
+        q, a = await _row(session, quito), await _row(session, first)
+    assert first != quito and a.active and a.event_date == D(2026, 6, 10)
+    assert q.active and q.event_date == D(2026, 6, 9)
+
+
+@pytest.mark.postgres_only
+@pytest.mark.usefixtures("own_agent")
+async def test_a_failed_confirmation_recheck_keeps_the_input(heart, monkeypatch):
+    """The confirmation's row lock fails (a lock timeout, here a failing statement): its savepoint undoes only the
+    check and the June 10 restatement is stored as its own claim; Quito is left as it was."""
+    quito = await _restating_quito(heart, monkeypatch, 0.99)
+
+    async def failing_lock(session, *ids):
+        await session.execute(sa.text("SELECT 1 / 0"))
+
+    monkeypatch.setattr(heart.facts, "_lock_pair", failing_lock)
+    first = await _learn(heart, None, QUITO_AGAIN, 0.99, event_date=D(2026, 6, 10))
+    async with heart.db.session() as session:
+        q, a = await _row(session, quito), await _row(session, first)
+    assert first != quito and a.active and a.event_date == D(2026, 6, 10)
+    assert q.active and q.event_date is None and q.confirmation_count == 0
+
+
+def _one_hot(i: int) -> list[float]:
+    v = [0.0] * 1536
+    v[i] = 1.0
+    return v
+
+
+ITEMS = [f"The {name} report was filed with the regional office." for name in ("harbor", "bridge", "tunnel", "canal")]
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("kind", ["insert", "confirm"])
+@pytest.mark.usefixtures("own_agent")
+async def test_two_writers_learning_days_in_opposite_order_both_commit(heart, monkeypatch, kind):
+    """Codex round-8 answers, item 2: S off, two transactions of one agent each learn two items, one June 9 then
+    June 10, the other June 10 then June 9, synchronized after their first learns. Before, PostgreSQL aborted one
+    with 40P01 (its day locks taken in the opposite order), for fresh inserts and for confirmations of four undated
+    rows. Now the agent's writers run one at a time: all four dates are committed."""
+    _flags(heart, s=False, r2=False, **EXACT)
+
+    async def learn(session, i: int, day: date | None) -> UUID:
+        content = ITEMS[i] if day is None or kind == "insert" else ITEMS[i].replace("was filed", "has been filed")
+        detail = await heart.learn(
+            FactInput(content=content, subject=f"report {i}", source="episode_summarizer", event_date=day),
+            session=session,
+            precomputed_embedding=_one_hot(100 + i),
+        )
+        return detail.id
+
+    stored = [await learn(None, i, None) for i in range(4)] if kind == "confirm" else []
+    days = [D(2026, 6, 9), D(2026, 6, 10), D(2026, 6, 10), D(2026, 6, 9)]
+    firsts = [asyncio.Event(), asyncio.Event()]
+
+    async def writer(n: int) -> list[UUID]:
+        async with heart.db.session() as session:
+            ids = [await learn(session, 2 * n, days[2 * n])]
+            firsts[n].set()
+            try:  # serialized, the other writer's first learn waits for this commit
+                await asyncio.wait_for(firsts[1 - n].wait(), 2)
+            except TimeoutError:
+                pass
+            ids.append(await learn(session, 2 * n + 1, days[2 * n + 1]))
+            await session.commit()
+            return ids
+
+    ids = [i for pair in await asyncio.wait_for(asyncio.gather(writer(0), writer(1)), 60) for i in pair]
+    if kind == "confirm":
+        assert ids == stored
+    async with heart.db.session() as session:
+        rows = [await _row(session, i) for i in ids]
+    assert [(r.active, r.event_date) for r in rows] == [(True, d) for d in days]
+
+
+@pytest.mark.postgres_only
+@pytest.mark.usefixtures("own_agent")
+async def test_two_june_10_writers_against_a_changed_target_leave_no_twin(heart, monkeypatch):
+    """Quito was dated June 9 by an earlier learn. Two June 10 restatements race: the first is paused after its
+    duplicate read while the second runs. Before, both read June 9 Quito and each stored June 10: twins. Now the
+    second waits for the first's commit, then reads its June 10 row and confirms it."""
+    quito = await _restating_quito(heart, monkeypatch, 0.99)
+    assert await _learn(heart, None, QUITO_ONCE_MORE, 0.99, event_date=D(2026, 6, 9)) == quito
+    find, second = heart.facts._find_duplicate, []
+
+    async def paused(*args, **kwargs):
+        found = await find(*args, **kwargs)
+        if not second:  # the first writer only
+            racer = _learn(heart, None, UNDATED_QUITO + " Still so.", 0.99, event_date=D(2026, 6, 10))
+            second.append(asyncio.create_task(racer))
+            await asyncio.wait({second[0]}, timeout=1)  # done at once unless it waits for this writer
+        return found
+
+    monkeypatch.setattr(heart.facts, "_find_duplicate", paused)
+    first = await asyncio.wait_for(_learn(heart, None, QUITO_AGAIN, 0.99, event_date=D(2026, 6, 10)), 60)
+    other = await asyncio.wait_for(second[0], 60)
+    live = (Fact.agent_id == heart.facts.agent_id, Fact.active.is_(True), Fact.event_date == D(2026, 6, 10))
+    async with heart.db.session() as session:
+        june_10 = (await session.scalars(select(Fact.id).where(*live))).all()
+    assert first != quito and june_10 == [first] and other == first
+
+
+@pytest.mark.postgres_only
+@pytest.mark.usefixtures("own_agent")
+async def test_a_failed_date_copy_lock_keeps_the_confirmation(heart, monkeypatch):
+    """The date copy's row lock fails (a lock timeout or a deadlock's victim, here a failing statement) after the
+    confirmation's recheck passed: its savepoint undoes only the copy. Quito is confirmed, still undated; before,
+    the whole learn failed."""
+    quito = await _restating_quito(heart, monkeypatch, 0.99)
+    lock, calls = heart.facts._lock_pair, []
+
+    async def second_lock_fails(session, *ids):
+        calls.append(ids)
+        if len(calls) == 2:  # the recheck's lock passes, the date copy's fails
+            await session.execute(sa.text("SELECT 1 / 0"))
+        return await lock(session, *ids)
+
+    monkeypatch.setattr(heart.facts, "_lock_pair", second_lock_fails)
+    again = await _learn(heart, None, QUITO_ONCE_MORE, 0.99, event_date=D(2026, 6, 9))
+    async with heart.db.session() as session:
+        q = await _row(session, quito)
+    assert again == quito and len(calls) == 2
+    assert q.active and q.event_date is None and q.confirmation_count == 1
+
+
+async def _plain_fact(heart, content: str, dim: int):
+    _flags(heart, s=False, r2=False, **EXACT)
+    detail = await heart.learn(
+        FactInput(content=content, subject=f"topic {dim}", source="episode_summarizer"),
+        precomputed_embedding=_one_hot(dim),
+    )
+    return detail.id
+
+
+@pytest.mark.postgres_only
+@pytest.mark.usefixtures("own_agent")
+async def test_two_concurrent_contradictions_each_lower_the_confidence(heart, monkeypatch):
+    """Codex round-9 answers, item 2: the second contradiction read the old row before the agent's lock, waited,
+    then wrote 1.0 - 0.2 over the first's 0.8. Now it takes the lock first and reads the row fresh: 0.6."""
+    target = await _plain_fact(heart, "The warehouse keeps its spare keys in the front office.", 200)
+    find, second = heart.facts._find_duplicate, []
+
+    async def contradict(text: str):
+        async with heart.db.session() as s:
+            await heart.contradict_fact(target, FactInput(content=text, source="episode_summarizer"), session=s)
+            await s.commit()
+
+    async def paused(*args, **kwargs):
+        found = await find(*args, **kwargs)
+        if not second:  # the first contradiction only, while it holds the lock
+            second.append(asyncio.create_task(contradict("The warehouse keeps no spare keys on site at all.")))
+            await asyncio.wait({second[0]}, timeout=1)  # it waits for this writer's commit
+        return found
+
+    monkeypatch.setattr(heart.facts, "_find_duplicate", paused)
+    await asyncio.wait_for(contradict("The warehouse spare keys are kept by the night guard."), 60)
+    await asyncio.wait_for(second[0], 60)
+    async with heart.db.session() as session:
+        assert (await _row(session, target)).confidence == pytest.approx(0.6)
+
+
+@pytest.mark.postgres_only
+@pytest.mark.usefixtures("own_agent")
+async def test_a_stale_edit_is_rejected_before_its_replacement_is_written(heart):
+    """Codex round-9 answers, item 2: an edit checked the current id while a competing replacement was uncommitted,
+    then superseded: two active replacements, the original's pointer overwritten. Now the supersede refreshes the
+    target under the agent's lock and raises StaleFactError (409 at REST); one replacement stays."""
+    target = await _plain_fact(heart, "The team standup happens every weekday at nine in the morning.", 201)
+    first = "The team standup happens every weekday at ten in the morning."
+    stale = "The team standup happens every weekday at eleven in the morning."
+
+    async def edit() -> None:
+        async with heart.db.session() as s:
+            assert (await heart.get_current_fact(target, session=s)).id == target  # the REST check, before the lock
+            await heart.supersede_fact(target, FactInput(content=stale, source="user_stated"), session=s)
+            await s.commit()
+
+    async with heart.db.session() as competing:
+        winner = await heart.supersede_fact(target, FactInput(content=first, source="user_stated"), session=competing)
+        task = asyncio.create_task(edit())
+        await asyncio.wait({task}, timeout=1)  # checked, now waiting for the agent's lock
+        await competing.commit()
+    (refused,) = await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 60)
+    live = (Fact.agent_id == heart.facts.agent_id, Fact.active.is_(True))
+    async with heart.db.session() as session:
+        contents = (await session.scalars(select(Fact.content).where(*live))).all()
+        assert (await _row(session, target)).superseded_by == winner.id
+    assert first in contents and stale not in contents
+    assert type(refused).__name__ == "StaleFactError"

@@ -79,6 +79,7 @@ from nous.config import Settings
 from nous.events import Event, EventBus
 from nous.goals.store import GoalStore
 from nous.heart import Heart
+from nous.heart.facts import StaleFactError
 from nous.heart.result_inbox import derive_channel
 from nous.observability.context_view import RingContextView
 from nous.observability.model_calls import QUIET_PURPOSES
@@ -726,6 +727,8 @@ def create_app(
                     new_fact = await heart.supersede_fact(fact_id, new_input, session=session, reason="user")
                 except ValueError:
                     return JSONResponse({"error": "fact not found"}, status_code=404)
+                except StaleFactError:  # exact-day dates: retired or replaced by another writer since the check
+                    return JSONResponse({"error": "already_superseded"}, status_code=409)
                 # codex #574 r5: on a dedup-merge, supersede returns a
                 # pre-existing THIRD fact — FactInput.tags never lands there.
                 # Curation must follow the merge: if the edited fact was core

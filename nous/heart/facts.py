@@ -7,6 +7,7 @@ All methods follow Brain's session injection pattern (P1-1).
 from __future__ import annotations
 
 import asyncio
+import calendar
 import hashlib
 import logging
 import re
@@ -308,12 +309,20 @@ _CORRECTION_TRIED_EVENT = "correction_deferred_tried"
 _CORRECTION_DEFER_DAYS = 30
 _CORRECTION_RETRY_MAX = 10
 _SUBJECT_SUPERSESSION_CANDIDATES = 5
-# A CORRECTION's new text must retract something: "not June 9", "actually", "Correction:", "instead of".
-_RETRACTION = re.compile(r"\b(?:not|actually|correction|instead of)\b", re.IGNORECASE)
+# A CORRECTION's new text must retract something: "not June 9", "actually", "Correction:", "instead of", "corrected
+# from" (every reader runs with exact-day dates on only).
+_RETRACTION = re.compile(r"\b(?:not|actually|correction|instead of|corrected from)\b", re.IGNORECASE)
 _WRITTEN_YEAR = re.compile(r"(?<!\d)((?:19|20)\d\d)(?!\d)")
 # The retraction bound to the claim right after it: "not" or "instead of", then at most two words ("not on the
-# 15th of January", "not Lima", "instead of 15 January"). A "not" anywhere else ("..., not by train") binds nothing.
-_BOUND_RETRACTION = re.compile(r"\b(?:not|instead\s+of)(?:\s+[\w'-]+){0,2}\s+$", re.IGNORECASE)
+# 15th of January", "not Lima", "instead of 15 January"), or "corrected from" and only words that name the earlier
+# statement ("corrected from March 14", "corrected from the earlier stated March 14", live gate res-3), never another
+# milestone ("corrected from the lease signing on March 14"). A "not" anywhere else ("..., not by train") binds
+# nothing. "changed from" is a change of state (a move), not a retraction.
+_EARLIER = r"the|an?|earlier|previously|originally|first|initially|stated|reported|given|said|mentioned|claimed"
+_BOUND_RETRACTION = re.compile(
+    rf"\b(?:(?:not|instead\s+of)(?:\s+[\w'-]+){{0,2}}|corrected\s+from(?:\s+(?:{_EARLIER})){{0,4}})\s+$",
+    re.IGNORECASE,
+)
 
 
 # A start correction promotes only the user's own home (Codex round-3 answers item 2, round-4 answers item 2): the
@@ -334,17 +343,39 @@ _RESIDENCE = re.compile(
 _VISIT_VERB = re.compile(r"\b(?:visit\w*|trips?|flew|fly|flights?|travel\w*|stay\w*|holidays?|vacations?|went)\b", re.I)
 # Reported or hedged speech: what someone else said, or what the user only believes, is no correction of the user's own.
 # "as I said before" is the user's own word.
+# A hedge also covers the next sentence of the same user message (``record_start_evidence``).
+# shortcut: a word list ("I reckon", "if memory serves" are missed), and a hedge two sentences back, in an earlier
+# message, or a quote opened in an earlier sentence is not seen; the judge still rules after it. Widen it if a live
+# case slips through.
 _HEARSAY = re.compile(
-    r"\b(?:think|thinks|thought|believes?|believed|guess|heard|apparently|maybe|perhaps|probably|supposedly)\b"
-    r"|(?<![\w'\u2019])(?!I\b|I['\u2019])\w+\s+(?:said|says|told|tells)\b",
+    r"\b(?:think|thinks|thought|believes?|believed|guess|heard|apparently|maybe|perhaps|probably|possibly|might"
+    r"|suppose[ds]?|supposedly|unsure|uncertain|not\s+(?:sure|certain)|could\s+be\s+wrong|if\s+I\s+(?:remember|recall))\b"
+    r"|(?<![\w'\u2019])(?!I\b|I['\u2019])\w+\s+(?:said|says|told|tells|wrote|writes|texted|texts|messaged|emailed)\b",
     re.IGNORECASE,
 )
+# A quotation mark (never an apostrophe inside a word, "I've"): quoted words are someone's, maybe not the user's own.
+_QUOTED = re.compile(r"[\"\u201c\u201d]|(?<!\w)['\u2018]|['\u2019](?!\w)")
 _FIRST_PERSON = re.compile(r"\bI\b")
 _FIRST_PERSON_WORD = re.compile(r"i(?:['\u2019]\w+)?")  # "I", "I've", "I'm" as claim_marks reads them
 # A user's sentence that may correct the start of a move ("..., not April 14", a day and the user's own home), kept at
 # the episode's end under this event type as its place in the transcript and a digest, never its text: a start
 # correction's only evidence (``record_start_evidence``). Never pruned.
 _START_EVIDENCE_EVENT = "start_evidence"
+# Codex round-7 answers, Q2: each user sentence that states the user's own home with a day ("I moved to Porto on March
+# 14"), kept the same way under its own event type: the proof that two rows of one episode are one assertion.
+_MOVE_ASSERTION_EVENT = "move_assertion"
+# A start correction applied (Q2): the state, the row that replaced it and the corrector, so a duplicate move point of
+# the state's assertion stored later joins that row without a second judgment.
+_START_CORRECTED_EVENT = "start_corrected"
+_START_SUCCESSOR_SOURCE = "start_correction"  # a successor derived by a start correction (round-7 answers, Q1(b))
+
+
+class StaleFactError(RuntimeError):
+    """Exact-day dates: a supersede or contradiction target retired or superseded since the caller read it."""
+
+
+class _GroupRefused(Exception):
+    """A start correction's group (the state and a duplicate move point) refused by the shared supersession."""
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[^\s\d])")  # not "Jan. 15" or "Apr. 2026"
 
 
@@ -356,6 +387,12 @@ def _home_of(text: str) -> tuple[str | None, bool] | None:
         return None
     place = found["to"] or found["at"]
     return (place.casefold() if place else None, bool(found["move"] or found["bare"]))
+
+
+def _home_place(text: str) -> str | None:
+    """The place of the user's own home ``text`` opens with, as written ("Porto"); None when it names none."""
+    found = _RESIDENCE.match(text.lstrip())
+    return found and (found["to"] or found["at"])
 
 
 def _said_home(text: str) -> tuple[int, tuple[str | None, bool]] | None:
@@ -674,10 +711,17 @@ class FactManager:
             and _retracts_at(new_text, [m.start() for m in re.finditer(re.escape(said), new_text)])
         )
 
-    async def _apply_correction(self, cls: dict, old: Fact, new: Fact, session: AsyncSession) -> bool:
+    async def _apply_correction(
+        self, cls: dict, old: Fact, new: Fact, session: AsyncSession, judged: str | None = None
+    ) -> bool | None:
         """A CORRECTION verdict (switch on): ``new`` replaces ``old`` with lineage and no end stamped when the
         verdict validates and ``new`` is the later statement. Anything else keeps both, flagged. True if replaced.
-        """
+
+        ``judged``: the pair's ``_deferred_key`` in judging order, read before the judgment: a pair no longer as
+        judged (``_unchanged``) abstains (None, nothing flagged). The deferred retry, which locks and checks its rows
+        itself, passes none."""
+        if judged is not None and not await self._unchanged(old, new, judged, session):
+            return None
         if (
             self._correction_ok(cls, old, new)
             and not await self._start_shared(old, new, session)
@@ -686,6 +730,86 @@ class FactManager:
         ):
             return True
         await self._flag_contradiction_pair(old, new, session)
+        return False
+
+    async def _unchanged(self, old: Fact | None, new: Fact | None, before: str, session: AsyncSession) -> bool:
+        """Exact-day dates, after a judgment that may retire, close or flag a row (Codex round-5 answers, item 2): the
+        pair is still as ``before`` (its ``_deferred_key`` in judging order, read before the judgment) describes it.
+        Both start days are tried (a write may hold its own insert's day, so out of order) and both rows locked and
+        read fresh, in place. False, logged, when a row is gone, retired or changed, or a day is held (the pair is
+        then deferred to the retry when its later statement retracts something, else left unjudged). A lock timeout
+        or deadlock undoes only this check, in its savepoint: False, so the caller's new fact is kept."""
+        if old is None or new is None:
+            return False
+        ids = (old.id, new.id)
+        try:
+            async with session.begin_nested():
+                if not await self._lock_days(session, old, new, wait=False):
+                    logger.info("Judged pair %s, %s: a start day is held, deferred or discarded", *ids)
+                    if old is not new:  # one row rechecked (a band dupe) is no pair to defer
+                        await self._defer_correction(old, new, session)
+                    return False
+                rows = await self._lock_pair(session, *ids)
+                fresh = [rows.get(old.id), rows.get(new.id)]  # ``old`` and ``new`` themselves, refreshed in place
+                gone = any(f is None or f.active is False or f.superseded_by is not None for f in fresh)
+                if gone or self._deferred_key(old, new) != before:
+                    logger.info("Judged pair %s, %s: a row changed during the judgment, nothing applied", *ids)
+                    return False
+                return True
+        except Exception:
+            logger.warning("Judged pair %s, %s: the recheck failed, nothing applied", *ids, exc_info=True)
+            for f, fid in zip((old, new) if old is not new else (old,), ids):
+                try:
+                    await session.refresh(f)
+                except Exception:  # the savepoint may have expired it; a failed refresh must not cost the fact
+                    logger.warning("Refresh of %s after a failed recheck failed", fid, exc_info=True)
+            return False
+
+    async def _still_dupe(
+        self, dupe: Fact, input: FactInput, session: AsyncSession, coexist_ids: list[UUID], period_ids: list[UUID]
+    ) -> bool:
+        """Exact-day dates, before a confirmation folds ``input`` into ``dupe`` (Codex round-7 answers, item 1): the
+        input's day, then the row, locked and read fresh, as the date copy does, and dedup's rules rerun on it. False
+        when the row is gone, retired, has other words or subject, or another write dated it since the dedup read so
+        that it no longer confirms ``input`` (a June 9 copy beside a June 10 restatement): its locks are undone (a
+        savepoint), its id kept out of novelty (``coexist_ids``, ``period_ids`` when the texts name other periods)
+        and the input is stored as its own claim. A failed check (a lock timeout) keeps the input too, and leaves the
+        row to no resolver (``period_ids``)."""
+        dupe_id, was = dupe.id, (dupe.content, dupe.subject)
+        check = await session.begin_nested()
+        try:
+            await self._lock_days(session, input)
+            fresh = (await self._lock_pair(session, dupe_id)).get(dupe_id)
+            periods = fresh is not None and self.periods_differ(fresh.content, input.content, fresh, input)
+            ok = (
+                fresh is not None
+                and fresh.active is not False
+                and fresh.superseded_by is None
+                and (fresh.content, fresh.subject) == was
+                and not periods
+                and not (input.event_date and fresh.event_date and input.event_date != fresh.event_date)  # F075
+                and not ((is_span(fresh) or is_span(input)) and interval_relation(fresh, input) == "coexist")
+                and (
+                    self._compare(fresh, input, fresh.content, input.content) == "confirm"
+                    or restates(fresh, input, fresh.content, input.content)
+                )
+            )
+            if ok:
+                await check.commit()
+                return True
+            await check.rollback()
+            logger.info("Dupe %s changed since the dedup read: the input is kept as its own claim", dupe_id)
+        except Exception:
+            logger.warning("Dedup recheck of %s failed: the input is kept as its own claim", dupe_id, exc_info=True)
+            await check.rollback()
+            try:
+                await session.refresh(dupe)
+            except Exception:  # the savepoint may have expired it; a failed refresh must not cost the fact
+                logger.warning("Refresh of %s after a failed dedup recheck failed", dupe_id, exc_info=True)
+            periods = True  # a row it could not read is judged by no resolver either
+        coexist_ids.append(dupe_id)
+        if periods:
+            period_ids.append(dupe_id)
         return False
 
     async def _start_shared(self, old: Fact, new: Fact, session: AsyncSession) -> bool:
@@ -731,67 +855,102 @@ class FactManager:
         """Exact-day dates, an episode's end, while each message's role is known: ``entries`` are the transcript's
         messages ("User: ...", "Assistant: ..."), which the episode stores joined by blank lines. Each sentence of a
         user message that may correct a move's start (``_users_move``) becomes one ``start_evidence`` event: the
-        episode, the message and sentence index, its span in the stored transcript and a digest. Never its text, never
-        the assistant's words. Events are append-only: a second end adds its own, and the read keeps only spans that
-        still match the stored transcript, once each."""
+        episode, the message and sentence index, its span in the stored transcript, its digest and the whole
+        transcript's. Each that states the user's own home with a day becomes a ``move_assertion`` event the same way.
+        Never its text, never the assistant's words. Events are never deleted: a second end of the same episode
+        appends its own, one end at a time (an episode lock), and the read keeps only the current transcript's."""
         if not self._exact_days_on():
             return
+        # The whole stored transcript's digest too: a span digest alone misses a role changed at the same offsets.
+        whole = hashlib.sha256("\n\n".join(entries).encode()).hexdigest()
         rows, at = [], 0
         for n, entry in enumerate(entries):
             ends = [m.span() for m in _SENTENCE_END.finditer(entry)] + [(len(entry), len(entry))]
             starts = [len("User: ")] + [e for _s, e in ends[:-1]]
             for k, (start, (end, _e)) in enumerate(zip(starts, ends, strict=True)):
-                if entry.startswith("User: ") and _users_move(sentence := entry[start:end]):
-                    digest = hashlib.sha256(sentence.encode()).hexdigest()
-                    span = {"start": at + start, "end": at + end, "digest": digest}
-                    rows.append({"episode_id": str(episode_id), "turn": n, "part": k, **span})
+                if not entry.startswith("User: "):
+                    continue
+                hedged = k > 0 and _HEARSAY.search(entry[starts[k - 1] : ends[k - 1][0]])  # "Not sure. I moved ..."
+                sentence = entry[start:end]
+                digest = hashlib.sha256(sentence.encode()).hexdigest()
+                row = {"episode_id": str(episode_id), "turn": n, "part": k, "start": at + start, "end": at + end}
+                row |= {"digest": digest, "transcript": whole}
+                if not hedged and _users_move(sentence):
+                    rows.append((_START_EVIDENCE_EVENT, row))
+                if _said_home(sentence) is not None and any(named_days(sentence)):
+                    rows.append((_MOVE_ASSERTION_EVENT, row))
             at += len(entry) + len("\n\n")
         if session is None:
             async with self.db.session() as session:
                 await self.record_start_evidence(episode_id, entries, session)
                 await session.commit()
             return
-        for row in rows:
-            await self._emit_event(session, _START_EVIDENCE_EVENT, row)
+        # Competing ends of one episode append one after the other.
+        await self._lock_agent(session)  # before the episode's lock, as every writer of the agent
+        key = f"start-evidence:{self.agent_id}:{episode_id}"
+        await session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"), {"k": key})
+        for kind, row in rows:
+            await self._emit_event(session, kind, row)
 
     async def _user_turns(self, fact: Fact, session: AsyncSession) -> list[str] | None:
         """The user's sentences of ``fact``'s source episode that may correct a move's start, in the order said: each
-        ``start_evidence`` span read from the episode's own transcript, kept only while its digest still matches.
-        None when there is none (an episode before the switch, another route, no such sentence, or a transcript
-        missing or changed since)."""
+        ``start_evidence`` span of the episode's current transcript (an earlier end's events carry another transcript
+        digest and are all ignored), each sentence once, kept only while its digest still matches. None when there
+        is none (an episode before the switch, another route, no such sentence, a transcript missing or changed
+        since), or when an event of this transcript has places that are not whole numbers inside it."""
         if fact.source_episode_id is None:
             return None
+        return await self._pointers(fact.source_episode_id, _START_EVIDENCE_EVENT, session)
+
+    async def _pointers(self, episode_id: UUID, kind: str, session: AsyncSession) -> list[str] | None:
+        """``_user_turns`` for the ``kind`` events of ``episode_id``."""
         found = list(
             await session.scalars(
                 select(Event.data).where(
                     Event.agent_id == self.agent_id,
-                    Event.event_type == _START_EVIDENCE_EVENT,
-                    Event.data["episode_id"].astext == str(fact.source_episode_id),
+                    Event.event_type == kind,
+                    Event.data["episode_id"].astext == str(episode_id),
                 )
             )
         )
         transcript = found and await session.scalar(
-            select(Episode.transcript).where(Episode.id == fact.source_episode_id, Episode.agent_id == self.agent_id)
+            select(Episode.transcript).where(Episode.id == episode_id, Episode.agent_id == self.agent_id)
         )
+        if not transcript:
+            return None
+        whole = hashlib.sha256(transcript.encode()).hexdigest()
+        places = ("turn", "part", "start", "end")
+
+        current = [d for d in found if isinstance(d, dict) and d.get("transcript") == whole]
+
+        def placed(d: dict) -> bool:  # whole non-negative places inside the transcript
+            whole_places = all(type(d.get(k)) is int and d[k] >= 0 for k in places)
+            return whole_places and d["start"] <= d["end"] <= len(transcript)
+
+        if not all(map(placed, current)):  # an event of this transcript with broken places: not trusted at all
+            return None
+        spans = {tuple(d[k] for k in places): d for d in current}  # a re-end appends the same sentences again
         said = []
-        for d in sorted(found, key=lambda d: (d.get("turn", 0), d.get("part", 0))):
-            start, end, digest = d.get("start"), d.get("end"), d.get("digest")
-            text_at = transcript[start:end] if transcript and isinstance(start, int) and isinstance(end, int) else ""
-            if text_at and hashlib.sha256(text_at.encode()).hexdigest() == digest:
+        for d in (spans[p] for p in sorted(spans)):
+            text_at = transcript[d["start"] : d["end"]]
+            if text_at and hashlib.sha256(text_at.encode()).hexdigest() == d.get("digest"):
                 said.append(text_at)
         return list(dict.fromkeys(said)) or None
 
     @staticmethod
     def _retracts_start(said: str, state: Fact, corrector: Fact) -> bool:
         """The clause of ``said`` that retracts ``state``'s start ("..., not April 14") is the user's own move to the
-        rows' place on ``corrector``'s day, and nothing else (Codex round-3 answers item 2, round-4 answers item 2).
-        The clause: names ``corrector``'s day unretracted, no visit and no hearsay ("I think", "she said"), and from
-        its first "I" on states the user's own home (``_RESIDENCE``) and names exactly the values both rows carry
-        ("Valencia"; another place or person abstains). Both rows: open with the user's own home in that same place,
-        no visit; a one-day corrector says the move itself ("moved to"). No two different full keys."""
+        rows' place on ``corrector``'s day, and nothing else (Codex round-3 answers item 2, round-4 answers item 2,
+        round-5 answers item 3). The whole sentence: no hearsay or hedge ("I think", "she said", "not sure") and no
+        quotation. The clause: names ``corrector``'s day unretracted, no visit, and from its first "I" on states the
+        user's own home (``_RESIDENCE``) and names exactly the values both rows carry ("Valencia"; another place or
+        person abstains). Both rows: open with the user's own home in that same place, named, no visit; a one-day
+        corrector says the move itself ("moved to"). No two different full keys."""
         slots = [(f.subject_key, f.attribute_key) for f in (state, corrector)]
         gone = [i for i, _ in day_mentions(said, state.valid_from) if _retracts_at(said, [i])]
         if not gone or (all(slots[0]) and all(slots[1]) and slots[0] != slots[1]):
+            return False
+        if _HEARSAY.search(said) or _QUOTED.search(said):  # the whole sentence: "Not sure, but I ...", quotes
             return False
         clause = _clause_of(said, gone[0])
         found = _said_home(clause)
@@ -802,13 +961,16 @@ class FactManager:
         at, said_home = found
         homes = [said_home, *map(_home_of, rows)]
         said_values = {m for m in claim_marks(clause[at:]) if m != "~" and not _FIRST_PERSON_WORD.fullmatch(m)}
-        # The state names the place; the clause and the corrector name it too, or no place at all ("I moved on ...").
+        # The state and the corrector, which becomes the active claim, name the place (Codex round-5 answers, item 3:
+        # never "The user moved on April 9"); the clause names it too, or no place at all ("I moved on ..."). A
+        # one-day corrector naming no place, the clause saying the move, gets a successor that names the state's
+        # place (round-7 answers, Q1(b): ``_successor_text``) and stays as written.
         return (
             any(not _retracts_at(clause, [i]) for i, _ in day_mentions(clause, corrector.valid_from))
             and None not in homes
+            and (homes[2][0] is not None or (corrector.valid_to is not None and homes[2][1] and said_home[1]))
             and {h[0] for h in homes} - {None} == {homes[1][0]}  # the state's place, so never None
             and not _VISIT_VERB.search(clause)
-            and not _HEARSAY.search(clause)
             and bool(values)
             and said_values in (values, set())
             and claim_marks(rows[1]) - {"~", "user"} in (values, set())
@@ -844,33 +1006,37 @@ class FactManager:
             isos, month_days = isos | found, month_days | mds
         if not isos and not month_days:
             return None
-        rows = await session.scalars(
-            select(Fact)
-            .where(
-                *self._live_rows(corrector.id),
-                Fact.valid_to.is_(None),
-                Fact.valid_from != corrector.valid_from,
-                or_(Fact.valid_from.in_(isos), func.to_char(Fact.valid_from, "MM-DD").in_(month_days)),
+        rows = list(
+            await session.scalars(
+                select(Fact)
+                .where(
+                    *self._live_rows(corrector.id),
+                    Fact.valid_to.is_(None),
+                    Fact.valid_from != corrector.valid_from,
+                    or_(Fact.valid_from.in_(isos), func.to_char(Fact.valid_from, "MM-DD").in_(month_days)),
+                )
+                .limit(10)
             )
-            .limit(10)
         )
+        if len(rows) == 10:  # a second matching state may lie past the limit: never call one unique
+            return None
+        # Only the states the turn's move matches count (Codex round-5 answers, fx-id-4): a job starting on the
+        # retracted day is no second target.
         retracted = {
             s.id: (s, t)
             for s in rows
             for t in reversed(turns)
-            if _retracts_at(t, [i for i, _ in day_mentions(t, s.valid_from)])
+            if _retracts_at(t, [i for i, _ in day_mentions(t, s.valid_from)]) and self._retracts_start(t, s, corrector)
         }
         if len(retracted) != 1:
             if retracted:
                 logger.info(
-                    "Start correction %s: %d open states start on a retracted day, none judged",
+                    "Start correction %s: %d matching open states start on a retracted day, none judged",
                     corrector.id,
                     len(retracted),
                 )
             return None
         ((state, said),) = retracted.values()
-        if not self._retracts_start(said, state, corrector):
-            return None
         slots = [(f.subject_key, f.attribute_key) for f in (state, corrector)]
         if (
             corrector.valid_to is None
@@ -893,6 +1059,18 @@ class FactManager:
         if any(self._retracts_start(said, state, twin) for twin in twins):
             logger.info("Start correction %s: another row carries the corrected day, none judged", corrector.id)
             return None
+        if self._successor_text(state, corrector):  # Q1(b): nothing names the place, so another home starting on
+            # a retracted day in another year, open or closed, is another target (round-7 answers, Q1)
+            others = await session.scalars(
+                select(Fact.content).where(
+                    *self._live_rows(corrector.id, state.id),
+                    Fact.valid_from != state.valid_from,
+                    or_(Fact.valid_from.in_(isos), func.to_char(Fact.valid_from, "MM-DD").in_(month_days)),
+                )
+            )
+            if any(_home_of(c or "") for c in others):
+                logger.info("Start correction %s: another home starts on a retracted day, none judged", corrector.id)
+                return None
         return state, corrector, said
 
     async def _start_pair(self, new: Fact, session: AsyncSession) -> tuple[Fact, Fact, str] | None:
@@ -928,11 +1106,29 @@ class FactManager:
             return None
         return pairs[0]
 
+    async def _lock_agent(self, session: AsyncSession) -> None:
+        """Exact-day dates (Codex round-8 answers, item 2): one transaction advisory lock per agent, held through
+        commit, which every writer of the agent's facts (learn, confirm, supersede, contradict, deactivate, the
+        keyed sweep, the deferred retry, start evidence) takes before any other lock. The writers run one at a time:
+        two transactions taking day locks in opposite orders deadlocked. A waiting write waits, never fails on the
+        lock timeout, as the day locks. Taken again by a transaction that holds it, it returns at once. Off: nothing."""
+        if not self._exact_days_on():
+            return
+        lifted = bool(getattr(self.db, "lock_timeout_seconds", 0))
+        if lifted:
+            await session.execute(text("SET LOCAL lock_timeout = 0"))
+        await session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"), {"k": f"fact-agent:{self.agent_id}"}
+        )
+        if lifted:
+            await session.execute(text("SET LOCAL lock_timeout = DEFAULT"))
+
     async def _lock_days(self, session: AsyncSession, *facts: Fact | None, wait: bool = True) -> bool:
         """Exact-day dates: a transaction advisory lock per (agent, start day) of ``facts``, in sorted order. Dated
         inserts (``_learn``) and corrections take them before their final check, so a correction's check sees a twin
         written on its day, or the twin waits until the correction commits. ``wait=False`` (a transaction that may
         already hold its own insert's day, so out of order) only tries, and returns False when a day is held."""
+        await self._lock_agent(session)
         days = sorted({d for f in facts if f is not None and (d := period(f).valid_from) is not None})
         fn = "pg_advisory_xact_lock" if wait else "pg_try_advisory_xact_lock"
         lifted = wait and bool(days) and bool(getattr(self.db, "lock_timeout_seconds", 0))
@@ -950,6 +1146,7 @@ class FactManager:
 
     async def _lock_pair(self, session: AsyncSession, *ids: UUID) -> dict[UUID, Fact]:
         """``ids``' rows of this agent locked in id order and read fresh (their ORM copies refreshed)."""
+        await self._lock_agent(session)
         locked = await session.execute(
             select(Fact)
             .where(Fact.agent_id == self.agent_id, Fact.id.in_(ids))
@@ -959,10 +1156,86 @@ class FactManager:
         )
         return {f.id: f for f in locked.scalars()}
 
-    def _start_key(self, state: Fact, corrector: Fact, said: str) -> str:
+    async def _live_target(self, fact_id: UUID, session: AsyncSession) -> Fact:
+        """Exact-day dates (Codex round-9 answers, item 2): the row a supersede or contradiction acts on, locked and
+        read fresh under the agent's lock before anything is written. A row gone, retired or superseded since the
+        caller read it raises ``StaleFactError`` (a stale edit: 409 at REST)."""
+        fact = (await self._lock_pair(session, fact_id)).get(fact_id)
+        if fact is None or fact.active is False or fact.superseded_by is not None:
+            raise StaleFactError(f"Fact {fact_id} is no longer current")
+        return fact
+
+    def _start_key(self, state: Fact, corrector: Fact, said: str, points: list[Fact] | tuple = ()) -> str:
         """A start correction's deferred record key: its own kind (a done record of one kind never ends the other),
-        both rows (``_deferred_key``) and the user's turn it rests on."""
-        return "start:" + hashlib.sha256(repr((self._deferred_key(state, corrector), said)).encode()).hexdigest()
+        both rows (``_deferred_key``), the user's turn it rests on and the duplicate move points it retires too
+        (``_start_group``; none leaves the key as before)."""
+        rest = (self._deferred_key(state, corrector), said, *(self._deferred_key(state, p) for p in points))
+        return "start:" + hashlib.sha256(repr(rest).encode()).hexdigest()
+
+    async def _one_assertion(self, state: Fact, session: AsyncSession) -> bool:
+        """``state``'s episode recorded exactly one user sentence stating the user's home on its start day
+        (``move_assertion``), unhedged, unquoted and naming the state's place: the rows of that episode on that day
+        are one assertion."""
+        said = await self._pointers(state.source_episode_id, _MOVE_ASSERTION_EVENT, session) or []
+        day, place = state.valid_from, (_home_of(state.content or "") or (None,))[0]
+        on_day = [t for t in said if any(y in (None, day.year) for _i, y in day_mentions(t, day))]
+        return (
+            len(on_day) == 1
+            and not _HEARSAY.search(on_day[0])
+            and not _QUOTED.search(on_day[0])
+            and (_said_home(on_day[0]) or (0, (None,)))[1][0] == place
+        )
+
+    async def _duplicate_move(self, state: Fact, point: Fact, session: AsyncSession) -> bool:
+        """Codex round-7 answers, Q2: ``point`` is the same user's move to ``state``'s place on its start day, or
+        ``state``'s home stored again open from that day (round-7 review, item 3: its extraction run again), from
+        the same episode and assertion (``_one_assertion``), with compatible keys: one claim stored twice. An open
+        restatement names the same place in either wording ("moved to" or "lives in", round-8 review, item 3)."""
+        slots = [(f.subject_key, f.attribute_key) for f in (state, point)]
+        day, place = state.valid_from, (_home_of(state.content or "") or (None,))[0]
+        span, home = (period(point).valid_from, period(point).valid_to), _home_of(point.content or "")
+        return (
+            state.source_episode_id is not None
+            and point.source_episode_id == state.source_episode_id
+            and (
+                (span, home) == ((day, day), (place, True))
+                or (span == (day, None) and place and (home or (None,))[0] == place)
+            )
+            and not _VISIT_VERB.search(point.content or "")
+            and not (all(slots[0]) and all(slots[1]) and slots[0] != slots[1])
+            and await self._one_assertion(state, session)
+        )
+
+    async def _start_group(self, state: Fact, corrector: Fact, session: AsyncSession) -> list[Fact] | None:
+        """The other active rows starting on ``state``'s day that state the user's home: none ([]), or one proven
+        duplicate move point (``_duplicate_move``), retired with the state ([point]); anything else is another
+        target (another home, an unproven or second move) and blocks the correction (None). A visit, a job or the
+        furniture that day states no home and stays."""
+        rows = await session.scalars(
+            select(Fact)
+            .where(
+                *self._live_rows(state.id, corrector.id),
+                func.coalesce(Fact.valid_from, Fact.event_date) == state.valid_from,
+            )
+            .execution_options(populate_existing=True)
+        )
+        homes = [r for r in rows if _home_of(r.content or "") is not None]
+        joined = [r for r in homes if await self._duplicate_move(state, r, session)]
+        if len(homes) > 1 or joined != homes:
+            logger.info("Start correction %s: another home starts on %s, none judged", corrector.id, state.valid_from)
+            return None
+        return joined
+
+    @staticmethod
+    def _successor_text(state: Fact, corrector: Fact) -> str | None:
+        """Codex round-7 answers, Q1(b): the open successor a one-day corrector naming no place gets, "The user has
+        lived in Porto since March 9, 2026.": the user as actor, the state's place, the corrector's day. None when
+        the corrector names a place (it becomes the corrected state itself) or no such text reads back as that home."""
+        if (_home_of(corrector.content or "") or ("",))[0] is not None or corrector.valid_from is None:
+            return None
+        place, day = _home_place(state.content or ""), corrector.valid_from
+        line = f"The user has lived in {place} since {calendar.month_name[day.month]} {day.day}, {day.year}."
+        return line if place and _home_of(line) == (place.casefold(), False) else None
 
     @staticmethod
     def _start_judged(corrector: Fact, said: str) -> str:
@@ -980,46 +1253,52 @@ class FactManager:
             return None
         if self._pick_contradiction_winner(state, corrector) is not corrector:
             return None
-        return found[2] if self._start_key(state, corrector, found[2]) == key else None
+        points = await self._start_group(state, corrector, session)
+        return found[2] if points is not None and self._start_key(state, corrector, found[2], points) == key else None
 
-    async def _correct_start(self, new: Fact, session: AsyncSession) -> UUID | None:
+    async def _correct_start(self, new: Fact, session: AsyncSession) -> list[UUID] | None:
         """Exact-day dates, write: judge the start correction ``new`` takes part in (``_start_pair``). Statement order
         must say the corrector came later, else both stay, flagged, unjudged. A spent budget or no reply records it
         for the deferred retry (``retry_deferred_corrections``, kind "start"); a judgment goes to
-        ``_apply_start_correction``. A visit, which retracts nothing, is never judged. Returns the other row of the
-        pair the gate matched (whatever came of it), else None."""
+        ``_apply_start_correction``. A visit, which retracts nothing, is never judged. Another home on the state's
+        day blocks it unjudged (``_start_group``). Returns the rows of the group the gate matched (whatever came of
+        it: the pair, a duplicate move point, the successor), which no later path of this learn judges, else None;
+        a row with no pair of its own that restates its episode's home may join its state's (``_join_late_point``)."""
         found = await self._start_pair(new, session)
         if found is None:
-            return None
+            return await self._join_late_point(new, session)
         state, corrector, said = found
-        other = corrector.id if state is new else state.id
+        group = [state.id, corrector.id]  # what no later path of this learn judges
         if self._pick_contradiction_winner(state, corrector) is not corrector:
             await self._flag_contradiction_pair(state, corrector, session)  # no reliable order: both stay, flagged
-            return other
-        if self._llm is None:
-            return other
-        cls = None
-        key = self._start_key(state, corrector, said)  # what the judgment rests on, taken before it
+            return group
+        points = await self._start_group(state, corrector, session)
+        if self._llm is None or points is None:
+            return group + [p.id for p in points or []]
+        group += [p.id for p in points]
+        cls = vector = None
+        key = self._start_key(state, corrector, said, points)  # what the judgment rests on, taken before it
         if self._key_budget_ok():
             judged = await self._classify_fact_pair(state.content, self._start_judged(corrector, said))
             cls = self._judged("start_correction", judged)
-        # The rows as they are after the judgment (Codex round-4 answers, item 2): both days and both rows locked,
+        if cls and self._successor_text(state, corrector):  # Q1(b): embedded before any lock, or deferred
+            cls = cls if (vector := await self._successor_vector(state, corrector)) is not None else None
+        # The rows as they are after the judgment (Codex round-4 answers, item 2): both days and every row locked,
         # the rows read fresh and the lookup run again; a row edited or a twin written meanwhile abstains. A day
         # another writer holds defers it to the retry, which locks from a fresh transaction.
         if not cls or not await self._lock_days(session, state, corrector, wait=False):
             data = {"key": key, "old_id": str(state.id), "new_id": str(corrector.id)}
             await self._emit_event(session, _CORRECTION_DEFER_EVENT, {**data, "kind": "start"})
-            return other
-        await self._lock_pair(session, state.id, corrector.id)
+            return group
+        await self._lock_pair(session, *group)
         said = await self._start_evidence(key, state, corrector, session)
         if said is None:
             logger.info("Start correction %s: its rows changed during the judgment, nothing applied", corrector.id)
             self._log_verdict("start_correction", cls, "discarded")
-            return other
-        self._log_verdict(
-            "start_correction", cls, await self._apply_start_correction(cls, state, corrector, said, session)
-        )
-        return other
+            return group
+        action = await self._apply_start_correction(cls, state, corrector, said, session, vector)
+        self._log_verdict("start_correction", cls, action)
+        return group + ([state.superseded_by] if action == "superseded" else [])
 
     @staticmethod
     def _said_day(said: str, judged: date | None, stored: date) -> bool:
@@ -1030,15 +1309,130 @@ class FactManager:
         years = {year for _i, year in day_mentions(said, stored)}
         return years == {None} and (judged.month, judged.day) == (stored.month, stored.day)
 
+    async def _successor_vector(self, state: Fact, corrector: Fact) -> list[float] | None:
+        """The embedding of ``_successor_text``, taken before any lock; None (no text, no embedder, a failed call)
+        defers the correction, never a successor without one."""
+        line = self._successor_text(state, corrector)
+        if line is None or not self.embeddings:
+            return None
+        try:
+            return await self.embeddings.embed(line)
+        except Exception:
+            logger.warning("Start correction %s: the successor's embedding failed", corrector.id, exc_info=True)
+            return None
+
+    async def _start_corrected(self, state: Fact, session: AsyncSession) -> bool:
+        """``state`` was retired by a start correction into the row it still points to (``start_corrected``)."""
+        found = await session.scalar(
+            select(Event.id)
+            .where(
+                Event.agent_id == self.agent_id,
+                Event.event_type == _START_CORRECTED_EVENT,
+                Event.data["state_id"].astext == str(state.id),
+                Event.data["successor_id"].astext == str(state.superseded_by),
+            )
+            .limit(1)
+        )
+        return found is not None
+
+    async def _join_late_point(self, new: Fact, session: AsyncSession, retry: bool = False) -> list[UUID] | None:
+        """Codex round-7 answers, Q2, and round-7 review, item 3: ``new`` restates its episode's home after the home's
+        own row was stored: a one-day move (backfill order), or the open home stored again (the episode's extraction
+        run again; a new session saying it is a new assertion and stays). Its state is the one open row of that
+        episode and day naming the same home with a compatible slot, still live or retired by a start correction
+        (``start_corrected``): a job that day is none, and two such rows block. A live state runs its start
+        correction again (for a move only), now with the point in its group; a corrected one takes ``new`` into the
+        same row, with no second judgment, when it is the proven duplicate (``_start_group`` finds only it), all rows
+        locked and read fresh. Such a join that does not complete is recorded (kind "join") for
+        ``retry_deferred_corrections``, which runs it again with ``retry`` (it waits for the day, records nothing
+        more). Returns the rows no later path of this learn judges, else None."""
+        home, day, end = _home_of(new.content or ""), period(new).valid_from, period(new).valid_to
+        move = bool(home and home[1] and end == day)
+        if not home or not home[0] or day is None or new.source_episode_id is None or not (move or end is None):
+            return None
+        rows = await session.scalars(
+            select(Fact).where(
+                Fact.agent_id == self.agent_id,
+                Fact.source_episode_id == new.source_episode_id,
+                Fact.valid_from == day,
+                Fact.valid_to.is_(None),
+                Fact.id != new.id,
+            )
+        )
+        slot = (new.subject_key, new.attribute_key)
+        states = []
+        for row in rows:
+            keys = (row.subject_key, row.attribute_key)
+            if (_home_of(row.content or "") or (None,))[0] != home[0] or (all(keys) and all(slot) and keys != slot):
+                continue
+            if (row.active is not False and row.superseded_by is None) or await self._start_corrected(row, session):
+                states.append(row)
+        if len(states) != 1:
+            return None
+        (state,) = states
+        if state.active is not False and state.superseded_by is None:
+            return await self._correct_start(state, session) if move and not retry else None
+        winner, key = state.superseded_by, "join:" + self._deferred_key(state, new)
+        if await self._lock_days(session, state, wait=retry):
+            locked = await self._lock_pair(session, state.id, winner, new.id)
+            old, successor, late = locked.get(state.id), locked.get(winner), locked.get(new.id)
+            if (
+                None not in (old, successor, late)
+                and old.superseded_by == winner
+                and all(f.active is not False and f.superseded_by is None for f in (successor, late))
+                and await self._start_group(old, successor, session) == [late]
+            ):
+                if await self.apply_supersession(winner, late.id, session, close=False, corrected=True):
+                    logger.info("Start correction: the duplicate %s joins %s", late.id, winner)
+                    return [old.id, winner]
+        if not retry:  # another home that day, a day held, a refused supersession: tried again at sleep
+            data = {"key": key, "old_id": str(state.id), "new_id": str(new.id), "kind": "join"}
+            await self._emit_event(session, _CORRECTION_DEFER_EVENT, data)
+        return None
+
+    def _start_successor(self, state: Fact, corrector: Fact, line: str, vector: list[float]) -> Fact:
+        """Q1(b): the derived open successor: ``line`` and its embedding, the corrector's day, episode and statement
+        time (provenance: source ``start_correction``), the state's subject and class, and a full slot of the state
+        or else the corrector."""
+        slot = next(
+            (k for k in ((state.subject_key, state.attribute_key), (corrector.subject_key, corrector.attribute_key))
+             if all(k)),
+            (None, None),
+        )  # fmt: skip
+        return Fact(
+            agent_id=self.agent_id,
+            content=line,
+            subject=state.subject,
+            category=state.category,
+            source=_START_SUCCESSOR_SOURCE,
+            source_episode_id=corrector.source_episode_id,
+            mentioned_at=corrector.mentioned_at,
+            valid_from=corrector.valid_from,
+            valid_to=None,
+            event_date=None,
+            subject_key=slot[0],
+            attribute_key=slot[1],
+            embedding=vector,
+            active=True,
+        )
+
     async def _apply_start_correction(
-        self, cls: dict, state: Fact, corrector: Fact, said: str, session: AsyncSession
+        self,
+        cls: dict,
+        state: Fact,
+        corrector: Fact,
+        said: str,
+        session: AsyncSession,
+        vector: list[float] | None = None,
     ) -> str:
         """A judged start correction; returns the verdict log's action. Only a CORRECTION whose dates are the two
         rows' own (``_said_day``: the judge never supplies a day or a year the user did not say) and that
-        ``_correction_ok`` validates on the user's sentence acts: the corrector becomes the corrected state (open, no
-        event_date, the state's subject and class, then its slot) and the wrong state is retired into it (a point
-        cannot replace a span). A CORRECTION with other dates abstains; one refused otherwise is flagged; any other
-        verdict keeps both."""
+        ``_correction_ok`` validates on the user's sentence acts. The corrected state is the corrector itself (open,
+        no event_date, the state's subject and class, then its slot), or, for a one-day corrector naming no place,
+        a derived successor (``_successor_text``, embedded as ``vector``; the corrector stays as written, linked
+        ``informed_by``). The wrong state and a proven duplicate move point (``_start_group``) are retired into it
+        together, in one savepoint: either refused undoes the whole group (a point cannot replace a span). A
+        CORRECTION with other dates abstains; one refused otherwise is flagged; any other verdict keeps both."""
         if cls.get("relation") != "CORRECTION":
             return "discarded"
         judged = (as_date(cls.get("corrected_claim")), as_date(cls.get("corrected_to")))
@@ -1056,16 +1450,37 @@ class FactManager:
             valid_to=corrector.valid_to,
             event_date=corrector.event_date,
         )
-        if self._correction_ok(cls, state, view) and not await self._start_shared(state, corrector, session):
-            cols = ("valid_to", "event_date", "subject", "category")
-            kept = {c: getattr(corrector, c) for c in cols}
-            corrector.valid_to, corrector.event_date = None, None
-            corrector.subject, corrector.category = state.subject, state.category
-            if await self.apply_supersession(corrector.id, state.id, session, close=False, corrected=True):
-                await self.inherit_conflict_slot_keys(corrector.id, [state.id], session)
+        points = await self._start_group(state, corrector, session)
+        line = self._successor_text(state, corrector)
+        if points is None or (line is not None and vector is None):
+            return "discarded"
+        if self._correction_ok(cls, state, view):
+            try:
+                async with session.begin_nested():
+                    if line is not None:
+                        winner = self._start_successor(state, corrector, line, vector)
+                        session.add(winner)
+                        await session.flush()
+                    else:
+                        winner = corrector
+                        corrector.valid_to, corrector.event_date = None, None
+                        corrector.subject, corrector.category = state.subject, state.category
+                    for old in (state, *points):
+                        if not await self.apply_supersession(winner.id, old.id, session, close=False, corrected=True):
+                            raise _GroupRefused(old.id)
+                    if line is not None:  # as a learned row: its event, and the corrector it rests on
+                        learned = {"fact_id": str(winner.id), "category": winner.category, "subject": winner.subject}
+                        await self._emit_event(session, "fact_learned", learned)
+                        edge = (winner.id, corrector.id, "fact", "fact", "informed_by", 1.0)
+                        await self._create_graph_edge(*edge, session)
+                    await self.inherit_conflict_slot_keys(winner.id, [state.id], session)
+                    ids = {"state_id": state.id, "successor_id": winner.id, "corrector_id": corrector.id}
+                    await self._emit_event(session, _START_CORRECTED_EVENT, {k: str(v) for k, v in ids.items()})
                 return "superseded"
-            for c, v in kept.items():
-                setattr(corrector, c, v)
+            except _GroupRefused as refused:
+                logger.info("Start correction %s: %s refused, nothing replaced", corrector.id, refused)
+                for f in (state, corrector, *points):
+                    await session.refresh(f)
         await self._flag_contradiction_pair(state, corrector, session)
         return "edge_written"
 
@@ -1646,6 +2061,7 @@ class FactManager:
         # coexist — the lock only orders the racers, it doesn't dedup).
         # Postgres-only (pg_advisory_xact_lock); the SQLite test backend is
         # serial, so there is no cross-connection race to protect there.
+        await self._lock_agent(session)  # exact-day dates: before every other lock of this write
         if session.bind is not None and session.bind.dialect.name == "postgresql":
             # The racer waits for the first learner however long that takes, as
             # it always has: the lock timeout is lifted for this one statement.
@@ -1684,6 +2100,7 @@ class FactManager:
         band_action: str | None = None
         band_dupe: Fact | None = None
         band_sim: float = 0.0
+        band_before: str | None = None
         routed_dupe_id: UUID | None = None  # Gate-1 D2: same-slot value-variant routed past dedup
         band_judged = False  # the band classified the dupe itself (an unjudged Leg 1 hit is logged below otherwise)
         # Codex r10: every above-threshold row _find_duplicate examines,
@@ -1790,6 +2207,8 @@ class FactManager:
                     # below) — it MUST remain visible to _resolve_key_conflicts.
                     routed_dupe_id = dupe.id
                 else:
+                    # Exact-day dates: the dupe as judged, rechecked before a verdict touches it (``_unchanged``)
+                    band_before = self._deferred_key(dupe, dupe) if self._exact_days_on() else None
                     band_action = await self._classify_dupe_in_band(dupe, dupe_similarity, input, check_contradictions)
                     band_judged = band_action is not None
                     if band_action is None and dupe.id in (unjudged_ids or ()):
@@ -1804,20 +2223,23 @@ class FactManager:
                         # Confirm existing fact instead of creating new. Its
                         # metadata moves onto the existing fact only for a true
                         # duplicate: >= 0.95, or judged DUPLICATE in the band.
-                        return await self._confirm_duplicate(
-                            dupe,
-                            input,
-                            session,
-                            copy_metadata=(
-                                dupe_similarity >= self.CONTRADICTION_SIMILARITY_MAX or band_action == "duplicate"
-                            ),
-                        )
-                    # Routed: insert proceeds; exclude the dupe from the
-                    # supersession + contradiction passes below so it is
-                    # not re-classified or superseded against the verdict.
-                    band_dupe = dupe
-                    band_sim = dupe_similarity
-                    exclude_ids.append(dupe.id)
+                        if band_before is None or await self._still_dupe(dupe, input, session, coexist_ids, period_ids):
+                            return await self._confirm_duplicate(
+                                dupe,
+                                input,
+                                session,
+                                copy_metadata=(
+                                    dupe_similarity >= self.CONTRADICTION_SIMILARITY_MAX or band_action == "duplicate"
+                                ),
+                            )
+                        band_action = None  # exact-day dates: the dupe changed since the read, the input is its own
+                    else:
+                        # Routed: insert proceeds; exclude the dupe from the
+                        # supersession + contradiction passes below so it is
+                        # not re-classified or superseded against the verdict.
+                        band_dupe = dupe
+                        band_sim = dupe_similarity
+                        exclude_ids.append(dupe.id)
 
         # F023: Admission gate — score candidate before storage
         admission_result: AdmissionResult | None = None
@@ -2054,7 +2476,14 @@ class FactManager:
         # has an id. Returns a ContradictionWarning for CONTRADICTION.
         band_warning: ContradictionWarning | None = None
         if band_action is not None and band_dupe is not None:
-            band_warning = await self._apply_band_action(fact, band_dupe, band_action, band_sim, session)
+            # Exact-day dates (Codex round-6 answers, item 2): a verdict that retires or flags the dupe is discarded
+            # when another write changed it during the judgment; the new fact stays.
+            if (
+                band_before is None
+                or band_action not in ("supersede_old", "contradiction")
+                or await self._unchanged(band_dupe, band_dupe, band_before, session)
+            ):
+                band_warning = await self._apply_band_action(fact, band_dupe, band_action, band_sim, session)
         for kept_id in unjudged_ids or ():  # Leg 1's tiebreaker gave no verdict: kept beside it (exact-day dates)
             if band_judged and band_dupe is not None and band_dupe.id == kept_id:
                 continue  # the band ruled on it, or logged its own keep-both
@@ -2096,11 +2525,11 @@ class FactManager:
                     await session.refresh(fact)
                 except Exception:  # the savepoint already expired it; a failed refresh must not cost the fact
                     logger.warning("Refresh of %s after a failed start correction failed", fact.id, exc_info=True)
-            if claimed is not None:
-                resolve_excludes.append(claimed)
-                keep_both_ids.append(claimed)
+            if claimed:
+                resolve_excludes += claimed
+                keep_both_ids += claimed
                 new_fact_lost = fact.active is False  # a wrong state written after its correction, now retired
-        if band_action == "deferred" and band_dupe is not None and band_dupe.id != claimed:
+        if band_action == "deferred" and band_dupe is not None and band_dupe.id not in (claimed or []):
             # A pair the gate owns gets its own record only. shortcut: dedup's move rules keep a start correction's
             # rows out of the band today (their dates never confirm), so this guards a future change of those rules.
             await self._defer_correction(band_dupe, fact, session)
@@ -2335,6 +2764,10 @@ class FactManager:
                 if stored is not None and new_row is not None and self._later_retraction(stored, new_row):
                     swapped = (new_row, stored)
             texts = (new_content, row.content) if swapped else (row.content, new_content)
+            before = None  # what a correction verdict rests on: both rows as read before the judgment
+            if self._exact_days_on():
+                pair = swapped or tuple([await self._get_fact_orm(i, session) for i in (row.id, new_fact_id)])
+                before = self._deferred_key(*pair) if None not in pair else ""
             classification = self._judged("scan", await self._classify_fact_pair(*texts))
             if classification is None and self._exact_days_on():  # no judgment: a correction is judged at sleep
                 stored = await self._get_fact_orm(row.id, session)
@@ -2377,10 +2810,19 @@ class FactManager:
                     if swapped:
                         old_fact, new_fact = swapped
                     if old_fact is not None and new_fact is not None:
-                        if await self._apply_correction(classification, old_fact, new_fact, session):
-                            self._log_verdict("scan", classification, "superseded")
+                        replaced = await self._apply_correction(classification, old_fact, new_fact, session, before)
+                        if replaced is not False:  # None: a row changed during the judgment, nothing applied
+                            self._log_verdict("scan", classification, "superseded" if replaced else "discarded")
                             return None
                         refused = "edge_written"  # flagged by _apply_correction
+
+                if (
+                    before is not None
+                    and relation in ("UPDATE", "CONTRADICTION")
+                    and not await self._unchanged(*pair, before, session)
+                ):
+                    self._log_verdict("scan", classification, "discarded")
+                    return None
 
                 if verdict == "adjudicate" and relation in ("UPDATE", "CONTRADICTION") and not self._unsure(conf):
                     old_fact = await self._get_fact_orm(row.id, session)
@@ -2754,6 +3196,11 @@ class FactManager:
                             if new_fact is not None and self._later_retraction(old, new_fact):
                                 swapped = new_fact
                         texts = (new_content, old.content) if swapped else (old.content, new_content)
+                        before = None  # what a verdict rests on: both rows as read before the judgment
+                        if self._exact_days_on():
+                            new_fact = await self._get_fact_orm(new_fact_id, session)
+                            pair = (new_fact, old) if swapped else (old, new_fact)
+                            before = self._deferred_key(*pair) if new_fact is not None else ""
                         classification = self._judged("same_subject", await self._classify_fact_pair(*texts))
                         if not classification:
                             await defer(old)
@@ -2777,7 +3224,10 @@ class FactManager:
                             if new_fact is not None:
                                 action = "superseded"
                                 pair = (new_fact, old) if swapped else (old, new_fact)
-                                if not await self._apply_correction(classification, *pair, session):
+                                replaced = await self._apply_correction(classification, *pair, session, before)
+                                if replaced is None:
+                                    action = "discarded"  # a row changed during the judgment: nothing applied
+                                elif not replaced:
                                     action = "edge_written"  # refused: both stay, flagged
                                     if keep_both_ids is not None:
                                         keep_both_ids.append(old.id)
@@ -2801,6 +3251,13 @@ class FactManager:
                             )
                             self._log_verdict("same_subject", classification, "edge_written")
                             continue  # Keep both
+                        if (
+                            before is not None
+                            and relation in ("UPDATE", "CONTRADICTION")
+                            and not await self._unchanged(*pair, before, session)
+                        ):
+                            self._log_verdict("same_subject", classification, "discarded")
+                            continue
                         if verdict == "adjudicate" and relation in ("UPDATE", "CONTRADICTION"):
                             new_fact = await self._get_fact_orm(new_fact_id, session)
                             if new_fact is None or self._unsure(conf):
@@ -3169,12 +3626,35 @@ class FactManager:
         # valid_from is set whenever either is.
         # Exact-day dates: never onto a row whose text names a period outside the input's dates (a February stay
         # is not stamped with a May move's start).
-        if (
+        copy_dates = (
             input.valid_from is not None
             and dupe.event_date is None
             and dupe.valid_from is None
             and not self.periods_differ(dupe.content, input.content, dupe, input)
-        ):
+        )
+        if copy_dates and self._exact_days_on():
+            # Another write may date or retire the dupe meanwhile (Codex round-6 answers, item 2): the day the copy
+            # writes, then the row, read fresh. It waits for the day, as the insert in ``_learn`` does. A failed wait
+            # (a lock timeout, or this transaction a deadlock's victim) undoes only itself, in a savepoint: no copy.
+            dupe_id = dupe.id
+            try:
+                async with session.begin_nested():
+                    await self._lock_days(session, input)
+                    await self._lock_pair(session, dupe_id)
+                copy_dates = (
+                    dupe.active is not False
+                    and dupe.superseded_by is None
+                    and dupe.event_date is None
+                    and dupe.valid_from is None
+                )
+            except Exception:
+                logger.warning("Date copy onto %s: its locks failed, no date copied", dupe_id, exc_info=True)
+                copy_dates = False
+                try:
+                    await session.refresh(dupe)
+                except Exception:  # the savepoint may have expired it; a failed refresh must not cost the confirm
+                    logger.warning("Refresh of %s after a failed date copy failed", dupe_id, exc_info=True)
+        if copy_dates:
             dupe.event_date = input.event_date
             dupe.event_date_classified_at = input.event_date_classified_at or datetime.now(UTC)
             dupe.valid_from = input.valid_from
@@ -3648,6 +4128,7 @@ class FactManager:
         return await self._confirm(fact_id, session)
 
     async def _confirm(self, fact_id: UUID, session: AsyncSession) -> FactDetail:
+        await self._lock_agent(session)  # exact-day dates: the agent's writers one at a time
         # Flush first: a caller (_confirm_duplicate) may hold unflushed changes the refresh below would discard.
         await session.flush()
         # One atomic, NULL-safe (P2-9) UPDATE: a read-modify-write lost increments under concurrent confirms.
@@ -3712,10 +4193,13 @@ class FactManager:
         *,
         reason: FactDeactivationReason = "superseded",
     ) -> FactDetail:
+        await self._lock_agent(session)  # exact-day dates: the agent's writers one at a time
         # Verify old fact exists
         old_fact = await self._get_fact_orm(old_fact_id, session)
         if old_fact is None:
             raise ValueError(f"Fact {old_fact_id} not found")
+        if self._exact_days_on():
+            old_fact = await self._live_target(old_fact_id, session)
 
         # F023: Bypass admission gate for intentional replacements
         bypass_input = new_fact.model_copy(update={"source": "supersede"})
@@ -3788,6 +4272,7 @@ class FactManager:
         validated by this primitive and will return ``False`` silently if the
         loser row is not found.  Callers may ``commit()`` unconditionally even
         when this returns ``False`` — the no-op path writes nothing."""
+        await self._lock_agent(session)  # exact-day dates: the agent's writers one at a time
         loser = await self._get_fact_orm(loser_id, session)
         if loser is None:
             return False
@@ -4288,6 +4773,7 @@ class FactManager:
         recorded.
         """
         async with self.db.session() as session:
+            await self._lock_agent(session)  # exact-day dates: the agent's writers one at a time
             f_old = await self._get_fact_orm(id1, session)
             f_new = await self._get_fact_orm(id2, session)
             if f_old is None or f_new is None:
@@ -4346,6 +4832,8 @@ class FactManager:
                 return False
             # Two starts: judged in statement order, so a correction stored first is still NEW.
             swapped = verdict == "adjudicate" and self._later_retraction(f_old, f_new)
+            pair = (f_new, f_old) if swapped else (f_old, f_new)
+            before = self._deferred_key(*pair) if self._exact_days_on() else None  # read before the judgment
             cls = self._judged("keyed_sweep", await self._classify_fact_pair(*((c2, c1) if swapped else (c1, c2))))
             if not cls:
                 return False
@@ -4357,12 +4845,13 @@ class FactManager:
                 conf = 0.0
             keep = {"key": keep_key, "fact1_id": str(id1), "fact2_id": str(id2)}
             if relation == "CORRECTION" and self._exact_days_on():  # validated, else both stay flagged
-                replaced = await self._apply_correction(cls, *((f_new, f_old) if swapped else (f_old, f_new)), session)
-                if keep_key and not replaced:  # a refused correction is not judged again while unchanged
+                replaced = await self._apply_correction(cls, *pair, session, before)
+                if keep_key and replaced is False:  # a refused correction is not judged again while unchanged
                     await self._emit_event(session, _KEY_KEEP_EVENT, keep)
                 await session.commit()
-                self._log_verdict("keyed_sweep", cls, "superseded" if replaced else "edge_written")
-                return replaced
+                action = "superseded" if replaced else "edge_written" if replaced is False else "discarded"
+                self._log_verdict("keyed_sweep", cls, action)
+                return bool(replaced)
             if point:  # a point beside a state: any other verdict keeps both, and is not judged again unchanged
                 await self._emit_event(session, _KEY_KEEP_EVENT, keep)
                 await session.commit()
@@ -4375,6 +4864,10 @@ class FactManager:
                 self._log_verdict("keyed_sweep", cls, "edge_written")
                 return False
             if relation not in ("UPDATE", "CONTRADICTION") or self._unsure(conf):
+                self._log_verdict("keyed_sweep", cls, "discarded")
+                return False
+            if before is not None and not await self._unchanged(*pair, before, session):
+                await session.commit()  # a deferred record, if any; no keep-both: judged again on its new rows
                 self._log_verdict("keyed_sweep", cls, "discarded")
                 return False
             if verdict == "adjudicate":
@@ -4495,7 +4988,8 @@ class FactManager:
         tried and leaves it for a later sleep, as a spent budget leaves every record after it. A start correction
         (kind "start", ``_correct_start``) is read through its lookup (``_start_evidence``) before the judgment and
         again under the lock, judged on the replacement row and the user's turn and applied by
-        ``_apply_start_correction``. Returns the number replaced."""
+        ``_apply_start_correction``. A blocked late join (kind "join") runs ``_join_late_point`` again, unjudged, and
+        stays tried while its row is live and not joined. Returns the number replaced."""
         if not self._exact_days_on() or self._llm is None:
             return 0
         # NOT IN and a join over uncorrelated sets: a correlated subquery on data->>'key' took a nested loop under
@@ -4541,6 +5035,16 @@ class FactManager:
                 break
             try:
                 ids = (UUID(rec.old_id), UUID(rec.new_id))
+                if rec.kind == "join":  # a blocked late join (``_join_late_point``): no judgment, run again
+                    async with self.db.session() as session:
+                        late = await self._get_fact_orm(ids[1], session)
+                        joined = late is not None and await self._join_late_point(late, session, retry=True) is not None
+                        live = late is not None and late.active is not False and late.superseded_by is None
+                        done = _CORRECTION_TRIED_EVENT if live and not joined else _CORRECTION_DONE_EVENT
+                        await self._emit_event(session, done, {"key": rec.key})
+                        await session.commit()
+                    replaced += joined
+                    continue
                 start = rec.kind == "start"  # a start correction (``_correct_start``): judged on the user's turn
                 async with self.db.session() as session:  # closed before the model call: no transaction held over it
                     old, new = [await self._get_fact_orm(i, session) for i in ids]
@@ -4549,19 +5053,23 @@ class FactManager:
                         texts = (old.content, self._start_judged(new, said)) if said else None
                     else:
                         texts = (old.content, new.content) if self._deferred_live(rec.key, old, new) else None
-                cls = None
+                cls = vector = None
                 if texts:
                     if not self._key_budget_ok():
                         break
                     calls += 1
                     cls = self._judged("deferred", await self._classify_fact_pair(*texts))
+                if cls is not None and start and self._successor_text(old, new):  # Q1(b): embedded before any lock
+                    cls = cls if (vector := await self._successor_vector(old, new)) is not None else None
                 async with self.db.session() as session:
                     if texts and cls is None:  # no judgment: tried again after the records not tried since
                         await self._emit_event(session, _CORRECTION_TRIED_EVENT, {"key": rec.key})
                         await session.commit()
                         continue
                     await self._lock_days(session, old, new)  # their start days, as read before the judgment
-                    rows = await self._lock_pair(session, *ids)
+                    # A start correction's duplicate move point (``_start_group``) is locked with its rows.
+                    points = await self._start_group(old, new, session) if start and old and new else None
+                    rows = await self._lock_pair(session, *ids, *[p.id for p in points or []])
                     old, new = rows.get(ids[0]), rows.get(ids[1])
                     done = await session.scalar(
                         select(Event.id)
@@ -4577,7 +5085,7 @@ class FactManager:
                     ok = False
                     # Under the lock the start lookup runs again: the same rows on the same turn, still in order.
                     if cls is not None and start and (said := await self._start_evidence(rec.key, old, new, session)):
-                        action = await self._apply_start_correction(cls, old, new, said, session)
+                        action = await self._apply_start_correction(cls, old, new, said, session, vector)
                         ok = action == "superseded"
                         self._log_verdict("deferred", cls, action)
                     elif cls is not None and not start and self._deferred_live(rec.key, old, new):
@@ -4673,6 +5181,8 @@ class FactManager:
             # Two starts: judged in statement order, so a correction stored first is still NEW.
             swapped = verdict == "adjudicate" and self._later_retraction(old, fact)
             texts = (input.content, old.content) if swapped else (old.content, input.content)
+            pair = (fact, old) if swapped else (old, fact)
+            before = self._deferred_key(*pair) if self._exact_days_on() else None  # read before the judgment
             cls = self._judged("keyed_write", await self._classify_fact_pair(*texts))
             if not cls:
                 continue  # fail-open: KEEP BOTH
@@ -4683,10 +5193,11 @@ class FactManager:
                 # Malformed confidence (e.g. "high") → fail-open: KEEP BOTH.
                 conf = 0.0
             if relation == "CORRECTION" and self._exact_days_on():
-                replaced = await self._apply_correction(cls, *((fact, old) if swapped else (old, fact)), session)
-                if not replaced and keep_both_ids is not None:
+                replaced = await self._apply_correction(cls, *pair, session, before)
+                if replaced is False and keep_both_ids is not None:
                     keep_both_ids.append(old.id)
-                self._log_verdict("keyed_write", cls, "superseded" if replaced else "edge_written")
+                action = "superseded" if replaced else "edge_written" if replaced is False else "discarded"
+                self._log_verdict("keyed_write", cls, action)
                 if replaced and swapped:
                     return True  # the new row was the claim the stored correction retracts
                 continue
@@ -4703,6 +5214,9 @@ class FactManager:
             if verdict == "independent" or relation not in ("UPDATE", "CONTRADICTION") or self._unsure(conf):
                 self._log_verdict("keyed_write", cls, "discarded")
                 continue  # not a confirmed same-slot conflict; a point beside a span needs a correction
+            if before is not None and not await self._unchanged(*pair, before, session):
+                self._log_verdict("keyed_write", cls, "discarded")
+                continue
             if verdict == "adjudicate":
                 lost = await self._resolve_adjudicated(relation, old, fact, session)
                 self._log_verdict("keyed_write", cls, _adjudicated_action(relation, lost))
@@ -4969,10 +5483,13 @@ class FactManager:
         contradicting_fact: FactInput,
         session: AsyncSession,
     ) -> FactDetail:
+        await self._lock_agent(session)  # exact-day dates: the agent's writers one at a time
         # Verify target fact exists
         old_fact = await self._get_fact_orm(fact_id, session)
         if old_fact is None:
             raise ValueError(f"Fact {fact_id} not found")
+        if self._exact_days_on():
+            old_fact = await self._live_target(fact_id, session)
 
         # F023: Bypass admission gate for intentional contradictions
         bypass_input = contradicting_fact.model_copy(update={"source": "contradict"})
@@ -6074,6 +6591,7 @@ class FactManager:
         *,
         reason: FactDeactivationReason = "removed",
     ) -> None:
+        await self._lock_agent(session)  # exact-day dates: the agent's writers one at a time
         fact = await self._get_fact_orm(fact_id, session)
         if fact is None:
             raise ValueError(f"Fact {fact_id} not found")

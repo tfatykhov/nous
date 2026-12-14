@@ -598,6 +598,82 @@ async def test_enumerative_fired_still_stores_profile_candidates(monkeypatch, pr
     assert result[:2] == fake_ids
 
 
+_HOME = "The user lives in Porto, having moved there on March 9, 2026."
+_LISTED = {  # what the list leg stored, as (content, valid_from, valid_to)
+    "home_listed": ("The user moved to Porto on March 9, 2026.", "2026-03-09", None),
+    "unrelated_same_day": ("The user started a new job at a Porto bakery on March 9, 2026.", "2026-03-09", None),
+    "home_as_a_point": ("The user moved to Porto on March 9, 2026.", "2026-03-09", "2026-03-09"),
+    "home_missed": ("The user's piano was delivered on March 2, 2026.", "2026-03-02", None),
+    # Codex round-7 answers, item 2: the same marks and interval, another actor or direction: no verified duplicate
+    "office_moved": ("The user's office moved to Porto on March 9, 2026.", "2026-03-09", None),
+    "sister_moved": ("The user's sister moved to Porto on March 9, 2026.", "2026-03-09", None),
+    "moved_from": ("The user moved from Porto on March 9, 2026.", "2026-03-09", None),
+    "home_retired": ("The user moved to Porto on March 9, 2026.", "2026-03-09", None),  # superseded: not live
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exact", [True, False], ids=["switch_on", "switch_off"])
+@pytest.mark.parametrize("listed", list(_LISTED))
+async def test_enumerative_fired_skips_only_a_verified_listed_profile_state(monkeypatch, exact, listed):
+    """Live gate 2026-12-14 (res-1|list), Codex round 7: with exact-day dates on, a profile state with a start
+    ("lives in Porto, having moved there ...", valid_from, no keys) is not stored when the list leg stored the same
+    claim over the same interval: an unkeyed second home made the start correction abstain. A list that stored
+    something else (another claim on that day, the move as a one-day point, or only an unrelated row) keeps it, as
+    it keeps undated candidates and one-day events. Switch off, everything is stored and nothing is read."""
+    from datetime import date
+    from types import SimpleNamespace
+
+    row_id = uuid4()
+    monkeypatch.setattr(
+        "nous.handlers.enumerative_extractor.EnumerativeExtractor.process_transcript",
+        AsyncMock(return_value=[row_id]),
+    )
+
+    from nous.handlers import fact_extractor as fe_mod
+
+    heart = _stub_heart_for_extractor()
+    content, start, end = _LISTED[listed]
+    day = date.fromisoformat
+    retired = listed == "home_retired"
+    rows = {
+        row_id: SimpleNamespace(
+            content=content, valid_from=day(start), valid_to=end and day(end),
+            active=not retired, superseded_by=uuid4() if retired else None,
+        )
+    }
+    heart.get_fact = AsyncMock(side_effect=lambda fid: rows[fid])
+    ext = fe_mod.FactExtractor.__new__(fe_mod.FactExtractor)
+    ext._heart = heart
+    ext._settings = _make_settings(
+        flag_on=True,
+        enumerative_density_threshold=0.0,
+        temporal_extraction_enabled=True,
+        temporal_intervals_enabled=True,
+        temporal_exact_day_dates_enabled=exact,
+    )
+    ext._dedup_via_search = False
+    ext._llm = object()
+    point = "The user visited the Porto wine cellars on March 12, 2026."
+    undated = _mixed_candidates("person")[0]
+    dated = [
+        {"content": _HOME, "subject": "User", "category": "person", "confidence": 0.9, "valid_from": "2026-03-09"},
+        {"content": point, "subject": "User", "category": "person", "confidence": 0.9, "event_date": "2026-03-12"},
+    ]
+
+    await ext.extract_and_store(
+        summary={"summary": "The user moved to Porto."},
+        episode_id=str(uuid4()),
+        transcript=_DENSE_TRANSCRIPT,
+        candidate_facts=[*dated, undated],
+    )
+
+    stored = [fi.content for fi in heart._captured]
+    dropped = exact and listed == "home_listed"
+    assert stored == ([point, undated["content"]] if dropped else [_HOME, point, undated["content"]])
+    assert heart.get_fact.await_count == int(exact)
+
+
 @pytest.mark.asyncio
 async def test_enumerative_fired_profile_candidates_read_from_summary(monkeypatch):
     """Direct callers (ingest) leave candidate_facts=None and carry the

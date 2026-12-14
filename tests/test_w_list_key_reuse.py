@@ -101,7 +101,7 @@ def _list_extractor(move: str, offers: dict):
 
 
 async def _summarizer(_client, **kw) -> str:
-    if CLAIM_UTT in kw["user_message"]:  # a profile candidate: the list route stores it too, with no keys
+    if CLAIM_UTT in kw["user_message"]:  # a profile state: the list route skips it when the list stored the same
         cand = {"subject": "User's residence", "content": LIVES, "category": "person", "valid_from": "2026-04-22"}
         return json.dumps({"summary": "The user moved to Tartu.", "key_points": [], "candidate_facts": [cand]})
     return json.dumps({"summary": "The user shared news.", "key_points": [], "candidate_facts": []})
@@ -230,7 +230,10 @@ async def _write_and_sleep(db, monkeypatch, s: bool, move: str, fill: bool = Fal
     async with heart.db.session() as ses:
         rows = (await ses.execute(select(Fact).where(Fact.agent_id == settings.agent_id))).scalars().all()
     by = {NAMES[r.content]: r for r in rows}
-    assert set(by) == {n for n in NAMES.values() if fill or not n.startswith("fill")}, calls
+    # the profile state restates the list's open state: not stored beside it (live gate 2026-12-14, res-1|list);
+    # beside a one-day point it is no verified duplicate and is kept (Codex round 7)
+    lives = move == "event_date"
+    assert set(by) == {n for n in NAMES.values() if (lives or n != "lives") and (fill or not n.startswith("fill"))}
     return heart, settings, dates, by, calls, offers
 
 
