@@ -1820,6 +1820,8 @@ MALFORMED = [
     {**UPDATE_NEW, "confidence": "bad"},
     {**UPDATE_NEW, "confidence": float("inf")},
     {**CORRECTED_20, "relation": "MAYBE"},
+    {**CORRECTED_20, "relation": ["CORRECTION"]},  # unhashable: must be malformed, not a TypeError
+    {**CORRECTED_20, "relation": {"x": 1}},
 ]
 MALFORMED_IDS = ["correction_bad", "correction_nan", "over_one", "bool", "none", "update_bad", "inf", "label"]
 

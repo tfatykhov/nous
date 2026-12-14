@@ -492,7 +492,8 @@ class FactManager:
         if not cls or not self._exact_days_on():
             return cls
         conf = cls.get("confidence")
-        if cls.get("relation") in _CORRECTION_LABELS and type(conf) in (int, float) and 0.0 <= conf <= 1.0:
+        rel = cls.get("relation")  # a list or dict here would raise TypeError in the frozenset lookup
+        if isinstance(rel, str) and rel in _CORRECTION_LABELS and type(conf) in (int, float) and 0.0 <= conf <= 1.0:
             return cls  # type(): a bool or a numeric string is not a number here
         self._log_verdict(path, cls, "malformed")
         return None
