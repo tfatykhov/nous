@@ -144,6 +144,7 @@ _BAND_LOG_ACTIONS = {
     "contradiction": "edge_written",
     "supersede_old": "superseded",
     "unrelated": "kept_both",
+    "deferred": "kept_both",
 }
 
 
@@ -297,6 +298,13 @@ _F031_STATE_COLS = ("content", "valid_from", "valid_to", "event_date", "subject_
 _KEY_KEEP_EVENT = "key_sweep_keep_both"
 _KEY_KEEP_RULE = "w-keyed-keep-4"
 _KEY_KEEP_DAYS = 30
+# Exact-day dates: a correction no judge saw at write (the key budget was spent, or the band reply was missing or
+# malformed) is recorded under this event type and judged by the next sleep with budget
+# (``retry_deferred_corrections``), at most this many a pass, for this many days; a judged record gets the done event.
+_CORRECTION_DEFER_EVENT = "correction_deferred"
+_CORRECTION_DONE_EVENT = "correction_deferred_done"
+_CORRECTION_DEFER_DAYS = 30
+_CORRECTION_RETRY_MAX = 10
 _SUBJECT_SUPERSESSION_CANDIDATES = 5
 # A CORRECTION's new text must retract something: "not June 9", "actually", "Correction:", "instead of".
 _RETRACTION = re.compile(r"\b(?:not|actually|correction|instead of)\b", re.IGNORECASE)
@@ -1602,6 +1610,8 @@ class FactManager:
         band_warning: ContradictionWarning | None = None
         if band_action is not None and band_dupe is not None:
             band_warning = await self._apply_band_action(fact, band_dupe, band_action, band_sim, session)
+            if band_action == "deferred":
+                await self._defer_correction(band_dupe, fact, session)
 
         # Subject + similarity supersession (006.2)
         # F075: pass the new fact's event_date so supersession can bypass
@@ -1844,7 +1854,15 @@ class FactManager:
 
         # F027: LLM classification for precise routing
         if self._llm is not None and new_fact_id is not None:
-            classification = self._judged("scan", await self._classify_fact_pair(row.content, new_content))
+            # Two starts: judged in statement order, so a correction stored first is still NEW.
+            swapped = None
+            if verdict == "adjudicate":
+                stored = await self._get_fact_orm(row.id, session)
+                new_row = await self._get_fact_orm(new_fact_id, session)
+                if stored is not None and new_row is not None and self._later_retraction(stored, new_row):
+                    swapped = (new_row, stored)
+            texts = (new_content, row.content) if swapped else (row.content, new_content)
+            classification = self._judged("scan", await self._classify_fact_pair(*texts))
             raw_verdict = classification  # ``verdict`` is the date comparison, still read below
             refused = None  # the log action when a refusal below keeps both: flagged or unflagged
             if classification:
@@ -1878,6 +1896,8 @@ class FactManager:
                 if relation == "CORRECTION" and self._exact_days_on():  # not validated: both stay, flagged and warned
                     old_fact = await self._get_fact_orm(row.id, session)
                     new_fact = await self._get_fact_orm(new_fact_id, session)
+                    if swapped:
+                        old_fact, new_fact = swapped
                     if old_fact is not None and new_fact is not None:
                         if await self._apply_correction(classification, old_fact, new_fact, session):
                             self._log_verdict("scan", classification, "superseded")
@@ -2224,17 +2244,22 @@ class FactManager:
                         # Each judged candidate spends a slot from the same
                         # hourly pool the keyed resolver (R2) uses: up to
                         # _SUBJECT_SUPERSESSION_CANDIDATES per learn.
-                        if (
-                            self._llm is None
-                            or not new_content
-                            or judged >= _SUBJECT_SUPERSESSION_CANDIDATES
-                            or not self._key_budget_ok()
-                        ):
+                        if self._llm is None or not new_content or judged >= _SUBJECT_SUPERSESSION_CANDIDATES:
+                            continue
+                        if not self._key_budget_ok():
+                            new_fact = await self._get_fact_orm(new_fact_id, session) if self._exact_days_on() else None
+                            if new_fact is not None:  # a correction is judged by the next sleep with budget
+                                await self._defer_correction(old, new_fact, session)
                             continue
                         judged += 1
-                        classification = self._judged(
-                            "same_subject", await self._classify_fact_pair(old.content, new_content)
-                        )
+                        # Two starts: judged in statement order, so a correction stored first is still NEW.
+                        swapped = None
+                        if verdict == "adjudicate":
+                            new_fact = await self._get_fact_orm(new_fact_id, session)
+                            if new_fact is not None and self._later_retraction(old, new_fact):
+                                swapped = new_fact
+                        texts = (new_content, old.content) if swapped else (old.content, new_content)
+                        classification = self._judged("same_subject", await self._classify_fact_pair(*texts))
                         if not classification:
                             continue
                         relation = classification.get("relation", "")
@@ -2255,10 +2280,14 @@ class FactManager:
                             action = "discarded"
                             if new_fact is not None:
                                 action = "superseded"
-                                if not await self._apply_correction(classification, old, new_fact, session):
+                                pair = (new_fact, old) if swapped else (old, new_fact)
+                                if not await self._apply_correction(classification, *pair, session):
                                     action = "edge_written"  # refused: both stay, flagged
                                     if keep_both_ids is not None:
                                         keep_both_ids.append(old.id)
+                                elif swapped:  # the new row was the claim the stored correction retracts
+                                    self._log_verdict("same_subject", classification, action)
+                                    return True
                             self._log_verdict("same_subject", classification, action)
                             continue
                         if verdict == "independent":
@@ -2445,6 +2474,8 @@ class FactManager:
         tiebreaker, or None when the dupe should be confirmed (similarity >=
         0.95 true duplicate, UPDATE where the old fact is current,
         low-confidence verdict, no LLM, spent budget or classifier failure).
+        With exact-day dates a spent budget or a missing or malformed reply
+        returns "deferred" for a candidate with other words (``_unjudged``).
         The caller confirms on "duplicate" and None, but hands the new fact's
         metadata to the dupe only on "duplicate" or similarity >= 0.95.
         """
@@ -2462,16 +2493,24 @@ class FactManager:
         # Cost cap: skip classification (fall open to confirm) when the hourly
         # Haiku budget is spent.
         if not self._band_budget_ok():
-            return None
+            return self._unjudged(dupe, input)
         classification = self._judged("band", await self._classify_fact_pair(dupe.content, input.content))
         if not classification:
-            return None
+            return self._unjudged(dupe, input)
         action = await self._band_action(classification, dupe, input, similarity)
         log_action = _BAND_LOG_ACTIONS.get(action, "discarded")
         if action == "supersede_old" and not self.may_displace(dupe, input):
             log_action = "kept_both"  # _apply_band_action refuses it with the same check
         self._log_verdict("band", classification, log_action)
         return action
+
+    def _unjudged(self, dupe: Fact, input: FactInput) -> str | None:
+        """A band hit no judge ruled on (budget spent, reply missing or malformed). With exact-day dates a candidate
+        that is not the same words (``_claim_tokens``) is kept as its own row, "deferred": nothing confirmed, no edge,
+        no penalty, left to a later judgment. Otherwise None: confirmed, main's fall-open."""
+        if self._exact_days_on() and _claim_tokens(dupe.content) != _claim_tokens(input.content):
+            return "deferred"
+        return None
 
     async def _band_action(self, classification: dict, dupe: Fact, input: FactInput, similarity: float) -> str | None:
         """Route one band verdict to the action _apply_band_action takes (None confirms)."""
@@ -2517,12 +2556,13 @@ class FactManager:
             if relation == "REFINEMENT":
                 # A second Haiku call: it spends its own budget slot.
                 if not self._band_budget_ok():
-                    return None
+                    return self._unjudged(dupe, input)
                 distinct = await self.is_distinct_fact(dupe.content, input.content)
                 if distinct is True:
                     return "refines"
                 if distinct is False:
                     return "duplicate"
+                return self._unjudged(dupe, input)
             return None
         if relation == "UNRELATED":
             return "unrelated"
@@ -3806,7 +3846,9 @@ class FactManager:
             # pairs would otherwise exhaust the hourly cap on no-ops.
             if not self._key_budget_ok():
                 return False
-            cls = self._judged("keyed_sweep", await self._classify_fact_pair(c1, c2))
+            # Two starts: judged in statement order, so a correction stored first is still NEW.
+            swapped = verdict == "adjudicate" and self._later_retraction(f_old, f_new)
+            cls = self._judged("keyed_sweep", await self._classify_fact_pair(*((c2, c1) if swapped else (c1, c2))))
             if not cls:
                 return False
             relation = cls.get("relation", "")
@@ -3817,7 +3859,7 @@ class FactManager:
                 conf = 0.0
             keep = {"key": keep_key, "fact1_id": str(id1), "fact2_id": str(id2)}
             if relation == "CORRECTION" and self._exact_days_on():  # validated, else both stay flagged
-                replaced = await self._apply_correction(cls, f_old, f_new, session)
+                replaced = await self._apply_correction(cls, *((f_new, f_old) if swapped else (f_old, f_new)), session)
                 if keep_key and not replaced:  # a refused correction is not judged again while unchanged
                     await self._emit_event(session, _KEY_KEEP_EVENT, keep)
                 await session.commit()
@@ -3899,6 +3941,96 @@ class FactManager:
         parts = (_KEY_KEEP_RULE, self._llm_model, self.agent_id, self._temporal_supersession_on(), rows[0] is old)
         return hashlib.sha256(repr((parts, states)).encode()).hexdigest()
 
+    def _later_retraction(self, old: Fact, new: Fact) -> bool:
+        """Exact-day dates: ``old``, stored first, retracts a claim and was stated after ``new``
+        (``_pick_contradiction_winner``), so the pair is judged with ``old`` as NEW: a correction ingested before the
+        claim it corrects. A tie in statement order keeps the ingestion order (and replaces nothing)."""
+        return bool(_RETRACTION.search(old.content or "")) and self._pick_contradiction_winner(old, new) is old
+
+    @staticmethod
+    def _deferred_key(old: Fact, new: Fact) -> str:
+        """What a deferred correction's judgment rests on: both rows' ids, texts, dates, slots, subjects and statement
+        order, in judging order. A change to any of them voids the record."""
+        states = [
+            (str(f.id), FactManager._f031_state(f), (f.subject or "").casefold(), f.mentioned_at, f.learned_at)
+            + (f.source_episode_id, f.source_ordinal)
+            for f in (old, new)
+        ]
+        return hashlib.sha256(repr((_CORRECTION_DEFER_EVENT, states)).encode()).hexdigest()
+
+    async def _defer_correction(self, old: Fact, new: Fact, session: AsyncSession) -> None:
+        """Exact-day dates: record an unjudged pair for ``retry_deferred_corrections`` when its later statement
+        retracts something (only such a text passes ``_correction_ok``). Kept in ``nous_system.events``, like the
+        keyed sweep's keep-both records."""
+        if not self._exact_days_on():
+            return
+        if self._later_retraction(old, new):
+            old, new = new, old
+        if not _RETRACTION.search(new.content or ""):
+            return
+        data = {"key": self._deferred_key(old, new), "old_id": str(old.id), "new_id": str(new.id)}
+        await self._emit_event(session, _CORRECTION_DEFER_EVENT, data)
+
+    async def retry_deferred_corrections(self, limit: int = _CORRECTION_RETRY_MAX) -> int:
+        """Exact-day dates, sleep: judge up to ``limit`` recorded corrections (``_defer_correction``), oldest first,
+        while the key budget lasts. Each pair is read again first: both rows this agent's, active and not
+        superseded, under one subject (or none), and their texts, dates and statement order as recorded; anything
+        else voids the record unjudged. Only a validated CORRECTION acts (``_apply_correction``, which flags a
+        refused one); any other verdict is discarded. A judged or voided record is marked done; a missing or
+        malformed reply or a spent budget leaves it for the next sleep. Returns the number replaced."""
+        if not self._exact_days_on() or self._llm is None:
+            return 0
+        sql = text("""
+            SELECT d.data->>'key' AS key, d.data->>'old_id' AS old_id, d.data->>'new_id' AS new_id
+            FROM nous_system.events d
+            WHERE d.agent_id = :agent_id AND d.event_type = :deferred
+              AND d.created_at > now() - (:days * interval '1 day')
+              AND NOT EXISTS (
+                  SELECT 1 FROM nous_system.events e
+                  WHERE e.agent_id = :agent_id AND e.event_type = :done AND e.data->>'key' = d.data->>'key'
+              )
+            ORDER BY d.created_at
+            LIMIT :limit
+        """)
+        params = {
+            "agent_id": self.agent_id,
+            "deferred": _CORRECTION_DEFER_EVENT,
+            "done": _CORRECTION_DONE_EVENT,
+            "days": _CORRECTION_DEFER_DAYS,
+            "limit": limit,
+        }
+        async with self.db.session() as session:
+            records = (await session.execute(sql, params)).all()
+        replaced, seen = 0, set()
+        for rec in records:
+            if rec.key in seen:
+                continue
+            seen.add(rec.key)
+            async with self.db.session() as session:
+                old = await self._get_fact_orm(UUID(rec.old_id), session)
+                new = await self._get_fact_orm(UUID(rec.new_id), session)
+                live = (
+                    old is not None
+                    and new is not None
+                    and all(f.active is not False and f.superseded_by is None for f in (old, new))
+                    and (old.subject or "").casefold() == (new.subject or "").casefold()
+                    and self._deferred_key(old, new) == rec.key
+                )
+                if live:
+                    if not self._key_budget_ok():
+                        break
+                    cls = self._judged("deferred", await self._classify_fact_pair(old.content, new.content))
+                    if cls is None:
+                        continue  # no judgment: the record stays for the next sleep
+                    corrects = cls.get("relation") == "CORRECTION"
+                    ok = corrects and await self._apply_correction(cls, old, new, session)
+                    replaced += ok
+                    action = "superseded" if ok else "edge_written" if corrects else "discarded"
+                    self._log_verdict("deferred", cls, action)
+                await self._emit_event(session, _CORRECTION_DONE_EVENT, {"key": rec.key})
+                await session.commit()
+        return replaced
+
     async def _keep_both_recorded(self, key: str, session: AsyncSession) -> bool:
         """A ``key_sweep_keep_both`` record for ``key`` within ``_KEY_KEEP_DAYS``."""
         sql = text("""
@@ -3972,7 +4104,10 @@ class FactManager:
             if not self._key_budget_ok():
                 logger.warning("R2: key-conflict classifier hourly budget spent — deferring to sleep sweep")
                 return False
-            cls = self._judged("keyed_write", await self._classify_fact_pair(old.content, input.content))
+            # Two starts: judged in statement order, so a correction stored first is still NEW.
+            swapped = verdict == "adjudicate" and self._later_retraction(old, fact)
+            texts = (input.content, old.content) if swapped else (old.content, input.content)
+            cls = self._judged("keyed_write", await self._classify_fact_pair(*texts))
             if not cls:
                 continue  # fail-open: KEEP BOTH
             relation = cls.get("relation", "")
@@ -3982,10 +4117,12 @@ class FactManager:
                 # Malformed confidence (e.g. "high") → fail-open: KEEP BOTH.
                 conf = 0.0
             if relation == "CORRECTION" and self._exact_days_on():
-                replaced = await self._apply_correction(cls, old, fact, session)
+                replaced = await self._apply_correction(cls, *((fact, old) if swapped else (old, fact)), session)
                 if not replaced and keep_both_ids is not None:
                     keep_both_ids.append(old.id)
                 self._log_verdict("keyed_write", cls, "superseded" if replaced else "edge_written")
+                if replaced and swapped:
+                    return True  # the new row was the claim the stored correction retracts
                 continue
             if (
                 relation == "REFINEMENT"

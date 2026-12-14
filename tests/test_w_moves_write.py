@@ -1642,6 +1642,7 @@ async def test_an_out_of_schema_confidence_in_the_judged_band(heart, monkeypatch
     b = await _learn(heart, None, "The head office is located in the city of Bogota.", 0.9)
     async with heart.db.session() as session:
         old, new = await _row(session, a), await _row(session, b)
+    assert b != a  # switch on, the malformed reply keeps the second claim as its own row (round 2)
     assert new.active and old.active is switch
 
 
@@ -1867,3 +1868,177 @@ def test_judged_drops_a_malformed_reply_only_with_the_switch_on(switch):
     for verdict in (CORRECTED, UPDATE_NEW, {**UPDATE_NEW, "confidence": 0}, {**UPDATE_NEW, "confidence": 0.3}):
         assert fm._judged("t", verdict) is verdict  # a valid low confidence is a judgment, recorded by the caller
     assert fm._judged("t", None) is None
+
+
+# Activation gates, round 2 (Codex, 2026-12-14): a failed band judgment keeps a distinct claim, a correction
+# ingested before its claim is judged in statement order, and a correction the budget deferred is judged later.
+
+OPENED_QUITO = "The head office first opened in the city of Quito."
+OPENED_LIMA = "The head office first opened in the city of Lima, not Quito."
+LIMA_CORRECTED = {**CORRECTED, "corrected_claim": "Quito", "corrected_to": "Lima"}
+
+
+async def _graph_edges(heart) -> int:
+    from sqlalchemy import text
+
+    async with heart.db.session() as s:
+        q = "SELECT count(*) FROM brain.graph_edges WHERE agent_id = :a"
+        return (await s.execute(text(q), {"a": heart.facts.agent_id})).scalar_one()
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("second_dated", [True, False], ids=["equal_start", "undated_second"])
+@pytest.mark.parametrize(
+    ("reply", "sim"),
+    [
+        ({**UPDATE_NEW, "confidence": "bad"}, 0.9),
+        ({**UPDATE_NEW, "confidence": 1.5}, 0.9),
+        (None, 0.9),  # the classifier call failed
+        ("budget", 0.9),  # the hourly band budget is spent
+        ({**UPDATE_NEW, "relation": "REFINEMENT"}, 0.82),  # below 0.85, and the dedup tiebreaker failed
+    ],
+    ids=["malformed_conf", "over_one", "no_reply", "budget_spent", "tiebreaker_failed"],
+)
+@pytest.mark.usefixtures("own_agent")
+async def test_a_failed_band_judgment_keeps_a_distinct_claim_as_its_own_row(
+    heart, monkeypatch, reply, sim, second_dated
+):
+    """Codex round 2, item 2: dedup at 0.80, no keys. Quito then "Lima, not Quito" with no usable verdict returned
+    the old id, left one row and raised its confirmation count. Now the second claim is its own row: nothing
+    confirmed, no edge, no penalty, judged later."""
+    cls = _setup(heart, monkeypatch, s=True, verdict=None if reply == "budget" else reply)
+    _flags(heart, s=True, r2=False, fact_native_cosine_threshold=0.80, **EXACT)
+    monkeypatch.setattr(heart.facts, "_band_budget_ok", lambda: reply != "budget")
+    monkeypatch.setattr(heart.facts, "is_distinct_fact", AsyncMock(return_value=None))
+    a = await _learn(heart, None, OPENED_QUITO, 1.0, valid_from="2026-01-15")
+    async with heart.db.session() as session:
+        count = (await _row(session, a)).confirmation_count
+    b = await _learn(heart, None, OPENED_LIMA, sim, **({"valid_from": "2026-01-15"} if second_dated else {}))
+    assert b != a
+    async with heart.db.session() as session:
+        old, new = await _row(session, a), await _row(session, b)
+    assert old.active and old.confirmation_count == count and old.confidence == 1.0
+    assert new.active and new.contradiction_of is None and new.content == OPENED_LIMA
+    assert await _graph_edges(heart) == 0
+    assert cls.await_count == (reply != "budget")  # the band only: the dupe is left out of this write's resolvers
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("reply", [{**UPDATE_NEW, "confidence": "bad"}, None], ids=["malformed_conf", "no_reply"])
+@pytest.mark.usefixtures("own_agent")
+async def test_a_failed_band_judgment_still_confirms_the_same_claim(heart, monkeypatch, reply):
+    """True duplicates keep the existing path: the same words (case and punctuation aside) are confirmed."""
+    _setup(heart, monkeypatch, s=True, verdict=reply)
+    _flags(heart, s=True, r2=False, fact_native_cosine_threshold=0.80, **EXACT)
+    monkeypatch.setattr(heart.facts, "_band_budget_ok", lambda: True)
+    a = await _learn(heart, None, OPENED_QUITO, 1.0)
+    b = await _learn(heart, None, "the head office first opened in the city of Quito", 0.9)
+    assert b == a
+
+
+@pytest.mark.postgres_only
+@pytest.mark.usefixtures("own_agent")
+async def test_a_deferred_band_correction_is_judged_by_the_next_sleep(heart, monkeypatch):
+    """The Codex repro's second claim retracts the first: kept as its own row on a malformed reply, then judged by
+    the deferred-correction pass and replaced once a valid verdict comes."""
+    cls = _setup(heart, monkeypatch, s=True, verdict={**UPDATE_NEW, "confidence": "bad"})
+    _flags(heart, s=True, r2=False, fact_native_cosine_threshold=0.80, **EXACT)
+    monkeypatch.setattr(heart.facts, "_band_budget_ok", lambda: True)
+    a = await _learn(heart, None, OPENED_QUITO, 1.0)
+    b = await _learn(heart, None, OPENED_LIMA, 0.9)
+    cls.return_value = LIMA_CORRECTED
+    assert await heart.facts.retry_deferred_corrections() == 1
+    assert await heart.facts.retry_deferred_corrections() == 0
+    async with heart.db.session() as session:
+        old, new = await _row(session, a), await _row(session, b)
+    assert old.active is False and old.superseded_by == b and new.active
+    assert [c.args for c in cls.await_args_list[1:]] == [(OPENED_QUITO, OPENED_LIMA)]
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("keys", [False, True], ids=["subject", "keyed"])
+@pytest.mark.parametrize("s", [False, True], ids=["s_off", "s_on"])
+@pytest.mark.usefixtures("own_agent")
+async def test_a_correction_ingested_before_its_claim_is_judged_in_statement_order(heart, monkeypatch, s, keys):
+    """Codex round 2, item 3: June 2's correction is stored first, said five days after June 9. Under S statement
+    time orders them, the correction is judged as NEW and June 9 is replaced. With S off only learned_at orders
+    them, which puts June 9 last: no correction of it, both stay, flagged."""
+    from datetime import timedelta
+
+    cls = _setup(heart, monkeypatch, s=s, keys=keys)
+    cls.side_effect = lambda old, new: CORRECTED if (old, new) == (JUNE_9, JUNE_2) else CONTRADICTION
+    said = datetime(2026, 6, 20, tzinfo=UTC)
+    corr = await _learn(heart, None, JUNE_2, 1.0, keys=keys, valid_from="2026-06-02", mentioned_at=said)
+    orig = await _learn(
+        heart, None, JUNE_9, 0.97, keys=keys, valid_from="2026-06-09", mentioned_at=said - timedelta(days=5)
+    )
+    async with heart.db.session() as session:
+        c, o = await _row(session, corr), await _row(session, orig)
+    assert c.active and (c.valid_from, c.valid_to) == (D(2026, 6, 2), None)
+    if s:
+        assert o.active is False and o.superseded_by == corr and c.contradiction_of is None
+        assert [x.args for x in cls.await_args_list] == [(JUNE_9, JUNE_2)]
+    else:
+        assert o.active and (o.contradiction_of == corr or c.contradiction_of == orig)
+        assert [x.args for x in cls.await_args_list] == [(JUNE_2, JUNE_9)]
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("change", [None, "text", "inactive"])
+@pytest.mark.usefixtures("own_agent")
+async def test_a_deferred_subject_correction_is_retried_once_while_its_rows_hold(heart, monkeypatch, change):
+    """Codex round 2, item 3: the summary route (no keys), a point correction the key budget deferred. The sleep
+    pass judges it once the budget is back, and only while both rows are live and unchanged."""
+    verdict = {**CORRECTED, "corrected_claim": "2026-01-15", "corrected_to": "2026-01-10"}
+    cls = _setup(heart, monkeypatch, s=True, verdict=verdict)
+    first = await _learn(heart, None, QUITO, 1.0, event_date="2026-01-15")
+    monkeypatch.setattr(heart.facts, "_key_budget_ok", lambda: False)
+    second = await _learn(heart, None, POINT_CORRECTION, 0.97, valid_from="2026-01-10")
+    assert cls.await_count == 0
+    assert await heart.facts.retry_deferred_corrections() == 0  # budget still spent: the record stays
+    monkeypatch.setattr(heart.facts, "_key_budget_ok", lambda: True)
+    if change == "text":
+        await _edit(heart, first, content=QUITO.replace("moved", "relocated"))
+    elif change == "inactive":
+        await _edit(heart, first, active=False)
+    assert await heart.facts.retry_deferred_corrections() == (change is None)
+    assert cls.await_count == (change is None)
+    assert await heart.facts.retry_deferred_corrections() == 0 and cls.await_count == (change is None)
+    async with heart.db.session() as session:
+        old = await _row(session, first)
+    assert (old.superseded_by == second) is (change is None)
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("s", [False, True], ids=["s_off", "s_on"])
+@pytest.mark.usefixtures("own_agent")
+async def test_the_scan_judges_a_correction_ingested_first_in_statement_order(heart, monkeypatch, s):
+    """The contradiction scan at cosine 0.90, the subject path's budget spent (the summary route's deferral): as the
+    subject and keyed paths, under S the stored correction is judged as NEW and replaces."""
+    from datetime import timedelta
+
+    cls = _setup(heart, monkeypatch, s=s)
+    cls.side_effect = lambda old, new: CORRECTED if (old, new) == (JUNE_9, JUNE_2) else CONTRADICTION
+    monkeypatch.setattr(heart.facts, "_key_budget_ok", lambda: False)  # only the scan, which no budget gates
+    said = datetime(2026, 6, 20, tzinfo=UTC)
+    corr = await _learn(heart, None, JUNE_2, 1.0, valid_from="2026-06-02", mentioned_at=said)
+    orig = await _learn(heart, None, JUNE_9, 0.9, valid_from="2026-06-09", mentioned_at=said - timedelta(days=5))
+    async with heart.db.session() as session:
+        c, o = await _row(session, corr), await _row(session, orig)
+    assert c.active
+    assert (o.active is False and o.superseded_by == corr) is s
+    assert [x.args for x in cls.await_args_list] == [(JUNE_9, JUNE_2) if s else (JUNE_2, JUNE_9)]
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("keys", [False, True], ids=["subject", "keyed"])
+async def test_a_statement_order_tie_keeps_ingestion_order_and_replaces_nothing(heart, session, monkeypatch, keys):
+    """One transaction, no statement times: no reliable order, so the pair is judged as ingested and the correction
+    (judged as OLD) replaces nothing; both stay, flagged."""
+    cls = _setup(heart, monkeypatch, s=True, keys=keys)
+    cls.side_effect = lambda old, new: CORRECTED if (old, new) == (JUNE_9, JUNE_2) else CONTRADICTION
+    corr = await _learn(heart, session, JUNE_2, 1.0, keys=keys, valid_from="2026-06-02")
+    orig = await _learn(heart, session, JUNE_9, 0.97, keys=keys, valid_from="2026-06-09")
+    c, o = await _row(session, corr), await _row(session, orig)
+    assert c.active and o.active
+    assert [x.args for x in cls.await_args_list] == [(JUNE_2, JUNE_9)]

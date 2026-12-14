@@ -1339,9 +1339,15 @@ class SleepHandler:
         return None
 
     async def _phase_resolve_contradictions(self, sleep_stats: dict) -> bool:
-        """Phase 4.5: Find and resolve contradictory facts (F031)."""
+        """Phase 4.5: Find and resolve contradictory facts (F031). With exact-day dates, the corrections no judge saw
+        at write are judged first (``retry_deferred_corrections``)."""
         if not self._llm:
             return True
+        if exact_day_dates_on(self._settings):
+            try:
+                sleep_stats["deferred_corrections_replaced"] = await self._heart.facts.retry_deferred_corrections()
+            except Exception:
+                logger.warning("Deferred-correction retry failed", exc_info=True)
         sleep_contradiction_fact_chars = self._settings.sleep_contradiction_fact_chars
 
         def _fmt_ts(value) -> str:
