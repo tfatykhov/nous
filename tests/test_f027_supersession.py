@@ -202,7 +202,8 @@ class TestTrackAccess:
     async def test_a_foreign_key_to_a_row_does_not_block_its_count(self, db, monkeypatch):
         """Codex: a writer stores a fact contradicting the higher id (a foreign key: KEY SHARE on it), the counter
         runs on both, then the writer updates the lower id. FOR UPDATE would wait on the key share while holding
-        the lower row (a deadlock); FOR NO KEY UPDATE does not conflict with it, so both commit and count."""
+        the lower row (a deadlock); the counter's NO KEY UPDATE, one row at a time, does not, so both commit and
+        count."""
         monkeypatch.setattr(facts_module, "_TRACK_ACCESS_LOCK_MS", 10_000)
         async with _two_facts(db) as (fm, low, high):
             async with db.session() as writer:
@@ -217,18 +218,37 @@ class TestTrackAccess:
             assert await _counts(db, low, high) == (1, 1)
 
     @pytest.mark.postgres_only
-    async def test_a_lock_held_too_long_drops_the_batch(self, db, monkeypatch, caplog):
-        """Best effort: a row held past the lock timeout drops this batch's increments, logged once, not retried."""
+    async def test_a_row_held_too_long_is_skipped(self, db, monkeypatch, caplog):
+        """Best effort: a row held past the lock timeout loses its increment (logged once, not retried); the other
+        row is counted."""
         monkeypatch.setattr(facts_module, "_TRACK_ACCESS_LOCK_MS", 200)
         async with _two_facts(db) as (fm, low, high):
             async with db.session() as writer:
                 await writer.execute(select(Fact.id).where(Fact.id == high).with_for_update())
                 await asyncio.wait_for(fm.track_access([low, high]), timeout=10)
                 await writer.rollback()
-            assert await _counts(db, low, high) == (0, 0)
+            assert await _counts(db, low, high) == (1, 0)
         assert [r.getMessage() for r in caplog.records if "increments dropped" in r.getMessage()] == [
-            "F027: access tracking waited too long for a row: 2 increments dropped"
+            "F027: access tracking waited too long for a row: 1 increments dropped"
         ]
+
+    @pytest.mark.postgres_only
+    async def test_a_bulk_write_in_storage_order_does_not_deadlock_the_counter(self, db, monkeypatch):
+        """A bulk write locks rows in storage order (the higher id first here), as the tests' cleanup DELETE and a
+        bulk UPDATE do: it holds the higher row, the counter runs on both, then the write takes the lower. A counter
+        holding the lower row while it waits for the higher closed a deadlock (CI #1084); one holding no row while
+        it waits does not: both commit and both rows count."""
+        monkeypatch.setattr(facts_module, "_TRACK_ACCESS_LOCK_MS", 10_000)
+        async with _two_facts(db) as (fm, low, high):
+            async with db.session() as writer:
+                await writer.execute(text("UPDATE heart.facts SET confidence = 0.5 WHERE id = :i"), {"i": high})
+                counting = asyncio.create_task(fm.track_access([low, high]))
+                await _waits_on(db, await writer.scalar(text("SELECT pg_backend_pid()")), counting, must_wait=True)
+                bulk = text("UPDATE heart.facts SET confidence = 0.4 WHERE agent_id = :a")
+                await asyncio.wait_for(writer.execute(bulk, {"a": fm.agent_id}), timeout=10)
+                await writer.commit()
+            await asyncio.wait_for(counting, timeout=10)
+            assert await _counts(db, low, high) == (1, 1)
 
 
 @asynccontextmanager

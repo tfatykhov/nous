@@ -1610,35 +1610,35 @@ class FactManager:
     # ------------------------------------------------------------------
 
     async def track_access(self, fact_ids: list[UUID]) -> None:
-        """Update recall_count and last_recalled_at for accessed facts. The rows are locked in id order first, as
-        ``_lock_pair`` and every other counter lock them, so two counters or a counter and such a write never hold
-        each other's rows (a deadlock). FOR NO KEY UPDATE: a foreign key pointing at a row (KEY SHARE) never blocks
-        it. Each lock waits at most ``_TRACK_ACCESS_LOCK_MS``; counting is best effort, so a timeout drops this
-        batch's increments (logged, not retried). No other count is lost."""
+        """Update recall_count and last_recalled_at for accessed facts, one row per transaction on one session, in
+        id order. The counter holds at most one row lock, and none while it waits, so it is never part of a deadlock
+        (with a bulk write in storage order, a foreign key's KEY SHARE or another counter). Each row waits at most
+        ``_TRACK_ACCESS_LOCK_MS``; counting is best effort, so a row whose lock timed out is skipped (the skipped
+        are logged once, not retried). No other count is lost."""
         if not fact_ids:
             return
+        dropped = 0
         try:
             async with self.db.session() as session:
-                # The service's own limit (NOUS_DB_LOCK_TIMEOUT_SECONDS) is whole seconds, never stricter than this.
-                await session.execute(text(f"SET LOCAL lock_timeout = {int(_TRACK_ACCESS_LOCK_MS)}"))
-                ordered = (
-                    select(Fact.id).where(Fact.id.in_(fact_ids)).order_by(Fact.id).with_for_update(key_share=True)
-                )
-                stmt = (
-                    update(Fact)
-                    .where(Fact.id.in_(ordered))
-                    .values(
-                        recall_count=Fact.recall_count + 1,
-                        last_recalled_at=datetime.now(UTC),
-                    )
-                )
-                await session.execute(stmt)
-                await session.commit()
-        except Exception as exc:
-            if getattr(getattr(exc, "orig", None), "sqlstate", None) == "55P03":
-                logger.warning("F027: access tracking waited too long for a row: %d increments dropped", len(fact_ids))
-                return
+                for fact_id in sorted(set(fact_ids)):
+                    # The service's own limit (NOUS_DB_LOCK_TIMEOUT_SECONDS) is whole seconds, never stricter.
+                    await session.execute(text(f"SET LOCAL lock_timeout = {int(_TRACK_ACCESS_LOCK_MS)}"))
+                    try:
+                        await session.execute(
+                            update(Fact)
+                            .where(Fact.id == fact_id)
+                            .values(recall_count=Fact.recall_count + 1, last_recalled_at=datetime.now(UTC))
+                        )
+                        await session.commit()
+                    except Exception as exc:
+                        if getattr(getattr(exc, "orig", None), "sqlstate", None) != "55P03":
+                            raise
+                        await session.rollback()
+                        dropped += 1
+        except Exception:
             logger.warning("F027: access tracking failed for %d facts", len(fact_ids), exc_info=True)
+        if dropped:
+            logger.warning("F027: access tracking waited too long for a row: %d increments dropped", dropped)
 
     async def reembed_missing(self, limit: int = _REEMBED_MAX_PER_CYCLE) -> int:
         """Embed up to ``limit`` active facts whose embedding is NULL (H-5 backfill).
