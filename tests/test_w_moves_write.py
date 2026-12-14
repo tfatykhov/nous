@@ -2007,3 +2007,38 @@ async def test_a_deferred_subject_correction_is_retried_once_while_its_rows_hold
     async with heart.db.session() as session:
         old = await _row(session, first)
     assert (old.superseded_by == second) is (change is None)
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("s", [False, True], ids=["s_off", "s_on"])
+@pytest.mark.usefixtures("own_agent")
+async def test_the_scan_judges_a_correction_ingested_first_in_statement_order(heart, monkeypatch, s):
+    """The contradiction scan at cosine 0.90, the subject path's budget spent (the summary route's deferral): as the
+    subject and keyed paths, under S the stored correction is judged as NEW and replaces."""
+    from datetime import timedelta
+
+    cls = _setup(heart, monkeypatch, s=s)
+    cls.side_effect = lambda old, new: CORRECTED if (old, new) == (JUNE_9, JUNE_2) else CONTRADICTION
+    monkeypatch.setattr(heart.facts, "_key_budget_ok", lambda: False)  # only the scan, which no budget gates
+    said = datetime(2026, 6, 20, tzinfo=UTC)
+    corr = await _learn(heart, None, JUNE_2, 1.0, valid_from="2026-06-02", mentioned_at=said)
+    orig = await _learn(heart, None, JUNE_9, 0.9, valid_from="2026-06-09", mentioned_at=said - timedelta(days=5))
+    async with heart.db.session() as session:
+        c, o = await _row(session, corr), await _row(session, orig)
+    assert c.active
+    assert (o.active is False and o.superseded_by == corr) is s
+    assert [x.args for x in cls.await_args_list] == [(JUNE_9, JUNE_2) if s else (JUNE_2, JUNE_9)]
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("keys", [False, True], ids=["subject", "keyed"])
+async def test_a_statement_order_tie_keeps_ingestion_order_and_replaces_nothing(heart, session, monkeypatch, keys):
+    """One transaction, no statement times: no reliable order, so the pair is judged as ingested and the correction
+    (judged as OLD) replaces nothing; both stay, flagged."""
+    cls = _setup(heart, monkeypatch, s=True, keys=keys)
+    cls.side_effect = lambda old, new: CORRECTED if (old, new) == (JUNE_9, JUNE_2) else CONTRADICTION
+    corr = await _learn(heart, session, JUNE_2, 1.0, keys=keys, valid_from="2026-06-02")
+    orig = await _learn(heart, session, JUNE_9, 0.97, keys=keys, valid_from="2026-06-09")
+    c, o = await _row(session, corr), await _row(session, orig)
+    assert c.active and o.active
+    assert [x.args for x in cls.await_args_list] == [(JUNE_2, JUNE_9)]

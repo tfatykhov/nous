@@ -283,7 +283,9 @@ def _expected(case: str, route: str, cos: str, s: bool) -> tuple[dict, list, boo
     if case == "point_backfill":
         if route == "list" and s:  # the sweep orients the pair point first, by statement time
             return {"orig_point": "correction"}, [[], [], [("orig_point", "correction")]], False
-        return {}, [[], [], []], False  # S off: learned_at puts the point last, no reliable order; left alone
+        # S off, learned_at puts the point last: no reliable order, left alone. Summary route, S on: open gap, the
+        # write paths judge a point/span pair only point first, and the stored span is never reoriented.
+        return {}, [[], [], []], False
     if case == "ambiguous":  # a REFINEMENT: both stay; the keyed sweep judges it again each time it runs
         judged = [("orig", "ambiguous")]
         if cos == "far":
