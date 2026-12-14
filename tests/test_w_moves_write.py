@@ -743,10 +743,8 @@ async def test_a_contradiction_between_two_starts_keeps_both_flagged(heart, monk
         {**CORRECTED, "corrected_claim": "", "corrected_to": ""},  # names nothing
         {**CORRECTED, "confidence": 0.7},
         {**CORRECTED, "current_fact": "old"},
-        {**CORRECTED, "confidence": float("nan")},
-        {**CORRECTED, "confidence": 1.5},
     ],
-    ids=["wrong_row", "same_date", "other_date", "value_not_said", "empty", "unsure", "current_old", "nan", "over_one"],
+    ids=["wrong_row", "same_date", "other_date", "value_not_said", "empty", "unsure", "current_old"],
 )
 @pytest.mark.usefixtures("own_agent")
 async def test_a_correction_that_does_not_validate_keeps_both_flagged(heart, monkeypatch, verdict, s, keys):
@@ -1183,7 +1181,7 @@ _MAIN_SWEEP_SQL_SHA = {
     False: "39c922ce058936fabdbb1bdcb216cbca48c3b001141b04913547ef47aaf141df",
     True: "393201d03f79bd9974145f6d7d16328c8f0fc491f4799eb201e7fa3941512d5f",
 }
-_POINT_SQL = "AND NOT (f1.valid_to IS NOT DISTINCT FROM f1.valid_from"
+_POINT_SQL = "AND (f1.valid_to IS NOT DISTINCT FROM f1.valid_from)"
 
 
 @pytest.mark.parametrize("s", [False, True], ids=["s_off", "s_on"])
@@ -1213,14 +1211,13 @@ POINT_DAY = D(2026, 1, 15)
 async def _tim_row(heart, content: str, learned: datetime, attribute: str = "residence", **cols) -> Fact:
     async with heart.db.session() as s:
         row = Fact(
-            id=uuid4(),
+            **{"id": uuid4(), **cols},
             agent_id=heart.facts.agent_id,
             content=content,
             subject_key="tim",
             attribute_key=attribute,
             learned_at=learned,
             active=True,
-            **cols,
         )
         s.add(row)
         await s.commit()
@@ -1720,3 +1717,153 @@ async def test_a_refused_subject_update_logs_as_on_main_with_the_switch_off(hear
     assert lines == [
         f"F027 classifier verdict: path=same_subject relation=UPDATE confidence=0.9 current_fact=new action={action}"
     ]
+
+
+# Codex deferred-recovery review (2026-12-14): a point/span pair resolves the same whichever UUID sorts first, and
+# a malformed verdict is a missing reply.
+
+SPAN_20 = POINT_CORRECTION.replace("2026-01-10", "2026-01-20")
+CORRECTED_20 = {**CORRECTED, "corrected_claim": "2026-01-15", "corrected_to": "2026-01-20"}
+T0 = datetime(2026, 11, 1, tzinfo=UTC)
+
+
+async def _point_and_span(heart, monkeypatch, *, s, point_low, verdict=CORRECTED_20, learned=(T0, T0), **said):
+    """A keyed point (Jan 15) and a span naming its day, ids chosen so the point's UUID sorts first or last,
+    behind an earlier pair on another slot (so a one-pair page reads them with a cursor). ``said``: per-row
+    ``point``/``span`` columns. Returns (classifier, point, span)."""
+    from nous.storage.models import Episode
+
+    _flags(heart, s=s, **EXACT)
+    cls = AsyncMock(side_effect=lambda c1, c2: verdict if QUITO in (c1, c2) else UNRELATED)
+    monkeypatch.setattr(heart.facts, "_classify_fact_pair", cls)
+    monkeypatch.setattr(heart.facts, "_key_budget_ok", MagicMock(return_value=True))
+    episode = uuid4()
+    async with heart.db.session() as ses:
+        ses.add(Episode(id=episode, agent_id=heart.facts.agent_id, summary="tied point and span"))
+        await ses.commit()
+    await _tim_row(heart, "Tim works at Acme.", T0.replace(month=10), "job")
+    await _tim_row(heart, "Tim works at Initech.", T0.replace(month=10, day=2), "job")
+    low, high = sorted([uuid4(), uuid4()])
+    ep = {"source_episode_id": episode}
+    point = await _tim_row(
+        heart,
+        QUITO,
+        learned[0],
+        id=low if point_low else high,
+        event_date=POINT_DAY,
+        valid_from=POINT_DAY,
+        valid_to=POINT_DAY,
+        **ep,
+        **said.get("point", {}),
+    )
+    span_id = high if point_low else low
+    span_cols = {**ep, **said.get("span", {})}
+    span = await _tim_row(heart, SPAN_20, learned[1], id=span_id, valid_from=D(2026, 1, 20), **span_cols)
+    return cls, point, span
+
+
+async def _state(heart, cls, point, span) -> tuple:
+    async with heart.db.session() as ses:
+        p, n = await ses.get(Fact, point.id), await ses.get(Fact, span.id)
+    point_calls = sum(QUITO in c.args for c in cls.await_args_list)
+    return (p.active, p.superseded_by, n.active, n.contradiction_of, p.confidence, n.confidence, point_calls)
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("point_low", [True, False], ids=["point_uuid_first", "span_uuid_first"])
+@pytest.mark.parametrize("s", [False, True], ids=["s_off", "s_on"])
+@pytest.mark.parametrize(
+    ("case", "replaced"),
+    [
+        ("ordinals_point_first", True),  # one episode, equal learned_at, ordinals 1 and 2: the span said later
+        ("ordinals_span_first", False),  # the point said later: no correction of it, never judged
+        ("tie_without_ordinals", False),  # equal learned_at, no ordinal, no statement time: no reliable order
+        ("backfill", None),  # span ingested first but said later: statement time (S on) or learned_at (S off)
+    ],
+)
+@pytest.mark.usefixtures("own_agent")
+async def test_a_point_and_its_correction_resolve_the_same_in_either_uuid_order(
+    heart, monkeypatch, s, point_low, case, replaced
+):
+    from datetime import timedelta
+
+    said: dict = {}
+    learned = (T0, T0)
+    if case == "ordinals_point_first":
+        said = {"point": {"source_ordinal": 1}, "span": {"source_ordinal": 2}}
+    elif case == "ordinals_span_first":
+        said = {"point": {"source_ordinal": 2}, "span": {"source_ordinal": 1}}
+    elif case == "backfill":
+        learned = (T0 + timedelta(minutes=5), T0)
+        said = {"point": {"mentioned_at": T0 - timedelta(days=2)}, "span": {"mentioned_at": T0 - timedelta(days=1)}}
+        replaced = s  # S off orders by learned_at alone, which puts the point last: both stay, unjudged
+    cls, point, span = await _point_and_span(heart, monkeypatch, s=s, point_low=point_low, learned=learned, **said)
+    before = await _state(heart, cls, point, span)
+    results = await _paged_sweep(heart)
+    assert results == [False, replaced]
+    if replaced:
+        assert await _state(heart, cls, point, span) == (False, span.id, True, None, *before[4:6], 1)
+        assert [c.args for c in cls.await_args_list if QUITO in c.args] == [(QUITO, SPAN_20)]  # point first
+    else:  # unjudged, unflagged, unrecorded, no confidence lowered
+        assert await _state(heart, cls, point, span) == before
+        assert await _kept_records(heart) == 0
+    assert await _paged_sweep(heart) == ([False] if replaced else [False, False])
+    assert (await _state(heart, cls, point, span))[-1] == int(bool(replaced))  # never judged again
+
+
+MALFORMED = [
+    {**CORRECTED_20, "confidence": "bad"},
+    {**CORRECTED_20, "confidence": float("nan")},
+    {**CORRECTED_20, "confidence": 1.5},
+    {**CORRECTED_20, "confidence": True},
+    {**CORRECTED_20, "confidence": None},
+    {**UPDATE_NEW, "confidence": "bad"},
+    {**UPDATE_NEW, "confidence": float("inf")},
+    {**CORRECTED_20, "relation": "MAYBE"},
+    {**CORRECTED_20, "relation": ["CORRECTION"]},  # unhashable: must be malformed, not a TypeError
+    {**CORRECTED_20, "relation": {"x": 1}},
+]
+MALFORMED_IDS = ["correction_bad", "correction_nan", "over_one", "bool", "none", "update_bad", "inf", "label", "label_list", "label_dict"]
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("verdict", MALFORMED, ids=MALFORMED_IDS)
+@pytest.mark.usefixtures("own_agent")
+async def test_a_malformed_sweep_verdict_is_retried_and_never_recorded_or_penalised(
+    heart, monkeypatch, caplog, verdict
+):
+    caplog.set_level("INFO", logger="nous.heart.facts")
+    said = {"point": {"source_ordinal": 1}, "span": {"source_ordinal": 2}}
+    cls, point, span = await _point_and_span(heart, monkeypatch, s=True, point_low=False, verdict=verdict, **said)
+    before = await _state(heart, cls, point, span)
+    assert await _paged_sweep(heart) == [False, False]
+    assert await _state(heart, cls, point, span) == (*before[:-1], 1)  # judged once, nothing changed
+    assert await _kept_records(heart) == 0
+    assert [m for m in caplog.messages if "path=keyed_sweep" in m and "action=malformed" in m]
+    cls.side_effect = lambda c1, c2: CORRECTED_20 if QUITO in (c1, c2) else UNRELATED
+    assert await _paged_sweep(heart) == [False, True]  # retried next sleep, and a valid reply now acts
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("keys", [False, True], ids=["subject", "keyed"])
+@pytest.mark.parametrize("conf", ["bad", float("nan"), 1.5], ids=["bad", "nan", "over_one"])
+@pytest.mark.usefixtures("own_agent")
+async def test_a_malformed_correction_on_write_flags_and_penalises_nothing(heart, monkeypatch, caplog, conf, keys):
+    """Was flagged (and the old row's confidence lowered) as a refused correction; now a missing reply."""
+    caplog.set_level("INFO", logger="nous.heart.facts")
+    _setup(heart, monkeypatch, s=True, keys=keys, verdict={**CORRECTED, "confidence": conf})
+    old, new = await _pair(heart, (JUNE_9, "2026-06-09"), (JUNE_2, "2026-06-02"), keys)
+    assert old.active and old.superseded_by is None and old.confidence == 1.0
+    assert new.active and new.contradiction_of is None
+    assert [m for m in caplog.messages if "action=malformed" in m]
+
+
+@pytest.mark.parametrize("switch", [False, True], ids=["switch_off", "switch_on"])
+def test_judged_drops_a_malformed_reply_only_with_the_switch_on(switch):
+    fm = FactManager.__new__(FactManager)
+    fm._settings = SimpleNamespace(**(EXACT if switch else MAIN))
+    for verdict in MALFORMED:
+        assert (fm._judged("t", verdict) is None) is switch
+    for verdict in (CORRECTED, UPDATE_NEW, {**UPDATE_NEW, "confidence": 0}, {**UPDATE_NEW, "confidence": 0.3}):
+        assert fm._judged("t", verdict) is verdict  # a valid low confidence is a judgment, recorded by the caller
+    assert fm._judged("t", None) is None
