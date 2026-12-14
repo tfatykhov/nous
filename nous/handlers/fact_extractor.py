@@ -44,6 +44,7 @@ from nous.handlers import (
 from nous.handlers.exemplar_ingest import ingest_exemplars
 from nous.heart.category_prompts import TIER1_CATEGORY_GUIDANCE
 from nous.heart.exemplars import is_exemplar_stream
+from nous.heart.facts import _claim_tokens
 from nous.heart.heart import Heart
 from nous.heart.schemas import OUTSIDE_REPORT_SOURCE, FactDetail, FactInput, FactRejected, date_was_dropped
 from nous.heart.temporal import (
@@ -132,7 +133,7 @@ class FactExtractor:
         if bus is not None:
             bus.on("episode_summarized", self.handle)
 
-    async def _confirm_dedup(self, existing_content: str, candidate_content: str) -> bool:
+    async def _confirm_dedup(self, existing_content: str, candidate_content: str) -> bool | None:
         """F377: confirm an RRF-flagged duplicate before skipping the write.
 
         The hybrid-search (RRF) pre-check over-dedups high-lexical-overlap
@@ -141,7 +142,9 @@ class FactExtractor:
         the candidate should be deduped (skipped), False if it was judged DISTINCT
         and should be stored. Fails open to dedup (flag off, or None verdict) so a
         tiebreaker outage never changes legacy behaviour. Shared by both dedup
-        sites so they cannot drift (cf. #354)."""
+        sites so they cannot drift (cf. #354). With exact-day dates a None
+        verdict on other words (``_claim_tokens``) returns None: no verdict,
+        neither deduped nor DISTINCT."""
         # `is True` (not truthiness): real Settings stores a bool, so this only
         # activates on an explicit True and stays off for duck-typed/Mock
         # settings whose auto-attr is truthy but not the literal True (codex P2;
@@ -156,6 +159,9 @@ class FactExtractor:
             )
             return False
         if verdict is None:
+            if self._exact_days_on() and _claim_tokens(existing_content) != _claim_tokens(candidate_content):
+                logger.warning("F377 tiebreaker gave no verdict on another claim; the candidate is kept")
+                return None
             logger.warning("F377 tiebreaker gave no verdict; failing open, the candidate is deduped")
         return True
 
@@ -165,6 +171,7 @@ class FactExtractor:
         candidate_event_date: "date | None",
         category: str | None = None,
         candidate_interval: HasInterval | None = None,
+        unjudged_ids: list[UUID] | None = None,
     ) -> "tuple[UUID | None, list[UUID]]":
         """Resolve the Leg-1 dedup decision for a candidate.
 
@@ -175,6 +182,11 @@ class FactExtractor:
           the caller must pass them to ``Heart.learn(exclude_ids=...)`` so the
           native-cosine (Leg-2) dedup cannot silently re-merge them and undo the
           DISTINCT verdict (codex P2).
+
+        Exact-day dates: a hit the tiebreaker gave no verdict on, with other
+        words, is appended to ``unjudged_ids`` (when given) and not deduped;
+        the caller passes it to ``Heart.learn(unjudged_ids=...)`` so Leg 2
+        keeps the pair too instead of confirming it unjudged.
 
         Audit S1 (2026-06-09): the probe is ``find_similar_facts`` (raw
         cosine), NOT ``search_facts`` (RRF). RRF scores encode rank, not
@@ -232,7 +244,12 @@ class FactExtractor:
                 continue  # move rules: another start or kind is never confirmed here; Leg 2 and the resolvers judge it
             if profile_only and cand.category not in TIER1_FACT_CATEGORIES:
                 continue  # a profile fact is never folded into a non-profile one
-            if await self._confirm_dedup(cand.content, content):
+            confirmed = await self._confirm_dedup(cand.content, content)
+            if confirmed is None:
+                if unjudged_ids is not None:
+                    unjudged_ids.append(cand.id)
+                continue
+            if confirmed:
                 return cand.id, distinct_ids
             distinct_ids.append(cand.id)  # tiebreaker judged DISTINCT
             # Legacy (flag off) examines only the top hit; _confirm_dedup
@@ -429,12 +446,14 @@ class FactExtractor:
         return await self._store_extracted_facts(candidates, episode_id, transcript, ref_time=ref_time)
 
     async def _learn_one(
-        self, fact_input: FactInput, exclude_ids: list[UUID], episode_id: str
+        self, fact_input: FactInput, exclude_ids: list[UUID], episode_id: str, unjudged_ids: list[UUID] | None = None
     ) -> FactDetail | FactRejected | None:
         """Store one fact of an episode. None when it could not be stored (a
         lock timeout, a lost connection): that is logged, and it does not cost
         the rest of the episode's facts. Shared by both producer paths."""
         try:
+            if unjudged_ids:  # exact-day dates only (_resolve_dedup)
+                return await self._heart.learn(fact_input, exclude_ids=exclude_ids, unjudged_ids=unjudged_ids)
             if exclude_ids:
                 return await self._heart.learn(fact_input, exclude_ids=exclude_ids)
             return await self._heart.learn(fact_input)
@@ -485,8 +504,9 @@ class FactExtractor:
             # _resolve_dedup examines all above-threshold RRF hits (F377) and
             # applies the F075 distinct-event_date bypass; None = store as new.
             content = fact.get("content", "")
+            unjudged_ids: list[UUID] = []
             canonical, exclude_ids = await self._resolve_dedup(
-                content, candidate_event_date, fact.get("category"), dates
+                content, candidate_event_date, fact.get("category"), dates, unjudged_ids
             )
             if canonical is not None:
                 stored_ids.append(canonical)
@@ -527,7 +547,7 @@ class FactExtractor:
             )
             # F377: exclude tiebreaker-DISTINCT hits from native (Leg-2) dedup so
             # learn can't re-merge what the tiebreaker already cleared.
-            result = await self._learn_one(fact_input, exclude_ids, episode_id)
+            result = await self._learn_one(fact_input, exclude_ids, episode_id, unjudged_ids)
             if result is None:
                 continue
             if isinstance(result, FactRejected):
@@ -630,7 +650,10 @@ class FactExtractor:
             # Dedup: check if similar fact exists. _resolve_dedup examines all
             # above-threshold RRF hits (F377) + the F075 distinct-date bypass;
             # None = store as new.
-            canonical, exclude_ids = await self._resolve_dedup(content, candidate_event_date, category, dates)
+            unjudged_ids: list[UUID] = []
+            canonical, exclude_ids = await self._resolve_dedup(
+                content, candidate_event_date, category, dates, unjudged_ids
+            )
             if canonical is not None:
                 stored_ids.append(canonical)
                 logger.debug("Dedup skip (candidate) — adding canonical UUID %s for: %s", canonical, content[:50])
@@ -667,7 +690,7 @@ class FactExtractor:
                 mentioned_at=ref_time,
             )
             # F377: exclude tiebreaker-DISTINCT hits from native (Leg-2) dedup.
-            result = await self._learn_one(fact_input, exclude_ids, episode_id)
+            result = await self._learn_one(fact_input, exclude_ids, episode_id, unjudged_ids)
             if result is None:
                 continue
             if isinstance(result, FactRejected):

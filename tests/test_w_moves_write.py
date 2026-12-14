@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import select
 
 from nous.heart.facts import FactManager
 from nous.heart.schemas import FactInput
@@ -1878,6 +1879,12 @@ OPENED_LIMA = "The head office first opened in the city of Lima, not Quito."
 LIMA_CORRECTED = {**CORRECTED, "corrected_claim": "Quito", "corrected_to": "Lima"}
 
 
+def _keep_both_lines(caplog) -> list[str]:
+    """The deferred keep-both log lines, from ``reason=`` on."""
+    lines = [r.getMessage() for r in caplog.records if r.name == "nous.heart.facts"]
+    return [m.split("action=deferred_keep_both ")[1] for m in lines if "action=deferred_keep_both" in m]
+
+
 async def _graph_edges(heart) -> int:
     from sqlalchemy import text
 
@@ -1901,11 +1908,12 @@ async def _graph_edges(heart) -> int:
 )
 @pytest.mark.usefixtures("own_agent")
 async def test_a_failed_band_judgment_keeps_a_distinct_claim_as_its_own_row(
-    heart, monkeypatch, reply, sim, second_dated
+    heart, monkeypatch, caplog, reply, sim, second_dated
 ):
     """Codex round 2, item 2: dedup at 0.80, no keys. Quito then "Lima, not Quito" with no usable verdict returned
     the old id, left one row and raised its confirmation count. Now the second claim is its own row: nothing
-    confirmed, no edge, no penalty, judged later."""
+    confirmed, no edge, no penalty, judged later, and one keep-both line counts it."""
+    caplog.set_level("INFO", logger="nous.heart.facts")
     cls = _setup(heart, monkeypatch, s=True, verdict=None if reply == "budget" else reply)
     _flags(heart, s=True, r2=False, fact_native_cosine_threshold=0.80, **EXACT)
     monkeypatch.setattr(heart.facts, "_band_budget_ok", lambda: reply != "budget")
@@ -1921,6 +1929,13 @@ async def test_a_failed_band_judgment_keeps_a_distinct_claim_as_its_own_row(
     assert new.active and new.contradiction_of is None and new.content == OPENED_LIMA
     assert await _graph_edges(heart) == 0
     assert cls.await_count == (reply != "budget")  # the band only: the dupe is left out of this write's resolvers
+    if reply == "budget":
+        reason = "band_budget_spent"
+    elif reply is None:
+        reason = "band_missing"
+    else:
+        reason = "band_tiebreaker_no_verdict" if reply["relation"] == "REFINEMENT" else "band_malformed"
+    assert _keep_both_lines(caplog) == [f"reason={reason} same_subject=True"]
 
 
 @pytest.mark.postgres_only
@@ -2042,3 +2057,321 @@ async def test_a_statement_order_tie_keeps_ingestion_order_and_replaces_nothing(
     c, o = await _row(session, corr), await _row(session, orig)
     assert c.active and o.active
     assert [x.args for x in cls.await_args_list] == [(JUNE_2, JUNE_9)]
+
+
+# Round 3a (Codex round-2 answers, section 3 and section 2's last sentences): the deferred-correction retry acts
+# only on rows unchanged since its judgment, keeps a stable fingerprint, is recorded on every unjudged reply and
+# cannot starve records behind ones whose replies keep failing.
+
+POINT_VERDICT = {**CORRECTED, "corrected_claim": "2026-01-15", "corrected_to": "2026-01-10"}
+
+
+async def _spent_budget_point(heart, monkeypatch, **dates):
+    """QUITO on 2026-01-15, then POINT_CORRECTION with the key budget spent: one deferred record."""
+    cls = _setup(heart, monkeypatch, s=True, verdict=POINT_VERDICT)
+    first = await _learn(heart, None, QUITO, 1.0, event_date="2026-01-15", **dates.get("first", {}))
+    monkeypatch.setattr(heart.facts, "_key_budget_ok", lambda: False)
+    second = await _learn(heart, None, POINT_CORRECTION, 0.97, valid_from="2026-01-10", **dates.get("second", {}))
+    monkeypatch.setattr(heart.facts, "_key_budget_ok", lambda: True)
+    return cls, first, second
+
+
+@pytest.mark.postgres_only
+@pytest.mark.usefixtures("own_agent")
+async def test_a_deferred_retry_never_applies_a_judgment_to_a_row_changed_meanwhile(heart, monkeypatch):
+    """Codex: the old text was changed to an unrelated claim from a second connection while the model judged the
+    pair, and the retry still retired it. The rows are now locked and read fresh after the judgment."""
+    cls, first, second = await _spent_budget_point(heart, monkeypatch)
+
+    async def judge(old_text, new_text):
+        await _edit(heart, first, content="The office has a new coffee machine.")
+        return POINT_VERDICT
+
+    cls.side_effect = judge
+    assert await heart.facts.retry_deferred_corrections() == 0
+    assert cls.await_count == 1
+    assert await heart.facts.retry_deferred_corrections() == 0 and cls.await_count == 1  # voided: done
+    async with heart.db.session() as session:
+        old, new = await _row(session, first), await _row(session, second)
+    assert old.active and old.superseded_by is None and new.active
+
+
+@pytest.mark.postgres_only
+@pytest.mark.usefixtures("own_agent")
+async def test_a_deferred_record_survives_a_statement_time_stored_at_another_offset(heart, monkeypatch):
+    """Codex: a mentioned_at at -05:00 came back from PostgreSQL in UTC, the fingerprint changed and the record was
+    voided unjudged. Timestamps are hashed in UTC."""
+    from datetime import timedelta, timezone
+
+    said = datetime(2026, 6, 20, 9, tzinfo=timezone(timedelta(hours=-5)))
+    cls, first, second = await _spent_budget_point(
+        heart,
+        monkeypatch,
+        first={"mentioned_at": datetime(2026, 6, 1, tzinfo=UTC)},
+        second={"mentioned_at": said},
+    )
+    assert await heart.facts.retry_deferred_corrections() == 1
+    assert cls.await_count == 1
+    async with heart.db.session() as session:
+        assert (await _row(session, first)).superseded_by == second
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("miss", ["no_reply", "malformed", "candidate_cap"])
+@pytest.mark.usefixtures("own_agent")
+async def test_a_correction_no_judge_ruled_on_at_write_is_retried(heart, monkeypatch, miss):
+    """Codex: with budget left but no subject verdict on the summary point-to-state pair, two retries returned 0
+    and 0: only a spent budget recorded the pair. A missing or malformed reply and a candidate-cap skip do too."""
+    from nous.heart import facts as F
+
+    cls = _setup(heart, monkeypatch, s=True, verdict={**POINT_VERDICT, "confidence": "bad"})
+    if miss != "malformed":
+        cls.return_value = None
+    if miss == "candidate_cap":
+        monkeypatch.setattr(F, "_SUBJECT_SUPERSESSION_CANDIDATES", 0)
+    first = await _learn(heart, None, QUITO, 1.0, event_date="2026-01-15")
+    second = await _learn(heart, None, POINT_CORRECTION, 0.97, valid_from="2026-01-10")
+    cls.return_value = POINT_VERDICT
+    assert await heart.facts.retry_deferred_corrections() == 1
+    assert await heart.facts.retry_deferred_corrections() == 0
+    async with heart.db.session() as session:
+        assert (await _row(session, first)).superseded_by == second
+
+
+async def _recorded(heart, place: str, times: int = 1, **cols) -> tuple:
+    """QUITO and POINT_CORRECTION about ``place`` stored directly, and their deferred record written ``times``."""
+    async with heart.db.session() as s:
+        rows = [
+            Fact(
+                agent_id=heart.facts.agent_id,
+                content=text.replace("office", place),
+                subject=f"{place} location",
+                learned_at=datetime(2026, 11, day, tzinfo=UTC),
+                **{"active": True, **cols},
+            )
+            for text, day in ((QUITO, 1), (POINT_CORRECTION, 2))
+        ]
+        s.add_all(rows)
+        await s.flush()
+        for _ in range(times):
+            await heart.facts._defer_correction(*rows, s)
+            await s.commit()
+        return rows[0].id, rows[1].id
+
+
+async def _judged_places(heart, cls, **kw) -> list[str]:
+    """One retry pass: the place of every pair the classifier was asked about, in order."""
+    before = cls.await_count
+    await heart.facts.retry_deferred_corrections(**kw)
+    return [c.args[0].split()[1] for c in cls.await_args_list[before:]]
+
+
+@pytest.mark.postgres_only
+@pytest.mark.usefixtures("own_agent")
+async def test_failing_deferred_records_never_starve_the_rest(heart, monkeypatch):
+    """Codex: ten oldest records whose replies keep failing starved the rest for 30 days. Keys are distinct before
+    the limit, and a failed attempt goes to the back."""
+    cls = _setup(heart, monkeypatch, s=True, verdict=None)  # every reply missing
+    await _recorded(heart, "office", times=2)  # recorded first, and twice
+    await _recorded(heart, "branch")
+
+    async def judged(limit: int) -> list[str]:
+        return await _judged_places(heart, cls, limit=limit)
+
+    assert await judged(2) == ["office", "branch"]  # both keys, not the office's twice
+    assert await judged(1) == ["office"]
+    assert await judged(1) == ["branch"]  # the office's failed last: the branch's turn
+    assert await judged(1) == ["office"]
+
+
+@pytest.mark.postgres_only
+@pytest.mark.usefixtures("own_agent")
+async def test_competing_deferred_retries_apply_a_record_once(heart, monkeypatch):
+    """Two sleeps judge one record at once: the second to lock the rows finds it done and applies nothing."""
+    import asyncio
+
+    cls, first, second = await _spent_budget_point(heart, monkeypatch)
+    both_judging = asyncio.Event()
+
+    async def judge(old_text, new_text):
+        if cls.await_count == 2:
+            both_judging.set()
+        await both_judging.wait()
+        return POINT_VERDICT
+
+    cls.side_effect = judge
+    retry = heart.facts.retry_deferred_corrections
+    assert sorted(await asyncio.wait_for(asyncio.gather(retry(), retry()), 30)) == [0, 1]
+    async with heart.db.session() as session:
+        assert (await _row(session, first)).superseded_by == second
+
+
+@pytest.mark.postgres_only
+@pytest.mark.usefixtures("own_agent")
+async def test_a_correction_only_the_scan_saw_unjudged_is_retried(heart, monkeypatch):
+    """Cosine 0.90 under a 0.95 supersession threshold: only the contradiction scan meets the pair, and its reply
+    is missing. Recorded there too."""
+    cls = _setup(heart, monkeypatch, s=True, verdict=None)
+    _flags(heart, s=True, r2=False, fact_supersession_threshold=0.95, **EXACT)
+    ids = [
+        await _learn(heart, None, JUNE_9, 1.0, valid_from="2026-06-09"),
+        await _learn(heart, None, JUNE_2, 0.9, valid_from="2026-06-02"),
+    ]
+    assert cls.await_count == 1
+    cls.return_value = CORRECTED
+    assert await heart.facts.retry_deferred_corrections() == 1
+    async with heart.db.session() as session:
+        assert (await _row(session, ids[0])).superseded_by == ids[1]
+
+
+@pytest.mark.postgres_only
+@pytest.mark.usefixtures("own_agent")
+async def test_a_deferred_record_whose_apply_raises_stops_neither_the_pass_nor_later_sleeps(heart, monkeypatch):
+    """Review of round 2: an error on one record aborted the pass (the sleep swallows it), and with nothing marked
+    that record led and aborted every later sleep. It is now marked tried, the pass goes on, and it goes last."""
+    cls = _setup(heart, monkeypatch, s=True)
+    unrelated = {**UPDATE_NEW, "relation": "UNRELATED"}
+    cls.side_effect = lambda old, new: POINT_VERDICT if "office" in old else unrelated
+    monkeypatch.setattr(heart.facts, "_apply_correction", AsyncMock(side_effect=RuntimeError("boom")))
+    for place in ("office", "branch", "depot"):
+        await _recorded(heart, place)
+    assert await _judged_places(heart, cls, limit=2) == ["office", "branch"]  # the branch's judged after the error
+    assert await _judged_places(heart, cls, limit=1) == ["depot"]  # never tried: ahead of the failed office
+    assert await _judged_places(heart, cls, limit=1) == ["office"]
+    assert await _judged_places(heart, cls) == ["office"]  # the branch and the depot are done
+
+
+@pytest.mark.postgres_only
+@pytest.mark.usefixtures("own_agent")
+async def test_a_retry_pass_judges_at_most_ten_and_reads_past_voided_records(heart, monkeypatch):
+    """Ten judgments a pass by default. A record voided unjudged (a row gone inactive) spends none of the limit."""
+    cls = _setup(heart, monkeypatch, s=True, verdict=None)
+    for n in range(2):  # the oldest records, voided
+        await _recorded(heart, f"void{n}", active=False)
+    for n in range(11):
+        await _recorded(heart, f"site{n}")
+    assert await _judged_places(heart, cls) == [f"site{n}" for n in range(10)]
+    assert await _judged_places(heart, cls, limit=1) == ["site10"]
+
+
+@pytest.mark.postgres_only
+@pytest.mark.usefixtures("own_agent")
+async def test_a_retry_ignores_records_older_than_thirty_days_and_other_agents(heart, monkeypatch):
+    from sqlalchemy import text as sql
+
+    cls = _setup(heart, monkeypatch, s=True, verdict=None)
+    for place in ("old", "foreign", "fresh"):
+        await _recorded(heart, place)
+    agent, other = heart.facts.agent_id, f"{heart.facts.agent_id}-other"
+    q = (
+        "UPDATE nous_system.events SET created_at = now() - interval '31 days' WHERE agent_id = :a AND data->>'key' = "
+        "(SELECT data->>'key' FROM nous_system.events WHERE agent_id = :a ORDER BY created_at LIMIT 1)"
+    )
+    move = (
+        "UPDATE nous_system.events SET agent_id = :o WHERE agent_id = :a AND data->>'key' = "
+        "(SELECT data->>'key' FROM nous_system.events WHERE agent_id = :a AND created_at > now() - interval '1 day' "
+        "ORDER BY created_at LIMIT 1)"
+    )
+    try:
+        async with heart.db.session() as s:
+            await s.execute(sql(q), {"a": agent})  # the "old" pair's record
+            await s.execute(sql(move), {"a": agent, "o": other})  # the "foreign" pair's record
+            await s.commit()
+        assert await _judged_places(heart, cls) == ["fresh"]
+    finally:
+        async with heart.db.session() as s:
+            await s.execute(sql("DELETE FROM nous_system.events WHERE agent_id = :o"), {"o": other})
+            await s.commit()
+
+
+def test_the_deferred_fingerprint_reads_every_timestamp_in_utc():
+    """As the database stores them: a naive statement time is UTC, an offset is converted."""
+    from datetime import timedelta, timezone
+    from uuid import UUID
+
+    def key(said: datetime) -> str:
+        old = Fact(id=UUID(int=1), content=QUITO, subject="s", learned_at=datetime(2026, 11, 1, tzinfo=UTC))
+        new = Fact(id=UUID(int=2), content=POINT_CORRECTION, subject="s", learned_at=datetime(2026, 11, 2))
+        new.mentioned_at = said
+        return FactManager._deferred_key(old, new)
+
+    utc = key(datetime(2026, 6, 20, 14, tzinfo=UTC))
+    assert key(datetime(2026, 6, 20, 14)) == utc
+    assert key(datetime(2026, 6, 20, 9, tzinfo=timezone(timedelta(hours=-5)))) == utc
+    assert key(datetime(2026, 6, 20, 15, tzinfo=UTC)) != utc
+
+
+# Round 3 (Codex round 2 answers, item 4): FactExtractor's Leg 1 dedup with the F377 tiebreaker on and no verdict.
+
+OFFICE_QUITO = "The office moved to Quito on 2026-01-15."
+OFFICE_LIMA = "The office moved to Lima on 2026-01-15."
+OFFICE_QUITO_AGAIN = "the office moved to Quito on 2026-01-15"  # the same words
+
+
+class _TextVectors:
+    """The embedder: each text at its own cosine to the first one."""
+
+    def __init__(self, sims: dict[str, float]) -> None:
+        self._sims = sims
+
+    async def embed(self, text: str, fail_fast: bool = False) -> list[float]:
+        return _vec(self._sims[text])
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("switch", [True, False], ids=["exact", "main"])
+@pytest.mark.parametrize("second_dated", [True, False], ids=["equal_start", "undated_second"])
+@pytest.mark.parametrize("sim", [0.93, 0.96])
+@pytest.mark.parametrize(("second", "folds"), [(OFFICE_LIMA, False), (OFFICE_QUITO_AGAIN, True)], ids=["lima", "same"])
+@pytest.mark.parametrize("reply", [None, {"verdict": "SAME"}, {"verdict": None}], ids=["no_reply", "label", "null"])
+@pytest.mark.parametrize("producer", ["candidates", "extracted"])
+@pytest.mark.usefixtures("own_agent")
+async def test_leg1_keeps_another_claim_when_the_tiebreaker_gives_no_verdict(
+    heart, monkeypatch, caplog, producer, reply, sim, second_dated, second, folds, switch
+):
+    """Codex: tiebreaker on, threshold 0.92, no verdict: Leg 1 returned Quito's id for "moved to Lima" at 0.93 and
+    0.96 (equal starts, or an undated second claim) and the producer skipped the write. Now another claim is its
+    own row, a malformed verdict too, and at 0.96 Leg 2 does not confirm it either; the same words still fold.
+    Admission (heuristic, live) keeps it as well. Off, main's fold."""
+    from nous import handlers as handlers_module
+    from nous.handlers.fact_extractor import FactExtractor
+    from nous.heart.admission import AdmissionConfig, AdmissionController
+
+    caplog.set_level("INFO", logger="nous.heart.facts")
+    _setup(heart, monkeypatch, s=True, switch=switch, verdict=None)
+    tiebreaker = AsyncMock(return_value=reply)  # the model call behind is_distinct_fact
+    monkeypatch.setattr(handlers_module, "call_background_llm_structured", tiebreaker)
+    monkeypatch.setattr(heart.facts, "embeddings", _TextVectors({OFFICE_QUITO: 1.0, second: sim}))
+    config = AdmissionConfig(shadow_mode=False, utility_llm_enabled=False)
+    monkeypatch.setattr(heart.facts, "_admission_controller", AdmissionController(config=config))
+    settings = heart.facts._settings.model_copy(update={"fact_dedup_tiebreaker_enabled": True})
+    assert settings.fact_dedup_threshold == 0.92 and settings.fact_native_cosine_threshold == 0.95
+    ext = FactExtractor(heart, settings, None, dedup_via_search=True)
+
+    async def store(content: str, dated: bool) -> list:
+        fact = {"content": content, "subject": "office location", **({"valid_from": "2026-01-15"} if dated else {})}
+        if producer == "candidates":
+            return await ext._store_candidate_facts([fact], "?")
+        return await ext._store_extracted_facts([{**fact, "confidence": 0.9}], "?", None)
+
+    (a,) = await store(OFFICE_QUITO, True)
+    (b,) = await store(second, second_dated)
+    assert tiebreaker.await_count == 1  # Leg 1 asked
+    assert (b == a) is (folds or not switch)
+    async with heart.db.session() as session:
+        rows = (await session.execute(select(Fact).where(Fact.agent_id == heart.facts.agent_id))).scalars().all()
+    assert all(r.active for r in rows)
+    assert sorted(r.content for r in rows) == ([OFFICE_QUITO] if b == a else sorted([OFFICE_QUITO, second]))
+    # One line per kept claim, from Leg 1 whether or not Leg 2 found the pair again; none for a fold.
+    assert _keep_both_lines(caplog) == ([] if b == a else ["reason=leg1_tiebreaker_no_verdict same_subject=True"])
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "same"),
+    [("Office location", "office location", True), ("office", "head office", False), (None, None, False)],
+)
+def test_a_keep_both_line_says_whether_the_sleep_query_judges_the_pair_again(caplog, old, new, same):
+    """F031's sleep query pairs only equal non-null subjects (LOWER on both sides)."""
+    caplog.set_level("INFO", logger="nous.heart.facts")
+    FactManager._log_keep_both("band_missing", old, new)
+    assert _keep_both_lines(caplog) == [f"reason=band_missing same_subject={same}"]
