@@ -16,6 +16,7 @@ the dedup tiebreaker, the date-window parser and the sleep judges (F031 and F027
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 import re
@@ -40,7 +41,7 @@ from nous.handlers.fact_extractor import FactExtractor
 from nous.handlers.sleep_handler import SleepHandler
 from nous.heart import Heart
 from nous.heart.date_window import DateWindow
-from nous.heart.facts import _RETRACTION, _SENTENCE_END
+from nous.heart.facts import _RETRACTION, _SENTENCE_END, _TRACK_ACCESS_TASKS
 from nous.heart.schemas import EpisodeInput, FactInput
 from nous.storage.models import Event, Fact
 from tests.test_w_arrival_order_replay import _Embedder, _NoModel
@@ -440,6 +441,7 @@ async def test_utterances_to_rendered_recall(db, monkeypatch, case, route, cos, 
                     (tag,) = re.findall(re.escape(SAID[key][1]) + r" (\[[^\]]*\])", as_of)
                     assert _tag_holds_on(tag, day) is _on(key, day), (key, day, as_of)
     finally:
+        await _settled()
         async with db.session() as ses:
             for table in ("heart.facts", "heart.episodes", "nous_system.events", "brain.graph_edges"):
                 await ses.execute(text(f"DELETE FROM {table} WHERE agent_id = :a"), {"a": settings.agent_id})
@@ -551,6 +553,7 @@ async def test_summary_point_corrects_a_state_start(db, monkeypatch, other, orde
                 shown = [k for k in found if on(k, day)]
                 assert shown == ([other] if day >= D(2026, 4, 9) else []), (day, as_of)
     finally:
+        await _settled()
         async with db.session() as ses:
             for table in ("heart.facts", "heart.episodes", "nous_system.events", "brain.graph_edges"):
                 await ses.execute(text(f"DELETE FROM {table} WHERE agent_id = :a"), {"a": settings.agent_id})
@@ -643,7 +646,14 @@ async def _rows(heart: Heart) -> dict:
     return {r.id: r for r in rows}
 
 
+async def _settled() -> None:
+    """The access counts a recall fired in the background, finished: the cleanup's DELETE locks the same rows in
+    another order, and a deadlock between them failed the test after every check had passed."""
+    await asyncio.gather(*list(_TRACK_ACCESS_TASKS))
+
+
 async def _clear(heart: Heart, db) -> None:
+    await _settled()
     async with db.session() as ses:
         for table in ("heart.facts", "heart.episodes", "nous_system.events", "brain.graph_edges"):
             await ses.execute(text(f"DELETE FROM {table} WHERE agent_id = :a"), {"a": heart.facts.agent_id})

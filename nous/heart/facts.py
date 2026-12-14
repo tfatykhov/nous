@@ -1608,17 +1608,17 @@ class FactManager:
     # ------------------------------------------------------------------
 
     async def track_access(self, fact_ids: list[UUID]) -> None:
-        """Update recall_count and last_recalled_at for accessed facts. Best effort, fired after a read: it skips a
-        row another transaction holds rather than wait for it, so it never closes a deadlock with a write (or with a
-        DELETE) that locks the same rows in another order."""
+        """Update recall_count and last_recalled_at for accessed facts. The rows are locked in id order first, as
+        ``_lock_pair`` and every other counter lock them, so two counters or a counter and such a write never hold
+        each other's rows (a deadlock); none is skipped, so no count is lost."""
         if not fact_ids:
             return
         try:
             async with self.db.session() as session:
-                free = select(Fact.id).where(Fact.id.in_(fact_ids)).with_for_update(skip_locked=True)
+                ordered = select(Fact.id).where(Fact.id.in_(fact_ids)).order_by(Fact.id).with_for_update()
                 stmt = (
                     update(Fact)
-                    .where(Fact.id.in_(free))
+                    .where(Fact.id.in_(ordered))
                     .values(
                         recall_count=Fact.recall_count + 1,
                         last_recalled_at=datetime.now(UTC),
