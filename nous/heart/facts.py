@@ -88,6 +88,8 @@ _EXEMPLAR_EXISTS_TTL_SECONDS = 300.0
 _TRACK_ACCESS_TASKS: set[asyncio.Task] = set()
 # How long access counting waits for one row lock before it drops its batch (``track_access``).
 _TRACK_ACCESS_LOCK_MS = 1000
+# How long access counting waits, in all, for the rows its first statement skipped (``track_access``).
+_TRACK_ACCESS_RETRY_MS = 1500
 
 # The profile (tier-1) categories. The source of truth is
 # nous.cognitive.context.TIER1_FACT_CATEGORIES, which heart cannot import
@@ -1610,25 +1612,37 @@ class FactManager:
     # ------------------------------------------------------------------
 
     async def track_access(self, fact_ids: list[UUID]) -> None:
-        """Update recall_count and last_recalled_at for accessed facts, one row per transaction on one session, in
-        id order. The counter holds at most one row lock, and none while it waits, so it is never part of a deadlock
-        (with a bulk write in storage order, a foreign key's KEY SHARE or another counter). Each row waits at most
-        ``_TRACK_ACCESS_LOCK_MS``; counting is best effort, so a row whose lock timed out is skipped (the skipped
-        are logged once, not retried). No other count is lost."""
+        """Update recall_count and last_recalled_at for accessed facts, never holding one row lock while it waits for
+        another, so it is never part of a deadlock (with a bulk write in storage order, a foreign key's KEY SHARE or
+        another counter). One statement counts every row it can lock at once (id order, FOR NO KEY UPDATE, SKIP
+        LOCKED) and commits; each row skipped there is then counted in its own transaction, waiting at most
+        ``_TRACK_ACCESS_LOCK_MS`` for it and ``_TRACK_ACCESS_RETRY_MS`` for all of them. Counting is best effort: a
+        row not counted by then is dropped (logged once, not retried). No other count is lost, none counted twice."""
         if not fact_ids:
             return
-        dropped = 0
+        wanted, dropped = sorted(set(fact_ids)), 0
+        bump = {"recall_count": Fact.recall_count + 1, "last_recalled_at": datetime.now(UTC)}
         try:
             async with self.db.session() as session:
-                for fact_id in sorted(set(fact_ids)):
+                free = (
+                    select(Fact.id)
+                    .where(Fact.id.in_(wanted))
+                    .order_by(Fact.id)
+                    .with_for_update(key_share=True, skip_locked=True)
+                )
+                first = update(Fact).where(Fact.id.in_(free)).values(bump).returning(Fact.id)
+                counted = set(await session.scalars(first))
+                await session.commit()
+                deadline = time.monotonic() + _TRACK_ACCESS_RETRY_MS / 1000
+                for fact_id in (i for i in wanted if i not in counted):
+                    wait_ms = min(_TRACK_ACCESS_LOCK_MS, int((deadline - time.monotonic()) * 1000))
+                    if wait_ms <= 0:
+                        dropped += 1
+                        continue
                     # The service's own limit (NOUS_DB_LOCK_TIMEOUT_SECONDS) is whole seconds, never stricter.
-                    await session.execute(text(f"SET LOCAL lock_timeout = {int(_TRACK_ACCESS_LOCK_MS)}"))
+                    await session.execute(text(f"SET LOCAL lock_timeout = {int(wait_ms)}"))
                     try:
-                        await session.execute(
-                            update(Fact)
-                            .where(Fact.id == fact_id)
-                            .values(recall_count=Fact.recall_count + 1, last_recalled_at=datetime.now(UTC))
-                        )
+                        await session.execute(update(Fact).where(Fact.id == fact_id).values(bump))
                         await session.commit()
                     except Exception as exc:
                         if getattr(getattr(exc, "orig", None), "sqlstate", None) != "55P03":

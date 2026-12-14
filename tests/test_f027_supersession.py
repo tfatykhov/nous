@@ -13,6 +13,7 @@ Covers:
 from __future__ import annotations
 
 import asyncio
+import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -169,9 +170,12 @@ class TestTrackAccess:
         db = MagicMock()
         db.session = MagicMock(return_value=session)
 
+        fid = uuid4()
+        session.scalars = AsyncMock(return_value=[fid])  # the first statement counted it: nothing left to retry
         fm = FactManager(db=db, embeddings=None, agent_id="test")
-        await fm.track_access([uuid4()])
-        assert session.execute.await_count == 2  # the lock timeout, then the update
+        await fm.track_access([fid, fid])
+        session.scalars.assert_awaited_once()
+        session.execute.assert_not_called()
         session.commit.assert_called_once()
 
     @pytest.mark.asyncio
@@ -230,6 +234,26 @@ class TestTrackAccess:
             assert await _counts(db, low, high) == (1, 0)
         assert [r.getMessage() for r in caplog.records if "increments dropped" in r.getMessage()] == [
             "F027: access tracking waited too long for a row: 1 increments dropped"
+        ]
+
+    @pytest.mark.postgres_only
+    async def test_the_retries_share_one_time_budget(self, db, monkeypatch, caplog):
+        """Two rows held long: each would wait up to its own lock timeout, but the retries stop at the shared budget
+        and drop both, logged once."""
+        monkeypatch.setattr(facts_module, "_TRACK_ACCESS_LOCK_MS", 10_000)
+        monkeypatch.setattr(facts_module, "_TRACK_ACCESS_RETRY_MS", 300)
+        async with _two_facts(db) as (fm, low, high):
+            async with db.session() as writer:
+                hold = text("UPDATE heart.facts SET confidence = 0.5 WHERE agent_id = :a")
+                await writer.execute(hold, {"a": fm.agent_id})
+                started = time.monotonic()
+                await asyncio.wait_for(fm.track_access([low, high]), timeout=10)
+                elapsed = time.monotonic() - started
+                await writer.rollback()
+            assert await _counts(db, low, high) == (0, 0)
+        assert elapsed < 2, elapsed
+        assert [r.getMessage() for r in caplog.records if "increments dropped" in r.getMessage()] == [
+            "F027: access tracking waited too long for a row: 2 increments dropped"
         ]
 
     @pytest.mark.postgres_only
