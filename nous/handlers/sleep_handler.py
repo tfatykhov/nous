@@ -63,6 +63,12 @@ _LLM_REFUSED = "llm_refused"
 _MIXED_PERIODS = "mixed_periods"
 # Part of a mixed_periods skip's fingerprint: a change to the rule that decides the skip re-checks every cluster.
 _MIXED_PERIODS_RULE = "mixed_periods/2"
+# max_tokens of the sleep verdict calls (sleep_contradiction, sleep_merge). Sonnet 5.5 thinks unasked in the same
+# budget and refuses thinking disabled. At 1000, 130/732 prod contradiction verdicts were cut off; all 31 of them with
+# a stored reply had thinking (stored replies without thinking stayed under 270 tokens). The cause of the other 99,
+# and of the 17 sleep_merge cut-offs, is unverified. The thinking tail above 1000 is unmeasured; a ceiling costs only
+# what a reply uses.
+_SLEEP_VERDICT_MAX_TOKENS = 4000
 
 _REFLECTION_PROMPT = (
     """You are an AI agent reviewing your recent activity. Analyze the following
@@ -1392,14 +1398,17 @@ class SleepHandler:
                     # failed this way, leaving complementary facts unconsolidated.
                     # Probe (scripts/diag/probe_merge_truncation.py) recovered
                     # merged_content on 6/6 of those pairs at 800 (observed usage
-                    # ~400 tok: reason ~170 + merged_content ~205). Set to 1000
-                    # for tail headroom — max_tokens is a ceiling, so the extra
-                    # costs nothing unless a generation actually needs it.
-                    max_tokens=1000,
+                    # ~400 tok: reason ~170 + merged_content ~205). Later 1000.
+                    max_tokens=_SLEEP_VERDICT_MAX_TOKENS,
                     purpose="sleep_contradiction",
                 )
 
                 if not resolution:
+                    logger.warning(
+                        "F031 resolve: no usable verdict (purpose=sleep_contradiction) for %s/%s, pair skipped",
+                        pair["fact1_id"],
+                        pair["fact2_id"],
+                    )
                     continue
 
                 raw_action = str(resolution.get("action", "")).upper().strip()
@@ -2109,12 +2118,9 @@ class SleepHandler:
                         "irreconcilable contradictions."
                     ),
                     output_schema=_cluster_merge_schema(self._settings),
-                    # Align with the pairwise resolver (600 -> 1000): same
-                    # truncation class, and a multi-fact cluster merge can need a
-                    # longer merged_content than the pairwise case. Precautionary
-                    # (cluster path not separately measured); the ceiling costs
-                    # nothing unless hit.
-                    max_tokens=1000,
+                    # Same budget as the pairwise resolver: same truncation class,
+                    # and a multi-fact cluster merge can need a longer merged_content.
+                    max_tokens=_SLEEP_VERDICT_MAX_TOKENS,
                     purpose="sleep_merge",
                 )
 

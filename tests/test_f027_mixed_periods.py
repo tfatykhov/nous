@@ -16,7 +16,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import func, select, text
 
-from nous.handlers.sleep_handler import SleepHandler
+from nous.handlers.sleep_handler import _SLEEP_VERDICT_MAX_TOKENS, SleepHandler
 from nous.storage.models import Event, Fact
 
 W = {"temporal_extraction_enabled": True, "temporal_intervals_enabled": True}
@@ -257,5 +257,8 @@ async def test_with_the_switch_off_f027_merges_the_dated_moves_as_main_does(f027
     ids = [f.id for f in await _moves(f027)]
     await f027.cycle(handler)
     assert f027.judge.await_count == 1
+    # The merge verdict gets the sleep verdict budget (thinking spends the same budget on Sonnet 5.5).
+    assert f027.judge.call_args.kwargs["purpose"] == "sleep_merge"
+    assert f027.judge.call_args.kwargs["max_tokens"] == _SLEEP_VERDICT_MAX_TOKENS == 4000
     assert [r.active for r in await f027.rows(ids)] == [False] * 3
     assert await f027.skips() == 0
