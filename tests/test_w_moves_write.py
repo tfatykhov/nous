@@ -26,6 +26,7 @@ from tests.test_temporal_supersession import (
     CONTRADICTION,
     EXACT,
     MAIN,
+    UNRELATED,
     UPDATE_NEW,
     _classifier,
     _flags,
@@ -1173,6 +1174,202 @@ async def test_a_kept_move_record_is_ignored_with_the_switch_off(heart, monkeypa
     async with heart.db.session() as s:
         o = await s.get(Fact, old.id)
     assert o.active is False and o.superseded_by == new.id
+
+
+# Codex #1070 "before activation": a point correction deferred to sleep (budget spent at write) is recovered there.
+
+# sha256 of main's (facf4e15) keyed-sweep SQL, first page and later pages: the switch-off text must not change.
+_MAIN_SWEEP_SQL_SHA = {
+    False: "39c922ce058936fabdbb1bdcb216cbca48c3b001141b04913547ef47aaf141df",
+    True: "393201d03f79bd9974145f6d7d16328c8f0fc491f4799eb201e7fa3941512d5f",
+}
+_POINT_SQL = "AND NOT (f1.valid_to IS NOT DISTINCT FROM f1.valid_from"
+
+
+@pytest.mark.parametrize("s", [False, True], ids=["s_off", "s_on"])
+@pytest.mark.parametrize("switch", [False, True], ids=["switch_off", "switch_on"])
+@pytest.mark.parametrize("paged", [False, True], ids=["first_page", "later_page"])
+async def test_the_keyed_sweep_sql_changes_only_with_the_switch_on(switch, s, paged):
+    import hashlib
+
+    from nous.heart import facts as F
+
+    fm = F.FactManager.__new__(F.FactManager)
+    fm.agent_id = "a"
+    fm._settings = SimpleNamespace(**(EXACT if switch else MAIN), temporal_supersession_enabled=s)
+    session = MagicMock(execute=AsyncMock(return_value=MagicMock(fetchall=list)))
+    await fm.find_key_conflict_pairs(limit=3, session=session, after=(1, 2, 3, 4) if paged else None)
+    sql, params = session.execute.await_args.args
+    assert params["temporal"] is s
+    if switch:
+        assert str(sql).count(_POINT_SQL) == 1
+    else:
+        assert hashlib.sha256(str(sql).encode()).hexdigest() == _MAIN_SWEEP_SQL_SHA[paged]
+
+
+POINT_DAY = D(2026, 1, 15)
+
+
+async def _tim_row(heart, content: str, learned: datetime, attribute: str = "residence", **cols) -> Fact:
+    async with heart.db.session() as s:
+        row = Fact(
+            id=uuid4(),
+            agent_id=heart.facts.agent_id,
+            content=content,
+            subject_key="tim",
+            attribute_key=attribute,
+            learned_at=learned,
+            active=True,
+            **cols,
+        )
+        s.add(row)
+        await s.commit()
+        return row
+
+
+async def _deferred_point(heart, monkeypatch, *, s: bool, verdict: dict, second: str, start: date, point: bool = False):
+    """A keyed point (as the write path stores one) and a later keyed row, both left active by a write whose budget
+    was spent, behind an earlier undated pair on another slot, so a one-pair page finds them on the later page.
+    ``point``: the second row is a one-day event too. Budget spent; returns (classifier, budget, old, new)."""
+    _flags(heart, s=s, **EXACT)
+    cls = AsyncMock(side_effect=lambda c1, c2: verdict if c1 == QUITO else UNRELATED)
+    monkeypatch.setattr(heart.facts, "_classify_fact_pair", cls)
+    budget = MagicMock(return_value=False)
+    monkeypatch.setattr(heart.facts, "_key_budget_ok", budget)
+    await _tim_row(heart, "Tim works at Acme.", datetime(2026, 10, 1, tzinfo=UTC), "job")
+    await _tim_row(heart, "Tim works at Initech.", datetime(2026, 10, 2, tzinfo=UTC), "job")
+    old = await _tim_row(
+        heart, QUITO, datetime(2026, 11, 1, tzinfo=UTC), event_date=POINT_DAY, valid_from=POINT_DAY, valid_to=POINT_DAY
+    )
+    dates = {"valid_from": start, "valid_to": start} if point else {"valid_from": start}
+    new = await _tim_row(heart, second, datetime(2026, 11, 2, tzinfo=UTC), **dates)
+    return cls, budget, old, new
+
+
+async def _paged_sweep(heart) -> list[bool]:
+    """The sleep phase's paging, one pair a page, so every page after the first is read with a cursor."""
+    out, after = [], None
+    while page := await heart.facts.find_key_conflict_pairs(limit=1, after=after):
+        p = page[0]
+        out.append(await heart.facts.resolve_key_conflict_pair(p["id1"], p["id2"], p["c1"], p["c2"]))
+        after = (p["ts1"], p["id1"], p["ts2"], p["id2"])
+    return out
+
+
+def _point_calls(cls) -> int:
+    return sum(c.args[0] == QUITO for c in cls.await_args_list)
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("s", [False, True], ids=["s_off", "s_on"])
+@pytest.mark.parametrize("start", ["2026-01-10", "2026-01-20"], ids=["state_holds_the_point", "codex_1070_after"])
+@pytest.mark.usefixtures("own_agent")
+async def test_a_deferred_point_correction_is_replaced_when_the_budget_returns(heart, monkeypatch, s, start):
+    verdict = {**CORRECTED, "corrected_claim": "2026-01-15", "corrected_to": start}
+    text = POINT_CORRECTION.replace("2026-01-10", start)
+    cls, budget, old, new = await _deferred_point(
+        heart, monkeypatch, s=s, verdict=verdict, second=text, start=D.fromisoformat(start)
+    )
+    assert await _paged_sweep(heart) == [False, False]  # budget spent: both pairs read, none judged or recorded
+    assert (cls.await_count, await _kept_records(heart)) == (0, 0)
+    budget.return_value = True
+    assert await _paged_sweep(heart) == [False, True]  # the point pair, on the later page, is replaced
+    assert _point_calls(cls) == 1
+    async with heart.db.session() as session:
+        o, n = await session.get(Fact, old.id), await session.get(Fact, new.id)
+    assert o.active is False and o.superseded_by == n.id and (o.valid_from, o.valid_to) == (POINT_DAY, POINT_DAY)
+    assert n.active and n.superseded_by is None and (n.valid_from, n.valid_to) == (D.fromisoformat(start), None)
+    assert await _paged_sweep(heart) == [False]  # a second sweep: the replaced point is gone, nothing judged again
+    assert _point_calls(cls) == 1
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("s", [False, True], ids=["s_off", "s_on"])
+@pytest.mark.usefixtures("own_agent")
+async def test_a_point_correction_written_without_budget_is_replaced_in_sleep(heart, monkeypatch, s):
+    """Codex's case end to end: the keyed write defers (budget spent), the sleep sweep replaces once."""
+    start = "2026-01-20"
+    verdict = {**CORRECTED, "corrected_claim": "2026-01-15", "corrected_to": start}
+    cls = _setup(heart, monkeypatch, s=s, keys=True, verdict=verdict)
+    budget = MagicMock(return_value=False)
+    monkeypatch.setattr(heart.facts, "_key_budget_ok", budget)
+    text = POINT_CORRECTION.replace("2026-01-10", start)
+    old, new = await _pair(heart, (QUITO, "2026-01-15"), (text, start), True, point=True)
+    assert old.active and new.active and cls.await_count == 0  # deferred to sleep
+    budget.return_value = True
+    assert await _sweep(heart) == [True]
+    assert await _sweep(heart) == [] and cls.await_count == 1
+    async with heart.db.session() as session:
+        o, n = await session.get(Fact, old.id), await session.get(Fact, new.id)
+    assert o.active is False and o.superseded_by == n.id and n.active and n.valid_to is None
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("s", [False, True], ids=["s_off", "s_on"])
+@pytest.mark.parametrize(
+    "verdict",
+    [
+        {**CORRECTED, "corrected_claim": "2026-01-15", "corrected_to": "2026-01-20", "confidence": 0.7},
+        UPDATE_NEW,
+        {**CONTRADICTION, "confidence": 0.99},
+        {"relation": "REFINEMENT", "current_fact": "new", "confidence": 0.9},
+        UNRELATED,
+    ],
+    ids=["unsure_correction", "update", "contradiction", "refinement", "unrelated"],
+)
+@pytest.mark.usefixtures("own_agent")
+async def test_a_deferred_point_and_a_state_are_kept_on_any_other_verdict(heart, monkeypatch, s, verdict):
+    from sqlalchemy import text
+
+    text_20 = POINT_CORRECTION.replace("2026-01-10", "2026-01-20")
+    cls, budget, old, new = await _deferred_point(
+        heart, monkeypatch, s=s, verdict=verdict, second=text_20, start=D(2026, 1, 20)
+    )
+    budget.return_value = True
+    assert await _paged_sweep(heart) == [False, False]
+    assert (_point_calls(cls), await _kept_records(heart)) == (1, 1)
+    async with heart.db.session() as session:
+        o, n = await session.get(Fact, old.id), await session.get(Fact, new.id)
+        edges = (
+            await session.execute(
+                text("SELECT count(*) FROM brain.graph_edges WHERE agent_id = :a"), {"a": heart.facts.agent_id}
+            )
+        ).scalar_one()
+    assert o.active and o.superseded_by is None and (o.valid_from, o.valid_to) == (POINT_DAY, POINT_DAY)
+    assert n.active and n.superseded_by is None and n.valid_to is None
+    if verdict["relation"] == "CORRECTION":  # refused: kept and flagged, as on the write path
+        assert n.contradiction_of == o.id
+    else:
+        assert n.contradiction_of is None and edges == 0  # no refines edge, no flag
+    assert await _paged_sweep(heart) == [False, False]  # a second sweep: read again, not judged again
+    assert _point_calls(cls) == 1
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("s", [False, True], ids=["s_off", "s_on"])
+@pytest.mark.parametrize(
+    ("second", "point", "event_date"),
+    [
+        ("Tim was in Quito on 2026-01-20, not January 15.", True, True),  # two events on two days (F075)
+        ("Tim was in Quito on 2026-01-20, not January 15.", True, False),  # the same, dated by interval only
+        ("The office has been in Quito since 2026-01-20.", False, False),  # a state that never names the day
+    ],
+    ids=["distinct_events", "distinct_points", "state_not_naming_the_day"],
+)
+@pytest.mark.usefixtures("own_agent")
+async def test_a_deferred_point_beside_another_event_is_never_judged(heart, monkeypatch, s, second, point, event_date):
+    verdict = {**CORRECTED, "corrected_claim": "2026-01-15", "corrected_to": "2026-01-20"}
+    cls, budget, old, new = await _deferred_point(
+        heart, monkeypatch, s=s, verdict=verdict, second=second, start=D(2026, 1, 20), point=point
+    )
+    if event_date:
+        await _edit(heart, new.id, event_date=D(2026, 1, 20))
+    budget.return_value = True
+    await _paged_sweep(heart)
+    assert (_point_calls(cls), await _kept_records(heart)) == (0, 0)
+    async with heart.db.session() as session:
+        o, n = await session.get(Fact, old.id), await session.get(Fact, new.id)
+    assert o.active and o.superseded_by is None and n.active and n.contradiction_of is None
 
 
 # W6 (Codex release review 2026-12-13): a correction is bound to the old claim, and is marked, not inferred.
