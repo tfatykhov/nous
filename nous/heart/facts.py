@@ -90,6 +90,8 @@ _TRACK_ACCESS_TASKS: set[asyncio.Task] = set()
 _TRACK_ACCESS_LOCK_MS = 1000
 # How long access counting waits, in all, for the rows its first statement skipped (``track_access``).
 _TRACK_ACCESS_RETRY_MS = 1500
+# The same budget for a caller that awaits the count before it answers (a recall counting its own results).
+_TRACK_ACCESS_AWAITED_RETRY_MS = 300
 
 # The profile (tier-1) categories. The source of truth is
 # nous.cognitive.context.TIER1_FACT_CATEGORIES, which heart cannot import
@@ -1611,17 +1613,21 @@ class FactManager:
     # F027: Access tracking
     # ------------------------------------------------------------------
 
-    async def track_access(self, fact_ids: list[UUID]) -> None:
+    async def track_access(self, fact_ids: list[UUID], retry_ms: int = _TRACK_ACCESS_RETRY_MS) -> None:
         """Update recall_count and last_recalled_at for accessed facts, never holding one row lock while it waits for
         another, so it is never part of a deadlock (with a bulk write in storage order, a foreign key's KEY SHARE or
         another counter). One statement counts every row it can lock at once (id order, FOR NO KEY UPDATE, SKIP
         LOCKED) and commits; each row skipped there is then counted in its own transaction, waiting at most
-        ``_TRACK_ACCESS_LOCK_MS`` for it and ``_TRACK_ACCESS_RETRY_MS`` for all of them. Counting is best effort: a
-        row not counted by then is dropped (logged once, not retried). No other count is lost, none counted twice."""
+        ``_TRACK_ACCESS_LOCK_MS`` for it and ``retry_ms`` for all of them (``_TRACK_ACCESS_AWAITED_RETRY_MS`` when a
+        caller awaits it). Counting is best effort: a row not counted by then is dropped (logged once, not retried).
+        No other count is lost, none counted twice. Each call stamps one time, and last_recalled_at never moves back:
+        a retry finishing after a newer call keeps the newer time."""
         if not fact_ids:
             return
         wanted, dropped = sorted(set(fact_ids)), 0
-        bump = {"recall_count": Fact.recall_count + 1, "last_recalled_at": datetime.now(UTC)}
+        seen_at = datetime.now(UTC)
+        last = func.greatest(Fact.last_recalled_at, seen_at)  # GREATEST ignores NULL
+        bump = {"recall_count": Fact.recall_count + 1, "last_recalled_at": last}
         try:
             async with self.db.session() as session:
                 free = (
@@ -1633,7 +1639,7 @@ class FactManager:
                 first = update(Fact).where(Fact.id.in_(free)).values(bump).returning(Fact.id)
                 counted = set(await session.scalars(first))
                 await session.commit()
-                deadline = time.monotonic() + _TRACK_ACCESS_RETRY_MS / 1000
+                deadline = time.monotonic() + retry_ms / 1000
                 for fact_id in (i for i in wanted if i not in counted):
                     wait_ms = min(_TRACK_ACCESS_LOCK_MS, int((deadline - time.monotonic()) * 1000))
                     if wait_ms <= 0:
@@ -7173,7 +7179,7 @@ class FactManager:
             )
             result_rows = list(rows)
         if track and result_rows:
-            await self.track_access([r.id for r in result_rows])
+            await self.track_access([r.id for r in result_rows], _TRACK_ACCESS_AWAITED_RETRY_MS)
         return result_rows
 
     async def entity_keys_for_facts(self, fact_ids: list[UUID]) -> dict[UUID, list[str]]:

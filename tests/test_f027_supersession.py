@@ -239,19 +239,20 @@ class TestTrackAccess:
     @pytest.mark.postgres_only
     async def test_the_retries_share_one_time_budget(self, db, monkeypatch, caplog):
         """Two rows held long: each would wait up to its own lock timeout, but the retries stop at the shared budget
-        and drop both, logged once."""
+        (an awaited caller's, 300 ms) and drop both, logged once."""
         monkeypatch.setattr(facts_module, "_TRACK_ACCESS_LOCK_MS", 10_000)
-        monkeypatch.setattr(facts_module, "_TRACK_ACCESS_RETRY_MS", 300)
         async with _two_facts(db) as (fm, low, high):
             async with db.session() as writer:
                 hold = text("UPDATE heart.facts SET confidence = 0.5 WHERE agent_id = :a")
                 await writer.execute(hold, {"a": fm.agent_id})
                 started = time.monotonic()
-                await asyncio.wait_for(fm.track_access([low, high]), timeout=10)
+                awaited = fm.track_access([low, high], facts_module._TRACK_ACCESS_AWAITED_RETRY_MS)
+                await asyncio.wait_for(awaited, timeout=10)
                 elapsed = time.monotonic() - started
                 await writer.rollback()
             assert await _counts(db, low, high) == (0, 0)
-        assert elapsed < 2, elapsed
+        assert facts_module._TRACK_ACCESS_AWAITED_RETRY_MS == 300
+        assert elapsed < 0.6, elapsed
         assert [r.getMessage() for r in caplog.records if "increments dropped" in r.getMessage()] == [
             "F027: access tracking waited too long for a row: 2 increments dropped"
         ]
@@ -273,6 +274,28 @@ class TestTrackAccess:
                 await writer.commit()
             await asyncio.wait_for(counting, timeout=10)
             assert await _counts(db, low, high) == (1, 1)
+
+    @pytest.mark.postgres_only
+    async def test_an_older_retry_never_moves_the_time_back(self, db, monkeypatch):
+        """An older call skips both held rows and waits on the lower; the higher is released and a newer call counts
+        it; then the lower is released and the older call counts both. Every increment lands and the higher row
+        keeps the newer call's time."""
+        monkeypatch.setattr(facts_module, "_TRACK_ACCESS_LOCK_MS", 10_000)
+        hold = text("UPDATE heart.facts SET confidence = 0.5 WHERE id = :i")
+        async with _two_facts(db) as (fm, low, high):
+            async with db.session() as hold_low, db.session() as hold_high:
+                await hold_low.execute(hold, {"i": low})
+                await hold_high.execute(hold, {"i": high})
+                older = asyncio.create_task(fm.track_access([low, high], 10_000))
+                await _waits_on(db, await hold_low.scalar(text("SELECT pg_backend_pid()")), older, must_wait=True)
+                await hold_high.rollback()
+                await asyncio.wait_for(fm.track_access([high]), timeout=10)
+                newer_at = await _last_recalled(db, high)
+                await hold_low.rollback()
+            await asyncio.wait_for(older, timeout=10)
+            assert await _counts(db, low, high) == (1, 2)
+            assert await _last_recalled(db, low) < newer_at
+            assert await _last_recalled(db, high) == newer_at
 
 
 @asynccontextmanager
@@ -298,6 +321,11 @@ async def _counts(db, low: UUID, high: UUID) -> tuple[int, int]:
     async with db.session() as s:
         counts = dict((await s.execute(select(Fact.id, Fact.recall_count).where(Fact.id.in_((low, high))))).all())
     return counts[low], counts[high]
+
+
+async def _last_recalled(db, fact_id: UUID) -> datetime:
+    async with db.session() as s:
+        return await s.scalar(select(Fact.last_recalled_at).where(Fact.id == fact_id))
 
 
 async def _waits_on(db, writer_pid: int, counting: asyncio.Task, must_wait: bool) -> None:

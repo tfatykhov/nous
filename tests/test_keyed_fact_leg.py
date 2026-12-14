@@ -208,9 +208,9 @@ class TestKeyedFactLeg:
         seen: list[list] = []
         real = heart.facts.track_access
 
-        async def spy(ids):
+        async def spy(ids, *args):
             seen.append(list(ids))
-            await real(ids)
+            await real(ids, *args)
 
         monkeypatch.setattr(heart.facts, "track_access", spy)
         results = await heart.facts.fetch_by_entity_keys(["marriage of figaro"])
@@ -976,9 +976,9 @@ class TestCodexR3K2SelectionAtAssembly:
         tracked_calls: list[list] = []
         orig_track_access = heart.facts.track_access
 
-        async def _spy_track_access(fact_ids):
+        async def _spy_track_access(fact_ids, *args):
             tracked_calls.append(list(fact_ids))
-            return await orig_track_access(fact_ids)
+            return await orig_track_access(fact_ids, *args)
 
         heart.facts.track_access = _spy_track_access
         try:
