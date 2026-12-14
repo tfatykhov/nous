@@ -494,3 +494,49 @@ class TestCoreTagFollowsMerge:
         core_ids = [f["id"] for f in core_list["facts"]]
         assert str(b.id) in core_ids  # curation followed the merge
         assert str(a.id) not in core_ids  # old fact retired
+
+
+class TestStaleEditUnderAgentLock:
+    """Exact-day dates (Codex round-9 answers, item 2): the edit's current-id check passes while a competing
+    replacement is still uncommitted; the supersede then rereads the target under the agent's lock, finds it
+    replaced and the edit returns 409 already_superseded, writing nothing."""
+
+    @pytest.mark.asyncio
+    async def test_put_racing_a_competing_replacement_409(self, client, heart, db):
+        import asyncio
+
+        from sqlalchemy import select
+
+        from nous.storage.models import Fact
+
+        heart.facts._settings = heart.facts._settings.model_copy(
+            update={
+                "temporal_extraction_enabled": True,
+                "temporal_intervals_enabled": True,
+                "temporal_exact_day_dates_enabled": True,
+            }
+        )
+        async with db.session() as session:
+            a = await heart.learn(
+                FactInput(content="Tim reviews pull requests right after lunch", category="preference", subject="race-a"),
+                session=session,
+            )
+            await session.commit()
+        stale = "Tim reviews pull requests late on Friday evenings only"
+        async with db.session() as competing:
+            winner = await heart.supersede_fact(
+                a.id,
+                FactInput(content="Tim reviews pull requests first thing every morning", category="preference"),
+                session=competing,
+            )
+            put = asyncio.create_task(client.put(f"/facts/{a.id}", json={"content": stale}))
+            await asyncio.wait({put}, timeout=1)  # checked, now waiting for the agent's lock
+            assert not put.done()
+            await competing.commit()
+        resp = await asyncio.wait_for(put, 60)
+        assert resp.status_code == 409
+        assert resp.json()["error"] == "already_superseded"
+        async with db.session() as session:
+            written = (await session.scalars(select(Fact.id).where(Fact.content == stale))).all()
+            old = await session.get(Fact, a.id)
+        assert written == [] and old.superseded_by == winner.id

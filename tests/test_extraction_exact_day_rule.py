@@ -138,6 +138,46 @@ def test_the_rule_contrasts_a_state_start_with_a_one_day_event():
     assert '"we visited Bilbao on 2024-05-12" gives event_date 2024-05-12' in rule
 
 
+YEARLESS = (
+    "A day the text says already happened, written without a year",
+    "or the year before when that would put it after the conversation date",
+    "No date when there is no conversation date, when the text leaves the year unclear, when the day does not "
+    "exist in that year (February 29 outside a leap year), or for a planned or future event written without a year.",
+    '"never use the conversation date as a start" does not forbid it',
+    # December/January: the year before only for a day after the conversation date
+    'With the conversation on 2026-01-05, "I moved to Porto on December 30" gives valid_from 2025-12-30',
+    '"we met on January 3" gives event_date 2026-01-03',
+)
+
+
+@pytest.mark.parametrize("field", ["valid_from", "event_date"])
+def test_a_february_29_outside_a_leap_year_is_stored_without_a_date(field):
+    """Codex round 7: a reply that completes "February 29" with a year that has none abstains in code too (both
+    routes read dates through the FactInput validator); a leap year keeps it."""
+    from datetime import date
+
+    from nous.heart.schemas import FactInput, date_was_dropped
+
+    raw = {field: "2026-02-29"}
+    dropped = FactInput(content="_", **raw)
+    assert getattr(dropped, field) is None and date_was_dropped(raw, dropped)
+    assert getattr(FactInput(content="_", **{field: "2028-02-29"}), field) == date(2028, 2, 29)
+
+
+def test_the_yearless_day_rule_reaches_both_prompts_only_with_the_switch():
+    """Live gate 2026-12-14 (list-l06, key-4, res-3): "March 9" was dated on some replies and dropped on others."""
+    off = [
+        _summary_prompt(temporal_extraction_enabled=True, temporal_intervals_enabled=True),
+        _extraction_prompt("C", intervals=True, ref_time=T0, exact_days=False),
+    ]
+    for line in YEARLESS:
+        assert all(line in p for p in _w_prompts()), line
+        assert not any(line in p for p in off), line
+    # F075's "never assume a prior year" would contradict the rule's year before: gone with the switch only
+    assert "never assume a prior year" in off[0] and "never assume a prior year" not in _w_prompts()[0]
+    assert "a day written without a year: see the rule below" in _w_prompts()[0]
+
+
 def test_the_w_summary_prompt_has_an_open_state_json_example():
     prompt = _summary_prompt(**EXACT)
     assert '"category": "person", "valid_from": "2024-06-09"}' in prompt

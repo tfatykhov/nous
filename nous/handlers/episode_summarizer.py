@@ -195,6 +195,8 @@ _EXACT_DAYS_VAGUE_RULE = """  - Any date that is not an exact day: a month, a ye
 
 _TEMPORAL_EXACT_DAYS_INSTRUCTION = _F075_TEMPORAL_INSTRUCTION.replace(
     _F075_MONTH_OMIT_RULE, _EXACT_DAYS_VAGUE_RULE
+).replace(  # a past day written without a year may take the year before (EXACT_DAY_DATE_RULE)
+    "it — never assume a prior year.", "it (a day written without a year: see the rule below)."
 ) + """
 
 DATE SPANS AND STATES:

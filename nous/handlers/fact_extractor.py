@@ -44,12 +44,14 @@ from nous.handlers import (
 from nous.handlers.exemplar_ingest import ingest_exemplars
 from nous.heart.category_prompts import TIER1_CATEGORY_GUIDANCE
 from nous.heart.exemplars import is_exemplar_stream
-from nous.heart.facts import _claim_tokens
+from nous.heart.facts import _VISIT_VERB, _claim_tokens, _home_of
 from nous.heart.heart import Heart
 from nous.heart.schemas import OUTSIDE_REPORT_SOURCE, FactDetail, FactInput, FactRejected, date_was_dropped
 from nous.heart.temporal import (
     HasInterval,
     Interval,
+    as_date,
+    claim_marks,
     compare_assertions,
     exact_day_dates_on,
     interval_relation,
@@ -427,6 +429,8 @@ class FactExtractor:
                     # store every candidate beside the enumerative facts.
                     cands = candidate_facts if candidate_facts is not None else summary.get("candidate_facts", [])
                     profile = [c for c in cands if isinstance(c, dict) and c.get("category") in TIER1_FACT_CATEGORIES]
+                    if self._exact_days_on() and any(c.get("valid_from") for c in profile):
+                        profile = await self._drop_listed_states(profile, stored_ids)
                     if profile:
                         stored_ids = stored_ids + await self._store_candidate_facts(
                             profile, episode_id, transcript=transcript, ref_time=ref_time
@@ -444,6 +448,46 @@ class FactExtractor:
         if not candidates:
             return []
         return await self._store_extracted_facts(candidates, episode_id, transcript, ref_time=ref_time)
+
+    async def _drop_listed_states(self, profile: list[dict], stored_ids: list[UUID]) -> list[dict]:
+        """Exact-day dates, list route: drop a profile candidate with a start only when a live row the list leg
+        stored states the same claim over the same interval, and both are the user's own home (``_home_of``) in the
+        same place with no visit: never another actor ("the user's office/sister moved to"), "moved from" or a retired
+        row (Codex round-7 answers, item 2). Beside its keyed twin, an unkeyed copy is a second home and the start
+        correction finds two states and abstains (live gate res-1|list). Anything not verified a duplicate is kept:
+        a partial list must not lose a fact. The slot needs no check: a profile candidate carries no keys, and only
+        two different full keys conflict (``_retracts_start``).
+        shortcut: one read per stored id; batch it if list episodes with a dated profile candidate grow large."""
+        rows = []
+        for fid in stored_ids:
+            try:
+                rows.append(await self._heart.get_fact(fid))
+            except Exception:  # an unread row verifies nothing: the candidates it might duplicate are kept
+                logger.debug("List-route duplicate check: could not read fact %s", fid, exc_info=True)
+
+        def home(text: str) -> str | None:  # the place of the user's own home, never a visit
+            found = _home_of(text)
+            return None if found is None or _VISIT_VERB.search(text) else found[0]
+
+        def listed(c: dict) -> bool:  # the same interval and the same claim marks ("lives in X" ~ "moved to X")
+            content = str(c.get("content") or "")
+            span = (as_date(c.get("valid_from")), as_date(c.get("valid_to")))
+            marks, place = claim_marks(content), home(content)
+            return (
+                span[0] is not None
+                and place is not None
+                and bool(marks - {"~"})
+                and any(
+                    r.active is True
+                    and r.superseded_by is None
+                    and (r.valid_from, r.valid_to) == span
+                    and claim_marks(r.content or "") == marks
+                    and home(r.content or "") == place
+                    for r in rows
+                )
+            )
+
+        return [c for c in profile if not listed(c)]
 
     async def _learn_one(
         self, fact_input: FactInput, exclude_ids: list[UUID], episode_id: str, unjudged_ids: list[UUID] | None = None

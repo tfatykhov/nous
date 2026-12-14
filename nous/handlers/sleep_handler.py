@@ -1848,6 +1848,8 @@ class SleepHandler:
             cutoff = datetime.now(UTC) - timedelta(days=settings.stale_scan_age_days)
             excluded = list(settings.stale_scan_excluded_categories or [])
             async with self._heart.db.session() as session:
+                if exact_day_dates_on(self._settings):  # the agent's writers one at a time
+                    await self._heart.facts._lock_agent(session)
                 aged = [
                     Fact.agent_id == self._heart.agent_id,
                     Fact.active == True,  # noqa: E712
