@@ -5,6 +5,7 @@ The default (sqlite) runs with an in-memory SQLite backend; tests that
 require Postgres-specific features are skipped automatically.
 """
 
+import asyncio
 import hashlib
 import os
 import random
@@ -356,3 +357,12 @@ def reader_settings(reader_role) -> Settings:
             pytest.fail(f"set NOUS_READER_DB_PASSWORD (and NOUS_READER_DB_USER={reader_role}) to log in as the reader")
         pytest.skip("NOUS_READER_DB_PASSWORD is not set")
     return settings
+
+
+async def drain_track_access() -> None:
+    """Wait for the access counts a search or recall fired in the background (``_fire_track_access``): read
+    ``recall_count`` or ``last_recalled_at``, or delete the rows, only after them (the counter takes a lock per row,
+    and a DELETE racing it deadlocked a test's cleanup)."""
+    from nous.heart.facts import _TRACK_ACCESS_TASKS
+
+    await asyncio.gather(*list(_TRACK_ACCESS_TASKS))
