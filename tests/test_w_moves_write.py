@@ -1823,7 +1823,7 @@ MALFORMED = [
     {**CORRECTED_20, "relation": ["CORRECTION"]},  # unhashable: must be malformed, not a TypeError
     {**CORRECTED_20, "relation": {"x": 1}},
 ]
-MALFORMED_IDS = ["correction_bad", "correction_nan", "over_one", "bool", "none", "update_bad", "inf", "label"]
+MALFORMED_IDS = ["correction_bad", "correction_nan", "over_one", "bool", "none", "update_bad", "inf", "label", "label_list", "label_dict"]
 
 
 @pytest.mark.postgres_only
