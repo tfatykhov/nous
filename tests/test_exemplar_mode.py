@@ -1,5 +1,6 @@
 """F086 ICL exemplar mode tests."""
 
+import asyncio
 import json
 import logging
 import math
@@ -30,7 +31,7 @@ from nous.heart.exemplars import (
     parse_exemplars,
     parse_label,
 )
-from nous.heart.facts import ExemplarHit, FactManager
+from nous.heart.facts import _TRACK_ACCESS_TASKS, ExemplarHit, FactManager
 from nous.heart.schemas import FactInput, FactRejected
 from nous.storage.models import Episode, EpisodeChunk, Fact
 
@@ -1418,6 +1419,7 @@ class TestExemplarLeg:
             monkeypatch.setattr(heart.facts, "has_exemplars", AsyncMock(return_value=True))
             monkeypatch.setattr(heart.facts, "fetch_exemplars_by_vector", AsyncMock(return_value=hits))
             await run_recall_pipeline(self._QUERY, heart, brain, s)
+            await asyncio.gather(*list(_TRACK_ACCESS_TASKS))  # Stage-1's counts, fired in the background, done
 
             async with heart.db.session() as check:
                 above = await check.get(Fact, above_id)
