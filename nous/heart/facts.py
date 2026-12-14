@@ -86,6 +86,12 @@ _EXEMPLAR_EXISTS_TTL_SECONDS = 300.0
 # Strong references to fire-and-forget track_access tasks: the event loop keeps
 # only weak ones, so an unreferenced task can be garbage-collected mid-flight.
 _TRACK_ACCESS_TASKS: set[asyncio.Task] = set()
+# How long access counting waits for one row lock before it drops its batch (``track_access``).
+_TRACK_ACCESS_LOCK_MS = 1000
+# How long access counting waits, in all, for the rows its first statement skipped (``track_access``).
+_TRACK_ACCESS_RETRY_MS = 1500
+# The same budget for a caller that awaits the count before it answers (a recall counting its own results).
+_TRACK_ACCESS_AWAITED_RETRY_MS = 300
 
 # The profile (tier-1) categories. The source of truth is
 # nous.cognitive.context.TIER1_FACT_CATEGORIES, which heart cannot import
@@ -1607,24 +1613,52 @@ class FactManager:
     # F027: Access tracking
     # ------------------------------------------------------------------
 
-    async def track_access(self, fact_ids: list[UUID]) -> None:
-        """Update recall_count and last_recalled_at for accessed facts."""
+    async def track_access(self, fact_ids: list[UUID], retry_ms: int = _TRACK_ACCESS_RETRY_MS) -> None:
+        """Update recall_count and last_recalled_at for accessed facts, never holding one row lock while it waits for
+        another, so it is never part of a deadlock (with a bulk write in storage order, a foreign key's KEY SHARE or
+        another counter). One statement counts every row it can lock at once (id order, FOR NO KEY UPDATE, SKIP
+        LOCKED) and commits; each row skipped there is then counted in its own transaction, waiting at most
+        ``_TRACK_ACCESS_LOCK_MS`` for it and ``retry_ms`` for all of them (``_TRACK_ACCESS_AWAITED_RETRY_MS`` when a
+        caller awaits it). Counting is best effort: a row not counted by then is dropped (logged once, not retried).
+        No other count is lost, none counted twice. Each call stamps one time, and last_recalled_at never moves back:
+        a retry finishing after a newer call keeps the newer time."""
         if not fact_ids:
             return
+        wanted, dropped = sorted(set(fact_ids)), 0
+        seen_at = datetime.now(UTC)
+        last = func.greatest(Fact.last_recalled_at, seen_at)  # GREATEST ignores NULL
+        bump = {"recall_count": Fact.recall_count + 1, "last_recalled_at": last}
         try:
             async with self.db.session() as session:
-                stmt = (
-                    update(Fact)
-                    .where(Fact.id.in_(fact_ids))
-                    .values(
-                        recall_count=Fact.recall_count + 1,
-                        last_recalled_at=datetime.now(UTC),
-                    )
+                free = (
+                    select(Fact.id)
+                    .where(Fact.id.in_(wanted))
+                    .order_by(Fact.id)
+                    .with_for_update(key_share=True, skip_locked=True)
                 )
-                await session.execute(stmt)
+                first = update(Fact).where(Fact.id.in_(free)).values(bump).returning(Fact.id)
+                counted = set(await session.scalars(first))
                 await session.commit()
+                deadline = time.monotonic() + retry_ms / 1000
+                for fact_id in (i for i in wanted if i not in counted):
+                    wait_ms = min(_TRACK_ACCESS_LOCK_MS, int((deadline - time.monotonic()) * 1000))
+                    if wait_ms <= 0:
+                        dropped += 1
+                        continue
+                    # The service's own limit (NOUS_DB_LOCK_TIMEOUT_SECONDS) is whole seconds, never stricter.
+                    await session.execute(text(f"SET LOCAL lock_timeout = {int(wait_ms)}"))
+                    try:
+                        await session.execute(update(Fact).where(Fact.id == fact_id).values(bump))
+                        await session.commit()
+                    except Exception as exc:
+                        if getattr(getattr(exc, "orig", None), "sqlstate", None) != "55P03":
+                            raise
+                        await session.rollback()
+                        dropped += 1
         except Exception:
             logger.warning("F027: access tracking failed for %d facts", len(fact_ids), exc_info=True)
+        if dropped:
+            logger.warning("F027: access tracking waited too long for a row: %d increments dropped", dropped)
 
     async def reembed_missing(self, limit: int = _REEMBED_MAX_PER_CYCLE) -> int:
         """Embed up to ``limit`` active facts whose embedding is NULL (H-5 backfill).
@@ -7032,10 +7066,10 @@ class FactManager:
         into the formatter's "-- Other --" session bucket under
         session-grouped display.
 
-        codex P2 round 10: fires access tracking (recall_count,
-        last_recalled_at) for every returned row, in the SAME
-        session/transaction as the SELECT — retrieval == access, mirroring
-        ``search()``'s semantics. This is deliberately the OPPOSITE of
+        codex P2 round 10: tracks access (recall_count, last_recalled_at) for
+        every returned row, awaited through ``track_access`` once the SELECT's
+        session is closed (its lock order, its time budget) — retrieval ==
+        access, mirroring ``search()``'s semantics. This is deliberately the OPPOSITE of
         ``find_similar_facts``'s dedup probe, which opts OUT of tracking
         (audit S9: a dedup probe never surfaces to a consumer, so tracking
         it inflates the counters for nothing). A keyed hit DOES surface —
@@ -7144,24 +7178,9 @@ class FactManager:
                 params,
             )
             result_rows = list(rows)
-            if track and result_rows:
-                try:
-                    await session.execute(
-                        update(Fact)
-                        .where(Fact.id.in_([r.id for r in result_rows]))
-                        .values(
-                            recall_count=Fact.recall_count + 1,
-                            last_recalled_at=datetime.now(UTC),
-                        )
-                    )
-                    await session.commit()
-                except Exception:
-                    logger.warning(
-                        "R3.3: keyed-leg access tracking failed for %d facts",
-                        len(result_rows),
-                        exc_info=True,
-                    )
-            return result_rows
+        if track and result_rows:
+            await self.track_access([r.id for r in result_rows], _TRACK_ACCESS_AWAITED_RETRY_MS)
+        return result_rows
 
     async def entity_keys_for_facts(self, fact_ids: list[UUID]) -> dict[UUID, list[str]]:
         """R3v2: the fact_entity_keys rows of the given facts, grouped by fact,

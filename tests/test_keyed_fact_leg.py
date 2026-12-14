@@ -202,6 +202,20 @@ class TestKeyedFactLeg:
             if before_recalled_at is not None:
                 assert after.last_recalled_at > before_recalled_at
 
+    async def test_keyed_recall_counts_through_track_access(self, heart, seed_keyed_corpus, monkeypatch):
+        """The keyed leg counts through the shared, awaited counter (its lock order and time budget), never a
+        multi-row UPDATE of its own, which could deadlock with a write locking the same rows in another order."""
+        seen: list[list] = []
+        real = heart.facts.track_access
+
+        async def spy(ids, *args):
+            seen.append(list(ids))
+            await real(ids, *args)
+
+        monkeypatch.setattr(heart.facts, "track_access", spy)
+        results = await heart.facts.fetch_by_entity_keys(["marriage of figaro"])
+        assert seen == [[r.id for r in results]]
+
     async def test_fetch_track_false_skips_access_tracking(self, heart, seed_keyed_corpus):
         # arch-P1: _get_fact does NOT exist in this file — use its own idiom
         # (heart.db.session + s.get(Fact, id), as at :189-192)
@@ -962,9 +976,9 @@ class TestCodexR3K2SelectionAtAssembly:
         tracked_calls: list[list] = []
         orig_track_access = heart.facts.track_access
 
-        async def _spy_track_access(fact_ids):
+        async def _spy_track_access(fact_ids, *args):
             tracked_calls.append(list(fact_ids))
-            return await orig_track_access(fact_ids)
+            return await orig_track_access(fact_ids, *args)
 
         heart.facts.track_access = _spy_track_access
         try:

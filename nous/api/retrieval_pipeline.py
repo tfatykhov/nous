@@ -37,6 +37,7 @@ from sqlalchemy import select
 
 from nous.brain.graph_constants import is_associative
 from nous.heart.exemplars import parse_label
+from nous.heart.facts import _TRACK_ACCESS_AWAITED_RETRY_MS
 from nous.heart.keys import extract_entity_candidates, normalize_key
 from nous.heart.schemas import always_marked
 from nous.heart.search import (
@@ -790,7 +791,7 @@ async def run_recall_pipeline(
     k2 = getattr(settings, "keyed_fact_leg_k2", 8)
     r2_survivors = filtered_r2[:k2]
     if r2_survivors:
-        await heart.facts.track_access([r.id for r in r2_survivors])
+        await heart.facts.track_access([r.id for r in r2_survivors], _TRACK_ACCESS_AWAITED_RETRY_MS)
     keyed_r2, extra_r2_dup = _keyed_r2_to_pipeline(r2_survivors, settings, existing_ids)
     # redundant belt (mirrors codex r1's vocab-filter pattern): r2_survivors
     # is already disjoint from existing_ids by construction above, so this
@@ -1684,7 +1685,7 @@ async def _run_stages(
                         # neighbors, spreading/Stage 4), not just Stage 1, so the
                         # de-dup-and-retag has to run once over the fully assembled
                         # `results` list, not per-leg here.
-                        await heart.facts.track_access([h.id for h in surviving])
+                        await heart.facts.track_access([h.id for h in surviving], _TRACK_ACCESS_AWAITED_RETRY_MS)
         except Exception as exc:
             logger.warning("exemplar leg failed", exc_info=True)
             note_stage_error(acc.stage_errors, acc.stage_error_msgs, "exemplar", exc)

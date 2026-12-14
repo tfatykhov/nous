@@ -33,6 +33,7 @@ from nous.heart.exemplars import (
 from nous.heart.facts import ExemplarHit, FactManager
 from nous.heart.schemas import FactInput, FactRejected
 from nous.storage.models import Episode, EpisodeChunk, Fact
+from tests.conftest import drain_track_access
 
 logger = logging.getLogger(__name__)
 
@@ -1418,6 +1419,7 @@ class TestExemplarLeg:
             monkeypatch.setattr(heart.facts, "has_exemplars", AsyncMock(return_value=True))
             monkeypatch.setattr(heart.facts, "fetch_exemplars_by_vector", AsyncMock(return_value=hits))
             await run_recall_pipeline(self._QUERY, heart, brain, s)
+            await drain_track_access()  # Stage-1's counts, fired in the background, done
 
             async with heart.db.session() as check:
                 above = await check.get(Fact, above_id)
