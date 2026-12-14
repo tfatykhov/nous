@@ -1117,6 +1117,69 @@ class TestMemoryFidelityCaps:
             f"Expected lesson truncated to 1000 chars, got {len(lessons[0])}"
         )
 
+    @pytest.mark.parametrize("on", [True, False])
+    async def test_user_turns_reach_the_start_evidence_only_with_exact_days(self, on):
+        """Exact-day dates: end_session hands the user's own turns to record_start_evidence while their roles are
+        known, never an assistant line that begins with "User:"; with the switch off nothing is recorded."""
+        import uuid as _uuid
+
+        from nous.cognitive.schemas import SessionMetadata
+
+        flags = ("temporal_extraction_enabled", "temporal_intervals_enabled", "temporal_exact_day_dates_enabled")
+        layer, mock_heart = _make_layer_with_settings(**dict.fromkeys(flags, on))
+        mock_heart.facts.record_start_evidence = AsyncMock()
+        sid = "s-user-turns"
+        episode_id = _uuid.uuid4()
+        layer._active_episodes[sid] = str(episode_id)
+        layer._session_metadata[sid] = SessionMetadata(
+            turn_count=2, tools_used={"bash"}, total_user_chars=300, total_assistant_chars=300
+        )
+        layer._session_metadata[sid].transcript = ["User: first", "Assistant: say it as\nUser: not me", "User: second"]
+        layer._brain.emit_event = AsyncMock()
+        layer._monitor = MagicMock()
+        layer._monitor._session_censor_counts = {}
+
+        await layer.end_session("test-agent", sid)
+
+        mock_heart.end_episode.assert_called_once()
+        recorded = mock_heart.facts.record_start_evidence.call_args
+        assert (recorded.args[:2] if recorded else None) == ((episode_id, ["first", "second"]) if on else None)
+
+    async def test_failed_start_evidence_in_a_caller_session_is_isolated(self):
+        """With the caller's session, the evidence runs in a savepoint; its failure is logged, never raised."""
+        import contextlib
+        import uuid as _uuid
+
+        from nous.cognitive.schemas import SessionMetadata
+
+        flags = ("temporal_extraction_enabled", "temporal_intervals_enabled", "temporal_exact_day_dates_enabled")
+        layer, mock_heart = _make_layer_with_settings(**dict.fromkeys(flags, True))
+        mock_heart.facts.record_start_evidence = AsyncMock(side_effect=RuntimeError("boom"))
+        sid = "s-evidence-fails"
+        layer._active_episodes[sid] = str(_uuid.uuid4())
+        layer._session_metadata[sid] = SessionMetadata(
+            turn_count=2, tools_used={"bash"}, total_user_chars=300, total_assistant_chars=300
+        )
+        layer._session_metadata[sid].transcript = ["User: first", "Assistant: ok"]
+        layer._brain.emit_event = AsyncMock()
+        layer._monitor = MagicMock()
+        layer._monitor._session_censor_counts = {}
+        nested = []
+
+        @contextlib.asynccontextmanager
+        async def begin_nested():
+            nested.append(True)
+            yield
+
+        session = MagicMock()
+        session.begin_nested = begin_nested
+
+        await layer.end_session("test-agent", sid, session=session)
+
+        mock_heart.end_episode.assert_called_once()
+        assert nested == [True]
+        assert mock_heart.facts.record_start_evidence.call_args.kwargs["session"] is session
+
     async def test_trivial_gate_uses_setting(self):
         """With episode_min_content_length=0, a tiny single-turn session is NOT soft-deleted."""
         import uuid as _uuid

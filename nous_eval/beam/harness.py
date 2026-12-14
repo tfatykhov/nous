@@ -399,6 +399,7 @@ async def ingest_transcript(stack: Stack, session_id: str, session: Session, end
 
     Facts written while it is processed get the time ``ended``."""
     from nous.heart.schemas import EpisodeInput
+    from nous.heart.temporal import exact_day_dates_on
 
     settings, heart = stack.settings, stack.heart
     first_user = next((m.content for m in session.messages if m.role == "user"), session.messages[0].content)
@@ -417,6 +418,9 @@ async def ingest_transcript(stack: Stack, session_id: str, session: Session, end
         await heart.deactivate_episode(episode.id)
     else:
         await heart.end_episode(episode.id, outcome="success", transcript=transcript)
+        if exact_day_dates_on(settings):  # as end_session: the user's retracting sentences, while roles are known
+            said = [m.content[: settings.transcript_message_max_chars] for m in session.messages if m.role == "user"]
+            await heart.facts.record_start_evidence(episode.id, said)
         await _set_episode_times(stack, episode.id, session.started_at, ended)
     event = Event(
         type="session_ended",

@@ -2375,3 +2375,56 @@ def test_a_keep_both_line_says_whether_the_sleep_query_judges_the_pair_again(cap
     caplog.set_level("INFO", logger="nous.heart.facts")
     FactManager._log_keep_both("band_missing", old, new)
     assert _keep_both_lines(caplog) == [f"reason=band_missing same_subject={same}"]
+
+
+# Round 4 (Codex round 3 answers, item 1, B): after Leg 1 gave no verdict, a weak band verdict folded the claim.
+
+WEAK_BAND = {
+    "weak_update": {"relation": "UPDATE", "current_fact": "new", "confidence": 0.3},
+    "weak_refinement": {"relation": "REFINEMENT", "current_fact": "new", "confidence": 0.3},  # the nearest to DUPLICATE
+    "directionless": {"relation": "UPDATE", "current_fact": "", "confidence": 0.9},
+}
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("switch", [True, False], ids=["exact", "main"])
+@pytest.mark.parametrize("second_dated", [True, False], ids=["equal_start", "undated_second"])
+@pytest.mark.parametrize("sim", [0.93, 0.96])
+@pytest.mark.parametrize("native", [0.80, 0.95])
+@pytest.mark.parametrize(("second", "folds"), [(OFFICE_LIMA, False), (OFFICE_QUITO_AGAIN, True)], ids=["lima", "same"])
+@pytest.mark.parametrize("band", list(WEAK_BAND))
+@pytest.mark.parametrize("producer", ["candidates", "extracted"])
+@pytest.mark.usefixtures("own_agent")
+async def test_a_weak_band_verdict_never_folds_a_claim_leg1_left_unjudged(
+    heart, monkeypatch, caplog, producer, band, native, sim, second_dated, second, folds, switch
+):
+    """Codex round 3: native dedup at 0.80, Leg 1's tiebreaker silent, then a band UPDATE at confidence 0.30 at
+    cosine 0.93 folded Lima into Quito (4/4). Only positive duplicate evidence folds such a claim now: a weak or a
+    directionless band verdict keeps both, with one keep-both line. Same words fold; off, main's."""
+    from nous import handlers as handlers_module
+    from nous.handlers.fact_extractor import FactExtractor
+
+    caplog.set_level("INFO", logger="nous.heart.facts")
+    _setup(heart, monkeypatch, s=True, switch=switch, verdict=WEAK_BAND[band])
+    _flags(heart, s=True, r2=False, fact_native_cosine_threshold=native, **(EXACT if switch else MAIN))
+    monkeypatch.setattr(heart.facts, "_band_budget_ok", lambda: True)
+    monkeypatch.setattr(handlers_module, "call_background_llm_structured", AsyncMock(return_value=None))
+    monkeypatch.setattr(heart.facts, "embeddings", _TextVectors({OFFICE_QUITO: 1.0, second: sim}))
+    settings = heart.facts._settings.model_copy(update={"fact_dedup_tiebreaker_enabled": True})
+    ext = FactExtractor(heart, settings, None, dedup_via_search=True)
+
+    async def store(content: str, dated: bool) -> list:
+        fact = {"content": content, "subject": "office location", **({"valid_from": "2026-01-15"} if dated else {})}
+        if producer == "candidates":
+            return await ext._store_candidate_facts([fact], "?")
+        return await ext._store_extracted_facts([{**fact, "confidence": 0.9}], "?", None)
+
+    (a,) = await store(OFFICE_QUITO, True)
+    (b,) = await store(second, second_dated)
+    assert (b == a) is (folds or not switch)
+    async with heart.db.session() as session:
+        rows = (await session.execute(select(Fact).where(Fact.agent_id == heart.facts.agent_id))).scalars().all()
+    assert all(r.active for r in rows)
+    assert sorted(r.content for r in rows) == ([OFFICE_QUITO] if b == a else sorted([OFFICE_QUITO, second]))
+    reason = "band_weak_verdict" if native <= sim < 0.95 else "leg1_tiebreaker_no_verdict"  # the band ran
+    assert _keep_both_lines(caplog) == ([] if b == a else [f"reason={reason} same_subject=True"])

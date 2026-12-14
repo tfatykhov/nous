@@ -20,7 +20,7 @@ from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import event, select, text
 
 import nous.handlers as handlers_module
 import nous.handlers.enumerative_extractor as enumerative_module
@@ -42,8 +42,11 @@ from tests.test_w_arrival_order_replay import _Embedder, _NoModel
 CLAIM_UTT = "Big week: I moved to Tartu on April 22, and the place still smells of fresh paint."
 FIX_UTT = "Let me fix one thing: I moved to Tartu on April 17, not April 22. The piano was delivered on the 22nd."
 JOB_UTT = "Other news: I started a new job at a Tartu bakery on April 27."
+# 25 other things about the user, said after the claim: its slot is then not among the user's newest 20
+FILL_UTT = "Some notes about me for later: my items 0 to 24 are all blue mugs."
 SAID_AT = {
     CLAIM_UTT: datetime(2026, 4, 24, 10, tzinfo=UTC),
+    FILL_UTT: datetime(2026, 4, 26, 10, tzinfo=UTC),
     FIX_UTT: datetime(2026, 4, 28, 10, tzinfo=UTC),
     JOB_UTT: datetime(2026, 4, 29, 10, tzinfo=UTC),
 }
@@ -54,7 +57,9 @@ FIX = "The user moved to Tartu on April 17 (2026), not April 22."
 PIANO = "The user's piano was delivered in Tartu on April 22 (2026)."
 JOB = "The user started a new job at a Tartu bakery on April 27 (2026)."
 LIVES = "The user lives in Tartu, having moved there on April 22, 2026."  # the summary's profile candidate
+FILLS = [f"The user's item {i} is a blue mug." for i in range(25)]
 NAMES = {CLAIM: "claim", PAINT: "paint", FIX: "fix", PIANO: "piano", JOB: "job", LIVES: "lives"}
+NAMES.update({t: f"fill{i}" for i, t in enumerate(FILLS)})
 
 
 def _fact(content: str, subject: str, skey: str, akey: str, dates: dict) -> dict:
@@ -86,6 +91,8 @@ def _list_extractor(move: str, offers: dict):
                 _fact(FIX, "User", "user", slot, {move: "2026-04-17"}),
                 _fact(PIANO, "User's piano", "user_piano", "delivery_date", {"event_date": "2026-04-22"}),
             ]
+        elif utt == FILL_UTT:
+            facts = [{**_fact(t, "User", "user", f"item_{i}", {}), "entities": []} for i, t in enumerate(FILLS)]
         else:  # another attribute of the same subject: offered the residence slot, it keeps its own key
             facts = [_fact(JOB, "User", "user", "employer", {"valid_from": "2026-04-27"})]
         return {"facts": facts}
@@ -176,14 +183,14 @@ async def _render(heart: Heart, settings: Settings, dates: _Dates, day: date | N
         setattr(brain, name, AsyncMock(return_value=[]))
     on = f"on {day:%B} {day.day}, {day.year}" if day else ""
     query = f"Which city did the user live in {on}?" if day else "Where does the user live?"
-    results, stats = await run_recall_pipeline(query, heart, brain, settings, limit=10, memory_types=["fact"])
+    results, stats = await run_recall_pipeline(query, heart, brain, settings, limit=40, memory_types=["fact"])
     rendered = _format_pipeline_text(results, stats, ["fact"], temporal_render=True)
     return rendered, {NAMES[r.description] for r in results if r.description in NAMES}
 
 
-async def _write_and_sleep(db, monkeypatch, s: bool, move: str):
-    """Three episodes through the real handlers, then sleep with budget. Returns (heart, settings, dates, rows by
-    name, judged pairs, slots offered per utterance); the caller deletes the agent's rows."""
+async def _write_and_sleep(db, monkeypatch, s: bool, move: str, fill: bool = False):
+    """Three episodes through the real handlers (four with ``fill``), then sleep with budget. Returns (heart,
+    settings, dates, rows by name, judged pairs, slots offered per utterance); the caller deletes the agent's rows."""
     settings = Settings().model_copy(
         update={
             "agent_id": f"w-keys-{uuid4().hex[:12]}",
@@ -212,7 +219,8 @@ async def _write_and_sleep(db, monkeypatch, s: bool, move: str):
     monkeypatch.setattr(sleep_module, "call_background_llm_structured", _sleep_judge)
     monkeypatch.setattr(heart.facts, "_llm", _NoModel())
     for utterance in SAID_AT:
-        await _episode(heart, utterance, settings)
+        if fill or utterance != FILL_UTT:
+            await _episode(heart, utterance, settings)
     brain = MagicMock()
     brain.emit_event = AsyncMock()
     sleep = SleepHandler(brain, heart, settings, MagicMock(), llm_client=_NoModel())
@@ -222,7 +230,7 @@ async def _write_and_sleep(db, monkeypatch, s: bool, move: str):
     async with heart.db.session() as ses:
         rows = (await ses.execute(select(Fact).where(Fact.agent_id == settings.agent_id))).scalars().all()
     by = {NAMES[r.content]: r for r in rows}
-    assert set(by) == set(NAMES.values()), calls
+    assert set(by) == {n for n in NAMES.values() if fill or not n.startswith("fill")}, calls
     return heart, settings, dates, by, calls, offers
 
 
@@ -236,11 +244,16 @@ async def _cleanup(db, heart: Heart, agent_id: str) -> None:
 
 @pytest.mark.postgres_only
 @pytest.mark.parametrize("s", [False, True], ids=["s_off", "s_on"])
-async def test_list_route_correction_reuses_the_claims_slot(db, monkeypatch, s):
-    heart, settings, dates, by, calls, offers = await _write_and_sleep(db, monkeypatch, s, "valid_from")
+@pytest.mark.parametrize("fill", [False, True], ids=["in_window", "outside_newest_20"])
+async def test_list_route_correction_reuses_the_claims_slot(db, monkeypatch, s, fill):
+    """``fill``: 25 newer slots of the same subject push the claim's slot out of the newest 20. The correction names
+    the claim's city, an entity of the claim's row, so that slot is still offered; without it the correction would
+    take a new key and the wrong start would stay."""
+    heart, settings, dates, by, calls, offers = await _write_and_sleep(db, monkeypatch, s, "valid_from", fill)
     try:
         assert offers[CLAIM_UTT] == []  # nothing stored yet
         assert "user | residence" in offers[FIX_UTT] and "user | residence" in offers[JOB_UTT]
+        assert len(offers[FIX_UTT]) <= 20
         assert (by["fix"].subject_key, by["fix"].attribute_key) == ("user", "residence")
         assert ("claim", "fix") in calls
         assert not by["claim"].active and by["claim"].superseded_by == by["fix"].id, calls
@@ -291,6 +304,7 @@ def test_the_existing_keys_block_is_in_the_exact_day_prompt_only():
     on = _extraction_prompt(chunk, intervals=True, ref_time=None, exact_days=True, slots=slots)
     assert "<existing_keys>" not in bare
     assert "only when the statement is about that same attribute of that same subject" in on
+    assert '"I visited Bilbao" and "I started a job at a Bilbao bakery" take new keys' in on  # Codex round 3, 3
     block = "<existing_keys>\nuser | residence\nuser | place state\n</existing_keys>\n\n<chunk>\n" + chunk
     assert block in on and on.replace(on[on.index("Keys memory") : on.index("<chunk>\n")], "") == bare
 
@@ -332,10 +346,66 @@ async def test_existing_slots_are_the_named_subjects_active_slots_of_this_agent(
                 )
             await ses.commit()
         ex = EnumerativeExtractor(heart=heart, settings=settings, llm_client=None, embedder=None)
-        assert await ex._existing_slots("User: I moved to Tartu.") == (("user", "place state"), ("user", "residence"))
-        assert await ex._existing_slots("Nothing named here.") == ()
+        subjects = await ex._keyed_subjects()
+        assert subjects == {"user", "office"}
+        assert await ex._existing_slots("User: I moved to Tartu.", subjects) == (
+            ("user", "place state"),
+            ("user", "residence"),
+        )
+        assert await ex._existing_slots("Nothing named here.", subjects) == ()
     finally:
         async with db.session() as ses:
             await ses.execute(text("DELETE FROM heart.facts WHERE agent_id LIKE :a"), {"a": f"{agent}%"})
+            await ses.commit()
+        await heart.close()
+
+
+@pytest.mark.postgres_only
+async def test_the_keyed_subjects_are_read_once_per_extraction(db, monkeypatch):
+    """A long transcript is many chunks: the agent's keyed subjects are read once, the named subjects' slots per
+    chunk; a subject stored by an earlier chunk is offered to the later ones."""
+    agent = f"w-keys-{uuid4().hex[:12]}"
+    settings = Settings().model_copy(
+        update={
+            "agent_id": agent,
+            "temporal_extraction_enabled": True,
+            "temporal_intervals_enabled": True,
+            "temporal_exact_day_dates_enabled": True,
+            "enumerative_density_threshold": 0.0,
+            "episode_chunk_size": 120,
+            "episode_chunk_overlap": 0,
+            "episode_chunk_min_transcript_chars": 10,
+            "admission_control_enabled": False,
+        }
+    )
+    heart = Heart(db, settings, embedding_provider=None, owns_embeddings=False)
+    offers: list = []
+
+    async def extract(**kw) -> dict:
+        offers.append(_offered(kw["user_message"]))
+        if len(offers) > 1:
+            return {"facts": []}
+        return {"facts": [_fact("The kiln is in the shed.", "Kiln", "kiln", "location", {})]}
+
+    statements: list = []
+
+    def count(_conn, _cursor, statement, *_a) -> None:
+        statements.append(statement)
+
+    monkeypatch.setattr(enumerative_module, "call_background_llm_structured", extract)
+    event.listen(heart.db.engine.sync_engine, "before_cursor_execute", count)
+    try:
+        transcript = "User: The kiln is in the shed, next to the bikes.\n\n" + "User: The kiln heats up slowly. " * 8
+        ex = EnumerativeExtractor(heart=heart, settings=settings, llm_client=object(), embedder=None)
+        ep = await heart.start_episode(EpisodeInput(summary="kiln"))
+        await ex.process_transcript(transcript, ep.id)
+        scans = [q for q in statements if "SELECT DISTINCT heart.facts.subject_key" in q]
+        assert len(offers) >= 2 and len(scans) == 1, (len(offers), scans)
+        assert offers[0] == [] and all(o == ["kiln | location"] for o in offers[1:]), offers
+    finally:
+        event.remove(heart.db.engine.sync_engine, "before_cursor_execute", count)
+        async with db.session() as ses:
+            for table in ("heart.facts", "heart.episodes"):
+                await ses.execute(text(f"DELETE FROM {table} WHERE agent_id = :a"), {"a": agent})
             await ses.commit()
         await heart.close()
