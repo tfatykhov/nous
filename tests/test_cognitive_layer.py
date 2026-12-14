@@ -1119,8 +1119,9 @@ class TestMemoryFidelityCaps:
 
     @pytest.mark.parametrize("on", [True, False])
     async def test_user_turns_reach_the_start_evidence_only_with_exact_days(self, on):
-        """Exact-day dates: end_session hands the user's own turns to record_start_evidence while their roles are
-        known, never an assistant line that begins with "User:"; with the switch off nothing is recorded."""
+        """Exact-day dates: end_session hands the transcript's messages to record_start_evidence while each one's role
+        is known (one entry a message, so an assistant line beginning "User:" stays the assistant's); with the switch
+        off nothing is recorded."""
         import uuid as _uuid
 
         from nous.cognitive.schemas import SessionMetadata
@@ -1143,7 +1144,8 @@ class TestMemoryFidelityCaps:
 
         mock_heart.end_episode.assert_called_once()
         recorded = mock_heart.facts.record_start_evidence.call_args
-        assert (recorded.args[:2] if recorded else None) == ((episode_id, ["first", "second"]) if on else None)
+        entries = ["User: first", "Assistant: say it as\nUser: not me", "User: second"]
+        assert (recorded.args[:2] if recorded else None) == ((episode_id, entries) if on else None)
 
     async def test_failed_start_evidence_in_a_caller_session_is_isolated(self):
         """With the caller's session, the evidence runs in a savepoint; its failure is logged, never raised."""
