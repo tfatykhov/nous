@@ -64,9 +64,10 @@ _MIXED_PERIODS = "mixed_periods"
 # Part of a mixed_periods skip's fingerprint: a change to the rule that decides the skip re-checks every cluster.
 _MIXED_PERIODS_RULE = "mixed_periods/2"
 # max_tokens of the sleep verdict calls (sleep_contradiction, sleep_merge). Sonnet 5.5 thinks unasked in the same
-# budget and refuses thinking disabled: at 1000, 130/732 prod contradiction verdicts were cut off (all with thinking;
-# replies without thinking stayed under 270). The thinking tail above 1000 is unmeasured; a ceiling costs only what
-# a reply uses.
+# budget and refuses thinking disabled. At 1000, 130/732 prod contradiction verdicts were cut off; all 31 of them with
+# a stored reply had thinking (stored replies without thinking stayed under 270 tokens). The cause of the other 99,
+# and of the 17 sleep_merge cut-offs, is unverified. The thinking tail above 1000 is unmeasured; a ceiling costs only
+# what a reply uses.
 _SLEEP_VERDICT_MAX_TOKENS = 4000
 
 _REFLECTION_PROMPT = (

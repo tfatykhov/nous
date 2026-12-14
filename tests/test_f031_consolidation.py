@@ -849,13 +849,18 @@ class TestContradictionResolution:
         })
         llm_client = _mock_llm_client(json.dumps({"action": "SUPERSEDE_A"}))
         llm_client.call.return_value.stop_reason = "max_tokens"
-        handler, *_ = _make_sleep_handler(heart=heart, llm_client=llm_client)
+        handler, *_ = _make_sleep_handler(
+            heart=heart, llm_client=llm_client, settings=_mock_settings(background_model="claude-sonnet-5-5")
+        )
         sleep_stats = {"facts_created": 0, "procedures_created": 0, "censors_retired": 0}
 
         with caplog.at_level(logging.WARNING, logger="nous.handlers.sleep_handler"):
             assert await handler._phase_resolve_contradictions(sleep_stats) is True
 
-        assert llm_client.call.call_args.args[0]["max_tokens"] == 4000
+        # Sonnet 5.5 is asked for the tool in the prompt (no forced tool_choice): one request, no retry.
+        assert llm_client.call.await_count == 1
+        sent = llm_client.call.call_args.args[0]
+        assert "tool_choice" not in sent and sent["max_tokens"] == 4000
         heart.facts.apply_supersession.assert_not_called()
         assert sleep_stats["contradictions_resolved"] == 0
         lines = [r.getMessage() for r in caplog.records if r.name == "nous.handlers.sleep_handler"]

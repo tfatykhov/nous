@@ -22,6 +22,10 @@ from nous.storage.database import Database
 
 logger = logging.getLogger(__name__)
 
+# The background model (Sonnet 5.5 in prod) thinks unasked in the same budget and refuses thinking disabled; at 512 a
+# reply that is all thinking has no text and the correction was skipped. A ceiling costs only what a reply uses.
+_EXTRACTION_MAX_TOKENS = 4000
+
 _EXTRACTION_PROMPT = """\
 Given this conversation where the user corrected the AI:
 
@@ -113,6 +117,7 @@ class CorrectionExtractor:
                     summary=summary,
                     transcript=transcript,
                     evidence=sig.get("evidence", ""),
+                    episode_id=episode_id,
                 )
                 if not extraction:
                     continue
@@ -154,8 +159,9 @@ class CorrectionExtractor:
         summary: dict,
         transcript: str,
         evidence: str,
+        episode_id: str,
     ) -> dict | None:
-        """Use LLM to extract a generalizable principle from a correction."""
+        """Use LLM to extract a generalizable principle from a correction (``episode_id`` names it in a warning)."""
         if not self._llm:
             return None
 
@@ -174,13 +180,21 @@ class CorrectionExtractor:
                 "You are a correction analysis system. Extract generalizable rules "
                 "from user corrections. Respond only with JSON.",
                 prompt,
-                max_tokens=512,
+                max_tokens=_EXTRACTION_MAX_TOKENS,
                 purpose="correction_extractor",
             )
             if not raw:
+                # A reply cut off while thinking has no text block.
+                logger.warning(
+                    "F039: no usable reply (purpose=correction_extractor) for episode %s, correction skipped",
+                    episode_id,
+                )
                 return None
 
             return parse_llm_json(raw)
         except Exception:
-            logger.warning("F039: LLM extraction failed for correction principle")
+            logger.warning(
+                "F039: LLM extraction failed (purpose=correction_extractor) for episode %s, correction skipped",
+                episode_id,
+            )
             return None

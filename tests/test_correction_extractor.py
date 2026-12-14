@@ -333,6 +333,55 @@ class TestCorrectionExtractor:
         heart.learn.assert_not_called()
 
     @pytest.mark.asyncio
+    async def test_thinking_only_reply_is_logged_and_budget_covers_thinking(self, caplog):
+        """Sonnet 5.5 thinks unasked in the same budget: a reply cut off while thinking has no text. The
+        correction is skipped with one WARNING naming the purpose and episode, no text; the budget is 4000."""
+        import logging
+
+        from nous.handlers.correction_extractor import CorrectionExtractor
+
+        settings = MagicMock()
+        settings.correction_extraction_enabled = True
+        settings.background_model = "claude-sonnet-5-5"
+        bus = MagicMock()
+        mock_episode = MagicMock()
+        mock_episode.transcript = "Secret transcript text"
+        mock_episode.structured_summary = {"outcome": "corrected"}
+        mock_result = MagicMock()
+        mock_result.scalar_one_or_none.return_value = mock_episode
+        mock_session = AsyncMock()
+        mock_session.execute = AsyncMock(return_value=mock_result)
+        db = MagicMock()
+        db.session = MagicMock(return_value=_AsyncCtx(mock_session))
+        heart = MagicMock()
+        heart.learn = AsyncMock()
+        response = MagicMock()
+        response.stop_reason = "max_tokens"
+        response.content = [{"type": "thinking", "thinking": "", "signature": "s"}]
+        llm_client = AsyncMock()
+        llm_client.call = AsyncMock(return_value=response)
+        extractor = CorrectionExtractor(
+            db=db, settings=settings, bus=bus, llm_client=llm_client, heart=heart, agent_id="test"
+        )
+        episode_id = str(uuid.uuid4())
+        event = Event(
+            type="outcome_signals_detected",
+            agent_id="test",
+            data={"episode_id": episode_id, "signals": [{"type": "corrected", "evidence": "Secret evidence"}]},
+        )
+
+        with caplog.at_level(logging.WARNING, logger="nous.handlers.correction_extractor"):
+            await extractor.handle(event)
+
+        assert llm_client.call.await_count == 1
+        assert llm_client.call.call_args.args[0]["max_tokens"] == 4000
+        heart.learn.assert_not_called()
+        lines = [r.getMessage() for r in caplog.records if r.name == "nous.handlers.correction_extractor"]
+        assert len(lines) == 1
+        assert "correction_extractor" in lines[0] and episode_id in lines[0]
+        assert "Secret" not in lines[0]
+
+    @pytest.mark.asyncio
     async def test_registers_on_bus(self):
         from nous.handlers.correction_extractor import CorrectionExtractor
 
