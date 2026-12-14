@@ -46,6 +46,7 @@ from nous.heart.censor_actions import CensorActionExecutor
 from nous.heart.heart import Heart
 from nous.heart.result_inbox import format_inbox_messages
 from nous.heart.schemas import EpisodeInput, FactInput, OpenThread, WorkingMemoryItem
+from nous.heart.temporal import exact_day_dates_on
 from nous.storage.models import Agent
 
 if TYPE_CHECKING:
@@ -2180,6 +2181,19 @@ class CognitiveLayer:
                     )
                     ended_at = getattr(ended, "ended_at", None)
                     episode_ended_at = ended_at if isinstance(ended_at, datetime) else None
+                    if meta is not None and exact_day_dates_on(self._settings):
+                        # While the roles are known: the user's own retracting sentences, a start correction's
+                        # evidence (the flat transcript cannot tell a quoted "User:" line from a turn).
+                        said = [t[len("User: ") :] for t in meta.transcript if t.startswith("User: ")]
+                        record = self._heart.facts.record_start_evidence
+                        try:  # evidence is optional: its failure must not undo the episode's end
+                            if session is None:  # its own session: nothing of ours to undo
+                                await record(UUID(episode_id), said, session=None)
+                            else:
+                                async with session.begin_nested():
+                                    await record(UUID(episode_id), said, session=session)
+                        except Exception:
+                            logger.warning("Start-correction evidence for episode %s not recorded", episode_id)
             except Exception:
                 logger.warning("Failed to end episode %s", episode_id)
 

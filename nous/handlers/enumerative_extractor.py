@@ -23,7 +23,7 @@ from nous.heart.chunking import chunk_text
 from nous.heart.keys import extract_entity_candidates
 from nous.heart.schemas import FactInput, FactRejected, date_was_dropped
 from nous.heart.temporal import exact_day_dates_on
-from nous.storage.models import Fact
+from nous.storage.models import Fact, FactEntityKey
 
 logger = logging.getLogger(__name__)
 
@@ -276,11 +276,13 @@ _EXISTING_KEYS_RULE = (
     "Keys memory already holds for entities in this chunk, one subject_key | attribute_key pair per line. When a "
     "statement is about one of these properties, including a correction of it, reuse that pair exactly. "
     "Reuse a listed pair only when the statement is about that same attribute of that same subject; otherwise "
-    "make new keys.\n<existing_keys>\n{slots}\n</existing_keys>\n\n"
+    "make new keys. A shared place is not a shared attribute: with user | residence listed for \"I moved to "
+    "Bilbao\", \"I visited Bilbao\" and \"I started a job at a Bilbao bakery\" take new keys (a visit, an "
+    "employer), not residence.\n<existing_keys>\n{slots}\n</existing_keys>\n\n"
 )
 # shortcut: the subject "user" is named only by a chunk's "User:" speaker label (a chunk cut mid-message gets no
-# user slots), and every chat chunk with that label names it, so for the user the newest 20 slots are the only
-# selector; rank by the chunk's words if a labelled check shows misses.
+# user slots). Slots whose rows name another entity the chunk names (a correction names its claim's city) come
+# first, then the newest; a slot sharing no entity with the chunk and older than 20 others is not offered.
 _EXISTING_KEYS_CAP = 20
 
 
@@ -368,6 +370,8 @@ class EnumerativeExtractor:
             return (norm, fi.event_date, fi.valid_from, fi.valid_to) if exact_days else (norm, fi.event_date)
 
         seen_contents: set = set()  # key: _overlap_key
+        # Exact-day key hints: the keyed subjects are read once per extraction, plus those this one stores.
+        subjects = await self._keyed_subjects() if exact_days else set()
         for chunk_index, chunk in enumerate(chunks):
             if cap and len(stored_ids) >= cap:
                 truncated = True
@@ -382,7 +386,7 @@ class EnumerativeExtractor:
                 truncated = True
                 break
             try:
-                slots = await self._existing_slots(chunk) if exact_days else ()
+                slots = await self._existing_slots(chunk, subjects) if exact_days else ()
                 raw = await self._extract_chunk(chunk, ref_time=ref_time, slots=slots)
                 if raw is None:
                     # API/helper failure — an LLM blip on one chunk should not
@@ -424,6 +428,7 @@ class EnumerativeExtractor:
                 # permanently block the same content from being retried in a
                 # later chunk.
                 seen_contents.update(_overlap_key(fi) for fi, _ in stored_pairs)
+                subjects.update(fi.subject_key for fi, _ in stored_pairs if exact_days)
                 if store_failed:
                     logger.warning(
                         "R1: mid-batch store failure at chunk %d for episode %s — "
@@ -481,23 +486,39 @@ class EnumerativeExtractor:
     def _exact_days_on(self) -> bool:
         return exact_day_dates_on(self._settings)
 
-    async def _existing_slots(self, chunk: str) -> tuple[tuple[str, str], ...]:
-        """The agent's active conflict slots for the subject keys ``chunk`` names (``extract_entity_candidates``'
-        vocab leg), most recently learned first, capped."""
-        try:  # a hint: a failed lookup must never cost the chunk its facts
-            agent_id = self._heart.agent_id
+    async def _keyed_subjects(self) -> set[str]:
+        """The subject keys of the agent's active keyed facts; empty if the read fails (a hint, never a loss)."""
+        try:
             async with self._heart.db.session() as session:
                 subjects = await session.scalars(
                     select(Fact.subject_key)
-                    .where(Fact.agent_id == agent_id, Fact.active == True, Fact.attribute_key.is_not(None))  # noqa: E712
+                    .where(
+                        Fact.agent_id == self._heart.agent_id,
+                        Fact.active == True,  # noqa: E712
+                        Fact.attribute_key.is_not(None),
+                    )
                     .distinct()
                     .limit(50_000)  # as entity_key_vocabulary
                 )
-                named = extract_entity_candidates(
-                    chunk, vocab=frozenset(s for s in subjects if s), vocab_only=True, max_candidates=None
+                return {s for s in subjects if s}
+        except Exception:
+            logger.warning("R1: keyed-subject lookup failed; extracting without key hints", exc_info=True)
+            return set()
+
+    async def _existing_slots(self, chunk: str, subjects: set[str]) -> tuple[tuple[str, str], ...]:
+        """The agent's active conflict slots for the ``subjects`` keys ``chunk`` names (``extract_entity_candidates``'
+        vocab leg), capped: first the slots with a row whose entity keys include another entity the chunk names,
+        then the most recently learned."""
+        try:  # a hint: a failed lookup must never cost the chunk its facts
+            named = extract_entity_candidates(chunk, vocab=frozenset(subjects), vocab_only=True, max_candidates=None)
+            if not named:
+                return ()
+            agent_id = self._heart.agent_id
+            async with self._heart.db.session() as session:
+                others = [e for e in extract_entity_candidates(chunk, max_candidates=None) if e not in named]
+                shares = select(FactEntityKey.fact_id).where(
+                    FactEntityKey.agent_id == agent_id, FactEntityKey.entity_key.in_(others)
                 )
-                if not named:
-                    return ()
                 rows = await session.execute(
                     select(Fact.subject_key, Fact.attribute_key)
                     .where(
@@ -507,7 +528,12 @@ class EnumerativeExtractor:
                         Fact.attribute_key.is_not(None),
                     )
                     .group_by(Fact.subject_key, Fact.attribute_key)
-                    .order_by(func.max(Fact.learned_at).desc(), Fact.subject_key, Fact.attribute_key)
+                    .order_by(
+                        func.bool_or(Fact.id.in_(shares)).desc(),
+                        func.max(Fact.learned_at).desc(),
+                        Fact.subject_key,
+                        Fact.attribute_key,
+                    )
                     .limit(_EXISTING_KEYS_CAP)
                 )
                 return tuple((s, a) for s, a in rows)
