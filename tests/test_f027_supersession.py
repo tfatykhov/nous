@@ -13,15 +13,19 @@ Covers:
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
 
 import pytest
+from sqlalchemy import select, text
 
+import nous.heart.facts as facts_module
 from nous.heart.facts import FactManager
 from nous.heart.schemas import FactSummary
+from nous.storage.models import Fact
 
 
 # ---------------------------------------------------------------------------
@@ -167,7 +171,7 @@ class TestTrackAccess:
 
         fm = FactManager(db=db, embeddings=None, agent_id="test")
         await fm.track_access([uuid4()])
-        session.execute.assert_called_once()
+        assert session.execute.await_count == 2  # the lock timeout, then the update
         session.commit.assert_called_once()
 
     @pytest.mark.asyncio
@@ -179,45 +183,89 @@ class TestTrackAccess:
         await fm.track_access([uuid4()])
 
     @pytest.mark.postgres_only
-    async def test_counts_in_id_order_beside_a_writer(self, db):
+    async def test_counts_in_id_order_beside_a_writer(self, db, monkeypatch):
         """A writer locks two facts in id order (as ``_lock_pair`` does) while access counting runs on both. The
         counter locks in that order too: it waits for the writer's first row instead of holding the second (a
         deadlock), and counts both once the writer commits."""
-        from sqlalchemy import select, text
-
-        from nous.storage.models import Fact
-
-        agent = f"track-{uuid4().hex[:12]}"
-        low, high = sorted((uuid4(), uuid4()))
-        try:
-            async with db.session() as s:
-                for fid in (high, low):  # the higher id stored first: a scan in storage order meets it first
-                    s.add(Fact(id=fid, agent_id=agent, content=f"fact {fid}", active=True, recall_count=0))
-                    await s.flush()
-                await s.commit()
-            fm = FactManager(db=db, embeddings=None, agent_id=agent)
+        monkeypatch.setattr(facts_module, "_TRACK_ACCESS_LOCK_MS", 10_000)
+        async with _two_facts(db) as (fm, low, high):
             async with db.session() as writer:
                 await writer.execute(select(Fact.id).where(Fact.id == low).with_for_update())
                 counting = asyncio.create_task(fm.track_access([low, high]))
-                waiting = (
-                    "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'"
-                    " AND query LIKE 'UPDATE heart.facts%'"
-                )
-                async with db.session() as probe:
-                    for _ in range(100):  # until the counter waits on a row lock
-                        if await probe.scalar(text(waiting)):
-                            break
-                        await asyncio.sleep(0.05)
+                await _waits_on(db, await writer.scalar(text("SELECT pg_backend_pid()")), counting, must_wait=True)
                 await writer.execute(select(Fact.id).where(Fact.id == high).with_for_update())
                 await writer.commit()
             await asyncio.wait_for(counting, timeout=10)
-            async with db.session() as s:
-                counts = dict((await s.execute(select(Fact.id, Fact.recall_count).where(Fact.agent_id == agent))).all())
-            assert (counts[low], counts[high]) == (1, 1)
-        finally:
-            async with db.session() as s:
-                await s.execute(text("DELETE FROM heart.facts WHERE agent_id = :a"), {"a": agent})
-                await s.commit()
+            assert await _counts(db, low, high) == (1, 1)
+
+    @pytest.mark.postgres_only
+    async def test_a_foreign_key_to_a_row_does_not_block_its_count(self, db, monkeypatch):
+        """Codex: a writer stores a fact contradicting the higher id (a foreign key: KEY SHARE on it), the counter
+        runs on both, then the writer updates the lower id. FOR UPDATE would wait on the key share while holding
+        the lower row (a deadlock); FOR NO KEY UPDATE does not conflict with it, so both commit and count."""
+        monkeypatch.setattr(facts_module, "_TRACK_ACCESS_LOCK_MS", 10_000)
+        async with _two_facts(db) as (fm, low, high):
+            async with db.session() as writer:
+                writer.add(Fact(agent_id=fm.agent_id, content="contradicts", active=True, contradiction_of=high))
+                await writer.flush()
+                counting = asyncio.create_task(fm.track_access([low, high]))
+                await _waits_on(db, await writer.scalar(text("SELECT pg_backend_pid()")), counting, must_wait=False)
+                update_low = text("UPDATE heart.facts SET confidence = 0.5 WHERE id = :i")
+                await asyncio.wait_for(writer.execute(update_low, {"i": low}), timeout=10)
+                await writer.commit()
+            await asyncio.wait_for(counting, timeout=10)
+            assert await _counts(db, low, high) == (1, 1)
+
+    @pytest.mark.postgres_only
+    async def test_a_lock_held_too_long_drops_the_batch(self, db, monkeypatch, caplog):
+        """Best effort: a row held past the lock timeout drops this batch's increments, logged once, not retried."""
+        monkeypatch.setattr(facts_module, "_TRACK_ACCESS_LOCK_MS", 200)
+        async with _two_facts(db) as (fm, low, high):
+            async with db.session() as writer:
+                await writer.execute(select(Fact.id).where(Fact.id == high).with_for_update())
+                await asyncio.wait_for(fm.track_access([low, high]), timeout=10)
+                await writer.rollback()
+            assert await _counts(db, low, high) == (0, 0)
+        assert [r.getMessage() for r in caplog.records if "increments dropped" in r.getMessage()] == [
+            "F027: access tracking waited too long for a row: 2 increments dropped"
+        ]
+
+
+@asynccontextmanager
+async def _two_facts(db):
+    """A counter of a fresh agent and its two facts (lower id, higher id), the higher stored first: a scan in
+    storage order meets it first."""
+    agent = f"track-{uuid4().hex[:12]}"
+    low, high = sorted((uuid4(), uuid4()))
+    try:
+        async with db.session() as s:
+            for fid in (high, low):
+                s.add(Fact(id=fid, agent_id=agent, content=f"fact {fid}", active=True, recall_count=0))
+                await s.flush()
+            await s.commit()
+        yield FactManager(db=db, embeddings=None, agent_id=agent), low, high
+    finally:
+        async with db.session() as s:
+            await s.execute(text("DELETE FROM heart.facts WHERE agent_id = :a"), {"a": agent})
+            await s.commit()
+
+
+async def _counts(db, low: UUID, high: UUID) -> tuple[int, int]:
+    async with db.session() as s:
+        counts = dict((await s.execute(select(Fact.id, Fact.recall_count).where(Fact.id.in_((low, high))))).all())
+    return counts[low], counts[high]
+
+
+async def _waits_on(db, writer_pid: int, counting: asyncio.Task, must_wait: bool) -> None:
+    """Until a backend waits on a lock ``writer_pid`` holds (``pg_blocking_pids`` over live ``pg_locks``), or,
+    unless ``must_wait``, the counter is done. Fails when neither happens."""
+    waiting = text("SELECT count(*) FROM pg_locks WHERE NOT granted AND CAST(:w AS int) = ANY(pg_blocking_pids(pid))")
+    async with db.session() as probe:
+        for _ in range(400):
+            if await probe.scalar(waiting, {"w": writer_pid}) or (not must_wait and counting.done()):
+                return
+            await asyncio.sleep(0.025)
+    pytest.fail(f"no backend waited on the writer {writer_pid}")
 
 
 # ===========================================================================

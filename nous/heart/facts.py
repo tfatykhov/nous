@@ -86,6 +86,8 @@ _EXEMPLAR_EXISTS_TTL_SECONDS = 300.0
 # Strong references to fire-and-forget track_access tasks: the event loop keeps
 # only weak ones, so an unreferenced task can be garbage-collected mid-flight.
 _TRACK_ACCESS_TASKS: set[asyncio.Task] = set()
+# How long access counting waits for one row lock before it drops its batch (``track_access``).
+_TRACK_ACCESS_LOCK_MS = 1000
 
 # The profile (tier-1) categories. The source of truth is
 # nous.cognitive.context.TIER1_FACT_CATEGORIES, which heart cannot import
@@ -1610,12 +1612,18 @@ class FactManager:
     async def track_access(self, fact_ids: list[UUID]) -> None:
         """Update recall_count and last_recalled_at for accessed facts. The rows are locked in id order first, as
         ``_lock_pair`` and every other counter lock them, so two counters or a counter and such a write never hold
-        each other's rows (a deadlock); none is skipped, so no count is lost."""
+        each other's rows (a deadlock). FOR NO KEY UPDATE: a foreign key pointing at a row (KEY SHARE) never blocks
+        it. Each lock waits at most ``_TRACK_ACCESS_LOCK_MS``; counting is best effort, so a timeout drops this
+        batch's increments (logged, not retried). No other count is lost."""
         if not fact_ids:
             return
         try:
             async with self.db.session() as session:
-                ordered = select(Fact.id).where(Fact.id.in_(fact_ids)).order_by(Fact.id).with_for_update()
+                # The service's own limit (NOUS_DB_LOCK_TIMEOUT_SECONDS) is whole seconds, never stricter than this.
+                await session.execute(text(f"SET LOCAL lock_timeout = {int(_TRACK_ACCESS_LOCK_MS)}"))
+                ordered = (
+                    select(Fact.id).where(Fact.id.in_(fact_ids)).order_by(Fact.id).with_for_update(key_share=True)
+                )
                 stmt = (
                     update(Fact)
                     .where(Fact.id.in_(ordered))
@@ -1626,7 +1634,10 @@ class FactManager:
                 )
                 await session.execute(stmt)
                 await session.commit()
-        except Exception:
+        except Exception as exc:
+            if getattr(getattr(exc, "orig", None), "sqlstate", None) == "55P03":
+                logger.warning("F027: access tracking waited too long for a row: %d increments dropped", len(fact_ids))
+                return
             logger.warning("F027: access tracking failed for %d facts", len(fact_ids), exc_info=True)
 
     async def reembed_missing(self, limit: int = _REEMBED_MAX_PER_CYCLE) -> int:
