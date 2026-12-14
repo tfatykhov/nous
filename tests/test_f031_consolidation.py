@@ -836,6 +836,34 @@ class TestContradictionResolution:
         )
         heart.deactivate_fact.assert_not_called()
 
+    @pytest.mark.asyncio
+    async def test_truncated_verdict_logs_pair_ids_and_budget_covers_thinking(self, caplog):
+        """A reply cut off at max_tokens leaves the pair unjudged: one WARNING from the sleep
+        handler names the purpose and both ids, no fact text. The budget is 4000, not 1000:
+        Sonnet 5.5 thinks unasked in the same budget and cut 130/732 prod verdicts at 1000."""
+        fact1_id, fact2_id = uuid4(), uuid4()
+        heart, _ = self._heart_with_session(fact1_id, fact2_id, {
+            "fact1_id": fact1_id, "fact2_id": fact2_id,
+            "content1": "Secret alpha text", "content2": "Secret beta text",
+            "date1": "2026-03-01", "date2": "2026-03-15", "similarity": 0.85,
+        })
+        llm_client = _mock_llm_client(json.dumps({"action": "SUPERSEDE_A"}))
+        llm_client.call.return_value.stop_reason = "max_tokens"
+        handler, *_ = _make_sleep_handler(heart=heart, llm_client=llm_client)
+        sleep_stats = {"facts_created": 0, "procedures_created": 0, "censors_retired": 0}
+
+        with caplog.at_level(logging.WARNING, logger="nous.handlers.sleep_handler"):
+            assert await handler._phase_resolve_contradictions(sleep_stats) is True
+
+        assert llm_client.call.call_args.args[0]["max_tokens"] == 4000
+        heart.facts.apply_supersession.assert_not_called()
+        assert sleep_stats["contradictions_resolved"] == 0
+        lines = [r.getMessage() for r in caplog.records if r.name == "nous.handlers.sleep_handler"]
+        assert len(lines) == 1
+        assert "sleep_contradiction" in lines[0]
+        assert str(fact1_id) in lines[0] and str(fact2_id) in lines[0]
+        assert "Secret" not in lines[0]
+
 
 # ===========================================================================
 # Gate-1 same-class debias: F031 resolver must never remove facts by world
