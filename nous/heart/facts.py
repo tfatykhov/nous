@@ -655,10 +655,11 @@ class FactManager:
     def _corrects_a_point(self, old: HasInterval, new: HasInterval, new_text: str | None) -> bool:
         """An old one-day event and a new span whose text names that day again: the only point/span pair judged,
         and only a validated CORRECTION acts on it (a visit beside a state is otherwise never judged)."""
+        if not self._exact_days_on():  # switch off: read nothing from the rows
+            return False
         day = period(old).valid_from
         return (
-            self._exact_days_on()
-            and day is not None
+            day is not None
             and period(old).valid_to == day
             and is_span(new)
             and names_day(new_text or "", day)
