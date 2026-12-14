@@ -877,7 +877,8 @@ class FactManager:
         this line. Labels only, never fact text. ``action`` is one of: edge_written
         (a refines or contradicts edge, both facts stay), superseded (one fact
         deactivated), kept_both (acted on but both stay: late arrival closed,
-        supersession refused, band insert), discarded (verdict not acted on).
+        supersession refused, band insert), discarded (verdict not acted on), malformed (exact-day dates only: no
+        judgment at all, handled as a missing reply; see ``_judged``).
         """
         logger.info(
             "F027 classifier verdict: path=%s relation=%.20s confidence=%.20s current_fact=%.20s action=%s",
