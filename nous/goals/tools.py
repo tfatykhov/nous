@@ -116,7 +116,7 @@ DONE_CLAIM = "Every success criterion of the task is met, so the goal is done. T
 def _kept_parts(head: str, listed: list[list[str]]) -> list[str] | None:
     """``listed`` as texts that each hold ``head`` (with ``{}`` for "i of n") and a whole JSON list of some of its
     entries, each within the judge's field cap, in order; None when one does not read back whole as the judge gets
-    it (cut, or its JSON broken by redaction)."""
+    it (cut, its JSON broken, or a name changed by redaction)."""
     room = judge_evidence.RESULT_CAP - len(head) - 10  # the "i of n" of each part
     chunks: list[list[list[str]]] = []
     for entry in listed:
@@ -134,7 +134,7 @@ def _kept_parts(head: str, listed: list[list[str]]) -> list[str] | None:
             whole = json.loads(seen["outside_data"]["result"].partition(KEPT_NAMES)[2])
         except ValueError:
             return None
-        if len(whole) != len(chunk):
+        if whole != chunk:  # what redaction changed (a hex name masked) no longer names its file
             return None
     return texts
 
@@ -651,7 +651,8 @@ class GoalTools:
                         sources.append(entry["source"])
             label = f"Session {row.session}, task t{row.n}"
             if (run.status, run.final_outcome) != ("completed", "completed"):
-                state, said = "output_unavailable", f"its run ended {run.final_outcome or run.status}, so no output"
+                ended = f"ended {run.final_outcome or run.status}" if run.status not in ("pending", "running") else ""
+                state, said = "output_unavailable", f"its run {ended or 'has not ended'}, so no output"
                 kept = {}  # what a run that did not complete kept is not its output
             elif row.sealed_at is not None:
                 state, said = "complete", f"{len(kept)} files kept, its collection ended complete"

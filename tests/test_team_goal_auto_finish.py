@@ -527,8 +527,24 @@ async def test_a_list_that_would_not_reach_the_judge_whole_keeps_the_owner(runne
     assert any("too much to check" in row.text for row in await journal(w, w.goal, "state"))
 
 
-async def test_a_failed_run_with_a_sealed_list_shows_no_output_beside_a_clean_sibling(runner_env, tmp_path):  # noqa: F811
-    async def failed_sibling(w) -> None:
+async def test_a_name_redaction_would_change_keeps_the_owner(runner_env, tmp_path):  # noqa: F811
+    """A hash-named output reaches the judge masked, so several would read as one: not checked."""
+    name = f"{'ab12' * 10}.csv"
+    files = [{"source": f"t1/{name}", "kept_as": f"x/out/kept-1-{name}"}]
+    judge = Judge(SUPPORTED)
+    w, said = await _claimed(
+        runner_env, tmp_path, judge, setup=_keeps(1, keep_row={"files": files, "sealed_at": func.now()})
+    )
+    assert judge.calls == []
+    await _waits(w, said)
+    assert any("too much to check" in row.text for row in await journal(w, w.goal, "state"))
+
+
+def _sibling(status: str, outcome: str | None):
+    """A setup: a second member task, t2, whose run made one keep and has a sealed list of half.md, then ends with
+    ``status`` and ``outcome``."""
+
+    async def setup(w) -> None:
         text, error = await assign(w, on=tools(w, arrival_n=2), member="Reader 2", title="Read more")
         assert not error and "Task 2" in text, text
         async with w.db.session() as s:
@@ -541,20 +557,30 @@ async def test_a_failed_run_with_a_sealed_list_shows_no_output_beside_a_clean_si
                 )
             )
             await s.commit()
-        await finish(w, SimpleNamespace(id=task.run_id), status="failed", final_outcome="failed")
+        await finish(w, SimpleNamespace(id=task.run_id), status=status, final_outcome=outcome)
 
+    return setup
+
+
+async def test_a_failed_run_with_a_sealed_list_shows_no_output_beside_a_clean_sibling(runner_env, tmp_path):  # noqa: F811
     judge = Judge(SUPPORTED)
-    w, said = await _claimed(runner_env, tmp_path, judge, setup=failed_sibling)
+    w, said = await _claimed(runner_env, tmp_path, judge, setup=_sibling("failed", "failed"))
     assert len(judge.calls) == 1, said
     [summary] = _summaries(judge)
     assert (summary["status"], summary["is_error"]) == ("output_unavailable", True)
     result = summary["outside_data"]["result"]
-    assert (
-        result.startswith(f"Session {w.row.n}, task t2: its run ended failed, so no output.")
-        and "half.md" not in result
-    )
-    assert _listed(judge, "task t2") == []
+    assert result.startswith(f"Session {w.row.n}, task t2: its run ended failed, so no output.")
+    assert "half.md" not in result and _listed(judge, "task t2") == []
     assert sorted(i["status"] for i in _evidence(judge) if i["source"] == "spawned_task") == ["completed", "failed"]
+
+
+async def test_a_run_still_in_flight_has_not_ended(runner_env, tmp_path):  # noqa: F811
+    """A done claim waits for open tasks, so the record is read here directly, as a race would leave it."""
+    w, note = await _ready(runner_env, tmp_path, Judge(SUPPORTED), setup=_sibling("running", None))
+    record, why = await note.__self__._done_record(w.goal.id, "The kettle table is done.")
+    assert why == "", why
+    [summary] = [i for i in record.evidence if i.get("status") == "output_unavailable"]
+    assert summary["outside_data"]["result"].startswith(f"Session {w.row.n}, task t2: its run has not ended, so no")
 
 
 async def test_a_task_that_kept_nothing_has_no_summary(runner_env, tmp_path):  # noqa: F811
