@@ -318,6 +318,7 @@ class Asked:
     note: str = ""  # said after the answer: the tools the brief names that the member was not given
     difficulty: str | None = None  # as the lead rated it; None only for a task of before migration 151 (``_stood``)
     model_source: str | None = None  # explicit, type or difficulty: where ``model`` came from
+    selection: dict[str, Any] | None = None  # the call's type, model and difficulty (None for each left out)
 
     @property
     def out(self) -> bool:
@@ -371,17 +372,16 @@ def _no_pick(settings: Any) -> str:
     return "the owner's list has no Claude model for members: the owner must enable one (Limits and tools, Team)"
 
 
-def _same_choice(task: TeamTask, named: str | None) -> bool:
-    """Whether a call that names ``named`` as its model (None: none) asks for the model the call that made ``task`` was
-    given, so that it is that call's replay: the first round's choice when a revision with task=N changed it since. A
-    model named equals the one recorded as named, and none is named when none was. A row of before migration 151
-    records no source: a call that names no model or names its model matches it. A call that does not match is checked
-    as a new one, so one refused in the first try is refused again and leaves the key to the call that made the task."""
-    first = task.rounds[0] if task.rounds else {"model": task.model, "model_source": task.model_source}
-    model, source = first.get("model"), first.get("model_source")
-    if source is None:
-        return named is None or named == model
-    return named == model if source == "explicit" else named is None
+def _same_choice(task: TeamTask, selection: dict[str, Any]) -> bool:
+    """Whether a call that asks for ``selection`` (its type, its model and its difficulty as given) is the replay of
+    the call that made ``task``: the first round's when a revision with task=N changed the row since. A row or round of
+    before migration 151 recorded only its model: a call with no difficulty that names no model or names its model
+    matches it. A call that does not match is checked as a new one."""
+    first = task.rounds[0] if task.rounds else {"selection": task.selection, "model": task.model}
+    recorded = first.get("selection")
+    if recorded is None:
+        return selection["difficulty"] is None and selection["model"] in (None, first.get("model"))
+    return selection == {key: recorded.get(key) for key in selection}
 
 
 def _model_allowed(settings: Any, model: str) -> None:
@@ -696,6 +696,7 @@ class TeamTools:
         if not worker_options.usable(settings):
             raise _Refused(worker_options.off_reason())
         model_named = kwargs.get("model") or None  # before the type fills it in
+        type_named = kwargs.get("type")
         kwargs = await self._typed(kwargs)
         title = _text(kwargs, "title", TITLE_MAX, line=True)
         brief = _text(kwargs, "brief", BRIEF_MAX)
@@ -796,12 +797,14 @@ class TeamTools:
                 raise private
         async with self._db.session() as s:
             task = await self._replay(s, retry)
-        replay = task is not None and (retry is not None or _same_choice(task, model_named))
-        if difficulty is None and not (replay and task.difficulty is None):  # a row of before migration 151 needs none
+        selection = {"type": type_named, "model": model_named, "difficulty": difficulty}
+        replay = task is not None and (retry is not None or _same_choice(task, selection))
+        if difficulty is None and not replay:  # only the replay of a call of before migration 151 has none
             raise _Refused(DIFFICULTY_MISSING)
         if replay:
             same = (task.member, task.title, task.done_when) == (member, title, done_when)
-            return self._say_repeated(task, retry, same)
+            answer = self._say_repeated(task, retry, same)
+            return f"{answer}\n{note}" if note else answer
         source = "explicit" if model_named else "type" if model else "difficulty"
         if model is None:
             model = worker_options.model_for(settings, difficulty)
@@ -818,6 +821,7 @@ class TeamTools:
             model=model,
             difficulty=difficulty,
             model_source=source,
+            selection=selection,
             persona=persona,
             inputs=tuple(inputs),
             relay=relay,
@@ -1502,6 +1506,7 @@ class TeamTools:
             "model": asked.model,
             "difficulty": asked.difficulty,
             "model_source": asked.model_source,
+            "selection": asked.selection,
             "model_policy": None if asked.difficulty is None else worker_options.DIFFICULTY_POLICY,
             "tools": list(asked.tools),
             "relay": self._relay_row(asked),
@@ -1531,7 +1536,8 @@ class TeamTools:
         earlier = {
             name: getattr(task, name) for name in ("member", "title", "brief", "done_when", "tools", "inputs", "side")
         }
-        chosen = {name: getattr(task, name) for name in ("model", "difficulty", "model_source", "model_policy")}
+        names = ("model", "difficulty", "model_source", "model_policy", "selection")
+        chosen = {name: getattr(task, name) for name in names}
         task.rounds = [*task.rounds, {**earlier, **chosen, "at": task.round_at.isoformat()}]
         for name, value in texts.items():
             setattr(task, name, value)
@@ -2044,6 +2050,7 @@ class TeamTools:
             model=task.model,
             difficulty=task.difficulty,
             model_source=task.model_source,
+            selection=task.selection,
             persona=persona,
             inputs=tuple(item["path"] for item in task.inputs if "kind" not in item),
             artifact_paths=tuple(item["path"] for item in task.inputs if item.get("kind") == "artifact"),

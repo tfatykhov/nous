@@ -2153,7 +2153,7 @@ async def test_difficulty_picks_the_model_never_the_background_model_off_the_lis
 async def legacy(w, n: int = 1) -> None:
     """Task ``n`` as a row of before migration 151: no difficulty, source or policy."""
     async with w.db.session() as s:
-        values = {"difficulty": None, "model_source": None, "model_policy": None}
+        values = {"difficulty": None, "model_source": None, "model_policy": None, "selection": None}
         await s.execute(update(TeamTask).where(TeamTask.agent_id == w.agent, TeamTask.n == n).values(**values))
         await s.commit()
 
@@ -2172,27 +2172,81 @@ async def test_a_replay_without_difficulty_is_answered_only_for_a_row_of_before_
     await refused(w, "give difficulty", unrated, on=tools(w, arrival_n=2))
 
 
+GONE = {**READER, "model": "claude-gone"}  # a type whose model is not on the owner's list
+
+
 @pytest.mark.parametrize(
-    "first",
+    ("types", "models", "first", "second"),
     [
-        {"type": "typo"},
-        {"type": "reader", "member": "owner"},
-        {"type": "reader", "difficulty": None},
-        {"type": "reader", "model": "claude-gone"},
+        ({"reader": READER}, (HAIKU, SONNET, OPUS), {"type": "typo"}, {"type": "reader"}),
+        ({"reader": READER}, (HAIKU, SONNET, OPUS), {"type": "reader", "member": "owner"}, {"type": "reader"}),
+        ({"reader": READER}, (HAIKU, SONNET, OPUS), {"type": "reader", "difficulty": None}, {"type": "reader"}),
+        ({"reader": READER}, (HAIKU, SONNET, OPUS), {"type": "reader", "model": "claude-gone"}, {"type": "reader"}),
+        ({"reader": GONE, "plain": READER}, (HAIKU, SONNET, OPUS), {"type": "reader"}, {"type": "plain"}),
+        (
+            {"reader": READER, "x": {**READER, "model": "claude-x"}},
+            ("claude-x", "claude-y"),
+            {"type": "reader"},
+            {"type": "x"},
+        ),
+        (
+            {"reader": GONE, "opus": {**READER, "model": OPUS}},
+            (HAIKU, SONNET, OPUS),
+            {"type": "reader"},
+            {"type": "opus"},
+        ),
     ],
 )
-async def test_a_refused_call_then_its_correction_tried_again_starts_the_work_once(runner_env, tmp_path, first):  # noqa: F811
+async def test_a_refused_call_then_its_correction_tried_again_starts_the_work_once(
+    runner_env,  # noqa: F811
+    tmp_path,
+    types,
+    models,
+    first,
+    second,  # noqa: F811
+):
     w = await world(runner_env, tmp_path)
-    w.env.settings._worker_models = (HAIKU, SONNET, OPUS)
-    w.env.settings._worker_member_types = {"reader": READER}
+    w.env.settings._worker_models = models  # claude-background, the model of background work, is on none of them
+    w.env.settings._worker_member_types = types
     wrong = {key: value for key, value in {**UNNAMED, **first}.items() if value is not None}
     for attempt in range(2):  # the step, its two calls, twice: room for a second member, so a second could start
         t = tools(w)
         text, is_error = await assign(w, wrong, on=t)
         assert is_error, text
-        text, is_error = await assign(w, UNNAMED, type="reader", on=t)
+        text, is_error = await assign(w, {**UNNAMED, **second}, on=t)
         assert not is_error and ("already given out" in text) is (attempt == 1), text
         assert await keys(w) == ["1:1"] and len(await runs(w)) == 1 and t._key == "1:2"
+
+
+async def test_the_original_call_of_a_task_of_before_difficulty_is_its_replay_after_a_rated_revision(
+    runner_env,  # noqa: F811
+    tmp_path,
+):
+    w = await world(runner_env, tmp_path)
+    unrated = {key: value for key, value in OUT.items() if key != "difficulty"}
+    t = tools(w, client=Client(FOUND, CLEAN))
+    assert (await assign(w, OUT, on=t))[0].startswith("Task 1 was not started")
+    await legacy(w)  # as if task 1 was stopped before migration 151
+    revised = {"task": 1, "brief": "Find what Tool A costs.", "difficulty": "hard"}
+    text, is_error = await assign(w, OUT, on=t, **revised)
+    assert not is_error and "was given to Researcher 1" in text, text
+    t = tools(w)  # the step tried again, its first call as it was made before difficulty was asked
+    text, is_error = await assign(w, unrated, on=t)
+    assert not is_error and "already given out by an earlier try" in text, text
+    text, is_error = await assign(w, OUT, on=t, **revised)
+    assert not is_error and "already given out" in text, text
+    [task] = await rows(w)
+    assert (task.rounds[0]["selection"], task.rounds[0]["difficulty"], task.difficulty) == (None, None, "hard")
+    assert len(await runs(w)) == 1 and t._key == "1:2"
+
+
+async def test_a_replay_keeps_the_note_of_tools_the_brief_names(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    named = {"brief": "Read the notes with web_search and list the prices."}
+    text, _error = await assign(w, **named)
+    assert "Note: the brief names web_search, which this member was not given." in text, text
+    text, _error = await assign(w, **named)
+    assert "already given out" in text and "Note: the brief names web_search" in text, text
 
 
 async def test_the_original_call_of_a_revised_task_is_its_replay_after_its_model_is_taken_off(runner_env, tmp_path):  # noqa: F811
