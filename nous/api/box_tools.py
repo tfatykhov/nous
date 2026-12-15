@@ -121,8 +121,9 @@ BOX_KEEP_SCHEMA: dict[str, Any] = {
     "properties": {
         "path": {
             "type": "string",
-            "description": "The file, below this goal's folder: t<number of your task>/report.md or ./report.md for "
-            "one of your folder, notes/a.md or ../notes/a.md for one of the goal's folder.",
+            "description": "The file, below this goal's folder: t<number of your task>/report.md for one of your "
+            "folder, notes/a.md for one of the goal's folder. A team task's member may also write ./report.md and "
+            "../notes/a.md.",
         },
         "name": {"type": "string", "description": "Its name: letters, digits, . _ - . The file's own when not given."},
     },
