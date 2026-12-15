@@ -267,4 +267,11 @@ async def test_the_packager_of_g21_lists_every_kept_file_in_one_part(runner_env,
     text, error = await dispatcher.dispatch("read_goal_file", {}, context=ctx)
     assert not error and "15 of 15 kept files" in text and " more: " not in text, text
     assert len(re.findall(r"sha256 [0-9a-f]{64}", text)) == 15 and len(text) <= KEPT_CHARS
+    assert "to its literal value" in block and "Each entry's path and sha256 must both match." in block
+    assert "t1/out/<folder>/README.md" in block and ".home/logaudit/README.md" not in block
     print(f"\nG-0021 start block: {len(block)} characters; list: {len(text)} characters")
+    nothing = team_work.outputs_block(stamp, [], boxed=True, reads=True)
+    assert nothing.endswith(
+        "No completed outputs are available to list. read_goal_file with no path lists them once there are."
+    )
+    assert "No completed outputs of this session" in team_work.outputs_block(stamp, [], older=2, boxed=True, reads=True)
