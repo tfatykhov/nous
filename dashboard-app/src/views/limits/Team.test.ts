@@ -547,13 +547,17 @@ describe('Team: member types', () => {
     expect(button(form, 'Save type').hasAttribute('disabled')).toBe(true);
     await fireEvent.click(within(form).getByLabelText('Search the web'));
     await fireEvent.click(within(form).getByLabelText('Run a program in the sandbox'));
-    expect(within(form).getByText(/only a goal that has the sandbox/)).toBeTruthy();
+    // A plain note, not a warning.
+    const note = within(form).getByText('Needs a goal with the sandbox.');
+    expect([note.classList.contains('state'), note.classList.contains('warn')]).toEqual([true, false]);
     await fireEvent.click(button(form, 'Save type'));
     await within(section).findByText('The type coder is saved.');
     expect((sent('PUT')[0][1] as { value: object }).value).toEqual({
       ...SCOUT, coder: { about: 'Builds and runs code.', tools: ['box_run', 'read_file', 'write_file'] },
     });
-    expect(within(section).getAllByText(/only a goal that has the sandbox/)).toHaveLength(2); // coder and the built-in builder
+    const notes = within(section).getAllByText('Needs a goal with the sandbox.');
+    expect(notes).toHaveLength(2); // coder and the built-in builder
+    expect(notes.every((n) => n.classList.contains('state') && !n.classList.contains('state-changed'))).toBe(true);
   });
   it("keeps the edit open with the server's reason when it refuses", async () => {
     await show();

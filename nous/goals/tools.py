@@ -108,6 +108,12 @@ REASON_CHARS = 200  # the check's reason, as the owner's message and the journal
 # A supported verdict with one of these labels leaves the goal waiting for the owner. The other report labels are three,
 # so the cut to MAX_LABELS (duplicates dropped first) always keeps one of these that the judge gave.
 DONE_CHECK_HOLDING_LABELS = frozenset({"asks_for_verdict", "scope_gap", "claim_not_backed", "evidence_thin"})
+# A coordinator's goal_note only: the Dev 4 review found contract choices the lead made itself and never told.
+TEAM_DONE_CHECK = (
+    "Before a done_claim, compare what was delivered with what members kept, and name in the claim the choices you "
+    "made that the goal did not set (such as rounding, defaults or supported runtime versions), or ship them with "
+    "the deliverable."
+)
 # The claim the report judge grades: that the done-when is met, so "supported" is about completion, not only about
 # whether the coordinator's words match what was done.
 DONE_WHEN_CAP = DONE_WHEN_MAX_CHARS  # read whole up to the most a goal holds; the plan and the claim may be cut
@@ -1193,7 +1199,9 @@ def make_goal_tools(
             "maxLength": 300,
             "description": "Describe the independent work and roles needed in the next session.",
         }
+    note_schema = GOAL_NOTE_SCHEMA
     if ref.team:
+        note_schema = {**GOAL_NOTE_SCHEMA, "description": f"{GOAL_NOTE_SCHEMA['description']} {TEAM_DONE_CHECK}"}
         plan_schema = deepcopy(GOAL_PLAN_SCHEMA)
         plan_schema["input_schema"]["properties"]["steps"]["items"]["properties"]["waits_for"] = {
             "type": "array",
@@ -1205,7 +1213,9 @@ def make_goal_tools(
         if ref.may_make_repository:
             plan_schema["description"] += (
                 " Send new_repository alone to reserve a private repository for this goal's code (made at its first "
-                "use); team_status says how many more it may make."
+                "use) before the first task whose deliverable is code (not for a script a task only runs), when no "
+                "repository team_status lists suits; check its answer before giving out that task. team_status says "
+                "how many more it may make."
             )
             plan_schema["input_schema"]["required"] = []
             plan_schema["input_schema"]["properties"]["new_repository"] = {
@@ -1215,7 +1225,7 @@ def make_goal_tools(
                 "of a repository that exists.",
             }
     return {
-        "goal_note": (GOAL_NOTE_SCHEMA, tools.goal_note),
+        "goal_note": (note_schema, tools.goal_note),
         "goal_plan": (plan_schema, tools.goal_plan),
     }
 

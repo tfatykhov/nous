@@ -116,12 +116,13 @@ _RESERVED = ("Coordinator", "Check", "Nous", "First task", "You", "owner", "syst
 BOX_HINT = (
     "A member whose tools, or whose type's tools, include box_run or box_keep works in the goal's sandbox, if the "
     "owner allowed this goal one: it runs shell commands there with box_run (there is no bash) and keeps files from "
-    "there with box_keep. To deliver code: a sandbox member builds it, pushes a nous-box branch and, where team_status "
-    "says this goal may merge, opens its pull request without merging; then, with after, a second sandbox member (a "
-    "role from team_status, if one fits) runs its tests, reads the checks and merges only when both pass, then pulls "
-    "the default branch and keeps with box_keep each file to deploy (one a call, at most 20) and a manifest of each "
-    "one's path in the site; the deploy task, with after on both tasks and the second's out/ in artifacts, puts each "
-    "file at that path."
+    "there with box_keep. Follow team_status for code. Use a suitable listed repository or reserve one first where "
+    "offered. If neither is available, deliver files in the task's out/ folder. With a repository where team_status "
+    "says this goal may merge: a sandbox member builds, pushes a nous-box branch and opens its pull request without "
+    "merging; then, with after, a second sandbox member (a role from team_status, if one fits) runs its tests, reads "
+    "the checks and merges only when both pass, then pulls the default branch and keeps with box_keep each file to "
+    "deploy (one a call, at most 20) and a manifest of each one's path in the site; the deploy task, with after on "
+    "both tasks and the second's out/ in artifacts, puts each file at that path."
 )
 # The stored proposal error keeps this prefix even at the minimum inbox clipping limit.
 CENSOR_FINAL = "Censor veto:"
@@ -2103,15 +2104,27 @@ class TeamTools:
         """What this goal's sandbox has, for a goal that may use it: its repositories, and how many more its team may
         make."""
         own = sandbox.effective(self._settings, goal)
+        left = sandbox.MADE_MAX - len(own.made)
+        # Only where this turn's goal_plan offers new_repository (the relay's account known, among others).
+        making = left > 0 and self._ref.may_make_repository and sandbox.may_make(self._settings, goal)
         if own.repositories:
             merge = ", ".join(own.merge) or "none"
             lines = [f"This goal's sandbox: repositories {', '.join(own.repositories)}; may merge in {merge}."]
+        elif making:
+            lines = [
+                "This goal's sandbox has no repository yet. For a code deliverable, first reserve one with goal_plan "
+                "new_repository (sent alone) and check its answer before giving out build tasks; box_keep is for "
+                "release files and manifests, not for delivering code."
+            ]
         else:
             lines = ["This goal's sandbox has no repository: deliver code as files in a task's out/ folder."]
-        left = sandbox.MADE_MAX - len(own.made)
-        # Only where this turn's goal_plan offers new_repository (the relay's account known, among others).
-        if left > 0 and self._ref.may_make_repository and sandbox.may_make(self._settings, goal):
-            lines.append(f"The team may make {left} more repositories (goal_plan new_repository).")
+        if making:
+            more = f"The team may make {left} more repositories (goal_plan new_repository)."
+            # The listed ones first; a reservation is checked the same way when none of them suits.
+            suits = (
+                " For a code deliverable, use a listed one where it suits; else reserve one alone and check its answer."
+            )
+            lines.append(f"{more}{suits}" if own.repositories else more)
         return lines
 
     async def _team_status(self) -> str:

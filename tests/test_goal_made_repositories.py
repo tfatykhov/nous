@@ -213,15 +213,39 @@ async def test_team_status_offers_making_only_when_goal_plan_does(runner_env, tm
     monkeypatch.setattr(team_task, "box_ready", lambda: True)
     w = await made_world(runner_env, tmp_path)
 
-    async def status():
+    async def status(hint: bool = False):
         turn = await w.chain.turn_context(w.root.id)
-        return offered(turn.tools["goal_plan"][0]), (await turn.tools["team_status"][1]())[0]
+        said = offered(turn.tools["goal_plan"][0]), (await turn.tools["team_status"][1]())[0]
+        return (*said, turn.tools["task_assign"][0]["description"]) if hint else said
 
     may, said = await status()
     assert may and "The team may make 3 more repositories (goal_plan new_repository)." in said
-    login.value = None  # the relay has not said its account
+    # Offered: reserve a repository first, and no word of delivering code as files.
+    assert "first reserve one with goal_plan new_repository (sent alone)" in said and "check its answer" in said
+    assert "deliver code as files" not in said
+    await set_goal(w, w.goal, sandbox_repositories=["o/a"], sandbox_merge=["o/a"])
     may, said = await status()
+    assert "This goal's sandbox: repositories o/a; may merge in o/a." in said
+    assert "use a listed one where it suits; else reserve one alone and check its answer." in said
+    assert "first reserve one" not in said
+    await set_goal(w, w.goal, sandbox_repositories=[], sandbox_merge=[])
+    login.value = None  # the relay has not said its account
+    may, said, hint = await status(hint=True)
     assert not may and "goal_plan new_repository" not in said and "This goal's sandbox" in said
+    assert "This goal's sandbox has no repository: deliver code as files in a task's out/ folder." in said
+    # The assignment hint the same turn reads defers to that and does not ask for a repository it cannot have.
+    assert "Follow team_status for code." in hint
+    assert "If neither is available, deliver files in the task's out/ folder." in hint
+    assert "not code" not in hint and "not for delivering code" not in said
+
+
+async def test_only_a_coordinators_goal_note_asks_it_to_name_its_own_choices(runner_env, tmp_path):  # noqa: F811
+    from nous.goals import tools as goal_tools
+
+    w = await made_world(runner_env, tmp_path)
+    schema = (await w.chain.turn_context(w.root.id)).tools["goal_note"][0]
+    assert schema["description"].endswith(goal_tools.TEAM_DONE_CHECK) and "rounding" in schema["description"]
+    assert goal_tools.TEAM_DONE_CHECK not in goal_tools.GOAL_NOTE_SCHEMA["description"]  # a goal without a team's
 
 
 async def test_the_documented_rollback_takes_made_names_off_the_lists(runner_env, tmp_path, login):  # noqa: F811

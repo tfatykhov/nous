@@ -174,7 +174,7 @@ export const EDITED_TEXT = 'Built in, changed';
 export const HIDDEN_TEXT = 'Built in, hidden. A coordinator cannot give a task this type.';
 export const BACK_LABEL = 'Back to built-in';
 export const SHOW_LABEL = 'Show again';
-export const SANDBOX_NEEDED_TEXT = 'Uses the sandbox: only a goal that has the sandbox can have this member.';
+export const SANDBOX_NEEDED_TEXT = 'Needs a goal with the sandbox.';
 export const COORDINATOR_TITLE = 'Goals with a team';
 /** The three answers to what happens before a member that can go online gets its task. */
 export const CHECK_WORDS: Record<string, string> = {
