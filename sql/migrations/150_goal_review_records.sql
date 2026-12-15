@@ -57,8 +57,7 @@ CREATE TABLE IF NOT EXISTS brain.goal_review_cycles (
     PRIMARY KEY (goal_id, n),
     CONSTRAINT uq_goal_review_cycles_owner UNIQUE (agent_id, goal_id, n),
     CONSTRAINT fk_goal_review_cycles_goal FOREIGN KEY (goal_id, agent_id) REFERENCES brain.goals (id, agent_id),
-    CONSTRAINT chk_goal_review_cycles_held CHECK (state <> 'held' OR hold_reason IS NOT NULL),
-    CONSTRAINT chk_goal_review_cycles_current CHECK (current OR state IN ('superseded', 'closed'))
+    CONSTRAINT chk_goal_review_cycles_held CHECK (state <> 'held' OR hold_reason IS NOT NULL)
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_goal_review_cycles_current

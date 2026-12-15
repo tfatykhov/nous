@@ -41,8 +41,10 @@ MAX_CASES = 12
 RUNTIME_PROBE = "import sys; print('NOUS_RUNTIME=%d.%d' % sys.version_info[:2])"
 _MARKER = re.compile(r"^NOUS_RUNTIME=(\d+)\.(\d+)[ \t\r]*$", re.MULTILINE)
 _VERSION = re.compile(r"^(?:python|py|cpython)?\s*v?(\d+)\.(\d+)$", re.IGNORECASE)
-_TEXT_VERSION = re.compile(r"\b(?:python|py|cpython)\s*v?(3)\.(\d{1,2})(?![\d.])", re.IGNORECASE)
-_TEXT_LIMIT = re.compile(r"(?<![\w.])([A-Za-z_]\w*)\s*(>=|<=|==|<|>)\s*(\d+)(?![\d.])")
+# "Python 3.11", "python3.11/3.13", "Python 3.11, 3.12 and 3.13": every version of a list that follows the name
+_V = r"3\.\d{1,2}(?!\d|\.\d)"
+_TEXT_VERSIONS = re.compile(rf"\b(?:python|py|cpython)\s*v?{_V}(?:\s*(?:/|,|and|or|,\s*and)\s*v?{_V})*", re.IGNORECASE)
+_TEXT_LIMIT = re.compile(r"(?<![\w.])([A-Za-z_]\w*)\s*(>=|<=|==|<|>)\s*(\d+)(?!\d|\.\d)")
 _REF = re.compile(r"^obs-([1-9]\d{0,5})$")
 
 
@@ -123,7 +125,8 @@ def build_cases(
     limit the lead named or the done text states (``name >= n``), each once, then one per numbered requirement.
     Refused, never cut, above ``MAX_CASES``."""
     versions = {_version(r) for r in runtimes}
-    versions |= {(int(m[1]), int(m[2])) for m in _TEXT_VERSION.finditer(done_text)}
+    for listed in _TEXT_VERSIONS.finditer(done_text):
+        versions |= {(int(a), int(b)) for a, b in re.findall(r"(3)\.(\d{1,2})", listed[0])}
     stated = {"".join(limit.split()) for limit in limits if limit.strip()}
     stated |= {f"{m[1]}{m[2]}{m[3]}" for m in _TEXT_LIMIT.finditer(done_text)}
     cases = [{"case_id": f"runtime-{a}.{b}", "kind": "runtime", "value": f"{a}.{b}"} for a, b in sorted(versions)]
@@ -308,7 +311,8 @@ def validate_verdict(
             {"check_id": "derived-run", "case_id": "", "result": "not_run", "reason": "no run in the sandbox"}
         )
     passed = {check["check_id"] for check in checks if check["result"] == "pass"}
-    done = {d.finding_id for d in verdict.dispositions if d.status == "fixed" and d.check_id in passed}
+    still_open = {d.finding_id for d in verdict.dispositions if d.status == "open"}
+    done = {d.finding_id for d in verdict.dispositions if d.status == "fixed" and d.check_id in passed} - still_open
     reasons = [f"earlier finding {f} is not shown fixed" for f in prior if f not in done]
     reasons += [f"{check['check_id']}: {check['result']}" for check in checks if check["result"] != "pass"]
     if verdict.verdict == "findings":

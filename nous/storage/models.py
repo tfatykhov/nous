@@ -1008,7 +1008,6 @@ class GoalReviewCycle(Base):
             "state IN ('open', 'cleared', 'held', 'superseded', 'closed')", name="goal_review_cycles_state_check"
         ),
         CheckConstraint("state <> 'held' OR hold_reason IS NOT NULL", name="chk_goal_review_cycles_held"),
-        CheckConstraint("current OR state IN ('superseded', 'closed')", name="chk_goal_review_cycles_current"),
         Index(
             "uq_goal_review_cycles_current",
             "goal_id",

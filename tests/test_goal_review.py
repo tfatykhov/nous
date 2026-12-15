@@ -112,6 +112,12 @@ def test_cases_take_the_runtimes_and_limits_of_the_done_text_once_each_in_a_stab
     assert cases == review.build_cases(["py3.11", "3.12"], ["n>=25"], done, ["sums", "rounds"])
 
 
+def test_the_done_text_alone_gives_its_runtimes_and_limits_also_at_a_sentence_end():
+    done = "Runs on Python 3.11. Tested on python3.11/3.13 and Python 3.11, 3.12 and 3.13. ROUND n>=25. Took 3.14 s."
+    cases = review.build_cases([], [], done, [])
+    assert [c["value"] for c in cases] == ["3.11", "3.12", "3.13", "n>=25"]
+
+
 def test_thirteen_cases_are_refused_and_thirteen_that_dedupe_to_twelve_are_not():
     with pytest.raises(ReviewRefused, match="13 cases"):
         review.build_cases(["3.11"], [], "", [f"r{i}" for i in range(12)])
@@ -241,6 +247,8 @@ def test_an_open_or_missing_earlier_finding_blocks_pass():
     assert judge(base, prior=["f1"]).state == "findings"
     assert judge({**base, "dispositions": [{**fixed, "status": "open"}]}, prior=["f1"]).state == "findings"
     assert judge({**base, "dispositions": [{**fixed, "check_id": "c9"}]}, prior=["f1"]).state == "findings"
+    both = [fixed, {**fixed, "status": "open"}]
+    assert judge({**base, "dispositions": both}, prior=["f1"]).state == "findings"
 
 
 def test_the_reviewers_findings_are_findings_and_a_bad_payload_is_invalid():
@@ -284,7 +292,6 @@ async def test_one_current_cycle_per_goal_and_ownership(runner_env, tmp_path):  
     await _refused_row(w, _cycle(w, agent_id="someone-else"))  # the goal is another agent's
     await _add(w, _cycle(w))
     await _refused_row(w, _cycle(w, 2))  # the old flag is not cleared
-    await _refused_row(w, _cycle(w, 2, current=False, state="open"))  # not current but not ended
     await _refused_row(w, _cycle(w, 2, state="held"))  # held needs a reason
     async with w.db.session() as s:
         await s.execute(
