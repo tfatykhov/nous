@@ -472,3 +472,26 @@ def test_the_context_ring_takes_the_calls_own_session_turn_and_frame() -> None:
     runner._build_api_payload_and_context(system, [{"role": "user", "content": "go"}], call_context=context)
     kwargs = logger_mock.log.call_args.kwargs
     assert (kwargs["session_id"], kwargs["turn_number"], kwargs["frame_id"]) == ("a", 12, "conversation")
+
+
+def test_a_call_with_only_its_session_borrows_nothing_from_another_sessions_turn() -> None:
+    """A reflection carries only its session; the shared fields hold another session's turn (Codex, #1085)."""
+    runner = _make_runner(cache_split=True)
+    logger_mock = MagicMock()
+    logger_mock.log.return_value = MagicMock(id="entry")
+    runner._context_logger = logger_mock
+    runner._current_session_id, runner._current_turn_number, runner._current_frame_id = "b", 24, "task"
+    runner._current_call_type = "subtask"
+    system = {"static": "I am Nous.", "semi_stable": "", "dynamic": ""}
+    messages = [{"role": "user", "content": "go"}]
+    runner._build_api_payload_and_context(system, messages, call_context=CallContext(session_id="a"))
+    kwargs = logger_mock.log.call_args.kwargs
+    assert (kwargs["session_id"], kwargs["turn_number"], kwargs["frame_id"], kwargs["call_type"]) == (
+        "a",
+        0,
+        "unknown",
+        "unknown",
+    )
+    runner._build_api_payload_and_context(system, messages, call_context=CallContext(session_id="b"))
+    kwargs = logger_mock.log.call_args.kwargs
+    assert (kwargs["turn_number"], kwargs["frame_id"], kwargs["call_type"]) == (24, "task", "subtask")

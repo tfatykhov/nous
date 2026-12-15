@@ -3226,17 +3226,20 @@ class AgentRunner:
         if self._context_logger and stats is not None:
             try:
                 # The call's own session, turn and frame when it carries them: the shared fields belong to whichever
-                # concurrent turn set them last.
+                # concurrent turn set them last, so they fill a gap only for a call of that same session (or none).
                 own = call_context if isinstance(call_context, CallContext) else CallContext()
+                borrow = own.session_id is None or own.session_id == self._current_session_id
                 _entry = self._context_logger.log(
                     session_id=own.session_id or self._current_session_id,
-                    turn_number=own.turn_number if own.turn_number is not None else self._current_turn_number,
-                    call_type=self._fork_call_type or self._current_call_type,
+                    turn_number=(
+                        own.turn_number if own.turn_number is not None else (self._current_turn_number if borrow else 0)
+                    ),
+                    call_type=self._fork_call_type or (self._current_call_type if borrow else "unknown"),
                     model=payload.get("model", ""),
                     system_prompt=flat_system_prompt,
                     messages=messages,
                     tools=tools,
-                    frame_id=own.frame_id or self._current_frame_id,
+                    frame_id=own.frame_id or (self._current_frame_id if borrow else "unknown"),
                     context_window=self._get_context_window_size(),
                     payload=payload if self._settings.context_log_full_payload else None,
                     preamble=preamble,
