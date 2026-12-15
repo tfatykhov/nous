@@ -236,6 +236,24 @@ def test_what_a_member_wrote_is_framed_as_data_and_screened():
         lines = _data_lines(block)
         assert len(lines) == 6 and all(line.startswith(team_task.LINE_PREFIX) for line in lines), lines
         assert digest(b"k") in block  # the file is still listed by its digest
+    block = team_work.outputs_block(reader, rows, boxed=True, reads=True)
+    assert f'"x/kept-2-k.py", source {WITHHELD}' in block  # its kept name is not the key: it is shown
+
+
+def test_a_long_hexadecimal_folder_hides_the_source_only_and_a_key_like_name_the_name_only():
+    reader = team_task.TeamTask(uuid.uuid4(), uuid.uuid4(), 9, 1000)
+    folder = f"intentions/{reader.root_id}/tasks/1/out/"
+    build = "ab12" * 15  # a 60-character hexadecimal folder, as a content-addressed build makes
+    files = [
+        {"source": f".cache/{build}/lib.o", "kept_as": f"{folder}kept-1-lib.o", "size": 3, "sha256": digest(b"lib")},
+        {"source": "ok/a.py", "kept_as": f"{folder}kept-2-{TOKEN}.py", "size": 1, "sha256": digest(b"a")},
+    ]
+    block = team_work.outputs_block(reader, [_row(reader.root_id, 1, files)], boxed=True, reads=True)
+    assert f'sha256 {digest(b"lib")}, 3 bytes, "kept-1-lib.o", source {WITHHELD}' in block, block
+    assert f'sha256 {digest(b"a")}, 1 bytes, name {WITHHELD}, from "ok/a.py"' in block, block
+    assert build not in block and TOKEN not in block
+    plain = team_work.outputs_block(reader, [_row(reader.root_id, 1, files)], boxed=False, reads=True)
+    assert f'sha256 {digest(b"lib")}, 3 bytes, "kept-1-lib.o"\n' in plain and "source" not in plain, plain
 
 
 @pg

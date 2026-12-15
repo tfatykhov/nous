@@ -235,23 +235,26 @@ def shares(side: str, tools: Sequence[str]) -> bool:
     return side == "out" and not any(worker_options.reach(t)[0] for t in tools)
 
 
+def this_try(agent_id: str) -> Any:
+    """The join of a task's ``TeamTaskKeep`` of the try of its run now (``run_id``) that ran last (``lost_runs``):
+    what names a try, for the list and for a sandbox hint, the reader's own try's included."""
+    return and_(
+        TeamTaskKeep.task_id == TeamTask.id,
+        TeamTaskKeep.agent_id == agent_id,
+        TeamTaskKeep.run_id == TeamTask.run_id,
+        TeamTaskKeep.attempt == TeamTask.lost_runs,
+    )
+
+
 def eligible_keeps(agent_id: str, reader: team_task.TeamTask, *columns: Any) -> Any:
     """``columns`` of the tasks of the reader's goal whose kept files are listed, once ``shares`` lets any member read
-    them: whose run completed, from the try of their run now (``run_id``) that ran last (``lost_runs``), when its
-    final collection ended complete (sealed, never partial)."""
+    them: whose run completed, from their try that ran last (``this_try``), when its final collection ended complete
+    (sealed, never partial). The list, its counts, its parts and the hint of another task's file all read this."""
     return (
         producers(agent_id, reader, *columns)
         .join(Goal, Goal.id == TeamTask.goal_id)
         .join(Subtask, and_(Subtask.id == TeamTask.run_id, Subtask.agent_id == agent_id))
-        .join(
-            TeamTaskKeep,
-            and_(
-                TeamTaskKeep.task_id == TeamTask.id,
-                TeamTaskKeep.agent_id == agent_id,
-                TeamTaskKeep.run_id == TeamTask.run_id,
-                TeamTaskKeep.attempt == TeamTask.lost_runs,
-            ),
-        )
+        .join(TeamTaskKeep, this_try(agent_id))
         .where(
             Goal.agent_id == agent_id,
             Subtask.status == "completed",
@@ -328,7 +331,8 @@ def kept_files(reader: team_task.TeamTask, rows: Sequence[Any], *, boxed: bool) 
     """The files of ``rows``, in order, each once (a file kept by hand and listed again is indexed twice). ``boxed``:
     the line names the sandbox path a file of the reader's session was kept from (an earlier session's task folder
     t<n> is this session's now). A digest is written after "sha256", as the brief check lets one through. A task's
-    member and title, or a file's names, that look like they hold a password or a key are not shown."""
+    member and title, a file's kept name or its source path, each looked at alone, is not shown when it looks like it
+    holds a password or a key."""
     from nous.goals.team_tools import secret_found
 
     found = []
@@ -348,12 +352,14 @@ def kept_files(reader: team_task.TeamTask, rows: Sequence[Any], *, boxed: bool) 
             seen.add(key)
             source = item.get("source") if isinstance(item.get("source"), str) and current else None
             sha256 = str(item.get("sha256", ""))
-            head = f"sha256 {sha256}, {item.get('size')} bytes, "
-            line = head + json.dumps(kept.removeprefix(folder))
-            if boxed and source is not None:
+            name = json.dumps(kept.removeprefix(folder))
+            if secret_found(name) is not None:
+                name = f"name {WITHHELD}"
+            line = f"sha256 {sha256}, {item.get('size')} bytes, {name}"
+            if source is not None and secret_found(json.dumps(source)) is not None:
+                line, source = line + (f", source {WITHHELD}" if boxed else ""), None
+            elif boxed and source is not None:
                 line += f", from {json.dumps(source)}"
-            if secret_found(line) is not None:
-                line, source = f"{head}its names {WITHHELD}", None
             found.append(KeptFile(row.root_id, row.n, len(seen) - 1, task, line, source, sha256))
     return found
 
@@ -575,21 +581,21 @@ def register_goal_file_tool(dispatcher: Any, settings: Any, database: Database) 
         kept = "/".join(team_task._workspace_path(path, settings.workspace_dir)[1])
         same = (TeamTask.root_id == root_id, TeamTask.n == n)
         async with asyncio.timeout(RECORD_SECONDS), database.session() as s:
-            recorded = (
-                await s.execute(
-                    producers(settings.agent_id, task, TeamTaskKeep.files, (TeamTaskKeep.attempt == TeamTask.lost_runs))
-                    .join(
-                        TeamTaskKeep,
-                        and_(TeamTaskKeep.task_id == TeamTask.id, TeamTaskKeep.agent_id == settings.agent_id),
-                    )
-                    .where(*same)
+            recorded = await s.scalar(
+                producers(settings.agent_id, task, func.count())
+                .join(
+                    TeamTaskKeep,
+                    and_(TeamTaskKeep.task_id == TeamTask.id, TeamTaskKeep.agent_id == settings.agent_id),
                 )
-            ).all()
-            if n == task.n:
-                indexes = [files for files, running in recorded if running]
+                .where(*same)
+            )
+            if n == task.n:  # the reader's own task: the try that runs, not sealed yet
+                query = producers(settings.agent_id, task, TeamTaskKeep.files).join(
+                    TeamTaskKeep, this_try(settings.agent_id)
+                )
             else:
-                listed = eligible_keeps(settings.agent_id, task, TeamTaskKeep.files).where(*same)
-                indexes = list((await s.execute(listed)).scalars())
+                query = eligible_keeps(settings.agent_id, task, TeamTaskKeep.files)
+            indexes = list((await s.execute(query.where(*same))).scalars())
         found = [
             item
             for files in indexes
