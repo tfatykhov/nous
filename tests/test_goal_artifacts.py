@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
+from pathlib import Path
 
 import pytest
 from f099_support import env_factory, runner_env  # noqa: F401
@@ -788,7 +789,8 @@ async def test_an_empty_list_seals_empty_and_one_that_cannot_be_read_never_seals
     # One whose list command failed: the run starts all the same, and its try is partial.
     row5, stamp5 = await producer(w, 5)
     tools_._places = Box(ran(), ran(), ran(1))
-    assert "### The sandbox" in await tools_.start(stamp5, [])
+    prompt = await tools_.start(stamp5, [])
+    assert "could not make that list, so this try is partial" in prompt and "which is there, empty" not in prompt
     await finish(tools_, stamp5)
     [k5] = [k for k in await _keeps(w) if k.task_id == row5.id]
     assert (k5.partial, k5.sealed_at) == (True, None)
@@ -882,3 +884,64 @@ async def test_each_try_has_the_keep_limits_of_its_own(runner_env, tmp_path, mon
     assert (rerun.partial, rerun.sealed_at is not None, len(rerun.files)) == (False, True, 2)
     folder = tmp_path / f"intentions/{w.root.id}/tasks/1/out"
     assert len(list(folder.iterdir())) == 4  # both tries' files stay
+
+
+def _hashed_by_reading(monkeypatch) -> None:
+    """The dedupe digest of a kept file read plainly, as the artifact reader is POSIX's."""
+    read = lambda path, ws, limit, sink=None: digest((Path(ws) / path).read_bytes())  # noqa: E731
+    monkeypatch.setattr(team_task, "copy_artifact", read)
+
+
+async def _a_rerun_after(w, tools_, monkeypatch, *, files: int, size: int):
+    """Try 0 of task 1 keeps ``a`` (3 bytes), then the restart's rerun begins. Its row and stamp."""
+    monkeypatch.setattr(box_tools, "KEPT_FILES", files)
+    monkeypatch.setattr(box_tools, "KEPT_BYTES", size)
+    _hashed_by_reading(monkeypatch)
+    row, stamp = await producer(w, 1)
+    await keep(tools_, stamp, "t1/a", b"abc")
+    await finish(tools_, stamp)
+    async with w.db.session() as s:
+        await s.execute(update(TeamTask).where(TeamTask.id == row.id).values(lost_runs=1))
+        await s.commit()
+    await begin(tools_, stamp)
+    return row, stamp
+
+
+@pg
+@pytest.mark.parametrize(
+    ("files", "size", "by_hand"),
+    [(2, 1000, [("b", b"b"), ("c", b"c")]), (1000, 5, [("b", b"xyz")])],
+    ids=["count", "bytes"],
+)
+async def test_an_earlier_tries_file_listed_again_counts_against_this_tries_limits(
+    runner_env,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+    files,
+    size,
+    by_hand,
+):
+    w = await world(runner_env, tmp_path)
+    tools_ = Indexed(w, Box())
+    _row, stamp = await _a_rerun_after(w, tools_, monkeypatch, files=files, size=size)
+    for name, data in by_hand:
+        await keep(tools_, stamp, f"t1/{name}", data)
+    await finish(tools_, stamp, b"a\n", b"abc")  # try 0's a, the same name and bytes: over this try's limit
+    rerun = next(k for k in await _keeps(w) if k.attempt == 1)
+    assert (rerun.partial, rerun.sealed_at) == (True, None)
+    assert {f["kept_as"].rpartition("-")[2] for f in rerun.files} == {name for name, _ in by_hand}
+    folder = tmp_path / f"intentions/{w.root.id}/tasks/1/out"
+    assert len(list(folder.iterdir())) == 1 + len(by_hand)  # nothing written for it either
+
+
+@pg
+async def test_a_file_this_try_kept_listed_again_at_its_limits_is_free(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    tools_ = Indexed(w, Box())
+    _row, stamp = await _a_rerun_after(w, tools_, monkeypatch, files=2, size=5)
+    await keep(tools_, stamp, "t1/b", b"xyz")
+    await keep(tools_, stamp, "t1/c", b"de")  # two files, five bytes: both limits reached
+    await finish(tools_, stamp, b"b\nc\n", b"xyz", b"de")
+    rerun = next(k for k in await _keeps(w) if k.attempt == 1)
+    assert (rerun.partial, rerun.sealed_at is not None) == (False, True)
+    assert len({f["kept_as"] for f in rerun.files}) == 2  # each kept once, from two sources
