@@ -81,7 +81,12 @@ async def test_request_runs_at_next_normal_boundary_and_rechecks_owner_settings(
         _, assign = turn.tools["task_assign"]
         for role, title in (("Editor", "Draft a summary"), ("Reviewer", "Check the original notes")):
             text, error = await assign(
-                member=role, title=title, brief=title, done_when="Notes are ready", tools=["read_file", "write_file"]
+                member=role,
+                title=title,
+                brief=title,
+                done_when="Notes are ready",
+                tools=["read_file", "write_file"],
+                difficulty="standard",
             )
             assert not error, text
         entries = await journal(w, goal, "state")

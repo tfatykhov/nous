@@ -887,6 +887,8 @@ class TeamTask(Base):
             name="team_tasks_not_started_check",
         ),
         CheckConstraint("(run_id IS NULL) = (not_started IS NOT NULL)", name="chk_team_tasks_run"),
+        CheckConstraint("difficulty IN ('simple', 'standard', 'hard')", name="team_tasks_difficulty_check"),
+        CheckConstraint("model_source IN ('explicit', 'type', 'difficulty')", name="team_tasks_model_source_check"),
         {"schema": "brain"},
     )
 
@@ -910,6 +912,10 @@ class TeamTask(Base):
     persona_name: Mapped[str | None] = mapped_column(Text)
     persona_version: Mapped[int | None] = mapped_column(Integer)
     model: Mapped[str] = mapped_column(Text, nullable=False)
+    # Migration 151: the difficulty the lead rated, where ``model`` came from and the rule's version; NULL before it.
+    difficulty: Mapped[str | None] = mapped_column(Text)
+    model_source: Mapped[str | None] = mapped_column(Text)
+    model_policy: Mapped[int | None] = mapped_column(Integer)
     tools: Mapped[list] = mapped_column(JSONB, nullable=False)
     inputs: Mapped[list] = mapped_column(JSONB, nullable=False, default=list, server_default="'[]'::jsonb")
     relay: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))

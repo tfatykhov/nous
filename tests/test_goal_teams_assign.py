@@ -67,6 +67,7 @@ PRIVATE = {
     "title": "Read the notes",
     "brief": "Read the notes on kettles and list the prices.",
     "done_when": "Every price is listed",
+    "difficulty": "standard",
     "tools": ["read_file", "write_file"],
 }
 OUT = {
@@ -74,6 +75,7 @@ OUT = {
     "title": "Find the price",
     "brief": BRIEF,
     "done_when": "The price is known",
+    "difficulty": "standard",
     "tools": ["web_search", "web_fetch"],
 }
 
@@ -497,7 +499,9 @@ async def test_only_a_claude_model_is_given_out(runner_env, tmp_path):  # noqa: 
     w.env.settings._worker_models = ("other-model", "claude-x")
     await refused(w, "members of a team work with Claude models", model="other-model")
     w.env.settings.background_model = "other-background"
-    await refused(w, "members of a team work with Claude models")
+    w.env.settings._worker_models = ("other-model",)  # no Claude model to pick by difficulty
+    await refused(w, "no model of the owner's list can be picked by difficulty")
+    w.env.settings._worker_models = ("other-model", "claude-x")
     assert not (await assign(w, model="claude-x"))[1]
     assert (await runs(w))[0].model == (await rows(w))[0].model == "claude-x"
 
@@ -1121,10 +1125,18 @@ async def test_a_second_round_that_is_clean_starts_the_same_task(runner_env, tmp
     w = await world(runner_env, tmp_path)
     turn = tools(w, client=Client(FOUND, CLEAN))
     await assign(w, OUT, on=turn)
-    text, is_error = await assign(w, OUT, on=turn, task=1, brief="Find what Tool A costs.")
+    text, is_error = await assign(w, OUT, on=turn, task=1, brief="Find what Tool A costs.", difficulty="simple")
     assert not is_error and text.startswith("Task 1 was given to Researcher 1")
     [task], [run] = await rows(w), await runs(w)
     assert (task.not_started, task.run_id, task.check_rounds) == (None, run.id, 2) and len(task.rounds) == 1
+    earlier = {name: task.rounds[0][name] for name in ("model", "difficulty", "model_source", "model_policy")}
+    assert earlier == {
+        "model": "claude-background",
+        "difficulty": "standard",
+        "model_source": "difficulty",
+        "model_policy": 1,
+    }
+    assert (task.difficulty, task.model_source) == ("simple", "difficulty")  # a revised brief is rated anew
     assert "Find what Tool A costs." in run.task and "kettle" not in run.task
 
 
@@ -2049,29 +2061,118 @@ async def test_team_status_lists_the_member_types(runner_env, tmp_path):  # noqa
     assert "- builder" not in text and "- researcher (" in text
 
 
-async def test_team_status_lists_the_models_a_member_may_be_given(runner_env, tmp_path):  # noqa: F811
-    w = await world(runner_env, tmp_path)
-    head = "Models you may give a member, for task_assign model (choose by the task's difficulty):"
-    default = "Left out, a member works with claude-background, unless its type names a model."
+HAIKU, SONNET, OPUS = worker_options.MODEL_TIERS
 
-    def models(text: str) -> list[str]:
+
+async def test_team_status_lists_the_models_a_member_may_be_given_and_what_difficulty_picks(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    head = "Models a member may work with (each: its name, then what it is for):"
+
+    def models(text: str) -> tuple[list[str], str]:
         lines = text.splitlines()
         start = lines.index(head) + 1
-        return lines[start : lines.index(default, start)]
+        end = next(i for i in range(start, len(lines)) if not lines[i].startswith("- "))
+        return lines[start:end], lines[end]
 
-    w.env.settings._worker_models = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "other-model")
+    w.env.settings._worker_models = (OPUS, SONNET, HAIKU, "other-model")
+    listed, picks = models((await tools(w).team_status())[0])
+    assert listed == [f"- {m}: {worker_options.MODEL_NOTES[m]}" for m in (OPUS, SONNET, HAIKU)]
+    said = f"simple gets {HAIKU}, standard gets {SONNET}, hard gets {OPUS}"
+    assert picks.startswith(f"Rate each task's difficulty and normally leave model out: {said}."), picks
+    w.env.settings._worker_models = (OPUS, SONNET)  # the owner took Haiku off
     text, _error = await tools(w).team_status()
-    assert models(text) == [f"- {m}: {worker_options.MODEL_NOTES[m]}" for m in w.env.settings.worker_models[:3]]
-    w.env.settings._worker_models = ("claude-opus-5-5", "claude-sonnet-5-5")  # the owner took Haiku off
-    text, _error = await tools(w).team_status()
-    assert "haiku" not in text and len(models(text)) == 2, text
+    assert "haiku" not in text and len(models(text)[0]) == 2, text
+    assert f"simple gets {SONNET}, standard gets {SONNET}, hard gets {OPUS}" in models(text)[1]
     w.env.settings._worker_models = ()  # an empty list: the two configured models, as model_problem takes
     w.env.settings.model = "claude-main"
-    assert models((await tools(w).team_status())[0]) == ["- claude-background", "- claude-main"]
-    assert (
-        "Choose by the task's difficulty"
-        in team_tools.TASK_ASSIGN_SCHEMA["input_schema"]["properties"]["model"]["description"]
-    )
+    listed, picks = models((await tools(w).team_status())[0])
+    assert listed == ["- claude-background", "- claude-main"] and "hard gets claude-background." in picks
+    w.env.settings._worker_models = ("claude-x", "claude-y")  # no known tier and no background model: no order guessed
+    assert models((await tools(w).team_status())[0])[1].startswith("No model can be picked by difficulty")
+    schema = team_tools.TASK_ASSIGN_SCHEMA["input_schema"]
+    assert "normally left out: difficulty picks the model" in schema["properties"]["model"]["description"]
+    assert schema["properties"]["difficulty"]["enum"] == ["simple", "standard", "hard"]
+    assert "difficulty" not in schema["required"]  # asked by the harness, of a new task only
+
+
+def test_difficulty_picks_a_model_of_the_owners_list_only():
+    def pick(models, background=SONNET, main="claude-main"):
+        settings = SimpleNamespace(worker_models=tuple(models), background_model=background, model=main)
+        return tuple(worker_options.model_for(settings, d) for d in worker_options.DIFFICULTIES)
+
+    assert pick((OPUS, HAIKU, SONNET)) == (HAIKU, SONNET, OPUS)
+    assert pick((HAIKU, OPUS)) == (HAIKU, HAIKU, OPUS)  # the background model is not allowed: the lower of two
+    assert pick((HAIKU, OPUS), background=OPUS) == (HAIKU, OPUS, OPUS)
+    assert pick((OPUS,)) == (OPUS, OPUS, OPUS)  # one known tier serves all three
+    assert pick((OPUS, "claude-x", "other-model"), background="claude-x") == (OPUS, "claude-x", OPUS)
+    assert pick(("claude-x", "claude-y"), background="claude-y") == ("claude-y",) * 3
+    assert pick(("claude-x", "other-model")) == ("claude-x",) * 3  # the only Claude model
+    assert pick(("claude-x", "claude-y")) == (None,) * 3  # no order is guessed: a model must be named
+    assert pick((), background=HAIKU, main=OPUS) == (HAIKU, HAIKU, OPUS)  # an empty list: the configured two
+
+
+async def test_difficulty_picks_the_model_never_the_background_model_off_the_list(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    w.env.settings._worker_models = (HAIKU, OPUS)  # claude-background is not on it
+    w.env.settings._worker_member_types = {"reader": {**READER, "model": HAIKU}}
+    unrated = {key: value for key, value in PRIVATE.items() if key != "difficulty"}
+    await refused(w, "give difficulty: simple, standard or hard", unrated)
+    await refused(w, "give difficulty: simple, standard or hard", difficulty="medium")
+    text, is_error = await assign(w, member="Ann")  # standard
+    assert not is_error, text
+    assert not (await assign(w, member="Bo", difficulty="hard", on=tools(w, arrival_n=2)))[1]
+    assert not (await assign(w, member="Cy", difficulty="simple", model=OPUS, on=tools(w, arrival_n=3)))[1]
+    for run in await runs(w):  # frees the queue
+        await finish(w, run)
+    typed = {key: value for key, value in UNNAMED.items() if key != "difficulty"}
+    text, is_error = await assign(w, typed, type="reader", difficulty="hard", on=tools(w, arrival_n=4))
+    assert not is_error, text
+    await refused(w, "'claude-background' is not on the owner's model list", model="claude-background", member="Di")
+    chosen = [(t.model, t.difficulty, t.model_source, t.model_policy) for t in await rows(w)]
+    policy = worker_options.DIFFICULTY_POLICY
+    assert chosen == [
+        (HAIKU, "standard", "difficulty", policy),
+        (OPUS, "hard", "difficulty", policy),
+        (OPUS, "simple", "explicit", policy),  # a model named comes first
+        (HAIKU, "hard", "type", policy),  # then the type's
+    ]
+    assert [run.model for run in await runs(w)] == [HAIKU, OPUS, OPUS, HAIKU]
+    w.env.settings._worker_models = ("claude-x", "claude-y")
+    await refused(w, "no model of the owner's list can be picked by difficulty", member="Di", on=tools(w, arrival_n=5))
+
+
+async def test_a_replay_without_difficulty_is_answered_as_before_and_a_new_call_is_refused(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    assert not (await assign(w))[1]
+    unrated = {key: value for key, value in PRIVATE.items() if key != "difficulty"}
+    text, is_error = await assign(w, unrated)  # the same step tried again, as a call made before difficulty was asked
+    assert not is_error and "already given out by an earlier try" in text, text
+    text, is_error = await assign(w, unrated, task=1, on=tools(w, arrival_n=2))  # a task that has a run
+    assert not is_error and "already given out" in text, text
+    assert len(await rows(w)) == 1 and len(await runs(w)) == 1
+    await refused(w, "give difficulty", unrated, on=tools(w, arrival_n=2))
+
+
+async def test_a_waiting_task_keeps_its_choice_and_is_blocked_when_the_owner_takes_its_model_off(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    w.env.settings._worker_models = (HAIKU, SONNET, OPUS)
+    t = tools(w)
+    assert not (await assign(w, member="Ann", on=t))[1]
+    for member, difficulty in (("Bo", "hard"), ("Cy", "simple"), ("Di", "standard")):
+        assert not (await assign(w, member=member, difficulty=difficulty, after=[1], on=t))[1]
+    async with w.db.session() as s:  # task 3 as a row of before migration 151
+        values = {"difficulty": None, "model_source": None, "model_policy": None}
+        await s.execute(update(TeamTask).where(TeamTask.agent_id == w.agent, TeamTask.n == 3).values(**values))
+        await s.commit()
+    await finish(w, (await runs(w))[0])
+    w.env.settings._worker_models = (HAIKU, SONNET)  # Opus taken off while they wait
+    said = await tools(w, arrival_n=2).start_ready()
+    assert "Task 2 (Bo) will not be started" in said and "not on the owner's model list" in said, said
+    _one, two, three, four = await rows(w)
+    assert (two.not_started, two.run_id, two.model) == ("blocked", None, OPUS)  # never picked again
+    assert (three.model, three.difficulty, three.run_id is not None) == (HAIKU, None, True), said
+    assert (four.model, four.difficulty, four.model_source, four.model_policy) == (SONNET, "standard", "difficulty", 1)
+    assert [run.model for run in await runs(w)][1:] == [HAIKU, SONNET]
 
 
 async def test_team_status_lists_the_roles_that_can_be_used_now(runner_env, tmp_path):  # noqa: F811

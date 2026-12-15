@@ -131,6 +131,7 @@ START_FAILED = "Error: the start failed and nothing was started. The owner can b
 NOT_ASKED = "Task {n} is not put to the owner now: {why}. Call team_status again when that has changed."
 MAY_USE_SHOWN = 8  # the tools a request to the owner names
 FAILED = "Error: {tool} failed and nothing was started. Try once more, or end this step and say what is missing."
+DIFFICULTY_MISSING = "give difficulty: simple, standard or hard, as its description says"
 CHECK_OFF = (
     "members that can go online are not started: the owner has not turned on the check of their briefs (Limits and "
     "tools, Team). Give out work that does not go online, or end this step and say why"
@@ -194,11 +195,18 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
                 "type": "string",
                 "description": "Optional. One of the roles team_status lists; give one when a role fits its work.",
             },
+            "difficulty": {
+                "type": "string",
+                "enum": list(worker_options.DIFFICULTIES),
+                "description": "Required for a new task: how much reasoning and uncertainty the work holds, not which "
+                "tools it has. simple: a lookup, an extraction, one command or a short summary. standard: routine "
+                "research, writing or implementation. hard: debugging across modules, long synthesis, review or "
+                "uncertain reasoning. It picks the member's model (team_status shows which) unless you name one.",
+            },
             "model": {
                 "type": "string",
-                "description": "Optional. Choose by the task's difficulty from the models team_status lists: the "
-                "cheapest for lookups and simple summaries, the strongest only for hard reasoning, long synthesis or "
-                "review; leave it out for the default.",
+                "description": "Optional, and normally left out: difficulty picks the model. Name one of the models "
+                "team_status lists only when the task needs a different one; it comes before the type's model.",
             },
             "inputs": {
                 "type": "array",
@@ -305,6 +313,8 @@ class Asked:
     after: tuple[int, ...] = ()  # of a new task: the tasks it waits on (a retry keeps its row's)
     waited: bool = False  # the waiting task ``retry`` as it stands, started now that its tasks are done
     note: str = ""  # said after the answer: the tools the brief names that the member was not given
+    difficulty: str | None = None  # as the lead rated it; None only until ``_assigned`` refuses a new task without it
+    model_source: str | None = None  # explicit, type or difficulty: where ``model`` came from
 
     @property
     def out(self) -> bool:
@@ -349,6 +359,15 @@ _WHAT = {
     "brief": f": what to do and all it needs to know, at most {BRIEF_MAX:,} characters",
     "done_when": f": when the task is done, at most {DONE_WHEN_MAX} characters",
 }
+
+
+def _model_allowed(settings: Any, model: str) -> None:
+    """Refuses a member's model that is off the owner's list or not a Claude model."""
+    problem = worker_options.model_problem(settings, model)
+    if problem is not None:
+        raise _Refused(problem.rstrip("."))
+    if not model.startswith(brief_judge.CLAUDE_PREFIX):
+        raise _Refused(f"members of a team work with Claude models, and {model[:80]!r} is not one; name one")
 
 
 def _text(kwargs: dict[str, Any], name: str, limit: int, *, line: bool = False) -> str:
@@ -616,6 +635,8 @@ class TeamTools:
             earlier = await self._task(s, asked.retry)  # a task tried again waits on what it waited on before
         if repeated is not None:
             return repeated
+        if asked.difficulty is None:  # asked only now: a replay of a call made before difficulty was required passes
+            raise _Refused(DIFFICULTY_MISSING)
         goal, round_n = await self._first_look(asked)
         after = asked.after or (() if earlier is None else tuple(earlier.after))
         asked = await self._bind_artifacts(asked, after or None)
@@ -646,6 +667,7 @@ class TeamTools:
         settings = self._settings
         if not worker_options.usable(settings):
             raise _Refused(worker_options.off_reason())
+        explicit = bool(kwargs.get("model"))  # before the type fills it in
         kwargs = await self._typed(kwargs)
         title = _text(kwargs, "title", TITLE_MAX, line=True)
         brief = _text(kwargs, "brief", BRIEF_MAX)
@@ -726,15 +748,18 @@ class TeamTools:
             raise _Refused("only a member with a granted connected service can receive artifacts")
         if len(artifacts) > team_task.ARTIFACTS_MAX or len(set(artifacts)) != len(artifacts):
             raise _Refused(f"give at most {team_task.ARTIFACTS_MAX} distinct artifacts to a member")
-        model = kwargs.get("model") or None
+        model, difficulty = kwargs.get("model") or None, kwargs.get("difficulty")
         if model is not None and not isinstance(model, str):
             raise _Refused("model must be a model id")
-        problem = worker_options.model_problem(settings, model)
-        if problem is not None:
-            raise _Refused(problem.rstrip("."))
-        model = model or settings.background_model
-        if not model.startswith(brief_judge.CLAUDE_PREFIX):
-            raise _Refused(f"members of a team work with Claude models, and {model[:80]!r} is not one; name one")
+        if difficulty is not None and difficulty not in worker_options.DIFFICULTIES:
+            raise _Refused(DIFFICULTY_MISSING)
+        source = "explicit" if explicit else "type" if model else "difficulty"
+        if model is None and difficulty is not None:
+            model = worker_options.model_for(settings, difficulty)
+            if model is None:
+                raise _Refused("no model of the owner's list can be picked by difficulty; name one with model")
+        if model is not None:  # the model the member gets, however it was chosen
+            _model_allowed(settings, model)
         persona = None
         if kwargs.get("persona") is not None and not isinstance(kwargs["persona"], str):
             raise _Refused("persona must be the name of a role")
@@ -755,7 +780,9 @@ class TeamTools:
             done_when=done_when,
             tools=tools,
             side=side,
-            model=model,
+            model=model or "",  # none only without difficulty, which ``_assigned`` refuses unless it is a replay
+            difficulty=difficulty,
+            model_source=source if difficulty is not None else None,
             persona=persona,
             inputs=tuple(inputs),
             relay=relay,
@@ -1432,6 +1459,9 @@ class TeamTools:
             "persona_name": None if asked.persona is None else asked.persona.name,
             "persona_version": None if asked.persona is None else asked.persona.version,
             "model": asked.model,
+            "difficulty": asked.difficulty,
+            "model_source": asked.model_source,
+            "model_policy": None if asked.difficulty is None else worker_options.DIFFICULTY_POLICY,
             "tools": list(asked.tools),
             "relay": self._relay_row(asked),
             "inputs": [
@@ -1460,7 +1490,8 @@ class TeamTools:
         earlier = {
             name: getattr(task, name) for name in ("member", "title", "brief", "done_when", "tools", "inputs", "side")
         }
-        task.rounds = [*task.rounds, {**earlier, "model": task.model, "at": task.round_at.isoformat()}]
+        chosen = {name: getattr(task, name) for name in ("model", "difficulty", "model_source", "model_policy")}
+        task.rounds = [*task.rounds, {**earlier, **chosen, "at": task.round_at.isoformat()}]
         for name, value in texts.items():
             setattr(task, name, value)
         task.round_at = task.updated_at = datetime.now(tz=task.round_at.tzinfo)
@@ -1947,9 +1978,7 @@ class TeamTools:
         rest = tuple(name for name in task.tools if name not in connected)
         await self._tools_allowed(rest)
         tokens = await self._connected(connected, rest) if connected else {}
-        problem = worker_options.model_problem(settings, task.model)
-        if problem is not None:
-            raise _Refused(problem.rstrip("."))
+        _model_allowed(settings, task.model)  # a model taken off the list since blocks it: none is picked instead
         persona = None
         if task.persona_id is not None:
             if settings.worker_personas.get(str(task.persona_id)) != task.persona_version:
@@ -1969,6 +1998,8 @@ class TeamTools:
             tools=tuple(task.tools),
             side=task.side,
             model=task.model,
+            difficulty=task.difficulty,
+            model_source=task.model_source,
             persona=persona,
             inputs=tuple(item["path"] for item in task.inputs if "kind" not in item),
             artifact_paths=tuple(item["path"] for item in task.inputs if item.get("kind") == "artifact"),
@@ -2192,9 +2223,19 @@ class TeamTools:
                 lines.append(line)
         # The models task_assign takes (``_asked``): the owner's list as model_problem reads it, Claude models only.
         models = [m for m in worker_options.model_list(self._settings) if m.startswith(brief_judge.CLAUDE_PREFIX)]
-        lines.append("Models you may give a member, for task_assign model (choose by the task's difficulty):")
+        lines.append("Models a member may work with (each: its name, then what it is for):")
         lines += [f"- {m}: {note}" if (note := worker_options.MODEL_NOTES.get(m)) else f"- {m}" for m in models]
-        lines.append(f"Left out, a member works with {self._settings.background_model}, unless its type names a model.")
+        picks = [(d, worker_options.model_for(self._settings, d)) for d in worker_options.DIFFICULTIES]
+        if all(model for _d, model in picks):  # the same for each when the list has one known tier: shown as it is
+            said = ", ".join(f"{d} gets {model}" for d, model in picks)
+            lines.append(
+                f"Rate each task's difficulty and normally leave model out: {said}. A model you name, or else the "
+                "member type's model, comes first."
+            )
+        else:
+            lines.append(
+                "No model can be picked by difficulty from the owner's list: rate difficulty and name a model."
+            )
         if roles:  # a skill's name and description are the skill's text
             lines += [
                 f"Roles, for task_assign persona (each: its name, then what it is for). {IS_DATA}",
