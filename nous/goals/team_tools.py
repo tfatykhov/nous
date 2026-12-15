@@ -316,7 +316,7 @@ class Asked:
     after: tuple[int, ...] = ()  # of a new task: the tasks it waits on (a retry keeps its row's)
     waited: bool = False  # the waiting task ``retry`` as it stands, started now that its tasks are done
     note: str = ""  # said after the answer: the tools the brief names that the member was not given
-    difficulty: str | None = None  # as the lead rated it; None only until ``_assigned`` refuses a new task without it
+    difficulty: str | None = None  # as the lead rated it; None only for a task of before migration 151 (``_stood``)
     model_source: str | None = None  # explicit, type or difficulty: where ``model`` came from
 
     @property
@@ -371,15 +371,17 @@ def _no_pick(settings: Any) -> str:
     return "the owner's list has no Claude model for members: the owner must enable one (Limits and tools, Team)"
 
 
-def _same_choice(task: TeamTask, kwargs: dict[str, Any]) -> bool:
-    """Whether a call at the key of ``task`` asks for the model it was given, so that it is that task's replay: a model
-    named equals the one recorded as named, and none is named when it was not. A row of before migration 151 records no
-    source: any call matches it, or one naming its model. A call that does not match is checked as a new one, so an
-    invalid call refused in the first try is refused again, and leaves the key to the call that made the task."""
-    model = kwargs.get("model") or None
-    if task.model_source is None:
-        return model is None or model == task.model
-    return model == task.model if task.model_source == "explicit" else model is None
+def _same_choice(task: TeamTask, named: str | None) -> bool:
+    """Whether a call that names ``named`` as its model (None: none) asks for the model the call that made ``task`` was
+    given, so that it is that call's replay: the first round's choice when a revision with task=N changed it since. A
+    model named equals the one recorded as named, and none is named when none was. A row of before migration 151
+    records no source: a call that names no model or names its model matches it. A call that does not match is checked
+    as a new one, so one refused in the first try is refused again and leaves the key to the call that made the task."""
+    first = task.rounds[0] if task.rounds else {"model": task.model, "model_source": task.model_source}
+    model, source = first.get("model"), first.get("model_source")
+    if source is None:
+        return named is None or named == model
+    return named == model if source == "explicit" else named is None
 
 
 def _model_allowed(settings: Any, model: str) -> None:
@@ -648,14 +650,9 @@ class TeamTools:
             return f"Error: {_why_refused(refused)}. Nothing was started.", True
 
     async def _task_assign(self, kwargs: dict[str, Any]) -> str:
-        # A replay is answered as it was before any rule that may have changed since (the model list, difficulty) is
-        # asked: refused, it would leave the step's position behind and the next call would take this one's key.
-        retry = _number(kwargs, "task")
-        async with self._db.session() as s:
-            task = await self._replay(s, retry)
-        if task is not None and (retry is not None or _same_choice(task, kwargs)):
-            return self._say_repeated(task, retry, self._same_texts(task, kwargs))
         asked = await self._asked(kwargs)
+        if isinstance(asked, str):  # the answer to a replay
+            return asked
         answer = await self._assigned(asked)
         return f"{answer}\n{asked.note}" if asked.note else answer
 
@@ -665,8 +662,6 @@ class TeamTools:
             earlier = await self._task(s, asked.retry)  # a task tried again waits on what it waited on before
         if repeated is not None:
             return repeated
-        if asked.difficulty is None:  # asked only now: a replay of a call made before difficulty was required passes
-            raise _Refused(DIFFICULTY_MISSING)
         goal, round_n = await self._first_look(asked)
         after = asked.after or (() if earlier is None else tuple(earlier.after))
         asked = await self._bind_artifacts(asked, after or None)
@@ -693,11 +688,14 @@ class TeamTools:
             return f"{started}\nThe check noted details it does not stop a task for. {IS_DATA}\n{noted}"
         return await self._start(goal, asked, files, digest, checked=False)
 
-    async def _asked(self, kwargs: dict[str, Any]) -> Asked:
+    async def _asked(self, kwargs: dict[str, Any]) -> Asked | str:
+        """The call checked, or the answer to it when it is a replay of this step. The checks of the call itself come
+        first, as a refused call takes no key; then the replay; then the rules of the model, which the owner may have
+        changed since the call was first made."""
         settings = self._settings
         if not worker_options.usable(settings):
             raise _Refused(worker_options.off_reason())
-        explicit = bool(kwargs.get("model"))  # before the type fills it in
+        model_named = kwargs.get("model") or None  # before the type fills it in
         kwargs = await self._typed(kwargs)
         title = _text(kwargs, "title", TITLE_MAX, line=True)
         brief = _text(kwargs, "brief", BRIEF_MAX)
@@ -783,13 +781,6 @@ class TeamTools:
             raise _Refused("model must be a model id")
         if difficulty is not None and difficulty not in worker_options.DIFFICULTIES:
             raise _Refused(DIFFICULTY_MISSING)
-        source = "explicit" if explicit else "type" if model else "difficulty"
-        if model is None and difficulty is not None:
-            model = worker_options.model_for(settings, difficulty)
-            if model is None:
-                raise _Refused(_no_pick(settings))
-        if model is not None:  # the model the member gets, however it was chosen
-            _model_allowed(settings, model)
         persona = None
         if kwargs.get("persona") is not None and not isinstance(kwargs["persona"], str):
             raise _Refused("persona must be the name of a role")
@@ -803,6 +794,20 @@ class TeamTools:
             persona = await worker_options.resolve_persona(self._heart, settings, name)
             if team.private_skill(persona.name, settings.team_private_skills):
                 raise private
+        async with self._db.session() as s:
+            task = await self._replay(s, retry)
+        replay = task is not None and (retry is not None or _same_choice(task, model_named))
+        if difficulty is None and not (replay and task.difficulty is None):  # a row of before migration 151 needs none
+            raise _Refused(DIFFICULTY_MISSING)
+        if replay:
+            same = (task.member, task.title, task.done_when) == (member, title, done_when)
+            return self._say_repeated(task, retry, same)
+        source = "explicit" if model_named else "type" if model else "difficulty"
+        if model is None:
+            model = worker_options.model_for(settings, difficulty)
+            if model is None:
+                raise _Refused(_no_pick(settings))
+        _model_allowed(settings, model)  # the model the member gets, however it was chosen
         return Asked(
             member=member,
             title=title,
@@ -810,9 +815,9 @@ class TeamTools:
             done_when=done_when,
             tools=tools,
             side=side,
-            model=model or "",  # none only without difficulty, which ``_assigned`` refuses unless it is a replay
+            model=model,
             difficulty=difficulty,
-            model_source=source if difficulty is not None else None,
+            model_source=source,
             persona=persona,
             inputs=tuple(inputs),
             relay=relay,
@@ -970,17 +975,6 @@ class TeamTools:
             TeamTask.agent_id == self._agent_id, TeamTask.session_id == self._ref.session_id, same
         )
         return (await s.execute(query)).scalar_one_or_none()
-
-    @staticmethod
-    def _same_texts(task: TeamTask, kwargs: dict[str, Any]) -> bool:
-        """Whether a call names the member, title and done_when of ``task`` (a member left out is the task's)."""
-        name = kwargs.get("member")
-        try:
-            member = task.member if name is None or (isinstance(name, str) and not name.strip()) else _member(kwargs)
-            texts = (_text(kwargs, "title", TITLE_MAX, line=True), _text(kwargs, "done_when", DONE_WHEN_MAX))
-        except _Refused:
-            return False
-        return (member, *texts) == (task.member, task.title, task.done_when)
 
     @property
     def _key(self) -> str:
