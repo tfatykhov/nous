@@ -34,6 +34,7 @@ async def _index(w, row, files: list[dict], *, attempt: int = 0, sealed: bool = 
             TeamTaskKeep(
                 agent_id=w.agent,
                 task_id=row.id,
+                run_id=row.run_id,
                 attempt=attempt,
                 files=files,
                 sealed_at=row.created_at if sealed else None,
