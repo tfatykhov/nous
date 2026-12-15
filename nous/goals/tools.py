@@ -1213,7 +1213,8 @@ def make_goal_tools(
         if ref.may_make_repository:
             plan_schema["description"] += (
                 " Send new_repository alone to reserve a private repository for this goal's code (made at its first "
-                "use) before any task that writes code, when no repository team_status lists suits; team_status says "
+                "use) before the first task whose deliverable is code (not for a script a task only runs), when no "
+                "repository team_status lists suits; check its answer before giving out that task. team_status says "
                 "how many more it may make."
             )
             plan_schema["input_schema"]["required"] = []
