@@ -24,7 +24,7 @@ from goals_support import (
     started,
 )
 from goals_support import world as solo_world
-from sqlalchemy import update
+from sqlalchemy import select, update
 from test_goal_teams_assign import OUT, PRIVATE, Client, assign, refused, rows, runs, set_goal, tools, world
 
 from nous import main, team_task, worker_options
@@ -45,7 +45,7 @@ from nous.config import Settings
 from nous.goals.team_tools import BOX_HINT, TASK_ASSIGN_SCHEMA, make_team_tools
 from nous.goals.team_work import task_loader
 from nous.handlers.subtask_executor import execute_hardened
-from nous.storage.models import Subtask, TeamTask
+from nous.storage.models import Subtask, TeamTask, TeamTaskKeep
 
 pg = pytest.mark.postgres_only
 posix = pytest.mark.skipif(os.name == "nt", reason="links and modes are POSIX's")
@@ -1218,6 +1218,21 @@ async def test_a_long_answer_is_cut_for_the_model_and_its_end_is_kept(runner_env
         if isinstance(block, dict) and block.get("type") == "tool_result"
     ]
     assert "Exit code: 1" in answer[-400:] and len(answer) < 32_000
+
+
+@pg
+async def test_a_run_keeps_a_file_by_hand_and_its_end_seals_its_try(runner_env, tmp_path, at_once):  # noqa: F811
+    w = await boxed(runner_env, tmp_path, [use("box_keep", path="t1/r.txt")], [REPORT])
+    row, _stamp = await given(w)
+    [run] = await runs(w)
+    w.box.answers = [ran(), ran(), ran(), b"r", b""]  # its start, the keep, its empty list
+    _text, result = await _execute(w, run)
+    assert result.ok, result.reason
+    assert "Kept as" in str(w.model.calls[1]), w.model.calls[1]
+    async with w.db.session() as s:
+        [k] = (await s.execute(select(TeamTaskKeep).where(TeamTaskKeep.task_id == row.id))).scalars().all()
+    assert (k.run_id, k.attempt, k.partial, k.sealed_at is not None) == (row.run_id, 0, False, True)
+    assert [e["source"] for e in k.files] == ["t1/r.txt"]
 
 
 @pg

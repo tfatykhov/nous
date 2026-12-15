@@ -787,6 +787,13 @@ async def test_an_empty_list_seals_empty_and_one_that_cannot_be_read_never_seals
     await finish(tools_, stamp4)
     [k4] = [k for k in await _keeps(w) if k.task_id == row4.id]
     assert (k4.partial, k4.sealed_at) == (True, None)
+    # One whose list command failed: the run starts all the same, and its try is partial.
+    row5, stamp5 = await producer(w, 5)
+    tools_._places = Box(ran(), ran(), ran(1))
+    assert "### The sandbox" in await tools_.start(stamp5, [])
+    await finish(tools_, stamp5)
+    [k5] = [k for k in await _keeps(w) if k.task_id == row5.id]
+    assert (k5.partial, k5.sealed_at) == (True, None)
 
 
 @pg
