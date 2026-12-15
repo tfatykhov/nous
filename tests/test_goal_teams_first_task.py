@@ -225,14 +225,54 @@ def test_with_a_team_only_the_closing_words_and_one_line_differ():
     assert unchecked.replace(f"\n{charter.TEAM_LINE}", "", 1) == plain != team
 
 
+ROOT_DIR = f"intentions/{uuid.UUID(int=1)}"
+
+
+def _coordinator_block(goal, **over) -> str:
+    """The block of a coordinator's turn of ``goal`` with the longest tools section, its owner sends and a full root."""
+    from test_goal_prompt_text import _tools
+
+    values = {"plan": [], "journal_rows": [], "spent": 0, "day_spent": 0, "session_n": 1, "session_ended": False}
+    values |= {"citeable": [], "tools": _tools(), "owner_sends": ("send_file",), "root_dir": ROOT_DIR, **over}
+    return charter.goal_block(goal, **values, team=True).text
+
+
 def test_a_coordinators_block_still_fits_with_the_longest_goal_and_its_tools():
-    from test_goal_prompt_text import _goal, _tools
+    from test_goal_prompt_text import _goal
 
     goal = _goal(200, 4000, 2000)
     goal.objective = ("<file_ref" * 500)[:4000]  # escaped delimiters: each grows by 3
-    block = {"plan": [], "journal_rows": [], "spent": 0, "day_spent": 0, "session_n": 999, "session_ended": False}
-    text = charter.goal_block(goal, **block, citeable=[], tools=_tools(), team=True, root_dir="intentions/x").text
-    assert charter.TEAM_LINE in text and len(text) <= charter.MAX_BLOCK_CHARS
+    text = _coordinator_block(goal)
+    assert len(text) <= charter.MAX_BLOCK_CHARS
+    for kept in (charter.TEAM_LINE, charter.TEAM_TOOLS_RULE, charter.TOOLS_RULE, "send_file may send to the owner"):
+        assert kept in text
+    assert "- tool_00" in text  # the tools are still named
+
+
+@pytest.mark.parametrize("objective_chars", [3_620, 4_000])
+def test_a_resumed_coordinator_keeps_the_next_step_and_the_owners_answer_before_the_goals_files(objective_chars):
+    """Session 2: the first task's context reaches no model, so the block must carry the next step and the answer."""
+    from test_goal_prompt_text import _goal
+
+    goal = _goal(200, objective_chars, 2_000)
+    folder = f"goals/{uuid.UUID(int=2)}/attachments"
+    goal.attachments = [
+        {
+            "id": str(uuid.UUID(int=10 + i)),
+            "name": f"Quarterly report {i}.pdf",
+            "media_type": "application/pdf",
+            "bytes": 300_000,
+            "path": f"{folder}/{uuid.UUID(int=10 + i)}.pdf",
+            "added_at": "",
+        }
+        for i in range(6)
+    ]
+    step = {"id": "s1", "text": "S" * 300, "status": "open", "evidence": []}
+    answer = SimpleNamespace(seq=5, kind="answer", actor="owner", session_n=1, text="A" * 110)
+    text = _coordinator_block(goal, plan=[step], journal_rows=[answer], session_n=2)
+    assert len(text) <= charter.MAX_BLOCK_CHARS
+    assert "S" * 300 in text and "A" * 110 in text
+    assert folder in text  # the files are still named by their folder, if not one by one
 
 
 def test_a_team_goal_that_runs_every_day_or_delivers_to_telegram_keeps_the_owners_confirmation_line():

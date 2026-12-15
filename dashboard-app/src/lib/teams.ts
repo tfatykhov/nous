@@ -239,7 +239,7 @@ export const TASK_WORDS: Record<string, { text: string; tone: TeamTone }> = {
 export const taskWord = (state: string) => TASK_WORDS[state] ?? { text: state, tone: 'neutral' as TeamTone };
 
 export const PHASE_WORDS: Record<string, { text: string; says: string; tone: TeamTone }> = {
-  planning: { text: 'Planning', says: 'Planning how to split the work.', tone: 'info' },
+  planning: { text: 'Starting', says: 'The session is starting.', tone: 'info' },
   deciding: { text: 'Deciding', says: 'Deciding what comes next.', tone: 'info' },
   owner: { text: 'Waiting for you', says: 'Waiting for your answer.', tone: 'wait' },
   results: { text: 'Waiting', says: 'Waiting for results.', tone: 'neutral' },
@@ -446,7 +446,7 @@ export function spanOf(answer: TeamAnswer, now: number): Span | null {
 
 export interface Bar { row: string; from: number; to: number; tone: TeamTone; label: string; says: string; task: number | null }
 
-/** The bars: the planning task and each decision on the coordinator's row, each task on its member's. A task that has
+/** The bars: the session's start and each decision on the coordinator's row, each task on its member's. A task that has
  * not begun has none. */
 export function barsOf(answer: TeamAnswer, span: Span): Bar[] {
   const bars: Bar[] = [];
@@ -454,8 +454,8 @@ export function barsOf(answer: TeamAnswer, span: Span): Bar[] {
   if (plan?.planning_started_at) {
     const to = plan.planning_completed_at ? Date.parse(plan.planning_completed_at) : span.now;
     bars.push({
-      row: COORDINATOR, from: Date.parse(plan.planning_started_at), to, tone: plan.planning_completed_at ? 'ok' : 'info', label: 'plan',
-      says: 'Planned how to split the work', task: null,
+      row: COORDINATOR, from: Date.parse(plan.planning_started_at), to, tone: plan.planning_completed_at ? 'ok' : 'info', label: 'start',
+      says: 'Started the session', task: null,
     });
   }
   for (const task of answer.tasks) {

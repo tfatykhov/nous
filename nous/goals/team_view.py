@@ -119,7 +119,7 @@ async def _task_rows(s: AsyncSession, row: GoalSession, views: Sequence[TaskView
 
 async def _phase(s: AsyncSession, row: GoalSession, views: Sequence[TaskView], first: Subtask | None) -> str:
     """What the coordinator of a session does now: an ended session's does nothing; else it decides, waits for a
-    task's result, waits for the owner, or its first task plans."""
+    task's result, waits for the owner, or its session is starting (its first task, which runs no model)."""
     if row.ended_at is not None:
         return ENDED
     states: set[str] = set()

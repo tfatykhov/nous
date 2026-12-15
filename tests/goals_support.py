@@ -15,6 +15,7 @@ import pytest
 from f099_support import CHAN, CONT, RESULT, record
 from sqlalchemy import select, update
 
+from nous import team_task
 from nous.brain import continuation, intentions
 from nous.goals.driver import GoalDriver
 from nous.goals.store import GoalStore
@@ -115,9 +116,11 @@ def goal_tools(w: SimpleNamespace, goal: Goal, row: GoalSession) -> tuple:
 
 async def first_result(w: SimpleNamespace, root: Intention, body: str = RESULT) -> uuid.UUID:
     """The session's first subtask completes and its result is recorded for the root, as the worker does. Returns
-    the subtask's id."""
+    the subtask's id. A team session's first task is marked synthetic, as ``execute_hardened`` marks it."""
     subtask_id = uuid.UUID(root.source_id)
-    await w.env.heart.subtasks.complete(subtask_id, body, final_outcome="completed")
+    task = await w.env.heart.subtasks.get(subtask_id)
+    synthetic = {"metadata_patch": {team_task.SYNTHETIC_KEY: True}} if team_task.PLANNING_KEY in task.metadata_ else {}
+    await w.env.heart.subtasks.complete(subtask_id, body, final_outcome="completed", **synthetic)
     await record(w.env, root, body=body)
     return subtask_id
 

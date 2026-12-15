@@ -67,13 +67,34 @@ async def test_a_spawn_between_the_scan_and_the_claim_keeps_the_debounce(runner_
     assert await claim(w.env, root.id, **SLOW) is None
 
 
-async def test_a_retry_keeps_the_debounce(runner_env):  # noqa: F811
+async def test_the_final_sibling_arriving_during_a_turn_gets_exactly_one_follow_up_claim(runner_env):  # noqa: F811
+    w = await team_world(runner_env)
+    _goal, root, _row = await team_session(w)
+    first, last = await make_child(w.env, root), await make_child(w.env, root)
+    await record(w.env, root)
+    await record(w.env, first)
+    assert await claim(w.env, root.id, **SLOW) is None  # the last sibling still runs
+    await age(w.env, root.id, first.id, seconds=61)
+    turn = await claim(w.env, root.id, **SLOW)
+    assert {i.id for i in turn.intentions} == {root.id, first.id}
+    await record(w.env, last)  # arrives while the turn decides
+    assert await claim(w.env, root.id, **SLOW) is None  # one claim at a time
+    for intention in turn.intentions:  # the turn's fenced commit closes what it was shown
+        await set_intention(w.env, intention.id, state="closed", claim_token=None, claimed_at=None)
+    follow_up = await claim(w.env, root.id, **SLOW)
+    assert follow_up is not None and [i.id for i in follow_up.intentions] == [last.id]
+    assert await claim(w.env, root.id, **SLOW) is None
+
+
+@pytest.mark.parametrize("retried", ["root", "child"])
+async def test_a_retry_keeps_the_debounce(runner_env, retried):  # noqa: F811
     w = await team_world(runner_env)
     _goal, root, _row = await team_session(w)
     child = await make_child(w.env, root)
     await record(w.env, root)
     await record(w.env, child)
-    await set_intention(w.env, root.id, attempts=1)  # one row of the batch is a retry: fresh rows do not pull it on
+    retry = root if retried == "root" else child  # one row of the batch is a retry: fresh rows do not pull it on
+    await set_intention(w.env, retry.id, attempts=1)
     assert await due_of(w.env, root.id) > datetime.now(UTC) + timedelta(seconds=50)
     assert await claim(w.env, root.id, **SLOW) is None
     await age(w.env, root.id, child.id, seconds=61)
@@ -110,6 +131,7 @@ async def test_a_chat_root_keeps_the_debounce(env_factory):  # noqa: F811
     env = await env_factory(**CONT)
     root = await make_root(env)
     await record(env, root)
+    assert await due_of(env, root.id) > datetime.now(UTC) + timedelta(seconds=50)
     assert await claim(env, root.id, **SLOW) is None
 
 
