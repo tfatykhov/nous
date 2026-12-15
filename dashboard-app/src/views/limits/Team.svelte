@@ -862,7 +862,7 @@
         <p class="field-label tools-label">Tools</p>
         {@render picker(typing.draft.tools, toggleType, 'team-type-first', memberTools)}
         {#if typeClash}<p class="clash" role="alert">{typeClash}</p>{/if}
-        {#if needsSandbox(typing.draft.tools, tools)}<p class="warn">{SANDBOX_NEEDED_TEXT}</p>{/if}
+        {#if needsSandbox(typing.draft.tools, tools)}<p class="state">{SANDBOX_NEEDED_TEXT}</p>{/if}
         {#if typesMoved && busy === null}{@render moved('The member types were changed after you began this edit. They are shown as they are now, and your draft is still here: saving it replaces them.', KEEP_LABEL, keepType)}{/if}
         <div class="actions">
           <Button type="submit" size="sm" class="max-md:min-h-11 max-md:px-4"
@@ -901,7 +901,7 @@
                 {#if built}<span class="tag" class:tag-edited={Object.hasOwn(saved, name)}>{Object.hasOwn(saved, name) ? EDITED_TEXT : BUILT_IN_TEXT}</span>{/if}
                 <p class="words">{type.about}</p>
                 <p class="line">{[`Tools: ${type.tools.map((tool) => toolWords(tool, tools)).join(', ')}.`, type.role && `Role ${type.role}.`, type.model && `Model ${type.model}.`].filter(Boolean).join(' ')}</p>
-                {#if needsSandbox(type.tools, tools)}<p class="state state-changed">{SANDBOX_NEEDED_TEXT}</p>{/if}
+                {#if needsSandbox(type.tools, tools)}<p class="state">{SANDBOX_NEEDED_TEXT}</p>{/if}
                 {#if Object.hasOwn(skippedTypes, name)}<p class="clash">{skippedTypes[name]} A task given this type is refused until you change it.</p>{/if}
                 {#if built && Object.hasOwn(saved, name)}
                   <button type="button" class="link back" disabled={busy !== null || typing !== null} aria-label="{BACK_LABEL}: {name}"

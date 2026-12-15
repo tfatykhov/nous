@@ -1049,7 +1049,8 @@ def test_box_hint_says_the_build_pattern_briefly():
     assert "without merging" in BOX_HINT and "merges only when both pass" in BOX_HINT
     assert "with after on both tasks" in BOX_HINT and "pulls the default branch" in BOX_HINT and "box_keep" in BOX_HINT
     assert "(one a call, at most 20)" in BOX_HINT and "manifest" in BOX_HINT and "main" not in BOX_HINT
-    assert len(BOX_HINT) <= 800
+    assert "goal_plan new_repository" in BOX_HINT and "not code" in BOX_HINT
+    assert len(BOX_HINT) <= 1000
     artifacts = TASK_ASSIGN_SCHEMA["input_schema"]["properties"]["artifacts"]["description"]
     assert "merge" not in artifacts  # said once, in the tool's description
     assert "files and the manifest it kept from the default branch" in TASK_ASSIGN_SCHEMA["description"]
