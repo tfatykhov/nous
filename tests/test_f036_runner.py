@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
+from nous.api.cache_optimizer import CacheBreakDetector, CacheBreakInfo
 from nous.api.runner import AgentRunner
 from nous.cognitive.schemas import FrameSelection, TurnContext
 from nous.config import Settings
+from nous.observability.model_calls import CallContext
 
 
 def _make_frame(frame_id: str = "conversation") -> FrameSelection:
@@ -245,12 +247,39 @@ def test_system_prompt_prefix_prepends_to_flat_string() -> None:
 
 def test_cache_break_detector_created_when_enabled() -> None:
     runner = _make_runner(cache_break_detection=True)
-    assert runner._cache_break_detector is not None
+    assert runner._cache_break_detector_for("s1") is not None
+    assert runner._cache_break_detector_for("s1") is runner._cache_break_detector_for("s1")
+    assert runner._cache_break_detector_for("s1") is not runner._cache_break_detector_for("s2")
 
 
 def test_cache_break_detector_none_when_disabled() -> None:
     runner = _make_runner(cache_break_detection=False)
-    assert runner._cache_break_detector is None
+    assert runner._cache_break_detector_for("s1") is None
+
+
+def test_concurrent_sessions_do_not_report_each_others_prompts_as_breaks(monkeypatch) -> None:
+    """A goal's coordinator and members share one runner: interleaved calls of two sessions are no break, a change
+    within one session still is (prod 2026-12-15: 25 false breaks in one team goal)."""
+    runner = _make_runner(cache_break_detection=True)
+    seen: list[CacheBreakInfo | None] = []
+    real = CacheBreakDetector.check
+
+    def spy(self: CacheBreakDetector, **kwargs: str) -> CacheBreakInfo | None:
+        seen.append(real(self, **kwargs))
+        return seen[-1]
+
+    monkeypatch.setattr(CacheBreakDetector, "check", spy)
+    messages = [{"role": "user", "content": "go"}]
+
+    def call(session: str, static: str) -> None:
+        system = {"static": static, "semi_stable": "", "dynamic": ""}
+        runner._build_api_payload_and_context(system, messages, call_context=CallContext(session_id=session))
+
+    for session, static in [("a", "I am A."), ("b", "I am B."), ("a", "I am A."), ("b", "I am B.")]:
+        call(session, static)
+    assert seen == [None, None, None, None]
+    call("a", "I am A, changed.")
+    assert seen[-1] is not None and seen[-1].components_changed == ["static_identity"]
 
 
 # ── Test 6: Single breakpoint strategy ──

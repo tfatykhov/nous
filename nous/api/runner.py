@@ -304,6 +304,9 @@ MAX_HISTORY_MESSAGES = 20
 # pinned by a write whose thread never returned.
 _WRITE_LOCK_WAIT_SECONDS = 30.0
 
+# F036: the most sessions whose cache break detectors a runner keeps; the least recently used goes first.
+_CACHE_BREAK_SESSIONS = 256
+
 # Re-export StreamEvent for backward compatibility
 __all__ = ["AgentRunner", "StreamEvent", "FRAME_TOOLS"]
 
@@ -660,9 +663,10 @@ class AgentRunner:
             ActionGate(settings, call_gate_model=self._call_gate_model) if settings.action_gating_enabled else None
         )
 
-        # F036: Prompt cache optimization
-        self._cache_break_detector: CacheBreakDetector | None = (
-            CacheBreakDetector() if settings.cache_break_detection_enabled else None
+        # F036: Prompt cache optimization. One detector per session: a runner serves concurrent sessions (a goal's
+        # coordinator and its members), and comparing one session's request with another's reported false breaks.
+        self._cache_break_detectors: OrderedDict[str, CacheBreakDetector] | None = (
+            OrderedDict() if settings.cache_break_detection_enabled else None
         )
 
         # SessionTimeoutMonitor back-reference for synchronous activity
@@ -2951,8 +2955,8 @@ class AgentRunner:
                     blocked,
                 )
             self._pending_corrections.pop(session_id, None)  # F026
-            if self._cache_break_detector:  # F036
-                self._cache_break_detector.reset()
+            if self._cache_break_detectors is not None:  # F036
+                self._cache_break_detectors.pop(session_id, None)
             await self._delete_conversation_state(session_id)
 
         # Lock released — safe to pop the lock entry itself. Aborted closes
@@ -2964,6 +2968,17 @@ class AgentRunner:
     # ------------------------------------------------------------------
     # API call
     # ------------------------------------------------------------------
+
+    def _cache_break_detector_for(self, session_id: str | None) -> CacheBreakDetector | None:
+        """F036: this session's cache break detector (calls without a session share one); None when detection is off."""
+        if self._cache_break_detectors is None:
+            return None
+        key = session_id or ""
+        detector = self._cache_break_detectors.pop(key, None) or CacheBreakDetector()
+        self._cache_break_detectors[key] = detector
+        while len(self._cache_break_detectors) > _CACHE_BREAK_SESSIONS:  # sessions that never closed
+            self._cache_break_detectors.popitem(last=False)
+        return detector
 
     def _build_api_payload(
         self,
@@ -3024,6 +3039,7 @@ class AgentRunner:
         """
         messages = tool_loading.references_outside(messages, tools)
         full_tools = tool_loading.sent_in_full(tools)
+        detector = self._cache_break_detector_for(call_context.session_id if call_context is not None else None)
         # One time to live for every breakpoint: the API refuses a 1h breakpoint after a 5m one.
         ttl = call_context.cache_ttl if call_context is not None else None
         cache: dict[str, str] = {"type": "ephemeral", "ttl": ttl} if ttl else {"type": "ephemeral"}
@@ -3087,9 +3103,7 @@ class AgentRunner:
                 if self._settings.cache_single_breakpoint:
                     # Only add cache_control if semi-stable hasn't changed
                     # (cache break detector will report if it did)
-                    prev_hash = (
-                        self._cache_break_detector.last_semi_stable_hash() if self._cache_break_detector else None
-                    )
+                    prev_hash = detector.last_semi_stable_hash() if detector else None
                     if prev_hash is not None:
                         if cache_hash(semi_stable_text) == prev_hash:
                             block1["cache_control"] = cache
@@ -3105,10 +3119,10 @@ class AgentRunner:
                 system_blocks.append({"type": "text", "text": dynamic_text})
 
             # F036: Run cache break detection
-            if self._cache_break_detector:
+            if detector:
                 tools_json = json.dumps(full_tools) if full_tools else ""
                 model_str = model_override or self._settings.model
-                cache_break = self._cache_break_detector.check(
+                cache_break = detector.check(
                     static_text=static_text,
                     semi_stable_text=semi_stable_text,
                     dynamic_text=dynamic_text,
