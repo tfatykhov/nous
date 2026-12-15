@@ -12,7 +12,7 @@ from f099_support import env_factory, runner_env  # noqa: F401
 from goals_support import reset_goal_report_channel  # noqa: F401
 from sqlalchemy import select, update
 from team_support import team_task as task_row
-from test_box_tools import Box, Checked, posix
+from test_box_tools import Box, Checked, posix, ran
 from test_goal_teams_assign import OUT, assign, rows, world
 from test_team_member_files import _ended_session
 
@@ -136,7 +136,8 @@ async def keep(tools_: Indexed, stamp, path: str, data: bytes, name: str | None 
     if stamp.task_id not in tools_._tries:
         await begin(tools_, stamp)
     tools_._places = Box(data)
-    answer = await tools_.keep(path, name or path.rpartition("/")[2], _box=stamp)
+    run = tools_._tries[stamp.task_id].run
+    answer = await tools_.keep(path, name or path.rpartition("/")[2], _box=stamp, _run_id=run)
     text = answer["content"][0]["text"]
     assert not answer.get("is_error"), text
     return text
@@ -145,8 +146,9 @@ async def keep(tools_: Indexed, stamp, path: str, data: bytes, name: str | None 
 async def finish(tools_: Indexed, stamp, *answers) -> None:
     if stamp.task_id not in tools_._tries:
         await begin(tools_, stamp)
-    tools_._places = Box(*(answers or (BoxRefused("no_file"),)))
-    await tools_.finish(stamp)
+    run = tools_._tries[stamp.task_id].run
+    tools_._places = Box(*(answers or (b"",)))  # by default the empty list its start made
+    await tools_.finish(stamp, run)
 
 
 def digest(data: bytes) -> str:
@@ -578,6 +580,11 @@ async def test_a_rerun_collects_only_its_own_list_and_a_late_keep_of_the_old_try
     assert old.partial and await _keeps(w) == []
     second = await begin(tools_, stamp)
     assert second != first
+    # Once the rerun started here, the first try takes no keep at all: refused before anything is written.
+    tools_._places = Box(b"later")
+    with pytest.raises(box_tools._NotAllowed):
+        await tools_._keep_output(stamp, old, "t1/later.txt", "later.txt", float("inf"))
+    assert not list((tmp_path / f"intentions/{w.root.id}/tasks/1/out").glob("*later*"))
     # The first try's list and files are left in t1/out/<first>; the rerun's end reads its own list only.
     await finish(tools_, stamp, b"new.txt\n", b"new")
     assert [c[0] for c in tools_._places.calls] == [f"t1/out/{second}.list", f"t1/out/{second}/new.txt"]
@@ -679,7 +686,9 @@ async def test_an_earlier_run_that_ends_late_leaves_the_later_runs_try_alone(run
     tools_._places = Box(b"x")
     await tools_.finish(stamp, first_run)  # the first run's end: the second's try is not its own
     answer = await tools_.keep("t1/late.py", "late.py", _box=stamp, _run_id=first_run)
-    assert not answer.get("is_error") and await _keeps(w) == [] and not tools_._tries[stamp.task_id].partial
+    assert answer.get("is_error") and "did not start here" in answer["content"][0]["text"]
+    assert not (tmp_path / f"intentions/{w.root.id}/tasks/1/out").exists()  # refused before anything was written
+    assert await _keeps(w) == [] and not tools_._tries[stamp.task_id].partial
     tools_._places = Box(b"b")
     assert not (await tools_.keep("t1/b.py", "b.py", _box=stamp, _run_id=run.id)).get("is_error")
     tools_._places = Box(b"c.py\n", b"c")
@@ -749,10 +758,122 @@ async def test_a_named_file_that_was_not_kept_makes_the_try_partial(runner_env, 
 
 
 @pg
-async def test_a_try_with_no_list_is_sealed_empty(runner_env, tmp_path):  # noqa: F811
+async def test_an_empty_list_seals_empty_and_one_that_cannot_be_read_never_seals(runner_env, tmp_path):  # noqa: F811
     w = await world(runner_env, tmp_path)
     tools_ = Indexed(w, Box())
     _row, stamp = await producer(w, 1)
-    await finish(tools_, stamp)
+    key = await begin(tools_, stamp)
+    assert tools_._places.calls[-1][0] == f"mkdir -p t1/out/{key} && : > t1/out/{key}.list"  # its start made it
+    await finish(tools_, stamp)  # the empty list
     [k] = await _keeps(w)
     assert (k.partial, k.sealed_at is not None, k.files) == (False, True, [])
+    # A list the box could not read (it answers no_file for that too) after a keep by hand: never sealed.
+    row2, stamp2 = await producer(w, 2)
+    await keep(tools_, stamp2, "t2/a.py", b"a")
+    await finish(tools_, stamp2, BoxRefused("no_file"))
+    [k2] = [k for k in await _keeps(w) if k.task_id == row2.id]
+    assert (k2.partial, k2.sealed_at, len(k2.files)) == (True, None, 1)
+    # A list whose transfer failed: the end raises, and the try is marked partial all the same.
+    row3, stamp3 = await producer(w, 3)
+    await keep(tools_, stamp3, "t3/a.py", b"a")
+    with pytest.raises(BoxRefused):
+        await finish(tools_, stamp3, BoxRefused("transfer"))
+    [k3] = [k for k in await _keeps(w) if k.task_id == row3.id]
+    assert (k3.partial, k3.sealed_at) == (True, None) and stamp3.task_id not in tools_._tries
+    # A start whose list could not be made (no room): its try is partial from the start.
+    row4, stamp4 = await producer(w, 4)
+    tools_._places = Box(ran(), ran(), ran(ended="disk"))
+    await tools_.start(stamp4, [])
+    await finish(tools_, stamp4)
+    [k4] = [k for k in await _keeps(w) if k.task_id == row4.id]
+    assert (k4.partial, k4.sealed_at) == (True, None)
+
+
+@pg
+async def test_box_keep_through_the_dispatcher_takes_the_runs_own_subtask_id(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    tools_ = Indexed(w, Box())
+    row, stamp = await producer(w, 1)
+    await begin(tools_, stamp)
+    dispatcher = ToolDispatcher()
+    dispatcher.register("box_keep", tools_.keep, box_tools.BOX_KEEP_SCHEMA)
+
+    def ctx(run_id):
+        return ExecutionContext(
+            kind="subtask",
+            session_id="subtask-1",
+            intention_id=stamp.root_id,
+            root_intention_id=stamp.root_id,
+            authority=AUTHORITY_INTERNAL,
+            worker_tools=frozenset({"box_keep", "box_run"}),
+            team_task=stamp,
+            subtask_id=run_id,
+        )
+
+    tools_._places = Box(b"x")
+    text, error = await dispatcher.dispatch("box_keep", {"path": "t1/x.py"}, context=ctx(uuid.uuid4()))
+    assert error and "did not start here" in text, text
+    assert not (tmp_path / f"intentions/{w.root.id}/tasks/1/out").exists()
+    tools_._places = Box(b"x")
+    text, error = await dispatcher.dispatch("box_keep", {"path": "t1/x.py"}, context=ctx(row.run_id))
+    assert not error, text
+    [k] = await _keeps(w)
+    assert [e["source"] for e in k.files] == ["t1/x.py"]
+
+
+@pg
+async def test_a_requeued_run_starting_here_again_keeps_the_old_runs_end_out_of_its_try(runner_env, tmp_path):  # noqa: F811
+    import asyncio
+
+    w = await world(runner_env, tmp_path)
+    tools_ = Indexed(w, Box())
+    row, stamp = await producer(w, 1)
+    first_started, second_started = asyncio.Event(), asyncio.Event()
+
+    async def first_run():  # its own asyncio task, as a worker runs it
+        await begin(tools_, stamp)
+        first_started.set()
+        await second_started.wait()
+        tools_._places = Box(b"")
+        await tools_.finish(stamp, row.run_id)  # the same run id, but not its try any more
+
+    async def second_run():
+        await first_started.wait()
+        async with w.db.session() as s:  # _settle put the same row back in the queue
+            await s.execute(update(TeamTask).where(TeamTask.id == row.id).values(lost_runs=1))
+            await s.commit()
+        await begin(tools_, stamp)
+        second_started.set()
+
+    await asyncio.gather(asyncio.create_task(first_run()), asyncio.create_task(second_run()))
+    assert stamp.task_id in tools_._tries and await _keeps(w) == []  # the old end neither ended nor sealed it
+
+    async def second_end():
+        box_tools._MINE.set({stamp.task_id: tools_._tries[stamp.task_id]})  # the second run's task, as it had it
+        await keep(tools_, stamp, "t1/a.py", b"a")
+        await finish(tools_, stamp)
+
+    await asyncio.create_task(second_end())
+    [k] = await _keeps(w)
+    assert (k.attempt, k.sealed_at is not None, len(k.files)) == (1, True, 1)
+
+
+@pg
+async def test_each_try_has_the_keep_limits_of_its_own(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(box_tools, "KEPT_FILES", 2)
+    w = await world(runner_env, tmp_path)
+    tools_ = Indexed(w, Box())
+    row, stamp = await producer(w, 1)
+    await keep(tools_, stamp, "t1/a", b"a")
+    await finish(tools_, stamp, b"b\nc\n", b"b", b"c")  # c is one too many for this try
+    [k] = await _keeps(w)
+    assert (k.partial, len(k.files)) == (True, 2)
+    async with w.db.session() as s:  # the rerun after a restart builds its files again
+        await s.execute(update(TeamTask).where(TeamTask.id == row.id).values(lost_runs=1))
+        await s.commit()
+    await begin(tools_, stamp)
+    await finish(tools_, stamp, b"b2\nc2\n", b"b2", b"c2")
+    rerun = next(k for k in await _keeps(w) if k.attempt == 1)
+    assert (rerun.partial, rerun.sealed_at is not None, len(rerun.files)) == (False, True, 2)
+    folder = tmp_path / f"intentions/{w.root.id}/tasks/1/out"
+    assert len(list(folder.iterdir())) == 4  # both tries' files stay

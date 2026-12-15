@@ -648,7 +648,8 @@ async def test_the_start_makes_the_folder_and_writes_the_checked_text_of_the_inp
     files = [team_task.InputFile("one\r\nzero​width 'q'".encode()), team_task.InputFile(b"")]
     block = await Checked(box).start(TASK, files)
     commands = [c[0] for c in box.calls]
-    assert commands[:2] == ["rm -rf t3/in", "mkdir -p t3/in"] and len(commands) == 4
+    assert commands[:2] == ["rm -rf t3/in", "mkdir -p t3/in"] and len(commands) == 5
+    assert re.fullmatch(r"mkdir -p t3/out/(\w{12}) && : > t3/out/\1\.list", commands[4])  # the try's empty list
     import base64
 
     written = commands[2].split()[2]
@@ -1148,12 +1149,12 @@ async def test_a_run_starts_in_the_box_runs_a_command_and_reports(runner_env, tm
     text, error = await assign(w, BOX, inputs=["notes/in.md"])
     assert not error, text
     [run] = await runs(w)
-    w.box.answers = [ran(), ran(), ran(), ran(0, out="twelve"), BoxRefused("no_file")]
+    w.box.answers = [ran(), ran(), ran(), ran(), ran(0, out="twelve"), b""]
     _text, result = await _execute(w, run)
     assert result.ok, result.reason
     assert [c[0] for c in w.box.calls][:2] == ["rm -rf t1/in", "mkdir -p t1/in"]
     assert "base64 -d > t1/in/input-1" in w.box.calls[2][0]
-    assert w.box.calls[3][0] == "curl -s https://www.example/"
+    assert w.box.calls[4][0] == "curl -s https://www.example/"
     first, second = w.model.calls[0], w.model.calls[1]
     assert "### The sandbox" in str(first) and "| Kettle: 12" in str(first)
     offered = {tool["name"] for tool in first["tools"]}
@@ -1184,7 +1185,7 @@ async def test_outputs_are_collected_when_the_model_runs_out_of_time(runner_env,
     w = await boxed(runner_env, tmp_path, wait_for_timeout)
     await given(w)
     [run] = await runs(w)
-    w.box.answers = [ran(), ran(), b"video.mp4\n", b"partial result"]
+    w.box.answers = [ran(), ran(), ran(), b"video.mp4\n", b"partial result"]
     running = asyncio.create_task(_execute(w, run))
     await asyncio.wait_for(waiting.wait(), 15)
     with pytest.raises(TimeoutError):
@@ -1203,7 +1204,8 @@ async def test_a_long_answer_is_cut_for_the_model_and_its_end_is_kept(runner_env
     real = ExecutionLedger.record
     monkeypatch.setattr(ExecutionLedger, "record", lambda self, *a: recorded.append(real(self, *a)) or recorded[-1])
     lines = "\n".join(f"tests/test_{n}.py::test_one PASSED [{n}]" for n in range(6000))
-    w.box.answers = [ran(), ran(), RunResult(1, None, stream(lines[:40_000], lines[-60_000:], len(lines)), stream())]
+    long = RunResult(1, None, stream(lines[:40_000], lines[-60_000:], len(lines)), stream())
+    w.box.answers = [ran(), ran(), ran(), long]
     _text, result = await _execute(w, run)
     assert result.ok
     [action] = [a for a in recorded if a.tool_name == "box_run"]
@@ -1306,35 +1308,43 @@ async def test_timeout_during_collection_waits_for_outputs_before_returning():
 
 
 async def test_final_keep_reads_only_the_listed_names_and_rechecks_access(tmp_path, at_once):
-    box = Box(ran(), ran(), b"../outside\nreport.txt\nreport.txt\nother.txt\n", b"report", b"other")
+    box = Box(ran(), ran(), ran(), b"../outside\nreport.txt\nreport.txt\nother.txt\n", b"report", b"other")
     tools_ = Checked(box, workspace_dir=str(tmp_path))
     await tools_.start(TASK, [])
     key = tools_._tries[TASK.task_id].key
     await tools_.finish(TASK)
     out = f"t3/out/{key}"
-    assert [c[0] for c in box.calls][2:] == [f"{out}.list", f"{out}/report.txt", f"{out}/other.txt"]
+    assert [c[0] for c in box.calls][3:] == [f"{out}.list", f"{out}/report.txt", f"{out}/other.txt"]
     folder = tmp_path / TASK.folder.path / "out"
     assert sorted(p.read_bytes() for p in folder.iterdir()) == [b"other", b"report"]
     await tools_.finish(TASK)  # a try ends once: nothing is read again
-    assert len(box.calls) == 5
+    assert len(box.calls) == 6
     tools_._places = box = Box(ran())
     await tools_.start(TASK, [])
     tools_.why = "this goal has stopped"
     with pytest.raises(box_tools._NotAllowed, match="stopped"):
         await tools_.finish(TASK)
-    assert len(box.calls) == 2
+    assert len(box.calls) == 3
 
 
 async def test_automatic_keeps_share_the_budget_with_manual_keeps(tmp_path, at_once, monkeypatch):
     monkeypatch.setattr(box_tools, "KEPT_FILES", 2)
     monkeypatch.setattr(box_tools, "KEPT_BYTES", 5)
-    keep_file(TASK, "a", b"123", str(tmp_path))
-    for answers in [(b"a\nb\n", b"123", b"12")] * 2 + [(b"c\n", b"3")]:
-        tools_ = Checked(Box(ran(), ran(), *answers), workspace_dir=str(tmp_path))
-        await tools_.start(TASK, [])
-        await tools_.finish(TASK)
+    tools_ = Checked(Box(ran()), workspace_dir=str(tmp_path))
+    await tools_.start(TASK, [])
+    tools_._places = Box(b"123")
+    answer = await tools_.keep("t3/a", "a", _box=TASK)
+    assert not answer.get("is_error"), answer
+    tools_._places = Box(b"b\nc\nd\n", b"12", b"3", b"4")  # b fits; c and d are over the try's two files
+    await tools_.finish(TASK)
     folder = tmp_path / TASK.folder.path / "out"
     assert sorted(p.name for p in folder.iterdir()) == ["kept-1-a", "kept-2-b"]
+    # The next try of the task (a rerun) has limits of its own.
+    tools_._places = Box(ran())
+    await tools_.start(TASK, [])
+    tools_._places = Box(b"c\n", b"3")
+    await tools_.finish(TASK)
+    assert sorted(p.name for p in folder.iterdir()) == ["kept-1-a", "kept-2-b", "kept-3-c"]
 
 
 @posix
