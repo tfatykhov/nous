@@ -327,13 +327,13 @@ async def test_a_task_number_of_a_new_session_lists_that_sessions_files(runner_e
     assert "old.py" not in block and "(1 more kept files" in block and "read_goal_file with no path" in block
     dispatcher, ctx = _reading(w, reader, boxed=True)
     text, error = await dispatcher.dispatch("read_goal_file", {}, context=ctx)
-    assert not error and "Page 1 of 1, 2 kept files" in text, text
+    assert not error and "2 of 2 kept files" in text and " more: " not in text, text
     assert f", of an earlier session, kept in intentions/{earlier.root_id}/tasks/2/out/:" in text
     assert digest(b"old") in text and digest(b"new") in text and '"kept-1-old.py"' in text
     # An earlier session's t2 is this session's: no sandbox path is given for its files.
     assert 'from "t2/old.py"' not in text and 'from "t2/new.py"' in text
-    assert (await dispatcher.dispatch("read_goal_file", {"page": 2}, context=ctx))[1]
-    assert (await dispatcher.dispatch("read_goal_file", {"page": 0}, context=ctx))[1]
+    assert (await dispatcher.dispatch("read_goal_file", {"after": "2"}, context=ctx))[1]
+    assert (await dispatcher.dispatch("read_goal_file", {"after": f"{uuid.uuid4().hex}-2-0"}, context=ctx))[1]
 
 
 def _reading(w, stamp, *, boxed: bool):
@@ -446,13 +446,13 @@ async def test_read_goal_file_names_where_a_kept_binary_file_came_from(runner_en
     dispatcher, ctx = _reading(w, reader, boxed=True)
     path = f"intentions/{w.root.id}/tasks/1/out/kept-1-logaudit.zip"
     text, error = await dispatcher.dispatch("read_goal_file", {"path": path}, context=ctx)
-    assert error and 'kept from ".home/logaudit/dist/logaudit.zip"' in text and digest(data) in text, text
+    assert error and '| ".home/logaudit/dist/logaudit.zip"' in text and digest(data) in text, text
     assert "live hint" in text and "under t1/" not in text
 
 
 def test_the_block_stays_within_its_bound():
     reader = team_task.TeamTask(uuid.uuid4(), uuid.uuid4(), 25, 1000)
-    long = "/".join(["d" * 60] * 5)  # SOURCE_CHARS-long paths
+    long = "/".join(["p" * 60] * 5)  # SOURCE_CHARS-long paths, of no hexadecimal letter
     rows_ = [
         type(
             "Row",
@@ -551,7 +551,7 @@ def test_two_tasks_that_kept_different_bytes_at_one_path_are_named():
         )
 
     block = team_work.outputs_block(reader, [row(1, "a" * 64), row(2, "b" * 64)], boxed=True, reads=True)
-    assert 'with different bytes, so choose one and say which in your report: ".home/p/a.py"' in block
+    assert 'Kept from one path with different bytes: ".home/p/a.py"' in block and "choose one" in block
     same = team_work.outputs_block(reader, [row(1, "a" * 64), row(2, "a" * 64)], boxed=True, reads=True)
     assert "different bytes" not in same
 
