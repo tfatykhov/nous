@@ -49,7 +49,7 @@ from nous.autonomy.tool_labels import tool_label
 from nous.brain import continuation, intentions
 from nous.brain.intentions import AUTHORITY_INTERNAL, IntentionSpec
 from nous.cognitive.ledger_store import redact_output, secret_matches
-from nous.goals import spend
+from nous.goals import review, spend
 from nous.goals.store import format_short_id, grant_identity
 from nous.goals.team_work import (
     BLOCKED,
@@ -650,6 +650,8 @@ class TeamTools:
             return f"Error: {_why_refused(refused)}. Nothing was started.", True
 
     async def _task_assign(self, kwargs: dict[str, Any]) -> str:
+        if "review" in kwargs and not review.REVIEW_ACTIVE:  # the review gate is built but off: nothing may start one
+            raise _Refused("task_assign has no argument named review")
         asked = await self._asked(kwargs)
         if isinstance(asked, str):  # the answer to a replay
             return asked

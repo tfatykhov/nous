@@ -69,7 +69,7 @@ DECLARE
     -- A check on a table that a migration after 106 creates waits for that migration (CI runs this script once with
     -- the migrations up to 106 and again after the later ones): until the migration is recorded the check is skipped
     -- and counted apart. Once it is, the check runs and its table must exist.
-    waits jsonb := '{"reader cannot read a device digest": "115", "reader cannot read the autonomy settings": "116", "reader cannot read the autonomy record": "116", "reader cannot read the tool guard": "116", "reader cannot read the goal tool grants": "117", "reader cannot read the pending resolutions": "119", "reader cannot read the judge verdicts": "121", "reader cannot read the second judge settings": "122", "reader cannot read the entity profiles": "123", "reader cannot read the tool-loading records": "124", "reader cannot read the team tasks": "127", "reader cannot read the team messages": "127", "reader cannot read the team checks": "127", "reader cannot read the team task keeps": "149"}';
+    waits jsonb := '{"reader cannot read a device digest": "115", "reader cannot read the autonomy settings": "116", "reader cannot read the autonomy record": "116", "reader cannot read the tool guard": "116", "reader cannot read the goal tool grants": "117", "reader cannot read the pending resolutions": "119", "reader cannot read the judge verdicts": "121", "reader cannot read the second judge settings": "122", "reader cannot read the entity profiles": "123", "reader cannot read the tool-loading records": "124", "reader cannot read the team tasks": "127", "reader cannot read the team messages": "127", "reader cannot read the team checks": "127", "reader cannot read the team task keeps": "149", "reader cannot read the review cycles": "150", "reader cannot read the reviews": "150", "reader cannot read the review items": "150", "reader cannot read the review observations": "150", "reader cannot read the review dispatches": "150"}';
     waiting int := 0;
     upsert text := 'INSERT INTO scoring.task_scores (agent_id, task_kind, task_id, finished_at, scorer_version, outcome) '
                    || 'VALUES (''verify'', ''subtask'', ''verify-1'', now(), 0, ''done_self'') '
@@ -168,6 +168,11 @@ BEGIN
         ('reader cannot read the team messages', 'nous_reader', 'SELECT body FROM brain.team_messages', 'error', NULL),
         ('reader cannot read the team checks', 'nous_reader', 'SELECT result FROM brain.team_checks', 'error', NULL),
         ('reader cannot read the team task keeps', 'nous_reader', 'SELECT files FROM brain.team_task_keeps', 'error', NULL),
+        ('reader cannot read the review cycles', 'nous_reader', 'SELECT carried FROM brain.goal_review_cycles', 'error', NULL),
+        ('reader cannot read the reviews', 'nous_reader', 'SELECT verdict FROM brain.goal_reviews', 'error', NULL),
+        ('reader cannot read the review items', 'nous_reader', 'SELECT snapshot_path FROM brain.goal_review_items', 'error', NULL),
+        ('reader cannot read the review observations', 'nous_reader', 'SELECT stdout_head FROM brain.goal_review_observations', 'error', NULL),
+        ('reader cannot read the review dispatches', 'nous_reader', 'SELECT delivery_key FROM brain.goal_review_dispatches', 'error', NULL),
         ('reader cannot INSERT', 'nous_reader', 'INSERT INTO heart.subtasks DEFAULT VALUES', 'error', NULL),
         ('reader cannot read a server file', 'nous_reader', 'SELECT pg_read_file(''/etc/hostname'')', 'error', NULL),
         ('reader cannot run a program', 'nous_reader', 'COPY (SELECT 1) TO PROGRAM ''true''', 'error', NULL),
