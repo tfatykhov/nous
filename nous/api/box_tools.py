@@ -105,7 +105,8 @@ BOX_RUN_SCHEMA: dict[str, Any] = {
         "timeout": {"type": "integer", "description": f"Seconds it may take, {RUN_SECONDS} when not given."},
         "cwd": {
             "type": "string",
-            "description": "The directory to start in, below this goal's folder, such as t3/src. Yours when not given.",
+            "description": "The directory to start in, below this goal's folder, such as t<number of your task>/src. "
+            "Yours when not given.",
         },
     },
     "required": ["command"],

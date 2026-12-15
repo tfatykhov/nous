@@ -26,6 +26,7 @@ The executors never raise: a bad call, or a failure, is a text the model reads, 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import uuid
@@ -100,6 +101,7 @@ DONE_CHECK_REQUESTS = 2
 DONE_CHECK_ITEMS = 50  # member runs, and recorded calls of the session, each read at most
 # A keep is one call per file: the check reads a summary of each task's keeps instead of the calls (``_kept_items``).
 KEEP_TOOL = "box_keep"
+KEPT_NAMES = "Its files, as the member named them, a JSON list of data:"
 REASON_CHARS = 200  # the check's reason, as the owner's message and the journal quote it
 # A supported verdict with one of these labels leaves the goal waiting for the owner. The other report labels are three,
 # so the cut to MAX_LABELS (duplicates dropped first) always keeps one of these that the judge gave.
@@ -620,10 +622,26 @@ class GoalTools:
             text = f"Session {row.session}, task t{row.n}: {said}. {ok + failed} box_keep calls, {failed} failed."
             if row.lost_runs:
                 text += f" {row.lost_runs} earlier tries were lost."
-            if names:
-                text += " Its files, as the member named them: " + ", ".join(names)
+            if names:  # the member's text: one JSON list at the end, so no name reads as the harness's words
+                text += f" {KEPT_NAMES} {json.dumps(names, ensure_ascii=False)}"
             item = {"source": "ledger", "tool": KEEP_TOOL, "status": state, "is_error": state != "complete"}
             items.append(item | {"result": text, "at": when[row.run_id]})
+        # A keep of the session that no member run above made (another run, or none) is counted, never dropped.
+        stray = (
+            select(E.status, func.count())
+            .where(
+                *goal_evidence._ledger_where(self._scope, any_status=True),
+                E.tool_name == KEEP_TOOL,
+                or_(E.subtask_id.is_(None), E.subtask_id.not_in(list(when))),
+            )
+            .group_by(E.status)
+        )
+        counts = {status: n for status, n in await s.execute(stray)}
+        if counts:
+            failed = sum(n for status, n in counts.items() if status != "success")
+            text = f"{sum(counts.values())} box_keep calls of this session not tied to a member run, {failed} failed."
+            item = {"source": "ledger", "tool": KEEP_TOOL, "status": "not_attributed", "is_error": failed > 0}
+            items.append(item | {"result": text, "at": self._scope.started_at.timestamp()})
         return items
 
     async def _tell_finished(self, s: AsyncSession, goal: Goal, claim_seq: int, reason: str | None) -> bool:
