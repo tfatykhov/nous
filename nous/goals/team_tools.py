@@ -202,7 +202,8 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
                 "uncertainty the work holds, not which tools it has. simple: a lookup, an extraction, one command or a "
                 "short summary. standard: routine research, writing or implementation. hard: debugging across modules, "
                 "long synthesis, review or "
-                "uncertain reasoning. It picks the member's model (team_status shows which) unless you name one.",
+                "uncertain reasoning. It picks the member's model (team_status shows which) unless you name one or its "
+                "member type has its own.",
             },
             "model": {
                 "type": "string",
@@ -368,6 +369,17 @@ def _no_pick(settings: Any) -> str:
     if any(model.startswith(brief_judge.CLAUDE_PREFIX) for model in worker_options.model_list(settings)):
         return "no model of the owner's list can be picked by difficulty: name one of its Claude models with model"
     return "the owner's list has no Claude model for members: the owner must enable one (Limits and tools, Team)"
+
+
+def _same_choice(task: TeamTask, kwargs: dict[str, Any]) -> bool:
+    """Whether a call at the key of ``task`` asks for the model it was given, so that it is that task's replay: a model
+    named equals the one recorded as named, and none is named when it was not. A row of before migration 151 records no
+    source: any call matches it, or one naming its model. A call that does not match is checked as a new one, so an
+    invalid call refused in the first try is refused again, and leaves the key to the call that made the task."""
+    model = kwargs.get("model") or None
+    if task.model_source is None:
+        return model is None or model == task.model
+    return model == task.model if task.model_source == "explicit" else model is None
 
 
 def _model_allowed(settings: Any, model: str) -> None:
@@ -641,7 +653,7 @@ class TeamTools:
         retry = _number(kwargs, "task")
         async with self._db.session() as s:
             task = await self._replay(s, retry)
-        if task is not None:
+        if task is not None and (retry is not None or _same_choice(task, kwargs)):
             return self._say_repeated(task, retry, self._same_texts(task, kwargs))
         asked = await self._asked(kwargs)
         answer = await self._assigned(asked)
@@ -1594,8 +1606,6 @@ class TeamTools:
                             for n, file in handed
                         ),
                     ]
-                # The owner's list as it is now, under the locks: a model taken off it meanwhile starts nothing.
-                _model_allowed(settings, asked.model)
                 stamp = team_task.build_stamp(team_task.TeamTask(task.id, self._ref.root_id, task.n, task.token_cap))
                 spec = intentions.with_bounds(
                     IntentionSpec(
@@ -1610,6 +1620,9 @@ class TeamTools:
                     ),
                     settings,
                 )
+                # The owner's list as it is now, after the last await before the run: a model taken off it starts
+                # nothing, and none is picked instead.
+                _model_allowed(settings, asked.model)
                 run = await self._heart.subtasks.create(
                     task=self._text_of(asked),
                     priority="low",

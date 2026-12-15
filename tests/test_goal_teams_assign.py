@@ -2219,6 +2219,30 @@ async def revoke_after(monkeypatch, name: str, settings, models) -> None:
     monkeypatch.setattr(TeamTools, name, then_revoked)
 
 
+async def test_a_call_refused_in_the_first_try_does_not_take_the_key_of_the_call_that_followed(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    w.env.settings._worker_models = (HAIKU, SONNET, OPUS)
+    w.env.settings._worker_member_types = {"reader": READER}
+    excluded = {**UNNAMED, "model": "claude-gone"}
+    for _try in range(2):  # the same step, its two calls, twice: room for two members, so a second could start
+        t = tools(w)
+        text, is_error = await assign(w, excluded, type="reader", on=t)
+        assert is_error and "'claude-gone' is not on the owner's model list" in text, text
+        text, is_error = await assign(w, UNNAMED, type="reader", on=t)
+        assert not is_error, text
+    assert "already given out by an earlier try" in text, text
+    assert await keys(w) == ["1:1"] and len(await runs(w)) == 1
+
+
+async def test_a_model_taken_off_while_the_parent_is_read_starts_nothing(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    w.env.settings._worker_models = (HAIKU, SONNET, OPUS)
+    await revoke_after(monkeypatch, "_parent", w.env.settings, {OPUS})
+    text, is_error = await assign(w, difficulty="hard")
+    assert is_error and "'claude-opus-5-5' is not on the owner's model list" in text, text
+    assert await runs(w) == [] and await rows(w) == []
+
+
 async def test_a_model_taken_off_during_the_check_starts_nothing(runner_env, tmp_path, monkeypatch):  # noqa: F811
     w = await world(runner_env, tmp_path)
     w.env.settings._worker_models = (HAIKU, SONNET, OPUS)
@@ -2285,9 +2309,9 @@ async def test_team_status_names_a_member_types_own_model(runner_env, tmp_path):
 async def test_the_schema_is_the_same_whatever_the_owners_list(runner_env, tmp_path):  # noqa: F811
     w = await world(runner_env, tmp_path)
     w.env.settings._worker_models = (HAIKU, SONNET, OPUS)
-    before = json.dumps(make_team_tools(tools(w))["task_assign"][0], sort_keys=True)
+    before = json.dumps(make_team_tools(tools(w))["task_assign"][0])  # the bytes, key order included
     w.env.settings._worker_models = ("claude-x",)
-    assert json.dumps(make_team_tools(tools(w))["task_assign"][0], sort_keys=True) == before
+    assert json.dumps(make_team_tools(tools(w))["task_assign"][0]) == before
 
 
 async def test_team_status_lists_the_roles_that_can_be_used_now(runner_env, tmp_path):  # noqa: F811
