@@ -679,7 +679,8 @@ class _Detector:
 async def test_the_estimate_and_the_cache_check_count_only_the_tools_sent_in_full():
     turn = await _turn("run_turn", [])
     r = turn.runner
-    r._cache_break_detector = detector = _Detector()
+    detector = _Detector()
+    r._cache_break_detector_for = lambda session_id: detector
     tools = [{"name": n, "description": n, "input_schema": {"type": "object"}} for n in OFFERED]
     window = tool_loading.open_window(ON_ALL, "chat", tools)
     window.request_tools()

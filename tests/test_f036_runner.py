@@ -4,9 +4,13 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
+import pytest
+
+from nous.api.cache_optimizer import CacheBreakDetector, CacheBreakInfo
 from nous.api.runner import AgentRunner
 from nous.cognitive.schemas import FrameSelection, TurnContext
 from nous.config import Settings
+from nous.observability.model_calls import CallContext
 
 
 def _make_frame(frame_id: str = "conversation") -> FrameSelection:
@@ -245,12 +249,39 @@ def test_system_prompt_prefix_prepends_to_flat_string() -> None:
 
 def test_cache_break_detector_created_when_enabled() -> None:
     runner = _make_runner(cache_break_detection=True)
-    assert runner._cache_break_detector is not None
+    assert runner._cache_break_detector_for("s1") is not None
+    assert runner._cache_break_detector_for("s1") is runner._cache_break_detector_for("s1")
+    assert runner._cache_break_detector_for("s1") is not runner._cache_break_detector_for("s2")
 
 
 def test_cache_break_detector_none_when_disabled() -> None:
     runner = _make_runner(cache_break_detection=False)
-    assert runner._cache_break_detector is None
+    assert runner._cache_break_detector_for("s1") is None
+
+
+def test_concurrent_sessions_do_not_report_each_others_prompts_as_breaks(monkeypatch) -> None:
+    """A goal's coordinator and members share one runner: interleaved calls of two sessions are no break, a change
+    within one session still is (prod 2026-12-15: 25 false breaks in one team goal)."""
+    runner = _make_runner(cache_break_detection=True)
+    seen: list[CacheBreakInfo | None] = []
+    real = CacheBreakDetector.check
+
+    def spy(self: CacheBreakDetector, **kwargs: str) -> CacheBreakInfo | None:
+        seen.append(real(self, **kwargs))
+        return seen[-1]
+
+    monkeypatch.setattr(CacheBreakDetector, "check", spy)
+    messages = [{"role": "user", "content": "go"}]
+
+    def call(session: str, static: str) -> None:
+        system = {"static": static, "semi_stable": "", "dynamic": ""}
+        runner._build_api_payload_and_context(system, messages, call_context=CallContext(session_id=session))
+
+    for session, static in [("a", "I am A."), ("b", "I am B."), ("a", "I am A."), ("b", "I am B.")]:
+        call(session, static)
+    assert seen == [None, None, None, None]
+    call("a", "I am A, changed.")
+    assert seen[-1] is not None and seen[-1].components_changed == ["static_identity"]
 
 
 # ── Test 6: Single breakpoint strategy ──
@@ -389,3 +420,78 @@ def test_context_logger_receives_flat_string_legacy_path() -> None:
     call_kwargs = logger_mock.log.call_args
     system_prompt_arg = call_kwargs.kwargs.get("system_prompt") or call_kwargs[1].get("system_prompt")
     assert isinstance(system_prompt_arg, str)
+
+
+def _semi_marked(runner: AgentRunner, session: str, semi: str) -> bool:
+    """Whether this session's request marks its semi-stable block for the cache."""
+    system = {"static": "I am Nous.", "semi_stable": semi, "dynamic": ""}
+    messages = [{"role": "user", "content": "go"}]
+    payload, _ = runner._build_api_payload_and_context(system, messages, call_context=CallContext(session_id=session))
+    (block,) = [b for b in payload["system"] if b.get("text") == semi]
+    return "cache_control" in block
+
+
+@pytest.mark.parametrize(
+    ("calls", "marked"),
+    [
+        ([("a", "X"), ("b", "Y"), ("a", "Y")], [True, True, False]),  # a changed: no marker, though b had "Y"
+        ([("a", "X"), ("b", "Y"), ("a", "X")], [True, True, True]),  # a unchanged: marker, though b differs
+    ],
+)
+def test_the_semi_stable_marker_follows_each_sessions_own_history(calls, marked) -> None:
+    runner = _make_runner(cache_break_detection=True)
+    assert [_semi_marked(runner, session, semi) for session, semi in calls] == marked
+
+
+def test_a_discarded_session_starts_cold_and_its_sibling_stays_warm() -> None:
+    runner = _make_runner(cache_break_detection=True)
+    _semi_marked(runner, "a", "X")
+    _semi_marked(runner, "b", "Y")
+    runner.discard_conversation("a")
+    assert _semi_marked(runner, "a", "Z") is True  # the fresh arrival is compared with nothing
+    assert _semi_marked(runner, "b", "Z") is False  # b still compares with its own "Y"
+
+
+@pytest.mark.asyncio
+async def test_an_aborted_close_keeps_the_sessions_history() -> None:
+    runner = _make_runner(cache_break_detection=True)
+    _semi_marked(runner, "a", "X")
+    assert await runner.end_conversation("a", abort_if=lambda: True) is False
+    assert _semi_marked(runner, "a", "Y") is False
+
+
+def test_the_context_ring_takes_the_calls_own_session_turn_and_frame() -> None:
+    """The shared fields hold whichever concurrent turn set them last (here b/24)."""
+    runner = _make_runner(cache_split=True)
+    logger_mock = MagicMock()
+    logger_mock.log.return_value = MagicMock(id="entry")
+    runner._context_logger = logger_mock
+    runner._current_session_id, runner._current_turn_number, runner._current_frame_id = "b", 24, "task"
+    system = {"static": "I am Nous.", "semi_stable": "", "dynamic": ""}
+    context = CallContext(session_id="a", turn_number=12, frame_id="conversation")
+    runner._build_api_payload_and_context(system, [{"role": "user", "content": "go"}], call_context=context)
+    kwargs = logger_mock.log.call_args.kwargs
+    assert (kwargs["session_id"], kwargs["turn_number"], kwargs["frame_id"]) == ("a", 12, "conversation")
+
+
+def test_a_call_with_only_its_session_borrows_nothing_from_another_sessions_turn() -> None:
+    """A reflection carries only its session; the shared fields hold another session's turn (Codex, #1085)."""
+    runner = _make_runner(cache_split=True)
+    logger_mock = MagicMock()
+    logger_mock.log.return_value = MagicMock(id="entry")
+    runner._context_logger = logger_mock
+    runner._current_session_id, runner._current_turn_number, runner._current_frame_id = "b", 24, "task"
+    runner._current_call_type = "subtask"
+    system = {"static": "I am Nous.", "semi_stable": "", "dynamic": ""}
+    messages = [{"role": "user", "content": "go"}]
+    runner._build_api_payload_and_context(system, messages, call_context=CallContext(session_id="a"))
+    kwargs = logger_mock.log.call_args.kwargs
+    assert (kwargs["session_id"], kwargs["turn_number"], kwargs["frame_id"], kwargs["call_type"]) == (
+        "a",
+        0,
+        "unknown",
+        "unknown",
+    )
+    runner._build_api_payload_and_context(system, messages, call_context=CallContext(session_id="b"))
+    kwargs = logger_mock.log.call_args.kwargs
+    assert (kwargs["turn_number"], kwargs["frame_id"], kwargs["call_type"]) == (24, "task", "subtask")

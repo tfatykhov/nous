@@ -304,6 +304,9 @@ MAX_HISTORY_MESSAGES = 20
 # pinned by a write whose thread never returned.
 _WRITE_LOCK_WAIT_SECONDS = 30.0
 
+# F036: the most sessions whose cache break detectors a runner keeps; the least recently used goes first.
+_CACHE_BREAK_SESSIONS = 256
+
 # Re-export StreamEvent for backward compatibility
 __all__ = ["AgentRunner", "StreamEvent", "FRAME_TOOLS"]
 
@@ -660,9 +663,10 @@ class AgentRunner:
             ActionGate(settings, call_gate_model=self._call_gate_model) if settings.action_gating_enabled else None
         )
 
-        # F036: Prompt cache optimization
-        self._cache_break_detector: CacheBreakDetector | None = (
-            CacheBreakDetector() if settings.cache_break_detection_enabled else None
+        # F036: Prompt cache optimization. One detector per session: a runner serves concurrent sessions (a goal's
+        # coordinator and its members), and comparing one session's request with another's reported false breaks.
+        self._cache_break_detectors: OrderedDict[str, CacheBreakDetector] | None = (
+            OrderedDict() if settings.cache_break_detection_enabled else None
         )
 
         # SessionTimeoutMonitor back-reference for synchronous activity
@@ -2854,6 +2858,8 @@ class AgentRunner:
         self._compaction_locks.pop(session_id, None)
         self._ledgers.pop(session_id, None)
         self._pending_corrections.pop(session_id, None)
+        if self._cache_break_detectors is not None:  # F036: the fresh arrival's first request is compared with none
+            self._cache_break_detectors.pop(session_id, None)
 
     async def end_conversation(
         self,
@@ -2951,8 +2957,8 @@ class AgentRunner:
                     blocked,
                 )
             self._pending_corrections.pop(session_id, None)  # F026
-            if self._cache_break_detector:  # F036
-                self._cache_break_detector.reset()
+            if self._cache_break_detectors is not None:  # F036
+                self._cache_break_detectors.pop(session_id, None)
             await self._delete_conversation_state(session_id)
 
         # Lock released — safe to pop the lock entry itself. Aborted closes
@@ -2964,6 +2970,17 @@ class AgentRunner:
     # ------------------------------------------------------------------
     # API call
     # ------------------------------------------------------------------
+
+    def _cache_break_detector_for(self, session_id: str | None) -> CacheBreakDetector | None:
+        """F036: this session's cache break detector (calls without a session share one); None when detection is off."""
+        if self._cache_break_detectors is None:
+            return None
+        key = session_id or ""
+        detector = self._cache_break_detectors.pop(key, None) or CacheBreakDetector()
+        self._cache_break_detectors[key] = detector
+        while len(self._cache_break_detectors) > _CACHE_BREAK_SESSIONS:  # sessions that never closed
+            self._cache_break_detectors.popitem(last=False)
+        return detector
 
     def _build_api_payload(
         self,
@@ -3055,6 +3072,7 @@ class AgentRunner:
         # F036: Build system blocks based on tier split or legacy
         if isinstance(system_prompt, dict):
             # 3-tier split: static, semi_stable, dynamic
+            detector = self._cache_break_detector_for(call_context.session_id if call_context is not None else None)
             static_text = system_prompt.get("static", "")
             semi_stable_text = system_prompt.get("semi_stable", "")
             dynamic_text = system_prompt.get("dynamic", "")
@@ -3087,9 +3105,7 @@ class AgentRunner:
                 if self._settings.cache_single_breakpoint:
                     # Only add cache_control if semi-stable hasn't changed
                     # (cache break detector will report if it did)
-                    prev_hash = (
-                        self._cache_break_detector.last_semi_stable_hash() if self._cache_break_detector else None
-                    )
+                    prev_hash = detector.last_semi_stable_hash() if detector else None
                     if prev_hash is not None:
                         if cache_hash(semi_stable_text) == prev_hash:
                             block1["cache_control"] = cache
@@ -3105,10 +3121,10 @@ class AgentRunner:
                 system_blocks.append({"type": "text", "text": dynamic_text})
 
             # F036: Run cache break detection
-            if self._cache_break_detector:
+            if detector:
                 tools_json = json.dumps(full_tools) if full_tools else ""
                 model_str = model_override or self._settings.model
-                cache_break = self._cache_break_detector.check(
+                cache_break = detector.check(
                     static_text=static_text,
                     semi_stable_text=semi_stable_text,
                     dynamic_text=dynamic_text,
@@ -3209,15 +3225,21 @@ class AgentRunner:
         # here: the call gets no ring entry, as when the entry itself failed.
         if self._context_logger and stats is not None:
             try:
+                # The call's own session, turn and frame when it carries them: the shared fields belong to whichever
+                # concurrent turn set them last, so they fill a gap only for a call of that same session (or none).
+                own = call_context if isinstance(call_context, CallContext) else CallContext()
+                borrow = own.session_id is None or own.session_id == self._current_session_id
                 _entry = self._context_logger.log(
-                    session_id=self._current_session_id,
-                    turn_number=self._current_turn_number,
-                    call_type=self._fork_call_type or self._current_call_type,
+                    session_id=own.session_id or self._current_session_id,
+                    turn_number=(
+                        own.turn_number if own.turn_number is not None else (self._current_turn_number if borrow else 0)
+                    ),
+                    call_type=self._fork_call_type or (self._current_call_type if borrow else "unknown"),
                     model=payload.get("model", ""),
                     system_prompt=flat_system_prompt,
                     messages=messages,
                     tools=tools,
-                    frame_id=self._current_frame_id,
+                    frame_id=own.frame_id or (self._current_frame_id if borrow else "unknown"),
                     context_window=self._get_context_window_size(),
                     payload=payload if self._settings.context_log_full_payload else None,
                     preamble=preamble,
