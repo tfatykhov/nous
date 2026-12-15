@@ -1521,3 +1521,14 @@ def _small_limits(real, floor=None):
         real(self, commands, (floor or {}).get("floor_mb", floor_mb), work_floor_mb)
 
     return init
+
+
+@pg
+async def test_a_sandbox_member_needs_difficulty_too(runner_env, tmp_path):  # noqa: F811
+    w = await boxed(runner_env, tmp_path)
+    unrated = {key: value for key, value in BOX.items() if key != "difficulty"}
+    await refused(w, "give difficulty: simple, standard or hard", unrated)
+    text, error = await assign(w, BOX, difficulty="hard")
+    assert not error, text
+    [row] = await rows(w)
+    assert (row.difficulty, row.model_source) == ("hard", "difficulty") and "box_run" in row.tools
