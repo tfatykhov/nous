@@ -482,9 +482,7 @@ def test_the_block_stays_within_its_bound():
     assert len(block) <= team_work.KEPT_CHARS and "more kept files" in block
     assert "M" * 81 not in block and "T" * 121 not in block
     assert team_work.outputs_block(reader, [], boxed=True, reads=False) == ""
-    assert "read_goal_file with no path lists them once one has" in team_work.outputs_block(
-        reader, [], boxed=True, reads=True
-    )
+    assert "No completed outputs are available to list" in team_work.outputs_block(reader, [], boxed=True, reads=True)
     # Ten paths kept twice with different bytes, each 300 characters: the line that names them counts too.
     twice = [
         type(
