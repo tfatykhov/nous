@@ -1288,13 +1288,13 @@ async def test_timeout_during_collection_waits_for_outputs_before_returning():
     release = asyncio.Event()
     kept = asyncio.Event()
 
-    async def finish(_task):
+    async def finish(_task, _run):
         entered.set()
         await release.wait()
         kept.set()
 
     team_task.set_box_start(Checked(Box()).start, finish=finish)
-    running = asyncio.create_task(team_task.finish_box(TASK))
+    running = asyncio.create_task(team_task.finish_box(TASK, TASK.task_id))
     await asyncio.wait_for(entered.wait(), 2)
     running.cancel()
     await asyncio.sleep(0)

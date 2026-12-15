@@ -1063,17 +1063,19 @@ def set_outputs_loader(fn: OutputsLoader | None) -> None:
 BoxTask = TeamTask | SoloBox
 BoxStart = Callable[[BoxTask, Sequence[InputFile]], Awaitable[str]]
 _box_start: BoxStart | None = None
-_box_finish: Callable[[BoxTask], Awaitable[None]] | None = None
+BoxFinish = Callable[[BoxTask, UUID], Awaitable[None]]  # the task, and the run (its subtask) that ends
+_box_finish: BoxFinish | None = None
 
 
-def set_box_start(fn: BoxStart | None, *, finish: Callable[[BoxTask], Awaitable[None]] | None = None) -> None:
+def set_box_start(fn: BoxStart | None, *, finish: BoxFinish | None = None) -> None:
     """Bind the start of a run in the box, or clear it. While None, no such run starts."""
     global _box_start, _box_finish
     _box_start, _box_finish = fn, finish
 
 
-async def finish_box(task: BoxTask) -> None:
-    """Collect outputs before the worker ends the row, including when its timeout interrupts the model."""
+async def finish_box(task: BoxTask, run_id: UUID) -> None:
+    """Collect the outputs of run ``run_id`` before the worker ends the row, including when its timeout interrupts the
+    model."""
     finish = _box_finish
     if finish is None:
         return
@@ -1081,7 +1083,7 @@ async def finish_box(task: BoxTask) -> None:
     async def collect() -> None:
         try:
             async with asyncio.timeout(60):
-                await finish(task)
+                await finish(task, run_id)
         except Exception as exc:
             logger.warning("Team task %s: sandbox outputs could not be kept (%s)", task.task_id, type(exc).__name__)
 

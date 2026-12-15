@@ -616,7 +616,13 @@ async def test_a_task_the_coordinator_gives_again_is_a_new_try(runner_env, tmp_p
 
 
 @pg
-async def test_a_keep_cancelled_at_its_record_marks_the_try_partial(runner_env, tmp_path, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("landed", [False, True])
+async def test_a_keep_cancelled_at_its_record_marks_the_try_partial_unless_it_landed(
+    runner_env,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+    landed,
+):
     import asyncio
 
     w = await world(runner_env, tmp_path)
@@ -627,31 +633,64 @@ async def test_a_keep_cancelled_at_its_record_marks_the_try_partial(runner_env, 
     real, started, release = box_tools.BoxTools._record, asyncio.Event(), asyncio.Event()
 
     async def held(self, task, try_, statement, files=None):
-        if statement is box_tools._APPEND:
+        if statement is box_tools._APPEND and files[0]["source"] == "t1/b.py":
             started.set()
             await release.wait()
-            return False  # the write never landed
+            if not landed:
+                return False  # the write never landed
         return await real(self, task, try_, statement, files)
 
     monkeypatch.setattr(box_tools.BoxTools, "_record", held)
     tools_._places = Box(b"b")
-    call = asyncio.create_task(tools_.keep("t1/b.py", "b.py", _box=stamp))
+    call = asyncio.create_task(tools_.keep("t1/b.py", "b.py", _box=stamp, _run_id=row.run_id))
     await asyncio.wait_for(started.wait(), 5)
     call.cancel()
     for _ in range(5):
         await asyncio.sleep(0)
-    assert try_.partial  # marked before the cancellation went on, while the record is still open
+    assert try_.partial and not call.done()  # marked before the cancellation goes on, while the record is open
     release.set()
     with pytest.raises(asyncio.CancelledError):
         await call
     assert (tmp_path / f"intentions/{w.root.id}/tasks/1/out/kept-2-b.py").read_bytes() == b"b"
+    assert try_.partial is not landed
     monkeypatch.setattr(box_tools.BoxTools, "_record", real)
     await finish(tools_, stamp)
     [k] = await _keeps(w)
-    assert (k.partial, k.sealed_at, len(k.files)) == (True, None, 1)
+    assert (k.partial, k.sealed_at is not None, len(k.files)) == (not landed, landed, 1 + landed)
     await ended(w, row)
     _reader_row, reader = await producer(w, 2)
-    assert await outputs_loader(w.db, w.agent)(reader, True, False) == ""
+    assert (digest(b"b") in await outputs_loader(w.db, w.agent)(reader, True, False)) is landed
+
+
+@pg
+async def test_an_earlier_run_that_ends_late_leaves_the_later_runs_try_alone(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    tools_ = Indexed(w, Box())
+    row, stamp = await producer(w, 1)
+    first_run = row.run_id
+    await begin(tools_, stamp)
+    async with w.db.session() as s:  # the coordinator gave the task again while the first run was still ending
+        run = Subtask(agent_id=w.agent, task="t", status="running")
+        s.add(run)
+        await s.flush()
+        await s.execute(update(TeamTask).where(TeamTask.id == row.id).values(run_id=run.id))
+        await s.commit()
+    key = await begin(tools_, stamp)
+    tools_._places = Box(b"x")
+    await tools_.finish(stamp, first_run)  # the first run's end: the second's try is not its own
+    answer = await tools_.keep("t1/late.py", "late.py", _box=stamp, _run_id=first_run)
+    assert not answer.get("is_error") and await _keeps(w) == [] and not tools_._tries[stamp.task_id].partial
+    tools_._places = Box(b"b")
+    assert not (await tools_.keep("t1/b.py", "b.py", _box=stamp, _run_id=run.id)).get("is_error")
+    tools_._places = Box(b"c.py\n", b"c")
+    await tools_.finish(stamp, run.id)
+    assert [c[0] for c in tools_._places.calls] == [f"t1/out/{key}.list", f"t1/out/{key}/c.py"]
+    [k] = await _keeps(w)
+    assert (k.run_id, k.sealed_at is not None, [e["source"] for e in k.files]) == (
+        run.id,
+        True,
+        ["t1/b.py", f"t1/out/{key}/c.py"],
+    )
 
 
 @pg

@@ -272,6 +272,8 @@ class BoxTools:
         self._keeping: defaultdict[UUID, asyncio.Lock] = defaultdict(asyncio.Lock)
         # F126: the try of each task whose run started here and has not finished. A rerun after a restart starts here
         # again, so it gets a try of its own.
+        # shortcut: a run with box_run but no box_keep never finishes here, so its try stays, a few bytes for each such
+        # run for the life of the process; drop it at the end of every run if those grow to many thousands.
         self._tries: dict[UUID, _Try] = {}
         self.relay_store: ServiceCredentialStore | None = None
 
@@ -538,7 +540,9 @@ class BoxTools:
         await screen_tool_result(text, source="box_run", url="", settings=self._settings, bus=self._bus)
         return _answer(text, error=result.ended is not None)
 
-    async def keep(self, path: str, name: str | None = None, _box: Any = None) -> dict[str, Any]:
+    async def keep(
+        self, path: str, name: str | None = None, _box: Any = None, _run_id: UUID | None = None
+    ) -> dict[str, Any]:
         """``box_keep``."""
         if _box is None:
             return _answer(_not_here("box_keep"), error=True)
@@ -550,7 +554,7 @@ class BoxTools:
         wait = max(0.0, min(BUSY_WAIT, int(self._settings.tool_timeout) - 2 * TIMEOUT_MARGIN))
 
         try:
-            try_ = self._tries.get(_box.task_id)
+            try_ = self._try_of(_box, _run_id)
             kept, size = await self._keep_output(_box, try_, path, name, time.monotonic() + wait)
         except (_NotAllowed, team_task.PathRefused) as exc:
             return _answer(f"Tool error: nothing was kept: {exc}.", error=True)
@@ -579,18 +583,22 @@ class BoxTools:
                 await self._allowed(task)
                 work = asyncio.create_task(self._publish(task, try_, source_of(goal, path), name, staged, deduplicate))
                 try:
-                    return await asyncio.shield(work)
+                    kept, size, _recorded = await asyncio.shield(work)
                 except asyncio.CancelledError:
-                    # Whether its keep is recorded is not known now. A run cancelled meanwhile is seldom one that
-                    # completes, so the try is marked partial before the cancellation goes on.
+                    # Whether its keep is recorded is not known yet: the try is partial until the work says it is, also
+                    # when this wait is cancelled again.
+                    was = try_ is not None and try_.partial
                     if try_ is not None:
                         try_.partial = True
                     await asyncio.wait([work])  # retain the lock and the staging file until the work ends
+                    if try_ is not None and not work.cancelled() and work.exception() is None:
+                        try_.partial = was or not work.result()[2]  # under the lock: no other keep marked it
                     raise
+                return kept, size
 
-    async def _publish(self, task, try_, source, name, staged, deduplicate) -> tuple[str, int]:
-        """Write the staged file into the task's out/ folder and add it to the index of ``try_``: or mark that try
-        partial."""
+    async def _publish(self, task, try_, source, name, staged, deduplicate) -> tuple[str, int, bool]:
+        """Write the staged file into the task's out/ folder and add it to the index of ``try_``, or mark that try
+        partial. The kept path, the bytes, and whether it was added."""
 
         def write() -> tuple[str, int, str]:  # in a thread: a kept file has up to 50 MiB to hash
             staged.seek(0)
@@ -605,7 +613,8 @@ class BoxTools:
             if try_ is not None:
                 try_.partial = True
             await self._record(task, try_, _PARTIAL)  # here too in case finish cannot write it
-        return kept, size
+            return kept, size, False
+        return kept, size, True
 
     async def _record(
         self, task: team_task.BoxTask, try_: _Try | None, statement: Any, files: list | None = None
@@ -661,14 +670,24 @@ class BoxTools:
         await self._when_free(task, put, time.monotonic() + BUSY_WAIT)
         return f"t{task.n}/{name}"
 
-    async def finish(self, task: team_task.BoxTask) -> None:
+    def _try_of(self, task: team_task.BoxTask, run_id: UUID | None) -> _Try | None:
+        """The try that started here for the task's run ``run_id``. None when there is none, or when a later run of
+        the task (the coordinator gave it again) started after it: an earlier run never writes in a later one's try.
+        ``run_id`` None, and a try with no run: a test's tools, which know no run."""
+        try_ = self._tries.get(task.task_id)
+        if try_ is None or None not in (run_id, try_.run) and run_id != try_.run:
+            return None
+        return try_
+
+    async def finish(self, task: team_task.BoxTask, run_id: UUID | None = None) -> None:
         """Keep the files this try listed, through the same goal and run checks as box_keep, then seal the index of
         the try (F126), after any keep of it: or mark it partial when a keep of it was not recorded or a file it named
-        not kept. Once for a try: its end."""
-        try_ = self._tries.pop(task.task_id, None)
+        not kept. Once for a try: its end. ``run_id`` is the run that ends."""
+        try_ = self._try_of(task, run_id)
         if try_ is None:
-            logger.warning("F126: task %s ended without a start here: nothing was collected", task.task_id)
+            logger.warning("F126: task %s ended without a start of its run here: nothing was collected", task.task_id)
             return
+        del self._tries[task.task_id]
         if not await self._collect(task, try_):
             try_.partial = True
         async with self._keeping[task.task_id]:
