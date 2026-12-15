@@ -172,7 +172,7 @@ BEGIN
         ('reader cannot read the reviews', 'nous_reader', 'SELECT verdict FROM brain.goal_reviews', 'error', NULL),
         ('reader cannot read the review items', 'nous_reader', 'SELECT snapshot_path FROM brain.goal_review_items', 'error', NULL),
         ('reader cannot read the review observations', 'nous_reader', 'SELECT stdout_head FROM brain.goal_review_observations', 'error', NULL),
-        ('reader cannot read the review dispatches', 'nous_reader', 'SELECT delivery_key FROM brain.goal_review_dispatches', 'error', NULL),
+        ('reader cannot read the review dispatches', 'nous_reader', 'SELECT logical_key FROM brain.goal_review_dispatches', 'error', NULL),
         ('reader cannot INSERT', 'nous_reader', 'INSERT INTO heart.subtasks DEFAULT VALUES', 'error', NULL),
         ('reader cannot read a server file', 'nous_reader', 'SELECT pg_read_file(''/etc/hostname'')', 'error', NULL),
         ('reader cannot run a program', 'nous_reader', 'COPY (SELECT 1) TO PROGRAM ''true''', 'error', NULL),

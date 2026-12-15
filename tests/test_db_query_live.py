@@ -552,7 +552,7 @@ async def test_reader_denied_reply_text(db, reader_role, reader_settings):
         "select verdict from brain.goal_reviews",
         "select snapshot_path from brain.goal_review_items",
         "select stdout_head from brain.goal_review_observations",
-        "select delivery_key from brain.goal_review_dispatches",
+        "select logical_key from brain.goal_review_dispatches",
         "select embedding from heart.facts",
         "select search_tsv from brain.decisions",
         "select * from heart.facts",

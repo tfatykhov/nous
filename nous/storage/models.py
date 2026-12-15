@@ -620,6 +620,7 @@ class Goal(Base):
 
     __tablename__ = "goals"
     __table_args__ = (
+        Index("uq_goals_id_agent", "id", "agent_id", unique=True),  # migration 150: the review records' owner key
         CheckConstraint("preset IN ('small', 'medium', 'large', 'custom')", name="goals_preset_check"),
         CheckConstraint("total_budget BETWEEN 1 AND 1000000000", name="goals_total_budget_check"),
         CheckConstraint("day_budget > 0", name="goals_day_budget_check"),
@@ -762,6 +763,7 @@ class GoalSession(Base):
     __table_args__ = (
         UniqueConstraint("goal_id", "n", name="uq_goal_sessions_n"),
         UniqueConstraint("first_subtask_id", name="uq_goal_sessions_first_subtask"),
+        Index("uq_goal_sessions_owner", "id", "goal_id", "agent_id", unique=True),  # migration 150: review owners
         CheckConstraint("n >= 1", name="goal_sessions_n_check"),
         CheckConstraint("trigger IN ('timer', 'run_now')", name="goal_sessions_trigger_check"),
         CheckConstraint(
@@ -884,6 +886,12 @@ class TeamTask(Base):
     __table_args__ = (
         UniqueConstraint("session_id", "n", name="uq_team_tasks_n"),
         UniqueConstraint("session_id", "assign_key", name="uq_team_tasks_key"),
+        Index("uq_team_tasks_owner", "id", "agent_id", "goal_id", "cycle_n", unique=True),  # migration 150
+        ForeignKeyConstraint(
+            ["agent_id", "goal_id", "cycle_n"],
+            ["brain.goal_review_cycles.agent_id", "brain.goal_review_cycles.goal_id", "brain.goal_review_cycles.n"],
+            name="fk_team_tasks_cycle",
+        ),
         CheckConstraint("side IN ('out', 'private', 'neither')", name="team_tasks_side_check"),
         CheckConstraint(
             "not_started IN ('found', 'found_twice', 'waiting', 'blocked', 'dropped')",
@@ -974,6 +982,15 @@ class TelegramDelivery(Base):
             "(state <> 'sent' AND message_id IS NULL AND sent_at IS NULL)",
             name="telegram_delivery_ack",
         ),
+        ForeignKeyConstraint(  # migration 150: a receipt's dispatch is of its goal and agent
+            ["dispatch_id", "goal_id", "agent_id"],
+            [
+                "brain.goal_review_dispatches.id",
+                "brain.goal_review_dispatches.goal_id",
+                "brain.goal_review_dispatches.agent_id",
+            ],
+            name="fk_telegram_deliveries_dispatch",
+        ),
         {"schema": "brain"},
     )
     goal_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("brain.goals.id"), primary_key=True)
@@ -990,9 +1007,7 @@ class TelegramDelivery(Base):
     message_id: Mapped[int | None] = mapped_column(BigInteger)
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Migration 150: the review dispatch that authorised this upload. NULL on a sent row is a legacy receipt.
-    dispatch_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("brain.goal_review_dispatches.id")
-    )
+    dispatch_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
@@ -1009,6 +1024,16 @@ class GoalReviewCycle(Base):
     __tablename__ = "goal_review_cycles"
     __table_args__ = (
         UniqueConstraint("agent_id", "goal_id", "n", name="uq_goal_review_cycles_owner"),
+        ForeignKeyConstraint(
+            ["goal_id", "agent_id"], ["brain.goals.id", "brain.goals.agent_id"], name="fk_goal_review_cycles_goal"
+        ),
+        # The migration adds ON DELETE SET NULL (producer_session_id): SQLAlchemy 2.0 cannot spell the column list,
+        # and a plain SET NULL would null goal_id and agent_id too.
+        ForeignKeyConstraint(
+            ["producer_session_id", "goal_id", "agent_id"],
+            ["brain.goal_sessions.id", "brain.goal_sessions.goal_id", "brain.goal_sessions.agent_id"],
+            name="fk_goal_review_cycles_session",
+        ),
         CheckConstraint(
             "state IN ('open', 'cleared', 'held', 'superseded', 'closed')", name="goal_review_cycles_state_check"
         ),
@@ -1032,16 +1057,14 @@ class GoalReviewCycle(Base):
     )
 
     agent_id: Mapped[str] = mapped_column(Text, nullable=False)
-    goal_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("brain.goals.id"), primary_key=True)
+    goal_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     n: Mapped[int] = mapped_column(Integer, primary_key=True)
     current: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     rev: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     state: Mapped[str] = mapped_column(Text, nullable=False, default="open", server_default="open")
     sched_date: Mapped[date | None] = mapped_column(Date)
-    producer_session_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("brain.goal_sessions.id")
-    )
+    producer_session_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     activated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     hold_reason: Mapped[str | None] = mapped_column(Text)
     notice_key: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), unique=True)
@@ -1064,6 +1087,16 @@ class GoalReview(Base):
             ["agent_id", "goal_id", "cycle_n"],
             ["brain.goal_review_cycles.agent_id", "brain.goal_review_cycles.goal_id", "brain.goal_review_cycles.n"],
             name="fk_goal_reviews_cycle",
+        ),
+        ForeignKeyConstraint(
+            ["task_id", "agent_id", "goal_id", "cycle_n"],
+            [
+                "brain.team_tasks.id",
+                "brain.team_tasks.agent_id",
+                "brain.team_tasks.goal_id",
+                "brain.team_tasks.cycle_n",
+            ],
+            name="fk_goal_reviews_task",
         ),
         CheckConstraint("round BETWEEN 1 AND 2", name="goal_reviews_round_check"),
         CheckConstraint(
@@ -1088,9 +1121,7 @@ class GoalReview(Base):
     goal_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     cycle_n: Mapped[int] = mapped_column(Integer, nullable=False)
     round: Mapped[int] = mapped_column(Integer, nullable=False)
-    task_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("brain.team_tasks.id"), unique=True
-    )
+    task_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), unique=True)
     run_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     try_: Mapped[int | None] = mapped_column("try", Integer)
     request: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict, server_default="{}")
@@ -1171,6 +1202,7 @@ class GoalReviewDispatch(Base):
 
     __tablename__ = "goal_review_dispatches"
     __table_args__ = (
+        UniqueConstraint("id", "goal_id", "agent_id", name="uq_goal_review_dispatches_owner"),
         ForeignKeyConstraint(
             ["agent_id", "goal_id", "cycle_n"],
             ["brain.goal_review_cycles.agent_id", "brain.goal_review_cycles.goal_id", "brain.goal_review_cycles.n"],

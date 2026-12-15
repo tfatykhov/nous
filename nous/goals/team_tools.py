@@ -634,6 +634,8 @@ class TeamTools:
     # ---- task_assign -------------------------------------------------------------------------------------------
 
     async def task_assign(self, **kwargs: Any) -> tuple[str, bool]:
+        if "review" in kwargs and not review.REVIEW_ACTIVE:  # the review gate is built but off; before the hooks below
+            return "Error: task_assign has no argument named review. Nothing was started.", True
         try:
             text, is_error = await self._answered(self._task_assign(kwargs))
         except Exception as exc:
@@ -650,8 +652,6 @@ class TeamTools:
             return f"Error: {_why_refused(refused)}. Nothing was started.", True
 
     async def _task_assign(self, kwargs: dict[str, Any]) -> str:
-        if "review" in kwargs and not review.REVIEW_ACTIVE:  # the review gate is built but off: nothing may start one
-            raise _Refused("task_assign has no argument named review")
         asked = await self._asked(kwargs)
         if isinstance(asked, str):  # the answer to a replay
             return asked

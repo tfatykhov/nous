@@ -13,9 +13,10 @@ import pytest
 from f099_support import env_factory, runner_env  # noqa: F401
 from goals_support import active, set_goal, started
 from goals_support import world as goal_world
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
-from test_goal_teams_assign import assign, refused, rows, tools, world
+from team_support import team_task
+from test_goal_teams_assign import FOUND, OUT, Client, assign, rows, tools, world
 
 from nous.goals import pacing, review
 from nous.goals.review import Observation, ReviewRefused, validate_verdict
@@ -28,7 +29,8 @@ from nous.storage.models import (
     GoalReviewItem,
     GoalReviewObservation,
     GoalSession,
-    TeamTask,
+    IntentionProposal,
+    TelegramDelivery,
 )
 
 SHA = "a" * 64
@@ -100,6 +102,8 @@ def test_the_model_rule(requirements, names, lines, large):
 def test_a_model_the_owner_does_not_allow_is_refused():
     with pytest.raises(ReviewRefused, match="not on the owner's model list"):
         review.review_model(_settings("claude-haiku-5-5"), requirements=1, names=["a.md"], lines=1)
+    with pytest.raises(ReviewRefused, match="'claude-opus-5-5' is not on the owner's model list"):
+        review.review_model(_settings("claude-sonnet-5-5"), requirements=8, names=["a.md"], lines=1)
 
 
 # ---- the cases ---------------------------------------------------------------------------------------------------
@@ -170,13 +174,20 @@ ALL_PASS = [
 ]
 
 
+DIGEST = "d" * 64  # the frozen candidate
+
+
 def judge(payload, *, observations=GOOD, code=True, prior=(), sources=None, cases=CASES):
-    raw = {"verdict": "pass", "checks": payload} if isinstance(payload, list) else payload
+    if isinstance(payload, list):
+        payload = {"verdict": "pass", "checks": payload}
+    if isinstance(payload, dict):
+        payload = {"candidate_digest": DIGEST, **payload}
     return validate_verdict(
-        raw,
+        payload,
         review_id=REVIEW,
         run_id=RUN,
         try_=1,
+        digest=DIGEST,
         cases=cases,
         observations=observations,
         sources=sources or {},
@@ -251,7 +262,7 @@ def test_a_report_check_needs_a_true_quote_from_a_frozen_source():
 
 
 def test_an_open_or_missing_earlier_finding_blocks_pass():
-    fixed = {"finding_id": "f1", "status": "fixed", "check_id": "c3"}
+    fixed = {"finding": "f1", "status": "fixed", "check_id": "c3"}
     base = {"verdict": "pass", "checks": ALL_PASS}
     assert judge({**base, "dispositions": [fixed]}, prior=["f1"]).state == "pass"
     assert judge(base, prior=["f1"]).state == "findings"
@@ -261,12 +272,39 @@ def test_an_open_or_missing_earlier_finding_blocks_pass():
     assert judge({**base, "dispositions": both}, prior=["f1"]).state == "findings"
 
 
+def test_a_contradictory_or_foreign_verdict_is_invalid():
+    base = {"verdict": "pass", "checks": ALL_PASS}
+    assert judge({**base, "candidate_digest": "e" * 64}).reasons == ("the verdict is about another candidate",)
+    no_digest = {"verdict": "pass", "checks": ALL_PASS}
+    assert (
+        validate_verdict(
+            no_digest,
+            review_id=REVIEW,
+            run_id=RUN,
+            try_=1,
+            digest=DIGEST,
+            cases=CASES,
+            observations=GOOD,
+            sources={},
+            code=True,
+        ).state
+        == "invalid"
+    )
+    assert judge({**base, "findings": ["the sum overflows"]}).state == "invalid"  # a pass with findings
+    assert judge({"verdict": "findings", "checks": ALL_PASS, "findings": ["the sum overflows"]}).state == "findings"
+    opened = {"finding": "f9", "status": "open"}
+    assert judge({**base, "dispositions": [opened]}).state == "invalid"  # no earlier findings at all
+    assert judge({**base, "dispositions": [opened]}, prior=["f1"]).state == "invalid"  # not one of them
+    fixed = {"finding": "f9", "status": "fixed", "check_id": "c3"}
+    assert judge({**base, "dispositions": [fixed]}, prior=["f1"]).state == "invalid"
+
+
 def test_the_reviewers_findings_are_findings_and_a_bad_payload_is_invalid():
     assert judge({"verdict": "findings", "checks": ALL_PASS}).state == "findings"
     assert judge({"verdict": "pass", "checks": ALL_PASS, "extra": 1}).state == "invalid"
     assert judge({"verdict": "maybe", "checks": ALL_PASS}).state == "invalid"
-    assert judge(json.dumps({"verdict": "pass", "checks": ALL_PASS})).state == "pass"
-    duplicated = '{"verdict": "findings", "verdict": "pass", "checks": []}'
+    assert judge(json.dumps({"candidate_digest": DIGEST, "verdict": "pass", "checks": ALL_PASS})).state == "pass"
+    duplicated = f'{{"candidate_digest": "{DIGEST}", "verdict": "findings", "verdict": "pass", "checks": []}}'
     assert judge(duplicated).reasons == ("the verdict is not valid JSON",)
 
 
@@ -311,7 +349,7 @@ async def test_one_current_cycle_per_goal_one_per_day_and_ownership(runner_env, 
     await _refused_row(w, _cycle(w, agent_id="someone-else"))  # the goal is another agent's
     await _add(w, _cycle(w, sched_date=date(2026, 12, 15)))
     await _refused_row(w, _cycle(w, 2))  # the old flag is not cleared
-    await _refused_row(w, _cycle(w, 2, state="held"))  # held needs a reason
+    await _refused_row(w, _cycle(w, 2, current=False, state="held"))  # held needs a reason
     await _sql(
         w, "UPDATE brain.goal_review_cycles SET current = false, state = 'closed' WHERE goal_id = :g", g=w.goal.id
     )
@@ -412,6 +450,22 @@ def test_the_session_day_is_the_pacing_zones_date_or_utcs():
 
 
 @pytest.mark.postgres_only
+async def test_the_driver_deletes_a_session_that_never_started_and_its_cycle_stays(runner_env):  # noqa: F811
+    w = await goal_world(runner_env)
+    goal, ghost = await active(w), uuid.uuid4()
+    async with w.db.session() as s:
+        row = GoalSession(agent_id=w.agent, goal_id=goal.id, n=1, trigger="timer", first_subtask_id=ghost)
+        s.add(row)
+        await s.commit()
+    await _add(w, GoalReviewCycle(agent_id=w.agent, goal_id=goal.id, n=1, opened_by="test", producer_session_id=row.id))
+    assert await w.driver._undo_start(row.id, ghost) is True
+    async with w.db.session() as s:
+        cycle = (await s.execute(select(GoalReviewCycle).where(GoalReviewCycle.goal_id == goal.id))).scalar_one()
+        assert await s.get(GoalSession, row.id) is None
+    assert (cycle.agent_id, cycle.n, cycle.producer_session_id) == (w.agent, 1, None)
+
+
+@pytest.mark.postgres_only
 async def test_a_daily_session_stores_its_day_and_older_ones_are_filled_once(runner_env):  # noqa: F811
     w = await goal_world(runner_env)
     daily, once = await active(w), await active(w, title="Once")
@@ -423,9 +477,16 @@ async def test_a_daily_session_stores_its_day_and_older_ones_are_filled_once(run
     await _sql(
         w, "UPDATE brain.goal_sessions SET sched_date = NULL, started_at = :t WHERE goal_id = :g", t=noon, g=daily.id
     )
+    # a session after migration 150 of a goal made daily later is not filled: only older sessions are
+    await _sql(
+        w, "UPDATE brain.goal_sessions SET started_at = :t WHERE goal_id = :g", t=noon.replace(hour=14), g=once.id
+    )
+    await set_goal(w, once, daily_at_minute=540)
     zoned = SimpleNamespace(goals_pacing_enabled=True, goals_timezone="Pacific/Kiritimati")
-    assert await review.backfill_session_days(w.db, zoned, w.agent) == 1
-    assert await review.backfill_session_days(w.db, SimpleNamespace(), w.agent) == 0  # never read again in UTC
+    before = noon.replace(hour=13)
+    assert await review.backfill_session_days(w.db, zoned, "another-agent", before=before) == 0
+    assert await review.backfill_session_days(w.db, zoned, w.agent, before=before) == 1
+    assert await review.backfill_session_days(w.db, SimpleNamespace(), w.agent, before=before) == 0  # never again
     async with w.db.session() as s:
         days = {g: d for g, d in (await s.execute(select(GoalSession.goal_id, GoalSession.sched_date)))}
     assert days[daily.id] == date(2026, 12, 16) and days[once.id] is None
@@ -440,6 +501,66 @@ async def test_a_daily_session_stores_its_day_and_older_ones_are_filled_once(run
     assert made == 4
 
 
+async def _session(w, goal_id, agent=None) -> uuid.UUID:
+    """An ended session row of ``goal_id`` (of ``agent``, the world's by default)."""
+    sid = uuid.uuid4()
+    await _sql(
+        w,
+        "INSERT INTO brain.goal_sessions (id, agent_id, goal_id, n, trigger, first_subtask_id, ended_at, outcome) "
+        "VALUES (:i, :a, :g, :n, 'timer', gen_random_uuid(), now(), 'no_step')",
+        i=sid,
+        a=agent or w.agent,
+        g=goal_id,
+        n=uuid.uuid4().int % 2**30,
+    )
+    return sid
+
+
+@pytest.mark.postgres_only
+async def test_a_cycles_session_a_reviews_task_and_a_receipts_dispatch_are_of_the_same_goal_and_agent(
+    runner_env,  # noqa: F811
+    tmp_path,
+):
+    w = await world(runner_env, tmp_path)
+    other = await active(w, title="Another goal")
+    # the producing session
+    await _refused_row(w, _cycle(w, producer_session_id=await _session(w, other.id)))  # another goal's
+    await _refused_row(w, _cycle(w, producer_session_id=await _session(w, w.goal.id, "someone-else")))  # agent's
+    await _add(w, _cycle(w, producer_session_id=w.row.id))
+    await _add(w, GoalReviewCycle(agent_id=w.agent, goal_id=other.id, n=1, opened_by="test"))
+    # the review's task: of this goal, this agent and this cycle
+    mine = team_task(w, w.goal, w.row, uuid.uuid4(), 1, cycle_n=1, purpose="review")
+    elsewhere = team_task(w, other, w.row, uuid.uuid4(), 2, cycle_n=1, purpose="review")
+    foreign = team_task(w, w.goal, w.row, uuid.uuid4(), 3, agent_id="someone-else", purpose="review")
+    no_cycle = team_task(w, w.goal, w.row, uuid.uuid4(), 4, purpose="review")
+    await _add(w, mine, elsewhere, foreign, no_cycle)
+    for task in (elsewhere, foreign, no_cycle):
+        await _refused_row(w, _review(w, task_id=task.id))
+    await _add(w, _review(w, task_id=mine.id))
+    # the receipt's dispatch
+    dispatch = _send(w, logical_key="slot-r")
+    theirs = _send(w, goal_id=other.id, logical_key="slot-r")
+    await _add(w, dispatch, theirs)
+
+    def receipt(goal_id, dispatch_id, agent=None) -> TelegramDelivery:
+        return TelegramDelivery(
+            goal_id=goal_id,
+            agent_id=agent or w.agent,
+            step_id="s1",
+            path="a.zip",
+            producer_root_id=uuid.uuid4(),
+            chat_id="chat-1",
+            sha256=SHA,
+            attempt_id=uuid.uuid4(),
+            state="refused",
+            dispatch_id=dispatch_id,
+        )
+
+    await _refused_row(w, receipt(w.goal.id, theirs.id))  # another goal's dispatch
+    await _refused_row(w, receipt(w.goal.id, dispatch.id, "someone-else"))  # another agent's receipt
+    await _add(w, receipt(w.goal.id, dispatch.id), receipt(w.goal.id, None))  # a legacy receipt has none
+
+
 # ---- inert ---------------------------------------------------------------------------------------------------------
 
 
@@ -451,14 +572,23 @@ def test_no_live_schema_offers_a_review():
 
 
 @pytest.mark.postgres_only
-@pytest.mark.parametrize("value", [None, {}, True, {"outputs": [{"name": "a.zip"}]}])
-async def test_task_assign_refuses_a_review_argument_and_writes_nothing(runner_env, tmp_path, value):  # noqa: F811
+async def test_task_assign_refuses_a_review_argument_before_it_writes_or_asks_anything(runner_env, tmp_path):  # noqa: F811
     w = await world(runner_env, tmp_path)
+    on = tools(w, client=Client(FOUND))
+    await assign(w, OUT, on=on)
+    await assign(w, OUT, on=on, task=1)  # stopped twice: the next call asks the owner about it
+    asked = []
+
+    async def ask_owner(arguments, why):
+        asked.append(arguments)
+
+    on.ask_owner = ask_owner
     status = await tools(w).team_status()
-    await refused(w, "task_assign has no argument named review", review=value)
-    assert await rows(w) == [] and await tools(w).team_status() == status
-    text_, is_error = await assign(w)  # the same call without it starts as before
-    assert not is_error, text_
+    for value in (True, False, None, {}, {"outputs": [{"name": "a.zip"}]}):
+        text_, is_error = await on.task_assign(**OUT, review=value)
+        assert is_error and text_ == "Error: task_assign has no argument named review. Nothing was started."
+    assert asked == [] and len(await rows(w)) == 1 and await tools(w).team_status() == status
     async with w.db.session() as s:
-        made = (await s.execute(select(TeamTask).where(TeamTask.agent_id == w.agent))).scalar_one()
-    assert (made.purpose, made.cycle_n) == ("build", None)
+        assert await s.scalar(select(func.count()).where(IntentionProposal.agent_id == w.agent)) == 0
+    await on.task_assign(**{**OUT, "title": ""})  # any other refusal still asks, as before
+    assert [a["task"] for a in asked] == [1]

@@ -5,11 +5,12 @@
 -- writes them is off (nous/goals/review.py REVIEW_ACTIVE) until PR D, which needs no further schema change.
 --   goal_sessions.sched_date: the scheduling day of a session of a goal that runs every day, stored when the session
 --     starts (the pacing zone then in force, UTC with pacing off) and never reinterpreted. Sessions from before 150
---     are filled once at startup (nous/goals/review.py backfill_session_days), only where still NULL.
+--     are filled by PR D once before activation (nous/goals/review.py backfill_session_days).
 --   cycles: at most one current cycle per goal (partial unique index: the old flag is cleared before the next
 --     insert), one cycle per goal day (sessions of the same date share it), version (compare and set), rev (the
---     candidate and criteria revision), hold_reason, the producing session, activated_at, notice_key and notice_sent
---     (one notice per goal and date), carried findings.
+--     candidate and criteria revision), hold_reason, the producing session (set to NULL when the driver deletes a
+--     session that never started, so the cycle is kept), activated_at, notice_key and notice_sent (one notice per goal
+--     and date), carried findings.
 --   reviews: rounds 1 and 2 only, one per round, one non-terminal round per cycle. A queued row has no task, run,
 --     digest, model, rev or cases yet (bound at start). late keeps rejected verdicts apart from the accepted one.
 --   items: the owner-facing name (one per review, compared case-insensitively), the selected original path apart
@@ -25,18 +26,21 @@
 --   telegram_deliveries.dispatch_id (null on a sent row means a legacy receipt), team_tasks.purpose and cycle_n.
 --   The activation marker is the nous_system.config key goal_review_activated_at:<agent_id>, written by D only.
 --   Ownership: every child names its parent with its agent_id (and goal and cycle where it has them) by a composite
---   foreign key, and a cycle's goal and agent match brain.goals.
+--   foreign key: a cycle's goal and producing session, a review's cycle and team task (of the same cycle), an item's,
+--   observation's and dispatch's review, a dispatch's cycle and a Telegram receipt's dispatch. Left to PR D in code: a
+--   review task's purpose, a claim's journal row (agent, goal, kind and body) and a send's attempt evidence.
 --
--- Writer and reader: the application only, and nothing but the session day writes these until PR D. No grant, and
--- scripts/ops/db_roles.sql is not touched, so the agent's db_query reader cannot read them. Every statement is IF NOT
--- EXISTS or drops what it adds first, so the file applies twice.
+-- Writer and reader: the application only, and nothing but the day of a new session writes these until PR D. No
+-- grant, and scripts/ops/db_roles.sql is not touched, so the agent's db_query reader cannot read them. Every
+-- statement is IF NOT EXISTS or drops what it adds first, so the file applies twice.
 --
--- Rollback: roll back the application, then drop the two foreign keys and the columns added to brain.team_tasks,
--- brain.telegram_deliveries and brain.goal_sessions, DROP TABLE brain.goal_review_dispatches,
+-- Rollback: roll back the application, then drop the foreign keys, owner indexes and columns added to
+-- brain.team_tasks, brain.telegram_deliveries and brain.goal_sessions, DROP TABLE brain.goal_review_dispatches,
 -- brain.goal_review_observations, brain.goal_review_items, brain.goal_reviews and brain.goal_review_cycles, DROP
 -- INDEX brain.uq_goals_id_agent, and delete version 150 from schema_migrations.
 
 ALTER TABLE brain.goal_sessions ADD COLUMN IF NOT EXISTS sched_date DATE;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_goal_sessions_owner ON brain.goal_sessions (id, goal_id, agent_id);
 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_goals_id_agent ON brain.goals (id, agent_id);
 
@@ -50,7 +54,7 @@ CREATE TABLE IF NOT EXISTS brain.goal_review_cycles (
     state               TEXT        NOT NULL DEFAULT 'open'
                                     CHECK (state IN ('open', 'cleared', 'held', 'superseded', 'closed')),
     sched_date          DATE,
-    producer_session_id UUID        REFERENCES brain.goal_sessions(id),
+    producer_session_id UUID,
     activated_at        TIMESTAMPTZ,
     hold_reason         TEXT,
     notice_key          UUID        UNIQUE,
@@ -62,6 +66,8 @@ CREATE TABLE IF NOT EXISTS brain.goal_review_cycles (
     PRIMARY KEY (goal_id, n),
     CONSTRAINT uq_goal_review_cycles_owner UNIQUE (agent_id, goal_id, n),
     CONSTRAINT fk_goal_review_cycles_goal FOREIGN KEY (goal_id, agent_id) REFERENCES brain.goals (id, agent_id),
+    CONSTRAINT fk_goal_review_cycles_session FOREIGN KEY (producer_session_id, goal_id, agent_id)
+        REFERENCES brain.goal_sessions (id, goal_id, agent_id) ON DELETE SET NULL (producer_session_id),
     CONSTRAINT chk_goal_review_cycles_held CHECK (state <> 'held' OR hold_reason IS NOT NULL)
 );
 
@@ -70,13 +76,22 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_goal_review_cycles_current
 CREATE UNIQUE INDEX IF NOT EXISTS uq_goal_review_cycles_day
     ON brain.goal_review_cycles (goal_id, sched_date) WHERE sched_date IS NOT NULL;
 
+ALTER TABLE brain.team_tasks ADD COLUMN IF NOT EXISTS purpose TEXT NOT NULL DEFAULT 'build';
+ALTER TABLE brain.team_tasks ADD COLUMN IF NOT EXISTS cycle_n INTEGER;
+ALTER TABLE brain.team_tasks DROP CONSTRAINT IF EXISTS team_tasks_purpose_check;
+ALTER TABLE brain.team_tasks ADD CONSTRAINT team_tasks_purpose_check CHECK (purpose IN ('build', 'review'));
+ALTER TABLE brain.team_tasks DROP CONSTRAINT IF EXISTS fk_team_tasks_cycle;
+ALTER TABLE brain.team_tasks ADD CONSTRAINT fk_team_tasks_cycle FOREIGN KEY (agent_id, goal_id, cycle_n)
+    REFERENCES brain.goal_review_cycles (agent_id, goal_id, n);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_team_tasks_owner ON brain.team_tasks (id, agent_id, goal_id, cycle_n);
+
 CREATE TABLE IF NOT EXISTS brain.goal_reviews (
     id            UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
     agent_id      TEXT        NOT NULL,
     goal_id       UUID        NOT NULL,
     cycle_n       INTEGER     NOT NULL,
     round         INTEGER     NOT NULL CHECK (round BETWEEN 1 AND 2),
-    task_id       UUID        UNIQUE REFERENCES brain.team_tasks(id),
+    task_id       UUID        UNIQUE,
     run_id        UUID,
     try           INTEGER     CHECK (try >= 0),
     request       JSONB       NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(request) = 'object'),
@@ -102,6 +117,8 @@ CREATE TABLE IF NOT EXISTS brain.goal_reviews (
     CONSTRAINT uq_goal_reviews_cycle UNIQUE (id, agent_id, goal_id, cycle_n),
     CONSTRAINT fk_goal_reviews_cycle FOREIGN KEY (agent_id, goal_id, cycle_n)
         REFERENCES brain.goal_review_cycles (agent_id, goal_id, n),
+    CONSTRAINT fk_goal_reviews_task FOREIGN KEY (task_id, agent_id, goal_id, cycle_n)
+        REFERENCES brain.team_tasks (id, agent_id, goal_id, cycle_n),
     CONSTRAINT chk_goal_reviews_frozen CHECK (
         state NOT IN ('frozen', 'running', 'pass', 'findings')
         OR (digest IS NOT NULL AND model IS NOT NULL AND rev IS NOT NULL AND cases IS NOT NULL
@@ -176,6 +193,7 @@ CREATE TABLE IF NOT EXISTS brain.goal_review_dispatches (
     detail        JSONB       NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(detail) = 'object'),
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT uq_goal_review_dispatches_owner UNIQUE (id, goal_id, agent_id),
     CONSTRAINT fk_goal_review_dispatches_cycle FOREIGN KEY (agent_id, goal_id, cycle_n)
         REFERENCES brain.goal_review_cycles (agent_id, goal_id, n),
     CONSTRAINT fk_goal_review_dispatches_review FOREIGN KEY (review_id, agent_id, goal_id, cycle_n)
@@ -201,13 +219,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_goal_review_dispatches_attempt
 CREATE UNIQUE INDEX IF NOT EXISTS uq_goal_review_dispatches_claim
     ON brain.goal_review_dispatches (goal_id, journal_seq) WHERE journal_seq IS NOT NULL;
 
-ALTER TABLE brain.telegram_deliveries
-    ADD COLUMN IF NOT EXISTS dispatch_id UUID REFERENCES brain.goal_review_dispatches(id);
-
-ALTER TABLE brain.team_tasks ADD COLUMN IF NOT EXISTS purpose TEXT NOT NULL DEFAULT 'build';
-ALTER TABLE brain.team_tasks ADD COLUMN IF NOT EXISTS cycle_n INTEGER;
-ALTER TABLE brain.team_tasks DROP CONSTRAINT IF EXISTS team_tasks_purpose_check;
-ALTER TABLE brain.team_tasks ADD CONSTRAINT team_tasks_purpose_check CHECK (purpose IN ('build', 'review'));
-ALTER TABLE brain.team_tasks DROP CONSTRAINT IF EXISTS fk_team_tasks_cycle;
-ALTER TABLE brain.team_tasks ADD CONSTRAINT fk_team_tasks_cycle FOREIGN KEY (agent_id, goal_id, cycle_n)
-    REFERENCES brain.goal_review_cycles (agent_id, goal_id, n);
+ALTER TABLE brain.telegram_deliveries ADD COLUMN IF NOT EXISTS dispatch_id UUID;
+ALTER TABLE brain.telegram_deliveries DROP CONSTRAINT IF EXISTS fk_telegram_deliveries_dispatch;
+ALTER TABLE brain.telegram_deliveries ADD CONSTRAINT fk_telegram_deliveries_dispatch
+    FOREIGN KEY (dispatch_id, goal_id, agent_id) REFERENCES brain.goal_review_dispatches (id, goal_id, agent_id);

@@ -1,8 +1,14 @@
-"""The team-goal review quality gate: built, inactive (PR B of the review spec v4).
+"""The team-goal review quality gate: built, inactive (PR B; codex-tasks/TEAM-REVIEW-SPEC-FINAL-2026-12-15.md).
 
 Pure helpers the gate will use once ``REVIEW_ACTIVE`` is on (PR D): the report text as frozen, the candidate digest,
 the review model, the frozen cases and the verdict validator with its strict JSON decoding. Nothing here is called by a
-live goal: ``task_assign`` refuses a ``review`` argument while the gate is inactive (``team_tools._task_assign``).
+live goal: ``task_assign`` refuses a ``review`` argument while the gate is inactive (``team_tools.task_assign``).
+
+Left to PR D (the schema needs nothing more): check a claim's journal row against its agent, goal, kind and body at
+binding and at finish; check a send's attempt evidence (a ledger entry or Telegram attempt that succeeded, never an
+outcome value alone); give a review only a task of purpose ``review`` and of its own cycle at binding; refuse a review
+model while worker options are off (``worker_options.model_problem`` then checks nothing); run
+``backfill_session_days`` once before activation.
 """
 
 from __future__ import annotations
@@ -13,6 +19,7 @@ import re
 import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import PurePosixPath
 from typing import Any, Literal
 
@@ -192,7 +199,7 @@ class Check(BaseModel):
 class Disposition(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    finding_id: str = Field(min_length=1, max_length=40)
+    finding: str = Field(min_length=1, max_length=40)
     status: Literal["fixed", "open"]
     check_id: str | None = Field(default=None, max_length=40)
 
@@ -202,6 +209,7 @@ class Verdict(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    candidate_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     verdict: Literal["pass", "findings"]
     checks: list[Check] = Field(max_length=60)
     dispositions: list[Disposition] = Field(default_factory=list, max_length=60)
@@ -249,22 +257,31 @@ def validate_verdict(
     review_id: uuid.UUID,
     run_id: uuid.UUID,
     try_: int,
+    digest: str,
     cases: Sequence[Mapping[str, str]],
     observations: Iterable[Observation],
     sources: Mapping[str, str],
     code: bool,
     prior: Sequence[str] = (),
 ) -> Outcome:
-    """The harness's reading of a review's verdict: ``invalid`` when it does not parse, does not fit its schema, or
-    cites evidence that is not there or does not show what it claims; ``findings`` when a check failed or did not run,
-    a case or the code run is missing, or an earlier finding (``prior``, by id) is not shown fixed; ``pass`` only
-    otherwise and only when the reviewer said pass. ``raw`` as text is decoded strictly (a key twice is invalid)."""
+    """The harness's reading of a review's verdict: ``invalid`` when it does not parse, does not fit its schema, names
+    another candidate than the frozen ``digest``, passes with findings, disposes of a finding ``prior`` does not
+    hold, or cites evidence that is not there or does not show what it claims; ``findings`` when a check failed or did
+    not run, a case or the code run is missing, or an earlier finding (``prior``, by id) is not shown fixed; ``pass``
+    only otherwise and only when the reviewer said pass. ``raw`` as text is decoded
+    strictly (a key twice is invalid)."""
     try:
         verdict = Verdict.model_validate(strict_loads(raw) if isinstance(raw, str) else raw)
     except json.JSONDecodeError:
         return _invalid("the verdict is not valid JSON")
     except ValidationError:
         return _invalid("the verdict does not fit its schema")
+    if verdict.candidate_digest != digest:
+        return _invalid("the verdict is about another candidate")
+    if verdict.verdict == "pass" and verdict.findings:
+        return _invalid("the verdict passes and lists findings")
+    if unknown := {d.finding for d in verdict.dispositions} - set(prior):
+        return _invalid(f"the verdict disposes of {len(unknown)} finding(s) this review was not given")
     by_case = {case["case_id"]: case for case in cases}
     seen = {(o.review_id, o.run_id, o.try_, o.call_id): o for o in observations}
     check_ids: set[str] = set()
@@ -321,8 +338,8 @@ def validate_verdict(
             {"check_id": "derived-run", "case_id": "", "result": "not_run", "reason": "no run in the sandbox"}
         )
     passed = {check["check_id"] for check in checks if check["result"] == "pass"}
-    still_open = {d.finding_id for d in verdict.dispositions if d.status == "open"}
-    done = {d.finding_id for d in verdict.dispositions if d.status == "fixed" and d.check_id in passed} - still_open
+    still_open = {d.finding for d in verdict.dispositions if d.status == "open"}
+    done = {d.finding for d in verdict.dispositions if d.status == "fixed" and d.check_id in passed} - still_open
     reasons = [f"earlier finding {f} is not shown fixed" for f in prior if f not in done]
     reasons += [f"{check['check_id']}: {check['result']}" for check in checks if check["result"] != "pass"]
     if verdict.verdict == "findings":
@@ -333,19 +350,22 @@ def validate_verdict(
 # ---- the session day -------------------------------------------------------------------------------------------
 
 
-async def backfill_session_days(db: Database, settings: Any, agent_id: str) -> int:
-    """Store the scheduling day of each session of a goal that runs every day that started before migration 150 (the
-    driver stores it since), in the pacing zone in force now, or UTC with pacing off. Only NULL days are written, so a
-    day once stored is never read again in another zone. The number of sessions filled."""
+async def backfill_session_days(db: Database, settings: Any, agent_id: str, *, before: datetime) -> int:
+    """Store the scheduling day of each session that started before ``before`` (when migration 150 was applied: the
+    driver stores the day of every later daily session when it starts) of a goal that runs every day, and return how
+    many were filled. Not wired: PR D runs it once per agent before activation, behind a per-agent marker. The pacing
+    zone and whether a goal runs every day are read from the settings and goals as they are NOW, an approximation for
+    sessions started under another zone or schedule. Only NULL days are written."""
     tz = pacing.zone(settings)
     async with db.session() as s:
         result = await s.execute(
             text(
                 "UPDATE brain.goal_sessions AS s SET sched_date = (s.started_at AT TIME ZONE :zone)::date "
                 "FROM brain.goals AS g WHERE g.id = s.goal_id AND g.agent_id = s.agent_id "
-                "AND g.daily_at_minute IS NOT NULL AND s.sched_date IS NULL AND s.agent_id = :agent"
+                "AND g.daily_at_minute IS NOT NULL AND s.sched_date IS NULL AND s.agent_id = :agent "
+                "AND s.started_at < :before"
             ),
-            {"zone": "UTC" if tz is None else tz.key, "agent": agent_id},
+            {"zone": "UTC" if tz is None else tz.key, "agent": agent_id, "before": before},
         )
         await s.commit()
     return result.rowcount
