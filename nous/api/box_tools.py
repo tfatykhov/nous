@@ -821,6 +821,8 @@ class BoxTools:
         try:
             access = await self._allowed(task)
             try_ = _Try(uuid4().hex[:12], *await self._started(task))
+            async with self._keeping[task.task_id]:  # an earlier run's keeps end here, not after the commands below
+                self._tries[task.task_id] = try_
             # Last: its empty list, so that at the end a list that cannot be read is told from one that names nothing.
             # Without it the run still starts, and its try is partial.
             make_list = f"mkdir -p {mine}/out/{try_.key} && : > {mine}/out/{try_.key}.list"
@@ -851,7 +853,6 @@ class BoxTools:
         except (BoxDown, BoxLost) as exc:
             raise team_task.TeamTaskError("not run: the sandbox is not answering") from exc
         try_.partial = not (room and listed)  # its list was not made
-        self._tries[task.task_id] = try_
         # A worker's task runs one run after another: keep only its tries that still run, and this one.
         mine_now = {k: v for k, v in (_MINE.get() or {}).items() if self._tries.get(k) is v}
         _MINE.set({**mine_now, task.task_id: try_})

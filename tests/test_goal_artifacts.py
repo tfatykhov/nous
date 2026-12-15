@@ -22,7 +22,7 @@ from nous.api import box_tools
 from nous.api.execution_context import ExecutionContext
 from nous.api.tools import ToolDispatcher
 from nous.autonomy import sandbox
-from nous.box.client import BoxRefused
+from nous.box.client import BoxDown, BoxRefused
 from nous.brain.intentions import AUTHORITY_INTERNAL
 from nous.goals import team_work
 from nous.goals.team_work import outputs_loader, register_goal_file_tool, task_loader
@@ -945,3 +945,22 @@ async def test_a_file_this_try_kept_listed_again_at_its_limits_is_free(runner_en
     rerun = next(k for k in await _keeps(w) if k.attempt == 1)
     assert (rerun.partial, rerun.sealed_at is not None) == (False, True)
     assert len({f["kept_as"] for f in rerun.files}) == 2  # each kept once, from two sources
+
+
+@pg
+async def test_a_new_start_ends_the_earlier_runs_keeps_before_its_box_commands(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    tools_ = Indexed(w, Box())
+    row, stamp = await producer(w, 1)
+    await begin(tools_, stamp)
+    run = tools_._tries[stamp.task_id].run
+    async with w.db.session() as s:  # requeued: the next start is a new try of the same run
+        await s.execute(update(TeamTask).where(TeamTask.id == row.id).values(lost_runs=1))
+        await s.commit()
+    tools_._places = Box(BoxDown("down"))  # its commands never run
+    with pytest.raises(team_task.TeamTaskError):
+        await tools_.start(stamp, [])
+    tools_._places = Box(b"late")
+    answer = await tools_.keep("t1/late", "late", _box=stamp, _run_id=run)
+    assert answer.get("is_error") and "ended" in answer["content"][0]["text"]
+    assert not (tmp_path / f"intentions/{w.root.id}/tasks/1/out").exists()
