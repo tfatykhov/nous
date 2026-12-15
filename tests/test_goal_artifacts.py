@@ -125,7 +125,16 @@ async def ended(w, row, status="completed", outcome="completed") -> None:
         await s.commit()
 
 
+async def begin(tools_: Indexed, stamp) -> str:
+    """A start of the stamp's run here: a try of its own, pinned to the task's run and lost_runs now. Its key."""
+    tools_._places = Box()
+    await tools_.start(stamp, [])
+    return tools_._tries[stamp.task_id].key
+
+
 async def keep(tools_: Indexed, stamp, path: str, data: bytes, name: str | None = None) -> str:
+    if stamp.task_id not in tools_._tries:
+        await begin(tools_, stamp)
     tools_._places = Box(data)
     answer = await tools_.keep(path, name or path.rpartition("/")[2], _box=stamp)
     text = answer["content"][0]["text"]
@@ -134,6 +143,8 @@ async def keep(tools_: Indexed, stamp, path: str, data: bytes, name: str | None 
 
 
 async def finish(tools_: Indexed, stamp, *answers) -> None:
+    if stamp.task_id not in tools_._tries:
+        await begin(tools_, stamp)
     tools_._places = Box(*(answers or (BoxRefused("no_file"),)))
     await tools_.finish(stamp)
 
@@ -159,6 +170,7 @@ async def g21(w):
                 continue  # kept at the end, through out/
             await keep(tools_, stamp, path, content(path), name)
         if n == 1:
+            tools_.readme = f"t1/out/{tools_._tries[stamp.task_id].key}/README.md"  # the try's own folder
             await finish(tools_, stamp, b"README.md\n", content(".home/logaudit/README.md"))
         else:
             await finish(tools_, stamp)
@@ -181,7 +193,7 @@ async def test_the_packager_of_g21_is_shown_every_kept_file_with_its_path_and_di
     paths = all_g21_paths()
     assert len(paths) == 15  # QA's four tests and eleven files of the package
     for path in paths:
-        source = path if not path.endswith("README.md") else "t1/out/README.md"
+        source = path if not path.endswith("README.md") else tools_.readme
         assert f"sha256 {digest(content(path))}, {len(content(path))} bytes, " in block, path
         assert f", from {json.dumps(source)}" in block, path
     assert f"below {folder}/" in block and "live hint" in block and "sha256sum -c" in block and "cp --parents" in block
@@ -222,6 +234,7 @@ async def test_a_rerun_that_drops_a_file_does_not_list_it(runner_env, tmp_path):
     async with w.db.session() as s:
         await s.execute(update(TeamTask).where(TeamTask.id == row.id).values(lost_runs=1))
         await s.commit()
+    await begin(tools_, stamp)  # the rerun starts
     await keep(tools_, stamp, "/work/" + tools_.folder + "/files/./t1/a.py", b"a2")
     _reader_row, reader = await producer(w, 2)
     load = outputs_loader(w.db, w.agent)
@@ -241,33 +254,40 @@ async def test_a_rerun_that_drops_a_file_does_not_list_it(runner_env, tmp_path):
 
 
 @pg
-async def test_a_try_whose_keep_was_not_indexed_is_not_sealed(runner_env, tmp_path, monkeypatch):  # noqa: F811
+async def test_a_try_whose_keep_was_not_indexed_is_partial_and_never_sealed(runner_env, tmp_path, monkeypatch):  # noqa: F811
     w = await world(runner_env, tmp_path)
     tools_ = Indexed(w, Box())
     row, stamp = await producer(w, 1)
     real = box_tools.BoxTools._record
 
-    async def lost_once(self, task, files, *, seal=False):
-        return False if files and files[0]["source"] == "t1/out/r.txt" else await real(self, task, files, seal=seal)
+    async def lost_once(self, task, try_, statement, files=None):
+        if files and files[0]["source"].endswith("/r.txt"):
+            return False
+        return await real(self, task, try_, statement, files)
 
     monkeypatch.setattr(box_tools.BoxTools, "_record", lost_once)
     await finish(tools_, stamp, b"r.txt\n", b"r")
     assert (tmp_path / f"intentions/{w.root.id}/tasks/1/out/kept-1-r.txt").read_bytes() == b"r"
-    assert [k.sealed_at for k in await _keeps(w)] == []
-    # A file kept by hand whose record was lost holds the seal of its try back too.
+    assert [(k.partial, k.sealed_at, k.files) for k in await _keeps(w)] == [(True, None, [])]
+    # A file kept by hand whose record was lost, and whose mark could not be written either, holds the seal back too:
+    # finish writes the mark, and a second end of the same try does not seal it.
     monkeypatch.setattr(box_tools.BoxTools, "_record", real)
     row2, stamp2 = await producer(w, 2)
 
-    async def lost(self, task, files, *, seal=False):
+    async def lost(self, task, try_, statement, files=None):
         return False
 
     monkeypatch.setattr(box_tools.BoxTools, "_record", lost)
     await keep(tools_, stamp2, "t2/a.py", b"a")
+    assert [k for k in await _keeps(w) if k.task_id == row2.id] == []
     monkeypatch.setattr(box_tools.BoxTools, "_record", real)
     await finish(tools_, stamp2)
-    assert [k for k in await _keeps(w) if k.task_id == row2.id] == []
-    await finish(tools_, stamp2)  # a later try in this process is not held back
-    assert [k.sealed_at is not None for k in await _keeps(w) if k.task_id == row2.id] == [True]
+    await finish(tools_, stamp2)  # its run's end once more: a new start of the same run and lost_runs
+    mine = [k for k in await _keeps(w) if k.task_id == row2.id]
+    assert [(k.partial, k.sealed_at) for k in mine] == [(True, None)]
+    await ended(w, row2)
+    _reader_row, reader = await producer(w, 3)
+    assert await outputs_loader(w.db, w.agent)(reader, True, False) == ""
 
 
 @posix  # a kept file is compared through a folder handle, which Windows has not
@@ -276,13 +296,16 @@ async def test_a_listed_file_kept_already_is_indexed_with_the_earlier_kept_file(
     w = await world(runner_env, tmp_path)
     tools_ = Indexed(w, Box())
     row, stamp = await producer(w, 1)
-    await keep(tools_, stamp, "t1/out/r.txt", b"r")
+    key = await begin(tools_, stamp)
+    await keep(tools_, stamp, f"t1/out/{key}/r.txt", b"r")
     await finish(tools_, stamp, b"r.txt\n", b"r")  # the same name and bytes: the earlier kept file
     [entry] = await _keeps(w)
     kept = f"intentions/{w.root.id}/tasks/1/out/kept-1-r.txt"
     assert entry.sealed_at is not None
     assert sorted(p.name for p in (tmp_path / kept).parent.iterdir()) == ["kept-1-r.txt"]
-    assert entry.files == [{"source": "t1/out/r.txt", "kept_as": kept, "size": 1, "sha256": digest(b"r")}] * 2
+    # The exact repeat is recorded once; the second line is the same file under the path the list named.
+    same = {"source": f"t1/out/{key}/r.txt", "kept_as": kept, "size": 1, "sha256": digest(b"r")}
+    assert entry.files == [same]
 
 
 @pg
@@ -338,7 +361,16 @@ async def test_a_producer_that_reads_private_things_is_never_listed_nor_read(run
         (tmp_path / kept).write_text(f"secret {n}", encoding="utf-8")
         entry = {"source": f"t{n}/x.md", "kept_as": kept, "size": 8, "sha256": digest(f"secret {n}".encode())}
         async with w.db.session() as s:
-            s.add(TeamTaskKeep(agent_id=w.agent, task_id=row.id, attempt=0, files=[entry], sealed_at=row.created_at))
+            s.add(
+                TeamTaskKeep(
+                    agent_id=w.agent,
+                    task_id=row.id,
+                    run_id=row.run_id,
+                    attempt=0,
+                    files=[entry],
+                    sealed_at=row.created_at,
+                )
+            )
             await s.commit()
         await ended(w, row)
     # Whoever reads, an online member or one of the private side, is shown the same: the rule asks the producer only,
@@ -497,8 +529,9 @@ def test_a_solo_run_and_tools_without_a_database_index_nothing():
 
     tools_ = Checked(Box())
     solo = team_task.SoloBox(uuid.uuid4(), uuid.uuid4())
-    assert asyncio.run(tools_._record(solo, [{"source": None}])) is True
-    assert asyncio.run(tools_._record(team_task.TeamTask(uuid.uuid4(), uuid.uuid4(), 1, 1), [])) is True
+    assert asyncio.run(tools_._record(solo, None, box_tools._APPEND, [{"source": None}])) is True
+    stamp = team_task.TeamTask(uuid.uuid4(), uuid.uuid4(), 1, 1)
+    assert asyncio.run(tools_._record(stamp, None, box_tools._SEAL)) is True
 
 
 def test_two_tasks_that_kept_different_bytes_at_one_path_are_named():
@@ -521,3 +554,166 @@ def test_two_tasks_that_kept_different_bytes_at_one_path_are_named():
     assert 'with different bytes, so choose one and say which in your report: ".home/p/a.py"' in block
     same = team_work.outputs_block(reader, [row(1, "a" * 64), row(2, "a" * 64)], boxed=True, reads=True)
     assert "different bytes" not in same
+
+
+# ---- Codex review of 4a044481: each try its own, and a seal that is whole and final ---------------------------------
+
+
+@pg
+async def test_a_rerun_collects_only_its_own_list_and_a_late_keep_of_the_old_try_writes_nothing(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    tools_ = Indexed(w, Box())
+    row, stamp = await producer(w, 1)
+    first = await begin(tools_, stamp)
+    old = tools_._tries[stamp.task_id]
+    async with w.db.session() as s:  # a restart cut the run off; it was put back in the queue as the same row
+        await s.execute(update(TeamTask).where(TeamTask.id == row.id).values(lost_runs=1))
+        await s.commit()
+    # A keep of the first try that comes late is not counted as the rerun's: no row is written, the try is partial.
+    tools_._places = Box(b"late")
+    assert await tools_._keep_output(stamp, old, "t1/late.txt", "late.txt", float("inf")) == (
+        f"intentions/{w.root.id}/tasks/1/out/kept-1-late.txt",
+        4,
+    )
+    assert old.partial and await _keeps(w) == []
+    second = await begin(tools_, stamp)
+    assert second != first
+    # The first try's list and files are left in t1/out/<first>; the rerun's end reads its own list only.
+    await finish(tools_, stamp, b"new.txt\n", b"new")
+    assert [c[0] for c in tools_._places.calls] == [f"t1/out/{second}.list", f"t1/out/{second}/new.txt"]
+    await ended(w, row)
+    _reader_row, reader = await producer(w, 2)
+    block = await outputs_loader(w.db, w.agent)(reader, True, True)
+    assert digest(b"new") in block and "late" not in block
+    [kept] = await _keeps(w)
+    assert (kept.attempt, kept.run_id, kept.sealed_at is not None) == (1, row.run_id, True)
+
+
+@pg
+async def test_a_task_the_coordinator_gives_again_is_a_new_try(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    tools_ = Indexed(w, Box())
+    row, stamp = await producer(w, 1)
+    await keep(tools_, stamp, "t1/dropped.py", b"dropped")
+    await finish(tools_, stamp)
+    await ended(w, row, status="failed", outcome="errored")
+    # The same task row, a new run, the same lost_runs.
+    async with w.db.session() as s:
+        run = Subtask(agent_id=w.agent, task="t", status="running")
+        s.add(run)
+        await s.flush()
+        await s.execute(update(TeamTask).where(TeamTask.id == row.id).values(run_id=run.id))
+        await s.commit()
+    row.run_id = run.id
+    await keep(tools_, stamp, "t1/kept.py", b"kept")
+    await finish(tools_, stamp)
+    await ended(w, row)
+    keeps = await _keeps(w)
+    assert sorted((k.attempt, len(k.files), k.sealed_at is not None) for k in keeps) == [(0, 1, True), (0, 1, True)]
+    _reader_row, reader = await producer(w, 2)
+    block = await outputs_loader(w.db, w.agent)(reader, True, True)
+    assert digest(b"kept") in block and digest(b"dropped") not in block
+
+
+@pg
+async def test_a_keep_cancelled_at_its_record_marks_the_try_partial(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    import asyncio
+
+    w = await world(runner_env, tmp_path)
+    tools_ = Indexed(w, Box())
+    row, stamp = await producer(w, 1)
+    await keep(tools_, stamp, "t1/a.py", b"a")
+    try_ = tools_._tries[stamp.task_id]
+    real, started, release = box_tools.BoxTools._record, asyncio.Event(), asyncio.Event()
+
+    async def held(self, task, try_, statement, files=None):
+        if statement is box_tools._APPEND:
+            started.set()
+            await release.wait()
+            return False  # the write never landed
+        return await real(self, task, try_, statement, files)
+
+    monkeypatch.setattr(box_tools.BoxTools, "_record", held)
+    tools_._places = Box(b"b")
+    call = asyncio.create_task(tools_.keep("t1/b.py", "b.py", _box=stamp))
+    await asyncio.wait_for(started.wait(), 5)
+    call.cancel()
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert try_.partial  # marked before the cancellation went on, while the record is still open
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    assert (tmp_path / f"intentions/{w.root.id}/tasks/1/out/kept-2-b.py").read_bytes() == b"b"
+    monkeypatch.setattr(box_tools.BoxTools, "_record", real)
+    await finish(tools_, stamp)
+    [k] = await _keeps(w)
+    assert (k.partial, k.sealed_at, len(k.files)) == (True, None, 1)
+    await ended(w, row)
+    _reader_row, reader = await producer(w, 2)
+    assert await outputs_loader(w.db, w.agent)(reader, True, False) == ""
+
+
+@pg
+async def test_nothing_is_added_after_the_seal_and_a_seal_again_changes_nothing(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    tools_ = Indexed(w, Box())
+    _row, stamp = await producer(w, 1)
+    await keep(tools_, stamp, "t1/a.py", b"a")
+    try_ = tools_._tries[stamp.task_id]
+    await finish(tools_, stamp)
+    [before] = await _keeps(w)
+    entry = {"source": "t1/b.py", "kept_as": "x/kept-2-b.py", "size": 1, "sha256": digest(b"b")}
+    assert await tools_._record(stamp, try_, box_tools._APPEND, [entry]) is False
+    assert await tools_._record(stamp, try_, box_tools._PARTIAL) is False
+    assert await tools_._record(stamp, try_, box_tools._SEAL) is True
+    [after] = await _keeps(w)
+    assert (after.files, after.sealed_at, after.partial) == (before.files, before.sealed_at, False)
+    assert len(after.files) == 1
+
+
+@pg
+async def test_an_exact_repeat_is_recorded_once_and_another_source_is_kept(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    tools_ = Indexed(w, Box())
+    _row, stamp = await producer(w, 1)
+    await begin(tools_, stamp)
+    try_ = tools_._tries[stamp.task_id]
+    entry = {"source": "t1/r.txt", "kept_as": "x/kept-1-r.txt", "size": 1, "sha256": digest(b"r")}
+    alias = {**entry, "source": "t1/out/k/r.txt"}
+    for files in ([entry], [entry], [alias], [entry]):
+        assert await tools_._record(stamp, try_, box_tools._APPEND, files) is True
+    [k] = await _keeps(w)
+    assert k.files == [entry, alias]
+
+
+@pg
+@pytest.mark.parametrize(
+    ("listed", "answers", "complete"),
+    [
+        (b"a.txt\nmissing.txt\n", (b"a", BoxRefused("no_file")), False),  # a named file is not there
+        (b"a.txt\n../x\n", (b"a",), False),  # a name that cannot be kept
+        (b"a.txt\n\n", (b"a",), True),
+    ],
+)
+async def test_a_named_file_that_was_not_kept_makes_the_try_partial(runner_env, tmp_path, listed, answers, complete):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    tools_ = Indexed(w, Box())
+    row, stamp = await producer(w, 1)
+    await finish(tools_, stamp, listed, *answers)
+    assert (tmp_path / f"intentions/{w.root.id}/tasks/1/out/kept-1-a.txt").read_bytes() == b"a"
+    [k] = await _keeps(w)
+    assert (k.partial, k.sealed_at is not None, len(k.files)) == (not complete, complete, 1)
+    await ended(w, row)
+    _reader_row, reader = await producer(w, 2)
+    assert (digest(b"a") in await outputs_loader(w.db, w.agent)(reader, True, False)) is complete
+
+
+@pg
+async def test_a_try_with_no_list_is_sealed_empty(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    tools_ = Indexed(w, Box())
+    _row, stamp = await producer(w, 1)
+    await finish(tools_, stamp)
+    [k] = await _keeps(w)
+    assert (k.partial, k.sealed_at is not None, k.files) == (False, True, [])

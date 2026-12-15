@@ -928,9 +928,10 @@ class TeamTask(Base):
 
 
 class TeamTaskKeep(Base):
-    """What one try of a team task kept, and where each file came from (migration 149, F126). ``attempt`` is the task's
-    ``lost_runs`` at the try; ``files`` holds ``{source, kept_as, size, sha256}`` objects; ``sealed_at`` is set when the
-    try's final collection ended."""
+    """What one try of a team task kept, and where each file came from (migration 149, F126). A try is the task's run
+    (``run_id``) and its ``lost_runs`` when that run started (``attempt``); ``files`` holds ``{source, kept_as, size,
+    sha256}`` objects; ``sealed_at`` is set when the try's final collection ended complete, and ``partial`` marks a try
+    that lost a keep: it is never sealed."""
 
     __tablename__ = "team_task_keeps"
     __table_args__ = {"schema": "brain"}
@@ -938,9 +939,11 @@ class TeamTaskKeep(Base):
     task_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("brain.team_tasks.id"), primary_key=True
     )
+    run_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     attempt: Mapped[int] = mapped_column(Integer, primary_key=True)
     agent_id: Mapped[str] = mapped_column(Text, nullable=False)
-    files: Mapped[list] = mapped_column(JSONB, nullable=False, default=list, server_default="'[]'::jsonb")
+    files: Mapped[list] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
+    partial: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     sealed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 

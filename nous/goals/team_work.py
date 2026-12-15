@@ -224,8 +224,9 @@ def shares(side: str, tools: Sequence[str]) -> bool:
 
 async def kept_outputs(s: AsyncSession, agent_id: str, reader: team_task.TeamTask) -> list[Any]:
     """The files kept by the tasks of the reader's goal that any member may read (``shares``), whose run completed:
-    for each such task, its try that ran last (``lost_runs``), when its final collection ended (sealed). In order of
-    the tasks; each row has the task's root_id, n, member, title, files and the goal's short_id."""
+    for each such task, the try of its run now (``run_id``) that ran last (``lost_runs``), when its final collection
+    ended complete (sealed, never partial). In order of the tasks; each row has the task's root_id, n, member, title,
+    files and the goal's short_id."""
     rows = await s.execute(
         producers(
             agent_id,
@@ -246,6 +247,7 @@ async def kept_outputs(s: AsyncSession, agent_id: str, reader: team_task.TeamTas
             and_(
                 TeamTaskKeep.task_id == TeamTask.id,
                 TeamTaskKeep.agent_id == agent_id,
+                TeamTaskKeep.run_id == TeamTask.run_id,
                 TeamTaskKeep.attempt == TeamTask.lost_runs,
             ),
         )
@@ -254,6 +256,7 @@ async def kept_outputs(s: AsyncSession, agent_id: str, reader: team_task.TeamTas
             Subtask.status == "completed",
             Subtask.final_outcome == "completed",
             TeamTaskKeep.sealed_at.is_not(None),
+            TeamTaskKeep.partial.is_(False),
         )
         .order_by(TeamTask.created_at, TeamTask.n)
     )
