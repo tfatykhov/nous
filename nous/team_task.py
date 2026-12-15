@@ -1045,22 +1045,37 @@ def set_task_loader(fn: TaskLoader | None) -> None:
     _task_loader = fn
 
 
+# F126: what a run's prompt says of the files earlier tasks of its goal kept, for the run's stamp, whether it works in
+# the sandbox and whether it has read_goal_file ("" for none). Raises when that cannot be read.
+OutputsLoader = Callable[[TeamTask, bool, bool], Awaitable[str]]
+_outputs_loader: OutputsLoader | None = None
+OUTPUTS_UNREAD = "### Files earlier tasks kept\nThe list of the files earlier tasks of this goal kept was not read now."
+
+
+def set_outputs_loader(fn: OutputsLoader | None) -> None:
+    """Bind the block of the files earlier tasks kept, or clear it. While None, a run's prompt has no such block."""
+    global _outputs_loader
+    _outputs_loader = fn
+
+
 # The start of a run whose list names a tool of the separate box (F125): its folder and input files there, and what its
 # prompt says of the box. Raises TeamTaskError when the box is not there for it.
 BoxTask = TeamTask | SoloBox
 BoxStart = Callable[[BoxTask, Sequence[InputFile]], Awaitable[str]]
 _box_start: BoxStart | None = None
-_box_finish: Callable[[BoxTask], Awaitable[None]] | None = None
+BoxFinish = Callable[[BoxTask, UUID], Awaitable[None]]  # the task, and the run (its subtask) that ends
+_box_finish: BoxFinish | None = None
 
 
-def set_box_start(fn: BoxStart | None, *, finish: Callable[[BoxTask], Awaitable[None]] | None = None) -> None:
+def set_box_start(fn: BoxStart | None, *, finish: BoxFinish | None = None) -> None:
     """Bind the start of a run in the box, or clear it. While None, no such run starts."""
     global _box_start, _box_finish
     _box_start, _box_finish = fn, finish
 
 
-async def finish_box(task: BoxTask) -> None:
-    """Collect outputs before the worker ends the row, including when its timeout interrupts the model."""
+async def finish_box(task: BoxTask, run_id: UUID) -> None:
+    """Collect the outputs of run ``run_id`` before the worker ends the row, including when its timeout interrupts the
+    model."""
     finish = _box_finish
     if finish is None:
         return
@@ -1068,7 +1083,7 @@ async def finish_box(task: BoxTask) -> None:
     async def collect() -> None:
         try:
             async with asyncio.timeout(60):
-                await finish(task)
+                await finish(task, run_id)
         except Exception as exc:
             logger.warning("Team task %s: sandbox outputs could not be kept (%s)", task.task_id, type(exc).__name__)
 
@@ -1317,9 +1332,19 @@ async def run_block(settings: Any, subtask: Any, task: TeamTask | None, images: 
             "whole value or inside a longer text such as code: the service gets the file's bytes there as base64, "
             "which code that runs on the service's side decodes. The strings:\n" + names
         )
-    from nous.api.tool_classes import BOX_TOOLS
+    from nous.api.tool_classes import BOX_TOOLS, READ_GOAL_FILE
 
-    if BOX_TOOLS.isdisjoint(record.tools):
+    boxed, reads = not BOX_TOOLS.isdisjoint(record.tools), READ_GOAL_FILE in record.tools
+    if _outputs_loader is not None and (boxed or reads):
+        try:
+            kept = await _outputs_loader(task, boxed, reads)
+        except Exception as e:
+            logger.warning(
+                "Team task %s: earlier tasks' kept files were not listed (%s)", task.task_id, type(e).__name__
+            )
+            kept = OUTPUTS_UNREAD + (" read_goal_file with no path lists them." if reads else "")
+        block = "\n\n".join(part for part in (block, kept) if part)
+    if not boxed:
         return block
     if _box_start is None:
         raise TeamTaskError("not run: this server has no sandbox")

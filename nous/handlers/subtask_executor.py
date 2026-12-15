@@ -503,12 +503,12 @@ async def execute_hardened(
             break
     except (Exception, asyncio.CancelledError):
         if outputs is not None:
-            await team_task.finish_box(outputs)
+            await team_task.finish_box(outputs, subtask.id)
         raise
     else:
         if outputs is not None:
             try:
-                await team_task.finish_box(outputs)
+                await team_task.finish_box(outputs, subtask.id)
             except asyncio.CancelledError:
                 # The worker's timeout can arrive while an otherwise finished run is collecting its files.
                 cancelled = True

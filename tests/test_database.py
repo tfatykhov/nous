@@ -141,6 +141,8 @@ async def test_all_tables_exist(db):
         ("brain", "provider_jobs"),
         ("brain", "team_messages"),
         ("brain", "team_checks"),
+        # F126 where each file a team task kept came from, by try (migration 149)
+        ("brain", "team_task_keeps"),
         # heart (21)
         ("heart", "episodes"),
         # heart.episode_decisions dropped by migration 068 (no runtime writer;

@@ -662,7 +662,7 @@ def _build_goals(
     from nous.goals.store import GoalStore
     from nous.goals.team import chain_limits
     from nous.goals.team_log import TeamLog
-    from nous.goals.team_work import LostRuns, task_loader
+    from nous.goals.team_work import LostRuns, outputs_loader, task_loader
 
     tool_grants = None
     if settings.goal_tool_grants_enabled and runner is not None:
@@ -678,6 +678,7 @@ def _build_goals(
     continuation.set_goal_report_channel(report_channel)
     continuation.set_chain_limits(chain_limits)
     team_task.set_task_loader(task_loader(database, settings.agent_id, settings))
+    team_task.set_outputs_loader(outputs_loader(database, settings.agent_id))
     chain = GoalChain(database, settings, store, tool_grants=tool_grants, heart=heart, api_client=api_client)
     if runner is not None:
         runner.set_team_outward_check(chain.outward_refusal)
@@ -2763,6 +2764,7 @@ async def shutdown_components(components: dict) -> None:
     continuation.set_goal_report_channel(None)
     continuation.set_chain_limits(None)
     team_task.set_task_loader(None)
+    team_task.set_outputs_loader(None)
     team_task.set_relay_credentials(None)
     team_task.set_box_start(None)
     register_shared_settings(None)  # nothing reads it any more; a later probe in this process reads the env again

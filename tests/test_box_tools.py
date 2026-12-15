@@ -7,6 +7,7 @@ import asyncio
 import inspect
 import json
 import os
+import re
 import shutil
 import stat
 import tempfile
@@ -23,7 +24,7 @@ from goals_support import (
     started,
 )
 from goals_support import world as solo_world
-from sqlalchemy import update
+from sqlalchemy import select, update
 from test_goal_teams_assign import OUT, PRIVATE, Client, assign, refused, rows, runs, set_goal, tools, world
 
 from nous import main, team_task, worker_options
@@ -44,7 +45,7 @@ from nous.config import Settings
 from nous.goals.team_tools import BOX_HINT, TASK_ASSIGN_SCHEMA, make_team_tools
 from nous.goals.team_work import task_loader
 from nous.handlers.subtask_executor import execute_hardened
-from nous.storage.models import Subtask, TeamTask
+from nous.storage.models import Subtask, TeamTask, TeamTaskKeep
 
 pg = pytest.mark.postgres_only
 posix = pytest.mark.skipif(os.name == "nt", reason="links and modes are POSIX's")
@@ -647,7 +648,8 @@ async def test_the_start_makes_the_folder_and_writes_the_checked_text_of_the_inp
     files = [team_task.InputFile("one\r\nzero​width 'q'".encode()), team_task.InputFile(b"")]
     block = await Checked(box).start(TASK, files)
     commands = [c[0] for c in box.calls]
-    assert commands[:2] == ["rm -rf t3/in", "mkdir -p t3/in"] and len(commands) == 4
+    assert commands[:2] == ["rm -rf t3/in", "mkdir -p t3/in"] and len(commands) == 5
+    assert re.fullmatch(r"mkdir -p t3/out/(\w{12}) && : > t3/out/\1\.list", commands[4])  # the try's empty list
     import base64
 
     written = commands[2].split()[2]
@@ -1147,19 +1149,19 @@ async def test_a_run_starts_in_the_box_runs_a_command_and_reports(runner_env, tm
     text, error = await assign(w, BOX, inputs=["notes/in.md"])
     assert not error, text
     [run] = await runs(w)
-    w.box.answers = [ran(), ran(), ran(), ran(0, out="twelve"), BoxRefused("no_file")]
+    w.box.answers = [ran(), ran(), ran(), ran(), ran(0, out="twelve"), b""]
     _text, result = await _execute(w, run)
     assert result.ok, result.reason
     assert [c[0] for c in w.box.calls][:2] == ["rm -rf t1/in", "mkdir -p t1/in"]
     assert "base64 -d > t1/in/input-1" in w.box.calls[2][0]
-    assert w.box.calls[3][0] == "curl -s https://www.example/"
+    assert w.box.calls[4][0] == "curl -s https://www.example/"
     first, second = w.model.calls[0], w.model.calls[1]
     assert "### The sandbox" in str(first) and "| Kettle: 12" in str(first)
     offered = {tool["name"] for tool in first["tools"]}
     assert BOX_TOOLS <= offered and not offered & {"bash", "write_file", "read_file", "recall_deep"}
     assert "twelve" in str(second) and "Exit code: 0" in str(second)
     assert "Ten minutes or less remain" not in str(second)
-    assert w.box.calls[-1][0] == f"t1/out/{(await rows(w))[0].id.hex}.list"
+    assert re.fullmatch(r"t1/out/[0-9a-f]{12}\.list", w.box.calls[-1][0])  # the try's own list
 
 
 @pg
@@ -1183,7 +1185,7 @@ async def test_outputs_are_collected_when_the_model_runs_out_of_time(runner_env,
     w = await boxed(runner_env, tmp_path, wait_for_timeout)
     await given(w)
     [run] = await runs(w)
-    w.box.answers = [ran(), ran(), b"video.mp4\n", b"partial result"]
+    w.box.answers = [ran(), ran(), ran(), b"video.mp4\n", b"partial result"]
     running = asyncio.create_task(_execute(w, run))
     await asyncio.wait_for(waiting.wait(), 15)
     with pytest.raises(TimeoutError):
@@ -1202,7 +1204,8 @@ async def test_a_long_answer_is_cut_for_the_model_and_its_end_is_kept(runner_env
     real = ExecutionLedger.record
     monkeypatch.setattr(ExecutionLedger, "record", lambda self, *a: recorded.append(real(self, *a)) or recorded[-1])
     lines = "\n".join(f"tests/test_{n}.py::test_one PASSED [{n}]" for n in range(6000))
-    w.box.answers = [ran(), ran(), RunResult(1, None, stream(lines[:40_000], lines[-60_000:], len(lines)), stream())]
+    long = RunResult(1, None, stream(lines[:40_000], lines[-60_000:], len(lines)), stream())
+    w.box.answers = [ran(), ran(), ran(), long]
     _text, result = await _execute(w, run)
     assert result.ok
     [action] = [a for a in recorded if a.tool_name == "box_run"]
@@ -1215,6 +1218,21 @@ async def test_a_long_answer_is_cut_for_the_model_and_its_end_is_kept(runner_env
         if isinstance(block, dict) and block.get("type") == "tool_result"
     ]
     assert "Exit code: 1" in answer[-400:] and len(answer) < 32_000
+
+
+@pg
+async def test_a_run_keeps_a_file_by_hand_and_its_end_seals_its_try(runner_env, tmp_path, at_once):  # noqa: F811
+    w = await boxed(runner_env, tmp_path, [use("box_keep", path="t1/r.txt")], [REPORT])
+    row, _stamp = await given(w)
+    [run] = await runs(w)
+    w.box.answers = [ran(), ran(), ran(), b"r", b""]  # its start, the keep, its empty list
+    _text, result = await _execute(w, run)
+    assert result.ok, result.reason
+    assert "Kept as" in str(w.model.calls[1]), w.model.calls[1]
+    async with w.db.session() as s:
+        [k] = (await s.execute(select(TeamTaskKeep).where(TeamTaskKeep.task_id == row.id))).scalars().all()
+    assert (k.run_id, k.attempt, k.partial, k.sealed_at is not None) == (row.run_id, 0, False, True)
+    assert [e["source"] for e in k.files] == ["t1/r.txt"]
 
 
 @pg
@@ -1287,13 +1305,13 @@ async def test_timeout_during_collection_waits_for_outputs_before_returning():
     release = asyncio.Event()
     kept = asyncio.Event()
 
-    async def finish(_task):
+    async def finish(_task, _run):
         entered.set()
         await release.wait()
         kept.set()
 
     team_task.set_box_start(Checked(Box()).start, finish=finish)
-    running = asyncio.create_task(team_task.finish_box(TASK))
+    running = asyncio.create_task(team_task.finish_box(TASK, TASK.task_id))
     await asyncio.wait_for(entered.wait(), 2)
     running.cancel()
     await asyncio.sleep(0)
@@ -1305,12 +1323,19 @@ async def test_timeout_during_collection_waits_for_outputs_before_returning():
 
 
 async def test_final_keep_reads_only_the_listed_names_and_rechecks_access(tmp_path, at_once):
-    box = Box(b"../outside\nreport.txt\nreport.txt\nother.txt\n", b"report", b"other")
+    box = Box(ran(), ran(), ran(), b"../outside\nreport.txt\nreport.txt\nother.txt\n", b"report", b"other")
     tools_ = Checked(box, workspace_dir=str(tmp_path))
+    await tools_.start(TASK, [])
+    key = tools_._tries[TASK.task_id].key
     await tools_.finish(TASK)
-    assert [c[0] for c in box.calls] == [f"t3/out/{TASK.task_id.hex}.list", "t3/out/report.txt", "t3/out/other.txt"]
+    out = f"t3/out/{key}"
+    assert [c[0] for c in box.calls][3:] == [f"{out}.list", f"{out}/report.txt", f"{out}/other.txt"]
     folder = tmp_path / TASK.folder.path / "out"
     assert sorted(p.read_bytes() for p in folder.iterdir()) == [b"other", b"report"]
+    await tools_.finish(TASK)  # a try ends once: nothing is read again
+    assert len(box.calls) == 6
+    tools_._places = box = Box(ran())
+    await tools_.start(TASK, [])
     tools_.why = "this goal has stopped"
     with pytest.raises(box_tools._NotAllowed, match="stopped"):
         await tools_.finish(TASK)
@@ -1320,14 +1345,21 @@ async def test_final_keep_reads_only_the_listed_names_and_rechecks_access(tmp_pa
 async def test_automatic_keeps_share_the_budget_with_manual_keeps(tmp_path, at_once, monkeypatch):
     monkeypatch.setattr(box_tools, "KEPT_FILES", 2)
     monkeypatch.setattr(box_tools, "KEPT_BYTES", 5)
-    keep_file(TASK, "a", b"123", str(tmp_path))
-    for _ in range(2):
-        tools_ = Checked(Box(b"a\nb\n", b"123", b"12"), workspace_dir=str(tmp_path))
-        await tools_.finish(TASK)
-    tools_ = Checked(Box(b"c\n", b"3"), workspace_dir=str(tmp_path))
+    tools_ = Checked(Box(ran()), workspace_dir=str(tmp_path))
+    await tools_.start(TASK, [])
+    tools_._places = Box(b"123")
+    answer = await tools_.keep("t3/a", "a", _box=TASK)
+    assert not answer.get("is_error"), answer
+    tools_._places = Box(b"b\nc\nd\n", b"12", b"3", b"4")  # b fits; c and d are over the try's two files
     await tools_.finish(TASK)
     folder = tmp_path / TASK.folder.path / "out"
     assert sorted(p.name for p in folder.iterdir()) == ["kept-1-a", "kept-2-b"]
+    # The next try of the task (a rerun) has limits of its own.
+    tools_._places = Box(ran())
+    await tools_.start(TASK, [])
+    tools_._places = Box(b"c\n", b"3")
+    await tools_.finish(TASK)
+    assert sorted(p.name for p in folder.iterdir()) == ["kept-1-a", "kept-2-b", "kept-3-c"]
 
 
 @posix
@@ -1347,8 +1379,9 @@ async def test_the_tools_and_the_server_together(tmp_path, at_once, monkeypatch)
         assert not (await call(tools_, command="echo kept > r.txt"))[1]
         text, error, _ = await call(tools_, "box_keep", path="t3/r.txt")
         assert not error and (tmp_path / f"intentions/{ROOT_ID}/tasks/3/out/kept-1-r.txt").read_bytes() == b"kept\n"
-        manifest = f"out/{TASK.task_id.hex}.list"
-        assert not (await call(tools_, command=f"mkdir -p out && cp r.txt out/result && echo result > {manifest}"))[1]
+        out = f"out/{tools_._tries[TASK.task_id].key}"
+        command = f"mkdir -p {out} && cp r.txt {out}/result && echo result > {out}.list"
+        assert not (await call(tools_, command=command))[1]
         tools_.left = 1
         await tools_.finish(TASK)
         assert (tmp_path / TASK.folder.path / "out/kept-2-result").read_bytes() == b"kept\n"
