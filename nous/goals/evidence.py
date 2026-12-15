@@ -32,6 +32,7 @@ from uuid import UUID
 from sqlalchemy import Text, cast, exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from nous import team_task
 from nous.brain import intentions
 from nous.brain.continuation import INTENT_SESSION_PREFIX
 from nous.storage.models import ExecutionDAG, ExecutionLedgerEntry, GoalSession, Intention, Subtask
@@ -142,6 +143,7 @@ def _subtask_where(scope: Scope) -> list[Any]:
     return [
         Subtask.agent_id == scope.agent_id,
         Subtask.status == "completed",
+        ~Subtask.metadata_.has_key(team_task.SYNTHETIC_KEY),  # a session's start is not work that closes a step
         _lineage(scope, intentions.SOURCE_SUBTASK, Subtask.id),
     ]
 

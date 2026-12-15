@@ -265,9 +265,10 @@ def _evidence_rooms(monkeypatch, *, ended: bool = False, **kw) -> list[int]:
     rooms: list[int] = []
     real = charter._evidence_lines
 
-    def spy(citeable, root_dir, room):
-        rooms.append(room)
-        return real(citeable, root_dir, room)
+    def spy(citeable, root_dir, room, **kw):
+        if room:  # not the probe at no room that sizes the head (charter._floor)
+            rooms.append(room)
+        return real(citeable, root_dir, room, **kw)
 
     monkeypatch.setattr(charter, "_evidence_lines", spy)
     for _name, goal, tools, until, _pace_line in CHARTERS:

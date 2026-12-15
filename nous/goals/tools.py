@@ -26,6 +26,7 @@ The executors never raise: a bad call, or a failure, is a text the model reads, 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import uuid
@@ -42,7 +43,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from nous.autonomy import sandbox, sandbox_files
 from nous.brain import continuation
-from nous.goals import evidence, owner_message
+from nous.cognitive.ledger_store import redact_output
+from nous.goals import evidence, owner_message, team_work
 from nous.goals import evidence as goal_evidence
 from nous.goals import team as goal_team
 from nous.goals.quote import STEP_EVIDENCE_MAX, STEP_EVIDENCE_REF_MAX, STEP_TEXT_MAX, _visible, neutralize
@@ -71,6 +73,7 @@ from nous.storage.models import (
     IntentionProposal,
     Subtask,
     TeamTask,
+    TeamTaskKeep,
     TelegramDelivery,
 )
 
@@ -97,6 +100,10 @@ DONE_CLAIMS_PER_SESSION = 3  # done claims one session may write
 DONE_CHECK_SECONDS = 60.0
 DONE_CHECK_REQUESTS = 2
 DONE_CHECK_ITEMS = 50  # member runs, and recorded calls of the session, each read at most
+# A keep is one call per file: the check reads a summary of each task's keeps instead of the calls (``_kept_items``).
+KEEP_TOOL = "box_keep"
+KEPT_NAMES = "A JSON list of data, each a file's name as it was kept, then where it was kept from:"
+KEPT_PART = "kept_files"  # the status of an item that lists a task's kept files
 REASON_CHARS = 200  # the check's reason, as the owner's message and the journal quote it
 # A supported verdict with one of these labels leaves the goal waiting for the owner. The other report labels are three,
 # so the cut to MAX_LABELS (duplicates dropped first) always keeps one of these that the judge gave.
@@ -105,6 +112,32 @@ DONE_CHECK_HOLDING_LABELS = frozenset({"asks_for_verdict", "scope_gap", "claim_n
 # whether the coordinator's words match what was done.
 DONE_WHEN_CAP = DONE_WHEN_MAX_CHARS  # read whole up to the most a goal holds; the plan and the claim may be cut
 DONE_CLAIM = "Every success criterion of the task is met, so the goal is done. The coordinator's summary: {claim}"
+
+
+def _kept_parts(head: str, listed: list[list[str]]) -> list[str] | None:
+    """``listed`` as texts that each hold ``head`` (with ``{}`` for "i of n") and a whole JSON list of some of its
+    entries, each within the judge's field cap, in order; None when one does not read back whole as the judge gets
+    it (cut, its JSON broken, or a name changed by redaction)."""
+    room = judge_evidence.RESULT_CAP - len(head) - 10  # the "i of n" of each part
+    chunks: list[list[list[str]]] = []
+    for entry in listed:
+        if chunks and len(json.dumps([*chunks[-1], entry], ensure_ascii=False)) <= room:
+            chunks[-1].append(entry)
+        else:
+            chunks.append([entry])
+    texts = [
+        head.format(f"{i} of {len(chunks)}") + json.dumps(chunk, ensure_ascii=False)
+        for i, chunk in enumerate(chunks, 1)
+    ]
+    for text, chunk in zip(texts, chunks, strict=True):
+        seen, _ = judge_evidence._settled(judge_evidence._render_item({"source": "ledger", "result": text}))
+        try:
+            whole = json.loads(seen["outside_data"]["result"].partition(KEPT_NAMES)[2])
+        except ValueError:
+            return None
+        if whole != chunk:  # what redaction changed (a hex name masked) no longer names its file
+            return None
+    return texts
 
 
 def _reason(text: str) -> str:
@@ -480,7 +513,8 @@ class GoalTools:
 
     async def _done_record(self, goal_id: UUID, claim: str) -> tuple[JudgeInput | None, str]:
         """The record the check reads: the goal's title, done-when and plan, the claim, each member run of the goal
-        (its status, the finish check's verdict and its report) and the session's recorded calls. None, and why not,
+        (its status, the finish check's verdict and its report), what each kept (``_kept_items``) and the session's
+        recorded calls other than its keeps. None, and why not,
         when the claim is not checked: a plan step still open, no member task completed, a completed report no finish
         check passed as clean, a send whose outcome is not known, or more rows than are read."""
         async with self._db.session() as s:
@@ -512,7 +546,7 @@ class GoalTools:
             calls = (
                 await s.execute(
                     select(E.tool_name, E.status, E.result_summary, E.created_at)
-                    .where(*goal_evidence._ledger_where(self._scope, any_status=True))
+                    .where(*goal_evidence._ledger_where(self._scope, any_status=True), E.tool_name != KEEP_TOOL)
                     .order_by(E.created_at.desc())
                     .limit(DONE_CHECK_ITEMS)
                 )
@@ -527,7 +561,8 @@ class GoalTools:
                 )
                 .limit(1)
             )
-            # Also a send of an earlier session of the goal: a session closes without its sends settled.
+            # Also a send of an earlier session of the goal: a session closes without its sends settled. This reads
+            # every call, keeps too, that the list above leaves out.
             unsettled = await s.scalar(
                 select(ExecutionLedgerEntry.id).where(*goal_evidence.unsettled_where(self._agent_id, goal_id)).limit(1)
             )
@@ -535,6 +570,9 @@ class GoalTools:
                 return None, "a send's outcome is not known"
             if len(runs) == DONE_CHECK_ITEMS or len(calls) == DONE_CHECK_ITEMS:
                 return None, "too much to check"
+            kept, why = await self._kept_items(s, goal_id, runs)
+            if kept is None:
+                return None, why
             subject = {
                 "task": goal.title,
                 "success_criteria": goal.done_when,
@@ -556,6 +594,7 @@ class GoalTools:
             failed = call.status != "success"
             item = {"source": "ledger", "tool": call.tool_name, "status": call.status, "is_error": failed}
             items.append(item | {"result": call.result_summary, "at": call.created_at.timestamp()})
+        items.extend(kept)
         said = Claim(
             judge_evidence.REPORT_CLAIM_GRADER, judge_evidence.REPORT_CLAIM_GRADE, DONE_CLAIM.format(claim=claim)
         )
@@ -564,6 +603,110 @@ class GoalTools:
             judge_evidence.assemble, "goal_done", goal_id, subject, said, items, subject_caps=caps
         )
         return record, ""
+
+    async def _kept_items(
+        self, s: AsyncSession, goal_id: UUID, runs: list[Subtask]
+    ) -> tuple[list[dict[str, Any]] | None, str]:
+        """Ledger items of what member runs kept: per run that kept a file or tried to, its box_keep calls and how many
+        failed, and what the try that ran last holds by the rules of the kept list (``team_work.this_try``; complete
+        only when its collection was sealed, never partial, and its run completed). A run that did not complete has
+        no output to show. Tasks are named by session and number, as numbers repeat across sessions. The files, by
+        the path each was kept as, follow in items of their own, as the member's data in whole JSON lists that fit a
+        field. A source path that redaction would change (a generated service name) is left out and counted; the
+        name a file was kept as is never left out. ``(None, why)`` when such a name would be masked, or a list would
+        not reach the judge whole."""
+        E = ExecutionLedgerEntry
+        by_id = {run.id: run for run in runs}
+        tried: dict[UUID, list[int]] = {}
+        counted = (
+            select(E.subtask_id, E.status, func.count())
+            .where(E.agent_id == self._agent_id, E.tool_name == KEEP_TOOL, E.subtask_id.in_(list(by_id)))
+            .group_by(E.subtask_id, E.status)
+        )
+        for run_id, status, n in await s.execute(counted):
+            tried.setdefault(run_id, [0, 0])[status != "success"] += n
+        rows = await s.execute(
+            select(
+                TeamTask.run_id,
+                TeamTask.n,
+                TeamTask.lost_runs,
+                GoalSession.n.label("session"),
+                TeamTaskKeep.files,
+                TeamTaskKeep.sealed_at,
+                TeamTaskKeep.partial,
+            )
+            .join(GoalSession, and_(GoalSession.id == TeamTask.session_id, GoalSession.agent_id == self._agent_id))
+            .outerjoin(TeamTaskKeep, team_work.this_try(self._agent_id))
+            .where(TeamTask.agent_id == self._agent_id, TeamTask.goal_id == goal_id, TeamTask.run_id.in_(list(by_id)))
+            .order_by(GoalSession.n, TeamTask.n)
+        )
+        items: list[dict[str, Any]] = []
+        for row in rows:
+            run = by_id[row.run_id]
+            at = run.created_at.timestamp()
+            ok, failed = tried.get(row.run_id, (0, 0))
+            if row.files is None and not ok + failed:
+                continue  # kept nothing and never tried
+            # One file per path it was kept as; the sources it was kept from (one or more) go with it.
+            kept: dict[str, list[str]] = {}
+            for entry in row.files or []:
+                if isinstance(entry, dict) and isinstance(entry.get("kept_as"), str):
+                    sources = kept.setdefault(entry["kept_as"], [])
+                    if isinstance(entry.get("source"), str) and entry["source"] not in sources:
+                        sources.append(entry["source"])
+            label = f"Session {row.session}, task t{row.n}"
+            if (run.status, run.final_outcome) != ("completed", "completed"):
+                ended = f"ended {run.final_outcome or run.status}" if run.status not in ("pending", "running") else ""
+                state, said = "output_unavailable", f"its run {ended or 'has not ended'}, so no output"
+                kept = {}  # what a run that did not complete kept is not its output
+            elif row.sealed_at is not None:
+                state, said = "complete", f"{len(kept)} files kept, its collection ended complete"
+            elif row.partial:
+                state, said = "partial", f"{len(kept)} files listed, but a keep was lost: the list is partial"
+            elif row.files is not None:
+                state, said = "not_sealed", f"{len(kept)} files listed, its collection did not end complete"
+            else:
+                state, said = "no_manifest", "no list of what its last try kept"
+            text = f"{label}: {said}. {ok + failed} box_keep calls, {failed} failed."
+            if row.lost_runs:
+                text += f" {row.lost_runs} earlier tries were lost."
+            listed, hidden = [], 0
+            for path, sources in kept.items():
+                name = path.rpartition("/")[2]
+                if redact_output(name) != name:
+                    return None, "a kept file name cannot be shown"
+                shown = [source for source in sources if redact_output(source) == source]
+                hidden += len(sources) - len(shown)
+                listed.append([name, *shown])
+            parts = _kept_parts(f"{label}, its kept files, part {{}}. {KEPT_NAMES} ", listed)
+            if parts is None:
+                return None, "too much to check"
+            if parts:
+                text += f" Its files follow in {len(parts)} part(s)."
+            if hidden:
+                text += f" {hidden} source paths not shown."
+            item = {"source": "ledger", "tool": KEEP_TOOL, "status": state, "is_error": state != "complete"}
+            items.append(item | {"result": text, "at": at})
+            items.extend(
+                {"source": "ledger", "tool": KEEP_TOOL, "status": KEPT_PART, "result": p, "at": at} for p in parts
+            )
+        # A keep of the session that no member run above made (another run, or none) is counted, never dropped.
+        stray = (
+            select(E.status, func.count())
+            .where(
+                *goal_evidence._ledger_where(self._scope, any_status=True),
+                E.tool_name == KEEP_TOOL,
+                or_(E.subtask_id.is_(None), E.subtask_id.not_in(list(by_id))),
+            )
+            .group_by(E.status)
+        )
+        counts = {status: n for status, n in await s.execute(stray)}
+        if counts:
+            failed = sum(n for status, n in counts.items() if status != "success")
+            text = f"{sum(counts.values())} box_keep calls of this session not tied to a member run, {failed} failed."
+            item = {"source": "ledger", "tool": KEEP_TOOL, "status": "not_attributed", "is_error": failed > 0}
+            items.append(item | {"result": text, "at": self._scope.started_at.timestamp()})
+        return items, ""
 
     async def _tell_finished(self, s: AsyncSession, goal: Goal, claim_seq: int, reason: str | None) -> bool:
         """The owner's message of a goal the check finished: fixed words, the goal by its ref and title, and the check's

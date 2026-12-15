@@ -640,6 +640,59 @@ async def test_two_files_at_once_get_two_names(tmp_path, at_once):
     assert len({text for text, _, _ in texts}) == 8 and not any(error for _, error, _ in texts)
 
 
+@pytest.mark.parametrize(
+    ("path", "read"),
+    [
+        ("./r.txt", "t3/r.txt"),  # box_run starts in the member's folder, t3
+        ("./a/r.txt", "t3/a/r.txt"),
+        ("../r.txt", "r.txt"),  # the goal's folder
+        ("../.home/taskgraph/x.py", ".home/taskgraph/x.py"),
+        ("./t3/r.txt", "t3/t3/r.txt"),  # read as the goal folder's t3/r.txt before
+        ("r.txt", "r.txt"),  # any other spelling is left as it is
+        ("t3/r.txt", "t3/r.txt"),
+        (".home/x", ".home/x"),
+        ("/work/g12/files/t3/r.txt", "/work/g12/files/t3/r.txt"),
+    ],
+)
+async def test_a_keep_reads_a_path_from_the_members_folder_or_the_goals(tmp_path, at_once, monkeypatch, path, read):
+    sources = []
+    real = BoxTools._publish
+
+    async def publish(self, task, try_, source, *rest):
+        sources.append(source)
+        return await real(self, task, try_, source, *rest)
+
+    monkeypatch.setattr(BoxTools, "_publish", publish)
+    box = Box(b"x")
+    text, error, _ = await call(Checked(box, workspace_dir=str(tmp_path)), "box_keep", path=path)
+    assert not error, text
+    assert box.calls == [(read, "g12", 3)]
+    assert sources == [box_tools.source_of("g12", read)]  # what the index records is the path that was read
+
+
+@pytest.mark.parametrize("path", ["./", "../", "./../x", "../../x", "../a/../../x", "..//etc/passwd", ".//x"])
+async def test_a_keep_whose_folder_prefix_leads_nowhere_is_refused(tmp_path, at_once, path):
+    box = Box(b"x")
+    text, error, _ = await call(Checked(box, workspace_dir=str(tmp_path)), "box_keep", path=path)
+    assert error and "needs a file below it" in text and "t3/x or ./x" in text, text
+    assert box.calls == [] and list(tmp_path.iterdir()) == []
+
+
+async def test_a_solo_runs_keep_reads_its_path_as_before(tmp_path, at_once):
+    box = Box(b"x")
+    solo = team_task.SoloBox(uuid.uuid4(), ROOT_ID)
+    answer = await Checked(box, workspace_dir=str(tmp_path)).keep("./r.txt", _box=solo)
+    assert not answer.get("is_error"), answer
+    assert box.calls == [("./r.txt", "g12", 999)]
+
+
+async def test_a_file_that_is_not_there_names_the_members_folder(tmp_path, at_once):
+    tools_ = Checked(Box(BoxRefused("no_file")), workspace_dir=str(tmp_path))
+    text, error, _ = await call(tools_, "box_keep", path="./x")
+    assert error and "at 't3/x' below the goal's folder. Yours is t3: t3/x or ./x" in text, text
+    assert "t3/report.md" not in text + str(box_tools.BOX_KEEP_SCHEMA)
+
+
 # ---- the start of a run -------------------------------------------------------------------------------------------
 
 
@@ -1389,6 +1442,42 @@ async def test_the_tools_and_the_server_together(tmp_path, at_once, monkeypatch)
         tools_.why = lambda n: "the goal is paused" if server.place()["running"] else None
         text, error, outcome = await asyncio.wait_for(call(tools_, command="sleep 60"), 10)
         assert error and outcome.uncertain and "the goal is paused" in text
+    finally:
+        server.end()
+        shutil.rmtree(root, ignore_errors=True)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+@posix
+async def test_a_keep_from_the_members_folder_and_the_goals_with_the_server(tmp_path, at_once, monkeypatch):
+    """Two files of one name, the member's and the goal's, are told apart by ./ and ../; a link is not followed."""
+    from nous.box import protocol
+    from tests.test_box_server import Box as Server
+
+    root, work = tempfile.mkdtemp(prefix="box", dir="/tmp"), tempfile.mkdtemp(prefix="box", dir="/dev/shm")
+    server = Server(root, work)
+    monkeypatch.setattr(protocol.Limits, "__init__", _small_limits(protocol.Limits.__init__))
+    try:
+        await asyncio.to_thread(server.start)
+        tools_ = Checked(Places([BoxClient(server.sock)]), workspace_dir=str(tmp_path), tool_timeout=100)
+        made = "mkdir -p t3 .home/p && echo member > t3/r.txt && echo goal > r.txt && echo home > .home/p/x"
+        assert not (await call(tools_, command=f"{made} && ln -s ../r.txt t3/link", cwd="."))[1]
+        out = tmp_path / TASK.folder.path / "out"
+        for path, name, data in (
+            ("./r.txt", "mine", b"member\n"),
+            ("../r.txt", "goals", b"goal\n"),
+            ("r.txt", "bare", b"goal\n"),
+            ("../.home/p/x", "home", b"home\n"),
+        ):
+            text, error, _ = await call(tools_, "box_keep", path=path, name=name)
+            assert not error, text
+            [kept] = out.glob(f"kept-*-{name}")
+            assert kept.read_bytes() == data, path
+        for path in ("./link", "../t3/link"):
+            text, error, _ = await call(tools_, "box_keep", path=path)
+            assert error and "nothing was kept" in text, text
+        text, error, _ = await call(tools_, "box_keep", path="../../r.txt")
+        assert error and "needs a file below it" in text
     finally:
         server.end()
         shutil.rmtree(root, ignore_errors=True)

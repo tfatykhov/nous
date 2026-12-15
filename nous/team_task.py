@@ -49,6 +49,8 @@ logger = logging.getLogger(__name__)
 STAMP_KEY = "team"
 PRIVATE_READ_KEY = "team_private_read"
 PLANNING_KEY = "team_session"  # the metadata key of the first task of a team's session: it has no stamp
+# The metadata key of a completed task whose result the harness wrote, not a run (a team session's first task): True.
+SYNTHETIC_KEY = "synthetic_result"
 GUIDANCE_KEY = "team_guidance"  # the metadata key of the guidance a run that does not go online is shown
 # The metadata key of an online run given out while the owner let online members share a folder (shared/out): True only.
 SHARED_OUT_KEY = "team_shared_out"

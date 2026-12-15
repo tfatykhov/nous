@@ -233,7 +233,7 @@ describe('the picture', () => {
   it('draws the planning, the tasks that have begun, and a task at work to now', () => {
     const span = spanOf(teamAnswer(), TEAM_NOW)!;
     const bars = barsOf(teamAnswer(), span);
-    expect(bars[0]).toMatchObject({ row: COORDINATOR, label: 'plan', tone: 'ok', task: null });
+    expect(bars[0]).toMatchObject({ row: COORDINATOR, label: 'start', tone: 'ok', task: null });
     expect(bars.filter((b) => b.task !== null).map((b) => b.task)).toEqual([1, 2, 3, 4, 5]);
     const working = bars.find((b) => b.task === 5)!;
     expect([working.to, working.tone]).toEqual([TEAM_NOW, 'info']);
@@ -247,7 +247,7 @@ describe('the picture', () => {
     const span = spanOf(answer, TEAM_NOW)!;
     expect(barsOf(answer, span)[0]).toMatchObject({ to: TEAM_NOW, tone: 'info' });
     answer.coordinator = { ...answer.coordinator, planning_started_at: null };
-    expect(barsOf(answer, span).some((b) => b.label === 'plan')).toBe(false);
+    expect(barsOf(answer, span).some((b) => b.label === 'start')).toBe(false);
   });
 
   it('marks whole steps of time, as many as fit', () => {

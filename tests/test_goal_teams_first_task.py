@@ -1,5 +1,6 @@
-"""The first task of a team's session plans it: the main model, one file tool, and words that ask for the split. The
-first task of any other goal, and its decision turns' block, are byte for byte as before."""
+"""The first task of a team's session runs no model: it completes with a fixed result, marked synthetic, that only
+wakes the coordinator, and that no plan step can cite. The first task of any other goal, and its decision turns' block,
+are byte for byte as before."""
 
 from __future__ import annotations
 
@@ -9,20 +10,23 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
-from f099_support import env_factory, runner_env, use  # noqa: F401
+from f099_support import RecordingBus, claim, env_factory, runner_env  # noqa: F401
 from goals_support import active, first_result, reset_goal_report_channel, started  # noqa: F401
 from team_support import team_session, team_world
 from test_goal_teams_carrier import DROP
 from test_goal_tool_grants_boot import GRANTS
 
-from nous import worker_options
+from nous import judge as judge_slot
+from nous import team_task, worker_options
 from nous.api.execution_context import ExecutionContext
 from nous.autonomy import tool_guard
 from nous.autonomy.tool_guard import ToolGuard
 from nous.config import Settings
 from nous.goals import charter, evidence
 from nous.goals.grants import GoalToolGrants
+from nous.handlers import subtask_executor
 from nous.handlers.subtask_executor import execute_hardened
+from nous.handlers.subtask_worker import SubtaskWorkerPool
 from nous.heart.result_memory import classify_for_memory
 
 GOAL = SimpleNamespace(
@@ -41,7 +45,7 @@ async def first_task(w, root):
 
 
 @pytest.mark.postgres_only
-async def test_the_first_task_of_a_team_runs_on_the_main_model_and_may_only_read_files(runner_env):  # noqa: F811
+async def test_the_first_task_of_a_team_is_stamped_as_before(runner_env):  # noqa: F811
     w = await team_world(runner_env)
     _goal, root, _row = await team_session(w)
     task = await first_task(w, root)
@@ -82,24 +86,38 @@ async def test_it_is_told_who_uses_an_allowed_tool_and_of_no_message_of_its_own(
     assert ("may send to the owner without asking" in text) is not team
 
 
+class _Judge:
+    def __init__(self) -> None:
+        self.submitted: list = []
+
+    def submit_report(self, subtask_id, **_kw) -> None:
+        self.submitted.append(subtask_id)
+
+
 @pytest.mark.postgres_only
-async def test_in_its_run_it_is_offered_the_file_tool_and_its_report(runner_env):  # noqa: F811
-    report = use("submit_final_report", summary="Split: one member reads, one checks. " * 3, confidence=0.8)
-    w = await team_world(runner_env, [use("list_tasks")], [report])
-
-    async def read_file(**_kw):
-        return {"content": [{"type": "text", "text": "notes"}]}
-
-    w.env.dispatcher.register("read_file", read_file, {"type": "object", "properties": {}, "description": "d"})
-    _goal, root, _row = await team_session(w)
+async def test_it_completes_with_a_fixed_result_and_no_model_call(runner_env, monkeypatch):  # noqa: F811
+    """No model call, no claim check and no outside judge; one result, so one wake; the result is marked synthetic and
+    its finish is left unchecked. The coordinator's first turn is then claimed at once."""
+    w = await team_world(runner_env, outside_judge_reports_enabled=True)
+    judge, claim_checks = _Judge(), []
+    judge_slot.set_current(judge)
+    monkeypatch.setattr(subtask_executor, "_check_report_claims", lambda *a, **kw: claim_checks.append(a))
+    try:
+        _goal, root, row = await team_session(w)
+        w.env.heart.result_inbox.set_bus(bus := RecordingBus())
+        pool = SubtaskWorkerPool(w.env.runner, w.env.heart, w.env.settings, http_client=w.env.http)
+        await pool._process_subtask(await first_task(w, root))
+    finally:
+        judge_slot.set_current(None)
     task = await first_task(w, root)
-    _text, result = await execute_hardened(
-        task, "subtask-first", runner=w.env.runner, heart=w.env.heart, settings=w.env.settings
-    )
-    assert result.ok
-    assert {tool["name"] for tool in w.model.calls[0]["tools"]} == {"read_file", "submit_final_report"}
-    [refused] = w.model.calls[1]["messages"][-1]["content"]
-    assert refused["is_error"] and "not available in this task" in refused["content"]
+    assert (task.status, task.final_outcome, task.tokens_in, task.tokens_out) == ("completed", "completed", 0, 0)
+    assert task.result == f"Team session {row.n} started. No work has run in this session."
+    assert task.metadata_[team_task.SYNTHETIC_KEY] is True and "finish_check" not in task.metadata_
+    assert w.model.calls == [] and judge.submitted == [] and claim_checks == []
+    assert [e.type for e in bus.events].count("intention.result_ready") == 1
+    assert (await w.env.heart.intentions.get_for_source("subtask", root.source_id)).state == "result_ready"
+    got = await claim(w.env, root.id, debounce=60, max_wait=600)  # a team's whole batch is in: no debounce
+    assert got is not None and [r.body for r in got.inbox_rows] == [task.result]
 
 
 @pytest.mark.postgres_only
@@ -198,12 +216,142 @@ def test_with_a_team_only_the_closing_words_and_one_line_differ():
     task = {"plan": [], "journal_rows": [], "spent": 0, "day_spent": 0}
     plain, team = charter.session_task(GOAL, **task).text, charter.session_task(GOAL, **task, team=True).text
     assert team == plain.replace(charter.CLOSING, charter.TEAM_CLOSING) != plain
+    assert len(charter.TEAM_CLOSING) <= len(charter.CLOSING)  # the bounds the plain task is held to cover a team's
     block = {**task, "session_n": 1, "session_ended": False, "citeable": []}
     plain, team = charter.goal_block(GOAL, **block).text, charter.goal_block(GOAL, **block, team=True).text
     # A team's one-off goal is told that its done claim may be confirmed by the check and finish the goal.
     assert charter.RECORDING_CHECKED in team and charter.RECORDING not in team
     unchecked = team.replace(charter.RECORDING_CHECKED, charter.RECORDING, 1)
     assert unchecked.replace(f"\n{charter.TEAM_LINE}", "", 1) == plain != team
+
+
+ROOT_DIR = f"intentions/{uuid.UUID(int=1)}"
+
+
+def _coordinator_block(goal, **over) -> str:
+    """The block of a coordinator's turn of ``goal`` with the longest tools section, its owner sends and a full root."""
+    from test_goal_prompt_text import _tools
+
+    values = {"plan": [], "journal_rows": [], "spent": 0, "day_spent": 0, "session_n": 1, "session_ended": False}
+    values |= {"citeable": [], "tools": _tools(), "owner_sends": ("send_file",), "root_dir": ROOT_DIR, **over}
+    return charter.goal_block(goal, **values, team=True).text
+
+
+def test_a_coordinators_block_still_fits_with_the_longest_goal_and_its_tools():
+    from test_goal_prompt_text import _goal
+
+    goal = _goal(200, 4000, 2000)
+    goal.objective = ("<file_ref" * 500)[:4000]  # escaped delimiters: each grows by 3
+    text = _coordinator_block(goal)
+    assert len(text) <= charter.MAX_BLOCK_CHARS
+    for kept in (charter.TEAM_LINE, charter.TEAM_TOOLS_RULE, charter.TOOLS_RULE, "send_file may send to the owner"):
+        assert kept in text
+    assert "- tool_00" in text  # the tools are still named
+
+
+FOLDER = f"goals/{uuid.UUID(int=2)}/attachments"
+
+
+def _pdfs(n: int) -> list[dict]:
+    return [
+        {
+            "id": str(uuid.UUID(int=10 + i)),
+            "name": f"Quarterly report {i}.pdf",
+            "media_type": "application/pdf",
+            "bytes": 300_000,
+            "path": f"{FOLDER}/{uuid.UUID(int=10 + i)}.pdf",
+            "added_at": "",
+        }
+        for i in range(n)
+    ]
+
+
+def _refs(n: int) -> list:
+    return [
+        evidence.Citeable(f"subtask:{uuid.UUID(int=100 + i)}", "a completed subtask of this work") for i in range(n)
+    ]
+
+
+def _mcp_tools() -> list:
+    return [charter.ToolLine("mcp__accounting__" + "x" * 45 + f"{i:02d}", "w" * 62) for i in range(20)]
+
+
+def _resumed(objective, answer_chars, *, files=6, refs=0, tools=None) -> str:
+    """Session 2 of a team goal: one 300-character open step and the owner's answer, the goal's files and refs."""
+    from test_goal_prompt_text import _goal
+
+    goal = _goal(200, 4_000, 2_000)
+    goal.objective = objective
+    goal.attachments = _pdfs(files)
+    step = {"id": "s1", "text": "S" * 300, "status": "open", "evidence": []}
+    answer = SimpleNamespace(seq=5, kind="answer", actor="owner", session_n=1, text="A" * answer_chars)
+    more = {} if tools is None else {"tools": tools}
+    text = _coordinator_block(goal, plan=[step], journal_rows=[answer], session_n=2, citeable=_refs(refs), **more)
+    assert len(text) <= charter.MAX_BLOCK_CHARS
+    return text
+
+
+def _keeps_the_step_the_answer_and_the_files(text: str, answer_chars: int, files: int = 6) -> bool:
+    return "S" * 300 in text and "A" * answer_chars in text and (FOLDER in text) is bool(files)
+
+
+@pytest.mark.parametrize(
+    ("objective_chars", "answer_chars", "files", "refs"),
+    [
+        (3_620, 110, 6, 0),
+        (4_000, 110, 6, 0),
+        (4_000, 800, 6, 0),
+        (4_000, 800, 6, 2),
+        (4_000, 900, 6, 0),
+        (4_000, 600, 6, 2),  # the independent review's: files, two refs and the tools
+        (4_000, 600, 0, 20),  # and with no files, a long list of refs
+    ],
+)
+def test_a_resumed_coordinator_keeps_the_next_step_and_the_owners_answer_before_the_goals_files(
+    objective_chars, answer_chars, files, refs
+):
+    """Session 2: the first task's context reaches no model, so the block must carry the next step, the answer and
+    at least the folder of the goal's files; refs take only the room those leave."""
+    text = _resumed("o" * objective_chars, answer_chars, files=files, refs=refs)
+    assert _keeps_the_step_the_answer_and_the_files(text, answer_chars, files)
+
+
+def test_the_longest_goal_with_long_service_tool_names_still_fits_and_keeps_its_rules():
+    from test_goal_prompt_text import _goal
+
+    goal = _goal(200, 4_000, 2_000)
+    goal.objective = ("<file_ref" * 500)[:4000]
+    goal.done_when = ("<file_ref" * 80).ljust(2000, "d")
+    text = _coordinator_block(goal, tools=_mcp_tools())
+    assert len(text) <= charter.MAX_BLOCK_CHARS
+    for kept in (charter.TEAM_LINE, charter.TEAM_TOOLS_RULE, charter.TOOLS_RULE, "send_file may send to the owner"):
+        assert kept in text
+    assert "more allowed tools not listed" in text or "mcp__accounting__" in text
+
+
+@pytest.mark.parametrize("objective", ["o" * 600, "o" * 4_000, ("<file_ref" * 500)[:4000]])
+@pytest.mark.parametrize("tools", [None, "plain", "mcp"])
+def test_across_sizes_the_block_never_raises_and_keeps_what_fits(objective, tools):
+    """Over a grid of answers, files and refs: never over the bound, never an error; the step and the files' notice
+    are always kept, and the answer too whenever it is no longer than 900 characters."""
+    from test_goal_prompt_text import _tools
+
+    lines = {None: None, "plain": _tools(), "mcp": _mcp_tools()}[tools]
+    for answer_chars in (110, 800, 900, 1_300, 2_000):
+        for files in (0, 1, 6, 10):
+            for refs in (0, 2, 30):
+                text = _resumed(objective, answer_chars, files=files, refs=refs, tools=lines)
+                case = (answer_chars, files, refs)
+                assert "S" * 300 in text and (FOLDER in text) is bool(files), case
+                if answer_chars <= 900:
+                    assert _keeps_the_step_the_answer_and_the_files(text, answer_chars, files), case
+
+
+def test_an_answer_too_long_to_keep_with_the_rest_still_leaves_the_files_notice():
+    """The escaped 4,000-character objective, long MCP names, six files and a 1,300-character answer: the step, the
+    answer and the files' notice cannot all fit, so the notice and the step stay and the answer takes what is left."""
+    text = _resumed(("<file_ref" * 500)[:4000], 1_300, files=6, refs=0, tools=_mcp_tools())
+    assert "S" * 300 in text and FOLDER in text
 
 
 def test_a_team_goal_that_runs_every_day_or_delivers_to_telegram_keeps_the_owners_confirmation_line():
