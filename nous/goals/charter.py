@@ -474,16 +474,23 @@ def _files_room(
 
 
 def _floor(
-    head: str, plan: Sequence[Any], journal_rows: Sequence[Any], layout: _Layout, *, moved: int = 0, keep: bool = False
+    head: str,
+    plan: Sequence[Any],
+    journal_rows: Sequence[Any],
+    layout: _Layout,
+    *,
+    moved: int = 0,
+    keep: bool = False,
+    answer: bool = True,
 ) -> int:
     """The length of ``_fitted``'s text with every cut made: the least it can be. With ``keep``, the plan's first
-    open step and the owner's newest entry are not cut."""
+    open step is not cut, nor, with ``answer``, the owner's newest entry."""
     fit, owner, newest = _fit_of(plan, journal_rows, moved)
     for _cut in fit.cuts(owner):
         pass
     if keep:
         fit.shown_steps.update(fit.open[:1])
-        fit.kept.update(newest[:1])
+        fit.kept.update(newest[:1] if answer else ())
     return len(fit.render(head, layout))
 
 
@@ -614,8 +621,9 @@ def goal_block(
     checked = team and getattr(goal, "daily_at_minute", None) is None and not getattr(goal, "delivery_rule", None)
     recording = RECORDING_CHECKED if checked else RECORDING
     # Set below, before the head is built: how much the head gives up (0 none; 1 the tools' words and the long empty
-    # evidence line; 2 also the tool names past ``tools_limit``), and the room the protected text leaves the refs.
-    level, tools_limit, refs_room = 0, TOOLS_SECTION_CHARS, max_chars
+    # evidence line; 2 also the tool names past ``tools_limit``), whether the owner's newest entry is kept whatever it
+    # takes, and the room the protected text leaves the refs.
+    level, tools_limit, answer, refs_room = 0, TOOLS_SECTION_CHARS, True, max_chars
 
     def head_with(files_chars: int) -> str:
         head = (
@@ -644,24 +652,30 @@ def goal_block(
 
     # What is kept, in order: the charter's words and rules, the plan's next open step, the owner's newest entry and
     # the line that counts the goal's files; then the files listed, then the refs, then the rest of the plan and the
-    # journal. A head that leaves the kept text no room gives up the tools' words, then the tool names that do not fit.
+    # journal. A head that leaves the kept text no room gives up the tools' words, then the tool names that do not fit,
+    # and last the promise to keep the owner's newest entry: it then gets what the step and the files' line leave.
     def protected(files_chars: int) -> int:
         bare = head_with(files_chars)
-        return _floor(bare, plan, journal_rows, layout(bare, 0), moved=moved, keep=True)
+        return _floor(bare, plan, journal_rows, layout(bare, 0), moved=moved, keep=True, answer=answer)
 
     items = getattr(goal, "attachments", None)
     least_files = len(attachments.notice(items)) if items else 0
-    while protected(least_files) > max_chars and level < 2:
-        level += 1
+    for level, answer in ((0, True), (1, True), (2, True), (2, False)):
         if level == 2 and tools:  # the largest list of names that fits, the rest counted
             low, high = 0, TOOLS_SECTION_CHARS
             while low < high:
                 tools_limit = (low + high + 1) // 2
                 low, high = (tools_limit, high) if protected(least_files) <= max_chars else (low, tools_limit - 1)
             tools_limit = low
-    head = head_with(min(attachments.SECTION_CHARS, max_chars - protected(0) - 1) if items else 0)
+        if protected(least_files) <= max_chars:
+            break
     least_refs = len(_evidence_lines(citeable, root_dir, 0, short=level > 0))
-    refs_room = max_chars - _floor(head, plan, journal_rows, layout(head, 0), moved=moved, keep=True) + least_refs
+    if answer:
+        head = head_with(min(attachments.SECTION_CHARS, max_chars - protected(0) - 1) if items else 0)
+        refs_room = max_chars - _floor(head, plan, journal_rows, layout(head, 0), moved=moved, keep=True) + least_refs
+    else:  # the files' line and no refs: the room left goes to the owner's newest entry, kept when it fits
+        head = head_with(least_files)
+        refs_room = least_refs
     plain = build(head)
     if goal_prompt is None:
         return Rendered(plain.text, None)

@@ -332,21 +332,26 @@ def test_the_longest_goal_with_long_service_tool_names_still_fits_and_keeps_its_
 @pytest.mark.parametrize("objective", ["o" * 600, "o" * 4_000, ("<file_ref" * 500)[:4000]])
 @pytest.mark.parametrize("tools", [None, "plain", "mcp"])
 def test_across_sizes_the_block_never_raises_and_keeps_what_fits(objective, tools):
-    """Over a grid of answers, files and refs: never over the bound, never an error; the step, the answer and the
-    files' notice are kept whenever the answer is no longer than 900 characters."""
+    """Over a grid of answers, files and refs: never over the bound, never an error; the step and the files' notice
+    are always kept, and the answer too whenever it is no longer than 900 characters."""
     from test_goal_prompt_text import _tools
 
     lines = {None: None, "plain": _tools(), "mcp": _mcp_tools()}[tools]
-    for answer_chars in (110, 800, 900, 2_000):
+    for answer_chars in (110, 800, 900, 1_300, 2_000):
         for files in (0, 1, 6, 10):
             for refs in (0, 2, 30):
                 text = _resumed(objective, answer_chars, files=files, refs=refs, tools=lines)
+                case = (answer_chars, files, refs)
+                assert "S" * 300 in text and (FOLDER in text) is bool(files), case
                 if answer_chars <= 900:
-                    assert _keeps_the_step_the_answer_and_the_files(text, answer_chars, files), (
-                        answer_chars,
-                        files,
-                        refs,
-                    )
+                    assert _keeps_the_step_the_answer_and_the_files(text, answer_chars, files), case
+
+
+def test_an_answer_too_long_to_keep_with_the_rest_still_leaves_the_files_notice():
+    """The escaped 4,000-character objective, long MCP names, six files and a 1,300-character answer: the step, the
+    answer and the files' notice cannot all fit, so the notice and the step stay and the answer takes what is left."""
+    text = _resumed(("<file_ref" * 500)[:4000], 1_300, files=6, refs=0, tools=_mcp_tools())
+    assert "S" * 300 in text and FOLDER in text
 
 
 def test_a_team_goal_that_runs_every_day_or_delivers_to_telegram_keeps_the_owners_confirmation_line():
