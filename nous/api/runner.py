@@ -2858,6 +2858,8 @@ class AgentRunner:
         self._compaction_locks.pop(session_id, None)
         self._ledgers.pop(session_id, None)
         self._pending_corrections.pop(session_id, None)
+        if self._cache_break_detectors is not None:  # F036: the fresh arrival's first request is compared with none
+            self._cache_break_detectors.pop(session_id, None)
 
     async def end_conversation(
         self,
@@ -3039,7 +3041,6 @@ class AgentRunner:
         """
         messages = tool_loading.references_outside(messages, tools)
         full_tools = tool_loading.sent_in_full(tools)
-        detector = self._cache_break_detector_for(call_context.session_id if call_context is not None else None)
         # One time to live for every breakpoint: the API refuses a 1h breakpoint after a 5m one.
         ttl = call_context.cache_ttl if call_context is not None else None
         cache: dict[str, str] = {"type": "ephemeral", "ttl": ttl} if ttl else {"type": "ephemeral"}
@@ -3071,6 +3072,7 @@ class AgentRunner:
         # F036: Build system blocks based on tier split or legacy
         if isinstance(system_prompt, dict):
             # 3-tier split: static, semi_stable, dynamic
+            detector = self._cache_break_detector_for(call_context.session_id if call_context is not None else None)
             static_text = system_prompt.get("static", "")
             semi_stable_text = system_prompt.get("semi_stable", "")
             dynamic_text = system_prompt.get("dynamic", "")
@@ -3223,15 +3225,18 @@ class AgentRunner:
         # here: the call gets no ring entry, as when the entry itself failed.
         if self._context_logger and stats is not None:
             try:
+                # The call's own session, turn and frame when it carries them: the shared fields belong to whichever
+                # concurrent turn set them last.
+                own = call_context if isinstance(call_context, CallContext) else CallContext()
                 _entry = self._context_logger.log(
-                    session_id=self._current_session_id,
-                    turn_number=self._current_turn_number,
+                    session_id=own.session_id or self._current_session_id,
+                    turn_number=own.turn_number if own.turn_number is not None else self._current_turn_number,
                     call_type=self._fork_call_type or self._current_call_type,
                     model=payload.get("model", ""),
                     system_prompt=flat_system_prompt,
                     messages=messages,
                     tools=tools,
-                    frame_id=self._current_frame_id,
+                    frame_id=own.frame_id or self._current_frame_id,
                     context_window=self._get_context_window_size(),
                     payload=payload if self._settings.context_log_full_payload else None,
                     preamble=preamble,
