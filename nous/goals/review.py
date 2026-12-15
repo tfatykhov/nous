@@ -59,7 +59,7 @@ _VERSION = re.compile(r"^(?:python|py|cpython)?\s*v?(\d+)\.(\d+)$", re.IGNORECAS
 _V = r"3\.\d{1,2}(?!\d|\.\d)"
 _TEXT_VERSIONS = re.compile(rf"\b(?:python|py|cpython)\s*v?{_V}(?:\s*(?:/|,|and|or|,\s*and)\s*v?{_V})*", re.IGNORECASE)
 _TEXT_LIMIT = re.compile(r"(?<![\w.])([A-Za-z_]\w*)\s*(>=|<=|==|<|>)\s*(\d+)(?!\d|\.\d)")
-_REF = re.compile(r"^obs-([A-Za-z0-9_-]{1,64})$")
+_REF = re.compile(r"obs-([A-Za-z0-9_-]{1,64})")  # used with fullmatch: no trailing newline
 
 
 class ReviewRefused(Exception):
@@ -285,7 +285,7 @@ def validate_verdict(
     by_case = {case["case_id"]: case for case in cases}
     seen = {(o.review_id, o.run_id, o.try_, o.call_id): o for o in observations}
     check_ids: set[str] = set()
-    refs: set[str] = set()
+    refs: set[str] = set()  # the call ids already cited
     checks: list[dict[str, Any]] = []
     for check in verdict.checks:
         if check.check_id in check_ids:
@@ -301,13 +301,13 @@ def validate_verdict(
         elif check.ref is not None:
             if quoted:
                 return _invalid(f"check {check.check_id} cites a run and a quote")
-            match = _REF.match(check.ref)
+            match = _REF.fullmatch(check.ref)
             obs = None if match is None else seen.get((review_id, run_id, try_, match[1]))
             if obs is None:
                 return _invalid(f"check {check.check_id} cites {check.ref!r}, no run of this review try")
-            if check.ref in refs:
-                return _invalid(f"run {check.ref} is cited by two checks")
-            refs.add(check.ref)
+            if obs.call_id in refs:
+                return _invalid(f"run {check.ref!r} is cited by two checks")
+            refs.add(obs.call_id)
             if check.result == "pass" and not obs.ok:
                 return _invalid(f"check {check.check_id} passes on {check.ref}, a run that did not succeed")
             if (

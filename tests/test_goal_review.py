@@ -203,6 +203,13 @@ def test_a_verdict_backed_by_this_tries_runs_passes():
     assert judge(real, observations=[*GOOD[:2], obs("toolu_01Ab-c")]).state == "pass"
 
 
+def test_one_run_cannot_back_two_checks_by_another_spelling_of_its_ref():
+    cases = review.build_cases([], [], "", ["parses the file", "sums the terms"])  # req-1, req-2
+    for again in ("obs-1", "obs-1\n"):
+        two = [check("c1", "req-1", ref="obs-1"), check("c2", "req-2", ref=again)]
+        assert judge(two, cases=cases, observations=[obs(1, out="ok")]).state == "invalid"
+
+
 def test_an_omitted_case_is_derived_not_run_and_gives_findings():
     out = judge(ALL_PASS[:1] + ALL_PASS[2:])  # 3.12 is not a case, 3.13 not covered
     assert out.state == "findings"
@@ -311,12 +318,15 @@ def test_the_reviewers_findings_are_findings_and_a_bad_payload_is_invalid():
 # ---- the records -------------------------------------------------------------------------------------------------
 
 
-async def _refused_row(w, *rows) -> None:
+async def _refused_row(w, code: str, name: str, *rows) -> None:
+    """``rows`` are refused with SQLSTATE ``code`` by the constraint ``name`` (the column, for a NOT NULL)."""
     async with w.db.session() as s:
         s.add_all(rows)
-        with pytest.raises(IntegrityError):
+        with pytest.raises(IntegrityError) as refused:
             await s.flush()
         await s.rollback()
+    why = refused.value.orig.__cause__
+    assert (why.sqlstate, why.constraint_name or why.column_name) == (code, name)
 
 
 async def _add(w, *rows) -> None:
@@ -346,14 +356,20 @@ FROZEN = {"digest": SHA, "model": "claude-sonnet-5-5", "rev": 0, "cases": [], "f
 @pytest.mark.postgres_only
 async def test_one_current_cycle_per_goal_one_per_day_and_ownership(runner_env, tmp_path):  # noqa: F811
     w = await world(runner_env, tmp_path)
-    await _refused_row(w, _cycle(w, agent_id="someone-else"))  # the goal is another agent's
+    await _refused_row(
+        w, "23503", "fk_goal_review_cycles_goal", _cycle(w, agent_id="someone-else")
+    )  # the goal is another agent's
     await _add(w, _cycle(w, sched_date=date(2026, 12, 15)))
-    await _refused_row(w, _cycle(w, 2))  # the old flag is not cleared
-    await _refused_row(w, _cycle(w, 2, current=False, state="held"))  # held needs a reason
+    await _refused_row(w, "23505", "uq_goal_review_cycles_current", _cycle(w, 2))  # the old flag is not cleared
+    await _refused_row(
+        w, "23514", "chk_goal_review_cycles_held", _cycle(w, 2, current=False, state="held")
+    )  # held needs a reason
     await _sql(
         w, "UPDATE brain.goal_review_cycles SET current = false, state = 'closed' WHERE goal_id = :g", g=w.goal.id
     )
-    await _refused_row(w, _cycle(w, 2, sched_date=date(2026, 12, 15)))  # one cycle per goal day
+    await _refused_row(
+        w, "23505", "uq_goal_review_cycles_day", _cycle(w, 2, sched_date=date(2026, 12, 15))
+    )  # one cycle per goal day
     await _add(w, _cycle(w, 2, sched_date=date(2026, 12, 16), state="held", hold_reason="round 2"))
     async with w.db.session() as s:
         made = await s.get(GoalReviewCycle, (w.goal.id, 2))
@@ -364,26 +380,41 @@ async def test_one_current_cycle_per_goal_one_per_day_and_ownership(runner_env, 
 async def test_rounds_queued_rows_and_one_live_round(runner_env, tmp_path):  # noqa: F811
     w = await world(runner_env, tmp_path)
     await _add(w, _cycle(w))
-    await _refused_row(w, _review(w, 3))
-    await _refused_row(w, _review(w, agent_id="someone-else"))  # the cycle is not that agent's
-    await _refused_row(w, _review(w, cycle_n=2))  # no such cycle
-    await _refused_row(w, _review(w, state="frozen", **{**FROZEN, "rev": None}))  # frozen needs its rev
+    await _refused_row(w, "23514", "goal_reviews_round_check", _review(w, 3))
+    await _refused_row(
+        w, "23503", "fk_goal_reviews_cycle", _review(w, agent_id="someone-else")
+    )  # the cycle is not that agent's
+    await _refused_row(w, "23503", "fk_goal_reviews_cycle", _review(w, cycle_n=2))  # no such cycle
+    await _refused_row(
+        w, "23514", "chk_goal_reviews_frozen", _review(w, state="frozen", **{**FROZEN, "rev": None})
+    )  # frozen needs its rev
     first = _review(w)  # queued: no task, run, digest, model or rev yet
     await _add(w, first)
-    await _refused_row(w, _review(w, 2))  # a second live round in the cycle
-    await _refused_row(w, _review(w, 1, state="invalid"))  # round 1 twice
+    await _refused_row(w, "23505", "uq_goal_reviews_live", _review(w, 2))  # a second live round in the cycle
+    await _refused_row(w, "23505", "uq_goal_reviews_round", _review(w, 1, state="invalid"))  # round 1 twice
     await _sql(w, "UPDATE brain.goal_reviews SET state = 'invalid', recovered_at = now() WHERE id = :i", i=first.id)
     second = _review(w, 2, state="frozen", **FROZEN)
     await _add(w, second)
     item = dict(agent_id=w.agent, review_id=second.id, role="deliverable", snapshot_path="s", sha256=SHA, size=1)
     await _add(w, GoalReviewItem(name="Report.pdf", original_path="out/Report.pdf", **item))
-    await _refused_row(w, GoalReviewItem(name="report.pdf", **item))  # the same name in another case
-    await _refused_row(w, GoalReviewItem(**{**item, "agent_id": "someone-else", "name": "x"}))
+    await _refused_row(
+        w, "23505", "uq_goal_review_items_name", GoalReviewItem(name="report.pdf", **item)
+    )  # the same name in another case
+    await _refused_row(
+        w, "23503", "fk_goal_review_items_review", GoalReviewItem(**{**item, "agent_id": "someone-else", "name": "x"})
+    )
     seen = dict(agent_id=w.agent, review_id=second.id, run_id=RUN, tool="box_run", runtime_marker="3.11")
     await _add(w, GoalReviewObservation(try_=1, call_id="toolu_01Ab-c", **seen))
     await _add(w, GoalReviewObservation(try_=2, call_id="toolu_01Ab-c", **seen))  # another try
-    await _refused_row(w, GoalReviewObservation(try_=1, call_id="toolu_01Ab-c", **seen))  # the same call twice
-    await _refused_row(w, GoalReviewObservation(**{**seen, "agent_id": "someone-else"}, try_=3, call_id="x"))
+    await _refused_row(
+        w, "23505", "goal_review_observations_pkey", GoalReviewObservation(try_=1, call_id="toolu_01Ab-c", **seen)
+    )  # the same call twice
+    await _refused_row(
+        w,
+        "23503",
+        "fk_goal_review_observations_review",
+        GoalReviewObservation(**{**seen, "agent_id": "someone-else"}, try_=3, call_id="x"),
+    )
 
 
 def _send(w, kind="send_ordinary", **over) -> GoalReviewDispatch:
@@ -421,25 +452,37 @@ async def test_dispatches_bind_their_kind_their_attempt_their_slot_and_their_cyc
     async with w.db.session() as s:
         assert (await s.get(GoalReviewDispatch, sent.id)).detail == switch_off
     # the slot holds one live send: a second is refused until the first is refused
-    await _refused_row(w, _send(w))
+    await _refused_row(w, "23505", "uq_goal_review_dispatches_live_slot", _send(w))
     await _sql(w, "UPDATE brain.goal_review_dispatches SET outcome = 'refused' WHERE id = :i", i=sent.id)
     await _add(w, _send(w), _send(w, "send_designated", logical_key="slot-2", attempt_ref=attempt))  # kinds apart
-    await _refused_row(w, _send(w, logical_key="slot-3", attempt_ref=attempt))  # one ledger entry, one attempt
+    await _refused_row(
+        w, "23505", "uq_goal_review_dispatches_attempt", _send(w, logical_key="slot-3", attempt_ref=attempt)
+    )  # one ledger entry, one attempt
     for missing in ("outcome", "logical_key", "item_name", "sha256", "resolved_chat"):
-        await _refused_row(w, _send(w, **{"logical_key": "slot-4", missing: None}))
-    await _refused_row(w, _send(w, logical_key="slot-4", outcome="lost"))
-    await _refused_row(w, _send(w, logical_key="slot-4", journal_seq=seq))  # a send has no journal entry
-    await _refused_row(w, _send(w, logical_key="slot-4", authority="review"))  # reviewed needs its review and digest
+        await _refused_row(
+            w, "23514", "chk_goal_review_dispatches_kind", _send(w, **{"logical_key": "slot-4", missing: None})
+        )
+    await _refused_row(
+        w, "23514", "goal_review_dispatches_outcome_check", _send(w, logical_key="slot-4", outcome="lost")
+    )
+    await _refused_row(
+        w, "23514", "chk_goal_review_dispatches_kind", _send(w, logical_key="slot-4", journal_seq=seq)
+    )  # a send has no journal entry
+    await _refused_row(
+        w, "23514", "chk_goal_review_dispatches_review", _send(w, logical_key="slot-4", authority="review")
+    )  # reviewed needs its review and digest
     await _add(w, _send(w, logical_key="slot-4", authority="review", review_id=first.id, digest=SHA))
-    await _refused_row(w, _send(w, logical_key="slot-5", cycle_n=2))  # no such cycle
+    await _refused_row(
+        w, "23503", "fk_goal_review_dispatches_cycle", _send(w, logical_key="slot-5", cycle_n=2)
+    )  # no such cycle
     # claims: the journal entry, body hash and rev, no outcome, chat or attempt, outside the slot index
     await _add(w, _claim(w, seq), _claim(w, seq + 1, authority="review", review_id=first.id, digest=SHA))
-    await _refused_row(w, _claim(w, seq))  # one claim per journal entry
-    await _refused_row(w, _claim(w, seq + 2, body_sha=None))
-    await _refused_row(w, _claim(w, seq + 2, rev=None))
+    await _refused_row(w, "23505", "uq_goal_review_dispatches_claim", _claim(w, seq))  # one claim per journal entry
+    await _refused_row(w, "23514", "chk_goal_review_dispatches_kind", _claim(w, seq + 2, body_sha=None))
+    await _refused_row(w, "23502", "rev", _claim(w, seq + 2, rev=None))
     for fake in ({"outcome": "sent"}, {"resolved_chat": "chat-1"}, {"attempt_ref": uuid.uuid4()}):
-        await _refused_row(w, _claim(w, seq + 2, **fake))
-    await _refused_row(w, _claim(w, seq + 2, kind="other"))
+        await _refused_row(w, "23514", "chk_goal_review_dispatches_kind", _claim(w, seq + 2, **fake))
+    await _refused_row(w, "23514", "chk_goal_review_dispatches_kind", _claim(w, seq + 2, kind="other"))
 
 
 def test_the_session_day_is_the_pacing_zones_date_or_utcs():
@@ -523,19 +566,41 @@ async def test_a_cycles_session_a_reviews_task_and_a_receipts_dispatch_are_of_th
 ):
     w = await world(runner_env, tmp_path)
     other = await active(w, title="Another goal")
-    # the producing session
-    await _refused_row(w, _cycle(w, producer_session_id=await _session(w, other.id)))  # another goal's
-    await _refused_row(w, _cycle(w, producer_session_id=await _session(w, w.goal.id, "someone-else")))  # agent's
-    await _add(w, _cycle(w, producer_session_id=w.row.id))
+    # the producing session: another goal's, another agent's
+    session = "23503", "fk_goal_review_cycles_session"
+    await _refused_row(w, *session, _cycle(w, producer_session_id=await _session(w, other.id)))
+    await _refused_row(w, *session, _cycle(w, producer_session_id=await _session(w, w.goal.id, "someone-else")))
+    await _add(w, _cycle(w, producer_session_id=w.row.id), _cycle(w, 2, current=False))
     await _add(w, GoalReviewCycle(agent_id=w.agent, goal_id=other.id, n=1, opened_by="test"))
     # the review's task: of this goal, this agent and this cycle
     mine = team_task(w, w.goal, w.row, uuid.uuid4(), 1, cycle_n=1, purpose="review")
     elsewhere = team_task(w, other, w.row, uuid.uuid4(), 2, cycle_n=1, purpose="review")
-    foreign = team_task(w, w.goal, w.row, uuid.uuid4(), 3, agent_id="someone-else", purpose="review")
+    later = team_task(w, w.goal, w.row, uuid.uuid4(), 3, cycle_n=2, purpose="review")  # same owner, cycle 2
     no_cycle = team_task(w, w.goal, w.row, uuid.uuid4(), 4, purpose="review")
-    await _add(w, mine, elsewhere, foreign, no_cycle)
-    for task in (elsewhere, foreign, no_cycle):
-        await _refused_row(w, _review(w, task_id=task.id))
+    await _add(w, mine, elsewhere, later, no_cycle)
+    for task in (elsewhere, later, no_cycle):
+        await _refused_row(w, "23503", "fk_goal_reviews_task", _review(w, task_id=task.id))
+    # Another agent's task cannot share the goal and cycle: fk_team_tasks_cycle ties its agent to the cycle's,
+    # so the agent is compared by both keys, as their column lists show.
+    foreign = team_task(w, w.goal, w.row, uuid.uuid4(), 5, cycle_n=1, agent_id="someone-else", purpose="review")
+    await _refused_row(w, "23503", "fk_team_tasks_cycle", foreign)
+    async with w.db.session() as s:
+        keys = dict(
+            (
+                await s.execute(
+                    text(
+                        "SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint "
+                        "WHERE conname IN ('fk_goal_reviews_task', 'fk_team_tasks_cycle')"
+                    )
+                )
+            ).all()
+        )
+    assert keys == {
+        "fk_goal_reviews_task": "FOREIGN KEY (task_id, agent_id, goal_id, cycle_n) "
+        "REFERENCES brain.team_tasks(id, agent_id, goal_id, cycle_n)",
+        "fk_team_tasks_cycle": "FOREIGN KEY (agent_id, goal_id, cycle_n) "
+        "REFERENCES brain.goal_review_cycles(agent_id, goal_id, n)",
+    }
     await _add(w, _review(w, task_id=mine.id))
     # the receipt's dispatch
     dispatch = _send(w, logical_key="slot-r")
@@ -556,8 +621,12 @@ async def test_a_cycles_session_a_reviews_task_and_a_receipts_dispatch_are_of_th
             dispatch_id=dispatch_id,
         )
 
-    await _refused_row(w, receipt(w.goal.id, theirs.id))  # another goal's dispatch
-    await _refused_row(w, receipt(w.goal.id, dispatch.id, "someone-else"))  # another agent's receipt
+    await _refused_row(
+        w, "23503", "fk_telegram_deliveries_dispatch", receipt(w.goal.id, theirs.id)
+    )  # another goal's dispatch
+    await _refused_row(
+        w, "23503", "fk_telegram_deliveries_dispatch", receipt(w.goal.id, dispatch.id, "someone-else")
+    )  # another agent's receipt
     await _add(w, receipt(w.goal.id, dispatch.id), receipt(w.goal.id, None))  # a legacy receipt has none
 
 
