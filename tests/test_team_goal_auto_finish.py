@@ -4,6 +4,7 @@ owner as before."""
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from types import SimpleNamespace
 from typing import Any
@@ -11,13 +12,13 @@ from typing import Any
 import pytest
 from f099_support import env_factory, runner_env  # noqa: F401
 from goals_support import goal_row, inbox, journal, reset_goal_report_channel  # noqa: F401
-from sqlalchemy import func
+from sqlalchemy import func, select
 from test_goal_teams_assign import assign, finish, runs, set_goal, world
 
 from nous.brain.continuation import INTENT_SESSION_PREFIX
 from nous.goals import tools as goal_tools
 from nous.goals.tools import GoalSessionRef, make_goal_tools
-from nous.storage.models import ExecutionLedgerEntry, GoalSession
+from nous.storage.models import ExecutionLedgerEntry, GoalSession, TeamTask, TeamTaskKeep
 
 pytestmark = pytest.mark.postgres_only
 
@@ -359,3 +360,130 @@ async def test_without_a_claude_model_nothing_is_sent_and_the_claim_waits(runner
     assert judge.calls == []
     await _waits(w, said)
     assert any("no Claude model" in row.text for row in await journal(w, w.goal, "state"))
+
+
+# ---- what members kept (box_keep): a summary per task, not one call each --------------------------------------------
+
+
+def _call(w, tool: str, status: str = "success", run_id=None, result: str | None = None) -> ExecutionLedgerEntry:
+    return ExecutionLedgerEntry(
+        agent_id=w.agent,
+        session_id=f"{INTENT_SESSION_PREFIX}{w.root.id}",
+        subtask_id=run_id,
+        context_kind="continuation",
+        tool_name=tool,
+        side_effect_type="external",
+        key_args={},
+        status=status,
+        result_summary=result,
+    )
+
+
+def _files(*names: str) -> list[dict[str, Any]]:
+    return [{"source": n, "kept_as": f"x/out/kept-{i}-{n}", "size": 1, "sha256": "0" * 64} for i, n in enumerate(names)]
+
+
+def _keeps(ok: int, failed: int = 0, unknown: int = 0, others: int = 0, keep_row: dict[str, Any] | None = None):
+    """A setup: the member's run made ``ok`` box_keep calls that worked, ``failed`` and ``unknown`` ones, the session
+    ``others`` other calls, and the task's try holds ``keep_row`` (none when None)."""
+
+    async def setup(w) -> None:
+        async with w.db.session() as s:  # the run's metadata no longer names the team: ``finish`` replaced it
+            task = (await s.execute(select(TeamTask).where(TeamTask.agent_id == w.agent))).scalar_one()
+            run = SimpleNamespace(id=task.run_id)
+            for status, n in (("success", ok), ("error", failed), ("unknown", unknown)):
+                s.add_all(_call(w, "box_keep", status, run.id, "Kept as x") for _ in range(n))
+            s.add_all(_call(w, "write_file", result="Wrote a.md") for _ in range(others))
+            if keep_row is not None:
+                lost = keep_row.pop("lost_runs", 0)
+                if lost:
+                    task.lost_runs = lost
+                s.add(TeamTaskKeep(task_id=task.id, run_id=run.id, attempt=0, agent_id=w.agent, **keep_row))
+            await s.commit()
+
+    return setup
+
+
+def _record(judge: Judge) -> dict[str, Any]:
+    """The record the judge was sent, parsed."""
+    [block] = judge.calls[0]["messages"][0]["content"]
+    return json.loads(block["text"])
+
+
+def _evidence(judge: Judge) -> list[dict[str, Any]]:
+    return _record(judge)["evidence"]
+
+
+async def test_forty_keeps_do_not_fill_the_check_and_their_summary_is_read(runner_env, tmp_path):  # noqa: F811
+    """40 keeps that worked and 2 that failed (G-0023 had 35 of 52 rows) beside 15 other calls: judged, and the
+    goal finishes on a supported verdict. The judge reads one summary of the keeps, the names as outside data."""
+    judge = Judge(SUPPORTED)
+    row = {"files": _files("report.md", ".home/taskgraph/a.py"), "sealed_at": func.now()}
+    w, said = await _claimed(runner_env, tmp_path, judge, setup=_keeps(40, failed=2, others=15, keep_row=row))
+    assert len(judge.calls) == 1, said
+    items = _evidence(judge)
+    kept = [item for item in items if item.get("tool") == "box_keep"]
+    assert len(kept) == 1 and len(items) == 1 + 15 + 1
+    assert kept[0]["status"] == "complete" and kept[0]["is_error"] is False
+    result = kept[0]["outside_data"]["result"]
+    assert result.startswith(f"Session {w.row.n}, task t1: 2 files kept, its collection ended complete.")
+    assert "42 box_keep calls, 2 failed." in result and "report.md, .home/taskgraph/a.py" in result
+    goal = await goal_row(w, w.goal)
+    assert (goal.state, goal.pause_reason) == ("done", None)
+
+
+@pytest.mark.parametrize(
+    ("ok", "row", "status", "words"),
+    [
+        (0, {"files": [], "sealed_at": func.now()}, "complete", "0 files kept, its collection ended complete"),
+        (2, {"files": _files("a", "b"), "partial": True}, "partial", "2 files listed, but a keep was lost"),
+        (1, {"files": _files("a")}, "not_sealed", "1 files listed, its collection did not end complete"),
+        (1, {"files": _files("a"), "sealed_at": func.now(), "lost_runs": 1}, "no_manifest", "1 earlier tries were"),
+        (3, None, "no_manifest", "no list of what its last try kept. 3 box_keep calls, 0 failed"),
+    ],
+    ids=["verified_empty", "partial", "not_sealed", "lost_try", "no_list"],
+)
+async def test_what_a_try_kept_is_said_as_it_is(runner_env, tmp_path, ok, row, status, words):  # noqa: F811
+    judge = Judge(SUPPORTED)
+    await _claimed(runner_env, tmp_path, judge, setup=_keeps(ok, keep_row=row))
+    [kept] = [item for item in _evidence(judge) if item.get("tool") == "box_keep"]
+    assert kept["status"] == status and kept["is_error"] is (status != "complete")
+    assert words in kept["outside_data"]["result"]
+
+
+async def test_a_task_that_kept_nothing_has_no_summary(runner_env, tmp_path):  # noqa: F811
+    judge = Judge(SUPPORTED)
+    await _claimed(runner_env, tmp_path, judge, setup=_keeps(0, others=1))
+    assert [item["tool"] for item in _evidence(judge) if item["source"] == "ledger"] == ["write_file"]
+
+
+async def test_a_keep_whose_outcome_is_not_known_still_waits(runner_env, tmp_path):  # noqa: F811
+    judge = Judge(SUPPORTED)
+    w, said = await _claimed(runner_env, tmp_path, judge, setup=_keeps(3, unknown=1))
+    assert judge.calls == []
+    await _waits(w, said)
+    assert any("outcome is not known" in row.text for row in await journal(w, w.goal, "state"))
+
+
+async def test_fifty_other_calls_are_still_too_much_to_check(runner_env, tmp_path):  # noqa: F811
+    judge = Judge(SUPPORTED)
+    w, said = await _claimed(runner_env, tmp_path, judge, setup=_keeps(5, others=goal_tools.DONE_CHECK_ITEMS))
+    assert judge.calls == []
+    await _waits(w, said)
+    assert any("too much to check" in row.text for row in await journal(w, w.goal, "state"))
+
+
+async def test_a_record_over_its_cap_stays_with_the_owner_whatever_the_verdict(runner_env, tmp_path):  # noqa: F811
+    """Fewer calls than the limit, but too long together: items are left out, so a supported verdict does not count."""
+
+    async def long_calls(w) -> None:
+        async with w.db.session() as s:
+            s.add_all(_call(w, "write_file", result=f"{i} " + "Wrote a long page. " * 60) for i in range(30))
+            await s.commit()
+
+    judge = Judge(SUPPORTED)
+    w, said = await _claimed(runner_env, tmp_path, judge, setup=long_calls)
+    assert len(judge.calls) == 1
+    assert _record(judge)["evidence_truncated"] is True
+    await _waits(w, said)
+    assert any("too much to check" in row.text for row in await journal(w, w.goal, "state"))
