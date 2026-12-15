@@ -30,7 +30,7 @@ from nous.brain.continuation import RootLimits
 from nous.config import Settings
 from nous.goals import team_tools
 from nous.goals.team import online_runs
-from nous.goals.team_tools import TEAM_TOOLS, TeamTools
+from nous.goals.team_tools import TEAM_TOOLS, TeamTools, make_team_tools
 from nous.goals.team_work import requeue_team_runs, task_loader, tasks_of
 from nous.goals.tools import GoalSessionRef
 from nous.handlers.continuation_runner import (
@@ -500,7 +500,7 @@ async def test_only_a_claude_model_is_given_out(runner_env, tmp_path):  # noqa: 
     await refused(w, "members of a team work with Claude models", model="other-model")
     w.env.settings.background_model = "other-background"
     w.env.settings._worker_models = ("other-model",)  # no Claude model to pick by difficulty
-    await refused(w, "no model of the owner's list can be picked by difficulty")
+    await refused(w, "the owner's list has no Claude model for members: the owner must enable one")
     w.env.settings._worker_models = ("other-model", "claude-x")
     assert not (await assign(w, model="claude-x"))[1]
     assert (await runs(w))[0].model == (await rows(w))[0].model == "claude-x"
@@ -2088,9 +2088,12 @@ async def test_team_status_lists_the_models_a_member_may_be_given_and_what_diffi
     listed, picks = models((await tools(w).team_status())[0])
     assert listed == ["- claude-background", "- claude-main"] and "hard gets claude-background." in picks
     w.env.settings._worker_models = ("claude-x", "claude-y")  # no known tier and no background model: no order guessed
-    assert models((await tools(w).team_status())[0])[1].startswith("No model can be picked by difficulty")
+    assert models((await tools(w).team_status())[0])[1].startswith("No model of the owner's list can be picked")
+    w.env.settings._worker_models = ("other-model",)
+    assert "the owner must enable one" in models((await tools(w).team_status())[0])[1]
     schema = team_tools.TASK_ASSIGN_SCHEMA["input_schema"]
-    assert "normally left out: difficulty picks the model" in schema["properties"]["model"]["description"]
+    said = "the one named here, else its member type's model, else the one difficulty picks"
+    assert said in schema["properties"]["model"]["description"]
     assert schema["properties"]["difficulty"]["enum"] == ["simple", "standard", "hard"]
     assert "difficulty" not in schema["required"]  # asked by the harness, of a new task only
 
@@ -2127,7 +2130,13 @@ async def test_difficulty_picks_the_model_never_the_background_model_off_the_lis
     typed = {key: value for key, value in UNNAMED.items() if key != "difficulty"}
     text, is_error = await assign(w, typed, type="reader", difficulty="hard", on=tools(w, arrival_n=4))
     assert not is_error, text
-    await refused(w, "'claude-background' is not on the owner's model list", model="claude-background", member="Di")
+    await refused(
+        w,
+        "'claude-background' is not on the owner's model list",
+        model="claude-background",
+        member="Di",
+        on=tools(w, arrival_n=5),
+    )
     chosen = [(t.model, t.difficulty, t.model_source, t.model_policy) for t in await rows(w)]
     policy = worker_options.DIFFICULTY_POLICY
     assert chosen == [
@@ -2138,7 +2147,7 @@ async def test_difficulty_picks_the_model_never_the_background_model_off_the_lis
     ]
     assert [run.model for run in await runs(w)] == [HAIKU, OPUS, OPUS, HAIKU]
     w.env.settings._worker_models = ("claude-x", "claude-y")
-    await refused(w, "no model of the owner's list can be picked by difficulty", member="Di", on=tools(w, arrival_n=5))
+    await refused(w, "no model of the owner's list can be picked by difficulty", member="Di", on=tools(w, arrival_n=6))
 
 
 async def test_a_replay_without_difficulty_is_answered_as_before_and_a_new_call_is_refused(runner_env, tmp_path):  # noqa: F811
@@ -2173,6 +2182,112 @@ async def test_a_waiting_task_keeps_its_choice_and_is_blocked_when_the_owner_tak
     assert (three.model, three.difficulty, three.run_id is not None) == (HAIKU, None, True), said
     assert (four.model, four.difficulty, four.model_source, four.model_policy) == (SONNET, "standard", "difficulty", 1)
     assert [run.model for run in await runs(w)][1:] == [HAIKU, SONNET]
+
+
+async def keys(w) -> list[str]:
+    return [task.assign_key for task in await rows(w)]
+
+
+@pytest.mark.parametrize("change", ["explicit", "unranked"])
+async def test_a_replay_is_answered_before_a_changed_list_is_asked(runner_env, tmp_path, change):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    w.env.settings._worker_models = (HAIKU, SONNET, OPUS)
+    first = {"model": OPUS} if change == "explicit" else {}
+    assert not (await assign(w, member="Ann", **first))[1]  # task A at 1:1
+    # Opus taken off, or a list of two Claude models of no known tier without the background model
+    w.env.settings._worker_models = (HAIKU, SONNET) if change == "explicit" else ("claude-x", "claude-y")
+    t = tools(w)  # the step tried again: A, then a valid B
+    text, is_error = await assign(w, member="Ann", on=t, **first)
+    assert not is_error and "already given out by an earlier try" in text, text
+    second = {"model": SONNET} if change == "explicit" else {"model": "claude-x"}
+    text, is_error = await assign(w, member="Bo", on=t, **second)
+    assert not is_error and text.startswith("Task 2 was given to Bo"), text
+    assert await keys(w) == ["1:1", "1:2"] and len(await runs(w)) == 2
+    text, is_error = await assign(w, member="Ann", task=1, on=t, **first)  # a numbered replay moves no position
+    assert not is_error and "already given out" in text and t._key == "1:3", text
+
+
+async def revoke_after(monkeypatch, name: str, settings, models) -> None:
+    """``TeamTools.<name>`` takes ``models`` off the owner's list once it returns: after it, before the run is made."""
+    original = getattr(TeamTools, name)
+
+    async def then_revoked(self, *args, **kwargs):
+        result = await original(self, *args, **kwargs)
+        settings._worker_models = tuple(m for m in settings.worker_models if m not in models)
+        return result
+
+    monkeypatch.setattr(TeamTools, name, then_revoked)
+
+
+async def test_a_model_taken_off_during_the_check_starts_nothing(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    w.env.settings._worker_models = (HAIKU, SONNET, OPUS)
+    await revoke_after(monkeypatch, "_checked", w.env.settings, {OPUS})
+    text, is_error = await assign(w, OUT, difficulty="hard", on=tools(w, client=Client(CLEAN)))
+    assert is_error and "'claude-opus-5-5' is not on the owner's model list" in text, text
+    assert await runs(w) == [] and await rows(w) == []
+
+
+async def test_a_model_taken_off_after_a_waiting_task_is_read_blocks_it(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    w.env.settings._worker_models = (HAIKU, SONNET, OPUS)
+    t = tools(w)
+    assert not (await assign(w, member="Ann", on=t))[1]
+    assert not (await assign(w, member="Bo", difficulty="hard", after=[1], on=t))[1]
+    await finish(w, (await runs(w))[0])
+    await revoke_after(monkeypatch, "_stood", w.env.settings, {OPUS})
+    said = await tools(w, arrival_n=2).start_ready()
+    assert "Task 2 (Bo) will not be started" in said and "not on the owner's model list" in said, said
+    two = (await rows(w))[1]
+    assert (two.not_started, two.run_id, two.model) == ("blocked", None, OPUS) and len(await runs(w)) == 1
+
+
+async def test_a_model_taken_off_after_an_approved_task_is_read_starts_nothing(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    w.env.settings._worker_models = (HAIKU, SONNET, OPUS)
+    on = tools(w, client=Client(FOUND))
+    await assign(w, OUT, on=on, difficulty="hard")
+    await assign(w, OUT, on=on, difficulty="hard", task=1)
+    [task] = await rows(w)
+    w.env.settings._worker_models = (HAIKU, SONNET)  # taken off before the yes
+    text, started = await tools(w).start_asked({"task": 1, "text_hash": task.text_hash})
+    assert not started and "not on the owner's model list" in text and await runs(w) == [], text
+    w.env.settings._worker_models = (HAIKU, SONNET, OPUS)
+    await revoke_after(monkeypatch, "_stood", w.env.settings, {OPUS})  # taken off after it was read
+    text, started = await tools(w).start_asked({"task": 1, "text_hash": task.text_hash})
+    assert not started and "not on the owner's model list" in text and await runs(w) == [], text
+    assert (await rows(w))[0].not_started == "found_twice"
+
+
+async def test_a_found_task_tried_again_needs_difficulty_and_is_told_so(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    on = tools(w, client=Client(FOUND, CLEAN))
+    text, _error = await assign(w, OUT, on=on)
+    assert "Call again with task=1 and difficulty" in text, text
+    unrated = {key: value for key, value in OUT.items() if key != "difficulty"}
+    await refused(w, "give difficulty", unrated, on=on, task=1, brief="Find what Tool A costs.")
+    text, is_error = await assign(w, OUT, on=on, task=1, brief="Find what Tool A costs.", difficulty="simple")
+    assert not is_error and (await rows(w))[0].difficulty == "simple", text
+
+
+async def test_team_status_names_a_member_types_own_model(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    w.env.settings._worker_models = (HAIKU, SONNET, OPUS)
+    w.env.settings._worker_member_types = {"reader": {**READER, "model": HAIKU}}
+    text, _error = await tools(w).team_status()
+    assert f"- reader (read_file, write_file): Reads the notes. Works with {HAIKU}, whatever the difficulty." in text
+    assert (
+        "- researcher (cache_retrieve, web_fetch, web_search, write_file): Finds and reads sources on the web.\n"
+        in text
+    )
+
+
+async def test_the_schema_is_the_same_whatever_the_owners_list(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    w.env.settings._worker_models = (HAIKU, SONNET, OPUS)
+    before = json.dumps(make_team_tools(tools(w))["task_assign"][0], sort_keys=True)
+    w.env.settings._worker_models = ("claude-x",)
+    assert json.dumps(make_team_tools(tools(w))["task_assign"][0], sort_keys=True) == before
 
 
 async def test_team_status_lists_the_roles_that_can_be_used_now(runner_env, tmp_path):  # noqa: F811

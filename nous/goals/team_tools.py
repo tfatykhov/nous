@@ -198,15 +198,17 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
             "difficulty": {
                 "type": "string",
                 "enum": list(worker_options.DIFFICULTIES),
-                "description": "Required for a new task: how much reasoning and uncertainty the work holds, not which "
-                "tools it has. simple: a lookup, an extraction, one command or a short summary. standard: routine "
-                "research, writing or implementation. hard: debugging across modules, long synthesis, review or "
+                "description": "Required for a new task and for one tried again with task: how much reasoning and "
+                "uncertainty the work holds, not which tools it has. simple: a lookup, an extraction, one command or a "
+                "short summary. standard: routine research, writing or implementation. hard: debugging across modules, "
+                "long synthesis, review or "
                 "uncertain reasoning. It picks the member's model (team_status shows which) unless you name one.",
             },
             "model": {
                 "type": "string",
-                "description": "Optional, and normally left out: difficulty picks the model. Name one of the models "
-                "team_status lists only when the task needs a different one; it comes before the type's model.",
+                "description": "Optional, and normally left out. The member's model is the one named here, else its "
+                "member type's model, else the one difficulty picks. Name one of the models team_status lists only "
+                "when the task needs it.",
             },
             "inputs": {
                 "type": "array",
@@ -361,8 +363,17 @@ _WHAT = {
 }
 
 
+def _no_pick(settings: Any) -> str:
+    """Why difficulty picks no model: the owner's list holds no Claude model, or several and none of a known tier."""
+    if any(model.startswith(brief_judge.CLAUDE_PREFIX) for model in worker_options.model_list(settings)):
+        return "no model of the owner's list can be picked by difficulty: name one of its Claude models with model"
+    return "the owner's list has no Claude model for members: the owner must enable one (Limits and tools, Team)"
+
+
 def _model_allowed(settings: Any, model: str) -> None:
-    """Refuses a member's model that is off the owner's list or not a Claude model."""
+    """Refuses a member's model that is off the owner's list or not a Claude model. Asked when a task is given out or
+    taken up again, and under the locks right before its run is made. A run made already keeps its model: one a restart
+    cut off and that is queued again (``team_work._settle``) is not asked again, as any work already made is not."""
     problem = worker_options.model_problem(settings, model)
     if problem is not None:
         raise _Refused(problem.rstrip("."))
@@ -625,6 +636,13 @@ class TeamTools:
             return f"Error: {_why_refused(refused)}. Nothing was started.", True
 
     async def _task_assign(self, kwargs: dict[str, Any]) -> str:
+        # A replay is answered as it was before any rule that may have changed since (the model list, difficulty) is
+        # asked: refused, it would leave the step's position behind and the next call would take this one's key.
+        retry = _number(kwargs, "task")
+        async with self._db.session() as s:
+            task = await self._replay(s, retry)
+        if task is not None:
+            return self._say_repeated(task, retry, self._same_texts(task, kwargs))
         asked = await self._asked(kwargs)
         answer = await self._assigned(asked)
         return f"{answer}\n{asked.note}" if asked.note else answer
@@ -757,7 +775,7 @@ class TeamTools:
         if model is None and difficulty is not None:
             model = worker_options.model_for(settings, difficulty)
             if model is None:
-                raise _Refused("no model of the owner's list can be picked by difficulty; name one with model")
+                raise _Refused(_no_pick(settings))
         if model is not None:  # the model the member gets, however it was chosen
             _model_allowed(settings, model)
         persona = None
@@ -922,24 +940,42 @@ class TeamTools:
         return "Commands are only for a goal that has the sandbox"
 
     async def _repeated(self, s: AsyncSession, asked: Asked) -> str | None:
-        """The answer to an assignment an earlier try of this step made already: by its key, and a retry's by the number
-        of the task, which has a run by then. None for a new one."""
-        if asked.retry is None:
+        """The answer to an assignment an earlier try of this step made already. None for a new one."""
+        task = await self._replay(s, asked.retry)
+        if task is None:
+            return None
+        same = (task.member, task.title, task.done_when) == (asked.member, asked.title, asked.done_when)
+        return self._say_repeated(task, asked.retry, same)
+
+    async def _replay(self, s: AsyncSession, retry: int | None) -> TeamTask | None:
+        """The task an earlier try of this step gave out already: by its key, and a retry's by the number of the task,
+        which has a run by then."""
+        if retry is None:
             same = TeamTask.assign_key == self._key
         else:
-            same = and_(TeamTask.n == asked.retry, TeamTask.run_id.is_not(None))
+            same = and_(TeamTask.n == retry, TeamTask.run_id.is_not(None))
         query = select(TeamTask).where(
             TeamTask.agent_id == self._agent_id, TeamTask.session_id == self._ref.session_id, same
         )
-        task = (await s.execute(query)).scalar_one_or_none()
-        return None if task is None else self._say_repeated(task, asked)
+        return (await s.execute(query)).scalar_one_or_none()
+
+    @staticmethod
+    def _same_texts(task: TeamTask, kwargs: dict[str, Any]) -> bool:
+        """Whether a call names the member, title and done_when of ``task`` (a member left out is the task's)."""
+        name = kwargs.get("member")
+        try:
+            member = task.member if name is None or (isinstance(name, str) and not name.strip()) else _member(kwargs)
+            texts = (_text(kwargs, "title", TITLE_MAX, line=True), _text(kwargs, "done_when", DONE_WHEN_MAX))
+        except _Refused:
+            return False
+        return (member, *texts) == (task.member, task.title, task.done_when)
 
     @property
     def _key(self) -> str:
         return f"{self._arrival_n}:{self._position + 1}"
 
-    def _say_repeated(self, task: TeamTask, asked: Asked) -> str:
-        if asked.retry is None:
+    def _say_repeated(self, task: TeamTask, retry: int | None, same: bool) -> str:
+        if retry is None:
             self._position += 1
         if task.not_started in (WAITING, BLOCKED):
             return (
@@ -951,15 +987,14 @@ class TeamTools:
                 f"Task {task.n}, {task.title!r}, was not started by an earlier try of this step: the check found "
                 f"details it does not need. Nothing new was started. {self._next_round(task)}"
             )
-        same = (task.member, task.title, task.done_when) == (asked.member, asked.title, asked.done_when)
-        by = " by an earlier try of this step" if asked.retry is None else ""
+        by = " by an earlier try of this step" if retry is None else ""
         said = f"Task {task.n}, {task.title!r}, was already given out{by}."
         return f"{said} Nothing new was started." + ("" if same else " If you need different work, call again.")
 
     @staticmethod
     def _next_round(task: TeamTask) -> str:
         if task.not_started == "found":
-            return f"Call again with task={task.n} and a brief without them, or with justify, once."
+            return f"Call again with task={task.n} and difficulty, and a brief without them or with justify, once."
         if task.not_started == DROPPED:
             return DROPPED_WORDS
         return (
@@ -1559,6 +1594,8 @@ class TeamTools:
                             for n, file in handed
                         ),
                     ]
+                # The owner's list as it is now, under the locks: a model taken off it meanwhile starts nothing.
+                _model_allowed(settings, asked.model)
                 stamp = team_task.build_stamp(team_task.TeamTask(task.id, self._ref.root_id, task.n, task.token_cap))
                 spec = intentions.with_bounds(
                     IntentionSpec(
@@ -2218,6 +2255,8 @@ class TeamTools:
             lines.append("Member types, for task_assign type (each: its tools, then what it is for):")
             for name, member_type in sorted(types.items()):
                 line = f"- {name} ({', '.join(member_type['tools'])}): {member_type['about']}"
+                if member_type.get("model"):  # it comes before difficulty's pick
+                    line += f" Works with {member_type['model']}, whatever the difficulty."
                 if self._box_refusal(goal, tuple(member_type["tools"])) is not None:
                     line += " Not usable for this goal: it needs the sandbox."
                 lines.append(line)
@@ -2233,9 +2272,8 @@ class TeamTools:
                 "member type's model, comes first."
             )
         else:
-            lines.append(
-                "No model can be picked by difficulty from the owner's list: rate difficulty and name a model."
-            )
+            why = _no_pick(self._settings)
+            lines.append(f"{why[0].upper()}{why[1:]}.")
         if roles:  # a skill's name and description are the skill's text
             lines += [
                 f"Roles, for task_assign persona (each: its name, then what it is for). {IS_DATA}",

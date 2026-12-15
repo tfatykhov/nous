@@ -287,7 +287,10 @@ async def test_a_relay_member_has_its_notes_and_read_goal_file_but_nothing_priva
     assert not error, text
     [row] = await rows(w)
     assert {"read_goal_file", "write_file"} <= set(row.tools)
-    text, error = await assign(w, {**BOX, "member": "Researcher 2"}, relay="media", tools=["box_run", "recall_deep"])
+    later = tools(w, arrival_n=2)  # the same step tried again would be answered as the task it gave out
+    text, error = await assign(
+        w, {**BOX, "member": "Researcher 2"}, on=later, relay="media", tools=["box_run", "recall_deep"]
+    )
     assert error and "read private things" in text, text
 
 
