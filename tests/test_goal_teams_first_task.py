@@ -1,5 +1,6 @@
-"""The first task of a team's session plans it: the main model, one file tool, and words that ask for the split. The
-first task of any other goal, and its decision turns' block, are byte for byte as before."""
+"""The first task of a team's session runs no model: it completes with a fixed result, marked synthetic, that only
+wakes the coordinator, and that no plan step can cite. The first task of any other goal, and its decision turns' block,
+are byte for byte as before."""
 
 from __future__ import annotations
 
@@ -9,20 +10,23 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
-from f099_support import env_factory, runner_env, use  # noqa: F401
+from f099_support import RecordingBus, claim, env_factory, runner_env  # noqa: F401
 from goals_support import active, first_result, reset_goal_report_channel, started  # noqa: F401
 from team_support import team_session, team_world
 from test_goal_teams_carrier import DROP
 from test_goal_tool_grants_boot import GRANTS
 
-from nous import worker_options
+from nous import judge as judge_slot
+from nous import team_task, worker_options
 from nous.api.execution_context import ExecutionContext
 from nous.autonomy import tool_guard
 from nous.autonomy.tool_guard import ToolGuard
 from nous.config import Settings
 from nous.goals import charter, evidence
 from nous.goals.grants import GoalToolGrants
+from nous.handlers import subtask_executor
 from nous.handlers.subtask_executor import execute_hardened
+from nous.handlers.subtask_worker import SubtaskWorkerPool
 from nous.heart.result_memory import classify_for_memory
 
 GOAL = SimpleNamespace(
@@ -41,7 +45,7 @@ async def first_task(w, root):
 
 
 @pytest.mark.postgres_only
-async def test_the_first_task_of_a_team_runs_on_the_main_model_and_may_only_read_files(runner_env):  # noqa: F811
+async def test_the_first_task_of_a_team_is_stamped_as_before(runner_env):  # noqa: F811
     w = await team_world(runner_env)
     _goal, root, _row = await team_session(w)
     task = await first_task(w, root)
@@ -82,24 +86,38 @@ async def test_it_is_told_who_uses_an_allowed_tool_and_of_no_message_of_its_own(
     assert ("may send to the owner without asking" in text) is not team
 
 
+class _Judge:
+    def __init__(self) -> None:
+        self.submitted: list = []
+
+    def submit_report(self, subtask_id, **_kw) -> None:
+        self.submitted.append(subtask_id)
+
+
 @pytest.mark.postgres_only
-async def test_in_its_run_it_is_offered_the_file_tool_and_its_report(runner_env):  # noqa: F811
-    report = use("submit_final_report", summary="Split: one member reads, one checks. " * 3, confidence=0.8)
-    w = await team_world(runner_env, [use("list_tasks")], [report])
-
-    async def read_file(**_kw):
-        return {"content": [{"type": "text", "text": "notes"}]}
-
-    w.env.dispatcher.register("read_file", read_file, {"type": "object", "properties": {}, "description": "d"})
-    _goal, root, _row = await team_session(w)
+async def test_it_completes_with_a_fixed_result_and_no_model_call(runner_env, monkeypatch):  # noqa: F811
+    """No model call, no claim check and no outside judge; one result, so one wake; the result is marked synthetic and
+    its finish is left unchecked. The coordinator's first turn is then claimed at once."""
+    w = await team_world(runner_env, outside_judge_reports_enabled=True)
+    judge, claim_checks = _Judge(), []
+    judge_slot.set_current(judge)
+    monkeypatch.setattr(subtask_executor, "_check_report_claims", lambda *a, **kw: claim_checks.append(a))
+    try:
+        _goal, root, row = await team_session(w)
+        w.env.heart.result_inbox.set_bus(bus := RecordingBus())
+        pool = SubtaskWorkerPool(w.env.runner, w.env.heart, w.env.settings, http_client=w.env.http)
+        await pool._process_subtask(await first_task(w, root))
+    finally:
+        judge_slot.set_current(None)
     task = await first_task(w, root)
-    _text, result = await execute_hardened(
-        task, "subtask-first", runner=w.env.runner, heart=w.env.heart, settings=w.env.settings
-    )
-    assert result.ok
-    assert {tool["name"] for tool in w.model.calls[0]["tools"]} == {"read_file", "submit_final_report"}
-    [refused] = w.model.calls[1]["messages"][-1]["content"]
-    assert refused["is_error"] and "not available in this task" in refused["content"]
+    assert (task.status, task.final_outcome, task.tokens_in, task.tokens_out) == ("completed", "completed", 0, 0)
+    assert task.result == f"Team session {row.n} started. No work has run in this session."
+    assert task.metadata_[team_task.SYNTHETIC_KEY] is True and "finish_check" not in task.metadata_
+    assert w.model.calls == [] and judge.submitted == [] and claim_checks == []
+    assert [e.type for e in bus.events].count("intention.result_ready") == 1
+    assert (await w.env.heart.intentions.get_for_source("subtask", root.source_id)).state == "result_ready"
+    got = await claim(w.env, root.id, debounce=60, max_wait=600)  # a team's whole batch is in: no debounce
+    assert got is not None and [r.body for r in got.inbox_rows] == [task.result]
 
 
 @pytest.mark.postgres_only
@@ -198,6 +216,7 @@ def test_with_a_team_only_the_closing_words_and_one_line_differ():
     task = {"plan": [], "journal_rows": [], "spent": 0, "day_spent": 0}
     plain, team = charter.session_task(GOAL, **task).text, charter.session_task(GOAL, **task, team=True).text
     assert team == plain.replace(charter.CLOSING, charter.TEAM_CLOSING) != plain
+    assert len(charter.TEAM_CLOSING) <= len(charter.CLOSING)  # the bounds the plain task is held to cover a team's
     block = {**task, "session_n": 1, "session_ended": False, "citeable": []}
     plain, team = charter.goal_block(GOAL, **block).text, charter.goal_block(GOAL, **block, team=True).text
     # A team's one-off goal is told that its done claim may be confirmed by the check and finish the goal.

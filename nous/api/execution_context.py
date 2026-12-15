@@ -167,7 +167,7 @@ class ExecutionContext:
     # A coordinator's turn whose goal has given a member that can go online a task: what it reads can come from outside,
     # and so can what it stores (tools.py marks its memory writes). A mark (OutsideMark) can be set during the turn.
     outside: bool | OutsideMark = False
-    # The first task of a team's session (team_task.PLANNING_KEY on the row): it plans, and has no stamp of a task.
+    # The first task of a team's session (team_task.PLANNING_KEY on the row): it runs no model and has no task stamp.
     team_planning: bool = False
     # An online team task's run given out while the owner let online members share a folder (team_task.SHARED_OUT_KEY).
     shared_out: bool = False

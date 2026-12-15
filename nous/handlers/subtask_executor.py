@@ -269,6 +269,14 @@ async def execute_hardened(
     )
     if not_run is not None:
         max_attempts = 0
+    # The first task of a team's session runs no model: its coordinator plans the session (charter.TEAM_LINE), so the
+    # task only opens the session, with a fixed result marked synthetic (it never closes a plan step: goals.evidence).
+    meta = getattr(subtask, "metadata_", None) or {}
+    synthetic = not_run is None and team_task.PLANNING_KEY in meta
+    if synthetic:
+        max_attempts = 0
+        summary = f"Team session {meta.get('goal_session', '?')} started. No work has run in this session."
+        last_result = ValidationResult.passed(SubtaskReport(summary=summary))
     # F061 PR-3 round 4: HardenedRunState side channel. Outer caller
     # mutates ``state`` in-place at every attempt boundary so that on
     # outer wait_for timeout the timeout handler can read accurate
@@ -527,7 +535,8 @@ async def execute_hardened(
             # F113 fixed finish checks: computed synchronously (no await) and written with the outcome.
             finish_patch = None
             if (
-                finish_checks.finish_checks_mode_of(settings) != "off"
+                not synthetic
+                and finish_checks.finish_checks_mode_of(settings) != "off"
                 and last_result.ok
                 and last_result.report is not None
             ):
@@ -544,6 +553,7 @@ async def execute_hardened(
                     tool_calls_made=total_calls,
                     payload_schema_valid=payload_schema_valid,
                     finish_patch=finish_patch,
+                    synthetic=synthetic,
                 ))
             except asyncio.CancelledError:
                 # F061 PR-3 silent-failure review P1.1: CancelledError
@@ -569,7 +579,7 @@ async def execute_hardened(
                 # F113 Phase A (shadow): only once the row is written, and
                 # synchronous, so it adds no await (no cancellation point)
                 # anywhere in this finally.
-                if last_result.ok and last_result.report is not None:
+                if last_result.ok and last_result.report is not None and not synthetic:
                     _check_report_claims(
                         subtask, session_id, last_result.report,
                         runner=runner, settings=settings,
@@ -866,11 +876,13 @@ async def _persist_outcome(
     tool_calls_made: int,
     payload_schema_valid: bool | None = None,
     finish_patch: dict | None = None,
+    synthetic: bool = False,
 ) -> None:
     """Map ValidationResult onto a heart.subtasks row update.
 
     ``finish_patch`` (F113) is the ``finish_check`` record; given, it is merged into the row's metadata
     by the same UPDATE as a completed outcome. None leaves ``complete``'s arguments as they were.
+    ``synthetic``: the result is the harness's, not a run's; the row's metadata says so (``SYNTHETIC_KEY``).
     """
     common = dict(
         attempts=attempts,
@@ -886,6 +898,8 @@ async def _persist_outcome(
     if last_result.ok and last_result.report is not None:
         if finish_patch is not None:
             patch["finish_check"] = finish_patch
+        if synthetic:
+            patch[team_task.SYNTHETIC_KEY] = True
         await heart.subtasks.complete(
             subtask.id,
             last_result.report.summary,

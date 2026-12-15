@@ -470,28 +470,48 @@ async def close_delivered(
 # and the spawn path's FOR SHARE (a spawn in flight and a claim conflict on the root row, as I1 needs).
 # The UPDATE locks the claimed rows in scan order, not id order; that is harmless, because every 2c path
 # takes the root lock first and record_result holds no second lock.
+#
+# A team goal session's root is also due at once when the whole batch is in: nothing of its lineage (the root itself
+# included) is still a pending ``continue`` intention, so nothing is left to wait for, and every ready row is fresh
+# (attempts = 0), so a retry, which ``fail_attempt`` spaces by resetting ``result_at``, keeps its debounce. A team root
+# is one whose source is the first task of a session started with a team (``ContinuationRunner._is_team_root``).
+_TEAM_ROOT_DONE = """
+    EXISTS (SELECT 1 FROM brain.intentions r JOIN brain.goal_sessions g
+                ON g.agent_id = r.agent_id AND r.source_id = CAST(g.first_subtask_id AS text)
+             WHERE r.agent_id = :agent AND r.id = {root} AND r.source_kind = 'subtask' AND g.team)
+    AND NOT EXISTS (SELECT 1 FROM brain.intentions p
+                     WHERE p.agent_id = :agent AND p.root_id = {root} AND p.state = 'pending'
+                       AND p.wake_policy = 'continue')
+"""
+
 _CLAIM_SQL = text(
-    """
+    f"""
     UPDATE brain.intentions i
        SET state = 'deciding', claimed_at = now(), claim_token = :token, updated_at = now()
      WHERE i.agent_id = :agent AND i.root_id = :root AND i.state = 'result_ready' AND i.wake_policy = 'continue'
        AND NOT EXISTS (SELECT 1 FROM brain.intentions d
                         WHERE d.agent_id = :agent AND d.root_id = :root AND d.state = 'deciding')
        AND (   (SELECT max(result_at) FROM brain.intentions
-                 WHERE agent_id = :agent AND root_id = :root AND state = 'result_ready')
+                 WHERE agent_id = :agent AND root_id = :root AND state = 'result_ready' AND wake_policy = 'continue')
                  <= now() - make_interval(secs => CAST(:debounce AS double precision))
             OR (SELECT min(result_at) FROM brain.intentions
-                 WHERE agent_id = :agent AND root_id = :root AND state = 'result_ready')
-                 <= now() - make_interval(secs => CAST(:max_wait AS double precision)))
+                 WHERE agent_id = :agent AND root_id = :root AND state = 'result_ready' AND wake_policy = 'continue')
+                 <= now() - make_interval(secs => CAST(:max_wait AS double precision))
+            OR (NOT EXISTS (SELECT 1 FROM brain.intentions a
+                             WHERE a.agent_id = :agent AND a.root_id = :root AND a.state = 'result_ready'
+                               AND a.wake_policy = 'continue' AND a.attempts > 0)
+                AND {_TEAM_ROOT_DONE.format(root=":root")}))
     RETURNING i.id
     """
 )
 
 _ELIGIBLE_SQL = text(
-    """
+    f"""
     SELECT i.root_id AS root_id,
            LEAST(max(i.result_at) + make_interval(secs => CAST(:debounce AS double precision)),
-                 min(i.result_at) + make_interval(secs => CAST(:max_wait AS double precision))) AS due
+                 min(i.result_at) + make_interval(secs => CAST(:max_wait AS double precision)),
+                 CASE WHEN bool_and(i.attempts = 0) AND {_TEAM_ROOT_DONE.format(root="i.root_id")}
+                      THEN max(i.result_at) END) AS due
       FROM brain.intentions i
      WHERE i.agent_id = :agent AND i.state = 'result_ready' AND i.wake_policy = 'continue'
        AND NOT EXISTS (SELECT 1 FROM brain.intentions d

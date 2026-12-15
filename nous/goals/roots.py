@@ -12,7 +12,8 @@ from nous.brain import intentions
 from nous.brain.intentions import IntentionSpec
 from nous.storage.models import Subtask
 
-# What the first task of a goal with a team may call besides its final report: it proposes how to split the work.
+# The worker stamp of the first task of a goal with a team. The task runs no model (subtask_executor ends it with a
+# fixed result), but the stamp is still checked, so a task is refused while roles and tool lists are off.
 TEAM_FIRST_TOOLS = ("read_file",)
 
 
@@ -37,7 +38,8 @@ async def create_session_root(
     continuation, never to the chat. The wake policy is not passed but resolved; ``tests/test_goals_roots.py``
     pins what it resolves to. The task text is built by the caller. With ``session`` both rows are written in
     the caller's transaction and not committed (the goal driver attaches the root to its session in the same one).
-    The first task of a goal with a team runs on the main model and may only read files (``TEAM_FIRST_TOOLS``).
+    The first task of a goal with a team is stamped ``team_task.PLANNING_KEY``: it runs no model, and only opens the
+    session for its coordinator.
     """
     if not intentions.enabled(settings) or getattr(settings, "continuation_enabled", False) is not True:
         raise GoalsUnavailable("goal sessions need NOUS_INTENTIONS_ENABLED and NOUS_CONTINUATION_ENABLED")
