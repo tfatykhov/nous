@@ -6,15 +6,18 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
+from datetime import UTC, date, datetime
 from types import SimpleNamespace
 
 import pytest
 from f099_support import env_factory, runner_env  # noqa: F401
+from goals_support import active, set_goal, started
+from goals_support import world as goal_world
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from test_goal_teams_assign import assign, refused, rows, tools, world
 
-from nous.goals import review
+from nous.goals import pacing, review
 from nous.goals.review import Observation, ReviewRefused, validate_verdict
 from nous.goals.store import JOURNAL_MAX_CHARS
 from nous.goals.team_tools import TASK_ASSIGN_SCHEMA, TEAM_STATUS_SCHEMA
@@ -24,6 +27,7 @@ from nous.storage.models import (
     GoalReviewDispatch,
     GoalReviewItem,
     GoalReviewObservation,
+    GoalSession,
     TeamTask,
 )
 
@@ -80,7 +84,11 @@ def _settings(*models: str) -> SimpleNamespace:
         (8, ["a.md"], 10, True),
         (1, ["a.md"] * 15, 10, True),
         (1, ["a.md"], 3000, True),
-        (1, ["bundle.zip", "bundle.zip/src/Main.PY"], 10, True),  # code counted from the entries, any case
+        (4, ["a.py"], 1499, False),  # code alone is not large
+        (5, ["a.py"], 10, True),
+        (1, ["a.py"], 1500, True),
+        (5, ["a.md"], 1500, False),  # the code edges need code
+        (5, ["bundle.zip", "bundle.zip/src/Main.PY"], 10, True),  # code counted from the entries, any case
     ],
 )
 def test_the_model_rule(requirements, names, lines, large):
@@ -142,8 +150,8 @@ def test_a_duplicate_key_is_a_decode_error_with_a_constant_message():
 CASES = review.build_cases(["3.11", "3.13"], [], "", ["sums 3000 terms"])  # runtime-3.11, runtime-3.13, req-1
 
 
-def obs(n: int, *, exit_code=0, ended=None, out="", review_id=REVIEW, run_id=RUN, try_=1) -> Observation:
-    return Observation(review_id, run_id, try_, n, exit_code, ended, out)
+def obs(n: int | str, *, exit_code=0, ended=None, out="", review_id=REVIEW, run_id=RUN, try_=1) -> Observation:
+    return Observation(review_id, run_id, try_, str(n), exit_code, ended, out)
 
 
 def check(check_id: str, case_id: str, result="pass", **extra) -> dict:
@@ -180,6 +188,8 @@ def judge(payload, *, observations=GOOD, code=True, prior=(), sources=None, case
 def test_a_verdict_backed_by_this_tries_runs_passes():
     out = judge(ALL_PASS)
     assert out.state == "pass" and out.reasons == ()
+    real = [*ALL_PASS[:2], check("c3", "req-1", ref="obs-toolu_01Ab-c")]  # a tool call id is the ref
+    assert judge(real, observations=[*GOOD[:2], obs("toolu_01Ab-c")]).state == "pass"
 
 
 def test_an_omitted_case_is_derived_not_run_and_gives_findings():
@@ -277,30 +287,39 @@ async def _add(w, *rows) -> None:
         await s.commit()
 
 
+async def _sql(w, statement: str, **values) -> None:
+    async with w.db.session() as s:
+        await s.execute(text(statement), values)
+        await s.commit()
+
+
 def _cycle(w, n=1, **over) -> GoalReviewCycle:
     return GoalReviewCycle(**{"agent_id": w.agent, "goal_id": w.goal.id, "n": n, "opened_by": "test", **over})
 
 
 def _review(w, round_=1, cycle_n=1, **over) -> GoalReview:
-    values = {"agent_id": w.agent, "goal_id": w.goal.id, "cycle_n": cycle_n, "round": round_, "session_id": w.row.id}
+    values = {"agent_id": w.agent, "goal_id": w.goal.id, "cycle_n": cycle_n, "round": round_}
     return GoalReview(**{**values, "request_hash": "h", **over})
 
 
+FROZEN = {"digest": SHA, "model": "claude-sonnet-5-5", "rev": 0, "cases": [], "frozen_at": datetime.now(UTC)}
+
+
 @pytest.mark.postgres_only
-async def test_one_current_cycle_per_goal_and_ownership(runner_env, tmp_path):  # noqa: F811
+async def test_one_current_cycle_per_goal_one_per_day_and_ownership(runner_env, tmp_path):  # noqa: F811
     w = await world(runner_env, tmp_path)
     await _refused_row(w, _cycle(w, agent_id="someone-else"))  # the goal is another agent's
-    await _add(w, _cycle(w))
+    await _add(w, _cycle(w, sched_date=date(2026, 12, 15)))
     await _refused_row(w, _cycle(w, 2))  # the old flag is not cleared
     await _refused_row(w, _cycle(w, 2, state="held"))  # held needs a reason
+    await _sql(
+        w, "UPDATE brain.goal_review_cycles SET current = false, state = 'closed' WHERE goal_id = :g", g=w.goal.id
+    )
+    await _refused_row(w, _cycle(w, 2, sched_date=date(2026, 12, 15)))  # one cycle per goal day
+    await _add(w, _cycle(w, 2, sched_date=date(2026, 12, 16), state="held", hold_reason="round 2"))
     async with w.db.session() as s:
-        await s.execute(
-            text("UPDATE brain.goal_review_cycles SET current = false, state = 'closed' WHERE goal_id = :g"),
-            {"g": w.goal.id},
-        )
-        s.add(_cycle(w, 2, sched_date=None, day_key="2026-12-15"))
-        await s.commit()
-    await _refused_row(w, _cycle(w, 3, current=False, state="closed", day_key="2026-12-15"))  # one per day key
+        made = await s.get(GoalReviewCycle, (w.goal.id, 2))
+    assert (made.version, made.rev, made.notice_sent, made.carried, made.activated_at) == (0, 0, False, [], None)
 
 
 @pytest.mark.postgres_only
@@ -310,45 +329,115 @@ async def test_rounds_queued_rows_and_one_live_round(runner_env, tmp_path):  # n
     await _refused_row(w, _review(w, 3))
     await _refused_row(w, _review(w, agent_id="someone-else"))  # the cycle is not that agent's
     await _refused_row(w, _review(w, cycle_n=2))  # no such cycle
-    await _refused_row(w, _review(w, state="frozen"))  # frozen needs its digest, model and cases
-    first = _review(w)  # queued: no task, run, digest or model yet
+    await _refused_row(w, _review(w, state="frozen", **{**FROZEN, "rev": None}))  # frozen needs its rev
+    first = _review(w)  # queued: no task, run, digest, model or rev yet
     await _add(w, first)
     await _refused_row(w, _review(w, 2))  # a second live round in the cycle
     await _refused_row(w, _review(w, 1, state="invalid"))  # round 1 twice
-    async with w.db.session() as s:
-        await s.execute(text("UPDATE brain.goal_reviews SET state = 'invalid' WHERE id = :i"), {"i": first.id})
-        await s.commit()
-    second = _review(w, 2)
+    await _sql(w, "UPDATE brain.goal_reviews SET state = 'invalid', recovered_at = now() WHERE id = :i", i=first.id)
+    second = _review(w, 2, state="frozen", **FROZEN)
     await _add(w, second)
     item = dict(agent_id=w.agent, review_id=second.id, role="deliverable", snapshot_path="s", sha256=SHA, size=1)
-    await _add(w, GoalReviewItem(name="Report.pdf", **item))
+    await _add(w, GoalReviewItem(name="Report.pdf", original_path="out/Report.pdf", **item))
     await _refused_row(w, GoalReviewItem(name="report.pdf", **item))  # the same name in another case
     await _refused_row(w, GoalReviewItem(**{**item, "agent_id": "someone-else", "name": "x"}))
-    seen = dict(agent_id=w.agent, review_id=second.id, run_id=RUN, tool="box_run")
-    await _add(w, GoalReviewObservation(try_=1, call_id="a", n=1, **seen))
-    await _add(w, GoalReviewObservation(try_=2, call_id="a", n=1, **seen))  # another try
-    await _refused_row(w, GoalReviewObservation(try_=1, call_id="b", n=1, **seen))  # obs-1 twice in a try
+    seen = dict(agent_id=w.agent, review_id=second.id, run_id=RUN, tool="box_run", runtime_marker="3.11")
+    await _add(w, GoalReviewObservation(try_=1, call_id="toolu_01Ab-c", **seen))
+    await _add(w, GoalReviewObservation(try_=2, call_id="toolu_01Ab-c", **seen))  # another try
+    await _refused_row(w, GoalReviewObservation(try_=1, call_id="toolu_01Ab-c", **seen))  # the same call twice
+    await _refused_row(w, GoalReviewObservation(**{**seen, "agent_id": "someone-else"}, try_=3, call_id="x"))
+
+
+def _send(w, kind="send_ordinary", **over) -> GoalReviewDispatch:
+    values = dict(
+        agent_id=w.agent,
+        goal_id=w.goal.id,
+        cycle_n=1,
+        kind=kind,
+        authority="switch_off",
+        rev=0,
+        logical_key="slot-1",
+        item_name="a.zip",
+        sha256=SHA,
+        resolved_chat="chat-1",
+        outcome="pending",
+    )
+    return GoalReviewDispatch(**{**values, **over})
+
+
+def _claim(w, seq: int, **over) -> GoalReviewDispatch:
+    values = dict(agent_id=w.agent, goal_id=w.goal.id, cycle_n=1, kind="claim", authority="switch_off", rev=0)
+    return GoalReviewDispatch(**{**values, "journal_seq": seq, "body_sha": SHA, **over})
 
 
 @pytest.mark.postgres_only
-async def test_dispatches_bind_their_attempt_and_their_cycle(runner_env, tmp_path):  # noqa: F811
+async def test_dispatches_bind_their_kind_their_attempt_their_slot_and_their_cycle(runner_env, tmp_path):  # noqa: F811
     w = await world(runner_env, tmp_path)
     await _add(w, _cycle(w))
     first = _review(w)
     await _add(w, first)
-    base = dict(agent_id=w.agent, goal_id=w.goal.id, cycle_n=1, item_name="a.zip", sha256=SHA, delivery_key="k")
-    seq = uuid.uuid4().int % 2**62  # journal sequences are global
-    await _add(w, GoalReviewDispatch(kind="designated", attempt_id=uuid.uuid4(), authority="switch_off", **base))
-    await _add(
-        w, GoalReviewDispatch(kind="claim", journal_seq=seq, authority="review", review_id=first.id, digest=SHA, **base)
+    attempt, seq = uuid.uuid4(), uuid.uuid4().int % 2**62  # journal sequences are global
+    switch_off = {"required_set_id": "r1", "items": ["a.zip"], "recipients": ["chat-1"], "owner_token": "t"}
+    sent = _send(w, attempt_ref=attempt, outcome="sent", detail=switch_off)
+    await _add(w, sent)
+    async with w.db.session() as s:
+        assert (await s.get(GoalReviewDispatch, sent.id)).detail == switch_off
+    # the slot holds one live send: a second is refused until the first is refused
+    await _refused_row(w, _send(w))
+    await _sql(w, "UPDATE brain.goal_review_dispatches SET outcome = 'refused' WHERE id = :i", i=sent.id)
+    await _add(w, _send(w), _send(w, "send_designated", logical_key="slot-2", attempt_ref=attempt))  # kinds apart
+    await _refused_row(w, _send(w, logical_key="slot-3", attempt_ref=attempt))  # one ledger entry, one attempt
+    for missing in ("outcome", "logical_key", "item_name", "sha256", "resolved_chat"):
+        await _refused_row(w, _send(w, **{"logical_key": "slot-4", missing: None}))
+    await _refused_row(w, _send(w, logical_key="slot-4", outcome="lost"))
+    await _refused_row(w, _send(w, logical_key="slot-4", journal_seq=seq))  # a send has no journal entry
+    await _refused_row(w, _send(w, logical_key="slot-4", authority="review"))  # reviewed needs its review and digest
+    await _add(w, _send(w, logical_key="slot-4", authority="review", review_id=first.id, digest=SHA))
+    await _refused_row(w, _send(w, logical_key="slot-5", cycle_n=2))  # no such cycle
+    # claims: the journal entry, body hash and rev, no outcome, chat or attempt, outside the slot index
+    await _add(w, _claim(w, seq), _claim(w, seq + 1, authority="review", review_id=first.id, digest=SHA))
+    await _refused_row(w, _claim(w, seq))  # one claim per journal entry
+    await _refused_row(w, _claim(w, seq + 2, body_sha=None))
+    await _refused_row(w, _claim(w, seq + 2, rev=None))
+    for fake in ({"outcome": "sent"}, {"resolved_chat": "chat-1"}, {"attempt_ref": uuid.uuid4()}):
+        await _refused_row(w, _claim(w, seq + 2, **fake))
+    await _refused_row(w, _claim(w, seq + 2, kind="other"))
+
+
+def test_the_session_day_is_the_pacing_zones_date_or_utcs():
+    at = datetime(2026, 12, 15, 12, 0, tzinfo=UTC)
+    assert pacing.session_day(SimpleNamespace(), at) == date(2026, 12, 15)
+    zoned = SimpleNamespace(goals_pacing_enabled=True, goals_timezone="Pacific/Kiritimati")  # UTC+14
+    assert pacing.session_day(zoned, at) == date(2026, 12, 16)
+
+
+@pytest.mark.postgres_only
+async def test_a_daily_session_stores_its_day_and_older_ones_are_filled_once(runner_env):  # noqa: F811
+    w = await goal_world(runner_env)
+    daily, once = await active(w), await active(w, title="Once")
+    await set_goal(w, daily, daily_at_minute=540)
+    _root, row = await started(w, daily)
+    _root, other = await started(w, once)
+    assert row.sched_date == pacing.session_day(w.env.settings, row.started_at) and other.sched_date is None
+    noon = datetime(2026, 12, 15, 12, 0, tzinfo=UTC)
+    await _sql(
+        w, "UPDATE brain.goal_sessions SET sched_date = NULL, started_at = :t WHERE goal_id = :g", t=noon, g=daily.id
     )
-    await _refused_row(w, GoalReviewDispatch(kind="ordinary", authority="switch_off", **base))  # no key
-    await _refused_row(w, GoalReviewDispatch(kind="ordinary", idempotency_key="i", authority="review", **base))
-    # one claim per journal entry
-    await _refused_row(w, GoalReviewDispatch(kind="claim", journal_seq=seq, authority="switch_off", **base))
-    await _refused_row(
-        w, GoalReviewDispatch(**{**base, "cycle_n": 2}, kind="claim", journal_seq=seq + 1, authority="switch_off")
-    )
+    zoned = SimpleNamespace(goals_pacing_enabled=True, goals_timezone="Pacific/Kiritimati")
+    assert await review.backfill_session_days(w.db, zoned, w.agent) == 1
+    assert await review.backfill_session_days(w.db, SimpleNamespace(), w.agent) == 0  # never read again in UTC
+    async with w.db.session() as s:
+        days = {g: d for g, d in (await s.execute(select(GoalSession.goal_id, GoalSession.sched_date)))}
+    assert days[daily.id] == date(2026, 12, 16) and days[once.id] is None
+    async with w.db.session() as s:
+        made = await s.scalar(
+            text(
+                "SELECT count(*) FROM information_schema.columns WHERE table_schema = 'brain' AND (table_name, "
+                "column_name) IN (('team_tasks', 'purpose'), ('team_tasks', 'cycle_n'), "
+                "('telegram_deliveries', 'dispatch_id'), ('goal_sessions', 'sched_date'))"
+            )
+        )
+    assert made == 4
 
 
 # ---- inert ---------------------------------------------------------------------------------------------------------

@@ -877,6 +877,7 @@ class GoalDriver:
                     first_subtask_id=subtask_id,
                     started_at=now,
                     team=goal.team,
+                    sched_date=None if goal.daily_at_minute is None else pacing.session_day(self._settings, now),
                 )
                 s.add(row)
                 try:

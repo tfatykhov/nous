@@ -940,6 +940,12 @@ async def create_components(settings: Settings) -> dict:
         await runtime_cfg.load_from_db(cfg_session, settings.agent_id)
     # F115: the owner's limits are applied here, before any component reads one.
     autonomy = await _load_autonomy(settings, database)
+    try:  # after the overrides: the pacing zone in force. Nothing reads the day until the review gate is on.
+        from nous.goals.review import backfill_session_days
+
+        await backfill_session_days(database, settings, settings.agent_id)
+    except Exception:
+        logger.warning("Review gate: the scheduling days of older sessions were not stored", exc_info=True)
 
     embedding_provider = None
     if settings.openai_api_key:

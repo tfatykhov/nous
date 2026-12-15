@@ -64,6 +64,13 @@ def local_date(now: datetime, tz: ZoneInfo) -> date:
     return now.astimezone(tz).date()
 
 
+def session_day(settings: Any, started_at: datetime) -> date:
+    """The scheduling day of a session that starts at ``started_at``: its date in the pacing zone in force, or in UTC
+    with pacing off (the day ``GoalStore`` closes)."""
+    tz = zone(settings)
+    return local_date(started_at, tz) if tz is not None else started_at.astimezone(UTC).date()
+
+
 def day_start(now: datetime, tz: ZoneInfo) -> datetime:
     """The instant local midnight began the day ``now`` is in, in ``tz``."""
     return datetime.combine(local_date(now, tz), time.min, tzinfo=tz).astimezone(UTC)

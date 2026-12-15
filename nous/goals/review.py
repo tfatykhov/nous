@@ -17,12 +17,17 @@ from pathlib import PurePosixPath
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from sqlalchemy import text
 
 from nous import worker_options
+from nous.goals import pacing
 from nous.goals.quote import _visible
 from nous.goals.store import JOURNAL_MAX_CHARS
+from nous.storage.database import Database
 
 REVIEW_ACTIVE = False  # PR D turns the gate on
+# The nous_system.config key of an agent's activation marker (the table's key is its only key): written by PR D only.
+ACTIVATION_KEY_PREFIX = "goal_review_activated_at:"
 
 # The review model: ``auto`` picks by the size of the candidate. Thresholds are initial constants (owner, spec v4).
 REVIEW_MODEL_AUTO = "auto"
@@ -31,6 +36,8 @@ LARGE_MODEL = "claude-opus-5-5"
 LARGE_REQUIREMENTS = 8
 LARGE_FILES = 15  # kept files, ZIP entries included
 LARGE_LINES = 3000
+CODE_REQUIREMENTS = 5  # with code in the candidate
+CODE_LINES = 1500
 CODE_SUFFIXES = frozenset(
     ".py .pyi .ipynb .js .mjs .cjs .ts .tsx .jsx .go .rs .java .kt .c .h .cc .cpp .hpp .cs .rb .php .swift .scala "
     ".sh .bash .ps1 .sql .r .lua .pl .svelte .vue".split()
@@ -45,7 +52,7 @@ _VERSION = re.compile(r"^(?:python|py|cpython)?\s*v?(\d+)\.(\d+)$", re.IGNORECAS
 _V = r"3\.\d{1,2}(?!\d|\.\d)"
 _TEXT_VERSIONS = re.compile(rf"\b(?:python|py|cpython)\s*v?{_V}(?:\s*(?:/|,|and|or|,\s*and)\s*v?{_V})*", re.IGNORECASE)
 _TEXT_LIMIT = re.compile(r"(?<![\w.])([A-Za-z_]\w*)\s*(>=|<=|==|<|>)\s*(\d+)(?!\d|\.\d)")
-_REF = re.compile(r"^obs-([1-9]\d{0,5})$")
+_REF = re.compile(r"^obs-([A-Za-z0-9_-]{1,64})$")
 
 
 class ReviewRefused(Exception):
@@ -97,7 +104,10 @@ def review_model(settings: Any, *, requirements: int, names: Sequence[str], line
             (f"{requirements} requirements", requirements >= LARGE_REQUIREMENTS),
             (f"{len(names)} files", len(names) >= LARGE_FILES),
             (f"{lines} text lines", lines >= LARGE_LINES),
-            ("code in the candidate", any(is_code(name) for name in names)),
+            (
+                f"code with {requirements} requirements and {lines} lines",
+                any(is_code(name) for name in names) and (requirements >= CODE_REQUIREMENTS or lines >= CODE_LINES),
+            ),
         )
         if hit
     ]
@@ -105,7 +115,7 @@ def review_model(settings: Any, *, requirements: int, names: Sequence[str], line
     problem = worker_options.model_problem(settings, model)
     if problem is not None:
         raise ReviewRefused(problem)
-    return model, ("large: " + ", ".join(hits)) if hits else "small: a short candidate with no code"
+    return model, ("large: " + ", ".join(hits)) if hits else "small: a short candidate"
 
 
 # ---- the cases ---------------------------------------------------------------------------------------------------
@@ -173,7 +183,7 @@ class Check(BaseModel):
     expected: str = Field(default="", max_length=2000)
     observed: str = Field(default="", max_length=2000)
     result: Literal["pass", "fail", "not_run"]
-    ref: str | None = Field(default=None, max_length=20)
+    ref: str | None = Field(default=None, max_length=68)
     source: str | None = Field(default=None, max_length=255)
     quote: str | None = Field(default=None, max_length=2000)
     reason: str = Field(default="", max_length=2000)
@@ -205,7 +215,7 @@ class Observation:
     review_id: uuid.UUID
     run_id: uuid.UUID
     try_: int
-    n: int
+    call_id: str
     exit_code: int | None
     ended: str | None
     stdout_head: str
@@ -256,7 +266,7 @@ def validate_verdict(
     except ValidationError:
         return _invalid("the verdict does not fit its schema")
     by_case = {case["case_id"]: case for case in cases}
-    seen = {(o.review_id, o.run_id, o.try_, o.n): o for o in observations}
+    seen = {(o.review_id, o.run_id, o.try_, o.call_id): o for o in observations}
     check_ids: set[str] = set()
     refs: set[str] = set()
     checks: list[dict[str, Any]] = []
@@ -275,9 +285,9 @@ def validate_verdict(
             if quoted:
                 return _invalid(f"check {check.check_id} cites a run and a quote")
             match = _REF.match(check.ref)
-            obs = None if match is None else seen.get((review_id, run_id, try_, int(match[1])))
+            obs = None if match is None else seen.get((review_id, run_id, try_, match[1]))
             if obs is None:
-                return _invalid(f"check {check.check_id} cites {check.ref[:20]!r}, no run of this review try")
+                return _invalid(f"check {check.check_id} cites {check.ref!r}, no run of this review try")
             if check.ref in refs:
                 return _invalid(f"run {check.ref} is cited by two checks")
             refs.add(check.ref)
@@ -318,3 +328,24 @@ def validate_verdict(
     if verdict.verdict == "findings":
         reasons.append("the reviewer found problems")
     return Outcome("findings" if reasons else "pass", tuple(checks), tuple(reasons))
+
+
+# ---- the session day -------------------------------------------------------------------------------------------
+
+
+async def backfill_session_days(db: Database, settings: Any, agent_id: str) -> int:
+    """Store the scheduling day of each session of a goal that runs every day that started before migration 150 (the
+    driver stores it since), in the pacing zone in force now, or UTC with pacing off. Only NULL days are written, so a
+    day once stored is never read again in another zone. The number of sessions filled."""
+    tz = pacing.zone(settings)
+    async with db.session() as s:
+        result = await s.execute(
+            text(
+                "UPDATE brain.goal_sessions AS s SET sched_date = (s.started_at AT TIME ZONE :zone)::date "
+                "FROM brain.goals AS g WHERE g.id = s.goal_id AND g.agent_id = s.agent_id "
+                "AND g.daily_at_minute IS NOT NULL AND s.sched_date IS NULL AND s.agent_id = :agent"
+            ),
+            {"zone": "UTC" if tz is None else tz.key, "agent": agent_id},
+        )
+        await s.commit()
+    return result.rowcount
