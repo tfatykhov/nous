@@ -296,16 +296,24 @@ def _keeps_the_step_the_answer_and_the_files(text: str, answer_chars: int, files
 
 
 @pytest.mark.parametrize(
-    ("objective_chars", "answer_chars", "refs"),
-    [(3_620, 110, 0), (4_000, 110, 0), (4_000, 800, 0), (4_000, 800, 2), (4_000, 900, 0)],
+    ("objective_chars", "answer_chars", "files", "refs"),
+    [
+        (3_620, 110, 6, 0),
+        (4_000, 110, 6, 0),
+        (4_000, 800, 6, 0),
+        (4_000, 800, 6, 2),
+        (4_000, 900, 6, 0),
+        (4_000, 600, 6, 2),  # the independent review's: files, two refs and the tools
+        (4_000, 600, 0, 20),  # and with no files, a long list of refs
+    ],
 )
 def test_a_resumed_coordinator_keeps_the_next_step_and_the_owners_answer_before_the_goals_files(
-    objective_chars, answer_chars, refs
+    objective_chars, answer_chars, files, refs
 ):
     """Session 2: the first task's context reaches no model, so the block must carry the next step, the answer and
     at least the folder of the goal's files; refs take only the room those leave."""
-    text = _resumed("o" * objective_chars, answer_chars, refs=refs)
-    assert _keeps_the_step_the_answer_and_the_files(text, answer_chars)
+    text = _resumed("o" * objective_chars, answer_chars, files=files, refs=refs)
+    assert _keeps_the_step_the_answer_and_the_files(text, answer_chars, files)
 
 
 def test_the_longest_goal_with_long_service_tool_names_still_fits_and_keeps_its_rules():

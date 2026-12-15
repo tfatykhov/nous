@@ -79,10 +79,20 @@ async def test_the_final_sibling_arriving_during_a_turn_gets_exactly_one_follow_
     assert {i.id for i in turn.intentions} == {root.id, first.id}
     await record(w.env, last)  # arrives while the turn decides
     assert await claim(w.env, root.id, **SLOW) is None  # one claim at a time
-    for intention in turn.intentions:  # the turn's fenced commit closes what it was shown
-        await set_intention(w.env, intention.id, state="closed", claim_token=None, claimed_at=None)
+    async with w.env.db.session() as s:  # the turn's fenced commit closes what it was shown and delivers its rows
+        done = await continuation.commit_arrival(
+            s,
+            w.env.agent,
+            turn,
+            resolution=continuation.Resolution("continue", "Waiting for the last member.", False, 0.8),
+            outcome="resolved",
+            settings=w.env.settings,
+        )
+        await s.commit()
+    assert done is not None
     follow_up = await claim(w.env, root.id, **SLOW)
     assert follow_up is not None and [i.id for i in follow_up.intentions] == [last.id]
+    assert [row.intention_id for row in follow_up.inbox_rows] == [last.id]  # the first turn's rows were delivered
     assert await claim(w.env, root.id, **SLOW) is None
 
 
