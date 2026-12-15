@@ -182,13 +182,24 @@ async def test_the_packager_of_g21_is_shown_every_kept_file_with_its_path_and_di
     assert len(paths) == 15  # QA's four tests and eleven files of the package
     for path in paths:
         source = path if not path.endswith("README.md") else "t1/out/README.md"
-        assert json.dumps(source) in block and digest(content(path)) in block, path
+        assert f"sha256 {digest(content(path))}, {len(content(path))} bytes, " in block, path
+        assert f", from {json.dumps(source)}" in block, path
     assert f"below {folder}/" in block and "live hint" in block and "sha256sum -c" in block and "cp --parents" in block
     assert "never type out again" in block and "more kept files" not in block
-    assert f"intentions/{w.root.id}/tasks/6/out/kept-1-tests_test_parser.py" in block
     for n, (member, title, _paths) in G21.items():
-        assert f"Task {n}, {json.dumps(member)}, {json.dumps(title)}:" in block
-    assert len(block) <= team_work.KEPT_CHARS + 600, len(block)
+        heading = f"Task {n}, {json.dumps(member)}, {json.dumps(title)}, kept in intentions/{w.root.id}/tasks/{n}/out/:"
+        assert heading in block
+    assert '"kept-1-tests_test_parser.py", from ".home/logaudit/tests/test_parser.py"' in block
+    assert len(block) <= team_work.KEPT_CHARS, len(block)
+    # Whatever a member copies of a line, its digest follows "sha256": the brief check lets it through.
+    from nous.goals.team_tools import secret_found
+
+    assert secret_found(block) is None
+    plain = await outputs_loader(w.db, w.agent)(stamp, False, True)
+    assert (
+        "/work/" not in plain and "from " not in plain.split("Done tasks", 1)[1] and digest(content(paths[0])) in plain
+    )
+    print(f"\nG-0021 block without the sandbox: {len(plain)} characters")
     print(f"\nG-0021 block: {len(block)} characters\n{block}")
     # The kept bytes are those of the box, at the path the index names.
     [entry] = [e for row in await _keeps(w) for e in row.files if e["source"] == paths[3]]
@@ -214,19 +225,19 @@ async def test_a_rerun_that_drops_a_file_does_not_list_it(runner_env, tmp_path):
     await keep(tools_, stamp, "/work/" + tools_.folder + "/files/./t1/a.py", b"a2")
     _reader_row, reader = await producer(w, 2)
     load = outputs_loader(w.db, w.agent)
-    assert await load(reader, True, True) == ""  # the rerun's try is not sealed and its run not done
+    assert await load(reader, True, False) == ""  # the rerun's try is not sealed and its run not done
     await finish(tools_, stamp)
-    assert await load(reader, True, True) == ""  # sealed, not done yet
+    assert await load(reader, True, False) == ""  # sealed, not done yet
     await ended(w, row)
     block = await load(reader, True, True)
-    assert json.dumps("t1/a.py") in block and digest(b"a2") in block
+    assert ', from "t1/a.py"' in block and digest(b"a2") in block
     assert "b.py" not in block and digest(b"a") not in block
     # Both tries stay in the index: the first unsealed, the second sealed.
     keeps = sorted(await _keeps(w), key=lambda k: k.attempt)
     assert [(k.attempt, k.sealed_at is not None, len(k.files)) for k in keeps] == [(0, False, 2), (1, True, 1)]
     # A run that failed lists nothing.
     await ended(w, row, status="failed", outcome="errored")
-    assert await load(reader, True, True) == ""
+    assert await load(reader, True, False) == ""
 
 
 @pg
@@ -243,6 +254,20 @@ async def test_a_try_whose_keep_was_not_indexed_is_not_sealed(runner_env, tmp_pa
     await finish(tools_, stamp, b"r.txt\n", b"r")
     assert (tmp_path / f"intentions/{w.root.id}/tasks/1/out/kept-1-r.txt").read_bytes() == b"r"
     assert [k.sealed_at for k in await _keeps(w)] == []
+    # A file kept by hand whose record was lost holds the seal of its try back too.
+    monkeypatch.setattr(box_tools.BoxTools, "_record", real)
+    row2, stamp2 = await producer(w, 2)
+
+    async def lost(self, task, files, *, seal=False):
+        return False
+
+    monkeypatch.setattr(box_tools.BoxTools, "_record", lost)
+    await keep(tools_, stamp2, "t2/a.py", b"a")
+    monkeypatch.setattr(box_tools.BoxTools, "_record", real)
+    await finish(tools_, stamp2)
+    assert [k for k in await _keeps(w) if k.task_id == row2.id] == []
+    await finish(tools_, stamp2)  # a later try in this process is not held back
+    assert [k.sealed_at is not None for k in await _keeps(w) if k.task_id == row2.id] == [True]
 
 
 @posix  # a kept file is compared through a folder handle, which Windows has not
@@ -280,8 +305,10 @@ async def test_a_task_number_of_a_new_session_lists_that_sessions_files(runner_e
     dispatcher, ctx = _reading(w, reader, boxed=True)
     text, error = await dispatcher.dispatch("read_goal_file", {}, context=ctx)
     assert not error and "Page 1 of 1, 2 kept files" in text, text
-    assert f"intentions/{earlier.root_id}/tasks/2/out/kept-1-old.py" in text and ", of an earlier session:" in text
-    assert digest(b"old") in text and digest(b"new") in text
+    assert f", of an earlier session, kept in intentions/{earlier.root_id}/tasks/2/out/:" in text
+    assert digest(b"old") in text and digest(b"new") in text and '"kept-1-old.py"' in text
+    # An earlier session's t2 is this session's: no sandbox path is given for its files.
+    assert 'from "t2/old.py"' not in text and 'from "t2/new.py"' in text
     assert (await dispatcher.dispatch("read_goal_file", {"page": 2}, context=ctx))[1]
     assert (await dispatcher.dispatch("read_goal_file", {"page": 0}, context=ctx))[1]
 
@@ -321,7 +348,8 @@ async def test_a_producer_that_reads_private_things_is_never_listed_nor_read(run
     load = outputs_loader(w.db, w.agent)
     for stamp in (online_stamp, private_stamp):
         block = await load(stamp, False, True)
-        assert "tasks/3/out/kept-1-x.md" in block and "tasks/1/" not in block and "tasks/2/" not in block, block
+        assert "tasks/3/out/:" in block and '"kept-1-x.md"' in block, block
+        assert "tasks/1/" not in block and "tasks/2/" not in block, block
     dispatcher, ctx = _reading(w, online_stamp, boxed=False)
     text, _error = await dispatcher.dispatch("read_goal_file", {}, context=ctx)
     assert "tasks/3/" in text and "tasks/1/" not in text and "tasks/2/" not in text
@@ -352,7 +380,9 @@ async def test_a_member_without_the_sandbox_is_given_store_paths(runner_env, tmp
     )
     kept = f"intentions/{w.root.id}/tasks/1/out/kept-1-parser.py"
     data = b"def parse(): ...\n"
-    assert "### Files earlier tasks kept" in prompt and json.dumps([digest(data), len(data), kept]) in prompt
+    folder = f"intentions/{w.root.id}/tasks/1/out/"
+    assert "### Files earlier tasks kept" in prompt and f"kept in {folder}:" in prompt
+    assert f'sha256 {digest(data)}, {len(data)} bytes, "{kept.removeprefix(folder)}"\n' in prompt + "\n"
     assert "/work/" not in prompt and ".home/" not in prompt and "sha256sum" not in prompt
     assert "read_goal_file reads one that is text" in prompt
 
@@ -415,9 +445,33 @@ def test_the_block_stays_within_its_bound():
         for n in range(1, 25)
     ]
     block = team_work.outputs_block(reader, rows_, boxed=True, reads=True)
-    assert len(block) <= team_work.KEPT_CHARS + 600 and "more kept files" in block
+    assert len(block) <= team_work.KEPT_CHARS and "more kept files" in block
     assert "M" * 81 not in block and "T" * 121 not in block
-    assert team_work.outputs_block(reader, [], boxed=True, reads=True) == ""
+    assert team_work.outputs_block(reader, [], boxed=True, reads=False) == ""
+    assert "read_goal_file with no path lists them once one has" in team_work.outputs_block(
+        reader, [], boxed=True, reads=True
+    )
+    # Ten paths kept twice with different bytes, each 300 characters: the line that names them counts too.
+    twice = [
+        type(
+            "Row",
+            (),
+            {
+                "root_id": reader.root_id,
+                "n": n,
+                "member": "M",
+                "title": "T",
+                "short_id": 21,
+                "files": [
+                    {"source": f"{long[:290]}/{i}", "kept_as": f"x/kept-{i}-a", "size": 1, "sha256": str(n) * 64}
+                    for i in range(10)
+                ],
+            },
+        )
+        for n in (1, 2)
+    ]
+    block = team_work.outputs_block(reader, twice * 3, boxed=True, reads=True)
+    assert len(block) <= team_work.KEPT_CHARS and "different bytes" in block and "more kept files" in block
 
 
 @pytest.mark.parametrize(

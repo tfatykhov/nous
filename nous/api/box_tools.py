@@ -242,6 +242,9 @@ class BoxTools:
         self._places = places
         self._bus = bus
         self._keeping = asyncio.Lock()
+        # F126: the team tasks whose try kept a file by hand that was not recorded: its end does not seal the try.
+        # shortcut: held in this process only, a restart starts a new try anyway.
+        self._unrecorded: set[UUID] = set()
         self.relay_store: ServiceCredentialStore | None = None
 
     # ---- may it ------------------------------------------------------------------------------------------------
@@ -519,7 +522,7 @@ class BoxTools:
         wait = max(0.0, min(BUSY_WAIT, int(self._settings.tool_timeout) - 2 * TIMEOUT_MARGIN))
 
         try:
-            kept, size, _recorded = await self._keep_output(_box, path, name, time.monotonic() + wait)
+            kept, size, recorded = await self._keep_output(_box, path, name, time.monotonic() + wait)
         except (_NotAllowed, team_task.PathRefused) as exc:
             return _answer(f"Tool error: nothing was kept: {exc}.", error=True)
         except BoxRefused as exc:
@@ -529,6 +532,8 @@ class BoxTools:
         except (OSError, PreconditionFailed) as exc:
             logger.warning("F125: a file of the sandbox was not kept (%s)", type(exc).__name__)
             return _answer("Tool error: nothing was kept: the file could not be written.", error=True)
+        if not recorded:
+            self._unrecorded.add(_box.task_id)
         return _answer(f"Kept as {kept} ({size:,} bytes), a file made in the sandbox.")
 
     async def _keep_output(self, task, path, name, until, *, deduplicate=False):
@@ -555,8 +560,9 @@ class BoxTools:
                 except asyncio.CancelledError:
                     await publish  # retain the quota lock and staging file until the local write finishes
                     raise
-        entry = {"source": source_of(goal, path), "kept_as": kept, "size": size, "sha256": digest}
-        return kept, size, await self._record(task, [entry])
+                entry = {"source": source_of(goal, path), "kept_as": kept, "size": size, "sha256": digest}
+                recorded = await self._record(task, [entry])  # under the lock: the index follows the keeps' order
+        return kept, size, recorded
 
     async def _record(self, task: team_task.BoxTask, files: list[dict[str, Any]], *, seal: bool = False) -> bool:
         """Add ``files`` to the index of the task's try that runs, and seal it with ``seal``. False when that was not
@@ -603,8 +609,10 @@ class BoxTools:
     async def finish(self, task: team_task.BoxTask) -> None:
         """Keep the files explicitly listed for this task, through the same goal and run checks as box_keep, then seal
         the index of this try (F126) unless a keep of it was not indexed."""
-        if await self._collect(task):
+        collected = await self._collect(task)
+        if task.task_id not in self._unrecorded and collected:
             await self._record(task, [], seal=True)
+        self._unrecorded.discard(task.task_id)
 
     async def _collect(self, task: team_task.BoxTask) -> bool:
         """``finish``'s keeps: whether each of them was indexed."""

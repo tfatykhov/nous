@@ -547,6 +547,7 @@ async def test_reader_denied_reply_text(db, reader_role, reader_settings):
         "select brief from brain.team_tasks",
         "select body from brain.team_messages",
         "select result from brain.team_checks",
+        "select files from brain.team_task_keeps",
         "select embedding from heart.facts",
         "select search_tsv from brain.decisions",
         "select * from heart.facts",

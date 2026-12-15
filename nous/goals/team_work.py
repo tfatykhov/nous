@@ -47,6 +47,8 @@ _FILE_UNSAFE = re.compile(r"[^A-Za-z0-9 _.,()/-]")
 # read_goal_file's list of them.
 KEPT_SHOWN, KEPT_CHARS = 40, 8_000
 KEPT_PAGE = 30
+OUTPUTS_TITLE = "### Files earlier tasks kept"
+NONE_KEPT = "No done task of this goal has kept a file yet. read_goal_file with no path lists them once one has."
 
 NOT_STARTED, QUEUED, WORKING, DONE = "not started", "queued", "working", "done"
 COULD_NOT, FAILED, CANCELLED = "could not finish", "failed", "cancelled"
@@ -270,18 +272,24 @@ class KeptFile:
 
 
 def kept_files(reader: team_task.TeamTask, rows: Sequence[Any], *, boxed: bool) -> list[KeptFile]:
-    """The files of ``rows``, in order. ``boxed``: the line names the sandbox path a file was kept from."""
+    """The files of ``rows``, in order. ``boxed``: the line names the sandbox path a file of the reader's session was
+    kept from (an earlier session's task folder t<n> is this session's now). A digest is written after "sha256", as
+    the brief check lets one through."""
     found = []
     for row in rows:
+        current = row.root_id == reader.root_id
+        folder = f"{team_task.task_folder(row.root_id, row.n).path}/out/"
         task = f"Task {row.n}, {json.dumps(row.member[:80])}, {json.dumps(row.title[:120])}"
-        if row.root_id != reader.root_id:
-            task += ", of an earlier session"
+        task += f"{'' if current else ', of an earlier session'}, kept in {folder}"
         for item in row.files:
             if not isinstance(item, dict) or not isinstance(kept := item.get("kept_as"), str):
                 continue
-            source = item.get("source") if isinstance(item.get("source"), str) else None
-            fields = [str(item.get("sha256", "")), item.get("size"), kept, *([source] if boxed else [])]
-            found.append(KeptFile(row.root_id == reader.root_id, task, json.dumps(fields), source, fields[0]))
+            source = item.get("source") if isinstance(item.get("source"), str) and current else None
+            sha256 = str(item.get("sha256", ""))
+            line = f"sha256 {sha256}, {item.get('size')} bytes, {json.dumps(kept.removeprefix(folder))}"
+            if boxed and source is not None:
+                line += f", from {json.dumps(source)}"
+            found.append(KeptFile(current, task, line, source, sha256))
     return found
 
 
@@ -296,17 +304,18 @@ def _lines(files: Sequence[KeptFile]) -> list[str]:
 
 
 def outputs_block(reader: team_task.TeamTask, rows: Sequence[Any], *, boxed: bool, reads: bool) -> str:
-    """What a run's prompt says of the files earlier tasks kept ("" for none): those of its session, within
-    ``KEPT_CHARS``, and how many more there are.
-    ``boxed``: it works in the sandbox. ``reads``: it has read_goal_file."""
+    """What a run's prompt says of the files earlier tasks kept: those of its session, within ``KEPT_CHARS`` all told,
+    and how many more there are; "" for none, unless ``reads``: it has read_goal_file. ``boxed``: it works in the
+    sandbox."""
     files = kept_files(reader, rows, boxed=boxed)
     if not files:
-        return ""
+        return f"{OUTPUTS_TITLE}\n{NONE_KEPT}" if reads else ""
     folder = f"/work/{sandbox.folder_name(sandbox.goal_ref(rows[0].short_id))}/files"
     lines = [
-        "### Files earlier tasks kept",
+        OUTPUTS_TITLE,
         "Done tasks of this goal kept these files. Build on them, and never type out again a file listed here.",
-        "Each file is one line of data, its sha256, bytes and kept copy in the workspace"
+        "Each file is one line of data: its sha256, its bytes and its kept copy in the workspace, in the folder its "
+        "task's line names"
         + (f", then the path in the sandbox it was kept from, below {folder}/" if boxed else "")
         + ". The kept copy and its sha256 are what was kept"
         + (" (read_goal_file reads one that is text)" if reads else "")
@@ -315,34 +324,32 @@ def outputs_block(reader: team_task.TeamTask, rows: Sequence[Any], *, boxed: boo
     if boxed:
         lines.append(
             f"To use them, copy each path you need from {folder} into a clean folder of yours with `cp --parents`, "
-            'write a line "SHA256  PATH" for each copy to a file there and run `sha256sum -c` on it. Say in your '
-            "report which file was missing or whose copy did not match. Take nothing else from a shared folder: it can "
-            "hold files nobody kept. An archive you make holds these files and what you added, and nothing else."
+            'write a line "SHA256  PATH" for each copy to a file there and run `sha256sum -c` on it; keep that file '
+            'in the sandbox, and write a digest elsewhere as "sha256 HEX". Say in your report which file was missing '
+            "or whose copy did not match. Take nothing else from a shared folder: it can hold files nobody kept. An "
+            "archive you make holds these files and what you added, and nothing else."
         )
     current = [file for file in files if file.current]
-    shown: list[KeptFile] = []
-    size = sum(len(line) + 1 for line in lines)
-    for file in current[:KEPT_SHOWN]:
-        size += len(file.line) + len(file.task) + 3
-        if size > KEPT_CHARS:
-            break
-        shown.append(file)
-    lines += _lines(shown)
-    digests: dict[str, set[str]] = {}
-    for file in shown:
-        if file.source is not None:
-            digests.setdefault(file.source, set()).add(file.sha256)
-    twice = [source for source, found in digests.items() if len(found) > 1]
-    if boxed and twice:
-        lines.append(
-            "Kept from the same path with different bytes, so choose one and say which in your report: "
-            + ", ".join(json.dumps(source) for source in twice[:10])
-        )
-    more = len(files) - len(shown)
-    if more:
-        where = "read_goal_file with no path lists them" if reads else "they are not listed here"
-        lines.append(f"({more} more kept files, of this session or earlier ones: {where}.)")
-    return "\n".join(lines)
+    shown = current[:KEPT_SHOWN]
+    while True:
+        digests: dict[str, set[str]] = {}
+        for file in shown:
+            if file.source is not None:
+                digests.setdefault(file.source, set()).add(file.sha256)
+        twice = [source for source, found in digests.items() if len(found) > 1]
+        tail = []
+        if twice:
+            tail.append(
+                "Kept from the same path with different bytes, so choose one and say which in your report: "
+                + ", ".join(json.dumps(source) for source in twice[:10])
+            )
+        if more := len(files) - len(shown):
+            where = "read_goal_file with no path lists them" if reads else "they are not listed here"
+            tail.append(f"({more} more kept files, of this session or earlier ones: {where}.)")
+        text = "\n".join([*lines, *_lines(shown), *tail])
+        if len(text) <= KEPT_CHARS or not shown:
+            return text
+        shown = shown[:-1]
 
 
 def outputs_loader(database: Database, agent_id: str) -> Callable[[team_task.TeamTask, bool, bool], Any]:
@@ -412,8 +419,8 @@ def register_goal_file_tool(dispatcher: Any, settings: Any, database: Database) 
             return {"content": [{"type": "text", "text": "No done task of this goal kept a file that you may read."}]}
         if page > pages:
             return error(f"there are {pages} pages.")
-        head = "Each line: sha256, bytes, kept copy"
-        head += ", the sandbox path it was kept from (a live hint)" if boxed else ""
+        head = "Each line: sha256, bytes, the kept copy in the folder its task's line names"
+        head += ", and for this session the sandbox path it was kept from (a live hint)" if boxed else ""
         shown = _lines(files[(page - 1) * KEPT_PAGE : page * KEPT_PAGE])
         text = f"Page {page} of {pages}, {len(files)} kept files. {head}.\n{as_tool_data(chr(10).join(shown))}"
         return {"content": [{"type": "text", "text": text}]}
