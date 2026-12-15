@@ -43,6 +43,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from nous.autonomy import sandbox, sandbox_files
 from nous.brain import continuation
+from nous.cognitive.ledger_store import redact_output
 from nous.goals import evidence, owner_message, team_work
 from nous.goals import evidence as goal_evidence
 from nous.goals import team as goal_team
@@ -569,9 +570,9 @@ class GoalTools:
                 return None, "a send's outcome is not known"
             if len(runs) == DONE_CHECK_ITEMS or len(calls) == DONE_CHECK_ITEMS:
                 return None, "too much to check"
-            kept = await self._kept_items(s, goal_id, runs)
+            kept, why = await self._kept_items(s, goal_id, runs)
             if kept is None:
-                return None, "too much to check"
+                return None, why
             subject = {
                 "task": goal.title,
                 "success_criteria": goal.done_when,
@@ -603,13 +604,17 @@ class GoalTools:
         )
         return record, ""
 
-    async def _kept_items(self, s: AsyncSession, goal_id: UUID, runs: list[Subtask]) -> list[dict[str, Any]] | None:
+    async def _kept_items(
+        self, s: AsyncSession, goal_id: UUID, runs: list[Subtask]
+    ) -> tuple[list[dict[str, Any]] | None, str]:
         """Ledger items of what member runs kept: per run that kept a file or tried to, its box_keep calls and how many
         failed, and what the try that ran last holds by the rules of the kept list (``team_work.this_try``; complete
         only when its collection was sealed, never partial, and its run completed). A run that did not complete has
         no output to show. Tasks are named by session and number, as numbers repeat across sessions. The files, by
         the path each was kept as, follow in items of their own, as the member's data in whole JSON lists that fit a
-        field; None when such a list would not reach the judge whole."""
+        field. A source path that redaction would change (a generated service name) is left out and counted; the
+        name a file was kept as is never left out. ``(None, why)`` when such a name would be masked, or a list would
+        not reach the judge whole."""
         E = ExecutionLedgerEntry
         by_id = {run.id: run for run in runs}
         tried: dict[UUID, list[int]] = {}
@@ -665,12 +670,21 @@ class GoalTools:
             text = f"{label}: {said}. {ok + failed} box_keep calls, {failed} failed."
             if row.lost_runs:
                 text += f" {row.lost_runs} earlier tries were lost."
-            listed = [[path.rpartition("/")[2], *sources] for path, sources in kept.items()]
+            listed, hidden = [], 0
+            for path, sources in kept.items():
+                name = path.rpartition("/")[2]
+                if redact_output(name) != name:
+                    return None, "a kept file name cannot be shown"
+                shown = [source for source in sources if redact_output(source) == source]
+                hidden += len(sources) - len(shown)
+                listed.append([name, *shown])
             parts = _kept_parts(f"{label}, its kept files, part {{}}. {KEPT_NAMES} ", listed)
             if parts is None:
-                return None
+                return None, "too much to check"
             if parts:
                 text += f" Its files follow in {len(parts)} part(s)."
+            if hidden:
+                text += f" {hidden} source paths not shown."
             item = {"source": "ledger", "tool": KEEP_TOOL, "status": state, "is_error": state != "complete"}
             items.append(item | {"result": text, "at": at})
             items.extend(
@@ -692,7 +706,7 @@ class GoalTools:
             text = f"{sum(counts.values())} box_keep calls of this session not tied to a member run, {failed} failed."
             item = {"source": "ledger", "tool": KEEP_TOOL, "status": "not_attributed", "is_error": failed > 0}
             items.append(item | {"result": text, "at": self._scope.started_at.timestamp()})
-        return items
+        return items, ""
 
     async def _tell_finished(self, s: AsyncSession, goal: Goal, claim_seq: int, reason: str | None) -> bool:
         """The owner's message of a goal the check finished: fixed words, the goal by its ref and title, and the check's

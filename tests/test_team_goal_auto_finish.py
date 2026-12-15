@@ -527,8 +527,9 @@ async def test_a_list_that_would_not_reach_the_judge_whole_keeps_the_owner(runne
     assert any("too much to check" in row.text for row in await journal(w, w.goal, "state"))
 
 
-async def test_a_name_redaction_would_change_keeps_the_owner(runner_env, tmp_path):  # noqa: F811
-    """A hash-named output reaches the judge masked, so several would read as one: not checked."""
+async def test_a_kept_name_redaction_would_change_keeps_the_owner_and_says_why(runner_env, tmp_path):  # noqa: F811
+    """A hash-named output reaches the judge masked, so several would read as one: not checked, and the journal says
+    it was the name, not the size of the record."""
     name = f"{'ab12' * 10}.csv"
     files = [{"source": f"t1/{name}", "kept_as": f"x/out/kept-1-{name}"}]
     judge = Judge(SUPPORTED)
@@ -537,7 +538,27 @@ async def test_a_name_redaction_would_change_keeps_the_owner(runner_env, tmp_pat
     )
     assert judge.calls == []
     await _waits(w, said)
-    assert any("too much to check" in row.text for row in await journal(w, w.goal, "state"))
+    assert any("a kept file name cannot be shown" in row.text for row in await journal(w, w.goal, "state"))
+
+
+async def test_a_generated_service_source_is_counted_and_its_short_kept_name_is_judged(runner_env, tmp_path):  # noqa: F811
+    source = f"t1/service-{uuid.uuid4().hex}-{uuid.uuid4().hex[:24]}.json"  # as stage_service_output names it
+    files = [
+        {"source": source, "kept_as": "x/out/kept-1-result.json"},
+        {"source": "t1/a.md", "kept_as": "x/out/kept-2-a.md"},
+    ]
+    judge = Judge(SUPPORTED)
+    w, said = await _claimed(
+        runner_env, tmp_path, judge, setup=_keeps(2, keep_row={"files": files, "sealed_at": func.now()})
+    )
+    assert len(judge.calls) == 1, said
+    [summary] = _summaries(judge)
+    assert (
+        "2 files kept" in summary["outside_data"]["result"]
+        and "1 source paths not shown." in summary["outside_data"]["result"]
+    )
+    assert _listed(judge) == [["kept-1-result.json"], ["kept-2-a.md", "t1/a.md"]]
+    assert (await goal_row(w, w.goal)).state == "done"
 
 
 def _sibling(status: str, outcome: str | None):
