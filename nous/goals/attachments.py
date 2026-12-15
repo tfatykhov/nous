@@ -195,6 +195,12 @@ async def remove(database: Any, settings: Any, goal_id: UUID, file_id: str) -> N
             logger.warning("Goal %s: the removed file %s could not be deleted (%s)", goal_id, target.name, exc)
 
 
+def notice(items: Sequence[Mapping[str, Any]]) -> str:
+    """The one line that counts the goal's files and names their folder: ``section`` with no room to list them."""
+    folder = os.path.dirname(str(items[0].get("path", "")))
+    return f"The owner attached {len(items)} files to this goal, in {folder}/ (no room to list them here)."
+
+
 def section(items: Sequence[Mapping[str, Any]] | None, note: str = "", limit: int = SECTION_CHARS) -> str | None:
     """What a session reads of the goal's files: ``HEADING`` (and ``note``) with their folder, then each file's name in
     that folder, its type and size, and the owner's name for it quoted as data (at most ``SECTION_NAME_CHARS``). None
@@ -206,7 +212,7 @@ def section(items: Sequence[Mapping[str, Any]] | None, note: str = "", limit: in
     folder = os.path.dirname(str(items[0].get("path", "")))
     text = f"{HEADING}{' ' + note if note else ''}\nThey are in {folder}/:"
     if len(text) + HIDDEN_CHARS > limit:
-        short = f"The owner attached {len(items)} files to this goal, in {folder}/ (no room to list them here)."
+        short = notice(items)
         return short if len(short) <= limit else None
     for shown, item in enumerate(items):
         size = max(1, round(int(item.get("bytes", 0)) / 1024))

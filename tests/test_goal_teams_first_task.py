@@ -249,30 +249,96 @@ def test_a_coordinators_block_still_fits_with_the_longest_goal_and_its_tools():
     assert "- tool_00" in text  # the tools are still named
 
 
-@pytest.mark.parametrize("objective_chars", [3_620, 4_000])
-def test_a_resumed_coordinator_keeps_the_next_step_and_the_owners_answer_before_the_goals_files(objective_chars):
-    """Session 2: the first task's context reaches no model, so the block must carry the next step and the answer."""
-    from test_goal_prompt_text import _goal
+FOLDER = f"goals/{uuid.UUID(int=2)}/attachments"
 
-    goal = _goal(200, objective_chars, 2_000)
-    folder = f"goals/{uuid.UUID(int=2)}/attachments"
-    goal.attachments = [
+
+def _pdfs(n: int) -> list[dict]:
+    return [
         {
             "id": str(uuid.UUID(int=10 + i)),
             "name": f"Quarterly report {i}.pdf",
             "media_type": "application/pdf",
             "bytes": 300_000,
-            "path": f"{folder}/{uuid.UUID(int=10 + i)}.pdf",
+            "path": f"{FOLDER}/{uuid.UUID(int=10 + i)}.pdf",
             "added_at": "",
         }
-        for i in range(6)
+        for i in range(n)
     ]
+
+
+def _refs(n: int) -> list:
+    return [
+        evidence.Citeable(f"subtask:{uuid.UUID(int=100 + i)}", "a completed subtask of this work") for i in range(n)
+    ]
+
+
+def _mcp_tools() -> list:
+    return [charter.ToolLine("mcp__accounting__" + "x" * 45 + f"{i:02d}", "w" * 62) for i in range(20)]
+
+
+def _resumed(objective, answer_chars, *, files=6, refs=0, tools=None) -> str:
+    """Session 2 of a team goal: one 300-character open step and the owner's answer, the goal's files and refs."""
+    from test_goal_prompt_text import _goal
+
+    goal = _goal(200, 4_000, 2_000)
+    goal.objective = objective
+    goal.attachments = _pdfs(files)
     step = {"id": "s1", "text": "S" * 300, "status": "open", "evidence": []}
-    answer = SimpleNamespace(seq=5, kind="answer", actor="owner", session_n=1, text="A" * 110)
-    text = _coordinator_block(goal, plan=[step], journal_rows=[answer], session_n=2)
+    answer = SimpleNamespace(seq=5, kind="answer", actor="owner", session_n=1, text="A" * answer_chars)
+    more = {} if tools is None else {"tools": tools}
+    text = _coordinator_block(goal, plan=[step], journal_rows=[answer], session_n=2, citeable=_refs(refs), **more)
     assert len(text) <= charter.MAX_BLOCK_CHARS
-    assert "S" * 300 in text and "A" * 110 in text
-    assert folder in text  # the files are still named by their folder, if not one by one
+    return text
+
+
+def _keeps_the_step_the_answer_and_the_files(text: str, answer_chars: int, files: int = 6) -> bool:
+    return "S" * 300 in text and "A" * answer_chars in text and (FOLDER in text) is bool(files)
+
+
+@pytest.mark.parametrize(
+    ("objective_chars", "answer_chars", "refs"),
+    [(3_620, 110, 0), (4_000, 110, 0), (4_000, 800, 0), (4_000, 800, 2), (4_000, 900, 0)],
+)
+def test_a_resumed_coordinator_keeps_the_next_step_and_the_owners_answer_before_the_goals_files(
+    objective_chars, answer_chars, refs
+):
+    """Session 2: the first task's context reaches no model, so the block must carry the next step, the answer and
+    at least the folder of the goal's files; refs take only the room those leave."""
+    text = _resumed("o" * objective_chars, answer_chars, refs=refs)
+    assert _keeps_the_step_the_answer_and_the_files(text, answer_chars)
+
+
+def test_the_longest_goal_with_long_service_tool_names_still_fits_and_keeps_its_rules():
+    from test_goal_prompt_text import _goal
+
+    goal = _goal(200, 4_000, 2_000)
+    goal.objective = ("<file_ref" * 500)[:4000]
+    goal.done_when = ("<file_ref" * 80).ljust(2000, "d")
+    text = _coordinator_block(goal, tools=_mcp_tools())
+    assert len(text) <= charter.MAX_BLOCK_CHARS
+    for kept in (charter.TEAM_LINE, charter.TEAM_TOOLS_RULE, charter.TOOLS_RULE, "send_file may send to the owner"):
+        assert kept in text
+    assert "more allowed tools not listed" in text or "mcp__accounting__" in text
+
+
+@pytest.mark.parametrize("objective", ["o" * 600, "o" * 4_000, ("<file_ref" * 500)[:4000]])
+@pytest.mark.parametrize("tools", [None, "plain", "mcp"])
+def test_across_sizes_the_block_never_raises_and_keeps_what_fits(objective, tools):
+    """Over a grid of answers, files and refs: never over the bound, never an error; the step, the answer and the
+    files' notice are kept whenever the answer is no longer than 900 characters."""
+    from test_goal_prompt_text import _tools
+
+    lines = {None: None, "plain": _tools(), "mcp": _mcp_tools()}[tools]
+    for answer_chars in (110, 800, 900, 2_000):
+        for files in (0, 1, 6, 10):
+            for refs in (0, 2, 30):
+                text = _resumed(objective, answer_chars, files=files, refs=refs, tools=lines)
+                if answer_chars <= 900:
+                    assert _keeps_the_step_the_answer_and_the_files(text, answer_chars, files), (
+                        answer_chars,
+                        files,
+                        refs,
+                    )
 
 
 def test_a_team_goal_that_runs_every_day_or_delivers_to_telegram_keeps_the_owners_confirmation_line():

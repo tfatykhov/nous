@@ -140,13 +140,18 @@ class ToolLine:
 
 
 def tools_section(
-    tools: Sequence[ToolLine], owner_sends: Sequence[str] = (), *, team: bool = False, words: bool = True
+    tools: Sequence[ToolLine],
+    owner_sends: Sequence[str] = (),
+    *,
+    team: bool = False,
+    words: bool = True,
+    limit: int = TOOLS_SECTION_CHARS,
 ) -> str:
     """Which tools the goal may use without asking besides its standard tools, then, with ``owner_sends`` (the tools its
     turns may send to the owner with, ``tool_guard.owner_send_tools``), ``TOOLS_OWNER_SENDS``, then ``TOOLS_RULE``, and
-    for a ``team`` with such tools ``TEAM_TOOLS_RULE`` before both. The list is at most ``TOOLS_SECTION_CHARS``: over
-    it, the available tools lose what they do (the names stay), then the list ends early and counts the rest, the
-    available tools listed first. Without ``words`` the tools are only named."""
+    for a ``team`` with such tools ``TEAM_TOOLS_RULE`` before both. The list is at most ``limit``: over it, the
+    available tools lose what they do (the names stay), then the list ends early and counts the rest, the available
+    tools listed first. Without ``words`` the tools are only named."""
     rule = TOOLS_RULE
     if owner_sends:
         rule = f"{TOOLS_OWNER_SENDS.format(tools=' and '.join(owner_sends))}\n{TOOLS_RULE}"
@@ -167,13 +172,13 @@ def tools_section(
 
     for with_words in (True, False) if words else (False,):
         lines = [line(item, words=with_words) for item in ordered]
-        if sum(len(text) + 1 for text in lines) <= TOOLS_SECTION_CHARS:
+        if sum(len(text) + 1 for text in lines) <= limit:
             return "\n".join([TOOLS_HEADING, *lines, rule])
     kept: list[str] = []
     used = 0
     for item in ordered:
         text = line(item, words=False)
-        if used + len(text) + 1 + HIDDEN_LINE_CHARS > TOOLS_SECTION_CHARS:
+        if used + len(text) + 1 + HIDDEN_LINE_CHARS > limit:
             break
         kept.append(text)
         used += len(text) + 1
@@ -457,17 +462,14 @@ def _files_room(
     journal_rows: Sequence[Any],
     max_chars: int,
     moved: int,
-    *,
-    keep: bool = False,
 ) -> int:
     """The room the goal's files get in the head ``head_with(room)`` builds: what the rest leaves within
-    ``max_chars`` with every cut made (but, with ``keep``, the plan's first open step and the owner's newest entry), at
-    most ``attachments.SECTION_CHARS``. ``attachments.section`` counts the files that do not fit, or leaves them out,
-    so a goal's files never make its text raise."""
+    ``max_chars`` with every cut made, at most ``attachments.SECTION_CHARS``. ``attachments.section`` counts the files
+    that do not fit, or leaves them out, so a goal's files never make its text raise."""
     if not getattr(goal, "attachments", None):
         return attachments.SECTION_CHARS
     bare = head_with(0)
-    floor = _floor(bare, plan, journal_rows, layout_of(bare), moved=moved, keep=keep)
+    floor = _floor(bare, plan, journal_rows, layout_of(bare), moved=moved)
     return min(attachments.SECTION_CHARS, max_chars - floor - 1)  # 1: the line break before the files
 
 
@@ -604,13 +606,16 @@ def goal_block(
     list keeps at least ``EVIDENCE_FLOOR`` characters beside it and the block with it still shows what the block
     without it shows of the plan's first open step and the owner's two newest entries (``_gives_way``); else the
     built-in text on the same terms; else the block is exactly the one without it. ``Rendered.goal_prompt`` says
-    which it carries. ``team``: the turn is a coordinator's (``TEAM_LINE``). The goal's files get only the room left
-    beside the plan's first open step and the owner's newest entry; when even the head without files leaves them none,
-    the tools are only named and an empty evidence list is ``NO_EVIDENCE_SHORT``."""
+    which it carries. ``team``: the turn is a coordinator's (``TEAM_LINE``). The plan's first open step, the owner's
+    newest entry and the line that counts the goal's files are kept before the files are listed, and the refs get only
+    the room those leave; when the head leaves them none, the tools are only named and an empty evidence list is
+    ``NO_EVIDENCE_SHORT``, then only the tool names that fit are listed and the rest counted."""
     ended = "; that session has ended, so no plan step can be closed in this turn" if session_ended else ""
     checked = team and getattr(goal, "daily_at_minute", None) is None and not getattr(goal, "delivery_rule", None)
     recording = RECORDING_CHECKED if checked else RECORDING
-    compact = False  # set below, before the head is built
+    # Set below, before the head is built: how much the head gives up (0 none; 1 the tools' words and the long empty
+    # evidence line; 2 also the tool names past ``tools_limit``), and the room the protected text leaves the refs.
+    level, tools_limit, refs_room = 0, TOOLS_SECTION_CHARS, max_chars
 
     def head_with(files_chars: int) -> str:
         head = (
@@ -625,24 +630,38 @@ def goal_block(
         if commands_until is not None:
             head = f"{head}\n{commands_line(commands_until)}"
         if tools is not None:
-            head = f"{head}\n{tools_section(tools, owner_sends, team=team, words=not compact)}"
+            head = f"{head}\n{tools_section(tools, owner_sends, team=team, words=level == 0, limit=tools_limit)}"
         return head
 
     def layout(head: str, room: int | None = None) -> _Layout:
         if room is None:
-            room = max_chars - len(head) - len(recording) - BLOCK_RESERVE
-        closing = f"{recording}\n{_evidence_lines(citeable, root_dir, room, short=compact)}"
+            room = min(max_chars - len(head) - len(recording) - BLOCK_RESERVE, refs_room)
+        closing = f"{recording}\n{_evidence_lines(citeable, root_dir, room, short=level > 0)}"
         return _Layout(heading="###", last="Recording progress", closing=closing, closing_without_plan=closing)
 
     def build(head: str) -> _Fitted:
         return _fitted(head, plan, journal_rows, max_chars, layout(head), moved=moved)
 
-    # The plan's next open step and the owner's newest entry come before the files and what the tools do: a head that
-    # leaves them no room even without its files names the tools only and says less of an empty evidence list.
-    bare = head_with(0)
-    compact = _floor(bare, plan, journal_rows, layout(bare, 0), moved=moved, keep=True) > max_chars
-    files = _files_room(goal, head_with, lambda bare: layout(bare, 0), plan, journal_rows, max_chars, moved, keep=True)
-    head = head_with(files)
+    # What is kept, in order: the charter's words and rules, the plan's next open step, the owner's newest entry and
+    # the line that counts the goal's files; then the files listed, then the refs, then the rest of the plan and the
+    # journal. A head that leaves the kept text no room gives up the tools' words, then the tool names that do not fit.
+    def protected(files_chars: int) -> int:
+        bare = head_with(files_chars)
+        return _floor(bare, plan, journal_rows, layout(bare, 0), moved=moved, keep=True)
+
+    items = getattr(goal, "attachments", None)
+    least_files = len(attachments.notice(items)) if items else 0
+    while protected(least_files) > max_chars and level < 2:
+        level += 1
+        if level == 2 and tools:  # the largest list of names that fits, the rest counted
+            low, high = 0, TOOLS_SECTION_CHARS
+            while low < high:
+                tools_limit = (low + high + 1) // 2
+                low, high = (tools_limit, high) if protected(least_files) <= max_chars else (low, tools_limit - 1)
+            tools_limit = low
+    head = head_with(min(attachments.SECTION_CHARS, max_chars - protected(0) - 1) if items else 0)
+    least_refs = len(_evidence_lines(citeable, root_dir, 0, short=level > 0))
+    refs_room = max_chars - _floor(head, plan, journal_rows, layout(head, 0), moved=moved, keep=True) + least_refs
     plain = build(head)
     if goal_prompt is None:
         return Rendered(plain.text, None)
