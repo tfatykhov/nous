@@ -194,7 +194,12 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
                 "type": "string",
                 "description": "Optional. One of the roles team_status lists; give one when a role fits its work.",
             },
-            "model": {"type": "string", "description": "Optional. A Claude model of the owner's list."},
+            "model": {
+                "type": "string",
+                "description": "Optional. Choose by the task's difficulty from the models team_status lists: the "
+                "cheapest for lookups and simple summaries, the strongest only for hard reasoning, long synthesis or "
+                "review; leave it out for the default.",
+            },
             "inputs": {
                 "type": "array",
                 "items": {"type": "string"},
@@ -2185,6 +2190,11 @@ class TeamTools:
                 if self._box_refusal(goal, tuple(member_type["tools"])) is not None:
                     line += " Not usable for this goal: it needs the sandbox."
                 lines.append(line)
+        # The models task_assign takes (``_asked``): the owner's list as model_problem reads it, Claude models only.
+        models = [m for m in worker_options.model_list(self._settings) if m.startswith(brief_judge.CLAUDE_PREFIX)]
+        lines.append("Models you may give a member, for task_assign model (choose by the task's difficulty):")
+        lines += [f"- {m}: {note}" if (note := worker_options.MODEL_NOTES.get(m)) else f"- {m}" for m in models]
+        lines.append(f"Left out, a member works with {self._settings.background_model}, unless its type names a model.")
         if roles:  # a skill's name and description are the skill's text
             lines += [
                 f"Roles, for task_assign persona (each: its name, then what it is for). {IS_DATA}",

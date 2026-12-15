@@ -2049,6 +2049,31 @@ async def test_team_status_lists_the_member_types(runner_env, tmp_path):  # noqa
     assert "- builder" not in text and "- researcher (" in text
 
 
+async def test_team_status_lists_the_models_a_member_may_be_given(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    head = "Models you may give a member, for task_assign model (choose by the task's difficulty):"
+    default = "Left out, a member works with claude-background, unless its type names a model."
+
+    def models(text: str) -> list[str]:
+        lines = text.splitlines()
+        start = lines.index(head) + 1
+        return lines[start : lines.index(default, start)]
+
+    w.env.settings._worker_models = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "other-model")
+    text, _error = await tools(w).team_status()
+    assert models(text) == [f"- {m}: {worker_options.MODEL_NOTES[m]}" for m in w.env.settings.worker_models[:3]]
+    w.env.settings._worker_models = ("claude-opus-5-5", "claude-sonnet-5-5")  # the owner took Haiku off
+    text, _error = await tools(w).team_status()
+    assert "haiku" not in text and len(models(text)) == 2, text
+    w.env.settings._worker_models = ()  # an empty list: the two configured models, as model_problem takes
+    w.env.settings.model = "claude-main"
+    assert models((await tools(w).team_status())[0]) == ["- claude-background", "- claude-main"]
+    assert (
+        "Choose by the task's difficulty"
+        in team_tools.TASK_ASSIGN_SCHEMA["input_schema"]["properties"]["model"]["description"]
+    )
+
+
 async def test_team_status_lists_the_roles_that_can_be_used_now(runner_env, tmp_path):  # noqa: F811
     w = await world(runner_env, tmp_path)
     approved, _other = [
