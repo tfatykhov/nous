@@ -225,6 +225,16 @@ def test_with_a_team_only_the_closing_words_and_one_line_differ():
     assert unchecked.replace(f"\n{charter.TEAM_LINE}", "", 1) == plain != team
 
 
+def test_a_coordinators_block_still_fits_with_the_longest_goal_and_its_tools():
+    from test_goal_prompt_text import _goal, _tools
+
+    goal = _goal(200, 4000, 2000)
+    goal.objective = ("<file_ref" * 500)[:4000]  # escaped delimiters: each grows by 3
+    block = {"plan": [], "journal_rows": [], "spent": 0, "day_spent": 0, "session_n": 999, "session_ended": False}
+    text = charter.goal_block(goal, **block, citeable=[], tools=_tools(), team=True, root_dir="intentions/x").text
+    assert charter.TEAM_LINE in text and len(text) <= charter.MAX_BLOCK_CHARS
+
+
 def test_a_team_goal_that_runs_every_day_or_delivers_to_telegram_keeps_the_owners_confirmation_line():
     block = {"plan": [], "journal_rows": [], "spent": 0, "day_spent": 0, "session_n": 1, "session_ended": False}
     daily = SimpleNamespace(**vars(GOAL), daily_at_minute=540)

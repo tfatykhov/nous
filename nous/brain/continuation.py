@@ -536,9 +536,10 @@ async def claim_root(
 
     One transaction, READ COMMITTED: the root row is locked first (the per-root mutex), then one UPDATE
     does the whole claim, so two claimers on a root are serialised and the second sees the first's
-    ``deciding`` row. Returns None when nothing was claimable (the debounce has not elapsed, a claim is
-    already live, or a ``report`` intention was forced into ``result_ready``); the caller commits only
-    when a Claim comes back. The inbox rows are read here but stamped delivered only by the fenced commit.
+    ``deciding`` row. Returns None when nothing was claimable (the debounce has not elapsed and no team
+    session's fresh batch is all in, a claim is already live, or a ``report`` intention was forced into
+    ``result_ready``); the caller commits only when a Claim comes back. The inbox rows are read here but
+    stamped delivered only by the fenced commit.
     """
     locked = (
         await session.execute(
@@ -598,9 +599,10 @@ async def eligible_roots(
 ) -> list[tuple[UUID, datetime]]:
     """The roots with a ``result_ready`` ``continue`` intention and no ``deciding`` one, each with the
     instant it becomes claimable (the claim's own rule: the newest result is debounce old, or the
-    oldest has waited max-wait), earliest first, at most ``limit`` of them. The runner sleeps until the
-    first. A root whose results carry no ``result_at`` is left out (code never writes one; a hand-made
-    row is not claimable either, so listing it would spin the loop)."""
+    oldest has waited max-wait, or a team session's whole fresh batch is in: ``_TEAM_ROOT_DONE``), earliest
+    first, at most ``limit`` of them. The runner sleeps until the first. A root whose results carry no
+    ``result_at`` is left out (code never writes one; a hand-made row is not claimable either, so listing it
+    would spin the loop)."""
     result = await session.execute(
         _ELIGIBLE_SQL,
         {"agent": agent_id, "debounce": float(debounce_s), "max_wait": float(max_wait_s), "limit": int(limit)},
