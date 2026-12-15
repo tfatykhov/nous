@@ -17,19 +17,21 @@ import asyncio
 import base64
 import hashlib
 import io
+import json
 import logging
 import os
 import re
 import shutil
 import tempfile
 import time
+import unicodedata
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO, NamedTuple
 from uuid import UUID, uuid4
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from nous import team_task
 from nous.api.builtin_tools import _NOFOLLOW, PreconditionFailed, _parent_dir
@@ -118,6 +120,32 @@ BOX_KEEP_SCHEMA: dict[str, Any] = {
     },
     "required": ["path"],
 }
+
+
+# F126: one keep of a team task's try added to its index (migration 149), or the try sealed. The task and the try are
+# read from its row here, never from what the member said.
+_RECORD = text(
+    "INSERT INTO brain.team_task_keeps (agent_id, task_id, attempt, files, sealed_at) "
+    "SELECT agent_id, id, lost_runs, CAST(:files AS jsonb), "
+    "CASE WHEN CAST(:seal AS boolean) THEN clock_timestamp() END "
+    "FROM brain.team_tasks WHERE agent_id = :agent AND id = :task AND root_id = :root AND n = :n "
+    "ON CONFLICT (task_id, attempt) DO UPDATE SET files = brain.team_task_keeps.files || EXCLUDED.files, "
+    "sealed_at = COALESCE(brain.team_task_keeps.sealed_at, EXCLUDED.sealed_at)"
+)
+SOURCE_CHARS = 300
+
+
+def source_of(goal: str, path: str) -> str | None:
+    """``path`` as box_keep read it, relative to the goal's files folder, by the box server's rule (``open_kept``);
+    None for one it would not read, or one too long or with a control character to show."""
+    files = f"/work/{goal}/files"
+    parts = [part for part in path.removeprefix(files + "/").split("/") if part not in ("", ".")]
+    if not parts or ".." in parts or path.startswith("/") and not path.startswith(files + "/"):
+        return None
+    source = "/".join(parts)
+    if len(source) > SOURCE_CHARS or any(unicodedata.category(ch) in ("Cc", "Cf") for ch in source):
+        return None
+    return source
 
 
 class _NotAllowed(Exception):
@@ -491,7 +519,7 @@ class BoxTools:
         wait = max(0.0, min(BUSY_WAIT, int(self._settings.tool_timeout) - 2 * TIMEOUT_MARGIN))
 
         try:
-            kept, size = await self._keep_output(_box, path, name, time.monotonic() + wait)
+            kept, size, _recorded = await self._keep_output(_box, path, name, time.monotonic() + wait)
         except (_NotAllowed, team_task.PathRefused) as exc:
             return _answer(f"Tool error: nothing was kept: {exc}.", error=True)
         except BoxRefused as exc:
@@ -504,12 +532,19 @@ class BoxTools:
         return _answer(f"Kept as {kept} ({size:,} bytes), a file made in the sandbox.")
 
     async def _keep_output(self, task, path, name, until, *, deduplicate=False):
+        """The kept file's path in the workspace, its bytes, and whether its keep was added to the task's index."""
+        goal = ""
         with tempfile.TemporaryFile() as staged:
             async def read(access):
+                nonlocal goal
+                goal = access.goal
                 held = await self._places.held(access.goal, access.goal_id)
                 return await held.keep(path, task=task.n, sink=staged)
 
-            size = await self._when_free(task, read, until)
+            await self._when_free(task, read, until)
+            staged.seek(0)
+            digest = hashlib.file_digest(staged, "sha256").hexdigest()
+            size = staged.tell()
             async with self._keeping:
                 await self._allowed(task)
                 publish = asyncio.create_task(asyncio.to_thread(
@@ -520,7 +555,27 @@ class BoxTools:
                 except asyncio.CancelledError:
                     await publish  # retain the quota lock and staging file until the local write finishes
                     raise
-            return kept, size
+        entry = {"source": source_of(goal, path), "kept_as": kept, "size": size, "sha256": digest}
+        return kept, size, await self._record(task, [entry])
+
+    async def _record(self, task: team_task.BoxTask, files: list[dict[str, Any]], *, seal: bool = False) -> bool:
+        """Add ``files`` to the index of the task's try that runs, and seal it with ``seal``. False when that was not
+        written; it is logged. A solo run has no team task, and a test's tools no database: nothing to write."""
+        if not isinstance(task, team_task.TeamTask) or self._db is None:
+            return True
+        values = {"files": json.dumps(files), "seal": seal, "agent": self._settings.agent_id}
+        try:
+            async with asyncio.timeout(READ_SECONDS), self._db.session() as session:
+                done = await session.execute(
+                    _RECORD, {**values, "task": task.task_id, "root": task.root_id, "n": task.n}
+                )
+                await session.commit()
+        except Exception as exc:
+            logger.warning("F126: a keep of task %s was not indexed (%s)", task.task_id, type(exc).__name__)
+            return False
+        if done.rowcount != 1:
+            logger.warning("F126: a keep of task %s was not indexed: its task is not known", task.task_id)
+        return done.rowcount == 1
 
     async def stage_service_output(
         self, task: team_task.BoxTask, data: bytes, extension: str, *, authorize: Callable[[], Awaitable[None]]
@@ -546,7 +601,13 @@ class BoxTools:
         return f"t{task.n}/{name}"
 
     async def finish(self, task: team_task.BoxTask) -> None:
-        """Keep the files explicitly listed for this task, through the same goal and run checks as box_keep."""
+        """Keep the files explicitly listed for this task, through the same goal and run checks as box_keep, then seal
+        the index of this try (F126) unless a keep of it was not indexed."""
+        if await self._collect(task):
+            await self._record(task, [], seal=True)
+
+    async def _collect(self, task: team_task.BoxTask) -> bool:
+        """``finish``'s keeps: whether each of them was indexed."""
         until = time.monotonic() + BUSY_WAIT
 
         async def manifest_prefix(path: str, limit: int) -> bytes:
@@ -564,7 +625,7 @@ class BoxTools:
             manifest = await manifest_prefix(f"{folder}/{task.task_id.hex}.list", KEPT_FILES * 82)
         except BoxRefused as exc:
             if exc.code == "no_file":
-                return
+                return True
             raise
         # Each name fits in 80 ASCII bytes. Bound the parse as well as the number of file reads.
         limit = KEPT_FILES * 82
@@ -572,11 +633,13 @@ class BoxTools:
             manifest = manifest[:limit].rpartition(b"\n")[0]
         names = dict.fromkeys(manifest.decode("ascii", errors="replace").splitlines())
         valid = [name for name in names if _KEPT_NAME.fullmatch(name) and name != f"{task.task_id.hex}.list"]
+        indexed = True
         for name in valid[:KEPT_FILES]:
             try:
-                await self._keep_output(task, f"{folder}/{name}", name, until, deduplicate=True)
+                indexed &= (await self._keep_output(task, f"{folder}/{name}", name, until, deduplicate=True))[2]
             except (BoxRefused, team_task.PathRefused, PreconditionFailed, OSError) as exc:
                 logger.warning("F125: a listed sandbox output was not kept (%s)", type(exc).__name__)
+        return indexed
 
     async def _once(self, access: Access, command: str, task: int) -> protocol.RunResult:
         return await (await self._places.held(access.goal, access.goal_id)).run(command, task=task, timeout=60)
