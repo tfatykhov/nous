@@ -512,7 +512,7 @@ async def test_a_service_receives_only_the_sibling_bytes_bound_at_assignment(
     change,
 ):
     from mcp.types import CallToolResult
-    from test_box_tools import _context, boxed, call, given, set_run
+    from test_box_tools import _context, boxed, call, given, ran, set_run
     from test_mcp_client_manager import _manager, _tool
 
     from nous.mcp_client.config import FileOperation, ServerConfig
@@ -545,11 +545,14 @@ async def test_a_service_receives_only_the_sibling_bytes_bound_at_assignment(
         if named:
             receipt = {"sha256": hashlib.sha256(content).hexdigest()}
             server.result = CallToolResult(content=[], structuredContent=receipt)
-        w.box.answers = [content]
-        text, failed, _ = await call(w.tools, "box_keep", ctx=_context(w, stamp), path="build.bin")
+        w.box.answers = [ran(), ran(), ran(), content, b""]  # its start, the keep, its empty list
+        await w.tools.start(stamp, [])  # a keep goes into the try its run's start made, in this task
+        ctx = dataclasses.replace(_context(w, stamp), subtask_id=producer.run_id)
+        text, failed, _ = await call(w.tools, "box_keep", ctx=ctx, path="build.bin")
         assert not failed, text
         path = f"intentions/{producer.root_id}/tasks/{producer.n}/out/kept-1-build.bin"
         assert path in text
+        await w.tools.finish(stamp, producer.run_id)
         await finish(w, (await runs(w))[0])
         target = tmp_path / path
         assert path in (await tools(w).team_status(artifact_session=w.row.n))[0]
