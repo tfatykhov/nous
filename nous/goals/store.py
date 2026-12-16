@@ -868,11 +868,14 @@ class GoalStore:
                 summary=f"The owner confirmed the {what} done and closed this session and its outstanding requests.",
             )
 
-    async def finish_confirmed(self, goal_id: UUID, session_id: UUID, *, note: str) -> bool:
+    async def finish_confirmed(
+        self, goal_id: UUID, session_id: UUID, *, note: str, claim_seq: int | None = None
+    ) -> bool:
         """A team's one-off goal that waits for the owner after a done claim of session ``session_id``, finished by the
         harness because the check confirmed the claim. False, and nothing written, when anything changed since the
         claim: another state, another open session, a request of the owner's, or outstanding work; or, with the team
-        review on, its work has no current PASS with a claim made under it (``review_flow.finish_problem``)."""
+        review on, its work has no current PASS, or ``claim_seq`` (the claim the check confirmed) is not the goal's
+        latest claim made under it (``review_flow.finish_problem``)."""
         async with self._db.session() as s:
             # The driver and goal_plan also lock the session first, then its goal.
             row = await s.scalar(
@@ -895,7 +898,7 @@ class GoalStore:
                 or (goal.state, goal.pause_reason) != ("paused", "waiting_for_owner")
                 or await self._open_session(s, goal_id) is not row
                 or await self._outstanding(s, goal_id)
-                or await review_flow.finish_problem(s, self._settings, goal, row) is not None
+                or await review_flow.finish_problem(s, self._settings, goal, row, claim_seq=claim_seq) is not None
             ):
                 return False
             summary = "A check confirmed the done claim; the harness closed this session and finished the goal."

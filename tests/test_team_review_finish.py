@@ -259,3 +259,142 @@ async def test_a_resume_never_releases_a_hold(runner_env, tmp_path):  # noqa: F8
     assert error and "held for the owner" in said, said
     said, error = await tools(w, arrival_n=2).ready_for_review(summary=SUMMARY, outputs=[w.rel])
     assert error and "held for the owner" in said, said
+
+
+# ---- Codex round on slice (c): the finish gates ---------------------------------------------------------------------
+
+RULE = {"step_id": "s1", "required_steps": [], "artifact_path": "tasks/1/out/prices.csv", "chat_id": "-123"}
+
+
+async def passed_with_rule(runner_env, tmp_path):  # noqa: F811
+    """``passed``, with the owner's delivery rule set before the review (the rule is part of its intent)."""
+    w = await passed(runner_env, tmp_path)
+    async with w.db.session() as s:
+        plan = [{"id": "s1", "text": "Send the prices", "status": "open"}]
+        await s.execute(update(Goal).where(Goal.id == w.goal.id).values(delivery_rule=RULE, plan=plan))
+        await s.commit()
+    said, error = await tools(w, arrival_n=2).ready_for_review(summary=SUMMARY, outputs=[w.rel])
+    assert not error, said
+    await answer(w, APPROVE)
+    assert await answer(w, AGREE) == "pass"
+    return w
+
+
+async def add_receipt(w) -> None:
+    import uuid
+    from datetime import UTC, datetime
+
+    from nous.storage.models import TelegramDelivery
+
+    async with w.db.session() as s:
+        s.add(
+            TelegramDelivery(
+                goal_id=w.goal.id,
+                agent_id=w.agent,
+                step_id="s1",
+                path=RULE["artifact_path"],
+                producer_root_id=w.root.id,
+                chat_id="-123",
+                sha256="a" * 64,
+                attempt_id=uuid.uuid4(),
+                state="sent",
+                message_id=7,
+                sent_at=datetime.now(UTC),
+            )
+        )
+        await s.commit()
+
+
+async def set_day(w, day) -> None:
+    """The goal runs every day; its open session and its review cycle are of ``day``."""
+    async with w.db.session() as s:
+        await s.execute(update(Goal).where(Goal.id == w.goal.id).values(daily_at_minute=0))
+        await s.execute(update(GoalSession).where(GoalSession.id == w.row.id).values(sched_date=day))
+        await s.execute(update(GoalReviewCycle).where(GoalReviewCycle.goal_id == w.goal.id).values(sched_date=day))
+        await s.commit()
+
+
+async def test_after_midnight_yesterdays_pass_finishes_nothing(runner_env, tmp_path):  # noqa: F811
+    from datetime import UTC, datetime, timedelta
+
+    from nous.goals import pacing
+
+    w = await passed_with_rule(runner_env, tmp_path)
+    today = pacing.session_day(w.env.settings, datetime.now(UTC))
+    await set_day(w, today)
+    said, error = await note(w)(kind="done_claim", text="Ready to send.")  # under today's PASS
+    assert not error and "delivery" in said, said
+    async with w.db.session() as s:  # a cleared day (confirmed) is no PASS for more work
+        await s.execute(update(GoalReviewCycle).where(GoalReviewCycle.goal_id == w.goal.id).values(state="cleared"))
+        await s.commit()
+    async with w.db.session() as s:
+        goal, row = await s.get(Goal, w.goal.id), await s.get(GoalSession, w.row.id)
+        assert (await review_flow.current_pass(s, w.env.settings, goal, row))[0] is None
+        await s.execute(update(GoalReviewCycle).where(GoalReviewCycle.goal_id == w.goal.id).values(state="open"))
+        await s.commit()
+    await set_day(w, today - timedelta(days=1))  # midnight passed: the session and the cycle are yesterday's
+    await add_receipt(w)
+    said = await w.store.verify_delivery(w.goal.id)  # the receipt's finish
+    assert "does not finish yet: the day of this work is over" in said, said
+    assert (await goal_row(w, w.goal)).state == "active"
+    said, error = await note(w)(kind="done_claim", text="Sent.")  # the claim
+    assert error and "the day of this work is over" in said, said
+    deliver = {"on": tools(w, arrival_n=3), "member": "Uploader", "title": "Upload it", "purpose": "delivery"}
+    said, error = await assign(w, **deliver)  # the delivery's bind
+    assert error and "deliver after the review passes: the day of this work is over" in said, said
+
+
+async def test_work_given_out_while_off_needs_a_review_when_on_again(runner_env, tmp_path):  # noqa: F811
+    w = await passed(runner_env, tmp_path)
+    w.env.settings._goal_review_enabled = False
+    said, error = await assign(w, on=tools(w, arrival_n=2), member="Reader 2", title="More prices")
+    assert not error, said
+    n = int(said.split()[1].rstrip(","))
+    out_file(w, n, "more.csv", "kettle,9.99\n")
+    await finish_runs(w)
+    w.env.settings._goal_review_enabled = True
+    said, error = await note(w)(kind="done_claim", text="All done.")
+    assert error and "given out while the owner's review was off" in said, said
+    assert await journal(w, w.goal, "done_claim") == []
+    async with w.db.session() as s:  # the receipt's reconciliation reads the same rule, open session or none
+        goal = await s.get(Goal, w.goal.id)
+        assert await review_flow.finish_problem(s, w.env.settings, goal, None) == review_flow.UNREVIEWED_WORK
+    said, error = await tools(w, arrival_n=3).ready_for_review(summary=SUMMARY, outputs=[w.rel])
+    assert not error, said  # the next candidate takes the task in, for a fresh review
+    assert [r.state for r in await reviews(w)][-1] != "pass" and len(await reviews(w)) == 2
+
+
+async def test_a_check_finishes_only_the_claim_it_confirmed_under_its_own_pass(runner_env, tmp_path):  # noqa: F811
+    w = await passed(runner_env, tmp_path)
+    said, error = await note(w)(kind="done_claim", text="Claim A.")  # under the PASS: evidence names the review
+    assert not error, said
+    await w.store.resume(w.goal.id, actor="owner")
+    w.env.settings._goal_review_enabled = False
+    said, error = await note(w)(kind="done_claim", text="Claim B.")  # off: no review named
+    assert not error, said
+    w.env.settings._goal_review_enabled = True  # on before the check of B commits
+    a, b = await journal(w, w.goal, "done_claim")
+    assert a.evidence and not b.evidence
+    assert not await w.store.finish_confirmed(w.goal.id, w.row.id, note="B was confirmed.", claim_seq=b.seq)
+    assert not await w.store.finish_confirmed(w.goal.id, w.row.id, note="A was confirmed.", claim_seq=a.seq)
+    async with w.db.session() as s:  # a receipt reads the latest claim: B, which A does not authorize
+        goal, row = await s.get(Goal, w.goal.id), await s.get(GoalSession, w.row.id)
+        assert await review_flow.finish_problem(s, w.env.settings, goal, row) is not None
+    assert (await goal_row(w, w.goal)).state == "paused"
+
+
+async def test_a_late_claim_after_the_session_ended_is_refused_and_a_late_note_is_kept(
+    runner_env, tmp_path  # noqa: F811
+):
+    from datetime import UTC, datetime
+
+    w = await passed(runner_env, tmp_path)
+    async with w.db.session() as s:
+        ended = {"ended_at": datetime.now(UTC), "outcome": "step_closed"}
+        await s.execute(update(GoalSession).where(GoalSession.id == w.row.id).values(**ended))
+        await s.commit()
+    said, error = await note(w)(kind="done_claim", text="All done.")
+    assert error and "has ended" in said and "nothing was claimed" in said, said
+    assert await journal(w, w.goal, "done_claim") == []
+    said, error = await note(w)(kind="progress", text="Found one more price.")
+    assert not error, said

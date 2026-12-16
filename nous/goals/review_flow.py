@@ -719,19 +719,55 @@ REVIEW_REF = "review:"  # a done claim's evidence: the review whose PASS it was 
 NOT_REVIEWED = "the team's work has not passed its review: call ready_for_review with the finished work first"
 
 
+UNREVIEWED_WORK = (
+    "work was given out while the owner's review was off and has not been reviewed: call ready_for_review with the "
+    "finished work"
+)
+
+
+async def unbound_work(s: AsyncSession, goal: Goal, day: date | None) -> bool:
+    """Whether a build task of the goal's work (of ``day``'s sessions for a goal that runs every day) belongs to no
+    review cycle: given out while the review was off. The next ``ensure_cycle`` takes it in, which needs a new
+    review."""
+    sessions = select(GoalSession.id).where(GoalSession.agent_id == goal.agent_id, GoalSession.goal_id == goal.id)
+    if day is not None:
+        sessions = sessions.where(GoalSession.sched_date == day)
+    found = await s.scalar(
+        select(TeamTask.id)
+        .where(
+            TeamTask.agent_id == goal.agent_id,
+            TeamTask.goal_id == goal.id,
+            TeamTask.session_id.in_(sessions),
+            TeamTask.cycle_n.is_(None),
+            TeamTask.purpose == "build",
+        )
+        .limit(1)
+    )
+    return found is not None
+
+
 async def current_pass(
     s: AsyncSession, settings: Any, goal: Goal, row: GoalSession | None
 ) -> tuple[GoalReview | None, str | None]:
-    """The PASS a team goal's work has now, or why it has none: the current cycle is the work's (for a daily goal,
-    today's; yesterday's verdict is no PASS), not held, its latest review passed, and that candidate is still the
-    work (``stale_reason``). Under the session's and the goal's locks; the cycle's is taken here. Reads only: no cycle
-    is made. The one rule of a done claim, both automatic finishes and a delivery task."""
+    """The PASS a team goal's work has now, or why it has none: the current cycle is open and is the work's (for a
+    daily goal, of the session's day, which is also today's scheduling day: yesterday's verdict is no PASS after
+    midnight, whatever session is still open), no build task of the work is outside every cycle (``unbound_work``),
+    its latest review passed, and that candidate is still the work (``stale_reason``). Under the session's and the
+    goal's locks; the cycle's is taken here. Reads only: no cycle is made. The one rule of a done claim, both
+    automatic finishes and a delivery task."""
     cycle = await current_cycle(s, goal.agent_id, goal.id)
     now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
-    if cycle is None or cycle.sched_date != applicable_day(settings, goal, row, now):
+    day = applicable_day(settings, goal, row, now)
+    if cycle is None or cycle.sched_date != day:
         return None, NOT_REVIEWED
+    if day is not None and day != pacing.session_day(settings, now):
+        return None, "the day of this work is over; its review does not count for another day"
     if cycle.state == "held":
         return None, "the review is held for the owner; do not claim done"
+    if cycle.state != "open":  # cleared (the day was confirmed) or closed: no PASS for more work
+        return None, NOT_REVIEWED
+    if await unbound_work(s, goal, day):
+        return None, UNREVIEWED_WORK
     latest = await latest_review(s, cycle)
     if latest is None or latest.state != "pass":
         return None, NOT_REVIEWED
@@ -740,26 +776,35 @@ async def current_pass(
     return latest, None
 
 
-async def finish_problem(s: AsyncSession, settings: Any, goal: Goal, row: GoalSession | None) -> str | None:
+async def finish_problem(
+    s: AsyncSession, settings: Any, goal: Goal, row: GoalSession | None, *, claim_seq: int | None = None
+) -> str | None:
     """Why the harness may not finish a team goal (or close its day) now, or None: with the review on, its work has
-    a current PASS (``current_pass``) and a done claim made under that PASS. Off, or a solo goal: None, today's
-    rule. Under the session's and the goal's locks."""
+    a current PASS (``current_pass``) and the goal's latest done claim was made under that PASS (its evidence names
+    the review). ``claim_seq``: the claim a check confirmed, which must be that latest claim. Off, or a solo goal:
+    None, today's rule. Under the session's and the goal's locks."""
     if not goal.team or not enabled(settings):
         return None
     latest, why = await current_pass(s, settings, goal, row)
     if latest is None:
         return why
-    claimed = await s.scalar(
-        select(GoalJournal.seq)
-        .where(
-            GoalJournal.agent_id == goal.agent_id,
-            GoalJournal.goal_id == goal.id,
-            GoalJournal.kind == "done_claim",
-            GoalJournal.evidence.contains([f"{REVIEW_REF}{latest.id}"]),
+    claim = (
+        await s.execute(
+            select(GoalJournal.seq, GoalJournal.evidence)
+            .where(
+                GoalJournal.agent_id == goal.agent_id,
+                GoalJournal.goal_id == goal.id,
+                GoalJournal.kind == "done_claim",
+            )
+            .order_by(GoalJournal.seq.desc())
+            .limit(1)
         )
-        .limit(1)
-    )
-    return None if claimed is not None else "the lead has not claimed done since the review passed"
+    ).first()
+    if claim is None or f"{REVIEW_REF}{latest.id}" not in (claim.evidence or []):
+        return "the lead has not claimed done since the review passed"
+    if claim_seq is not None and claim.seq != claim_seq:
+        return "a newer done claim was made after the one the check confirmed"
+    return None
 
 
 # ---- a goal that runs every day ------------------------------------------------------------------------------------

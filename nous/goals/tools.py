@@ -382,14 +382,15 @@ class GoalTools:
                     )
             reviewed: list[str] = []  # the PASS the claim is made under, which both automatic finishes look for
             unreviewed = False
-            if kind == "done_claim" and row.team and not ended:
-                if review_flow.enabled(self._settings):
-                    passed, why = await review_flow.current_pass(s, self._settings, goal, row)
-                    if passed is None:
-                        raise _Refused(f"{why}; nothing was claimed")
-                    reviewed = [f"{review_flow.REVIEW_REF}{passed.id}"]
-                else:
-                    unreviewed = True
+            if kind == "done_claim" and row.team and review_flow.enabled(self._settings):
+                if ended:  # a late call: a claim is made in an open session, under its work's PASS
+                    raise _Refused(f"session {n} has ended, so it claims nothing; nothing was claimed")
+                passed, why = await review_flow.current_pass(s, self._settings, goal, row)
+                if passed is None:
+                    raise _Refused(f"{why}; nothing was claimed")
+                reviewed = [f"{review_flow.REVIEW_REF}{passed.id}"]
+            elif kind == "done_claim" and row.team and not ended:
+                unreviewed = True
             claim = self._store.add_journal_row(
                 s, goal.id, kind, body, actor="chain", session_n=n, evidence=reviewed
             )
@@ -504,7 +505,7 @@ class GoalTools:
                 if verdict.reason:
                     note += f" Its reason: {_reason(verdict.reason)}"
                 try:
-                    finished = await self._store.finish_confirmed(goal_id, session_id, note=note)
+                    finished = await self._store.finish_confirmed(goal_id, session_id, note=note, claim_seq=claim_seq)
                 except Exception as exc:
                     logger.warning("Goal %s: a confirmed claim was not finished (%s)", goal_id, type(exc).__name__)
                 why = "the goal changed while it was checked"
