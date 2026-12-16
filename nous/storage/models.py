@@ -620,6 +620,7 @@ class Goal(Base):
 
     __tablename__ = "goals"
     __table_args__ = (
+        Index("uq_goals_id_agent", "id", "agent_id", unique=True),  # migration 150: the review records' owner key
         CheckConstraint("preset IN ('small', 'medium', 'large', 'custom')", name="goals_preset_check"),
         CheckConstraint("total_budget BETWEEN 1 AND 1000000000", name="goals_total_budget_check"),
         CheckConstraint("day_budget > 0", name="goals_day_budget_check"),
@@ -762,6 +763,7 @@ class GoalSession(Base):
     __table_args__ = (
         UniqueConstraint("goal_id", "n", name="uq_goal_sessions_n"),
         UniqueConstraint("first_subtask_id", name="uq_goal_sessions_first_subtask"),
+        Index("uq_goal_sessions_owner", "id", "goal_id", "agent_id", unique=True),  # migration 150: review owners
         CheckConstraint("n >= 1", name="goal_sessions_n_check"),
         CheckConstraint("trigger IN ('timer', 'run_now')", name="goal_sessions_trigger_check"),
         CheckConstraint(
@@ -798,6 +800,9 @@ class GoalSession(Base):
     summary: Mapped[str | None] = mapped_column(Text)
     # Whether the session was started with a team (migration 127): written when it starts, never changed.
     team: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    # The scheduling day of a session of a goal that runs every day (migration 150): written when it starts, never
+    # changed (``pacing.session_day``).
+    sched_date: Mapped[date | None] = mapped_column(Date)
 
 
 class GoalJournal(Base):
@@ -881,6 +886,12 @@ class TeamTask(Base):
     __table_args__ = (
         UniqueConstraint("session_id", "n", name="uq_team_tasks_n"),
         UniqueConstraint("session_id", "assign_key", name="uq_team_tasks_key"),
+        Index("uq_team_tasks_owner", "id", "agent_id", "goal_id", "cycle_n", unique=True),  # migration 150
+        ForeignKeyConstraint(
+            ["agent_id", "goal_id", "cycle_n"],
+            ["brain.goal_review_cycles.agent_id", "brain.goal_review_cycles.goal_id", "brain.goal_review_cycles.n"],
+            name="fk_team_tasks_cycle",
+        ),
         CheckConstraint("side IN ('out', 'private', 'neither')", name="team_tasks_side_check"),
         CheckConstraint(
             "not_started IN ('found', 'found_twice', 'waiting', 'blocked', 'dropped')",
@@ -930,6 +941,9 @@ class TeamTask(Base):
     check_rounds: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     rounds: Mapped[list] = mapped_column(JSONB, nullable=False, default=list, server_default="'[]'::jsonb")
     lost_runs: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    # Migration 150, the review gate (inactive): a harness review task, and the review cycle a task was assigned in.
+    purpose: Mapped[str] = mapped_column(Text, nullable=False, default="build", server_default="build")
+    cycle_n: Mapped[int | None] = mapped_column(Integer)
     round_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
@@ -968,6 +982,15 @@ class TelegramDelivery(Base):
             "(state <> 'sent' AND message_id IS NULL AND sent_at IS NULL)",
             name="telegram_delivery_ack",
         ),
+        ForeignKeyConstraint(  # migration 150: a receipt's dispatch is of its goal and agent
+            ["dispatch_id", "goal_id", "agent_id"],
+            [
+                "brain.goal_review_dispatches.id",
+                "brain.goal_review_dispatches.goal_id",
+                "brain.goal_review_dispatches.agent_id",
+            ],
+            name="fk_telegram_deliveries_dispatch",
+        ),
         {"schema": "brain"},
     )
     goal_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("brain.goals.id"), primary_key=True)
@@ -983,6 +1006,246 @@ class TelegramDelivery(Base):
     state: Mapped[str] = mapped_column(Text, nullable=False)
     message_id: Mapped[int | None] = mapped_column(BigInteger)
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Migration 150: the review dispatch that authorised this upload. NULL on a sent row is a legacy receipt.
+    dispatch_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+# The review gate's records (migration 150, built and inactive: nothing writes them until nous/goals/review.py's
+# REVIEW_ACTIVE is on). The migration's regex, JSON-shape, lower(name) and per-kind dispatch checks are not
+# repeated here.
+
+
+class GoalReviewCycle(Base):
+    """One review cycle of a goal: at most one ``current`` per goal, one per goal day; ``version`` is the
+    compare-and-set counter, ``rev`` the candidate and criteria revision."""
+
+    __tablename__ = "goal_review_cycles"
+    __table_args__ = (
+        UniqueConstraint("agent_id", "goal_id", "n", name="uq_goal_review_cycles_owner"),
+        ForeignKeyConstraint(
+            ["goal_id", "agent_id"], ["brain.goals.id", "brain.goals.agent_id"], name="fk_goal_review_cycles_goal"
+        ),
+        # The migration adds ON DELETE SET NULL (producer_session_id): SQLAlchemy 2.0 cannot spell the column list,
+        # and a plain SET NULL would null goal_id and agent_id too.
+        ForeignKeyConstraint(
+            ["producer_session_id", "goal_id", "agent_id"],
+            ["brain.goal_sessions.id", "brain.goal_sessions.goal_id", "brain.goal_sessions.agent_id"],
+            name="fk_goal_review_cycles_session",
+        ),
+        CheckConstraint(
+            "state IN ('open', 'cleared', 'held', 'superseded', 'closed')", name="goal_review_cycles_state_check"
+        ),
+        CheckConstraint("state <> 'held' OR hold_reason IS NOT NULL", name="chk_goal_review_cycles_held"),
+        Index(
+            "uq_goal_review_cycles_current",
+            "goal_id",
+            unique=True,
+            postgresql_where=text("current"),
+            sqlite_where=text("current"),
+        ),
+        Index(
+            "uq_goal_review_cycles_day",
+            "goal_id",
+            "sched_date",
+            unique=True,
+            postgresql_where=text("sched_date IS NOT NULL"),
+            sqlite_where=text("sched_date IS NOT NULL"),
+        ),
+        {"schema": "brain"},
+    )
+
+    agent_id: Mapped[str] = mapped_column(Text, nullable=False)
+    goal_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    n: Mapped[int] = mapped_column(Integer, primary_key=True)
+    current: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    rev: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    state: Mapped[str] = mapped_column(Text, nullable=False, default="open", server_default="open")
+    sched_date: Mapped[date | None] = mapped_column(Date)
+    producer_session_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    activated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    hold_reason: Mapped[str | None] = mapped_column(Text)
+    notice_key: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), unique=True)
+    notice_sent: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    carried: Mapped[list] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
+    opened_by: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class GoalReview(Base):
+    """One review round (1 or 2) of a cycle. A ``queued`` row has no task, run, digest, model, rev or cases yet."""
+
+    __tablename__ = "goal_reviews"
+    __table_args__ = (
+        UniqueConstraint("goal_id", "cycle_n", "round", name="uq_goal_reviews_round"),
+        UniqueConstraint("id", "agent_id", name="uq_goal_reviews_owner"),
+        UniqueConstraint("id", "agent_id", "goal_id", "cycle_n", name="uq_goal_reviews_cycle"),
+        ForeignKeyConstraint(
+            ["agent_id", "goal_id", "cycle_n"],
+            ["brain.goal_review_cycles.agent_id", "brain.goal_review_cycles.goal_id", "brain.goal_review_cycles.n"],
+            name="fk_goal_reviews_cycle",
+        ),
+        ForeignKeyConstraint(
+            ["task_id", "agent_id", "goal_id", "cycle_n"],
+            [
+                "brain.team_tasks.id",
+                "brain.team_tasks.agent_id",
+                "brain.team_tasks.goal_id",
+                "brain.team_tasks.cycle_n",
+            ],
+            name="fk_goal_reviews_task",
+        ),
+        CheckConstraint("round BETWEEN 1 AND 2", name="goal_reviews_round_check"),
+        CheckConstraint(
+            "state IN ('queued', 'frozen', 'running', 'pass', 'findings', 'invalid', 'stale')",
+            name="goal_reviews_state_check",
+        ),
+        Index(
+            "uq_goal_reviews_live",
+            "goal_id",
+            "cycle_n",
+            unique=True,
+            postgresql_where=text("state IN ('queued', 'frozen', 'running')"),
+            sqlite_where=text("state IN ('queued', 'frozen', 'running')"),
+        ),
+        {"schema": "brain"},
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, server_default=func.gen_random_uuid()
+    )
+    agent_id: Mapped[str] = mapped_column(Text, nullable=False)
+    goal_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    cycle_n: Mapped[int] = mapped_column(Integer, nullable=False)
+    round: Mapped[int] = mapped_column(Integer, nullable=False)
+    task_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), unique=True)
+    run_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    try_: Mapped[int | None] = mapped_column("try", Integer)
+    request: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict, server_default="{}")
+    request_hash: Mapped[str] = mapped_column(Text, nullable=False)
+    criteria_rev: Mapped[str | None] = mapped_column(Text)
+    requirements: Mapped[list] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
+    cases: Mapped[list | None] = mapped_column(JSONB(none_as_null=True))
+    digest: Mapped[str | None] = mapped_column(Text)
+    model: Mapped[str | None] = mapped_column(Text)
+    model_reason: Mapped[str | None] = mapped_column(Text)
+    rev: Mapped[int | None] = mapped_column(Integer)
+    state: Mapped[str] = mapped_column(Text, nullable=False, default="queued", server_default="queued")
+    verdict: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    late: Mapped[list] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
+    frozen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    recovered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class GoalReviewItem(Base):
+    """One frozen file or text of a review: its owner-facing ``name``, original path, snapshot and producer."""
+
+    __tablename__ = "goal_review_items"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["review_id", "agent_id"],
+            ["brain.goal_reviews.id", "brain.goal_reviews.agent_id"],
+            name="fk_goal_review_items_review",
+        ),
+        CheckConstraint("role IN ('deliverable', 'report', 'source')", name="goal_review_items_role_check"),
+        {"schema": "brain"},
+    )
+
+    agent_id: Mapped[str] = mapped_column(Text, nullable=False)
+    review_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    name: Mapped[str] = mapped_column(Text, primary_key=True)
+    role: Mapped[str] = mapped_column(Text, nullable=False)
+    original_path: Mapped[str | None] = mapped_column(Text)
+    snapshot_path: Mapped[str] = mapped_column(Text, nullable=False)
+    sha256: Mapped[str] = mapped_column(Text, nullable=False)
+    size: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    producer: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class GoalReviewObservation(Base):
+    """What one ``box_run`` call of a review try returned; the reviewer cites it as ``obs-<call_id>``."""
+
+    __tablename__ = "goal_review_observations"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["review_id", "agent_id"],
+            ["brain.goal_reviews.id", "brain.goal_reviews.agent_id"],
+            name="fk_goal_review_observations_review",
+        ),
+        {"schema": "brain"},
+    )
+
+    agent_id: Mapped[str] = mapped_column(Text, nullable=False)
+    review_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    run_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    try_: Mapped[int] = mapped_column("try", Integer, primary_key=True)
+    call_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    tool: Mapped[str] = mapped_column(Text, nullable=False)
+    exit_code: Mapped[int | None] = mapped_column(Integer)
+    ended: Mapped[str | None] = mapped_column(Text)
+    terminated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    runtime_marker: Mapped[str | None] = mapped_column(Text)
+    stdout_head: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class GoalReviewDispatch(Base):
+    """One authorised send (``send_ordinary``, ``send_designated``: outcome, slot, exact attempt) or done claim
+    (``claim``: journal seq and body hash). ``detail`` holds the switch-off required set and the reservation fence."""
+
+    __tablename__ = "goal_review_dispatches"
+    __table_args__ = (
+        UniqueConstraint("id", "goal_id", "agent_id", name="uq_goal_review_dispatches_owner"),
+        ForeignKeyConstraint(
+            ["agent_id", "goal_id", "cycle_n"],
+            ["brain.goal_review_cycles.agent_id", "brain.goal_review_cycles.goal_id", "brain.goal_review_cycles.n"],
+            name="fk_goal_review_dispatches_cycle",
+        ),
+        ForeignKeyConstraint(
+            ["review_id", "agent_id", "goal_id", "cycle_n"],
+            [
+                "brain.goal_reviews.id",
+                "brain.goal_reviews.agent_id",
+                "brain.goal_reviews.goal_id",
+                "brain.goal_reviews.cycle_n",
+            ],
+            name="fk_goal_review_dispatches_review",
+        ),
+        CheckConstraint(
+            "kind IN ('send_ordinary', 'send_designated', 'claim')", name="goal_review_dispatches_kind_check"
+        ),
+        CheckConstraint("authority IN ('review', 'switch_off')", name="goal_review_dispatches_authority_check"),
+        Index("ix_goal_review_dispatches_slot", "agent_id", "goal_id", "logical_key"),
+        {"schema": "brain"},
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, server_default=func.gen_random_uuid()
+    )
+    agent_id: Mapped[str] = mapped_column(Text, nullable=False)
+    goal_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    cycle_n: Mapped[int] = mapped_column(Integer, nullable=False)
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    authority: Mapped[str] = mapped_column(Text, nullable=False)
+    review_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    digest: Mapped[str | None] = mapped_column(Text)
+    rev: Mapped[int] = mapped_column(Integer, nullable=False)
+    logical_key: Mapped[str | None] = mapped_column(Text)
+    item_name: Mapped[str | None] = mapped_column(Text)
+    sha256: Mapped[str | None] = mapped_column(Text)
+    resolved_chat: Mapped[str | None] = mapped_column(Text)
+    outcome: Mapped[str | None] = mapped_column(Text)
+    attempt_ref: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    journal_seq: Mapped[int | None] = mapped_column(BigInteger)
+    body_sha: Mapped[str | None] = mapped_column(Text)
+    detail: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict, server_default="{}")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 

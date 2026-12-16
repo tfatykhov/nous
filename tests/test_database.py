@@ -143,6 +143,12 @@ async def test_all_tables_exist(db):
         ("brain", "team_checks"),
         # F126 where each file a team task kept came from, by try (migration 149)
         ("brain", "team_task_keeps"),
+        # the review gate's records, built and inactive (migration 150)
+        ("brain", "goal_review_cycles"),
+        ("brain", "goal_reviews"),
+        ("brain", "goal_review_items"),
+        ("brain", "goal_review_observations"),
+        ("brain", "goal_review_dispatches"),
         # heart (21)
         ("heart", "episodes"),
         # heart.episode_decisions dropped by migration 068 (no runtime writer;

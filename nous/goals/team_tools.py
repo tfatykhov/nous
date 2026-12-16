@@ -49,7 +49,7 @@ from nous.autonomy.tool_labels import tool_label
 from nous.brain import continuation, intentions
 from nous.brain.intentions import AUTHORITY_INTERNAL, IntentionSpec
 from nous.cognitive.ledger_store import redact_output, secret_matches
-from nous.goals import spend
+from nous.goals import review, spend
 from nous.goals.store import format_short_id, grant_identity
 from nous.goals.team_work import (
     BLOCKED,
@@ -634,6 +634,8 @@ class TeamTools:
     # ---- task_assign -------------------------------------------------------------------------------------------
 
     async def task_assign(self, **kwargs: Any) -> tuple[str, bool]:
+        if "review" in kwargs and not review.REVIEW_ACTIVE:  # the review gate is built but off; before the hooks below
+            return "Error: task_assign has no argument named review. Nothing was started.", True
         try:
             text, is_error = await self._answered(self._task_assign(kwargs))
         except Exception as exc:
