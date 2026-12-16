@@ -21,7 +21,7 @@ from nous import team_task
 from nous.api import box_tools
 from nous.box import protocol
 from nous.box.client import BoxRefused
-from nous.goals import review_runs
+from nous.goals import review_flow, review_runs
 from nous.goals.team_work import register_goal_file_tool
 from nous.heart.schemas import ProcedureInput
 from nous.storage.models import Goal, GoalReviewItem, TeamTask
@@ -81,6 +81,7 @@ async def test_the_reviewer_waits_for_the_check_then_reads_and_cites_a_missing_c
             )
         ).all()
     assert item.name == NAME and item.original_path is None
+    assert item.snapshot_path.startswith(f"{review_flow.REVIEWS_DIR}/{w.goal.id}/{row.id}/commits-")
     assert await step(w) == "started the reviewer, exchange 1"  # not stale: the check is not a named output
     [r1] = await turns(w)
     registered = {}
