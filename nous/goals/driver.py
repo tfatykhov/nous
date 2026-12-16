@@ -1809,7 +1809,9 @@ class GoalDriver:
         after = self._checked_last
         live.sort(key=lambda row: after is not None and row[1] <= after)
         for goal_id, review_id, run_id, overdue in live:
-            check_now = checks > 0 and not overdue  # past its root's deadline: it ends with its session (``_close``)
+            if overdue:
+                continue  # past its root's deadline: no step at all, it ends with its session (``_close``)
+            check_now = checks > 0
             try:
                 try:
                     said = await review_runs.collect(
@@ -1824,9 +1826,10 @@ class GoalDriver:
                     raise
                 if said:
                     checks, moved, self._checked_last = checks - 1, moved + 1, review_id
-                if await review_runs.advance(self._db, self._settings, self._heart, self._store, goal_id):
-                    moved += 1
-                self._review_errors.pop(review_id, None)
+                stepped = await review_runs.advance(self._db, self._settings, self._heart, self._store, goal_id)
+                moved += 1 if stepped else 0
+                if said or stepped:  # only a step that did something ends a streak: a turn that waited keeps it
+                    self._review_errors.pop(review_id, None)
             except Exception as e:
                 n = self._review_errors[review_id] = self._review_errors.get(review_id, 0) + 1
                 logger.exception("The review %s of goal %s did not move (%d in a row)", review_id, goal_id, n)

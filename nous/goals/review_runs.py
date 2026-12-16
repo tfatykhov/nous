@@ -552,7 +552,7 @@ async def advance(db: Any, settings: Any, heart: Any, store: Any, goal_id: uuid.
         if stale is None and isinstance(step.held, CopyDamaged):
             stale = str(step.held)  # restored since the plan read it, but this step read damaged bytes: never a hold
         if stale is not None:
-            woke, cancel = await _go_stale(s, settings, row, running, stale, now)
+            woke, cancel = await _go_stale(s, settings, store, session, row, running, stale, now)
             said = f"stale: {stale}"
         else:
             if running is not None and step.turn is not None:
@@ -687,7 +687,7 @@ async def give_up(
         if not review_flow.enabled(settings):
             return None
         if stale is not None:
-            woke, cancel = await _go_stale(s, settings, row, running, stale, now)
+            woke, cancel = await _go_stale(s, settings, store, session, row, running, stale, now)
             said = f"stale: {stale}"
         else:
             if running is not None:
@@ -711,11 +711,27 @@ async def give_up(
 
 
 async def _go_stale(
-    s: AsyncSession, settings: Any, row: GoalReview, running: GoalReviewTurn | None, why: str, now: datetime
+    s: AsyncSession,
+    settings: Any,
+    store: Any,
+    session: GoalSession,
+    row: GoalReview,
+    running: GoalReviewTurn | None,
+    why: str,
+    now: datetime,
 ) -> tuple[continuation.ResultRecorded | None, uuid.UUID | None]:
-    """The review stopped unjudged, its work changed under it (never a failure): its running turn is late, and the lead
-    is told. Returns the result to emit and the run to cancel after the commit."""
+    """The review stopped unjudged, its work changed under it (never a failure): its running turn is late, the journal
+    says so, and the lead is told. Returns the result to emit and the run to cancel after the commit."""
     row.state, row.updated_at = "stale", now
+    store.add_journal_row(
+        s,
+        row.goal_id,
+        "state",
+        f"Review of candidate {row.generation}: stale, {why}"[:500],
+        actor="chain",
+        session_n=session.n,
+        evidence=[f"review:{row.id}"],
+    )
     cancel = None
     if running is not None:
         running.state, running.block, running.updated_at = "late", why[:2000], now
@@ -816,9 +832,11 @@ async def sweep_late(db: Any, settings: Any, heart: Any) -> int:
 
 
 async def _lock(
-    s: AsyncSession, agent_id: str, goal_id: uuid.UUID, review_id: uuid.UUID
+    s: AsyncSession, agent_id: str, goal_id: uuid.UUID, review_id: uuid.UUID, *, live: bool = True
 ) -> tuple[GoalSession, Goal, GoalReviewCycle, GoalReview] | None:
-    """The goal's open session, the goal, its current cycle and the review, each FOR UPDATE, in that order."""
+    """The goal's open session, the goal, its current cycle and the review (``live``: a live one), each FOR UPDATE, in
+    that order. None as well when the session's root is cancelled, expired or past its deadline, marker or not: no
+    step of its review publishes then, and the session's close ends it (driver ``_close``)."""
     session = await s.scalar(
         select(GoalSession)
         .where(GoalSession.agent_id == agent_id, GoalSession.goal_id == goal_id, GoalSession.ended_at.is_(None))
@@ -828,6 +846,13 @@ async def _lock(
         .execution_options(populate_existing=True)
     )
     if session is None or session.root_id is None:
+        return None
+    ended = or_(
+        Intention.root_cancelled_at.is_not(None),
+        Intention.root_expired_at.is_not(None),
+        Intention.deadline <= func.clock_timestamp(),
+    )
+    if await s.scalar(select(exists().where(Intention.agent_id == agent_id, Intention.id == session.root_id, ended))):
         return None
     goal = await s.scalar(
         select(Goal)
@@ -842,7 +867,9 @@ async def _lock(
         .with_for_update()
         .execution_options(populate_existing=True)
     )
-    if goal is None or cycle is None or row is None or row.cycle_n != cycle.n or row.state not in review_flow.LIVE:
+    if goal is None or cycle is None or row is None or row.cycle_n != cycle.n:
+        return None
+    if live and row.state not in review_flow.LIVE:
         return None
     return session, goal, cycle, row
 
@@ -884,37 +911,39 @@ async def _unwatch(s: AsyncSession, settings: Any, review_id: uuid.UUID) -> None
 async def settle(db: Any, settings: Any, heart: Any) -> int:
     """The review intentions still pending for a review that is no longer live and was ended by no step of its own
     (a task given out, the switch off, the session ended): a stale one with no role run, the newest of its goal, tells
-    the lead once (``_wake``); any other is closed quietly, so it never holds its root open. Returns how many."""
+    the lead once (``_wake``); any other is closed quietly, so it never holds its root open. Each is decided under the
+    writers' locks (``_lock``), so a candidate frozen meanwhile is seen. Returns how many."""
     newer = aliased(GoalReview)
+    watched = and_(
+        Intention.agent_id == settings.agent_id,
+        Intention.source_kind == intentions.SOURCE_REVIEW,
+        Intention.source_id == cast(GoalReview.id, Text),
+        Intention.state == continuation.STATE_PENDING,
+    )
     async with db.session() as s:
-        rows = list(
-            await s.scalars(
-                select(GoalReview)
-                .join(
-                    Intention,
-                    and_(
-                        Intention.agent_id == GoalReview.agent_id,
-                        Intention.source_kind == intentions.SOURCE_REVIEW,
-                        Intention.source_id == cast(GoalReview.id, Text),
-                    ),
-                )
-                .where(
-                    GoalReview.agent_id == settings.agent_id,
-                    GoalReview.state.notin_(review_flow.LIVE),
-                    Intention.state == continuation.STATE_PENDING,
-                )
+        found = (
+            await s.execute(
+                select(GoalReview.goal_id, GoalReview.id)
+                .join(Intention, watched)
+                .where(GoalReview.agent_id == settings.agent_id, GoalReview.state.notin_(review_flow.LIVE))
                 .order_by(GoalReview.frozen_at)
                 .limit(SETTLE_PER_TICK)
-                .with_for_update(of=GoalReview, skip_locked=True)
             )
-        )
-        woke = []
-        for row in rows:
+        ).all()
+    woke = []
+    for goal_id, review_id in found:
+        async with db.session() as s:
+            locked = await _lock(s, settings.agent_id, goal_id, review_id, live=False)
+            row = await s.scalar(
+                select(GoalReview).join(Intention, watched).where(GoalReview.id == review_id).with_for_update()
+            )
+            if row is None or row.state in review_flow.LIVE:
+                continue  # settled, or not ended, meanwhile
             ran = await s.scalar(select(exists().where(GoalReviewTurn.review_id == row.id)))
             later = await s.scalar(
                 select(exists().where(newer.goal_id == row.goal_id, newer.frozen_at > row.frozen_at))
             )
-            if row.state == "stale" and not ran and not later:
+            if locked is not None and row.state == "stale" and not ran and not later:
                 recorded = await _wake(
                     s,
                     settings,
@@ -927,10 +956,10 @@ async def settle(db: Any, settings: Any, heart: Any) -> int:
                 woke += [recorded] if recorded is not None else []
             else:
                 await _unwatch(s, settings, row.id)
-        await s.commit()
+            await s.commit()
     for recorded in woke:
         await heart.result_inbox._emit_result_ready(recorded)
-    return len(rows)
+    return len(found)
 
 
 async def _close_quietly(s: AsyncSession, settings: Any, run_id: uuid.UUID | None) -> None:

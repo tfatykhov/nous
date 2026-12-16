@@ -25,14 +25,17 @@ from nous import team_task
 from nous.api import box_tools
 from nous.box import protocol
 from nous.box.client import BoxRefused
-from nous.brain import intentions
+from nous.brain import continuation, intentions
+from nous.config import Settings
 from nous.goals import review_flow, review_runs
 from nous.goals.team_tools import TeamTools
 from nous.goals.team_work import register_goal_file_tool
 from nous.heart.schemas import ProcedureInput
 from nous.storage.models import (
     Goal,
+    GoalJournal,
     GoalReview,
+    GoalReviewCycle,
     GoalReviewItem,
     GoalSession,
     Intention,
@@ -478,6 +481,9 @@ async def test_stale_before_the_first_role_tells_the_lead_once_and_it_resubmits(
     await review_runs.settle(w.db, w.env.settings, w.env.heart)  # a replay, as after a restart
     [result] = await lead_results(w, row)
     assert "ready_for_review again" in result.body
+    async with w.db.session() as s:  # and the journal says so, for a lead that never reads it (a rollback)
+        said = list(await s.scalars(select(GoalJournal.text).where(GoalJournal.goal_id == w.goal.id)))
+    assert any(t.startswith(f"Review of candidate {row.generation}: stale") for t in said), said
     assert (await review_intention(w, row)).state == "result_ready"  # the lead wakes to it
     assert w.row.id not in await w.driver._sessions_to_close()
     said, error = await tools(w, arrival_n=2).ready_for_review(summary=SUMMARY, outputs=w.outputs, commits=COMMITS)
@@ -508,9 +514,10 @@ async def test_the_first_role_takes_over_the_reviews_intention(runner_env, tmp_p
     assert (await review_intention(w, row)).state == "closed" and await lead_results(w, row) == []
 
 
-async def test_one_busy_goal_never_starves_another(runner_env, tmp_path, monkeypatch):  # noqa: F811
+async def two_goals(runner_env, tmp_path, monkeypatch) -> tuple[SimpleNamespace, dict]:  # noqa: F811
+    """Two goals of one agent, each with a queued candidate that names commits: the world (on the second) and the
+    review id of each goal."""
     w = await with_commits(runner_env, tmp_path, monkeypatch, found)
-    first = w.goal
     w.goal, w.root, w.row = await team_session(w)
     async with w.db.session() as s:
         await s.execute(update(Goal).where(Goal.id == w.goal.id).values(sandbox_repositories=["me/site"]))
@@ -524,6 +531,11 @@ async def test_one_busy_goal_never_starves_another(runner_env, tmp_path, monkeyp
     assert not error, said
     async with w.db.session() as s:
         ids = {r.goal_id: r.id for r in await s.scalars(select(GoalReview).where(GoalReview.agent_id == w.agent))}
+    return w, ids
+
+
+async def test_one_busy_goal_never_starves_another(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    w, ids = await two_goals(runner_env, tmp_path, monkeypatch)
     stuck = min(ids, key=lambda g: ids[g])  # the one an unrotated scan tries first, every tick
     asked = []
 
@@ -536,7 +548,7 @@ async def test_one_busy_goal_never_starves_another(runner_env, tmp_path, monkeyp
     monkeypatch.setattr(team_task, "_commit_evidence", check)
     for _ in range(2):
         await w.driver.advance_reviews()
-    assert set(asked) == {first.id, w.goal.id}, asked
+    assert set(asked) == set(ids), asked
 
 
 async def test_a_queued_review_past_its_roots_deadline_ends_with_its_session(runner_env, tmp_path, monkeypatch):  # noqa: F811
@@ -571,3 +583,90 @@ async def test_a_session_that_ends_under_a_queued_review_ends_it(runner_env, tmp
     assert await w.driver._close(w.row.id) and not await open_session(w)
     row = (await reviews(w))[-1]
     assert (row.state, row.verdict["why"]) == ("invalid", "its session ended")
+
+
+async def test_a_failing_check_keeps_its_count_while_another_goal_waits_on_the_box(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    w, ids = await two_goals(runner_env, tmp_path, monkeypatch)
+    broken, busy = sorted(ids, key=lambda g: ids[g])
+    tries = []
+
+    async def check(goal, commits):
+        tries.append(goal.id)
+        if goal.id == busy:
+            raise BoxRefused("busy")
+        raise RuntimeError("the check broke")
+
+    monkeypatch.setattr(team_task, "_commit_evidence", check)
+    for _ in range(6):
+        await w.driver.advance_reviews()
+    assert tries.count(broken) == 3, tries  # the slot went round: three real tries of the broken one
+    async with w.db.session() as s:
+        states = {r.goal_id: r.state for r in await s.scalars(select(GoalReview).where(GoalReview.agent_id == w.agent))}
+        held = await s.scalar(
+            select(GoalReviewCycle.hold_reason).where(GoalReviewCycle.goal_id == broken, GoalReviewCycle.current)
+        )
+    assert (states[broken], held, states[busy]) == ("failed", "reviewer_unavailable", "queued")
+
+
+async def test_settle_never_wakes_a_candidate_replaced_while_it_was_read(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    async def busy(goal, commits):
+        raise BoxRefused("busy")
+
+    w = await with_commits(runner_env, tmp_path, monkeypatch, busy)
+    first = (await reviews(w))[-1]
+    said, error = await assign(w, on=tools(w, arrival_n=2), member="Reader 2", title="One more thing")
+    assert not error, said
+    await finish_runs(w)
+    lock, froze = review_runs._lock, []
+
+    async def replaced(*args, **kwargs):  # candidate 2 commits after settle read candidate 1, before it decides
+        if not froze:
+            again = tools(w, arrival_n=3).ready_for_review(summary=SUMMARY, outputs=w.outputs, commits=COMMITS)
+            froze.append(await again)
+        return await lock(*args, **kwargs)
+
+    monkeypatch.setattr(review_runs, "_lock", replaced)
+    await review_runs.settle(w.db, w.env.settings, w.env.heart)
+    assert froze and "Candidate 2" in froze[0][0], froze
+    second = (await reviews(w))[-1]
+    assert await lead_results(w, first) == []  # no resubmit request while candidate 2 is queued
+    assert (await review_intention(w, first)).state == "closed"
+    assert (await review_intention(w, second)).state == "pending"
+
+
+@pytest.mark.parametrize("inbox_on", [True, False])
+@pytest.mark.parametrize("how", ["held before the reviewer", "passed by the critic"])
+async def test_a_restart_with_continuation_off_never_sends_the_leads_review_result_to_the_owner(
+    runner_env, tmp_path, monkeypatch, how, inbox_on  # noqa: F811
+):
+    w = await with_commits(runner_env, tmp_path, monkeypatch, found)
+    if how == "held before the reviewer":
+
+        async def spent(*args):
+            return SimpleNamespace(left=0, goal_left=0)
+
+        monkeypatch.setattr(TeamTools, "_numbers", spent)
+        await w.driver.advance_reviews()
+    else:
+        await w.driver.advance_reviews()
+        await answer(w, {"verdict": "approve"})
+        assert await answer(w, {"verdicts": [{"id": "approval", "verdict": "AGREE"}]}) == "pass"
+    row = (await reviews(w))[-1]
+    [result] = await lead_results(w, row)
+    assert result.delivered_at is None  # the lead has not read it when the process stops
+    pushed = []
+
+    async def push(text):
+        pushed.append(text)
+        return True
+
+    off = Settings(
+        _env_file=None, agent_id=w.agent, telegram_bot_token="", telegram_chat_id="", result_inbox_enabled=inbox_on
+    )
+    await continuation.rollback_at_startup(w.db, off, telegram_push=push)
+    [result] = await lead_results(w, row)
+    assert not [t for t in pushed if "Review of candidate" in t], pushed
+    assert (result.channel, result.delivered_session_id) == (None, continuation.ROLLBACK_UNDELIVERABLE_ID)
+    async with w.db.session() as s:  # the outcome stays on the goal's journal
+        said = list(await s.scalars(select(GoalJournal.text).where(GoalJournal.goal_id == w.goal.id)))
+    assert any(f"review of candidate {row.generation}" in t.lower() for t in said), said

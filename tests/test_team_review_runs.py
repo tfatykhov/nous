@@ -5,13 +5,12 @@ a hold for the owner."""
 from __future__ import annotations
 
 import json
-import uuid
 from pathlib import Path
 
 import pytest
 from f099_support import env_factory, runner_env  # noqa: F401
 from goals_support import reset_goal_report_channel  # noqa: F401
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, text, update
 from test_goal_teams_assign import assign, tools, world
 from test_team_review_ready import SUMMARY, finish_runs, out_file, reviews
 
@@ -768,10 +767,27 @@ async def test_the_team_log_shows_who_ran_the_review_and_at_what_cost_never_what
 async def test_a_role_run_whose_row_is_gone_is_a_lost_run(runner_env, tmp_path):  # noqa: F811
     w = await ready(runner_env, tmp_path)
     [r1] = await turns(w)
-    async with w.db.session() as s:
-        await s.execute(update(Subtask).where(Subtask.id == r1.run_id).values(status="completed"))
-        await s.execute(update(GoalReviewTurn).where(GoalReviewTurn.run_id == r1.run_id).values(run_id=uuid.uuid4()))
+    async with w.db.session() as s:  # the run's row is gone; its turn and its intention still name it
+        await s.execute(delete(Subtask).where(Subtask.id == r1.run_id))
         await s.commit()
     assert await step(w) == "started the reviewer, exchange 1"
     first, again = await turns(w)
-    assert (first.state, first.block, again.attempt) == ("failed", "its run is gone", 2)
+    assert (first.run_id, first.state, first.block, again.attempt) == (r1.run_id, "failed", "its run is gone", 2)
+    assert (await intention_of(w, r1.run_id)).state == "closed"  # the lost run's intention does not stay open
+
+
+async def test_past_the_roots_deadline_a_finished_critic_publishes_nothing(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    assert await answer(w, {"verdict": "approve"}) == "started the critic, exchange 1"
+    async with w.db.session() as s:  # no expiry marker: only the deadline has passed
+        past = func.now() - text("interval '1 minute'")
+        await s.execute(update(Intention).where(Intention.id == w.root.id).values(deadline=past))
+        await s.commit()
+    assert await answer(w, {"verdicts": [{"id": "approval", "verdict": "AGREE"}]}) is None  # the direct step
+    await w.driver.advance_reviews()
+    assert len(await turns(w)) == 2 and (await reviews(w))[0].state == "running"
+    await w.driver.close_finished()
+    [row] = await reviews(w)
+    cycle = await cycle_now(w)
+    assert (row.state, row.verdict["outcome"], len(await turns(w))) == ("invalid", "invalid", 2)
+    assert (cycle.state, cycle.hold_reason, (await goal_now(w)).state) == ("open", None, "active")

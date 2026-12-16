@@ -36,6 +36,7 @@ from nous.storage.models import (
     ChannelSession,
     Decision,
     ExecutionDAG,
+    GoalReview,
     Intention,
     IntentionArrival,
     IntentionProposal,
@@ -2649,6 +2650,25 @@ async def rollback_at_startup(
             ).scalars()
             for row in rows:
                 stuck[row.intention_id].append(row)
+            # A team review's result is the lead's, never the owner's: its outcome is already on the goal's journal
+            # (and a hold has its own owner notice), so the rollback neither pushes nor re-routes it.
+            named = {r.correlation_id for found in stuck.values() for r in found if r.correlation_id}
+            reviews = set(
+                (
+                    await session.execute(
+                        select(cast(GoalReview.id, Text)).where(
+                            GoalReview.agent_id == agent_id, cast(GoalReview.id, Text).in_(named)
+                        )
+                    )
+                ).scalars()
+            )
+            internal = [
+                r.id
+                for found in stuck.values()
+                for r in found
+                if r.source_kind == intentions.SOURCE_REVIEW or r.correlation_id in reviews
+            ]
+            stuck = {key: [r for r in found if r.id not in internal] for key, found in stuck.items()}
 
     pushed_ids: list[UUID] = []
     undeliverable_ids: list[UUID] = []
@@ -2672,6 +2692,8 @@ async def rollback_at_startup(
                     else:
                         keep_open.add(it.id)
 
+    if open_rows:
+        undeliverable_ids += internal  # read by no one here: stamped, kept as the record
     now = datetime.now(UTC)
     closing = [it for it in open_rows if it.id not in keep_open]
     close_ids = [it.id for it in closing]

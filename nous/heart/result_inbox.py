@@ -466,7 +466,7 @@ class ResultInboxStore:
                 )
             ).all()
         out: dict[str, Any] = {}
-        for kind in (SOURCE_SUBTASK, SOURCE_DAG, continuation.SOURCE_INTENTION_REPORT):
+        for kind in (SOURCE_SUBTASK, SOURCE_DAG, continuation.SOURCE_INTENTION_REPORT, intentions.SOURCE_REVIEW):
             mine = [r for r in rows if r[0] == kind]
             undeliverable = [r for r in mine if r[2] is not None and r[3] == continuation.ROLLBACK_UNDELIVERABLE_ID]
             closed = [r for r in mine if r[2] is not None and r[3] == continuation.SILENT_SESSION_ID]
