@@ -284,7 +284,8 @@ def test_the_check_says_found_missing_unpushed_and_truncated_and_fails_for_no_re
 
 
 async def found(goal, commits):
-    return [f"The harness checked me/site.\nCommit {BASE}: found on the code host.\n"]
+    text = f"The harness checked me/site.\nCommit {BASE}: found on the code host.\nCommit {HEAD}: found.\n"
+    return [team_task.CommitCheck(text, {BASE: "found", HEAD: "found"})]
 
 
 async def evidence_copy(w) -> Path:
