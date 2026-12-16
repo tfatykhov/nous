@@ -1767,7 +1767,7 @@ class GoalDriver:
         try:
             await review_runs.retire(self._db, self._settings)
             await review_runs.sweep_late(self._db, self._settings, self._heart)
-            await review_runs.settle(self._db, self._settings, self._heart)
+            await review_runs.settle(self._db, self._settings, self._heart, self._store)
             await review_runs.send_notices(self._db, self._settings)
             await review_runs.close_past_days(self._db, self._settings, self._store)  # before the day's starts
         except Exception:
@@ -1824,11 +1824,11 @@ class GoalDriver:
                         logger.info("The commits of review %s wait for the goal's box", review_id)
                         continue  # the next turn of the slot tries again; that is no failure
                     raise
-                if said:
+                if said:  # only a step that did something ends a streak: a turn that waited keeps it
                     checks, moved, self._checked_last = checks - 1, moved + 1, review_id
-                stepped = await review_runs.advance(self._db, self._settings, self._heart, self._store, goal_id)
-                moved += 1 if stepped else 0
-                if said or stepped:  # only a step that did something ends a streak: a turn that waited keeps it
+                    self._review_errors.pop(review_id, None)
+                if await review_runs.advance(self._db, self._settings, self._heart, self._store, goal_id):
+                    moved += 1
                     self._review_errors.pop(review_id, None)
             except Exception as e:
                 n = self._review_errors[review_id] = self._review_errors.get(review_id, 0) + 1

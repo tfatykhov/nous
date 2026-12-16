@@ -5,10 +5,12 @@ box that cannot check them holds the review."""
 
 from __future__ import annotations
 
+import asyncio
 import os
 import shutil
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -478,7 +480,7 @@ async def test_stale_before_the_first_role_tells_the_lead_once_and_it_resubmits(
     assert row.state == "stale" and await turns(w) == []
     assert (await cycle_now(w)).state == "open" and (await goal_now(w)).state == "active"
     await w.driver.advance_reviews()
-    await review_runs.settle(w.db, w.env.settings, w.env.heart)  # a replay, as after a restart
+    await review_runs.settle(w.db, w.env.settings, w.env.heart, w.store)  # a replay, as after a restart
     [result] = await lead_results(w, row)
     assert "ready_for_review again" in result.body
     async with w.db.session() as s:  # and the journal says so, for a lead that never reads it (a rollback)
@@ -503,6 +505,14 @@ async def test_a_task_given_out_before_the_first_role_tells_the_lead_once(runner
     await w.driver.advance_reviews()
     [result] = await lead_results(w, row)
     assert "stale" in result.title
+    off = Settings(_env_file=None, agent_id=w.agent, telegram_bot_token="", telegram_chat_id="")
+    await continuation.rollback_at_startup(w.db, off, telegram_push=None)  # before the lead read it
+    [result] = await lead_results(w, row)
+    assert result.delivered_session_id == continuation.ROLLBACK_UNDELIVERABLE_ID
+    async with w.db.session() as s:
+        mine = GoalJournal.goal_id == w.goal.id
+        said = (await s.execute(select(GoalJournal.text, GoalJournal.evidence).where(mine))).all()
+    assert [t for t, e in said if "ready_for_review again" in t and e == [f"review:{row.id}"]], said
 
 
 async def test_the_first_role_takes_over_the_reviews_intention(runner_env, tmp_path, monkeypatch):  # noqa: F811
@@ -626,7 +636,7 @@ async def test_settle_never_wakes_a_candidate_replaced_while_it_was_read(runner_
         return await lock(*args, **kwargs)
 
     monkeypatch.setattr(review_runs, "_lock", replaced)
-    await review_runs.settle(w.db, w.env.settings, w.env.heart)
+    await review_runs.settle(w.db, w.env.settings, w.env.heart, w.store)
     assert froze and "Candidate 2" in froze[0][0], froze
     second = (await reviews(w))[-1]
     assert await lead_results(w, first) == []  # no resubmit request while candidate 2 is queued
@@ -654,6 +664,19 @@ async def test_a_restart_with_continuation_off_never_sends_the_leads_review_resu
     row = (await reviews(w))[-1]
     [result] = await lead_results(w, row)
     assert result.delivered_at is None  # the lead has not read it when the process stops
+    async with w.db.session() as s:  # other work whose correlation happens to be the review's id
+        stray = ResultInbox(
+            agent_id=w.agent,
+            source_kind=intentions.SOURCE_SUBTASK,
+            source_id=uuid.uuid4(),
+            msg_type=result.msg_type,
+            correlation_id=str(row.id),
+            title="Unrelated work",
+            body="done",
+            intention_id=result.intention_id,
+        )
+        s.add(stray)
+        await s.commit()
     pushed = []
 
     async def push(text):
@@ -661,10 +684,14 @@ async def test_a_restart_with_continuation_off_never_sends_the_leads_review_resu
         return True
 
     off = Settings(
-        _env_file=None, agent_id=w.agent, telegram_bot_token="", telegram_chat_id="", result_inbox_enabled=inbox_on
+        _env_file=None, agent_id=w.agent, telegram_bot_token="", telegram_chat_id="1", result_inbox_enabled=inbox_on
     )
     await continuation.rollback_at_startup(w.db, off, telegram_push=push)
-    [result] = await lead_results(w, row)
+    async with w.db.session() as s:
+        stray = await s.get(ResultInbox, stray.id)
+    assert stray.delivered_session_id != continuation.ROLLBACK_UNDELIVERABLE_ID  # pushed, or re-routed to the owner
+    assert (stray.channel is not None, any("Unrelated work" in t for t in pushed)) == (inbox_on, not inbox_on)
+    [result] = [r for r in await lead_results(w, row) if r.id != stray.id]
     assert not [t for t in pushed if "Review of candidate" in t], pushed
     assert (result.channel, result.delivered_session_id) == (None, continuation.ROLLBACK_UNDELIVERABLE_ID)
     async with w.db.session() as s:  # the outcome stays on the goal's journal
@@ -677,3 +704,67 @@ async def test_a_restart_with_continuation_off_never_sends_the_leads_review_resu
         assert [m.source_id for m in told if m.source_id == cycle.notice_key] == [cycle.notice_key]
         assert len([m for m in told if "is held" in (m.body or "")]) == 1
         assert len([text for text in pushed if "is held" in text]) <= 1
+
+
+async def hold_the_goal(w, call):
+    """``call`` waits on the goal's row, held by a second transaction, while the root's deadline passes."""
+    async with w.db.session() as s:
+        soon = func.clock_timestamp() + text("interval '1 second'")
+        await s.execute(update(Intention).where(Intention.id == w.root.id).values(deadline=soon))
+        await s.commit()
+    async with w.db.session() as s:
+        await s.execute(select(Goal.id).where(Goal.id == w.goal.id).with_for_update())
+        waiting = asyncio.create_task(call())
+        await asyncio.sleep(1.5)
+        assert not waiting.done()
+        await s.commit()
+    return await waiting
+
+
+@pytest.mark.parametrize("how", ["collect", "advance", "give_up"])
+async def test_a_deadline_that_passes_while_a_step_waits_on_the_goal_publishes_nothing(
+    runner_env, tmp_path, monkeypatch, how  # noqa: F811
+):
+    w = await with_commits(runner_env, tmp_path, monkeypatch, found)
+    row = (await reviews(w))[-1]
+    if how != "collect":
+        assert await collect(w) == "checked the commits"
+    args = (w.db, w.env.settings, w.env.heart, w.store, w.goal.id)
+    calls = {
+        "collect": lambda: collect(w),
+        "advance": lambda: review_runs.advance(*args),
+        "give_up": lambda: review_runs.give_up(*args, "the box broke", review_id=row.id, run_id=None),
+    }
+    await hold_the_goal(w, calls[how])
+    row = (await reviews(w))[-1]
+    assert (row.state, (await cycle_now(w)).hold_reason, await turns(w)) == ("queued", None, [])
+    async with w.db.session() as s:
+        mine = GoalReviewItem.review_id == row.id
+        kept = (await s.scalars(select(GoalReviewItem).where(mine, GoalReviewItem.role == "source"))).all()
+    assert bool(kept) == (how != "collect")
+    await settle_root(w)
+    assert await w.driver.close_finished() == 1
+    row = (await reviews(w))[-1]
+    assert (row.state, row.verdict["why"]) == ("invalid", "its session ran out of time")
+
+
+async def test_a_check_that_works_after_two_failures_ends_its_streak(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    w = await with_commits(runner_env, tmp_path, monkeypatch, found)
+    tries = []
+
+    async def flaky(goal, commits):
+        tries.append(1)
+        if len(tries) < 3:
+            raise RuntimeError("the check broke")
+        return await found(goal, commits)
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("the step broke")
+
+    monkeypatch.setattr(team_task, "_commit_evidence", flaky)
+    monkeypatch.setattr(review_runs, "advance", broken)
+    for _ in range(3):
+        await w.driver.advance_reviews()
+    row = (await reviews(w))[-1]
+    assert len(tries) == 3 and w.driver._review_errors == {row.id: 1}  # the step's one failure, a new streak
+    assert (row.state, (await cycle_now(w)).hold_reason) == ("queued", None)

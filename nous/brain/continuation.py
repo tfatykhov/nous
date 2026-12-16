@@ -36,7 +36,7 @@ from nous.storage.models import (
     ChannelSession,
     Decision,
     ExecutionDAG,
-    GoalReview,
+    GoalReviewTurn,
     Intention,
     IntentionArrival,
     IntentionProposal,
@@ -2652,21 +2652,24 @@ async def rollback_at_startup(
                 stuck[row.intention_id].append(row)
             # A team review's result is the lead's, never the owner's: its outcome is already on the goal's journal
             # (and a hold has its own owner notice), so the rollback neither pushes nor re-routes it.
-            named = {r.correlation_id for found in stuck.values() for r in found if r.correlation_id}
-            reviews = set(
+            # A role's result is one of a review turn's run: its source is that run and its correlation that review.
+            subtask = intentions.SOURCE_SUBTASK
+            runs = {r.source_id for found in stuck.values() for r in found if r.source_kind == subtask}
+            turns = set(
                 (
                     await session.execute(
-                        select(cast(GoalReview.id, Text)).where(
-                            GoalReview.agent_id == agent_id, cast(GoalReview.id, Text).in_(named)
+                        select(cast(GoalReviewTurn.review_id, Text), GoalReviewTurn.run_id).where(
+                            GoalReviewTurn.agent_id == agent_id, GoalReviewTurn.run_id.in_(runs)
                         )
                     )
-                ).scalars()
+                ).tuples()
             )
             internal = [
                 r.id
                 for found in stuck.values()
                 for r in found
-                if r.source_kind == intentions.SOURCE_REVIEW or r.correlation_id in reviews
+                if r.source_kind == intentions.SOURCE_REVIEW
+                or (r.source_kind == subtask and (r.correlation_id, r.source_id) in turns)
             ]
             stuck = {key: [r for r in found if r.id not in internal] for key, found in stuck.items()}
 

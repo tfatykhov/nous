@@ -588,6 +588,8 @@ async def advance(db: Any, settings: Any, heart: Any, store: Any, goal_id: uuid.
                 return None
         if not review_flow.enabled(settings):  # switched off while the step was made: none of it is committed
             return None
+        if await _root_ended(s, settings.agent_id, session):  # its time ran out while it waited: the close ends it
+            return None
         await s.commit()
     if cancel is not None:
         try:
@@ -645,8 +647,8 @@ async def collect(
             for item, found in zip(review_flow.item_rows(settings.agent_id, row.id, items), texts, strict=True):
                 item.role, item.original_path, item.producer = "source", None, {"commits": found.shas}
                 s.add(item)
-            if not review_flow.enabled(settings):  # read again after the evidence query: off, nothing is kept
-                return "checked the commits, for a review that went on meanwhile"
+            if not review_flow.enabled(settings) or await _root_ended(s, settings.agent_id, locked[0]):
+                return "checked the commits, for a review that went on meanwhile"  # off or out of time: none kept
             await s.commit()
             kept = True
     finally:
@@ -697,8 +699,8 @@ async def give_up(
                 s, settings, store, goal, cycle, row, session, cancel, "held", Held("reviewer_unavailable", why), now
             )
             said = "held: reviewer_unavailable"
-        if not review_flow.enabled(settings):  # switched off meanwhile: nothing held, nothing paused
-            return None
+        if not review_flow.enabled(settings) or await _root_ended(s, settings.agent_id, session):
+            return None  # switched off or out of time meanwhile: nothing held, nothing paused
         await s.commit()
     if cancel is not None:
         try:
@@ -831,6 +833,21 @@ async def sweep_late(db: Any, settings: Any, heart: Any) -> int:
     return len(late)
 
 
+async def _root_ended(s: AsyncSession, agent_id: str, session: GoalSession) -> bool:
+    """Whether the session's root is cancelled, expired or past its deadline by the database's clock, marker or not.
+    Read on entry (``_lock``) and again just before a step commits, so a deadline that passed while it waited on a lock
+    publishes nothing. shortcut: no root lock, a cancel can still land between that read and the commit; the deadline
+    is a time budget and a verdict on unchanged frozen work is not unsafe (owner ruling, Codex round 4)."""
+    ended = or_(
+        Intention.root_cancelled_at.is_not(None),
+        Intention.root_expired_at.is_not(None),
+        Intention.deadline <= func.clock_timestamp(),
+    )
+    return bool(
+        await s.scalar(select(exists().where(Intention.agent_id == agent_id, Intention.id == session.root_id, ended)))
+    )
+
+
 async def _lock(
     s: AsyncSession, agent_id: str, goal_id: uuid.UUID, review_id: uuid.UUID, *, live: bool = True
 ) -> tuple[GoalSession, Goal, GoalReviewCycle, GoalReview] | None:
@@ -847,12 +864,7 @@ async def _lock(
     )
     if session is None or session.root_id is None:
         return None
-    ended = or_(
-        Intention.root_cancelled_at.is_not(None),
-        Intention.root_expired_at.is_not(None),
-        Intention.deadline <= func.clock_timestamp(),
-    )
-    if await s.scalar(select(exists().where(Intention.agent_id == agent_id, Intention.id == session.root_id, ended))):
+    if await _root_ended(s, agent_id, session):
         return None
     goal = await s.scalar(
         select(Goal)
@@ -908,7 +920,7 @@ async def _unwatch(s: AsyncSession, settings: Any, review_id: uuid.UUID) -> None
     )
 
 
-async def settle(db: Any, settings: Any, heart: Any) -> int:
+async def settle(db: Any, settings: Any, heart: Any, store: Any) -> int:
     """The review intentions still pending for a review that is no longer live and was ended by no step of its own
     (a task given out, the switch off, the session ended): a stale one with no role run, the newest of its goal, tells
     the lead once (``_wake``); any other is closed quietly, so it never holds its root open. Each is decided under the
@@ -944,15 +956,14 @@ async def settle(db: Any, settings: Any, heart: Any) -> int:
                 select(exists().where(newer.goal_id == row.goal_id, newer.frozen_at > row.frozen_at))
             )
             if locked is not None and row.state == "stale" and not ran and not later:
-                recorded = await _wake(
-                    s,
-                    settings,
-                    None,
-                    f"Review of candidate {row.generation}: stale",
+                body = (
                     f"The review of candidate {row.generation} stopped unjudged: the work changed after it was frozen. "
-                    "Call ready_for_review again when the work is ready.",
-                    row.id,
+                    "Call ready_for_review again when the work is ready."
                 )
+                store.add_journal_row(
+                    s, row.goal_id, "state", body, actor="chain", session_n=locked[0].n, evidence=[f"review:{row.id}"]
+                )
+                recorded = await _wake(s, settings, None, f"Review of candidate {row.generation}: stale", body, row.id)
                 woke += [recorded] if recorded is not None else []
             else:
                 await _unwatch(s, settings, row.id)
