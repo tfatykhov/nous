@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from nous.goals.review_contract import CycleView, ReviewView
+from nous.goals.review_contract import CycleView, ReviewView, UncertainSend
 
 
 def held_cycle(n: int = 1, version: int = 3) -> CycleView:
@@ -24,12 +24,24 @@ def held_cycle(n: int = 1, version: int = 3) -> CycleView:
     )
 
 
-def ready_view(cycle: CycleView | None = None) -> ReviewView:
-    """A ready agent's goal view, by default with a held cycle."""
+def uncertain_send(dispatch_id: str = "d-1") -> UncertainSend:
+    """A file send whose outcome is unknown."""
+    return UncertainSend(
+        dispatch_id=dispatch_id,
+        item="report.pdf",
+        kind="file",
+        at="2026-12-16T10:00:00+00:00",
+        reason="the connection closed before the answer",
+    )
+
+
+def ready_view(cycle: CycleView | None = None, uncertain: list[UncertainSend] | None = None) -> ReviewView:
+    """A ready agent's goal view, by default with a held cycle and no uncertain send."""
     return ReviewView(
         mode="ready",
         pending_restart=False,
         enabled=True,
         model="auto",
         cycle=cycle if cycle is not None else held_cycle(),
+        uncertain=uncertain or [],
     )

@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup, within } from '@testing-library/svelte';
 import GoalReview from './GoalReview.svelte';
-import { REVIEW_MODE_TEXT, type GoalReview as Review, type ReviewCycle } from '../../lib/goals';
+import { REVIEW_MODE_TEXT, type GoalReview as Review, type ReviewCycle, type UncertainSend } from '../../lib/goals';
 
 // The review block of a team's goal (GET /goals/{ref} `review`) over a stubbed POST /goals/{ref}/review/restart. The
 // shapes are those of nous/goals/review_contract.py and tests/review_contract_fixtures.py; every value is made up.
@@ -16,7 +16,10 @@ const HELD: ReviewCycle = {
   ],
   checks_total: 3, can_restart: true,
 };
-const view = (over: Partial<Review> = {}): Review => ({ mode: 'ready', pending_restart: false, enabled: true, model: 'auto', cycle: HELD, ...over });
+const view = (over: Partial<Review> = {}): Review => ({ mode: 'ready', pending_restart: false, enabled: true, model: 'auto', cycle: HELD, uncertain: [], ...over });
+const SEND: UncertainSend = {
+  dispatch_id: 'd-1', item: '<b>report.pdf</b>', kind: 'file', at: '2026-12-16T10:00:00+00:00', reason: 'the connection closed before the answer',
+};
 
 let calls: { url: string; method: string; body: unknown }[] = [];
 let reply: [number, unknown] = [200, { n: 2 }];
@@ -92,5 +95,42 @@ describe('GoalReview', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Yes, restart' }));
     expect((await within(container).findByRole('alert')).textContent).toBe('The cycle has moved on.');
     expect(onChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it('lists a send of unknown outcome as text with both answers, and asks before it records one', async () => {
+    reply = [200, { dispatch_id: 'd-1', outcome: 'not_sent' }];
+    const { container } = render(GoalReview, { ref: 'G-0007', review: view({ uncertain: [SEND] }), onChanged });
+    expect(screen.getByText('Sends with an unknown outcome')).toBeTruthy();
+    expect(screen.getByText('<b>report.pdf</b>')).toBeTruthy();
+    expect(container.querySelector('.sends b')).toBeNull();
+    expect(screen.getByText('the connection closed before the answer')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'It arrived' })).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: 'It did not arrive' }));
+    expect(screen.getByText('Record that it did not arrive? It is sent again.')).toBeTruthy();
+    expect(calls).toEqual([]);
+    await fireEvent.click(screen.getByRole('button', { name: 'Yes, record it' }));
+    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
+    expect(calls).toEqual([{ url: '/goals/G-0007/review/resolve', method: 'POST', body: { dispatch_id: 'd-1', outcome: 'not_sent' } }]);
+    expect((await screen.findByRole('status')).textContent).toBe('Recorded: it did not arrive. It is sent again.');
+  });
+
+  it('cancel takes the answer back without sending; a refusal says the server\'s sentence', async () => {
+    reply = [409, { error: 'this send was already resolved', code: 'stale' }];
+    const { container } = render(GoalReview, { ref: 'G-0007', review: view({ uncertain: [SEND] }), onChanged });
+    await fireEvent.click(screen.getByRole('button', { name: 'It arrived' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.getByRole('button', { name: 'It arrived' })).toBeTruthy();
+    expect(calls).toEqual([]);
+    await fireEvent.click(screen.getByRole('button', { name: 'It arrived' }));
+    expect(screen.getByText('Record that it arrived? The delivery is released and not sent again.')).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: 'Yes, record it' }));
+    expect((await within(container).findByRole('alert')).textContent).toBe('This send was already resolved.');
+    expect(calls).toEqual([{ url: '/goals/G-0007/review/resolve', method: 'POST', body: { dispatch_id: 'd-1', outcome: 'sent' } }]);
+  });
+
+  it('shows no sends part when there is none', () => {
+    render(GoalReview, { ref: 'G-0007', review: view(), onChanged });
+    expect(screen.queryByText('Sends with an unknown outcome')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'It arrived' })).toBeNull();
   });
 });

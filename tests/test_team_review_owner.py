@@ -30,9 +30,11 @@ from nous.config import Settings
 from nous.goals import review_contract as contract
 from nous.goals.review_contract import DormantReviewService, ReviewActionRefused
 from nous.goals.store import GoalStore
-from tests.review_contract_fixtures import held_cycle, ready_view
+from tests.review_contract_fixtures import held_cycle, ready_view, uncertain_send
 
 RESTART = "/goals/G-0001/review/restart"
+RESOLVE = "/goals/G-0001/review/resolve"
+BODIES = {RESTART: {"n": 1, "version": 3}, RESOLVE: {"dispatch_id": "d-1", "outcome": "sent"}}
 
 
 # ---- the settings -------------------------------------------------------------------------------------------------
@@ -100,7 +102,14 @@ def test_no_view_or_an_unknown_mode_reads_blocked_with_the_live_policy() -> None
     settings._goal_review_enabled = False
     for view in (None, {}, {"mode": "legacy"}, {"mode": None}, "ready"):
         field = review_field(view, settings)
-        assert field == {"mode": "blocked", "pending_restart": False, "enabled": False, "model": "auto", "cycle": None}
+        assert field == {
+            "mode": "blocked",
+            "pending_restart": False,
+            "enabled": False,
+            "model": "auto",
+            "cycle": None,
+            "uncertain": [],
+        }
 
 
 def test_a_cycle_is_shown_only_when_ready() -> None:
@@ -114,6 +123,18 @@ def test_a_cycle_is_shown_only_when_ready() -> None:
         "findings_total": len(cycle["findings"]),
         "checks_total": len(cycle["checks"]),
     }
+
+
+def test_uncertain_sends_are_shown_only_when_ready_and_bounded() -> None:
+    settings = Settings(_env_file=None, agent_id="a")
+    send = uncertain_send()
+    for mode in ("dormant", "blocked"):
+        assert review_field({**ready_view(uncertain=[send]), "mode": mode}, settings)["uncertain"] == []
+    assert review_field(ready_view(uncertain=[send]), settings)["uncertain"] == [send]
+    long = {**send, "item": "<b>" + "i" * 999, "reason": "r" * 999, "dispatch_id": "d" * 999, "at": 7}
+    shown = review_field(ready_view(uncertain=[long] * 50), settings)["uncertain"]
+    assert len(shown) == 20 and shown[0]["at"] == "7"
+    assert len(shown[0]["item"]) == len(shown[0]["reason"]) == 500 and len(shown[0]["dispatch_id"]) == 120
 
 
 def test_the_reviewers_text_is_bounded_in_number_and_length() -> None:
@@ -147,6 +168,10 @@ class Service:
         self.calls.append(("view", agent, goal_id))
         return self._answer()
 
+    async def resolve_unknown(self, agent: str, goal_id: str, dispatch_id: str, *, outcome: str, actor: str) -> Any:
+        self.calls.append(("resolve", agent, goal_id, dispatch_id, outcome, actor))
+        return self._answer()
+
     async def status(self, agent: str) -> Any:
         self.calls.append(("status", agent))
         return self._answer()
@@ -177,14 +202,14 @@ def _app(review: Any, *, goals: Any = True) -> tuple[Starlette, Settings, Any]:
     return Starlette(routes=routes), settings, store
 
 
-@pytest.mark.parametrize("path", [contract.ACTIVATE_ROUTE, RESTART])
-async def test_both_routes_need_the_owners_secret_and_answer_goals_off(path: str) -> None:
+@pytest.mark.parametrize("path", [contract.ACTIVATE_ROUTE, RESTART, RESOLVE])
+async def test_each_route_needs_the_owners_secret_and_answer_goals_off(path: str) -> None:
     service = Service()
     app, _settings, _goals = _app(service)
-    response = await send(app, "POST", path, json={"n": 1, "version": 1})
+    response = await send(app, "POST", path, json=BODIES.get(path, {}))
     assert (response.status_code, response.json()) == (403, FORBIDDEN)
     off, _s, _g = _app(service, goals=None)
-    response = await send(off, "POST", path, headers=OWNER, json={"n": 1, "version": 1})
+    response = await send(off, "POST", path, headers=OWNER, json=BODIES.get(path, {}))
     assert (response.status_code, response.json()) == (503, GOALS_OFF)
     assert service.calls == []
 
@@ -221,6 +246,42 @@ async def test_a_restart_body_other_than_n_and_version_is_400(body: Any) -> None
     assert response.status_code == 400 and service.calls == []
 
 
+@pytest.mark.parametrize("outcome", ["sent", "not_sent"])
+async def test_resolve_is_200_for_the_send_and_outcome_shown(outcome: str) -> None:
+    service = Service({"dispatch_id": "d-1", "outcome": outcome})
+    app, settings, goals = _app(service)
+    response = await send(app, "POST", RESOLVE, headers=OWNER, json={"dispatch_id": "d-1", "outcome": outcome})
+    assert (response.status_code, response.json()) == (200, {"dispatch_id": "d-1", "outcome": outcome})
+    assert service.calls == [("resolve", settings.agent_id, str(goals.goal.id), "d-1", outcome, "owner")]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"dispatch_id": "d-1"},
+        {"dispatch_id": "d-1", "outcome": "maybe"},
+        {"dispatch_id": "", "outcome": "sent"},
+        {"dispatch_id": 1, "outcome": "sent"},
+        {"dispatch_id": "d" * 201, "outcome": "sent"},
+        {"dispatch_id": "d-1", "outcome": "sent", "actor": "x"},
+    ],
+)
+async def test_a_resolve_body_other_than_an_id_and_an_outcome_is_400(body: Any) -> None:
+    service = Service({"dispatch_id": "d-1", "outcome": "sent"})
+    app, _settings, _goals = _app(service)
+    response = await send(app, "POST", RESOLVE, headers=OWNER, json=body)
+    assert response.status_code == 400 and service.calls == []
+
+
+@pytest.mark.parametrize("path", [RESTART, RESOLVE])
+async def test_a_change_of_an_unknown_goal_is_404(path: str) -> None:
+    service = Service({"n": 2})
+    app, _settings, _goals = _app(service)
+    response = await send(app, "POST", path.replace("G-0001", "G-0009"), headers=OWNER, json=BODIES[path])
+    assert response.status_code == 404 and service.calls == []
+
+
 async def test_restart_of_an_unknown_goal_is_404() -> None:
     service = Service({"n": 2})
     app, _settings, _goals = _app(service)
@@ -229,18 +290,18 @@ async def test_restart_of_an_unknown_goal_is_404() -> None:
 
 
 @pytest.mark.parametrize(("code", "status"), [("stale", 409), ("ineligible", 409), ("not_available", 503)])
-@pytest.mark.parametrize("path", [contract.ACTIVATE_ROUTE, RESTART])
+@pytest.mark.parametrize("path", [contract.ACTIVATE_ROUTE, RESTART, RESOLVE])
 async def test_a_refusal_is_its_status_with_its_reason_and_code(path: str, code: str, status: int) -> None:
     app, _settings, _goals = _app(Service(ReviewActionRefused(code, "why not")))
-    response = await send(app, "POST", path, headers=OWNER, json={"n": 1, "version": 3} if path == RESTART else {})
+    response = await send(app, "POST", path, headers=OWNER, json=BODIES.get(path, {}))
     assert (response.status_code, response.json()) == (status, {"error": "why not", "code": code})
 
 
 @pytest.mark.parametrize("review", [None, DormantReviewService()], ids=["no-service", "dormant"])
-@pytest.mark.parametrize("path", [contract.ACTIVATE_ROUTE, RESTART])
-async def test_without_a_gate_both_changes_are_503(path: str, review: Any) -> None:
+@pytest.mark.parametrize("path", [contract.ACTIVATE_ROUTE, RESTART, RESOLVE])
+async def test_without_a_gate_each_change_is_503(path: str, review: Any) -> None:
     app, _settings, _goals = _app(review)
-    response = await send(app, "POST", path, headers=OWNER, json={"n": 1, "version": 3} if path == RESTART else {})
+    response = await send(app, "POST", path, headers=OWNER, json=BODIES.get(path, {}))
     assert response.status_code == 503 and response.json()["code"] == "not_available"
 
 
@@ -358,7 +419,8 @@ def test_the_screen_reads_exactly_the_fields_the_route_sends() -> None:
         body = re.search(rf"export interface {name} \{{(.*?)\n?\}}", source, re.S).group(1)
         return set(re.findall(r"(?:^|[;\n{]|\s)\s*(\w+)\??:", re.sub(r"/\*.*?\*/", "", body, flags=re.S)))
 
-    field = review_field(ready_view(), Settings(_env_file=None, agent_id="a"))
+    field = review_field(ready_view(uncertain=[uncertain_send()]), Settings(_env_file=None, agent_id="a"))
     assert set(field) == fields("GoalReview")
     assert set(field["cycle"]) == fields("ReviewCycle")
     assert set(field["cycle"]["checks"][0]) == fields("ReviewCheck")
+    assert set(field["uncertain"][0]) == fields("UncertainSend")

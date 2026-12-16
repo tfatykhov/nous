@@ -11,7 +11,7 @@ import pytest
 
 from nous.goals import review, review_contract
 from nous.goals.review_contract import DormantReviewService, ReviewActionRefused
-from tests.review_contract_fixtures import held_cycle, ready_view
+from tests.review_contract_fixtures import held_cycle, ready_view, uncertain_send
 
 
 def test_values_shared_with_b_are_equal() -> None:
@@ -26,6 +26,7 @@ def test_settings_and_routes() -> None:
     assert review_contract.ACTIVATE_ROUTE == "/goals/reviews/activate"
     assert review_contract.RESTART_ROUTE == "/goals/{ref}/review/restart"
     assert review_contract.STATUS_ROUTE == "/goals/reviews/status"
+    assert review_contract.RESOLVE_ROUTE == "/goals/{ref}/review/resolve"
     assert review_contract.STATUS == {"stale": 409, "ineligible": 409, "not_available": 503}
 
 
@@ -44,6 +45,7 @@ def test_dormant_service() -> None:
     assert svc.agent_ready("a") is False
     view = asyncio.run(svc.view("a", "g"))
     assert view["mode"] == "dormant" and view["cycle"] is None and view["pending_restart"] is False
+    assert view["uncertain"] == []
     status = asyncio.run(svc.status("a"))
     assert status == {
         "mode": "dormant",
@@ -55,6 +57,7 @@ def test_dormant_service() -> None:
     for call in (
         svc.request_activation("a", actor="owner"),
         svc.restart_fixing("a", "g", n=1, version=1, actor="owner"),
+        svc.resolve_unknown("a", "g", "d-1", outcome="sent", actor="owner"),
     ):
         with pytest.raises(ReviewActionRefused) as exc:
             asyncio.run(call)
@@ -75,3 +78,6 @@ def test_fixtures_are_legal_and_json() -> None:
     assert set(view) == set(review_contract.ReviewView.__annotations__)
     assert json.loads(json.dumps(view)) == view
     assert json.loads(json.dumps(held_cycle(n=2, version=7)))["n"] == 2
+    send = uncertain_send()
+    assert set(send) == set(review_contract.UncertainSend.__annotations__)
+    assert ready_view(uncertain=[send])["uncertain"] == [send]

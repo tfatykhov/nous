@@ -187,10 +187,19 @@ export interface ReviewCycle {
   checks_total: number;
   can_restart: boolean;
 }
-export interface GoalReview { mode: ReviewMode; pending_restart: boolean; enabled: boolean; model: string; cycle: ReviewCycle | null }
+/** A send of the goal whose outcome is unknown; `item` and `reason` are untrusted text. */
+export interface UncertainSend { dispatch_id: string; item: string; kind: string; at: string; reason: string }
+export interface GoalReview {
+  mode: ReviewMode; pending_restart: boolean; enabled: boolean; model: string; cycle: ReviewCycle | null; uncertain: UncertainSend[];
+}
+export type SendOutcome = 'sent' | 'not_sent';
 
 export const restartFixing = (ref: string, cycle: Pick<ReviewCycle, 'n' | 'version'>) =>
   timed((signal) => apiRequest<{ n: number }>(`${goalPath(ref)}/review/restart`, 'POST', { n: cycle.n, version: cycle.version }, signal));
+
+export const resolveSend = (ref: string, dispatchId: string, outcome: SendOutcome) =>
+  timed((signal) => apiRequest<{ dispatch_id: string; outcome: SendOutcome }>(
+    `${goalPath(ref)}/review/resolve`, 'POST', { dispatch_id: dispatchId, outcome }, signal));
 
 export const REVIEW_TITLE = "Review of the team's work";
 export const REVIEW_MODE_TEXT: Record<ReviewMode, string> = {
@@ -222,6 +231,20 @@ export function cycleLine(cycle: ReviewCycle): string {
   const round = cycle.round === 0 ? 'not reviewed yet' : `round ${cycle.round} of 2`;
   return `Cycle ${cycle.n}${day}, ${round}.`;
 }
+export const UNCERTAIN_TITLE = 'Sends with an unknown outcome';
+export const UNCERTAIN_TEXT =
+  'Nous could not tell whether these reached you, and the goal waits until you say. "It arrived" releases the delivery; "It did not arrive" sends it again.';
+export const OUTCOME_LABELS: Record<SendOutcome, string> = { sent: 'It arrived', not_sent: 'It did not arrive' };
+export const OUTCOME_ASK_TEXT: Record<SendOutcome, string> = {
+  sent: 'Record that it arrived? The delivery is released and not sent again.',
+  not_sent: 'Record that it did not arrive? It is sent again.',
+};
+export const OUTCOME_DONE_TEXT: Record<SendOutcome, string> = {
+  sent: 'Recorded: it arrived. The delivery is released.',
+  not_sent: 'Recorded: it did not arrive. It is sent again.',
+};
+export const RESOLVE_CONFIRM_LABEL = 'Yes, record it';
+export const uncertainLine = (send: UncertainSend) => `${send.kind}, sent ${fmtUtc(send.at)}`;
 export const shownOfText = (shown: number, total: number) => (total > shown ? `Showing ${shown} of ${total}.` : null);
 
 /** The words of a request that is no call of a tool: a team's task the check stopped twice. */

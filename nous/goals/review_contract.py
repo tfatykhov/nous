@@ -43,6 +43,8 @@ ACTIVATION_KEY_PREFIX = "goal_review_activated_at:"
 ACTIVATE_ROUTE = "/goals/reviews/activate"
 # Body {"n": int, "version": int}; 200 RestartResult, 409 {"error": reason, "code": "stale" | "ineligible"}.
 RESTART_ROUTE = "/goals/{ref}/review/restart"
+# Body {"dispatch_id": str, "outcome": "sent" | "not_sent"}; 200 ResolveResult, 409 stale/ineligible, 503 not_available.
+RESOLVE_ROUTE = "/goals/{ref}/review/resolve"
 # 200 ReviewStatus: the agent's review state for the Team card (blocked when the server has no service).
 STATUS_ROUTE = "/goals/reviews/status"
 # GET /goals/{ref} answers the goal with one more field, "review": ReviewView.
@@ -70,6 +72,24 @@ class CycleView(TypedDict):
     can_restart: bool  # a current, activated, held cycle of a one-off goal (daily goals have no restart)
 
 
+class UncertainSend(TypedDict):
+    """A send of the goal whose outcome is unknown: it holds the goal until the owner says whether it arrived."""
+
+    dispatch_id: str  # the id the resolve button sends back
+    item: str  # what was being sent (a file or report name; untrusted, render as text)
+    kind: str  # the kind of send, e.g. "file" or "report"
+    at: str  # ISO time of the send
+    reason: str  # why its outcome is unknown, in words (untrusted)
+
+
+ResolveOutcome = Literal["sent", "not_sent"]
+
+
+class ResolveResult(TypedDict):
+    dispatch_id: str
+    outcome: ResolveOutcome  # sent: the delivery is released; not_sent: it is retried
+
+
 class ReviewView(TypedDict):
     """The goal-detail ``review`` field. ``cycle`` is None unless mode is ``ready`` and the goal has an activated cycle.
     ``pending_restart``: the owner requested activation and this (still dormant) process has not restarted yet."""
@@ -79,6 +99,7 @@ class ReviewView(TypedDict):
     enabled: bool
     model: str
     cycle: CycleView | None
+    uncertain: list[UncertainSend]  # empty unless mode is ``ready``
 
 
 class ActivationResult(TypedDict):
@@ -125,6 +146,12 @@ class ReviewService(Protocol):
     async def view(self, agent_id: str, goal_id: str) -> ReviewView:
         """The goal's ``review`` field: no cycle data until ready and activated."""
 
+    async def resolve_unknown(
+        self, agent_id: str, goal_id: str, dispatch_id: str, *, outcome: ResolveOutcome, actor: str
+    ) -> ResolveResult:
+        """The owner says whether a send of unknown outcome arrived: ``sent`` releases it, ``not_sent`` retries it.
+        Raises ``ReviewActionRefused`` ``stale`` (already resolved or another goal's) or ``ineligible`` (not ready)."""
+
     async def status(self, agent_id: str) -> ReviewStatus:
         """The agent's review state: its mode, the owner's request, whether it waits for a restart, when activated."""
 
@@ -150,7 +177,12 @@ class DormantReviewService:
 
     async def view(self, agent_id: str, goal_id: str) -> ReviewView:
         return ReviewView(
-            mode="dormant", pending_restart=False, enabled=ENABLED_DEFAULT, model=MODEL_DEFAULT, cycle=None
+            mode="dormant",
+            pending_restart=False,
+            enabled=ENABLED_DEFAULT,
+            model=MODEL_DEFAULT,
+            cycle=None,
+            uncertain=[],
         )
 
     async def status(self, agent_id: str) -> ReviewStatus:
@@ -160,4 +192,9 @@ class DormantReviewService:
         raise ReviewActionRefused("not_available", "this build has no review gate")
 
     async def restart_fixing(self, agent_id: str, goal_id: str, *, n: int, version: int, actor: str) -> RestartResult:
+        raise ReviewActionRefused("not_available", "this build has no review gate")
+
+    async def resolve_unknown(
+        self, agent_id: str, goal_id: str, dispatch_id: str, *, outcome: ResolveOutcome, actor: str
+    ) -> ResolveResult:
         raise ReviewActionRefused("not_available", "this build has no review gate")

@@ -102,7 +102,7 @@ import re
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import (
@@ -142,6 +142,7 @@ from nous.goals.envelope import _RANGES, PRESETS, STALL_RANGE
 from nous.goals.grants import CREATE_CONFIRM, identity_token, lead_sentence, never_sentence, not_ready, words_for
 from nous.goals.review_contract import (
     ACTIVATE_ROUTE,
+    RESOLVE_ROUTE,
     RESTART_ROUTE,
     STATUS_ROUTE,
     ReviewActionRefused,
@@ -275,6 +276,13 @@ class RestartFixing(_Body):
 
     n: StrictInt = Field(ge=1)
     version: StrictInt = Field(ge=0)
+
+
+class ResolveSend(_Body):
+    """``POST /goals/{ref}/review/resolve``: whether a send of unknown outcome arrived, by the id the goal showed."""
+
+    dispatch_id: Text = Field(min_length=1, max_length=200)
+    outcome: Literal["sent", "not_sent"]
 
 
 class TelegramIntake(_Body):
@@ -864,6 +872,7 @@ REVIEW_CHECKS_SHOWN = 40
 REVIEW_REFS_SHOWN = 10
 REVIEW_TEXT_CHARS = 500
 REVIEW_REF_CHARS = 120
+REVIEW_UNCERTAIN_SHOWN = 20
 REVIEW_UNAVAILABLE = "Review is not available on this server now."
 
 
@@ -879,6 +888,7 @@ def review_field(view: Any, settings: Any) -> dict[str, Any]:
             "enabled": settings.goal_review_enabled,
             "model": settings.goal_review_model,
             "cycle": None,
+            "uncertain": [],
         }
     cycle = view.get("cycle") if mode == "ready" else None
     return {
@@ -887,7 +897,14 @@ def review_field(view: Any, settings: Any) -> dict[str, Any]:
         "enabled": view.get("enabled") is True,
         "model": clip(str(view.get("model", "")), REVIEW_REF_CHARS),
         "cycle": None if cycle is None else _review_cycle(cycle),
+        "uncertain": [_uncertain(send) for send in view["uncertain"][:REVIEW_UNCERTAIN_SHOWN] if mode == "ready"],
     }
+
+
+def _uncertain(send: dict[str, Any]) -> dict[str, Any]:
+    short = {key: clip(str(send[key]), REVIEW_REF_CHARS) for key in ("dispatch_id", "kind", "at")}
+    long = {key: clip(str(send[key]), REVIEW_TEXT_CHARS) for key in ("item", "reason")}
+    return {**short, **long}
 
 
 def _review_cycle(cycle: dict[str, Any]) -> dict[str, Any]:
@@ -1967,6 +1984,30 @@ def build_goal_routes(
             return failed("removing a goal's file", exc)
         return await changed_answer(changed or goal, "removing a goal's file")
 
+    async def resolve_send(request: Request) -> Response:
+        """POST /goals/{ref}/review/resolve: the owner says whether a send of unknown outcome arrived."""
+        if not goals:
+            return JSONResponse(GOALS_OFF, status_code=503)
+        try:
+            body: ResolveSend = await _parse(request, ResolveSend)
+        except _BadRequest as exc:
+            return _error(400, str(exc))
+        ref = request.path_params["ref"]
+        try:
+            goal = await goals.get(ref)
+            if goal is None:
+                return _no_goal(ref)
+            if not review:
+                return _refused(ReviewActionRefused("not_available", REVIEW_UNAVAILABLE))
+            result = await review.resolve_unknown(
+                agent_id, str(goal.id), body.dispatch_id, outcome=body.outcome, actor=ACTOR
+            )
+        except ReviewActionRefused as exc:
+            return _refused(exc)
+        except Exception as exc:
+            return failed("resolving the send", exc)
+        return JSONResponse({"dispatch_id": str(result["dispatch_id"]), "outcome": str(result["outcome"])})
+
     async def review_status(request: Request) -> Response:
         """GET /goals/reviews/status: the agent's review state for the Team card; ``blocked`` with no service."""
         if not goals:
@@ -2043,6 +2084,7 @@ def build_goal_routes(
         guard.route("/goals/{ref}/attachments", attach, methods=["POST"]),
         guard.route("/goals/{ref}/attachments/{file}", detach, methods=["DELETE"]),
         guard.route(RESTART_ROUTE, restart_fixing, methods=["POST"]),
+        guard.route(RESOLVE_ROUTE, resolve_send, methods=["POST"]),
         action("approve", ApproveGoal, approve),
         action("pause", NoBody, lambda store, gid, _b, _p: store.pause(gid, actor=ACTOR)),
         action("resume", NoBody, lambda store, gid, _b, _p: store.resume(gid, actor=ACTOR)),
