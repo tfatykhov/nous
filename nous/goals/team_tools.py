@@ -330,7 +330,10 @@ READY_FOR_REVIEW_SCHEMA: dict[str, Any] = {
     "description": (
         "Call this once the team's work on this goal is finished, before you deliver it or claim done: an independent "
         "reviewer checks the work against the goal. Every task must be done, dropped (task_drop), or redone by a later "
-        "done task (continues). The files you name are frozen as they are now. If the review finds problems, it tells "
+        "done task (continues). The files you name are frozen as they are now. For code, first have a member push the "
+        "finished work to a work branch (nous-box/...): the review fetches the commits you name from the code host, "
+        "and one that was not pushed is a finding. Pushing a work branch is not delivery; a merge, a pull request into "
+        "the target, a release or a deploy is, and comes after the pass. If the review finds problems, it tells "
         "you what they are: give out the fixes, then call ready_for_review again. After it passes, deliver where the "
         "goal asks (a member's upload or merge is a task with purpose delivery), then claim done with goal_note. Any "
         "other task given out after this call makes the frozen work stale."
@@ -359,7 +362,10 @@ READY_FOR_REVIEW_SCHEMA: dict[str, Any] = {
                     "properties": {
                         "repo": {"type": "string", "description": "owner/name, a repository of this goal"},
                         "base": {"type": "string", "description": "the full SHA the work started from"},
-                        "head": {"type": "string", "description": "the full SHA of the finished work"},
+                        "head": {
+                            "type": "string",
+                            "description": "the full SHA of the finished work, pushed to a work branch",
+                        },
                     },
                     "required": ["repo", "base", "head"],
                 },
@@ -2035,6 +2041,12 @@ class TeamTools:
             f"Candidate {generation} is frozen ({len(items)} files, {len(commits)} commits) and queued for an "
             "independent review by the reviewer and the critic; its result comes back to you. Until it passes, a "
             "done_claim is refused, and a task given out meanwhile makes it stale."
+            + (
+                " Its commits are checked on the code host first: one that was not pushed comes back as a finding "
+                "(push the work branch, not a merge, then call ready_for_review again). Deliver only after the pass."
+                if commits
+                else ""
+            )
         )
 
     @staticmethod

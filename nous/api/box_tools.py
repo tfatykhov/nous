@@ -268,11 +268,13 @@ d=$(mktemp -d) || exit 90
 trap 'rm -rf "$d"' EXIT
 cd "$d" && g init -q && g remote add origin '@URL@' || exit 90
 g ls-remote origin >/dev/null 2>&1 || exit 91
+miss="MISSING. The code host has no such commit: it was not pushed (push the work branch, not a merge,"
+miss="$miss then call ready_for_review again) or the SHA is wrong."
 ok=1
 for s in @BASE@ @HEAD@; do
   if g fetch -q --no-tags --filter=blob:none origin "$s" >/dev/null 2>&1 && g cat-file -e "$s^{commit}" 2>/dev/null
   then echo "Commit $s: found on the code host."
-  else echo "Commit $s: MISSING. The code host has no such commit: it was not pushed, or the SHA is wrong."; ok=0
+  else echo "Commit $s: $miss"; ok=0
   fi
 done
 [ "$ok" = 1 ] || exit 0

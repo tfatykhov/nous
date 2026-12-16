@@ -29,7 +29,10 @@ from nous.storage.models import Goal, GoalReviewItem, TeamTask
 BASE, HEAD = "a" * 40, "b" * 40
 COMMITS = [{"repo": "me/site", "base": BASE, "head": HEAD}]
 NAME = "COMMITS/1-me-site.txt"
-MISSING = f"Commit {HEAD}: MISSING. The code host has no such commit: it was not pushed, or the SHA is wrong."
+MISSING = (
+    f"Commit {HEAD}: MISSING. The code host has no such commit: it was not pushed (push the work branch, not a merge,"
+    " then call ready_for_review again) or the SHA is wrong."
+)
 
 
 async def collect(w) -> str | None:
