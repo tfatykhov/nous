@@ -637,7 +637,7 @@ def test_no_live_schema_offers_a_review():
     assert review.REVIEW_ACTIVE is False
     for schema in (TASK_ASSIGN_SCHEMA, TEAM_STATUS_SCHEMA):
         assert "review" not in schema["input_schema"]["properties"]
-        assert "review" not in json.dumps(schema).lower()
+        assert '"review"' not in json.dumps(schema).lower()  # no key at any depth; the word may be in prose
 
 
 @pytest.mark.postgres_only
