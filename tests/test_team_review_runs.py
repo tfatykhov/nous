@@ -5,6 +5,7 @@ a hold for the owner."""
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 from f099_support import env_factory, runner_env  # noqa: F401
@@ -409,7 +410,10 @@ async def test_work_the_reviewer_cannot_read_is_held_not_passed(runner_env, tmp_
 async def test_a_review_whose_step_keeps_failing_is_held_and_the_lead_told(runner_env, tmp_path):  # noqa: F811
     w = await ready(runner_env, tmp_path)
     [r1] = await turns(w)
-    assert await review_runs.give_up(w.db, w.env.settings, w.env.heart, w.store, w.goal.id, "it broke") is True
+    [row] = await reviews(w)
+    give_up = (w.db, w.env.settings, w.env.heart, w.store, w.goal.id, "it broke")
+    assert await review_runs.give_up(*give_up, review_id=row.id, run_id=None) is None  # another state: not this one
+    assert await review_runs.give_up(*give_up, review_id=row.id, run_id=r1.run_id) == "held: reviewer_unavailable"
     assert (await cycle_now(w)).hold_reason == "reviewer_unavailable"
     assert (await intention_of(w, r1.run_id)).state == "result_ready"
     async with w.db.session() as s:
@@ -423,3 +427,110 @@ async def test_an_allowed_explicit_review_model_runs_both_roles(runner_env, tmp_
     await answer(w, {"verdict": "approve"})
     async with w.db.session() as s:
         assert {(await s.get(Subtask, t.run_id)).model for t in await turns(w)} == {"claude-opus-5-5"}
+
+
+# ---- the slice (b) review (Codex, 2026-12-16) --------------------------------------------------------------------
+
+
+async def test_a_paused_goal_or_changed_work_is_never_held_by_a_failing_step(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    [row] = await reviews(w)
+    [r1] = await turns(w)
+    give_up = (w.db, w.env.settings, w.env.heart, w.store, w.goal.id, "it broke")
+    await w.store.pause(w.goal.id, actor="owner")
+    assert await review_runs.give_up(*give_up, review_id=row.id, run_id=r1.run_id) is None
+    await w.store.resume(w.goal.id, actor="owner")
+    out_file(w, 1, "prices.csv", "kettle,1.00\n")
+    said = await review_runs.give_up(*give_up, review_id=row.id, run_id=r1.run_id)
+    assert said.startswith("stale: ") and (await cycle_now(w)).state == "open", said
+    assert (await reviews(w))[0].state == "stale"
+
+
+async def test_switched_off_while_the_last_agree_is_read_publishes_nothing(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    assert await answer(w, {"verdict": "approve"}) == "started the critic, exchange 1"
+    original = review_runs.read_frozen
+
+    def read(*args, **kwargs):
+        w.env.settings._goal_review_enabled = False  # while the step plans, before it takes its locks
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(review_runs, "read_frozen", read)
+    assert await answer(w, {"verdicts": [{"id": "approval", "verdict": "AGREE"}]}) is None
+    [row] = await reviews(w)
+    assert row.state == "running" and row.verdict is None
+
+
+async def test_switched_off_at_a_roles_start_starts_nothing(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    original = team_task.write_copies
+
+    def write(*args, **kwargs):
+        w.env.settings._goal_review_enabled = False  # the role's input is written; its run is not made yet
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(team_task, "write_copies", write)
+    assert await answer(w, {"verdict": "approve"}) is None
+    assert [(t.role, t.state) for t in await turns(w)] == [("reviewer", "running")]  # nothing of the step kept
+
+
+async def test_a_lost_review_run_is_not_run_again_and_counts_as_the_retry(runner_env, tmp_path):  # noqa: F811
+    from nous.goals.team_work import requeue_team_runs
+
+    w = await ready(runner_env, tmp_path)
+    [r1] = await turns(w)
+    async with w.db.session() as s:
+        await s.execute(update(Subtask).where(Subtask.id == r1.run_id).values(status="running"))
+        await s.commit()
+    assert await requeue_team_runs(w.db, w.agent, w.env.settings, w.env.heart, alive=(), at_start=True) == 1
+    async with w.db.session() as s:
+        assert (await s.get(Subtask, r1.run_id)).status == "failed"  # the same row is never queued again
+    assert await step(w) == "started the reviewer, exchange 1"
+    assert [(t.attempt, t.state) for t in await turns(w)] == [(1, "failed"), (2, "running")]
+    assert await answer(w, None) == "held: reviewer_unavailable"  # malformed after the lost run: no third run
+    assert len(await turns(w)) == 2
+
+
+async def test_the_sixth_role_run_is_the_last(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    finding = {"id": "F1", "severity": "P1", "claim": "the teapot price is wrong", **{**BUG, "file": w.rel}}
+    keep = [{"id": "F1", "action": "maintain", "why": "it is wrong", "cite": {**BUG, "file": w.rel}}]
+    doubt = {"verdicts": [{"id": "F1", "verdict": "DISAGREE_CONCERN", "why": "I am not sure"}]}
+    assert await answer(w, {"verdict": "findings", "findings": [finding]}) == "started the critic, exchange 1"
+    assert await answer(w, doubt) == "started the reviewer, exchange 2"
+    assert await answer(w, {"verdict": "findings", "responses": keep}) == "started the critic, exchange 2"
+    assert await answer(w, doubt) == "started the reviewer, exchange 3"
+    assert await answer(w, None) == "started the reviewer, exchange 3"  # the retry: the sixth role run
+    assert len(await turns(w)) == 6
+    last = (await turns(w))[-1]
+    async with w.db.session() as s:  # its failure was written, and the step that would start the next one crashed
+        await s.execute(
+            update(GoalReviewTurn)
+            .where(GoalReviewTurn.run_id == last.run_id)
+            .values(state="failed", block="the run ended failed")
+        )
+        await s.commit()
+    assert await step(w) == "unresolved"  # no seventh run from the branch with nothing running
+    assert len(await turns(w)) == 6 and (await cycle_now(w)).hold_reason == "unresolved"
+
+
+async def test_a_copy_restored_after_the_plan_read_it_goes_stale_never_held(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    [row] = await reviews(w)
+    async with w.db.session() as s:
+        [(_name, snapshot, _sha)] = await review_runs.frozen_items(s, row)
+    copy = Path(w.env.settings.workspace_dir, *snapshot.split("/"))
+    original, plan = copy.read_bytes(), review_runs.plan
+
+    async def restored(*args, **kwargs):
+        step = await plan(*args, **kwargs)
+        copy.write_bytes(original)  # between the plan's read and the locked one
+        return step
+
+    copy.write_bytes(b"kettle,0.01\n")
+    monkeypatch.setattr(review_runs, "plan", restored)
+    said = await answer(w, {"verdict": "approve"})
+    assert said.startswith("stale: ") and "changed" in said, said
+    goal = await goal_now(w)
+    assert (await reviews(w))[0].state == "stale" and (await cycle_now(w)).state == "open"
+    assert (goal.state, goal.pause_reason, goal.pending_request) == ("active", None, None)

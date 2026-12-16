@@ -71,12 +71,23 @@ HOLD_WORDS = {
 }
 
 
+class SwitchedOff(Exception):
+    """The owner switched the review off while a step was on its way: it publishes nothing (``retire`` ends it)."""
+
+
 class Held(Exception):
     """The review cannot go on: the cycle is held for ``code`` (``HOLD_WORDS``); ``why`` says what happened."""
 
     def __init__(self, code: str, why: str) -> None:
         super().__init__(why)
         self.code = code
+
+
+class CopyDamaged(Held):
+    """A frozen copy changed or is gone: the candidate's own bytes, so the review goes stale, never held."""
+
+    def __init__(self, why: str) -> None:
+        super().__init__("reviewer_unavailable", why)
 
 
 # ---- the skill, the model and the frozen copies -----------------------------------------------------------------
@@ -136,16 +147,17 @@ def choose_model(settings: Any, frozen: Mapping[str, Sequence[str]]) -> tuple[st
 
 def read_frozen(workspace_dir: str, items: Sequence[tuple[str, str, str]]) -> dict[str, list[str]]:
     """The text lines of each frozen copy (name, snapshot path, sha256), its bytes checked against the hash. A copy
-    that is not UTF-8 text has no lines a finding may cite. Blocking. Raises Held when a copy changed or is gone."""
+    that is not UTF-8 text has no lines a finding may cite. Blocking. Raises CopyDamaged when a copy changed or is
+    gone."""
     workspace = Path(workspace_dir).resolve()
     frozen: dict[str, list[str]] = {}
     for name, snapshot, sha in items:
         try:
             data = _read_copy(workspace, snapshot)
         except (OSError, team_task.PathRefused) as e:
-            raise Held("reviewer_unavailable", f"the frozen copy of {name[:200]} cannot be read ({type(e).__name__})")
+            raise CopyDamaged(f"the frozen copy of {name[:200]} cannot be read ({type(e).__name__})") from None
         if hashlib.sha256(data).hexdigest() != sha:
-            raise Held("reviewer_unavailable", f"the frozen copy of {name[:200]} changed")
+            raise CopyDamaged(f"the frozen copy of {name[:200]} changed")
         try:
             frozen[name] = data.decode("utf-8").splitlines()
         except UnicodeDecodeError:
@@ -339,7 +351,8 @@ class Step:
 async def live_review(s: AsyncSession, agent_id: str, goal_id: uuid.UUID) -> GoalReview | None:
     return await s.scalar(
         select(GoalReview)
-        .where(GoalReview.agent_id == agent_id, GoalReview.goal_id == goal_id, GoalReview.state.in_(review_flow.LIVE))
+        .where(GoalReview.agent_id == agent_id, GoalReview.goal_id == goal_id)
+        .where(GoalReview.state.in_(review_flow.LIVE))
         .execution_options(populate_existing=True)
     )
 
@@ -413,7 +426,10 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
     done = [(t.role, t.exchange) for t in turns if t.state == "done"]
     runs = len(turns)
     if running is None:  # nothing ran yet, or a turn to start after a crash between two steps
-        return replace(step, state=state, next=review_judge.decide(state, done), attempt=1)
+        nxt = review_judge.decide(state, done)
+        if nxt.kind == "run" and runs >= ROLE_RUNS_MAX:
+            nxt = review_judge.Next("unresolved")
+        return replace(step, state=state, next=nxt, attempt=1)
     assert run is not None
     ok = run.status == "completed" and run.final_outcome == "completed"
     why = f"the run ended {run.status}" + (f" ({run.final_outcome})" if run.final_outcome else "")
@@ -471,20 +487,12 @@ async def advance(db: Any, settings: Any, heart: Any, store: Any, goal_id: uuid.
             return None
         now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
         stale = await review_flow.stale_reason(s, settings, row, goal, cycle)
+        if not review_flow.enabled(settings):  # read again after every await before this step publishes
+            return None
+        if stale is None and isinstance(step.held, CopyDamaged):
+            stale = str(step.held)  # restored since the plan read it, but this step read damaged bytes: never a hold
         if stale is not None:
-            row.state, row.updated_at = "stale", now
-            if running is not None:
-                running.state, running.block, running.updated_at = "late", stale[:2000], now
-                cancel = running.run_id
-            woke = await _wake(
-                s,
-                settings,
-                running.run_id if running is not None else None,
-                f"Review of candidate {row.generation}: stale",
-                f"The review of candidate {row.generation} stopped unjudged: {stale}. Call ready_for_review again when "
-                "the work is ready.",
-                row.id,
-            )
+            woke, cancel = await _go_stale(s, settings, row, running, stale, now)
             said = f"stale: {stale}"
         else:
             if running is not None and step.turn is not None:
@@ -501,6 +509,8 @@ async def advance(db: Any, settings: Any, heart: Any, store: Any, goal_id: uuid.
             elif step.next is not None and step.next.kind == "run":
                 try:
                     started = await _start_role(db, s, settings, heart, store, goal, row, session, step, turns)
+                except SwitchedOff:
+                    return None  # nothing of it is committed
                 except Held as held:
                     woke = await _outcome(s, settings, store, goal, cycle, row, session, last, "held", held, now)
                     said = f"held: {held.code}"
@@ -528,12 +538,15 @@ async def advance(db: Any, settings: Any, heart: Any, store: Any, goal_id: uuid.
     return said
 
 
-async def collect(db: Any, settings: Any, heart: Any, store: Any, goal_id: uuid.UUID) -> str | None:
+async def collect(
+    db: Any, settings: Any, heart: Any, store: Any, goal_id: uuid.UUID, *, check_now: bool = True
+) -> str | None:
     """Before the first role of a live review whose candidate names commits: the harness checks them in the goal's box
     (``team_task.commit_evidence``) and freezes what git printed, so a role reads it and runs nothing. A SHA the code
-    host does not have is written there as a fact for the reviewer. When the box cannot check them, the review is held
-    (reviewer_unavailable), never run without them. Called by the driver only: it waits on the box, outside every lock.
-    Returns what it did, or None. Raises BoxRefused ``busy``, for the driver's next tick."""
+    host does not have is written there as a fact for the reviewer. When the box cannot check them, that review is
+    held (reviewer_unavailable, ``give_up``), never run without them. Called by the driver only: it waits on the box,
+    outside every lock; ``check_now`` False: a review that needs the box waits for a later tick. Returns what it did
+    once it asked the box, else None. Raises BoxRefused ``busy``, for the driver's next tick."""
     if not review_flow.enabled(settings):
         return None
     async with db.session() as s:
@@ -543,21 +556,30 @@ async def collect(db: Any, settings: Any, heart: Any, store: Any, goal_id: uuid.
         goal = await s.get(Goal, goal_id)
         if goal is None or goal.state != "active" or goal.pending_request is not None:
             return None
+    if not check_now:
+        return None
     check = team_task.commit_evidence()
     try:
         if check is None:
             raise team_task.EvidenceUnavailable("this server has no sandbox")
         texts = await check(goal, row.request["commits"])
     except team_task.EvidenceUnavailable as e:
-        held = await give_up(db, settings, heart, store, goal_id, f"its commits could not be checked: {e}")
-        return "held: reviewer_unavailable" if held else None
+        why = f"its commits could not be checked: {e}"
+        said = await give_up(db, settings, heart, store, goal_id, why, review_id=row.id, run_id=None)
+        return said or "the check of the commits failed, for a review that went on meanwhile"
     folder, items = await asyncio.to_thread(_write_evidence, settings.workspace_dir, row, texts)
     kept = False
     try:
         async with db.session() as s:
             locked = await _lock(s, settings.agent_id, goal_id, row.id)
-            if locked is None or not _missing_evidence(locked[3], await frozen_items(s, row)):
-                return None
+            if (
+                locked is None
+                or not review_flow.enabled(settings)  # read again after the box and the write
+                or locked[1].state != "active"
+                or locked[1].pending_request is not None
+                or not _missing_evidence(locked[3], await frozen_items(s, row))
+            ):
+                return "checked the commits, for a review that went on meanwhile"
             for item in review_flow.item_rows(settings.agent_id, row.id, items):
                 item.role, item.original_path = "source", None
                 s.add(item)
@@ -570,32 +592,78 @@ async def collect(db: Any, settings: Any, heart: Any, store: Any, goal_id: uuid.
     return "checked the commits"
 
 
-async def give_up(db: Any, settings: Any, heart: Any, store: Any, goal_id: uuid.UUID, why: str) -> bool:
-    """A review whose step kept failing for a reason no step names: held as reviewer_unavailable, the lead told, its
-    running role cancelled. Returns whether it held one."""
+async def give_up(
+    db: Any,
+    settings: Any,
+    heart: Any,
+    store: Any,
+    goal_id: uuid.UUID,
+    why: str,
+    *,
+    review_id: uuid.UUID,
+    run_id: uuid.UUID | None,
+) -> str | None:
+    """The review ``review_id`` whose step kept failing for a reason no step names: held as reviewer_unavailable, the
+    lead told, its running role cancelled. Only that candidate, while its running role is still ``run_id`` (None: it
+    has none), the switch is on and the goal is active with no owner request; when its work changed meanwhile it goes
+    stale instead, never held. Returns what it did ("held: reviewer_unavailable" or "stale: ..."), or None."""
+    cancel: uuid.UUID | None = None
     async with db.session() as s:
-        live = await live_review(s, settings.agent_id, goal_id)
-        locked = await _lock(s, settings.agent_id, goal_id, live.id) if live is not None else None
+        locked = await _lock(s, settings.agent_id, goal_id, review_id)
         if locked is None:
-            return False
+            return None
         session, goal, cycle, row = locked
         running = next((t for t in await turns_of(s, row.id) if t.state == "running"), None)
+        if (running.run_id if running is not None else None) != run_id:
+            return None  # a step moved it on meanwhile
+        if goal.state != "active" or goal.pending_request is not None:
+            return None
         now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
-        if running is not None:
-            running.state, running.block, running.updated_at = "failed", why[:2000], now
-        last = running.run_id if running is not None else None
-        woke = await _outcome(
-            s, settings, store, goal, cycle, row, session, last, "held", Held("reviewer_unavailable", why), now
-        )
+        stale = await review_flow.stale_reason(s, settings, row, goal, cycle)
+        if not review_flow.enabled(settings):
+            return None
+        if stale is not None:
+            woke, cancel = await _go_stale(s, settings, row, running, stale, now)
+            said = f"stale: {stale}"
+        else:
+            if running is not None:
+                running.state, running.block, running.updated_at = "failed", why[:2000], now
+                cancel = running.run_id
+            woke = await _outcome(
+                s, settings, store, goal, cycle, row, session, cancel, "held", Held("reviewer_unavailable", why), now
+            )
+            said = "held: reviewer_unavailable"
         await s.commit()
-    if last is not None:
+    if cancel is not None:
         try:
-            await heart.subtasks.cancel(last)
+            await heart.subtasks.cancel(cancel)
         except Exception:
-            logger.warning("review: the run %s was not cancelled", last, exc_info=True)
+            logger.warning("review: the run %s was not cancelled", cancel, exc_info=True)
     if woke is not None:
         await heart.result_inbox._emit_result_ready(woke)
-    return True
+    return said
+
+
+async def _go_stale(
+    s: AsyncSession, settings: Any, row: GoalReview, running: GoalReviewTurn | None, why: str, now: datetime
+) -> tuple[continuation.ResultRecorded | None, uuid.UUID | None]:
+    """The review stopped unjudged, its work changed under it (never a failure): its running turn is late, and the lead
+    is told. Returns the result to emit and the run to cancel after the commit."""
+    row.state, row.updated_at = "stale", now
+    cancel = None
+    if running is not None:
+        running.state, running.block, running.updated_at = "late", why[:2000], now
+        cancel = running.run_id
+    woke = await _wake(
+        s,
+        settings,
+        cancel,
+        f"Review of candidate {row.generation}: stale",
+        f"The review of candidate {row.generation} stopped unjudged: {why}. Call ready_for_review again when the work "
+        "is ready.",
+        row.id,
+    )
+    return woke, cancel
 
 
 async def retire(db: Any, settings: Any) -> int:
@@ -617,6 +685,24 @@ async def retire(db: Any, settings: Any) -> int:
                 "why": "switched off" if not review_flow.enabled(settings) else "ended",
             }
         await s.commit()
+    return len(rows)
+
+
+async def end_with_session(s: AsyncSession, agent_id: str, goal_id: uuid.UUID, now: datetime) -> int:
+    """The goal's session ended (cancelled, expired) while its review was live: the review ends ``invalid``, in the
+    close's transaction (the session and goal rows are locked first), never live with no session. ``sweep_late``
+    settles a running role. Returns how many."""
+    rows = list(
+        await s.scalars(
+            select(GoalReview)
+            .where(GoalReview.agent_id == agent_id, GoalReview.goal_id == goal_id)
+            .where(GoalReview.state.in_(review_flow.LIVE))
+            .with_for_update()
+        )
+    )
+    for row in rows:
+        row.state, row.updated_at = "invalid", now
+        row.verdict = {"outcome": "invalid", "why": "its session ended"}
     return len(rows)
 
 
@@ -720,6 +806,8 @@ async def _start_role(
     from nous.judge.brief_judge import text_hash
 
     assert step.next is not None and step.persona is not None and step.model is not None and step.frozen is not None
+    if len(turns) >= ROLE_RUNS_MAX:  # every role run counts, a retry and a lost run's included
+        raise Held("unresolved", f"the review used its {ROLE_RUNS_MAX} role runs")
     role, exchange, attempt = step.next.role, step.next.exchange, step.attempt
     model = step.model[0]
     ref = GoalSessionRef(goal.id, session.id, session.n, session.root_id, session.started_at, team=True)
@@ -777,6 +865,8 @@ async def _start_role(
         cycle_n=row.cycle_n,
     )
     await asyncio.to_thread(team_task.write_copies, session.root_id, n, files, settings.workspace_dir)
+    if not review_flow.enabled(settings):  # the last await before the run: switched off, no role starts
+        raise SwitchedOff()
     stamp = team_task.build_stamp(team_task.TeamTask(task.id, session.root_id, n, task.token_cap))
     spec = intentions.with_bounds(
         IntentionSpec(
@@ -929,6 +1019,10 @@ async def _wake(
     """The lead's one result in the harness's words, written into the pending intention of a role's run while its
     session is open; otherwise that intention is closed quietly (the lead reads the outcome at its next session)."""
     if run_id is None:
+        # shortcut: before the first role run there is no intention to write into, so an outcome then (a hold, or
+        # stale) is in the journal only. A hold pauses the goal for the owner and stale follows the lead's own new
+        # work, so the lead has nothing to act on; the live review keeps the session open meanwhile (driver
+        # ``_sessions_to_close``). A review-level intention would need a new source kind (a migration).
         return None
     intention = await s.scalar(
         select(Intention).where(
