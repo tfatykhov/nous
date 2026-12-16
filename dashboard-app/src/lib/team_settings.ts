@@ -241,7 +241,7 @@ export const ACTIVATE_LABEL = 'Activate review';
 export const ACTIVATE_CONFIRM_LABEL = 'Request it';
 export const ACTIVATE_KEPT_TEXT = 'Your request is kept.';
 export const ACTIVATE_TEXT =
-  'Review is not used until you ask for it here and Nous restarts. Until that restart, teams work as they do now. The two settings above can be changed at any time, before or after.';
+  'Ask for it here, and review starts at the next restart of Nous. The two settings above can be changed at any time, before or after.';
 /** The policy that will hold once review is active, said in words at the request: also when the switch is off. */
 export function activateSentence(on: unknown, model: unknown): string {
   const id = String(model ?? MODEL_AUTO);

@@ -615,17 +615,19 @@
   {#if autoFinish}{@render onOff(autoFinish, 'auto-finish')}{/if}
   {#if review}
     <section class="card" aria-labelledby="team-review">
-      <h2 id="team-review">{review.label}</h2>
-      <fieldset class="choice" disabled={busy !== null}>
-        <legend class="sr-only">{review.label}</legend>
-        {#each [false, true] as on (on)}
-          <label class="opt opt-{on ? 'on' : 'off'}" class:on={review.value === on}>
-            <input type="radio" id="team-review-{on}" name="team-review" checked={review.value === on}
-              aria-describedby="team-review-d" onchange={() => void save(REVIEW, REVIEW, on, SAVED_TEXT, 'Turn off')} />
-            <span>{reviewOnWords(on)}</span>
-          </label>
-        {/each}
-      </fieldset>
+      <div class="switch">
+        <h2 id="team-review">{review.label}</h2>
+        <fieldset class="choice" disabled={busy !== null}>
+          <legend class="sr-only">{review.label}</legend>
+          {#each [false, true] as on (on)}
+            <label class="opt opt-{on ? 'on' : 'off'}" class:on={review.value === on}>
+              <input type="radio" id="team-review-{on}" name="team-review" checked={review.value === on}
+                aria-describedby="team-review-d" onchange={() => void save(REVIEW, REVIEW, on, SAVED_TEXT, 'Turn off')} />
+              <span>{reviewOnWords(on)}</span>
+            </label>
+          {/each}
+        </fieldset>
+      </div>
       <p class="description" id="team-review-d">{review.description}</p>
       <p class="line">{review.applies}</p>
       {@render changed(review)}
