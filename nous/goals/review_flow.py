@@ -19,7 +19,8 @@ import re
 import shutil
 import stat
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
@@ -47,6 +48,7 @@ EXCLUDED_WHY = "the owner's designated delivery: it is judged by its receipt, no
 NAME_MAX = 255  # brain.goal_review_items.name
 _TASK_N = re.compile(r"[1-9][0-9]{0,8}")
 ENDED_RUNS = frozenset({FAILED, CANCELLED, COULD_NOT})  # a run that will not go on by itself
+_CREATE = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
 
 
 def enabled(settings: Any) -> bool:
@@ -448,9 +450,8 @@ def snapshot_dir(goal_id: uuid.UUID, review_id: uuid.UUID) -> str:
 def _plain_dir(workspace: Path, parts: Sequence[str], *, make: bool) -> Path | None:
     """The folder ``parts`` below ``workspace``, each part a real folder and never a link (made, private, when
     ``make``). None when it is missing and not made. Raises NotReady for a link or a file on the way, or, where the
-    platform has owners, for a folder not this process's own or that others may write in.
-    shortcut: checked by name, not held open (no dir_fd on Windows); the root is hidden, which every restricted write
-    refuses, but bash with a goal's "run any command" grant runs as this user and can still swap it, until H1 step B."""
+    platform has owners, for a folder not this process's own or that others may write in. Checked by name: what is
+    written or removed in it then goes through ``_beneath``."""
     at = workspace
     for part in parts:
         at = at / part
@@ -470,6 +471,21 @@ def _plain_dir(workspace: Path, parts: Sequence[str], *, make: bool) -> Path | N
     return at
 
 
+@contextmanager
+def _beneath(workspace: Path, target: Path) -> Iterator[tuple[int | None, str]]:
+    """(folder handle, name) of ``target``, its folder reached from ``workspace`` without following a link, so a
+    folder swapped for a link after ``_plain_dir`` looked at it fails closed. Raises NotReady.
+    shortcut: by path where the platform has no dir_fd (Windows), so a swap there is not caught; the root is hidden,
+    which every restricted write refuses."""
+    from nous.api.builtin_tools import PreconditionFailed, _parent_dir, _ParentMissing
+
+    try:
+        with _parent_dir(target, workspace) as opened:
+            yield opened
+    except (PreconditionFailed, _ParentMissing):
+        raise NotReady("the review's own folder is a link or not a folder") from None
+
+
 def freeze(
     workspace_dir: str, outputs: Sequence[str], made_by: set[tuple[str, str]], goal_id: uuid.UUID, review_id: uuid.UUID
 ) -> list[Item]:
@@ -486,7 +502,9 @@ def freeze(
             folder = _plain_dir(workspace, [*base_parts, *parts[:-1]], make=True)
             assert folder is not None
             target = folder / parts[-1]
-            with open(target, "xb") as sink:  # exclusive: never through a name that is there already, a link included
+            with _beneath(workspace, target) as (folder_fd, leaf):  # exclusive: never through a name that is there
+                fd = os.open(leaf, _CREATE, 0o600, dir_fd=folder_fd)
+            with os.fdopen(fd, "wb") as sink:
                 sha, size = _hash_file(workspace, name, sink)
             total += size
             if total > BYTES_MAX:
@@ -504,8 +522,13 @@ def drop_snapshot(workspace_dir: str, goal_id: uuid.UUID, review_id: uuid.UUID) 
         base = _plain_dir(Path(workspace_dir).resolve(), snapshot_dir(goal_id, review_id).split("/"), make=False)
     except NotReady:
         return
-    if base is not None:
-        shutil.rmtree(base, ignore_errors=True)
+    if base is None:
+        return
+    try:
+        with _beneath(Path(workspace_dir).resolve(), base) as (folder_fd, leaf):
+            shutil.rmtree(leaf, ignore_errors=True, dir_fd=folder_fd)
+    except NotReady:
+        return
 
 
 def files_changed(

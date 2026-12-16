@@ -624,17 +624,21 @@ def test_no_restricted_write_reaches_the_frozen_copies(tmp_path):
     from nous.config import lineage_write_dir_resolved
 
     root = uuid.uuid4()
-    ctx = ExecutionContext(
-        kind="subtask", session_id="s", authority="internal_only", intention_id=root, root_intention_id=root
+    base = {"kind": "subtask", "session_id": "s", "authority": "internal_only"}
+    lineage = ExecutionContext(**base, intention_id=root, root_intention_id=root)
+    member = ExecutionContext(  # a team task's run: its one folder
+        **base, intention_id=root, root_intention_id=root, team_task=team_task.TeamTask(uuid.uuid4(), root, 1, 1000)
     )
     ws, top = str(tmp_path), review_flow.REVIEWS_DIR
     copy = f"{top}/g/r/x.txt"
     extra = [top, f"{top}/g"]
-    for path in (copy, f"{tmp_path}/{copy}", f"intentions/{root}/../../{copy}"):
-        assert not _write_path_allowed(ctx, {"path": path}, ws, lineage_shell=True, extra_write_dirs=extra), path
+    commands = (f"touch {copy}", f"mkdir -p {top}/g", f"cp a.txt {copy}", f"echo x > {copy}", f"ln -s / {top}/g")
+    for ctx in (lineage, member):
+        for path in (copy, f"{tmp_path}/{copy}", f"intentions/{root}/../../{copy}"):
+            assert not _write_path_allowed(ctx, {"path": path}, ws, lineage_shell=True, extra_write_dirs=extra), path
+        for command in commands:
+            assert not lineage_bash_allowed(ctx, command, workspace_dir=ws, extra_write_dirs=extra), command
     assert all(lineage_write_dir_resolved(ws, entry)[0] is None for entry in extra)
-    for command in (f"touch {copy}", f"mkdir -p {top}/g", f"cp a.txt {copy}", f"echo x > {copy}", f"ln -s / {top}/g"):
-        assert not lineage_bash_allowed(ctx, command, workspace_dir=ws, extra_write_dirs=extra), command
     for folder in (
         team_task.WriteFolder(("intentions", str(root), "tasks", "1"), "inputs"),
         team_task.WriteFolder((top,), "x"),
@@ -659,3 +663,29 @@ async def test_the_copies_root_is_private_or_refused(runner_env, tmp_path):  # n
     said, error = await tools(w).ready_for_review(summary=SUMMARY, outputs=[rel])
     assert not error, said
     assert stat.S_IMODE(os.stat(top).st_mode) & 0o077 == 0
+
+
+async def test_a_folder_swapped_for_a_link_after_its_check_is_never_followed(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    from nous.api.builtin_tools import _DIR_FD
+
+    if not _DIR_FD:
+        pytest.skip("this platform opens no folder by handle")
+    w = await world(runner_env, tmp_path)
+    rel = await built(w)
+    outside = Path(tmp_path.parent, f"{tmp_path.name}-outside")
+    outside.mkdir()
+    original = review_flow._plain_dir
+
+    def swapped(workspace, parts, *, make):
+        at = original(workspace, parts, make=make)
+        if make:  # checked: now the goal's folder becomes a link to a folder outside
+            goal_dir = Path(workspace, parts[0], parts[1])
+            os.rename(goal_dir, outside / "moved")
+            os.symlink(outside / "moved", goal_dir, target_is_directory=True)
+        return at
+
+    monkeypatch.setattr(review_flow, "_plain_dir", swapped)
+    said, error = await tools(w).ready_for_review(summary=SUMMARY, outputs=[rel])
+    assert error and "a link or not a folder" in said, said
+    assert not [p for p in outside.rglob("*") if p.is_file()]
+    assert await reviews(w) == []
