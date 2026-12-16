@@ -138,6 +138,19 @@ BOX_HINT = (
     "deploy (one a call, at most 20) and a manifest of each one's path in the site; the deploy task, with after on "
     "both tasks and the second's out/ in artifacts, puts each file at that path."
 )
+# BOX_HINT with the owner's team review on: the work is pushed to a work branch and reviewed before anything is
+# delivered; the pull request, the merge and the deploy are delivery tasks, after the pass.
+BOX_HINT_REVIEW = (
+    "A member whose tools, or whose type's tools, include box_run or box_keep works in the goal's sandbox, if the "
+    "owner allowed this goal one: it runs shell commands there with box_run (there is no bash) and keeps files from "
+    "there with box_keep. Follow team_status for code. Use a suitable listed repository or reserve one first where "
+    "offered. If neither is available, deliver files in the task's out/ folder. For code, a build task's sandbox "
+    "member builds, tests and pushes a work branch nous-box/... with no pull request and reports its base and head "
+    "SHAs, which ready_for_review takes. A work branch is not delivery. After the pass, where team_status says this "
+    "goal may merge: a delivery task's sandbox member opens the pull request, merges only when its checks pass, "
+    "pulls the default branch and keeps with box_keep each file to deploy (one a call, at most 20) and a manifest of "
+    "each one's path in the site; a deploy task, also delivery, with after on it, puts each file at that path."
+)
 # The stored proposal error keeps this prefix even at the minimum inbox clipping limit.
 CENSOR_FINAL = "Censor veto:"
 DROPPED_WORDS = "It was dropped: its member was given other work, and the owner's request for it is withdrawn."
@@ -1826,12 +1839,10 @@ class TeamTools:
         now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
         cycle = await review_flow.ensure_cycle(s, self._settings, goal, row, opened_by="assignment", now=now)
         if task.purpose == "delivery":  # at its start too, when it waited: the pass must still be this work's
-            latest = None if cycle is None or not cycle.current else await review_flow.latest_review(s, cycle)
-            if cycle is None or not cycle.current or cycle.state == "held" or latest is None or latest.state != "pass":
-                raise _Refused("deliver after the review passes: call ready_for_review once the work is finished")
-            if (why := await review_flow.stale_reason(s, self._settings, latest, goal, cycle)) is not None:
-                raise _Refused(f"the work that passed its review changed ({why}): call ready_for_review again")
-            task.cycle_n = cycle.n
+            passed, why = await review_flow.current_pass(s, self._settings, goal, row)
+            if passed is None:
+                raise _Refused(f"deliver after the review passes: {why}")
+            task.cycle_n = passed.cycle_n
             return
         if cycle is None:
             return
@@ -2749,7 +2760,8 @@ def make_team_tools(tools: TeamTools) -> dict[str, tuple[dict[str, Any], Executo
     member gets it."""
     schema = TASK_ASSIGN_SCHEMA
     if tools.box_on:
-        schema = {**schema, "description": f"{schema['description']} {BOX_HINT}"}
+        hint = BOX_HINT_REVIEW if review_flow.enabled(tools._settings) else BOX_HINT
+        schema = {**schema, "description": f"{schema['description']} {hint}"}
     made = {
         "task_assign": (schema, tools.task_assign),
         "team_status": (TEAM_STATUS_SCHEMA, tools.team_status),

@@ -10,9 +10,16 @@ from goals_support import journal, reset_goal_report_channel  # noqa: F401
 from sqlalchemy import update
 from test_goal_teams_assign import set_goal, world
 
+from nous.goals import review_flow
 from nous.storage.models import TelegramDelivery
 
 pytestmark = pytest.mark.postgres_only
+
+
+@pytest.fixture(autouse=True)
+def _review_off(monkeypatch):
+    """The receipt's finish with the owner's team review off (tests/test_team_review_finish.py has it on)."""
+    monkeypatch.setattr(review_flow, "enabled", lambda _settings: False)
 
 RULE = {"step_id": "s2", "required_steps": ["s1"], "chat_id": "-123", "artifact_path": "tasks/1/out/kept-1-video.mp4"}
 PLAN = [

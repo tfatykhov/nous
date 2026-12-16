@@ -102,6 +102,34 @@ async def test_restart_fixing_once_carries_the_findings_and_resumes_the_goal(run
     assert refused.value.code == "ineligible"
 
 
+async def _hold(w, n: int, reason: str) -> dict:
+    async with w.db.session() as s:
+        await s.execute(
+            update(GoalReviewCycle)
+            .where(GoalReviewCycle.goal_id == w.goal.id, GoalReviewCycle.n == n)
+            .values(state="held", hold_reason=reason)
+        )
+        await s.commit()
+    return (await view(w))["cycle"]
+
+
+async def test_a_hold_of_the_reviews_own_means_restarts_again_without_using_the_one_restart(
+    runner_env, tmp_path  # noqa: F811
+):
+    w = await ready(runner_env, tmp_path)
+    for n, reason in ((1, "reviewer_unavailable"), (2, "no_capacity"), (3, "unresolved")):
+        held = await _hold(w, n, reason)
+        assert (held["n"], held["held_reason"], held["can_restart"]) == (n, reason, True)
+        got = await service(w).restart_fixing(w.agent, str(w.goal.id), n=n, version=held["version"], actor="owner")
+        assert got == {"n": n + 1}
+    held = await _hold(w, 4, "unresolved")  # the one restart of a quality hold is used
+    assert held["can_restart"] is False
+    with pytest.raises(ReviewActionRefused) as refused:
+        await service(w).restart_fixing(w.agent, str(w.goal.id), n=4, version=held["version"], actor="owner")
+    assert refused.value.code == "ineligible"
+    assert (await _hold(w, 4, "reviewer_unavailable"))["can_restart"] is True  # its own means: still free
+
+
 async def test_two_restarts_at_once_have_exactly_one_winner(runner_env, tmp_path):  # noqa: F811
     w = await ready(runner_env, tmp_path)
     await fail_twice(w)

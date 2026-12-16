@@ -512,6 +512,7 @@ async def test_the_goals_the_harness_pauses_reach_the_files_once_that_is_committ
     assert told == ["committed", 1]  # not before: what is read then is the change
     new()
     note, _plan = goal_tools(w, two, row)
+    w.env.settings._goal_review_enabled = False  # a claim that pauses the goal at once, as with the review off
     _said, is_error = await note(kind="done_claim", text="Every map is drawn.")
     assert not is_error and (await w.store.get(two.id)).state == "paused" and new() >= 1
     async with w.env.db.session() as s:

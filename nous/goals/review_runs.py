@@ -37,7 +37,7 @@ from nous import team_task, worker_options
 from nous.api.tool_classes import READ_GOAL_FILE
 from nous.brain import continuation, intentions
 from nous.brain.intentions import AUTHORITY_INTERNAL, IntentionSpec
-from nous.goals import review, review_contract, review_flow, review_judge
+from nous.goals import owner_message, pacing, review, review_contract, review_flow, review_judge
 from nous.goals.store import format_short_id
 from nous.storage.models import (
     Goal,
@@ -908,6 +908,7 @@ async def _outcome(
     cycle.updated_at = now
     if hold is not None:
         _hold(goal, cycle, hold, now)
+        await tell_hold(s, settings, goal, cycle)
     store.add_journal_row(
         s,
         goal.id,
@@ -958,6 +959,140 @@ async def _wake(
         correlation_id=str(review_id),
         settings=settings,
     )
+
+
+async def tell_hold(s: AsyncSession, settings: Any, goal: Goal, cycle: GoalReviewCycle) -> None:
+    """The owner's one notice of a held cycle (keyed by its ``notice_key``), in the caller's transaction, in the
+    harness's fixed words: never the reviewer's text. ``notice_sent`` once it is written, or was already."""
+    if cycle.state != "held" or cycle.notice_sent or cycle.notice_key is None:
+        return
+    ref = owner_message.label(goal)
+    why = HOLD_WORDS.get(str(cycle.hold_reason), "its review stopped")
+    then = (
+        "it runs again on its next day; you can pause or finish it on the Goals screen"
+        if goal.daily_at_minute is not None
+        else "on the Goals screen, restart the fixing, confirm it done or cancel it"
+    )
+    written = await owner_message.tell_owner(
+        s,
+        goal.agent_id,
+        settings,
+        goal=goal,
+        source_id=cycle.notice_key,
+        title=f"Goal {ref} is held after its review",
+        body=f"Goal {ref} {owner_message.quoted_title(goal)} is held: {why}. Nothing more is done until you act: "
+        f"{then}.",
+    )
+    # False is also "written already" (a retry): then the row is there. None of these: no channel, try next tick.
+    if written or continuation.owner_channel(settings, goal.origin_channel) is not None:
+        cycle.notice_sent = True
+
+
+async def send_notices(db: Any, settings: Any) -> int:
+    """The driver's: each held cycle whose notice was not written (no channel then, or a crash) is told again, under
+    the goal's lock and the cycle's. Returns how many were written."""
+    async with db.session() as s:
+        goals = list(
+            await s.scalars(
+                select(GoalReviewCycle.goal_id).where(
+                    GoalReviewCycle.agent_id == settings.agent_id,
+                    GoalReviewCycle.state == "held",
+                    GoalReviewCycle.notice_sent.is_(False),
+                )
+            )
+        )
+    sent = 0
+    for goal_id in goals:
+        async with db.session() as s:
+            goal = await s.scalar(
+                select(Goal).where(Goal.id == goal_id, Goal.agent_id == settings.agent_id).with_for_update()
+            )
+            cycle = await review_flow.current_cycle(s, settings.agent_id, goal_id)
+            if goal is None or cycle is None:
+                continue
+            await tell_hold(s, settings, goal, cycle)
+            sent += int(bool(cycle.notice_sent))
+            await s.commit()
+    return sent
+
+
+DAY_WORDS = {  # an open cycle at its day's end, by its latest review (``review_service.phase_of``)
+    "building": "the work was not declared ready for its review, or its fixes were not",
+    "ready": "its review did not finish",
+    "reviewing": "its review did not finish",
+    "findings": "the review's findings were not fixed",
+    "passed": "the review passed, but the day was not confirmed",
+}
+
+
+async def close_past_days(db: Any, settings: Any, store: Any) -> int:
+    """The driver's, each tick: the open or held cycle of a day before today of a goal that runs every day (whose
+    day's session has ended) is closed, with one journal line and one owner notice, in the harness's words. The next
+    day runs as scheduled; no pause is cleared, and yesterday's PASS is no PASS today. Returns the days closed."""
+    from nous.goals.review_service import phase_of  # it imports this module's neighbours only; kept local
+
+    async with db.session() as s:
+        now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
+        today = pacing.session_day(settings, now)
+        past = (
+            await s.execute(
+                select(GoalReviewCycle.goal_id, GoalReviewCycle.n).where(
+                    GoalReviewCycle.agent_id == settings.agent_id,
+                    GoalReviewCycle.current.is_(True),
+                    GoalReviewCycle.sched_date < today,
+                    GoalReviewCycle.state.in_(("open", "held")),
+                )
+            )
+        ).all()
+    closed = 0
+    for goal_id, n in past:
+        async with db.session() as s:
+            open_day = await s.scalar(  # the order every writer takes: the open session, the goal, the cycle
+                select(GoalSession.sched_date)
+                .where(
+                    GoalSession.agent_id == settings.agent_id,
+                    GoalSession.goal_id == goal_id,
+                    GoalSession.ended_at.is_(None),
+                )
+                .with_for_update()
+            )
+            goal = await s.scalar(
+                select(Goal).where(Goal.id == goal_id, Goal.agent_id == settings.agent_id).with_for_update()
+            )
+            cycle = await review_flow.current_cycle(s, settings.agent_id, goal_id)
+            if (
+                goal is None
+                or cycle is None
+                or cycle.n != n
+                or cycle.state not in ("open", "held")
+                or open_day == cycle.sched_date  # its day's session still runs: it closes first
+            ):
+                continue
+            if cycle.state == "held":
+                why = HOLD_WORDS.get(str(cycle.hold_reason), "its review stopped")
+            else:
+                why = DAY_WORDS[phase_of(cycle, await review_flow.latest_review(s, cycle))]
+            now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
+            cycle.state, cycle.current = "closed", False
+            cycle.version += 1
+            cycle.updated_at = now
+            await review_flow.stale_live(s, cycle)
+            day = f"{cycle.sched_date:%Y-%m-%d}"
+            store.add_journal_row(s, goal.id, "state", f"Day {day} was not confirmed: {why}.", actor="harness")
+            ref = owner_message.label(goal)
+            await owner_message.tell_owner(
+                s,
+                goal.agent_id,
+                settings,
+                goal=goal,
+                source_id=uuid.uuid5(uuid.NAMESPACE_URL, f"nous:review-day:{goal.agent_id}:{goal.id}:{cycle.n}"),
+                title=f"Goal {ref}: day {day} was not confirmed",
+                body=f"Goal {ref} {owner_message.quoted_title(goal)}: day {day} was not confirmed: {why}. The next "
+                "day runs as scheduled.",
+            )
+            await s.commit()
+            closed += 1
+    return closed
 
 
 def _hold(goal: Goal, cycle: GoalReviewCycle, reason: str, now: datetime) -> None:

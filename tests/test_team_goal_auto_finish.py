@@ -57,6 +57,7 @@ async def _ready(
     """A team's session whose one member task completed with a report the finish check passed (unless
     ``finish_check`` is False), and its goal_note with ``judge`` as the check's model."""
     w = await world(runner_env, tmp_path)
+    w.env.settings._goal_review_enabled = False  # the check of a claim as it is with the team review off
     assert not (await assign(w))[1]
     clean = {"finish_check": {"verdict": "clean"}}
     await finish(w, (await runs(w))[0], report_jsonb={"summary": summary}, metadata_=clean if finish_check else {})

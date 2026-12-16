@@ -982,6 +982,10 @@ class GoalDriver:
                         active_since=await self._active_since(s, goal),
                     )
                 held = pacing.hold(now, tz, goal.daily_at_minute, started, owed=owed)
+                if held == pacing.DAY_SESSIONS and await review_flow.fixing_today(
+                    s, self._settings, goal, pacing.session_day(self._settings, now)
+                ):
+                    held = None  # the team's work of today goes on in another session (its cycle is open, no PASS)
                 if held is not None:
                     return held
             else:
@@ -1759,6 +1763,8 @@ class GoalDriver:
         try:
             await review_runs.retire(self._db, self._settings)
             await review_runs.sweep_late(self._db, self._settings, self._heart)
+            await review_runs.send_notices(self._db, self._settings)
+            await review_runs.close_past_days(self._db, self._settings, self._store)  # before the day's starts
         except Exception:
             logger.exception("The late review runs were not swept; they are tried again next tick")
         if not review_flow.enabled(self._settings):
@@ -2413,7 +2419,12 @@ class GoalDriver:
             interval = timedelta(seconds=goal.min_interval_seconds * (1 if outcome == "step_closed" else 2))
             wake = now + interval
             tz = self._pace_zone(goal)
-            if tz is not None:  # a goal paced once a day: not before the time of the day after the session started
+            # A goal paced once a day: not before the time of the day after the session started, unless its team's
+            # work of the day still goes on (fixing, no PASS yet): then again today, at the interval, before midnight.
+            if tz is not None and not (
+                wake < pacing.wake_after_close(row.started_at, tz, 0)
+                and await review_flow.fixing_today(s, self._settings, goal, row.sched_date)
+            ):
                 wake = max(wake, pacing.wake_after_close(row.started_at, tz, goal.daily_at_minute))
             await s.execute(
                 update(Goal)

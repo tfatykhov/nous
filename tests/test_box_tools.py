@@ -42,7 +42,7 @@ from nous.box.protocol import RunResult, Stream
 from nous.brain.intentions import AUTHORITY_INTERNAL
 from nous.cognitive.execution_ledger import bash_exit_code, classify_ingress
 from nous.config import Settings
-from nous.goals.team_tools import BOX_HINT, TASK_ASSIGN_SCHEMA, make_team_tools
+from nous.goals.team_tools import BOX_HINT, BOX_HINT_REVIEW, TASK_ASSIGN_SCHEMA, make_team_tools
 from nous.goals.team_work import task_loader
 from nous.handlers.subtask_executor import execute_hardened
 from nous.storage.models import Subtask, TeamTask, TeamTaskKeep
@@ -1038,11 +1038,22 @@ async def test_the_brief_of_such_a_task_is_checked_unless_the_owner_started_it_w
 async def test_what_a_coordinator_is_told(runner_env, tmp_path):  # noqa: F811
     w = await boxed(runner_env, tmp_path)
     await refused(w, "Give it set:box", PRIVATE, tools=["bash"])
+    assert BOX_HINT_REVIEW in make_team_tools(tools(w))["task_assign"][0]["description"]  # the review is on
+    w.env.settings._goal_review_enabled = False
     assert BOX_HINT in make_team_tools(tools(w))["task_assign"][0]["description"]
     w.env.settings._box_mode = "off"
     await refused(w, "Commands are only for a goal that has the sandbox", PRIVATE, tools=["bash"])
     plain = make_team_tools(tools(w))["task_assign"][0]
-    assert BOX_HINT not in json.dumps(plain)
+    assert BOX_HINT not in json.dumps(plain) and BOX_HINT_REVIEW not in json.dumps(plain)
+
+
+def test_with_the_review_on_the_box_hint_pushes_a_work_branch_and_delivers_after_the_pass():
+    hint = BOX_HINT_REVIEW
+    assert "pushes a work branch nous-box/... with no pull request" in hint and "ready_for_review" in hint
+    assert "A work branch is not delivery. After the pass" in hint and "delivery task" in hint
+    assert hint.index("After the pass") < hint.index("opens the pull request") < hint.index("merges only when")
+    assert "(one a call, at most 20)" in hint and "manifest" in hint and "main" not in hint
+    assert hint.count("Follow team_status for code.") == 1 and len(hint) <= 1000
 
 
 def test_box_hint_says_the_build_pattern_briefly():

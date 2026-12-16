@@ -173,7 +173,7 @@ async def test_upheld_findings_go_back_to_the_lead_and_a_second_failure_holds(ru
     await answer(w, {"verdict": "findings", "findings": [finding]})
     assert await answer(w, {"verdicts": [{"id": "F1", "verdict": "AGREE"}]}) == "findings"
     cycle = await cycle_now(w)
-    assert (cycle.state, cycle.hold_reason, cycle.notice_sent) == ("held", "two_failed_reviews", False)
+    assert (cycle.state, cycle.hold_reason, cycle.notice_sent) == ("held", "two_failed_reviews", True)  # told
     assert (await goal_now(w)).pause_reason == "waiting_for_owner"
 
 

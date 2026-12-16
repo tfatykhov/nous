@@ -32,7 +32,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from nous import team_task
 from nous.goals import pacing, review_contract
 from nous.goals.team_work import BLOCKED, CANCELLED, COULD_NOT, DONE, DROPPED, FAILED, WAITING, TaskView
-from nous.storage.models import Goal, GoalReview, GoalReviewCycle, GoalReviewItem, GoalSession, Subtask, TeamTask
+from nous.storage.models import (
+    Goal,
+    GoalJournal,
+    GoalReview,
+    GoalReviewCycle,
+    GoalReviewItem,
+    GoalSession,
+    Subtask,
+    TeamTask,
+)
 
 LIVE = ("queued", "frozen", "running")
 # workspace/.nous-reviews/<goal>/<review>/: the frozen copies. A hidden name, so no turn held to its folders writes or
@@ -644,3 +653,86 @@ async def stale_reason(
     return await asyncio.to_thread(
         files_changed, settings.workspace_dir, review.request.get("outputs", []), producers(tasks), items, copies
     )
+
+
+# ---- the finish gate -----------------------------------------------------------------------------------------------
+
+REVIEW_REF = "review:"  # a done claim's evidence: the review whose PASS it was made under
+NOT_REVIEWED = "the team's work has not passed its review: call ready_for_review with the finished work first"
+
+
+async def current_pass(
+    s: AsyncSession, settings: Any, goal: Goal, row: GoalSession | None
+) -> tuple[GoalReview | None, str | None]:
+    """The PASS a team goal's work has now, or why it has none: the current cycle is the work's (for a daily goal,
+    today's; yesterday's verdict is no PASS), not held, its latest review passed, and that candidate is still the
+    work (``stale_reason``). Under the session's and the goal's locks; the cycle's is taken here. Reads only: no cycle
+    is made. The one rule of a done claim, both automatic finishes and a delivery task."""
+    cycle = await current_cycle(s, goal.agent_id, goal.id)
+    now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
+    if cycle is None or cycle.sched_date != applicable_day(settings, goal, row, now):
+        return None, NOT_REVIEWED
+    if cycle.state == "held":
+        return None, "the review is held for the owner; do not claim done"
+    latest = await latest_review(s, cycle)
+    if latest is None or latest.state != "pass":
+        return None, NOT_REVIEWED
+    if (why := await stale_reason(s, settings, latest, goal, cycle)) is not None:
+        return None, f"the work that passed its review changed ({why}): call ready_for_review again"
+    return latest, None
+
+
+async def finish_problem(s: AsyncSession, settings: Any, goal: Goal, row: GoalSession | None) -> str | None:
+    """Why the harness may not finish a team goal (or close its day) now, or None: with the review on, its work has
+    a current PASS (``current_pass``) and a done claim made under that PASS. Off, or a solo goal: None, today's
+    rule. Under the session's and the goal's locks."""
+    if not goal.team or not enabled(settings):
+        return None
+    latest, why = await current_pass(s, settings, goal, row)
+    if latest is None:
+        return why
+    claimed = await s.scalar(
+        select(GoalJournal.seq)
+        .where(
+            GoalJournal.agent_id == goal.agent_id,
+            GoalJournal.goal_id == goal.id,
+            GoalJournal.kind == "done_claim",
+            GoalJournal.evidence.contains([f"{REVIEW_REF}{latest.id}"]),
+        )
+        .limit(1)
+    )
+    return None if claimed is not None else "the lead has not claimed done since the review passed"
+
+
+# ---- a goal that runs every day ------------------------------------------------------------------------------------
+
+
+async def fixing_today(s: AsyncSession, settings: Any, goal: Goal, day: date | None) -> bool:
+    """Whether a team's work of ``day`` still goes on: the owner's review is on and the goal's cycle of that day is
+    open with no PASS yet. Its sessions then carry across the day; a held cycle waits for the owner. Reads only."""
+    if not goal.team or goal.daily_at_minute is None or day is None or not enabled(settings):
+        return False
+    cycle = await s.scalar(
+        select(GoalReviewCycle).where(
+            GoalReviewCycle.agent_id == goal.agent_id,
+            GoalReviewCycle.goal_id == goal.id,
+            GoalReviewCycle.current.is_(True),
+            GoalReviewCycle.sched_date == day,
+        )
+    )
+    if cycle is None or cycle.state != "open":
+        return False
+    latest = await latest_review(s, cycle)
+    return latest is None or latest.state != "pass"
+
+
+async def clear_day(s: AsyncSession, goal: Goal, now: datetime) -> None:
+    """A day of a goal that runs every day was confirmed (by the owner, or by its verified delivery after a claim
+    under a PASS): its open or held cycle is ``cleared``, so midnight does not record it as unconfirmed. Under the
+    goal's lock; the cycle's is taken here."""
+    cycle = await current_cycle(s, goal.agent_id, goal.id)
+    if cycle is not None and cycle.sched_date is not None and cycle.state in ("open", "held"):
+        cycle.state = "cleared"
+        cycle.version += 1
+        cycle.updated_at = now
+        await stale_live(s, cycle)

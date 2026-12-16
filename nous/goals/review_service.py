@@ -13,7 +13,30 @@ from nous.goals.review_contract import CycleView, RestartResult, ReviewActionRef
 from nous.storage.models import Goal, GoalReview, GoalReviewCycle, GoalSession
 
 TERMINAL_GOALS = ("done", "failed", "cancelled")
-RESTARTED = "restart"  # a cycle's opened_by when Restart fixing opened it: it is not restarted again
+RESTARTED = "restart"  # a cycle's opened_by when Restart fixing opened it
+# The holds that judge the work: Restart fixing releases one of them once a goal. A hold of the review's own means
+# (reviewer_unavailable, no_capacity) is no failure of the work and may be restarted again.
+QUALITY_HOLDS = ("two_failed_reviews", "unresolved")
+
+
+async def _restart_used(s: Any, cycle: GoalReviewCycle) -> bool:
+    """Whether Restart fixing already released a quality hold of the goal (that cycle is ``superseded``)."""
+    used = await s.scalar(
+        select(GoalReviewCycle.n)
+        .where(
+            GoalReviewCycle.agent_id == cycle.agent_id,
+            GoalReviewCycle.goal_id == cycle.goal_id,
+            GoalReviewCycle.state == "superseded",
+            GoalReviewCycle.hold_reason.in_(QUALITY_HOLDS),
+        )
+        .limit(1)
+    )
+    return used is not None
+
+
+def may_restart(cycle: GoalReviewCycle, used: bool) -> bool:
+    """A held cycle of a one-off goal: always for a hold of the review's own means, once a goal for a quality hold."""
+    return cycle.state == "held" and cycle.sched_date is None and (cycle.hold_reason not in QUALITY_HOLDS or not used)
 
 
 def _finding_texts(review: GoalReview | None) -> list[str]:
@@ -67,6 +90,7 @@ class GoalReviewService:
                 return ReviewView(enabled=enabled, model=model, cycle=None)
             latest = await review_flow.latest_review(s, cycle)
             failed = min(2, await review_flow.failures(s, cycle))
+            used = cycle.state == "held" and await _restart_used(s, cycle)
         phase = phase_of(cycle, latest)
         held = cycle.hold_reason if phase == "held" else None
         shown = latest if phase in ("findings", "held") else None
@@ -84,13 +108,14 @@ class GoalReviewService:
                 held_reason=held,  # type: ignore[typeddict-item]
                 findings=[*carried, *_finding_texts(shown)],
                 checks=[],
-                can_restart=phase == "held" and cycle.sched_date is None and cycle.opened_by != RESTARTED,
+                can_restart=may_restart(cycle, used),
             ),
         )
 
     async def restart_fixing(self, agent_id: str, goal_id: str, *, n: int, version: int, actor: str) -> RestartResult:
-        """Under the session's, the goal's and the cycle's locks: compare ``n`` and ``version``, check that the cycle
-        may restart, carry its findings into cycle n+1 and resume the goal once, in one transaction."""
+        """Under the session's, the goal's and the cycle's locks: compare ``n`` and ``version``, check that the
+        cycle may restart (``may_restart``), carry its findings into cycle n+1 and resume the goal once, in one
+        transaction."""
         gid = uuid.UUID(goal_id)
         async with self._db.session() as s:
             await s.execute(  # the order every writer takes: the open session, the goal, the cycle
@@ -113,7 +138,7 @@ class GoalReviewService:
                 raise ReviewActionRefused("ineligible", f"the goal is {goal.state}")
             if cycle.state != "held":
                 raise ReviewActionRefused("ineligible", "the review is not held")
-            if cycle.opened_by == RESTARTED:
+            if not may_restart(cycle, await _restart_used(s, cycle)):
                 raise ReviewActionRefused("ineligible", "this goal's fixing was restarted once already")
             now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
             latest = await review_flow.latest_review(s, cycle)

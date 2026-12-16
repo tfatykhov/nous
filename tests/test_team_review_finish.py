@@ -1,0 +1,252 @@
+"""The finish of a team goal with the owner's review on (slice c, decision 65de7f90): a done claim needs the work's
+current PASS and is recorded under it, and both automatic finishes need that PASS and a claim made under it. Off, the
+claim is today's, with a journal line. A hold tells the owner once, in the harness's words."""
+
+from __future__ import annotations
+
+import pytest
+from f099_support import env_factory, runner_env  # noqa: F401
+from goals_support import goal_row, inbox, journal, reset_goal_report_channel  # noqa: F401
+from sqlalchemy import delete, update
+from test_goal_teams_assign import assign, tools, world
+from test_team_review_ready import SUMMARY, finish_runs, out_file
+from test_team_review_runs import TEXT, answer, cycle_now, ready, reviews
+
+from nous.goals import review_flow, review_runs
+from nous.goals.tools import GoalSessionRef, make_goal_tools
+from nous.storage.models import Goal, GoalReviewCycle, GoalSession, ResultInbox
+
+pytestmark = pytest.mark.postgres_only
+
+APPROVE = {"verdict": "approve"}
+AGREE = {"verdicts": [{"id": "approval", "verdict": "AGREE"}]}
+
+
+def note(w):
+    ref = GoalSessionRef(w.goal.id, w.row.id, w.row.n, w.root.id, w.row.started_at, team=True)
+    return make_goal_tools(w.db, w.env.settings, w.store, ref)["goal_note"][1]
+
+
+async def built(runner_env, tmp_path):  # noqa: F811
+    """A team goal whose one task finished with prices.csv, not yet declared ready."""
+    w = await world(runner_env, tmp_path)
+    said, error = await assign(w)
+    assert not error, said
+    out_file(w, 1, "prices.csv", TEXT)
+    await finish_runs(w)
+    return w
+
+
+async def passed(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    await answer(w, APPROVE)
+    assert await answer(w, AGREE) == "pass"
+    return w
+
+
+async def problem(w) -> str | None:
+    async with w.db.session() as s:
+        goal = await s.get(Goal, w.goal.id)
+        row = await s.get(GoalSession, w.row.id)
+        return await review_flow.finish_problem(s, w.env.settings, goal, row)
+
+
+async def test_a_claim_before_the_pass_is_refused_and_records_nothing(runner_env, tmp_path):  # noqa: F811
+    w = await built(runner_env, tmp_path)  # finished, never declared ready
+    said, error = await note(w)(kind="done_claim", text="All done.")
+    assert error and "has not passed its review" in said and "nothing was claimed" in said, said
+    assert await journal(w, w.goal, "done_claim") == []
+    assert (await goal_row(w, w.goal)).state == "active"
+
+
+async def test_a_claim_after_the_pass_is_recorded_under_it_and_lets_the_harness_finish(
+    runner_env, tmp_path  # noqa: F811
+):
+    w = await passed(runner_env, tmp_path)
+    assert await problem(w) == "the lead has not claimed done since the review passed"
+    said, error = await note(w)(kind="done_claim", text="All done.")
+    assert not error, said
+    [claim] = await journal(w, w.goal, "done_claim")
+    [row] = await reviews(w)
+    assert claim.evidence == [f"{review_flow.REVIEW_REF}{row.id}"]
+    assert await problem(w) is None
+
+
+async def test_new_work_after_the_pass_refuses_the_claim_and_both_finishes(runner_env, tmp_path):  # noqa: F811
+    w = await passed(runner_env, tmp_path)
+    said, error = await note(w)(kind="done_claim", text="All done.")
+    assert not error, said
+    async with w.db.session() as s:  # the owner's claim-wait would refuse a new task: as if resumed
+        await s.execute(update(Goal).where(Goal.id == w.goal.id).values(state="active", pause_reason=None))
+        await s.commit()
+    more = tools(w, arrival_n=2)
+    said, error = await assign(w, on=more, title="One more table", brief="One more table", done_when="It is there")
+    assert not error, said
+    assert "changed" in (await problem(w) or ""), said
+    await finish_runs(w)
+    said, error = await note(w)(kind="done_claim", text="Done again.")
+    assert error and "call ready_for_review again" in said, said
+
+
+async def test_a_held_review_refuses_the_claim_and_tells_the_owner_once(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    assert await review_runs.give_up(w.db, w.env.settings, w.env.heart, w.store, w.goal.id, "it broke") is True
+    cycle = await cycle_now(w)
+    assert cycle.state == "held"
+    said, error = await note(w)(kind="done_claim", text="All done.")
+    assert error and "held for the owner" in said, said
+    assert cycle.notice_sent
+    [message] = await inbox(w, source_id=cycle.notice_key)
+    assert "is held" in message.body and "the review could not be run" in message.body
+    assert "it broke" not in message.body  # the harness's words only
+    assert await review_runs.send_notices(w.db, w.env.settings) == 0
+    assert len(await inbox(w, source_id=cycle.notice_key)) == 1
+
+
+async def test_an_unsent_notice_is_sent_by_the_sweep_once(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    await review_runs.give_up(w.db, w.env.settings, w.env.heart, w.store, w.goal.id, "it broke")
+    cycle = await cycle_now(w)
+    async with w.db.session() as s:  # as if no channel was there at the hold
+        where = (GoalReviewCycle.goal_id == w.goal.id, GoalReviewCycle.n == cycle.n)
+        await s.execute(update(GoalReviewCycle).where(*where).values(notice_sent=False))
+        await s.commit()
+    await review_runs.send_notices(w.db, w.env.settings)
+    assert (await cycle_now(w)).notice_sent and len(await inbox(w, source_id=cycle.notice_key)) == 1
+
+
+async def test_with_the_review_off_a_claim_is_todays_with_a_journal_line(runner_env, tmp_path):  # noqa: F811
+    w = await built(runner_env, tmp_path)
+    w.env.settings._goal_review_enabled = False
+    said, error = await note(w)(kind="done_claim", text="All done.")
+    assert not error, said
+    [claim] = await journal(w, w.goal, "done_claim")
+    assert claim.evidence == []
+    assert any("was not reviewed" in row.text for row in await journal(w, w.goal, "state"))
+    assert await problem(w) is None  # off: the finishes are today's
+    w.env.settings._goal_review_enabled = True  # on again, mid-wait: the claim made off finishes nothing
+    assert await problem(w) is not None
+
+
+async def test_yesterdays_pass_is_no_pass_today(runner_env, tmp_path):  # noqa: F811
+    from datetime import date
+
+    w = await passed(runner_env, tmp_path)
+    async with w.db.session() as s:  # the goal runs every day, and its cycle was yesterday's
+        await s.execute(update(Goal).where(Goal.id == w.goal.id).values(daily_at_minute=9 * 60))
+        await s.execute(
+            update(GoalReviewCycle)
+            .where(GoalReviewCycle.goal_id == w.goal.id)
+            .values(sched_date=date(2000, 1, 1))
+        )
+        await s.commit()
+    async with w.db.session() as s:
+        goal = await s.get(Goal, w.goal.id)
+        row = await s.get(GoalSession, w.row.id)
+        latest, why = await review_flow.current_pass(s, w.env.settings, goal, row)
+    assert latest is None and why == review_flow.NOT_REVIEWED
+
+
+async def test_the_goal_note_tells_a_lead_the_order_only_while_the_review_is_on(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    ref = GoalSessionRef(w.goal.id, w.row.id, w.row.n, w.root.id, w.row.started_at, team=True)
+    on = make_goal_tools(w.db, w.env.settings, w.store, ref)["goal_note"][0]["description"]
+    assert "call ready_for_review" in on and "pushed to a work branch, not merged" in on
+    w.env.settings._goal_review_enabled = False
+    off = make_goal_tools(w.db, w.env.settings, w.store, ref)["goal_note"][0]["description"]
+    assert "ready_for_review" not in off
+
+
+
+async def test_a_delivery_receipt_finishes_only_after_a_claim_under_the_pass(runner_env, tmp_path):  # noqa: F811
+    import uuid
+    from datetime import UTC, datetime
+
+    from nous.storage.models import TelegramDelivery
+
+    w = await passed(runner_env, tmp_path)
+    rule = {"step_id": "s1", "required_steps": [], "artifact_path": "tasks/1/out/prices.csv", "chat_id": "-123"}
+    async with w.db.session() as s:
+        plan = [{"id": "s1", "text": "Send the prices", "status": "open"}]
+        await s.execute(update(Goal).where(Goal.id == w.goal.id).values(delivery_rule=rule, plan=plan))
+        s.add(
+            TelegramDelivery(
+                goal_id=w.goal.id,
+                agent_id=w.agent,
+                step_id="s1",
+                path=rule["artifact_path"],
+                producer_root_id=w.root.id,
+                chat_id="-123",
+                sha256="a" * 64,
+                attempt_id=uuid.uuid4(),
+                state="sent",
+                message_id=7,
+                sent_at=datetime.now(UTC),
+            )
+        )
+        await s.commit()
+    said = await w.store.verify_delivery(w.goal.id)
+    assert "the goal's words changed after the work was frozen" in said, said  # the rule is part of the intent
+    said, error = await tools(w, arrival_n=2).ready_for_review(summary=SUMMARY, outputs=[w.rel])
+    assert not error, said
+    await answer(w, APPROVE)
+    assert await answer(w, AGREE) == "pass"
+    said = await w.store.verify_delivery(w.goal.id)  # the send came first: no claim under the pass yet
+    assert "does not finish yet: the lead has not claimed done since the review passed" in said, said
+    goal = await goal_row(w, w.goal)
+    assert goal.state == "active" and goal.plan[0]["status"] == "open"
+    said, error = await note(w)(kind="done_claim", text="Sent.")  # the claim checks the delivery itself
+    assert not error and said.startswith("Completed automatically"), said
+    assert (await goal_row(w, w.goal)).state == "done"
+
+
+async def test_the_drivers_tick_moves_a_review_and_tells_a_hold_after_a_restart(
+    runner_env, tmp_path, monkeypatch  # noqa: F811
+):
+    """What a crash leaves (a role's run ended with nobody to read it, a hold whose notice was not written) the next
+    tick after a boot heals: ``advance_reviews`` reads the run and writes the notice."""
+    import test_team_review_runs
+
+    from nous.goals.driver import GoalDriver
+
+    w = await ready(runner_env, tmp_path)
+    driver = GoalDriver(w.db, w.env.settings, w.env.heart, w.store, None)
+    monkeypatch.setattr(test_team_review_runs, "step", lambda _w: driver.advance_reviews())
+    assert await answer(w, APPROVE) == 1
+    assert await answer(w, AGREE) == 1
+    [row] = await reviews(w)
+    assert row.state == "pass"
+
+    held = await ready(runner_env, tmp_path / "held")
+    await review_runs.give_up(held.db, held.env.settings, held.env.heart, held.store, held.goal.id, "it broke")
+    cycle = await cycle_now(held)
+    async with held.db.session() as s:  # as if the process stopped before the notice was written
+        where = (GoalReviewCycle.goal_id == held.goal.id, GoalReviewCycle.n == cycle.n)
+        await s.execute(update(GoalReviewCycle).where(*where).values(notice_sent=False))
+        await s.execute(delete(ResultInbox).where(ResultInbox.source_id == cycle.notice_key))
+        await s.commit()
+    assert await inbox(held, source_id=cycle.notice_key) == []
+    await GoalDriver(held.db, held.env.settings, held.env.heart, held.store, None).advance_reviews()
+    assert (await cycle_now(held)).notice_sent and len(await inbox(held, source_id=cycle.notice_key)) == 1
+
+
+async def test_the_owner_confirming_a_held_goal_finishes_it_and_the_cycle_stays_held(
+    runner_env, tmp_path  # noqa: F811
+):
+    w = await ready(runner_env, tmp_path)
+    await review_runs.give_up(w.db, w.env.settings, w.env.heart, w.store, w.goal.id, "it broke")
+    assert (await goal_row(w, w.goal)).pause_reason == "waiting_for_owner"
+    await w.store.confirm_done(w.goal.id, actor="owner")
+    assert (await goal_row(w, w.goal)).state == "done"
+    assert (await cycle_now(w)).state == "held"
+
+
+async def test_a_resume_never_releases_a_hold(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    await review_runs.give_up(w.db, w.env.settings, w.env.heart, w.store, w.goal.id, "it broke")
+    await w.store.resume(w.goal.id, actor="owner")
+    assert (await goal_row(w, w.goal)).state == "active" and (await cycle_now(w)).state == "held"
+    said, error = await note(w)(kind="done_claim", text="All done.")
+    assert error and "held for the owner" in said, said
+    said, error = await tools(w, arrival_n=2).ready_for_review(summary=SUMMARY, outputs=[w.rel])
+    assert error and "held for the owner" in said, said

@@ -40,7 +40,7 @@ from nous.brain import continuation, intentions
 from nous.brain.continuation import owner_channel
 from nous.config import DEFAULT_GITHUB_REPO, owner_sends_on
 from nous.goals import commands as goal_commands
-from nous.goals import pacing, spend
+from nous.goals import pacing, review_flow, spend
 from nous.goals import team as goal_team
 from nous.goals.commands import CONTAINED_VALUES, MODE_COMMANDS, MODE_CONTAINED, CommandsRequest, mode_refs
 from nous.goals.delivery_rule import DeliveryRule, configured_chat
@@ -871,7 +871,8 @@ class GoalStore:
     async def finish_confirmed(self, goal_id: UUID, session_id: UUID, *, note: str) -> bool:
         """A team's one-off goal that waits for the owner after a done claim of session ``session_id``, finished by the
         harness because the check confirmed the claim. False, and nothing written, when anything changed since the
-        claim: another state, another open session, a request of the owner's, or outstanding work."""
+        claim: another state, another open session, a request of the owner's, or outstanding work; or, with the team
+        review on, its work has no current PASS with a claim made under it (``review_flow.finish_problem``)."""
         async with self._db.session() as s:
             # The driver and goal_plan also lock the session first, then its goal.
             row = await s.scalar(
@@ -894,6 +895,7 @@ class GoalStore:
                 or (goal.state, goal.pause_reason) != ("paused", "waiting_for_owner")
                 or await self._open_session(s, goal_id) is not row
                 or await self._outstanding(s, goal_id)
+                or await review_flow.finish_problem(s, self._settings, goal, row) is not None
             ):
                 return False
             summary = "A check confirmed the done claim; the harness closed this session and finished the goal."
@@ -1003,7 +1005,11 @@ class GoalStore:
     ) -> Goal:
         """A day of a goal that runs every day is over: the goal is ``active`` again, its mode and grants kept, woken at
         its time on the day after the day's session started (``pacing.wake_after_close``), or after its shortest gap
-        with pacing off. Its receipts are used and the owner's delivery steps open again (``open_next_day``)."""
+        with pacing off. Its receipts are used and the owner's delivery steps open again (``open_next_day``). A
+        confirmed day's review cycle is cleared (``review_flow.clear_day``); an unconfirmed one is left to the driver's
+        record of it (``review_runs.close_past_days``)."""
+        if how == "confirmed":
+            await review_flow.clear_day(s, goal, now)
         started = row.started_at if row is not None else await s.scalar(
             select(func.max(GoalSession.started_at)).where(
                 GoalSession.agent_id == self.agent_id, GoalSession.goal_id == goal.id
@@ -1220,6 +1226,8 @@ class GoalStore:
                 return "The designated delivery step is missing or inactive."
             if any(steps.get(dep, {}).get("status") != "closed" for dep in rule["required_steps"]):
                 return "A required delivery check is still outstanding."
+            if (why := await review_flow.finish_problem(s, self._settings, goal, row)) is not None:
+                return f"The delivery is recorded, but the goal does not finish yet: {why}."
             evidence = [f"telegram:{receipt.chat_id}/{receipt.message_id}", f"sha256:{receipt.sha256}"]
             if delivery["status"] == "open":
                 closed = dict(delivery, status="closed", evidence=evidence, closed_session=produced_in)
