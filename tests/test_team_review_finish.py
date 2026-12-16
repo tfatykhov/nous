@@ -10,7 +10,7 @@ from goals_support import goal_row, inbox, journal, reset_goal_report_channel  #
 from sqlalchemy import delete, update
 from test_goal_teams_assign import assign, tools, world
 from test_team_review_ready import SUMMARY, finish_runs, out_file
-from test_team_review_runs import TEXT, answer, cycle_now, ready, reviews
+from test_team_review_runs import TEXT, answer, cycle_now, ready, reviews, turns
 
 from nous.goals import review_flow, review_runs
 from nous.goals.tools import GoalSessionRef, make_goal_tools
@@ -42,6 +42,15 @@ async def passed(runner_env, tmp_path):  # noqa: F811
     await answer(w, APPROVE)
     assert await answer(w, AGREE) == "pass"
     return w
+
+
+async def give_up(w) -> str | None:
+    """The live review's step kept failing: held as reviewer_unavailable, its running role cancelled."""
+    [row] = (await reviews(w))[-1:]
+    running = next(turn for turn in await turns(w) if turn.state == "running")
+    return await review_runs.give_up(
+        w.db, w.env.settings, w.env.heart, w.store, w.goal.id, "it broke", review_id=row.id, run_id=running.run_id
+    )
 
 
 async def problem(w) -> str | None:
@@ -90,7 +99,7 @@ async def test_new_work_after_the_pass_refuses_the_claim_and_both_finishes(runne
 
 async def test_a_held_review_refuses_the_claim_and_tells_the_owner_once(runner_env, tmp_path):  # noqa: F811
     w = await ready(runner_env, tmp_path)
-    assert await review_runs.give_up(w.db, w.env.settings, w.env.heart, w.store, w.goal.id, "it broke") is True
+    assert await give_up(w) == "held: reviewer_unavailable"
     cycle = await cycle_now(w)
     assert cycle.state == "held"
     said, error = await note(w)(kind="done_claim", text="All done.")
@@ -105,7 +114,7 @@ async def test_a_held_review_refuses_the_claim_and_tells_the_owner_once(runner_e
 
 async def test_an_unsent_notice_is_sent_by_the_sweep_once(runner_env, tmp_path):  # noqa: F811
     w = await ready(runner_env, tmp_path)
-    await review_runs.give_up(w.db, w.env.settings, w.env.heart, w.store, w.goal.id, "it broke")
+    await give_up(w)
     cycle = await cycle_now(w)
     async with w.db.session() as s:  # as if no channel was there at the hold
         where = (GoalReviewCycle.goal_id == w.goal.id, GoalReviewCycle.n == cycle.n)
@@ -218,7 +227,7 @@ async def test_the_drivers_tick_moves_a_review_and_tells_a_hold_after_a_restart(
     assert row.state == "pass"
 
     held = await ready(runner_env, tmp_path / "held")
-    await review_runs.give_up(held.db, held.env.settings, held.env.heart, held.store, held.goal.id, "it broke")
+    await give_up(held)
     cycle = await cycle_now(held)
     async with held.db.session() as s:  # as if the process stopped before the notice was written
         where = (GoalReviewCycle.goal_id == held.goal.id, GoalReviewCycle.n == cycle.n)
@@ -234,7 +243,7 @@ async def test_the_owner_confirming_a_held_goal_finishes_it_and_the_cycle_stays_
     runner_env, tmp_path  # noqa: F811
 ):
     w = await ready(runner_env, tmp_path)
-    await review_runs.give_up(w.db, w.env.settings, w.env.heart, w.store, w.goal.id, "it broke")
+    await give_up(w)
     assert (await goal_row(w, w.goal)).pause_reason == "waiting_for_owner"
     await w.store.confirm_done(w.goal.id, actor="owner")
     assert (await goal_row(w, w.goal)).state == "done"
@@ -243,7 +252,7 @@ async def test_the_owner_confirming_a_held_goal_finishes_it_and_the_cycle_stays_
 
 async def test_a_resume_never_releases_a_hold(runner_env, tmp_path):  # noqa: F811
     w = await ready(runner_env, tmp_path)
-    await review_runs.give_up(w.db, w.env.settings, w.env.heart, w.store, w.goal.id, "it broke")
+    await give_up(w)
     await w.store.resume(w.goal.id, actor="owner")
     assert (await goal_row(w, w.goal)).state == "active" and (await cycle_now(w)).state == "held"
     said, error = await note(w)(kind="done_claim", text="All done.")
