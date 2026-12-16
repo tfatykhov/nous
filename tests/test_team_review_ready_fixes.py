@@ -80,7 +80,7 @@ async def test_a_freeze_that_lost_the_race_never_stales_the_winner(runner_env, t
     assert error and "changed while it was frozen" in said, said
     [winner] = await reviews(w)
     assert (winner.state, winner.request["summary"]) == ("queued", "Another summary.")
-    assert len(list(Path(tmp_path, "reviews", str(w.goal.id)).iterdir())) == 1  # the loser's copy is gone
+    assert len(list(Path(tmp_path, review_flow.REVIEWS_DIR, str(w.goal.id)).iterdir())) == 1  # the loser's copy is gone
 
 
 async def test_two_identical_calls_give_one_candidate(runner_env, tmp_path, monkeypatch):  # noqa: F811
@@ -341,9 +341,9 @@ async def test_a_link_on_the_way_to_the_copies_is_never_followed(runner_env, tmp
     rel = await built(w)
     outside = Path(tmp_path.parent, f"{tmp_path.name}-outside")
     outside.mkdir()
-    Path(tmp_path, "reviews").mkdir()
+    Path(tmp_path, review_flow.REVIEWS_DIR).mkdir()
     try:
-        os.symlink(outside, Path(tmp_path, "reviews", str(w.goal.id)), target_is_directory=True)
+        os.symlink(outside, Path(tmp_path, review_flow.REVIEWS_DIR, str(w.goal.id)), target_is_directory=True)
     except OSError:
         pytest.skip("this machine makes no symbolic links")
     said, error = await tools(w).ready_for_review(summary=SUMMARY, outputs=[rel])
@@ -417,3 +417,245 @@ async def test_only_a_task_that_ended_without_its_work_can_be_dropped(runner_env
     w.env.settings._goal_review_enabled = False
     said, error = await tools(w).task_drop(task=1, why="x")
     assert error and "switched off" in said, said
+
+
+# ---- round 2 (Codex, 2026-12-16) ---------------------------------------------------------------------------------
+
+
+async def next_session(w) -> None:
+    """The session ends and the goal's next one starts; ``w`` follows it."""
+    async with w.db.session() as s:
+        await s.execute(
+            update(GoalSession).where(GoalSession.id == w.row.id).values(ended_at=func.now(), outcome="interrupted")
+        )
+        await s.execute(update(Intention).where(Intention.root_id == w.root.id).values(state="closed"))
+        await s.commit()
+    root_id = await w.driver.start_session(w.goal.id, trigger="run_now")
+    assert root_id is not None
+    async with w.db.session() as s:
+        w.row = await s.scalar(select(GoalSession).where(GoalSession.root_id == root_id))
+        w.root = await s.get(Intention, root_id)
+
+
+async def drop_lines(w, n: int) -> int:
+    from nous.storage.models import GoalJournal
+
+    async with w.db.session() as s:
+        texts = list(await s.scalars(select(GoalJournal.text).where(GoalJournal.goal_id == w.goal.id)))
+    return sum(f"The lead dropped task {n}" in text for text in texts)
+
+
+@pytest.mark.parametrize("with_pass", [False, True])
+async def test_a_failed_build_of_the_review_off_can_be_dropped(runner_env, tmp_path, with_pass):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    rel = None
+    if with_pass:
+        rel = await built(w)
+        await tools(w).ready_for_review(summary=SUMMARY, outputs=[rel])
+        await passed(w)
+    w.env.settings._goal_review_enabled = False
+    n = 2 if with_pass else 1
+    said, error = await assign(w, on=tools(w, arrival_n=2), member="Reader 2", title="Read more")
+    assert not error, said
+    await run_state(w, n, "failed", "errored")
+    await next_session(w)
+    w.env.settings._goal_review_enabled = True
+    rev = None if not with_pass else (await cycle_of(w)).rev
+    said, error = await tools(w).ready_for_review(summary=SUMMARY, outputs=[rel] if rel else [])
+    assert error and f"task {n} of session 1 is failed" in said, said
+    assert (None if not with_pass else (await cycle_of(w)).rev) == rev  # the refusal kept nothing
+    said, error = await tools(w).task_drop(session=1, task=n, why="The source was down; nothing needs it.")
+    assert not error and said.startswith(f"Task {n} of session 1 is dropped"), said
+    assert (await cycle_of(w)).rev == (1 if rev is None else rev + 1)  # taken in and dropped: one change
+    said, error = await tools(w).task_drop(session=1, task=n, why="again")
+    assert not error and "dropped already" in said, said
+    assert await drop_lines(w, n) == 1
+    said, error = await tools(w, arrival_n=3).ready_for_review(summary=SUMMARY, outputs=[rel] if rel else [])
+    assert not error and f"Candidate {2 if with_pass else 1} is frozen" in said, said
+
+
+async def test_a_new_day_never_drops_yesterdays_task(runner_env, tmp_path):  # noqa: F811
+    from datetime import date
+
+    w = await world(runner_env, tmp_path)
+    async with w.db.session() as s:
+        await s.execute(update(Goal).where(Goal.id == w.goal.id).values(daily_at_minute=540))
+        await s.execute(update(GoalSession).where(GoalSession.id == w.row.id).values(sched_date=date(2026, 12, 14)))
+        await s.commit()
+    await assign(w)
+    await run_state(w, 1, "failed", "errored")
+    assert (await cycle_of(w)).sched_date == date(2026, 12, 14)
+    async with w.db.session() as s:  # the lead of the next day, before its first assignment or ready
+        await s.execute(update(GoalSession).where(GoalSession.id == w.row.id).values(sched_date=date(2026, 12, 15)))
+        await s.commit()
+    said, error = await tools(w).task_drop(task=1, why="Yesterday's.")
+    assert error and "task 1 is not a build task of this goal's work under review" in said, said
+    cycle = await cycle_of(w)
+    assert (cycle.n, cycle.sched_date, cycle.rev) == (1, date(2026, 12, 14), 1)  # nothing changed
+    async with w.db.session() as s:
+        task = await s.scalar(select(TeamTask).where(TeamTask.goal_id == w.goal.id, TeamTask.n == 1))
+    assert task.dropped_at is None and await drop_lines(w, 1) == 0
+    async with w.db.session() as s:  # the same day: it is dropped
+        await s.execute(update(GoalSession).where(GoalSession.id == w.row.id).values(sched_date=date(2026, 12, 14)))
+        await s.commit()
+    said, error = await tools(w).task_drop(task=1, why="The same day.")
+    assert not error and said.startswith("Task 1 is dropped"), said
+
+
+async def test_the_switch_turned_off_while_the_drop_waits_drops_nothing(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    await assign(w)
+    await run_state(w, 1, "failed", "errored")
+    rev = (await cycle_of(w)).rev
+    lead = tools(w)
+    original = lead._locked
+
+    async def locked(s):
+        got = await original(s)
+        w.env.settings._goal_review_enabled = False  # the owner's switch, while the call held the locks
+        return got
+
+    lead._locked = locked
+    said, error = await lead.task_drop(task=1, why="Not needed.")
+    assert error and "switched off" in said, said
+    async with w.db.session() as s:
+        task = await s.scalar(select(TeamTask).where(TeamTask.goal_id == w.goal.id, TeamTask.n == 1))
+    assert task.dropped_at is None and (await cycle_of(w)).rev == rev and await drop_lines(w, 1) == 0
+
+
+async def test_a_drop_after_a_pass_over_a_redo_voids_the_pass_once(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    await assign(w)
+    await run_state(w, 1, "failed", "errored")
+    said, error = await assign(w, on=tools(w, arrival_n=2), member="Reader 2", title="Read again", continues=1)
+    assert not error, said
+    rel = out_file(w, 2, "prices.csv", "kettle,9.99\n")
+    await run_state(w, 2, "completed", "completed")
+    said, error = await tools(w).ready_for_review(summary=SUMMARY, outputs=[rel])
+    assert not error, said
+    await passed(w)
+    said, error = await tools(w).task_drop(task=1, why="Task 2 redid it.")
+    assert not error, said
+    deliver = {"on": tools(w, arrival_n=3), "member": "Uploader", "title": "Upload it", "purpose": "delivery"}
+    said, error = await assign(w, **deliver)
+    assert error and "the work that passed its review changed" in said, said
+    rev = (await cycle_of(w)).rev
+    said, error = await tools(w).task_drop(task=1, why="Again.")
+    assert not error and "dropped already" in said, said
+    assert (await cycle_of(w)).rev == rev and await drop_lines(w, 1) == 1
+
+
+@pytest.mark.parametrize("change", ["result", "copy"])
+async def test_a_stale_pass_is_frozen_again_not_answered(runner_env, tmp_path, change):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    rel = await built(w)
+    await tools(w).ready_for_review(summary=SUMMARY, outputs=[rel])
+    await passed(w)
+    [first] = await reviews(w)
+    if change == "result":  # only the result: the candidate's files and digest are the same
+        async with w.db.session() as s:
+            task = await s.scalar(select(TeamTask).where(TeamTask.goal_id == w.goal.id, TeamTask.n == 1))
+            await s.execute(update(Subtask).where(Subtask.id == task.run_id).values(result="another result"))
+            await s.commit()
+    else:
+        async with w.db.session() as s:
+            item = await s.scalar(select(GoalReviewItem).where(GoalReviewItem.review_id == first.id))
+        Path(tmp_path, *item.snapshot_path.split("/")).write_bytes(b"damaged\n")
+    said, error = await tools(w, arrival_n=2).ready_for_review(summary=SUMMARY, outputs=[rel])
+    assert not error and "Candidate 2 is frozen" in said, said
+    assert [r.state for r in await reviews(w)] == ["pass", "queued"]
+    said, error = await tools(w, arrival_n=3).ready_for_review(summary=SUMMARY, outputs=[rel])
+    assert not error and said == "Candidate 2 of this work is frozen and queued for the review.", said
+
+
+async def test_an_edit_while_the_call_waits_for_its_locks_refuses_it(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    rel = await built(w)
+    original = review_flow.candidate_digest
+
+    def digest(*args, **kwargs):  # after the copy was checked, before the locks are taken again
+        out_file(w, 1, "prices.csv", "kettle,0.01\n")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(review_flow, "candidate_digest", digest)
+    said, error = await tools(w).ready_for_review(summary=SUMMARY, outputs=[rel])
+    assert error and "changed while it was frozen" in said and "prices.csv changed" in said, said
+    assert await reviews(w) == []
+
+
+async def test_a_retry_continues_only_an_earlier_task(runner_env, tmp_path):  # noqa: F811
+    from team_support import team_task
+
+    w = await world(runner_env, tmp_path)
+    async with w.db.session() as s:  # a build task the check stopped: it may be tried again
+        s.add(team_task(w, w.goal, w.row, None, 1, not_started="found", assign_key="0:1", member="Reader 1"))
+        await s.commit()
+    said, error = await assign(w, on=tools(w, arrival_n=2), member="Reader 2", title="Read again")
+    assert not error, said
+    said, error = await assign(w, on=tools(w, arrival_n=3), task=1, continues=2)
+    assert error and "task 1 can only continue a task that came before it" in said, said
+
+
+def test_a_stored_edge_to_a_later_task_settles_nothing():
+    from types import SimpleNamespace
+
+    from nous.goals.team_work import TaskView
+
+    def view(n, status, outcome=None, continues=None):
+        task = SimpleNamespace(
+            n=n, continues_n=continues, not_started=None, run_id=n, lost_runs=0, root_id="r", dropped_at=None
+        )
+        return 1, TaskView(task, SimpleNamespace(status=status, final_outcome=outcome))  # type: ignore[arg-type]
+
+    tasks = [view(1, "completed", "completed", continues=2), view(2, "failed", "errored")]
+    assert review_flow.unready(tasks, 1) == [
+        "task 2 is failed: redo it with continues, or drop it with task_drop(task=2, why=...)"
+    ]
+
+
+def test_no_restricted_write_reaches_the_frozen_copies(tmp_path):
+    """The copies' root has a hidden name: write_file and the lineage shell of a turn, the owner's extra folders, a
+    member's own folder and a task's inputs all refuse it, so no such turn can put a link in place of a folder of it."""
+    import uuid
+
+    from nous import team_task
+    from nous.api.execution_context import ExecutionContext
+    from nous.api.tool_policy import _write_path_allowed, lineage_bash_allowed
+    from nous.config import lineage_write_dir_resolved
+
+    root = uuid.uuid4()
+    ctx = ExecutionContext(
+        kind="subtask", session_id="s", authority="internal_only", intention_id=root, root_intention_id=root
+    )
+    ws, top = str(tmp_path), review_flow.REVIEWS_DIR
+    copy = f"{top}/g/r/x.txt"
+    extra = [top, f"{top}/g"]
+    for path in (copy, f"{tmp_path}/{copy}", f"intentions/{root}/../../{copy}"):
+        assert not _write_path_allowed(ctx, {"path": path}, ws, lineage_shell=True, extra_write_dirs=extra), path
+    assert all(lineage_write_dir_resolved(ws, entry)[0] is None for entry in extra)
+    for command in (f"touch {copy}", f"mkdir -p {top}/g", f"cp a.txt {copy}", f"echo x > {copy}", f"ln -s / {top}/g"):
+        assert not lineage_bash_allowed(ctx, command, workspace_dir=ws, extra_write_dirs=extra), command
+    for folder in (
+        team_task.WriteFolder(("intentions", str(root), "tasks", "1"), "inputs"),
+        team_task.WriteFolder((top,), "x"),
+    ):
+        assert not team_task.may_write(folder, copy, ws)
+    with pytest.raises(team_task.PathRefused, match="hidden"):
+        team_task._workspace_path(copy, ws)
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="this platform has no owners and modes of folders")
+async def test_the_copies_root_is_private_or_refused(runner_env, tmp_path):  # noqa: F811
+    import stat
+
+    w = await world(runner_env, tmp_path)
+    rel = await built(w)
+    top = Path(tmp_path, review_flow.REVIEWS_DIR)
+    top.mkdir()
+    os.chmod(top, 0o777)
+    said, error = await tools(w).ready_for_review(summary=SUMMARY, outputs=[rel])
+    assert error and "not private" in said, said
+    top.rmdir()
+    said, error = await tools(w).ready_for_review(summary=SUMMARY, outputs=[rel])
+    assert not error, said
+    assert stat.S_IMODE(os.stat(top).st_mode) & 0o077 == 0

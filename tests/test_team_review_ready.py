@@ -110,12 +110,16 @@ async def test_ready_freezes_finished_work_and_a_repeat_gets_the_same_candidate(
         [item] = (await s.scalars(select(GoalReviewItem).where(GoalReviewItem.review_id == first.id))).all()
     assert (item.name, item.sha256) == (rel, hashlib.sha256(b"kettle,9.99\n").hexdigest())
     snapshot = Path(tmp_path, *item.snapshot_path.split("/"))
-    assert snapshot.read_bytes() == b"kettle,9.99\n" and item.snapshot_path.startswith(f"reviews/{w.goal.id}/")
+    assert snapshot.read_bytes() == b"kettle,9.99\n" and item.snapshot_path.startswith(
+        f"{review_flow.REVIEWS_DIR}/{w.goal.id}/"
+    )
 
     said, error = await tools(w).ready_for_review(summary=SUMMARY, outputs=[f"intentions/{w.root.id}/tasks/1/out/"])
     assert not error and said == "Candidate 1 of this work is frozen and queued for the review.", said
     assert len(await reviews(w)) == 1
-    assert len(list(Path(tmp_path, "reviews", str(w.goal.id)).iterdir())) == 1  # the repeat's copy is gone
+    assert (
+        len(list(Path(tmp_path, review_flow.REVIEWS_DIR, str(w.goal.id)).iterdir())) == 1
+    )  # the repeat's copy is gone
 
     out_file(w, 1, "prices.csv", "kettle,10.49\n")  # the work changed: a new candidate, the old one stale
     said, error = await tools(w).ready_for_review(summary=SUMMARY, outputs=[rel])
@@ -185,7 +189,7 @@ async def test_what_ready_for_review_refuses(runner_env, tmp_path, args, words):
     said, error = await tools(w).ready_for_review(**args)
     assert error and words in said, said
     assert await reviews(w) == []
-    assert not [p for p in Path(tmp_path, "reviews").rglob("*") if p.is_file()]
+    assert not [p for p in Path(tmp_path, review_flow.REVIEWS_DIR).rglob("*") if p.is_file()]
 
 
 async def test_a_named_commit_of_the_goal_is_recorded(runner_env, tmp_path):  # noqa: F811

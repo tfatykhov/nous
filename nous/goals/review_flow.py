@@ -34,7 +34,9 @@ from nous.goals.team_work import BLOCKED, CANCELLED, COULD_NOT, DONE, DROPPED, F
 from nous.storage.models import Goal, GoalReview, GoalReviewCycle, GoalReviewItem, GoalSession, Subtask, TeamTask
 
 LIVE = ("queued", "frozen", "running")
-REVIEWS_DIR = "reviews"  # workspace/reviews/<goal>/<review>/: the frozen copies, outside every folder a turn writes in
+# workspace/.nous-reviews/<goal>/<review>/: the frozen copies. A hidden name, so no turn held to its folders writes or
+# reads there (write_file, the lineage shell, the owner's extra folders, a member's folder, a task's inputs).
+REVIEWS_DIR = ".nous-reviews"
 OUTPUTS_MAX = 40  # locators one call may name
 FILES_MAX = 200  # files of a candidate, folders expanded
 BYTES_MAX = 64 * 1024 * 1024  # bytes of a candidate, all files together
@@ -197,12 +199,12 @@ async def cycle_tasks(s: AsyncSession, cycle: GoalReviewCycle) -> list[tuple[int
 
 def _replaced(tasks: Sequence[tuple[int, TaskView]]) -> set[tuple[int, int]]:
     """The tasks (session n, task n) that ended without their work and are settled by a later replacement chain: a
-    task that continues them and is done, or is itself so settled. ``continues`` names an earlier task, so the chains
-    have no cycles; ``seen`` guards anyway."""
+    task that continues them and is done, or is itself so settled. Only an edge to an earlier task counts (an older
+    row may hold another), so the chains have no cycles; ``seen`` guards anyway."""
     by_key = {(n, v.task.n): v for n, v in tasks}
     redone: dict[tuple[int, int], list[tuple[int, int]]] = {}
     for n, v in tasks:
-        if v.task.continues_n is not None and v.task.not_started != DROPPED:
+        if v.task.continues_n is not None and v.task.continues_n < v.task.n and v.task.not_started != DROPPED:
             redone.setdefault((n, v.task.continues_n), []).append((n, v.task.n))
 
     def settled(key: tuple[int, int], seen: frozenset[tuple[int, int]]) -> bool:
@@ -445,7 +447,10 @@ def snapshot_dir(goal_id: uuid.UUID, review_id: uuid.UUID) -> str:
 
 def _plain_dir(workspace: Path, parts: Sequence[str], *, make: bool) -> Path | None:
     """The folder ``parts`` below ``workspace``, each part a real folder and never a link (made, private, when
-    ``make``). None when it is missing and not made. Raises NotReady for a link or a file on the way."""
+    ``make``). None when it is missing and not made. Raises NotReady for a link or a file on the way, or, where the
+    platform has owners, for a folder not this process's own or that others may write in.
+    shortcut: checked by name, not held open (no dir_fd on Windows); the root is hidden, which every restricted write
+    refuses, but bash with a goal's "run any command" grant runs as this user and can still swap it, until H1 step B."""
     at = workspace
     for part in parts:
         at = at / part
@@ -460,6 +465,8 @@ def _plain_dir(workspace: Path, parts: Sequence[str], *, make: bool) -> Path | N
             return None
         if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
             raise NotReady("the review's own folder is a link or not a folder")
+        if hasattr(os, "getuid") and (info.st_uid != os.getuid() or info.st_mode & 0o022):
+            raise NotReady("the review's own folder is not private")
     return at
 
 

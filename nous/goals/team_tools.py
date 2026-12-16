@@ -1207,6 +1207,8 @@ class TeamTools:
             raise _Refused(f"task {asked.retry} is a {known[asked.retry].purpose} task: a retry keeps its purpose")
         if asked.continues is not None and asked.continues not in known:
             raise _Refused(f"there is no task {asked.continues} in this session to continue")
+        if asked.continues is not None and asked.retry is not None and asked.continues >= asked.retry:
+            raise _Refused(f"task {asked.retry} can only continue a task that came before it")
         for d in asked.after:
             if d not in known:
                 raise _Refused(f"there is no task {d} in this session to wait for")
@@ -1866,27 +1868,37 @@ class TeamTools:
             if not row.team:
                 raise _Refused("only the lead of a team drops its tasks")
             _runs(row, goal)
-            cycle = await review_flow.current_cycle(s, self._agent_id, goal.id)
+            now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
+            before = await review_flow.current_cycle(s, self._agent_id, goal.id)
+            before_key = None if before is None else (before.n, before.rev)
+            # The cycle of this session's day, with the builds no cycle holds yet: yesterday's work is not this one's.
+            cycle = await review_flow.ensure_cycle(s, self._settings, goal, row, opened_by="task_drop", now=now)
+            if cycle is None or not cycle.current:
+                raise _Refused("this session's day is over: the next session goes on")
+            if cycle.state == "held":
+                raise _Refused("the review of this work is held for the owner, who decides what comes next")
             session_n = row.n if session_n is None else session_n
             found_task = next(
                 (
                     (n, view)
-                    for n, view in ([] if cycle is None else await review_flow.cycle_tasks(s, cycle))
+                    for n, view in await review_flow.cycle_tasks(s, cycle)
                     if (n, view.task.n) == (session_n, number)
                 ),
                 None,
             )
             name = f"task {number}" if session_n == row.n else f"task {number} of session {session_n}"
-            if cycle is None or found_task is None:
+            if found_task is None:
                 raise _Refused(f"{name} is not a build task of this goal's work under review")
             task, state = found_task[1].task, found_task[1].state
             if task.dropped_at is not None or task.not_started == DROPPED:
                 return f"{name.capitalize()} is dropped already."
             if not (state in review_flow.ENDED_RUNS or task.not_started == BLOCKED):
                 raise _Refused(f"{name} is {state}: only a task that ended without its work can be dropped")
-            now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
+            if not review_flow.enabled(self._settings):  # switched off while this call waited for the locks
+                raise _Refused("the owner has the review switched off: nothing waits on a task that failed")
             task.dropped_at, task.dropped_why, task.updated_at = now, why.strip(), now
-            await review_flow.bump_rev(s, cycle, now)
+            if (cycle.n, cycle.rev) == before_key:  # else taking in the unbound builds just changed the work
+                await review_flow.bump_rev(s, cycle, now)
             self._store.add_journal_row(
                 s,
                 goal.id,
@@ -1951,7 +1963,8 @@ class TeamTools:
                 review_flow.freeze, settings.workspace_dir, outputs, made_by, goal_id, review_id
             )
             hashes = {i.name: i.sha256 for i in items}
-            moved = await asyncio.to_thread(review_flow.files_changed, settings.workspace_dir, outputs, made_by, hashes)
+            manifest = (settings.workspace_dir, outputs, made_by)
+            moved = await asyncio.to_thread(review_flow.files_changed, *manifest, hashes)
             if moved is not None:  # written to while it was copied
                 raise _Refused(f"the work changed while it was frozen ({moved}): call ready_for_review again")
             digest = review_flow.candidate_digest(items, summary, commits, criteria, outputs)
@@ -1959,22 +1972,39 @@ class TeamTools:
                 row, goal = await self._locked(s)
                 cycle = await review_flow.current_cycle(s, self._agent_id, goal_id)
                 latest = None if cycle is None else await review_flow.latest_review(s, cycle)
-                if cycle is not None and (cycle.n, cycle.version) != (n, version):
-                    # another freeze, a verdict or new work came first: never stale the winner
-                    if latest is not None and (latest.digest, latest.rev) == (digest, cycle.rev):
-                        review_flow.drop_snapshot(settings.workspace_dir, goal_id, review_id)
-                        return f"Candidate {latest.generation} of this work {REVIEW_SAYS.get(latest.state, 'is held')}."
+                same = (
+                    cycle is not None
+                    and latest is not None
+                    and latest.state != "stale"
+                    and (latest.digest, latest.rev) == (digest, cycle.rev)
+                )
+                # another freeze, a verdict or new work came first: never stale the winner
+                raced = cycle is not None and (cycle.n, cycle.version) != (n, version)
+                if raced and not same:
                     raise _Refused("the work changed while it was frozen: call ready_for_review again")
                 self._still_ready(settings, row, goal, cycle, criteria)
                 review_flow.commits_of(kwargs.get("commits"), goal)  # its repositories are still the goal's
+                assert cycle is not None
                 tasks = await review_flow.cycle_tasks(s, cycle)
                 self._unready(tasks, row.n)
-                if review_flow.work_hash(tasks) != work:
-                    raise _Refused("a task of the work ran again while it was frozen: call ready_for_review again")
-                assert cycle is not None
-                if latest is not None and (latest.digest, latest.rev) == (digest, rev) and latest.state != "stale":
+                now_work = review_flow.work_hash(tasks)
+                # The same candidate is answered only while its work, its files and its copies are all still current;
+                # else a stale pass would send the lead between delivery and ready for good.
+                if (
+                    same
+                    and latest is not None
+                    and latest.request.get("work") == now_work
+                    and await review_flow.stale_reason(s, settings, latest, goal, cycle) is None
+                ):
                     review_flow.drop_snapshot(settings.workspace_dir, goal_id, review_id)
                     return f"Candidate {latest.generation} of this work {REVIEW_SAYS.get(latest.state, 'is held')}."
+                if raced:
+                    raise _Refused("the work changed while it was frozen: call ready_for_review again")
+                if now_work != work:
+                    raise _Refused("a task of the work ran again while it was frozen: call ready_for_review again")
+                copies = {i.name: i.snapshot_path for i in items}
+                if (moved := await asyncio.to_thread(review_flow.files_changed, *manifest, hashes, copies)) is not None:
+                    raise _Refused(f"the work changed while it was frozen ({moved}): call ready_for_review again")
                 failed = await review_flow.failures(s, cycle)
                 if failed >= 2:
                     raise _Refused("this work failed two reviews and waits for the owner")
@@ -2060,9 +2090,7 @@ class TeamTools:
             )
 
     @staticmethod
-    def _still_ready(
-        settings: Any, row: GoalSession, goal: Goal, cycle: GoalReviewCycle | None, criteria: str
-    ) -> None:
+    def _still_ready(settings: Any, row: GoalSession, goal: Goal, cycle: GoalReviewCycle | None, criteria: str) -> None:
         """Under the locks again, after the copy: everything the first look checked still holds."""
         if not review_flow.enabled(settings):
             raise _Refused("the owner switched the review off meanwhile: deliver and claim done as before")
