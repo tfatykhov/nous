@@ -60,7 +60,9 @@ class CycleView(TypedDict):
     held_reason: HeldReason | None  # set exactly when phase == "held"
     findings: list[str]
     checks: list[Check]
-    can_restart: bool  # a current, held cycle of a one-off goal, not restarted before (daily goals have no restart)
+    # A current, held cycle of a one-off goal (daily goals have no restart): always for a hold of the review's own
+    # means (reviewer_unavailable, no_capacity); once a goal for a quality hold (two_failed_reviews, unresolved).
+    can_restart: bool
 
 
 class ReviewView(TypedDict):

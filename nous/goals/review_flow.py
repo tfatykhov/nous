@@ -594,14 +594,35 @@ def item_rows(agent_id: str, review_id: uuid.UUID, items: Sequence[Item]) -> lis
     ]
 
 
+INFRA_HOLDS = ("reviewer_unavailable", "no_capacity")  # holds of the review's own means, not of the work
+
+
 async def failures(s: AsyncSession, cycle: GoalReviewCycle) -> int:
-    """The failed quality reviews of ``cycle``, across its candidates: an edit never resets them."""
+    """The failed quality reviews of ``cycle``, across its candidates: an edit never resets them. A cycle that Restart
+    fixing opened after a hold of the review's own means carries the failures of the cycle it replaced (and so on
+    back), so an outage grants no fresh round; a restart after a quality hold starts from none."""
+    earlier = (
+        await s.execute(
+            select(GoalReviewCycle.n, GoalReviewCycle.state, GoalReviewCycle.hold_reason)
+            .where(
+                GoalReviewCycle.agent_id == cycle.agent_id,
+                GoalReviewCycle.goal_id == cycle.goal_id,
+                GoalReviewCycle.n < cycle.n,
+            )
+            .order_by(GoalReviewCycle.n.desc())
+        )
+    ).all()
+    counted = [cycle.n]
+    for n, state, reason in earlier:
+        if n != counted[-1] - 1 or state != "superseded" or reason not in INFRA_HOLDS:
+            break
+        counted.append(n)
     return int(
         await s.scalar(
             select(func.count()).where(
                 GoalReview.agent_id == cycle.agent_id,
                 GoalReview.goal_id == cycle.goal_id,
-                GoalReview.cycle_n == cycle.n,
+                GoalReview.cycle_n.in_(counted),
                 GoalReview.state == "findings",
             )
         )

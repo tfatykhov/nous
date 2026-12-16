@@ -162,3 +162,28 @@ async def test_no_cycle_shows_none_and_the_live_settings(runner_env, tmp_path): 
     w.env.settings._goal_review_enabled = False
     w.env.settings._goal_review_model = "claude-opus-5-5"
     assert await view(w) == {"enabled": False, "model": "claude-opus-5-5", "cycle": None}
+
+
+async def test_an_outage_restart_grants_no_fresh_round(runner_env, tmp_path):  # noqa: F811
+    from test_goal_teams_assign import assign, tools
+    from test_team_review_ready import SUMMARY, finish_runs, out_file
+
+    w = await ready(runner_env, tmp_path)
+    finding = {"id": "F1", "severity": "P1", "claim": "wrong price", **{**BUG, "file": w.rel}}
+    await answer(w, {"verdict": "findings", "findings": [finding]})
+    assert await answer(w, {"verdicts": [{"id": "F1", "verdict": "AGREE"}]}) == "findings"  # failure 1
+    held = await _hold(w, 1, "reviewer_unavailable")  # then the reviewer could not run
+    await service(w).restart_fixing(w.agent, str(w.goal.id), n=1, version=held["version"], actor="owner")
+    assert (await view(w))["cycle"]["round"] == 1  # the failure is carried
+    said, error = await assign(w, on=tools(w, arrival_n=2), member="Reader 2", title="Fix the teapot", continues=1)
+    assert not error, said
+    n = int(said.split()[1].rstrip(","))  # "Task <n> was given to ..."
+    fixed = out_file(w, n, "prices.csv", "kettle,9.99\nteapot,18.50\n")  # the restarted cycle's work is the fix
+    await finish_runs(w)
+    said, error = await tools(w, arrival_n=3).ready_for_review(summary=SUMMARY, outputs=[fixed])
+    assert not error, said
+    again = {**finding, "file": fixed, "line": 2, "quote": "teapot,18.50"}
+    await answer(w, {"verdict": "findings", "findings": [again]})
+    assert await answer(w, {"verdicts": [{"id": "F1", "verdict": "AGREE"}]}) == "findings"
+    cycle = await cycle_now(w)
+    assert (cycle.n, cycle.state, cycle.hold_reason) == (2, "held", "two_failed_reviews")
