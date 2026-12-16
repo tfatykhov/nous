@@ -18,7 +18,7 @@ from goals_support import reset_goal_report_channel  # noqa: F401
 from sqlalchemy import func, select, update
 from test_goal_teams_assign import assign, tools, world
 from test_team_review_ready import SUMMARY, finish_runs, out_file, passed, stale
-from test_team_review_runs import SKILL_TEXT, TEXT, answer, cycle_now, goal_now, ready, reviews, step, turns
+from test_team_review_runs import BUG, SKILL_TEXT, TEXT, answer, cycle_now, goal_now, ready, reviews, step, turns
 
 from nous import team_task
 from nous.api import box_tools
@@ -113,6 +113,26 @@ async def test_a_missing_commit_is_a_finding_an_approving_reviewer_and_critic_ca
     [upheld] = row.verdict["upheld"]
     assert (upheld["id"], upheld["file"], upheld["line"], upheld["quote"]) == ("H1", NAME, 3, MISSING)
     assert row.state == "findings" and HEAD in upheld["claim"]
+
+
+async def test_a_missing_commit_at_the_run_cap_is_findings_never_unresolved(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    async def check(goal, commits):
+        return [team_task.CommitCheck(f"Commit {BASE}: found.\n{MISSING}\n", {BASE: "found", HEAD: "missing"})]
+
+    w = await with_commits(runner_env, tmp_path, monkeypatch, check)
+    assert await collect(w) == "checked the commits"
+    assert await step(w) == "started the reviewer, exchange 1"
+    finding = {"id": "F1", "severity": "P1", "claim": "the teapot price is wrong", **{**BUG, "file": w.rel}}
+    keep = [{"id": "F1", "action": "maintain", "why": "it is wrong", "cite": {**BUG, "file": w.rel}}]
+    doubt = {"verdicts": [{"id": "F1", "verdict": "DISAGREE_CONCERN", "why": "I am not sure"}]}
+    assert await answer(w, {"verdict": "findings", "findings": [finding]}) == "started the critic, exchange 1"
+    assert await answer(w, doubt) == "started the reviewer, exchange 2"
+    assert await answer(w, {"verdict": "findings", "responses": keep}) == "started the critic, exchange 2"
+    assert await answer(w, doubt) == "started the reviewer, exchange 3"
+    assert await answer(w, None) == "started the reviewer, exchange 3"  # the retry: the sixth role run
+    assert await answer(w, {"verdict": "findings", "responses": keep}) == "findings"  # the cap, H1 still upheld
+    assert len(await turns(w)) == 6 and (await reviews(w))[-1].state == "findings"
+    assert (await cycle_now(w)).hold_reason != "unresolved"
 
 
 async def test_a_found_commit_needs_no_finding(runner_env, tmp_path, monkeypatch):  # noqa: F811
