@@ -664,17 +664,21 @@ def register_goal_file_tool(dispatcher: Any, settings: Any, database: Database) 
         return {"content": [{"type": "text", "text": f"{head}\n{as_tool_data(body)}" + (f"\n{more}" if more else "")}]}
 
     async def read_goal_file(
-        path: str = "", after: str = "", _task: team_task.TeamTask | None = None, _boxed: bool = False
+        path: str = "",
+        after: str = "",
+        _task: team_task.TeamTask | None = None,
+        _boxed: bool = False,
+        _review: bool = False,
     ) -> dict[str, Any]:
         if _task is None or _task == team_task.UNREADABLE:
             return error(f"'{READ_GOAL_FILE}' is not available in this turn.")
-        try:
-            frozen = await _frozen_of(_task)
-        except Exception as e:
-            logger.warning("read_goal_file: whether the task reviews was not read (%s)", type(e).__name__)
-            return error("the file cannot be read now.")
-        if frozen is not None:  # a review role's run reads the frozen copies of its review and nothing else
-            return await _read_frozen(*frozen, path, after)
+        if _review:  # a review role's run (its run's stamp) reads the frozen copies of its review and nothing else
+            try:
+                frozen = await _frozen_of(_task)
+            except Exception as e:
+                logger.warning("read_goal_file: the review's files were not read (%s)", type(e).__name__)
+                return error("the file cannot be read now.")
+            return await _read_frozen(*(frozen or ([], {})), path, after)
         if not path:
             try:
                 return await _listed(_task, after, _boxed)

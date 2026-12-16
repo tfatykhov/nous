@@ -209,7 +209,7 @@ def _replaced(tasks: Sequence[tuple[int, TaskView]]) -> set[tuple[int, int]]:
         view = by_key[key]
         if view.state == DONE:
             return True
-        if not (view.state in ENDED_RUNS or view.task.not_started == BLOCKED):
+        if view.task.dropped_at is not None or not (view.state in ENDED_RUNS or view.task.not_started == BLOCKED):
             return False  # active or retryable work is never settled by a replacement
         return any(later not in seen and settled(later, seen | {later}) for later in redone.get(key, []))
 
@@ -219,23 +219,29 @@ def _replaced(tasks: Sequence[tuple[int, TaskView]]) -> set[tuple[int, int]]:
 def unready(tasks: Sequence[tuple[int, TaskView]], session_n: int) -> list[str]:
     """Why the cycle's work is not ready for review, one line per task, [] when it is. Queued, working, waiting work
     and work the check stopped always count, whatever replaced it. A task that ended without its work (failed,
-    cancelled, unfinished, never started) counts unless a later chain of tasks that continue it ends done. A task the
-    harness dropped never counts."""
+    cancelled, unfinished, never started) counts unless a later chain of tasks that continue it (of its session) ends
+    done, or the lead dropped it (``task_drop``). A task the harness dropped never counts."""
     settled = _replaced(tasks)
     problems = []
     for n, view in tasks:
         task = view.task
-        if task.not_started == DROPPED or (n, task.n) in settled or view.state == DONE:
+        if task.not_started == DROPPED or task.dropped_at is not None or (n, task.n) in settled or view.state == DONE:
             continue
-        name = f"task {task.n}" if n == session_n else f"task {task.n} of session {n}"
+        here = n == session_n
+        name = f"task {task.n}" if here else f"task {task.n} of session {n}"
+        redo = (
+            f"redo it with continues, or drop it with task_drop(task={task.n}, why=...)"
+            if here
+            else f"drop it with task_drop(session={n}, task={task.n}, why=...) and give its work out again"
+        )
         if task.not_started == WAITING:
             problems.append(f"{name} is waiting for the tasks it comes after")
         elif task.not_started == BLOCKED:
-            problems.append(f"{name} was never started: a task it came after did not finish; redo it with continues")
+            problems.append(f"{name} was never started, as a task it came after did not finish: {redo}")
         elif task.not_started is not None:
             problems.append(f"{name} was not started: the check stopped it")
         elif view.state in ENDED_RUNS:
-            problems.append(f"{name} is {view.state}: redo it with continues")
+            problems.append(f"{name} is {view.state}: {redo}")
         else:
             problems.append(f"{name} is {view.state}")
     return problems

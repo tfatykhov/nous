@@ -226,11 +226,16 @@ def test_a_replacement_that_is_itself_open_settles_nothing():
     from nous.goals.team_work import TaskView
 
     def view(n, status, outcome=None, continues=None):
-        task = SimpleNamespace(n=n, continues_n=continues, not_started=None, run_id=n, lost_runs=0, root_id="r")
+        task = SimpleNamespace(
+            n=n, continues_n=continues, not_started=None, run_id=n, lost_runs=0, root_id="r", dropped_at=None
+        )
         return 1, TaskView(task, SimpleNamespace(status=status, final_outcome=outcome))  # type: ignore[arg-type]
 
     tasks = [view(1, "failed", "errored"), view(2, "running", None, 1)]
-    assert review_flow.unready(tasks, 1) == ["task 1 is failed: redo it with continues", "task 2 is working"]
+    assert review_flow.unready(tasks, 1) == [
+        "task 1 is failed: redo it with continues, or drop it with task_drop(task=1, why=...)",
+        "task 2 is working",
+    ]
 
 
 # ---- 5: a delivery of fresh passed work only ---------------------------------------------------------------------
@@ -363,3 +368,52 @@ def test_names_too_long_or_differing_only_in_case_are_refused():
     with pytest.raises(review_flow.NotReady, match="differ only in case"):
         review_flow.check_names(["out/Prices.csv", "out/prices.csv"])
     review_flow.check_names(["out/a.csv", "out/b.csv"])
+
+
+async def test_the_lead_drops_a_failed_task_of_an_earlier_session(runner_env, tmp_path):  # noqa: F811
+    from nous.goals.team_tools import make_team_tools
+    from nous.storage.models import GoalJournal
+
+    w = await world(runner_env, tmp_path)
+    await assign(w)
+    await run_state(w, 1, "failed", "errored")
+    async with w.db.session() as s:
+        await s.execute(
+            update(GoalSession).where(GoalSession.id == w.row.id).values(ended_at=func.now(), outcome="interrupted")
+        )
+        await s.execute(update(Intention).where(Intention.root_id == w.root.id).values(state="closed"))
+        await s.commit()
+    root_id = await w.driver.start_session(w.goal.id, trigger="run_now")
+    async with w.db.session() as s:
+        w.row = await s.scalar(select(GoalSession).where(GoalSession.root_id == root_id))
+        w.root = await s.get(Intention, root_id)
+    assert "task_drop" in make_team_tools(tools(w))
+    said, error = await tools(w).ready_for_review(summary=SUMMARY)
+    assert error and "task 1 of session 1 is failed: drop it with task_drop(session=1, task=1" in said, said
+    rev = (await cycle_of(w)).rev
+    said, error = await tools(w).task_drop(
+        session=1, task=1, why="The source site was down; task 1 of this session redoes it."
+    )
+    assert not error and said.startswith("Task 1 of session 1 is dropped"), said
+    assert (await cycle_of(w)).rev == rev + 1
+    said, error = await tools(w).task_drop(session=1, task=1, why="again")
+    assert not error and "dropped already" in said
+    said, error = await tools(w).ready_for_review(summary=SUMMARY)
+    assert not error and "Candidate 1" in said, said
+    async with w.db.session() as s:
+        texts = list(await s.scalars(select(GoalJournal.text).where(GoalJournal.goal_id == w.goal.id)))
+    assert any("The lead dropped task 1 of session 1" in text for text in texts)
+
+
+async def test_only_a_task_that_ended_without_its_work_can_be_dropped(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    await assign(w)
+    said, error = await tools(w).task_drop(task=1, why="not needed")
+    assert error and "task 1 is queued: only a task that ended without its work" in said, said
+    said, error = await tools(w).task_drop(task=7, why="x")
+    assert error and "task 7 is not a build task" in said, said
+    said, error = await tools(w).task_drop(task=1, why="")
+    assert error and "why is required" in said, said
+    w.env.settings._goal_review_enabled = False
+    said, error = await tools(w).task_drop(task=1, why="x")
+    assert error and "switched off" in said, said

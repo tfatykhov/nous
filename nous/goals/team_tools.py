@@ -301,15 +301,39 @@ TEAM_STATUS_SCHEMA: dict[str, Any] = {
 }
 
 
+DROP_WHY_MAX = 500
+TASK_DROP_SCHEMA: dict[str, Any] = {
+    "name": "task_drop",
+    "description": (
+        "Drop a task of this goal that ended without its work (failed, was cancelled, could not finish, or was never "
+        "started), of this session or an earlier one, so it no longer keeps the work from being ready for review. Give "
+        "its work out again as a new task if it is still needed. The drop is in the goal's journal."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "task": {"type": "integer", "minimum": 1, "description": "The task's number in its session."},
+            "session": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "The number of the session the task was given out in. Leave it out for this session.",
+            },
+            "why": {"type": "string", "description": f"Why it is dropped, at most {DROP_WHY_MAX} characters."},
+        },
+        "required": ["task", "why"],
+    },
+}
+
+
 READY_FOR_REVIEW_SCHEMA: dict[str, Any] = {
     "name": "ready_for_review",
     "description": (
         "Call this once the team's work on this goal is finished, before you deliver it or claim done: an independent "
-        "reviewer checks the work against the goal. Every task must be done, dropped, or redone by a later done task "
-        "(continues). The files you name are frozen as they are now. If the review finds problems, it tells you what "
-        "they are: give out the fixes, then call ready_for_review again. After it passes, deliver where the goal asks "
-        "(a member's upload or merge is a task with purpose delivery), then claim done with goal_note. Any other task "
-        "given out after this call makes the frozen work stale."
+        "reviewer checks the work against the goal. Every task must be done, dropped (task_drop), or redone by a later "
+        "done task (continues). The files you name are frozen as they are now. If the review finds problems, it tells "
+        "you what they are: give out the fixes, then call ready_for_review again. After it passes, deliver where the "
+        "goal asks (a member's upload or merge is a task with purpose delivery), then claim done with goal_note. Any "
+        "other task given out after this call makes the frozen work stale."
     ),
     "input_schema": {
         "type": "object",
@@ -1806,6 +1830,68 @@ class TeamTools:
         task.cycle_n = cycle.n
         await review_flow.bump_rev(s, cycle, now)
 
+    # ---- task_drop ---------------------------------------------------------------------------------------------
+
+    async def task_drop(self, **kwargs: Any) -> tuple[str, bool]:
+        try:
+            return await self._task_drop(kwargs), False
+        except _REFUSALS as refused:
+            return f"Error: {_why_refused(refused)}. Nothing was dropped.", True
+        except Exception as exc:
+            logger.warning("review: task_drop failed: %s", _trace(exc))
+            return FAILED.format(tool="task_drop").replace("started", "dropped"), True
+
+    async def _task_drop(self, kwargs: dict[str, Any]) -> str:
+        """Under the session's, the goal's and the cycle's locks: a build task of the current review cycle that ended
+        without its work is dropped by the lead, which changes the cycle's work once (``bump_rev``), with a journal
+        line. Only while the review is on: off, nothing needs it."""
+        if not review_flow.enabled(self._settings):
+            raise _Refused("the owner has the review switched off: nothing waits on a task that failed")
+        number, session_n = kwargs.get("task"), kwargs.get("session")
+        if not all(type(x) is int and x >= 1 for x in (number, 1 if session_n is None else session_n)):
+            raise _Refused("task (and session, if given) must be positive numbers")
+        why = kwargs.get("why")
+        if not isinstance(why, str) or not why.strip() or len(why) > DROP_WHY_MAX:
+            raise _Refused(f"why is required, at most {DROP_WHY_MAX} characters")
+        if (found := secret_found(why)) is not None:
+            raise _Refused(f"why holds what looks like a password or a key, {found}")
+        async with self._db.session() as s:
+            row, goal = await self._locked(s)
+            if not row.team:
+                raise _Refused("only the lead of a team drops its tasks")
+            _runs(row, goal)
+            cycle = await review_flow.current_cycle(s, self._agent_id, goal.id)
+            session_n = row.n if session_n is None else session_n
+            found_task = next(
+                (
+                    (n, view)
+                    for n, view in ([] if cycle is None else await review_flow.cycle_tasks(s, cycle))
+                    if (n, view.task.n) == (session_n, number)
+                ),
+                None,
+            )
+            name = f"task {number}" if session_n == row.n else f"task {number} of session {session_n}"
+            if cycle is None or found_task is None:
+                raise _Refused(f"{name} is not a build task of this goal's work under review")
+            task, state = found_task[1].task, found_task[1].state
+            if task.dropped_at is not None or task.not_started == DROPPED:
+                return f"{name.capitalize()} is dropped already."
+            if not (state in review_flow.ENDED_RUNS or task.not_started == BLOCKED):
+                raise _Refused(f"{name} is {state}: only a task that ended without its work can be dropped")
+            now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
+            task.dropped_at, task.dropped_why, task.updated_at = now, why.strip(), now
+            await review_flow.bump_rev(s, cycle, now)
+            self._store.add_journal_row(
+                s,
+                goal.id,
+                "state",
+                f"The lead dropped {name} ({task.title[:120]}): {why.strip()}",
+                actor="chain",
+                session_n=row.n,
+            )
+            await s.commit()
+        return f"{name.capitalize()} is dropped: it no longer keeps the work from being ready for review."
+
     # ---- ready_for_review --------------------------------------------------------------------------------------
 
     async def ready_for_review(self, **kwargs: Any) -> tuple[str, bool]:
@@ -2542,6 +2628,8 @@ class TeamTools:
                 line += f", run {task.run_id}"
             if task.continues_n is not None:
                 line += f", continues task {task.continues_n}"
+            if task.dropped_at is not None:
+                line += ", dropped by you"
             if given := list(dict.fromkeys(str(item["from"]) for item in task.inputs if item.get("kind") == HANDED)):
                 line += f", handed what task{'s' if len(given) > 1 else ''} {', '.join(given)} wrote"
             if task.not_started in ("found", "found_twice", DROPPED):
@@ -2628,4 +2716,5 @@ def make_team_tools(tools: TeamTools) -> dict[str, tuple[dict[str, Any], Executo
     }
     if review_flow.enabled(tools._settings):
         made["ready_for_review"] = (READY_FOR_REVIEW_SCHEMA, tools.ready_for_review)
+        made["task_drop"] = (TASK_DROP_SCHEMA, tools.task_drop)
     return made

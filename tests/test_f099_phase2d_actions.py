@@ -769,6 +769,7 @@ async def test_no_owner_action_is_a_tool_a_model_can_call(runner_env):  # noqa: 
         "task_assign",
         "team_status",
         "ready_for_review",
+        "task_drop",
     }
 
 

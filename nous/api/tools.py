@@ -837,7 +837,7 @@ class ToolDispatcher:
             if name.startswith(SANDBOX_SERVICE_PREFIX):
                 args = {**args, "_box": ctx.box, "_run_id": ctx.subtask_id}
             if name == READ_GOAL_FILE:
-                args = {**args, "_task": ctx.team_task, "_boxed": ctx.box is not None}
+                args = {**args, "_task": ctx.team_task, "_boxed": ctx.box is not None, "_review": ctx.review}
             if name == "write_file" and ctx.one_folder:
                 # A coordinator writes in its session's folder, a team task's run in its task's: the tool asks again,
                 # at the write.

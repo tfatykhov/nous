@@ -728,10 +728,14 @@ async def _start_role(
     task.run_id = run.id
     s.add(task)
     await s.flush()
+    if (task.purpose, task.run_id, task.goal_id, task.cycle_n) != ("review", run.id, row.goal_id, row.cycle_n):
+        raise RuntimeError("a review turn binds only its own review task and run")  # never: the rows were made here
     s.add(
         GoalReviewTurn(
             agent_id=settings.agent_id,
             review_id=row.id,
+            goal_id=row.goal_id,
+            cycle_n=row.cycle_n,
             loop=1,
             exchange=exchange,
             role=role,

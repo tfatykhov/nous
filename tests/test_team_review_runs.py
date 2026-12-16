@@ -287,10 +287,10 @@ async def test_a_review_run_reads_only_its_frozen_copies(runner_env, tmp_path): 
     async with w.db.session() as s:
         task = await s.get(TeamTask, turn.task_id)
     stamp = team_task.TeamTask(task.id, task.root_id, task.n, task.token_cap)
-    got = await read(path=w.rel, _task=stamp)
+    got = await read(path=w.rel, _task=stamp, _review=True)
     text = got["content"][0]["text"]
     assert "teapot,19.50" in text and "changed after" not in text and "2| teapot" in text
-    other = await read(path=f"intentions/{w.root.id}/tasks/1/notes.md", _task=stamp)
+    other = await read(path=f"intentions/{w.root.id}/tasks/1/notes.md", _task=stamp, _review=True)
     assert other.get("is_error") and "not one of the files of the work" in other["content"][0]["text"]
 
 

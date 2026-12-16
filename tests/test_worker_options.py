@@ -177,6 +177,7 @@ RUNS_OR_STARTS = {
     "goal_plan",
     "task_assign",  # a task of a team
     "ready_for_review",  # a team's finished work, frozen for review
+    "task_drop",  # the lead drops a team task that ended without its work
 }
 NEITHER = {
     "box_keep",  # a file of the sandbox, into the task's own folder

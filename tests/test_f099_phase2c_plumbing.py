@@ -145,6 +145,7 @@ def test_the_extra_tool_names_collide_with_no_registered_tool_and_are_not_in_the
         "task_assign",
         "team_status",
         "ready_for_review",
+        "task_drop",
     }
     assert extra_names == set(tool_policy.INTERNAL_ONLY_EXTRA_TOOLS)
     assert not extra_names & _registered_names()

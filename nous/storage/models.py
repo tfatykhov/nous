@@ -945,6 +945,9 @@ class TeamTask(Base):
     # after its cycle's review passed that hands the reviewed work on.
     purpose: Mapped[str] = mapped_column(Text, nullable=False, default="build", server_default="build")
     cycle_n: Mapped[int | None] = mapped_column(Integer)
+    # Migration 152: the lead dropped this build task, which ended without its work (``task_drop``), and why.
+    dropped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    dropped_why: Mapped[str | None] = mapped_column(Text)
     round_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())

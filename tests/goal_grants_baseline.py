@@ -79,7 +79,7 @@ MCP_NOTED = {MCP_ON: True, MCP_OFF: False}
 # Newer than the record: the per-turn tools of a team's coordinator, and the sandbox's and the members' own, which no
 # turn of it is offered.
 SINCE = frozenset(
-    {"task_assign", "team_status", "ready_for_review", "box_run", "box_keep", "read_goal_file", "read_skill"}
+    {"task_assign", "team_status", "ready_for_review", "task_drop", "box_run", "box_keep", "read_goal_file", "read_skill"}
 )
 TOOLS: tuple[str, ...] = (*sorted(set(TOOL_CLASSES) - SINCE), UNKNOWN, MCP_ON, MCP_OFF, MCP_GONE)
 SCHEMA = {"type": "object", "properties": {}}

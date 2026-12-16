@@ -20,6 +20,9 @@
 --     review is made up, and on a cycle that is not held it becomes NULL.
 --   team_tasks.purpose: delivery is added, a task given out after a review passed that hands the reviewed work on.
 --     It does not change the work under review.
+--   team_tasks.dropped_at, dropped_why: the lead dropped a build task that ended without its work (failed, cancelled,
+--     could not finish, never started), with its reason. A dropped task no longer keeps the review cycle's work from
+--     being ready. Both set or neither.
 --   goal_review_turns: one row per role run of a review, keyed by loop, exchange (at most 3), role and attempt. The
 --     row names the team task the harness gave the reviewer or the critic (a member of purpose review, shown with
 --     the team), its run, the machine envelope the harness read from the run and the role's final block. Like 150's
@@ -75,6 +78,10 @@ ALTER TABLE brain.goal_review_cycles ADD CONSTRAINT goal_review_cycles_hold_reas
 
 ALTER TABLE brain.team_tasks DROP CONSTRAINT IF EXISTS team_tasks_purpose_check;
 ALTER TABLE brain.team_tasks ADD CONSTRAINT team_tasks_purpose_check CHECK (purpose IN ('build', 'review', 'delivery'));
+ALTER TABLE brain.team_tasks ADD COLUMN IF NOT EXISTS dropped_at TIMESTAMPTZ;
+ALTER TABLE brain.team_tasks ADD COLUMN IF NOT EXISTS dropped_why TEXT;
+ALTER TABLE brain.team_tasks DROP CONSTRAINT IF EXISTS chk_team_tasks_dropped;
+ALTER TABLE brain.team_tasks ADD CONSTRAINT chk_team_tasks_dropped CHECK ((dropped_at IS NULL) = (dropped_why IS NULL));
 
 CREATE TABLE IF NOT EXISTS brain.goal_review_turns (
     agent_id   TEXT        NOT NULL,
