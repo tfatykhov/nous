@@ -498,6 +498,74 @@ async def test_switched_off_at_a_roles_start_starts_nothing(runner_env, tmp_path
     assert [(t.role, t.state) for t in await turns(w)] == [("reviewer", "running")]  # nothing of the step kept
 
 
+async def test_switched_off_in_the_budget_read_with_nothing_left_holds_nothing(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    import dataclasses
+
+    from nous.goals.team_tools import TeamTools
+
+    w = await ready(runner_env, tmp_path)
+    original = TeamTools._numbers
+
+    async def numbers(*args, **kwargs):
+        got = await original(*args, **kwargs)
+        w.env.settings._goal_review_enabled = False  # while the role's start reads the budget, which is spent
+        return dataclasses.replace(got, left=0, goal_left=0)
+
+    monkeypatch.setattr(TeamTools, "_numbers", numbers)
+    assert await answer(w, {"verdict": "approve"}) is None
+    assert [(t.role, t.state) for t in await turns(w)] == [("reviewer", "running")]
+    [row] = await reviews(w)
+    assert row.state == "running" and row.verdict is None
+    assert (await cycle_now(w)).state == "open" and (await goal_now(w)).state == "active"
+
+
+async def test_switched_off_while_a_hold_is_written_commits_nothing(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    [r1] = await turns(w)
+    [row] = await reviews(w)
+    original = review_runs._outcome
+
+    async def outcome(*args, **kwargs):
+        got = await original(*args, **kwargs)
+        w.env.settings._goal_review_enabled = False  # after the hold is written, before it commits
+        return got
+
+    monkeypatch.setattr(review_runs, "_outcome", outcome)
+    give_up = (w.db, w.env.settings, w.env.heart, w.store, w.goal.id, "it broke")
+    assert await review_runs.give_up(*give_up, review_id=row.id, run_id=r1.run_id) is None
+    assert (await cycle_now(w)).state == "open" and (await goal_now(w)).state == "active"
+    assert [(t.role, t.state) for t in await turns(w)] == [("reviewer", "running")]
+
+
+async def test_a_finding_upheld_early_survives_the_run_cap(runner_env, tmp_path):  # noqa: F811
+    """R1 raises F1 and F2; C1 upholds F1 and doubts F2, R and C argue F2 until the sixth role run: findings, with F1
+    back to the lead as one quality failure, never an unresolved hold."""
+    w = await ready(runner_env, tmp_path)
+    cite = {**BUG, "file": w.rel}
+    other = {"file": w.rel, "line": 1, "quote": "kettle,9.99"}
+    findings = [
+        {"id": "F1", "severity": "P1", "claim": "the teapot price is wrong", **cite},
+        {"id": "F2", "severity": "P2", "claim": "the kettle price is stale", **other},
+    ]
+    doubt = {"verdicts": [{"id": "F2", "verdict": "DISAGREE_CONCERN", "why": "I am not sure"}]}
+    keep = {"verdict": "findings", "responses": [{"id": "F2", "action": "maintain", "why": "it is", "cite": other}]}
+    assert await answer(w, {"verdict": "findings", "findings": findings}) == "started the critic, exchange 1"
+    agree_and_doubt = [{"id": "F1", "verdict": "AGREE"}, *doubt["verdicts"]]
+    assert await answer(w, {"verdicts": agree_and_doubt}) == "started the reviewer, exchange 2"
+    assert await answer(w, keep) == "started the critic, exchange 2"
+    assert await answer(w, doubt) == "started the reviewer, exchange 3"
+    assert await answer(w, None) == "started the reviewer, exchange 3"  # one error: the retry is the sixth run
+    assert await answer(w, keep) == "findings"
+    [row] = await reviews(w)
+    assert row.state == "findings" and [f["id"] for f in row.verdict["upheld"]] == ["F1"]
+    async with w.db.session() as s:
+        [inbox] = (
+            await s.scalars(select(ResultInbox).where(ResultInbox.source_id == (await turns(w))[-1].run_id))
+        ).all()
+    assert "F1" in inbox.body and "quality review 1 of 2" in inbox.body
+    assert (await cycle_now(w)).state == "open"
+
+
 async def test_a_lost_review_run_is_not_run_again_and_counts_as_the_retry(runner_env, tmp_path):  # noqa: F811
     from nous.goals.team_work import requeue_team_runs
 

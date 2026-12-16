@@ -574,7 +574,7 @@ class BoxTools:
                 result = await held.run(command, task=EVIDENCE_TASK, timeout=EVIDENCE_SECONDS, cwd=".")
             except BoxRefused as exc:
                 if exc.code == "busy":
-                    raise  # the next tick tries again; the third failure in a row holds the review
+                    raise  # the driver's next tick tries again: busy is never a failure
                 why = _REFUSED.get(exc.code, exc.code)
                 raise team_task.EvidenceUnavailable(f"the sandbox refused the check: {why}") from None
             except (BoxDown, BoxLost):

@@ -473,13 +473,12 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
         return replace(step, held=held, turn=_failed_turn(running, run, str(held)))
     step = replace(step, persona=persona, model=model, frozen=frozen, names=tuple(name for name, _, _ in items))
     state = review_judge.replay(_accepted(turns, row), frozen, forced)
-    cap = review_judge.Next("findings" if state.forced else "unresolved")  # a harness finding outlives the cap
     done = [(t.role, t.exchange) for t in turns if t.state == "done"]
     runs = len(turns)
     if running is None:  # nothing ran yet, or a turn to start after a crash between two steps
         nxt = review_judge.decide(state, done)
         if nxt.kind == "run" and runs >= ROLE_RUNS_MAX:
-            nxt = cap
+            nxt = _cap(state)
         return replace(step, state=state, next=nxt, attempt=1)
     assert run is not None
     ok = run.status == "completed" and run.final_outcome == "completed"
@@ -496,16 +495,22 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
             done.append((running.role, running.exchange))
             nxt = review_judge.decide(state, done)
             if nxt.kind == "run" and runs >= ROLE_RUNS_MAX:
-                nxt = cap
+                nxt = _cap(state)
             return replace(step, turn=("done", parsed.model_dump(), None), state=state, next=nxt)
     failed = sum(1 for t in turns if t.state == "failed") + 1
     if failed > RETRIES:
         held = Held("reviewer_unavailable", f"a second role run of this review failed, the {running.role}'s: {why}")
         return replace(step, turn=("failed", None, why[:2000]), held=held)
     if runs >= ROLE_RUNS_MAX:
-        return replace(step, turn=("failed", None, why[:2000]), state=state, next=cap)
+        return replace(step, turn=("failed", None, why[:2000]), state=state, next=_cap(state))
     again = review_judge.Next("run", running.role, running.exchange)
     return replace(step, turn=("failed", None, why[:2000]), state=state, next=again, attempt=running.attempt + 1)
+
+
+def _cap(state: review_judge.State) -> review_judge.Next:
+    """The outcome when the role runs are used up: as ``review_judge.decide`` at C3, findings if any is upheld (by the
+    critic or the harness), else unresolved."""
+    return review_judge.Next("findings" if state.upheld or state.forced else "unresolved")
 
 
 def _failed_turn(running: GoalReviewTurn | None, run: Subtask | None, why: str) -> tuple[str, None, str] | None:
@@ -577,6 +582,8 @@ async def advance(db: Any, settings: Any, heart: Any, store: Any, goal_id: uuid.
                 said = step.next.kind
             else:
                 return None
+        if not review_flow.enabled(settings):  # switched off while the step was made: none of it is committed
+            return None
         await s.commit()
     if cancel is not None:
         try:
@@ -634,6 +641,8 @@ async def collect(
             for item, found in zip(review_flow.item_rows(settings.agent_id, row.id, items), texts, strict=True):
                 item.role, item.original_path, item.producer = "source", None, {"commits": found.shas}
                 s.add(item)
+            if not review_flow.enabled(settings):  # read again after the evidence query: off, nothing is kept
+                return "checked the commits, for a review that went on meanwhile"
             await s.commit()
             kept = True
     finally:
@@ -684,6 +693,8 @@ async def give_up(
                 s, settings, store, goal, cycle, row, session, cancel, "held", Held("reviewer_unavailable", why), now
             )
             said = "held: reviewer_unavailable"
+        if not review_flow.enabled(settings):  # switched off meanwhile: nothing held, nothing paused
+            return None
         await s.commit()
     if cancel is not None:
         try:
@@ -850,7 +861,7 @@ async def _start_role(
     step: Step,
     turns: Sequence[GoalReviewTurn],
 ) -> uuid.UUID:
-    """The next role's task, its input file, its run and its turn, in the caller's transaction. Raises Held."""
+    """The next role's task, its run and its turn, in the caller's transaction. Raises Held, or SwitchedOff."""
     from nous.goals.team_tools import TeamTools
     from nous.goals.team_work import task_text, tasks_of
     from nous.goals.tools import GoalSessionRef
@@ -865,6 +876,8 @@ async def _start_role(
     tools = TeamTools(db, settings, heart, store, ref, arrival_n=0, deadline=0.0)
     views = await tasks_of(s, settings.agent_id, session.id)
     numbers = await tools._numbers(s, session, goal, views)
+    if not review_flow.enabled(settings):  # read after the budget: switched off, no role and no no_capacity hold
+        raise SwitchedOff()
     if min(numbers.left, numbers.goal_left) < int(goal.task_token_cap):
         raise Held(
             "no_capacity",
@@ -913,8 +926,6 @@ async def _start_role(
         text_hash=digest,
         cycle_n=row.cycle_n,
     )
-    if not review_flow.enabled(settings):  # the last await before the run: switched off, no role starts
-        raise SwitchedOff()
     stamp = team_task.build_stamp(team_task.TeamTask(task.id, session.root_id, n, task.token_cap))
     spec = intentions.with_bounds(
         IntentionSpec(
