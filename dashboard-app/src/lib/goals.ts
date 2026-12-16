@@ -172,6 +172,7 @@ export interface GoalDetail extends GoalRow {
 // server, and shown as text nodes only.
 
 export type ReviewPhase = 'building' | 'ready' | 'reviewing' | 'findings' | 'passed' | 'held';
+export type HeldReason = 'two_failed_reviews' | 'unresolved' | 'reviewer_unavailable' | 'no_capacity';
 export interface ReviewCheck { id: string; result: 'pass' | 'fail' | 'not_run'; refs: string[] }
 export interface ReviewCycle {
   n: number;
@@ -180,6 +181,7 @@ export interface ReviewCycle {
   generation: number;
   round: number;
   sched_date: string | null;
+  held_reason: HeldReason | null;
   hold_reason: string | null;
   findings: string[];
   findings_total: number;
@@ -207,6 +209,13 @@ export function phaseWords(cycle: Pick<ReviewCycle, 'phase' | 'round'>): { text:
     default: return { text: String(cycle.phase), tone: 'neutral' };
   }
 }
+/** Why a cycle is held, in words. */
+export const HELD_REASON_WORDS: Record<HeldReason, string> = {
+  two_failed_reviews: 'Failed review twice',
+  unresolved: 'Reviewer and critic could not agree',
+  reviewer_unavailable: 'The reviewer could not run',
+  no_capacity: 'Not enough budget left to review',
+};
 export const CHECK_RESULT_WORDS: Record<ReviewCheck['result'], string> = { pass: 'Passed', fail: 'Failed', not_run: 'Not run' };
 export const REVIEW_FINDINGS_TITLE = 'What the reviewer found';
 export const REVIEW_CHECKS_TITLE = 'Checks';

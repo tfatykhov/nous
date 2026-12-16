@@ -14,6 +14,7 @@ def held_cycle(n: int = 1, version: int = 3) -> CycleView:
         generation=2,
         round=2,
         sched_date=None,
+        held_reason="two_failed_reviews",
         hold_reason="round 2 did not pass",
         findings=["F1: the report cites a file that is not in the candidate"],
         checks=[

@@ -7,7 +7,7 @@ import re
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 from goal_routes_support import FORBIDDEN, OWNER, active, send, settings_for
@@ -122,6 +122,14 @@ def test_the_view_is_the_live_policy_and_the_cycle_with_its_phase() -> None:
     for phase in ("building", "ready", "reviewing", "findings", "passed", "held"):
         shown = review_field(review_view({**cycle, "phase": phase}))["cycle"]
         assert shown == {**cycle, "phase": phase, "findings_total": 1, "checks_total": 3}
+
+
+@pytest.mark.parametrize(
+    ("held_reason", "shown"),
+    [(reason, reason) for reason in get_args(contract.HeldReason)] + [(None, None), ("inconclusive", None), (5, None)],
+)
+def test_the_held_reason_is_one_the_contract_names_or_none(held_reason: Any, shown: Any) -> None:
+    assert review_field(review_view({**held_cycle(), "held_reason": held_reason}))["cycle"]["held_reason"] == shown
 
 
 def test_the_reviewers_text_is_bounded_in_number_and_length() -> None:
@@ -279,3 +287,5 @@ def test_the_screen_reads_exactly_the_fields_the_route_sends() -> None:
     assert set(field["cycle"]["checks"][0]) == fields("ReviewCheck")
     phases = re.search(r"export type ReviewPhase = ([^;]+);", source).group(1)
     assert re.findall(r"'(\w+)'", phases) == ["building", "ready", "reviewing", "findings", "passed", "held"]
+    reasons = re.search(r"export type HeldReason = ([^;]+);", source).group(1)
+    assert tuple(re.findall(r"'(\w+)'", reasons)) == get_args(contract.HeldReason)

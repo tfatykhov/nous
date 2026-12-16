@@ -7,7 +7,7 @@ import { type GoalReview as Review, type ReviewCycle } from '../../lib/goals';
 // shapes are those of nous/goals/review_contract.py and tests/review_contract_fixtures.py; every value is made up.
 
 const HELD: ReviewCycle = {
-  n: 1, version: 3, phase: 'held', generation: 2, round: 2, sched_date: null, hold_reason: 'round 2 did not pass',
+  n: 1, version: 3, phase: 'held', generation: 2, round: 2, sched_date: null, held_reason: 'two_failed_reviews', hold_reason: 'round 2 did not pass',
   findings: ['F1: the report cites a file that is not in the candidate'], findings_total: 1,
   checks: [
     { id: 'c1', result: 'pass', refs: ['obs-call_1'] },
@@ -16,7 +16,7 @@ const HELD: ReviewCycle = {
   ],
   checks_total: 3, can_restart: true,
 };
-const OPEN: ReviewCycle = { ...HELD, phase: 'building', generation: 0, round: 0, hold_reason: null, findings: [], findings_total: 0, checks: [], checks_total: 0, can_restart: false };
+const OPEN: ReviewCycle = { ...HELD, phase: 'building', generation: 0, round: 0, held_reason: null, hold_reason: null, findings: [], findings_total: 0, checks: [], checks_total: 0, can_restart: false };
 const view = (cycle: ReviewCycle = HELD, over: Partial<Review> = {}): Review => ({ enabled: true, model: 'auto', cycle, ...over });
 const show = (cycle: ReviewCycle = HELD, over: Partial<Review> = {}) =>
   render(GoalReview, { ref: 'G-0007', review: view(cycle, over), cycle, onChanged });
@@ -48,6 +48,24 @@ describe('GoalReview', () => {
     show(cycle);
     expect(screen.getByText(words).className).toContain('status-pill');
     expect(screen.getByText('The goal is marked done only after a reviewer that did not do the work passes it.')).toBeTruthy();
+  });
+
+  it.each([
+    ['two_failed_reviews', 'Failed review twice'],
+    ['unresolved', 'Reviewer and critic could not agree'],
+    ['reviewer_unavailable', 'The reviewer could not run'],
+    ['no_capacity', 'Not enough budget left to review'],
+  ] as const)('says why it is held in words: %s', (reason, words) => {
+    show({ ...HELD, held_reason: reason });
+    expect(screen.getByText(words)).toBeTruthy();
+  });
+
+  it('says no held reason for a cycle that is not held, or for one it does not know', () => {
+    show({ ...OPEN, phase: 'reviewing', held_reason: 'two_failed_reviews' });
+    expect(screen.queryByText('Failed review twice')).toBeNull();
+    cleanup();
+    show({ ...HELD, held_reason: 'inconclusive' as never });
+    expect(document.querySelector('.held')).toBeNull();
   });
 
   it('shows the held cycle: why, findings and each check with its evidence', () => {

@@ -139,7 +139,7 @@ from nous.goals.delivery_rule import DeliveryRule, configured_chat
 from nous.goals.driver import HELD_WORDS
 from nous.goals.envelope import _RANGES, PRESETS, STALL_RANGE
 from nous.goals.grants import CREATE_CONFIRM, identity_token, lead_sentence, never_sentence, not_ready, words_for
-from nous.goals.review_contract import RESTART_ROUTE, CycleView, Phase, ReviewActionRefused, ReviewView
+from nous.goals.review_contract import RESTART_ROUTE, CycleView, HeldReason, Phase, ReviewActionRefused, ReviewView
 from nous.goals.seed import SPEND_NOTE
 from nous.goals.spend import goal_spent
 from nous.goals.store import (
@@ -887,6 +887,7 @@ def _review_cycle(cycle: dict[str, Any]) -> dict[str, Any]:
         "generation": int(cycle["generation"]),
         "round": int(cycle["round"]),
         "sched_date": None if cycle["sched_date"] is None else str(cycle["sched_date"]),
+        "held_reason": cycle["held_reason"] if cycle["held_reason"] in get_args(HeldReason) else None,
         "hold_reason": None if reason is None else clip(str(reason), REVIEW_TEXT_CHARS),
         "findings": [clip(str(text), REVIEW_TEXT_CHARS) for text in cycle.get("findings", [])[:REVIEW_FINDINGS_SHOWN]],
         "findings_total": len(cycle.get("findings", [])),

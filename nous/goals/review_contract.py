@@ -18,6 +18,9 @@ from typing import Literal, Protocol, TypedDict
 # reviews it is held for the owner.
 Phase = Literal["building", "ready", "reviewing", "findings", "passed", "held"]
 CheckResult = Literal["pass", "fail", "not_run"]  # review.Check.result
+# Why a cycle is held: two failed reviews; the reviewer and the critic did not agree; the reviewer could not run; not
+# enough budget left to review.
+HeldReason = Literal["two_failed_reviews", "unresolved", "reviewer_unavailable", "no_capacity"]
 
 # Settings (C adds them to config.py and the registry): the switch and the reviewer model, both live.
 ENABLED_SETTING = "goal_review_enabled"
@@ -50,7 +53,8 @@ class CycleView(TypedDict):
     generation: int  # the candidate the lead declared ready, counted from 1 within the cycle; 0 while building
     round: int  # failed quality reviews so far in this cycle: 0, 1 or 2
     sched_date: str | None  # ISO date of a daily goal's day; None for a one-off
-    hold_reason: str | None  # set exactly when phase == "held"
+    held_reason: HeldReason | None  # set exactly when phase == "held"
+    hold_reason: str | None  # the detail of a hold, in words (untrusted); None when there is none
     findings: list[str]
     checks: list[Check]
     can_restart: bool  # a current, held cycle of a one-off goal, not restarted before (daily goals have no restart)

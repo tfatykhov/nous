@@ -21,6 +21,12 @@ def test_settings_route_and_phases() -> None:
     assert (review_contract.MODEL_SETTING, review_contract.MODEL_DEFAULT) == ("goal_review_model", "auto")
     assert review_contract.RESTART_ROUTE == "/goals/{ref}/review/restart"
     assert get_args(review_contract.Phase) == ("building", "ready", "reviewing", "findings", "passed", "held")
+    assert get_args(review_contract.HeldReason) == (
+        "two_failed_reviews",
+        "unresolved",
+        "reviewer_unavailable",
+        "no_capacity",
+    )
     assert review_contract.STATUS == {"stale": 409, "ineligible": 409, "not_available": 503}
 
 
