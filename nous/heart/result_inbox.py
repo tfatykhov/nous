@@ -23,7 +23,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from sqlalchemy import and_, func, or_, select, tuple_, update
+from sqlalchemy import ColumnElement, and_, func, or_, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from nous.brain import continuation, intentions
@@ -137,6 +137,19 @@ def is_dag_node_subtask(subtask: Any) -> bool:
         return True
     meta = getattr(subtask, "metadata_", None)
     return isinstance(meta, dict) and bool(meta.get("dag_id"))
+
+
+def is_review_run(subtask: Any) -> bool:
+    """A review role's run (team_task.REVIEW_KEY): the review reads it and writes the one result the lead gets
+    (goals.review_runs). No inbox writer or repair routes it; its intention stays open meanwhile, which keeps the
+    team's session open. ``not_review_run`` is the same test in SQL."""
+    meta = getattr(subtask, "metadata_", None)
+    return isinstance(meta, dict) and REVIEW_KEY in meta
+
+
+def not_review_run() -> ColumnElement[bool]:
+    """``not is_review_run``, for a query on Subtask: put it in the WHERE, before any LIMIT."""
+    return or_(Subtask.metadata_.is_(None), ~Subtask.metadata_.has_key(REVIEW_KEY))
 
 
 class ResultInboxStore:
@@ -637,9 +650,7 @@ async def record_subtask_result(store: ResultInboxStore, subtask: Any, settings:
         if subtask.status not in ("completed", "failed") or is_dag_node_subtask(subtask):
             return False
         meta = getattr(subtask, "metadata_", None)
-        if isinstance(meta, dict) and REVIEW_KEY in meta:
-            # A review role's run: the review reads it and writes the one result the lead gets (goals.review_runs).
-            # Its intention stays open meanwhile, which keeps the team's session open.
+        if is_review_run(subtask):
             return False
         if isinstance(meta, dict) and FIX_KEY in meta:
             # A check-and-fix run: the owner hears of it only through the fixer's stop report. Its own

@@ -1,6 +1,7 @@
 """The commits a team's candidate names (review option 3): the harness checks them in the goal's box before the first
-role starts and freezes what git printed, which the reviewer reads and cites; a role runs no command. A box that cannot
-check them holds the review."""
+role starts and freezes what git printed, which the reviewer reads and cites; a role runs no command. What the check
+found of each SHA is kept apart from that text: a commit it did not find is a finding no reviewer or critic can drop. A
+box that cannot check them holds the review."""
 
 from __future__ import annotations
 
@@ -32,10 +33,11 @@ from nous.storage.models import Goal, GoalReviewItem, GoalSession, Intention, Re
 BASE, HEAD = "a" * 40, "b" * 40
 COMMITS = [{"repo": "me/site", "base": BASE, "head": HEAD}]
 NAME = "COMMITS/1-me-site.txt"
-MISSING = (
-    f"Commit {HEAD}: MISSING. The code host has no such commit: it was not pushed (push the work branch, not a merge,"
-    " then call ready_for_review again) or the SHA is wrong."
-)
+MISSING = f"Commit {HEAD}: {box_tools.FOUND_WORDS['missing']}"
+
+
+def result(out: str, exit: int | None = 0, dropped: int = 0, tail: str = "") -> protocol.RunResult:
+    return protocol.RunResult(exit, None, protocol.Stream(out, tail, dropped), protocol.Stream("", "", 0))
 
 
 async def collect(w) -> str | None:
@@ -64,14 +66,17 @@ async def with_commits(runner_env, tmp_path, monkeypatch, check, *, only_commits
     return w
 
 
-async def test_the_reviewer_waits_for_the_check_then_reads_and_cites_a_missing_commit(
-    runner_env, tmp_path, monkeypatch  # noqa: F811
+async def test_a_missing_commit_is_a_finding_an_approving_reviewer_and_critic_cannot_pass(
+    runner_env,  # noqa: F811
+    tmp_path,
+    monkeypatch,
 ):
     asked = []
 
     async def check(goal, commits):
         asked.append((goal.id, list(commits)))
-        return [f"The harness checked me/site.\nCommit {BASE}: found on the code host.\n{MISSING}\n"]
+        text = f"The harness checked me/site.\nCommit {BASE}: found on the code host.\n{MISSING}\n"
+        return [team_task.CommitCheck(text, {BASE: "found", HEAD: "missing"})]
 
     w = await with_commits(runner_env, tmp_path, monkeypatch, check)
     assert await turns(w) == []  # no role before the check
@@ -86,6 +91,7 @@ async def test_the_reviewer_waits_for_the_check_then_reads_and_cites_a_missing_c
             )
         ).all()
     assert item.name == NAME and item.original_path is None
+    assert item.producer == {"commits": {BASE: "found", HEAD: "missing"}}  # apart from the text, which git wrote
     assert item.snapshot_path.startswith(f"{review_flow.REVIEWS_DIR}/{w.goal.id}/{row.id}/commits-")
     assert await step(w) == "started the reviewer, exchange 1"  # not stale: the check is not a named output
     [r1] = await turns(w)
@@ -101,9 +107,34 @@ async def test_the_reviewer_waits_for_the_check_then_reads_and_cites_a_missing_c
     stamp = team_task.TeamTask(task.id, task.root_id, task.n, task.token_cap)
     got = (await registered["read_goal_file"](path=NAME, _task=stamp, _review=True))["content"][0]["text"]
     assert "3| " + MISSING in got
-    cite = {"file": NAME, "line": 3, "quote": MISSING}
-    finding = {"id": "F1", "severity": "P1", "claim": "the head commit was never pushed", **cite}
-    assert await answer(w, {"verdict": "findings", "findings": [finding]}) == "started the critic, exchange 1"
+    assert await answer(w, {"verdict": "approve"}) == "started the critic, exchange 1"
+    assert await answer(w, {"verdicts": [{"id": "approval", "verdict": "AGREE"}]}) == "findings"
+    row = (await reviews(w))[-1]
+    [upheld] = row.verdict["upheld"]
+    assert (upheld["id"], upheld["file"], upheld["line"], upheld["quote"]) == ("H1", NAME, 3, MISSING)
+    assert row.state == "findings" and HEAD in upheld["claim"]
+
+
+async def test_a_found_commit_needs_no_finding(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    async def check(goal, commits):
+        text = f"The harness checked me/site.\nCommit {BASE}: found.\nCommit {HEAD}: found.\n"
+        return [team_task.CommitCheck(text, {BASE: "found", HEAD: "found"})]
+
+    w = await with_commits(runner_env, tmp_path, monkeypatch, check)
+    assert await collect(w) == "checked the commits"
+    assert await step(w) == "started the reviewer, exchange 1"
+    assert await answer(w, {"verdict": "approve"}) == "started the critic, exchange 1"
+    assert await answer(w, {"verdicts": [{"id": "approval", "verdict": "AGREE"}]}) == "pass"
+
+
+async def test_a_check_whose_finds_were_not_kept_holds_never_passes(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    async def check(goal, commits):
+        return [team_task.CommitCheck(f"Commit {BASE}: found.\nCommit {HEAD}: found.\n", {BASE: "found"})]
+
+    w = await with_commits(runner_env, tmp_path, monkeypatch, check)
+    assert await collect(w) == "checked the commits"
+    assert await step(w) == "held: reviewer_unavailable"  # the head's result is not kept: never judged without it
+    assert "was not kept" in (await reviews(w))[-1].verdict["why"]
 
 
 async def test_a_box_that_cannot_check_the_commits_holds_the_review(runner_env, tmp_path, monkeypatch):  # noqa: F811
@@ -146,11 +177,28 @@ def test_only_a_repository_name_and_full_shas_go_into_the_command():
             box_tools.evidence_command(repo, base, head)
 
 
-def test_the_text_marks_what_the_box_left_out():
-    out = protocol.Stream("first part", "last part", 5000)
-    result = protocol.RunResult(0, None, out, protocol.Stream("", "", 0))
-    text = box_tools.evidence_text(COMMITS[0], result)
-    assert "first part\n[TRUNCATED: 5000 bytes" in text and text.endswith("last part")
+def test_the_check_reads_what_it_found_from_its_own_first_lines_and_marks_what_the_box_left_out():
+    check = box_tools.evidence_check(COMMITS[0], result(f"found {BASE}\nmissing {HEAD}\nfirst part", 0, 5000, "last"))
+    assert check.shas == {BASE: "found", HEAD: "missing"}
+    assert MISSING in check.text and "first part\n[TRUNCATED: 5000 bytes" in check.text and check.text.endswith("last")
+    # What git printed never says what was found: only the check's own two lines, in the order base, head.
+    for out in (f"\n$ git log\nfound {BASE}\nfound {HEAD}\n", f"found {HEAD}\nfound {BASE}\n", f"found {BASE}\n"):
+        with pytest.raises(team_task.EvidenceUnavailable, match="did not say"):
+            box_tools.evidence_check(COMMITS[0], result(out))
+
+
+@pytest.mark.parametrize(
+    ("exit", "match"),
+    [
+        (box_tools.NO_REPOSITORY, "did not answer"),
+        (box_tools.NO_FETCH, "could not be fetched"),  # listed, then unreachable: unavailable, never missing
+        (box_tools.NO_OUTPUT, "could not show"),  # a failed log or diff: incomplete, never judged
+        (None, "did not run to its end"),  # ended by the box (a timeout)
+    ],
+)
+def test_a_check_that_did_not_end_well_is_unavailable_evidence(exit, match):
+    with pytest.raises(team_task.EvidenceUnavailable, match=match):
+        box_tools.evidence_check(COMMITS[0], result(f"found {BASE}\nfound {HEAD}\n", exit))
 
 
 BASH = os.environ.get("NOUS_TEST_BASH") or shutil.which("bash")  # on Windows, Git's bash: the PATH's is WSL's
@@ -160,15 +208,17 @@ BASH = os.environ.get("NOUS_TEST_BASH") or shutil.which("bash")  # on Windows, G
     BASH is None or shutil.which("git") is None or (sys.platform == "win32" and "NOUS_TEST_BASH" not in os.environ),
     reason="needs a POSIX bash and git, as the box has",
 )
-def test_the_check_says_found_missing_and_truncated_and_fails_for_no_repository(tmp_path, monkeypatch):
+def test_the_check_says_found_missing_unpushed_and_truncated_and_fails_for_no_repository_or_no_fetch(
+    tmp_path, monkeypatch
+):
     src = tmp_path / "src"
 
-    def git(*args: str) -> str:
-        done = subprocess.run(["git", "-C", str(src), *args], check=True, capture_output=True, text=True)
+    def git(*args: str, where=src) -> str:
+        done = subprocess.run(["git", "-C", str(where), *args], check=True, capture_output=True, text=True)
         return done.stdout.strip()
 
     src.mkdir()
-    git("init", "-q")
+    git("init", "-q", "-b", "main")
     (src / "f.txt").write_text("a\n", newline="\n")
     git("add", "f.txt")
     git("-c", "user.email=a@b", "-c", "user.name=A", "commit", "-qm", "one")
@@ -176,22 +226,41 @@ def test_the_check_says_found_missing_and_truncated_and_fails_for_no_repository(
     (src / "f.txt").write_text("a\n" + "b" * 400 + "\n", newline="\n")
     git("-c", "user.email=a@b", "-c", "user.name=A", "commit", "-qam", "two")
     head = git("rev-parse", "HEAD")
-    git("config", "uploadpack.allowFilter", "true")
-    git("config", "uploadpack.allowAnySHA1InWant", "true")
+    git("branch", "nous-box/g1/work", head)
+    git("-c", "user.email=a@b", "-c", "user.name=A", "commit", "-q", "--allow-empty", "-m", "three, on main only")
+    main_only = git("rev-parse", "HEAD")
+    git("config", "uploadpack.allowFilter", "true")  # what a code host allows; no fetch of any SHA by name
     url = src.as_uri()
 
     def run(head_sha: str, where: str = url) -> subprocess.CompletedProcess:
         command = box_tools.evidence_command("me/site", base, head_sha, url=where)
         return subprocess.run([BASH, "-c", command], capture_output=True, text=True, cwd=tmp_path)
 
+    def checked(done: subprocess.CompletedProcess, head_sha: str) -> team_task.CommitCheck:
+        assert done.returncode == 0, done.stderr
+        commit = {"repo": "me/site", "base": base, "head": head_sha}
+        return box_tools.evidence_check(commit, result(done.stdout.replace("\r\n", "\n")))
+
     monkeypatch.setattr(box_tools, "EVIDENCE_CAP", 400)
-    found = run(head)
-    assert found.returncode == 0, found.stderr
-    assert f"Commit {head}: found" in found.stdout and "+" + "b" * 50 in found.stdout
-    assert "[TRUNCATED: the first 300 of" in found.stdout  # the diff, cut at its share of the cap
-    missing = run("f" * 40)
-    assert missing.returncode == 0 and f"Commit {'f' * 40}: MISSING" in missing.stdout and "$ git" not in missing.stdout
+    found = checked(run(head), head)
+    assert found.shas == {base: "found", head: "found"} and "+" + "b" * 50 in found.text
+    assert "[TRUNCATED: the first 300 bytes are shown" in found.text  # the diff, cut at its share of the cap
+    assert found.text.count("$ git ") == 3  # each command once
+    unpushed = checked(run(main_only), main_only)
+    assert unpushed.shas[main_only] == "unpushed" and "$ git" not in unpushed.text
+    missing = checked(run("f" * 40), "f" * 40)
+    assert missing.shas["f" * 40] == "missing" and "$ git" not in missing.text
     assert run(head, (tmp_path / "nothing").as_uri()).returncode == box_tools.NO_REPOSITORY
+    # Listed, then the fetch fails (an object the code host cannot send): unavailable, not missing.
+    broken = tmp_path / "broken"
+    shutil.copytree(src, broken)
+    tree = git("rev-parse", f"{base}^{{tree}}", where=broken)
+    lost = broken / ".git" / "objects" / tree[:2] / tree[2:]
+    lost.chmod(0o644)  # git makes its objects read-only
+    lost.unlink()
+    assert run(head, broken.as_uri()).returncode == box_tools.NO_FETCH
+    git("branch", "-D", "nous-box/g1/work")  # no work branch at all: unpushed, not a failed check
+    assert checked(run(head), head).shas[head] == "unpushed"
 
 
 async def found(goal, commits):
@@ -216,7 +285,11 @@ def harm(copy: Path, how: str) -> None:
 
 @pytest.mark.parametrize(("how", "only_commits"), [("change", False), ("remove", False), ("change", True)])
 async def test_damaged_evidence_makes_the_review_stale_never_held(
-    runner_env, tmp_path, monkeypatch, how, only_commits  # noqa: F811
+    runner_env,
+    tmp_path,
+    monkeypatch,
+    how,
+    only_commits,  # noqa: F811
 ):
     w = await with_commits(runner_env, tmp_path, monkeypatch, found, only_commits=only_commits)
     assert await collect(w) == "checked the commits"
@@ -324,6 +397,7 @@ async def test_a_queued_review_keeps_its_session_open_through_a_busy_box(runner_
 
 async def test_a_hold_before_the_first_role_is_journalled_and_the_session_may_close(runner_env, tmp_path, monkeypatch):  # noqa: F811
     w = await with_commits(runner_env, tmp_path, monkeypatch, found)
+
     async def spent(*args):
         return SimpleNamespace(left=0, goal_left=0)
 

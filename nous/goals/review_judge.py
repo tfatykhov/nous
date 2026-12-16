@@ -3,17 +3,19 @@ before it and the frozen work, and what comes next.
 
 One review is at most ``EXCHANGES`` exchanges of a reviewer turn (R) and a critic turn (C), in this order: R1, C1, R2,
 C2, R3, C3. R1 lists the findings, each citing ``file:line`` with the quoted text; a later R adds none, except in answer
-to a disputed approval. C gives one
-verdict per finding R put to it: AGREE upholds it, OUT_OF_SCOPE drops it, DISAGREE_EVIDENCE (with its own citation) and
-DISAGREE_CONCERN (a reason, no citation) send it back to R, who maintains it with a citation or withdraws it. A
-withdrawal after a mere concern needs a citation too: R may not give up a finding only because it was called
-speculative. When R approves (it holds no finding), C gives a verdict on the approval itself.
+to a disputed approval. C gives one verdict per finding R put to it: AGREE upholds it, OUT_OF_SCOPE (citing the line of
+INTENT that shows it is not asked for) drops it, DISAGREE_EVIDENCE (with its own citation) and DISAGREE_CONCERN (a
+reason, no citation) send it back to R, who maintains it with a citation or withdraws it. A withdrawal after a mere
+concern needs a citation too: R may not give up a finding only because it was called speculative. When R approves (it
+holds no finding), C gives a verdict on the approval itself.
 
 After a C turn: nothing left to argue and some finding upheld is FINDINGS; nothing upheld, nothing left and the
 approval agreed is PASS; anything left after C3 is UNRESOLVED, unless some finding was upheld, which is FINDINGS. An
 approval C does not agree with goes back to R at the next exchange, who either approves again with a citation that
 grounds it, or withdraws the approval and raises the findings it now sees (each cited, C judges them as R1's). A PASS
-needs C's AGREE by C3: an approval still disputed after C3 is UNRESOLVED.
+needs C's AGREE by C3: an approval still disputed after C3 is UNRESOLVED. Every citation given is checked against the
+frozen work, wherever it stands. A finding the harness raised itself (``State.forced``: a commit it found missing) is
+upheld whatever R and C say: it makes FINDINGS where there would be a PASS or UNRESOLVED.
 """
 
 from __future__ import annotations
@@ -29,10 +31,12 @@ from nous.goals.review import strict_loads
 
 EXCHANGES = 3
 MARKER = "REVIEW_ENVELOPE"
+INTENT = "INTENT"  # the file of the owner's words: what OUT_OF_SCOPE cites
 APPROVAL = "approval"
 FINDINGS_MAX = 20
 _ID = r"^F[1-9][0-9]?$"
 _FENCE = re.compile(r"^\s*```(?:json)?\s*\n(.*)\n\s*```\s*$", re.DOTALL)
+_MARKER_LINE = re.compile(rf"^[ \t]*{MARKER}[ \t]*$", re.MULTILINE)
 
 
 class Malformed(ValueError):
@@ -104,16 +108,17 @@ def envelope_spec(role: str, exchange: int, digest: str) -> str:
             '"<reason>", "cite": {"file": "...", "line": 3, "quote": "..."}}]}'
         )
     return (
-        f"End your final report with a line that says only {MARKER}, followed by one JSON object, and nothing after "
-        f"it:\n{body}"
+        f"End the summary you submit with submit_final_report with a line that says only {MARKER}, followed by one "
+        f"JSON object, and nothing after it:\n{body}"
     )
 
 
 def parse(text: str | None, *, role: str, exchange: int, digest: str) -> Turn:
     """The envelope at the end of a role's report. Raises Malformed."""
-    if not text or MARKER not in text:
-        raise Malformed(f"the report has no {MARKER} block")
-    tail = text.rsplit(MARKER, 1)[1].strip()
+    marks = list(_MARKER_LINE.finditer(text or ""))
+    if not marks:
+        raise Malformed(f"the report has no line that says only {MARKER}")
+    tail = (text or "")[marks[-1].end() :].strip()
     fenced = _FENCE.match(tail)
     if fenced:
         tail = fenced[1]
@@ -133,20 +138,39 @@ def _norm(text: str) -> str:
     return " ".join(text.split())
 
 
+def _within(part: str, line: str, *, ends: bool = False, starts: bool = False) -> bool:
+    """``part`` in ``line`` without cutting a word ("turn" is not in "return"); ``ends``: at its end, ``starts``: at
+    its start."""
+    word = (r"\b" if re.match(r"\w", part) else "") + re.escape(part) + (r"\b" if re.search(r"\w\Z", part) else "")
+    return re.search(("^" if starts else "") + word + (r"\Z" if ends else ""), line) is not None
+
+
 def cite_problem(cite: Citation, frozen: Mapping[str, Sequence[str]]) -> str | None:
-    """Why ``cite`` is not true to the frozen work, or None: the file is one of it, the line is in it, and the quote is
-    the text found from that line on (spaces aside)."""
+    """Why ``cite`` is not true to the frozen work, or None: the file is one of it, the line is in it, and the quote's
+    lines are the file's lines from that one on (spaces aside, a blank line one too): a one-line quote is within its
+    line, a longer one ends its first line, holds the lines between whole and starts its last."""
     lines = frozen.get(cite.file)
     if lines is None:
         return f"{cite.file[:120]!r} is not a file of the work under review"
     if cite.line > len(lines):
         return f"{cite.file[:120]} has {len(lines)} lines, not {cite.line}"
-    wanted = _norm(cite.quote)
-    span = max(1, len([part for part in cite.quote.splitlines() if part.strip()]))
-    found = _norm(" ".join(lines[cite.line - 1 : cite.line - 1 + span]))
-    if not wanted or wanted not in found:
-        return f"the quote is not what {cite.file[:120]} says at line {cite.line}"
-    return None
+    quoted = [_norm(part) for part in cite.quote.splitlines()]
+    while quoted and not quoted[-1]:
+        quoted.pop()
+    while quoted and not quoted[0]:
+        quoted.pop(0)
+    got = [_norm(line) for line in lines[cite.line - 1 : cite.line - 1 + len(quoted)]]
+    if quoted and len(got) == len(quoted):
+        if len(quoted) == 1 and _within(quoted[0], got[0]):
+            return None
+        if (
+            len(quoted) > 1
+            and _within(quoted[0], got[0], ends=True)
+            and _within(quoted[-1], got[-1], starts=True)
+            and got[1:-1] == quoted[1:-1]
+        ):
+            return None
+    return f"the quote is not what {cite.file[:120]} says at line {cite.line}"
 
 
 @dataclass
@@ -156,6 +180,7 @@ class State:
     findings: dict[str, Finding] = field(default_factory=dict)
     upheld: list[str] = field(default_factory=list)
     dropped: list[str] = field(default_factory=list)  # withdrawn by R, or out of scope by C
+    forced: list[str] = field(default_factory=list)  # the harness's own findings (in ``findings``): always upheld
     disputed: dict[str, CriticVerdict] = field(default_factory=dict)  # C's verdict R is to answer
     to_audit: list[str] = field(default_factory=list)  # what C is to judge next, ``APPROVAL`` among them
     approved_by_r: bool = False
@@ -166,7 +191,12 @@ class State:
 def _need_cite(cite: Citation | None, frozen: Mapping[str, Sequence[str]], what: str) -> None:
     if cite is None:
         raise Malformed(f"{what} needs a citation")
-    if (problem := cite_problem(cite, frozen)) is not None:
+    _check_cite(cite, frozen, what)
+
+
+def _check_cite(cite: Citation | None, frozen: Mapping[str, Sequence[str]], what: str) -> None:
+    """A citation given where none is needed is checked all the same: none may be made up."""
+    if cite is not None and (problem := cite_problem(cite, frozen)) is not None:
         raise Malformed(f"{what}: {problem}")
 
 
@@ -190,7 +220,7 @@ def _reviewer(state: State, turn: ReviewerTurn, frozen: Mapping[str, Sequence[st
             raise Malformed("approve means no findings, and findings means at least one")
         for f in turn.findings:
             _need_cite(f, frozen, f"finding {f.id}")
-        state.findings = {f.id: f for f in turn.findings}
+        state.findings.update({f.id: f for f in turn.findings})
         state.to_audit = [*ids] if ids else [APPROVAL]
         state.approved_by_r = turn.verdict == "approve"
         return
@@ -216,6 +246,7 @@ def _reviewer(state: State, turn: ReviewerTurn, frozen: Mapping[str, Sequence[st
                 if raised:
                     raise Malformed("an approval kept raises no findings")
             else:
+                _check_cite(r.cite, frozen, "withdrawing the approval")
                 withdrawn_approval = True
                 if not raised:
                     raise Malformed("withdrawing the approval means raising the findings it was withdrawn for")
@@ -223,8 +254,8 @@ def _reviewer(state: State, turn: ReviewerTurn, frozen: Mapping[str, Sequence[st
         concern = verdict.verdict == "DISAGREE_CONCERN"
         if r.action == "maintain" or concern:
             _need_cite(r.cite, frozen, f"{r.action} of {r.id}")
-        elif r.cite is not None and (problem := cite_problem(r.cite, frozen)) is not None:
-            raise Malformed(f"withdraw of {r.id}: {problem}")
+        else:
+            _check_cite(r.cite, frozen, f"withdraw of {r.id}")
         if r.action == "maintain":
             maintained.append(r.id)
     approves = not maintained and not withdrawn_approval and not state.upheld
@@ -245,12 +276,20 @@ def _critic(state: State, turn: CriticTurn, frozen: Mapping[str, Sequence[str]])
     if sorted(got) != sorted(state.to_audit):
         raise Malformed(f"the critic must judge exactly {', '.join(state.to_audit) or 'nothing'}")
     for v in turn.verdicts:
-        if v.verdict == "DISAGREE_EVIDENCE":
-            _need_cite(v.cite, frozen, f"the evidence against {v.id}")
-        elif v.verdict != "AGREE" and not v.why.strip():
-            raise Malformed(f"{v.verdict} on {v.id} needs a reason")
         if v.id == APPROVAL and v.verdict == "OUT_OF_SCOPE":
             raise Malformed("an approval is not out of scope")
+        if v.verdict != "AGREE" and not v.why.strip():
+            raise Malformed(f"{v.verdict} on {v.id} needs a reason")
+        if v.verdict == "DISAGREE_EVIDENCE":
+            _need_cite(v.cite, frozen, f"the evidence against {v.id}")
+        elif v.verdict == "OUT_OF_SCOPE":
+            _need_cite(v.cite, frozen, f"OUT_OF_SCOPE on {v.id}")
+            if v.cite is not None and v.cite.file != INTENT:
+                raise Malformed(f"OUT_OF_SCOPE on {v.id} cites {INTENT}, the owner's words, not another file")
+        elif v.verdict == "DISAGREE_CONCERN" and v.cite is not None:
+            raise Malformed(f"DISAGREE_CONCERN on {v.id} has no citation: with one, it is DISAGREE_EVIDENCE")
+        else:
+            _check_cite(v.cite, frozen, f"{v.verdict} on {v.id}")
     for v in turn.verdicts:
         if v.id == APPROVAL:
             state.approval_agreed = v.verdict == "AGREE"
@@ -279,13 +318,14 @@ def decide(state: State, done: Sequence[tuple[str, int]]) -> Next:
     if not done:
         return Next("run", "reviewer", 1)
     role, exchange = done[-1]
+    upheld = state.upheld or state.forced
     if role == "reviewer":
         if state.to_audit:
             return Next("run", "critic", exchange)
         # all R had left it withdrew, and something was upheld
         return Next("findings")
     if not state.disputed:
-        if state.upheld:
+        if upheld:
             return Next("findings")
         if state.approval_agreed:
             return Next("pass")
@@ -294,13 +334,13 @@ def decide(state: State, done: Sequence[tuple[str, int]]) -> Next:
         return Next("unresolved")
     if exchange < EXCHANGES:
         return Next("run", "reviewer", exchange + 1)
-    return Next("findings") if state.upheld else Next("unresolved")
+    return Next("findings") if upheld else Next("unresolved")
 
 
-def replay(turns: Sequence[Turn], frozen: Mapping[str, Sequence[str]]) -> State:
+def replay(turns: Sequence[Turn], frozen: Mapping[str, Sequence[str]], forced: Sequence[Finding] = ()) -> State:
     """``state`` after ``turns``, each checked again in order (they were accepted once; a changed frozen file makes one
-    Malformed)."""
-    state = State()
+    Malformed). ``forced``: the harness's own findings, upheld from the start (ids not of R's ``F<n>`` form)."""
+    state = State(findings={f.id: f for f in forced}, forced=[f.id for f in forced])
     for turn in turns:
         apply(state, turn, frozen)
     return state

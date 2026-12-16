@@ -1079,9 +1079,20 @@ def set_box_start(fn: BoxStart | None, *, finish: BoxFinish | None = None) -> No
     _box_start, _box_finish = fn, finish
 
 
-# The harness's own check of the commits a review's candidate names, in the goal's box: one text for each commit. Raises
-# EvidenceUnavailable when the box could not check them. The reviewer reads its frozen copy; no role runs a command.
-CommitEvidence = Callable[[Any, Sequence[Mapping[str, str]]], Awaitable[list[str]]]
+@dataclass(frozen=True)
+class CommitCheck:
+    """The harness's check of one commit range: ``text``, frozen for the roles to read, and ``shas``, what it found of
+    each SHA (``found``; ``missing``: on no branch of the code host; ``unpushed``: a head on no nous-box/ branch), kept
+    apart from that text, so nothing git printed can say a commit was found."""
+
+    text: str
+    shas: dict[str, str]
+
+
+# The harness's own check of the commits a review's candidate names, in the goal's box: one CommitCheck for each commit
+# range. Raises EvidenceUnavailable when the box could not check them (unavailable evidence is never judged). The
+# reviewer reads its frozen copy; no role runs a command.
+CommitEvidence = Callable[[Any, Sequence[Mapping[str, str]]], Awaitable[list[CommitCheck]]]
 _commit_evidence: CommitEvidence | None = None
 
 

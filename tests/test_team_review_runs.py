@@ -10,14 +10,15 @@ from pathlib import Path
 import pytest
 from f099_support import env_factory, runner_env  # noqa: F401
 from goals_support import reset_goal_report_channel  # noqa: F401
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from test_goal_teams_assign import assign, tools, world
 from test_team_review_ready import SUMMARY, finish_runs, out_file, reviews
 
 from nous import team_task, worker_options
-from nous.goals import review_judge, review_runs
+from nous.goals import review_judge, review_runs, team_log
 from nous.goals.team_work import register_goal_file_tool
 from nous.heart.result_inbox import record_subtask_result
+from nous.heart.result_reconciler import InboxSubtaskPass, repair_missing_results
 from nous.heart.schemas import ProcedureInput
 from nous.storage.models import (
     Goal,
@@ -26,6 +27,7 @@ from nous.storage.models import (
     Intention,
     ResultInbox,
     Subtask,
+    TeamMessage,
     TeamTask,
 )
 
@@ -74,7 +76,13 @@ async def answer(w, body: dict | None, *, status: str = "completed", outcome: st
         await s.execute(
             update(Subtask)
             .where(Subtask.id == running.run_id)
-            .values(status=status, final_outcome=outcome, result=text, report_jsonb={"summary": text})
+            .values(
+                status=status,
+                final_outcome=outcome,
+                result=text,
+                report_jsonb={"summary": text},
+                completed_at=func.now(),
+            )
         )
         await s.commit()
     return await step(w)
@@ -265,12 +273,27 @@ async def test_the_lead_cannot_use_the_reviews_members_or_its_tasks(runner_env, 
 async def test_a_review_run_is_never_routed_to_the_lead(runner_env, tmp_path):  # noqa: F811
     w = await ready(runner_env, tmp_path)
     [turn] = await turns(w)
+    store = w.env.heart.result_inbox
+    await store.ensure_enabled_at()  # before the run ends: the inbox passes would select it
     async with w.db.session() as s:
-        await s.execute(update(Subtask).where(Subtask.id == turn.run_id).values(status="completed", result="x"))
+        await s.execute(
+            update(Subtask)
+            .where(Subtask.id == turn.run_id)
+            .values(status="completed", final_outcome="completed", result="RAW-REPORT", completed_at=func.now())
+        )
         await s.commit()
         run = await s.get(Subtask, turn.run_id)
-    assert await record_subtask_result(w.env.heart.result_inbox, run, w.env.settings) is False
+    assert await record_subtask_result(store, run, w.env.settings) is False
+    for _tick in range(2):  # the worker's hook missed, then both of the reconciler's passes, twice
+        assert await InboxSubtaskPass(w.db, store, w.env.settings).run(limit=1) == 0
+        assert await repair_missing_results(w.db, store, w.env.settings, limit=1) == 0
     assert (await intention_of(w, turn.run_id)).state == "pending"
+    async with w.db.session() as s:
+        assert (await s.scalars(select(ResultInbox).where(ResultInbox.source_id == turn.run_id))).all() == []
+    assert await step(w) == "started the reviewer, exchange 1"  # the review read it: no envelope, so a retry
+    assert (await intention_of(w, turn.run_id)).state == "closed"
+    async with w.db.session() as s:
+        assert (await s.scalars(select(ResultInbox).where(ResultInbox.source_id == turn.run_id))).all() == []
 
 
 async def test_a_review_run_reads_only_its_frozen_copies(runner_env, tmp_path):  # noqa: F811
@@ -310,9 +333,8 @@ async def test_each_role_run_passes_the_run_check_and_sees_only_its_inputs(runne
             assert context.review and context.writes_no_memory
             block = await team_task.run_block(w.env.settings, run, context.team_task)
             assert block.startswith("### The work under review") and "shared" not in block
-            assert (review_runs.SO_FAR not in block) and (("task_input" in block) is so_far)
-            if so_far:
-                assert '"verdict": "approve"' in block
+            assert "task_input" not in block  # the review so far is read in parts (read_goal_file), never one input
+            assert (review_runs.SO_FAR in run.task) is so_far
             persona = await worker_options.worker_block(w.env.heart, w.env.settings, run)
             assert SKILL_TEXT in persona and "read_goal_file" in persona
     finally:
@@ -536,3 +558,139 @@ async def test_a_copy_restored_after_the_plan_read_it_goes_stale_never_held(runn
     goal = await goal_now(w)
     assert (await reviews(w))[0].state == "stale" and (await cycle_now(w)).state == "open"
     assert (goal.state, goal.pause_reason, goal.pending_request) == ("active", None, None)
+
+
+def _dispatcher(w):
+    from nous.api.tools import ToolDispatcher
+
+    dispatcher = ToolDispatcher()
+    register_goal_file_tool(dispatcher, w.env.settings, w.db)
+    return dispatcher
+
+
+async def _context(w, run_id):
+    from nous.api.execution_context import ExecutionContext
+
+    async with w.db.session() as s:
+        return ExecutionContext.for_subtask(await s.get(Subtask, run_id), "s")
+
+
+async def test_the_dispatcher_routes_a_role_to_the_frozen_copies_and_any_other_run_to_the_live_files(
+    runner_env,  # noqa: F811
+    tmp_path,
+):
+    from nous.goals.team_work import task_loader
+
+    w = await ready(runner_env, tmp_path)
+    team_task.set_task_loader(task_loader(w.db, w.agent, w.env.settings))
+    try:
+        out_file(w, 1, "prices.csv", "changed after the freeze\n")
+        dispatcher = _dispatcher(w)
+        [r1] = await turns(w)
+        role = await _context(w, r1.run_id)
+        assert role.review  # set from the run's own stamp, not by the caller
+        text, error = await dispatcher.dispatch("read_goal_file", {"path": w.rel}, context=role)
+        assert not error and "2| teapot,19.50" in text and "changed after" not in text
+        text, error = await dispatcher.dispatch("read_goal_file", {"path": "INTENT"}, context=role)
+        assert not error and w.goal.done_when.splitlines()[0] in text
+        async with w.db.session() as s:
+            builder = await s.scalar(select(TeamTask).where(TeamTask.goal_id == w.goal.id, TeamTask.n == 1))
+        ordinary = await _context(w, builder.run_id)
+        assert not ordinary.review
+        text, error = await dispatcher.dispatch("read_goal_file", {"path": w.rel}, context=ordinary)
+        assert not error and "changed after the freeze" in text
+        text, error = await dispatcher.dispatch("read_goal_file", {"path": "INTENT"}, context=ordinary)
+        assert error  # the review's own texts are no file of an ordinary run
+    finally:
+        team_task.set_task_loader(None)
+
+
+async def test_a_long_line_and_a_long_history_are_read_in_parts_within_the_workers_limits(
+    runner_env,  # noqa: F811
+    tmp_path,
+):
+    """A frozen line of 21,000 characters and a review so far of more than 100,000 (twenty findings, each answered),
+    read whole through read_goal_file; no role's run is given an input over a worker's limit."""
+    from nous.goals.team_work import task_loader
+
+    w = await world(runner_env, tmp_path)
+    w.env.settings._worker_models = ("claude-sonnet-5-5", "claude-opus-5-5", "claude-background")
+    await w.env.heart.store_procedure(
+        ProcedureInput(name=review_runs.SKILL, description=SKILL_TEXT, core_patterns=["Cite"], tags=["skill"])
+    )
+    said, error = await assign(w)
+    assert not error, said
+    long_line = "".join(f"{i:05d}," for i in range(3500))  # 21,000 characters, no space
+    rows = [f"row{i} " + " ".join(["word"] * 398) for i in range(1, 21)]  # 20 lines of 1,995 characters
+    rel = out_file(w, 1, "prices.csv", "\n".join([long_line, *rows]) + "\n")
+    await finish_runs(w)
+    said, error = await tools(w).ready_for_review(summary=SUMMARY, outputs=[rel])
+    assert not error, said
+    team_task.set_task_loader(task_loader(w.db, w.agent, w.env.settings))
+    try:
+        dispatcher = _dispatcher(w)
+
+        async def read_all(run_id, path: str) -> str:
+            """Every part of ``path``, as the role is told to go on, the line numbers taken off."""
+            role, after, got = await _context(w, run_id), "", []
+            for _part in range(100):
+                text, error = await dispatcher.dispatch("read_goal_file", {"path": path, "after": after}, context=role)
+                assert not error, text
+                got.append(text)
+                if "read_goal_file with after" not in text:
+                    return "".join(got)
+                after = text.rsplit('after "', 1)[1].split('"', 1)[0]
+            raise AssertionError("never ended")
+
+        [r1] = await turns(w)
+        first = await read_all(r1.run_id, rel)
+        assert "Line 1 goes on" in first and long_line[-50:] in first and long_line[19_000:19_050] in first
+        cite = {"file": rel, "line": 1, "quote": "03499,"}  # the end of the long line, read in its second part
+        findings = [{"id": "F1", "severity": "P1", "claim": "x" * 2000, **cite}]
+        findings += [
+            {"id": f"F{n}", "severity": "P2", "claim": "y" * 2000, "file": rel, "line": n, "quote": rows[n - 2]}
+            for n in range(2, 21)
+        ]
+        assert await answer(w, {"verdict": "findings", "findings": findings}) == "started the critic, exchange 1"
+        against = {"file": rel, "line": 2, "quote": rows[0]}
+        verdicts = [
+            {"id": f"F{n}", "verdict": "DISAGREE_EVIDENCE", "why": "z" * 2000, "cite": against} for n in range(1, 21)
+        ]
+        assert await answer(w, {"verdicts": verdicts}) == "started the reviewer, exchange 2"
+        r2 = (await turns(w))[-1]
+        history = review_runs.so_far(await turns(w)).decode("utf-8")
+        assert len(history) > team_task.INPUT_CHARS_MAX
+        read = await read_all(r2.run_id, review_runs.SO_FAR)
+        assert [line for line in history.splitlines() if line not in read] == []  # every line of it, in parts
+        async with w.db.session() as s:
+            run = await s.get(Subtask, r2.run_id)
+        block = await team_task.run_block(w.env.settings, run, (await _context(w, r2.run_id)).team_task)
+        assert "task_input" not in block  # the real reader of a run's inputs: nothing over its limit to read
+    finally:
+        team_task.set_task_loader(None)
+
+
+async def test_the_team_log_shows_who_ran_the_review_and_at_what_cost_never_what_they_said(
+    runner_env,  # noqa: F811
+    tmp_path,
+):
+    w = await ready(runner_env, tmp_path)
+    finding = {"id": "F1", "severity": "P1", "claim": "SECRET-CLAIM", **{**BUG, "file": w.rel}}
+    await answer(w, {"verdict": "findings", "findings": [finding]})
+    await answer(w, {"verdicts": [{"id": "F1", "verdict": "AGREE", "why": "SECRET-WHY"}]})
+    async with w.db.session() as s:
+        await s.execute(
+            update(Subtask)
+            .where(Subtask.id.in_([t.run_id for t in await turns(w)]))
+            .values(attempts=1, tokens_in=1200, tokens_out=34)
+        )
+        await s.commit()
+    await team_log.copy_session(w.db, w.agent, w.env.settings, w.row.id)
+    async with w.db.session() as s:
+        lines = (await s.execute(select(TeamMessage).where(TeamMessage.session_id == w.row.id))).scalars().all()
+    reports = [line for line in lines if line.kind == "report" and line.sender in review_runs.ROLES]
+    assert sorted(line.sender for line in reports) == ["critic", "reviewer"]
+    for line in reports:
+        assert review_runs.SKILL in line.body and "claude-sonnet-5-5" in line.body and "1,234 tokens" in line.body
+    leaked = [(line.kind, line.sender, line.source_key) for line in lines if "SECRET-" in line.body]
+    assert leaked == []

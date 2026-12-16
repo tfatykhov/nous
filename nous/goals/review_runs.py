@@ -57,8 +57,9 @@ ROLES = ("reviewer", "critic")  # reserved: the lead may not name a member or a 
 TOOLS = (READ_GOAL_FILE,)
 ROLE_RUNS_MAX = 2 * review_judge.EXCHANGES  # a retry counts among them
 RETRIES = 1  # a role run that failed or wrote no valid envelope is run again once per review
-SO_FAR = "the-review-so-far.json"
-INTENT_FILE, SUMMARY_FILE = "INTENT", "SUMMARY"  # the owner's words and the lead's summary, citable as files
+SO_FAR = "the-review-so-far.json"  # read with read_goal_file, in parts: never one input of a worker's limit
+SO_FAR_WORDS = f"The file {SO_FAR} is the review so far: read all of it with read_goal_file first."
+INTENT_FILE, SUMMARY_FILE = review_judge.INTENT, "SUMMARY"  # the owner's words and the lead's summary, citable as files
 COMMITS_DIR = "COMMITS"  # the harness's check of each commit range, frozen beside the files (role "source")
 NAMES_SHOWN = 50  # of the frozen files, in a role's task text; read_goal_file with no path lists them all
 BRIEF_CHARS = 19_000  # under team_tasks.brief's 20,000
@@ -221,21 +222,66 @@ def _write_evidence(workspace_dir: str, row: GoalReview, texts: Sequence[str]) -
     return folder, items
 
 
-def page(name: str, lines: Sequence[str], after: int) -> tuple[str, str, str]:
-    """Lines of a frozen text after line ``after``, numbered, as many as READ_CHARS_MAX holds: its heading, the lines,
-    and where to go on ("" at the end)."""
+async def commit_checks(s: AsyncSession, row: GoalReview) -> dict[str, dict[str, str]]:
+    """What ``collect`` stored beside each commit range's frozen text (``team_task.CommitCheck.shas``), by its name."""
+    rows = await s.execute(
+        select(GoalReviewItem.name, GoalReviewItem.producer).where(
+            GoalReviewItem.agent_id == row.agent_id, GoalReviewItem.review_id == row.id, GoalReviewItem.role == "source"
+        )
+    )
+    return {name: dict((producer or {}).get("commits") or {}) for name, producer in rows}
+
+
+def harness_findings(
+    row: GoalReview, checks: Mapping[str, Mapping[str, str]], frozen: Mapping[str, Sequence[str]]
+) -> list[review_judge.Finding]:
+    """A finding of the harness's own for each commit its check did not find where it must be, from what it stored
+    (``commit_checks``), never from the text, citing the line of the frozen check that says so: upheld whatever the
+    reviewer and the critic say (``review_judge.State.forced``). Raises Held when what it found of a SHA was not kept:
+    the review never runs blind to it."""
+    commits = row.request.get("commits") or []
+    out = []
+    for name, commit in zip(evidence_names(commits), commits, strict=True):
+        found = checks.get(name) or {}
+        for sha in (commit["base"], commit["head"]):
+            if sha not in found:
+                raise Held("reviewer_unavailable", f"what the check of the commits found of {sha} was not kept")
+            if found[sha] == "found":
+                continue
+            lines = frozen.get(name) or [""]
+            at = next((i for i, line in enumerate(lines, 1) if line.startswith(f"Commit {sha}: ")), 1)
+            claim = f"commit {sha} is {found[sha]}: the work is reviewed only on a pushed nous-box/ work branch"
+            finding = review_judge.Finding.model_construct(
+                id=f"H{len(out) + 1}", severity="P1", file=name, line=at, quote=lines[at - 1] or name, claim=claim
+            )
+            out.append(finding)
+    return out
+
+
+def page(name: str, lines: Sequence[str], after: int, skip: int = 0) -> tuple[str, str, str]:
+    """Lines of a frozen text after line ``after`` (the first of them from its character ``skip`` on), numbered, as
+    many as READ_CHARS_MAX holds: its heading, the lines, and where to go on ("" at the end). A line longer than that
+    is shown in parts, each telling where the next starts."""
     width = len(str(len(lines)))
     shown: list[str] = []
-    size = 0
+    room, last, more = team_task.READ_CHARS_MAX, after, ""
     for n in range(after + 1, len(lines) + 1):
-        line = f"{n:>{width}}| {lines[n - 1]}"
-        if shown and size + len(line) + 1 > team_task.READ_CHARS_MAX:
-            break
-        shown.append(line[: team_task.READ_CHARS_MAX])
-        size += len(line) + 1
-    last = after + len(shown)
-    more = "" if last >= len(lines) else f'[Lines {after + 1}-{last}; read_goal_file with after "{last}" goes on.]'
-    return f"{name} ({len(lines)} lines)", "\n".join(shown), more
+        start = skip if n == after + 1 else 0
+        prefix, rest = f"{n:>{width}}| ", lines[n - 1][start:]
+        if len(prefix) + len(rest) < room:
+            shown.append(prefix + rest)
+            room -= len(prefix) + len(rest) + 1
+            last = n
+            continue
+        if not shown:  # longer than a page: its first part, then the rest from the character it stops at
+            cut = room - len(prefix) - 1
+            shown.append(prefix + rest[:cut])
+            more = f'[Line {n} goes on: read_goal_file with after "{n - 1}:{start + cut}" shows the rest of it.]'
+        break
+    if not more and last < len(lines):
+        more = f'[Lines {after + 1}-{last}; read_goal_file with after "{last}" goes on.]'
+    head = f"{name} ({len(lines)} lines" + (f", line {after + 1} from its character {skip + 1})" if skip else ")")
+    return head, "\n".join(shown), more
 
 
 def _read_copy(workspace: Path, snapshot: str) -> bytes:
@@ -259,11 +305,12 @@ _ROLE_WORDS = {
         "You are R, the reviewer. Review the work below against INTENT only. Read every file with read_goal_file, by "
         "the path listed; it shows line numbers. List each defect as a finding citing file:line with the exact quoted "
         "text; prefer one root-cause finding over several symptoms. A file you cannot read, or work INTENT asks for "
-        "that is missing, is a finding. A file under COMMITS/ is the harness's check of a commit the lead names: a "
-        "commit it says is MISSING is a finding citing that line. Approve only when you find nothing."
+        "that is missing, is a finding. A file under COMMITS/ is the harness's check of a commit range the lead names: "
+        "read the diff there as the work; a commit it did not find is already the harness's own finding. Approve only "
+        "when you find nothing."
     ),
     ("reviewer", False): (
-        "You are R, the reviewer. The input file is the review so far. Answer each critic verdict that is not AGREE "
+        f"You are R, the reviewer. {SO_FAR_WORDS} Answer each critic verdict that is not AGREE "
         "and not OUT_OF_SCOPE: maintain the finding with code that survives the objection, or withdraw it. You may not "
         "add a finding, and you may not withdraw one only because the critic called it speculative: a withdrawal "
         "after DISAGREE_CONCERN cites the text that refutes it. If the critic disputed your approval, approve again "
@@ -271,11 +318,12 @@ _ROLE_WORDS = {
         "may you add findings."
     ),
     ("critic", True): (
-        "You are C, the critic. The input file is the review so far. Audit R's claims, not the code in isolation: "
+        f"You are C, the critic. {SO_FAR_WORDS} Audit R's claims, not the code in isolation: "
         "for each finding put to you, AGREE when the cited text supports it, DISAGREE_EVIDENCE with the file:line and "
-        "quote that contradicts it, DISAGREE_CONCERN with your doubt when you have no such text, or OUT_OF_SCOPE when "
-        "it asks for what INTENT does not require or begins with 'what if' with nothing cited behind it. When R "
-        'approved, give one verdict with id "approval": AGREE, or a disagreement with your reason.'
+        "quote that contradicts it, DISAGREE_CONCERN with your doubt and no citation when you have no such text, or "
+        f"OUT_OF_SCOPE when it asks for what INTENT does not require, citing the line of {INTENT_FILE} that shows it. "
+        'When R approved, give one verdict with id "approval": AGREE, or a disagreement with your reason. Every '
+        "citation you give is checked against the files, whatever the verdict."
     ),
 }
 
@@ -322,7 +370,7 @@ def brief(
 
 
 def so_far(turns: Sequence[GoalReviewTurn]) -> bytes:
-    """The input file of a turn after the first: the accepted envelopes so far, in order."""
+    """The review so far, which a turn after the first reads (``SO_FAR``): the accepted envelopes, in order."""
     done = [{"role": t.role, "exchange": t.exchange, "envelope": t.envelope} for t in turns if t.state == "done"]
     return json.dumps(done, ensure_ascii=False, indent=1).encode("utf-8")
 
@@ -401,6 +449,7 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
         if running is not None and (run is None or run.status not in TERMINAL):
             return None
         items = await frozen_items(s, row)
+        checks = await commit_checks(s, row)
     if _missing_evidence(row, items):
         return None  # ``collect`` checks the commits first
     step = Step(row.id, (row.state, running.run_id if running else None))
@@ -409,6 +458,7 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
         if (cannot := unreadable([name for name, _, _ in items], frozen)) is not None:
             raise Held("reviewer_unavailable", cannot)
         frozen = {**frozen, **texts(row)}
+        forced = harness_findings(row, checks, frozen)
         if row.skill_id is None:
             persona = await pin_skill(heart, settings)
             model = choose_model(settings, frozen)
@@ -422,13 +472,14 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
     except Held as held:
         return replace(step, held=held, turn=_failed_turn(running, run, str(held)))
     step = replace(step, persona=persona, model=model, frozen=frozen, names=tuple(name for name, _, _ in items))
-    state = review_judge.replay(_accepted(turns, row), frozen)
+    state = review_judge.replay(_accepted(turns, row), frozen, forced)
+    cap = review_judge.Next("findings" if state.forced else "unresolved")  # a harness finding outlives the cap
     done = [(t.role, t.exchange) for t in turns if t.state == "done"]
     runs = len(turns)
     if running is None:  # nothing ran yet, or a turn to start after a crash between two steps
         nxt = review_judge.decide(state, done)
         if nxt.kind == "run" and runs >= ROLE_RUNS_MAX:
-            nxt = review_judge.Next("unresolved")
+            nxt = cap
         return replace(step, state=state, next=nxt, attempt=1)
     assert run is not None
     ok = run.status == "completed" and run.final_outcome == "completed"
@@ -445,14 +496,14 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
             done.append((running.role, running.exchange))
             nxt = review_judge.decide(state, done)
             if nxt.kind == "run" and runs >= ROLE_RUNS_MAX:
-                nxt = review_judge.Next("unresolved")
+                nxt = cap
             return replace(step, turn=("done", parsed.model_dump(), None), state=state, next=nxt)
     failed = sum(1 for t in turns if t.state == "failed") + 1
     if failed > RETRIES:
-        held = Held("reviewer_unavailable", f"the {running.role} failed twice: {why}")
+        held = Held("reviewer_unavailable", f"a second role run of this review failed, the {running.role}'s: {why}")
         return replace(step, turn=("failed", None, why[:2000]), held=held)
     if runs >= ROLE_RUNS_MAX:
-        return replace(step, turn=("failed", None, why[:2000]), state=state, next=review_judge.Next("unresolved"))
+        return replace(step, turn=("failed", None, why[:2000]), state=state, next=cap)
     again = review_judge.Next("run", running.role, running.exchange)
     return replace(step, turn=("failed", None, why[:2000]), state=state, next=again, attempt=running.attempt + 1)
 
@@ -567,7 +618,7 @@ async def collect(
         why = f"its commits could not be checked: {e}"
         said = await give_up(db, settings, heart, store, goal_id, why, review_id=row.id, run_id=None)
         return said or "the check of the commits failed, for a review that went on meanwhile"
-    folder, items = await asyncio.to_thread(_write_evidence, settings.workspace_dir, row, texts)
+    folder, items = await asyncio.to_thread(_write_evidence, settings.workspace_dir, row, [c.text for c in texts])
     kept = False
     try:
         async with db.session() as s:
@@ -580,8 +631,8 @@ async def collect(
                 or not _missing_evidence(locked[3], await frozen_items(s, row))
             ):
                 return "checked the commits, for a review that went on meanwhile"
-            for item in review_flow.item_rows(settings.agent_id, row.id, items):
-                item.role, item.original_path = "source", None
+            for item, found in zip(review_flow.item_rows(settings.agent_id, row.id, items), texts, strict=True):
+                item.role, item.original_path, item.producer = "source", None, {"commits": found.shas}
                 s.add(item)
             await s.commit()
             kept = True
@@ -822,9 +873,7 @@ async def _start_role(
     rejected = step.turn[2] if step.attempt > 1 and step.turn is not None else None
     text = brief(row, step.names, role, exchange, rejected)
     title = f"Review of candidate {row.generation}: {role}, exchange {exchange}"
-    done_when = f"Your final report ends with the {review_judge.MARKER} block."
-    files = [team_task.InputFile(so_far(turns))] if (role, exchange) != ("reviewer", 1) else []
-    digests = [f.digest for f in files]
+    done_when = f"The summary you submit with submit_final_report ends with the {review_judge.MARKER} block."
     n = max((v.task.n for v in views), default=0) + 1
     digest = text_hash(
         goal_title=goal.title,
@@ -837,7 +886,7 @@ async def _start_role(
         role_id=str(step.persona.id),
         role_version=step.persona.version,
         model=model,
-        input_digests=digests,
+        input_digests=[],
     )
     task = TeamTask(
         id=uuid.uuid4(),
@@ -858,13 +907,12 @@ async def _start_role(
         persona_version=step.persona.version,
         model=model,
         tools=list(TOOLS),
-        inputs=[{"path": SO_FAR, "digest": d} for d in digests],
+        inputs=[],
         after=[],
         token_cap=int(goal.task_token_cap),
         text_hash=digest,
         cycle_n=row.cycle_n,
     )
-    await asyncio.to_thread(team_task.write_copies, session.root_id, n, files, settings.workspace_dir)
     if not review_flow.enabled(settings):  # the last await before the run: switched off, no role starts
         raise SwitchedOff()
     stamp = team_task.build_stamp(team_task.TeamTask(task.id, session.root_id, n, task.token_cap))
@@ -954,7 +1002,7 @@ async def _outcome(
     """Write the outcome: the review's state and verdict, a hold when there is one, the journal, and the lead's one
     result in the harness's words (into the last run's intention)."""
     state: review_judge.State | None = getattr(detail, "state", None)
-    upheld = list(state.upheld) if state else []
+    upheld = [*state.forced, *state.upheld] if state else []
     disputed = [fid for fid in (state.disputed if state else {}) if fid != review_judge.APPROVAL]
     verdict = {
         "outcome": kind,

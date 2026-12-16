@@ -199,8 +199,8 @@ READ_GOAL_FILE_SCHEMA: dict[str, Any] = {
         "path": {"type": "string", "description": "The file, relative to the workspace. Leave it out for the list."},
         "after": {
             "type": "string",
-            "description": "For the list: the value the last part of it ended with, to go on from there. Leave it "
-            "out to start at the beginning.",
+            "description": "For the list, or a file read in parts: the value the last part of it ended with, to go "
+            "on from there. Leave it out to start at the beginning.",
         },
     },
 }
@@ -623,9 +623,9 @@ def register_goal_file_tool(dispatcher: Any, settings: Any, database: Database) 
         )
 
     async def _frozen_of(task: team_task.TeamTask) -> tuple[list[tuple[str, str, str]], dict[str, list[str]]] | None:
-        """The frozen copies (name, snapshot, sha256) of the review whose role runs as ``task`` and its citable texts
-        (INTENT, SUMMARY), None for a task that is not a review role's."""
-        from nous.goals.review_runs import frozen_items, texts
+        """The frozen copies (name, snapshot, sha256) of the review whose role runs as ``task`` and its texts (INTENT,
+        SUMMARY, and once a turn was accepted the review so far), None for a task that is not a review role's."""
+        from nous.goals.review_runs import SO_FAR, frozen_items, so_far, texts, turns_of
         from nous.storage.models import GoalReview, GoalReviewTurn
 
         async with asyncio.timeout(RECORD_SECONDS), database.session() as s:
@@ -637,7 +637,9 @@ def register_goal_file_tool(dispatcher: Any, settings: Any, database: Database) 
             if row is None:
                 purpose = await s.scalar(select(TeamTask.purpose).where(TeamTask.id == task.task_id))
                 return ([], {}) if purpose == "review" else None
-            return await frozen_items(s, row), texts(row)
+            done = [t for t in await turns_of(s, row.id) if t.state == "done"]
+            history = {SO_FAR: so_far(done).decode("utf-8").splitlines()} if done else {}
+            return await frozen_items(s, row), {**texts(row), **history}
 
     async def _read_frozen(
         items: list[tuple[str, str, str]], cited: dict[str, list[str]], path: str, after: str
@@ -647,7 +649,9 @@ def register_goal_file_tool(dispatcher: Any, settings: Any, database: Database) 
         if not path:
             listed = "\n".join([*cited, *(name for name, _snapshot, _sha in items)])
             return {"content": [{"type": "text", "text": f"The files of the review:\n{as_tool_data(listed)}"}]}
-        start = int(after) if str(after).isdigit() else 0
+        line, _, chars = str(after).partition(":")  # "12:20000": line 13 from its character 20,001 on
+        start = int(line) if line.isdigit() else 0
+        skip = int(chars) if chars.isdigit() else 0
         name = str(path).strip()
         lines = cited.get(name)
         if lines is None:
@@ -660,7 +664,7 @@ def register_goal_file_tool(dispatcher: Any, settings: Any, database: Database) 
                 return error(f"{name[:120]!r} is not read: {e}.")
             if lines is None:
                 return error(f"{name[:120]!r} is a binary file; it cannot be read or cited.")
-        head, body, more = review_runs.page(name, lines, start)
+        head, body, more = review_runs.page(name, lines, start, skip)
         return {"content": [{"type": "text", "text": f"{head}\n{as_tool_data(body)}" + (f"\n{more}" if more else "")}]}
 
     async def read_goal_file(
