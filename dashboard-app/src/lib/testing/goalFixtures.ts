@@ -74,6 +74,7 @@ export function goalDetail(over: Partial<GoalDetail> = {}): GoalDetail {
     resume_blocked: null,
     spend_note: SPEND_NOTE,
     awaiting: { proposals: [], questions: [] },
+    review: { mode: 'dormant', pending_restart: false, enabled: true, model: 'auto', cycle: null },
     ...over,
   };
 }
@@ -196,7 +197,7 @@ export const DETAIL_KEYS = [
   'updated_at', 'objective', 'done_when', 'origin_channel', 'deadline_days', 'sessions_per_day', 'min_interval_seconds',
   'jobs_per_day', 'quiet_hours_ok', 'stall_limit', 'mode_until', 'mode_hours', 'commands', 'approved_at', 'finished_at',
   'created_at', 'plan', 'attachments', 'sessions', 'sessions_total', 'journal', 'pause_sentence', 'actions', 'resume_blocked', 'spend_note',
-  'awaiting',
+  'awaiting', 'review',
 ];
 
 /** The keys of a real GET /goals/{ref}/activity answer with the panel on, in order. */

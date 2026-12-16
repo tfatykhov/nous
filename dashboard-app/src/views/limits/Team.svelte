@@ -18,6 +18,8 @@
     SERVER_MODEL_TEXT, SETS, SETS_TITLE, SET_NAME_HINT, SET_NAME_LABEL, TEAM_SUBTITLE, TEAM_TITLE, TOOL_SIDES,
     UNDONE_TEXT, UNDO_LABEL, TYPES, TYPES_TITLE, NEW_TYPE_LABEL, TYPE_NAME_HINT, ABOUT_LABEL, FROM_SET_LABEL, NO_ROLE_TEXT, ANY_MODEL_TEXT,
     SANDBOX_NEEDED_TEXT, BUILT_IN_TEXT, EDITED_TEXT, HIDDEN_TEXT, BACK_LABEL, SHOW_LABEL,
+    ACTIVATE, ACTIVATE_CONFIRM_LABEL, ACTIVATE_LABEL, ACTIVATE_TEXT, ACTIVATE_TITLE, REVIEW, REVIEW_MODEL,
+    activateReview, activateSentence, activatedText, reviewModelWords, reviewOnWords,
     clashText, diffLines, modeText, modelsInUse, modelsMovedText, needsSandbox, readRole, readTeam, resetTeam, roleState, roleText, rolesSorted,
     saveTeam, setMovedText, setNameProblem, teamChangeLine, typeNameProblem, toolWords, undoChange, versionState,
     type MemberType, type MemberTypes, type RoleRow, type ToolChoice, type RoleText, type Roles, type TeamAnswer, type TeamRow, type TeamValue, type ToolSets,
@@ -74,6 +76,9 @@
   let autoFinish = $derived(entries.find((e) => e.key === AUTO_FINISH));
   let makeRepositories = $derived(entries.find((e) => e.key === MAKE_REPOSITORIES));
   let sharedOut = $derived(entries.find((e) => e.key === SHARED_OUT));
+  let review = $derived(entries.find((e) => e.key === REVIEW));
+  let reviewModel = $derived(entries.find((e) => e.key === REVIEW_MODEL));
+  let reviewModels = $derived([...new Set([...(reviewModel?.values ?? []), String(reviewModel?.value ?? '')])].filter(Boolean));
   /** What is typed in the add field of each list edited one name at a time, by its key. */
   let drafts = $state<Record<string, string>>({});
   let check = $derived(entries.find((e) => e.key === CHECK));
@@ -170,11 +175,11 @@
     busy = null;
     await tick();
     // The radio the owner clicked stays checked in the page even when the change was refused.
-    for (const [name, row] of [['mode', mode], ['coordinator', coordinator], ['formation', formation], ['resources', resources], ['check', check], ['auto-finish', autoFinish], ['shared-out', sharedOut], ['make-repositories', makeRepositories]] as const) {
+    for (const [name, row] of [['mode', mode], ['coordinator', coordinator], ['formation', formation], ['resources', resources], ['check', check], ['auto-finish', autoFinish], ['shared-out', sharedOut], ['make-repositories', makeRepositories], ['review', review]] as const) {
       const radio = document.getElementById(`team-${name}-${row?.value}`) as HTMLInputElement | null;
       if (radio) radio.checked = true;
     }
-    for (const [id, row] of [['team-check-model', checkModel], ['team-file-model', fileModel]] as const) {
+    for (const [id, row] of [['team-check-model', checkModel], ['team-file-model', fileModel], ['team-review-model', reviewModel]] as const) {
       const select = document.getElementById(id) as HTMLSelectElement | null;
       if (select && row) select.value = String(row.value);
     }
@@ -193,6 +198,26 @@
     const id = row.last_change?.id;
     if (id !== undefined) void change(row.key, (confirm) => undoChange(id, confirm), UNDONE_TEXT, UNDO_LABEL);
   };
+  /** Ask the owner to confirm the request with the policy that will then hold, then send it once. */
+  function askActivate() {
+    note(ACTIVATE, null);
+    asked = { where: ACTIVATE, sentence: activateSentence(review?.value, reviewModel?.value), label: ACTIVATE_CONFIRM_LABEL, done: '', send: requestActivation };
+    void focus('team-ask');
+  }
+  async function requestActivation() {
+    if (busy) return;
+    busy = ACTIVATE;
+    try {
+      const answer = await activateReview();
+      note(ACTIVATE, { text: activatedText(answer.requested_at), ok: true });
+    } catch (err) {
+      note(ACTIVATE, { text: problemText(err, 'change'), ok: false });
+    }
+    asked = null;
+    busy = null;
+    await tick();
+    await focus(`team-n.${ACTIVATE}`);
+  }
   async function cancelAsk() {
     const where = asked?.where;
     asked = null;
@@ -585,6 +610,51 @@
     </section>
   {/if}
   {#if autoFinish}{@render onOff(autoFinish, 'auto-finish')}{/if}
+  {#if review}
+    <section class="card" aria-labelledby="team-review">
+      <h2 id="team-review">{review.label}</h2>
+      <fieldset class="choice" disabled={busy !== null}>
+        <legend class="sr-only">{review.label}</legend>
+        {#each [false, true] as on (on)}
+          <label class="opt opt-{on ? 'on' : 'off'}" class:on={review.value === on}>
+            <input type="radio" id="team-review-{on}" name="team-review" checked={review.value === on}
+              aria-describedby="team-review-d" onchange={() => void save(REVIEW, REVIEW, on, SAVED_TEXT, 'Turn off')} />
+            <span>{reviewOnWords(on)}</span>
+          </label>
+        {/each}
+      </fieldset>
+      <p class="description" id="team-review-d">{review.description}</p>
+      <p class="line">{review.applies}</p>
+      {@render changed(review)}
+      {#if reviewModel}
+        <div class="part">
+          <div class="add">
+            <label class="label" for="team-review-model">{reviewModel.label}</label>
+            <select id="team-review-model" value={String(reviewModel.value)} disabled={busy !== null} aria-describedby="team-review-model-d"
+              onchange={(e) => void save(REVIEW_MODEL, REVIEW_MODEL, e.currentTarget.value, SAVED_TEXT)}>
+              {#each reviewModels as id (id)}<option value={id}>{reviewModelWords(id)}</option>{/each}
+            </select>
+          </div>
+          <p class="description" id="team-review-model-d">{reviewModel.description}</p>
+          <p class="line">{reviewModel.applies}</p>
+          {@render changed(reviewModel)}
+        </div>
+      {/if}
+      <div class="part">
+        <h3 class="label">{ACTIVATE_TITLE}</h3>
+        <p class="line">{ACTIVATE_TEXT}</p>
+        {#if asked?.where !== ACTIVATE}
+          <p class="line">{activateSentence(review.value, reviewModel?.value)}</p>
+          <div class="actions">
+            <Button variant="outline" size="sm" id="team-s.{ACTIVATE}" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null}
+              onclick={askActivate}>{ACTIVATE_LABEL}</Button>
+          </div>
+        {/if}
+        {@render ask(ACTIVATE)}
+        {@render said(ACTIVATE)}
+      </div>
+    </section>
+  {/if}
   {#if sharedOut}{@render onOff(sharedOut, 'shared-out')}{/if}
   {#each NAME_LISTS as list (list.key)}
     {@const row = entries.find((e) => e.key === list.key)}

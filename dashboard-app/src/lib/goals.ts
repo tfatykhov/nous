@@ -163,7 +163,66 @@ export interface GoalDetail extends GoalRow {
   spend_note: string;
   /** What its sessions wait on you for, oldest first; null when the server could not read it. */
   awaiting: Awaiting | null;
+  /** The team review gate's view of this goal (absent from an older server). */
+  review?: GoalReview;
 }
+
+// ── The review of a team's work (nous/goals/review_contract.py) ─────────────
+// Findings, check ids, evidence refs and the hold reason are the reviewer's text: untrusted, already bounded by the
+// server, and shown as text nodes only.
+
+export type ReviewMode = 'dormant' | 'blocked' | 'ready';
+export type ReviewCycleState = 'open' | 'cleared' | 'held' | 'superseded' | 'closed';
+export interface ReviewCheck { id: string; result: 'pass' | 'fail' | 'not_run'; refs: string[] }
+export interface ReviewCycle {
+  n: number;
+  version: number;
+  state: ReviewCycleState;
+  sched_date: string | null;
+  round: number;
+  hold_reason: string | null;
+  findings: string[];
+  findings_total: number;
+  checks: ReviewCheck[];
+  checks_total: number;
+  can_restart: boolean;
+}
+export interface GoalReview { mode: ReviewMode; pending_restart: boolean; enabled: boolean; model: string; cycle: ReviewCycle | null }
+
+export const restartFixing = (ref: string, cycle: Pick<ReviewCycle, 'n' | 'version'>) =>
+  timed((signal) => apiRequest<{ n: number }>(`${goalPath(ref)}/review/restart`, 'POST', { n: cycle.n, version: cycle.version }, signal));
+
+export const REVIEW_TITLE = "Review of the team's work";
+export const REVIEW_MODE_TEXT: Record<ReviewMode, string> = {
+  dormant: "Not active. The team's work is sent as before, without a review. You can activate review on Limits and tools, Team.",
+  blocked: 'Team work is held: review was asked for and is not ready on this server yet. It is set up at the next restart of Nous that passes its checks.',
+  ready: "Active. A team's file or report is reviewed before it is sent or the goal finishes.",
+};
+export const REVIEW_PENDING_TEXT = 'You asked to activate review. It starts after the next restart of Nous.';
+export const REVIEW_SWITCH_OFF_TEXT = 'The emergency switch is off: nothing is held for review until you turn it on (Limits and tools, Team).';
+export const REVIEW_NO_CYCLE_TEXT = 'Nothing of this goal has been reviewed yet.';
+export const REVIEW_STATE_WORDS: Record<ReviewCycleState, { text: string; tone: Tone }> = {
+  open: { text: 'Under review', tone: 'info' },
+  cleared: { text: 'Passed', tone: 'ok' },
+  held: { text: 'Held for you', tone: 'warn' },
+  superseded: { text: 'Replaced by a newer cycle', tone: 'neutral' },
+  closed: { text: 'Closed', tone: 'neutral' },
+};
+export const CHECK_RESULT_WORDS: Record<ReviewCheck['result'], string> = { pass: 'Passed', fail: 'Failed', not_run: 'Not run' };
+export const REVIEW_FINDINGS_TITLE = 'What the reviewer found';
+export const REVIEW_CHECKS_TITLE = 'Checks';
+export const REVIEW_UNTRUSTED_TEXT = "The reviewer's own words, shown as written.";
+export const RESTART_LABEL = 'Restart fixing';
+export const RESTART_CONFIRM_LABEL = 'Yes, restart';
+export const RESTART_TEXT =
+  'Starts a new cycle: the team fixes what was found, with these findings carried over, and its work is reviewed again in up to two rounds. Nothing is sent until it passes. It lets the goal spend tokens.';
+export const restartedText = (n: number) => `Cycle ${n} started. The team works on the fixes.`;
+export function cycleLine(cycle: ReviewCycle): string {
+  const day = cycle.sched_date ? ` for ${cycle.sched_date}` : '';
+  const round = cycle.round === 0 ? 'not reviewed yet' : `round ${cycle.round} of 2`;
+  return `Cycle ${cycle.n}${day}, ${round}.`;
+}
+export const shownOfText = (shown: number, total: number) => (total > shown ? `Showing ${shown} of ${total}.` : null);
 
 /** The words of a request that is no call of a tool: a team's task the check stopped twice. */
 export interface AskWords { lead: string; why: string; call: string; yes: string; no: string }

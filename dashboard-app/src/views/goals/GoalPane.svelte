@@ -9,6 +9,7 @@
   import GoalActivity from './GoalActivity.svelte';
   import GoalAsks from './GoalAsks.svelte';
   import GoalFiles from './GoalFiles.svelte';
+  import GoalReview from './GoalReview.svelte';
   import Fold from './Fold.svelte';
   import {
     FOLD_DEFAULTS, sessionsSummary, FILES_TITLE, filesSummary,
@@ -687,6 +688,9 @@
       {@render allowPart()}
     </div>
   {/if}
+
+  <!-- A team's goal: whether review is active, and its cycle under review, right after what the owner can do. -->
+  {#if goal.team && goal.review}<GoalReview ref={goal.ref} review={goal.review} {onChanged} />{/if}
 
   {#if folding}
     <GoalActivity {goal} {now} tick={pollTick} />
