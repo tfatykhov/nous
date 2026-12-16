@@ -586,9 +586,9 @@ async def advance(db: Any, settings: Any, heart: Any, store: Any, goal_id: uuid.
                 said = step.next.kind
             else:
                 return None
-        if not review_flow.enabled(settings):  # switched off while the step was made: none of it is committed
-            return None
-        if await _root_ended(s, settings.agent_id, session):  # its time ran out while it waited: the close ends it
+        # Out of time while it waited, or switched off while the step was made (the switch read after the last await):
+        # none of it is committed, and the close ends an ended root's review.
+        if await _root_ended(s, settings.agent_id, session) or not review_flow.enabled(settings):
             return None
         await s.commit()
     if cancel is not None:
@@ -647,8 +647,8 @@ async def collect(
             for item, found in zip(review_flow.item_rows(settings.agent_id, row.id, items), texts, strict=True):
                 item.role, item.original_path, item.producer = "source", None, {"commits": found.shas}
                 s.add(item)
-            if not review_flow.enabled(settings) or await _root_ended(s, settings.agent_id, locked[0]):
-                return "checked the commits, for a review that went on meanwhile"  # off or out of time: none kept
+            if await _root_ended(s, settings.agent_id, locked[0]) or not review_flow.enabled(settings):
+                return "checked the commits, for a review that went on meanwhile"  # out of time or off: none kept
             await s.commit()
             kept = True
     finally:
@@ -699,8 +699,8 @@ async def give_up(
                 s, settings, store, goal, cycle, row, session, cancel, "held", Held("reviewer_unavailable", why), now
             )
             said = "held: reviewer_unavailable"
-        if not review_flow.enabled(settings) or await _root_ended(s, settings.agent_id, session):
-            return None  # switched off or out of time meanwhile: nothing held, nothing paused
+        if await _root_ended(s, settings.agent_id, session) or not review_flow.enabled(settings):
+            return None  # out of time or switched off meanwhile (read after the last await): nothing held or paused
         await s.commit()
     if cancel is not None:
         try:

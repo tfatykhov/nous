@@ -768,3 +768,47 @@ async def test_a_check_that_works_after_two_failures_ends_its_streak(runner_env,
     row = (await reviews(w))[-1]
     assert len(tries) == 3 and w.driver._review_errors == {row.id: 1}  # the step's one failure, a new streak
     assert (row.state, (await cycle_now(w)).hold_reason) == ("queued", None)
+
+
+@pytest.mark.parametrize("how", ["collect", "advance", "give_up"])
+async def test_switched_off_during_the_last_root_read_commits_nothing(runner_env, tmp_path, monkeypatch, how):  # noqa: F811
+    w = await with_commits(runner_env, tmp_path, monkeypatch, found)
+    row = (await reviews(w))[-1]
+    if how == "advance":  # up to the critic's verdict, which would pass
+        assert await collect(w) == "checked the commits"
+        await w.driver.advance_reviews()
+        assert await answer(w, {"verdict": "approve"}) is not None
+    elif how == "give_up":
+        assert await collect(w) == "checked the commits"
+    reads, root_ended = [], review_runs._root_ended
+
+    async def off_in_the_last_read(*args):  # the root lives; the switch goes off while its last read waits
+        reads.append(1)
+        if len(reads) == 2:
+            w.env.settings._goal_review_enabled = False
+            return False
+        return await root_ended(*args)
+
+    monkeypatch.setattr(review_runs, "_root_ended", off_in_the_last_read)
+    woke = []
+
+    async def emit(recorded):
+        woke.append(recorded)
+
+    monkeypatch.setattr(w.env.heart.result_inbox, "_emit_result_ready", emit)
+    if how == "collect":
+        assert "went on meanwhile" in await collect(w)
+    elif how == "advance":
+        assert await answer(w, {"verdicts": [{"id": "approval", "verdict": "AGREE"}]}) is None
+    else:
+        args = (w.db, w.env.settings, w.env.heart, w.store, w.goal.id, "the box broke")
+        assert await review_runs.give_up(*args, review_id=row.id, run_id=None) is None
+    assert len(reads) == 2 and woke == []
+    row = (await reviews(w))[-1]
+    assert (row.verdict, (await cycle_now(w)).state, (await goal_now(w)).state) == (None, "open", "active")
+    async with w.db.session() as s:
+        mine = GoalReviewItem.review_id == row.id
+        kept = (await s.scalars(select(GoalReviewItem).where(mine, GoalReviewItem.role == "source"))).all()
+    assert bool(kept) == (how != "collect")
+    folder = Path(w.env.settings.workspace_dir, *review_flow.snapshot_dir(w.goal.id, row.id).split("/"))
+    assert how != "collect" or not [p for p in folder.iterdir() if p.name.startswith("commits-")]
