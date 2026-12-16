@@ -256,7 +256,9 @@ BLOCKED_STATUS = {
     "requested_at": None,
     "pending_restart": False,
     "activated_at": None,
+    "problem": None,
 }
+NOTHING = {"requested_at": None, "pending_restart": False, "activated_at": None, "problem": None}
 
 
 @pytest.mark.parametrize(
@@ -265,7 +267,7 @@ BLOCKED_STATUS = {
         (None, BLOCKED_STATUS),
         (Service(RuntimeError("down")), BLOCKED_STATUS),
         (Service({"mode": "ready"}), BLOCKED_STATUS),  # a status without every field fails closed
-        (Service({"mode": "on", "requested_at": None, "pending_restart": False, "activated_at": None}), BLOCKED_STATUS),
+        (Service({**NOTHING, "mode": "on"}), BLOCKED_STATUS),
         (DormantReviewService(), {**BLOCKED_STATUS, "mode": "dormant"}),
         (
             Service(
@@ -274,18 +276,30 @@ BLOCKED_STATUS = {
                     "requested_at": "2026-12-16T10:00:00+00:00",
                     "pending_restart": True,
                     "activated_at": None,
+                    "problem": None,
                 }
             ),
             {**BLOCKED_STATUS, "mode": "dormant", "requested_at": "2026-12-16T10:00:00+00:00", "pending_restart": True},
         ),
         (
             Service(
-                {"mode": "ready", "requested_at": "r" * 999, "pending_restart": "yes", "activated_at": "2026-12-17"}
+                {
+                    **NOTHING,
+                    "mode": "ready",
+                    "requested_at": "r" * 999,
+                    "pending_restart": "yes",
+                    "activated_at": "2026-12-17",
+                    "problem": "only said when blocked",
+                }
             ),
             {**BLOCKED_STATUS, "mode": "ready", "requested_at": clip("r" * 999, 120), "activated_at": "2026-12-17"},
         ),
+        (
+            Service({**NOTHING, "mode": "blocked", "problem": "<b>coverage</b> failed: " + "p" * 999}),
+            {**BLOCKED_STATUS, "problem": clip("<b>coverage</b> failed: " + "p" * 999, REVIEW_TEXT_CHARS)},
+        ),
     ],
-    ids=["no-service", "error", "short", "other-mode", "dormant", "requested", "ready-bounded"],
+    ids=["no-service", "error", "short", "other-mode", "dormant", "requested", "ready-bounded", "blocked-problem"],
 )
 async def test_the_status_is_the_services_bounded_or_blocked(review: Any, answer: dict) -> None:
     app, settings, _goals = _app(review)

@@ -93,6 +93,7 @@ class ReviewStatus(TypedDict):
     requested_at: str | None  # ISO time of the owner's activation request, None if never requested
     pending_restart: bool  # requested, and this (still dormant) process has not restarted yet
     activated_at: str | None  # ISO time of the activation marker, None until a boot activated review
+    problem: str | None  # why the gate is blocked, in plain words (untrusted, shown bounded); None unless blocked
 
 
 class RestartResult(TypedDict):
@@ -153,7 +154,7 @@ class DormantReviewService:
         )
 
     async def status(self, agent_id: str) -> ReviewStatus:
-        return ReviewStatus(mode="dormant", requested_at=None, pending_restart=False, activated_at=None)
+        return ReviewStatus(mode="dormant", requested_at=None, pending_restart=False, activated_at=None, problem=None)
 
     async def request_activation(self, agent_id: str, *, actor: str) -> ActivationResult:
         raise ReviewActionRefused("not_available", "this build has no review gate")

@@ -18,7 +18,7 @@
     SERVER_MODEL_TEXT, SETS, SETS_TITLE, SET_NAME_HINT, SET_NAME_LABEL, TEAM_SUBTITLE, TEAM_TITLE, TOOL_SIDES,
     UNDONE_TEXT, UNDO_LABEL, TYPES, TYPES_TITLE, NEW_TYPE_LABEL, TYPE_NAME_HINT, ABOUT_LABEL, FROM_SET_LABEL, NO_ROLE_TEXT, ANY_MODEL_TEXT,
     SANDBOX_NEEDED_TEXT, BUILT_IN_TEXT, EDITED_TEXT, HIDDEN_TEXT, BACK_LABEL, SHOW_LABEL,
-    ACTIVATE, ACTIVATE_CONFIRM_LABEL, ACTIVATE_KEPT_TEXT, ACTIVATE_LABEL, ACTIVATE_TEXT, ACTIVATE_TITLE, REVIEW, REVIEW_MODEL,
+    ACTIVATE, ACTIVATE_CONFIRM_LABEL, ACTIVATE_KEPT_TEXT, BLOCKED_WHY_LABEL, ACTIVATE_LABEL, ACTIVATE_TEXT, ACTIVATE_TITLE, REVIEW, REVIEW_MODEL,
     activateReview, activateSentence, activatedText, mayActivate, readReviewStatus, reviewModelWords, reviewOnWords, reviewStatusText, type ReviewStatus,
     clashText, diffLines, modeText, modelsInUse, modelsMovedText, needsSandbox, readRole, readTeam, resetTeam, roleState, roleText, rolesSorted,
     saveTeam, setMovedText, setNameProblem, teamChangeLine, typeNameProblem, toolWords, undoChange, versionState,
@@ -646,6 +646,9 @@
       <div class="part">
         <h3 class="label">{ACTIVATE_TITLE}</h3>
         <p class="line" id="team-review-status">{reviewStatusText($store.data?.status ?? null)}</p>
+        {#if $store.data?.status?.mode === 'blocked' && $store.data.status.problem}
+          <p class="line" id="team-review-problem">{BLOCKED_WHY_LABEL} {$store.data.status.problem}</p>
+        {/if}
         {#if mayActivate($store.data?.status ?? null) && asked?.where !== ACTIVATE}
           <p class="line">{ACTIVATE_TEXT}</p>
           <p class="line">{activateSentence(review.value, reviewModel?.value)}</p>

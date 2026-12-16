@@ -919,7 +919,13 @@ def review_status_field(status: Any) -> dict[str, Any]:
     activated when there is none, or it lacks a field or names another mode (fail closed)."""
     whole = isinstance(status, dict) and status.keys() >= ReviewStatus.__annotations__.keys()
     if not whole or status["mode"] not in ("dormant", "blocked", "ready"):
-        return {"mode": "blocked", "requested_at": None, "pending_restart": False, "activated_at": None}
+        return {
+            "mode": "blocked",
+            "requested_at": None,
+            "pending_restart": False,
+            "activated_at": None,
+            "problem": None,
+        }
 
     def when(key: str) -> str | None:
         return None if status[key] is None else clip(str(status[key]), REVIEW_REF_CHARS)
@@ -929,6 +935,9 @@ def review_status_field(status: Any) -> dict[str, Any]:
         "requested_at": when("requested_at"),
         "pending_restart": status["pending_restart"] is True,
         "activated_at": when("activated_at"),
+        "problem": None
+        if status["mode"] != "blocked" or status["problem"] is None
+        else clip(str(status["problem"]), REVIEW_TEXT_CHARS),
     }
 
 

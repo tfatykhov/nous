@@ -45,7 +45,13 @@ def test_dormant_service() -> None:
     view = asyncio.run(svc.view("a", "g"))
     assert view["mode"] == "dormant" and view["cycle"] is None and view["pending_restart"] is False
     status = asyncio.run(svc.status("a"))
-    assert status == {"mode": "dormant", "requested_at": None, "pending_restart": False, "activated_at": None}
+    assert status == {
+        "mode": "dormant",
+        "requested_at": None,
+        "pending_restart": False,
+        "activated_at": None,
+        "problem": None,
+    }
     for call in (
         svc.request_activation("a", actor="owner"),
         svc.restart_fixing("a", "g", n=1, version=1, actor="owner"),

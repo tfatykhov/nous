@@ -1293,6 +1293,15 @@ describe('Team: the review of a team\'s work', () => {
     expect(within(section).queryByRole('button', { name: 'Activate review' })).toBeNull();
   });
 
+  it('a blocked gate says the server\'s reason as text', async () => {
+    const problem = '<b>coverage</b> did not pass for 2 goals';
+    handlers['GET /goals/reviews/status'] = () => [200, { enabled: true, mode: 'blocked', requested_at: null, pending_restart: false, activated_at: '2026-12-16T11:00:00+00:00', problem }];
+    await show({ entries: entries() });
+    await card("Review a team's work before it is sent");
+    await waitFor(() => expect(document.getElementById('team-review-problem')?.textContent).toBe(`Why it is blocked: ${problem}`));
+    expect(document.querySelector('#team-review-problem b')).toBeNull();
+  });
+
   it('a status that cannot be read is said under the review, and the rest of the card stays', async () => {
     handlers['GET /goals/reviews/status'] = () => [500, { error: 'down' }];
     await show({ entries: entries() });

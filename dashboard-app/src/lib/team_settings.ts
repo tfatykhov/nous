@@ -169,6 +169,8 @@ export interface ReviewStatus {
   requested_at?: string | null;
   pending_restart?: boolean;
   activated_at?: string | null;
+  /** Why the gate is blocked, in the server's words (untrusted text, bounded by the server); null unless blocked. */
+  problem?: string | null;
 }
 export const readReviewStatus = (signal?: AbortSignal) =>
   timed((sig) => apiRequest<ReviewStatus>('/goals/reviews/status', 'GET', undefined, sig), signal);
@@ -250,6 +252,8 @@ export function activateSentence(on: unknown, model: unknown): string {
 }
 export const activatedText = (at: string) =>
   `Requested ${fmtUtc(at)}. Review starts after the next restart of Nous; until then teams work as they do now.`;
+/** The server's reason the gate is blocked, said as text after this label. */
+export const BLOCKED_WHY_LABEL = 'Why it is blocked:';
 /** The owner may ask for activation: review is not active and has not been asked for. */
 export const mayActivate = (status: ReviewStatus | null) =>
   status?.enabled === true && status.mode === 'dormant' && !status.requested_at;
@@ -261,7 +265,7 @@ export function reviewStatusText(status: ReviewStatus | null): string {
   if (status.mode === 'dormant') {
     return status.requested_at ? activatedText(status.requested_at) : 'Review is not active yet. Teams work as they do now.';
   }
-  return 'Review is blocked: it could not be confirmed when Nous started, so team work is held and nothing a team makes is sent. The next restart of Nous checks again; if it stays blocked, the server log says why.';
+  return 'Review is blocked: it could not be confirmed when Nous started, so team work is held and nothing a team makes is sent. The next restart of Nous checks again.';
 }
 
 export const modeText = (word: string) =>
