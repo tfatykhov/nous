@@ -103,12 +103,29 @@ async def test_a_past_day_open_or_held_is_recorded_once_and_the_goal_runs_on(run
     assert await cycle_now(w) is None  # yesterday's verdict is no cycle of today
 
 
-async def test_a_confirmed_day_is_cleared_and_not_recorded(runner_env, tmp_path):  # noqa: F811
+async def test_the_owners_confirm_clears_its_own_day_only(runner_env, tmp_path):  # noqa: F811
+    today = datetime.now(UTC).date()
+    w = await daily(runner_env, tmp_path, today)
+    async with w.db.session() as s:  # a late confirm of an earlier day never clears today's cycle
+        goal = await s.get(Goal, w.goal.id, with_for_update=True)
+        await review_flow.clear_day(s, goal, today - timedelta(days=1), datetime.now(UTC))
+        await s.commit()
+    assert (await cycle_now(w)).state == "open"
+    async with w.db.session() as s:  # the lead claimed today; the owner confirms it
+        await s.execute(
+            update(Goal).where(Goal.id == w.goal.id).values(state="paused", pause_reason="waiting_for_owner")
+        )
+        await s.commit()
+    await w.store.confirm_done(w.goal.id, actor="owner")
+    assert (await cycle_now(w)).state == "cleared"
+
+
+async def test_a_confirmed_day_is_not_recorded_at_midnight(runner_env, tmp_path):  # noqa: F811
     yesterday = datetime.now(UTC).date() - timedelta(days=1)
     w = await daily(runner_env, tmp_path, yesterday)
     async with w.db.session() as s:
         goal = await s.get(Goal, w.goal.id, with_for_update=True)
-        await review_flow.clear_day(s, goal, datetime.now(UTC))
+        await review_flow.clear_day(s, goal, yesterday, datetime.now(UTC))
         await s.execute(update(GoalSession).where(GoalSession.id == w.row.id).values(**ENDED))
         await s.commit()
     assert (await cycle_now(w)).state == "cleared"

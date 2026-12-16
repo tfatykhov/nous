@@ -784,12 +784,13 @@ async def fixing_today(s: AsyncSession, settings: Any, goal: Goal, day: date | N
     return latest is None or latest.state != "pass"
 
 
-async def clear_day(s: AsyncSession, goal: Goal, now: datetime) -> None:
-    """A day of a goal that runs every day was confirmed (by the owner, or by its verified delivery after a claim
-    under a PASS): its open or held cycle is ``cleared``, so midnight does not record it as unconfirmed. Under the
-    goal's lock; the cycle's is taken here."""
+async def clear_day(s: AsyncSession, goal: Goal, day: date, now: datetime) -> None:
+    """``day`` of a goal that runs every day was confirmed (by the owner, or by its verified delivery after a claim
+    under a PASS): its open or held cycle is ``cleared``, so midnight does not record it as unconfirmed. Only that
+    day's cycle: a late confirm of an earlier day never clears today's. Under the goal's lock; the cycle's is taken
+    here."""
     cycle = await current_cycle(s, goal.agent_id, goal.id)
-    if cycle is not None and cycle.sched_date is not None and cycle.state in ("open", "held"):
+    if cycle is not None and cycle.sched_date == day and cycle.state in ("open", "held"):
         cycle.state = "cleared"
         cycle.version += 1
         cycle.updated_at = now

@@ -1008,8 +1008,6 @@ class GoalStore:
         with pacing off. Its receipts are used and the owner's delivery steps open again (``open_next_day``). A
         confirmed day's review cycle is cleared (``review_flow.clear_day``); an unconfirmed one is left to the driver's
         record of it (``review_runs.close_past_days``)."""
-        if how == "confirmed":
-            await review_flow.clear_day(s, goal, now)
         started = row.started_at if row is not None else await s.scalar(
             select(func.max(GoalSession.started_at)).where(
                 GoalSession.agent_id == self.agent_id, GoalSession.goal_id == goal.id
@@ -1023,6 +1021,8 @@ class GoalStore:
         else:
             wake = now + timedelta(seconds=goal.min_interval_seconds)
             date, when = day.date(), f"{wake:%Y-%m-%d %H:%M} UTC"
+        if how == "confirmed":  # the day's own cycle, never another day's that is current now
+            await review_flow.clear_day(s, goal, (row.sched_date if row is not None else None) or date, now)
         values = {"state": "active", "pause_reason": None, "next_wake_at": wake, **_NO_REQUEST}
         note = f"Day {date:%Y-%m-%d} {how}. The goal runs again at {when}."
         if opened := await open_next_day(s, self.agent_id, goal, unknown_too=actor in OWNER_ACTORS):
