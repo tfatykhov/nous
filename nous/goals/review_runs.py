@@ -29,7 +29,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from nous import team_task, worker_options
@@ -40,6 +40,7 @@ from nous.goals import owner_message, pacing, review, review_contract, review_fl
 from nous.goals.store import format_short_id
 from nous.storage.models import (
     Goal,
+    GoalJournal,
     GoalReview,
     GoalReviewCycle,
     GoalReviewItem,
@@ -1144,28 +1145,56 @@ async def tell_hold(s: AsyncSession, settings: Any, goal: Goal, cycle: GoalRevie
 
 
 async def send_notices(db: Any, settings: Any) -> int:
-    """The driver's: each held cycle whose notice was not written (no channel then, or a crash) is told again, under
-    the goal's lock and the cycle's. Returns how many were written."""
+    """The driver's: each held cycle whose notice was not written, and each day closed whose day notice was not
+    (no channel then, or a crash), is told again, under the goal's lock and the cycle's. Returns how many were
+    written."""
     async with db.session() as s:
-        goals = list(
-            await s.scalars(
-                select(GoalReviewCycle.goal_id).where(
+        pending = (
+            await s.execute(
+                select(GoalReviewCycle.goal_id, GoalReviewCycle.n).where(
                     GoalReviewCycle.agent_id == settings.agent_id,
-                    GoalReviewCycle.state == "held",
                     GoalReviewCycle.notice_sent.is_(False),
+                    or_(
+                        GoalReviewCycle.state == "held",
+                        # every closed day: ``close_day``. shortcut: a goal with no channel is retried every tick
+                        # with no bound (one cheap read each); bound it if such goals pile up.
+                        and_(GoalReviewCycle.state == "closed", GoalReviewCycle.sched_date.is_not(None)),
+                    ),
                 )
             )
-        )
+        ).all()
     sent = 0
-    for goal_id in goals:
+    for goal_id, n in pending:
         async with db.session() as s:
             goal = await s.scalar(
                 select(Goal).where(Goal.id == goal_id, Goal.agent_id == settings.agent_id).with_for_update()
             )
-            cycle = await review_flow.current_cycle(s, settings.agent_id, goal_id)
+            cycle = await s.scalar(
+                select(GoalReviewCycle)
+                .where(
+                    GoalReviewCycle.agent_id == settings.agent_id,
+                    GoalReviewCycle.goal_id == goal_id,
+                    GoalReviewCycle.n == n,
+                )
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
             if goal is None or cycle is None:
                 continue
-            await tell_hold(s, settings, goal, cycle)
+            if cycle.state == "held":
+                await tell_hold(s, settings, goal, cycle)
+            else:
+                line = await s.scalar(
+                    select(GoalJournal.text)
+                    .where(
+                        GoalJournal.agent_id == goal.agent_id,
+                        GoalJournal.goal_id == goal.id,
+                        GoalJournal.evidence.contains([f"{DAY_REF}{cycle.n}"]),
+                    )
+                    .order_by(GoalJournal.seq.desc())
+                    .limit(1)
+                )
+                await tell_day(s, settings, goal, cycle, line or f"Day {cycle.sched_date:%Y-%m-%d} was not confirmed.")
             sent += int(bool(cycle.notice_sent))
             await s.commit()
     return sent
@@ -1178,15 +1207,66 @@ DAY_WORDS = {  # an open cycle at its day's end, by its latest review (``review_
     "findings": "the review's findings were not fixed",
     "passed": "the review passed, but the day was not confirmed",
 }
+DAY_REF = "review-day:"  # the journal line of a day's end: the evidence of its cycle number
+
+
+def day_key(goal: Goal, n: int) -> uuid.UUID:
+    """The owner notice of the end of cycle ``n``'s day: one per goal and cycle."""
+    return uuid.uuid5(uuid.NAMESPACE_URL, f"nous:review-day:{goal.agent_id}:{goal.id}:{n}")
+
+
+async def tell_day(s: AsyncSession, settings: Any, goal: Goal, cycle: GoalReviewCycle, line: str) -> None:
+    """The owner's one notice of a day that ended unconfirmed (``line``: its journal line), keyed by goal and cycle,
+    in the caller's transaction. ``notice_sent`` once it is written, or was already; else ``send_notices`` retries."""
+    if cycle.notice_sent:
+        return
+    ref, day = owner_message.label(goal), f"{cycle.sched_date:%Y-%m-%d}"
+    written = await owner_message.tell_owner(
+        s,
+        goal.agent_id,
+        settings,
+        goal=goal,
+        source_id=day_key(goal, cycle.n),
+        title=f"Goal {ref}: day {day} was not confirmed",
+        body=f"Goal {ref} {owner_message.quoted_title(goal)}: {line} The next day runs as scheduled.",
+    )
+    if written or continuation.owner_channel(settings, goal.origin_channel) is not None:
+        cycle.notice_sent = True
+
+
+async def close_day(
+    s: AsyncSession, settings: Any, store: Any, goal: Goal, cycle: GoalReviewCycle, now: datetime
+) -> bool:
+    """The one end of a day of a goal that runs every day while its cycle is open or held (the driver's sweep, the
+    store's close of an unconfirmed day and the next day's cycle all end it here), under the goal's lock and the
+    cycle's: the cycle is closed and not current, with one journal line and one owner notice in the harness's
+    words (none for a held day whose hold notice was sent: one message a day; a notice not written is retried by
+    ``send_notices``). False, and nothing done, for a cycle of no day or one already ended."""
+    from nous.goals.review_service import phase_of  # it imports this module's neighbours only; kept local
+
+    if cycle.sched_date is None or cycle.state not in ("open", "held"):
+        return False
+    told = cycle.state == "held" and cycle.notice_sent  # the owner has the hold's notice: one message a day
+    if cycle.state == "held":
+        why = HOLD_WORDS.get(str(cycle.hold_reason), "its review stopped")
+    else:
+        why = DAY_WORDS[phase_of(cycle, await review_flow.latest_review(s, cycle))]
+    cycle.state, cycle.current = "closed", False
+    cycle.version += 1
+    cycle.updated_at = now
+    await review_flow.stale_live(s, cycle)
+    line = f"Day {cycle.sched_date:%Y-%m-%d} was not confirmed: {why}."
+    store.add_journal_row(s, goal.id, "state", line, actor="harness", evidence=[f"{DAY_REF}{cycle.n}"])
+    if not told:
+        cycle.notice_key, cycle.notice_sent = day_key(goal, cycle.n), False
+        await tell_day(s, settings, goal, cycle, line)
+    return True
 
 
 async def close_past_days(db: Any, settings: Any, store: Any) -> int:
     """The driver's, each tick: the open or held cycle of a day before today of a goal that runs every day (whose
-    day's session has ended) is closed, with one journal line and one owner notice, in the harness's words (none
-    for a held day whose hold notice was sent: one message a day). The next
-    day runs as scheduled; no pause is cleared, and yesterday's PASS is no PASS today. Returns the days closed."""
-    from nous.goals.review_service import phase_of  # it imports this module's neighbours only; kept local
-
+    day's session has ended) is ended (``close_day``). The next day runs as scheduled; no pause is cleared, and
+    yesterday's PASS is no PASS today. Returns the days closed."""
     async with db.session() as s:
         now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
         today = pacing.session_day(settings, now)
@@ -1220,36 +1300,13 @@ async def close_past_days(db: Any, settings: Any, store: Any) -> int:
                 goal is None
                 or cycle is None
                 or cycle.n != n
-                or cycle.state not in ("open", "held")
                 or open_day == cycle.sched_date  # its day's session still runs: it closes first
             ):
                 continue
-            told = cycle.state == "held" and cycle.notice_sent  # the owner has the hold's notice: one message a day
-            if cycle.state == "held":
-                why = HOLD_WORDS.get(str(cycle.hold_reason), "its review stopped")
-            else:
-                why = DAY_WORDS[phase_of(cycle, await review_flow.latest_review(s, cycle))]
             now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
-            cycle.state, cycle.current = "closed", False
-            cycle.version += 1
-            cycle.updated_at = now
-            await review_flow.stale_live(s, cycle)
-            day = f"{cycle.sched_date:%Y-%m-%d}"
-            store.add_journal_row(s, goal.id, "state", f"Day {day} was not confirmed: {why}.", actor="harness")
-            ref = owner_message.label(goal)
-            if not told:
-                await owner_message.tell_owner(
-                    s,
-                    goal.agent_id,
-                    settings,
-                    goal=goal,
-                    source_id=uuid.uuid5(uuid.NAMESPACE_URL, f"nous:review-day:{goal.agent_id}:{goal.id}:{cycle.n}"),
-                    title=f"Goal {ref}: day {day} was not confirmed",
-                    body=f"Goal {ref} {owner_message.quoted_title(goal)}: day {day} was not confirmed: {why}. The "
-                    "next day runs as scheduled.",
-                )
-            await s.commit()
-            closed += 1
+            if await close_day(s, settings, store, goal, cycle, now):
+                await s.commit()
+                closed += 1
     return closed
 
 

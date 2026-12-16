@@ -9,12 +9,13 @@ from datetime import UTC, date, datetime, timedelta
 import pytest
 from f099_support import env_factory, runner_env  # noqa: F401
 from goals_support import goal_row, inbox, journal, reset_goal_report_channel  # noqa: F401
-from sqlalchemy import select, update
-from test_team_review_runs import cycle_now, ready
+from sqlalchemy import func, select, update
+from test_team_review_ready import out_file
+from test_team_review_runs import TEXT, cycle_now, ready
 
 from nous.goals import pacing, review_flow, review_runs
 from nous.goals.driver import GoalDriver
-from nous.storage.models import Goal, GoalReviewCycle, GoalSession
+from nous.storage.models import Goal, GoalReview, GoalReviewCycle, GoalSession
 
 pytestmark = pytest.mark.postgres_only
 ENDED = {"ended_at": datetime.now(UTC), "outcome": "step_closed"}
@@ -117,6 +118,8 @@ async def test_a_held_day_whose_hold_was_told_gets_its_journal_line_and_no_secon
     day = f"{yesterday:%Y-%m-%d}"
     assert any(r.text.startswith(f"Day {day} was not confirmed") for r in await journal(w, w.goal, "state"))
     assert [m for m in await inbox(w) if "was not confirmed" in m.title] == []  # the hold's notice was the day's one
+    await review_runs.send_notices(w.db, w.env.settings)  # nor a retry of it
+    assert [m for m in await inbox(w) if "was not confirmed" in m.title] == []
 
 
 async def test_the_owners_confirm_clears_its_own_day_only(runner_env, tmp_path):  # noqa: F811
@@ -160,3 +163,147 @@ async def test_a_second_session_today_is_let_through_only_while_the_day_is_fixed
     assert await held() != pacing.DAY_SESSIONS  # today's session started; the work goes on
     await hold(w)
     assert await held() == pacing.DAY_SESSIONS
+
+
+async def test_a_pass_whose_work_changed_keeps_the_day_fixing_and_wakes_today(runner_env, tmp_path):  # noqa: F811
+    today = datetime.now(UTC).date()
+    w = await daily(runner_env, tmp_path, today)
+    rev = (await cycle_now(w)).rev
+    async with w.db.session() as s:
+        await s.execute(
+            update(GoalReview)
+            .where(GoalReview.goal_id == w.goal.id)
+            .values(state="pass", rev=rev, verdict={}, decided_at=func.now())
+        )
+        await s.execute(update(Goal).where(Goal.id == w.goal.id).values(min_interval_seconds=60))  # near midnight too
+        await s.commit()
+
+    async def fixing() -> bool:
+        async with w.db.session() as s:
+            return await review_flow.fixing_today(s, w.env.settings, await s.get(Goal, w.goal.id), today)
+
+    driver = GoalDriver(w.db, w.env.settings, w.env.heart, w.store, None)
+
+    async def held() -> str | None:
+        async with w.db.session() as s:
+            return await driver._held_by_limits(s, await s.get(Goal, w.goal.id), datetime.now(UTC), trigger="timer")
+
+    assert not await fixing()  # a current PASS: the day's work is done
+    assert await held() == pacing.DAY_SESSIONS
+    out_file(w, 1, "prices.csv", "kettle,9.99\nteapot,18.50\n")  # an output changed after the PASS
+    assert await fixing() and await held() != pacing.DAY_SESSIONS
+    out_file(w, 1, "prices.csv", TEXT)
+    assert not await fixing()
+    async with w.db.session() as s:  # a new build after the PASS (``bump_rev``)
+        cycle = await review_flow.current_cycle(s, w.agent, w.goal.id)
+        await review_flow.bump_rev(s, cycle, datetime.now(UTC))
+        await s.commit()
+    assert await fixing()  # the PASS is of other work: the finish gate refuses, so the fixing goes on
+    wake, midnight = await end_session(w)
+    interval = timedelta(seconds=(await goal_row(w, w.goal)).min_interval_seconds)
+    if datetime.now(UTC) + interval >= midnight:
+        pytest.skip("too near the day's end for a wake today")
+    assert wake < midnight  # again today, not tomorrow
+
+
+async def no_channel(w, gone: bool) -> None:
+    w.env.settings.telegram_chat_id = "" if gone else "42"
+    async with w.db.session() as s:
+        await s.execute(update(Goal).where(Goal.id == w.goal.id).values(origin_channel=None if gone else "telegram:42"))
+        await s.commit()
+
+
+def day_lines(rows, day: date) -> list[str]:
+    return [r.text for r in rows if f"Day {day:%Y-%m-%d}" in r.text and "not confirmed" in r.text]
+
+
+async def told(w, day: date) -> list:
+    return [m for m in await inbox(w) if f"day {day:%Y-%m-%d} was not confirmed" in m.title]
+
+
+async def test_a_midnight_notice_with_no_channel_is_sent_once_the_channel_is_back(runner_env, tmp_path):  # noqa: F811
+    yesterday = datetime.now(UTC).date() - timedelta(days=1)
+    w = await daily(runner_env, tmp_path, yesterday)
+    async with w.db.session() as s:
+        await s.execute(update(GoalSession).where(GoalSession.id == w.row.id).values(**ENDED))
+        await s.commit()
+
+    async def tick() -> None:  # the driver's order (``advance_reviews``)
+        await review_runs.send_notices(w.db, w.env.settings)
+        await review_runs.close_past_days(w.db, w.env.settings, w.store)
+
+    await no_channel(w, True)
+    await tick()
+    await tick()
+    assert await told(w, yesterday) == []
+    await no_channel(w, False)
+    await tick()
+    await tick()
+    assert len(await told(w, yesterday)) == 1
+    assert len(day_lines(await journal(w, w.goal, "state"), yesterday)) == 1
+
+
+async def waiting(w, day: date, *, ended: bool) -> None:
+    """The lead claimed ``day`` done and the goal waits for the owner (``GoalStore.close_unconfirmed_days``)."""
+    values = {"started_at": datetime.combine(day, datetime.min.time(), UTC) + timedelta(hours=12)}
+    async with w.db.session() as s:
+        await s.execute(
+            update(GoalSession).where(GoalSession.id == w.row.id).values(**values, **(ENDED if ended else {}))
+        )
+        await s.execute(
+            update(Goal)
+            .where(Goal.id == w.goal.id)
+            .values(state="paused", pause_reason="waiting_for_owner", next_wake_at=None)
+        )
+        w.store.add_journal_row(
+            s, w.goal.id, "state", "Waiting for the owner.", actor="harness", evidence=[f"waiting:{w.row.n}"]
+        )
+        await s.commit()
+
+
+@pytest.mark.parametrize("sweep_first", [False, True])
+async def test_an_unconfirmed_claimed_day_has_one_line_and_one_notice_whoever_closes_it(
+    runner_env, tmp_path, sweep_first  # noqa: F811
+):
+    yesterday = datetime.now(UTC).date() - timedelta(days=1)
+    w = await daily(runner_env, tmp_path, yesterday)
+    await waiting(w, yesterday, ended=sweep_first)
+    if sweep_first:
+        assert await review_runs.close_past_days(w.db, w.env.settings, w.store) == 1
+    assert await w.store.close_unconfirmed_days() == 1
+    assert await review_runs.close_past_days(w.db, w.env.settings, w.store) == 0
+    assert (await goal_row(w, w.goal)).state == "active"
+    async with w.db.session() as s:
+        cycle = await s.scalar(select(GoalReviewCycle).where(GoalReviewCycle.goal_id == w.goal.id))
+    assert (cycle.state, cycle.current) == ("closed", False)
+    assert len(day_lines(await journal(w, w.goal, "state"), yesterday)) == 1
+    assert len(await told(w, yesterday)) == 1
+
+
+async def test_the_next_days_cycle_made_before_the_sweep_ends_the_old_day_with_its_line_and_notice(
+    runner_env, tmp_path  # noqa: F811
+):
+    today = datetime.now(UTC).date()
+    yesterday = today - timedelta(days=1)
+    w = await daily(runner_env, tmp_path, yesterday)
+    assert await review_runs.close_past_days(w.db, w.env.settings, w.store) == 0  # its session still runs
+    async with w.db.session() as s:  # it ends; today's run-now gives out a task before the next sweep
+        await s.execute(update(GoalSession).where(GoalSession.id == w.row.id).values(**ENDED))
+        await s.commit()
+    async with w.db.session() as s:
+        goal = await s.get(Goal, w.goal.id, with_for_update=True)
+        row = await s.get(GoalSession, w.row.id)
+        row.sched_date = today  # stands for today's session
+        cycle = await review_flow.ensure_cycle(
+            s, w.env.settings, w.store, goal, row, opened_by="assignment", now=datetime.now(UTC)
+        )
+        await s.commit()
+    assert cycle.sched_date == today and cycle.current
+    assert await review_runs.close_past_days(w.db, w.env.settings, w.store) == 0
+    async with w.db.session() as s:
+        old = await s.scalar(
+            select(GoalReviewCycle).where(GoalReviewCycle.goal_id == w.goal.id, GoalReviewCycle.sched_date == yesterday)
+        )
+    assert (old.state, old.current) == ("closed", False)
+    assert len(day_lines(await journal(w, w.goal, "state"), yesterday)) == 1
+    assert len(await told(w, yesterday)) == 1

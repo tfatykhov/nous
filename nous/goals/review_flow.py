@@ -120,11 +120,12 @@ async def bump_rev(s: AsyncSession, cycle: GoalReviewCycle, now: datetime) -> No
 
 
 async def ensure_cycle(
-    s: AsyncSession, settings: Any, goal: Goal, row: GoalSession, *, opened_by: str, now: datetime
+    s: AsyncSession, settings: Any, store: Any, goal: Goal, row: GoalSession, *, opened_by: str, now: datetime
 ) -> GoalReviewCycle | None:
     """The applicable cycle of ``goal`` (session and goal locked by the caller), locked, created when it has none:
     cycle 1 of a one-off goal, or the cycle of the session's day for a daily goal. A day that has a cycle is never
-    reopened: that cycle is returned whatever its state. None for a day before the current cycle's day. The build
+    reopened: that cycle is returned whatever its state. None for a day before the current cycle's day. A past day's
+    open or held cycle is ended by ``review_runs.close_day`` (``store`` writes its journal line). The build
     tasks no cycle holds yet (given out while the review was off, or before it existed) of every session of the goal
     (of a daily goal: of the cycle's day) join the current cycle, which changes its work once (``bump_rev``)."""
     agent_id = goal.agent_id
@@ -132,25 +133,21 @@ async def ensure_cycle(
     cur = await current_cycle(s, agent_id, goal.id)
     cycle = cur if cur is not None and cur.sched_date == day else None
     if cycle is None and day is not None:
-        cycle = await s.scalar(
-            select(GoalReviewCycle)
-            .where(
-                GoalReviewCycle.agent_id == agent_id,
-                GoalReviewCycle.goal_id == goal.id,
-                GoalReviewCycle.sched_date == day,
-            )
-            .with_for_update()
-        )
+        cycle = await day_cycle(s, agent_id, goal.id, day)
         if cycle is None and cur is not None and cur.sched_date is not None and day < cur.sched_date:
             return None
     if cycle is None:
         if cur is not None:  # the day is over, or the goal changed between one-off and daily
-            cur.current = False
-            if cur.state in ("open", "held"):
-                cur.state = "closed"
-                await stale_live(s, cur)
-            cur.version += 1
-            cur.updated_at = now
+            from nous.goals import review_runs  # it imports this module: kept local
+
+            # A day's open or held cycle ends as every day does: its journal line and its owner notice.
+            if not await review_runs.close_day(s, settings, store, goal, cur, now):
+                cur.current = False
+                if cur.state in ("open", "held"):
+                    cur.state = "closed"
+                    await stale_live(s, cur)
+                cur.version += 1
+                cur.updated_at = now
             await s.flush()  # the current flag is cleared before the next row (partial unique index)
         n = await s.scalar(
             select(func.coalesce(func.max(GoalReviewCycle.n), 0) + 1).where(
@@ -812,7 +809,8 @@ async def finish_problem(
 
 async def fixing_today(s: AsyncSession, settings: Any, goal: Goal, day: date | None) -> bool:
     """Whether a team's work of ``day`` still goes on: the owner's review is on and the goal's cycle of that day is
-    open with no PASS yet. Its sessions then carry across the day; a held cycle waits for the owner. Reads only."""
+    open with no current PASS (none, or one whose work changed since: ``stale_reason``, the finish gate's rule). Its
+    sessions then carry across the day; a held cycle waits for the owner. Reads only."""
     if not goal.team or goal.daily_at_minute is None or day is None or not enabled(settings):
         return False
     cycle = await s.scalar(
@@ -826,7 +824,21 @@ async def fixing_today(s: AsyncSession, settings: Any, goal: Goal, day: date | N
     if cycle is None or cycle.state != "open":
         return False
     latest = await latest_review(s, cycle)
-    return latest is None or latest.state != "pass"
+    return latest is None or latest.state != "pass" or await stale_reason(s, settings, latest, goal, cycle) is not None
+
+
+async def day_cycle(s: AsyncSession, agent_id: str, goal_id: uuid.UUID, day: date) -> GoalReviewCycle | None:
+    """The goal's cycle of ``day``, locked."""
+    return await s.scalar(
+        select(GoalReviewCycle)
+        .where(
+            GoalReviewCycle.agent_id == agent_id,
+            GoalReviewCycle.goal_id == goal_id,
+            GoalReviewCycle.sched_date == day,
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
 
 
 async def clear_day(s: AsyncSession, goal: Goal, day: date, now: datetime) -> None:

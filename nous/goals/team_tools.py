@@ -1837,7 +1837,9 @@ class TeamTools:
         work, so a candidate frozen or passed before it no longer counts; a delivery task is refused until the
         review passed and leaves the reviewed work as it is."""
         now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
-        cycle = await review_flow.ensure_cycle(s, self._settings, goal, row, opened_by="assignment", now=now)
+        cycle = await review_flow.ensure_cycle(
+            s, self._settings, self._store, goal, row, opened_by="assignment", now=now
+        )
         if task.purpose == "delivery":  # at its start too, when it waited: the pass must still be this work's
             passed, why = await review_flow.current_pass(s, self._settings, goal, row)
             if passed is None:
@@ -1883,7 +1885,9 @@ class TeamTools:
             before = await review_flow.current_cycle(s, self._agent_id, goal.id)
             before_key = None if before is None else (before.n, before.rev)
             # The cycle of this session's day, with the builds no cycle holds yet: yesterday's work is not this one's.
-            cycle = await review_flow.ensure_cycle(s, self._settings, goal, row, opened_by="task_drop", now=now)
+            cycle = await review_flow.ensure_cycle(
+                s, self._settings, self._store, goal, row, opened_by="task_drop", now=now
+            )
             if cycle is None or not cycle.current:
                 raise _Refused("this session's day is over: the next session goes on")
             if cycle.state == "held":
@@ -1957,7 +1961,9 @@ class TeamTools:
             _runs(row, goal)
             commits = review_flow.commits_of(kwargs.get("commits"), goal)
             now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
-            cycle = await review_flow.ensure_cycle(s, settings, goal, row, opened_by="ready_for_review", now=now)
+            cycle = await review_flow.ensure_cycle(
+                s, settings, self._store, goal, row, opened_by="ready_for_review", now=now
+            )
             if cycle is None or not cycle.current:
                 raise _Refused("this session's day is over: the next session goes on")
             if cycle.state == "held":

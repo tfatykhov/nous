@@ -34,9 +34,21 @@ async def _restart_used(s: Any, cycle: GoalReviewCycle) -> bool:
     return used is not None
 
 
-def may_restart(cycle: GoalReviewCycle, used: bool) -> bool:
-    """A held cycle of a one-off goal: always for a hold of the review's own means, once a goal for a quality hold."""
-    return cycle.state == "held" and cycle.sched_date is None and (cycle.hold_reason not in QUALITY_HOLDS or not used)
+def restart_refusal(goal: Goal | None, cycle: GoalReviewCycle, used: bool) -> str | None:
+    """Why Restart fixing may not run on ``cycle`` now, or None: a held cycle of an unfinished one-off team goal,
+    always for a hold of the review's own means, once a goal for a quality hold. The one rule of the view's
+    ``can_restart`` and of the restart itself."""
+    if goal is None:
+        return "the goal is gone"
+    if goal.daily_at_minute is not None or cycle.sched_date is not None:
+        return "a goal that runs every day has no Restart fixing"
+    if goal.state in TERMINAL_GOALS or not goal.team:
+        return f"the goal is {goal.state}"
+    if cycle.state != "held":
+        return "the review is not held"
+    if cycle.hold_reason in QUALITY_HOLDS and used:
+        return "this goal's fixing was restarted once already"
+    return None
 
 
 def _finding_texts(review: GoalReview | None) -> list[str]:
@@ -91,6 +103,7 @@ class GoalReviewService:
             latest = await review_flow.latest_review(s, cycle)
             failed = min(2, await review_flow.failures(s, cycle))
             used = cycle.state == "held" and await _restart_used(s, cycle)
+            goal = await s.scalar(select(Goal).where(Goal.id == cycle.goal_id, Goal.agent_id == agent_id))
         phase = phase_of(cycle, latest)
         held = cycle.hold_reason if phase == "held" else None
         shown = latest if phase in ("findings", "held") else None
@@ -108,13 +121,13 @@ class GoalReviewService:
                 held_reason=held,  # type: ignore[typeddict-item]
                 findings=[*carried, *_finding_texts(shown)],
                 checks=[],
-                can_restart=may_restart(cycle, used),
+                can_restart=restart_refusal(goal, cycle, used) is None,
             ),
         )
 
     async def restart_fixing(self, agent_id: str, goal_id: str, *, n: int, version: int, actor: str) -> RestartResult:
         """Under the session's, the goal's and the cycle's locks: compare ``n`` and ``version``, check that the
-        cycle may restart (``may_restart``), carry its findings into cycle n+1 and resume the goal once, in one
+        cycle may restart (``restart_refusal``), carry its findings into cycle n+1 and resume the goal once, in one
         transaction."""
         gid = uuid.UUID(goal_id)
         async with self._db.session() as s:
@@ -132,14 +145,8 @@ class GoalReviewService:
             cycle = await review_flow.current_cycle(s, agent_id, gid)
             if goal is None or cycle is None or (cycle.n, cycle.version) != (n, version):
                 raise ReviewActionRefused("stale", "the review changed since it was shown: look again")
-            if goal.daily_at_minute is not None or cycle.sched_date is not None:
-                raise ReviewActionRefused("ineligible", "a goal that runs every day has no Restart fixing")
-            if goal.state in TERMINAL_GOALS or not goal.team:
-                raise ReviewActionRefused("ineligible", f"the goal is {goal.state}")
-            if cycle.state != "held":
-                raise ReviewActionRefused("ineligible", "the review is not held")
-            if not may_restart(cycle, await _restart_used(s, cycle)):
-                raise ReviewActionRefused("ineligible", "this goal's fixing was restarted once already")
+            if (why := restart_refusal(goal, cycle, await _restart_used(s, cycle))) is not None:
+                raise ReviewActionRefused("ineligible", why)
             now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
             latest = await review_flow.latest_review(s, cycle)
             carried = [*(cycle.carried or []), *_finding_texts(latest)]

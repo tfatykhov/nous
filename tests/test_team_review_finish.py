@@ -13,6 +13,8 @@ from test_team_review_ready import SUMMARY, finish_runs, out_file
 from test_team_review_runs import TEXT, answer, cycle_now, ready, reviews, turns
 
 from nous.goals import review_flow, review_runs
+from nous.goals.review_contract import ReviewActionRefused
+from nous.goals.review_service import GoalReviewService
 from nous.goals.tools import GoalSessionRef, make_goal_tools
 from nous.storage.models import Goal, GoalReviewCycle, GoalSession, ResultInbox
 
@@ -247,7 +249,14 @@ async def test_the_owner_confirming_a_held_goal_finishes_it_and_the_cycle_stays_
     assert (await goal_row(w, w.goal)).pause_reason == "waiting_for_owner"
     await w.store.confirm_done(w.goal.id, actor="owner")
     assert (await goal_row(w, w.goal)).state == "done"
-    assert (await cycle_now(w)).state == "held"
+    cycle = await cycle_now(w)
+    assert cycle.state == "held"
+    service = GoalReviewService(w.db, w.env.settings, w.store)
+    shown = (await service.view(w.agent, str(w.goal.id)))["cycle"]
+    assert (shown["phase"], shown["held_reason"]) == ("held", "reviewer_unavailable")  # the history stays shown
+    assert shown["can_restart"] is False  # the goal is done: Restart fixing would be refused
+    with pytest.raises(ReviewActionRefused):
+        await service.restart_fixing(w.agent, str(w.goal.id), n=cycle.n, version=cycle.version, actor="owner")
 
 
 async def test_a_resume_never_releases_a_hold(runner_env, tmp_path):  # noqa: F811

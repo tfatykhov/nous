@@ -1009,8 +1009,8 @@ class GoalStore:
         """A day of a goal that runs every day is over: the goal is ``active`` again, its mode and grants kept, woken at
         its time on the day after the day's session started (``pacing.wake_after_close``), or after its shortest gap
         with pacing off. Its receipts are used and the owner's delivery steps open again (``open_next_day``). A
-        confirmed day's review cycle is cleared (``review_flow.clear_day``); an unconfirmed one is left to the driver's
-        record of it (``review_runs.close_past_days``)."""
+        confirmed day's review cycle is cleared (``review_flow.clear_day``); an unconfirmed one is ended by
+        ``review_runs.close_day``, whichever writer comes first, with the day's one journal line and notice."""
         started = row.started_at if row is not None else await s.scalar(
             select(func.max(GoalSession.started_at)).where(
                 GoalSession.agent_id == self.agent_id, GoalSession.goal_id == goal.id
@@ -1024,10 +1024,17 @@ class GoalStore:
         else:
             wake = now + timedelta(seconds=goal.min_interval_seconds)
             date, when = day.date(), f"{wake:%Y-%m-%d %H:%M} UTC"
-        if how == "confirmed":  # the day's own cycle, never another day's that is current now
-            await review_flow.clear_day(s, goal, (row.sched_date if row is not None else None) or date, now)
-        values = {"state": "active", "pause_reason": None, "next_wake_at": wake, **_NO_REQUEST}
+        cycle_day = (row.sched_date if row is not None else None) or date
         note = f"Day {date:%Y-%m-%d} {how}. The goal runs again at {when}."
+        if how == "confirmed":  # the day's own cycle, never another day's that is current now
+            await review_flow.clear_day(s, goal, cycle_day, now)
+        elif (cycle := await review_flow.day_cycle(s, self.agent_id, goal.id, cycle_day)) is not None:
+            from nous.goals import review_runs  # it imports this module: kept local
+
+            # The day's review cycle has its one "not confirmed" line and notice (``close_day``), now or before.
+            if await review_runs.close_day(s, self._settings, self, goal, cycle, now) or cycle.state == "closed":
+                note = f"The next day came: the goal runs again at {when}."
+        values = {"state": "active", "pause_reason": None, "next_wake_at": wake, **_NO_REQUEST}
         if opened := await open_next_day(s, self.agent_id, goal, unknown_too=actor in OWNER_ACTORS):
             note += f" Delivery steps {', '.join(opened)} are open again."
         return await self._apply(
