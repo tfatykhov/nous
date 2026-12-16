@@ -425,9 +425,11 @@ async def test_a_hold_before_the_first_role_is_journalled_and_the_session_may_cl
     monkeypatch.setattr(TeamTools, "_numbers", spent)
     await settle_root(w)
     await w.driver.advance_reviews()
-    assert (await cycle_now(w)).hold_reason == "no_capacity" and await turns(w) == []
+    cycle = await cycle_now(w)
+    assert cycle.hold_reason == "no_capacity" and await turns(w) == []
     async with w.db.session() as s:  # the outcome is in the journal only: there is no run to wake through
-        assert await s.scalar(select(func.count()).select_from(ResultInbox).where(ResultInbox.agent_id == w.agent)) == 0
+        rows = (await s.scalars(select(ResultInbox.source_id).where(ResultInbox.agent_id == w.agent))).all()
+    assert rows == [cycle.notice_key]  # only the owner's one notice of the hold
     assert w.row.id in await w.driver._sessions_to_close()
 
 
