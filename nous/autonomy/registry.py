@@ -23,7 +23,6 @@ from typing import Any, Literal, get_origin
 from nous import worker_options
 from nous.autonomy import sandbox
 from nous.autonomy.tool_labels import tool_label
-from nous.goals.review_contract import ENABLED_DEFAULT, ENABLED_SETTING, MODEL_AUTO, MODEL_DEFAULT, MODEL_SETTING
 
 logger = logging.getLogger(__name__)
 
@@ -610,6 +609,11 @@ def _claude_models(settings: Any) -> dict[str, str]:
     return {name: note for name, note in worker_options.model_choices(settings).items() if name.startswith("claude-")}
 
 
+# The review gate's two settings, as named in nous/goals/review_contract.py: copied, not imported, so only the goal
+# routes import the goal package (tests/test_goals_roots.py); tests/test_team_review_owner.py pins them equal.
+_REVIEW_KEY, _REVIEW_DEFAULT = "goal_review_enabled", True
+_REVIEW_MODEL_KEY, _REVIEW_AUTO = "goal_review_model", "auto"
+_REVIEW_MODEL_DEFAULT = _REVIEW_AUTO
 _REVIEW_LABEL = "Review a team's work before it is sent"
 _REVIEW_MODEL_LABEL = "Model of the review"
 _REVIEW_AUTO_NOTE = "Picked for each review: Sonnet 5.5 for small work, Opus 5.5 for large work."
@@ -629,14 +633,14 @@ def _review_loosens(old: Any, new: Any) -> str | None:
 
 
 def _review_model_problem(value: Any) -> str | None:
-    ok = value == MODEL_AUTO or (isinstance(value, str) and value.startswith("claude-") and len(value) <= 80)
+    ok = value == _REVIEW_AUTO or (isinstance(value, str) and value.startswith("claude-") and len(value) <= 80)
     return None if ok else f"{_REVIEW_MODEL_LABEL} must be automatic or a Claude model."
 
 
 def _review_models(settings: Any) -> dict[str, str]:
     """Automatic, then the Claude models of the owner's list (``worker_options.model_list``)."""
     listed = [model for model in worker_options.model_list(settings) if model.startswith("claude-")]
-    return {MODEL_AUTO: _REVIEW_AUTO_NOTE, **{model: worker_options.MODEL_NOTES.get(model, "") for model in listed}}
+    return {_REVIEW_AUTO: _REVIEW_AUTO_NOTE, **{model: worker_options.MODEL_NOTES.get(model, "") for model in listed}}
 
 
 ENTRIES: tuple[Entry, ...] = (
@@ -962,24 +966,24 @@ ENTRIES: tuple[Entry, ...] = (
         card=TEAM,
     ),
     Entry(
-        ENABLED_SETTING,
+        _REVIEW_KEY,
         _REVIEW_LABEL,
         "A reviewer that did not do the work checks a team's file or report against the goal's done-when before it "
         "is sent or the goal finishes. Two failed rounds hold it for you, with what was found. Off: the emergency "
         "switch, nothing is held for review. It matters only once you have activated the review and Nous restarted.",
         "switch",
-        ENABLED_DEFAULT,
+        _REVIEW_DEFAULT,
         "At once, for the next send or finish of a goal under review.",
         _review_problem,
         _review_loosens,
         card=TEAM,
     ),
     Entry(
-        MODEL_SETTING,
+        _REVIEW_MODEL_KEY,
         _REVIEW_MODEL_LABEL,
         "The model that reviews a team's work: automatic, or one Claude model of your list.",
         "switch",
-        MODEL_DEFAULT,
+        _REVIEW_MODEL_DEFAULT,
         "At once, for the next review that starts.",
         _review_model_problem,
         _loosens_nothing,

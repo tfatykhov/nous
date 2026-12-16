@@ -354,9 +354,10 @@ def test_every_dashboard_write_names_a_route_that_applies_a_check() -> None:
     found = {(method, path) for method, path, _where in writes}
     assert KNOWN_WRITES <= found, f"the parser missed: {sorted(KNOWN_WRITES - found)}"
     assert _unchecked(writes, CHECKED) == []
-    # The goal action's path ends in a variable: it reaches every goal action route, and nothing else.
+    # The goal action's path ends in a variable: it reaches every POST route of two segments under /goals (each goal
+    # action, and the review's activation, a literal path), and nothing else.
     assert set(_rules_reached("POST", "/goals/{}/{}")) == {
-        route for method, route in ROUTE_RULE if method == "POST" and route.startswith("/goals/{ref}/")
+        route for method, route in ROUTE_RULE if method == "POST" and re.fullmatch(r"/goals/[^/]+/[^/]+", route)
     }
 
 
