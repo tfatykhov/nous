@@ -1,0 +1,419 @@
+"""The team review's reviewer and critic (decision 65de7f90): the harness starts each role as a member run of the
+owner's adversarial-review skill, reads its envelope, and ends the review with a pass, findings for the team to fix, or
+a hold for the owner."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+from f099_support import env_factory, runner_env  # noqa: F401
+from goals_support import reset_goal_report_channel  # noqa: F401
+from sqlalchemy import select, update
+from test_goal_teams_assign import assign, tools, world
+from test_team_review_ready import SUMMARY, finish_runs, out_file, reviews
+
+from nous import team_task, worker_options
+from nous.goals import review_judge, review_runs
+from nous.goals.team_work import register_goal_file_tool
+from nous.heart.result_inbox import record_subtask_result
+from nous.heart.schemas import ProcedureInput
+from nous.storage.models import (
+    Goal,
+    GoalReviewCycle,
+    GoalReviewTurn,
+    Intention,
+    ResultInbox,
+    Subtask,
+    TeamTask,
+)
+
+pytestmark = pytest.mark.postgres_only
+
+TEXT = "kettle,9.99\nteapot,19.50\n"
+BUG = {"file": "", "line": 2, "quote": "teapot,19.50"}
+SKILL_TEXT = "Review with a reviewer and a critic. Every finding cites file:line and quotes it."
+
+
+async def ready(runner_env, tmp_path, *, skill: bool = True, model: str = "auto", **settings):  # noqa: F811
+    """A team goal whose one task finished with prices.csv, the skill in place, and the work declared ready."""
+    w = await world(runner_env, tmp_path, **settings)
+    w.env.settings._worker_models = ("claude-sonnet-5-5", "claude-opus-5-5", "claude-background")
+    w.env.settings._goal_review_model = model
+    if skill:
+        await w.env.heart.store_procedure(
+            ProcedureInput(name=review_runs.SKILL, description=SKILL_TEXT, core_patterns=["Cite"], tags=["skill"])
+        )
+    said, error = await assign(w)
+    assert not error, said
+    w.rel = out_file(w, 1, "prices.csv", TEXT)
+    await finish_runs(w)
+    w.said, error = await tools(w).ready_for_review(summary=SUMMARY, outputs=[w.rel])
+    assert not error, w.said
+    return w
+
+
+async def turns(w) -> list[GoalReviewTurn]:
+    row = (await reviews(w))[-1]
+    async with w.db.session() as s:
+        return await review_runs.turns_of(s, row.id)
+
+
+async def answer(w, body: dict | None, *, status: str = "completed", outcome: str = "completed") -> str | None:
+    """The running role's run ends with ``body`` as its envelope; then one step of the review."""
+    [row] = (await reviews(w))[-1:]
+    running = next(t for t in await turns(w) if t.state == "running")
+    text = "My review." + (
+        ""
+        if body is None
+        else f"\n{review_judge.MARKER}\n"
+        + json.dumps({"role": running.role, "exchange": running.exchange, "digest": row.digest, **body})
+    )
+    async with w.db.session() as s:
+        await s.execute(
+            update(Subtask)
+            .where(Subtask.id == running.run_id)
+            .values(status=status, final_outcome=outcome, result=text, report_jsonb={"summary": text})
+        )
+        await s.commit()
+    return await step(w)
+
+
+async def step(w) -> str | None:
+    return await review_runs.advance(w.db, w.env.settings, w.env.heart, w.store, w.goal.id)
+
+
+async def intention_of(w, run_id) -> Intention:
+    async with w.db.session() as s:
+        return await s.scalar(select(Intention).where(Intention.source_id == str(run_id)))
+
+
+async def goal_now(w) -> Goal:
+    async with w.db.session() as s:
+        return await s.get(Goal, w.goal.id)
+
+
+async def cycle_now(w) -> GoalReviewCycle:
+    async with w.db.session() as s:
+        return await s.scalar(
+            select(GoalReviewCycle).where(GoalReviewCycle.goal_id == w.goal.id, GoalReviewCycle.current.is_(True))
+        )
+
+
+async def test_ready_starts_the_reviewer_as_an_isolated_member_of_the_team(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    assert "reviewer and the critic" in w.said
+    [row] = await reviews(w)
+    assert row.state == "running" and row.skill_version == 1 and len(row.skill_hash) == 64
+    assert row.model == "claude-sonnet-5-5"
+    [turn] = await turns(w)
+    assert (turn.role, turn.exchange, turn.attempt, turn.state) == ("reviewer", 1, 1, "running")
+    async with w.db.session() as s:
+        task = await s.get(TeamTask, turn.task_id)
+        run = await s.get(Subtask, turn.run_id)
+    assert (task.purpose, task.member, task.tools, task.cycle_n, task.persona_name) == (
+        "review",
+        "reviewer",
+        ["read_goal_file"],
+        1,
+        review_runs.SKILL,
+    )
+    assert run.metadata_[team_task.REVIEW_KEY] == str(row.id)
+    assert run.metadata_["worker"]["tools"] == ["read_goal_file"]
+    assert w.rel in run.task and w.goal.done_when in run.task and SUMMARY in run.task
+    assert "task 1" not in run.task.lower()  # no builder report, no task history
+    assert (await intention_of(w, run.id)).state == "pending"  # the session stays open while it runs
+    assert (await cycle_now(w)).rev == 1  # the review's own task changes nothing of the work
+
+
+async def test_approve_and_immediate_agree_pass_and_wake_the_lead_once(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    [r1] = await turns(w)
+    assert await answer(w, {"verdict": "approve"}) == "started the critic, exchange 1"
+    assert (await intention_of(w, r1.run_id)).state == "closed"  # read by the review, never routed to the lead
+    c1 = (await turns(w))[-1]
+    async with w.db.session() as s:
+        critic = await s.get(Subtask, c1.run_id)
+    assert critic.metadata_["worker"]["persona"]["name"] == review_runs.SKILL
+    assert await answer(w, {"verdicts": [{"id": "approval", "verdict": "AGREE"}]}) == "pass"
+    [row] = await reviews(w)
+    assert row.state == "pass" and row.verdict["outcome"] == "pass"
+    woke = await intention_of(w, c1.run_id)
+    assert woke.state == "result_ready"
+    async with w.db.session() as s:
+        [inbox] = (await s.scalars(select(ResultInbox).where(ResultInbox.source_id == c1.run_id))).all()
+    assert "passed" in inbox.body and "done_claim" in inbox.body
+    assert await step(w) is None  # nothing left to do
+
+
+async def test_upheld_findings_go_back_to_the_lead_and_a_second_failure_holds(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    finding = {"id": "F1", "severity": "P1", "claim": "the teapot price is wrong", **{**BUG, "file": w.rel}}
+    await answer(w, {"verdict": "findings", "findings": [finding]})
+    assert await answer(w, {"verdicts": [{"id": "F1", "verdict": "AGREE"}]}) == "findings"
+    [row] = await reviews(w)
+    assert row.state == "findings" and row.verdict["upheld"][0]["id"] == "F1"
+    c1 = (await turns(w))[-1]
+    async with w.db.session() as s:
+        [inbox] = (await s.scalars(select(ResultInbox).where(ResultInbox.source_id == c1.run_id))).all()
+    assert "quality review 1 of 2" in inbox.body and "ready_for_review again" in inbox.body
+    assert (await goal_now(w)).state == "active"
+
+    said, error = await assign(w, on=tools(w, arrival_n=2), member="Reader 2", title="Fix the teapot", continues=1)
+    assert not error, said
+    out_file(w, 2, "prices.csv", "kettle,9.99\nteapot,18.50\n")
+    async with w.db.session() as s:
+        fix = await s.scalar(select(TeamTask).where(TeamTask.goal_id == w.goal.id, TeamTask.member == "Reader 2"))
+        await s.execute(
+            update(Subtask).where(Subtask.id == fix.run_id).values(status="completed", final_outcome="completed")
+        )
+        await s.commit()
+    w.said, error = await tools(w, arrival_n=3).ready_for_review(summary=SUMMARY, outputs=[w.rel])
+    assert not error, w.said
+    await answer(w, {"verdict": "findings", "findings": [finding]})
+    assert await answer(w, {"verdicts": [{"id": "F1", "verdict": "AGREE"}]}) == "findings"
+    cycle = await cycle_now(w)
+    assert (cycle.state, cycle.hold_reason, cycle.notice_sent) == ("held", "two_failed_reviews", False)
+    assert (await goal_now(w)).pause_reason == "waiting_for_owner"
+
+
+async def test_a_malformed_turn_is_retried_once_then_the_review_is_held(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    assert await answer(w, None) == "started the reviewer, exchange 1"
+    assert [(t.role, t.attempt, t.state) for t in await turns(w)] == [
+        ("reviewer", 1, "failed"),
+        ("reviewer", 2, "running"),
+    ]
+    assert await answer(w, {"verdict": "approve"}, status="failed", outcome="errored") == "held: reviewer_unavailable"
+    cycle = await cycle_now(w)
+    assert (cycle.state, cycle.hold_reason) == ("held", "reviewer_unavailable")
+    [row] = await reviews(w)
+    assert row.state == "failed"
+
+
+async def test_a_wrong_citation_is_malformed_not_a_finding(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    wrong = {"id": "F1", "severity": "P2", "claim": "x", "file": w.rel, "line": 1, "quote": "teapot,19.50"}
+    await answer(w, {"verdict": "findings", "findings": [wrong]})
+    [first, again] = await turns(w)
+    assert first.state == "failed" and "quote" in first.block and again.attempt == 2
+
+
+async def test_no_skill_holds_the_review_and_never_passes(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path, skill=False)
+    assert "cannot run" in w.said and "Do not claim done" in w.said
+    cycle = await cycle_now(w)
+    assert (cycle.state, cycle.hold_reason) == ("held", "reviewer_unavailable")
+    assert [r.state for r in await reviews(w)] == ["failed"]
+
+
+async def test_an_explicit_model_taken_off_the_list_holds_never_substitutes(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    w.env.settings._goal_review_model = "claude-opus-5-5"
+    [row] = await reviews(w)
+    assert row.model == "claude-sonnet-5-5"  # pinned at the start: the review keeps its model
+    w.env.settings._worker_models = ("claude-background",)  # its model is no longer allowed
+    assert await answer(w, {"verdict": "approve"}) == "held: reviewer_unavailable"
+    assert (await cycle_now(w)).hold_reason == "reviewer_unavailable"
+
+
+async def test_an_explicit_review_model_is_used_and_checked_at_the_start(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    w.env.settings._worker_models = ("claude-background",)
+    w.env.settings._goal_review_model = "claude-opus-5-5"
+    await w.env.heart.store_procedure(
+        ProcedureInput(name=review_runs.SKILL, description=SKILL_TEXT, core_patterns=["Cite"], tags=["skill"])
+    )
+    said, error = await tools(w).ready_for_review(summary=SUMMARY)
+    assert not error and "cannot run" in said
+    assert (await cycle_now(w)).hold_reason == "reviewer_unavailable"
+
+
+async def test_new_work_during_the_review_makes_it_stale_not_a_failure(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    [r1] = await turns(w)
+    said, error = await assign(w, on=tools(w, arrival_n=2), member="Reader 2", title="Read more")
+    assert not error, said
+    [row] = await reviews(w)
+    assert row.state == "stale"
+    assert await step(w) is None  # the stale review is not stepped again
+    assert await review_runs.sweep_late(w.db, w.env.settings, w.env.heart) == 1
+    [late] = await turns(w)
+    assert late.state == "late" and (await intention_of(w, r1.run_id)).state == "result_ready"  # the lead is told
+    async with w.db.session() as s:
+        assert (await s.get(Subtask, r1.run_id)).status == "cancelled"
+    assert (await cycle_now(w)).state == "open"  # stale is never a failure
+
+
+async def test_the_lead_cannot_use_the_reviews_members_or_its_tasks(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    for over in ({"member": "Reviewer"}, {"member": "critic"}):
+        said, error = await assign(w, on=tools(w, arrival_n=5), **over)
+        assert error and "none of" in said, said
+    said, error = await assign(w, on=tools(w, arrival_n=6), type="reviewer", tools=None)
+    assert error and "the review's own members" in said, said
+    said, error = await assign(w, on=tools(w, arrival_n=7), persona=review_runs.SKILL)
+    assert error and "the review's own role" in said, said
+    [turn] = await turns(w)
+    async with w.db.session() as s:
+        n = (await s.get(TeamTask, turn.task_id)).n
+    said, error = await assign(w, on=tools(w, arrival_n=8), member="Reader 3", continues=n)
+    assert error and f"task {n} is a turn of the review" in said, said
+
+
+async def test_a_review_run_is_never_routed_to_the_lead(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    [turn] = await turns(w)
+    async with w.db.session() as s:
+        await s.execute(update(Subtask).where(Subtask.id == turn.run_id).values(status="completed", result="x"))
+        await s.commit()
+        run = await s.get(Subtask, turn.run_id)
+    assert await record_subtask_result(w.env.heart.result_inbox, run, w.env.settings) is False
+    assert (await intention_of(w, turn.run_id)).state == "pending"
+
+
+async def test_a_review_run_reads_only_its_frozen_copies(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    [turn] = await turns(w)
+    out_file(w, 1, "prices.csv", "changed after the freeze\n")
+    registered = {}
+
+    class Dispatcher:
+        def register(self, name, fn, schema):
+            registered[name] = fn
+
+    register_goal_file_tool(Dispatcher(), w.env.settings, w.db)
+    read = registered["read_goal_file"]
+    async with w.db.session() as s:
+        task = await s.get(TeamTask, turn.task_id)
+    stamp = team_task.TeamTask(task.id, task.root_id, task.n, task.token_cap)
+    got = await read(path=w.rel, _task=stamp)
+    text = got["content"][0]["text"]
+    assert "teapot,19.50" in text and "changed after" not in text and "2| teapot" in text
+    other = await read(path=f"intentions/{w.root.id}/tasks/1/notes.md", _task=stamp)
+    assert other.get("is_error") and "not one of the files of the work" in other["content"][0]["text"]
+
+
+async def test_each_role_run_passes_the_run_check_and_sees_only_its_inputs(runner_env, tmp_path):  # noqa: F811
+    from nous.api.execution_context import ExecutionContext
+    from nous.goals.team_work import task_loader
+
+    w = await ready(runner_env, tmp_path)
+    team_task.set_task_loader(task_loader(w.db, w.agent, w.env.settings))
+    try:
+        await answer(w, {"verdict": "approve"})
+        for turn, so_far in zip(await turns(w), (False, True), strict=True):
+            async with w.db.session() as s:
+                run = await s.get(Subtask, turn.run_id)
+            context = ExecutionContext.for_subtask(run, "s")
+            assert context.review and context.writes_no_memory
+            block = await team_task.run_block(w.env.settings, run, context.team_task)
+            assert block.startswith("### The work under review") and "shared" not in block
+            assert (review_runs.SO_FAR not in block) and (("task_input" in block) is so_far)
+            if so_far:
+                assert '"verdict": "approve"' in block
+            persona = await worker_options.worker_block(w.env.heart, w.env.settings, run)
+            assert SKILL_TEXT in persona and "read_goal_file" in persona
+    finally:
+        team_task.set_task_loader(None)
+
+
+async def test_switching_off_ends_the_review_without_a_pass(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    [r1] = await turns(w)
+    w.env.settings._goal_review_enabled = False
+    assert await step(w) is None  # no new role run while off
+    assert await review_runs.retire(w.db, w.env.settings) == 1
+    [row] = await reviews(w)
+    assert row.state == "invalid" and row.verdict["why"] == "switched off"
+    assert await review_runs.sweep_late(w.db, w.env.settings, w.env.heart) == 1
+    assert (await intention_of(w, r1.run_id)).state == "result_ready"
+    w.env.settings._goal_review_enabled = True
+    assert await review_runs.retire(w.db, w.env.settings) == 0
+
+
+async def test_a_pinned_skill_that_is_no_longer_active_holds_the_next_turn(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    [row] = await reviews(w)
+    await w.env.heart.retire_procedure(row.skill_id)
+    assert await answer(w, {"verdict": "approve"}) == "held: reviewer_unavailable"
+
+
+async def test_the_lead_and_the_owner_see_the_review_members_but_not_their_findings(runner_env, tmp_path):  # noqa: F811
+    from nous.goals.team_view import read_team
+
+    w = await ready(runner_env, tmp_path)
+    finding = {"id": "F1", "severity": "P1", "claim": "SECRET-CLAIM", **{**BUG, "file": w.rel}}
+    await answer(w, {"verdict": "findings", "findings": [finding]})
+    said, error = await tools(w, arrival_n=4).team_status()
+    assert not error
+    assert "(reviewer): done" in said and "(critic): queued" in said and "SECRET-CLAIM" not in said
+    async with w.db.session() as s:
+        shown = await read_team(s, w.agent, await s.get(Goal, w.goal.id), settings=w.env.settings)
+    members = {t["member"]: t for t in shown["tasks"]}
+    assert {"reviewer", "critic"} <= set(members) and members["critic"]["role"] == review_runs.SKILL
+
+
+async def test_a_retry_is_told_why_its_last_try_was_rejected(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    await answer(w, None)
+    again = (await turns(w))[-1]
+    async with w.db.session() as s:
+        task = await s.get(TeamTask, again.task_id)
+    assert "Your last try at this turn was rejected" in task.brief and review_judge.MARKER in task.brief
+
+
+async def test_an_omission_cites_intent_and_long_files_are_read_in_parts(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    lines = review_runs.texts((await reviews(w))[0])[review_runs.INTENT_FILE]
+    n = next(i for i, line in enumerate(lines, start=1) if line == w.goal.done_when.splitlines()[0])
+    missing = {"id": "F1", "severity": "P1", "claim": "not done", "file": "INTENT", "line": n, "quote": lines[n - 1]}
+    await answer(w, {"verdict": "findings", "findings": [missing]})
+    assert [t.state for t in await turns(w)] == ["done", "running"]  # accepted: the critic is next
+
+    long = [f"row {i} " + "x" * 80 for i in range(1, 501)]
+    head, body, more = review_runs.page("big.csv", long, 0)
+    assert head == "big.csv (500 lines)" and body.startswith("  1| row 1 ") and len(body) <= 20_000
+    last = int(more.split('after "')[1].split('"')[0])
+    _head, rest, _more = review_runs.page("big.csv", long, last)
+    assert rest.splitlines()[0].startswith(f"{last + 1:>3}| row {last + 1} ")
+
+
+async def test_work_the_reviewer_cannot_read_is_held_not_passed(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    w.env.settings._worker_models = ("claude-sonnet-5-5", "claude-opus-5-5", "claude-background")
+    await w.env.heart.store_procedure(
+        ProcedureInput(name=review_runs.SKILL, description=SKILL_TEXT, core_patterns=["Cite"], tags=["skill"])
+    )
+    said, error = await assign(w)
+    assert not error, said
+    rel = out_file(w, 1, "chart.png", "x")
+    path = w.env.settings.workspace_dir + "/" + rel
+    with open(path, "wb") as f:
+        f.write(b"\x89PNG\r\n\x1a\n\xff\xfe")
+    await finish_runs(w)
+    said, error = await tools(w).ready_for_review(summary=SUMMARY, outputs=[rel])
+    assert not error and "cannot run" in said, said
+    cycle = await cycle_now(w)
+    assert (cycle.state, cycle.hold_reason) == ("held", "reviewer_unavailable")
+    [row] = await reviews(w)
+    assert "not text" in row.verdict["why"]
+
+
+async def test_a_review_whose_step_keeps_failing_is_held_and_the_lead_told(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    [r1] = await turns(w)
+    assert await review_runs.give_up(w.db, w.env.settings, w.env.heart, w.store, w.goal.id, "it broke") is True
+    assert (await cycle_now(w)).hold_reason == "reviewer_unavailable"
+    assert (await intention_of(w, r1.run_id)).state == "result_ready"
+    async with w.db.session() as s:
+        assert (await s.get(Subtask, r1.run_id)).status == "cancelled"
+
+
+async def test_an_allowed_explicit_review_model_runs_both_roles(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path, model="claude-opus-5-5")
+    [row] = await reviews(w)
+    assert (row.model, row.model_reason) == ("claude-opus-5-5", "the owner's review model")
+    await answer(w, {"verdict": "approve"})
+    async with w.db.session() as s:
+        assert {(await s.get(Subtask, t.run_id)).model for t in await turns(w)} == {"claude-opus-5-5"}

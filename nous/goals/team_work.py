@@ -622,11 +622,59 @@ def register_goal_file_tool(dispatcher: Any, settings: Any, database: Database) 
             f"without the kept-N- part of its name, unless a later task {n} changed it."
         )
 
+    async def _frozen_of(task: team_task.TeamTask) -> tuple[list[tuple[str, str, str]], dict[str, list[str]]] | None:
+        """The frozen copies (name, snapshot, sha256) of the review whose role runs as ``task`` and its citable texts
+        (INTENT, SUMMARY), None for a task that is not a review role's."""
+        from nous.goals.review_runs import frozen_items, texts
+        from nous.storage.models import GoalReview, GoalReviewTurn
+
+        async with asyncio.timeout(RECORD_SECONDS), database.session() as s:
+            row = await s.scalar(
+                select(GoalReview)
+                .join(GoalReviewTurn, GoalReviewTurn.review_id == GoalReview.id)
+                .where(GoalReviewTurn.task_id == task.task_id, GoalReview.agent_id == settings.agent_id)
+            )
+            if row is None:
+                purpose = await s.scalar(select(TeamTask.purpose).where(TeamTask.id == task.task_id))
+                return ([], {}) if purpose == "review" else None
+            return await frozen_items(s, row), texts(row)
+
+    async def _read_frozen(
+        items: list[tuple[str, str, str]], cited: dict[str, list[str]], path: str, after: str
+    ) -> dict[str, Any]:
+        from nous.goals import review_runs
+
+        if not path:
+            listed = "\n".join([*cited, *(name for name, _snapshot, _sha in items)])
+            return {"content": [{"type": "text", "text": f"The files of the review:\n{as_tool_data(listed)}"}]}
+        start = int(after) if str(after).isdigit() else 0
+        name = str(path).strip()
+        lines = cited.get(name)
+        if lines is None:
+            found = next((item for item in items if item[0] == name), None)
+            if found is None:
+                return error(f"{name[:120]!r} is not one of the files of the work under review.")
+            try:
+                lines = (await asyncio.to_thread(review_runs.read_frozen, settings.workspace_dir, [found])).get(name)
+            except review_runs.Held as e:
+                return error(f"{name[:120]!r} is not read: {e}.")
+            if lines is None:
+                return error(f"{name[:120]!r} is a binary file; it cannot be read or cited.")
+        head, body, more = review_runs.page(name, lines, start)
+        return {"content": [{"type": "text", "text": f"{head}\n{as_tool_data(body)}" + (f"\n{more}" if more else "")}]}
+
     async def read_goal_file(
         path: str = "", after: str = "", _task: team_task.TeamTask | None = None, _boxed: bool = False
     ) -> dict[str, Any]:
         if _task is None or _task == team_task.UNREADABLE:
             return error(f"'{READ_GOAL_FILE}' is not available in this turn.")
+        try:
+            frozen = await _frozen_of(_task)
+        except Exception as e:
+            logger.warning("read_goal_file: whether the task reviews was not read (%s)", type(e).__name__)
+            return error("the file cannot be read now.")
+        if frozen is not None:  # a review role's run reads the frozen copies of its review and nothing else
+            return await _read_frozen(*frozen, path, after)
         if not path:
             try:
                 return await _listed(_task, after, _boxed)
@@ -851,6 +899,7 @@ def task_loader(database: Database, agent_id: str, settings: Any = None) -> team
             relay=team_task.RelayBinding.from_row(task.relay),
             handed=tuple((item["from"], item["digest"]) for item in task.inputs if item.get("kind") == HANDED),
             attachments=tuple(str(item.get("path", "")) for item in attached or []),
+            purpose=task.purpose,
         )
 
     return load

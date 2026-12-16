@@ -45,6 +45,7 @@ from nous.heart.result_memory import ResultMemoryPass, ResultMemoryWriter
 from nous.heart.subtasks import INLINE_WORKER_ID
 from nous.storage.database import Database
 from nous.storage.models import ExecutionDAG, Intention, ResultInbox, Subtask
+from nous.team_task import REVIEW_KEY
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from nous.config import Settings
@@ -449,6 +450,8 @@ async def _repair_subtask_results(
                     # or a metadata dag_id left after the link was nulled (ON DELETE SET NULL).
                     Subtask.dag_node_id.is_(None),
                     func.coalesce(Subtask.metadata_["dag_id"].astext, "") == "",
+                    # a review role's run: the review writes its result
+                    or_(Subtask.metadata_.is_(None), ~Subtask.metadata_.has_key(REVIEW_KEY)),
                     Subtask.completed_at.is_not(None),
                     Subtask.completed_at > since,
                 )

@@ -1,0 +1,136 @@
+"""The team review as the owner sees it (``review_service.GoalReviewService``): the goal's ``review`` field in the
+contract's exact shape, and Restart fixing, once, for a held one-off cycle."""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+from f099_support import env_factory, runner_env  # noqa: F401
+from goals_support import reset_goal_report_channel  # noqa: F401
+from review_contract_fixtures import phase_cycles
+from sqlalchemy import update
+from test_team_review_runs import BUG, answer, cycle_now, goal_now, ready
+
+from nous.api.goal_routes import _review_shape_problem
+from nous.goals.review_contract import CycleView, ReviewActionRefused, ReviewView
+from nous.goals.review_service import GoalReviewService
+from nous.storage.models import Goal, GoalReviewCycle
+
+pytestmark = pytest.mark.postgres_only
+
+
+def service(w) -> GoalReviewService:
+    return GoalReviewService(w.db, w.env.settings, w.store)
+
+
+async def view(w) -> dict:
+    shown = await service(w).view(w.agent, str(w.goal.id))
+    assert _review_shape_problem(shown) is None, shown
+    assert set(shown) == set(ReviewView.__annotations__)
+    if shown["cycle"] is not None:
+        assert set(shown["cycle"]) == set(CycleView.__annotations__) == set(phase_cycles()["building"])
+        for name in ("n", "version", "generation", "round"):
+            assert type(shown["cycle"][name]) is int
+    return shown
+
+
+async def fail_twice(w) -> None:
+    finding = {"id": "F1", "severity": "P1", "claim": "wrong price", **{**BUG, "file": w.rel}}
+    for _ in range(2):
+        await answer(w, {"verdict": "findings", "findings": [finding]})
+        await answer(w, {"verdicts": [{"id": "F1", "verdict": "AGREE"}]})
+        if (await cycle_now(w)).state == "held":
+            return
+        async with w.db.session() as s:  # a fix, then the same work ready again (a new candidate after the rev moved)
+            await s.execute(update(GoalReviewCycle).where(GoalReviewCycle.goal_id == w.goal.id).values(rev=5))
+            await s.commit()
+        from test_goal_teams_assign import tools
+        from test_team_review_ready import SUMMARY
+
+        said, error = await tools(w, arrival_n=9).ready_for_review(summary=SUMMARY, outputs=[w.rel])
+        assert not error, said
+
+
+async def test_the_view_follows_the_cycle_in_the_contracts_shape(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    shown = await view(w)
+    assert (shown["enabled"], shown["model"]) == (True, "auto")
+    assert {k: shown["cycle"][k] for k in ("n", "phase", "generation", "round", "can_restart")} == {
+        "n": 1,
+        "phase": "reviewing",
+        "generation": 1,
+        "round": 0,
+        "can_restart": False,
+    }
+    await fail_twice(w)
+    cycle = (await view(w))["cycle"]
+    assert (cycle["phase"], cycle["round"], cycle["held_reason"], cycle["can_restart"]) == (
+        "held",
+        2,
+        "two_failed_reviews",
+        True,
+    )
+    assert cycle["findings"] and cycle["findings"][0].startswith("F1 (P1)")
+
+
+async def test_restart_fixing_once_carries_the_findings_and_resumes_the_goal(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    await fail_twice(w)
+    held = (await view(w))["cycle"]
+    with pytest.raises(ReviewActionRefused) as stale:
+        await service(w).restart_fixing(w.agent, str(w.goal.id), n=1, version=held["version"] - 1, actor="owner")
+    assert stale.value.code == "stale"
+    got = await service(w).restart_fixing(w.agent, str(w.goal.id), n=1, version=held["version"], actor="owner")
+    assert got == {"n": 2}
+    goal = await goal_now(w)
+    assert (goal.state, goal.pause_reason) == ("active", None)
+    cycle = (await view(w))["cycle"]
+    assert (cycle["n"], cycle["phase"], cycle["round"], cycle["can_restart"]) == (2, "building", 0, False)
+    assert cycle["findings"][0].startswith("F1 (P1)")
+    async with w.db.session() as s:  # held again: a restarted cycle is not restarted twice
+        await s.execute(
+            update(GoalReviewCycle)
+            .where(GoalReviewCycle.goal_id == w.goal.id, GoalReviewCycle.n == 2)
+            .values(state="held", hold_reason="unresolved")
+        )
+        await s.commit()
+    again = (await view(w))["cycle"]
+    assert again["can_restart"] is False
+    with pytest.raises(ReviewActionRefused) as refused:
+        await service(w).restart_fixing(w.agent, str(w.goal.id), n=2, version=again["version"], actor="owner")
+    assert refused.value.code == "ineligible"
+
+
+async def test_two_restarts_at_once_have_exactly_one_winner(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    await fail_twice(w)
+    version = (await view(w))["cycle"]["version"]
+    results = await asyncio.gather(
+        *(service(w).restart_fixing(w.agent, str(w.goal.id), n=1, version=version, actor="owner") for _ in range(2)),
+        return_exceptions=True,
+    )
+    assert sorted(type(r).__name__ for r in results) == ["ReviewActionRefused", "dict"]
+    assert next(r for r in results if isinstance(r, ReviewActionRefused)).code == "stale"
+    assert (await cycle_now(w)).n == 2
+
+
+async def test_a_daily_goal_has_no_restart(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    await fail_twice(w)
+    version = (await view(w))["cycle"]["version"]
+    async with w.db.session() as s:
+        await s.execute(update(Goal).where(Goal.id == w.goal.id).values(daily_at_minute=60))
+        await s.commit()
+    with pytest.raises(ReviewActionRefused) as refused:
+        await service(w).restart_fixing(w.agent, str(w.goal.id), n=1, version=version, actor="owner")
+    assert refused.value.code == "ineligible"
+
+
+async def test_no_cycle_shows_none_and_the_live_settings(runner_env, tmp_path):  # noqa: F811
+    from test_goal_teams_assign import world
+
+    w = await world(runner_env, tmp_path)
+    w.env.settings._goal_review_enabled = False
+    w.env.settings._goal_review_model = "claude-opus-5-5"
+    assert await view(w) == {"enabled": False, "model": "claude-opus-5-5", "cycle": None}

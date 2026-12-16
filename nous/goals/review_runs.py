@@ -1,0 +1,889 @@
+"""The review of a frozen candidate, run by the harness: the reviewer (R) and the critic (C) of the owner's skill
+``adversarial-review``, each turn a member run of its own (rules: ``review_judge``).
+
+``advance`` is the one step, idempotent, called after ``ready_for_review`` and on each driver tick. It reads the last
+turn without locks, checks it against the turns before it and the frozen copies, then takes the session's, the goal's
+and the cycle's locks (that order), checks that nothing moved, and publishes: the turn, and the next role's task and
+run, or the outcome. A role's run is a team task (``purpose`` review, member ``reviewer`` or ``critic``) with a
+``continue`` intention under the session's root, so the session stays open while the review runs; its result is never
+routed to the lead (``team_task.REVIEW_KEY``). An outcome is written into the last run's intention as one result in the
+harness's words, which wakes the lead once.
+
+A role sees two inputs and nothing else: INTENT (the goal's title, objective and done-when verbatim, with the one span
+left out of scope) and WHAT WAS DONE (the lead's summary and the frozen files, by their original paths). It reads the
+frozen copies only (``read_frozen``). No team chat, memory, rules, guidance, shared folder or handed-on files.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import uuid
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from nous import team_task, worker_options
+from nous.api.tool_classes import READ_GOAL_FILE
+from nous.brain import continuation, intentions
+from nous.brain.intentions import AUTHORITY_INTERNAL, IntentionSpec
+from nous.goals import review, review_contract, review_flow, review_judge
+from nous.goals.store import format_short_id
+from nous.storage.models import (
+    Goal,
+    GoalReview,
+    GoalReviewCycle,
+    GoalReviewItem,
+    GoalReviewTurn,
+    GoalSession,
+    Intention,
+    Subtask,
+    TeamTask,
+)
+
+logger = logging.getLogger(__name__)
+
+SKILL = "adversarial-review"
+ROLES = ("reviewer", "critic")  # reserved: the lead may not name a member or a type so
+TOOLS = (READ_GOAL_FILE,)
+ROLE_RUNS_MAX = 2 * review_judge.EXCHANGES  # a retry counts among them
+RETRIES = 1  # a role run that failed or wrote no valid envelope is run again once per review
+SO_FAR = "the-review-so-far.json"
+INTENT_FILE, SUMMARY_FILE = "INTENT", "SUMMARY"  # the owner's words and the lead's summary, citable as files
+NAMES_SHOWN = 50  # of the frozen files, in a role's task text; read_goal_file with no path lists them all
+BRIEF_CHARS = 19_000  # under team_tasks.brief's 20,000
+TERMINAL = ("completed", "failed", "cancelled")
+HOLD_WORDS = {
+    "two_failed_reviews": "the work failed its review twice",
+    "unresolved": "the reviewer and the critic did not settle the review in three exchanges",
+    "reviewer_unavailable": "the review could not be run",
+    "no_capacity": "the goal has no budget left for the review",
+}
+
+
+class Held(Exception):
+    """The review cannot go on: the cycle is held for ``code`` (``HOLD_WORDS``); ``why`` says what happened."""
+
+    def __init__(self, code: str, why: str) -> None:
+        super().__init__(why)
+        self.code = code
+
+
+# ---- the skill, the model and the frozen copies -----------------------------------------------------------------
+
+
+def _hash(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+async def pin_skill(heart: Any, settings: Any) -> worker_options.Persona:
+    """The owner's skill ``SKILL`` as it is now: the review row records its id, version and text hash. The switch
+    being on is the owner's approval, so no ``worker_personas`` entry is asked for. Raises Held."""
+    from nous.autonomy.team import private_skill
+
+    try:
+        procedure = await heart.get_procedure_by_name(SKILL)
+        if procedure is None or private_skill(procedure.name, settings.team_private_skills):
+            raise Held("reviewer_unavailable", f"there is no active skill named {SKILL}")
+        persona = await worker_options.load_persona(heart, procedure.id, procedure.version)
+    except worker_options.WorkerOptionsError as e:
+        raise Held("reviewer_unavailable", str(e)) from None
+    if (problem := worker_options.body_problem(persona.body)) is not None:
+        raise Held("reviewer_unavailable", f"the skill {SKILL} {problem}")
+    return persona
+
+
+async def pinned_skill(heart: Any, settings: Any, row: GoalReview) -> worker_options.Persona:
+    """The version the review pinned, while it is still the owner's skill with the same text. Raises Held."""
+    from nous.autonomy.team import private_skill
+
+    try:
+        persona = await worker_options.load_persona(heart, row.skill_id, row.skill_version)
+    except worker_options.WorkerOptionsError as e:
+        raise Held("reviewer_unavailable", str(e)) from None
+    if private_skill(persona.name, settings.team_private_skills) or _hash(persona.body) != row.skill_hash:
+        raise Held("reviewer_unavailable", f"the skill {SKILL} pinned for this review changed")
+    return persona
+
+
+def choose_model(settings: Any, frozen: Mapping[str, Sequence[str]]) -> tuple[str, str]:
+    """The model of both roles and why: the owner's explicit choice, or for ``auto`` the review model by the size of
+    the work. Never a substitute: a model off the owner's list holds the review. Raises Held."""
+    if not worker_options.usable(settings):
+        raise Held("reviewer_unavailable", worker_options.off_reason())
+    chosen = str(getattr(settings, review_contract.MODEL_SETTING, review.REVIEW_MODEL_AUTO) or review.REVIEW_MODEL_AUTO)
+    if chosen != review.REVIEW_MODEL_AUTO:
+        if (problem := worker_options.model_problem(settings, chosen)) is not None:
+            raise Held("reviewer_unavailable", problem)
+        return chosen, "the owner's review model"
+    try:
+        return review.review_model(
+            settings, requirements=0, names=list(frozen), lines=sum(len(lines) for lines in frozen.values())
+        )
+    except review.ReviewRefused as e:
+        raise Held("reviewer_unavailable", str(e)) from None
+
+
+def read_frozen(workspace_dir: str, items: Sequence[tuple[str, str, str]]) -> dict[str, list[str]]:
+    """The text lines of each frozen copy (name, snapshot path, sha256), its bytes checked against the hash. A copy
+    that is not UTF-8 text has no lines a finding may cite. Blocking. Raises Held when a copy changed or is gone."""
+    workspace = Path(workspace_dir).resolve()
+    frozen: dict[str, list[str]] = {}
+    for name, snapshot, sha in items:
+        try:
+            data = _read_copy(workspace, snapshot)
+        except (OSError, team_task.PathRefused) as e:
+            raise Held("reviewer_unavailable", f"the frozen copy of {name[:200]} cannot be read ({type(e).__name__})")
+        if hashlib.sha256(data).hexdigest() != sha:
+            raise Held("reviewer_unavailable", f"the frozen copy of {name[:200]} changed")
+        try:
+            frozen[name] = data.decode("utf-8").splitlines()
+        except UnicodeDecodeError:
+            continue
+    return frozen
+
+
+def texts(row: GoalReview) -> dict[str, list[str]]:
+    """INTENT and the lead's summary as lines a finding may cite, beside the frozen files: an omission cites the
+    clause of INTENT it leaves unmet."""
+    intent = row.request.get("intent") or {}
+    lines = [f"Title: {intent.get('title', '')}", "Objective:", *str(intent.get("objective") or "").splitlines()]
+    lines += ["Done when:", *str(intent.get("done_when") or "").splitlines()]
+    for e in intent.get("excluded", []):
+        lines.append(
+            f"Out of scope (judge what was produced, never whether it was sent): {e.get('text') or e.get('step_id')}"
+        )
+    return {INTENT_FILE: lines, SUMMARY_FILE: str(row.request.get("summary") or "").splitlines()}
+
+
+def unreadable(names: Sequence[str], frozen: Mapping[str, Sequence[str]], row: GoalReview) -> str | None:
+    """What of the work the roles cannot read (a file that is not text, a commit), or None. Such a candidate is held,
+    never passed: the review would approve what it did not see."""
+    binary = [name for name in names if name not in frozen]
+    commits = row.request.get("commits") or []
+    if not binary and not commits:
+        return None
+    said = [f"{len(binary)} file(s) that are not text, such as {binary[0][:200]}"] if binary else []
+    said += [f"{len(commits)} commit(s)"] if commits else []
+    return f"the reviewer can read only text files, and the work has {' and '.join(said)}"
+
+
+def page(name: str, lines: Sequence[str], after: int) -> tuple[str, str, str]:
+    """Lines of a frozen text after line ``after``, numbered, as many as READ_CHARS_MAX holds: its heading, the lines,
+    and where to go on ("" at the end)."""
+    width = len(str(len(lines)))
+    shown: list[str] = []
+    size = 0
+    for n in range(after + 1, len(lines) + 1):
+        line = f"{n:>{width}}| {lines[n - 1]}"
+        if shown and size + len(line) + 1 > team_task.READ_CHARS_MAX:
+            break
+        shown.append(line[: team_task.READ_CHARS_MAX])
+        size += len(line) + 1
+    last = after + len(shown)
+    more = "" if last >= len(lines) else f'[Lines {after + 1}-{last}; read_goal_file with after "{last}" goes on.]'
+    return f"{name} ({len(lines)} lines)", "\n".join(shown), more
+
+
+def _read_copy(workspace: Path, snapshot: str) -> bytes:
+    with team_task._opened_file(workspace, team_task._unlinked(workspace, snapshot.split("/"))) as source:
+        return source.read(review_flow.BYTES_MAX + 1)
+
+
+async def frozen_items(s: AsyncSession, row: GoalReview) -> list[tuple[str, str, str]]:
+    rows = await s.execute(
+        select(GoalReviewItem.name, GoalReviewItem.snapshot_path, GoalReviewItem.sha256)
+        .where(GoalReviewItem.agent_id == row.agent_id, GoalReviewItem.review_id == row.id)
+        .order_by(GoalReviewItem.name)
+    )
+    return [tuple(r) for r in rows]  # type: ignore[misc]
+
+
+# ---- what a role is told -----------------------------------------------------------------------------------------
+
+_ROLE_WORDS = {
+    ("reviewer", True): (
+        "You are R, the reviewer. Review the work below against INTENT only. Read every file with read_goal_file, by "
+        "the path listed; it shows line numbers. List each defect as a finding citing file:line with the exact quoted "
+        "text; prefer one root-cause finding over several symptoms. A file you cannot read, or work INTENT asks for "
+        "that is missing, is a finding. Approve only when you find nothing."
+    ),
+    ("reviewer", False): (
+        "You are R, the reviewer. The input file is the review so far. Answer each critic verdict that is not AGREE "
+        "and not OUT_OF_SCOPE: maintain the finding with code that survives the objection, or withdraw it. You may not "
+        "add a finding, and you may not withdraw one only because the critic called it speculative: a withdrawal "
+        "after DISAGREE_CONCERN cites the text that refutes it. If the critic disputed your approval, keep it with a "
+        "citation, or withdraw it."
+    ),
+    ("critic", True): (
+        "You are C, the critic. The input file is the review so far. Audit R's claims, not the code in isolation: "
+        "for each finding put to you, AGREE when the cited text supports it, DISAGREE_EVIDENCE with the file:line and "
+        "quote that contradicts it, DISAGREE_CONCERN with your doubt when you have no such text, or OUT_OF_SCOPE when "
+        "it asks for what INTENT does not require or begins with 'what if' with nothing cited behind it. When R "
+        'approved, give one verdict with id "approval": AGREE, or a disagreement with your reason.'
+    ),
+}
+
+
+def brief(
+    row: GoalReview,
+    names: Sequence[str],
+    role: str,
+    exchange: int,
+    rejected: str | None = None,
+) -> str:
+    """The text of a role's task: INTENT, WHAT WAS DONE, its turn and the envelope it ends with. INTENT and the summary
+    are shown and are files to cite; when the text would be too long, they are only named."""
+    shown = "".join(f"\n- {name}" for name in names[:NAMES_SHOWN]) or "\n(none: the work is the summary)"
+    if len(names) > NAMES_SHOWN:
+        shown += f"\n...and {len(names) - NAMES_SHOWN} more: read_goal_file with no path lists them all."
+    turn = _ROLE_WORDS[(role, exchange == 1)] if role == "reviewer" else _ROLE_WORDS[("critic", True)]
+    spec = review_judge.envelope_spec(role, exchange, str(row.digest))
+    again = (
+        f"\n\nYour last try at this turn was rejected: {rejected[:500]}. Correct that; the rules are the same."
+        if rejected
+        else ""
+    )
+    tail = (
+        f"\nThe frozen files of the work, by their paths:{shown}\n\n## YOUR TURN (exchange {exchange} of "
+        f"{review_judge.EXCHANGES})\n{turn} The three exchanges of this task and the envelope below replace the round "
+        f"count and the output format of the skill you follow.{again}\n\n{spec}"
+    )
+    lines = texts(row)
+    head = (
+        f"## INTENT\nThe owner's words, verbatim, citable as the file {INTENT_FILE}. The work is judged against them "
+        "and nothing else; neither you nor the team may change them.\n"
+    )
+    body = "\n".join(lines[INTENT_FILE])
+    done = (
+        f"\n\n## WHAT WAS DONE\nThe lead's summary, citable as the file {SUMMARY_FILE}: a claim to check, not "
+        f"evidence.\n"
+    )
+    summary = "\n".join(lines[SUMMARY_FILE])
+    text = head + body + done + summary + "\n" + tail
+    if len(text) > BRIEF_CHARS:  # long words of the owner or the lead: read as files, line by line
+        text = head + f"(Long: read the file {INTENT_FILE}.)" + done + f"(Long: read the file {SUMMARY_FILE}.)\n" + tail
+    return text
+
+
+def so_far(turns: Sequence[GoalReviewTurn]) -> bytes:
+    """The input file of a turn after the first: the accepted envelopes so far, in order."""
+    done = [{"role": t.role, "exchange": t.exchange, "envelope": t.envelope} for t in turns if t.state == "done"]
+    return json.dumps(done, ensure_ascii=False, indent=1).encode("utf-8")
+
+
+# ---- one step ----------------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Step:
+    """What the unlocked read decided. ``turn``: the running turn it consumed, with its new state, envelope and
+    block; ``next``: what comes after; ``held``: a hold instead."""
+
+    review_id: uuid.UUID
+    expect: tuple[str, uuid.UUID | None]  # the review's state and the run of its running turn, as read
+    turn: tuple[str, dict | None, str | None] | None = None
+    next: review_judge.Next | None = None
+    attempt: int = 1
+    held: Held | None = None
+    state: review_judge.State | None = None
+    persona: worker_options.Persona | None = None
+    model: tuple[str, str] | None = None
+    frozen: Mapping[str, Sequence[str]] | None = None
+    names: tuple[str, ...] = ()
+
+
+async def live_review(s: AsyncSession, agent_id: str, goal_id: uuid.UUID) -> GoalReview | None:
+    return await s.scalar(
+        select(GoalReview)
+        .where(GoalReview.agent_id == agent_id, GoalReview.goal_id == goal_id, GoalReview.state.in_(review_flow.LIVE))
+        .execution_options(populate_existing=True)
+    )
+
+
+async def turns_of(s: AsyncSession, review_id: uuid.UUID) -> list[GoalReviewTurn]:
+    order = {"reviewer": 0, "critic": 1}
+    rows = list(
+        await s.scalars(
+            select(GoalReviewTurn)
+            .where(GoalReviewTurn.review_id == review_id)
+            .execution_options(populate_existing=True)
+        )
+    )
+    return sorted(rows, key=lambda t: (t.loop, t.exchange, order[t.role], t.attempt))
+
+
+def _report_text(run: Subtask) -> str:
+    report = run.report_jsonb if isinstance(run.report_jsonb, dict) else {}
+    return str(report.get("summary") or run.result or "")
+
+
+def _accepted(turns: Sequence[GoalReviewTurn], row: GoalReview) -> list[review_judge.Turn]:
+    return [
+        review_judge.parse(
+            review_judge.MARKER + "\n" + json.dumps(t.envelope),
+            role=t.role,
+            exchange=t.exchange,
+            digest=str(row.digest),
+        )
+        for t in turns
+        if t.state == "done"
+    ]
+
+
+async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step | None:
+    """The unlocked read: the goal's live review and what its next step is, or None when there is nothing to do now
+    (no live review, a turn still running)."""
+    agent_id = settings.agent_id
+    async with db.session() as s:
+        row = await live_review(s, agent_id, goal_id)
+        if row is None:
+            return None
+        turns = await turns_of(s, row.id)
+        running = next((t for t in turns if t.state == "running"), None)
+        run = await s.get(Subtask, running.run_id) if running is not None and running.run_id else None
+        if running is not None and (run is None or run.status not in TERMINAL):
+            return None
+        items = await frozen_items(s, row)
+    step = Step(row.id, (row.state, running.run_id if running else None))
+    try:
+        frozen = await asyncio.to_thread(read_frozen, settings.workspace_dir, items)
+        if (cannot := unreadable([name for name, _, _ in items], frozen, row)) is not None:
+            raise Held("reviewer_unavailable", cannot)
+        frozen = {**frozen, **texts(row)}
+        if row.skill_id is None:
+            persona = await pin_skill(heart, settings)
+            model = choose_model(settings, frozen)
+        else:
+            persona = await pinned_skill(heart, settings, row)
+            model = (str(row.model), str(row.model_reason or ""))
+            if (problem := worker_options.model_problem(settings, model[0])) is not None or not worker_options.usable(
+                settings
+            ):
+                raise Held("reviewer_unavailable", problem or worker_options.off_reason())
+    except Held as held:
+        return replace(step, held=held, turn=_failed_turn(running, run, str(held)))
+    step = replace(step, persona=persona, model=model, frozen=frozen, names=tuple(name for name, _, _ in items))
+    state = review_judge.replay(_accepted(turns, row), frozen)
+    done = [(t.role, t.exchange) for t in turns if t.state == "done"]
+    runs = len(turns)
+    if running is None:  # nothing ran yet, or a turn to start after a crash between two steps
+        return replace(step, state=state, next=review_judge.decide(state, done), attempt=1)
+    assert run is not None
+    ok = run.status == "completed" and run.final_outcome == "completed"
+    why = f"the run ended {run.status}" + (f" ({run.final_outcome})" if run.final_outcome else "")
+    if ok:
+        try:
+            parsed = review_judge.parse(
+                _report_text(run), role=running.role, exchange=running.exchange, digest=str(row.digest)
+            )
+            review_judge.apply(state, parsed, frozen)
+        except review_judge.Malformed as e:
+            ok, why = False, str(e)
+        else:
+            done.append((running.role, running.exchange))
+            nxt = review_judge.decide(state, done)
+            if nxt.kind == "run" and runs >= ROLE_RUNS_MAX:
+                nxt = review_judge.Next("unresolved")
+            return replace(step, turn=("done", parsed.model_dump(), None), state=state, next=nxt)
+    failed = sum(1 for t in turns if t.state == "failed") + 1
+    if failed > RETRIES:
+        held = Held("reviewer_unavailable", f"the {running.role} failed twice: {why}")
+        return replace(step, turn=("failed", None, why[:2000]), held=held)
+    if runs >= ROLE_RUNS_MAX:
+        return replace(step, turn=("failed", None, why[:2000]), state=state, next=review_judge.Next("unresolved"))
+    again = review_judge.Next("run", running.role, running.exchange)
+    return replace(step, turn=("failed", None, why[:2000]), state=state, next=again, attempt=running.attempt + 1)
+
+
+def _failed_turn(running: GoalReviewTurn | None, run: Subtask | None, why: str) -> tuple[str, None, str] | None:
+    if running is None:
+        return None
+    return ("failed", None, why[:2000]) if run is not None else None
+
+
+async def advance(db: Any, settings: Any, heart: Any, store: Any, goal_id: uuid.UUID) -> str | None:
+    """One step of the goal's live review. Returns what it did, or None for nothing. Never runs while the switch is
+    off, the goal is not active or has an owner request, or no session of the goal is open: it waits."""
+    if not review_flow.enabled(settings):
+        return None
+    step = await plan(db, settings, heart, goal_id)
+    if step is None:
+        return None
+    started: uuid.UUID | None = None
+    woke: continuation.ResultRecorded | None = None
+    cancel: uuid.UUID | None = None
+    async with db.session() as s:
+        locked = await _lock(s, settings.agent_id, goal_id, step.review_id)
+        if locked is None:
+            return None
+        session, goal, cycle, row = locked
+        turns = await turns_of(s, row.id)
+        running = next((t for t in turns if t.state == "running"), None)
+        if (row.state, running.run_id if running else None) != step.expect:
+            return None  # another step published meanwhile
+        if goal.state != "active" or goal.pending_request is not None:
+            return None
+        now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
+        stale = await review_flow.stale_reason(s, settings, row, goal, cycle)
+        if stale is not None:
+            row.state, row.updated_at = "stale", now
+            if running is not None:
+                running.state, running.block, running.updated_at = "late", stale[:2000], now
+                cancel = running.run_id
+            woke = await _wake(
+                s,
+                settings,
+                running.run_id if running is not None else None,
+                f"Review of candidate {row.generation}: stale",
+                f"The review of candidate {row.generation} stopped unjudged: {stale}. Call ready_for_review again when "
+                "the work is ready.",
+                row.id,
+            )
+            said = f"stale: {stale}"
+        else:
+            if running is not None and step.turn is not None:
+                running.state, running.envelope, running.block = step.turn
+                running.updated_at = now
+            if row.skill_id is None and step.persona is not None and step.model is not None:
+                row.skill_id, row.skill_version = step.persona.id, step.persona.version
+                row.skill_hash = _hash(step.persona.body)
+                row.model, row.model_reason = step.model
+            last = running.run_id if running is not None else None
+            if step.held is not None:
+                woke = await _outcome(s, settings, store, goal, cycle, row, session, last, "held", step.held, now)
+                said = f"held: {step.held.code}"
+            elif step.next is not None and step.next.kind == "run":
+                try:
+                    started = await _start_role(db, s, settings, heart, store, goal, row, session, step, turns)
+                except Held as held:
+                    woke = await _outcome(s, settings, store, goal, cycle, row, session, last, "held", held, now)
+                    said = f"held: {held.code}"
+                else:
+                    if row.state == "queued":
+                        row.state = "running"
+                    row.updated_at = now
+                    if last is not None:
+                        await _close_quietly(s, settings, last)
+                    said = f"started the {step.next.role}, exchange {step.next.exchange}"
+            elif step.next is not None:
+                woke = await _outcome(s, settings, store, goal, cycle, row, session, last, step.next.kind, step, now)
+                said = step.next.kind
+            else:
+                return None
+        await s.commit()
+    if cancel is not None:
+        try:
+            await heart.subtasks.cancel(cancel)
+        except Exception:
+            logger.warning("review: the stale run %s was not cancelled", cancel, exc_info=True)
+    if woke is not None:
+        await heart.result_inbox._emit_result_ready(woke)
+    logger.info("review %s: %s%s", step.review_id, said, f" (run {started})" if started else "")
+    return said
+
+
+async def give_up(db: Any, settings: Any, heart: Any, store: Any, goal_id: uuid.UUID, why: str) -> bool:
+    """A review whose step kept failing for a reason no step names: held as reviewer_unavailable, the lead told, its
+    running role cancelled. Returns whether it held one."""
+    async with db.session() as s:
+        live = await live_review(s, settings.agent_id, goal_id)
+        locked = await _lock(s, settings.agent_id, goal_id, live.id) if live is not None else None
+        if locked is None:
+            return False
+        session, goal, cycle, row = locked
+        running = next((t for t in await turns_of(s, row.id) if t.state == "running"), None)
+        now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
+        if running is not None:
+            running.state, running.block, running.updated_at = "failed", why[:2000], now
+        last = running.run_id if running is not None else None
+        woke = await _outcome(
+            s, settings, store, goal, cycle, row, session, last, "held", Held("reviewer_unavailable", why), now
+        )
+        await s.commit()
+    if last is not None:
+        try:
+            await heart.subtasks.cancel(last)
+        except Exception:
+            logger.warning("review: the run %s was not cancelled", last, exc_info=True)
+    if woke is not None:
+        await heart.result_inbox._emit_result_ready(woke)
+    return True
+
+
+async def retire(db: Any, settings: Any) -> int:
+    """With the switch off, or for a goal that ended, a live review ends ``invalid``: no new role runs, late replies
+    count for nothing, and no PASS is made. Returns how many."""
+    ended = select(Goal.id).where(Goal.agent_id == settings.agent_id, Goal.state.in_(("done", "failed", "cancelled")))
+    async with db.session() as s:
+        live = select(GoalReview).where(
+            GoalReview.agent_id == settings.agent_id, GoalReview.state.in_(review_flow.LIVE)
+        )
+        if review_flow.enabled(settings):
+            live = live.where(GoalReview.goal_id.in_(ended))
+        rows = list(await s.scalars(live.with_for_update(skip_locked=True)))
+        now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
+        for row in rows:
+            row.state, row.updated_at = "invalid", now
+            row.verdict = {
+                "outcome": "invalid",
+                "why": "switched off" if not review_flow.enabled(settings) else "ended",
+            }
+        await s.commit()
+    return len(rows)
+
+
+async def sweep_late(db: Any, settings: Any, heart: Any) -> int:
+    """The role runs still running for a review that is no longer live (its work changed, the switch went off, the
+    goal ended): each turn marked late, the lead told once in its run's intention (or the intention closed when its
+    session ended), its run cancelled. Returns how many."""
+    async with db.session() as s:
+        late = list(
+            await s.scalars(
+                select(GoalReviewTurn)
+                .join(GoalReview, GoalReview.id == GoalReviewTurn.review_id)
+                .where(
+                    GoalReviewTurn.agent_id == settings.agent_id,
+                    GoalReviewTurn.state == "running",
+                    GoalReview.state.notin_(review_flow.LIVE),
+                )
+                .with_for_update(of=GoalReviewTurn, skip_locked=True)
+            )
+        )
+        now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
+        woke = []
+        for turn in late:
+            turn.state, turn.block, turn.updated_at = "late", "the review ended before this turn did", now
+            recorded = await _wake(
+                s,
+                settings,
+                turn.run_id,
+                "Review: ended",
+                "The review ended before its result (the work changed, the review was switched off, or the goal "
+                "ended). Nothing passed. Call ready_for_review again when the work is ready.",
+                turn.review_id,
+            )
+            woke += [recorded] if recorded is not None else []
+        await s.commit()
+    for recorded in woke:
+        await heart.result_inbox._emit_result_ready(recorded)
+    for turn in late:
+        try:
+            await heart.subtasks.cancel(turn.run_id)
+        except Exception:
+            logger.warning("review: the late run %s was not cancelled", turn.run_id, exc_info=True)
+    return len(late)
+
+
+async def _lock(
+    s: AsyncSession, agent_id: str, goal_id: uuid.UUID, review_id: uuid.UUID
+) -> tuple[GoalSession, Goal, GoalReviewCycle, GoalReview] | None:
+    """The goal's open session, the goal, its current cycle and the review, each FOR UPDATE, in that order."""
+    session = await s.scalar(
+        select(GoalSession)
+        .where(GoalSession.agent_id == agent_id, GoalSession.goal_id == goal_id, GoalSession.ended_at.is_(None))
+        .order_by(GoalSession.started_at.desc())
+        .limit(1)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if session is None or session.root_id is None:
+        return None
+    goal = await s.scalar(
+        select(Goal)
+        .where(Goal.id == goal_id, Goal.agent_id == agent_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    cycle = await review_flow.current_cycle(s, agent_id, goal_id)
+    row = await s.scalar(
+        select(GoalReview)
+        .where(GoalReview.id == review_id, GoalReview.agent_id == agent_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if goal is None or cycle is None or row is None or row.cycle_n != cycle.n or row.state not in review_flow.LIVE:
+        return None
+    return session, goal, cycle, row
+
+
+async def _close_quietly(s: AsyncSession, settings: Any, run_id: uuid.UUID | None) -> None:
+    if run_id is not None:
+        await intentions.close_for_source(
+            s, settings.agent_id, intentions.SOURCE_SUBTASK, run_id, reason=continuation.close_reason_for(settings)
+        )
+
+
+async def _start_role(
+    db: Any,
+    s: AsyncSession,
+    settings: Any,
+    heart: Any,
+    store: Any,
+    goal: Goal,
+    row: GoalReview,
+    session: GoalSession,
+    step: Step,
+    turns: Sequence[GoalReviewTurn],
+) -> uuid.UUID:
+    """The next role's task, its input file, its run and its turn, in the caller's transaction. Raises Held."""
+    from nous.goals.team_tools import TeamTools
+    from nous.goals.team_work import task_text, tasks_of
+    from nous.goals.tools import GoalSessionRef
+    from nous.judge.brief_judge import text_hash
+
+    assert step.next is not None and step.persona is not None and step.model is not None and step.frozen is not None
+    role, exchange, attempt = step.next.role, step.next.exchange, step.attempt
+    model = step.model[0]
+    ref = GoalSessionRef(goal.id, session.id, session.n, session.root_id, session.started_at, team=True)
+    tools = TeamTools(db, settings, heart, store, ref, arrival_n=0, deadline=0.0)
+    views = await tasks_of(s, settings.agent_id, session.id)
+    numbers = await tools._numbers(s, session, goal, views)
+    if min(numbers.left, numbers.goal_left) < int(goal.task_token_cap):
+        raise Held(
+            "no_capacity",
+            f"{max(0, min(numbers.left, numbers.goal_left)):,} tokens left, {goal.task_token_cap:,} needed",
+        )
+    rejected = step.turn[2] if step.attempt > 1 and step.turn is not None else None
+    text = brief(row, step.names, role, exchange, rejected)
+    title = f"Review of candidate {row.generation}: {role}, exchange {exchange}"
+    done_when = f"Your final report ends with the {review_judge.MARKER} block."
+    files = [team_task.InputFile(so_far(turns))] if (role, exchange) != ("reviewer", 1) else []
+    digests = [f.digest for f in files]
+    n = max((v.task.n for v in views), default=0) + 1
+    digest = text_hash(
+        goal_title=goal.title,
+        goal_done_when=goal.done_when,
+        brief=text,
+        title=title,
+        done_when=done_when,
+        member=role,
+        tools=TOOLS,
+        role_id=str(step.persona.id),
+        role_version=step.persona.version,
+        model=model,
+        input_digests=digests,
+    )
+    task = TeamTask(
+        id=uuid.uuid4(),
+        purpose="review",
+        agent_id=settings.agent_id,
+        goal_id=goal.id,
+        session_id=session.id,
+        root_id=session.root_id,
+        n=n,
+        assign_key=f"review:{row.id}:{exchange}:{role}:{attempt}",
+        member=role,
+        side="neither",
+        title=title,
+        brief=text,
+        done_when=done_when,
+        persona_id=step.persona.id,
+        persona_name=step.persona.name,
+        persona_version=step.persona.version,
+        model=model,
+        tools=list(TOOLS),
+        inputs=[{"path": SO_FAR, "digest": d} for d in digests],
+        after=[],
+        token_cap=int(goal.task_token_cap),
+        text_hash=digest,
+        cycle_n=row.cycle_n,
+    )
+    await asyncio.to_thread(team_task.write_copies, session.root_id, n, files, settings.workspace_dir)
+    stamp = team_task.build_stamp(team_task.TeamTask(task.id, session.root_id, n, task.token_cap))
+    spec = intentions.with_bounds(
+        IntentionSpec(
+            intent=intentions.intent_line(f"Goal {format_short_id(goal.short_id)}, review, {role} {exchange}"),
+            origin_kind="continuation",
+            parent_id=session.root_id,
+            origin_session_id=f"{continuation.INTENT_SESSION_PREFIX}{session.root_id}",
+            origin_channel=goal.origin_channel,
+            origin_authority=AUTHORITY_INTERNAL,
+        ),
+        settings,
+    )
+    run = await heart.subtasks.create(
+        task=task_text(member=role, title=title, brief=text, done_when=done_when),
+        priority="low",
+        timeout=min(settings.subtask_default_timeout, settings.subtask_max_timeout),
+        notify=False,
+        model=model,
+        metadata={
+            **worker_options.build_stamp(step.persona, TOOLS),
+            **stamp,
+            team_task.REVIEW_KEY: str(row.id),
+            "max_attempts": 1,
+        },
+        intention=replace(spec, limits=None) if spec is not None else None,
+        session=s,
+    )
+    task.run_id = run.id
+    s.add(task)
+    await s.flush()
+    s.add(
+        GoalReviewTurn(
+            agent_id=settings.agent_id,
+            review_id=row.id,
+            loop=1,
+            exchange=exchange,
+            role=role,
+            attempt=attempt,
+            task_id=task.id,
+            run_id=run.id,
+            state="running",
+        )
+    )
+    store.add_journal_row(
+        s,
+        goal.id,
+        "state",
+        f"Review of candidate {row.generation}: the {role} started, exchange {exchange}",
+        actor="chain",
+        session_n=session.n,
+        evidence=[f"subtask:{run.id}"],
+    )
+    return run.id
+
+
+# ---- the outcome -------------------------------------------------------------------------------------------------
+
+
+def _finding_lines(state: review_judge.State, ids: Sequence[str]) -> list[str]:
+    out = []
+    for fid in ids:
+        f = state.findings.get(fid)
+        if f is not None:
+            out.append(f"- {fid} ({f.severity}) {f.file}:{f.line}: {f.claim}")
+    return out
+
+
+async def _outcome(
+    s: AsyncSession,
+    settings: Any,
+    store: Any,
+    goal: Goal,
+    cycle: GoalReviewCycle,
+    row: GoalReview,
+    session: GoalSession,
+    last_run: uuid.UUID | None,
+    kind: str,
+    detail: Any,
+    now: datetime,
+) -> continuation.ResultRecorded | None:
+    """Write the outcome: the review's state and verdict, a hold when there is one, the journal, and the lead's one
+    result in the harness's words (into the last run's intention)."""
+    state: review_judge.State | None = getattr(detail, "state", None)
+    upheld = list(state.upheld) if state else []
+    disputed = [fid for fid in (state.disputed if state else {}) if fid != review_judge.APPROVAL]
+    verdict = {
+        "outcome": kind,
+        "upheld": [state.findings[f].model_dump() for f in upheld] if state else [],
+        "unresolved": [state.findings[f].model_dump() for f in disputed] if state else [],
+        "dropped": list(state.dropped) if state else [],
+    }
+    hold: str | None = None
+    generation = row.generation
+    if kind == "pass":
+        row.state = "pass"
+        body = (
+            f"The review of candidate {generation} passed: the reviewer approved and the critic agreed. Deliver as the "
+            'goal asks (task_assign with purpose "delivery"), then claim done with goal_note kind "done_claim".'
+        )
+    elif kind == "findings":
+        failed = await review_flow.failures(s, cycle) + 1  # read before this review is one of them
+        row.state = "findings"
+        lines = "\n".join(_finding_lines(state, upheld)) if state else ""
+        if failed >= 2:
+            hold = "two_failed_reviews"
+        body = (
+            f"The review of candidate {generation} upheld {len(upheld)} finding(s), quality review {failed} of 2:\n"
+            f"{lines}\n"
+            + (
+                "Assign tasks that fix them, then call ready_for_review again."
+                if hold is None
+                else "That was the second failed review: the goal waits for the owner. Do not claim done."
+            )
+        )
+    else:
+        if kind == "unresolved":
+            row.state, hold = "unresolved", "unresolved"
+        else:
+            row.state, hold = "failed", detail.code
+            verdict["why"] = str(detail)[:2000]
+        body = (
+            f"The review of candidate {generation} stopped: {HOLD_WORDS[hold]}. The goal waits for the owner. Do not "
+            "claim done."
+        )
+    row.verdict, row.decided_at, row.updated_at = verdict, now, now
+    cycle.version += 1
+    cycle.updated_at = now
+    if hold is not None:
+        _hold(goal, cycle, hold, now)
+    store.add_journal_row(
+        s,
+        goal.id,
+        "state",
+        body.split("\n", 1)[0][:500],
+        actor="chain",
+        session_n=session.n,
+        evidence=[f"review:{row.id}"],
+    )
+    return await _wake(s, settings, last_run, f"Review of candidate {generation}: {kind}", body, row.id)
+
+
+async def _wake(
+    s: AsyncSession, settings: Any, run_id: uuid.UUID | None, title: str, body: str, review_id: uuid.UUID
+) -> continuation.ResultRecorded | None:
+    """The lead's one result in the harness's words, written into the pending intention of a role's run while its
+    session is open; otherwise that intention is closed quietly (the lead reads the outcome at its next session)."""
+    if run_id is None:
+        return None
+    intention = await s.scalar(
+        select(Intention).where(
+            Intention.agent_id == settings.agent_id,
+            Intention.source_kind == intentions.SOURCE_SUBTASK,
+            Intention.source_id == str(run_id),
+        )
+    )
+    if intention is None or intention.state != continuation.STATE_PENDING:
+        return None
+    open_session = await s.scalar(
+        select(GoalSession.id).where(
+            GoalSession.agent_id == settings.agent_id,
+            GoalSession.root_id == intention.root_id,
+            GoalSession.ended_at.is_(None),
+        )
+    )
+    if intention.wake_policy != intentions.WAKE_CONTINUE or open_session is None:
+        await _close_quietly(s, settings, run_id)
+        return None
+    return await continuation.record_result(
+        s,
+        settings.agent_id,
+        intention_id=intention.id,
+        source_kind=intentions.SOURCE_SUBTASK,
+        source_id=run_id,
+        msg_type="INFORM",
+        title=title,
+        body=body,
+        correlation_id=str(review_id),
+        settings=settings,
+    )
+
+
+def _hold(goal: Goal, cycle: GoalReviewCycle, reason: str, now: datetime) -> None:
+    """The cycle held for ``reason`` with one owner notice staged; a one-off goal that is active with no owner
+    request is paused for the owner (an owner's own pause or request is kept; a daily goal is never paused)."""
+    if cycle.state != "open":
+        return
+    cycle.state, cycle.hold_reason = "held", reason
+    cycle.notice_key, cycle.notice_sent = uuid.uuid4(), False
+    if goal.daily_at_minute is None and goal.state == "active" and goal.pending_request is None:
+        goal.state, goal.pause_reason, goal.next_wake_at, goal.updated_at = "paused", "waiting_for_owner", None, now

@@ -19,6 +19,18 @@ from nous.storage.models import Goal, GoalReview, GoalReviewCycle, GoalReviewIte
 
 pytestmark = pytest.mark.postgres_only
 
+
+@pytest.fixture(autouse=True)
+def no_reviewer(monkeypatch, request):
+    """These tests are of the freeze: the reviewer the call starts is test_team_review_runs.py's."""
+    if request.module.__name__ == __name__:
+
+        async def nothing(*_args, **_kwargs):
+            return None
+
+        monkeypatch.setattr("nous.goals.review_runs.advance", nothing)
+
+
 SUMMARY = "Listed every kettle price from the notes in prices.csv. Prices are in USD, rounded to cents."
 
 

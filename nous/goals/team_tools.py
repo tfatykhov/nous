@@ -49,7 +49,7 @@ from nous.autonomy.tool_labels import tool_label
 from nous.brain import continuation, intentions
 from nous.brain.intentions import AUTHORITY_INTERNAL, IntentionSpec
 from nous.cognitive.ledger_store import redact_output, secret_matches
-from nous.goals import review, review_flow, spend
+from nous.goals import review, review_flow, review_runs, spend
 from nous.goals.store import format_short_id, grant_identity
 from nous.goals.team_work import (
     BLOCKED,
@@ -112,7 +112,11 @@ LOG_CHARS = 4000
 
 _MEMBER = re.compile(r"[A-Za-z0-9][A-Za-z0-9 -]{0,29}")
 # The senders of the team's log and the words for the owner.
-_RESERVED = ("Coordinator", "Check", "Nous", "First task", "You", "owner", "system")
+_RESERVED = ("Coordinator", "Check", "Nous", "First task", "You", "owner", "system", "reviewer", "critic")
+# The review's members (review_runs.ROLES): the harness starts them after ready_for_review, the lead never does.
+REVIEW_ONLY = (
+    "the reviewer and the critic are the review's own members: ready_for_review starts them, never task_assign"
+)
 
 BOX_HINT = (
     "A member whose tools, or whose type's tools, include box_run or box_keep works in the goal's sandbox, if the "
@@ -857,6 +861,8 @@ class TeamTools:
         if kwargs.get("persona") is not None and not isinstance(kwargs["persona"], str):
             raise _Refused("persona must be the name of a role")
         name = (kwargs.get("persona") or "").strip()
+        if _seat(name) == review_runs.SKILL:
+            raise _Refused(f"{review_runs.SKILL} is the review's own role. {REVIEW_ONLY}")
         # The owner's private skill is closed to members, as a role too: told as a skill there is not. Asked of the name
         # given and of the one found (the lookup matches by the database's lower()).
         private = worker_options.WorkerOptionsError(f"persona {name[:80]!r}: no active skill has this name")
@@ -911,6 +917,8 @@ class TeamTools:
         the call names none (``_asked`` names the member). Everything is then checked as if the call had named it."""
         if kwargs.get("type") is None:
             return kwargs
+        if isinstance(kwargs["type"], str) and _seat(kwargs["type"]) in review_runs.ROLES:
+            raise _Refused(REVIEW_ONLY)
         if kwargs.get("tools") is not None:
             raise _Refused("give a member a type or tools, not both")
         name, types = kwargs["type"], worker_options.member_types(self._settings)
@@ -1139,6 +1147,10 @@ class TeamTools:
         if (why := self._box_refusal(goal, asked.tools)) is not None:
             raise _Refused(why)
         views = await tasks_of(s, self._agent_id, row.id)
+        reviews = {v.task.n for v in views if v.task.purpose == "review"}
+        named = reviews.intersection({asked.retry, asked.continues, *asked.after})
+        if named:
+            raise _Refused(f"task {min(named)} is a turn of the review. {REVIEW_ONLY}")
         seat = _seat(asked.member)
         theirs = [
             v
@@ -1215,8 +1227,8 @@ class TeamTools:
             left=int(goal.session_budget) - spent - reserved - int(checks or 0) - share,
             needed=int(goal.task_token_cap),
             goal_left=int(goal.total_budget) - (total - int(row.spent or 0) + spent) - reserved,
-            open_members=tuple(v.task.member for v in views if v.open),
-            tasks=len(views),
+            open_members=tuple(v.task.member for v in views if v.open and v.task.purpose != "review"),
+            tasks=sum(1 for v in views if v.task.purpose != "review"),  # the review's turns take no task of the lead's
             pending=int(pending or 0),
             turns=limits.turns,
         )
@@ -1899,10 +1911,21 @@ class TeamTools:
         except BaseException:
             review_flow.drop_snapshot(settings.workspace_dir, goal_id, review_id)
             raise
+        try:  # the reviewer starts now; else the driver's next tick starts it
+            said = await review_runs.advance(self._db, settings, self._heart, self._store, goal_id) or ""
+        except Exception as exc:
+            logger.warning("review: the reviewer of %s did not start now: %s", review_id, _trace(exc))
+            said = ""
+        if said.startswith("held"):
+            return (
+                f"Candidate {generation} is frozen, but its review cannot run: "
+                f"{review_runs.HOLD_WORDS.get(said.split(': ', 1)[-1], 'see the journal')}. The goal waits for the "
+                "owner. Do not claim done."
+            )
         return (
             f"Candidate {generation} is frozen ({len(items)} files, {len(commits)} commits) and queued for an "
-            "independent review; its result comes back to you. Until it passes, a done_claim is refused, and a task "
-            "given out meanwhile makes it stale."
+            "independent review by the reviewer and the critic; its result comes back to you. Until it passes, a "
+            "done_claim is refused, and a task given out meanwhile makes it stale."
         )
 
     async def _drop_held(

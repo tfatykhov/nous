@@ -30,6 +30,7 @@ from nous.brain import continuation, intentions
 from nous.heart.job_runs import FIX_KEY
 from nous.storage.database import Database
 from nous.storage.models import ChannelSession, Intention, ResultInbox, ResultInboxState, Subtask
+from nous.team_task import REVIEW_KEY
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -636,6 +637,10 @@ async def record_subtask_result(store: ResultInboxStore, subtask: Any, settings:
         if subtask.status not in ("completed", "failed") or is_dag_node_subtask(subtask):
             return False
         meta = getattr(subtask, "metadata_", None)
+        if isinstance(meta, dict) and REVIEW_KEY in meta:
+            # A review role's run: the review reads it and writes the one result the lead gets (goals.review_runs).
+            # Its intention stays open meanwhile, which keeps the team's session open.
+            return False
         if isinstance(meta, dict) and FIX_KEY in meta:
             # A check-and-fix run: the owner hears of it only through the fixer's stop report. Its own
             # intention still closes, with no inbox row.

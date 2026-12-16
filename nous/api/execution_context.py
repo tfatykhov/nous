@@ -171,6 +171,8 @@ class ExecutionContext:
     team_planning: bool = False
     # An online team task's run given out while the owner let online members share a folder (team_task.SHARED_OUT_KEY).
     shared_out: bool = False
+    # A review role's run (team_task.REVIEW_KEY on a team task's row): shown no memory, rules or lessons.
+    review: bool = False
     box_warn_at: float | None = None  # UTC timestamp of the sandbox run's ten-minute notice
 
     def __post_init__(self) -> None:
@@ -322,6 +324,7 @@ class ExecutionContext:
             solo_box=solo,
             team_planning=team_task.PLANNING_KEY in meta,
             shared_out=team is not None and meta.get(team_task.SHARED_OUT_KEY) is True,
+            review=team is not None and team_task.REVIEW_KEY in meta,
         )
 
 

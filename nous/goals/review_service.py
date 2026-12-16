@@ -1,0 +1,151 @@
+"""The team review as the owner side sees it (``review_contract.ReviewService``): the goal's ``review`` field, and
+Restart fixing of a held one-off cycle."""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any
+
+from sqlalchemy import func, select
+
+from nous.goals import review_contract, review_flow
+from nous.goals.review_contract import CycleView, RestartResult, ReviewActionRefused, ReviewView
+from nous.storage.models import Goal, GoalReview, GoalReviewCycle, GoalSession
+
+TERMINAL_GOALS = ("done", "failed", "cancelled")
+RESTARTED = "restart"  # a cycle's opened_by when Restart fixing opened it: it is not restarted again
+
+
+def _finding_texts(review: GoalReview | None) -> list[str]:
+    """The findings a cycle shows: the upheld and the unresolved of its latest decided review."""
+    verdict = review.verdict if review is not None and isinstance(review.verdict, dict) else {}
+    found = [*verdict.get("upheld", []), *verdict.get("unresolved", [])]
+    return [
+        f"{f.get('id')} ({f.get('severity')}) {f.get('file')}:{f.get('line')}: {f.get('claim')}"
+        for f in found
+        if isinstance(f, dict)
+    ]
+
+
+def phase_of(cycle: GoalReviewCycle, latest: GoalReview | None) -> str:
+    if cycle.state == "held":
+        return "held"
+    if latest is None:
+        return "building"
+    if latest.state in ("queued", "frozen"):
+        return "ready"
+    if latest.state == "running":
+        return "reviewing"
+    if latest.rev == cycle.rev and latest.state == "pass":
+        return "passed"
+    if latest.rev == cycle.rev and latest.state == "findings":
+        return "findings"
+    return "building"  # fixes, or a candidate that went stale
+
+
+class GoalReviewService:
+    """``view`` and ``restart_fixing`` over the review cycles. The settings are read at each call."""
+
+    def __init__(self, database: Any, settings: Any, store: Any) -> None:
+        self._db = database
+        self._settings = settings
+        self._store = store
+
+    async def view(self, agent_id: str, goal_id: str) -> ReviewView:
+        settings = self._settings
+        enabled = getattr(settings, review_contract.ENABLED_SETTING, review_contract.ENABLED_DEFAULT) is True
+        model = str(getattr(settings, review_contract.MODEL_SETTING, review_contract.MODEL_DEFAULT) or "auto")
+        async with self._db.session() as s:
+            cycle = await s.scalar(
+                select(GoalReviewCycle).where(
+                    GoalReviewCycle.agent_id == agent_id,
+                    GoalReviewCycle.goal_id == uuid.UUID(goal_id),
+                    GoalReviewCycle.current.is_(True),
+                )
+            )
+            if cycle is None:
+                return ReviewView(enabled=enabled, model=model, cycle=None)
+            latest = await review_flow.latest_review(s, cycle)
+            failed = min(2, await review_flow.failures(s, cycle))
+        phase = phase_of(cycle, latest)
+        held = cycle.hold_reason if phase == "held" else None
+        shown = latest if phase in ("findings", "held") else None
+        carried = [str(text) for text in cycle.carried or [] if isinstance(text, str)]
+        return ReviewView(
+            enabled=enabled,
+            model=model,
+            cycle=CycleView(
+                n=int(cycle.n),
+                version=int(cycle.version),
+                phase=phase,  # type: ignore[typeddict-item]
+                generation=int(latest.generation) if latest is not None else 0,
+                round=int(failed),
+                sched_date=cycle.sched_date.isoformat() if cycle.sched_date is not None else None,
+                held_reason=held,  # type: ignore[typeddict-item]
+                findings=[*carried, *_finding_texts(shown)],
+                checks=[],
+                can_restart=phase == "held" and cycle.sched_date is None and cycle.opened_by != RESTARTED,
+            ),
+        )
+
+    async def restart_fixing(self, agent_id: str, goal_id: str, *, n: int, version: int, actor: str) -> RestartResult:
+        """Under the session's, the goal's and the cycle's locks: compare ``n`` and ``version``, check that the cycle
+        may restart, carry its findings into cycle n+1 and resume the goal once, in one transaction."""
+        gid = uuid.UUID(goal_id)
+        async with self._db.session() as s:
+            await s.execute(  # the order every writer takes: the open session, the goal, the cycle
+                select(GoalSession.id)
+                .where(GoalSession.agent_id == agent_id, GoalSession.goal_id == gid, GoalSession.ended_at.is_(None))
+                .with_for_update()
+            )
+            goal = await s.scalar(
+                select(Goal)
+                .where(Goal.id == gid, Goal.agent_id == agent_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+            cycle = await review_flow.current_cycle(s, agent_id, gid)
+            if goal is None or cycle is None or (cycle.n, cycle.version) != (n, version):
+                raise ReviewActionRefused("stale", "the review changed since it was shown: look again")
+            if goal.daily_at_minute is not None or cycle.sched_date is not None:
+                raise ReviewActionRefused("ineligible", "a goal that runs every day has no Restart fixing")
+            if goal.state in TERMINAL_GOALS or not goal.team:
+                raise ReviewActionRefused("ineligible", f"the goal is {goal.state}")
+            if cycle.state != "held":
+                raise ReviewActionRefused("ineligible", "the review is not held")
+            if cycle.opened_by == RESTARTED:
+                raise ReviewActionRefused("ineligible", "this goal's fixing was restarted once already")
+            now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
+            latest = await review_flow.latest_review(s, cycle)
+            carried = [*(cycle.carried or []), *_finding_texts(latest)]
+            cycle.current, cycle.state = False, "superseded"
+            cycle.version += 1
+            cycle.updated_at = now
+            await s.flush()  # the current flag is cleared before the next row (partial unique index)
+            s.add(
+                GoalReviewCycle(
+                    agent_id=agent_id,
+                    goal_id=gid,
+                    n=cycle.n + 1,
+                    current=True,
+                    version=0,
+                    rev=0,
+                    state="open",
+                    sched_date=None,
+                    activated_at=now,
+                    opened_by=RESTARTED,
+                    carried=carried[:50],
+                )
+            )
+            if goal.state == "paused" and goal.pause_reason == "waiting_for_owner" and goal.pending_request is None:
+                goal.state, goal.pause_reason, goal.next_wake_at, goal.updated_at = "active", None, now, now
+            self._store.add_journal_row(
+                s,
+                gid,
+                "state",
+                f"The owner restarted the fixing: review cycle {cycle.n + 1} opened with "
+                f"{len(carried)} finding(s) carried",
+                actor=actor,
+            )
+            await s.commit()
+        return RestartResult(n=cycle.n + 1)

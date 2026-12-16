@@ -57,7 +57,7 @@ from nous.autonomy import sandbox_files, tool_guard
 from nous.brain import continuation, intentions
 from nous.cancellation import cancel_requested
 from nous.dag.store import TERMINAL_NODE_STATUSES
-from nous.goals import charter, default_prompt, owner_message, pacing, roots, spend
+from nous.goals import charter, default_prompt, owner_message, pacing, review_flow, review_runs, roots, spend
 from nous.goals import commands as goal_commands
 from nous.goals import team as goal_team
 from nous.goals.store import (
@@ -88,6 +88,7 @@ from nous.storage.models import (
     ExecutionDAG,
     Goal,
     GoalJournal,
+    GoalReview,
     GoalSession,
     Intention,
     IntentionArrival,
@@ -108,6 +109,7 @@ QUEUE_FULL_DELAY_SECONDS = 60  # the subtask queue refused the first subtask: tr
 FAILED_START_DELAY_SECONDS = 300  # any other failed start
 OPEN_WORK_DELAY_SECONDS = 60  # a root of an earlier session has open work again (a late result reopened it)
 FAILED_STARTS_BEFORE_PAUSE = 3  # the third failed start in a row pauses the goal (``error``)
+REVIEW_ERRORS_MAX = 3  # a review whose step raised this many ticks in a row is held (reviewer_unavailable)
 UNCREATED_AFTER_SECONDS = 120  # a session whose first subtask does not exist after this long never got one
 SUMMARY_MAX = 1000  # a session's summary: its claimed report, else its newest arrival's note
 # How long before a session's close a question or an answer may have been written and still be journalled after
@@ -333,6 +335,7 @@ class GoalDriver:
         self._settings = settings
         self._heart = heart
         self._store = store
+        self._review_errors: dict[uuid.UUID, int] = {}  # goal id: the ticks in a row its review step raised
         self._runner = runner
         self._agent_id = store.agent_id
         # F115 per-goal tools: the runner's view of the goals' tool grants (main.py, with the flag on), read again at
@@ -421,6 +424,7 @@ class GoalDriver:
             stopped = await self.handle_requests()
             await self._store.reconcile_deliveries()
             await self._store.close_unconfirmed_days()  # before the starts, so pacing can start today's session
+            await self.advance_reviews()  # before the closes: see its docstring
             closed = await self.close_finished()
             await self._settle_lost_runs()
             stopped += await self.catch_stuck()
@@ -1745,6 +1749,50 @@ class GoalDriver:
         return True
 
     # ---- closing a session ---------------------------------------------------------------------------------
+
+    async def advance_reviews(self) -> int:
+        """One step of each live review (``review_runs.advance``). Before the closes: a role's run keeps its session
+        open until the step that reads it starts the next role, or writes the outcome the lead wakes to, in the same
+        transaction. Returns how many moved. Never raises."""
+        if self._heart is None:
+            return 0
+        try:
+            await review_runs.retire(self._db, self._settings)
+            await review_runs.sweep_late(self._db, self._settings, self._heart)
+        except Exception:
+            logger.exception("The late review runs were not swept; they are tried again next tick")
+        if not review_flow.enabled(self._settings):
+            return 0
+        try:
+            async with self._db.session() as s:
+                goals = list(
+                    await s.scalars(
+                        select(GoalReview.goal_id).where(
+                            GoalReview.agent_id == self._agent_id, GoalReview.state.in_(review_flow.LIVE)
+                        )
+                    )
+                )
+        except Exception:
+            logger.exception("The live reviews could not be read; they are tried again next tick")
+            return 0
+        moved = 0
+        self._review_errors = {g: n for g, n in self._review_errors.items() if g in goals}
+        for goal_id in goals:
+            try:
+                if await review_runs.advance(self._db, self._settings, self._heart, self._store, goal_id):
+                    moved += 1
+                self._review_errors.pop(goal_id, None)
+            except Exception as e:
+                n = self._review_errors[goal_id] = self._review_errors.get(goal_id, 0) + 1
+                logger.exception("The review of goal %s did not move (%d in a row)", goal_id, n)
+                if n >= REVIEW_ERRORS_MAX:  # shortcut: counted in memory, so a restart starts the count again
+                    try:
+                        why = f"its step failed {n} times in a row ({type(e).__name__})"
+                        await review_runs.give_up(self._db, self._settings, self._heart, self._store, goal_id, why)
+                        self._review_errors.pop(goal_id, None)
+                    except Exception:
+                        logger.exception("The review of goal %s could not be held", goal_id)
+        return moved
 
     async def close_finished(self) -> int:
         """Close every open session whose chain has ended. Returns how many were closed."""
