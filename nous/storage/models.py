@@ -1069,6 +1069,8 @@ class GoalReviewCycle(Base):
     activated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Migration 152: one of two_failed_reviews, unresolved, reviewer_unavailable, no_capacity (the view's held_reason).
     hold_reason: Mapped[str | None] = mapped_column(Text)
+    # Migration 152: the free text migration 150 allowed, kept where 152 replaced it by a code.
+    hold_reason_legacy: Mapped[str | None] = mapped_column(Text)
     notice_key: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), unique=True)
     notice_sent: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     carried: Mapped[list] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
@@ -1211,9 +1213,24 @@ class GoalReviewTurn(Base):
     __tablename__ = "goal_review_turns"
     __table_args__ = (
         ForeignKeyConstraint(
-            ["review_id", "agent_id"],
-            ["brain.goal_reviews.id", "brain.goal_reviews.agent_id"],
+            ["review_id", "agent_id", "goal_id", "cycle_n"],
+            [
+                "brain.goal_reviews.id",
+                "brain.goal_reviews.agent_id",
+                "brain.goal_reviews.goal_id",
+                "brain.goal_reviews.cycle_n",
+            ],
             name="fk_goal_review_turns_review",
+        ),
+        ForeignKeyConstraint(
+            ["task_id", "agent_id", "goal_id", "cycle_n"],
+            [
+                "brain.team_tasks.id",
+                "brain.team_tasks.agent_id",
+                "brain.team_tasks.goal_id",
+                "brain.team_tasks.cycle_n",
+            ],
+            name="fk_goal_review_turns_task",
         ),
         CheckConstraint("role IN ('reviewer', 'critic')", name="goal_review_turns_role_check"),
         CheckConstraint("state IN ('running', 'done', 'failed', 'late')", name="goal_review_turns_state_check"),
@@ -1226,7 +1243,9 @@ class GoalReviewTurn(Base):
     exchange: Mapped[int] = mapped_column(Integer, primary_key=True)
     role: Mapped[str] = mapped_column(Text, primary_key=True)
     attempt: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
-    task_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("brain.team_tasks.id"), unique=True)
+    goal_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    cycle_n: Mapped[int] = mapped_column(Integer, nullable=False)
+    task_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), unique=True)
     run_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), unique=True)
     state: Mapped[str] = mapped_column(Text, nullable=False, default="running", server_default="running")
     envelope: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))

@@ -7,6 +7,7 @@ import hashlib
 import json
 import uuid
 from datetime import UTC, date, datetime
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -22,12 +23,14 @@ from nous.goals import pacing, review
 from nous.goals.review import Observation, ReviewRefused, validate_verdict
 from nous.goals.store import JOURNAL_MAX_CHARS
 from nous.goals.team_tools import TASK_ASSIGN_SCHEMA, TEAM_STATUS_SCHEMA
+from nous.storage.migrator import _split_sql_statements
 from nous.storage.models import (
     GoalReview,
     GoalReviewCycle,
     GoalReviewDispatch,
     GoalReviewItem,
     GoalReviewObservation,
+    GoalReviewTurn,
     GoalSession,
     IntentionProposal,
     TelegramDelivery,
@@ -370,6 +373,12 @@ async def test_one_current_cycle_per_goal_one_per_day_and_ownership(runner_env, 
     await _refused_row(
         w, "23505", "uq_goal_review_cycles_day", _cycle(w, 2, sched_date=date(2026, 12, 15))
     )  # one cycle per goal day
+    await _refused_row(
+        w,
+        "23514",
+        "goal_review_cycles_hold_reason_check",
+        _cycle(w, 2, current=False, state="held", hold_reason="round 2"),
+    )  # 150's free text is no longer a reason (migration 152)
     await _add(w, _cycle(w, 2, sched_date=date(2026, 12, 16), state="held", hold_reason="two_failed_reviews"))
     async with w.db.session() as s:
         made = await s.get(GoalReviewCycle, (w.goal.id, 2))
@@ -417,6 +426,145 @@ async def test_rounds_queued_rows_and_one_live_round(runner_env, tmp_path):  # n
         "fk_goal_review_observations_review",
         GoalReviewObservation(**{**seen, "agent_id": "someone-else"}, try_=3, call_id="x"),
     )
+
+
+@pytest.mark.postgres_only
+async def test_a_skill_pin_is_whole_and_a_turn_names_its_reviews_goal_cycle_and_agent_and_a_task_of_them(
+    runner_env,  # noqa: F811
+    tmp_path,
+):
+    w = await world(runner_env, tmp_path)
+    other = await active(w, title="Another goal")
+    await _add(w, _cycle(w), _cycle(w, 2, current=False))
+    await _add(w, GoalReviewCycle(agent_id=w.agent, goal_id=other.id, n=1, opened_by="test"))
+    first = _review(w)
+    await _add(w, first)
+    pin = {"skill_id": uuid.uuid4(), "skill_version": 3, "skill_hash": SHA}
+    for missing in pin:  # a NULL hash once passed: the check was unknown
+        await _refused_row(
+            w, "23514", "chk_goal_reviews_skill", _review(w, 2, generation=2, state="invalid", **{**pin, missing: None})
+        )
+    await _refused_row(
+        w,
+        "23514",
+        "chk_goal_reviews_skill",
+        _review(w, 2, generation=2, state="invalid", **{**pin, "skill_hash": "A" * 64}),
+    )
+    await _add(w, _review(w, 2, generation=2, state="invalid", **pin))
+    mine = team_task(w, w.goal, w.row, uuid.uuid4(), 1, cycle_n=1, purpose="review")
+    elsewhere = team_task(w, other, w.row, uuid.uuid4(), 2, cycle_n=1, purpose="review")
+    later = team_task(w, w.goal, w.row, uuid.uuid4(), 3, cycle_n=2, purpose="review")  # same owner, cycle 2
+    no_cycle = team_task(w, w.goal, w.row, uuid.uuid4(), 4, purpose="review")
+    await _add(w, mine, elsewhere, later, no_cycle)
+
+    def turn(**over) -> GoalReviewTurn:
+        values = {"agent_id": w.agent, "review_id": first.id, "goal_id": w.goal.id, "cycle_n": 1}
+        return GoalReviewTurn(**{**values, "exchange": 1, "role": "reviewer", **over})
+
+    for wrong in ({"goal_id": other.id}, {"cycle_n": 2}, {"agent_id": "someone-else"}):
+        await _refused_row(w, "23503", "fk_goal_review_turns_review", turn(**wrong))  # not the review's
+    for task in (elsewhere, later, no_cycle):
+        await _refused_row(w, "23503", "fk_goal_review_turns_task", turn(task_id=task.id))  # not of the review's cycle
+    await _add(w, turn(task_id=mine.id, run_id=RUN))
+    async with w.db.session() as s:
+        keys = dict(
+            (
+                await s.execute(
+                    text(
+                        "SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint "
+                        "WHERE conname IN ('fk_goal_review_turns_review', 'fk_goal_review_turns_task')"
+                    )
+                )
+            ).all()
+        )
+    assert keys == {
+        "fk_goal_review_turns_review": "FOREIGN KEY (review_id, agent_id, goal_id, cycle_n) "
+        "REFERENCES brain.goal_reviews(id, agent_id, goal_id, cycle_n)",
+        "fk_goal_review_turns_task": "FOREIGN KEY (task_id, agent_id, goal_id, cycle_n) "
+        "REFERENCES brain.team_tasks(id, agent_id, goal_id, cycle_n)",
+    }
+
+
+MIGRATION_152 = Path(__file__).parents[1] / "sql" / "migrations" / "152_goal_review_flow.sql"
+
+
+@pytest.mark.postgres_only
+async def test_migration_152_keeps_a_150_history_and_applies_twice(runner_env, tmp_path):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    back_to_150 = (  # the parts of 152 that 150's rows meet, taken off inside a transaction that is rolled back
+        "ALTER TABLE brain.goal_review_cycles DROP CONSTRAINT goal_review_cycles_hold_reason_check",
+        "ALTER TABLE brain.goal_review_cycles DROP COLUMN hold_reason_legacy",
+        # The column stays for the other tests' rows: the 150 rows below have none, as when 152 adds it.
+        "ALTER TABLE brain.goal_reviews DROP CONSTRAINT uq_goal_reviews_generation",
+        "ALTER TABLE brain.goal_reviews ALTER COLUMN generation DROP NOT NULL",
+        "ALTER TABLE brain.goal_reviews ALTER COLUMN generation DROP DEFAULT",
+    )
+    held = {2: "round 2", 3: " Unresolved ", 4: "some old note", 5: "no_capacity"}
+    statements = _split_sql_statements(MIGRATION_152.read_text(encoding="utf-8"))
+    async with w.db.session() as s:
+        for statement in back_to_150:
+            await s.execute(text(statement))
+        for n in range(1, 6):
+            await s.execute(
+                text(
+                    "INSERT INTO brain.goal_review_cycles (agent_id, goal_id, n, current, state, hold_reason, "
+                    "opened_by) VALUES (:a, :g, :n, :current, :state, :why, 'test')"
+                ),
+                dict(
+                    a=w.agent,
+                    g=w.goal.id,
+                    n=n,
+                    current=n == 5,
+                    state="closed" if n in (1, 4) else "held",
+                    why=held.get(n),
+                ),
+            )
+        old = [uuid.uuid4(), uuid.uuid4()]  # two rounds of one cycle: 152 once gave both generation 1
+        for round_, (id_, state) in enumerate(zip(old, ("invalid", "stale"), strict=True), 1):
+            await s.execute(
+                text(
+                    "INSERT INTO brain.goal_reviews (id, agent_id, goal_id, cycle_n, round, request_hash, state) "
+                    "VALUES (:i, :a, :g, 1, :r, 'h', :s)"
+                ),
+                dict(i=id_, a=w.agent, g=w.goal.id, r=round_, s=state),
+            )
+        later = uuid.uuid4()
+        for run in (1, 2):
+            for statement in statements:
+                await s.execute(text(statement))
+            reviews = (
+                await s.execute(
+                    text("SELECT id, round, generation FROM brain.goal_reviews WHERE goal_id = :g ORDER BY generation"),
+                    dict(g=w.goal.id),
+                )
+            ).all()
+            cycles = (
+                await s.execute(
+                    text(
+                        "SELECT n, state, hold_reason, hold_reason_legacy FROM brain.goal_review_cycles "
+                        "WHERE goal_id = :g ORDER BY n"
+                    ),
+                    dict(g=w.goal.id),
+                )
+            ).all()
+            kept = [(old[0], 1, 1), (old[1], 2, 2)] + ([(later, 1, 3)] if run == 2 else [])
+            assert [tuple(r) for r in reviews] == kept
+            assert [tuple(c) for c in cycles] == [
+                (1, "closed", None, None),
+                (2, "held", "reviewer_unavailable", "round 2"),  # held still, and no failed review made up
+                (3, "held", "unresolved", " Unresolved "),
+                (4, "closed", None, "some old note"),
+                (5, "held", "no_capacity", None),
+            ]
+            if run == 1:  # a later candidate, which the second run must keep
+                await s.execute(
+                    text(
+                        "INSERT INTO brain.goal_reviews (id, agent_id, goal_id, cycle_n, round, generation, "
+                        "request_hash, state) VALUES (:i, :a, :g, 1, 1, 3, 'h', 'stale')"
+                    ),
+                    dict(i=later, a=w.agent, g=w.goal.id),
+                )
+        await s.rollback()
 
 
 def _send(w, kind="send_ordinary", **over) -> GoalReviewDispatch:
