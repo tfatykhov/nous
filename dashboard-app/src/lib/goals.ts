@@ -224,6 +224,8 @@ export const REVIEW_CHECKS_TITLE = 'Checks';
 export const REVIEW_UNTRUSTED_TEXT = "The reviewer's own words, shown as written.";
 export const RESTART_LABEL = 'Restart fixing';
 export const RESTART_CONFIRM_LABEL = 'Yes, restart';
+/** With review off, a restart starts no review: the text says only what it does. */
+export const RESTART_OFF_TEXT = 'Starts a new cycle and carries over any findings. The team can spend tokens again.';
 export const RESTART_TEXT =
   'Starts a new cycle: the team fixes what was found, with any findings carried over, and its work is reviewed again. It lets the goal spend tokens.';
 export const restartedText = (n: number) => `Cycle ${n} started. The team works on the fixes.`;

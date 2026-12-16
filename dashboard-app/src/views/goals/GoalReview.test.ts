@@ -57,7 +57,9 @@ describe('GoalReview', () => {
     ['reviewer_unavailable', 'The reviewer could not run'],
     ['no_capacity', 'Not enough budget left to review'],
   ] as const)('says why it is held in words: %s', (reason, words) => {
-    show({ ...HELD, held_reason: reason });
+    // Only two failed reviews hold at round 2; the other holds come at once, after 0 or 1 failures.
+    const failed = { two_failed_reviews: 2, unresolved: 1, reviewer_unavailable: 0, no_capacity: 0 }[reason];
+    show({ ...HELD, held_reason: reason, round: failed, generation: failed === 0 ? 1 : HELD.generation });
     expect(screen.getByText(words)).toBeTruthy();
   });
 
@@ -97,6 +99,13 @@ describe('GoalReview', () => {
     show(HELD, { enabled: false });
     expect(screen.getByText(/^Review is off .*does not release a goal that is already held\.$/)).toBeTruthy();
     expect(screen.queryByText(/^Review is on/)).toBeNull();
+  });
+
+  it('with review off, nothing on the card says the work is reviewed', () => {
+    const { container } = show(HELD, { enabled: false });
+    const card = container.textContent ?? '';
+    expect(screen.getByText('Starts a new cycle and carries over any findings. The team can spend tokens again.')).toBeTruthy();
+    expect(card).not.toMatch(/reviewed again|Review is on|before the lead delivers/);
   });
 
   it('promises no pass when it offers a restart', () => {

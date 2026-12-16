@@ -2,7 +2,7 @@
   import { tick } from 'svelte';
   import { Button } from '../../lib/ui/button';
   import {
-    CHECK_RESULT_WORDS, HELD_REASON_WORDS, PILL, RESTART_CONFIRM_LABEL, RESTART_LABEL, RESTART_TEXT, REVIEW_CHECKS_TITLE, REVIEW_FINDINGS_TITLE,
+    CHECK_RESULT_WORDS, HELD_REASON_WORDS, PILL, RESTART_CONFIRM_LABEL, RESTART_LABEL, RESTART_OFF_TEXT, RESTART_TEXT, REVIEW_CHECKS_TITLE, REVIEW_FINDINGS_TITLE,
     REVIEW_OFF_TEXT, REVIEW_ON_TEXT, REVIEW_TITLE, REVIEW_UNTRUSTED_TEXT, cycleLine, phaseWords, refusalText,
     restartFixing, restartedText, shownOfText, type GoalReview, type ReviewCycle,
   } from '../../lib/goals';
@@ -83,7 +83,7 @@
   {/if}
 
   {#if cycle.can_restart}
-    <p class="line">{RESTART_TEXT}</p>
+    <p class="line">{review.enabled ? RESTART_TEXT : RESTART_OFF_TEXT}</p>
     <div class="actions">
       {#if confirming}
         <Button size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy} onclick={() => void restart()}>

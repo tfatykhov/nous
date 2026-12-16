@@ -925,7 +925,7 @@ def _review_shape_problem(view: Any) -> str | None:
         return f"the cycle has no {', '.join(missing)}"
     phase, held, failed = cycle["phase"], cycle["held_reason"], cycle["round"]
     if phase not in get_args(Phase):
-        return f"the cycle's phase {clip(str(phase), 40)!r} is not one the contract names"
+        return "unknown cycle phase"
     for name, (valid, should) in _CYCLE_FIELDS.items():
         if not valid(cycle[name]):
             return f"the cycle's {name} is not {should}"

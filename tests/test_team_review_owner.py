@@ -123,12 +123,10 @@ def test_no_view_or_one_of_another_shape_is_no_review(view: Any) -> None:
             {**review_view(), "cycle": {"n": 1, "phase": "held", "findings": ["secret text"]}},
             "the cycle has no can_restart",
         ),
-        (
-            {**review_view(), "cycle": {**held_cycle(), "phase": "blocked"}},
-            "phase 'blocked' is not one the contract names",
-        ),
+        ({**review_view(), "cycle": {**held_cycle(), "phase": "secret text"}}, "unknown cycle phase"),
+        ({**review_view(), "cycle": {**held_cycle(), "phase": {"x": "secret text"}}}, "unknown cycle phase"),
     ],
-    ids=["none", "short", "cycle-text", "short-cycle", "unknown-phase"],
+    ids=["none", "short", "cycle-text", "short-cycle", "unknown-phase", "unknown-phase-object"],
 )
 def test_a_dropped_view_is_logged_once_with_the_goal_and_the_reason_not_its_text(
     view: Any, reason: str, caplog
