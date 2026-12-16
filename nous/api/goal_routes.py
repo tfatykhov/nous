@@ -83,11 +83,10 @@ size one file may have, as base64, and a longer one is 413) and ``DELETE /goals/
 answered with the goal in full, whose detail lists them (``attachments``). A refusal of the module is its status and
 sentence.
 
-The team review gate's owner side (``nous/goals/review_contract.py``): a goal's detail carries ``review`` (the
-service's view, bounded, with no cycle unless the mode is ``ready``), ``POST /goals/reviews/activate`` records the
-owner's request (202, it takes effect at the next restart) and ``POST /goals/{ref}/review/restart`` (``{n, version}``)
-restarts the fixing of a held cycle; a refusal is ``{"error", "code"}`` with its status (409 or 503). With no service
-the view is ``blocked`` and both changes are 503.
+The team review's owner side (``nous/goals/review_contract.py``): a goal's detail carries ``review`` (the service's
+view of the goal's review before it is marked done, bounded; null with no service, or when the view fails or has
+another shape) and ``POST /goals/{ref}/review/restart`` (``{n, version}``) restarts the fixing of a held cycle; a
+refusal is ``{"error", "code"}`` with its status (409, or 503 with no service).
 """
 
 from __future__ import annotations
@@ -102,7 +101,7 @@ import re
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, get_args
 from uuid import UUID
 
 from pydantic import (
@@ -140,15 +139,7 @@ from nous.goals.delivery_rule import DeliveryRule, configured_chat
 from nous.goals.driver import HELD_WORDS
 from nous.goals.envelope import _RANGES, PRESETS, STALL_RANGE
 from nous.goals.grants import CREATE_CONFIRM, identity_token, lead_sentence, never_sentence, not_ready, words_for
-from nous.goals.review_contract import (
-    ACTIVATE_ROUTE,
-    RESOLVE_ROUTE,
-    RESTART_ROUTE,
-    STATUS_ROUTE,
-    ReviewActionRefused,
-    ReviewStatus,
-    ReviewView,
-)
+from nous.goals.review_contract import RESTART_ROUTE, CycleView, Phase, ReviewActionRefused, ReviewView
 from nous.goals.seed import SPEND_NOTE
 from nous.goals.spend import goal_spent
 from nous.goals.store import (
@@ -276,13 +267,6 @@ class RestartFixing(_Body):
 
     n: StrictInt = Field(ge=1)
     version: StrictInt = Field(ge=0)
-
-
-class ResolveSend(_Body):
-    """``POST /goals/{ref}/review/resolve``: whether a send of unknown outcome arrived, by the id the goal showed."""
-
-    dispatch_id: Text = Field(min_length=1, max_length=200)
-    outcome: Literal["sent", "not_sent"]
 
 
 class TelegramIntake(_Body):
@@ -872,39 +856,26 @@ REVIEW_CHECKS_SHOWN = 40
 REVIEW_REFS_SHOWN = 10
 REVIEW_TEXT_CHARS = 500
 REVIEW_REF_CHARS = 120
-REVIEW_UNCERTAIN_SHOWN = 20
 REVIEW_UNAVAILABLE = "Review is not available on this server now."
 
 
-def review_field(view: Any, settings: Any) -> dict[str, Any]:
-    """The ``review`` field of a goal from its ``ReviewView``: bounded, and with no cycle unless the mode is ``ready``.
-    None, a view without every field or of another mode reads as ``blocked`` (fail closed, never dormant)."""
-    whole = isinstance(view, dict) and view.keys() >= ReviewView.__annotations__.keys()
-    mode = view["mode"] if whole else None
-    if mode not in ("dormant", "ready"):
-        return {
-            "mode": "blocked",
-            "pending_restart": False,
-            "enabled": settings.goal_review_enabled,
-            "model": settings.goal_review_model,
-            "cycle": None,
-            "uncertain": [],
-        }
-    cycle = view.get("cycle") if mode == "ready" else None
+def review_field(view: Any) -> dict[str, Any] | None:
+    """The ``review`` field of a goal from its ``ReviewView``, bounded; None (no review block) for no view, or a view
+    or cycle without every field or of an unknown phase."""
+    if not (isinstance(view, dict) and view.keys() >= ReviewView.__annotations__.keys()):
+        return None
+    cycle = view["cycle"]
+    if cycle is not None and not (
+        isinstance(cycle, dict)
+        and cycle.keys() >= CycleView.__annotations__.keys()
+        and cycle["phase"] in get_args(Phase)
+    ):
+        return None
     return {
-        "mode": mode,
-        "pending_restart": view.get("pending_restart") is True,
-        "enabled": view.get("enabled") is True,
-        "model": clip(str(view.get("model", "")), REVIEW_REF_CHARS),
+        "enabled": view["enabled"] is True,
+        "model": clip(str(view["model"]), REVIEW_REF_CHARS),
         "cycle": None if cycle is None else _review_cycle(cycle),
-        "uncertain": [_uncertain(send) for send in view["uncertain"][:REVIEW_UNCERTAIN_SHOWN] if mode == "ready"],
     }
-
-
-def _uncertain(send: dict[str, Any]) -> dict[str, Any]:
-    short = {key: clip(str(send[key]), REVIEW_REF_CHARS) for key in ("dispatch_id", "kind", "at")}
-    long = {key: clip(str(send[key]), REVIEW_TEXT_CHARS) for key in ("item", "reason")}
-    return {**short, **long}
 
 
 def _review_cycle(cycle: dict[str, Any]) -> dict[str, Any]:
@@ -912,9 +883,10 @@ def _review_cycle(cycle: dict[str, Any]) -> dict[str, Any]:
     return {
         "n": int(cycle["n"]),
         "version": int(cycle["version"]),
-        "state": str(cycle["state"]),
-        "sched_date": None if cycle.get("sched_date") is None else str(cycle["sched_date"]),
-        "round": int(cycle.get("round", 0)),
+        "phase": cycle["phase"],
+        "generation": int(cycle["generation"]),
+        "round": int(cycle["round"]),
+        "sched_date": None if cycle["sched_date"] is None else str(cycle["sched_date"]),
         "hold_reason": None if reason is None else clip(str(reason), REVIEW_TEXT_CHARS),
         "findings": [clip(str(text), REVIEW_TEXT_CHARS) for text in cycle.get("findings", [])[:REVIEW_FINDINGS_SHOWN]],
         "findings_total": len(cycle.get("findings", [])),
@@ -928,33 +900,6 @@ def _review_cycle(cycle: dict[str, Any]) -> dict[str, Any]:
         ],
         "checks_total": len(cycle.get("checks", [])),
         "can_restart": cycle.get("can_restart") is True,
-    }
-
-
-def review_status_field(status: Any) -> dict[str, Any]:
-    """The answer of ``GET /goals/reviews/status`` from a ``ReviewStatus``: ``blocked`` with nothing requested or
-    activated when there is none, or it lacks a field or names another mode (fail closed)."""
-    whole = isinstance(status, dict) and status.keys() >= ReviewStatus.__annotations__.keys()
-    if not whole or status["mode"] not in ("dormant", "blocked", "ready"):
-        return {
-            "mode": "blocked",
-            "requested_at": None,
-            "pending_restart": False,
-            "activated_at": None,
-            "problem": None,
-        }
-
-    def when(key: str) -> str | None:
-        return None if status[key] is None else clip(str(status[key]), REVIEW_REF_CHARS)
-
-    return {
-        "mode": status["mode"],
-        "requested_at": when("requested_at"),
-        "pending_restart": status["pending_restart"] is True,
-        "activated_at": when("activated_at"),
-        "problem": None
-        if status["mode"] != "blocked" or status["problem"] is None
-        else clip(str(status["problem"]), REVIEW_TEXT_CHARS),
     }
 
 
@@ -1104,17 +1049,19 @@ def build_goal_routes(
     """The goal routes, every one behind ``guard``. ``goals`` is None with the flag off. ``driver`` is the app's
     goal driver component (main.py passes its lazy proxy, falsy until the lifespan built one), read at each request;
     so are ``dispatcher`` (the tool dispatcher), ``grants`` (the view of the goals' tool grants, F115 per-goal
-    tools; falsy with that flag off) and ``review`` (the review gate's ``ReviewService``; falsy reads as ``blocked``).
+    tools; falsy with that flag off) and ``review`` (the team review's ``ReviewService``; falsy: no review field).
     Literal paths come before ``/goals/{ref}``."""
     agent_id = settings.agent_id
 
-    async def review_of(goal: Goal) -> dict[str, Any]:
-        """The goal's ``review`` field; ``blocked`` with no service, or when its view fails or has another shape."""
+    async def review_of(goal: Goal) -> dict[str, Any] | None:
+        """The goal's ``review`` field; None with no service, or when its view fails or has another shape."""
+        if not review:
+            return None
         try:
-            return review_field(await review.view(agent_id, str(goal.id)) if review else None, settings)
+            return review_field(await review.view(agent_id, str(goal.id)))
         except Exception as exc:
             logger.warning("Review: the view of a goal could not be read (%s)", type(exc).__name__)
-            return review_field(None, settings)
+            return None
 
     async def refresh_grants(goal_id: UUID) -> bool:
         """Read the goal's tool grants into the runner's view again; False when that failed (the view is then empty
@@ -1984,62 +1931,6 @@ def build_goal_routes(
             return failed("removing a goal's file", exc)
         return await changed_answer(changed or goal, "removing a goal's file")
 
-    async def resolve_send(request: Request) -> Response:
-        """POST /goals/{ref}/review/resolve: the owner says whether a send of unknown outcome arrived."""
-        if not goals:
-            return JSONResponse(GOALS_OFF, status_code=503)
-        try:
-            body: ResolveSend = await _parse(request, ResolveSend)
-        except _BadRequest as exc:
-            return _error(400, str(exc))
-        ref = request.path_params["ref"]
-        try:
-            goal = await goals.get(ref)
-            if goal is None:
-                return _no_goal(ref)
-            if not review:
-                return _refused(ReviewActionRefused("not_available", REVIEW_UNAVAILABLE))
-            result = await review.resolve_unknown(
-                agent_id, str(goal.id), body.dispatch_id, outcome=body.outcome, actor=ACTOR
-            )
-        except ReviewActionRefused as exc:
-            return _refused(exc)
-        except Exception as exc:
-            return failed("resolving the send", exc)
-        return JSONResponse({"dispatch_id": str(result["dispatch_id"]), "outcome": str(result["outcome"])})
-
-    async def review_status(request: Request) -> Response:
-        """GET /goals/reviews/status: the agent's review state for the Team card; ``blocked`` with no service."""
-        if not goals:
-            return JSONResponse({"enabled": False})
-        try:
-            status = await review.status(agent_id) if review else None
-        except Exception as exc:
-            logger.warning("Review: the status could not be read (%s)", type(exc).__name__)
-            status = None
-        return JSONResponse({"enabled": True, **review_status_field(status)})
-
-    async def activate_review(request: Request) -> Response:
-        """POST /goals/reviews/activate: the owner's request, kept once; 202, as it takes effect at the next restart."""
-        if not goals:
-            return JSONResponse(GOALS_OFF, status_code=503)
-        try:
-            await _parse(request, NoBody)
-        except _BadRequest as exc:
-            return _error(400, str(exc))
-        if not review:
-            return _refused(ReviewActionRefused("not_available", REVIEW_UNAVAILABLE))
-        try:
-            result = await review.request_activation(agent_id, actor=ACTOR)
-        except ReviewActionRefused as exc:
-            return _refused(exc)
-        except Exception as exc:
-            return failed("requesting the review", exc)
-        return JSONResponse(
-            {"requested_at": str(result["requested_at"]), "pending_restart": result["pending_restart"] is True},
-            status_code=202,
-        )
-
     async def restart_fixing(request: Request) -> Response:
         """POST /goals/{ref}/review/restart: a new cycle of a held one-off goal, for the cycle and version shown."""
         if not goals:
@@ -2063,8 +1954,6 @@ def build_goal_routes(
         return JSONResponse({"n": int(result["n"])})
 
     return [
-        guard.route(STATUS_ROUTE, review_status, methods=["GET"]),
-        guard.route(ACTIVATE_ROUTE, activate_review, methods=["POST"]),
         guard.route("/goals/telegram-intake", telegram_goal, methods=["POST"]),
         guard.route("/goals", list_goals, methods=["GET"]),
         guard.route("/goals", create, methods=["POST"]),
@@ -2084,7 +1973,6 @@ def build_goal_routes(
         guard.route("/goals/{ref}/attachments", attach, methods=["POST"]),
         guard.route("/goals/{ref}/attachments/{file}", detach, methods=["DELETE"]),
         guard.route(RESTART_ROUTE, restart_fixing, methods=["POST"]),
-        guard.route(RESOLVE_ROUTE, resolve_send, methods=["POST"]),
         action("approve", ApproveGoal, approve),
         action("pause", NoBody, lambda store, gid, _b, _p: store.pause(gid, actor=ACTOR)),
         action("resume", NoBody, lambda store, gid, _b, _p: store.resume(gid, actor=ACTOR)),

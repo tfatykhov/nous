@@ -18,8 +18,7 @@
     SERVER_MODEL_TEXT, SETS, SETS_TITLE, SET_NAME_HINT, SET_NAME_LABEL, TEAM_SUBTITLE, TEAM_TITLE, TOOL_SIDES,
     UNDONE_TEXT, UNDO_LABEL, TYPES, TYPES_TITLE, NEW_TYPE_LABEL, TYPE_NAME_HINT, ABOUT_LABEL, FROM_SET_LABEL, NO_ROLE_TEXT, ANY_MODEL_TEXT,
     SANDBOX_NEEDED_TEXT, BUILT_IN_TEXT, EDITED_TEXT, HIDDEN_TEXT, BACK_LABEL, SHOW_LABEL,
-    ACTIVATE, ACTIVATE_CONFIRM_LABEL, ACTIVATE_KEPT_TEXT, BLOCKED_WHY_LABEL, ACTIVATE_LABEL, ACTIVATE_TEXT, ACTIVATE_TITLE, REVIEW, REVIEW_MODEL,
-    activateReview, activateSentence, activatedText, mayActivate, readReviewStatus, reviewModelWords, reviewOnWords, reviewStatusText, type ReviewStatus,
+    REVIEW, REVIEW_MODEL, reviewModelWords, reviewOnWords,
     clashText, diffLines, modeText, modelsInUse, modelsMovedText, needsSandbox, readRole, readTeam, resetTeam, roleState, roleText, rolesSorted,
     saveTeam, setMovedText, setNameProblem, teamChangeLine, typeNameProblem, toolWords, undoChange, versionState,
     type MemberType, type MemberTypes, type RoleRow, type ToolChoice, type RoleText, type Roles, type TeamAnswer, type TeamRow, type TeamValue, type ToolSets,
@@ -32,14 +31,12 @@
   // is saved. A role's text, or what changed in it, is shown where it is approved. Every label, name and text the server
   // sends is a text node.
 
-  type Page = { team: TeamAnswer; log: LogAnswer | null; status: ReviewStatus | null };
+  type Page = { team: TeamAnswer; log: LogAnswer | null };
   const store = usePoll(
     makePollStore<Page>(async (signal) => {
       const team = await readTeam(signal);
       const log = team.enabled && team.loaded !== false ? await readLog('team', signal) : null;
-      // Read only when the review row is shown; a failed read is said under it, not as the page's error.
-      const status = team.entries?.some((e) => e.key === REVIEW) ? await readReviewStatus(signal).catch(() => null) : null;
-      return { team, log, status };
+      return { team, log };
     }, 0),
   );
 
@@ -200,27 +197,6 @@
     const id = row.last_change?.id;
     if (id !== undefined) void change(row.key, (confirm) => undoChange(id, confirm), UNDONE_TEXT, UNDO_LABEL);
   };
-  /** Ask the owner to confirm the request with the policy that will then hold, then send it once. */
-  function askActivate() {
-    note(ACTIVATE, null);
-    asked = { where: ACTIVATE, sentence: activateSentence(review?.value, reviewModel?.value), label: ACTIVATE_CONFIRM_LABEL, done: '', send: requestActivation };
-    void focus('team-ask');
-  }
-  async function requestActivation() {
-    if (busy) return;
-    busy = ACTIVATE;
-    try {
-      await activateReview();
-      note(ACTIVATE, { text: ACTIVATE_KEPT_TEXT, ok: true });
-      await store.refresh();
-    } catch (err) {
-      note(ACTIVATE, { text: problemText(err, 'change'), ok: false });
-    }
-    asked = null;
-    busy = null;
-    await tick();
-    await focus(`team-n.${ACTIVATE}`);
-  }
   async function cancelAsk() {
     const where = asked?.where;
     asked = null;
@@ -645,23 +621,6 @@
           {@render changed(reviewModel)}
         </div>
       {/if}
-      <div class="part">
-        <h3 class="label">{ACTIVATE_TITLE}</h3>
-        <p class="line" id="team-review-status">{reviewStatusText($store.data?.status ?? null)}</p>
-        {#if $store.data?.status?.mode === 'blocked' && $store.data.status.problem}
-          <p class="line" id="team-review-problem">{BLOCKED_WHY_LABEL} {$store.data.status.problem}</p>
-        {/if}
-        {#if mayActivate($store.data?.status ?? null) && asked?.where !== ACTIVATE}
-          <p class="line">{ACTIVATE_TEXT}</p>
-          <p class="line">{activateSentence(review.value, reviewModel?.value)}</p>
-          <div class="actions">
-            <Button variant="outline" size="sm" id="team-s.{ACTIVATE}" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null}
-              onclick={askActivate}>{ACTIVATE_LABEL}</Button>
-          </div>
-        {/if}
-        {@render ask(ACTIVATE)}
-        {@render said(ACTIVATE)}
-      </div>
     </section>
   {/if}
   {#if sharedOut}{@render onOff(sharedOut, 'shared-out')}{/if}

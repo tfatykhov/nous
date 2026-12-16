@@ -112,9 +112,9 @@ export const roleText = (over: Partial<RoleText> = {}): RoleText => ({
 });
 // The team review gate's two entries (nous/autonomy/registry.py): a boolean switch with no words, and the reviewer's model.
 export const reviewRow = (over: Partial<TeamRow> = {}): TeamRow => row({
-  key: 'goal_review_enabled', label: "Review a team's work before it is sent",
-  description: "A reviewer that did not do the work checks a team's file or report against the goal's done-when.",
-  kind: 'switch', values: [], value: true, default: true, applies: 'At once, for the next send or finish of a goal under review.', ...over,
+  key: 'goal_review_enabled', label: "Review a team's work before its goal is marked done",
+  description: "A reviewer that did not do the work checks a team's finished work against the goal's done-when before the goal is marked done.",
+  kind: 'switch', values: [], value: true, default: true, applies: "At once, from the next time a team's goal is about to be marked done.", ...over,
 });
 export const reviewModelRow = (over: Partial<TeamRow> = {}): TeamRow => row({
   key: 'goal_review_model', label: 'Model of the review', description: "The model that reviews a team's work: automatic, or one Claude model of your list.",

@@ -74,7 +74,7 @@ export function goalDetail(over: Partial<GoalDetail> = {}): GoalDetail {
     resume_blocked: null,
     spend_note: SPEND_NOTE,
     awaiting: { proposals: [], questions: [] },
-    review: { mode: 'dormant', pending_restart: false, enabled: true, model: 'auto', cycle: null, uncertain: [] },
+    review: null,
     ...over,
   };
 }

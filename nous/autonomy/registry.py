@@ -609,12 +609,12 @@ def _claude_models(settings: Any) -> dict[str, str]:
     return {name: note for name, note in worker_options.model_choices(settings).items() if name.startswith("claude-")}
 
 
-# The review gate's two settings, as named in nous/goals/review_contract.py: copied, not imported, so only the goal
+# The team review's two settings, as named in nous/goals/review_contract.py: copied, not imported, so only the goal
 # routes import the goal package (tests/test_goals_roots.py); tests/test_team_review_owner.py pins them equal.
 _REVIEW_KEY, _REVIEW_DEFAULT = "goal_review_enabled", True
 _REVIEW_MODEL_KEY, _REVIEW_AUTO = "goal_review_model", "auto"
 _REVIEW_MODEL_DEFAULT = _REVIEW_AUTO
-_REVIEW_LABEL = "Review a team's work before it is sent"
+_REVIEW_LABEL = "Review a team's work before its goal is marked done"
 _REVIEW_MODEL_LABEL = "Model of the review"
 _REVIEW_AUTO_NOTE = "Picked for each review: Sonnet 5.5 for small work, Opus 5.5 for large work."
 
@@ -625,10 +625,7 @@ def _review_problem(value: Any) -> str | None:
 
 def _review_loosens(old: Any, new: Any) -> str | None:
     if old is True and new is False:
-        return (
-            "A team's file or report may then be sent, and its goal finished, without a reviewer passing it first, "
-            "once the review is active."
-        )
+        return "A team's goal may then be marked done without a reviewer passing its work first."
     return None
 
 
@@ -968,12 +965,13 @@ ENTRIES: tuple[Entry, ...] = (
     Entry(
         _REVIEW_KEY,
         _REVIEW_LABEL,
-        "A reviewer that did not do the work checks a team's file or report against the goal's done-when before it "
-        "is sent or the goal finishes. Two failed rounds hold it for you, with what was found. Off: the emergency "
-        "switch, nothing is held for review. It matters only once you have activated the review and Nous restarted.",
+        "A reviewer that did not do the work checks a team's finished work against the goal's done-when before the "
+        "goal is marked done. What it finds goes back to the team to fix, and the work is reviewed again. Two failed "
+        "reviews hold the goal for you, with what was found. Off: a team's goal is marked done without a review, as "
+        "before, and its journal says so.",
         "switch",
         _REVIEW_DEFAULT,
-        "At once, for the next send or finish of a goal under review.",
+        "At once, from the next time a team's goal is about to be marked done. A goal held for you stays held.",
         _review_problem,
         _review_loosens,
         card=TEAM,

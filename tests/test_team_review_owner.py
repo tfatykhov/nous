@@ -1,5 +1,5 @@
-"""The team review gate's owner side (PR C): the two Team settings, the goal's ``review`` field and the owner's two
-routes, built against ``nous/goals/review_contract.py`` and its fixtures. The service is a stand-in: D builds it."""
+"""The team review's owner side (PR C): the two Team settings, the goal's ``review`` field and the owner's restart
+route, built against ``nous/goals/review_contract.py`` and its fixtures. The service is a stand-in: D builds it."""
 
 from __future__ import annotations
 
@@ -21,20 +21,18 @@ from nous.api.goal_routes import (
     REVIEW_FINDINGS_SHOWN,
     REVIEW_TEXT_CHARS,
     build_goal_routes,
-    clip,
     review_field,
 )
 from nous.api.owner_guard import OwnerGuard
 from nous.autonomy.registry import TEAM, entry_by_key
 from nous.config import Settings
 from nous.goals import review_contract as contract
-from nous.goals.review_contract import DormantReviewService, ReviewActionRefused
+from nous.goals.review_contract import ReviewActionRefused
 from nous.goals.store import GoalStore
-from tests.review_contract_fixtures import held_cycle, ready_view, uncertain_send
+from tests.review_contract_fixtures import held_cycle, review_view
 
 RESTART = "/goals/G-0001/review/restart"
-RESOLVE = "/goals/G-0001/review/resolve"
-BODIES = {RESTART: {"n": 1, "version": 3}, RESOLVE: {"dispatch_id": "d-1", "outcome": "sent"}}
+BODY = {"n": 1, "version": 3}
 
 
 # ---- the settings -------------------------------------------------------------------------------------------------
@@ -46,6 +44,7 @@ def test_the_two_settings_are_team_entries_with_the_contracts_names_and_defaults
     assert (enabled.card, model.card) == (TEAM, TEAM)
     assert enabled.default is True is settings.goal_review_enabled is contract.ENABLED_DEFAULT
     assert model.default == "auto" == settings.goal_review_model == contract.MODEL_DEFAULT
+    assert "marked done" in enabled.label and "marked done" in enabled.description
     # Entries: no environment variable sets them.
     assert {contract.ENABLED_SETTING, contract.MODEL_SETTING}.isdisjoint(Settings.model_fields)
 
@@ -56,7 +55,7 @@ def test_what_each_takes_and_what_asks_to_be_confirmed() -> None:
     assert all(enabled.check(v) for v in ("on", "off", 1, 0, None, "true"))
     assert [model.check(v) for v in ("auto", "claude-sonnet-5-5")] == [None, None]
     assert all(model.check(v) for v in ("", "Auto", "gpt-9", None, 5, ["auto"], "claude-" + "x" * 80))
-    assert enabled.loosens(True, False)  # turning the emergency switch off is confirmed
+    assert "marked done" in enabled.loosens(True, False)  # turning review off is confirmed
     assert enabled.loosens(False, True) is None and enabled.loosens(True, True) is None
     assert model.loosens("auto", "claude-opus-5-5") is None
 
@@ -97,44 +96,32 @@ async def test_each_is_saved_and_applies_at_once(rig):  # noqa: F811
 # ---- the review field ---------------------------------------------------------------------------------------------
 
 
-def test_no_view_or_an_unknown_mode_reads_blocked_with_the_live_policy() -> None:
-    settings = Settings(_env_file=None, agent_id="a")
-    settings._goal_review_enabled = False
-    for view in (None, {}, {"mode": "legacy"}, {"mode": None}, "ready"):
-        field = review_field(view, settings)
-        assert field == {
-            "mode": "blocked",
-            "pending_restart": False,
-            "enabled": False,
-            "model": "auto",
-            "cycle": None,
-            "uncertain": [],
-        }
+@pytest.mark.parametrize(
+    "view",
+    [
+        None,
+        {},
+        "view",
+        {"enabled": True, "model": "auto"},  # no cycle field
+        {**review_view(), "cycle": {**held_cycle(), "phase": "blocked"}},  # a phase the contract does not name
+        {**review_view(), "cycle": {"n": 1, "phase": "held"}},  # a cycle without every field
+    ],
+    ids=["none", "empty", "text", "short", "unknown-phase", "short-cycle"],
+)
+def test_no_view_or_one_of_another_shape_is_no_review(view: Any) -> None:
+    assert review_field(view) is None
 
 
-def test_a_cycle_is_shown_only_when_ready() -> None:
-    settings = Settings(_env_file=None, agent_id="a")
-    for mode in ("dormant", "blocked"):
-        assert review_field({**ready_view(), "mode": mode}, settings)["cycle"] is None
-    field = review_field(ready_view(), settings)
-    cycle = held_cycle()
-    assert field["mode"] == "ready" and field["cycle"] == {
-        **cycle,
-        "findings_total": len(cycle["findings"]),
-        "checks_total": len(cycle["checks"]),
+def test_the_view_is_the_live_policy_and_the_cycle_with_its_phase() -> None:
+    assert review_field({**review_view(), "cycle": None, "enabled": False}) == {
+        "enabled": False,
+        "model": "auto",
+        "cycle": None,
     }
-
-
-def test_uncertain_sends_are_shown_only_when_ready_and_bounded() -> None:
-    settings = Settings(_env_file=None, agent_id="a")
-    send = uncertain_send()
-    for mode in ("dormant", "blocked"):
-        assert review_field({**ready_view(uncertain=[send]), "mode": mode}, settings)["uncertain"] == []
-    assert review_field(ready_view(uncertain=[send]), settings)["uncertain"] == [send]
-    long = {**send, "item": "<b>" + "i" * 999, "reason": "r" * 999, "dispatch_id": "d" * 999, "at": 7}
-    shown = review_field(ready_view(uncertain=[long] * 50), settings)["uncertain"]
-    assert len(shown) == 20 and shown[0]["at"] == "7"
-    assert len(shown[0]["item"]) == len(shown[0]["reason"]) == 500 and len(shown[0]["dispatch_id"]) == 120
+    cycle = held_cycle()
+    for phase in ("building", "ready", "reviewing", "findings", "passed", "held"):
+        shown = review_field(review_view({**cycle, "phase": phase}))["cycle"]
+        assert shown == {**cycle, "phase": phase, "findings_total": 1, "checks_total": 3}
 
 
 def test_the_reviewers_text_is_bounded_in_number_and_length() -> None:
@@ -142,7 +129,7 @@ def test_the_reviewers_text_is_bounded_in_number_and_length() -> None:
     cycle["findings"] = ["x" * 5000] * 100
     cycle["checks"] = [{"id": "c" * 999, "result": "bogus", "refs": ["r" * 999] * 50}] * 100
     cycle["hold_reason"] = "h" * 5000
-    shown = review_field(ready_view(cycle), Settings(_env_file=None, agent_id="a"))["cycle"]
+    shown = review_field(review_view(cycle))["cycle"]
     assert len(shown["findings"]) == REVIEW_FINDINGS_SHOWN and shown["findings_total"] == 100
     assert len(shown["checks"]) == REVIEW_CHECKS_SHOWN and shown["checks_total"] == 100
     assert max(len(text) for text in shown["findings"]) == REVIEW_TEXT_CHARS == len(shown["hold_reason"])
@@ -150,7 +137,7 @@ def test_the_reviewers_text_is_bounded_in_number_and_length() -> None:
     assert max(len(ref) for check in shown["checks"] for ref in check["refs"] + [check["id"]]) == 120
 
 
-# ---- the routes, with stand-ins -----------------------------------------------------------------------------------
+# ---- the restart route, with stand-ins ----------------------------------------------------------------------------
 
 
 class Service:
@@ -166,18 +153,6 @@ class Service:
 
     async def view(self, agent: str, goal_id: str) -> Any:
         self.calls.append(("view", agent, goal_id))
-        return self._answer()
-
-    async def resolve_unknown(self, agent: str, goal_id: str, dispatch_id: str, *, outcome: str, actor: str) -> Any:
-        self.calls.append(("resolve", agent, goal_id, dispatch_id, outcome, actor))
-        return self._answer()
-
-    async def status(self, agent: str) -> Any:
-        self.calls.append(("status", agent))
-        return self._answer()
-
-    async def request_activation(self, agent: str, *, actor: str) -> Any:
-        self.calls.append(("activate", agent, actor))
         return self._answer()
 
     async def restart_fixing(self, agent: str, goal_id: str, *, n: int, version: int, actor: str) -> Any:
@@ -202,35 +177,21 @@ def _app(review: Any, *, goals: Any = True) -> tuple[Starlette, Settings, Any]:
     return Starlette(routes=routes), settings, store
 
 
-@pytest.mark.parametrize("path", [contract.ACTIVATE_ROUTE, RESTART, RESOLVE])
-async def test_each_route_needs_the_owners_secret_and_answer_goals_off(path: str) -> None:
+async def test_restart_needs_the_owners_secret_and_answers_goals_off() -> None:
     service = Service()
     app, _settings, _goals = _app(service)
-    response = await send(app, "POST", path, json=BODIES.get(path, {}))
+    response = await send(app, "POST", RESTART, json=BODY)
     assert (response.status_code, response.json()) == (403, FORBIDDEN)
     off, _s, _g = _app(service, goals=None)
-    response = await send(off, "POST", path, headers=OWNER, json=BODIES.get(path, {}))
+    response = await send(off, "POST", RESTART, headers=OWNER, json=BODY)
     assert (response.status_code, response.json()) == (503, GOALS_OFF)
     assert service.calls == []
-
-
-async def test_activation_is_202_pending_restart_with_the_agent_from_the_server() -> None:
-    service = Service({"requested_at": "2026-12-16T10:00:00+00:00", "pending_restart": True})
-    app, settings, _goals = _app(service)
-    response = await send(app, "POST", contract.ACTIVATE_ROUTE, headers=OWNER)
-    assert (response.status_code, response.json()) == (
-        202,
-        {"requested_at": "2026-12-16T10:00:00+00:00", "pending_restart": True},
-    )
-    assert service.calls == [("activate", settings.agent_id, "owner")]
-    named = await send(app, "POST", contract.ACTIVATE_ROUTE, headers=OWNER, json={"agent_id": "other"})
-    assert named.status_code == 400 and len(service.calls) == 1
 
 
 async def test_restart_is_200_with_the_new_cycle_for_the_cycle_and_version_shown() -> None:
     service = Service({"n": 2})
     app, settings, goals = _app(service)
-    response = await send(app, "POST", RESTART, headers=OWNER, json={"n": 1, "version": 3})
+    response = await send(app, "POST", RESTART, headers=OWNER, json=BODY)
     assert (response.status_code, response.json()) == (200, {"n": 2})
     assert service.calls == [("restart", settings.agent_id, str(goals.goal.id), 1, 3, "owner")]
 
@@ -246,136 +207,30 @@ async def test_a_restart_body_other_than_n_and_version_is_400(body: Any) -> None
     assert response.status_code == 400 and service.calls == []
 
 
-@pytest.mark.parametrize("outcome", ["sent", "not_sent"])
-async def test_resolve_is_200_for_the_send_and_outcome_shown(outcome: str) -> None:
-    service = Service({"dispatch_id": "d-1", "outcome": outcome})
-    app, settings, goals = _app(service)
-    response = await send(app, "POST", RESOLVE, headers=OWNER, json={"dispatch_id": "d-1", "outcome": outcome})
-    assert (response.status_code, response.json()) == (200, {"dispatch_id": "d-1", "outcome": outcome})
-    assert service.calls == [("resolve", settings.agent_id, str(goals.goal.id), "d-1", outcome, "owner")]
-
-
-@pytest.mark.parametrize(
-    "body",
-    [
-        {},
-        {"dispatch_id": "d-1"},
-        {"dispatch_id": "d-1", "outcome": "maybe"},
-        {"dispatch_id": "", "outcome": "sent"},
-        {"dispatch_id": 1, "outcome": "sent"},
-        {"dispatch_id": "d" * 201, "outcome": "sent"},
-        {"dispatch_id": "d-1", "outcome": "sent", "actor": "x"},
-    ],
-)
-async def test_a_resolve_body_other_than_an_id_and_an_outcome_is_400(body: Any) -> None:
-    service = Service({"dispatch_id": "d-1", "outcome": "sent"})
-    app, _settings, _goals = _app(service)
-    response = await send(app, "POST", RESOLVE, headers=OWNER, json=body)
-    assert response.status_code == 400 and service.calls == []
-
-
-@pytest.mark.parametrize("path", [RESTART, RESOLVE])
-async def test_a_change_of_an_unknown_goal_is_404(path: str) -> None:
-    service = Service({"n": 2})
-    app, _settings, _goals = _app(service)
-    response = await send(app, "POST", path.replace("G-0001", "G-0009"), headers=OWNER, json=BODIES[path])
-    assert response.status_code == 404 and service.calls == []
-
-
 async def test_restart_of_an_unknown_goal_is_404() -> None:
     service = Service({"n": 2})
     app, _settings, _goals = _app(service)
-    response = await send(app, "POST", "/goals/G-0009/review/restart", headers=OWNER, json={"n": 1, "version": 3})
+    response = await send(app, "POST", "/goals/G-0009/review/restart", headers=OWNER, json=BODY)
     assert response.status_code == 404 and service.calls == []
 
 
 @pytest.mark.parametrize(("code", "status"), [("stale", 409), ("ineligible", 409), ("not_available", 503)])
-@pytest.mark.parametrize("path", [contract.ACTIVATE_ROUTE, RESTART, RESOLVE])
-async def test_a_refusal_is_its_status_with_its_reason_and_code(path: str, code: str, status: int) -> None:
+async def test_a_refusal_is_its_status_with_its_reason_and_code(code: str, status: int) -> None:
     app, _settings, _goals = _app(Service(ReviewActionRefused(code, "why not")))
-    response = await send(app, "POST", path, headers=OWNER, json=BODIES.get(path, {}))
+    response = await send(app, "POST", RESTART, headers=OWNER, json=BODY)
     assert (response.status_code, response.json()) == (status, {"error": "why not", "code": code})
 
 
-@pytest.mark.parametrize("review", [None, DormantReviewService()], ids=["no-service", "dormant"])
-@pytest.mark.parametrize("path", [contract.ACTIVATE_ROUTE, RESTART, RESOLVE])
-async def test_without_a_gate_each_change_is_503(path: str, review: Any) -> None:
-    app, _settings, _goals = _app(review)
-    response = await send(app, "POST", path, headers=OWNER, json=BODIES.get(path, {}))
+async def test_without_a_service_restart_is_503() -> None:
+    app, _settings, _goals = _app(None)
+    response = await send(app, "POST", RESTART, headers=OWNER, json=BODY)
     assert response.status_code == 503 and response.json()["code"] == "not_available"
 
 
 async def test_an_error_of_the_service_is_500_without_its_text() -> None:
     app, _settings, _goals = _app(Service(RuntimeError("secret detail")))
-    response = await send(app, "POST", RESTART, headers=OWNER, json={"n": 1, "version": 3})
+    response = await send(app, "POST", RESTART, headers=OWNER, json=BODY)
     assert response.status_code == 500 and "secret" not in response.text
-
-
-BLOCKED_STATUS = {
-    "enabled": True,
-    "mode": "blocked",
-    "requested_at": None,
-    "pending_restart": False,
-    "activated_at": None,
-    "problem": None,
-}
-NOTHING = {"requested_at": None, "pending_restart": False, "activated_at": None, "problem": None}
-
-
-@pytest.mark.parametrize(
-    ("review", "answer"),
-    [
-        (None, BLOCKED_STATUS),
-        (Service(RuntimeError("down")), BLOCKED_STATUS),
-        (Service({"mode": "ready"}), BLOCKED_STATUS),  # a status without every field fails closed
-        (Service({**NOTHING, "mode": "on"}), BLOCKED_STATUS),
-        (DormantReviewService(), {**BLOCKED_STATUS, "mode": "dormant"}),
-        (
-            Service(
-                {
-                    "mode": "dormant",
-                    "requested_at": "2026-12-16T10:00:00+00:00",
-                    "pending_restart": True,
-                    "activated_at": None,
-                    "problem": None,
-                }
-            ),
-            {**BLOCKED_STATUS, "mode": "dormant", "requested_at": "2026-12-16T10:00:00+00:00", "pending_restart": True},
-        ),
-        (
-            Service(
-                {
-                    **NOTHING,
-                    "mode": "ready",
-                    "requested_at": "r" * 999,
-                    "pending_restart": "yes",
-                    "activated_at": "2026-12-17",
-                    "problem": "only said when blocked",
-                }
-            ),
-            {**BLOCKED_STATUS, "mode": "ready", "requested_at": clip("r" * 999, 120), "activated_at": "2026-12-17"},
-        ),
-        (
-            Service({**NOTHING, "mode": "blocked", "problem": "<b>coverage</b> failed: " + "p" * 999}),
-            {**BLOCKED_STATUS, "problem": clip("<b>coverage</b> failed: " + "p" * 999, REVIEW_TEXT_CHARS)},
-        ),
-    ],
-    ids=["no-service", "error", "short", "other-mode", "dormant", "requested", "ready-bounded", "blocked-problem"],
-)
-async def test_the_status_is_the_services_bounded_or_blocked(review: Any, answer: dict) -> None:
-    app, settings, _goals = _app(review)
-    assert (await send(app, "GET", contract.STATUS_ROUTE)).status_code == 403
-    response = await send(app, "GET", contract.STATUS_ROUTE, headers=OWNER)
-    assert (response.status_code, response.json()) == (200, answer)
-    if isinstance(review, Service):
-        assert review.calls == [("status", settings.agent_id)]
-
-
-async def test_with_goals_off_the_status_is_enabled_false_and_the_service_is_not_asked() -> None:
-    service = Service(DormantReviewService())
-    app, _settings, _goals = _app(service, goals=None)
-    response = await send(app, "GET", contract.STATUS_ROUTE, headers=OWNER)
-    assert (response.status_code, response.json()) == (200, {"enabled": False}) and service.calls == []
 
 
 # ---- the goal's detail, on Postgres -------------------------------------------------------------------------------
@@ -383,18 +238,17 @@ async def test_with_goals_off_the_status_is_enabled_false_and_the_service_is_not
 
 @pytest.mark.postgres_only
 @pytest.mark.parametrize(
-    ("review", "mode", "has_cycle"),
+    ("review", "has_review", "has_cycle"),
     [
-        (None, "blocked", False),
-        (Service(RuntimeError("down")), "blocked", False),
-        (Service({"mode": "ready"}), "blocked", False),  # a view of another shape fails closed
-        (DormantReviewService(), "dormant", False),
-        (Service({**ready_view(), "mode": "blocked"}), "blocked", False),
-        (Service(ready_view()), "ready", True),
+        (None, False, False),
+        (Service(RuntimeError("down")), False, False),
+        (Service({"mode": "ready"}), False, False),  # a view of another shape is no review
+        (Service({**review_view(), "cycle": None}), True, False),
+        (Service(review_view()), True, True),
     ],
-    ids=["no-service", "error", "bad-shape", "dormant", "blocked-with-cycle", "ready"],
+    ids=["no-service", "error", "bad-shape", "no-cycle", "cycle"],
 )
-async def test_the_goal_detail_carries_the_review_field(db, review: Any, mode: str, has_cycle: bool) -> None:
+async def test_the_goal_detail_carries_the_review_field(db, review: Any, has_review: bool, has_cycle: bool) -> None:
     settings = settings_for(goals_enabled=True)
     store = GoalStore(db, settings.agent_id, settings)
     routes = build_goal_routes(database=db, settings=settings, goals=store, guard=OwnerGuard(settings), review=review)
@@ -403,12 +257,12 @@ async def test_the_goal_detail_carries_the_review_field(db, review: Any, mode: s
     response = await send(app, "GET", f"/goals/{goal.id}", headers=OWNER)
     assert response.status_code == 200, response.text
     field = response.json()["review"]
-    assert field["mode"] == mode and (field["cycle"] is not None) is has_cycle
+    assert (field is not None) is has_review and (has_review and field["cycle"] is not None) is has_cycle
     if isinstance(review, Service):
         assert review.calls == [("view", settings.agent_id, str(goal.id))]
     # An action's answer carries it too.
     paused = await send(app, "POST", f"/goals/{goal.id}/pause", headers=OWNER)
-    assert paused.status_code == 200 and paused.json()["review"]["mode"] == mode
+    assert paused.status_code == 200 and paused.json()["review"] == field
 
 
 def test_the_screen_reads_exactly_the_fields_the_route_sends() -> None:
@@ -419,8 +273,9 @@ def test_the_screen_reads_exactly_the_fields_the_route_sends() -> None:
         body = re.search(rf"export interface {name} \{{(.*?)\n?\}}", source, re.S).group(1)
         return set(re.findall(r"(?:^|[;\n{]|\s)\s*(\w+)\??:", re.sub(r"/\*.*?\*/", "", body, flags=re.S)))
 
-    field = review_field(ready_view(uncertain=[uncertain_send()]), Settings(_env_file=None, agent_id="a"))
+    field = review_field(review_view())
     assert set(field) == fields("GoalReview")
     assert set(field["cycle"]) == fields("ReviewCycle")
     assert set(field["cycle"]["checks"][0]) == fields("ReviewCheck")
-    assert set(field["uncertain"][0]) == fields("UncertainSend")
+    phases = re.search(r"export type ReviewPhase = ([^;]+);", source).group(1)
+    assert re.findall(r"'(\w+)'", phases) == ["building", "ready", "reviewing", "findings", "passed", "held"]

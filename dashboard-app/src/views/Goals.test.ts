@@ -1175,6 +1175,32 @@ describe('Goals: a lost change of session settings', () => {
   });
 });
 
+describe('Goals: the review of a team\'s work on its goal', () => {
+  const CYCLE = {
+    n: 1, version: 1, phase: 'reviewing', generation: 1, round: 0, sched_date: null, hold_reason: null,
+    findings: [], findings_total: 0, checks: [], checks_total: 0, can_restart: false,
+  } as const;
+  const block = async (over: Partial<GoalDetail>) => {
+    const goal = goalDetail({ id: 'r', ref: 'G-0005', title: 'Review me', team: true, ...over });
+    install([goal]);
+    go(`#/goals/g/${goal.ref}`);
+    render(Goals);
+    return (await pane(goal.title)).querySelector('[data-section="goal-review"]');
+  };
+
+  it('is shown for a team goal with a cycle, with its phase in words', async () => {
+    const part = await block({ review: { enabled: true, model: 'auto', cycle: { ...CYCLE } } });
+    expect(part?.textContent).toContain('Being reviewed');
+  });
+
+  it.each([
+    ['no service', null],
+    ['no cycle yet', { enabled: true, model: 'auto', cycle: null }],
+  ] as const)('is not shown with %s', async (_what, review) => {
+    expect(await block({ review })).toBeNull();
+  });
+});
+
 describe('Goals: what a goal with a team has of the sandbox', () => {
   const D = (over = {}) => goalDetail({ id: 'd', ref: 'G-0004', title: 'Map the snow', team: true, sandbox: goalSandbox(over) });
   const open = async (goal: GoalDetail, activity = false) => {

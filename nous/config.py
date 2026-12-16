@@ -2060,8 +2060,8 @@ class Settings(BaseSettings):
     _file_analysis_model: str = PrivateAttr(default="claude-haiku-5-5")
     # A team's done claim the check confirms finishes the goal: on | off.
     _goal_auto_finish_mode: str = PrivateAttr(default="on")
-    # The team review gate's live policy (nous/goals/review_contract.py): the emergency switch, a bool, and the
-    # reviewer model, "auto" or a Claude model of the owner's list. Neither activates the gate.
+    # The team review before a goal is marked done (nous/goals/review_contract.py): the switch, a bool, and the
+    # reviewer model, "auto" or a Claude model of the owner's list.
     _goal_review_enabled: bool = PrivateAttr(default=True)
     _goal_review_model: str = PrivateAttr(default="auto")
     # A team that may use the sandbox may make private repositories, unless its goal says otherwise: on | off.
@@ -5825,12 +5825,12 @@ class Settings(BaseSettings):
 
     @property
     def goal_review_enabled(self) -> bool:
-        """True: an activated team goal's deliverable needs a reviewer's pass; False: the emergency switch is off."""
+        """True: a team goal is marked done only after a reviewer passed its work; False: as before, no review."""
         return self._goal_review_enabled
 
     @property
     def goal_review_model(self) -> str:
-        """``auto`` (picked from the candidate's size) or the Claude model that reviews a team's deliverable."""
+        """``auto`` (picked from the candidate's size) or the Claude model that reviews a team's finished work."""
         return self._goal_review_model
 
     @property

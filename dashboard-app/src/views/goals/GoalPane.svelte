@@ -690,7 +690,7 @@
   {/if}
 
   <!-- A team's goal: whether review is active, and its cycle under review, right after what the owner can do. -->
-  {#if goal.team && goal.review}<GoalReview ref={goal.ref} review={goal.review} {onChanged} />{/if}
+  {#if goal.team && goal.review?.cycle}<GoalReview ref={goal.ref} review={goal.review} cycle={goal.review.cycle} {onChanged} />{/if}
 
   {#if folding}
     <GoalActivity {goal} {now} tick={pollTick} />

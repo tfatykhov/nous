@@ -179,9 +179,7 @@ OWNER_ROUTES: dict[tuple[str, str], tuple[bytes, int, dict[str, object] | None]]
                     "deadline", "note", "contained", "commands",
                 )
             ),
-            "/goals/reviews/activate",
             "/goals/G-0001/review/restart",
-            "/goals/G-0001/review/resolve",
         )
     },
     # F115 per-goal tools: a goal's tool changes, with goals off (the default)
@@ -272,7 +270,6 @@ GOAL_READS = {
     "/goals/G-0001/activity": {"enabled": False},
     "/goals/commands": {"enabled": False, "allowed": False, "active": []},
     "/goals/prompt": {"enabled": False},
-    "/goals/reviews/status": {"enabled": False},
 }
 # F115: the autonomy reads require a secret too.
 AUTONOMY_READS = {
@@ -324,7 +321,6 @@ GOAL_ROUTE_SET = {
     ("GET", "/goals/{ref}/tools"),
     ("GET", "/goals/{ref}/activity"),
     ("GET", "/goals/{ref}/team"),
-    ("GET", "/goals/reviews/status"),
     ("GET", "/teams"),
     # The {tool} of a goal's tool route is not made by the G-0001 replacement below.
     ("PUT", "/goals/{ref}/tools/{tool}"),
@@ -590,7 +586,7 @@ def test_exactly_the_owner_routes_are_guarded(tmp_path) -> None:
         | JUDGE_SECOND_ROUTE_SET
         | TOOL_LOADING_ROUTE_SET
     )
-    assert len(GOAL_ROUTE_SET) == 36
+    assert len(GOAL_ROUTE_SET) == 33
     assert len(AUTONOMY_ROUTE_SET) == 17
     assert len(JUDGE_SECOND_ROUTE_SET) == 5
     assert len(TOOL_LOADING_ROUTE_SET) == 2

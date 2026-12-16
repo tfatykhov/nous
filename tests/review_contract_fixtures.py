@@ -2,17 +2,18 @@
 
 from __future__ import annotations
 
-from nous.goals.review_contract import CycleView, ReviewView, UncertainSend
+from nous.goals.review_contract import CycleView, ReviewView
 
 
 def held_cycle(n: int = 1, version: int = 3) -> CycleView:
-    """A one-off goal's cycle held after round 2, restartable."""
+    """A one-off goal's cycle held after its second failed review, restartable."""
     return CycleView(
         n=n,
         version=version,
-        state="held",
-        sched_date=None,
+        phase="held",
+        generation=2,
         round=2,
+        sched_date=None,
         hold_reason="round 2 did not pass",
         findings=["F1: the report cites a file that is not in the candidate"],
         checks=[
@@ -24,24 +25,6 @@ def held_cycle(n: int = 1, version: int = 3) -> CycleView:
     )
 
 
-def uncertain_send(dispatch_id: str = "d-1") -> UncertainSend:
-    """A file send whose outcome is unknown."""
-    return UncertainSend(
-        dispatch_id=dispatch_id,
-        item="report.pdf",
-        kind="file",
-        at="2026-12-16T10:00:00+00:00",
-        reason="the connection closed before the answer",
-    )
-
-
-def ready_view(cycle: CycleView | None = None, uncertain: list[UncertainSend] | None = None) -> ReviewView:
-    """A ready agent's goal view, by default with a held cycle and no uncertain send."""
-    return ReviewView(
-        mode="ready",
-        pending_restart=False,
-        enabled=True,
-        model="auto",
-        cycle=cycle if cycle is not None else held_cycle(),
-        uncertain=uncertain or [],
-    )
+def review_view(cycle: CycleView | None = None) -> ReviewView:
+    """A goal's review view, by default with a held cycle."""
+    return ReviewView(enabled=True, model="auto", cycle=cycle if cycle is not None else held_cycle())
