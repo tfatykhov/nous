@@ -34,12 +34,24 @@ def no_reviewer(monkeypatch, request):
 SUMMARY = "Listed every kettle price from the notes in prices.csv. Prices are in USD, rounded to cents."
 
 
-async def finish_runs(w, outcome: str = "completed") -> None:
-    """Every member run of the goal ends: completed, or failed."""
+async def finish_runs(w, outcome: str = "completed", *, n: int | None = None) -> None:
+    """The runs of the goal's build tasks that are still going (or of task ``n`` of the session only) end: completed,
+    or failed. A run that ended keeps its outcome."""
     status = "completed" if outcome == "completed" else "failed"
+    runs = select(TeamTask.run_id).where(
+        TeamTask.agent_id == w.agent,
+        TeamTask.goal_id == w.goal.id,
+        TeamTask.purpose == "build",
+        TeamTask.run_id.is_not(None),
+    )
+    if n is not None:
+        runs = runs.where(TeamTask.session_id == w.row.id, TeamTask.n == n)
     async with w.db.session() as s:
-        runs = select(TeamTask.run_id).where(TeamTask.agent_id == w.agent, TeamTask.run_id.is_not(None))
-        await s.execute(update(Subtask).where(Subtask.id.in_(runs)).values(status=status, final_outcome=outcome))
+        await s.execute(
+            update(Subtask)
+            .where(Subtask.id.in_(runs), *([] if n is not None else [Subtask.status.in_(("pending", "running"))]))
+            .values(status=status, final_outcome=outcome)
+        )
         await s.commit()
 
 
@@ -132,13 +144,7 @@ async def test_a_failed_task_blocks_until_it_is_redone(runner_env, tmp_path):  #
     assert error and "task 1 is failed" in said
     said, error = await assign(w, on=tools(w, arrival_n=2), member="Reader 2", title="Read again", continues=1)
     assert not error, said
-    await finish_runs(w)  # the redo completes; the first run stays failed
-    async with w.db.session() as s:
-        first = await s.scalar(select(TeamTask).where(TeamTask.goal_id == w.goal.id, TeamTask.n == 1))
-        await s.execute(
-            update(Subtask).where(Subtask.id == first.run_id).values(status="failed", final_outcome="errored")
-        )
-        await s.commit()
+    await finish_runs(w, n=2)  # the redo completes; the first run stays failed
     said, error = await tools(w).ready_for_review(summary=SUMMARY)
     assert not error and "Candidate 1" in said, said
 
@@ -156,9 +162,10 @@ async def test_report_only_work_with_no_task_may_be_reviewed(runner_env, tmp_pat
         ({"summary": "  "}, "the report text is empty"),
         ({"summary": "x" * 4001}, "more than the 4000 a note keeps"),
         ({"summary": SUMMARY, "outputs": ["notes/elsewhere.txt"]}, "an output must be under intentions/<root>/tasks/"),
+        ({"summary": SUMMARY, "outputs": ["{root}/tasks/shared/out/a.txt"]}, "of a task of this work that ran"),
         ({"summary": SUMMARY, "outputs": ["{root}/tasks/1/inputs/input-1"]}, "inputs/ are what it was given"),
         ({"summary": SUMMARY, "outputs": ["{root}/tasks/1/out/missing.txt"]}, "there is no such file"),
-        ({"summary": SUMMARY, "outputs": ["{root}/tasks/9/out/"]}, "the folder has no files"),
+        ({"summary": SUMMARY, "outputs": ["{root}/tasks/9/out/"]}, "of a task of this work that ran"),
         (
             {"summary": SUMMARY, "commits": [{"repo": "me/other", "base": "a" * 40, "head": "b" * 40}]},
             "not a repository",
@@ -168,6 +175,8 @@ async def test_report_only_work_with_no_task_may_be_reviewed(runner_env, tmp_pat
 )
 async def test_what_ready_for_review_refuses(runner_env, tmp_path, args, words):  # noqa: F811
     w = await world(runner_env, tmp_path)
+    await assign(w)  # task 1 ran: its folder may hold outputs
+    await finish_runs(w)
     async with w.db.session() as s:
         await s.execute(update(Goal).where(Goal.id == w.goal.id).values(sandbox_repositories=["me/site"]))
         await s.commit()
@@ -216,27 +225,35 @@ def test_files_changed_sees_an_edit_an_addition_and_a_removal(tmp_path):
     Path(folder, "a.txt").write_bytes(b"a")
     outputs = [f"intentions/{root}/tasks/1/out/"]
     items = {f"intentions/{root}/tasks/1/out/a.txt": hashlib.sha256(b"a").hexdigest()}
-    assert review_flow.files_changed(str(tmp_path), outputs, {root}, items) is None
+    made_by = {(root, "1")}
+    assert review_flow.files_changed(str(tmp_path), outputs, made_by, items) is None
     Path(folder, "b.txt").write_bytes(b"b")
-    assert review_flow.files_changed(str(tmp_path), outputs, {root}, items) == "the named outputs gained or lost a file"
+    said = review_flow.files_changed(str(tmp_path), outputs, made_by, items)
+    assert said == "the named outputs gained or lost a file"
     Path(folder, "b.txt").unlink()
     Path(folder, "a.txt").write_bytes(b"A")
-    assert "a.txt changed" in review_flow.files_changed(str(tmp_path), outputs, {root}, items)
+    assert "a.txt changed" in review_flow.files_changed(str(tmp_path), outputs, made_by, items)
     Path(folder, "a.txt").unlink()
-    assert review_flow.files_changed(str(tmp_path), outputs, {root}, items) is not None
+    assert review_flow.files_changed(str(tmp_path), outputs, made_by, items) is not None
 
 
-def test_the_intent_leaves_out_only_the_designated_delivery_step():
+def test_the_intent_leaves_out_only_the_handoff_the_receipt_confirms():
+    artifact = "tasks/2/out/kept-1-prices.csv"
     goal = Goal(
         title="Prices",
         objective="Know the prices",
         done_when="A CSV of prices is sent to me on Telegram",
-        delivery_rule={"step_id": "s3", "required_steps": ["s2"]},
-        plan=[{"id": "s2", "text": "Build the CSV"}, {"id": "s3", "text": "Send the CSV", "waits_for": ["s2"]}],
+        delivery_rule={"step_id": "s3", "required_steps": ["s2"], "artifact_path": artifact},
+        plan=[
+            {"id": "s2", "text": "Build the CSV"},
+            {"id": "s3", "text": "Make a UTF-8 CSV and send it", "waits_for": ["s2"]},
+        ],
     )
     said = review_flow.intent(goal)
-    assert said["done_when"] == goal.done_when  # verbatim: a mixed clause stays in scope
-    assert said["excluded"] == [{"step_id": "s3", "text": "Send the CSV", "why": review_flow.EXCLUDED_WHY}]
+    assert (said["title"], said["objective"], said["done_when"]) == (goal.title, goal.objective, goal.done_when)
+    [excluded] = said["excluded"]
+    assert set(excluded) == {"step_id", "action", "why"} and artifact in excluded["action"]
+    assert "UTF-8" not in str(said)  # the designated step's own text, mixed as it is, stays work to review
 
 
 async def stale(w, review: GoalReview, *, rev: bool = True) -> str | None:
@@ -268,11 +285,12 @@ async def test_the_frozen_candidate_goes_stale_on_an_edit_a_task_or_new_goal_wor
 
 
 async def passed(w) -> None:
-    """The latest candidate passed its review (as slice (b)'s reviewer will record it)."""
+    """The latest candidate passed its review (as slice (b)'s reviewer records it); earlier ones keep their state."""
+    latest = (await reviews(w))[-1]
     async with w.db.session() as s:
         await s.execute(
             update(GoalReview)
-            .where(GoalReview.goal_id == w.goal.id)
+            .where(GoalReview.id == latest.id)
             .values(state="pass", model="claude-x", verdict={}, decided_at=func.now())
         )
         await s.commit()

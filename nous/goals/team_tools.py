@@ -74,6 +74,7 @@ from nous.storage.database import Database
 from nous.storage.models import (
     Goal,
     GoalReview,
+    GoalReviewCycle,
     GoalSession,
     Intention,
     IntentionProposal,
@@ -88,6 +89,14 @@ logger = logging.getLogger(__name__)
 # Defined beside the sets and member types checked against it, which import nothing of the goal package.
 TEAM_TOOLS = worker_options.TEAM_TOOLS
 BROWSER_TOOL = "browser_task"
+
+
+def _runs(row: GoalSession, goal: Goal) -> None:
+    """Work is frozen only while the session is open and the goal runs: a pause or an owner's request defers it."""
+    if row.ended_at is not None:
+        raise _Refused(ENDED)
+    if goal.state != "active" or goal.pending_request is not None:
+        raise _Refused(f"the goal is {goal.pending_request or goal.state}: call ready_for_review when it runs again")
 
 
 def beside_relay(tools: Sequence[str]) -> bool:
@@ -1164,6 +1173,8 @@ class TeamTools:
                 "in this session. Use another member"
             )
         known = {v.task.n: v.task for v in views}
+        if asked.retry in known and known[asked.retry].purpose != asked.purpose:
+            raise _Refused(f"task {asked.retry} is a {known[asked.retry].purpose} task: a retry keeps its purpose")
         if asked.continues is not None and asked.continues not in known:
             raise _Refused(f"there is no task {asked.continues} in this session to continue")
         for d in asked.after:
@@ -1782,13 +1793,15 @@ class TeamTools:
         review passed and leaves the reviewed work as it is."""
         now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
         cycle = await review_flow.ensure_cycle(s, self._settings, goal, row, opened_by="assignment", now=now)
-        if cycle is None:
-            return
-        if task.purpose == "delivery":
-            latest = await review_flow.latest_review(s, cycle)
-            if latest is None or latest.state != "pass" or latest.rev != cycle.rev:
+        if task.purpose == "delivery":  # at its start too, when it waited: the pass must still be this work's
+            latest = None if cycle is None or not cycle.current else await review_flow.latest_review(s, cycle)
+            if cycle is None or not cycle.current or cycle.state == "held" or latest is None or latest.state != "pass":
                 raise _Refused("deliver after the review passes: call ready_for_review once the work is finished")
+            if (why := await review_flow.stale_reason(s, self._settings, latest, goal, cycle)) is not None:
+                raise _Refused(f"the work that passed its review changed ({why}): call ready_for_review again")
             task.cycle_n = cycle.n
+            return
+        if cycle is None:
             return
         task.cycle_n = cycle.n
         await review_flow.bump_rev(s, cycle, now)
@@ -1826,6 +1839,7 @@ class TeamTools:
             row, goal = await self._locked(s)
             if not row.team:
                 raise _Refused("only the lead of a team reviews its work")
+            _runs(row, goal)
             commits = review_flow.commits_of(kwargs.get("commits"), goal)
             now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
             cycle = await review_flow.ensure_cycle(s, settings, goal, row, opened_by="ready_for_review", now=now)
@@ -1833,32 +1847,39 @@ class TeamTools:
                 raise _Refused("this session's day is over: the next session goes on")
             if cycle.state == "held":
                 raise _Refused("the review of this work is held for the owner, who decides what comes next")
-            problems = review_flow.unready(await review_flow.cycle_tasks(s, cycle), row.n)
-            if problems:
-                raise _Refused(
-                    "the work is not finished: "
-                    + "; ".join(problems[:10])
-                    + ". Wait for the results, give the work out again, or redo a task with continues, then call "
-                    "ready_for_review again"
-                )
-            n, rev, criteria = cycle.n, cycle.rev, review_flow.intent_hash(goal)
-            roots = await review_flow.goal_roots(s, self._agent_id, goal.id)
-            await s.commit()  # a new cycle and the session's tasks it took in
+            tasks = await review_flow.cycle_tasks(s, cycle)
+            self._unready(tasks, row.n)
+            n, rev, version, criteria = cycle.n, cycle.rev, cycle.version, review_flow.intent_hash(goal)
+            work, keys = review_flow.work_hash(tasks), review_flow.work_keys(tasks)
+            made_by = review_flow.producers(tasks)
+            await s.commit()  # a new cycle and the tasks it took in
         review_id, goal_id = uuid.uuid4(), self._ref.goal_id
-        items = await asyncio.to_thread(review_flow.freeze, settings.workspace_dir, outputs, roots, goal_id, review_id)
-        digest = review_flow.candidate_digest(items, summary, commits, criteria)
         try:
+            items = await asyncio.to_thread(
+                review_flow.freeze, settings.workspace_dir, outputs, made_by, goal_id, review_id
+            )
+            hashes = {i.name: i.sha256 for i in items}
+            moved = await asyncio.to_thread(review_flow.files_changed, settings.workspace_dir, outputs, made_by, hashes)
+            if moved is not None:  # written to while it was copied
+                raise _Refused(f"the work changed while it was frozen ({moved}): call ready_for_review again")
+            digest = review_flow.candidate_digest(items, summary, commits, criteria, outputs)
             async with self._db.session() as s:
                 row, goal = await self._locked(s)
                 cycle = await review_flow.current_cycle(s, self._agent_id, goal_id)
-                if cycle is None or (cycle.n, cycle.rev) != (n, rev) or review_flow.intent_hash(goal) != criteria:
-                    raise _Refused(
-                        "the work or the goal changed while it was frozen: call ready_for_review again once it is "
-                        "finished"
-                    )
-                if cycle.state == "held":
-                    raise _Refused("the review of this work is held for the owner, who decides what comes next")
-                latest = await review_flow.latest_review(s, cycle)
+                latest = None if cycle is None else await review_flow.latest_review(s, cycle)
+                if cycle is not None and (cycle.n, cycle.version) != (n, version):
+                    # another freeze, a verdict or new work came first: never stale the winner
+                    if latest is not None and (latest.digest, latest.rev) == (digest, cycle.rev):
+                        review_flow.drop_snapshot(settings.workspace_dir, goal_id, review_id)
+                        return f"Candidate {latest.generation} of this work {REVIEW_SAYS.get(latest.state, 'is held')}."
+                    raise _Refused("the work changed while it was frozen: call ready_for_review again")
+                self._still_ready(settings, row, goal, cycle, criteria)
+                review_flow.commits_of(kwargs.get("commits"), goal)  # its repositories are still the goal's
+                tasks = await review_flow.cycle_tasks(s, cycle)
+                self._unready(tasks, row.n)
+                if review_flow.work_hash(tasks) != work:
+                    raise _Refused("a task of the work ran again while it was frozen: call ready_for_review again")
+                assert cycle is not None
                 if latest is not None and (latest.digest, latest.rev) == (digest, rev) and latest.state != "stale":
                     review_flow.drop_snapshot(settings.workspace_dir, goal_id, review_id)
                     return f"Candidate {latest.generation} of this work {REVIEW_SAYS.get(latest.state, 'is held')}."
@@ -1874,6 +1895,8 @@ class TeamTools:
                     "commits": commits,
                     "intent": review_flow.intent(goal),
                     "session_n": row.n,
+                    "work": work,
+                    "work_keys": keys,
                 }
                 s.add(
                     GoalReview(
@@ -1927,6 +1950,31 @@ class TeamTools:
             "independent review by the reviewer and the critic; its result comes back to you. Until it passes, a "
             "done_claim is refused, and a task given out meanwhile makes it stale."
         )
+
+    @staticmethod
+    def _unready(tasks: Sequence[tuple[int, TaskView]], session_n: int) -> None:
+        if problems := review_flow.unready(tasks, session_n):
+            raise _Refused(
+                "the work is not finished: "
+                + "; ".join(problems[:10])
+                + ". Wait for the results, give the work out again, or redo a task with continues, then call "
+                "ready_for_review again"
+            )
+
+    @staticmethod
+    def _still_ready(
+        settings: Any, row: GoalSession, goal: Goal, cycle: GoalReviewCycle | None, criteria: str
+    ) -> None:
+        """Under the locks again, after the copy: everything the first look checked still holds."""
+        if not review_flow.enabled(settings):
+            raise _Refused("the owner switched the review off meanwhile: deliver and claim done as before")
+        _runs(row, goal)
+        if cycle is None or not cycle.current:
+            raise _Refused("the review cycle moved on while the work was frozen: call ready_for_review again")
+        if cycle.state == "held":
+            raise _Refused("the review of this work is held for the owner, who decides what comes next")
+        if review_flow.intent_hash(goal) != criteria:
+            raise _Refused("the goal's words changed while the work was frozen: call ready_for_review again")
 
     async def _drop_held(
         self, s: AsyncSession, row: GoalSession, goal: Goal, views: list[TaskView], asked: Asked, new: TeamTask
@@ -2280,6 +2328,7 @@ class TeamTools:
             await team_task.current_relay(relay)
         return Asked(
             relay=relay,
+            purpose=task.purpose,
             member=task.member,
             title=task.title,
             brief=task.brief,

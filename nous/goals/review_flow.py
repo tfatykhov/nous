@@ -17,6 +17,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -29,7 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from nous import team_task
 from nous.goals import pacing, review_contract
-from nous.goals.team_work import BLOCKED, DONE, DROPPED, WAITING, TaskView
+from nous.goals.team_work import BLOCKED, CANCELLED, COULD_NOT, DONE, DROPPED, FAILED, WAITING, TaskView
 from nous.storage.models import Goal, GoalReview, GoalReviewCycle, GoalReviewItem, GoalSession, Subtask, TeamTask
 
 LIVE = ("queued", "frozen", "running")
@@ -41,6 +42,9 @@ COMMITS_MAX = 5
 _SHA = re.compile(r"[0-9a-f]{40}")
 _REPO = re.compile(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}")
 EXCLUDED_WHY = "the owner's designated delivery: it is judged by its receipt, not by the review"
+NAME_MAX = 255  # brain.goal_review_items.name
+_TASK_N = re.compile(r"[1-9][0-9]{0,8}")
+ENDED_RUNS = frozenset({FAILED, CANCELLED, COULD_NOT})  # a run that will not go on by itself
 
 
 def enabled(settings: Any) -> bool:
@@ -103,8 +107,9 @@ async def ensure_cycle(
 ) -> GoalReviewCycle | None:
     """The applicable cycle of ``goal`` (session and goal locked by the caller), locked, created when it has none:
     cycle 1 of a one-off goal, or the cycle of the session's day for a daily goal. A day that has a cycle is never
-    reopened: that cycle is returned whatever its state. None for a day before the current cycle's day. The session's
-    build tasks no cycle holds yet (given out while the review was off, or before it existed) join the cycle."""
+    reopened: that cycle is returned whatever its state. None for a day before the current cycle's day. The build
+    tasks no cycle holds yet (given out while the review was off, or before it existed) of every session of the goal
+    (of a daily goal: of the cycle's day) join the current cycle, which changes its work once (``bump_rev``)."""
     agent_id = goal.agent_id
     day = applicable_day(settings, goal, row, now)
     cur = await current_cycle(s, agent_id, goal.id)
@@ -152,17 +157,23 @@ async def ensure_cycle(
         s.add(cycle)
         await s.flush()
     if cycle.current:
-        await s.execute(
+        sessions = select(GoalSession.id).where(GoalSession.agent_id == agent_id, GoalSession.goal_id == goal.id)
+        if cycle.sched_date is not None:
+            sessions = sessions.where(GoalSession.sched_date == cycle.sched_date)
+        joined = await s.execute(
             update(TeamTask)
             .where(
                 TeamTask.agent_id == agent_id,
-                TeamTask.session_id == row.id,
+                TeamTask.goal_id == goal.id,
+                TeamTask.session_id.in_(sessions),
                 TeamTask.cycle_n.is_(None),
                 TeamTask.purpose == "build",
             )
             .values(cycle_n=cycle.n)
             .execution_options(synchronize_session=False)
         )
+        if joined.rowcount:
+            await bump_rev(s, cycle, now)
     return cycle
 
 
@@ -184,26 +195,78 @@ async def cycle_tasks(s: AsyncSession, cycle: GoalReviewCycle) -> list[tuple[int
     return [(n, TaskView(task, run)) for n, task, run in rows]
 
 
+def _replaced(tasks: Sequence[tuple[int, TaskView]]) -> set[tuple[int, int]]:
+    """The tasks (session n, task n) that ended without their work and are settled by a later replacement chain: a
+    task that continues them and is done, or is itself so settled. ``continues`` names an earlier task, so the chains
+    have no cycles; ``seen`` guards anyway."""
+    by_key = {(n, v.task.n): v for n, v in tasks}
+    redone: dict[tuple[int, int], list[tuple[int, int]]] = {}
+    for n, v in tasks:
+        if v.task.continues_n is not None and v.task.not_started != DROPPED:
+            redone.setdefault((n, v.task.continues_n), []).append((n, v.task.n))
+
+    def settled(key: tuple[int, int], seen: frozenset[tuple[int, int]]) -> bool:
+        view = by_key[key]
+        if view.state == DONE:
+            return True
+        if not (view.state in ENDED_RUNS or view.task.not_started == BLOCKED):
+            return False  # active or retryable work is never settled by a replacement
+        return any(later not in seen and settled(later, seen | {later}) for later in redone.get(key, []))
+
+    return {key for key in by_key if by_key[key].state != DONE and settled(key, frozenset({key}))}
+
+
 def unready(tasks: Sequence[tuple[int, TaskView]], session_n: int) -> list[str]:
-    """Why the cycle's work is not ready for review, one line per task, [] when it is: every task is done, dropped by
-    the harness, or redone by a later done task (``continues``). Nothing may be queued, working, waiting, held for a
-    check, blocked, failed, cancelled or unfinished."""
-    redone = {(n, v.task.continues_n) for n, v in tasks if v.state == DONE and v.task.continues_n is not None}
+    """Why the cycle's work is not ready for review, one line per task, [] when it is. Queued, working, waiting work
+    and work the check stopped always count, whatever replaced it. A task that ended without its work (failed,
+    cancelled, unfinished, never started) counts unless a later chain of tasks that continue it ends done. A task the
+    harness dropped never counts."""
+    settled = _replaced(tasks)
     problems = []
     for n, view in tasks:
         task = view.task
-        if task.not_started == DROPPED or (n, task.n) in redone:
+        if task.not_started == DROPPED or (n, task.n) in settled or view.state == DONE:
             continue
         name = f"task {task.n}" if n == session_n else f"task {task.n} of session {n}"
         if task.not_started == WAITING:
             problems.append(f"{name} is waiting for the tasks it comes after")
         elif task.not_started == BLOCKED:
-            problems.append(f"{name} was never started: a task it came after did not finish")
+            problems.append(f"{name} was never started: a task it came after did not finish; redo it with continues")
         elif task.not_started is not None:
             problems.append(f"{name} was not started: the check stopped it")
-        elif view.state != DONE:
+        elif view.state in ENDED_RUNS:
+            problems.append(f"{name} is {view.state}: redo it with continues")
+        else:
             problems.append(f"{name} is {view.state}")
     return problems
+
+
+def work_hash(tasks: Sequence[tuple[int, TaskView]]) -> str:
+    """The identity of the cycle's build work: each task's run, how it ended and the hash of its result. A task
+    joined, run again or ended otherwise changes it, though ``rev`` may not move."""
+    return _sha(
+        [
+            [
+                n,
+                v.task.n,
+                str(v.task.run_id),
+                v.task.not_started,
+                v.task.lost_runs,
+                None if v.run is None else [v.run.status, v.run.final_outcome, _sha(v.run.result or "")],
+            ]
+            for n, v in tasks
+        ]
+    )
+
+
+def work_keys(tasks: Sequence[tuple[int, TaskView]]) -> list[list[int]]:
+    """The tasks of the work as (session n, task n): which ones ``work_hash`` was taken over."""
+    return [[n, v.task.n] for n, v in tasks]
+
+
+def producers(tasks: Sequence[tuple[int, TaskView]]) -> set[tuple[str, str]]:
+    """(root, task number) of each build task of the work that ran: the task folders an output may be in."""
+    return {(str(v.task.root_id), str(v.task.n)) for _n, v in tasks if v.task.run_id is not None}
 
 
 # ---- the candidate -----------------------------------------------------------------------------------------------
@@ -218,14 +281,15 @@ def _sha(value: Any) -> str:
 
 
 def intent(goal: Goal) -> dict[str, Any]:
-    """What the review judges against, from the owner's own words: the goal's title, objective and done-when verbatim,
-    and the one span left out of scope, the step of the owner's designated delivery (only that step: its prerequisites
-    are work to review). The lead cannot change it."""
+    """What the review judges against: the owner's title, objective and done-when verbatim, and the one action left
+    out of scope, the handoff of the owner's designated delivery that its receipt confirms. Only that action: the text
+    of its plan step (which the lead may write), what the step makes and its prerequisites stay work to review. The
+    lead cannot change it."""
     excluded = []
     rule = goal.delivery_rule
     if rule:
-        step = next((p for p in goal.plan or [] if p.get("id") == rule.get("step_id")), None)
-        excluded.append({"step_id": rule.get("step_id"), "text": (step or {}).get("text", ""), "why": EXCLUDED_WHY})
+        action = f"sending the kept file {rule.get('artifact_path', '')} to the owner's Telegram chat"
+        excluded.append({"step_id": rule.get("step_id"), "action": action, "why": EXCLUDED_WHY})
     return {"title": goal.title, "objective": goal.objective, "done_when": goal.done_when, "excluded": excluded}
 
 
@@ -258,24 +322,38 @@ def commits_of(raw: Any, goal: Goal) -> list[dict[str, str]]:
     return commits
 
 
-def _goal_folder(path: str, roots: set[str]) -> tuple[str, ...]:
-    """``path`` as its parts, when it is under a task folder of a session of this goal and not in a task's inputs."""
+def _goal_folder(path: str, made_by: set[tuple[str, str]]) -> tuple[str, ...]:
+    """``path`` as its parts, when it is under the folder of a build task of this work that ran
+    (intentions/<root>/tasks/<n>/), not in its inputs. The shared folder and other folders are not a task's work."""
     parts = tuple(p for p in path.split("/") if p)
-    if len(parts) < 4 or parts[0] != team_task.ROOTS_DIR or parts[1] not in roots or parts[2] != team_task.TASKS_DIR:
-        raise NotReady(f"{path[:200]}: an output must be under intentions/<root>/tasks/ of a session of this goal")
-    if parts[3] != team_task.SHARED_DIR and len(parts) > 4 and parts[4].casefold() == team_task.INPUTS_DIR:
+    if (
+        len(parts) < 4
+        or parts[0] != team_task.ROOTS_DIR
+        or parts[2] != team_task.TASKS_DIR
+        or not _TASK_N.fullmatch(parts[3])
+        or (parts[1], parts[3]) not in made_by
+    ):
+        raise NotReady(
+            f"{path[:200]}: an output must be under intentions/<root>/tasks/<n>/ of a task of this work that ran"
+        )
+    if len(parts) > 4 and parts[4].casefold() == team_task.INPUTS_DIR:
         raise NotReady(f"{path[:200]}: a task's inputs/ are what it was given, not what it made")
     for part in parts:
         team_task._check_path_part(part)
     return parts
 
 
-def _listed(workspace: Path, outputs: Sequence[str], roots: set[str]) -> list[str]:
+def _scan_error(error: OSError) -> None:
+    raise NotReady(f"a folder of the outputs cannot be read ({type(error).__name__})")
+
+
+def _listed(workspace: Path, outputs: Sequence[str], made_by: set[tuple[str, str]]) -> list[str]:
     """The files ``outputs`` name, folders (ending in /) expanded, hidden names and links left out, in a stable
-    order. Raises NotReady for a path outside the goal, a missing file or an empty folder."""
+    order. Raises NotReady for a path outside the work, a missing file, an empty or unreadable folder, a name too long
+    or two names that differ only in case."""
     files: list[str] = []
     for path in outputs:
-        parts = _goal_folder(path, roots)
+        parts = _goal_folder(path, made_by)
         try:
             target = team_task._unlinked(workspace, parts)
         except team_task.PathRefused as refused:
@@ -286,7 +364,7 @@ def _listed(workspace: Path, outputs: Sequence[str], roots: set[str]) -> list[st
             files.append("/".join(parts))
             continue
         found = []
-        for at, folders, names in os.walk(target):  # a link to a folder is not followed
+        for at, folders, names in os.walk(target, onerror=_scan_error):  # a link to a folder is not followed
             folders[:] = [
                 f
                 for f in folders
@@ -304,13 +382,36 @@ def _listed(workspace: Path, outputs: Sequence[str], roots: set[str]) -> list[st
     files = list(dict.fromkeys(files))
     if len(files) > FILES_MAX:
         raise NotReady(f"the outputs are {len(files)} files, more than {FILES_MAX}: name fewer")
+    check_names(files)
     return files
+
+
+def check_names(files: Sequence[str]) -> None:
+    """Raises NotReady for a name longer than an item's name may be, or two that differ only in case."""
+    if long := next((f for f in files if len(f) > NAME_MAX), None):
+        raise NotReady(f"{long[:200]}...: a path of the outputs is longer than {NAME_MAX} characters")
+    folded: dict[str, str] = {}
+    for name in files:
+        if (other := folded.setdefault(name.casefold(), name)) != name:
+            raise NotReady(f"{other[:200]} and {name[:200]} differ only in case: rename one")
+
+
+def locators(outputs: Sequence[str]) -> list[dict[str, str]]:
+    """The outputs as named, typed and normalized, sorted: what the lead selected is part of the candidate."""
+    return sorted(
+        (
+            {"kind": "folder" if o.endswith("/") else "file", "path": "/".join(p for p in o.split("/") if p)}
+            for o in outputs
+        ),
+        key=lambda loc: (loc["path"], loc["kind"]),
+    )
 
 
 def _hash_file(workspace: Path, name: str, sink: Any = None) -> tuple[str, int]:
     digest, size = hashlib.sha256(), 0
     try:
-        with team_task._opened_file(workspace, team_task._unlinked(workspace, name.split("/"))) as source:
+        target = team_task._unlinked(workspace, name.split("/"))
+        with team_task._opened_file(workspace, target, single=True) as source:  # a hard link is not the task's own
             while chunk := source.read(256 * 1024):
                 size += len(chunk)
                 if size > BYTES_MAX:
@@ -335,20 +436,43 @@ def snapshot_dir(goal_id: uuid.UUID, review_id: uuid.UUID) -> str:
     return f"{REVIEWS_DIR}/{goal_id}/{review_id}"
 
 
+def _plain_dir(workspace: Path, parts: Sequence[str], *, make: bool) -> Path | None:
+    """The folder ``parts`` below ``workspace``, each part a real folder and never a link (made, private, when
+    ``make``). None when it is missing and not made. Raises NotReady for a link or a file on the way."""
+    at = workspace
+    for part in parts:
+        at = at / part
+        if make:
+            try:
+                os.mkdir(at, 0o700)
+            except FileExistsError:
+                pass
+        try:
+            info = os.lstat(at)
+        except FileNotFoundError:
+            return None
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+            raise NotReady("the review's own folder is a link or not a folder")
+    return at
+
+
 def freeze(
-    workspace_dir: str, outputs: Sequence[str], roots: set[str], goal_id: uuid.UUID, review_id: uuid.UUID
+    workspace_dir: str, outputs: Sequence[str], made_by: set[tuple[str, str]], goal_id: uuid.UUID, review_id: uuid.UUID
 ) -> list[Item]:
     """Copy each file ``outputs`` name into the review's own folder, hashing the bytes copied: the reviewer reads the
     copy, so a file changed during the review does not change what it reads. Blocking: run it in a thread, outside
     every lock. Raises NotReady."""
     workspace = Path(workspace_dir).resolve()
-    base = workspace.joinpath(*snapshot_dir(goal_id, review_id).split("/"))
     items, total = [], 0
     try:
-        for name in _listed(workspace, outputs, roots):
-            target = base.joinpath(*name.split("/"))
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with open(target, "xb") as sink:
+        names = _listed(workspace, outputs, made_by)
+        base_parts = snapshot_dir(goal_id, review_id).split("/")
+        for name in names:
+            parts = name.split("/")
+            folder = _plain_dir(workspace, [*base_parts, *parts[:-1]], make=True)
+            assert folder is not None
+            target = folder / parts[-1]
+            with open(target, "xb") as sink:  # exclusive: never through a name that is there already, a link included
                 sha, size = _hash_file(workspace, name, sink)
             total += size
             if total > BYTES_MAX:
@@ -361,15 +485,30 @@ def freeze(
 
 
 def drop_snapshot(workspace_dir: str, goal_id: uuid.UUID, review_id: uuid.UUID) -> None:
-    shutil.rmtree(Path(workspace_dir).joinpath(*snapshot_dir(goal_id, review_id).split("/")), ignore_errors=True)
+    """Remove a review's copies; never through a link on the way to them."""
+    try:
+        base = _plain_dir(Path(workspace_dir).resolve(), snapshot_dir(goal_id, review_id).split("/"), make=False)
+    except NotReady:
+        return
+    if base is not None:
+        shutil.rmtree(base, ignore_errors=True)
 
 
-def files_changed(workspace_dir: str, outputs: Sequence[str], roots: set[str], items: Mapping[str, str]) -> str | None:
-    """Whether the files ``outputs`` name now differ from ``items`` (name -> sha256): one changed, added or removed.
-    Blocking: run it in a thread."""
+def files_changed(
+    workspace_dir: str,
+    outputs: Sequence[str],
+    made_by: set[tuple[str, str]],
+    items: Mapping[str, str],
+    copies: Mapping[str, str] | None = None,
+) -> str | None:
+    """Whether the files ``outputs`` name now differ from ``items`` (name -> sha256): one changed, added or removed;
+    or a frozen copy (``copies``: name -> snapshot path) no longer has those bytes. Blocking: run it in a thread."""
     workspace = Path(workspace_dir).resolve()
     try:
-        names = _listed(workspace, outputs, roots)
+        for name, snapshot in (copies or {}).items():
+            if _hash_file(workspace, snapshot)[0] != items.get(name):
+                return f"the frozen copy of {name[:200]} changed"
+        names = _listed(workspace, outputs, made_by)
         if set(names) != set(items):
             return "the named outputs gained or lost a file"
         for name in names:
@@ -380,20 +519,15 @@ def files_changed(workspace_dir: str, outputs: Sequence[str], roots: set[str], i
     return None
 
 
-def candidate_digest(items: Sequence[Item], summary: str, commits: list[dict[str, str]], criteria: str) -> str:
+def candidate_digest(
+    items: Sequence[Item], summary: str, commits: list[dict[str, str]], criteria: str, outputs: Sequence[str]
+) -> str:
+    """The candidate's identity: its files' hashes, the summary, the commits, the intent and what was selected."""
     from nous.goals import review  # it imports the goal store
 
     rows = [{"role": "deliverable", "name": i.name, "sha256": i.sha256} for i in items]
-    return review.candidate_digest(rows, {"summary": summary, "commits": commits}, [], criteria)
-
-
-async def goal_roots(s: AsyncSession, agent_id: str, goal_id: uuid.UUID) -> set[str]:
-    rows = await s.scalars(
-        select(GoalSession.root_id).where(
-            GoalSession.agent_id == agent_id, GoalSession.goal_id == goal_id, GoalSession.root_id.is_not(None)
-        )
-    )
-    return {str(r) for r in rows}
+    selected = {"summary": summary, "commits": commits, "outputs": locators(outputs)}
+    return review.candidate_digest(rows, selected, [], criteria)
 
 
 def item_rows(agent_id: str, review_id: uuid.UUID, items: Sequence[Item]) -> list[GoalReviewItem]:
@@ -445,21 +579,27 @@ async def stale_reason(
     s: AsyncSession, settings: Any, review: GoalReview, goal: Goal, cycle: GoalReviewCycle | None, *, rev: bool = True
 ) -> str | None:
     """Why ``review``'s frozen candidate is no longer the goal's work, or None: the cycle moved on, a task was given
-    out after the freeze (``rev``), the goal's words changed, or a named output changed, appeared or went away. The
-    one freshness check of a verdict, a claim and both finishes. Reads the files: keep the locks it runs under short."""
+    out after the freeze (``rev``), a task of the work ran again or ended otherwise, the goal's words changed, a named
+    output changed, appeared or went away, or a frozen copy changed. The one freshness check of a verdict, a claim,
+    a delivery and both finishes. Reads the files: keep the locks it runs under short."""
     if cycle is None or not cycle.current or cycle.n != review.cycle_n:
         return "the review cycle moved on"
     if rev and cycle.rev != review.rev:
         return "the team's work changed after it was frozen"
     if intent_hash(goal) != review.criteria_rev:
         return "the goal's words changed after the work was frozen"
+    tasks = await cycle_tasks(s, cycle)
+    frozen = {tuple(key) for key in review.request.get("work_keys", [])}
+    if work_hash([(n, v) for n, v in tasks if (n, v.task.n) in frozen]) != review.request.get("work"):
+        return "a task of the work ran again or ended otherwise after it was frozen"
     rows = await s.execute(
-        select(GoalReviewItem.name, GoalReviewItem.sha256).where(
+        select(GoalReviewItem.name, GoalReviewItem.sha256, GoalReviewItem.snapshot_path).where(
             GoalReviewItem.agent_id == review.agent_id, GoalReviewItem.review_id == review.id
         )
     )
-    items = {name: sha for name, sha in rows}
-    roots = await goal_roots(s, review.agent_id, review.goal_id)
+    found = rows.all()
+    items = {name: sha for name, sha, _ in found}
+    copies = {name: snapshot for name, _, snapshot in found}
     return await asyncio.to_thread(
-        files_changed, settings.workspace_dir, review.request.get("outputs", []), roots, items
+        files_changed, settings.workspace_dir, review.request.get("outputs", []), producers(tasks), items, copies
     )

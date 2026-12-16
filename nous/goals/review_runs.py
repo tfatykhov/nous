@@ -158,7 +158,8 @@ def texts(row: GoalReview) -> dict[str, list[str]]:
     lines += ["Done when:", *str(intent.get("done_when") or "").splitlines()]
     for e in intent.get("excluded", []):
         lines.append(
-            f"Out of scope (judge what was produced, never whether it was sent): {e.get('text') or e.get('step_id')}"
+            f"Out of scope, only this action: {e.get('action') or e.get('step_id')}. What it sends is in scope: judge "
+            "what was produced, never whether it was sent."
         )
     return {INTENT_FILE: lines, SUMMARY_FILE: str(row.request.get("summary") or "").splitlines()}
 
