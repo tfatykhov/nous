@@ -313,4 +313,3 @@ async def test_the_next_days_cycle_made_before_the_sweep_ends_the_old_day_with_i
     assert (old.state, old.current) == ("closed", False)
     assert len(day_lines(await journal(w, w.goal, "state"), yesterday)) == 1
     assert len(await told(w, yesterday)) == 1
-

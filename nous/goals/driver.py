@@ -2495,7 +2495,9 @@ class GoalDriver:
             # work of the day still goes on (fixing, no PASS yet): then again today, at the interval, before midnight.
             if tz is not None and not (
                 wake < pacing.wake_after_close(row.started_at, tz, 0)
-                and await review_flow.fixing_today(s, self._settings, goal, row.sched_date)
+                and await review_flow.fixing_today(
+                    s, self._settings, goal, review_flow.applicable_day(self._settings, goal, row, now)
+                )
             ):
                 wake = max(wake, pacing.wake_after_close(row.started_at, tz, goal.daily_at_minute))
             await s.execute(

@@ -382,15 +382,16 @@ class GoalTools:
                     )
             reviewed: list[str] = []  # the PASS the claim is made under, which both automatic finishes look for
             unreviewed = False
-            if kind == "done_claim" and row.team and review_flow.enabled(self._settings):
-                if ended:  # a late call: a claim is made in an open session, under its work's PASS
+            if kind == "done_claim" and row.team:
+                if not review_flow.enabled(self._settings):
+                    unreviewed = True  # a late claim too: kept as before, never without its audit line
+                elif ended:  # a late call: a claim is made in an open session, under its work's PASS
                     raise _Refused(f"session {n} has ended, so it claims nothing; nothing was claimed")
-                passed, why = await review_flow.current_pass(s, self._settings, goal, row)
-                if passed is None:
-                    raise _Refused(f"{why}; nothing was claimed")
-                reviewed = [f"{review_flow.REVIEW_REF}{passed.id}"]
-            elif kind == "done_claim" and row.team and not ended:
-                unreviewed = True
+                else:
+                    passed, why = await review_flow.current_pass(s, self._settings, goal, row)
+                    if passed is None:
+                        raise _Refused(f"{why}; nothing was claimed")
+                    reviewed = [f"{review_flow.REVIEW_REF}{passed.id}"]
             claim = self._store.add_journal_row(
                 s, goal.id, kind, body, actor="chain", session_n=n, evidence=reviewed
             )

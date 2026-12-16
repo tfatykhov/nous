@@ -1412,7 +1412,7 @@ async def close_past_days(db: Any, settings: Any, store: Any) -> int:
     for goal_id, n in past:
         async with db.session() as s:
             open_day = await s.scalar(  # the order every writer takes: the open session, the goal, the cycle
-                select(GoalSession.sched_date)
+                select(review_flow.session_day(settings))
                 .where(
                     GoalSession.agent_id == settings.agent_id,
                     GoalSession.goal_id == goal_id,

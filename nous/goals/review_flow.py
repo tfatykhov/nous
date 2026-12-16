@@ -27,7 +27,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from sqlalchemy import func, select, update
+from sqlalchemy import Date, cast, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from nous import team_task
@@ -73,13 +73,22 @@ def enabled(settings: Any) -> bool:
 
 
 def applicable_day(settings: Any, goal: Goal, row: GoalSession | None, now: datetime) -> date | None:
-    """The day a goal's work belongs to: None for a one-off goal; for a daily goal the open session's stored day, else
-    today's (``pacing.session_day``)."""
+    """The day a goal's work belongs to: None for a one-off goal; for a daily goal the session's day
+    (``session_day``), with no session today's."""
     if goal.daily_at_minute is None:
         return None
-    if row is not None and row.sched_date is not None:
-        return row.sched_date
+    if row is not None:
+        return row.sched_date or pacing.session_day(settings, row.started_at)
     return pacing.session_day(settings, now)
+
+
+def session_day(settings: Any) -> Any:
+    """A session's day in SQL, as ``applicable_day`` reads one: its stored day, else (a session started while the goal
+    ran once, or before migration 150) the date it started in the pacing zone, in UTC with pacing off. The one rule of
+    which sessions a daily cycle takes in, checks and ends."""
+    tz = pacing.zone(settings)
+    started = func.timezone("UTC" if tz is None else tz.key, GoalSession.started_at)
+    return func.coalesce(GoalSession.sched_date, cast(started, Date))
 
 
 async def current_cycle(s: AsyncSession, agent_id: str, goal_id: uuid.UUID) -> GoalReviewCycle | None:
@@ -173,7 +182,7 @@ async def ensure_cycle(
     if cycle.current:
         sessions = select(GoalSession.id).where(GoalSession.agent_id == agent_id, GoalSession.goal_id == goal.id)
         if cycle.sched_date is not None:
-            sessions = sessions.where(GoalSession.sched_date == cycle.sched_date)
+            sessions = sessions.where(session_day(settings) == cycle.sched_date)
         joined = await s.execute(
             update(TeamTask)
             .where(
@@ -722,13 +731,13 @@ UNREVIEWED_WORK = (
 )
 
 
-async def unbound_work(s: AsyncSession, goal: Goal, day: date | None) -> bool:
+async def unbound_work(s: AsyncSession, settings: Any, goal: Goal, day: date | None) -> bool:
     """Whether a build task of the goal's work (of ``day``'s sessions for a goal that runs every day) belongs to no
     review cycle: given out while the review was off. The next ``ensure_cycle`` takes it in, which needs a new
     review."""
     sessions = select(GoalSession.id).where(GoalSession.agent_id == goal.agent_id, GoalSession.goal_id == goal.id)
     if day is not None:
-        sessions = sessions.where(GoalSession.sched_date == day)
+        sessions = sessions.where(session_day(settings) == day)
     found = await s.scalar(
         select(TeamTask.id)
         .where(
@@ -763,7 +772,7 @@ async def current_pass(
         return None, "the review is held for the owner; do not claim done"
     if cycle.state != "open":  # cleared (the day was confirmed) or closed: no PASS for more work
         return None, NOT_REVIEWED
-    if await unbound_work(s, goal, day):
+    if await unbound_work(s, settings, goal, day):
         return None, UNREVIEWED_WORK
     latest = await latest_review(s, cycle)
     if latest is None or latest.state != "pass":

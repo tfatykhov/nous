@@ -392,7 +392,7 @@ async def test_a_check_finishes_only_the_claim_it_confirmed_under_its_own_pass(r
     assert (await goal_row(w, w.goal)).state == "paused"
 
 
-async def test_a_late_claim_after_the_session_ended_is_refused_and_a_late_note_is_kept(
+async def test_a_late_claim_after_the_session_ended_is_refused_on_audited_off_and_a_late_note_is_kept(
     runner_env, tmp_path  # noqa: F811
 ):
     from datetime import UTC, datetime
@@ -407,3 +407,52 @@ async def test_a_late_claim_after_the_session_ended_is_refused_and_a_late_note_i
     assert await journal(w, w.goal, "done_claim") == []
     said, error = await note(w)(kind="progress", text="Found one more price.")
     assert not error, said
+    w.env.settings._goal_review_enabled = False  # off: the late claim is kept as before, with its audit line
+    said, error = await note(w)(kind="done_claim", text="All done.")
+    assert not error and "changes nothing" in said, said
+    [claim] = await journal(w, w.goal, "done_claim")
+    audit = [r for r in await journal(w, w.goal, "state") if "was not reviewed" in r.text]
+    assert claim.evidence == [] and [r.seq for r in audit] == [claim.seq + 1]
+
+
+async def test_a_one_off_made_daily_while_its_session_runs_keeps_work_given_out_while_off(
+    runner_env, tmp_path, monkeypatch  # noqa: F811
+):
+    from datetime import UTC, datetime
+
+    import test_team_review_runs
+
+    from nous.goals import pacing
+
+    async def made_daily(*args, **kwargs):  # the session started one-off (no stored day), then the goal ran daily
+        w = await world(*args, **kwargs)
+        plan = [{"id": "s1", "text": "Send the prices", "status": "open"}]
+        async with w.db.session() as s:
+            values = {"daily_at_minute": 0, "delivery_rule": RULE, "plan": plan}
+            await s.execute(update(Goal).where(Goal.id == w.goal.id).values(**values))
+            await s.commit()
+        return w
+
+    monkeypatch.setattr(test_team_review_runs, "world", made_daily)
+    w = await ready(runner_env, tmp_path)
+    await answer(w, APPROVE)
+    assert await answer(w, AGREE) == "pass"
+    today = pacing.session_day(w.env.settings, datetime.now(UTC))
+    async with w.db.session() as s:
+        assert (await s.get(GoalSession, w.row.id)).sched_date is None
+    assert (await cycle_now(w)).sched_date == today  # the work bound to today's cycle
+    w.env.settings._goal_review_enabled = False
+    said, error = await assign(w, on=tools(w, arrival_n=2), member="Reader 2", title="More prices")
+    assert not error, said
+    out_file(w, int(said.split()[1].rstrip(",")), "more.csv", "kettle,9.99\n")
+    await finish_runs(w)
+    w.env.settings._goal_review_enabled = True
+    said, error = await note(w)(kind="done_claim", text="All done.")
+    assert error and "given out while the owner's review was off" in said, said
+    async with w.db.session() as s:  # the day's scheduling reads the same rule
+        assert await review_flow.fixing_today(s, w.env.settings, await s.get(Goal, w.goal.id), today)
+    await add_receipt(w)
+    said = await w.store.verify_delivery(w.goal.id)  # the receipt's finish
+    assert "does not finish yet: work was given out while the owner's review was off" in said, said
+    await w.store.reconcile_deliveries()
+    assert (await goal_row(w, w.goal)).state == "active"
