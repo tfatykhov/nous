@@ -463,13 +463,15 @@ async def test_switched_off_while_the_last_agree_is_read_publishes_nothing(runne
 
 async def test_switched_off_at_a_roles_start_starts_nothing(runner_env, tmp_path, monkeypatch):  # noqa: F811
     w = await ready(runner_env, tmp_path)
-    original = team_task.write_copies
+    from nous.goals.team_tools import TeamTools
 
-    def write(*args, **kwargs):
-        w.env.settings._goal_review_enabled = False  # the role's input is written; its run is not made yet
-        return original(*args, **kwargs)
+    original = TeamTools._numbers
 
-    monkeypatch.setattr(team_task, "write_copies", write)
+    async def numbers(*args, **kwargs):
+        w.env.settings._goal_review_enabled = False  # while the role's start reads the budget; no run made yet
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(TeamTools, "_numbers", numbers)
     assert await answer(w, {"verdict": "approve"}) is None
     assert [(t.role, t.state) for t in await turns(w)] == [("reviewer", "running")]  # nothing of the step kept
 
