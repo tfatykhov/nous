@@ -1,15 +1,5 @@
-"""The team-goal review quality gate: built, inactive (PR B; codex-tasks/TEAM-REVIEW-SPEC-FINAL-2026-12-15.md).
-
-Pure helpers the gate will use once ``REVIEW_ACTIVE`` is on (PR D): the report text as frozen, the candidate digest,
-the review model, the frozen cases and the verdict validator with its strict JSON decoding. Nothing here is called by a
-live goal: ``task_assign`` refuses a ``review`` argument while the gate is inactive (``team_tools.task_assign``).
-
-Left to PR D (the schema needs nothing more): check a claim's journal row against its agent, goal, kind and body at
-binding and at finish; check a send's attempt evidence (a ledger entry or Telegram attempt that succeeded, never an
-outcome value alone); give a review only a task of purpose ``review`` and of its own cycle at binding; refuse a review
-model while worker options are off (``worker_options.model_problem`` then checks nothing); run
-``backfill_session_days`` once before activation.
-"""
+"""Pure helpers of the team review (decision 65de7f90): the report text as frozen, the candidate digest, the review
+model, strict JSON decoding and the older verdict validator. The workflow itself is ``nous/goals/review_flow.py``."""
 
 from __future__ import annotations
 
@@ -31,10 +21,6 @@ from nous.goals import pacing
 from nous.goals.quote import _visible
 from nous.goals.store import JOURNAL_MAX_CHARS
 from nous.storage.database import Database
-
-REVIEW_ACTIVE = False  # PR D turns the gate on
-# The nous_system.config key of an agent's activation marker (the table's key is its only key): written by PR D only.
-ACTIVATION_KEY_PREFIX = "goal_review_activated_at:"
 
 # The review model: ``auto`` picks by the size of the candidate. Thresholds are initial constants (owner, spec v4).
 REVIEW_MODEL_AUTO = "auto"

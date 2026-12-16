@@ -49,7 +49,7 @@ from nous.autonomy.tool_labels import tool_label
 from nous.brain import continuation, intentions
 from nous.brain.intentions import AUTHORITY_INTERNAL, IntentionSpec
 from nous.cognitive.ledger_store import redact_output, secret_matches
-from nous.goals import review, spend
+from nous.goals import review, review_flow, spend
 from nous.goals.store import format_short_id, grant_identity
 from nous.goals.team_work import (
     BLOCKED,
@@ -73,6 +73,7 @@ from nous.judge import brief_judge, instructions
 from nous.storage.database import Database
 from nous.storage.models import (
     Goal,
+    GoalReview,
     GoalSession,
     Intention,
     IntentionProposal,
@@ -147,6 +148,7 @@ NO_TIME = "there is no time left for a check in this step; end it with continue 
 ENDED = "this session has ended: report what came back, and the next session goes on from there"
 LAST_ROUND = "this is the last planning round of this session, and no result would reach another: end it with report"
 
+PURPOSES = ("build", "delivery")  # what a lead may give out; a review is the harness's
 TASK_ASSIGN_SCHEMA: dict[str, Any] = {
     "name": "task_assign",
     "description": (
@@ -253,6 +255,13 @@ TASK_ASSIGN_SCHEMA: dict[str, Any] = {
                 f"{team_task.INPUTS_CHARS_MAX:,} characters.",
             },
             "task": {"type": "integer", "description": "The number of a task that was not started, to try it again."},
+            "purpose": {
+                "type": "string",
+                "enum": list(PURPOSES),
+                "description": "Optional. delivery: a task that hands on finished work whose review passed, such as an "
+                "upload or a merge; it is refused before the review passed and does not change the reviewed work. "
+                "Left out: build.",
+            },
             "justify": {
                 "type": "string",
                 "description": f"With task: why a detail is needed, at most {JUSTIFY_MAX}. The check reads it.",
@@ -276,6 +285,62 @@ TEAM_STATUS_SCHEMA: dict[str, Any] = {
             "artifact_offset": {"type": "integer", "minimum": 0, "description": "Skip this many output paths."},
         },
     },
+}
+
+
+READY_FOR_REVIEW_SCHEMA: dict[str, Any] = {
+    "name": "ready_for_review",
+    "description": (
+        "Call this once the team's work on this goal is finished, before you deliver it or claim done: an independent "
+        "reviewer checks the work against the goal. Every task must be done, dropped, or redone by a later done task "
+        "(continues). The files you name are frozen as they are now. If the review finds problems, it tells you what "
+        "they are: give out the fixes, then call ready_for_review again. After it passes, deliver where the goal asks "
+        "(a member's upload or merge is a task with purpose delivery), then claim done with goal_note. Any other task "
+        "given out after this call makes the frozen work stale."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "summary": {
+                "type": "string",
+                "description": "What was done, as the report you would give the owner, at most 4,000 characters. "
+                "Name the choices you made that the goal did not set.",
+            },
+            "outputs": {
+                "type": "array",
+                "items": {"type": "string"},
+                "maxItems": review_flow.OUTPUTS_MAX,
+                "description": "The files the work made, each relative to the workspace, under "
+                "intentions/<root>/tasks/ of this goal's sessions; a folder ends with / and stands for every file "
+                "in it. Leave it out when the summary is the whole work.",
+            },
+            "commits": {
+                "type": "array",
+                "maxItems": review_flow.COMMITS_MAX,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "repo": {"type": "string", "description": "owner/name, a repository of this goal"},
+                        "base": {"type": "string", "description": "the full SHA the work started from"},
+                        "head": {"type": "string", "description": "the full SHA of the finished work"},
+                    },
+                    "required": ["repo", "base", "head"],
+                },
+                "description": "For code in a repository: the commits that hold the work.",
+            },
+        },
+        "required": ["summary"],
+    },
+}
+REVIEW_SAYS = {
+    "queued": "is frozen and queued for the review",
+    "frozen": "is under review",
+    "running": "is under review",
+    "pass": "passed the review: deliver it where the goal asks (a member's part as a task with purpose delivery), "
+    "then claim done with goal_note",
+    "findings": "did not pass: give out the fixes the review named, then call ready_for_review again",
+    "unresolved": "is held for the owner: the reviewer and the critic did not agree",
+    "failed": "is held for the owner: the review could not run",
 }
 
 
@@ -316,6 +381,7 @@ class Asked:
     after: tuple[int, ...] = ()  # of a new task: the tasks it waits on (a retry keeps its row's)
     waited: bool = False  # the waiting task ``retry`` as it stands, started now that its tasks are done
     note: str = ""  # said after the answer: the tools the brief names that the member was not given
+    purpose: str = "build"  # or delivery: a task that hands on work whose review passed
     difficulty: str | None = None  # as the lead rated it; None only for a task of before migration 151 (``_stood``)
     model_source: str | None = None  # explicit, type or difficulty: where ``model`` came from
     selection: dict[str, Any] | None = None  # the call's type, model and difficulty (None for each left out)
@@ -634,7 +700,7 @@ class TeamTools:
     # ---- task_assign -------------------------------------------------------------------------------------------
 
     async def task_assign(self, **kwargs: Any) -> tuple[str, bool]:
-        if "review" in kwargs and not review.REVIEW_ACTIVE:  # the review gate is built but off; before the hooks below
+        if "review" in kwargs:  # a review is the harness's, never a builder's; before the hooks below
             return "Error: task_assign has no argument named review. Nothing was started.", True
         try:
             text, is_error = await self._answered(self._task_assign(kwargs))
@@ -780,6 +846,9 @@ class TeamTools:
         if len(artifacts) > team_task.ARTIFACTS_MAX or len(set(artifacts)) != len(artifacts):
             raise _Refused(f"give at most {team_task.ARTIFACTS_MAX} distinct artifacts to a member")
         model, difficulty = kwargs.get("model") or None, kwargs.get("difficulty")
+        purpose = kwargs.get("purpose", "build")
+        if purpose not in PURPOSES:
+            raise _Refused("purpose is build or delivery")
         if model is not None and not isinstance(model, str):
             raise _Refused("model must be a model id")
         if difficulty is not None and difficulty not in worker_options.DIFFICULTIES:
@@ -824,6 +893,7 @@ class TeamTools:
             difficulty=difficulty,
             model_source=source,
             selection=selection,
+            purpose=purpose,
             persona=persona,
             inputs=tuple(inputs),
             relay=relay,
@@ -1523,6 +1593,7 @@ class TeamTools:
         if asked.retry is None:
             return TeamTask(
                 id=uuid.uuid4(),
+                purpose=asked.purpose,
                 agent_id=self._agent_id,
                 goal_id=self._ref.goal_id,
                 session_id=self._ref.session_id,
@@ -1582,6 +1653,8 @@ class TeamTools:
                 task = self._task_row(views, asked, digest, digests, goal)
                 if checked:
                     task.check_rounds = round_n
+                if review_flow.enabled(settings):  # a new or redone task changes the work a review would see
+                    await self._bind_cycle(s, row, goal, task)
                 dropped = await self._drop_held(s, row, goal, views, asked, task) if asked.retry is None else ""
                 _stopped, pending = waits_on(views, task.after)
                 budget = _handed_budget(goal, asked, files)
@@ -1689,6 +1762,147 @@ class TeamTools:
         return (
             f"Task {n} was given to {asked.member} and is queued (run {run_id}). It writes in {folder}/. {numbers}"
             f"{dropped}"
+        )
+
+    async def _bind_cycle(self, s: AsyncSession, row: GoalSession, goal: Goal, task: TeamTask) -> None:
+        """Under the session's and the goal's locks: ``task`` joins the goal's review cycle. A build task changes the
+        work, so a candidate frozen or passed before it no longer counts; a delivery task is refused until the
+        review passed and leaves the reviewed work as it is."""
+        now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
+        cycle = await review_flow.ensure_cycle(s, self._settings, goal, row, opened_by="assignment", now=now)
+        if cycle is None:
+            return
+        if task.purpose == "delivery":
+            latest = await review_flow.latest_review(s, cycle)
+            if latest is None or latest.state != "pass" or latest.rev != cycle.rev:
+                raise _Refused("deliver after the review passes: call ready_for_review once the work is finished")
+            task.cycle_n = cycle.n
+            return
+        task.cycle_n = cycle.n
+        await review_flow.bump_rev(s, cycle, now)
+
+    # ---- ready_for_review --------------------------------------------------------------------------------------
+
+    async def ready_for_review(self, **kwargs: Any) -> tuple[str, bool]:
+        try:
+            return await self._ready_for_review(kwargs), False
+        except (*_REFUSALS, review_flow.NotReady, review.ReviewRefused) as refused:
+            return f"Error: {_why_refused(refused)}. Nothing was frozen.", True
+        except Exception as exc:
+            logger.warning("review: ready_for_review failed: %s", _trace(exc))
+            return FAILED.format(tool="ready_for_review").replace("started", "frozen"), True
+
+    async def _ready_for_review(self, kwargs: dict[str, Any]) -> str:
+        """Freeze the finished work of the goal's review cycle as its next candidate, queued for review. Read under
+        the locks, frozen outside them, then checked again under them before anything is written."""
+        settings = self._settings
+        if not review_flow.enabled(settings):
+            raise _Refused("the owner has the review switched off: deliver and claim done as before")
+        summary = kwargs.get("summary")
+        summary = review.report_body(summary if isinstance(summary, str) else "")
+        if (found := secret_found(summary)) is not None:
+            raise _Refused(f"the summary holds what looks like a password or a key, {found}")
+        outputs = kwargs.get("outputs") or []
+        if (
+            not isinstance(outputs, list)
+            or not all(isinstance(o, str) for o in outputs)
+            or len(outputs) > review_flow.OUTPUTS_MAX
+            or len(set(outputs)) != len(outputs)
+        ):
+            raise _Refused(f"outputs must be a list of at most {review_flow.OUTPUTS_MAX} different paths")
+        async with self._db.session() as s:
+            row, goal = await self._locked(s)
+            if not row.team:
+                raise _Refused("only the lead of a team reviews its work")
+            commits = review_flow.commits_of(kwargs.get("commits"), goal)
+            now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
+            cycle = await review_flow.ensure_cycle(s, settings, goal, row, opened_by="ready_for_review", now=now)
+            if cycle is None or not cycle.current:
+                raise _Refused("this session's day is over: the next session goes on")
+            if cycle.state == "held":
+                raise _Refused("the review of this work is held for the owner, who decides what comes next")
+            problems = review_flow.unready(await review_flow.cycle_tasks(s, cycle), row.n)
+            if problems:
+                raise _Refused(
+                    "the work is not finished: "
+                    + "; ".join(problems[:10])
+                    + ". Wait for the results, give the work out again, or redo a task with continues, then call "
+                    "ready_for_review again"
+                )
+            n, rev, criteria = cycle.n, cycle.rev, review_flow.intent_hash(goal)
+            roots = await review_flow.goal_roots(s, self._agent_id, goal.id)
+            await s.commit()  # a new cycle and the session's tasks it took in
+        review_id, goal_id = uuid.uuid4(), self._ref.goal_id
+        items = await asyncio.to_thread(review_flow.freeze, settings.workspace_dir, outputs, roots, goal_id, review_id)
+        digest = review_flow.candidate_digest(items, summary, commits, criteria)
+        try:
+            async with self._db.session() as s:
+                row, goal = await self._locked(s)
+                cycle = await review_flow.current_cycle(s, self._agent_id, goal_id)
+                if cycle is None or (cycle.n, cycle.rev) != (n, rev) or review_flow.intent_hash(goal) != criteria:
+                    raise _Refused(
+                        "the work or the goal changed while it was frozen: call ready_for_review again once it is "
+                        "finished"
+                    )
+                if cycle.state == "held":
+                    raise _Refused("the review of this work is held for the owner, who decides what comes next")
+                latest = await review_flow.latest_review(s, cycle)
+                if latest is not None and (latest.digest, latest.rev) == (digest, rev) and latest.state != "stale":
+                    review_flow.drop_snapshot(settings.workspace_dir, goal_id, review_id)
+                    return f"Candidate {latest.generation} of this work {REVIEW_SAYS.get(latest.state, 'is held')}."
+                failed = await review_flow.failures(s, cycle)
+                if failed >= 2:
+                    raise _Refused("this work failed two reviews and waits for the owner")
+                await review_flow.stale_live(s, cycle)
+                generation = 1 if latest is None else latest.generation + 1
+                now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
+                request = {
+                    "summary": summary,
+                    "outputs": outputs,
+                    "commits": commits,
+                    "intent": review_flow.intent(goal),
+                    "session_n": row.n,
+                }
+                s.add(
+                    GoalReview(
+                        id=review_id,
+                        agent_id=self._agent_id,
+                        goal_id=goal_id,
+                        cycle_n=n,
+                        round=failed + 1,
+                        generation=generation,
+                        request=request,
+                        request_hash=review_flow._sha(request),
+                        criteria_rev=criteria,
+                        requirements=[],
+                        cases=[],
+                        digest=digest,
+                        rev=rev,
+                        state="queued",
+                        frozen_at=now,
+                    )
+                )
+                await s.flush()
+                s.add_all(review_flow.item_rows(self._agent_id, review_id, items))
+                cycle.version += 1
+                cycle.updated_at = now
+                self._store.add_journal_row(
+                    s,
+                    goal_id,
+                    "state",
+                    f"Work ready for review: candidate {generation} of cycle {n}, {len(items)} files, "
+                    f"{len(commits)} commits",
+                    actor="chain",
+                    session_n=row.n,
+                )
+                await s.commit()
+        except BaseException:
+            review_flow.drop_snapshot(settings.workspace_dir, goal_id, review_id)
+            raise
+        return (
+            f"Candidate {generation} is frozen ({len(items)} files, {len(commits)} commits) and queued for an "
+            "independent review; its result comes back to you. Until it passes, a done_claim is refused, and a task "
+            "given out meanwhile makes it stale."
         )
 
     async def _drop_held(
@@ -2336,7 +2550,10 @@ def make_team_tools(tools: TeamTools) -> dict[str, tuple[dict[str, Any], Executo
     schema = TASK_ASSIGN_SCHEMA
     if tools.box_on:
         schema = {**schema, "description": f"{schema['description']} {BOX_HINT}"}
-    return {
+    made = {
         "task_assign": (schema, tools.task_assign),
         "team_status": (TEAM_STATUS_SCHEMA, tools.team_status),
     }
+    if review_flow.enabled(tools._settings):
+        made["ready_for_review"] = (READY_FOR_REVIEW_SCHEMA, tools.ready_for_review)
+    return made

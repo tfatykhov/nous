@@ -149,6 +149,8 @@ async def test_all_tables_exist(db):
         ("brain", "goal_review_items"),
         ("brain", "goal_review_observations"),
         ("brain", "goal_review_dispatches"),
+        # the review's role runs (migration 152)
+        ("brain", "goal_review_turns"),
         # heart (21)
         ("heart", "episodes"),
         # heart.episode_decisions dropped by migration 068 (no runtime writer;

@@ -1160,7 +1160,8 @@ async def test_a_task_of_another_agent_is_not_found(runner_env, tmp_path):  # no
     w = await boxed(runner_env, tmp_path)
     _row, stamp = await given(w)
     async with w.db.session() as s:
-        await s.execute(update(TeamTask).where(TeamTask.id == stamp.task_id).values(agent_id=f"o-{uuid.uuid4().hex}"))
+        other = f"o-{uuid.uuid4().hex}"
+        await s.execute(update(TeamTask).where(TeamTask.id == stamp.task_id).values(agent_id=other, cycle_n=None))
         await s.commit()
     with pytest.raises(box_tools._NotAllowed, match=box_tools.NOT_CHECKED):
         await w.tools.access(stamp)

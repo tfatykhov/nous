@@ -111,6 +111,8 @@ TOOL_CLASSES: Mapping[str, ToolClass] = MappingProxyType({
     # F124: a coordinator gives a member a task, and reads how its tasks stand (per-turn extra tools, the same way).
     "task_assign": _reach(_SPAWN, private=False, out=False),
     "team_status": _reach(_READ, private=False, out=False),
+    # The team review: the coordinator declares the finished work ready, and the harness freezes it for review.
+    "ready_for_review": _reach(_WRITE, private=False, out=False),
     "run_python": _reach(_WRITE, private=True, out=True),  # the floor; code that reaches the network is external
     "bash": _reach(_WRITE, private=True, out=True),  # the floor; classify_side_effect reads the command itself
     # start other agent work — NOT compensable: cancelling a schedule or check

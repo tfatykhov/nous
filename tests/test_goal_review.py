@@ -370,7 +370,7 @@ async def test_one_current_cycle_per_goal_one_per_day_and_ownership(runner_env, 
     await _refused_row(
         w, "23505", "uq_goal_review_cycles_day", _cycle(w, 2, sched_date=date(2026, 12, 15))
     )  # one cycle per goal day
-    await _add(w, _cycle(w, 2, sched_date=date(2026, 12, 16), state="held", hold_reason="round 2"))
+    await _add(w, _cycle(w, 2, sched_date=date(2026, 12, 16), state="held", hold_reason="two_failed_reviews"))
     async with w.db.session() as s:
         made = await s.get(GoalReviewCycle, (w.goal.id, 2))
     assert (made.version, made.rev, made.notice_sent, made.carried, made.activated_at) == (0, 0, False, [], None)
@@ -390,10 +390,12 @@ async def test_rounds_queued_rows_and_one_live_round(runner_env, tmp_path):  # n
     )  # frozen needs its rev
     first = _review(w)  # queued: no task, run, digest, model or rev yet
     await _add(w, first)
-    await _refused_row(w, "23505", "uq_goal_reviews_live", _review(w, 2))  # a second live round in the cycle
-    await _refused_row(w, "23505", "uq_goal_reviews_round", _review(w, 1, state="invalid"))  # round 1 twice
+    await _refused_row(w, "23505", "uq_goal_reviews_live", _review(w, 2, generation=2))  # a second live review
+    await _refused_row(
+        w, "23505", "uq_goal_reviews_generation", _review(w, 1, state="invalid")
+    )  # candidate 1 twice (migration 152)
     await _sql(w, "UPDATE brain.goal_reviews SET state = 'invalid', recovered_at = now() WHERE id = :i", i=first.id)
-    second = _review(w, 2, state="frozen", **FROZEN)
+    second = _review(w, 2, state="frozen", generation=2, **FROZEN)
     await _add(w, second)
     item = dict(agent_id=w.agent, review_id=second.id, role="deliverable", snapshot_path="s", sha256=SHA, size=1)
     await _add(w, GoalReviewItem(name="Report.pdf", original_path="out/Report.pdf", **item))
@@ -634,7 +636,6 @@ async def test_a_cycles_session_a_reviews_task_and_a_receipts_dispatch_are_of_th
 
 
 def test_no_live_schema_offers_a_review():
-    assert review.REVIEW_ACTIVE is False
     for schema in (TASK_ASSIGN_SCHEMA, TEAM_STATUS_SCHEMA):
         assert "review" not in schema["input_schema"]["properties"]
         assert '"review"' not in json.dumps(schema).lower()  # no key at any depth; the word may be in prose

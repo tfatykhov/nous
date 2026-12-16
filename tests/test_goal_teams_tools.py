@@ -623,7 +623,7 @@ async def test_a_service_refuses_an_output_of_another_goal_or_a_private_task(run
             title="Other", objective="o", done_when="d", proposed_by="owner", origin_channel=w.goal.origin_channel
         )
         async with w.db.session() as s:
-            await s.execute(update(TeamTask).where(TeamTask.id == producer.id).values(goal_id=other.id))
+            await s.execute(update(TeamTask).where(TeamTask.id == producer.id).values(goal_id=other.id, cycle_n=None))
             await s.commit()
     path = f"intentions/{producer.root_id}/tasks/{producer.n}/out/build.bin"
     target = tmp_path / path
