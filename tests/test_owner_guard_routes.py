@@ -179,6 +179,8 @@ OWNER_ROUTES: dict[tuple[str, str], tuple[bytes, int, dict[str, object] | None]]
                     "deadline", "note", "contained", "commands",
                 )
             ),
+            "/goals/reviews/activate",
+            "/goals/G-0001/review/restart",
         )
     },
     # F115 per-goal tools: a goal's tool changes, with goals off (the default)
@@ -585,7 +587,7 @@ def test_exactly_the_owner_routes_are_guarded(tmp_path) -> None:
         | JUDGE_SECOND_ROUTE_SET
         | TOOL_LOADING_ROUTE_SET
     )
-    assert len(GOAL_ROUTE_SET) == 32
+    assert len(GOAL_ROUTE_SET) == 34
     assert len(AUTONOMY_ROUTE_SET) == 17
     assert len(JUDGE_SECOND_ROUTE_SET) == 5
     assert len(TOOL_LOADING_ROUTE_SET) == 2

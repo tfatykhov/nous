@@ -82,6 +82,12 @@ The files the owner attaches to a goal (``nous.goals.attachments``): ``POST /goa
 size one file may have, as base64, and a longer one is 413) and ``DELETE /goals/{ref}/attachments/{file}``, each
 answered with the goal in full, whose detail lists them (``attachments``). A refusal of the module is its status and
 sentence.
+
+The team review gate's owner side (``nous/goals/review_contract.py``): a goal's detail carries ``review`` (the
+service's view, bounded, with no cycle unless the mode is ``ready``), ``POST /goals/reviews/activate`` records the
+owner's request (202, it takes effect at the next restart) and ``POST /goals/{ref}/review/restart`` (``{n, version}``)
+restarts the fixing of a held cycle; a refusal is ``{"error", "code"}`` with its status (409 or 503). With no service
+the view is ``blocked`` and both changes are 503.
 """
 
 from __future__ import annotations
@@ -91,8 +97,8 @@ import base64
 import binascii
 import hmac
 import json
-import re
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
@@ -116,7 +122,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from nous import team_task
+from nous import team_task, telegram_intake
 from nous.api import tool_policy
 from nous.api.autonomy_routes import registered_tools, tool_classes_words, tool_group
 from nous.api.owner_guard import OwnerGuard
@@ -126,7 +132,6 @@ from nous.autonomy.sandbox import GoalSandbox
 from nous.brain.continuation import owner_channel
 from nous.goals import activity as goal_activity
 from nous.goals import attachments as goal_attachments
-from nous import telegram_intake
 from nous.goals import awaiting as goal_awaiting
 from nous.goals import commands as goal_commands
 from nous.goals import default_prompt, pacing, team_view
@@ -135,6 +140,7 @@ from nous.goals.delivery_rule import DeliveryRule, configured_chat
 from nous.goals.driver import HELD_WORDS
 from nous.goals.envelope import _RANGES, PRESETS, STALL_RANGE
 from nous.goals.grants import CREATE_CONFIRM, identity_token, lead_sentence, never_sentence, not_ready, words_for
+from nous.goals.review_contract import ACTIVATE_ROUTE, RESTART_ROUTE, ReviewActionRefused, ReviewView
 from nous.goals.seed import SPEND_NOTE
 from nous.goals.spend import goal_spent
 from nous.goals.store import (
@@ -255,6 +261,13 @@ class _Body(BaseModel):
 
 class NoBody(_Body):
     """The body of an action that takes nothing: empty, or ``{}``."""
+
+
+class RestartFixing(_Body):
+    """``POST /goals/{ref}/review/restart``: the held cycle and its version, as the goal's ``review`` showed them."""
+
+    n: StrictInt = Field(ge=1)
+    version: StrictInt = Field(ge=0)
 
 
 class TelegramIntake(_Body):
@@ -837,6 +850,67 @@ def made_only(goal: Goal) -> dict[str, Any]:
     }
 
 
+# The goal's ``review`` field (nous/goals/review_contract.py): findings and checks are the reviewer's text, untrusted,
+# so they are sent bounded in number and length; a surface renders them as text.
+REVIEW_FINDINGS_SHOWN = 20
+REVIEW_CHECKS_SHOWN = 40
+REVIEW_REFS_SHOWN = 10
+REVIEW_TEXT_CHARS = 500
+REVIEW_REF_CHARS = 120
+REVIEW_UNAVAILABLE = "Review is not available on this server now."
+
+
+def review_field(view: Any, settings: Any) -> dict[str, Any]:
+    """The ``review`` field of a goal from its ``ReviewView``: bounded, and with no cycle unless the mode is ``ready``.
+    None, a view without every field or of another mode reads as ``blocked`` (fail closed, never dormant)."""
+    whole = isinstance(view, dict) and view.keys() >= ReviewView.__annotations__.keys()
+    mode = view["mode"] if whole else None
+    if mode not in ("dormant", "ready"):
+        return {
+            "mode": "blocked",
+            "pending_restart": False,
+            "enabled": settings.goal_review_enabled,
+            "model": settings.goal_review_model,
+            "cycle": None,
+        }
+    cycle = view.get("cycle") if mode == "ready" else None
+    return {
+        "mode": mode,
+        "pending_restart": view.get("pending_restart") is True,
+        "enabled": view.get("enabled") is True,
+        "model": clip(str(view.get("model", "")), REVIEW_REF_CHARS),
+        "cycle": None if cycle is None else _review_cycle(cycle),
+    }
+
+
+def _review_cycle(cycle: dict[str, Any]) -> dict[str, Any]:
+    reason = cycle.get("hold_reason")
+    return {
+        "n": int(cycle["n"]),
+        "version": int(cycle["version"]),
+        "state": str(cycle["state"]),
+        "sched_date": None if cycle.get("sched_date") is None else str(cycle["sched_date"]),
+        "round": int(cycle.get("round", 0)),
+        "hold_reason": None if reason is None else clip(str(reason), REVIEW_TEXT_CHARS),
+        "findings": [clip(str(text), REVIEW_TEXT_CHARS) for text in cycle.get("findings", [])[:REVIEW_FINDINGS_SHOWN]],
+        "findings_total": len(cycle.get("findings", [])),
+        "checks": [
+            {
+                "id": clip(str(check["id"]), REVIEW_REF_CHARS),
+                "result": check["result"] if check["result"] in ("pass", "fail", "not_run") else "not_run",
+                "refs": [clip(str(ref), REVIEW_REF_CHARS) for ref in check.get("refs", [])[:REVIEW_REFS_SHOWN]],
+            }
+            for check in cycle.get("checks", [])[:REVIEW_CHECKS_SHOWN]
+        ],
+        "checks_total": len(cycle.get("checks", [])),
+        "can_restart": cycle.get("can_restart") is True,
+    }
+
+
+def _refused(exc: ReviewActionRefused) -> JSONResponse:
+    return JSONResponse({"error": str(exc), "code": exc.code}, status_code=exc.status)
+
+
 def _error(status: int, message: str) -> JSONResponse:
     return JSONResponse({"error": message}, status_code=status)
 
@@ -974,12 +1048,22 @@ def build_goal_routes(
     driver: Any = None,
     dispatcher: Any = None,
     grants: Any = None,
+    review: Any = None,
 ) -> list[Route]:
     """The goal routes, every one behind ``guard``. ``goals`` is None with the flag off. ``driver`` is the app's
     goal driver component (main.py passes its lazy proxy, falsy until the lifespan built one), read at each request;
-    so are ``dispatcher`` (the tool dispatcher) and ``grants`` (the view of the goals' tool grants, F115 per-goal
-    tools; falsy with that flag off). Literal paths come before ``/goals/{ref}``."""
+    so are ``dispatcher`` (the tool dispatcher), ``grants`` (the view of the goals' tool grants, F115 per-goal
+    tools; falsy with that flag off) and ``review`` (the review gate's ``ReviewService``; falsy reads as ``blocked``).
+    Literal paths come before ``/goals/{ref}``."""
     agent_id = settings.agent_id
+
+    async def review_of(goal: Goal) -> dict[str, Any]:
+        """The goal's ``review`` field; ``blocked`` with no service, or when its view fails or has another shape."""
+        try:
+            return review_field(await review.view(agent_id, str(goal.id)) if review else None, settings)
+        except Exception as exc:
+            logger.warning("Review: the view of a goal could not be read (%s)", type(exc).__name__)
+            return review_field(None, settings)
 
     async def refresh_grants(goal_id: UUID) -> bool:
         """Read the goal's tool grants into the runner's view again; False when that failed (the view is then empty
@@ -1084,6 +1168,7 @@ def build_goal_routes(
             mode_ended=await mode_ended(goal),
             account=await asyncio.to_thread(lambda: sandbox_files.relay_login(sandbox_files.read_parts())),
         )
+        answer["review"] = await review_of(goal)
 
         if goal.delivery_rule:
             answer["delivery_rule"] = goal.delivery_rule
@@ -1848,7 +1933,51 @@ def build_goal_routes(
             return failed("removing a goal's file", exc)
         return await changed_answer(changed or goal, "removing a goal's file")
 
+    async def activate_review(request: Request) -> Response:
+        """POST /goals/reviews/activate: the owner's request, kept once; 202, as it takes effect at the next restart."""
+        if not goals:
+            return JSONResponse(GOALS_OFF, status_code=503)
+        try:
+            await _parse(request, NoBody)
+        except _BadRequest as exc:
+            return _error(400, str(exc))
+        if not review:
+            return _refused(ReviewActionRefused("not_available", REVIEW_UNAVAILABLE))
+        try:
+            result = await review.request_activation(agent_id, actor=ACTOR)
+        except ReviewActionRefused as exc:
+            return _refused(exc)
+        except Exception as exc:
+            return failed("requesting the review", exc)
+        return JSONResponse(
+            {"requested_at": str(result["requested_at"]), "pending_restart": result["pending_restart"] is True},
+            status_code=202,
+        )
+
+    async def restart_fixing(request: Request) -> Response:
+        """POST /goals/{ref}/review/restart: a new cycle of a held one-off goal, for the cycle and version shown."""
+        if not goals:
+            return JSONResponse(GOALS_OFF, status_code=503)
+        try:
+            body: RestartFixing = await _parse(request, RestartFixing)
+        except _BadRequest as exc:
+            return _error(400, str(exc))
+        ref = request.path_params["ref"]
+        try:
+            goal = await goals.get(ref)
+            if goal is None:
+                return _no_goal(ref)
+            if not review:
+                return _refused(ReviewActionRefused("not_available", REVIEW_UNAVAILABLE))
+            result = await review.restart_fixing(agent_id, str(goal.id), n=body.n, version=body.version, actor=ACTOR)
+        except ReviewActionRefused as exc:
+            return _refused(exc)
+        except Exception as exc:
+            return failed("restarting the fixing", exc)
+        return JSONResponse({"n": int(result["n"])})
+
     return [
+        guard.route(ACTIVATE_ROUTE, activate_review, methods=["POST"]),
         guard.route("/goals/telegram-intake", telegram_goal, methods=["POST"]),
         guard.route("/goals", list_goals, methods=["GET"]),
         guard.route("/goals", create, methods=["POST"]),
@@ -1867,6 +1996,7 @@ def build_goal_routes(
         guard.route("/goals/{ref}/tools/{tool}", remove_tool, methods=["DELETE"]),
         guard.route("/goals/{ref}/attachments", attach, methods=["POST"]),
         guard.route("/goals/{ref}/attachments/{file}", detach, methods=["DELETE"]),
+        guard.route(RESTART_ROUTE, restart_fixing, methods=["POST"]),
         action("approve", ApproveGoal, approve),
         action("pause", NoBody, lambda store, gid, _b, _p: store.pause(gid, actor=ACTOR)),
         action("resume", NoBody, lambda store, gid, _b, _p: store.resume(gid, actor=ACTOR)),

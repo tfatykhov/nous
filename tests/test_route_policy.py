@@ -168,6 +168,9 @@ ROUTE_RULE: dict[tuple[str, str], str] = {
     ("POST", "/goals/{ref}/contained"): OWNER,
     # Goal pacing: the owner changes a goal's session settings (with the flag off the store refuses)
     ("POST", "/goals/{ref}/sessions"): OWNER,
+    # The team review gate: the owner's request to activate it, and a restart of a held cycle's fixing
+    ("POST", "/goals/reviews/activate"): OWNER,
+    ("POST", "/goals/{ref}/review/restart"): OWNER,
     # F115 autonomy settings: the limits, the record of changes and the tools (reads included)
     ("GET", "/autonomy/limits"): OWNER,
     ("PUT", "/autonomy/limits/{key}"): OWNER,
