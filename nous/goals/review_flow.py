@@ -37,6 +37,8 @@ from nous.storage.models import Goal, GoalReview, GoalReviewCycle, GoalReviewIte
 LIVE = ("queued", "frozen", "running")
 # workspace/.nous-reviews/<goal>/<review>/: the frozen copies. A hidden name, so no turn held to its folders writes or
 # reads there (write_file, the lineage shell, the owner's extra folders, a member's folder, a task's inputs).
+# shortcut: bash with a goal's "run any command" grant, and the owner's chat, run as this user and can still write
+# here; a copy they change fails its hash (stale, never read), until H1 step B runs bash as another user.
 REVIEWS_DIR = ".nous-reviews"
 OUTPUTS_MAX = 40  # locators one call may name
 FILES_MAX = 200  # files of a candidate, folders expanded

@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import os
+import uuid
 from pathlib import Path
 
 import pytest
@@ -616,8 +617,6 @@ def test_a_stored_edge_to_a_later_task_settles_nothing():
 def test_no_restricted_write_reaches_the_frozen_copies(tmp_path):
     """The copies' root has a hidden name: write_file and the lineage shell of a turn, the owner's extra folders, a
     member's own folder and a task's inputs all refuse it, so no such turn can put a link in place of a folder of it."""
-    import uuid
-
     from nous import team_task
     from nous.api.execution_context import ExecutionContext
     from nous.api.tool_policy import _write_path_allowed, lineage_bash_allowed
@@ -689,3 +688,61 @@ async def test_a_folder_swapped_for_a_link_after_its_check_is_never_followed(run
     assert error and "a link or not a folder" in said, said
     assert not [p for p in outside.rglob("*") if p.is_file()]
     assert await reviews(w) == []
+
+
+def _frozen_one(tmp_path) -> tuple[uuid.UUID, uuid.UUID, review_flow.Item]:
+    """One output frozen into a review's folder, with no database: (goal id, review id, its item)."""
+    out = Path(tmp_path, "intentions", "r", "tasks", "1", "out", "a.txt")
+    out.parent.mkdir(parents=True)
+    out.write_bytes(b"kettle,9.99\n")
+    goal_id, review_id = uuid.uuid4(), uuid.uuid4()
+    [item] = review_flow.freeze(str(tmp_path), ["intentions/r/tasks/1/out/a.txt"], {("r", "1")}, goal_id, review_id)
+    return goal_id, review_id, item
+
+
+def test_a_tampered_copy_is_never_read(tmp_path):
+    from nous.goals import review_runs
+
+    _goal, _review, item = _frozen_one(tmp_path)
+    row = (item.name, item.snapshot_path, item.sha256)
+    assert review_runs.read_frozen(str(tmp_path), [row]) == {item.name: ["kettle,9.99"]}
+    Path(tmp_path, *item.snapshot_path.split("/")).write_bytes(b"kettle,0.01\n")
+    with pytest.raises(review_runs.Held, match="changed"):
+        review_runs.read_frozen(str(tmp_path), [row])
+    copies = {item.name: item.snapshot_path}
+    said = review_flow.files_changed(str(tmp_path), [item.name], {("r", "1")}, {item.name: item.sha256}, copies)
+    assert said == f"the frozen copy of {item.name} changed"  # the candidate is stale: its verdict counts for nothing
+
+
+def test_the_cleanup_never_follows_a_link(tmp_path, monkeypatch):
+    from nous.api.builtin_tools import _DIR_FD
+
+    goal_id, review_id, _item = _frozen_one(tmp_path)
+    outside = Path(tmp_path.parent, f"{tmp_path.name}-outside")
+    outside.mkdir()
+    Path(outside, "keep.txt").write_bytes(b"x")
+    folder = Path(tmp_path, *review_flow.snapshot_dir(goal_id, review_id).split("/"))
+    try:
+        os.symlink(outside, folder / "link", target_is_directory=True)
+    except OSError:
+        pytest.skip("this machine makes no symbolic links")
+    review_flow.drop_snapshot(str(tmp_path), goal_id, review_id)  # a link in the folder goes, not what it names
+    assert not folder.exists() and Path(outside, "keep.txt").exists()
+    if not _DIR_FD:
+        return  # shortcut: by path here (Windows), so a swap between the check and the removal is not caught
+    goal_id, review_id, _item = _frozen_one(Path(tmp_path, "second"))
+    original = review_flow._plain_dir
+
+    def swapped(workspace, parts, *, make):
+        at = original(workspace, parts, make=make)
+        if not make:  # checked: now the goal's folder becomes a link to the folder outside
+            goal_dir = Path(workspace, parts[0], parts[1])
+            os.rename(goal_dir, outside / "moved")
+            os.symlink(outside, goal_dir, target_is_directory=True)
+            Path(outside, parts[2]).mkdir()
+            Path(outside, parts[2], "keep.txt").write_bytes(b"x")
+        return at
+
+    monkeypatch.setattr(review_flow, "_plain_dir", swapped)
+    review_flow.drop_snapshot(str(Path(tmp_path, "second")), goal_id, review_id)
+    assert Path(outside, str(review_id), "keep.txt").exists()
