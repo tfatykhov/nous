@@ -45,14 +45,18 @@ class Check(TypedDict):
 
 class CycleView(TypedDict):
     """The goal's current review cycle. Findings and check text are untrusted reviewer text: render bounded and
-    escaped."""
+    escaped. Values are exact JSON types (an int is never a bool or a float); the goal route drops a view that breaks
+    any rule below, with a warning, and the goal then shows no review (``goal_routes._review_shape_problem``):
+    ``round`` is 2 exactly when ``held_reason`` is ``two_failed_reviews``; phase ``findings`` has ``round`` 1;
+    phases ``ready``, ``reviewing``, ``findings`` and ``passed`` have ``generation`` 1 or more; ``can_restart`` only
+    when held and ``sched_date`` is None."""
 
-    n: int
-    version: int  # the compare-and-set counter the restart button sends back
+    n: int  # 1 or more
+    version: int  # 0 or more: the compare-and-set counter the restart button sends back
     phase: Phase
-    generation: int  # the candidate the lead declared ready, counted from 1 within the cycle; 0 while building
+    generation: int  # the candidate the lead declared ready, counted from 1 within the cycle; 0 before the first
     round: int  # failed quality reviews so far in this cycle: 0, 1 or 2
-    sched_date: str | None  # ISO date of a daily goal's day; None for a one-off
+    sched_date: str | None  # ISO date (YYYY-MM-DD) of a daily goal's day; None for a one-off
     held_reason: HeldReason | None  # set exactly when phase == "held"
     findings: list[str]
     checks: list[Check]

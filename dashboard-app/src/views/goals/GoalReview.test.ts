@@ -41,13 +41,14 @@ describe('GoalReview', () => {
     [{ ...OPEN, phase: 'building' }, 'Work in progress'],
     [{ ...OPEN, phase: 'ready', generation: 1 }, 'Waiting for review'],
     [{ ...OPEN, phase: 'reviewing', generation: 1 }, 'Being reviewed'],
-    [{ ...OPEN, phase: 'findings', generation: 1, round: 1, findings: ['F1'], findings_total: 1 }, 'Fixes needed (round 1 of 2)'],
+    [{ ...OPEN, phase: 'findings', generation: 1, round: 1, findings: ['F1'], findings_total: 1 }, 'Fixes needed'],
     [{ ...OPEN, phase: 'passed', generation: 2, round: 1 }, 'Review passed'],
     [HELD, 'Held: needs you'],
   ] as [ReviewCycle, string][])('says the phase in plain words: %#', (cycle, words) => {
     show(cycle);
     expect(screen.getByText(words).className).toContain('status-pill');
-    expect(screen.getByText('The goal is marked done only after a reviewer that did not do the work passes it.')).toBeTruthy();
+    expect(screen.getByText(/^Review is on: before the lead delivers/)).toBeTruthy();
+    expect(screen.queryByText(/^Review is off/)).toBeNull();
   });
 
   it.each([
@@ -70,7 +71,7 @@ describe('GoalReview', () => {
 
   it('shows the held cycle: why, findings and each check with its evidence', () => {
     show();
-    expect(screen.getByText('Cycle 1.')).toBeTruthy();
+    expect(screen.getByText('Cycle 1. Failed reviews: 2 of 2.')).toBeTruthy();
     expect(screen.getByText('Failed review twice')).toBeTruthy();
     expect(screen.getByText(HELD.findings[0])).toBeTruthy();
     const checks = screen.getByText('c2').closest('ul') as HTMLElement;
@@ -81,7 +82,7 @@ describe('GoalReview', () => {
 
   it('names a daily goal\'s day', () => {
     show({ ...OPEN, sched_date: '2026-12-16' });
-    expect(screen.getByText('Cycle 1 for 2026-12-16.')).toBeTruthy();
+    expect(screen.getByText('Cycle 1 for 2026-12-16. Failed reviews: 0 of 2.')).toBeTruthy();
   });
 
   it('shows the reviewer\'s text as text, never as markup, and says how many are shown', () => {
@@ -92,9 +93,16 @@ describe('GoalReview', () => {
     expect(screen.getByText('Showing 1 of 30.')).toBeTruthy();
   });
 
-  it('says when review is switched off', () => {
-    show(OPEN, { enabled: false });
-    expect(screen.getByText(/Review is off .*marked done without a review/)).toBeTruthy();
+  it('says only the policy in force: off, and that a goal already held stays held', () => {
+    show(HELD, { enabled: false });
+    expect(screen.getByText(/^Review is off .*does not release a goal that is already held\.$/)).toBeTruthy();
+    expect(screen.queryByText(/^Review is on/)).toBeNull();
+  });
+
+  it('promises no pass when it offers a restart', () => {
+    show();
+    const text = screen.getByText(/^Starts a new cycle/).textContent ?? '';
+    expect(text).not.toMatch(/passes|two more/);
   });
 
   it('offers Restart fixing only when it can restart', () => {
@@ -110,6 +118,42 @@ describe('GoalReview', () => {
     await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
     expect(calls).toEqual([{ url: '/goals/G-0007/review/restart', method: 'POST', body: { n: 1, version: 3 } }]);
     expect((await screen.findByRole('status')).textContent).toBe('Cycle 2 started. The team works on the fixes.');
+  });
+
+  it('a new version shown between the two clicks withdraws the question; Yes then sends only the version confirmed', async () => {
+    const { rerender } = show();
+    await fireEvent.click(screen.getByRole('button', { name: 'Restart fixing' }));
+    const v4 = { ...HELD, version: 4 };
+    await rerender({ ref: 'G-0007', review: view(v4), cycle: v4, onChanged });
+    expect(screen.queryByRole('button', { name: 'Yes, restart' })).toBeNull();
+    expect(calls).toEqual([]);
+    await fireEvent.click(screen.getByRole('button', { name: 'Restart fixing' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Yes, restart' }));
+    await waitFor(() => expect(calls).toEqual([{ url: '/goals/G-0007/review/restart', method: 'POST', body: { n: 1, version: 4 } }]));
+  });
+
+  it.each([
+    ['another cycle', { n: 2 }, 'G-0007'],
+    ['another goal', {}, 'G-0008'],
+  ] as const)('the question is withdrawn for %s', async (_what, change, ref) => {
+    const { rerender } = show();
+    await fireEvent.click(screen.getByRole('button', { name: 'Restart fixing' }));
+    const next = { ...HELD, ...change };
+    await rerender({ ref, review: view(next), cycle: next, onChanged });
+    expect(screen.queryByRole('button', { name: 'Yes, restart' })).toBeNull();
+    expect(calls).toEqual([]);
+  });
+
+  it('a cycle that stops being restartable withdraws the question, and it does not come back when it can again', async () => {
+    const { rerender } = show();
+    await fireEvent.click(screen.getByRole('button', { name: 'Restart fixing' }));
+    const off = { ...HELD, can_restart: false };
+    await rerender({ ref: 'G-0007', review: view(off), cycle: off, onChanged });
+    expect(screen.queryByRole('button')).toBeNull();
+    await rerender({ ref: 'G-0007', review: view(HELD), cycle: HELD, onChanged });
+    expect(screen.queryByRole('button', { name: 'Yes, restart' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Restart fixing' })).toBeTruthy();
+    expect(calls).toEqual([]);
   });
 
   it('a stale click says the server\'s sentence and reads the goal again', async () => {

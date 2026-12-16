@@ -194,15 +194,18 @@ export const restartFixing = (ref: string, cycle: Pick<ReviewCycle, 'n' | 'versi
   timed((signal) => apiRequest<{ n: number }>(`${goalPath(ref)}/review/restart`, 'POST', { n: cycle.n, version: cycle.version }, signal));
 
 export const REVIEW_TITLE = "Review of the team's work";
-export const REVIEW_TEXT = 'The goal is marked done only after a reviewer that did not do the work passes it.';
-export const REVIEW_SWITCH_OFF_TEXT = 'Review is off (Limits and tools, Team): this goal is marked done without a review.';
+/** The policy in force, one of the two: review on, or off. */
+export const REVIEW_ON_TEXT =
+  "Review is on: before the lead delivers the team's work and says the goal is done, a reviewer that did not do the work checks what the team made against the goal. What the goal sends is not held by the review.";
+export const REVIEW_OFF_TEXT =
+  "Review is off (Limits and tools, Team): the team's work is not reviewed, and the goal can be marked done without it. Turning review off does not release a goal that is already held.";
 /** Where the cycle's review stands, in words, with the tone of its pill. */
-export function phaseWords(cycle: Pick<ReviewCycle, 'phase' | 'round'>): { text: string; tone: Tone } {
+export function phaseWords(cycle: Pick<ReviewCycle, 'phase'>): { text: string; tone: Tone } {
   switch (cycle.phase) {
     case 'building': return { text: 'Work in progress', tone: 'neutral' };
     case 'ready': return { text: 'Waiting for review', tone: 'info' };
     case 'reviewing': return { text: 'Being reviewed', tone: 'info' };
-    case 'findings': return { text: `Fixes needed (round ${cycle.round} of 2)`, tone: 'warn' };
+    case 'findings': return { text: 'Fixes needed', tone: 'warn' };
     case 'passed': return { text: 'Review passed', tone: 'ok' };
     case 'held': return { text: 'Held: needs you', tone: 'warn' };
     default: return { text: String(cycle.phase), tone: 'neutral' };
@@ -222,10 +225,11 @@ export const REVIEW_UNTRUSTED_TEXT = "The reviewer's own words, shown as written
 export const RESTART_LABEL = 'Restart fixing';
 export const RESTART_CONFIRM_LABEL = 'Yes, restart';
 export const RESTART_TEXT =
-  'Starts a new cycle: the team fixes what was found, with these findings carried over, and its work is reviewed again, up to two more times. The goal is marked done only after a review passes. It lets the goal spend tokens.';
+  'Starts a new cycle: the team fixes what was found, with any findings carried over, and its work is reviewed again. It lets the goal spend tokens.';
 export const restartedText = (n: number) => `Cycle ${n} started. The team works on the fixes.`;
-export const cycleLine = (cycle: Pick<ReviewCycle, 'n' | 'sched_date'>) =>
-  `Cycle ${cycle.n}${cycle.sched_date ? ` for ${cycle.sched_date}` : ''}.`;
+/** The cycle, its day, and its failed quality reviews out of the two that hold it. */
+export const cycleLine = (cycle: Pick<ReviewCycle, 'n' | 'sched_date' | 'round'>) =>
+  `Cycle ${cycle.n}${cycle.sched_date ? ` for ${cycle.sched_date}` : ''}. Failed reviews: ${cycle.round} of 2.`;
 export const shownOfText = (shown: number, total: number) => (total > shown ? `Showing ${shown} of ${total}.` : null);
 
 /** The words of a request that is no call of a tool: a team's task the check stopped twice. */

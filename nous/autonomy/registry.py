@@ -965,10 +965,11 @@ ENTRIES: tuple[Entry, ...] = (
     Entry(
         _REVIEW_KEY,
         _REVIEW_LABEL,
-        "A reviewer that did not do the work checks a team's finished work against the goal's done-when before the "
-        "goal is marked done. What it finds goes back to the team to fix, and the work is reviewed again. Two failed "
-        "reviews hold the goal for you, with what was found. Off: a team's goal is marked done without a review, as "
-        "before, and its journal says so.",
+        "A reviewer that did not do the work checks what a team made against what the goal asks for, before the "
+        "team's lead delivers it and says the goal is done. How it is delivered is not part of the review, and "
+        "nothing the goal sends is held by it. What the reviewer finds goes back to the team to fix, and the lead "
+        "asks for the review again. Two failed reviews hold the goal for you, with what was found. Off: a team's "
+        "goal is marked done without a review, as before, and its journal says so.",
         "switch",
         _REVIEW_DEFAULT,
         "At once, from the next time a team's goal is about to be marked done. A goal held for you stays held.",

@@ -30,7 +30,7 @@ from nous.config import Settings
 from nous.goals import review_contract as contract
 from nous.goals.review_contract import ReviewActionRefused
 from nous.goals.store import GoalStore
-from tests.review_contract_fixtures import held_cycle, review_view
+from tests.review_contract_fixtures import held_cycle, phase_cycles, review_view
 
 RESTART = "/goals/G-0001/review/restart"
 BODY = {"n": 1, "version": 3}
@@ -151,29 +151,71 @@ def test_the_view_is_the_live_policy_and_the_cycle_with_its_phase() -> None:
         "model": "auto",
         "cycle": None,
     }
-    cycle = held_cycle()
-    for phase in ("building", "ready", "reviewing", "findings", "passed", "held"):
-        shown = review_field(review_view({**cycle, "phase": phase}))["cycle"]
-        assert shown == {**cycle, "phase": phase, "findings_total": 1, "checks_total": 3}
+
+
+@pytest.mark.parametrize("name", list(phase_cycles()))
+def test_each_valid_cycle_is_sent_as_it_is(name: str) -> None:
+    cycle = phase_cycles()[name]
+    shown = review_field(review_view(cycle))["cycle"]
+    assert shown == {**cycle, "findings_total": len(cycle["findings"]), "checks_total": len(cycle["checks"])}
+
+
+def _bad(cycle: str = "held-two-failed", **change: Any) -> Any:
+    return review_view({**phase_cycles()[cycle], **change})
 
 
 @pytest.mark.parametrize(
-    ("held_reason", "shown"),
-    [(reason, reason) for reason in get_args(contract.HeldReason)] + [(None, None), ("inconclusive", None), (5, None)],
+    ("view", "reason"),
+    [
+        (_bad("passed", can_restart=True), "only a held cycle of a one-off goal can restart"),
+        (_bad("held-unresolved", sched_date="2026-12-16"), "only a held cycle of a one-off goal can restart"),
+        (_bad(n=True), "n is not a whole number"),
+        (_bad(n=0), "n is not a whole number"),
+        (_bad(version=1.8), "version is not a whole number"),
+        (_bad(version="3"), "version is not a whole number"),
+        (_bad(generation=-1), "generation is not a whole number"),
+        (_bad(round=8), "round is not 0, 1 or 2"),
+        (_bad(round=False), "round is not 0, 1 or 2"),
+        ({**review_view(), "enabled": "yes"}, "enabled is not true or false"),
+        ({**review_view(), "model": ""}, "model is not a name"),
+        ({**review_view(), "model": 5}, "model is not a name"),
+        (_bad(findings="abc"), "findings is not a list of texts"),
+        (_bad(findings=["ok", 5]), "findings is not a list of texts"),
+        (_bad(checks=[{"id": "c1", "result": "bogus", "refs": []}]), "checks is not a list of checks"),
+        (_bad(checks=[{"id": "c1", "result": "pass", "refs": "abc"}]), "checks is not a list of checks"),
+        (_bad(checks=[{"id": 1, "result": "pass", "refs": []}]), "checks is not a list of checks"),
+        (_bad(checks=[{"id": "c1", "result": "pass"}]), "checks is not a list of checks"),
+        (_bad(sched_date="16/12/2026"), "sched_date is not an ISO date"),
+        (_bad(sched_date="2026-12-16T00:00:00"), "sched_date is not an ISO date"),
+        (_bad(sched_date="2026-02-30"), "sched_date is not an ISO date"),
+        (_bad(can_restart="true"), "can_restart is not true or false"),
+        (_bad(held_reason="inconclusive"), "held_reason does not match its phase held"),
+        (_bad(held_reason=None), "held_reason does not match its phase held"),
+        (_bad("passed", held_reason="unresolved"), "held_reason does not match its phase passed"),
+        (_bad("ready", held_reason="bogus"), "held_reason does not match its phase ready"),
+        (_bad(round=1), "round is 2 exactly when it is held after two failed reviews"),
+        (_bad("held-unresolved", round=2), "round is 2 exactly when it is held after two failed reviews"),
+        (_bad("findings", round=0), "has failed one review"),
+        (_bad("ready", generation=0), "phase ready has a candidate"),
+        (_bad("passed", generation=0), "phase passed has a candidate"),
+    ],
 )
-def test_the_held_reason_is_one_the_contract_names_or_none(held_reason: Any, shown: Any) -> None:
-    assert review_field(review_view({**held_cycle(), "held_reason": held_reason}))["cycle"]["held_reason"] == shown
+def test_a_view_the_contract_does_not_allow_is_no_review(view: Any, reason: str, caplog) -> None:
+    with caplog.at_level(logging.WARNING, logger="nous.api.goal_routes"):
+        assert review_field(view, "goal-1") is None
+    [record] = caplog.records
+    assert reason in record.getMessage()
 
 
 def test_the_reviewers_text_is_bounded_in_number_and_length() -> None:
     cycle = held_cycle()
     cycle["findings"] = ["x" * 5000] * 100
-    cycle["checks"] = [{"id": "c" * 999, "result": "bogus", "refs": ["r" * 999] * 50}] * 100
+    cycle["checks"] = [{"id": "c" * 999, "result": "fail", "refs": ["r" * 999] * 50}] * 100
     shown = review_field(review_view(cycle))["cycle"]
     assert len(shown["findings"]) == REVIEW_FINDINGS_SHOWN and shown["findings_total"] == 100
     assert len(shown["checks"]) == REVIEW_CHECKS_SHOWN and shown["checks_total"] == 100
     assert max(len(text) for text in shown["findings"]) == REVIEW_TEXT_CHARS
-    assert shown["checks"][0]["result"] == "not_run" and len(shown["checks"][0]["refs"]) == 10
+    assert shown["checks"][0]["result"] == "fail" and len(shown["checks"][0]["refs"]) == 10
     assert max(len(ref) for check in shown["checks"] for ref in check["refs"] + [check["id"]]) == 120
 
 

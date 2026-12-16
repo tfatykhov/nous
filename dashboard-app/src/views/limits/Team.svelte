@@ -18,7 +18,7 @@
     SERVER_MODEL_TEXT, SETS, SETS_TITLE, SET_NAME_HINT, SET_NAME_LABEL, TEAM_SUBTITLE, TEAM_TITLE, TOOL_SIDES,
     UNDONE_TEXT, UNDO_LABEL, TYPES, TYPES_TITLE, NEW_TYPE_LABEL, TYPE_NAME_HINT, ABOUT_LABEL, FROM_SET_LABEL, NO_ROLE_TEXT, ANY_MODEL_TEXT,
     SANDBOX_NEEDED_TEXT, BUILT_IN_TEXT, EDITED_TEXT, HIDDEN_TEXT, BACK_LABEL, SHOW_LABEL,
-    REVIEW, REVIEW_MODEL, reviewModelWords, reviewOnWords,
+    REVIEW, REVIEW_MODEL, reviewModelWords, reviewOnWords, unavailableModelWords,
     clashText, diffLines, modeText, modelsInUse, modelsMovedText, needsSandbox, readRole, readTeam, resetTeam, roleState, roleText, rolesSorted,
     saveTeam, setMovedText, setNameProblem, teamChangeLine, typeNameProblem, toolWords, undoChange, versionState,
     type MemberType, type MemberTypes, type RoleRow, type ToolChoice, type RoleText, type Roles, type TeamAnswer, type TeamRow, type TeamValue, type ToolSets,
@@ -613,7 +613,10 @@
             <label class="label" for="team-review-model">{reviewModel.label}</label>
             <select id="team-review-model" value={String(reviewModel.value)} disabled={busy !== null} aria-describedby="team-review-model-d"
               onchange={(e) => void save(REVIEW_MODEL, REVIEW_MODEL, e.currentTarget.value, SAVED_TEXT)}>
-              {#each reviewModels as id (id)}<option value={id}>{reviewModelWords(id)}</option>{/each}
+              {#each reviewModels as id (id)}
+                {#if reviewModel.values.includes(id)}<option value={id}>{reviewModelWords(id)}</option>
+                {:else}<option value={id} disabled>{unavailableModelWords(id)}</option>{/if}
+              {/each}
             </select>
           </div>
           <p class="description" id="team-review-model-d">{reviewModel.description}</p>

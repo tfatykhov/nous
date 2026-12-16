@@ -100,7 +100,7 @@ import logging
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Annotated, Any, get_args
 from uuid import UUID
 
@@ -139,7 +139,15 @@ from nous.goals.delivery_rule import DeliveryRule, configured_chat
 from nous.goals.driver import HELD_WORDS
 from nous.goals.envelope import _RANGES, PRESETS, STALL_RANGE
 from nous.goals.grants import CREATE_CONFIRM, identity_token, lead_sentence, never_sentence, not_ready, words_for
-from nous.goals.review_contract import RESTART_ROUTE, CycleView, HeldReason, Phase, ReviewActionRefused, ReviewView
+from nous.goals.review_contract import (
+    RESTART_ROUTE,
+    CheckResult,
+    CycleView,
+    HeldReason,
+    Phase,
+    ReviewActionRefused,
+    ReviewView,
+)
 from nous.goals.seed import SPEND_NOTE
 from nous.goals.spend import goal_spent
 from nous.goals.store import (
@@ -859,60 +867,111 @@ REVIEW_REF_CHARS = 120
 REVIEW_UNAVAILABLE = "Review is not available on this server now."
 
 
+def _whole(value: Any, low: int, high: int | None = None) -> bool:
+    """A whole number (never a bool or a float) from ``low`` to ``high``."""
+    return type(value) is int and value >= low and (high is None or value <= high)
+
+
+def _texts(value: Any) -> bool:
+    return type(value) is list and all(type(text) is str for text in value)
+
+
+def _iso_day(value: Any) -> bool:
+    try:
+        return type(value) is str and date.fromisoformat(value).isoformat() == value
+    except ValueError:
+        return False
+
+
+def _check(value: Any) -> bool:
+    return (
+        type(value) is dict
+        and type(value.get("id")) is str
+        and value.get("result") in get_args(CheckResult)
+        and _texts(value.get("refs"))
+    )
+
+
+# Each field of a cycle that stands alone, with what it must be (said in the warning, never the value).
+_CYCLE_FIELDS: dict[str, tuple[Callable[[Any], bool], str]] = {
+    "n": (lambda v: _whole(v, 1), "a whole number of at least 1"),
+    "version": (lambda v: _whole(v, 0), "a whole number of at least 0"),
+    "generation": (lambda v: _whole(v, 0), "a whole number of at least 0"),
+    "round": (lambda v: _whole(v, 0, 2), "0, 1 or 2"),
+    "sched_date": (lambda v: v is None or _iso_day(v), "an ISO date or null"),
+    "findings": (_texts, "a list of texts"),
+    "checks": (lambda v: type(v) is list and all(map(_check, v)), "a list of checks, each {id, result, refs}"),
+    "can_restart": (lambda v: type(v) is bool, "true or false"),
+}
+
+
 def _review_shape_problem(view: Any) -> str | None:
-    """What makes ``view`` no ``ReviewView`` (a missing key, an unknown phase), in words that carry none of its text;
-    None when it is one."""
-    if not isinstance(view, dict):
+    """What makes ``view`` no valid ``ReviewView`` (a missing key, a value of the wrong type or range, a phase or
+    combination the contract does not allow), in words that carry none of its text; None when it is one."""
+    if type(view) is not dict:
         return f"the view is a {type(view).__name__}"
     if missing := sorted(ReviewView.__annotations__.keys() - view.keys()):
         return f"the view has no {', '.join(missing)}"
+    if type(view["enabled"]) is not bool:
+        return "the view's enabled is not true or false"
+    if type(view["model"]) is not str or not view["model"]:
+        return "the view's model is not a name"
     cycle = view["cycle"]
     if cycle is None:
         return None
-    if not isinstance(cycle, dict):
+    if type(cycle) is not dict:
         return f"the cycle is a {type(cycle).__name__}"
     if missing := sorted(CycleView.__annotations__.keys() - cycle.keys()):
         return f"the cycle has no {', '.join(missing)}"
-    if cycle["phase"] not in get_args(Phase):
-        return f"the cycle's phase {clip(str(cycle['phase']), 40)!r} is not one the contract names"
+    phase, held, failed = cycle["phase"], cycle["held_reason"], cycle["round"]
+    if phase not in get_args(Phase):
+        return f"the cycle's phase {clip(str(phase), 40)!r} is not one the contract names"
+    for name, (valid, should) in _CYCLE_FIELDS.items():
+        if not valid(cycle[name]):
+            return f"the cycle's {name} is not {should}"
+    if (phase == "held") is not (held in get_args(HeldReason)) or (phase != "held" and held is not None):
+        return f"the cycle's held_reason does not match its phase {phase}"
+    if (failed == 2) is not (held == "two_failed_reviews"):
+        return "the cycle's round is 2 exactly when it is held after two failed reviews"
+    if phase == "findings" and failed != 1:
+        return "a cycle with findings to fix has failed one review"
+    if phase in ("ready", "reviewing", "findings", "passed") and cycle["generation"] < 1:
+        return f"a cycle in phase {phase} has a candidate, generation 1 or more"
+    if cycle["can_restart"] and (phase != "held" or cycle["sched_date"] is not None):
+        return "only a held cycle of a one-off goal can restart"
     return None
 
 
 def review_field(view: Any, goal_id: str = "") -> dict[str, Any] | None:
-    """The ``review`` field of a goal from its ``ReviewView``, bounded; None (no review block) for no view, or a view
-    or cycle without every field or of an unknown phase, which is logged once with the goal and the reason."""
+    """The ``review`` field of a goal from its ``ReviewView``, bounded; None (no review block) for no view, or one that
+    the contract does not allow, which is logged once with the goal and the reason. Values are checked, never
+    converted: a wrong type is a wrong view."""
     if problem := _review_shape_problem(view):
         logger.warning("Review: the view of goal %s was dropped: %s", goal_id, problem)
         return None
     cycle = view["cycle"]
     return {
-        "enabled": view["enabled"] is True,
-        "model": clip(str(view["model"]), REVIEW_REF_CHARS),
+        "enabled": view["enabled"],
+        "model": clip(view["model"], REVIEW_REF_CHARS),
         "cycle": None if cycle is None else _review_cycle(cycle),
     }
 
 
 def _review_cycle(cycle: dict[str, Any]) -> dict[str, Any]:
+    keep = ("n", "version", "phase", "generation", "round", "sched_date", "held_reason", "can_restart")
     return {
-        "n": int(cycle["n"]),
-        "version": int(cycle["version"]),
-        "phase": cycle["phase"],
-        "generation": int(cycle["generation"]),
-        "round": int(cycle["round"]),
-        "sched_date": None if cycle["sched_date"] is None else str(cycle["sched_date"]),
-        "held_reason": cycle["held_reason"] if cycle["held_reason"] in get_args(HeldReason) else None,
-        "findings": [clip(str(text), REVIEW_TEXT_CHARS) for text in cycle.get("findings", [])[:REVIEW_FINDINGS_SHOWN]],
-        "findings_total": len(cycle.get("findings", [])),
+        **{name: cycle[name] for name in keep},
+        "findings": [clip(text, REVIEW_TEXT_CHARS) for text in cycle["findings"][:REVIEW_FINDINGS_SHOWN]],
+        "findings_total": len(cycle["findings"]),
         "checks": [
             {
-                "id": clip(str(check["id"]), REVIEW_REF_CHARS),
-                "result": check["result"] if check["result"] in ("pass", "fail", "not_run") else "not_run",
-                "refs": [clip(str(ref), REVIEW_REF_CHARS) for ref in check.get("refs", [])[:REVIEW_REFS_SHOWN]],
+                "id": clip(check["id"], REVIEW_REF_CHARS),
+                "result": check["result"],
+                "refs": [clip(ref, REVIEW_REF_CHARS) for ref in check["refs"][:REVIEW_REFS_SHOWN]],
             }
-            for check in cycle.get("checks", [])[:REVIEW_CHECKS_SHOWN]
+            for check in cycle["checks"][:REVIEW_CHECKS_SHOWN]
         ],
-        "checks_total": len(cycle.get("checks", [])),
-        "can_restart": cycle.get("can_restart") is True,
+        "checks_total": len(cycle["checks"]),
     }
 
 

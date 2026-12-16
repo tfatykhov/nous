@@ -1263,6 +1263,16 @@ describe('Team: the review of a team\'s work', () => {
       ['/autonomy/entries/goal_review_model', { value: 'claude-opus-5-5', confirm: false, expected: null }]));
   });
 
+  it('a saved model no longer on the list is shown as unavailable and cannot be picked again', async () => {
+    await show({ entries: [modeRow(), modelsRow(), setsRow(), rolesRow(), reviewRow(), reviewModelRow({ value: 'claude-gone-1' })] });
+    const section = await card(TITLE);
+    const select = within(section).getByLabelText('Model of the review') as HTMLSelectElement;
+    expect([...select.options].map((o) => [o.value, o.textContent?.trim(), o.disabled])).toEqual([
+      ['auto', 'Automatic', false], ['claude-opus-5-5', 'claude-opus-5-5', false], ['claude-gone-1', 'claude-gone-1 (unavailable)', true],
+    ]);
+    expect(select.value).toBe('claude-gone-1');
+  });
+
   it('a change of either is said in words', () => {
     const line = (key: string, old: unknown, now: unknown) => teamChangeLine(change({ id: 1, key, label: 'L', old, new: now }), []);
     expect(line('goal_review_enabled', null, false)).toContain('L: On to Off');

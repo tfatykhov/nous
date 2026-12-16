@@ -217,6 +217,8 @@ export const TOOL_SIDES = [
 export const MODEL_AUTO = 'auto';
 export const MODEL_AUTO_WORDS = 'Automatic';
 export const reviewModelWords = (id: string) => (id === MODEL_AUTO ? MODEL_AUTO_WORDS : id);
+/** A saved model that is no longer on the owner's list: shown as it is, never offered as a choice. */
+export const unavailableModelWords = (id: string) => `${id} (unavailable)`;
 export const reviewOnWords = (on: boolean) => (on ? 'On' : 'Off');
 
 export const modeText = (word: string) =>

@@ -3,34 +3,44 @@
   import { Button } from '../../lib/ui/button';
   import {
     CHECK_RESULT_WORDS, HELD_REASON_WORDS, PILL, RESTART_CONFIRM_LABEL, RESTART_LABEL, RESTART_TEXT, REVIEW_CHECKS_TITLE, REVIEW_FINDINGS_TITLE,
-    REVIEW_SWITCH_OFF_TEXT, REVIEW_TEXT, REVIEW_TITLE, REVIEW_UNTRUSTED_TEXT, cycleLine, phaseWords, refusalText,
+    REVIEW_OFF_TEXT, REVIEW_ON_TEXT, REVIEW_TITLE, REVIEW_UNTRUSTED_TEXT, cycleLine, phaseWords, refusalText,
     restartFixing, restartedText, shownOfText, type GoalReview, type ReviewCycle,
   } from '../../lib/goals';
 
   // The review of a team's work before its goal is marked done (GET /goals/{ref} `review`): where the cycle stands,
   // why it is held, and what the reviewer found and checked. The reviewer's text is untrusted: every piece is a text
-  // node, bounded by the server. Restart fixing is offered only where the server says it can be (`can_restart`), asks
-  // first, and sends the cycle and version shown. The pane shows this block only for a goal with a cycle.
+  // node, bounded by the server. Restart fixing is offered only where the server says it can be (`can_restart`) and
+  // asks first: the first click keeps the goal, cycle and version shown, and the question is withdrawn as soon as any
+  // of them changes or the cycle stops being restartable, so Yes sends only what the owner saw. The pane shows this
+  // block only for a goal with a cycle.
   let { ref, review, cycle, onChanged }: {
     ref: string; review: GoalReview; cycle: ReviewCycle; onChanged: () => Promise<void>;
   } = $props();
 
   let word = $derived(phaseWords(cycle));
-  let asking = $state(false);
+  type Shown = { ref: string; n: number; version: number };
+  let asked = $state<Shown | null>(null);
   let busy = $state(false);
   let result = $state<{ text: string; ok: boolean } | null>(null);
+  const stillShown = (a: Shown) => a.ref === ref && a.n === cycle.n && a.version === cycle.version && cycle.can_restart;
+  // The question as it stands: none the moment what was asked about is no longer what is shown.
+  let confirming = $derived(asked !== null && stillShown(asked) ? asked : null);
+  $effect(() => {
+    if (asked !== null && !stillShown(asked)) asked = null;
+  });
 
   async function restart() {
-    if (busy) return;
+    const sent = confirming;
+    if (busy || sent === null) return;
     busy = true;
     result = null;
     try {
-      const answer = await restartFixing(ref, cycle);
+      const answer = await restartFixing(sent.ref, sent);
       result = { text: restartedText(answer.n), ok: true };
     } catch (err) {
       result = { text: refusalText(err), ok: false };
     }
-    asking = false;
+    asked = null;
     busy = false;
     await onChanged();
     await tick();
@@ -40,8 +50,7 @@
 
 <div class="card" data-section="goal-review">
   <h3>{REVIEW_TITLE}</h3>
-  <p class="line">{REVIEW_TEXT}</p>
-  {#if !review.enabled}<p class="line warn">{REVIEW_SWITCH_OFF_TEXT}</p>{/if}
+  {#if review.enabled}<p class="line">{REVIEW_ON_TEXT}</p>{:else}<p class="line warn">{REVIEW_OFF_TEXT}</p>{/if}
   <div class="state">
     <span class="status-pill {PILL[word.tone]}">{word.text}</span>
     <span class="line">{cycleLine(cycle)}</span>
@@ -76,13 +85,13 @@
   {#if cycle.can_restart}
     <p class="line">{RESTART_TEXT}</p>
     <div class="actions">
-      {#if asking}
+      {#if confirming}
         <Button size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy} onclick={() => void restart()}>
           {busy ? 'Working…' : RESTART_CONFIRM_LABEL}
         </Button>
-        <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy} onclick={() => { asking = false; }}>Cancel</Button>
+        <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" disabled={busy} onclick={() => { asked = null; }}>Cancel</Button>
       {:else}
-        <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" aria-expanded={false} onclick={() => { asking = true; result = null; }}>
+        <Button variant="outline" size="sm" class="max-md:min-h-11 max-md:px-4" aria-expanded={false} onclick={() => { asked = { ref, n: cycle.n, version: cycle.version }; result = null; }}>
           {RESTART_LABEL}
         </Button>
       {/if}
