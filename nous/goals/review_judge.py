@@ -2,7 +2,8 @@
 before it and the frozen work, and what comes next.
 
 One review is at most ``EXCHANGES`` exchanges of a reviewer turn (R) and a critic turn (C), in this order: R1, C1, R2,
-C2, R3, C3. R1 lists the findings, each citing ``file:line`` with the quoted text; a later R may add none. C gives one
+C2, R3, C3. R1 lists the findings, each citing ``file:line`` with the quoted text; a later R adds none, except in answer
+to a disputed approval. C gives one
 verdict per finding R put to it: AGREE upholds it, OUT_OF_SCOPE drops it, DISAGREE_EVIDENCE (with its own citation) and
 DISAGREE_CONCERN (a reason, no citation) send it back to R, who maintains it with a citation or withdraws it. A
 withdrawal after a mere concern needs a citation too: R may not give up a finding only because it was called
@@ -10,8 +11,9 @@ speculative. When R approves (it holds no finding), C gives a verdict on the app
 
 After a C turn: nothing left to argue and some finding upheld is FINDINGS; nothing upheld, nothing left and the
 approval agreed is PASS; anything left after C3 is UNRESOLVED, unless some finding was upheld, which is FINDINGS. An
-approval C does not agree with goes back to R, who maintains it with a citation; an approval R withdraws, or one still
-disputed after C3, is UNRESOLVED.
+approval C does not agree with goes back to R at the next exchange, who either approves again with a citation that
+grounds it, or withdraws the approval and raises the findings it now sees (each cited, C judges them as R1's). A PASS
+needs C's AGREE by C3: an approval still disputed after C3 is UNRESOLVED.
 """
 
 from __future__ import annotations
@@ -192,8 +194,14 @@ def _reviewer(state: State, turn: ReviewerTurn, frozen: Mapping[str, Sequence[st
         state.to_audit = [*ids] if ids else [APPROVAL]
         state.approved_by_r = turn.verdict == "approve"
         return
-    if turn.findings:
-        raise Malformed("a later review may not add findings")
+    raised = [f.id for f in turn.findings]
+    if raised:  # only in answer to a disputed approval, which had no findings to argue
+        if APPROVAL not in state.disputed:
+            raise Malformed("a later review may add findings only after the critic disputed its approval")
+        if len(set(raised)) != len(raised) or set(raised) & set(state.findings):
+            raise Malformed("a finding id is used twice")
+        for f in turn.findings:
+            _need_cite(f, frozen, f"finding {f.id}")
     owed = list(state.disputed)
     got = [r.id for r in turn.responses]
     if sorted(got) != sorted(owed):
@@ -205,8 +213,12 @@ def _reviewer(state: State, turn: ReviewerTurn, frozen: Mapping[str, Sequence[st
         if r.id == APPROVAL:
             if r.action == "maintain":
                 _need_cite(r.cite, frozen, "keeping the approval")
+                if raised:
+                    raise Malformed("an approval kept raises no findings")
             else:
                 withdrawn_approval = True
+                if not raised:
+                    raise Malformed("withdrawing the approval means raising the findings it was withdrawn for")
             continue
         concern = verdict.verdict == "DISAGREE_CONCERN"
         if r.action == "maintain" or concern:
@@ -217,14 +229,15 @@ def _reviewer(state: State, turn: ReviewerTurn, frozen: Mapping[str, Sequence[st
             maintained.append(r.id)
     approves = not maintained and not withdrawn_approval and not state.upheld
     if (turn.verdict == "approve") != approves:
-        raise Malformed("approve means no finding is maintained or upheld")
+        raise Malformed("approve means no finding is maintained, raised or upheld")
     for r in turn.responses:
         if r.id != APPROVAL and r.action == "withdraw":
             state.dropped.append(r.id)
+    state.findings.update({f.id: f for f in turn.findings})
     state.disputed = {}
     state.approval_withdrawn = withdrawn_approval
     state.approved_by_r = approves
-    state.to_audit = maintained or ([APPROVAL] if approves else [])
+    state.to_audit = [*maintained, *raised] or ([APPROVAL] if approves else [])
 
 
 def _critic(state: State, turn: CriticTurn, frozen: Mapping[str, Sequence[str]]) -> None:
@@ -267,8 +280,6 @@ def decide(state: State, done: Sequence[tuple[str, int]]) -> Next:
         return Next("run", "reviewer", 1)
     role, exchange = done[-1]
     if role == "reviewer":
-        if state.approval_withdrawn:
-            return Next("unresolved")
         if state.to_audit:
             return Next("run", "critic", exchange)
         # all R had left it withdrew, and something was upheld

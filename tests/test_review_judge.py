@@ -103,7 +103,7 @@ def test_a_new_finding_in_a_response_and_a_wrong_id_are_malformed():
         env("critic", 1, verdicts=[{"id": "F1", "verdict": "DISAGREE_CONCERN", "why": "why?"}]),
     )
     added = env("reviewer", 2, verdict="findings", findings=[finding("F2")], responses=[])
-    with pytest.raises(j.Malformed, match="may not add"):
+    with pytest.raises(j.Malformed, match="may add findings only after"):
         j.apply(state, j.parse(added, role="reviewer", exchange=2, digest=DIGEST), FROZEN)
     wrong = env(
         "reviewer", 2, verdict="findings", responses=[{"id": "F9", "action": "maintain", "why": "x", "cite": BUG}]
@@ -129,16 +129,67 @@ def test_the_cap_at_exchange_three_is_unresolved():
     assert nxt.kind == "unresolved"
 
 
-def test_a_disputed_approval_goes_back_to_r_and_withdrawing_it_is_unresolved():
-    state, nxt = run(
-        env("reviewer", 1, verdict="approve"),
-        env("critic", 1, verdicts=[{"id": "approval", "verdict": "DISAGREE_CONCERN", "why": "too quick"}]),
-    )
+DISPUTED = (
+    env("reviewer", 1, verdict="approve"),
+    env("critic", 1, verdicts=[{"id": "approval", "verdict": "DISAGREE_EVIDENCE", "why": "it subtracts", "cite": BUG}]),
+)
+WITHDRAW = {"id": "approval", "action": "withdraw", "why": "the critic is right"}
+
+
+def test_a_disputed_approval_goes_back_to_r_who_may_raise_findings_c_then_judges():
+    _, nxt = run(*DISPUTED)
     assert nxt == j.Next("run", "reviewer", 2)
+    state, nxt = run(*DISPUTED, env("reviewer", 2, verdict="findings", findings=[finding()], responses=[WITHDRAW]))
+    assert nxt == j.Next("run", "critic", 2) and state.to_audit == ["F1"]
+    state, nxt = run(
+        *DISPUTED,
+        env("reviewer", 2, verdict="findings", findings=[finding()], responses=[WITHDRAW]),
+        env("critic", 2, verdicts=[{"id": "F1", "verdict": "AGREE"}]),
+    )
+    assert nxt.kind == "findings" and state.upheld == ["F1"]
+
+
+def test_a_disputed_approval_kept_with_a_citation_is_judged_again_and_passes_only_on_agree():
+    keep = {"id": "approval", "action": "maintain", "why": "the README says so", "cite": GOOD}
+    state, nxt = run(*DISPUTED, env("reviewer", 2, verdict="approve", responses=[keep]))
+    assert nxt == j.Next("run", "critic", 2) and state.to_audit == ["approval"]
     _, nxt = run(
-        env("reviewer", 1, verdict="approve"),
-        env("critic", 1, verdicts=[{"id": "approval", "verdict": "DISAGREE_CONCERN", "why": "too quick"}]),
-        env("reviewer", 2, verdict="findings", responses=[{"id": "approval", "action": "withdraw", "why": "unsure"}]),
+        *DISPUTED,
+        env("reviewer", 2, verdict="approve", responses=[keep]),
+        env("critic", 2, verdicts=[{"id": "approval", "verdict": "AGREE"}]),
+    )
+    assert nxt.kind == "pass"
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        env("reviewer", 2, verdict="findings", responses=[WITHDRAW]),  # withdrawn with nothing raised
+        env("reviewer", 2, verdict="approve", responses=[{"id": "approval", "action": "maintain", "why": "no"}]),
+        env(
+            "reviewer",
+            2,
+            verdict="approve",
+            findings=[finding()],
+            responses=[{"id": "approval", "action": "maintain", "why": "x", "cite": GOOD}],
+        ),
+    ],
+)
+def test_what_r_may_not_answer_to_a_disputed_approval(answer):
+    state, nxt = run(*DISPUTED)
+    with pytest.raises(j.Malformed):
+        j.apply(state, j.parse(answer, role="reviewer", exchange=2, digest=DIGEST), FROZEN)
+
+
+def test_an_approval_still_disputed_after_c3_is_unresolved():
+    keep = {"id": "approval", "action": "maintain", "why": "the README says so", "cite": GOOD}
+    no = {"id": "approval", "verdict": "DISAGREE_CONCERN", "why": "still too quick"}
+    _, nxt = run(
+        *DISPUTED,
+        env("reviewer", 2, verdict="approve", responses=[keep]),
+        env("critic", 2, verdicts=[no]),
+        env("reviewer", 3, verdict="approve", responses=[keep]),
+        env("critic", 3, verdicts=[no]),
     )
     assert nxt.kind == "unresolved"
 

@@ -41,7 +41,16 @@ NAMES = [
     name
     for name in TOOL_CLASSES
     if name
-    not in ("task_assign", "team_status", "ready_for_review", "task_drop", "box_run", "box_keep", "read_goal_file", "read_skill")
+    not in (
+        "task_assign",
+        "team_status",
+        "ready_for_review",
+        "task_drop",
+        "box_run",
+        "box_keep",
+        "read_goal_file",
+        "read_skill",
+    )
 ]
 
 

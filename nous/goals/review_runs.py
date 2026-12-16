@@ -220,8 +220,9 @@ _ROLE_WORDS = {
         "You are R, the reviewer. The input file is the review so far. Answer each critic verdict that is not AGREE "
         "and not OUT_OF_SCOPE: maintain the finding with code that survives the objection, or withdraw it. You may not "
         "add a finding, and you may not withdraw one only because the critic called it speculative: a withdrawal "
-        "after DISAGREE_CONCERN cites the text that refutes it. If the critic disputed your approval, keep it with a "
-        "citation, or withdraw it."
+        "after DISAGREE_CONCERN cites the text that refutes it. If the critic disputed your approval, approve again "
+        "with a citation that grounds it, or withdraw it and raise, each cited, the findings you now see: only then "
+        "may you add findings."
     ),
     ("critic", True): (
         "You are C, the critic. The input file is the review so far. Audit R's claims, not the code in isolation: "
