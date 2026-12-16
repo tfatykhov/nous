@@ -307,3 +307,24 @@ async def test_the_next_days_cycle_made_before_the_sweep_ends_the_old_day_with_i
     assert (old.state, old.current) == ("closed", False)
     assert len(day_lines(await journal(w, w.goal, "state"), yesterday)) == 1
     assert len(await told(w, yesterday)) == 1
+
+
+async def test_work_given_out_while_off_keeps_the_day_fixing_after_a_pass(runner_env, tmp_path):  # noqa: F811
+    from test_goal_teams_assign import assign, tools
+    from test_team_review_runs import answer
+
+    today = datetime.now(UTC).date()
+    w = await daily(runner_env, tmp_path, today)
+    await answer(w, {"verdict": "approve"})
+    assert await answer(w, {"verdicts": [{"id": "approval", "verdict": "AGREE"}]}) == "pass"
+
+    async def fixing() -> bool:
+        async with w.db.session() as s:
+            return await review_flow.fixing_today(s, w.env.settings, await s.get(Goal, w.goal.id), today)
+
+    assert not await fixing()
+    w.env.settings._goal_review_enabled = False
+    said, error = await assign(w, on=tools(w, arrival_n=2), member="Reader 2", title="More prices")
+    assert not error, said
+    w.env.settings._goal_review_enabled = True
+    assert await fixing()  # as the finish gate: a PASS with work outside every cycle is no PASS

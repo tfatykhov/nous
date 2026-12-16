@@ -809,7 +809,8 @@ async def finish_problem(
 
 async def fixing_today(s: AsyncSession, settings: Any, goal: Goal, day: date | None) -> bool:
     """Whether a team's work of ``day`` still goes on: the owner's review is on and the goal's cycle of that day is
-    open with no current PASS (none, or one whose work changed since: ``stale_reason``, the finish gate's rule). Its
+    open with no current PASS (none, work given out while the review was off (``unbound_work``), or a PASS whose work
+    changed since: ``stale_reason``; the finish gate's rule). Its
     sessions then carry across the day; a held cycle waits for the owner. Reads only."""
     if not goal.team or goal.daily_at_minute is None or day is None or not enabled(settings):
         return False
@@ -824,7 +825,9 @@ async def fixing_today(s: AsyncSession, settings: Any, goal: Goal, day: date | N
     if cycle is None or cycle.state != "open":
         return False
     latest = await latest_review(s, cycle)
-    return latest is None or latest.state != "pass" or await stale_reason(s, settings, latest, goal, cycle) is not None
+    if latest is None or latest.state != "pass" or await unbound_work(s, goal, day):  # as ``current_pass``
+        return True
+    return await stale_reason(s, settings, latest, goal, cycle) is not None
 
 
 async def day_cycle(s: AsyncSession, agent_id: str, goal_id: uuid.UUID, day: date) -> GoalReviewCycle | None:
