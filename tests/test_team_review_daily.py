@@ -15,7 +15,7 @@ from test_team_review_runs import TEXT, cycle_now, ready
 
 from nous.goals import pacing, review_flow, review_runs
 from nous.goals.driver import GoalDriver
-from nous.storage.models import Goal, GoalReview, GoalReviewCycle, GoalSession
+from nous.storage.models import Goal, GoalReview, GoalReviewCycle, GoalSession, TeamTask
 
 pytestmark = pytest.mark.postgres_only
 ENDED = {"ended_at": datetime.now(UTC), "outcome": "step_closed"}
@@ -194,6 +194,12 @@ async def test_a_pass_whose_work_changed_keeps_the_day_fixing_and_wakes_today(ru
     assert await fixing() and await held() != pacing.DAY_SESSIONS
     out_file(w, 1, "prices.csv", TEXT)
     assert not await fixing()
+    built = (TeamTask.goal_id == w.goal.id, TeamTask.purpose == "build")
+    for n, fixes in ((None, True), ((await cycle_now(w)).n, False)):  # work given out while the review was off
+        async with w.db.session() as s:
+            await s.execute(update(TeamTask).where(*built).values(cycle_n=n))
+            await s.commit()
+        assert await fixing() is fixes
     async with w.db.session() as s:  # a new build after the PASS (``bump_rev``)
         cycle = await review_flow.current_cycle(s, w.agent, w.goal.id)
         await review_flow.bump_rev(s, cycle, datetime.now(UTC))
@@ -308,23 +314,3 @@ async def test_the_next_days_cycle_made_before_the_sweep_ends_the_old_day_with_i
     assert len(day_lines(await journal(w, w.goal, "state"), yesterday)) == 1
     assert len(await told(w, yesterday)) == 1
 
-
-async def test_work_given_out_while_off_keeps_the_day_fixing_after_a_pass(runner_env, tmp_path):  # noqa: F811
-    from test_goal_teams_assign import assign, tools
-    from test_team_review_runs import answer
-
-    today = datetime.now(UTC).date()
-    w = await daily(runner_env, tmp_path, today)
-    await answer(w, {"verdict": "approve"})
-    assert await answer(w, {"verdicts": [{"id": "approval", "verdict": "AGREE"}]}) == "pass"
-
-    async def fixing() -> bool:
-        async with w.db.session() as s:
-            return await review_flow.fixing_today(s, w.env.settings, await s.get(Goal, w.goal.id), today)
-
-    assert not await fixing()
-    w.env.settings._goal_review_enabled = False
-    said, error = await assign(w, on=tools(w, arrival_n=2), member="Reader 2", title="More prices")
-    assert not error, said
-    w.env.settings._goal_review_enabled = True
-    assert await fixing()  # as the finish gate: a PASS with work outside every cycle is no PASS
