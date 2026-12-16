@@ -8,13 +8,14 @@ import os
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 from f099_support import env_factory, runner_env  # noqa: F401
 from goals_support import reset_goal_report_channel  # noqa: F401
 from sqlalchemy import select, update
 from test_goal_teams_assign import assign, tools, world
-from test_team_review_ready import SUMMARY, finish_runs, out_file
+from test_team_review_ready import SUMMARY, finish_runs, out_file, passed, stale
 from test_team_review_runs import SKILL_TEXT, TEXT, answer, cycle_now, ready, reviews, step, turns
 
 from nous import team_task
@@ -39,8 +40,9 @@ async def collect(w) -> str | None:
     return await review_runs.collect(w.db, w.env.settings, w.env.heart, w.store, w.goal.id)
 
 
-async def with_commits(runner_env, tmp_path, monkeypatch, check):  # noqa: F811
-    """The prices.csv candidate of ``ready`` with one commit range of the goal's repository, ``check`` as the box."""
+async def with_commits(runner_env, tmp_path, monkeypatch, check, *, only_commits=False):  # noqa: F811
+    """The prices.csv candidate of ``ready`` with one commit range of the goal's repository, ``check`` as the box
+    (``only_commits``: the commits and no file)."""
     w = await world(runner_env, tmp_path)
     w.env.settings._worker_models = ("claude-sonnet-5-5", "claude-opus-5-5", "claude-background")
     await w.env.heart.store_procedure(
@@ -54,7 +56,8 @@ async def with_commits(runner_env, tmp_path, monkeypatch, check):  # noqa: F811
     assert not error, said
     w.rel = out_file(w, 1, "prices.csv", TEXT)
     await finish_runs(w)
-    w.said, error = await tools(w).ready_for_review(summary=SUMMARY, outputs=[w.rel], commits=COMMITS)
+    w.outputs = [] if only_commits else [w.rel]
+    w.said, error = await tools(w).ready_for_review(summary=SUMMARY, outputs=w.outputs, commits=COMMITS)
     assert not error, w.said
     return w
 
@@ -187,3 +190,51 @@ def test_the_check_says_found_missing_and_truncated_and_fails_for_no_repository(
     missing = run("f" * 40)
     assert missing.returncode == 0 and f"Commit {'f' * 40}: MISSING" in missing.stdout and "$ git" not in missing.stdout
     assert run(head, (tmp_path / "nothing").as_uri()).returncode == box_tools.NO_REPOSITORY
+
+
+async def found(goal, commits):
+    return [f"The harness checked me/site.\nCommit {BASE}: found on the code host.\n"]
+
+
+async def evidence_copy(w) -> Path:
+    row = (await reviews(w))[-1]
+    async with w.db.session() as s:
+        item = await s.scalar(
+            select(GoalReviewItem).where(GoalReviewItem.review_id == row.id, GoalReviewItem.role == "source")
+        )
+    return Path(w.env.settings.workspace_dir, *item.snapshot_path.split("/"))
+
+
+def harm(copy: Path, how: str) -> None:
+    if how == "change":
+        copy.write_bytes(b"Commit: found, and nothing else.\n")
+    else:
+        copy.unlink()
+
+
+@pytest.mark.parametrize(("how", "only_commits"), [("change", False), ("remove", False), ("change", True)])
+async def test_damaged_evidence_makes_the_review_stale_never_held(
+    runner_env, tmp_path, monkeypatch, how, only_commits  # noqa: F811
+):
+    w = await with_commits(runner_env, tmp_path, monkeypatch, found, only_commits=only_commits)
+    assert await collect(w) == "checked the commits"
+    harm(await evidence_copy(w), how)
+    said = await step(w)
+    assert said.startswith("stale: ") and "1-me-site.txt" in said, said
+    assert (await reviews(w))[-1].state == "stale" and (await cycle_now(w)).state == "open"
+
+
+@pytest.mark.parametrize(("how", "only_commits"), [("change", False), ("remove", True), ("change", True)])
+async def test_damaged_evidence_voids_a_pass(runner_env, tmp_path, monkeypatch, how, only_commits):  # noqa: F811
+    w = await with_commits(runner_env, tmp_path, monkeypatch, found, only_commits=only_commits)
+    assert await collect(w) == "checked the commits"
+    assert await step(w) == "started the reviewer, exchange 1"
+    await passed(w)
+    harm(await evidence_copy(w), how)
+    first = (await reviews(w))[-1]
+    assert await stale(w, first) is not None
+    deliver = {"on": tools(w, arrival_n=2), "member": "Uploader", "title": "Upload it", "purpose": "delivery"}
+    said, error = await assign(w, **deliver)
+    assert error and "the work that passed its review changed" in said, said
+    said, error = await tools(w, arrival_n=3).ready_for_review(summary=SUMMARY, outputs=w.outputs, commits=COMMITS)
+    assert not error and "Candidate 2 is frozen" in said, said

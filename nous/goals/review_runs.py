@@ -22,7 +22,6 @@ import asyncio
 import hashlib
 import json
 import logging
-import shutil
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -187,23 +186,26 @@ def _missing_evidence(row: GoalReview, items: Sequence[tuple[str, str, str]]) ->
     return not set(evidence_names(row.request.get("commits") or [])) <= {name for name, _, _ in items}
 
 
-def _write_evidence(
-    workspace_dir: str, row: GoalReview, texts: Sequence[str]
-) -> tuple[Path, list[review_flow.Item]]:
-    """Each text as a file of the review's own folder, in a folder of this try's own (a try that died left its own).
-    Blocking. Returns that folder and the items."""
+def _write_evidence(workspace_dir: str, row: GoalReview, texts: Sequence[str]) -> tuple[Path, list[review_flow.Item]]:
+    """Each text as a file of the review's own folder, in a folder of this try's own, made and written through
+    folder handles (``review_flow.create_file``). Blocking. Returns that folder and the items; a try that fails
+    removes its own folder only. Raises NotReady for a link on the way."""
     workspace = Path(workspace_dir).resolve()
     parts = [*review_flow.snapshot_dir(row.goal_id, row.id).split("/"), f"commits-{uuid.uuid4().hex}"]
     folder = review_flow._plain_dir(workspace, parts, make=True)
     assert folder is not None
     items = []
-    for name, text in zip(evidence_names(row.request["commits"]), texts, strict=True):
-        data = text.encode("utf-8", "replace")
-        target = folder / name.rsplit("/", 1)[1]
-        with open(target, "xb") as sink:
-            sink.write(data)
-        rel = target.relative_to(workspace).as_posix()
-        items.append(review_flow.Item(name, hashlib.sha256(data).hexdigest(), len(data), rel))
+    try:
+        for name, text in zip(evidence_names(row.request["commits"]), texts, strict=True):
+            data = text.encode("utf-8", "replace")
+            target = folder / name.rsplit("/", 1)[1]
+            with review_flow.create_file(workspace, target) as sink:  # never through a link, never over a file
+                sink.write(data)
+            rel = target.relative_to(workspace).as_posix()
+            items.append(review_flow.Item(name, hashlib.sha256(data).hexdigest(), len(data), rel))
+    except BaseException:
+        review_flow.remove_folder(workspace, folder)
+        raise
     return folder, items
 
 
@@ -563,7 +565,7 @@ async def collect(db: Any, settings: Any, heart: Any, store: Any, goal_id: uuid.
             kept = True
     finally:
         if not kept:
-            await asyncio.to_thread(shutil.rmtree, folder, True)
+            await asyncio.to_thread(review_flow.remove_folder, Path(settings.workspace_dir).resolve(), folder)
     logger.info("review %s: checked %d commit range(s)", row.id, len(items))
     return "checked the commits"
 

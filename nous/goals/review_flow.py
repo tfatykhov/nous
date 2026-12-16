@@ -12,6 +12,7 @@ order: session, then goal, then cycle). Nothing here commits. The switch and the
 from __future__ import annotations
 
 import asyncio
+import errno
 import hashlib
 import json
 import os
@@ -24,7 +25,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -59,6 +60,7 @@ EXCLUDED_WHY = "the owner's designated delivery: it is judged by its receipt, no
 NAME_MAX = 255  # brain.goal_review_items.name
 _TASK_N = re.compile(r"[1-9][0-9]{0,8}")
 ENDED_RUNS = frozenset({FAILED, CANCELLED, COULD_NOT})  # a run that will not go on by itself
+_DIR_OPEN = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
 _CREATE = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
 
 
@@ -461,24 +463,43 @@ def snapshot_dir(goal_id: uuid.UUID, review_id: uuid.UUID) -> str:
 def _plain_dir(workspace: Path, parts: Sequence[str], *, make: bool) -> Path | None:
     """The folder ``parts`` below ``workspace``, each part a real folder and never a link (made, private, when
     ``make``). None when it is missing and not made. Raises NotReady for a link or a file on the way, or, where the
-    platform has owners, for a folder not this process's own or that others may write in. Checked by name: what is
-    written or removed in it then goes through ``_beneath``."""
+    platform has owners, for a folder not this process's own or that others may write in. Each part is made and
+    opened from its parent's handle, never followed through a link, and checked as opened (``fstat``); what is
+    written or removed in it later goes through ``_beneath`` again.
+    shortcut: by path where the platform has no dir_fd (Windows), so a swap there is not caught."""
+    from nous.api.builtin_tools import _DIR_FD
+
     at = workspace
-    for part in parts:
-        at = at / part
-        if make:
+    fd = os.open(workspace, _DIR_OPEN) if _DIR_FD else None
+    try:
+        for part in parts:
+            at = at / part
+            if make:
+                try:
+                    os.mkdir(part if fd is not None else at, 0o700, dir_fd=fd)
+                except FileExistsError:
+                    pass
             try:
-                os.mkdir(at, 0o700)
-            except FileExistsError:
-                pass
-        try:
-            info = os.lstat(at)
-        except FileNotFoundError:
-            return None
-        if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
-            raise NotReady("the review's own folder is a link or not a folder")
-        if hasattr(os, "getuid") and (info.st_uid != os.getuid() or info.st_mode & 0o022):
-            raise NotReady("the review's own folder is not private")
+                if fd is None:
+                    info = os.lstat(at)
+                else:
+                    opened = os.open(part, _DIR_OPEN, dir_fd=fd)
+                    os.close(fd)
+                    fd = opened
+                    info = os.fstat(fd)
+            except FileNotFoundError:
+                return None
+            except OSError as e:
+                if e.errno in (errno.ELOOP, errno.ENOTDIR):
+                    raise NotReady("the review's own folder is a link or not a folder") from None
+                raise
+            if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+                raise NotReady("the review's own folder is a link or not a folder")
+            if hasattr(os, "getuid") and (info.st_uid != os.getuid() or info.st_mode & 0o022):
+                raise NotReady("the review's own folder is not private")
+    finally:
+        if fd is not None:
+            os.close(fd)
     return at
 
 
@@ -497,6 +518,24 @@ def _beneath(workspace: Path, target: Path) -> Iterator[tuple[int | None, str]]:
         raise NotReady("the review's own folder is a link or not a folder") from None
 
 
+def create_file(workspace: Path, target: Path) -> BinaryIO:
+    """``target`` made new and opened for writing through its folder's handle (``_beneath``): never through a link,
+    never over a name that is there already. Raises NotReady for a link on the way."""
+    with _beneath(workspace, target) as (folder_fd, leaf):
+        fd = os.open(leaf, _CREATE, 0o600, dir_fd=folder_fd)
+    return os.fdopen(fd, "wb")
+
+
+def remove_folder(workspace: Path, target: Path) -> None:
+    """The folder ``target`` removed through its parent's handle (``_beneath``): a link on the way stops it, and a
+    link in it is removed, never what it names. Never raises for a link or a missing folder."""
+    try:
+        with _beneath(workspace, target) as (folder_fd, leaf):
+            shutil.rmtree(leaf, ignore_errors=True, dir_fd=folder_fd)
+    except NotReady:
+        return
+
+
 def freeze(
     workspace_dir: str, outputs: Sequence[str], made_by: set[tuple[str, str]], goal_id: uuid.UUID, review_id: uuid.UUID
 ) -> list[Item]:
@@ -513,9 +552,7 @@ def freeze(
             folder = _plain_dir(workspace, [*base_parts, *parts[:-1]], make=True)
             assert folder is not None
             target = folder / parts[-1]
-            with _beneath(workspace, target) as (folder_fd, leaf):  # exclusive: never through a name that is there
-                fd = os.open(leaf, _CREATE, 0o600, dir_fd=folder_fd)
-            with os.fdopen(fd, "wb") as sink:
+            with create_file(workspace, target) as sink:
                 sha, size = _hash_file(workspace, name, sink)
             total += size
             if total > BYTES_MAX:
@@ -533,13 +570,8 @@ def drop_snapshot(workspace_dir: str, goal_id: uuid.UUID, review_id: uuid.UUID) 
         base = _plain_dir(Path(workspace_dir).resolve(), snapshot_dir(goal_id, review_id).split("/"), make=False)
     except NotReady:
         return
-    if base is None:
-        return
-    try:
-        with _beneath(Path(workspace_dir).resolve(), base) as (folder_fd, leaf):
-            shutil.rmtree(leaf, ignore_errors=True, dir_fd=folder_fd)
-    except NotReady:
-        return
+    if base is not None:
+        remove_folder(Path(workspace_dir).resolve(), base)
 
 
 def files_changed(
@@ -548,13 +580,17 @@ def files_changed(
     made_by: set[tuple[str, str]],
     items: Mapping[str, str],
     copies: Mapping[str, str] | None = None,
+    sources: Sequence[tuple[str, str, str]] = (),
 ) -> str | None:
     """Whether the files ``outputs`` name now differ from ``items`` (name -> sha256): one changed, added or removed;
-    or a frozen copy (``copies``: name -> snapshot path) no longer has those bytes. Blocking: run it in a thread."""
+    or a frozen copy (``copies``: name -> snapshot path) no longer has those bytes; or a copy of the harness's evidence
+    (``sources``: name, snapshot path, sha256), which no output names, changed or went away. Blocking: run it in a
+    thread."""
     workspace = Path(workspace_dir).resolve()
     try:
-        for name, snapshot in (copies or {}).items():
-            if _hash_file(workspace, snapshot)[0] != items.get(name):
+        frozen = [(name, snapshot, items.get(name)) for name, snapshot in (copies or {}).items()]
+        for name, snapshot, sha in [*frozen, *sources]:
+            if _hash_file(workspace, snapshot)[0] != sha:
                 return f"the frozen copy of {name[:200]} changed"
         names = _listed(workspace, outputs, made_by)
         if set(names) != set(items):
@@ -661,18 +697,19 @@ async def stale_reason(
     frozen = {tuple(key) for key in review.request.get("work_keys", [])}
     if work_hash([(n, v) for n, v in tasks if (n, v.task.n) in frozen]) != review.request.get("work"):
         return "a task of the work ran again or ended otherwise after it was frozen"
-    rows = await s.execute(  # the files named; the harness's check of the commits is read and checked as it is read
-        select(GoalReviewItem.name, GoalReviewItem.sha256, GoalReviewItem.snapshot_path).where(
-            GoalReviewItem.agent_id == review.agent_id,
-            GoalReviewItem.review_id == review.id,
-            GoalReviewItem.role == "deliverable",
+    rows = await s.execute(
+        select(GoalReviewItem.name, GoalReviewItem.sha256, GoalReviewItem.snapshot_path, GoalReviewItem.role).where(
+            GoalReviewItem.agent_id == review.agent_id, GoalReviewItem.review_id == review.id
         )
     )
     found = rows.all()
-    items = {name: sha for name, sha, _ in found}
-    copies = {name: snapshot for name, _, snapshot in found}
+    named = [(name, sha, snapshot) for name, sha, snapshot, role in found if role == "deliverable"]  # the outputs
+    sources = [(name, snapshot, sha) for name, sha, snapshot, role in found if role == "source"]  # the commits' check
+    items = {name: sha for name, sha, _ in named}
+    copies = {name: snapshot for name, _, snapshot in named}
+    outputs = review.request.get("outputs", [])
     return await asyncio.to_thread(
-        files_changed, settings.workspace_dir, review.request.get("outputs", []), producers(tasks), items, copies
+        files_changed, settings.workspace_dir, outputs, producers(tasks), items, copies, sources
     )
 
 

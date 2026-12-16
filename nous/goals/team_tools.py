@@ -1986,7 +1986,7 @@ class TeamTools:
                 same = (
                     cycle is not None
                     and latest is not None
-                    and latest.state != "stale"
+                    and latest.state not in ("stale", "invalid")  # invalid: ended unjudged, never an answer
                     and (latest.digest, latest.rev) == (digest, cycle.rev)
                 )
                 # another freeze, a verdict or new work came first: never stale the winner

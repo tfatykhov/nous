@@ -746,3 +746,139 @@ def test_the_cleanup_never_follows_a_link(tmp_path, monkeypatch):
     monkeypatch.setattr(review_flow, "_plain_dir", swapped)
     review_flow.drop_snapshot(str(Path(tmp_path, "second")), goal_id, review_id)
     assert Path(outside, str(review_id), "keep.txt").exists()
+
+
+# ---- round 3 (Codex, 2026-12-16) ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("day", ["same", "next"])
+async def test_a_second_session_drops_the_first_sessions_task_on_its_day_only(runner_env, tmp_path, day):  # noqa: F811
+    from datetime import date, timedelta
+
+    first_day = date(2026, 12, 14)
+    w = await world(runner_env, tmp_path)
+    async with w.db.session() as s:
+        await s.execute(update(Goal).where(Goal.id == w.goal.id).values(daily_at_minute=540))
+        await s.execute(update(GoalSession).where(GoalSession.id == w.row.id).values(sched_date=first_day))
+        await s.commit()
+    await assign(w)
+    await run_state(w, 1, "failed", "errored")
+    await next_session(w)
+    second_day = first_day if day == "same" else first_day + timedelta(days=1)
+    async with w.db.session() as s:
+        await s.execute(update(GoalSession).where(GoalSession.id == w.row.id).values(sched_date=second_day))
+        await s.commit()
+    if day == "same":  # this session's own task 1, beside the first session's
+        said, error = await assign(w, on=tools(w, arrival_n=2), member="Reader 2", title="Read more")
+        assert not error and said.startswith("Task 1 was given"), said
+    rev = (await cycle_of(w)).rev
+    said, error = await tools(w, arrival_n=3).task_drop(session=1, task=1, why="The source was down.")
+    async with w.db.session() as s:
+        dropped = {
+            (n, t.n): t.dropped_at is not None
+            for n, t in (
+                await s.execute(
+                    select(GoalSession.n, TeamTask)
+                    .join(GoalSession, GoalSession.id == TeamTask.session_id)
+                    .where(TeamTask.goal_id == w.goal.id)
+                )
+            ).all()
+        }
+    cycle = await cycle_of(w)
+    if day == "same":
+        assert not error and said.startswith("Task 1 of session 1 is dropped"), said
+        assert dropped == {(1, 1): True, (2, 1): False} and cycle.rev == rev + 1
+    else:
+        assert error and "task 1 of session 1 is not a build task" in said, said
+        assert dropped == {(1, 1): False} and (cycle.n, cycle.sched_date, cycle.rev) == (1, first_day, rev)
+        assert await drop_lines(w, 1) == 0
+
+
+async def test_a_held_cycle_drops_nothing(runner_env, tmp_path):  # noqa: F811
+    from nous.storage.models import GoalReviewCycle
+
+    w = await world(runner_env, tmp_path)
+    await assign(w)
+    await run_state(w, 1, "failed", "errored")
+    async with w.db.session() as s:
+        await s.execute(
+            update(GoalReviewCycle)
+            .where(GoalReviewCycle.goal_id == w.goal.id)
+            .values(state="held", hold_reason="two_failed_reviews")
+        )
+        await s.commit()
+    rev = (await cycle_of(w)).rev
+    said, error = await tools(w).task_drop(task=1, why="Not needed.")
+    assert error and "held for the owner" in said, said
+    async with w.db.session() as s:
+        task = await s.scalar(select(TeamTask).where(TeamTask.goal_id == w.goal.id, TeamTask.n == 1))
+    assert task.dropped_at is None and (await cycle_of(w)).rev == rev and await drop_lines(w, 1) == 0
+
+
+def _evidence_row():
+    from types import SimpleNamespace
+
+    commits = [{"repo": "me/site", "base": "a" * 40, "head": "b" * 40}]
+    return SimpleNamespace(goal_id=uuid.uuid4(), id=uuid.uuid4(), request={"commits": commits})
+
+
+def _swap_on_mkdir(monkeypatch, workspace: Path, goal_id: uuid.UUID, trap: Path) -> None:
+    """When the goal's folder is about to be made, the copies' root (checked already) becomes a link to ``trap``."""
+    original = os.mkdir
+
+    def mkdir(path, mode=0o777, *, dir_fd=None):
+        top = Path(workspace, review_flow.REVIEWS_DIR)
+        if os.path.basename(os.fspath(path)) == str(goal_id) and not top.is_symlink():
+            os.rename(top, Path(trap.parent, f"{trap.name}-moved"))
+            os.symlink(trap, top, target_is_directory=True)
+        return original(path, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "mkdir", mkdir)
+
+
+@pytest.mark.parametrize("writer", ["freeze", "evidence"])
+def test_a_root_swapped_while_its_folders_are_made_is_never_followed(tmp_path, monkeypatch, writer):
+    from nous.api.builtin_tools import _DIR_FD
+    from nous.goals import review_runs
+
+    if not _DIR_FD:
+        pytest.skip("this platform opens no folder by handle")
+    ws = Path(tmp_path, "ws")
+    out = Path(ws, "intentions", "r", "tasks", "1", "out", "a.txt")
+    out.parent.mkdir(parents=True)
+    out.write_bytes(b"kettle,9.99\n")
+    Path(ws, review_flow.REVIEWS_DIR).mkdir(mode=0o700)
+    trap = Path(tmp_path, "trap")
+    trap.mkdir()
+    row = _evidence_row()
+    _swap_on_mkdir(monkeypatch, ws, row.goal_id, trap)
+    with pytest.raises(review_flow.NotReady, match="a link or not a folder"):
+        if writer == "freeze":
+            review_flow.freeze(str(ws), ["intentions/r/tasks/1/out/a.txt"], {("r", "1")}, row.goal_id, row.id)
+        else:
+            review_runs._write_evidence(str(ws), row, ["Commit: found.\n"])
+    assert list(trap.iterdir()) == []  # nothing made or written through the link
+
+
+def test_a_lost_evidence_try_removes_only_its_own_folder(tmp_path):
+    from nous.api.builtin_tools import _DIR_FD
+    from nous.goals import review_runs
+
+    ws = Path(tmp_path, "ws")
+    ws.mkdir()
+    row = _evidence_row()
+    folder, [item] = review_runs._write_evidence(str(ws), row, ["Commit: found.\n"])
+    assert Path(ws, *item.snapshot_path.split("/")).read_bytes() == b"Commit: found.\n"
+    kept = review_runs._write_evidence(str(ws), row, ["Commit: found.\n"])[0]  # another try's folder
+    review_flow.remove_folder(ws.resolve(), folder)
+    assert not folder.exists() and kept.exists()
+    if not _DIR_FD:
+        return  # shortcut: by path here (Windows), so a swap before the removal is not caught
+    trap = Path(tmp_path, "trap")
+    Path(trap, kept.name).mkdir(parents=True)
+    Path(trap, kept.name, "keep.txt").write_bytes(b"x")
+    review = kept.parent
+    os.rename(review, Path(tmp_path, "moved"))
+    os.symlink(trap, review, target_is_directory=True)  # the review's folder, checked by the caller, now a link
+    review_flow.remove_folder(ws.resolve(), kept)
+    assert Path(trap, kept.name, "keep.txt").exists()

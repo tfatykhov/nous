@@ -330,6 +330,12 @@ async def test_switching_off_ends_the_review_without_a_pass(runner_env, tmp_path
     assert (await intention_of(w, r1.run_id)).state == "result_ready"
     w.env.settings._goal_review_enabled = True
     assert await review_runs.retire(w.db, w.env.settings) == 0
+    for arrival in (2, 3):  # the same work again: a new candidate once, never the review that ended unjudged
+        said, error = await tools(w, arrival_n=arrival).ready_for_review(summary=SUMMARY, outputs=[w.rel])
+        assert not error and "Candidate 2" in said and "held" not in said, said
+    first, second = await reviews(w)
+    assert (first.state, second.generation, second.round) == ("invalid", 2, 1)  # no quality failure counted
+    assert second.state in ("queued", "running") and (await cycle_now(w)).state == "open"
 
 
 async def test_a_pinned_skill_that_is_no_longer_active_holds_the_next_turn(runner_env, tmp_path):  # noqa: F811
