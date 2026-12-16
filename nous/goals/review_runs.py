@@ -11,7 +11,9 @@ harness's words, which wakes the lead once.
 
 A role sees two inputs and nothing else: INTENT (the goal's title, objective and done-when verbatim, with the one span
 left out of scope) and WHAT WAS DONE (the lead's summary and the frozen files, by their original paths). It reads the
-frozen copies only (``read_frozen``). No team chat, memory, rules, guidance, shared folder or handed-on files.
+frozen copies only (``read_frozen``). No team chat, memory, rules, guidance, shared folder or handed-on files, and no
+command: the commits a candidate names are checked by the harness before the first role starts (``collect``), and what
+git printed is frozen as one more file each, ``COMMITS/<n>-<owner>-<name>.txt``.
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import shutil
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -57,6 +60,7 @@ ROLE_RUNS_MAX = 2 * review_judge.EXCHANGES  # a retry counts among them
 RETRIES = 1  # a role run that failed or wrote no valid envelope is run again once per review
 SO_FAR = "the-review-so-far.json"
 INTENT_FILE, SUMMARY_FILE = "INTENT", "SUMMARY"  # the owner's words and the lead's summary, citable as files
+COMMITS_DIR = "COMMITS"  # the harness's check of each commit range, frozen beside the files (role "source")
 NAMES_SHOWN = 50  # of the frozen files, in a role's task text; read_goal_file with no path lists them all
 BRIEF_CHARS = 19_000  # under team_tasks.brief's 20,000
 TERMINAL = ("completed", "failed", "cancelled")
@@ -164,16 +168,43 @@ def texts(row: GoalReview) -> dict[str, list[str]]:
     return {INTENT_FILE: lines, SUMMARY_FILE: str(row.request.get("summary") or "").splitlines()}
 
 
-def unreadable(names: Sequence[str], frozen: Mapping[str, Sequence[str]], row: GoalReview) -> str | None:
-    """What of the work the roles cannot read (a file that is not text, a commit), or None. Such a candidate is held,
-    never passed: the review would approve what it did not see."""
+def unreadable(names: Sequence[str], frozen: Mapping[str, Sequence[str]]) -> str | None:
+    """What of the work the roles cannot read (a file that is not text), or None. Such a candidate is held, never
+    passed: the review would approve what it did not see."""
     binary = [name for name in names if name not in frozen]
-    commits = row.request.get("commits") or []
-    if not binary and not commits:
+    if not binary:
         return None
-    said = [f"{len(binary)} file(s) that are not text, such as {binary[0][:200]}"] if binary else []
-    said += [f"{len(commits)} commit(s)"] if commits else []
-    return f"the reviewer can read only text files, and the work has {' and '.join(said)}"
+    first = binary[0][:200]
+    return f"the reviewer can read only text files, and the work has {len(binary)} file(s) that are not text: {first}"
+
+
+def evidence_names(commits: Sequence[Mapping[str, str]]) -> list[str]:
+    """The frozen file of each commit range a candidate names, in its order."""
+    return [f"{COMMITS_DIR}/{n}-{c['repo'].replace('/', '-')}.txt" for n, c in enumerate(commits, 1)]
+
+
+def _missing_evidence(row: GoalReview, items: Sequence[tuple[str, str, str]]) -> bool:
+    return not set(evidence_names(row.request.get("commits") or [])) <= {name for name, _, _ in items}
+
+
+def _write_evidence(
+    workspace_dir: str, row: GoalReview, texts: Sequence[str]
+) -> tuple[Path, list[review_flow.Item]]:
+    """Each text as a file of the review's own folder, in a folder of this try's own (a try that died left its own).
+    Blocking. Returns that folder and the items."""
+    workspace = Path(workspace_dir).resolve()
+    parts = [*review_flow.snapshot_dir(row.goal_id, row.id).split("/"), f"commits-{uuid.uuid4().hex}"]
+    folder = review_flow._plain_dir(workspace, parts, make=True)
+    assert folder is not None
+    items = []
+    for name, text in zip(evidence_names(row.request["commits"]), texts, strict=True):
+        data = text.encode("utf-8", "replace")
+        target = folder / name.rsplit("/", 1)[1]
+        with open(target, "xb") as sink:
+            sink.write(data)
+        rel = target.relative_to(workspace).as_posix()
+        items.append(review_flow.Item(name, hashlib.sha256(data).hexdigest(), len(data), rel))
+    return folder, items
 
 
 def page(name: str, lines: Sequence[str], after: int) -> tuple[str, str, str]:
@@ -214,7 +245,8 @@ _ROLE_WORDS = {
         "You are R, the reviewer. Review the work below against INTENT only. Read every file with read_goal_file, by "
         "the path listed; it shows line numbers. List each defect as a finding citing file:line with the exact quoted "
         "text; prefer one root-cause finding over several symptoms. A file you cannot read, or work INTENT asks for "
-        "that is missing, is a finding. Approve only when you find nothing."
+        "that is missing, is a finding. A file under COMMITS/ is the harness's check of a commit the lead names: a "
+        "commit it says is MISSING is a finding citing that line. Approve only when you find nothing."
     ),
     ("reviewer", False): (
         "You are R, the reviewer. The input file is the review so far. Answer each critic verdict that is not AGREE "
@@ -354,10 +386,12 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
         if running is not None and (run is None or run.status not in TERMINAL):
             return None
         items = await frozen_items(s, row)
+    if _missing_evidence(row, items):
+        return None  # ``collect`` checks the commits first
     step = Step(row.id, (row.state, running.run_id if running else None))
     try:
         frozen = await asyncio.to_thread(read_frozen, settings.workspace_dir, items)
-        if (cannot := unreadable([name for name, _, _ in items], frozen, row)) is not None:
+        if (cannot := unreadable([name for name, _, _ in items], frozen)) is not None:
             raise Held("reviewer_unavailable", cannot)
         frozen = {**frozen, **texts(row)}
         if row.skill_id is None:
@@ -490,6 +524,48 @@ async def advance(db: Any, settings: Any, heart: Any, store: Any, goal_id: uuid.
         await heart.result_inbox._emit_result_ready(woke)
     logger.info("review %s: %s%s", step.review_id, said, f" (run {started})" if started else "")
     return said
+
+
+async def collect(db: Any, settings: Any, heart: Any, store: Any, goal_id: uuid.UUID) -> str | None:
+    """Before the first role of a live review whose candidate names commits: the harness checks them in the goal's box
+    (``team_task.commit_evidence``) and freezes what git printed, so a role reads it and runs nothing. A SHA the code
+    host does not have is written there as a fact for the reviewer. When the box cannot check them, the review is held
+    (reviewer_unavailable), never run without them. Called by the driver only: it waits on the box, outside every lock.
+    Returns what it did, or None. Raises BoxRefused ``busy``, for the driver's next tick."""
+    if not review_flow.enabled(settings):
+        return None
+    async with db.session() as s:
+        row = await live_review(s, settings.agent_id, goal_id)
+        if row is None or not _missing_evidence(row, await frozen_items(s, row)):
+            return None
+        goal = await s.get(Goal, goal_id)
+        if goal is None or goal.state != "active" or goal.pending_request is not None:
+            return None
+    check = team_task.commit_evidence()
+    try:
+        if check is None:
+            raise team_task.EvidenceUnavailable("this server has no sandbox")
+        texts = await check(goal, row.request["commits"])
+    except team_task.EvidenceUnavailable as e:
+        held = await give_up(db, settings, heart, store, goal_id, f"its commits could not be checked: {e}")
+        return "held: reviewer_unavailable" if held else None
+    folder, items = await asyncio.to_thread(_write_evidence, settings.workspace_dir, row, texts)
+    kept = False
+    try:
+        async with db.session() as s:
+            locked = await _lock(s, settings.agent_id, goal_id, row.id)
+            if locked is None or not _missing_evidence(locked[3], await frozen_items(s, row)):
+                return None
+            for item in review_flow.item_rows(settings.agent_id, row.id, items):
+                item.role, item.original_path = "source", None
+                s.add(item)
+            await s.commit()
+            kept = True
+    finally:
+        if not kept:
+            await asyncio.to_thread(shutil.rmtree, folder, True)
+    logger.info("review %s: checked %d commit range(s)", row.id, len(items))
+    return "checked the commits"
 
 
 async def give_up(db: Any, settings: Any, heart: Any, store: Any, goal_id: uuid.UUID, why: str) -> bool:

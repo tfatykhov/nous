@@ -1779,6 +1779,8 @@ class GoalDriver:
         self._review_errors = {g: n for g, n in self._review_errors.items() if g in goals}
         for goal_id in goals:
             try:
+                if await review_runs.collect(self._db, self._settings, self._heart, self._store, goal_id):
+                    moved += 1
                 if await review_runs.advance(self._db, self._settings, self._heart, self._store, goal_id):
                     moved += 1
                 self._review_errors.pop(goal_id, None)

@@ -1079,6 +1079,26 @@ def set_box_start(fn: BoxStart | None, *, finish: BoxFinish | None = None) -> No
     _box_start, _box_finish = fn, finish
 
 
+# The harness's own check of the commits a review's candidate names, in the goal's box: one text for each commit. Raises
+# EvidenceUnavailable when the box could not check them. The reviewer reads its frozen copy; no role runs a command.
+CommitEvidence = Callable[[Any, Sequence[Mapping[str, str]]], Awaitable[list[str]]]
+_commit_evidence: CommitEvidence | None = None
+
+
+class EvidenceUnavailable(Exception):
+    """The box could not check a candidate's commits: nothing was judged."""
+
+
+def set_commit_evidence(fn: CommitEvidence | None) -> None:
+    """Bind the check of a candidate's commits, or clear it. While None, a candidate that names commits is held."""
+    global _commit_evidence
+    _commit_evidence = fn
+
+
+def commit_evidence() -> CommitEvidence | None:
+    return _commit_evidence
+
+
 async def finish_box(task: BoxTask, run_id: UUID) -> None:
     """Collect the outputs of run ``run_id`` before the worker ends the row, including when its timeout interrupts the
     model."""

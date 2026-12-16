@@ -309,7 +309,8 @@ class NotReady(ValueError):
 
 def commits_of(raw: Any, goal: Goal) -> list[dict[str, str]]:
     """The commits a candidate names, each {repo, base, head} with full SHAs, of a repository of the goal. A SHA names
-    fixed content, so it is never resolved again; it is the lead's word until the reviewer checks it out."""
+    fixed content, so it is never resolved again; it is the lead's word until the harness checks it on the code host
+    when the review starts (``review_runs.collect``)."""
     if raw is None:
         return []
     if not isinstance(raw, list) or len(raw) > COMMITS_MAX:
@@ -598,9 +599,11 @@ async def stale_reason(
     frozen = {tuple(key) for key in review.request.get("work_keys", [])}
     if work_hash([(n, v) for n, v in tasks if (n, v.task.n) in frozen]) != review.request.get("work"):
         return "a task of the work ran again or ended otherwise after it was frozen"
-    rows = await s.execute(
+    rows = await s.execute(  # the files named; the harness's check of the commits is read and checked as it is read
         select(GoalReviewItem.name, GoalReviewItem.sha256, GoalReviewItem.snapshot_path).where(
-            GoalReviewItem.agent_id == review.agent_id, GoalReviewItem.review_id == review.id
+            GoalReviewItem.agent_id == review.agent_id,
+            GoalReviewItem.review_id == review.id,
+            GoalReviewItem.role == "deliverable",
         )
     )
     found = rows.all()
