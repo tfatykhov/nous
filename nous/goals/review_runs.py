@@ -29,8 +29,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import Text, and_, cast, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from nous import team_task, worker_options
 from nous.api.tool_classes import READ_GOAL_FILE
@@ -56,6 +57,7 @@ logger = logging.getLogger(__name__)
 SKILL = "adversarial-review"
 ROLES = ("reviewer", "critic")  # reserved: the lead may not name a member or a type so
 TOOLS = (READ_GOAL_FILE,)
+SETTLE_PER_TICK = 50  # review intentions ``settle`` reads in one pass; the rest wait for the next tick
 ROLE_RUNS_MAX = 2 * review_judge.EXCHANGES  # a retry counts among them
 RETRIES = 1  # a role run that failed or wrote no valid envelope is run again once per review
 SO_FAR = "the-review-so-far.json"  # read with read_goal_file, in parts: never one input of a worker's limit
@@ -447,8 +449,8 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
         turns = await turns_of(s, row.id)
         running = next((t for t in turns if t.state == "running"), None)
         run = await s.get(Subtask, running.run_id) if running is not None and running.run_id else None
-        if running is not None and (run is None or run.status not in TERMINAL):
-            return None
+        if running is not None and run is not None and run.status not in TERMINAL:
+            return None  # a run with no row is lost: it is read as a failed run below
         items = await frozen_items(s, row)
         checks = await commit_checks(s, row)
     if _missing_evidence(row, items):
@@ -471,7 +473,7 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
             ):
                 raise Held("reviewer_unavailable", problem or worker_options.off_reason())
     except Held as held:
-        return replace(step, held=held, turn=_failed_turn(running, run, str(held)))
+        return replace(step, held=held, turn=_failed_turn(running, str(held)))
     step = replace(step, persona=persona, model=model, frozen=frozen, names=tuple(name for name, _, _ in items))
     state = review_judge.replay(_accepted(turns, row), frozen, forced)
     done = [(t.role, t.exchange) for t in turns if t.state == "done"]
@@ -481,10 +483,13 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
         if nxt.kind == "run" and runs >= ROLE_RUNS_MAX:
             nxt = _cap(state)
         return replace(step, state=state, next=nxt, attempt=1)
-    assert run is not None
-    ok = run.status == "completed" and run.final_outcome == "completed"
-    why = f"the run ended {run.status}" + (f" ({run.final_outcome})" if run.final_outcome else "")
-    if ok:
+    ok = run is not None and run.status == "completed" and run.final_outcome == "completed"
+    why = (
+        "its run is gone"
+        if run is None
+        else f"the run ended {run.status}" + (f" ({run.final_outcome})" if run.final_outcome else "")
+    )
+    if ok and run is not None:
         try:
             parsed = review_judge.parse(
                 _report_text(run), role=running.role, exchange=running.exchange, digest=str(row.digest)
@@ -514,10 +519,8 @@ def _cap(state: review_judge.State) -> review_judge.Next:
     return review_judge.Next("findings" if state.upheld or state.forced else "unresolved")
 
 
-def _failed_turn(running: GoalReviewTurn | None, run: Subtask | None, why: str) -> tuple[str, None, str] | None:
-    if running is None:
-        return None
-    return ("failed", None, why[:2000]) if run is not None else None
+def _failed_turn(running: GoalReviewTurn | None, why: str) -> tuple[str, None, str] | None:
+    return None if running is None else ("failed", None, why[:2000])
 
 
 async def advance(db: Any, settings: Any, heart: Any, store: Any, goal_id: uuid.UUID) -> str | None:
@@ -751,21 +754,22 @@ async def retire(db: Any, settings: Any) -> int:
     return len(rows)
 
 
-async def end_with_session(s: AsyncSession, agent_id: str, goal_id: uuid.UUID, now: datetime) -> int:
-    """The goal's session ended (cancelled, expired) while its review was live: the review ends ``invalid``, in the
-    close's transaction (the session and goal rows are locked first), never live with no session. ``sweep_late``
-    settles a running role. Returns how many."""
+async def end_with_session(s: AsyncSession, settings: Any, goal_id: uuid.UUID, now: datetime, *, why: str) -> int:
+    """The goal's session ended (cancelled, expired), or ran past its root's deadline, while its review was live: the
+    review ends ``invalid``, in the close's transaction (the session and goal rows are locked first), never live with
+    no session. ``sweep_late`` settles a running role. Returns how many."""
     rows = list(
         await s.scalars(
             select(GoalReview)
-            .where(GoalReview.agent_id == agent_id, GoalReview.goal_id == goal_id)
+            .where(GoalReview.agent_id == settings.agent_id, GoalReview.goal_id == goal_id)
             .where(GoalReview.state.in_(review_flow.LIVE))
             .with_for_update()
         )
     )
     for row in rows:
         row.state, row.updated_at = "invalid", now
-        row.verdict = {"outcome": "invalid", "why": "its session ended"}
+        row.verdict = {"outcome": "invalid", "why": why}
+        await _unwatch(s, settings, row.id)  # ended with no one to tell: never holds a root open
     return len(rows)
 
 
@@ -841,6 +845,92 @@ async def _lock(
     if goal is None or cycle is None or row is None or row.cycle_n != cycle.n or row.state not in review_flow.LIVE:
         return None
     return session, goal, cycle, row
+
+
+async def watch(s: AsyncSession, settings: Any, goal: Goal, session: GoalSession, review_id: uuid.UUID) -> None:
+    """At the freeze, in its transaction: the review's own pending intention under the session's root, so the root
+    stays open and a stale or held outcome before the first role run reaches the lead (``_wake``), once. Handed over
+    to the first role run's intention when that starts (``_start_role``); ``settle`` closes one left behind."""
+    spec = intentions.with_bounds(
+        IntentionSpec(
+            intent=intentions.intent_line(f"Goal {format_short_id(goal.short_id)}, review of the work"),
+            origin_kind="continuation",
+            parent_id=session.root_id,
+            origin_session_id=f"{continuation.INTENT_SESSION_PREFIX}{session.root_id}",
+            origin_channel=goal.origin_channel,
+            origin_authority=AUTHORITY_INTERNAL,
+        ),
+        settings,
+    )
+    if spec is None or session.root_id is None:
+        return
+    prepared = await intentions.prepare_intention(s, settings.agent_id, replace(spec, limits=None))
+    await intentions.insert_prepared(
+        s, settings.agent_id, prepared, source_kind=intentions.SOURCE_REVIEW, source_id=review_id
+    )
+
+
+async def _unwatch(s: AsyncSession, settings: Any, review_id: uuid.UUID) -> None:
+    await intentions.close_for_source(
+        s,
+        settings.agent_id,
+        intentions.SOURCE_REVIEW,
+        review_id,
+        reason=continuation.close_reason_for(settings),
+        with_result=False,
+    )
+
+
+async def settle(db: Any, settings: Any, heart: Any) -> int:
+    """The review intentions still pending for a review that is no longer live and was ended by no step of its own
+    (a task given out, the switch off, the session ended): a stale one with no role run, the newest of its goal, tells
+    the lead once (``_wake``); any other is closed quietly, so it never holds its root open. Returns how many."""
+    newer = aliased(GoalReview)
+    async with db.session() as s:
+        rows = list(
+            await s.scalars(
+                select(GoalReview)
+                .join(
+                    Intention,
+                    and_(
+                        Intention.agent_id == GoalReview.agent_id,
+                        Intention.source_kind == intentions.SOURCE_REVIEW,
+                        Intention.source_id == cast(GoalReview.id, Text),
+                    ),
+                )
+                .where(
+                    GoalReview.agent_id == settings.agent_id,
+                    GoalReview.state.notin_(review_flow.LIVE),
+                    Intention.state == continuation.STATE_PENDING,
+                )
+                .order_by(GoalReview.frozen_at)
+                .limit(SETTLE_PER_TICK)
+                .with_for_update(of=GoalReview, skip_locked=True)
+            )
+        )
+        woke = []
+        for row in rows:
+            ran = await s.scalar(select(exists().where(GoalReviewTurn.review_id == row.id)))
+            later = await s.scalar(
+                select(exists().where(newer.goal_id == row.goal_id, newer.frozen_at > row.frozen_at))
+            )
+            if row.state == "stale" and not ran and not later:
+                recorded = await _wake(
+                    s,
+                    settings,
+                    None,
+                    f"Review of candidate {row.generation}: stale",
+                    f"The review of candidate {row.generation} stopped unjudged: the work changed after it was frozen. "
+                    "Call ready_for_review again when the work is ready.",
+                    row.id,
+                )
+                woke += [recorded] if recorded is not None else []
+            else:
+                await _unwatch(s, settings, row.id)
+        await s.commit()
+    for recorded in woke:
+        await heart.result_inbox._emit_result_ready(recorded)
+    return len(rows)
 
 
 async def _close_quietly(s: AsyncSession, settings: Any, run_id: uuid.UUID | None) -> None:
@@ -954,6 +1044,7 @@ async def _start_role(
         intention=replace(spec, limits=None) if spec is not None else None,
         session=s,
     )
+    await _unwatch(s, settings, row.id)  # handed over: the role's run now holds the root open and carries the result
     task.run_id = run.id
     s.add(task)
     await s.flush()
@@ -1076,19 +1167,16 @@ async def _outcome(
 async def _wake(
     s: AsyncSession, settings: Any, run_id: uuid.UUID | None, title: str, body: str, review_id: uuid.UUID
 ) -> continuation.ResultRecorded | None:
-    """The lead's one result in the harness's words, written into the pending intention of a role's run while its
-    session is open; otherwise that intention is closed quietly (the lead reads the outcome at its next session)."""
-    if run_id is None:
-        # shortcut: before the first role run there is no intention to write into, so an outcome then (a hold, or
-        # stale) is in the journal only. A hold pauses the goal for the owner and stale follows the lead's own new
-        # work, so the lead has nothing to act on; the live review keeps the session open meanwhile (driver
-        # ``_sessions_to_close``). A review-level intention would need a new source kind (a migration).
-        return None
+    """The lead's one result in the harness's words, written into the pending intention of a role's run (before the
+    first, the review's own) while its session is open; otherwise that intention is closed quietly (the lead reads the
+    outcome at its next session). Once: a second write of the same source is a no-op (the inbox key)."""
+    # Before the first role run: the review's own intention (``watch``), made at the freeze.
+    kind, source = (intentions.SOURCE_SUBTASK, run_id) if run_id is not None else (intentions.SOURCE_REVIEW, review_id)
     intention = await s.scalar(
         select(Intention).where(
             Intention.agent_id == settings.agent_id,
-            Intention.source_kind == intentions.SOURCE_SUBTASK,
-            Intention.source_id == str(run_id),
+            Intention.source_kind == kind,
+            Intention.source_id == str(source),
         )
     )
     if intention is None or intention.state != continuation.STATE_PENDING:
@@ -1101,14 +1189,14 @@ async def _wake(
         )
     )
     if intention.wake_policy != intentions.WAKE_CONTINUE or open_session is None:
-        await _close_quietly(s, settings, run_id)
+        await _close_quietly(s, settings, run_id) if run_id is not None else await _unwatch(s, settings, review_id)
         return None
     return await continuation.record_result(
         s,
         settings.agent_id,
         intention_id=intention.id,
-        source_kind=intentions.SOURCE_SUBTASK,
-        source_id=run_id,
+        source_kind=kind,
+        source_id=source,
         msg_type="INFORM",
         title=title,
         body=body,

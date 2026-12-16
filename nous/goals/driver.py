@@ -339,6 +339,7 @@ class GoalDriver:
         self._heart = heart
         self._store = store
         self._review_errors: dict[uuid.UUID, int] = {}  # review id: the ticks in a row its step raised
+        self._checked_last: uuid.UUID | None = None  # the review whose commits were tried last: the next goes first
         self._runner = runner
         self._agent_id = store.agent_id
         # F115 per-goal tools: the runner's view of the goals' tool grants (main.py, with the flag on), read again at
@@ -1766,20 +1767,36 @@ class GoalDriver:
         try:
             await review_runs.retire(self._db, self._settings)
             await review_runs.sweep_late(self._db, self._settings, self._heart)
+            await review_runs.settle(self._db, self._settings, self._heart)
             await review_runs.send_notices(self._db, self._settings)
             await review_runs.close_past_days(self._db, self._settings, self._store)  # before the day's starts
         except Exception:
             logger.exception("The late review runs were not swept; they are tried again next tick")
         if not review_flow.enabled(self._settings):
             return 0
-        running = aliased(GoalReviewTurn)
+        running, session, root = aliased(GoalReviewTurn), aliased(GoalSession), aliased(Intention)
         try:
             async with self._db.session() as s:
                 live = (
                     await s.execute(
-                        select(GoalReview.goal_id, GoalReview.id, running.run_id)
+                        select(
+                            GoalReview.goal_id,
+                            GoalReview.id,
+                            running.run_id,
+                            and_(root.deadline.is_not(None), root.deadline <= func.clock_timestamp()),
+                        )
                         .outerjoin(running, and_(running.review_id == GoalReview.id, running.state == "running"))
+                        .outerjoin(
+                            session,
+                            and_(
+                                session.agent_id == self._agent_id,
+                                session.goal_id == GoalReview.goal_id,
+                                session.ended_at.is_(None),
+                            ),
+                        )
+                        .outerjoin(root, and_(root.agent_id == self._agent_id, root.id == session.root_id))
                         .where(GoalReview.agent_id == self._agent_id, GoalReview.state.in_(review_flow.LIVE))
+                        .order_by(GoalReview.id)
                     )
                 ).all()
         except Exception:
@@ -1787,20 +1804,26 @@ class GoalDriver:
             return 0
         moved, checks = 0, COLLECTS_PER_TICK
         # The streak is the review's, as it was read: a failure never holds a candidate that came after it.
-        self._review_errors = {r: n for r, n in self._review_errors.items() if r in {rid for _g, rid, _ in live}}
-        for goal_id, review_id, run_id in live:
+        self._review_errors = {r: n for r, n in self._review_errors.items() if r in {row[1] for row in live}}
+        # The one commit check of a tick goes round: the reviews after the one tried last come first.
+        after = self._checked_last
+        live.sort(key=lambda row: after is not None and row[1] <= after)
+        for goal_id, review_id, run_id, overdue in live:
+            check_now = checks > 0 and not overdue  # past its root's deadline: it ends with its session (``_close``)
             try:
                 try:
-                    if await review_runs.collect(
-                        self._db, self._settings, self._heart, self._store, goal_id, check_now=checks > 0
-                    ):
-                        checks, moved = checks - 1, moved + 1
-                except BoxRefused as e:
-                    if e.code != "busy":
-                        raise
-                    checks -= 1  # the box is busy: the next tick tries again, and that is no failure
-                    logger.info("The commits of review %s wait for the goal's box", review_id)
-                    continue
+                    said = await review_runs.collect(
+                        self._db, self._settings, self._heart, self._store, goal_id, check_now=check_now
+                    )
+                except Exception as e:
+                    if check_now:  # tried, failed or busy: the slot moves on, so one goal never starves the rest
+                        checks, self._checked_last = checks - 1, review_id
+                    if isinstance(e, BoxRefused) and e.code == "busy":
+                        logger.info("The commits of review %s wait for the goal's box", review_id)
+                        continue  # the next turn of the slot tries again; that is no failure
+                    raise
+                if said:
+                    checks, moved, self._checked_last = checks - 1, moved + 1, review_id
                 if await review_runs.advance(self._db, self._settings, self._heart, self._store, goal_id):
                     moved += 1
                 self._review_errors.pop(review_id, None)
@@ -1873,6 +1896,8 @@ class GoalDriver:
                     root.root_expired_at.is_not(None),
                     # also a root whose row is missing: nothing has its id as root_id
                     and_(~continuation.root_has_open_work(self._agent_id, root.id), ~self._live_review()),
+                    # a live review past its root's deadline, whatever the expiry marker says, ends in ``_close``
+                    and_(self._live_review(), root.deadline.is_not(None), root.deadline <= func.clock_timestamp()),
                 ),
             )
             .order_by(GoalSession.started_at, GoalSession.id)
@@ -1955,8 +1980,14 @@ class GoalDriver:
                 if not await self._set_root(s, row.id, root_id):  # cannot fail under this lock; checked all the same
                     return False
                 row.root_id = root_id
-            state = await self._root_state(s, row.root_id)
             reviewing = bool(await s.scalar(select(self._live_review()).where(GoalSession.id == row.id)))
+            deadline = await s.scalar(
+                select(Intention.deadline).where(Intention.agent_id == self._agent_id, Intention.id == row.root_id)
+            )
+            if reviewing and deadline is not None and deadline <= now:  # never waits past its root's deadline
+                await review_runs.end_with_session(s, self._settings, goal.id, now, why="its session ran out of time")
+                reviewing = False
+            state = await self._root_state(s, row.root_id)  # after: an ended review's intention no longer counts
             if state.found and not state.marked and (state.open_work or reviewing):
                 await s.commit()  # keeps a repaired root id
                 return False
@@ -1993,8 +2024,8 @@ class GoalDriver:
             )
             if not ended:
                 return False
-            if reviewing:  # cancelled or expired under a live review: it ends with the session
-                await review_runs.end_with_session(s, self._agent_id, goal.id, now)
+            # cancelled or expired under a live review: it ends with the session
+            await review_runs.end_with_session(s, self._settings, goal.id, now, why="its session ended")
             # The reason the chain ended decides, not what it closed before: a step closed earlier pushes all the same.
             blocked = None if by_owner else await self._blocked(s, row, state)
             if blocked is not None:

@@ -458,7 +458,7 @@ class Intention(Base):
     __tablename__ = "intentions"
     __table_args__ = (
         UniqueConstraint("agent_id", "source_kind", "source_id", name="uq_intentions_source"),
-        CheckConstraint("source_kind IN ('subtask', 'dag', 'schedule')", name="chk_intentions_source_kind"),
+        CheckConstraint("source_kind IN ('subtask', 'dag', 'schedule', 'review')", name="chk_intentions_source_kind"),
         CheckConstraint(
             "wake_policy IN ('continue', 'remember', 'report', 'none', 'container')",
             name="chk_intentions_wake_policy",
@@ -1911,7 +1911,9 @@ class ResultInbox(Base):
     __tablename__ = "result_inbox"
     __table_args__ = (
         UniqueConstraint("source_kind", "source_id", "source_generation", "agent_id", name="uq_result_inbox_source"),
-        CheckConstraint("source_kind IN ('subtask', 'dag', 'intention_report')", name="chk_result_inbox_source_kind"),
+        CheckConstraint(
+            "source_kind IN ('subtask', 'dag', 'intention_report', 'review')", name="chk_result_inbox_source_kind"
+        ),
         CheckConstraint(
             "msg_type IN ('INFORM', 'FAILURE', 'BLOCKED', 'REPORT', 'QUESTION', 'PROPOSAL')",
             name="chk_result_inbox_msg_type",

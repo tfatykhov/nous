@@ -2057,6 +2057,7 @@ class TeamTools:
                     )
                 )
                 await s.flush()
+                await review_runs.watch(s, settings, goal, row, review_id)
                 s.add_all(review_flow.item_rows(self._agent_id, review_id, items))
                 cycle.version += 1
                 cycle.updated_at = now

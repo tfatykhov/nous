@@ -28,6 +28,9 @@
 --     the team), its run, the machine envelope the harness read from the run and the role's final block. Like 150's
 --     children it names its review and its task by agent, goal and cycle, so both belong to the same cycle.
 --   goal_reviews.skill_*: all three set or none, and a set hash is 64 hex characters.
+--   intentions.source_kind and result_inbox.source_kind: review is added, the pending intention a review holds under
+--     the lead's session root from its freeze to its first role run (keyed by the review id), and the one result
+--     it writes when the review goes stale or is held before that run. The checks are dropped and added again.
 --
 -- Writer and reader: the application only. No grant, and scripts/ops/db_roles.sql is not touched, so the agent's
 -- db_query reader cannot read the new table. Every statement is IF NOT EXISTS, drops what it adds first or updates
@@ -36,6 +39,7 @@
 -- Rollback: roll back the application and keep the schema. Code from before 152 writes none of these rows, and the
 -- forward SQL drops constraints, not rows. Putting 150's checks back would mean deleting review history, so there is
 -- no down script.
+-- A review intention still pending at a rollback holds its root open until the root's deadline expires it.
 
 ALTER TABLE brain.goal_reviews ADD COLUMN IF NOT EXISTS generation INTEGER;
 UPDATE brain.goal_reviews SET generation = round WHERE generation IS NULL;
@@ -105,3 +109,11 @@ CREATE TABLE IF NOT EXISTS brain.goal_review_turns (
     CONSTRAINT fk_goal_review_turns_task FOREIGN KEY (task_id, agent_id, goal_id, cycle_n)
         REFERENCES brain.team_tasks (id, agent_id, goal_id, cycle_n)
 );
+
+ALTER TABLE brain.intentions DROP CONSTRAINT IF EXISTS chk_intentions_source_kind;
+ALTER TABLE brain.intentions ADD CONSTRAINT chk_intentions_source_kind
+    CHECK (source_kind IN ('subtask', 'dag', 'schedule', 'review'));
+
+ALTER TABLE heart.result_inbox DROP CONSTRAINT IF EXISTS chk_result_inbox_source_kind;
+ALTER TABLE heart.result_inbox ADD CONSTRAINT chk_result_inbox_source_kind
+    CHECK (source_kind IN ('subtask', 'dag', 'intention_report', 'review'));

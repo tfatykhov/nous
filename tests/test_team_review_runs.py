@@ -5,6 +5,7 @@ a hold for the owner."""
 from __future__ import annotations
 
 import json
+import uuid
 from pathlib import Path
 
 import pytest
@@ -762,3 +763,15 @@ async def test_the_team_log_shows_who_ran_the_review_and_at_what_cost_never_what
         assert review_runs.SKILL in line.body and "claude-sonnet-5-5" in line.body and "1,234 tokens" in line.body
     leaked = [(line.kind, line.sender, line.source_key) for line in lines if "SECRET-" in line.body]
     assert leaked == []
+
+
+async def test_a_role_run_whose_row_is_gone_is_a_lost_run(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    [r1] = await turns(w)
+    async with w.db.session() as s:
+        await s.execute(update(Subtask).where(Subtask.id == r1.run_id).values(status="completed"))
+        await s.execute(update(GoalReviewTurn).where(GoalReviewTurn.run_id == r1.run_id).values(run_id=uuid.uuid4()))
+        await s.commit()
+    assert await step(w) == "started the reviewer, exchange 1"
+    first, again = await turns(w)
+    assert (first.state, first.block, again.attempt) == ("failed", "its run is gone", 2)
