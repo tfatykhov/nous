@@ -443,3 +443,45 @@ async def test_one_notice_that_fails_never_stops_the_ones_after_it(runner_env, t
     assert await review_runs.send_notices(w.db, w.env.settings) == 1
     assert len(await told(w, behind)) == 1
     assert not (await cycle_now(w)).notice_sent  # tried again next tick
+
+
+@pytest.mark.parametrize("ended", [False, True])
+async def test_a_zone_change_keeps_the_stored_day_for_the_close_the_count_and_the_next_wake(
+    runner_env, tmp_path, ended  # noqa: F811
+):
+    """Codex's restart: a session started at 01:00 UTC is New York's previous day; the zone is now UTC."""
+    from test_goals_store import _zone_changed_start
+
+    now, started = _zone_changed_start()
+    stored = now.date() - timedelta(days=1)
+    w = await daily(runner_env, tmp_path, stored)
+    await waiting(w, stored, ended=ended)
+    async with w.db.session() as s:
+        await s.execute(update(GoalSession).where(GoalSession.id == w.row.id).values(started_at=started))
+        await s.commit()
+    assert await w.store.close_unconfirmed_days() == 1  # the driver's order: the store, then the review sweep
+    assert await review_runs.close_past_days(w.db, w.env.settings, w.store) == 0
+    goal = await goal_row(w, w.goal)
+    assert goal.state == "active" and goal.next_wake_at < pacing.slot(now.date() + timedelta(days=1), 0, UTC)
+    assert len(day_lines(await journal(w, w.goal, "state"), stored)) == 1
+    assert len(await told(w, stored)) == 1
+    driver = GoalDriver(w.db, w.env.settings, w.env.heart, w.store, None)
+    async with w.db.session() as s:  # yesterday's session is no session of today's: today may start
+        held = await driver._held_by_limits(s, await s.get(Goal, w.goal.id), datetime.now(UTC), trigger="timer")
+    assert held != pacing.DAY_SESSIONS
+
+
+async def test_a_session_kept_across_a_zone_change_wakes_by_its_stored_day(runner_env, tmp_path):  # noqa: F811
+    from test_goals_store import _zone_changed_start
+
+    now, started = _zone_changed_start()
+    w = await daily(runner_env, tmp_path, now.date() - timedelta(days=1))
+    async with w.db.session() as s:
+        await s.execute(update(GoalSession).where(GoalSession.id == w.row.id).values(started_at=started))
+        await s.execute(update(Goal).where(Goal.id == w.goal.id).values(min_interval_seconds=60))
+        await s.commit()
+    if now + timedelta(minutes=5) >= pacing.slot(now.date() + timedelta(days=1), 0, UTC):
+        pytest.skip("too near the UTC day's end")
+    await hold(w)  # no fixing goes on: only the day's own rule moves the wake
+    wake, _ = await end_session(w)
+    assert wake < pacing.slot(now.date() + timedelta(days=1), 0, UTC)  # the day after its day is today

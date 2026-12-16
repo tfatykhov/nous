@@ -1023,28 +1023,30 @@ class GoalStore:
         how: str = "confirmed",
     ) -> Goal:
         """A day of a goal that runs every day is over: the goal is ``active`` again, its mode and grants kept, woken at
-        its time on the day after the day's session started (``pacing.wake_after_close``), or after its shortest gap
+        its time on the day after its session's stored day (``review_flow.applicable_day``), or after its shortest gap
         with pacing off. Its receipts are used and the owner's delivery steps open again (``open_next_day``). A
         confirmed day's review cycle is cleared (``review_flow.clear_day``); an unconfirmed one is ended by
         ``review_runs.close_day``, whichever writer comes first, with the day's one journal line and notice."""
-        started = row.started_at if row is not None else await s.scalar(
-            select(func.max(GoalSession.started_at)).where(
-                GoalSession.agent_id == self.agent_id, GoalSession.goal_id == goal.id
-            )
+        newest = row or await s.scalar(
+            select(GoalSession)
+            .where(GoalSession.agent_id == self.agent_id, GoalSession.goal_id == goal.id)
+            .order_by(GoalSession.started_at.desc())
+            .limit(1)
         )
-        day = started or now
+        # The session's stored day (``review_flow.applicable_day``), not its start read in today's zone: a change of
+        # the zone neither moves the day nor skips the next one.
+        date = review_flow.applicable_day(self._settings, goal, newest, now) or pacing.session_day(self._settings, now)
         tz = pacing.zone(self._settings)
         if tz is not None:
-            wake = max(now, pacing.wake_after_close(day, tz, goal.daily_at_minute))
-            date, when = pacing.local_date(day, tz), f"{wake.astimezone(tz):%Y-%m-%d %H:%M} ({tz.key})"
+            wake = max(now, pacing.slot(date + timedelta(days=1), goal.daily_at_minute, tz))
+            when = f"{wake.astimezone(tz):%Y-%m-%d %H:%M} ({tz.key})"
         else:
             wake = now + timedelta(seconds=goal.min_interval_seconds)
-            date, when = day.date(), f"{wake:%Y-%m-%d %H:%M} UTC"
-        cycle_day = (row.sched_date if row is not None else None) or date
+            when = f"{wake:%Y-%m-%d %H:%M} UTC"
         note = f"Day {date:%Y-%m-%d} {how}. The goal runs again at {when}."
         if how == "confirmed":  # the day's own cycle, never another day's that is current now
-            await review_flow.clear_day(s, goal, cycle_day, now)
-        elif (cycle := await review_flow.day_cycle(s, self.agent_id, goal.id, cycle_day)) is not None:
+            await review_flow.clear_day(s, goal, date, now)
+        elif (cycle := await review_flow.day_cycle(s, self.agent_id, goal.id, date)) is not None:
             from nous.goals import review_runs  # it imports this module: kept local
 
             # The day's review cycle has its one "not confirmed" line and notice (``close_day``), now or before.
@@ -1059,16 +1061,18 @@ class GoalStore:
 
     async def close_unconfirmed_days(self) -> int:
         """The driver's, each tick with goal pacing on: a goal that runs every day and still waits for the owner's
-        confirmation of a day before today (its newest session started before local midnight) has that day closed
+        confirmation of a day before today (its newest session's stored day is before today's) has that day closed
         unconfirmed and runs again, so an unanswered day does not stop the next one. Returns the days closed."""
         from nous.storage.models import TelegramDelivery
 
         tz = pacing.zone(self._settings)
         if tz is None:
             return 0
-        newest = (
-            select(func.max(GoalSession.started_at))
+        newest_day = (  # the stored day of the newest session (``review_flow.session_day``)
+            select(review_flow.session_day(self._settings))
             .where(GoalSession.agent_id == self.agent_id, GoalSession.goal_id == Goal.id)
+            .order_by(GoalSession.started_at.desc())
+            .limit(1)
             .scalar_subquery()
         )
         newest_n = (
@@ -1099,7 +1103,8 @@ class GoalStore:
         )
         async with self._db.session() as s:
             now = await s.scalar(select(func.clock_timestamp()))
-            query = select(Goal.id).where(Goal.agent_id == self.agent_id, *waiting, newest < pacing.day_start(now, tz))
+            past = newest_day < pacing.local_date(now, tz)
+            query = select(Goal.id).where(Goal.agent_id == self.agent_id, *waiting, past)
             ids = list(await s.scalars(query))
         closed = 0
         for goal_id in ids:
@@ -1118,7 +1123,7 @@ class GoalStore:
                     goal = await self._find(s, goal_id, lock=True)
                     now = await s.scalar(select(func.clock_timestamp()))
                     still = await s.scalar(
-                        select(Goal.id).where(Goal.id == goal_id, *waiting, newest < pacing.day_start(now, tz))
+                        select(Goal.id).where(Goal.id == goal_id, *waiting, newest_day < pacing.local_date(now, tz))
                     )
                     if goal is None or still is None or await self._open_session(s, goal_id) is not row:
                         continue

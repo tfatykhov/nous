@@ -28,7 +28,7 @@ import logging
 import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -971,13 +971,11 @@ class GoalDriver:
             if tz is not None:
                 # Goal pacing (the rule of nous/goals/pacing.py): one session a local day, not before its time unless
                 # the previous day is owed; sessions_per_day is not read.
-                since = pacing.day_start(now, tz)
-                started = await spend.sessions_started_today(s, self._agent_id, goal.id, now=now, since=since)
+                local = pacing.local_date(now, tz)
+                started = await self._sessions_from(s, goal.id, local)
                 owed = False
                 if started == 0 and pacing.before_todays_time(now, tz, goal.daily_at_minute):
-                    since_previous = await spend.sessions_started_today(
-                        s, self._agent_id, goal.id, now=now, since=pacing.previous_day_start(now, tz)
-                    )
+                    since_previous = await self._sessions_from(s, goal.id, local - timedelta(days=1))
                     owed = pacing.owed(
                         now,
                         tz,
@@ -1061,6 +1059,15 @@ class GoalDriver:
             )
         )
         return goal.approved_at if resumed is None else max(goal.approved_at, resumed)
+
+    async def _sessions_from(self, s: AsyncSession, goal_id: UUID, first: date) -> int:
+        """How many of a paced goal's sessions belong to ``first`` or a later day: their stored day
+        (``review_flow.session_day``), so a change of the zone neither recounts a day nor skips one."""
+        days = review_flow.session_day(self._settings)
+        query = select(func.count()).where(
+            GoalSession.agent_id == self._agent_id, GoalSession.goal_id == goal_id, days >= first
+        )
+        return int(await s.scalar(query) or 0)
 
     def _pace_zone(self, goal: Goal) -> ZoneInfo | None:
         """The zone of a goal paced once a day (goal pacing on and its time set), else None."""
@@ -2491,15 +2498,16 @@ class GoalDriver:
             interval = timedelta(seconds=goal.min_interval_seconds * (1 if outcome == "step_closed" else 2))
             wake = now + interval
             tz = self._pace_zone(goal)
-            # A goal paced once a day: not before the time of the day after the session started, unless its team's
+            # A goal paced once a day: not before the time of the day after the session's day, unless its team's
             # work of the day still goes on (fixing, no PASS yet): then again today, at the interval, before midnight.
-            if tz is not None and not (
-                wake < pacing.wake_after_close(row.started_at, tz, 0)
-                and await review_flow.fixing_today(
-                    s, self._settings, goal, review_flow.applicable_day(self._settings, goal, row, now)
+            day = review_flow.applicable_day(self._settings, goal, row, now)  # the stored day, whatever the zone now
+            if tz is not None and day is not None:
+                after = day + timedelta(days=1)
+                today_goes_on = wake < pacing.slot(after, 0, tz) and await review_flow.fixing_today(
+                    s, self._settings, goal, day
                 )
-            ):
-                wake = max(wake, pacing.wake_after_close(row.started_at, tz, goal.daily_at_minute))
+                if not today_goes_on:
+                    wake = max(wake, pacing.slot(after, goal.daily_at_minute, tz))
             await s.execute(
                 update(Goal)
                 .where(*active)
