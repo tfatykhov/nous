@@ -49,7 +49,6 @@
   {#if cycle.phase === 'held' && cycle.held_reason && HELD_REASON_WORDS[cycle.held_reason]}
     <p class="held">{HELD_REASON_WORDS[cycle.held_reason]}</p>
   {/if}
-  {#if cycle.hold_reason}<p class="reason">Why it is held: {cycle.hold_reason}</p>{/if}
 
   {#if cycle.findings.length}
     <h4>{REVIEW_FINDINGS_TITLE}</h4>
@@ -104,7 +103,6 @@
   .state { display: flex; align-items: center; gap: 0.375rem 0.5rem; flex-wrap: wrap; margin-top: 0.625rem; }
   .state .line { margin: 0; }
   .held { font-size: 0.8125rem; font-weight: 600; margin: 0.375rem 0 0; }
-  .reason { font-size: 0.8125rem; margin: 0.5rem 0 0; max-width: 80ch; overflow-wrap: anywhere; white-space: pre-wrap; }
   .findings { list-style: disc; margin: 0.375rem 0 0; padding-left: 1.25rem; font-size: 0.8125rem; line-height: 1.45; max-width: 80ch; }
   .findings li { overflow-wrap: anywhere; white-space: pre-wrap; margin-top: 0.25rem; }
   .checks { list-style: none; margin: 0.25rem 0 0; padding: 0; }

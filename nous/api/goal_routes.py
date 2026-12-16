@@ -859,18 +859,32 @@ REVIEW_REF_CHARS = 120
 REVIEW_UNAVAILABLE = "Review is not available on this server now."
 
 
-def review_field(view: Any) -> dict[str, Any] | None:
+def _review_shape_problem(view: Any) -> str | None:
+    """What makes ``view`` no ``ReviewView`` (a missing key, an unknown phase), in words that carry none of its text;
+    None when it is one."""
+    if not isinstance(view, dict):
+        return f"the view is a {type(view).__name__}"
+    if missing := sorted(ReviewView.__annotations__.keys() - view.keys()):
+        return f"the view has no {', '.join(missing)}"
+    cycle = view["cycle"]
+    if cycle is None:
+        return None
+    if not isinstance(cycle, dict):
+        return f"the cycle is a {type(cycle).__name__}"
+    if missing := sorted(CycleView.__annotations__.keys() - cycle.keys()):
+        return f"the cycle has no {', '.join(missing)}"
+    if cycle["phase"] not in get_args(Phase):
+        return f"the cycle's phase {clip(str(cycle['phase']), 40)!r} is not one the contract names"
+    return None
+
+
+def review_field(view: Any, goal_id: str = "") -> dict[str, Any] | None:
     """The ``review`` field of a goal from its ``ReviewView``, bounded; None (no review block) for no view, or a view
-    or cycle without every field or of an unknown phase."""
-    if not (isinstance(view, dict) and view.keys() >= ReviewView.__annotations__.keys()):
+    or cycle without every field or of an unknown phase, which is logged once with the goal and the reason."""
+    if problem := _review_shape_problem(view):
+        logger.warning("Review: the view of goal %s was dropped: %s", goal_id, problem)
         return None
     cycle = view["cycle"]
-    if cycle is not None and not (
-        isinstance(cycle, dict)
-        and cycle.keys() >= CycleView.__annotations__.keys()
-        and cycle["phase"] in get_args(Phase)
-    ):
-        return None
     return {
         "enabled": view["enabled"] is True,
         "model": clip(str(view["model"]), REVIEW_REF_CHARS),
@@ -879,7 +893,6 @@ def review_field(view: Any) -> dict[str, Any] | None:
 
 
 def _review_cycle(cycle: dict[str, Any]) -> dict[str, Any]:
-    reason = cycle.get("hold_reason")
     return {
         "n": int(cycle["n"]),
         "version": int(cycle["version"]),
@@ -888,7 +901,6 @@ def _review_cycle(cycle: dict[str, Any]) -> dict[str, Any]:
         "round": int(cycle["round"]),
         "sched_date": None if cycle["sched_date"] is None else str(cycle["sched_date"]),
         "held_reason": cycle["held_reason"] if cycle["held_reason"] in get_args(HeldReason) else None,
-        "hold_reason": None if reason is None else clip(str(reason), REVIEW_TEXT_CHARS),
         "findings": [clip(str(text), REVIEW_TEXT_CHARS) for text in cycle.get("findings", [])[:REVIEW_FINDINGS_SHOWN]],
         "findings_total": len(cycle.get("findings", [])),
         "checks": [
@@ -1059,9 +1071,9 @@ def build_goal_routes(
         if not review:
             return None
         try:
-            return review_field(await review.view(agent_id, str(goal.id)))
+            return review_field(await review.view(agent_id, str(goal.id)), str(goal.id))
         except Exception as exc:
-            logger.warning("Review: the view of a goal could not be read (%s)", type(exc).__name__)
+            logger.warning("Review: the view of goal %s could not be read (%s)", goal.id, type(exc).__name__)
             return None
 
     async def refresh_grants(goal_id: UUID) -> bool:

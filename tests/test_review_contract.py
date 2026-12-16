@@ -53,7 +53,7 @@ def test_refusal_statuses() -> None:
 def test_fixtures_are_legal_and_json() -> None:
     view = review_view()
     cycle = view["cycle"]
-    assert cycle is not None and cycle["phase"] == "held" and cycle["hold_reason"]
+    assert cycle is not None and cycle["phase"] == "held" and cycle["held_reason"]
     assert cycle["can_restart"] and cycle["sched_date"] is None  # restart is for one-off goals only
     assert set(cycle) == set(review_contract.CycleView.__annotations__)
     assert set(view) == set(review_contract.ReviewView.__annotations__)

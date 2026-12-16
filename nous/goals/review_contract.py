@@ -54,7 +54,6 @@ class CycleView(TypedDict):
     round: int  # failed quality reviews so far in this cycle: 0, 1 or 2
     sched_date: str | None  # ISO date of a daily goal's day; None for a one-off
     held_reason: HeldReason | None  # set exactly when phase == "held"
-    hold_reason: str | None  # the detail of a hold, in words (untrusted); None when there is none
     findings: list[str]
     checks: list[Check]
     can_restart: bool  # a current, held cycle of a one-off goal, not restarted before (daily goals have no restart)

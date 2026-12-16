@@ -3,6 +3,7 @@ route, built against ``nous/goals/review_contract.py`` and its fixtures. The ser
 
 from __future__ import annotations
 
+import logging
 import re
 import uuid
 from pathlib import Path
@@ -112,6 +113,38 @@ def test_no_view_or_one_of_another_shape_is_no_review(view: Any) -> None:
     assert review_field(view) is None
 
 
+@pytest.mark.parametrize(
+    ("view", "reason"),
+    [
+        (None, "the view is a NoneType"),
+        ({"enabled": True}, "the view has no cycle, model"),
+        ({**review_view(), "cycle": "secret text"}, "the cycle is a str"),
+        (
+            {**review_view(), "cycle": {"n": 1, "phase": "held", "findings": ["secret text"]}},
+            "the cycle has no can_restart",
+        ),
+        (
+            {**review_view(), "cycle": {**held_cycle(), "phase": "blocked"}},
+            "phase 'blocked' is not one the contract names",
+        ),
+    ],
+    ids=["none", "short", "cycle-text", "short-cycle", "unknown-phase"],
+)
+def test_a_dropped_view_is_logged_once_with_the_goal_and_the_reason_not_its_text(
+    view: Any, reason: str, caplog
+) -> None:
+    findings = ["secret text"]
+    with caplog.at_level(logging.WARNING, logger="nous.api.goal_routes"):
+        assert review_field(view, "goal-1") is None
+    [record] = caplog.records
+    message = record.getMessage()
+    assert "goal-1" in message and reason in message and findings[0] not in message
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="nous.api.goal_routes"):
+        assert review_field(review_view(), "goal-1") is not None
+    assert caplog.records == []
+
+
 def test_the_view_is_the_live_policy_and_the_cycle_with_its_phase() -> None:
     assert review_field({**review_view(), "cycle": None, "enabled": False}) == {
         "enabled": False,
@@ -136,11 +169,10 @@ def test_the_reviewers_text_is_bounded_in_number_and_length() -> None:
     cycle = held_cycle()
     cycle["findings"] = ["x" * 5000] * 100
     cycle["checks"] = [{"id": "c" * 999, "result": "bogus", "refs": ["r" * 999] * 50}] * 100
-    cycle["hold_reason"] = "h" * 5000
     shown = review_field(review_view(cycle))["cycle"]
     assert len(shown["findings"]) == REVIEW_FINDINGS_SHOWN and shown["findings_total"] == 100
     assert len(shown["checks"]) == REVIEW_CHECKS_SHOWN and shown["checks_total"] == 100
-    assert max(len(text) for text in shown["findings"]) == REVIEW_TEXT_CHARS == len(shown["hold_reason"])
+    assert max(len(text) for text in shown["findings"]) == REVIEW_TEXT_CHARS
     assert shown["checks"][0]["result"] == "not_run" and len(shown["checks"][0]["refs"]) == 10
     assert max(len(ref) for check in shown["checks"] for ref in check["refs"] + [check["id"]]) == 120
 
@@ -256,7 +288,10 @@ async def test_an_error_of_the_service_is_500_without_its_text() -> None:
     ],
     ids=["no-service", "error", "bad-shape", "no-cycle", "cycle"],
 )
-async def test_the_goal_detail_carries_the_review_field(db, review: Any, has_review: bool, has_cycle: bool) -> None:
+async def test_the_goal_detail_carries_the_review_field(
+    db, caplog, review: Any, has_review: bool, has_cycle: bool
+) -> None:
+    caplog.set_level(logging.WARNING, logger="nous.api.goal_routes")
     settings = settings_for(goals_enabled=True)
     store = GoalStore(db, settings.agent_id, settings)
     routes = build_goal_routes(database=db, settings=settings, goals=store, guard=OwnerGuard(settings), review=review)
@@ -265,6 +300,14 @@ async def test_the_goal_detail_carries_the_review_field(db, review: Any, has_rev
     response = await send(app, "GET", f"/goals/{goal.id}", headers=OWNER)
     assert response.status_code == 200, response.text
     field = response.json()["review"]
+    warned = [
+        r.getMessage() for r in caplog.records if r.name == "nous.api.goal_routes" and r.levelno == logging.WARNING
+    ]
+    if isinstance(review, Service) and not has_review:  # a view that raised or had another shape: one line, no text
+        assert len(warned) == 1 and str(goal.id) in warned[0] and "down" not in warned[0], warned
+        assert ("RuntimeError" in warned[0]) is isinstance(review.result, Exception)
+    else:
+        assert warned == []
     assert (field is not None) is has_review and (has_review and field["cycle"] is not None) is has_cycle
     if isinstance(review, Service):
         assert review.calls == [("view", settings.agent_id, str(goal.id))]

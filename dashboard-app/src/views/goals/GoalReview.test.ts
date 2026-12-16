@@ -7,7 +7,7 @@ import { type GoalReview as Review, type ReviewCycle } from '../../lib/goals';
 // shapes are those of nous/goals/review_contract.py and tests/review_contract_fixtures.py; every value is made up.
 
 const HELD: ReviewCycle = {
-  n: 1, version: 3, phase: 'held', generation: 2, round: 2, sched_date: null, held_reason: 'two_failed_reviews', hold_reason: 'round 2 did not pass',
+  n: 1, version: 3, phase: 'held', generation: 2, round: 2, sched_date: null, held_reason: 'two_failed_reviews',
   findings: ['F1: the report cites a file that is not in the candidate'], findings_total: 1,
   checks: [
     { id: 'c1', result: 'pass', refs: ['obs-call_1'] },
@@ -16,7 +16,7 @@ const HELD: ReviewCycle = {
   ],
   checks_total: 3, can_restart: true,
 };
-const OPEN: ReviewCycle = { ...HELD, phase: 'building', generation: 0, round: 0, held_reason: null, hold_reason: null, findings: [], findings_total: 0, checks: [], checks_total: 0, can_restart: false };
+const OPEN: ReviewCycle = { ...HELD, phase: 'building', generation: 0, round: 0, held_reason: null, findings: [], findings_total: 0, checks: [], checks_total: 0, can_restart: false };
 const view = (cycle: ReviewCycle = HELD, over: Partial<Review> = {}): Review => ({ enabled: true, model: 'auto', cycle, ...over });
 const show = (cycle: ReviewCycle = HELD, over: Partial<Review> = {}) =>
   render(GoalReview, { ref: 'G-0007', review: view(cycle, over), cycle, onChanged });
@@ -71,7 +71,7 @@ describe('GoalReview', () => {
   it('shows the held cycle: why, findings and each check with its evidence', () => {
     show();
     expect(screen.getByText('Cycle 1.')).toBeTruthy();
-    expect(screen.getByText('Why it is held: round 2 did not pass')).toBeTruthy();
+    expect(screen.getByText('Failed review twice')).toBeTruthy();
     expect(screen.getByText(HELD.findings[0])).toBeTruthy();
     const checks = screen.getByText('c2').closest('ul') as HTMLElement;
     expect([...checks.querySelectorAll('li')].map((li) => li.textContent?.replace(/\s+/g, ' ').trim())).toEqual([

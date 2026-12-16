@@ -168,7 +168,7 @@ export interface GoalDetail extends GoalRow {
 }
 
 // ── The review of a team's work before its goal is marked done (nous/goals/review_contract.py) ─────────────
-// Findings, check ids, evidence refs and the hold reason are the reviewer's text: untrusted, already bounded by the
+// Findings, check ids and evidence refs are the reviewer's text: untrusted, already bounded by the
 // server, and shown as text nodes only.
 
 export type ReviewPhase = 'building' | 'ready' | 'reviewing' | 'findings' | 'passed' | 'held';
@@ -182,7 +182,6 @@ export interface ReviewCycle {
   round: number;
   sched_date: string | null;
   held_reason: HeldReason | null;
-  hold_reason: string | null;
   findings: string[];
   findings_total: number;
   checks: ReviewCheck[];
