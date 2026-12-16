@@ -4,18 +4,23 @@ open or held day is recorded once as not confirmed, with one owner notice; a con
 
 from __future__ import annotations
 
+import uuid
+from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from f099_support import env_factory, runner_env  # noqa: F401
 from goals_support import goal_row, inbox, journal, reset_goal_report_channel  # noqa: F401
-from sqlalchemy import func, select, update
-from test_team_review_ready import out_file
+from sqlalchemy import delete, func, select, update
+from test_goal_teams_assign import assign, rows, tools
+from test_team_review_finish import give_up
+from test_team_review_ready import SUMMARY, out_file
 from test_team_review_runs import TEXT, cycle_now, ready
 
 from nous.goals import pacing, review_flow, review_runs
 from nous.goals.driver import GoalDriver
-from nous.storage.models import Goal, GoalReview, GoalReviewCycle, GoalSession, TeamTask
+from nous.goals.review_service import GoalReviewService
+from nous.storage.models import Goal, GoalReview, GoalReviewCycle, GoalSession, ResultInbox, TeamTask
 
 pytestmark = pytest.mark.postgres_only
 ENDED = {"ended_at": datetime.now(UTC), "outcome": "step_closed"}
@@ -313,3 +318,128 @@ async def test_the_next_days_cycle_made_before_the_sweep_ends_the_old_day_with_i
     assert (old.state, old.current) == ("closed", False)
     assert len(day_lines(await journal(w, w.goal, "state"), yesterday)) == 1
     assert len(await told(w, yesterday)) == 1
+
+
+class Late:
+    """``db`` with ``act`` run once: after the sweep chose its notices, before it takes a lock (an owner's action
+    in between)."""
+
+    def __init__(self, db, act) -> None:
+        self.db, self.act, self.calls = db, act, 0
+
+    @asynccontextmanager
+    async def session(self):
+        self.calls += 1
+        if self.calls == 2:
+            await self.act()
+        async with self.db.session() as s:
+            yield s
+
+
+async def unsent(w, n: int) -> uuid.UUID:
+    """Cycle ``n``'s hold notice as if no channel was there: not written, not sent. Returns its key."""
+    async with w.db.session() as s:
+        where = (GoalReviewCycle.goal_id == w.goal.id, GoalReviewCycle.n == n)
+        key = (await s.scalar(select(GoalReviewCycle.notice_key).where(*where))) or uuid.uuid4()
+        await s.execute(update(GoalReviewCycle).where(*where).values(notice_key=key, notice_sent=False))
+        await s.execute(delete(ResultInbox).where(ResultInbox.source_id == key))
+        await s.commit()
+    return key
+
+
+async def closed_day(w, day: date) -> None:
+    """A day that closed with its notice not written, behind the cycle under test in the sweep's order."""
+    async with w.db.session() as s:
+        s.add(
+            GoalReviewCycle(
+                agent_id=w.agent,
+                goal_id=w.goal.id,
+                n=99,
+                current=False,
+                state="closed",
+                sched_date=day,
+                opened_by="assignment",
+                notice_sent=False,
+                carried=[],
+            )
+        )
+        await s.commit()
+
+
+async def test_a_hold_restarted_before_its_notice_is_left_and_the_next_notice_still_goes(
+    runner_env, tmp_path  # noqa: F811
+):
+    w = await ready(runner_env, tmp_path)
+    await give_up(w)
+    key = await unsent(w, (await cycle_now(w)).n)
+    behind = date(2000, 1, 1)
+    await closed_day(w, behind)
+
+    async def restart() -> None:
+        cycle = await cycle_now(w)
+        service = GoalReviewService(w.db, w.env.settings, w.store)
+        await service.restart_fixing(w.agent, str(w.goal.id), n=cycle.n, version=cycle.version, actor="owner")
+
+    assert await review_runs.send_notices(Late(w.db, restart), w.env.settings) == 1
+    assert (await cycle_now(w)).n == 2  # restarted: cycle 1 superseded
+    assert await inbox(w, source_id=key) == []  # its hold is over: no notice of it
+    assert len(await told(w, behind)) == 1
+
+
+async def test_a_day_confirmed_before_its_hold_notice_is_left_and_the_next_notice_still_goes(
+    runner_env, tmp_path  # noqa: F811
+):
+    today = datetime.now(UTC).date()
+    w = await daily(runner_env, tmp_path, today)
+    await hold(w)
+    key = await unsent(w, (await cycle_now(w)).n)
+    behind = today - timedelta(days=30)
+    await closed_day(w, behind)
+
+    async def confirm() -> None:
+        async with w.db.session() as s:
+            goal = await s.get(Goal, w.goal.id, with_for_update=True)
+            await review_flow.clear_day(s, goal, today, datetime.now(UTC))
+            await s.commit()
+
+    assert await review_runs.send_notices(Late(w.db, confirm), w.env.settings) == 1
+    assert (await cycle_now(w)).state == "cleared"
+    assert await inbox(w, source_id=key) == [] and await told(w, today) == []  # confirmed: nothing to tell
+    assert len(await told(w, behind)) == 1
+
+
+async def test_a_confirmed_day_refuses_new_work_and_its_review_until_the_next_day(runner_env, tmp_path):  # noqa: F811
+    today = datetime.now(UTC).date()
+    w = await daily(runner_env, tmp_path, today)
+    async with w.db.session() as s:  # the owner confirmed today; then Run now
+        goal = await s.get(Goal, w.goal.id, with_for_update=True)
+        await review_flow.clear_day(s, goal, today, datetime.now(UTC))
+        await s.commit()
+    given = len(await rows(w))
+    nxt = f"{today + timedelta(days=1):%Y-%m-%d}"
+    said, error = await assign(
+        w, on=tools(w, arrival_n=2), title="One more table", brief="One more table", done_when="It is there"
+    )
+    assert error and "already confirmed" in said and nxt in said, said
+    assert len(await rows(w)) == given  # nothing was given out
+    said, error = await tools(w, arrival_n=3).ready_for_review(summary=SUMMARY, outputs=[w.rel])
+    assert error and "already confirmed" in said and nxt in said, said
+    async with w.db.session() as s:  # the finish gate stays strict: a cleared day is no PASS
+        passed, _ = await review_flow.current_pass(s, w.env.settings, await s.get(Goal, w.goal.id), None)
+    assert passed is None
+
+
+async def test_one_notice_that_fails_never_stops_the_ones_after_it(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    await give_up(w)
+    await unsent(w, (await cycle_now(w)).n)
+    behind = date(2000, 1, 1)
+    await closed_day(w, behind)
+
+    async def broken(*_args) -> None:
+        raise RuntimeError("the hold's notice broke")
+
+    monkeypatch.setattr(review_runs, "tell_hold", broken)
+    assert await review_runs.send_notices(w.db, w.env.settings) == 1
+    assert len(await told(w, behind)) == 1
+    assert not (await cycle_now(w)).notice_sent  # tried again next tick

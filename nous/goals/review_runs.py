@@ -1274,12 +1274,15 @@ async def tell_hold(s: AsyncSession, settings: Any, goal: Goal, cycle: GoalRevie
 
 async def send_notices(db: Any, settings: Any) -> int:
     """The driver's: each held cycle whose notice was not written, and each day closed whose day notice was not
-    (no channel then, or a crash), is told again, under the goal's lock and the cycle's. Returns how many were
-    written."""
+    (no channel then, or a crash), is told again, under the goal's lock and the cycle's. What was chosen is read
+    again under them: a cycle the owner acted on meanwhile (restarted, its day confirmed) or told already is left.
+    One item that fails is logged and left for the next tick: never the notices after it, nor the day's close.
+    Returns how many were written."""
     async with db.session() as s:
         pending = (
             await s.execute(
-                select(GoalReviewCycle.goal_id, GoalReviewCycle.n).where(
+                select(GoalReviewCycle.goal_id, GoalReviewCycle.n)
+                .where(
                     GoalReviewCycle.agent_id == settings.agent_id,
                     GoalReviewCycle.notice_sent.is_(False),
                     or_(
@@ -1289,43 +1292,57 @@ async def send_notices(db: Any, settings: Any) -> int:
                         and_(GoalReviewCycle.state == "closed", GoalReviewCycle.sched_date.is_not(None)),
                     ),
                 )
+                .order_by(GoalReviewCycle.goal_id, GoalReviewCycle.n)
             )
         ).all()
     sent = 0
     for goal_id, n in pending:
-        async with db.session() as s:
-            goal = await s.scalar(
-                select(Goal).where(Goal.id == goal_id, Goal.agent_id == settings.agent_id).with_for_update()
+        try:
+            sent += await _send_notice(db, settings, goal_id, n)
+        except Exception:
+            logger.exception(
+                "review: the notice of goal %s cycle %s was not sent; it is tried again next tick", goal_id, n
             )
-            cycle = await s.scalar(
-                select(GoalReviewCycle)
-                .where(
-                    GoalReviewCycle.agent_id == settings.agent_id,
-                    GoalReviewCycle.goal_id == goal_id,
-                    GoalReviewCycle.n == n,
-                )
-                .with_for_update()
-                .execution_options(populate_existing=True)
-            )
-            if goal is None or cycle is None:
-                continue
-            if cycle.state == "held":
-                await tell_hold(s, settings, goal, cycle)
-            else:
-                line = await s.scalar(
-                    select(GoalJournal.text)
-                    .where(
-                        GoalJournal.agent_id == goal.agent_id,
-                        GoalJournal.goal_id == goal.id,
-                        GoalJournal.evidence.contains([f"{DAY_REF}{cycle.n}"]),
-                    )
-                    .order_by(GoalJournal.seq.desc())
-                    .limit(1)
-                )
-                await tell_day(s, settings, goal, cycle, line or f"Day {cycle.sched_date:%Y-%m-%d} was not confirmed.")
-            sent += int(bool(cycle.notice_sent))
-            await s.commit()
     return sent
+
+
+async def _send_notice(db: Any, settings: Any, goal_id: uuid.UUID, n: int) -> int:
+    """``send_notices``'s one item, in its own transaction: 1 when its notice is written now."""
+    async with db.session() as s:
+        goal = await s.scalar(
+            select(Goal).where(Goal.id == goal_id, Goal.agent_id == settings.agent_id).with_for_update()
+        )
+        cycle = await s.scalar(
+            select(GoalReviewCycle)
+            .where(
+                GoalReviewCycle.agent_id == settings.agent_id,
+                GoalReviewCycle.goal_id == goal_id,
+                GoalReviewCycle.n == n,
+            )
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if goal is None or cycle is None or cycle.notice_sent:
+            return 0
+        if cycle.state == "held":
+            await tell_hold(s, settings, goal, cycle)
+        elif cycle.state == "closed" and cycle.sched_date is not None:
+            line = await s.scalar(
+                select(GoalJournal.text)
+                .where(
+                    GoalJournal.agent_id == goal.agent_id,
+                    GoalJournal.goal_id == goal.id,
+                    GoalJournal.evidence.contains([f"{DAY_REF}{cycle.n}"]),
+                )
+                .order_by(GoalJournal.seq.desc())
+                .limit(1)
+            )
+            await tell_day(s, settings, goal, cycle, line or f"Day {cycle.sched_date:%Y-%m-%d} was not confirmed.")
+        else:  # restarted (superseded), its day confirmed (cleared) meanwhile: nothing to tell any more
+            return 0
+        told = int(bool(cycle.notice_sent))
+        await s.commit()
+        return told
 
 
 DAY_WORDS = {  # an open cycle at its day's end, by its latest review (``review_service.phase_of``)

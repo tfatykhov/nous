@@ -27,7 +27,7 @@ import unicodedata
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import Text, and_, cast, func, or_, select, update
@@ -97,6 +97,16 @@ def _runs(row: GoalSession, goal: Goal) -> None:
         raise _Refused(ENDED)
     if goal.state != "active" or goal.pending_request is not None:
         raise _Refused(f"the goal is {goal.pending_request or goal.state}: call ready_for_review when it runs again")
+
+
+def _confirmed(cycle: GoalReviewCycle | None) -> None:
+    """The owner already confirmed this day (its cycle is ``cleared``): a new build or review could authorize nothing
+    today, so it waits for the goal's next day."""
+    if cycle is not None and cycle.state == "cleared" and cycle.sched_date is not None:
+        raise _Refused(
+            f"the owner already confirmed day {cycle.sched_date:%Y-%m-%d}: new work and its review wait for the "
+            f"goal's next day, {cycle.sched_date + timedelta(days=1):%Y-%m-%d}"
+        )
 
 
 def beside_relay(tools: Sequence[str]) -> bool:
@@ -1154,6 +1164,19 @@ class TeamTools:
             if row is None or goal is None:
                 raise _Refused("this goal or its session is gone")
             views = await self._limits(s, row, goal, asked)
+            if asked.purpose == "build" and review_flow.enabled(self._settings):
+                now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
+                day = review_flow.applicable_day(self._settings, goal, row, now)
+                if day is not None:
+                    _confirmed(
+                        await s.scalar(
+                            select(GoalReviewCycle).where(
+                                GoalReviewCycle.agent_id == goal.agent_id,
+                                GoalReviewCycle.goal_id == goal.id,
+                                GoalReviewCycle.sched_date == day,
+                            )
+                        )
+                    )
         return goal, self._round(views, asked)
 
     def _round(self, views: list[TaskView], asked: Asked) -> int:
@@ -1848,6 +1871,7 @@ class TeamTools:
             return
         if cycle is None:
             return
+        _confirmed(cycle)
         task.cycle_n = cycle.n
         await review_flow.bump_rev(s, cycle, now)
 
@@ -1968,6 +1992,7 @@ class TeamTools:
                 raise _Refused("this session's day is over: the next session goes on")
             if cycle.state == "held":
                 raise _Refused("the review of this work is held for the owner, who decides what comes next")
+            _confirmed(cycle)
             tasks = await review_flow.cycle_tasks(s, cycle)
             self._unready(tasks, row.n)
             n, rev, version, criteria = cycle.n, cycle.rev, cycle.version, review_flow.intent_hash(goal)
@@ -2117,6 +2142,7 @@ class TeamTools:
             raise _Refused("the review cycle moved on while the work was frozen: call ready_for_review again")
         if cycle.state == "held":
             raise _Refused("the review of this work is held for the owner, who decides what comes next")
+        _confirmed(cycle)
         if review_flow.intent_hash(goal) != criteria:
             raise _Refused("the goal's words changed while the work was frozen: call ready_for_review again")
 
