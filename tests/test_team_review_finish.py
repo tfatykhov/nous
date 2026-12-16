@@ -456,3 +456,102 @@ async def test_a_one_off_made_daily_while_its_session_runs_keeps_work_given_out_
     assert "does not finish yet: work was given out while the owner's review was off" in said, said
     await w.store.reconcile_deliveries()
     assert (await goal_row(w, w.goal)).state == "active"
+
+
+def flip_on_in_the_last_read(w, monkeypatch) -> None:
+    """The owner switches the review on while an automatic finish reads its goal back, its last read before commit."""
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    read = AsyncSession.refresh
+
+    async def refresh(self, *args, **kwargs):
+        await read(self, *args, **kwargs)
+        w.env.settings._goal_review_enabled = True
+
+    monkeypatch.setattr(AsyncSession, "refresh", refresh)
+
+
+async def snapshot(w) -> tuple:
+    goal = await goal_row(w, w.goal)
+    async with w.db.session() as s:
+        ended = (await s.get(GoalSession, w.row.id)).ended_at
+    return goal.state, goal.pause_reason, goal.plan, ended, [r.seq for r in await journal(w, w.goal)]
+
+
+@pytest.mark.parametrize("finish", ["a check of the claim", "a receipt", "a receipt that closes its step only"])
+async def test_a_finish_made_with_the_review_off_is_not_committed_once_it_is_on(
+    runner_env, tmp_path, monkeypatch, finish  # noqa: F811
+):
+    w = await built(runner_env, tmp_path)
+    w.env.settings._goal_review_enabled = False
+    if finish != "a check of the claim":
+        plan = [{"id": "s1", "text": "Send the prices", "status": "open"}]
+        async with w.db.session() as s:
+            await s.execute(update(Goal).where(Goal.id == w.goal.id).values(delivery_rule=RULE, plan=plan))
+            await s.commit()
+        await add_receipt(w)
+
+        async def run():
+            return await w.store.verify_delivery(w.goal.id)
+    else:
+        said, error = await note(w)(kind="done_claim", text="All done.")
+        assert not error and (await goal_row(w, w.goal)).pause_reason == "waiting_for_owner", said
+
+        async def run():
+            return await w.store.finish_confirmed(w.goal.id, w.row.id, note="A check confirmed it.")
+
+    before = await snapshot(w)
+    with monkeypatch.context() as m:
+        if finish == "a receipt that closes its step only":  # a member's work still runs: the step's own commit
+            async def outstanding(*args):
+                w.env.settings._goal_review_enabled = True
+                return True
+
+            m.setattr(w.store, "_outstanding", outstanding)
+        else:
+            flip_on_in_the_last_read(w, m)
+        said = await run()
+    assert said is False or "the owner switched the team review on meanwhile" in said, said
+    assert await snapshot(w) == before  # the goal, its session, its plan and its journal: nothing written
+    w.env.settings._goal_review_enabled = False  # the next try runs under the rule in force then
+    said = await run()
+    assert said is True or said.startswith("Completed automatically"), said
+    assert (await goal_row(w, w.goal)).state == "done"
+
+
+@pytest.mark.parametrize("zone", ["America/New_York", None])  # pacing on in New York, or off (UTC)
+async def test_midnight_while_a_receipt_is_checked_finishes_nothing(
+    runner_env, tmp_path, monkeypatch, zone  # noqa: F811
+):
+    from datetime import UTC, datetime, time, timedelta
+    from zoneinfo import ZoneInfo
+
+    from nous.goals import pacing
+    from nous.goals import store as goal_store
+
+    w = await passed_with_rule(runner_env, tmp_path)
+    w.env.settings.goals_pacing_enabled = zone is not None
+    w.env.settings.goals_timezone = zone or "UTC"
+    today = pacing.session_day(w.env.settings, datetime.now(UTC))
+    await set_day(w, today)
+    said, error = await note(w)(kind="done_claim", text="Ready to send.")
+    assert not error, said
+    await add_receipt(w)
+    midnight = datetime.combine(today + timedelta(days=1), time.min, tzinfo=ZoneInfo(zone or "UTC"))
+
+    def clock(at):
+        async def read(s):
+            return at
+
+        return read
+
+    before = await snapshot(w)
+    monkeypatch.setattr(goal_store, "_db_clock", clock(midnight + timedelta(seconds=1)))
+    said = await w.store.verify_delivery(w.goal.id)
+    assert "does not finish yet: the day of this work is over" in said, said
+    assert await snapshot(w) == before
+    monkeypatch.setattr(goal_store, "_db_clock", clock(midnight - timedelta(seconds=1)))
+    said = await w.store.verify_delivery(w.goal.id)  # a second before midnight: the day closes as it should
+    assert said.startswith("Completed automatically"), said
+    async with w.db.session() as s:
+        assert (await s.get(GoalSession, w.row.id)).ended_at is not None
