@@ -18,8 +18,8 @@
     SERVER_MODEL_TEXT, SETS, SETS_TITLE, SET_NAME_HINT, SET_NAME_LABEL, TEAM_SUBTITLE, TEAM_TITLE, TOOL_SIDES,
     UNDONE_TEXT, UNDO_LABEL, TYPES, TYPES_TITLE, NEW_TYPE_LABEL, TYPE_NAME_HINT, ABOUT_LABEL, FROM_SET_LABEL, NO_ROLE_TEXT, ANY_MODEL_TEXT,
     SANDBOX_NEEDED_TEXT, BUILT_IN_TEXT, EDITED_TEXT, HIDDEN_TEXT, BACK_LABEL, SHOW_LABEL,
-    ACTIVATE, ACTIVATE_CONFIRM_LABEL, ACTIVATE_LABEL, ACTIVATE_TEXT, ACTIVATE_TITLE, REVIEW, REVIEW_MODEL,
-    activateReview, activateSentence, activatedText, reviewModelWords, reviewOnWords,
+    ACTIVATE, ACTIVATE_CONFIRM_LABEL, ACTIVATE_KEPT_TEXT, ACTIVATE_LABEL, ACTIVATE_TEXT, ACTIVATE_TITLE, REVIEW, REVIEW_MODEL,
+    activateReview, activateSentence, activatedText, mayActivate, readReviewStatus, reviewModelWords, reviewOnWords, reviewStatusText, type ReviewStatus,
     clashText, diffLines, modeText, modelsInUse, modelsMovedText, needsSandbox, readRole, readTeam, resetTeam, roleState, roleText, rolesSorted,
     saveTeam, setMovedText, setNameProblem, teamChangeLine, typeNameProblem, toolWords, undoChange, versionState,
     type MemberType, type MemberTypes, type RoleRow, type ToolChoice, type RoleText, type Roles, type TeamAnswer, type TeamRow, type TeamValue, type ToolSets,
@@ -32,12 +32,14 @@
   // is saved. A role's text, or what changed in it, is shown where it is approved. Every label, name and text the server
   // sends is a text node.
 
-  type Page = { team: TeamAnswer; log: LogAnswer | null };
+  type Page = { team: TeamAnswer; log: LogAnswer | null; status: ReviewStatus | null };
   const store = usePoll(
     makePollStore<Page>(async (signal) => {
       const team = await readTeam(signal);
       const log = team.enabled && team.loaded !== false ? await readLog('team', signal) : null;
-      return { team, log };
+      // Read only when the review row is shown; a failed read is said under it, not as the page's error.
+      const status = team.entries?.some((e) => e.key === REVIEW) ? await readReviewStatus(signal).catch(() => null) : null;
+      return { team, log, status };
     }, 0),
   );
 
@@ -208,8 +210,9 @@
     if (busy) return;
     busy = ACTIVATE;
     try {
-      const answer = await activateReview();
-      note(ACTIVATE, { text: activatedText(answer.requested_at), ok: true });
+      await activateReview();
+      note(ACTIVATE, { text: ACTIVATE_KEPT_TEXT, ok: true });
+      await store.refresh();
     } catch (err) {
       note(ACTIVATE, { text: problemText(err, 'change'), ok: false });
     }
@@ -642,8 +645,9 @@
       {/if}
       <div class="part">
         <h3 class="label">{ACTIVATE_TITLE}</h3>
-        <p class="line">{ACTIVATE_TEXT}</p>
-        {#if asked?.where !== ACTIVATE}
+        <p class="line" id="team-review-status">{reviewStatusText($store.data?.status ?? null)}</p>
+        {#if mayActivate($store.data?.status ?? null) && asked?.where !== ACTIVATE}
+          <p class="line">{ACTIVATE_TEXT}</p>
           <p class="line">{activateSentence(review.value, reviewModel?.value)}</p>
           <div class="actions">
             <Button variant="outline" size="sm" id="team-s.{ACTIVATE}" class="max-md:min-h-11 max-md:px-4" disabled={busy !== null}

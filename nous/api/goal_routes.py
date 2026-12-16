@@ -140,7 +140,14 @@ from nous.goals.delivery_rule import DeliveryRule, configured_chat
 from nous.goals.driver import HELD_WORDS
 from nous.goals.envelope import _RANGES, PRESETS, STALL_RANGE
 from nous.goals.grants import CREATE_CONFIRM, identity_token, lead_sentence, never_sentence, not_ready, words_for
-from nous.goals.review_contract import ACTIVATE_ROUTE, RESTART_ROUTE, ReviewActionRefused, ReviewView
+from nous.goals.review_contract import (
+    ACTIVATE_ROUTE,
+    RESTART_ROUTE,
+    STATUS_ROUTE,
+    ReviewActionRefused,
+    ReviewStatus,
+    ReviewView,
+)
 from nous.goals.seed import SPEND_NOTE
 from nous.goals.spend import goal_spent
 from nous.goals.store import (
@@ -904,6 +911,24 @@ def _review_cycle(cycle: dict[str, Any]) -> dict[str, Any]:
         ],
         "checks_total": len(cycle.get("checks", [])),
         "can_restart": cycle.get("can_restart") is True,
+    }
+
+
+def review_status_field(status: Any) -> dict[str, Any]:
+    """The answer of ``GET /goals/reviews/status`` from a ``ReviewStatus``: ``blocked`` with nothing requested or
+    activated when there is none, or it lacks a field or names another mode (fail closed)."""
+    whole = isinstance(status, dict) and status.keys() >= ReviewStatus.__annotations__.keys()
+    if not whole or status["mode"] not in ("dormant", "blocked", "ready"):
+        return {"mode": "blocked", "requested_at": None, "pending_restart": False, "activated_at": None}
+
+    def when(key: str) -> str | None:
+        return None if status[key] is None else clip(str(status[key]), REVIEW_REF_CHARS)
+
+    return {
+        "mode": status["mode"],
+        "requested_at": when("requested_at"),
+        "pending_restart": status["pending_restart"] is True,
+        "activated_at": when("activated_at"),
     }
 
 
@@ -1933,6 +1958,17 @@ def build_goal_routes(
             return failed("removing a goal's file", exc)
         return await changed_answer(changed or goal, "removing a goal's file")
 
+    async def review_status(request: Request) -> Response:
+        """GET /goals/reviews/status: the agent's review state for the Team card; ``blocked`` with no service."""
+        if not goals:
+            return JSONResponse({"enabled": False})
+        try:
+            status = await review.status(agent_id) if review else None
+        except Exception as exc:
+            logger.warning("Review: the status could not be read (%s)", type(exc).__name__)
+            status = None
+        return JSONResponse({"enabled": True, **review_status_field(status)})
+
     async def activate_review(request: Request) -> Response:
         """POST /goals/reviews/activate: the owner's request, kept once; 202, as it takes effect at the next restart."""
         if not goals:
@@ -1977,6 +2013,7 @@ def build_goal_routes(
         return JSONResponse({"n": int(result["n"])})
 
     return [
+        guard.route(STATUS_ROUTE, review_status, methods=["GET"]),
         guard.route(ACTIVATE_ROUTE, activate_review, methods=["POST"]),
         guard.route("/goals/telegram-intake", telegram_goal, methods=["POST"]),
         guard.route("/goals", list_goals, methods=["GET"]),

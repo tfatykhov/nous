@@ -25,6 +25,7 @@ def test_settings_and_routes() -> None:
     assert review_contract.REQUEST_KEY_PREFIX == "goal_review_activation_requested_at:"
     assert review_contract.ACTIVATE_ROUTE == "/goals/reviews/activate"
     assert review_contract.RESTART_ROUTE == "/goals/{ref}/review/restart"
+    assert review_contract.STATUS_ROUTE == "/goals/reviews/status"
     assert review_contract.STATUS == {"stale": 409, "ineligible": 409, "not_available": 503}
 
 
@@ -43,6 +44,8 @@ def test_dormant_service() -> None:
     assert svc.agent_ready("a") is False
     view = asyncio.run(svc.view("a", "g"))
     assert view["mode"] == "dormant" and view["cycle"] is None and view["pending_restart"] is False
+    status = asyncio.run(svc.status("a"))
+    assert status == {"mode": "dormant", "requested_at": None, "pending_restart": False, "activated_at": None}
     for call in (
         svc.request_activation("a", actor="owner"),
         svc.restart_fixing("a", "g", n=1, version=1, actor="owner"),

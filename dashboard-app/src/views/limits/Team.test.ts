@@ -1220,7 +1220,10 @@ describe('goals with a team', () => {
 describe('Team: the review of a team\'s work', () => {
   const OFF_ASK = 'A team\'s file or report may then be sent without a reviewer passing it first.';
   const entries = (over: Partial<TeamRow> = {}) => [modeRow(), modelsRow(), setsRow(), rolesRow(), reviewRow(over), reviewModelRow()];
+  const DORMANT = { enabled: true, mode: 'dormant', requested_at: null, pending_restart: false, activated_at: null };
+  const statusLine = () => document.getElementById('team-review-status')?.textContent;
   beforeEach(() => {
+    handlers['GET /goals/reviews/status'] = () => [200, DORMANT];
     handlers['PUT /autonomy/entries/goal_review_model'] = save('goal_review_model');
     handlers['PUT /autonomy/entries/goal_review_enabled'] = (body) => {
       const { value, confirm } = body as { value: boolean; confirm: boolean };
@@ -1254,9 +1257,14 @@ describe('Team: the review of a team\'s work', () => {
   });
 
   it('Activate review says the policy in force and the restart, asks, then sends the request once', async () => {
-    handlers['POST /goals/reviews/activate'] = () => [202, { requested_at: '2026-12-16T10:00:00+00:00', pending_restart: true }];
+    const requested = { ...DORMANT, requested_at: '2026-12-16T10:00:00+00:00', pending_restart: true };
+    handlers['POST /goals/reviews/activate'] = () => {
+      handlers['GET /goals/reviews/status'] = () => [200, requested];
+      return [202, { requested_at: requested.requested_at, pending_restart: true }];
+    };
     await show({ entries: entries({ value: false }) });
     const section = await card("Review a team's work before it is sent");
+    await waitFor(() => expect(statusLine()).toBe('Review is not active yet. Teams work as they do now.'));
     expect(within(section).getByText(/Review is off now/)).toBeTruthy();
     expect(within(section).getByText(/after the next restart of Nous, not now/)).toBeTruthy();
     await fireEvent.click(button(section, 'Activate review'));
@@ -1266,8 +1274,32 @@ describe('Team: the review of a team\'s work', () => {
     expect(sent('POST')).toEqual([]);
     await fireEvent.click(within(asked).getByRole('button', { name: 'Request it' }));
     const said = await within(section).findByRole('status');
-    await waitFor(() => expect(said.textContent).toContain('Review starts after the next restart of Nous'));
+    expect(said.textContent).toBe('Your request is kept.');
+    await waitFor(() => expect(statusLine()).toContain('Review starts after the next restart of Nous'));
+    expect(within(section).queryByRole('button', { name: 'Activate review' })).toBeNull();
     expect(sent('POST')).toEqual([['/goals/reviews/activate', {}]]);
+  });
+
+  it.each([
+    [{ enabled: true, mode: 'ready', requested_at: '2026-12-16T10:00:00+00:00', pending_restart: false, activated_at: '2026-12-16T11:00:00+00:00' }, /^Review is active since /],
+    [{ enabled: true, mode: 'blocked', requested_at: '2026-12-16T10:00:00+00:00', pending_restart: false, activated_at: null }, /^Review is blocked: .*team work is held/],
+    [{ enabled: true, mode: 'dormant', requested_at: '2026-12-16T10:00:00+00:00', pending_restart: true, activated_at: null }, /^Requested .*after the next restart of Nous/],
+    [{ enabled: false }, /^Goals are off/],
+  ])('says where review stands and offers no request once asked, active or blocked (%#)', async (status, words) => {
+    handlers['GET /goals/reviews/status'] = () => [200, status];
+    await show({ entries: entries() });
+    const section = await card("Review a team's work before it is sent");
+    await waitFor(() => expect(statusLine()).toMatch(words));
+    expect(within(section).queryByRole('button', { name: 'Activate review' })).toBeNull();
+  });
+
+  it('a status that cannot be read is said under the review, and the rest of the card stays', async () => {
+    handlers['GET /goals/reviews/status'] = () => [500, { error: 'down' }];
+    await show({ entries: entries() });
+    const section = await card("Review a team's work before it is sent");
+    await waitFor(() => expect(statusLine()).toBe('Could not read whether review is active. Refresh to try again.'));
+    expect(within(section).getByLabelText('Model of the review')).toBeTruthy();
+    expect(within(section).queryByRole('button', { name: 'Activate review' })).toBeNull();
   });
 
   it('a refused request says the server\'s sentence', async () => {

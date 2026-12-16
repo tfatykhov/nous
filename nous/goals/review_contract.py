@@ -43,6 +43,8 @@ ACTIVATION_KEY_PREFIX = "goal_review_activated_at:"
 ACTIVATE_ROUTE = "/goals/reviews/activate"
 # Body {"n": int, "version": int}; 200 RestartResult, 409 {"error": reason, "code": "stale" | "ineligible"}.
 RESTART_ROUTE = "/goals/{ref}/review/restart"
+# 200 ReviewStatus: the agent's review state for the Team card (blocked when the server has no service).
+STATUS_ROUTE = "/goals/reviews/status"
 # GET /goals/{ref} answers the goal with one more field, "review": ReviewView.
 
 
@@ -84,6 +86,15 @@ class ActivationResult(TypedDict):
     pending_restart: bool
 
 
+class ReviewStatus(TypedDict):
+    """The agent's review state at this boot, for the owner's Team card."""
+
+    mode: Mode
+    requested_at: str | None  # ISO time of the owner's activation request, None if never requested
+    pending_restart: bool  # requested, and this (still dormant) process has not restarted yet
+    activated_at: str | None  # ISO time of the activation marker, None until a boot activated review
+
+
 class RestartResult(TypedDict):
     n: int  # the new cycle, opened with rounds reset and the unresolved findings carried
 
@@ -113,6 +124,9 @@ class ReviewService(Protocol):
     async def view(self, agent_id: str, goal_id: str) -> ReviewView:
         """The goal's ``review`` field: no cycle data until ready and activated."""
 
+    async def status(self, agent_id: str) -> ReviewStatus:
+        """The agent's review state: its mode, the owner's request, whether it waits for a restart, when activated."""
+
     async def request_activation(self, agent_id: str, *, actor: str) -> ActivationResult:
         """Record the owner's request once (server identity and time). Nothing changes until a controlled restart
         runs the protected boot; there is no live transition and no reset."""
@@ -137,6 +151,9 @@ class DormantReviewService:
         return ReviewView(
             mode="dormant", pending_restart=False, enabled=ENABLED_DEFAULT, model=MODEL_DEFAULT, cycle=None
         )
+
+    async def status(self, agent_id: str) -> ReviewStatus:
+        return ReviewStatus(mode="dormant", requested_at=None, pending_restart=False, activated_at=None)
 
     async def request_activation(self, agent_id: str, *, actor: str) -> ActivationResult:
         raise ReviewActionRefused("not_available", "this build has no review gate")

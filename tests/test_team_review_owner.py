@@ -21,6 +21,7 @@ from nous.api.goal_routes import (
     REVIEW_FINDINGS_SHOWN,
     REVIEW_TEXT_CHARS,
     build_goal_routes,
+    clip,
     review_field,
 )
 from nous.api.owner_guard import OwnerGuard
@@ -146,6 +147,10 @@ class Service:
         self.calls.append(("view", agent, goal_id))
         return self._answer()
 
+    async def status(self, agent: str) -> Any:
+        self.calls.append(("status", agent))
+        return self._answer()
+
     async def request_activation(self, agent: str, *, actor: str) -> Any:
         self.calls.append(("activate", agent, actor))
         return self._answer()
@@ -243,6 +248,59 @@ async def test_an_error_of_the_service_is_500_without_its_text() -> None:
     app, _settings, _goals = _app(Service(RuntimeError("secret detail")))
     response = await send(app, "POST", RESTART, headers=OWNER, json={"n": 1, "version": 3})
     assert response.status_code == 500 and "secret" not in response.text
+
+
+BLOCKED_STATUS = {
+    "enabled": True,
+    "mode": "blocked",
+    "requested_at": None,
+    "pending_restart": False,
+    "activated_at": None,
+}
+
+
+@pytest.mark.parametrize(
+    ("review", "answer"),
+    [
+        (None, BLOCKED_STATUS),
+        (Service(RuntimeError("down")), BLOCKED_STATUS),
+        (Service({"mode": "ready"}), BLOCKED_STATUS),  # a status without every field fails closed
+        (Service({"mode": "on", "requested_at": None, "pending_restart": False, "activated_at": None}), BLOCKED_STATUS),
+        (DormantReviewService(), {**BLOCKED_STATUS, "mode": "dormant"}),
+        (
+            Service(
+                {
+                    "mode": "dormant",
+                    "requested_at": "2026-12-16T10:00:00+00:00",
+                    "pending_restart": True,
+                    "activated_at": None,
+                }
+            ),
+            {**BLOCKED_STATUS, "mode": "dormant", "requested_at": "2026-12-16T10:00:00+00:00", "pending_restart": True},
+        ),
+        (
+            Service(
+                {"mode": "ready", "requested_at": "r" * 999, "pending_restart": "yes", "activated_at": "2026-12-17"}
+            ),
+            {**BLOCKED_STATUS, "mode": "ready", "requested_at": clip("r" * 999, 120), "activated_at": "2026-12-17"},
+        ),
+    ],
+    ids=["no-service", "error", "short", "other-mode", "dormant", "requested", "ready-bounded"],
+)
+async def test_the_status_is_the_services_bounded_or_blocked(review: Any, answer: dict) -> None:
+    app, settings, _goals = _app(review)
+    assert (await send(app, "GET", contract.STATUS_ROUTE)).status_code == 403
+    response = await send(app, "GET", contract.STATUS_ROUTE, headers=OWNER)
+    assert (response.status_code, response.json()) == (200, answer)
+    if isinstance(review, Service):
+        assert review.calls == [("status", settings.agent_id)]
+
+
+async def test_with_goals_off_the_status_is_enabled_false_and_the_service_is_not_asked() -> None:
+    service = Service(DormantReviewService())
+    app, _settings, _goals = _app(service, goals=None)
+    response = await send(app, "GET", contract.STATUS_ROUTE, headers=OWNER)
+    assert (response.status_code, response.json()) == (200, {"enabled": False}) and service.calls == []
 
 
 # ---- the goal's detail, on Postgres -------------------------------------------------------------------------------

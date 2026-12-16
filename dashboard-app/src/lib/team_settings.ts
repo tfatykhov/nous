@@ -162,6 +162,16 @@ export const undoChange = (id: number, confirm: boolean) =>
 export interface ActivationAnswer { requested_at: string; pending_restart: boolean }
 export const activateReview = () =>
   timed((signal) => apiRequest<ActivationAnswer>('/goals/reviews/activate', 'POST', {}, signal));
+/** GET /goals/reviews/status: the agent's review at this boot; `{enabled: false}` with goals off. */
+export interface ReviewStatus {
+  enabled: boolean;
+  mode?: 'dormant' | 'blocked' | 'ready';
+  requested_at?: string | null;
+  pending_restart?: boolean;
+  activated_at?: string | null;
+}
+export const readReviewStatus = (signal?: AbortSignal) =>
+  timed((sig) => apiRequest<ReviewStatus>('/goals/reviews/status', 'GET', undefined, sig), signal);
 
 // ── Words ───────────────────────────────────────────────────────────────────
 
@@ -224,9 +234,10 @@ export const MODEL_AUTO = 'auto';
 export const MODEL_AUTO_WORDS = 'Automatic';
 export const reviewModelWords = (id: string) => (id === MODEL_AUTO ? MODEL_AUTO_WORDS : id);
 export const reviewOnWords = (on: boolean) => (on ? 'On' : 'Off');
-export const ACTIVATE_TITLE = 'Activate review';
+export const ACTIVATE_TITLE = 'Review on this server';
 export const ACTIVATE_LABEL = 'Activate review';
 export const ACTIVATE_CONFIRM_LABEL = 'Request it';
+export const ACTIVATE_KEPT_TEXT = 'Your request is kept.';
 export const ACTIVATE_TEXT =
   'Review is not used until you ask for it here and Nous restarts. Until that restart, teams work as they do now. The two settings above can be changed at any time, before or after.';
 /** The policy that will hold once review is active, said in words at the request: also when the switch is off. */
@@ -239,6 +250,19 @@ export function activateSentence(on: unknown, model: unknown): string {
 }
 export const activatedText = (at: string) =>
   `Requested ${fmtUtc(at)}. Review starts after the next restart of Nous; until then teams work as they do now.`;
+/** The owner may ask for activation: review is not active and has not been asked for. */
+export const mayActivate = (status: ReviewStatus | null) =>
+  status?.enabled === true && status.mode === 'dormant' && !status.requested_at;
+/** Where review stands on this server, in words; null: the status could not be read. */
+export function reviewStatusText(status: ReviewStatus | null): string {
+  if (status === null) return 'Could not read whether review is active. Refresh to try again.';
+  if (!status.enabled) return 'Goals are off, so no team work is reviewed.';
+  if (status.mode === 'ready') return status.activated_at ? `Review is active since ${fmtUtc(status.activated_at)}.` : 'Review is active.';
+  if (status.mode === 'dormant') {
+    return status.requested_at ? activatedText(status.requested_at) : 'Review is not active yet. Teams work as they do now.';
+  }
+  return 'Review is blocked: it could not be confirmed when Nous started, so team work is held and nothing a team makes is sent. The next restart of Nous checks again; if it stays blocked, the server log says why.';
+}
 
 export const modeText = (word: string) =>
   word === 'on' ? 'On. New tasks may be given a role, a model and a tool list.' : 'Off. Tasks run as before.';
