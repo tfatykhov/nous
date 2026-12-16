@@ -34,7 +34,9 @@ REPORT = use("submit_final_report", summary="The team plan costs 12 units per se
 
 
 def view(status=None, outcome=None, *, lost=0, attempts=0, age=0, run=True, waits=False, **over) -> TaskView:
-    task = SimpleNamespace(run_id=uuid.uuid4() if run else None, token_cap=1000, lost_runs=lost, not_started="waiting" if waits else None)
+    task = SimpleNamespace(
+        run_id=uuid.uuid4() if run else None, token_cap=1000, lost_runs=lost, not_started="waiting" if waits else None
+    )
     if status is None:
         return TaskView(task, None)
     row = {
@@ -269,6 +271,19 @@ async def test_a_run_cut_off_is_queued_again_once_as_the_same_row_and_then_faile
     [told] = await inbox_rows(w.env, run.id)  # the coordinator hears of it
     assert "stopped by a restart" in told.body
     assert await settle(w, at_start=True) == 0
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize("listed", [(MODEL,), ("claude-opus-5-5",)])
+async def test_a_run_queued_again_keeps_its_model_whatever_the_list_says_now(runner_env, listed):  # noqa: F811
+    w = await world(runner_env)
+    run, task = await run_row(w, w.root, difficulty="hard", model_source="difficulty", model_policy=1)
+    w.env.settings._worker_models = listed  # the second: its model was taken off the list since it was made
+    assert await settle(w, at_start=True) == 1
+    row = await row_of(w, run)
+    assert (row.id, row.status, row.model) == (run.id, "pending", MODEL)  # no other model is picked
+    async with w.db.session() as s:
+        assert (await s.get(TeamTask, task.id)).model == MODEL
 
 
 @pytest.mark.postgres_only

@@ -870,7 +870,7 @@ def _acts_outside(tools: Sequence[str]) -> bool:
 
 async def _settle(database: Database, agent_id: str, run_id: UUID) -> bool | None:
     """One lost run, in one transaction: put back in the queue (True), or failed (False). None: it is not running any
-    more."""
+    more. A run queued again keeps the model it was made with, even one the owner took off the list since."""
     async with database.session() as s:
         run = (
             await s.execute(select(Subtask).where(Subtask.agent_id == agent_id, Subtask.id == run_id).with_for_update())

@@ -701,7 +701,9 @@ ENTRIES: tuple[Entry, ...] = (
     Entry(
         "worker_models",
         "Models for tasks",
-        "The models a task may ask for. A task that names none uses the server's model for background work.",
+        "The models a task may ask for. A task that names none uses the server's model for background work, except "
+        "a team member's task: the model its lead names, else its member type's model, else one of these picked by the "
+        "difficulty its lead rates (the cheapest for simple work, the strongest for hard).",
         "choice",
         (),
         _NEW_TASKS,

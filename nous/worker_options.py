@@ -112,6 +112,11 @@ MODEL_NOTES: dict[str, str] = {
     "claude-sonnet-5-5": "Research, summaries, routine work.",
     "claude-haiku-5-5": "Fastest and cheapest: lookups, extraction, simple summaries. Weaker on long reasoning.",
 }
+# A team build's difficulty, as its lead rates it, picks the member's model among these known tiers, cheapest first
+# (``model_for``). DIFFICULTY_POLICY is stored with each choice: raise it when the rule changes.
+MODEL_TIERS = ("claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5")
+DIFFICULTIES = ("simple", "standard", "hard")
+DIFFICULTY_POLICY = 1
 # Tools a list may not name although a task may use them: they change Nous's own rules, schedules or records, run code
 # that can call any other tool, or store work that another turn takes up. A tool that starts other work and the
 # harness's per-turn tools are refused too.
@@ -171,6 +176,22 @@ def model_choices(settings: Any) -> dict[str, str]:
     """The models the owner can pick, in order, each with its note ("" for one without)."""
     ids = dict.fromkeys([*configured_models(settings), *MODEL_NOTES, *settings.worker_models])
     return {model: MODEL_NOTES.get(model, "") for model in ids}
+
+
+def model_for(settings: Any, difficulty: str) -> str | None:
+    """The model of a team build of ``difficulty``, from the owner's list (``model_list``), Claude models only: simple
+    the lowest known tier, hard the highest, standard the background model if allowed, else Sonnet, else the lowest.
+    No known tier: the allowed background model, else the only allowed model. None: a model must be named."""
+    allowed = [model for model in model_list(settings) if model.startswith("claude-")]
+    tiers = [model for model in MODEL_TIERS if model in allowed]
+    background = settings.background_model if settings.background_model in allowed else None
+    if not tiers:  # no order is guessed for models of other names
+        return background or (allowed[0] if len(allowed) == 1 else None)
+    if difficulty == "simple":
+        return tiers[0]
+    if difficulty == "hard":
+        return tiers[-1]
+    return background or ("claude-sonnet-5-5" if "claude-sonnet-5-5" in tiers else tiers[0])
 
 
 def model_problem(settings: Any, model: str | None) -> str | None:
