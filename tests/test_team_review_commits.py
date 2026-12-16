@@ -670,3 +670,10 @@ async def test_a_restart_with_continuation_off_never_sends_the_leads_review_resu
     async with w.db.session() as s:  # the outcome stays on the goal's journal
         said = list(await s.scalars(select(GoalJournal.text).where(GoalJournal.goal_id == w.goal.id)))
     assert any(f"review of candidate {row.generation}" in t.lower() for t in said), said
+    if how == "held before the reviewer":  # the owner has exactly one notice of the hold, the harness's own
+        cycle = await cycle_now(w)
+        async with w.db.session() as s:
+            told = list(await s.scalars(select(ResultInbox).where(ResultInbox.agent_id == w.agent)))
+        assert [m.source_id for m in told if m.source_id == cycle.notice_key] == [cycle.notice_key]
+        assert len([m for m in told if "is held" in (m.body or "")]) == 1
+        assert len([text for text in pushed if "is held" in text]) <= 1

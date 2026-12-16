@@ -73,7 +73,11 @@ async def cycle_of(w) -> GoalReviewCycle | None:
 async def reviews(w) -> list[GoalReview]:
     async with w.db.session() as s:
         return list(
-            await s.scalars(select(GoalReview).where(GoalReview.goal_id == w.goal.id).order_by(GoalReview.generation))
+            await s.scalars(  # a generation counts within its cycle: a restarted cycle starts at 1 again
+                select(GoalReview)
+                .where(GoalReview.goal_id == w.goal.id)
+                .order_by(GoalReview.cycle_n, GoalReview.generation)
+            )
         )
 
 
