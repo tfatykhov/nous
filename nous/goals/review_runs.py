@@ -1171,7 +1171,8 @@ DAY_WORDS = {  # an open cycle at its day's end, by its latest review (``review_
 
 async def close_past_days(db: Any, settings: Any, store: Any) -> int:
     """The driver's, each tick: the open or held cycle of a day before today of a goal that runs every day (whose
-    day's session has ended) is closed, with one journal line and one owner notice, in the harness's words. The next
+    day's session has ended) is closed, with one journal line and one owner notice, in the harness's words (none
+    for a held day whose hold notice was sent: one message a day). The next
     day runs as scheduled; no pause is cleared, and yesterday's PASS is no PASS today. Returns the days closed."""
     from nous.goals.review_service import phase_of  # it imports this module's neighbours only; kept local
 
@@ -1212,6 +1213,7 @@ async def close_past_days(db: Any, settings: Any, store: Any) -> int:
                 or open_day == cycle.sched_date  # its day's session still runs: it closes first
             ):
                 continue
+            told = cycle.state == "held" and cycle.notice_sent  # the owner has the hold's notice: one message a day
             if cycle.state == "held":
                 why = HOLD_WORDS.get(str(cycle.hold_reason), "its review stopped")
             else:
@@ -1224,16 +1226,17 @@ async def close_past_days(db: Any, settings: Any, store: Any) -> int:
             day = f"{cycle.sched_date:%Y-%m-%d}"
             store.add_journal_row(s, goal.id, "state", f"Day {day} was not confirmed: {why}.", actor="harness")
             ref = owner_message.label(goal)
-            await owner_message.tell_owner(
-                s,
-                goal.agent_id,
-                settings,
-                goal=goal,
-                source_id=uuid.uuid5(uuid.NAMESPACE_URL, f"nous:review-day:{goal.agent_id}:{goal.id}:{cycle.n}"),
-                title=f"Goal {ref}: day {day} was not confirmed",
-                body=f"Goal {ref} {owner_message.quoted_title(goal)}: day {day} was not confirmed: {why}. The next "
-                "day runs as scheduled.",
-            )
+            if not told:
+                await owner_message.tell_owner(
+                    s,
+                    goal.agent_id,
+                    settings,
+                    goal=goal,
+                    source_id=uuid.uuid5(uuid.NAMESPACE_URL, f"nous:review-day:{goal.agent_id}:{goal.id}:{cycle.n}"),
+                    title=f"Goal {ref}: day {day} was not confirmed",
+                    body=f"Goal {ref} {owner_message.quoted_title(goal)}: day {day} was not confirmed: {why}. The "
+                    "next day runs as scheduled.",
+                )
             await s.commit()
             closed += 1
     return closed

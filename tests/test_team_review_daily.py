@@ -103,6 +103,22 @@ async def test_a_past_day_open_or_held_is_recorded_once_and_the_goal_runs_on(run
     assert await cycle_now(w) is None  # yesterday's verdict is no cycle of today
 
 
+async def test_a_held_day_whose_hold_was_told_gets_its_journal_line_and_no_second_message(
+    runner_env, tmp_path  # noqa: F811
+):
+    yesterday = datetime.now(UTC).date() - timedelta(days=1)
+    w = await daily(runner_env, tmp_path, yesterday)
+    await hold(w)
+    async with w.db.session() as s:
+        await s.execute(update(GoalReviewCycle).where(GoalReviewCycle.goal_id == w.goal.id).values(notice_sent=True))
+        await s.execute(update(GoalSession).where(GoalSession.id == w.row.id).values(**ENDED))
+        await s.commit()
+    assert await review_runs.close_past_days(w.db, w.env.settings, w.store) == 1
+    day = f"{yesterday:%Y-%m-%d}"
+    assert any(r.text.startswith(f"Day {day} was not confirmed") for r in await journal(w, w.goal, "state"))
+    assert [m for m in await inbox(w) if "was not confirmed" in m.title] == []  # the hold's notice was the day's one
+
+
 async def test_the_owners_confirm_clears_its_own_day_only(runner_env, tmp_path):  # noqa: F811
     today = datetime.now(UTC).date()
     w = await daily(runner_env, tmp_path, today)
