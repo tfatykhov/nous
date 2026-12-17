@@ -2020,9 +2020,9 @@ class TeamTools:
             items = await asyncio.to_thread(
                 review_flow.freeze, settings.workspace_dir, outputs, made_by, goal_id, review_id
             )
-            used = sum(i.size for i in items)
+            limit = int(settings.goal_attachments_total_mb) * 1024 * 1024  # the owner's own, not the outputs' 64 MB
             attached_items, attached = await asyncio.to_thread(
-                review_flow.freeze_attachments, settings.workspace_dir, listed, goal_id, review_id, used
+                review_flow.freeze_attachments, settings.workspace_dir, listed, goal_id, review_id, limit
             )
             hashes = {i.name: i.sha256 for i in items}
             manifest = (settings.workspace_dir, outputs, made_by)

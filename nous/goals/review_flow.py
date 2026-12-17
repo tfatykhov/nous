@@ -438,18 +438,23 @@ def locators(outputs: Sequence[str]) -> list[dict[str, str]]:
     )
 
 
-def _hash_file(workspace: Path, name: str, which: str, sink: Any = None) -> tuple[str, int]:
+def _hash_file(workspace: Path, name: str, which: str, sink: Any = None, cap: int | None = None) -> tuple[str, int]:
+    """The sha256 and size of a file read with no link, copied into ``sink``. An output past BYTES_MAX is refused; with
+    ``cap`` (an owner's file: the size it was attached with) the read stops at the first chunk past it, which the hash
+    and size still take in, so a file that grew never matches."""
     digest, size = hashlib.sha256(), 0
     try:
         target = team_task._unlinked(workspace, name.split("/"))
         with team_task._opened_file(workspace, target, single=True) as source:  # a hard link is not the task's own
             while chunk := source.read(256 * 1024):
                 size += len(chunk)
-                if size > BYTES_MAX:
+                if size > BYTES_MAX and cap is None:
                     raise NotReady(f"the outputs hold more than {BYTES_MAX // (1024 * 1024)} MB: name fewer")
                 digest.update(chunk)
                 if sink is not None:
                     sink.write(chunk)
+                if cap is not None and size > cap:
+                    break
     except team_task.PathRefused as refused:
         raise NotReady(f"{which}: {refused}") from None
     return digest.hexdigest(), size
@@ -499,6 +504,7 @@ def attachment_list(goal: Goal) -> list[dict[str, Any]]:
                 "media_type": str(item.get("media_type", "")),
                 "bytes": int(item.get("bytes", 0)),
                 "path": path,
+                "added_sha256": item.get("sha256"),  # None for a file attached before it was kept
             }
         )
     return listed
@@ -510,36 +516,46 @@ def attachment_name(entry: Mapping[str, Any]) -> str:
 
 
 def freeze_attachments(
-    workspace_dir: str, listed: Sequence[Mapping[str, Any]], goal_id: uuid.UUID, review_id: uuid.UUID, used: int
+    workspace_dir: str, listed: Sequence[Mapping[str, Any]], goal_id: uuid.UUID, review_id: uuid.UUID, limit: int
 ) -> tuple[list[Item], list[dict[str, Any]]]:
     """Copy each attached file (``attachment_list``) into the review's own folder as ``attachment_name``, hashing the
     bytes copied, and return the items and the manifest that binds them: each file's ``BOUND`` fields, its sha256
     and whether a role can read its ``text``: a text type of at most ATTACHMENT_TEXT_MAX, or a PDF whose every page
-    gives text, which is frozen beside it as one more item (``extracted``: its name and sha256). A file with no text a
-    role can read says what it is (``unreadable``), and holds the review (``review_runs.unreadable_problem``).
-    ``used``: the bytes of the outputs frozen already; all of them together stay within BYTES_MAX. Blocking; the
-    caller drops the snapshot when it raises NotReady."""
+    gives text, which is frozen beside it as one more item (``extracted``: its name and sha256). A file a role cannot
+    judge by says what it is (``unreadable``), and holds the review (``review_runs.unreadable_problem``): one with no
+    text a role can read, or, with the owner's ``problem`` to fix, one whose bytes are not those attached (its size, or
+    the sha256 a row since attachments.add keeps) or one past ``limit`` bytes of the goal's files together (the owner's
+    ``goal_attachments_total_mb``; the outputs have BYTES_MAX of their own). Blocking; the caller drops the snapshot
+    when it raises NotReady."""
     if not listed:
         return [], []
     workspace = Path(workspace_dir).resolve()
     folder = _plain_dir(workspace, [*snapshot_dir(goal_id, review_id).split("/"), ATTACHMENTS_DIR], make=True)
     assert folder is not None
-    items, manifest = [], []
+    items, manifest, total = [], [], 0
     for n, entry in enumerate(listed, 1):
         name = attachment_name(entry)
         target = folder / name.rsplit("/", 1)[1]
         with create_file(workspace, target) as sink:
-            sha, size = _hash_file(workspace, str(entry["path"]), f"the owner's attached file {n}", sink)
-        used += size
-        if used > BYTES_MAX:
-            raise NotReady(
-                f"the outputs and the owner's attached files hold more than {BYTES_MAX // (1024 * 1024)} MB together: "
-                "name fewer outputs"
+            sha, size = _hash_file(
+                workspace, str(entry["path"]), f"the owner's attached file {n}", sink, entry["bytes"]
             )
+        total += size
         items.append(Item(name, sha, size, target.relative_to(workspace).as_posix()))
         bound: dict[str, Any] = {**{k: entry[k] for k in BOUND}, "sha256": sha, "text": False}
         ext = name.rsplit(".", 1)[1]
-        if ext in _TEXT_SUFFIXES:
+        if size != entry["bytes"] or entry.get("added_sha256") not in (None, sha):
+            bound.update(
+                unreadable="a file changed since it was attached",
+                problem=f"the owner's attached file {n} changed since it was attached: attach it again",
+            )
+        elif total > limit:
+            mb = limit // (1024 * 1024)
+            bound.update(
+                unreadable=f"past the goal's {mb} MB of attached files",
+                problem=f"the owner's attached files hold more than the goal's {mb} MB: remove one",
+            )
+        elif ext in _TEXT_SUFFIXES:
             bound["text"] = size <= ATTACHMENT_TEXT_MAX
             if not bound["text"]:
                 bound["unreadable"] = f"a text file over {ATTACHMENT_TEXT_MAX:,} bytes"
@@ -547,14 +563,8 @@ def freeze_attachments(
             text, why = _pdf_text(target)
             if text is None:
                 bound["unreadable"] = why
-            else:
+            else:  # at most read_file's 400,000 characters
                 data = text.encode("utf-8")
-                used += len(data)
-                if used > BYTES_MAX:
-                    raise NotReady(
-                        f"the outputs and the owner's attached files hold more than {BYTES_MAX // (1024 * 1024)} MB "
-                        "together: name fewer outputs"
-                    )
                 extracted = folder / (target.name + EXTRACTED)
                 with create_file(workspace, extracted) as sink:
                     sink.write(data)
@@ -592,15 +602,18 @@ def attachments_changed(
     workspace = Path(workspace_dir).resolve()
     try:
         for n, entry in enumerate(manifest, 1):
-            which = f"the owner's attached file {n}"
+            which, cap = f"the owner's attached file {n}", entry["bytes"]
             snapshot = copies.get(attachment_name(entry))
-            if snapshot is None or _hash_file(workspace, snapshot, f"the copy of {which}")[0] != entry["sha256"]:
+            if (
+                snapshot is None
+                or _hash_file(workspace, snapshot, f"the copy of {which}", None, cap)[0] != entry["sha256"]
+            ):
                 return f"the copy of {which} changed"
             if extracted := entry.get("extracted"):  # a PDF's text, frozen beside its copy
                 text, its = copies.get(extracted["name"]), f"the text of {which}"
                 if text is None or _hash_file(workspace, text, its)[0] != extracted["sha256"]:
                     return f"{its} changed"
-            if _hash_file(workspace, str(entry["path"]), which)[0] != entry["sha256"]:
+            if _hash_file(workspace, str(entry["path"]), which, None, cap)[0] != entry["sha256"]:
                 return f"{which} changed"
     except NotReady as gone:
         return str(gone)
@@ -881,7 +894,8 @@ async def stale_reason(
     manifest = review.request.get("attachments")  # None: frozen before the owner's files were bound, no such check
     if manifest is not None:
         try:
-            if attachment_list(goal) != [{k: a[k] for k in BOUND} for a in manifest]:
+            current = [{k: a[k] for k in BOUND} for a in attachment_list(goal)]
+            if current != [{k: a[k] for k in BOUND} for a in manifest]:
                 return "the goal's files changed after the work was frozen"
         except NotReady as bad:
             return str(bad)

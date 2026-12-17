@@ -4,6 +4,7 @@ read with read_goal_file, bound to the candidate, and a change to them makes the
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 from pathlib import Path
 
@@ -40,8 +41,8 @@ def no_reviewer(monkeypatch):
     monkeypatch.setattr("nous.goals.review_runs.advance", nothing)
 
 
-async def built(runner_env, tmp_path, *files: tuple[str, bytes], skill: bool = False):  # noqa: F811
-    """A team goal whose one task made prices.csv, the owner's ``files`` attached, and the work declared ready."""
+async def attached(runner_env, tmp_path, *files: tuple[str, bytes], skill: bool = False):  # noqa: F811
+    """A team goal whose one task made prices.csv, with the owner's ``files`` attached; not yet declared ready."""
     w = await world(runner_env, tmp_path)
     w.env.settings._worker_models = ("claude-sonnet-5-5", "claude-opus-5-5", "claude-background")
     if skill:
@@ -53,9 +54,18 @@ async def built(runner_env, tmp_path, *files: tuple[str, bytes], skill: bool = F
     w.rel = out_file(w, 1, "prices.csv", TEXT)
     await finish_runs(w)
     w.files = [await attachments.add(w.db, w.env.settings, w.goal.id, name, raw) for name, raw in files]
+    return w
+
+
+async def ready(w):
     w.said, error = await tools(w).ready_for_review(summary=SUMMARY, outputs=[w.rel])
     assert not error, w.said
     return w
+
+
+async def built(runner_env, tmp_path, *files: tuple[str, bytes], skill: bool = False):  # noqa: F811
+    """A team goal whose one task made prices.csv, the owner's ``files`` attached, and the work declared ready."""
+    return await ready(await attached(runner_env, tmp_path, *files, skill=skill))
 
 
 def frozen_name(item: dict) -> str:
@@ -97,6 +107,7 @@ async def test_an_attached_spec_is_in_the_brief_and_read_as_text(runner_env, tmp
     intent, rest = brief.split("## THE OWNER'S FILES", 1)
     owners, done = rest.split("## WHAT WAS DONE", 1)
     assert "## INTENT" in intent and f"- {name}\n" in owners and "that file is the specification" in owners
+    assert "may include reference documents: an OUT_OF_SCOPE that cites one cites the part that states" in owners
     assert "bytes, text, 3 lines, 1 page of read_goal_file)" in owners  # as an output's line counts its pages
     assert quote_ref(spec["name"]) in owners and owners.count("</file_ref>") == 1  # the owner's name, as data
     assert "ATTACHMENTS/" not in done  # the work's own list holds only the outputs
@@ -257,6 +268,15 @@ async def test_a_changed_attachment_makes_the_review_stale(runner_env, tmp_path,
     assert await stale(w, row) == "the goal's files changed after the work was frozen"
 
 
+async def test_an_attached_file_that_grew_past_a_read_chunk_makes_the_review_stale(runner_env, tmp_path, no_reviewer):  # noqa: F811
+    chunk = b"x" * (256 * 1024)  # the read stops at the first chunk past the attached size
+    w = await built(runner_env, tmp_path, ("data.txt", chunk))
+    [row] = await reviews(w)
+    assert await stale(w, row) is None
+    Path(w.env.settings.workspace_dir, w.files[0]["path"]).write_bytes(chunk + b"appended")
+    assert await stale(w, row) == "the owner's attached file 1 changed"
+
+
 async def test_a_file_attached_during_the_freeze_refuses_it(runner_env, tmp_path, monkeypatch, no_reviewer):  # noqa: F811
     w = await world(runner_env, tmp_path)
     said, error = await assign(w)
@@ -302,18 +322,82 @@ async def test_an_old_review_without_the_owners_files_keeps_working(runner_env, 
     assert "attachments" not in row.request and await stale(w, row) is None
 
 
-async def test_the_owners_files_and_the_outputs_share_one_budget(runner_env, tmp_path, monkeypatch, no_reviewer):  # noqa: F811
-    monkeypatch.setattr(review_flow, "BYTES_MAX", len(TEXT) + len(SPEC) - 1)  # each fits, not both
-    w = await world(runner_env, tmp_path)
-    said, error = await assign(w)
-    assert not error, said
-    rel = out_file(w, 1, "prices.csv", TEXT)
-    await finish_runs(w)
-    await attachments.add(w.db, w.env.settings, w.goal.id, "spec.md", SPEC.encode())
-    said, error = await tools(w).ready_for_review(summary=SUMMARY, outputs=[rel])
-    assert error and "attached files hold more than" in said and "name fewer outputs" in said, said
+async def test_the_owners_files_do_not_count_against_the_outputs_budget(runner_env, tmp_path, monkeypatch, no_reviewer):  # noqa: F811
+    monkeypatch.setattr(review_flow, "BYTES_MAX", len(TEXT))  # the outputs fill theirs
+    w = await built(runner_env, tmp_path, ("spec.md", SPEC.encode()))
+    [row] = await reviews(w)
+    assert row.request["attachments"][0]["text"] is True
+
+
+async def test_files_past_the_owners_limit_hold_the_review_for_the_owner(runner_env, tmp_path):  # noqa: F811
+    half = b"x" * (600 * 1024)
+    w = await attached(runner_env, tmp_path, ("a.md", half), ("b.md", half), skill=True)
+    w.env.settings.goal_attachments_total_mb = 1  # the owner lowered the limit after attaching
+    await ready(w)
+    [row] = await reviews(w)
+    assert [a.get("text") for a in row.request["attachments"]] == [True, False]
+    assert await turns(w) == []
+    assert (row.state, row.verdict["why"]) == (
+        "failed",
+        "the owner's attached files hold more than the goal's 1 MB: remove one",
+    )
+    assert (await cycle_now(w)).hold_reason == "reviewer_unavailable" and await failed_reviews(w) == 0
+
+
+@pytest.mark.parametrize(
+    "new, kept_hash, held",
+    [
+        (SPEC.encode() + b"more", True, True),  # another size
+        (SPEC.upper().encode(), True, True),  # the same size, other bytes: the hash kept since attach tells
+        (SPEC.upper().encode(), False, False),  # a row attached before the hash was kept: its size only
+    ],
+)
+async def test_an_attached_file_changed_on_disk_before_the_freeze_holds_the_review(
+    runner_env,  # noqa: F811
+    tmp_path,
+    new,
+    kept_hash,
+    held,
+):
+    w = await attached(runner_env, tmp_path, ("spec.md", SPEC.encode()), skill=True)
+    [spec] = w.files
+    assert spec["sha256"] == hashlib.sha256(SPEC.encode()).hexdigest()
+    if not kept_hash:
+        async with w.db.session() as s:
+            old = [{k: v for k, v in spec.items() if k != "sha256"}]
+            await s.execute(update(Goal).where(Goal.id == w.goal.id).values(attachments=old))
+            await s.commit()
+    Path(w.env.settings.workspace_dir, spec["path"]).write_bytes(new)
+    await ready(w)
+    [row] = await reviews(w)
+    if held:
+        assert await turns(w) == []
+        why = "the owner's attached file 1 changed since it was attached: attach it again"
+        assert (row.state, row.verdict["why"]) == ("failed", why)
+        assert (await cycle_now(w)).hold_reason == "reviewer_unavailable" and await failed_reviews(w) == 0
+    else:
+        assert row.request["attachments"][0]["text"] is True and len(await turns(w)) == 1
+
+
+async def test_an_attached_file_rewritten_between_the_locks_refuses_the_call(
+    runner_env,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+    no_reviewer,
+):
+    w = await attached(runner_env, tmp_path, ("spec.md", SPEC.encode()))
+    [spec] = w.files
+    original = review_flow.freeze_attachments
+
+    def freeze_attachments(*args, **kwargs):
+        frozen = original(*args, **kwargs)
+        Path(w.env.settings.workspace_dir, spec["path"]).write_bytes(SPEC.upper().encode())  # same size: the hash tells
+        return frozen
+
+    monkeypatch.setattr(review_flow, "freeze_attachments", freeze_attachments)
+    said, error = await tools(w).ready_for_review(summary=SUMMARY, outputs=[w.rel])
+    assert error and "the goal's files changed while they were frozen (the owner's attached file 1 changed)" in said
     assert await reviews(w) == []
-    assert not any(Path(tmp_path, review_flow.REVIEWS_DIR, str(w.goal.id)).iterdir())  # the copies are gone
 
 
 async def test_a_stored_path_outside_the_goals_folder_is_refused(runner_env, tmp_path, no_reviewer):  # noqa: F811

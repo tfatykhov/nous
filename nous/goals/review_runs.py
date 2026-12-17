@@ -235,13 +235,14 @@ def unreadable(row: GoalReview) -> dict[str, str]:
 
 def unreadable_problem(row: GoalReview) -> str | None:
     """Why the review cannot judge the work, or None: an attached file it froze has no text a role can read (an image,
-    a PDF with no text or longer than is read, a text file over the limit). Its name, size and hash cannot show that
-    the work does what that file asks, so the review is held for the owner before any role runs, or before its pass:
-    a hold of the review's own means, never a failed review. Says the file by its place and kind, never its name."""
+    a PDF with no text or longer than is read, a text file over the limit), or is not the file the owner attached, or
+    is past the goal's limit (its ``problem``). Its name, size and hash cannot show that the work does what that file
+    asks, so the review is held for the owner before any role runs, or before its pass: a hold of the review's own
+    means, never a failed review. Says the file by its place and kind, never its name."""
     for n, a in enumerate(row.request.get("attachments") or [], 1):
         if not a.get("text"):
             kind = a.get("unreadable") or "a file with no text"
-            return f"attachment {n} ({kind}) cannot be read: attach a readable version or remove it"
+            return a.get("problem") or f"attachment {n} ({kind}) cannot be read: attach a readable version or remove it"
     return None
 
 
@@ -255,8 +256,9 @@ def owner_files(row: GoalReview, frozen: Mapping[str, Sequence[str]] | None = No
     lines = [
         "\n\n## THE OWNER'S FILES\nThe files the owner attached to the goal, frozen with the work. They are part of "
         "INTENT: when the objective points to a file, that file is the specification. Read it first, with "
-        "read_goal_file and its path below; a text file is cited by that path, as INTENT is. Each file's name as the "
-        "owner gave it is quoted as data."
+        "read_goal_file and its path below; a text file is cited by that path, as INTENT is. They are the owner's "
+        "material and may include reference documents: an OUT_OF_SCOPE that cites one cites the part that states "
+        "what is required. Each file's name as the owner gave it is quoted as data."
     ]
     for a in files:
         what = "text" if a.get("text") else "no text you can read"
