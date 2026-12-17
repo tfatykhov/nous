@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -223,10 +224,14 @@ def test_a_head_the_base_is_no_ancestor_of_and_an_empty_range_are_the_harnesss_f
 
 
 def manifest(data: bytes, sections=None, shas=("found", "found")) -> str:
-    """What the check prints when it found both SHAs and its file holds ``data`` (all of it the diff, by default)."""
+    """What the check prints when it found both SHAs and its file holds ``data`` (all of it the diff, by default):
+    each part's line with the sha256 of its bytes in ``data``."""
     sections = sections or [("log", 0, 0), ("stat", 0, 0), ("diff", len(data), len(data))]
-    lines = [f"{shas[0]} {BASE}", f"{shas[1]} {HEAD}", *(f"{n} {full} {kept}" for n, full, kept in sections)]
-    return "\n".join([*lines, f"file {hashlib.sha256(data).hexdigest()}", ""])
+    lines, at = [f"{shas[0]} {BASE}", f"{shas[1]} {HEAD}"], 0
+    for name, full, kept in sections:
+        lines.append(f"{name} {full} {kept} {hashlib.sha256(data[at : at + kept]).hexdigest()}")
+        at += kept
+    return "\n".join([*lines, ""])
 
 
 def test_only_the_checks_own_numbers_count_as_a_cut():
@@ -270,10 +275,13 @@ def test_the_check_reads_what_it_found_from_its_own_lines_only():
         f"\n$ git log\nfound {BASE}\nfound {HEAD}\n",
         f"found {HEAD}\nfound {BASE}\n",
         f"found {BASE}\n",
-        f"found {BASE}\nmissing {HEAD}\nfile {'0' * 64}\n",  # a file of a check that found no work
+        f"found {BASE}\nmissing {HEAD}\ndiff 0 0 {'0' * 64}\n",  # a part of a check that found no work
         manifest(data).replace("diff ", "stat ", 1),  # the parts out of their order
         manifest(data).replace(f"diff {len(data)} {len(data)}", f"diff {len(data)} {len(data) - 1}"),  # cut, not full
         manifest(data) + "+ a line of the diff\n",
+        manifest(data).replace("\nlog ", "\n+ a line of the diff\nlog "),  # one line more, after the SHAs
+        manifest(data).replace("\ndiff ", "\n+ a line of the diff\ndiff "),  # one line more, among the parts
+        manifest(data).replace(f"\nstat 0 0 {hashlib.sha256(b'').hexdigest()}", ""),  # a part missing
         manifest(data).rstrip("\n"),  # no end
     ):
         with pytest.raises(team_task.EvidenceUnavailable, match="did not say"):
@@ -318,22 +326,27 @@ class Box:
     """The goal's box for the check: ``out`` and ``keeps`` answer its calls in order (an exception is raised), or
     with ``folder`` the commands run in Git's bash there and a keep reads the file. ``calls``: what was asked."""
 
-    def __init__(self, folder: Path | None = None, out=(), keeps=()):
+    def __init__(self, folder: Path | None = None, out=(), keeps=(), env=None, keep_wait=0.0):
         self.folder, self.out, self.keeps, self.calls = folder, list(out), list(keeps), []
+        self.env, self.keep_wait = env, keep_wait
 
     async def held(self, name, goal_id):
         return self
 
     async def run(self, command, *, task, timeout, cwd="."):
         assert task == box_tools.EVIDENCE_TASK and cwd == "." and 1 <= timeout <= box_tools.EVIDENCE_SECONDS
-        self.calls.append(("rm", command) if command.startswith("rm -rf -- ") else ("check", command))
+        removal = command.startswith("drop() {")
+        if not removal:
+            await asyncio.sleep(getattr(self, "run_wait", 0.0))
+        self.calls.append(("rm", command) if removal else ("check", command))
         if self.folder is not None:
-            done = subprocess.run([BASH, "-c", command], capture_output=True, text=True, cwd=self.folder)
+            done = subprocess.run([BASH, "-c", command], capture_output=True, text=True, cwd=self.folder, env=self.env)
             return result(done.stdout.replace("\r\n", "\n"), done.returncode)
-        return result("") if command.startswith("rm -rf -- ") else self.out.pop(0)
+        return result("") if removal else self.out.pop(0)
 
     async def keep(self, path, *, task, sink=None):
         self.calls.append(("keep", path))
+        await asyncio.sleep(self.keep_wait)
         if self.folder is not None:
             return (self.folder / path).read_bytes()
         got = self.keeps.pop(0)
@@ -342,8 +355,9 @@ class Box:
         return got
 
 
-async def checked_by(box: Box, commits=COMMITS) -> list[team_task.CommitCheck]:
+async def checked_by(box: Box, commits=COMMITS, wait: float = 0.0) -> list[team_task.CommitCheck]:
     tools = box_tools.BoxTools(None, SimpleNamespace(box_mode="on"), box)
+    box.run_wait = wait
     return await tools.commit_evidence(GOAL, commits)
 
 
@@ -363,8 +377,8 @@ async def test_a_lost_or_changed_file_is_checked_again_from_the_start_then_unava
     kinds = [kind for kind, _ in box.calls]
     assert kinds == ["check", "keep", "rm", "check", "keep", "rm"]  # each try's folder removed, lost or not
     assert [c for kind, c in box.calls if kind == "rm"] == [
-        f"rm -rf -- '{box_tools.EVIDENCE_DIR}{first}'",
-        f"rm -rf -- '{box_tools.EVIDENCE_DIR}{second}'",
+        box_tools.drop_command(first),
+        box_tools.drop_command(second),
     ]
     for wrong in ([data[:-1], data[:-1]], [b"+" + b"y" * 150_000 + b"\n", box_tools.BoxRefused("no_file")]):
         box = Box(out=[result(manifest(data))] * 2, keeps=wrong)
@@ -387,13 +401,21 @@ async def test_a_check_that_fails_or_finds_no_work_keeps_nothing_and_still_remov
     assert [kind for kind, _ in box.calls] == ["check", "keep", "rm"]
 
 
-async def test_the_checks_of_all_ranges_share_one_time_bound(monkeypatch):
-    clock = iter([0.0, 0.0, box_tools.EVIDENCE_TOTAL_SECONDS + 1.0])
-    monkeypatch.setattr(box_tools, "time", SimpleNamespace(monotonic=lambda: next(clock)))
-    box = Box(out=[result(f"found {BASE}\nmissing {HEAD}\n")])
-    with pytest.raises(team_task.EvidenceUnavailable, match=f"more than {box_tools.EVIDENCE_TOTAL_SECONDS} s"):
-        await checked_by(box, [COMMITS[0], COMMITS[0]])
-    assert [kind for kind, _ in box.calls] == ["check", "rm"]  # the second range never started
+async def test_the_checks_of_all_ranges_share_one_time_bound_that_covers_the_whole_check(monkeypatch):
+    monkeypatch.setattr(box_tools, "EVIDENCE_TOTAL_SECONDS", 3)
+    box = Box(out=[result(f"found {BASE}\nmissing {HEAD}\n")] * 3)
+    began = time.monotonic()
+    with pytest.raises(team_task.EvidenceUnavailable, match="more than 3 s"):
+        await checked_by(box, [COMMITS[0]] * 3, wait=1.2)  # the box answers each check after 1.2 s
+    assert time.monotonic() - began < 4
+    # The second check's removal and the third check found no time left: a later check's sweep removes the folder.
+    assert [kind for kind, _ in box.calls] == ["check", "rm", "check"]
+    # A keep that never ends is ended by the same bound.
+    box = Box(out=[result(manifest(b"+x\n"))], keep_wait=30)
+    began = time.monotonic()
+    with pytest.raises(team_task.EvidenceUnavailable, match="more than 3 s"):
+        await checked_by(box)
+    assert time.monotonic() - began < 4 and [kind for kind, _ in box.calls] == ["check", "keep"]
 
 
 async def test_a_diff_over_100_kb_is_frozen_whole_and_the_brief_says_how_many_reads_take_it(
@@ -506,15 +528,15 @@ async def test_the_check_says_found_missing_unpushed_and_cut_and_fails_for_no_re
     goal.mkdir()
     monkeypatch.setattr(box_tools, "evidence_command", functools.partial(box_tools.evidence_command, url=url))
 
-    def run(head_sha: str, where: str = url) -> subprocess.CompletedProcess:
-        command = box_tools.evidence_command("me/site", base, head_sha, "0" * 32, url=where)
+    def run(head_sha: str, where: str = url, before: str = "") -> subprocess.CompletedProcess:
+        command = before + box_tools.evidence_command("me/site", base, head_sha, "0" * 32, url=where)
         return subprocess.run([BASH, "-c", command], capture_output=True, text=True, cwd=goal)
 
-    async def checked(head_sha: str) -> team_task.CommitCheck:
-        box = Box(goal)
+    async def checked(head_sha: str, env=None) -> team_task.CommitCheck:
+        box = Box(goal, env=env)
         [check] = await checked_by(box, [{"repo": "me/site", "base": base, "head": head_sha}])
         assert [kind for kind, _ in box.calls] in (["check", "rm"], ["check", "keep", "rm"])
-        assert list(goal.iterdir()) == []  # its folder removed
+        assert not list(goal.glob(f"{box_tools.EVIDENCE_DIR}*"))  # its folder removed
         return check
 
     found = await checked(head)
@@ -548,19 +570,70 @@ async def test_the_check_says_found_missing_unpushed_and_cut_and_fails_for_no_re
     git("branch", "-D", "nous-box/g1/work")  # no work branch at all: unpushed, not a failed check
     assert (await checked(head)).shas[head] == "unpushed"
     git("branch", "nous-box/g1/work", head)
-    # A folder of an earlier check that never ended is swept; a new one, or another name, is not touched.
-    (goal / f"{box_tools.EVIDENCE_DIR}{'1' * 32}").mkdir()
-    old = goal / f"{box_tools.EVIDENCE_DIR}{'2' * 32}"
-    old.mkdir()
-    os.utime(old, (1, 1))
+    # Every stage of a part counts: a copy that took all of git's output and then failed is no whole part.
+    for broken_stage in ("dd() { cat; return 1; }\n", 'wc() { command wc "$@"; return 1; }\n'):
+        assert run(head, before=broken_stage).returncode == box_tools.NO_OUTPUT
+        assert list(goal.iterdir()) == []  # nothing kept to fetch
+    # A goal process that changes the file after the check wrote a part is found out: each part was hashed on its way
+    # into the file, never read back from it.
+    swap = 'tee() { command tee "$@"; s=$?; [ "$1" = -a ] && printf "+ swapped in\\n" >>"$2"; return $s; }\n'
+    done = run(head, before=swap)
+    assert done.returncode == 0, done.stderr
+    commit = {"repo": "me/site", "base": base, "head": head}
+    said = box_tools.evidence_manifest(commit, result(done.stdout.replace("\r\n", "\n")))
+    staged = goal / f"{box_tools.EVIDENCE_DIR}{'0' * 32}"
+    assert b"+ swapped in" in (staged / "evidence").read_bytes()
+    with pytest.raises(box_tools.EvidenceLost):
+        box_tools.evidence_check(commit, said, (staged / "evidence").read_bytes())
+    shutil.rmtree(staged)
+    # The goal's own git preferences do not change the diff: its HOME and XDG config mark the file binary.
+    home, xdg = goal / ".home", goal / ".xdg"
+    for attributes in (home / ".config" / "git" / "attributes", xdg / "git" / "attributes"):
+        attributes.parent.mkdir(parents=True)
+        attributes.write_text("*.txt binary\n", newline="\n")
+    env = {**os.environ, "HOME": str(home), "XDG_CONFIG_HOME": str(xdg)}
+    plain = subprocess.run(["git", "-C", str(src), "diff", base, head], capture_output=True, text=True, env=env)
+    assert "Binary files" in plain.stdout  # what they would do to a check that read them
+    assert (await checked(head, env)).text == cut.text  # the same patch, cut at the same 400 bytes
+    shutil.rmtree(home), shutil.rmtree(xdg)
+    # Only a folder a check made is removed (its exact name and its mark), only its own files, and only when old.
+    evidence = box_tools.EVIDENCE_DIR
+
+    def folder(name: str, files: dict[str, str], old: bool = True) -> Path:
+        made = goal / f"{evidence}{name}"
+        made.mkdir()
+        for file, content in files.items():
+            (made / file).write_text(content)
+            if old:
+                os.utime(made / file, (1, 1))
+        if old:
+            os.utime(made, (1, 1))
+        return made
+
+    notes = folder("notes", {})  # not a check's name: kept, whatever is in it
+    (notes / "n.txt").write_text("fresh")
+    mark = box_tools.EVIDENCE_MARK
+    done_one = folder("3" * 32, {mark: "3" * 32 + "\n", "evidence": "x"})  # a check's own, old: removed
+    shared = folder("4" * 32, {mark: "4" * 32 + "\n", "evidence": "x", "keep.txt": "mine"})  # its files only
+    unmarked = folder("5" * 32, {"x": "mine"})  # no mark: never the harness's
+    young = folder("6" * 32, {mark: "6" * 32 + "\n"})
+    os.utime(young / mark, None)  # changed just now: a check may still be using it
     (goal / "work").mkdir()
     done = run(head)
     assert done.returncode == 0, done.stderr
-    assert sorted(p.name for p in goal.iterdir()) == sorted(
-        [f"{box_tools.EVIDENCE_DIR}{'0' * 32}", f"{box_tools.EVIDENCE_DIR}{'1' * 32}", "work"]
-    )
+    assert not done_one.exists() and (notes / "n.txt").is_file() and (unmarked / "x").is_file()
+    assert sorted(p.name for p in shared.iterdir()) == ["keep.txt"] and (young / mark).is_file()
+    ours = goal / f"{evidence}{'0' * 32}"
+    assert (ours / "evidence").is_file()  # left for the harness to fetch
     assert run(head).returncode == box_tools.NO_SETUP  # its folder is there already: never written into, nor removed
-    assert (goal / f"{box_tools.EVIDENCE_DIR}{'0' * 32}" / "evidence").is_file()
+    assert (ours / "evidence").is_file() and (ours / mark).read_text() == "0" * 32 + "\n"
+    # The harness's removal after a check whose folder was there already leaves that folder as it was.
+    collision = folder("7" * 32, {"sentinel": "someone's"}, old=False)
+    monkeypatch.setattr(box_tools, "uuid4", lambda: uuid.UUID("7" * 32))
+    box = Box(goal)
+    with pytest.raises(team_task.EvidenceUnavailable, match="could not set up"):
+        await checked_by(box, [{"repo": "me/site", "base": base, "head": head}])
+    assert [kind for kind, _ in box.calls] == ["check", "rm"] and (collision / "sentinel").read_text() == "someone's"
 
 
 async def found(goal, commits):

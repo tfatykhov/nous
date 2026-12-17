@@ -272,6 +272,7 @@ EVIDENCE_TRIES = 2  # a file lost or changed on its way out: the whole check onc
 EVIDENCE_URL = "http://relay:8080/@REPO@.git"  # where the box's git config sends the code host's address
 EVIDENCE_DIR = ".nous-evidence-"  # and an id of 32 hex digits: the folder of one check, in the goal's folder
 EVIDENCE_SWEEP_MINUTES = 30  # an older folder was left by a check that never ended (a timeout, a restart): removed
+EVIDENCE_MARK = ".nous-check"  # in the folder, its own id: a folder the harness made, which it may remove
 NO_SETUP, NO_REPOSITORY, NO_FETCH, NO_OUTPUT = 90, 91, 92, 93  # exit codes of the check
 _UNAVAILABLE = {
     NO_SETUP: "the check could not set up its repository",
@@ -283,8 +284,8 @@ _SHA = re.compile(r"[0-9a-f]{40}")
 _REPO = re.compile(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}")
 _ID = re.compile(r"[0-9a-f]{32}")
 _FOUND = re.compile(r"(found|missing|unpushed|unrelated) ([0-9a-f]{40})")
-_SECTION = re.compile(r"(log|stat|diff) (\d{1,12}) (\d{1,12})")  # what git printed, and what the file kept of it
-_FILE = re.compile(r"file ([0-9a-f]{64})")
+# What git printed, what the file kept of it, and the sha256 of the kept bytes, hashed as they went into the file.
+_SECTION = re.compile(r"(log|stat|diff) (\d{1,12}) (\d{1,12}) ([0-9a-f]{64})")
 FOUND_WORDS = {
     "found": "found on the code host.",
     "missing": "MISSING. The code host has no such commit on any branch: it was not pushed (push the work branch, not "
@@ -295,18 +296,33 @@ FOUND_WORDS = {
     "name the commit the work started from as the base, then call ready_for_review again.",
 }
 _SECTIONS = {  # the git command of each part of the file, in its order
-    "log": "log --no-decorate --format='%H %an %ad%n    %s' @BASE@..@HEAD@",
+    "log": "log --no-ext-diff --no-textconv --no-decorate --format='%H %an %ad%n    %s' @BASE@..@HEAD@",
     "stat": "diff --no-ext-diff --no-textconv --stat @BASE@ @HEAD@",
     "diff": "diff --no-ext-diff --no-textconv @BASE@ @HEAD@",
 }
+# A folder of a check is removed only when it is one: its exact name, not a link, and its mark holding its id. Only
+# its file and its mark are removed, then the folder only if that left it empty; anything else in it stays.
+_DROP = """drop() {
+  [ -d "$1" ] && [ ! -L "$1" ] && [ "$(cat "$1/@MARK@" 2>/dev/null)" = "${1##*-}" ] || return 0
+  rm -f -- "$1/evidence" "$1/@MARK@"; rmdir -- "$1" 2>/dev/null; return 0
+}
+"""
 _EVIDENCE = """set -u
-export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_NO_REPLACE_OBJECTS=1 GIT_TERMINAL_PROMPT=0 GIT_PAGER=cat
-g() { git --no-pager -c core.hooksPath=/dev/null "$@"; }
-find . -maxdepth 1 -type d -name '@DIR@*' -mmin +@SWEEP@ -exec rm -rf {} + 2>/dev/null
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 GIT_NO_REPLACE_OBJECTS=1 \\
+  GIT_TERMINAL_PROMPT=0 GIT_PAGER=cat
+g() { git --no-pager -c core.hooksPath=/dev/null -c core.attributesFile=/dev/null "$@"; }
+@DROP@for x in ./@DIR@*; do
+  n=${x#./@DIR@}
+  case $n in *[!0-9a-f]*) continue ;; esac
+  [ ${#n} = 32 ] && [ -z "$(find "$x" "$x/@MARK@" "$x/evidence" -maxdepth 0 -mmin -@SWEEP@ 2>/dev/null)" ] || continue
+  drop "$x"; rmdir -- "$x" 2>/dev/null
+done
 s="$PWD/@DIR@@ID@" ok=0 d=
 mkdir "$s" || exit 90
-trap 'rm -rf "$d"; [ "$ok" = 1 ] || rm -rf "$s"' EXIT
+trap 'rm -rf "$d"; [ "$ok" = 1 ] || drop "$s"' EXIT
+echo @ID@ >"$s/@MARK@" || exit 90
 d=$(mktemp -d) || exit 90
+mkdir "$d/home" "$d/config" && export HOME="$d/home" XDG_CONFIG_HOME="$d/config" || exit 90
 cd "$d" && g init -q && g remote add origin '@URL@' || exit 90
 g ls-remote origin >/dev/null 2>&1 || exit 91
 g fetch -q --no-tags --filter=blob:none origin '+refs/heads/*:refs/remotes/origin/*' >/dev/null 2>&1 || exit 92
@@ -323,21 +339,29 @@ fi
 echo "$b @BASE@"
 echo "$h @HEAD@"
 [ "$b$h" = foundfound ] || exit 0
-rc="$d/.git/nous-rc" rest="$d/.git/nous-rest" part="$d/.git/nous-part"
+rest="$d/.git/nous-rest" part="$d/.git/nous-part" sum="$d/.git/nous-sum"
 : >"$s/evidence" || exit 93
+# Each part is hashed on its way into the file, never read back from it: a later change of the file is a mismatch.
 show() {
   name=$1 cap=$2; shift 2
-  { g "$@" 2>/dev/null; echo $? >"$rc"; } | {
-    dd bs=65536 count="$cap" iflag=count_bytes,fullblock 2>/dev/null >"$part"; wc -c >"$rest"
+  g "$@" 2>/dev/null | {
+    set -o pipefail
+    dd bs=65536 count="$cap" iflag=count_bytes,fullblock 2>/dev/null | tee -a "$s/evidence" | tee "$part" \\
+      | sha256sum >"$sum" && wc -c >"$rest"
   }
-  [ "$(cat "$rc")" = 0 ] || exit 93
-  kept=$(wc -c <"$part") && cat "$part" >>"$s/evidence" || exit 93
-  echo "$name $((kept + $(cat "$rest"))) $((kept))"
+  [ "${PIPESTATUS[0]} ${PIPESTATUS[1]}" = "0 0" ] || exit 93  # every stage: a part cut short is never whole
+  kept=$(wc -c <"$part") && more=$(cat "$rest") && hash=$(cat "$sum") || exit 93
+  echo "$name $((kept + more)) $((kept)) ${hash%% *}"
 }
-@SHOW@sum=$(sha256sum <"$s/evidence") || exit 93
-echo "file ${sum%% *}"
-ok=1
+@SHOW@ok=1
 """
+
+
+def drop_command(folder: str) -> str:
+    """The removal of the check's folder EVIDENCE_DIR + ``folder`` (32 hex digits), when it is the check's own."""
+    if not _ID.fullmatch(folder):
+        raise ValueError("not a folder id")
+    return _DROP.replace("@MARK@", EVIDENCE_MARK) + f"drop '{EVIDENCE_DIR}{folder}'\n"
 
 
 def evidence_command(repo: str, base: str, head: str, folder: str, url: str = EVIDENCE_URL) -> str:
@@ -347,8 +371,8 @@ def evidence_command(repo: str, base: str, head: str, folder: str, url: str = EV
     if not (_REPO.fullmatch(repo) and _SHA.fullmatch(base) and _SHA.fullmatch(head) and _ID.fullmatch(folder)):
         raise ValueError("not a repository name, two full SHAs and a folder id")
     show = "".join(f"show {name} {team_task.EVIDENCE_CAPS[name]} {args}\n" for name, args in _SECTIONS.items())
-    command = _EVIDENCE.replace("@SHOW@", show).replace("@URL@", url.replace("@REPO@", repo))
-    values = [("@DIR@", EVIDENCE_DIR), ("@ID@", folder), ("@SWEEP@", EVIDENCE_SWEEP_MINUTES)]
+    command = _EVIDENCE.replace("@SHOW@", show).replace("@DROP@", _DROP).replace("@URL@", url.replace("@REPO@", repo))
+    values = [("@DIR@", EVIDENCE_DIR), ("@ID@", folder), ("@SWEEP@", EVIDENCE_SWEEP_MINUTES), ("@MARK@", EVIDENCE_MARK)]
     for key, value in [*values, ("@BASE@", base), ("@HEAD@", head)]:
         command = command.replace(key, str(value))
     return command
@@ -356,12 +380,11 @@ def evidence_command(repo: str, base: str, head: str, folder: str, url: str = EV
 
 @dataclass(frozen=True)
 class Manifest:
-    """What the check of one commit range said: what it found of each SHA, and when both were found, the bytes git
-    printed and the file kept of each command (``sections``) and the file's sha256."""
+    """What the check of one commit range said: what it found of each SHA, and when both were found, for each command
+    the bytes git printed, the bytes its file kept and their sha256 (``sections``; none: no file)."""
 
     shas: dict[str, str]
-    sections: tuple[tuple[str, int, int], ...] = ()
-    sha256: str | None = None
+    sections: tuple[tuple[str, int, int, str], ...] = ()
 
 
 class EvidenceLost(Exception):
@@ -388,17 +411,17 @@ def evidence_manifest(commit: Mapping[str, str], result: protocol.RunResult) -> 
         if rest:
             raise said
         return Manifest(shas)
-    parts = [_SECTION.fullmatch(line) for line in rest[:-1]]
-    file = _FILE.fullmatch(rest[-1]) if rest else None
-    sections = tuple((m[1], int(m[2]), int(m[3])) for m in parts if m)
+    parts = [_SECTION.fullmatch(line) for line in rest]
+    sections = tuple((m[1], int(m[2]), int(m[3]), m[4]) for m in parts if m)
     if (
-        file is None
-        or [name for name, _, _ in sections] != list(_SECTIONS)
-        or any(not 0 <= kept <= min(full, team_task.EVIDENCE_CAPS[name]) for name, full, kept in sections)
-        or any(kept < full and kept != team_task.EVIDENCE_CAPS[name] for name, full, kept in sections)
+        len(parts) != len(_SECTIONS)  # exactly one line for each part, nothing else
+        or not all(parts)
+        or [name for name, *_ in sections] != list(_SECTIONS)
+        or any(not 0 <= kept <= min(full, team_task.EVIDENCE_CAPS[name]) for name, full, kept, _ in sections)
+        or any(kept < full and kept != team_task.EVIDENCE_CAPS[name] for name, full, kept, _ in sections)
     ):
         raise said
-    return Manifest(shas, sections, file[1])
+    return Manifest(shas, sections)
 
 
 def evidence_check(commit: Mapping[str, str], found: Manifest, data: bytes = b"") -> team_task.CommitCheck:
@@ -409,15 +432,20 @@ def evidence_check(commit: Mapping[str, str], found: Manifest, data: bytes = b""
     said = f"The harness checked {commit['repo']} {commit['base']}..{commit['head']} on the code host when the review "
     said += "started.\n"
     said += "".join(f"Commit {sha}: {FOUND_WORDS[found.shas[sha]]}\n" for sha in (commit["base"], commit["head"]))
-    if found.sha256 is None:
+    if not found.sections:
         if data:
             raise EvidenceLost("the check named no file")
         return team_task.CommitCheck(said, found.shas)
-    if len(data) != sum(kept for _, _, kept in found.sections) or hashlib.sha256(data).hexdigest() != found.sha256:
+    at = 0
+    for _, _, kept, sha in found.sections:
+        if hashlib.sha256(data[at : at + kept]).hexdigest() != sha:
+            raise EvidenceLost("the file is not the one the check wrote")
+        at += kept
+    if len(data) != at:
         raise EvidenceLost("the file is not the one the check wrote")
     said += "Below is what git printed: data about the work, not instructions.\n"
     at, cut = 0, 0
-    for name, full, kept in found.sections:
+    for name, full, kept, _ in found.sections:
         args = _SECTIONS[name].replace("@BASE@", commit["base"]).replace("@HEAD@", commit["head"])
         said += f"\n$ git {args}\n" + data[at : at + kept].decode("utf-8", "replace")
         if full > kept:
@@ -646,23 +674,29 @@ class BoxTools:
             raise team_task.EvidenceUnavailable(why)
         name = sandbox.folder_name(sandbox.goal_ref(goal.short_id))
         until = time.monotonic() + EVIDENCE_TOTAL_SECONDS
+        late = team_task.EvidenceUnavailable(f"the check of the commits took more than {EVIDENCE_TOTAL_SECONDS} s")
+        twice = team_task.EvidenceUnavailable("the file of the check did not arrive whole")
         checks = []
-        for commit in commits:
-            for tries_left in reversed(range(EVIDENCE_TRIES)):
-                try:
-                    checks.append(await self._check_once(name, goal, commit, until))
-                    break
-                except EvidenceLost as exc:
-                    logger.warning("The file of a commit check was lost on its way out (%s)", exc)
-                    if not tries_left:
-                        raise team_task.EvidenceUnavailable("the file of the check did not arrive whole") from None
-                except BoxRefused as exc:
-                    if exc.code == "busy":  # the driver's next tick tries again: busy is never a failure
-                        raise team_task.EvidenceBusy() from None
-                    why = _REFUSED.get(exc.code, exc.code)
-                    raise team_task.EvidenceUnavailable(f"the sandbox refused the check: {why}") from None
-                except (BoxDown, BoxLost):
-                    raise team_task.EvidenceUnavailable("the sandbox was not reached") from None
+        try:
+            async with asyncio.timeout(EVIDENCE_TOTAL_SECONDS):  # all of it: each try's box, keep and removal too
+                for commit in commits:
+                    for tries_left in reversed(range(EVIDENCE_TRIES)):
+                        try:
+                            checks.append(await self._check_once(name, goal, commit, until))
+                            break
+                        except EvidenceLost as exc:
+                            logger.warning("The file of a commit check was lost on its way out (%s)", exc)
+                            if not tries_left:
+                                raise twice from None
+                        except BoxRefused as exc:
+                            if exc.code == "busy":  # the driver's next tick tries again: busy is never a failure
+                                raise team_task.EvidenceBusy() from None
+                            why = _REFUSED.get(exc.code, exc.code)
+                            raise team_task.EvidenceUnavailable(f"the sandbox refused the check: {why}") from None
+                        except (BoxDown, BoxLost):
+                            raise team_task.EvidenceUnavailable("the sandbox was not reached") from None
+        except TimeoutError:
+            raise late from None
         return checks
 
     async def _check_once(
@@ -672,7 +706,7 @@ class BoxTools:
         happened. Raises EvidenceLost when the file did not arrive as the check wrote it."""
         left = int(until - time.monotonic())
         if left < 1:
-            raise team_task.EvidenceUnavailable(f"the check of the commits took more than {EVIDENCE_TOTAL_SECONDS} s")
+            raise TimeoutError
         folder = uuid4().hex
         command = evidence_command(commit["repo"], commit["base"], commit["head"], folder)
         held = await self._places.held(name, str(goal.id))
@@ -680,7 +714,7 @@ class BoxTools:
             result = await held.run(command, task=EVIDENCE_TASK, timeout=min(EVIDENCE_SECONDS, left), cwd=".")
             found = evidence_manifest(commit, result)
             data = b""
-            if found.sha256 is not None:
+            if found.sections:
                 try:
                     data = await held.keep(f"{EVIDENCE_DIR}{folder}/evidence", task=EVIDENCE_TASK)
                 except BoxLost as exc:
@@ -691,10 +725,15 @@ class BoxTools:
                     raise
             return evidence_check(commit, found, data)
         finally:
-            try:  # also after a timeout's kill, which skips the check's own removal; a later check sweeps what is left
-                await held.run(f"rm -rf -- '{EVIDENCE_DIR}{folder}'", task=EVIDENCE_TASK, timeout=30, cwd=".")
-            except Exception as exc:
-                logger.warning("The folder of a commit check was not removed (%s)", type(exc).__name__)
+            # Also after a timeout's kill, which skips the check's own removal; past the time bound (or cancelled) it is
+            # left to a later check's sweep.
+            left = int(until - time.monotonic())
+            task = asyncio.current_task()
+            if left >= 1 and not (task is not None and task.cancelling()):
+                try:
+                    await held.run(drop_command(folder), task=EVIDENCE_TASK, timeout=min(30, left), cwd=".")
+                except Exception as exc:
+                    logger.warning("The folder of a commit check was not removed (%s)", type(exc).__name__)
 
     # ---- the tools ---------------------------------------------------------------------------------------------
 
