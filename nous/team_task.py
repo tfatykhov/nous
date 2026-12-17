@@ -1084,7 +1084,7 @@ class CommitCheck:
     """The harness's check of one commit range: ``text``, frozen for the roles to read, and ``shas``, what it found of
     each SHA (``found``; ``missing``: on no branch of the code host; ``unpushed``: a head on no nous-box/ branch;
     ``unrelated``: a head the base is no ancestor of), kept apart from that text, so nothing git printed can say a
-    commit was found. ``cut``: the bytes of what git printed that the check left out, counted by the harness."""
+    commit was found. ``cut``: the bytes of what git printed that the check left out, as its fixed lines count them."""
 
     text: str
     shas: dict[str, str]

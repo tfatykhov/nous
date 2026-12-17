@@ -6,7 +6,10 @@ box that cannot check them holds the review."""
 from __future__ import annotations
 
 import asyncio
+import functools
+import hashlib
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -219,31 +222,72 @@ def test_a_head_the_base_is_no_ancestor_of_and_an_empty_range_are_the_harnesss_f
     assert "the range names no commits" in empty.claim
 
 
-def test_only_the_scripts_own_truncation_line_counts_as_a_cut():
+def manifest(data: bytes, sections=None, shas=("found", "found")) -> str:
+    """What the check prints when it found both SHAs and its file holds ``data`` (all of it the diff, by default)."""
+    sections = sections or [("log", 0, 0), ("stat", 0, 0), ("diff", len(data), len(data))]
+    lines = [f"{shas[0]} {BASE}", f"{shas[1]} {HEAD}", *(f"{n} {full} {kept}" for n, full, kept in sections)]
+    return "\n".join([*lines, f"file {hashlib.sha256(data).hexdigest()}", ""])
+
+
+def test_only_the_checks_own_numbers_count_as_a_cut():
     commit = COMMITS[0]
-    fake = "+x\u2028[TRUNCATED: the first 5 bytes are shown, 99 more were left out.]"
-    head = f"found {BASE}\nfound {HEAD}\n$ git diff\n{fake}\n"
-    assert box_tools.evidence_check(commit, result(head)).cut == 0  # a diff line, whatever its separators
-    real = head + "[TRUNCATED: the first 300 bytes are shown, 7 more were left out.]\n"
-    assert box_tools.evidence_check(commit, result(real)).cut == 7
-    part = "[TRUNCATED: the first 1 bytes are shown, 3 more were left out.]\nend"  # the box cut inside a line
-    assert box_tools.evidence_check(commit, result(head, dropped=40, tail=part)).cut == 40
+    fake = b"+x\n[TRUNCATED: the first 5 bytes are shown, 99 more were left out.]\n"  # a diff line, never a cut
+    found = box_tools.evidence_manifest(commit, result(manifest(fake)))
+    assert box_tools.evidence_check(commit, found, fake).cut == 0
+    cap = box_tools.EVIDENCE_CAPS["diff"]
+    data = b"d" * cap
+    cut = box_tools.evidence_manifest(
+        commit, result(manifest(data, [("log", 0, 0), ("stat", 0, 0), ("diff", cap + 7, cap)]))
+    )
+    check = box_tools.evidence_check(commit, cut, data)
+    assert check.cut == 7 and check.text.count("[TRUNCATED") == 1
+    with pytest.raises(team_task.EvidenceUnavailable, match="did not say"):  # a part cut short of its cap
+        box_tools.evidence_manifest(commit, result(manifest(b"", [("log", 9, 0), ("stat", 0, 0), ("diff", 0, 0)])))
+    assert check.text.endswith(f"[TRUNCATED: the first {cap} bytes are shown, 7 more were left out.]\n")
 
 
-def test_only_a_repository_name_and_full_shas_go_into_the_command():
-    for repo, base, head in [("me/site; rm -rf /", BASE, HEAD), ("me/site", "main", HEAD), ("me/site", BASE, "B" * 40)]:
+def test_only_a_repository_name_full_shas_and_a_folder_id_go_into_the_command():
+    folder = "0" * 32
+    for repo, base, head, at in [
+        ("me/site; rm -rf /", BASE, HEAD, folder),
+        ("me/site", "main", HEAD, folder),
+        ("me/site", BASE, "B" * 40, folder),
+        ("me/site", BASE, HEAD, "../x" + "0" * 28),
+    ]:
         with pytest.raises(ValueError):
-            box_tools.evidence_command(repo, base, head)
+            box_tools.evidence_command(repo, base, head, at)
 
 
-def test_the_check_reads_what_it_found_from_its_own_first_lines_and_marks_what_the_box_left_out():
-    check = box_tools.evidence_check(COMMITS[0], result(f"found {BASE}\nmissing {HEAD}\nfirst part", 0, 5000, "last"))
-    assert check.shas == {BASE: "found", HEAD: "missing"}
-    assert MISSING in check.text and "first part\n[TRUNCATED: 5000 bytes" in check.text and check.text.endswith("last")
-    # What git printed never says what was found: only the check's own two lines, in the order base, head.
-    for out in (f"\n$ git log\nfound {BASE}\nfound {HEAD}\n", f"found {HEAD}\nfound {BASE}\n", f"found {BASE}\n"):
+def test_the_check_reads_what_it_found_from_its_own_lines_only():
+    found = box_tools.evidence_manifest(COMMITS[0], result(f"found {BASE}\nmissing {HEAD}\n"))
+    check = box_tools.evidence_check(COMMITS[0], found)
+    assert check.shas == {BASE: "found", HEAD: "missing"} and MISSING in check.text and "$ git" not in check.text
+    data = b"diff --git a/x b/x\n+one\n"
+    check = box_tools.evidence_check(COMMITS[0], box_tools.evidence_manifest(COMMITS[0], result(manifest(data))), data)
+    assert check.text.count("$ git ") == 3 and check.text.endswith("+one\n") and check.cut == 0
+    # What git printed never reaches stdout: any line out of the check's own fixed forms, or a cut stdout, is no check.
+    for out in (
+        f"\n$ git log\nfound {BASE}\nfound {HEAD}\n",
+        f"found {HEAD}\nfound {BASE}\n",
+        f"found {BASE}\n",
+        f"found {BASE}\nmissing {HEAD}\nfile {'0' * 64}\n",  # a file of a check that found no work
+        manifest(data).replace("diff ", "stat ", 1),  # the parts out of their order
+        manifest(data).replace(f"diff {len(data)} {len(data)}", f"diff {len(data)} {len(data) - 1}"),  # cut, not full
+        manifest(data) + "+ a line of the diff\n",
+        manifest(data).rstrip("\n"),  # no end
+    ):
         with pytest.raises(team_task.EvidenceUnavailable, match="did not say"):
-            box_tools.evidence_check(COMMITS[0], result(out))
+            box_tools.evidence_manifest(COMMITS[0], result(out))
+    with pytest.raises(team_task.EvidenceUnavailable, match="did not say"):
+        box_tools.evidence_manifest(COMMITS[0], result(manifest(data), dropped=5, tail="x"))
+
+
+def test_a_file_that_is_not_the_one_the_check_wrote_is_lost_never_read():
+    data = b"+one\n"
+    found = box_tools.evidence_manifest(COMMITS[0], result(manifest(data)))
+    for other in (b"", data[:-1], b"+two\n", data + b"x"):
+        with pytest.raises(box_tools.EvidenceLost):
+            box_tools.evidence_check(COMMITS[0], found, other)
 
 
 @pytest.mark.parametrize(
@@ -257,17 +301,166 @@ def test_the_check_reads_what_it_found_from_its_own_first_lines_and_marks_what_t
 )
 def test_a_check_that_did_not_end_well_is_unavailable_evidence(exit, match):
     with pytest.raises(team_task.EvidenceUnavailable, match=match):
-        box_tools.evidence_check(COMMITS[0], result(f"found {BASE}\nfound {HEAD}\n", exit))
+        box_tools.evidence_manifest(COMMITS[0], result(f"found {BASE}\nfound {HEAD}\n", exit))
 
 
 BASH = os.environ.get("NOUS_TEST_BASH") or shutil.which("bash")  # on Windows, Git's bash: the PATH's is WSL's
 
 
-@pytest.mark.skipif(
+NEEDS_BASH = pytest.mark.skipif(
     BASH is None or shutil.which("git") is None or (sys.platform == "win32" and "NOUS_TEST_BASH" not in os.environ),
     reason="needs a POSIX bash and git, as the box has",
 )
-def test_the_check_says_found_missing_unpushed_and_truncated_and_fails_for_no_repository_or_no_fetch(
+GOAL = SimpleNamespace(id=uuid.uuid4(), short_id=1, sandbox=True, team=True, state="active", mix_private_web=False)
+
+
+class Box:
+    """The goal's box for the check: ``out`` and ``keeps`` answer its calls in order (an exception is raised), or
+    with ``folder`` the commands run in Git's bash there and a keep reads the file. ``calls``: what was asked."""
+
+    def __init__(self, folder: Path | None = None, out=(), keeps=()):
+        self.folder, self.out, self.keeps, self.calls = folder, list(out), list(keeps), []
+
+    async def held(self, name, goal_id):
+        return self
+
+    async def run(self, command, *, task, timeout, cwd="."):
+        assert task == box_tools.EVIDENCE_TASK and cwd == "." and 1 <= timeout <= box_tools.EVIDENCE_SECONDS
+        self.calls.append(("rm", command) if command.startswith("rm -rf -- ") else ("check", command))
+        if self.folder is not None:
+            done = subprocess.run([BASH, "-c", command], capture_output=True, text=True, cwd=self.folder)
+            return result(done.stdout.replace("\r\n", "\n"), done.returncode)
+        return result("") if command.startswith("rm -rf -- ") else self.out.pop(0)
+
+    async def keep(self, path, *, task, sink=None):
+        self.calls.append(("keep", path))
+        if self.folder is not None:
+            return (self.folder / path).read_bytes()
+        got = self.keeps.pop(0)
+        if isinstance(got, Exception):
+            raise got
+        return got
+
+
+async def checked_by(box: Box, commits=COMMITS) -> list[team_task.CommitCheck]:
+    tools = box_tools.BoxTools(None, SimpleNamespace(box_mode="on"), box)
+    return await tools.commit_evidence(GOAL, commits)
+
+
+def folders(box: Box) -> list[str]:
+    """The folder of each try of the check, from its command."""
+    return [re.search(r'/\.nous-evidence-([0-9a-f]{32})"', c)[1] for kind, c in box.calls if kind == "check"]
+
+
+async def test_a_lost_or_changed_file_is_checked_again_from_the_start_then_unavailable():
+    data = b"+" + b"x" * 150_000 + b"\n"
+    lost = box_tools.BoxLost("IncompleteReadError")
+    box = Box(out=[result(manifest(data))] * 2, keeps=[lost, data])
+    [check] = await checked_by(box)
+    assert check.text.endswith(data.decode()) and check.cut == 0
+    first, second = folders(box)
+    assert first != second  # a new folder each try
+    kinds = [kind for kind, _ in box.calls]
+    assert kinds == ["check", "keep", "rm", "check", "keep", "rm"]  # each try's folder removed, lost or not
+    assert [c for kind, c in box.calls if kind == "rm"] == [
+        f"rm -rf -- '{box_tools.EVIDENCE_DIR}{first}'",
+        f"rm -rf -- '{box_tools.EVIDENCE_DIR}{second}'",
+    ]
+    for wrong in ([data[:-1], data[:-1]], [b"+" + b"y" * 150_000 + b"\n", box_tools.BoxRefused("no_file")]):
+        box = Box(out=[result(manifest(data))] * 2, keeps=wrong)
+        with pytest.raises(team_task.EvidenceUnavailable, match="did not arrive whole"):
+            await checked_by(box)
+        assert [kind for kind, _ in box.calls] == ["check", "keep", "rm", "check", "keep", "rm"]
+
+
+async def test_a_check_that_fails_or_finds_no_work_keeps_nothing_and_still_removes_its_folder():
+    box = Box(out=[result(f"found {BASE}\nmissing {HEAD}\n")])
+    [check] = await checked_by(box)
+    assert check.shas[HEAD] == "missing" and [kind for kind, _ in box.calls] == ["check", "rm"]
+    box = Box(out=[result("", box_tools.NO_FETCH)])
+    with pytest.raises(team_task.EvidenceUnavailable, match="could not be fetched"):
+        await checked_by(box)
+    assert [kind for kind, _ in box.calls] == ["check", "rm"]
+    box = Box(out=[result(manifest(b"+x\n"))], keeps=[box_tools.BoxRefused("busy")])
+    with pytest.raises(team_task.EvidenceBusy):
+        await checked_by(box)
+    assert [kind for kind, _ in box.calls] == ["check", "keep", "rm"]
+
+
+async def test_the_checks_of_all_ranges_share_one_time_bound(monkeypatch):
+    clock = iter([0.0, 0.0, box_tools.EVIDENCE_TOTAL_SECONDS + 1.0])
+    monkeypatch.setattr(box_tools, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    box = Box(out=[result(f"found {BASE}\nmissing {HEAD}\n")])
+    with pytest.raises(team_task.EvidenceUnavailable, match=f"more than {box_tools.EVIDENCE_TOTAL_SECONDS} s"):
+        await checked_by(box, [COMMITS[0], COMMITS[0]])
+    assert [kind for kind, _ in box.calls] == ["check", "rm"]  # the second range never started
+
+
+async def test_a_diff_over_100_kb_is_frozen_whole_and_the_brief_says_how_many_reads_take_it(
+    runner_env,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+):
+    diff = "".join(f"+line {n}: {'x' * 60}\n" for n in range(2500)).encode()  # about 175 KB
+    box = Box(out=[result(manifest(diff))], keeps=[diff])
+
+    async def check(goal, commits):
+        return await checked_by(box, commits)
+
+    w = await with_commits(runner_env, tmp_path, monkeypatch, check)
+    assert await collect(w) == "checked the commits"
+    lines = (await evidence_copy(w)).read_text(encoding="utf-8").splitlines()
+    assert len(diff) > 100_000 and lines[-2500:] == diff.decode().splitlines()  # all of it, nothing cut
+    assert await step(w) == "started the reviewer, exchange 1"
+    [r1] = await turns(w)
+    async with w.db.session() as s:
+        task = await s.get(TeamTask, r1.task_id)
+    pages = review_runs.pages(lines)
+    assert pages > 5 and f"- {NAME}\n  ({len(lines):,} lines, {pages} pages of read_goal_file)" in task.brief
+    registered = {}
+
+    class Dispatcher:
+        def register(self, name, fn, schema):
+            registered[name] = fn
+
+    register_goal_file_tool(Dispatcher(), w.env.settings, w.db)
+    stamp = team_task.TeamTask(task.id, task.root_id, task.n, task.token_cap)
+    read, after, calls = {}, "0", 0
+    while after is not None:
+        got = (await registered["read_goal_file"](path=NAME, after=after, _task=stamp, _review=True))["content"][0]
+        calls += 1
+        for m in re.finditer(rf"^{re.escape(team_task.LINE_PREFIX)}\s*(\d+)\| (.*)$", got["text"], re.M):
+            read[int(m[1])] = m[2]
+        more = re.search(r'with after "([\d:]+)"', got["text"])
+        after = more[1] if more else None
+    assert calls == pages and [read[n] for n in range(1, len(lines) + 1)] == lines
+
+
+async def test_a_file_that_never_arrives_whole_holds_the_review_and_keeps_nothing(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    diff = b"+one\n" * 30_000
+    box = Box(out=[result(manifest(diff))] * 2, keeps=[diff[:-1], box_tools.BoxLost("IncompleteReadError")])
+
+    async def check(goal, commits):
+        return await checked_by(box, commits)
+
+    w = await with_commits(runner_env, tmp_path, monkeypatch, check)
+    assert await collect(w) == "held: reviewer_unavailable"
+    assert "did not arrive whole" in (await reviews(w))[-1].verdict["why"]
+    assert [kind for kind, _ in box.calls] == ["check", "keep", "rm", "check", "keep", "rm"]
+    row = (await reviews(w))[-1]
+    async with w.db.session() as s:
+        sources = (
+            await s.scalars(
+                select(GoalReviewItem).where(GoalReviewItem.review_id == row.id, GoalReviewItem.role == "source")
+            )
+        ).all()
+    assert sources == []
+    snapshot = Path(w.env.settings.workspace_dir, *review_flow.snapshot_dir(row.goal_id, row.id).split("/"))
+    assert not list(snapshot.glob("commits-*"))  # nothing half frozen
+
+
+@NEEDS_BASH
+async def test_the_check_says_found_missing_unpushed_and_cut_and_fails_for_no_repository_or_no_fetch(
     tmp_path, monkeypatch
 ):
     src = tmp_path / "src"
@@ -282,7 +475,8 @@ def test_the_check_says_found_missing_unpushed_and_truncated_and_fails_for_no_re
     git("add", "f.txt")
     git("-c", "user.email=a@b", "-c", "user.name=A", "commit", "-qm", "one")
     base = git("rev-parse", "HEAD")
-    (src / "f.txt").write_text("a\n" + "b" * 400 + "\n", newline="\n")
+    big = "".join(f"line {n}: {'b' * 60}\n" for n in range(2500))  # a diff of about 170 KB
+    (src / "f.txt").write_text("a\n" + big, newline="\n")
     git("-c", "user.email=a@b", "-c", "user.name=A", "commit", "-qam", "two")
     head = git("rev-parse", "HEAD")
     git("branch", "nous-box/g1/work", head)
@@ -293,29 +487,41 @@ def test_the_check_says_found_missing_unpushed_and_truncated_and_fails_for_no_re
     main_only = git("rev-parse", "HEAD")
     git("config", "uploadpack.allowFilter", "true")  # what a code host allows; no fetch of any SHA by name
     url = src.as_uri()
+    goal = tmp_path / "goal"  # the goal's folder, where the box runs the check
+    goal.mkdir()
+    monkeypatch.setattr(box_tools, "evidence_command", functools.partial(box_tools.evidence_command, url=url))
 
     def run(head_sha: str, where: str = url) -> subprocess.CompletedProcess:
-        command = box_tools.evidence_command("me/site", base, head_sha, url=where)
-        return subprocess.run([BASH, "-c", command], capture_output=True, text=True, cwd=tmp_path)
+        command = box_tools.evidence_command("me/site", base, head_sha, "0" * 32, url=where)
+        return subprocess.run([BASH, "-c", command], capture_output=True, text=True, cwd=goal)
 
-    def checked(done: subprocess.CompletedProcess, head_sha: str) -> team_task.CommitCheck:
-        assert done.returncode == 0, done.stderr
-        commit = {"repo": "me/site", "base": base, "head": head_sha}
-        return box_tools.evidence_check(commit, result(done.stdout.replace("\r\n", "\n")))
+    async def checked(head_sha: str) -> team_task.CommitCheck:
+        box = Box(goal)
+        [check] = await checked_by(box, [{"repo": "me/site", "base": base, "head": head_sha}])
+        assert [kind for kind, _ in box.calls] in (["check", "rm"], ["check", "keep", "rm"])
+        assert list(goal.iterdir()) == []  # its folder removed
+        return check
 
-    monkeypatch.setattr(box_tools, "EVIDENCE_CAP", 400)
-    found = checked(run(head), head)
-    assert found.shas == {base: "found", head: "found"} and "+" + "b" * 50 in found.text
-    assert "[TRUNCATED: the first 300 bytes are shown" in found.text  # the diff, cut at its share of the cap
-    assert found.cut > 0
+    found = await checked(head)
+    assert found.shas == {base: "found", head: "found"} and found.cut == 0 and "[TRUNCATED" not in found.text
+    diff = git("diff", base, head) + "\n"
+    assert len(diff) > 100_000 and found.text.endswith(
+        "\n$ git diff --no-ext-diff --no-textconv " + f"{base} {head}\n" + diff
+    )
     assert found.text.count("$ git ") == 3  # each command once
-    unpushed = checked(run(main_only), main_only)
+    monkeypatch.setitem(box_tools.EVIDENCE_CAPS, "diff", 400)
+    cut = await checked(head)
+    assert cut.cut == len(diff.encode()) - 400 and cut.text.endswith(
+        diff.encode()[:400].decode() + f"\n[TRUNCATED: the first 400 bytes are shown, {cut.cut} more were left out.]\n"
+    )
+    unpushed = await checked(main_only)
     assert unpushed.shas[main_only] == "unpushed" and "$ git" not in unpushed.text
-    unrelated = checked(run(orphan), orphan)
+    unrelated = await checked(orphan)
     assert unrelated.shas == {base: "found", orphan: "unrelated"} and "$ git" not in unrelated.text
-    missing = checked(run("f" * 40), "f" * 40)
+    missing = await checked("f" * 40)
     assert missing.shas["f" * 40] == "missing" and "$ git" not in missing.text
     assert run(head, (tmp_path / "nothing").as_uri()).returncode == box_tools.NO_REPOSITORY
+    assert list(goal.iterdir()) == []  # a check that failed removes its own folder
     # Listed, then the fetch fails (an object the code host cannot send): unavailable, not missing.
     broken = tmp_path / "broken"
     shutil.copytree(src, broken)
@@ -325,7 +531,21 @@ def test_the_check_says_found_missing_unpushed_and_truncated_and_fails_for_no_re
     lost.unlink()
     assert run(head, broken.as_uri()).returncode == box_tools.NO_FETCH
     git("branch", "-D", "nous-box/g1/work")  # no work branch at all: unpushed, not a failed check
-    assert checked(run(head), head).shas[head] == "unpushed"
+    assert (await checked(head)).shas[head] == "unpushed"
+    git("branch", "nous-box/g1/work", head)
+    # A folder of an earlier check that never ended is swept; a new one, or another name, is not touched.
+    (goal / f"{box_tools.EVIDENCE_DIR}{'1' * 32}").mkdir()
+    old = goal / f"{box_tools.EVIDENCE_DIR}{'2' * 32}"
+    old.mkdir()
+    os.utime(old, (1, 1))
+    (goal / "work").mkdir()
+    done = run(head)
+    assert done.returncode == 0, done.stderr
+    assert sorted(p.name for p in goal.iterdir()) == sorted(
+        [f"{box_tools.EVIDENCE_DIR}{'0' * 32}", f"{box_tools.EVIDENCE_DIR}{'1' * 32}", "work"]
+    )
+    assert run(head).returncode == box_tools.NO_SETUP  # its folder is there already: never written into, nor removed
+    assert (goal / f"{box_tools.EVIDENCE_DIR}{'0' * 32}" / "evidence").is_file()
 
 
 async def found(goal, commits):

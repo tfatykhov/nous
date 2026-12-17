@@ -24,6 +24,7 @@ import hashlib
 import json
 import logging
 import mimetypes
+import re
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -376,6 +377,17 @@ def page(name: str, lines: Sequence[str], after: int, skip: int = 0) -> tuple[st
     return head, "\n".join(shown), more
 
 
+_GOES_ON = re.compile(r'with after "(\d+)(?::(\d+))?"')  # where ``page`` says the next page starts
+
+
+def pages(lines: Sequence[str]) -> int:
+    """How many calls of read_goal_file read ``lines`` to the end: ``page`` itself, from the start to its last page."""
+    n, after, skip = 1, 0, 0
+    while (at := _GOES_ON.search(page("", lines, after, skip)[2])) is not None:
+        n, after, skip = n + 1, int(at[1]), int(at[2] or 0)
+    return n
+
+
 def _read_copy(workspace: Path, snapshot: str) -> bytes:
     with team_task._opened_file(workspace, team_task._unlinked(workspace, snapshot.split("/"))) as source:
         return source.read(review_flow.BYTES_MAX + 1)
@@ -430,16 +442,20 @@ def brief(
     rejected: str | None = None,
     notes: Sequence[str] = (),
     binary: Mapping[str, str] | None = None,
+    frozen: Mapping[str, Sequence[str]] | None = None,
 ) -> str:
     """The text of a role's task: INTENT, WHAT WAS DONE, its turn and the envelope it ends with, within BRIEF_CHARS.
-    The files are listed, a binary one by what it is (``binary``), up to NAMES_SHOWN of them and FILES_CHARS, the rest
-    left to read_goal_file. INTENT and the summary are shown and are files to cite; when the text would be too long,
-    they are only named."""
+    The files are listed, a binary one by what it is (``binary``), a text one by its lines and the read_goal_file calls
+    that read it (``frozen``), up to NAMES_SHOWN of them and FILES_CHARS, the rest left to read_goal_file. INTENT and
+    the summary are shown and are files to cite; when the text would be too long, they are only named."""
     shown = "".join(f"\nNote: {note}" for note in notes)  # a cut check of the commits
     names = [name for name in names if not name.startswith(review_judge.ATTACHMENTS)]  # listed as the owner's
     listed = 0
     for name in names[:NAMES_SHOWN]:
         what = (binary or {}).get(name)
+        if what is None and (lines := (frozen or {}).get(name)) is not None:
+            n = pages(lines)
+            what = f"{len(lines):,} lines, {n} {'page' if n == 1 else 'pages'} of read_goal_file"
         line = f"\n- {name}" + (f"\n  ({what})" if what else "")  # the path alone on its line, to read it by
         if len(shown) + len(line) > FILES_CHARS:
             break
@@ -1135,7 +1151,7 @@ async def _start_role(
             f"{max(0, min(numbers.left, numbers.goal_left)):,} tokens left, {goal.task_token_cap:,} needed",
         )
     rejected = step.turn[2] if step.attempt > 1 and step.turn is not None else None
-    text = brief(row, step.names, role, exchange, rejected, step.notes, step.binary or {})
+    text = brief(row, step.names, role, exchange, rejected, step.notes, step.binary or {}, step.frozen)
     title = f"Review of candidate {row.generation}: {role}, exchange {exchange}"
     done_when = f"The summary you submit with submit_final_report ends with the {review_judge.MARKER} block."
     n = max((v.task.n for v in views), default=0) + 1
