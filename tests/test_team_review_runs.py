@@ -37,6 +37,7 @@ pytestmark = pytest.mark.postgres_only
 
 TEXT = "kettle,9.99\nteapot,19.50\n"
 BUG = {"file": "", "line": 2, "quote": "teapot,19.50"}
+TOOLS = ("cache_retrieve", "read_goal_file", "read_skill", "write_file")  # a member's tools with no reach
 SKILL_TEXT = "Review with a reviewer and a critic. Every finding cites file:line and quotes it."
 
 
@@ -125,12 +126,13 @@ async def test_ready_starts_the_reviewer_as_an_isolated_member_of_the_team(runne
     assert (task.purpose, task.member, task.tools, task.cycle_n, task.persona_name) == (
         "review",
         "reviewer",
-        ["read_goal_file"],
+        list(TOOLS),
         1,
         review_runs.SKILL,
     )
+    assert (task.side, run.timeout_seconds) == ("neither", team_task.BOX_SECONDS)
     assert run.metadata_[team_task.REVIEW_KEY] == str(row.id)
-    assert run.metadata_["worker"]["tools"] == ["read_goal_file"]
+    assert run.metadata_["worker"]["tools"] == list(TOOLS)
     assert w.rel in run.task and w.goal.done_when in run.task and SUMMARY in run.task
     assert "task 1" not in run.task.lower()  # no builder report, no task history
     assert (await intention_of(w, run.id)).state == "pending"  # the session stays open while it runs

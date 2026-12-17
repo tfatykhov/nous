@@ -313,6 +313,7 @@ async def execute_hardened(
         started = subtask.started_at or datetime.now(UTC)
         limit = min(subtask.timeout_seconds or settings.subtask_default_timeout, settings.subtask_max_timeout)
         context = replace(context, box_warn_at=started.timestamp() + limit - 600)
+    if context.box is not None or context.review:  # a review role reads the whole work: a box member's rounds and calls
         max_tool_calls = max(max_tool_calls, team_task.BOX_CALLS)
         team_run["max_rounds"] = max(settings.max_turns, team_task.BOX_ROUNDS)
     spent: dict[str, int] = {}

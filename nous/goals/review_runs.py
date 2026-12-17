@@ -37,7 +37,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from nous import team_task, worker_options
-from nous.api.tool_classes import READ_GOAL_FILE
+from nous.api.tool_classes import READ_GOAL_FILE, READ_SKILL
 from nous.brain import continuation, intentions
 from nous.brain.intentions import AUTHORITY_INTERNAL, IntentionSpec
 from nous.goals import owner_message, pacing, review, review_flow, review_judge
@@ -62,7 +62,11 @@ logger = logging.getLogger(__name__)
 
 SKILL = "adversarial-review"
 ROLES = ("reviewer", "critic")  # reserved: the lead may not name a member or a type so
-TOOLS = (READ_GOAL_FILE,)
+# A member's tools that neither read private things nor reach out (worker_options.TEAM_TOOLS), sorted as
+# resolve_tools sorts a list: no web, no sandbox (box_run can push and merge), no memory.
+TOOLS = ("cache_retrieve", READ_GOAL_FILE, READ_SKILL, "write_file")
+assert TOOLS == tuple(sorted(TOOLS)) and worker_options.list_problem(TOOLS) is None
+assert not any(any(worker_options.reach(name)) for name in TOOLS)  # team_tools.side_of: "neither"
 SETTLE_PER_TICK = 50  # review intentions ``settle`` reads in one pass; the rest wait for the next tick
 ROLE_RUNS_MAX = 2 * review_judge.EXCHANGES  # a retry counts among them
 RETRIES = 1  # a role run that failed or wrote no valid envelope is run again once per review
@@ -442,9 +446,12 @@ async def frozen_items(s: AsyncSession, row: GoalReview) -> list[tuple[str, str,
 
 _ROLE_WORDS = {
     ("reviewer", True): (
-        "You are R, the reviewer. Review the work below against INTENT only. Read every file with read_goal_file, by "
-        "the path listed; it shows line numbers. List each defect as a finding citing file:line with the exact quoted "
-        "text; prefer one root-cause finding over several symptoms. A text file you cannot read, or work INTENT asks "
+        "You are R, the reviewer. Review the work below against INTENT only. The frozen files listed below, those "
+        "under COMMITS/ too, are the work and the only text you may cite. Read every one of them in full with "
+        "read_goal_file, by the path listed, all the pages its list shows; you may approve only after that. Other "
+        "files of the team may be read by their path, never cited. List each defect as a finding citing file:line with "
+        "the exact quoted text; prefer one root-cause finding over several symptoms. A text file you cannot read, or "
+        "work INTENT asks "
         "for that is missing, is a finding; a binary file is shown by its name, size, sha256 and type only. A file "
         "under COMMITS/ is the harness's check of a commit range the lead names: "
         "read the diff there as the work; a commit it did not find is already the harness's own finding. Approve only "
@@ -459,7 +466,9 @@ _ROLE_WORDS = {
         "may you add findings."
     ),
     ("critic", True): (
-        f"You are C, the critic. {SO_FAR_WORDS} Audit R's claims, not the code in isolation: "
+        f"You are C, the critic. {SO_FAR_WORDS} Only the frozen files listed below, those under COMMITS/ too, may be "
+        "cited; other files of the team may be read by their path, never cited. To AGREE with an approval, first read "
+        "every frozen file in full, all the pages its list shows. Audit R's claims, not the code in isolation: "
         "for each finding put to you, AGREE when the cited text supports it, DISAGREE_EVIDENCE with the file:line and "
         "quote that contradicts it, DISAGREE_CONCERN with your doubt and no citation when you have no such text, or "
         f"OUT_OF_SCOPE when it asks for what INTENT does not require, citing the line of {INTENT_FILE} or of a text "
@@ -510,7 +519,8 @@ def brief(
         else ""
     )
     tail = (
-        f"\nThe frozen files of the work, by their paths:{shown}\n\n## YOUR TURN (exchange {exchange} of "
+        f"\nThe frozen files of the work, by their paths, each with the pages of read_goal_file that read it all:"
+        f"{shown}\n\n## YOUR TURN (exchange {exchange} of "
         f"{review_judge.EXCHANGES})\n{turn} The three exchanges of this task and the envelope below replace the round "
         f"count and the output format of the skill you follow.{again}\n\n{spec}"
     )
@@ -1247,7 +1257,7 @@ async def _start_role(
     run = await heart.subtasks.create(
         task=task_text(member=role, title=title, brief=text, done_when=done_when),
         priority="low",
-        timeout=min(settings.subtask_default_timeout, settings.subtask_max_timeout),
+        timeout=min(team_task.BOX_SECONDS, settings.subtask_max_timeout),  # a box member's time: it reads all the work
         notify=False,
         model=model,
         metadata={

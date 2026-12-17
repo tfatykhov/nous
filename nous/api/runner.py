@@ -4560,8 +4560,8 @@ class AgentRunner:
                         {"role": "user", "content": tool_results_for_message + tool_loading.note_block(window_notes)}
                     )
 
-                    # Prune old tool results before next API call (Spec 008.1 Layer 1)
-                    if self._compactor:
+                    # Prune old tool results before next API call (Spec 008.1 Layer 1); a review role's run keeps all
+                    if self._compactor and not _ctx.review:
                         extracted_facts = self._compactor.prune_tool_results(messages)
                         if extracted_facts:
                             for fact_text in extracted_facts:
@@ -5998,8 +5998,9 @@ class AgentRunner:
                     total_usage["output_tokens"] += final.usage.get("output_tokens", 0)
                 return self._extract_text(final.content), all_tool_results, total_usage, all_thinking_blocks
 
-            # Prune old tool results before next API call (Spec 008.1 Layer 1)
-            if self._compactor:
+            # Prune old tool results before next API call (Spec 008.1 Layer 1). A review role's run keeps every result
+            # whole: it judges what it read, and its token cap bounds it.
+            if self._compactor and not ctx.review:
                 extracted_facts = self._compactor.prune_tool_results(messages)
                 if extracted_facts and not ctx.writes_no_memory:
                     for fact_text in extracted_facts:
