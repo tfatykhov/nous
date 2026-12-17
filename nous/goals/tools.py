@@ -54,6 +54,7 @@ from nous.goals.store import (
     MOVED_REF,
     MOVED_TEXT,
     WAITING_REF,
+    FinishMoved,
     GoalRefused,
     GoalStore,
     clip,
@@ -392,6 +393,9 @@ class GoalTools:
                     if passed is None:
                         raise _Refused(f"{why}; nothing was claimed")
                     reviewed = [f"{review_flow.REVIEW_REF}{passed.id}"]
+                    # The day the PASS was checked for, checked again with a fresh clock before the commit.
+                    day = review_flow.applicable_day(self._settings, goal, row, row.started_at)
+                    self._store.publish_needs(s, off=False, day=day)
             claim = self._store.add_journal_row(
                 s, goal.id, kind, body, actor="chain", session_n=n, evidence=reviewed
             )
@@ -408,6 +412,10 @@ class GoalTools:
                 claim_seq, checking = claim.seq, self._may_check(row, goal)
                 # A claim to be checked is told to the owner after the check, which runs with no lock held.
                 waiting, told = await self._wait_for_owner(s, goal, row, claim_seq=claim_seq, tell=not checking)
+            try:
+                await self._store.publish_check(s)
+            except FinishMoved as moved:
+                raise _Refused(f"{moved}; nothing was claimed") from None
             await s.commit()
         if verify_delivery:
             result = await self._store.verify_delivery(goal_id)

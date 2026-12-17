@@ -171,8 +171,9 @@ class SandboxAsks(GoalRefused):
     """A change of a goal's sandbox that the owner has to confirm: the text says what it allows."""
 
 
-class _FinishMoved(Exception):
-    """An automatic finish whose ground moved before it committed (``GoalStore._publish_check``): rolled back."""
+class FinishMoved(Exception):
+    """A write made under the review's PASS (or with the review off) whose ground moved before it committed
+    (``GoalStore.publish_check``): rolled back."""
 
 
 async def _db_clock(s: AsyncSession) -> datetime:
@@ -912,11 +913,11 @@ class GoalStore:
             off = goal.team and not review_flow.enabled(self._settings)  # the gate's own read: no await between
             if await review_flow.finish_problem(s, self._settings, goal, row, claim_seq=claim_seq) is not None:
                 return False
-            self._finish_needs(s, off=off, day=None)
+            self.publish_needs(s, off=off, day=None)
             summary = "A check confirmed the done claim; the harness closed this session and finished the goal."
             try:
                 await self._finish_locked(s, goal, row, actor="harness", note=note, summary=summary)
-            except _FinishMoved:
+            except FinishMoved:
                 await s.rollback()
                 return False
             return True
@@ -1169,10 +1170,10 @@ class GoalStore:
 
     async def verify_delivery(self, goal_id: UUID) -> str:
         """Evaluate persisted evidence; lock session before goal, as for plan writes and owner confirmation. A write
-        whose gate's ground moved before its commit (``_publish_check``) is rolled back whole and said so."""
+        whose gate's ground moved before its commit (``publish_check``) is rolled back whole and said so."""
         try:
             return await self._verify_delivery(goal_id)
-        except _FinishMoved as moved:  # the session's close rolled the write back
+        except FinishMoved as moved:  # the session's close rolled the write back
             return f"The delivery is recorded, but the goal does not finish yet: {moved}."
 
     async def _verify_delivery(self, goal_id: UUID) -> str:
@@ -1271,7 +1272,7 @@ class GoalStore:
             if goal.team and not off and _is_recurring(goal):  # the day of the PASS, its cycle locked by the gate
                 cycle = await review_flow.current_cycle(s, self.agent_id, goal.id)
                 day = cycle.sched_date if cycle is not None else None
-            self._finish_needs(s, off=off, day=day)
+            self.publish_needs(s, off=off, day=day)
             evidence = [f"telegram:{receipt.chat_id}/{receipt.message_id}", f"sha256:{receipt.sha256}"]
             if delivery["status"] == "open":
                 closed = dict(delivery, status="closed", evidence=evidence, closed_session=produced_in)
@@ -1288,11 +1289,11 @@ class GoalStore:
             elif delivery.get("evidence") != evidence:
                 return "The closed delivery step does not cite the recorded receipt."
             if any(item.get("status") == "open" for item in goal.plan):
-                await self._publish_check(s)
+                await self.publish_check(s)
                 await s.commit()
                 return "Delivery confirmed. Other plan steps remain open."
             if await self._outstanding(s, goal_id):
-                await self._publish_check(s)
+                await self.publish_check(s)
                 await s.commit()
                 return "Delivery confirmed. A member or owner decision is still outstanding."
             note = "Completed automatically from the owner-authorized Telegram delivery receipt."
@@ -1913,30 +1914,31 @@ class GoalStore:
         return dict(CONTAINED_VALUES), [(actor, goal_commands.ENDED[why], mode_refs("off", why=why))]
 
     @staticmethod
-    def _finish_needs(s: AsyncSession, *, off: bool, day: date | None) -> None:
-        """What an automatic finish's gate relied on, checked again just before its commit (``_publish_check``):
-        ``off``, the team review was off; ``day``, the day of the PASS of a goal that runs every day."""
+    def publish_needs(s: AsyncSession, *, off: bool, day: date | None) -> None:
+        """What a write's gate relied on (an automatic finish, a done claim, a delivery task), checked again just
+        before its commit (``publish_check``): ``off``, the team review was off; ``day``, the day of the PASS of a goal
+        that runs every day."""
         s.info["finish_needs"] = (off, day)
 
-    async def _publish_check(self, s: AsyncSession) -> None:
-        """Before an automatic finish commits, after its last read: the day of its PASS is still today (a fresh clock),
-        and a finish made with the review off is not committed once it is on (read after the last await). Raises
-        _FinishMoved; the caller rolls back, and the next try runs under the rule in force then."""
+    async def publish_check(self, s: AsyncSession) -> None:
+        """Before a write of ``publish_needs`` commits, after its last read: the day of its PASS is still today (a fresh
+        clock), and a finish made with the review off is not committed once it is on (read after the last await). Raises
+        FinishMoved; the caller rolls back, and the next try runs under the rule in force then."""
         needs = s.info.pop("finish_needs", None)
         if needs is None:
             return
         off, day = needs
         if day is not None and pacing.session_day(self._settings, await _db_clock(s)) != day:
-            raise _FinishMoved("the day of this work is over; its review does not count for another day")
+            raise FinishMoved("the day of this work is over; its review does not count for another day")
         if off and review_flow.enabled(self._settings):
-            raise _FinishMoved("the owner switched the team review on meanwhile; the finish is checked again under it")
+            raise FinishMoved("the owner switched the team review on meanwhile; the finish is checked again under it")
 
     async def _commit_read(self, s: AsyncSession, goal: Goal) -> Goal:
         """Read ``goal`` back inside the changing transaction (its row lock still held, so the values read are the ones
         committed), then commit, and return it. Nothing is read after the commit, so a read that fails rolls the
         change back with it instead of answering a change that was made with an error."""
         await s.refresh(goal)
-        await self._publish_check(s)
+        await self.publish_check(s)
         await s.commit()
         sandbox_files.goals_changed()  # F125: its network closes and opens with it
         return goal

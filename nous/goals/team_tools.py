@@ -50,7 +50,7 @@ from nous.brain import continuation, intentions
 from nous.brain.intentions import AUTHORITY_INTERNAL, IntentionSpec
 from nous.cognitive.ledger_store import redact_output, secret_matches
 from nous.goals import review, review_flow, review_runs, spend
-from nous.goals.store import format_short_id, grant_identity
+from nous.goals.store import FinishMoved, format_short_id, grant_identity
 from nous.goals.team_work import (
     BLOCKED,
     DONE,
@@ -1830,6 +1830,7 @@ class TeamTools:
                         evidence=[f"subtask:{run.id}"],
                     )
                 numbers = await self._after(s, row, goal)
+                await self._still_today(s)
                 n, run_id = task.n, run.id
                 if asked.out:  # before the commit: cut off in it, the turn is marked
                     self._outside.set()
@@ -1855,6 +1856,14 @@ class TeamTools:
             f"{dropped}"
         )
 
+    async def _still_today(self, s: AsyncSession) -> None:
+        """After an assignment's last read, before its commit: a delivery task bound to a PASS of a goal that runs
+        every day is refused, nothing written, once that day is over (``GoalStore.publish_check``)."""
+        try:
+            await self._store.publish_check(s)
+        except FinishMoved as moved:
+            raise _Refused(f"deliver after the review passes: {moved}") from None
+
     async def _bind_cycle(self, s: AsyncSession, row: GoalSession, goal: Goal, task: TeamTask) -> None:
         """Under the session's and the goal's locks: ``task`` joins the goal's review cycle. A build task changes the
         work, so a candidate frozen or passed before it no longer counts; a delivery task is refused until the
@@ -1868,6 +1877,9 @@ class TeamTools:
             if passed is None:
                 raise _Refused(f"deliver after the review passes: {why}")
             task.cycle_n = passed.cycle_n
+            # The day the PASS was checked for, checked again with a fresh clock before the commit (``_still_today``).
+            day = review_flow.applicable_day(self._settings, goal, row, now)
+            self._store.publish_needs(s, off=False, day=day)
             return
         if cycle is None:
             return
@@ -2263,6 +2275,7 @@ class TeamTools:
         if asked.retry is None:
             s.add(task)
         numbers = await self._after(s, row, goal)
+        await self._still_today(s)
         n = task.n
         await s.commit()
         if asked.retry is None:

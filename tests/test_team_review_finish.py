@@ -555,3 +555,68 @@ async def test_midnight_while_a_receipt_is_checked_finishes_nothing(
     assert said.startswith("Completed automatically"), said
     async with w.db.session() as s:
         assert (await s.get(GoalSession, w.row.id)).ended_at is not None
+
+
+async def daily_pass_at_the_days_end(runner_env, tmp_path, monkeypatch, zone):  # noqa: F811
+    """``passed``, the goal running every day in ``zone`` (None: pacing off, UTC), its session and cycle today's; and
+    ``cross(after)``: the database clock the writes read again before their commit, a second before (False) or after
+    (True) the day's midnight."""
+    from datetime import UTC, datetime, time, timedelta
+    from zoneinfo import ZoneInfo
+
+    from nous.goals import pacing
+    from nous.goals import store as goal_store
+
+    w = await passed(runner_env, tmp_path)
+    w.env.settings.goals_pacing_enabled = zone is not None
+    w.env.settings.goals_timezone = zone or "UTC"
+    today = pacing.session_day(w.env.settings, datetime.now(UTC))
+    await set_day(w, today)
+    midnight = datetime.combine(today + timedelta(days=1), time.min, tzinfo=ZoneInfo(zone or "UTC"))
+
+    def cross(after: bool) -> None:
+        async def read(s):
+            return midnight + timedelta(seconds=1 if after else -1)
+
+        monkeypatch.setattr(goal_store, "_db_clock", read)
+
+    w.cross = cross
+    return w
+
+
+@pytest.mark.parametrize("zone", ["America/New_York", None])
+async def test_midnight_while_a_claim_is_checked_claims_nothing(runner_env, tmp_path, monkeypatch, zone):  # noqa: F811
+    w = await daily_pass_at_the_days_end(runner_env, tmp_path, monkeypatch, zone)
+    before = (await snapshot(w), len(await inbox(w)))
+    w.cross(True)
+    said, error = await note(w)(kind="done_claim", text="All done.")
+    assert error and "the day of this work is over" in said and "nothing was claimed" in said, said
+    assert (await snapshot(w), len(await inbox(w))) == before  # no claim, no wait for the owner, no message
+    w.cross(False)
+    said, error = await note(w)(kind="done_claim", text="All done.")
+    assert not error, said
+    assert (await goal_row(w, w.goal)).pause_reason == "waiting_for_owner"
+
+
+@pytest.mark.parametrize("zone", ["America/New_York", None])
+@pytest.mark.parametrize("waits", [False, True])
+async def test_midnight_while_a_delivery_is_assigned_assigns_nothing(
+    runner_env, tmp_path, monkeypatch, zone, waits  # noqa: F811
+):
+    from test_goal_teams_assign import rows, runs
+
+    w = await daily_pass_at_the_days_end(runner_env, tmp_path, monkeypatch, zone)
+    deliver = {"member": "Uploader", "title": "Upload it", "purpose": "delivery"}
+    if waits:  # a delivery that waits for another one still running: written with no run, started later
+        said, error = await assign(w, on=tools(w, arrival_n=2), **deliver)
+        assert not error, said
+        first = int(said.split()[1])  # "Task <n> was given to ..."
+        deliver = {**deliver, "member": "Checker", "title": "Check the upload", "after": [first]}
+    before = (await snapshot(w), [t.n for t in await rows(w)], [r.id for r in await runs(w)])
+    w.cross(True)
+    said, error = await assign(w, on=tools(w, arrival_n=3), **deliver)
+    assert error and "deliver after the review passes: the day of this work is over" in said, said
+    assert (await snapshot(w), [t.n for t in await rows(w)], [r.id for r in await runs(w)]) == before
+    w.cross(False)
+    said, error = await assign(w, on=tools(w, arrival_n=4), **deliver)
+    assert not error and ("waits for task" in said) == waits, said
