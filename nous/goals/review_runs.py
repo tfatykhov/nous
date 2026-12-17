@@ -850,7 +850,8 @@ _FULL_READ = (
 # What else a role may read: what team_work.shares lets any member read, and the online members' common folder.
 TEAM_FILES = (
     "besides them, read_goal_file reads by its path only a file of a team task that goes online and reads nothing "
-    "private, or of the online members' common folder, as context you may not cite"
+    "private, or of the online members' common folder while the owner's switch for it is on, as context you may "
+    "not cite"
 )
 _ROLE_WORDS = {
     ("reviewer", True): (
@@ -1158,7 +1159,7 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
             return replace(
                 step, turn=("done", parsed.model_dump(), None), state=state, next=nxt, notes=(*notes, *shown(nxt))
             )
-    if run is not None and (run.error or "").startswith(f"{team_task.ReviewContextFull.__name__}:"):
+    if run is not None and (run.error or "").startswith(f"{team_task.ReviewRunEnded.__name__}:"):
         # Not a failure: a fresh run reads on from what this one received. One that received nothing new would loop.
         why = f"the {running.role}'s run ended before its report: {run.error.split(':', 1)[1].strip()}"
         if len(reads) >= READING_RUNS_MAX or not newly_credited(row, turns, running, bound):

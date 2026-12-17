@@ -11,18 +11,20 @@ from unittest.mock import AsyncMock
 import pytest
 from f099_support import env_factory, runner_env, use  # noqa: F401
 from goals_support import reset_goal_report_channel  # noqa: F401
+from sqlalchemy import select, update
 from team_support import team_world
-from test_team_review_runs import TOOLS, answer, cycle_now, ready, received, step, turns
+from test_team_review_runs import SOURCE, TOOLS, _role_loop, answer, cycle_now, ready, received, step, turns
 
 from nous import team_task, worker_options
 from nous.api.execution_context import ExecutionContext
 from nous.api.tool_classes import BOX_TOOLS
 from nous.brain.intentions import AUTHORITY_INTERNAL
+from nous.config import Settings
 from nous.goals import review_runs
 from nous.goals.team_tools import side_of
 from nous.goals.team_work import task_loader
 from nous.handlers.subtask_executor import execute_hardened
-from nous.storage.models import Subtask, TeamTask
+from nous.storage.models import GoalReviewTurn, Subtask, TeamTask
 
 
 def test_the_roles_get_a_members_tools_that_read_nothing_private_and_send_nothing_out():
@@ -57,9 +59,133 @@ async def test_a_review_run_gets_a_sandbox_members_rounds_and_calls(runner_env, 
 def test_a_review_run_stops_before_its_next_call_would_not_leave_room_for_its_reply():
     window, reply = 200_000, 4_096
     room = window - reply - team_task.REVIEW_CONTEXT_MARGIN
-    team_task.review_room(room - 1_000, 3_000, window, reply)  # 1,000 new tokens fit exactly
-    with pytest.raises(team_task.ReviewContextFull, match="200,000"):
-        team_task.review_room(room - 1_000, 3_003, window, reply)
+    team_task.review_room(room - 1_000, 1_000, window, reply)  # 1,000 new bytes, at most 1,000 tokens: fit exactly
+    with pytest.raises(team_task.ReviewRunEnded, match="200,000"):
+        team_task.review_room(room - 1_000, 1_001, window, reply)
+
+
+def test_the_review_models_windows_are_their_own():
+    for model in ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2", "claude-opus-5"):
+        assert Settings._model_window(model) == 1_000_000, model
+    assert Settings._model_window("claude-haiku-4-5") == Settings._model_window("unlisted") == 200_000
+
+
+async def _review_turn(runner_env, monkeypatch, steps, usage, room=None, full=True, **limits):  # noqa: F811
+    """A review role's run of ``steps`` with every model call reporting ``usage``, its ``limits`` (token_cap,
+    max_tool_calls, max_rounds) given to run_turn, ending in ReviewRunEnded when ``full``: the world, how many
+    messages each credit saw, what each preflight weighed (prompt, bytes) and the exception."""
+    w = await team_world(runner_env, *steps)
+    w.env.settings.context_window = room or 0
+    w.model.usage = usage
+    runner = w.env.runner
+    runner._heart = SimpleNamespace(
+        learn=AsyncMock(), db=w.db, subtasks=SimpleNamespace(mark_team_private_read=AsyncMock())
+    )
+    credited, weighed = [], []
+
+    async def credit(_ctx, messages):
+        credited.append(len(messages))
+
+    real = team_task.review_room
+
+    def review_room(prompt, new_bytes, window, reply):
+        weighed.append((prompt, new_bytes))
+        real(prompt, new_bytes, window, reply)
+
+    monkeypatch.setattr(runner, "_review_credit", credit)
+    monkeypatch.setattr(team_task, "review_room", review_room)
+    root = uuid.uuid4()
+    context = ExecutionContext(
+        kind="subtask",
+        subtask_id=uuid.uuid4(),
+        team_task=team_task.TeamTask(uuid.uuid4(), root, 1, 1000),
+        review=True,
+        authority=AUTHORITY_INTERNAL,
+        intention_id=root,
+        root_intention_id=root,
+    )
+    report = {"type": "object", "properties": {}, "description": "d"}
+
+    async def done(**_kw):
+        return "ok", False
+
+    turn = runner.run_turn(
+        "s-review",
+        "go",
+        is_background=True,
+        skip_episode=True,
+        extra_tools={"submit_final_report": ({"name": "submit_final_report", "input_schema": report}, done)},
+        context=context,
+        **limits,
+    )
+    if not full:
+        await turn
+        return w, credited, weighed, None
+    with pytest.raises(team_task.ReviewRunEnded) as raised:
+        await turn
+    return w, credited, weighed, raised.value
+
+
+USED = {"input_tokens": 100, "output_tokens": 10}
+FULL = {"input_tokens": 170_000, "cache_read_input_tokens": 10_000, "output_tokens": 10}  # 180,000 of 200,000: no room
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize(
+    ("limits", "why"),
+    [
+        ({"token_cap": 50}, "the run reached its token cap"),  # 110 used by the first request
+        ({"token_cap": 10**9, "max_tool_calls": 1}, "the run reached its 1 tool calls"),
+        ({"token_cap": 10**9, "max_rounds": 1}, "the run reached its 1 rounds"),
+        ({"max_tool_calls": 1}, "the run reached its 1 tool calls"),  # no token cap: no request without tools either
+        ({"max_rounds": 1}, "the run reached its 1 rounds"),
+    ],
+)
+async def test_a_review_run_at_a_limit_ends_for_a_fresh_run_with_no_closing_request(
+    runner_env,  # noqa: F811
+    monkeypatch,
+    limits,
+    why,
+):
+    w, credited, _, ended = await _review_turn(runner_env, monkeypatch, [[use("list_tasks")]], USED, **limits)
+    assert str(ended) == why and len(w.model.calls) == 1  # no closing request: a role not done reading is not forced
+    assert credited == [len(w.model.calls[0]["messages"])]  # only what was sent counts; the last results never were
+
+
+@pytest.mark.postgres_only
+async def test_a_review_runs_first_request_is_bounded_too(runner_env, monkeypatch):  # noqa: F811
+    w, credited, weighed, _ = await _review_turn(runner_env, monkeypatch, [], FULL, room=20_000, token_cap=10**9)
+    assert (len(w.model.calls), credited, [prompt for prompt, _ in weighed]) == (0, [], [0])
+
+
+@pytest.mark.postgres_only
+async def test_a_request_with_no_count_has_its_whole_prompt_weighed(runner_env, monkeypatch):  # noqa: F811
+    steps = [[use("list_tasks")], [use("list_tasks")], [use("submit_final_report")]]
+    w, _, weighed, _ = await _review_turn(runner_env, monkeypatch, steps, {}, full=False, token_cap=10**9)
+    [(a, one), (b, two), (c, three)] = weighed
+    assert (a, b, c) == (0, 0, 0) and three > two > one > 1_000  # the whole prompt each time, the results too
+    assert len(w.model.calls) == 3
+    # The same run in a window that holds the first two requests only: the guard stops the third, with no count.
+    room = (two + three) // 2 + w.env.settings.max_tokens + team_task.REVIEW_CONTEXT_MARGIN
+    w, _, weighed, ended = await _review_turn(runner_env, monkeypatch, steps, {}, room=room, token_cap=10**9)
+    assert (len(w.model.calls), str(ended)) == (2, "the model's context is full: 1 results were not sent")
+    assert w.model.calls[1]["messages"][-1]["content"][0]["content"] == team_task.REVIEW_NOT_SENT
+    assert all(prompt == 0 for prompt, _ in weighed)  # no count from the model at any request
+
+
+@pytest.mark.postgres_only
+async def test_a_larger_configured_window_never_raises_the_models_own(runner_env, monkeypatch):  # noqa: F811
+    w, _, weighed, ended = await _review_turn(
+        runner_env, monkeypatch, [[use("list_tasks")]], FULL, room=10**7, token_cap=10**9
+    )  # claude-main is not listed: its window is 200,000, not NOUS_CONTEXT_WINDOW's 10,000,000
+    assert len(w.model.calls) == 1 and weighed[-1][0] == 180_000 and "over the model's 200,000" in str(ended)
+
+
+@pytest.mark.postgres_only
+async def test_the_model_refusing_a_review_request_as_too_long_is_context_full(runner_env, monkeypatch):  # noqa: F811
+    refused = RuntimeError("Anthropic API error (400): invalid_request_error - prompt is too long: 1001 > 1000")
+    _, credited, _, full = await _review_turn(runner_env, monkeypatch, [refused], FULL, token_cap=10**9)
+    assert "refused the request as too long" in str(full) and credited == []
 
 
 async def _a_turn(runner_env, monkeypatch, review: bool, **settings):  # noqa: F811
@@ -120,7 +246,7 @@ async def test_a_review_runs_tool_results_are_never_pruned_or_compressed(runner_
 
 @pytest.mark.postgres_only
 async def test_a_review_run_with_no_room_left_stops_before_its_next_call(runner_env, monkeypatch):  # noqa: F811
-    with pytest.raises(team_task.ReviewContextFull):
+    with pytest.raises(team_task.ReviewRunEnded):
         await _a_turn(runner_env, monkeypatch, True, context_window=20_000)  # less than a reply and the margin
     await _a_turn(runner_env, monkeypatch, False, context_window=20_000)  # any other run: as before
 
@@ -136,7 +262,7 @@ async def _out_of_context(w, monkeypatch, served: list) -> str | None:  # noqa: 
         run = await s.get(Subtask, running.run_id)
 
     async def run_turn(**_kwargs):
-        raise team_task.ReviewContextFull("the run's history needs about 990,000 tokens")
+        raise team_task.ReviewRunEnded("the run's history needs about 990,000 tokens")
 
     monkeypatch.setattr(w.env.runner, "run_turn", run_turn)
     team_task.set_task_loader(task_loader(w.db, w.agent, w.env.settings))
@@ -201,3 +327,35 @@ async def test_continuations_use_no_role_run(runner_env, tmp_path, monkeypatch):
 async def task_of(w, turn) -> TeamTask:
     async with w.db.session() as s:
         return await s.get(TeamTask, turn.task_id)
+
+
+@pytest.mark.postgres_only
+async def test_a_batch_of_reads_too_big_for_the_context_delivers_what_fits_and_goes_on(runner_env, tmp_path):  # noqa: F811
+    """25 page reads in one response, in a window that holds about two pages: the pages that fit are sent and count,
+    the rest come back as not sent, the run ends after the request that carried them, and the role goes on in a fresh
+    run, not held."""
+    w = await ready(runner_env, tmp_path, text=SOURCE)
+    [r1] = await turns(w)
+    lines, cursors, at = SOURCE.splitlines(), [""], (0, 0)
+    while (more := review_runs.page_span(w.rel, lines, *at)[2]) and len(cursors) < 4:
+        cursors.append(more.rsplit('after "', 1)[1].split('"', 1)[0])
+        at = review_runs.place(lines, cursors[-1])
+    reads = [(n, "read_goal_file", {"path": w.rel, "after": cursors[n % len(cursors)]}) for n in range(25)]
+    with pytest.raises(team_task.ReviewRunEnded, match="context is full") as ended:
+        await _role_loop(
+            w, r1, [reads, [(99, "read_goal_file", {"path": w.rel})]], {"context_window": 80_000}, max_tool_calls=80
+        )
+    async with w.db.session() as s:
+        coverage = (await s.scalar(select(GoalReviewTurn).where(GoalReviewTurn.task_id == r1.task_id))).coverage
+    assert coverage["read"][w.rel]  # the pages that fit were delivered and count
+    assert coverage["read"][w.rel] != [[0, review_runs.ends_of(lines)[-1]]]  # not all of them
+    async with w.db.session() as s:
+        await s.execute(
+            update(Subtask)
+            .where(Subtask.id == r1.run_id)
+            .values(status="failed", final_outcome="errored", error=f"ReviewRunEnded: {ended.value}")
+        )
+        await s.commit()
+    assert await step(w) == "started the reviewer, exchange 1"  # a continuation, not a hold
+    [first, again] = await turns(w)
+    assert first.block.startswith(review_runs.CONTINUED) and again.state == "running"
