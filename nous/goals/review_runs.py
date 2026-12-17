@@ -219,16 +219,30 @@ READABLE_FIRST = (
 
 
 def unreadable(row: GoalReview) -> dict[str, str]:
-    """What a role is told of each attached file the review froze as not to be read as text (a PDF, an image, a text
-    file over ``review_flow.ATTACHMENT_TEXT_MAX``), by its frozen name: never its bytes, and never an approval on it."""
-    return {
-        review_flow.attachment_name(a): (
-            f"a file the owner attached, {a['media_type']}, {int(a['bytes']):,} bytes, sha256 {a['sha256']}, with no "
-            f"text you can read. {READABLE_FIRST}"
-        )
-        for a in row.request.get("attachments") or []
-        if not a.get("text")
-    }
+    """What a role is told of each attached file the review froze that it does not read line by line, by its frozen
+    name, never its bytes: a PDF whose text was frozen beside it points to that text; any other has no text a role
+    can read (``unreadable_problem`` holds such a review before a role runs)."""
+    told = {}
+    for a in row.request.get("attachments") or []:
+        what = f"a file the owner attached, {a['media_type']}, {int(a['bytes']):,} bytes, sha256 {a['sha256']}"
+        name = review_flow.attachment_name(a)
+        if extracted := a.get("extracted"):
+            told[name] = f"{what}. Its text is the file {extracted['name']}: read and cite that."
+        elif not a.get("text"):
+            told[name] = f"{what}, with no text you can read. {READABLE_FIRST}"
+    return told
+
+
+def unreadable_problem(row: GoalReview) -> str | None:
+    """Why the review cannot judge the work, or None: an attached file it froze has no text a role can read (an image,
+    a PDF with no text or longer than is read, a text file over the limit). Its name, size and hash cannot show that
+    the work does what that file asks, so the review is held for the owner before any role runs, or before its pass:
+    a hold of the review's own means, never a failed review. Says the file by its place and kind, never its name."""
+    for n, a in enumerate(row.request.get("attachments") or [], 1):
+        if not a.get("text"):
+            kind = a.get("unreadable") or "a file with no text"
+            return f"attachment {n} ({kind}) cannot be read: attach a readable version or remove it"
+    return None
 
 
 def owner_files(row: GoalReview, frozen: Mapping[str, Sequence[str]] | None = None) -> str:
@@ -246,11 +260,16 @@ def owner_files(row: GoalReview, frozen: Mapping[str, Sequence[str]] | None = No
     ]
     for a in files:
         what = "text" if a.get("text") else "no text you can read"
-        if a.get("text") and (text := (frozen or {}).get(review_flow.attachment_name(a))) is not None:
+        own = a["extracted"]["name"] if a.get("extracted") else review_flow.attachment_name(a)  # where its text is
+        if a.get("text") and (text := (frozen or {}).get(own)) is not None:
             what = f"text, {read_size(text)}"
+        if a.get("extracted"):
+            what = f"its {what} is the file {own}"
         name = quote_ref(str(a.get("name", ""))[:SECTION_NAME_CHARS])
         size = f"{int(a['bytes']):,} bytes"
         lines.append(f"- {review_flow.attachment_name(a)}\n  ({a['media_type']}, {size}, {what}), named:\n{name}")
+        if a.get("extracted"):
+            lines.append(f"- {own}\n  (the text of that PDF: read and cite this file)")
     if any(not a.get("text") for a in files):
         lines.append(f"A file with no text you can read: {READABLE_FIRST}")
     return "\n".join(lines)
@@ -603,6 +622,8 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
         return None  # ``collect`` checks the commits first
     step = Step(row.id, (row.state, running.run_id if running else None))
     try:
+        if (problem := unreadable_problem(row)) is not None:  # checked at every step: never a pass on it
+            raise Held("reviewer_unavailable", problem)
         binary: dict[str, str] = {}
         frozen = await asyncio.to_thread(read_frozen, settings.workspace_dir, items, binary, 1, described)
         frozen = {**frozen, **texts(row)}

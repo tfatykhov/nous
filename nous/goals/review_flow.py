@@ -470,7 +470,10 @@ def snapshot_dir(goal_id: uuid.UUID, review_id: uuid.UUID) -> str:
 # ---- the owner's files -------------------------------------------------------------------------------------------
 
 ATTACHMENTS_DIR = "ATTACHMENTS"  # review_judge.ATTACHMENTS: the frozen copies of the goal's attached files
-ATTACHMENT_TEXT_MAX = 1024 * 1024  # a larger text file is shown by what it is, never read line by line
+# A text file larger than this is not read: about 100 read_goal_file pages of 20,000 characters. Above the 1 MB an
+# upload may be (read_file's limit), so every text file the owner can attach today is read.
+ATTACHMENT_TEXT_MAX = 2 * 1024 * 1024
+EXTRACTED = ".txt"  # a PDF's text, frozen beside it as ATTACHMENTS/<id>.pdf.txt
 _ATTACHED = re.compile(r"[0-9a-f]{16}\.(png|jpg|pdf|txt|md|csv|json)")  # attachments.add's names
 _TEXT_SUFFIXES = ("txt", "md", "csv", "json")  # attachments.TEXT_TYPES
 BOUND = ("id", "name", "media_type", "bytes", "path")  # what a review binds of each attached file, beside its hash
@@ -511,8 +514,10 @@ def freeze_attachments(
 ) -> tuple[list[Item], list[dict[str, Any]]]:
     """Copy each attached file (``attachment_list``) into the review's own folder as ``attachment_name``, hashing the
     bytes copied, and return the items and the manifest that binds them: each file's ``BOUND`` fields, its sha256
-    and whether a role reads it as ``text`` (a text type of at most ATTACHMENT_TEXT_MAX; else it is shown by what it
-    is). ``used``: the bytes of the outputs frozen already; all of them together stay within BYTES_MAX. Blocking; the
+    and whether a role can read its ``text``: a text type of at most ATTACHMENT_TEXT_MAX, or a PDF whose every page
+    gives text, which is frozen beside it as one more item (``extracted``: its name and sha256). A file with no text a
+    role can read says what it is (``unreadable``), and holds the review (``review_runs.unreadable_problem``).
+    ``used``: the bytes of the outputs frozen already; all of them together stay within BYTES_MAX. Blocking; the
     caller drops the snapshot when it raises NotReady."""
     if not listed:
         return [], []
@@ -532,9 +537,50 @@ def freeze_attachments(
                 "name fewer outputs"
             )
         items.append(Item(name, sha, size, target.relative_to(workspace).as_posix()))
-        text = name.rsplit(".", 1)[1] in _TEXT_SUFFIXES and size <= ATTACHMENT_TEXT_MAX
-        manifest.append({**{k: entry[k] for k in BOUND}, "sha256": sha, "text": text})
+        bound: dict[str, Any] = {**{k: entry[k] for k in BOUND}, "sha256": sha, "text": False}
+        ext = name.rsplit(".", 1)[1]
+        if ext in _TEXT_SUFFIXES:
+            bound["text"] = size <= ATTACHMENT_TEXT_MAX
+            if not bound["text"]:
+                bound["unreadable"] = f"a text file over {ATTACHMENT_TEXT_MAX:,} bytes"
+        elif ext == "pdf":
+            text, why = _pdf_text(target)
+            if text is None:
+                bound["unreadable"] = why
+            else:
+                data = text.encode("utf-8")
+                used += len(data)
+                if used > BYTES_MAX:
+                    raise NotReady(
+                        f"the outputs and the owner's attached files hold more than {BYTES_MAX // (1024 * 1024)} MB "
+                        "together: name fewer outputs"
+                    )
+                extracted = folder / (target.name + EXTRACTED)
+                with create_file(workspace, extracted) as sink:
+                    sink.write(data)
+                digest = hashlib.sha256(data).hexdigest()
+                items.append(Item(name + EXTRACTED, digest, len(data), extracted.relative_to(workspace).as_posix()))
+                bound.update(text=True, extracted={"name": name + EXTRACTED, "sha256": digest})
+        else:
+            bound["unreadable"] = "an image"
+        manifest.append(bound)
     return items, manifest
+
+
+def _pdf_text(copy: Path) -> tuple[str | None, str]:
+    """The text of a frozen PDF as read_file reads it, or None and what kind of PDF it is when a role could not read
+    all of it: one with no text (scanned), one longer than read_file reads, or one that is not a readable PDF."""
+    from nous.api.builtin_tools import _pdf_text as read  # here: read_file's own reader and its limits
+
+    try:
+        text, scanned, total, read_pages = read(copy)
+    except ValueError:
+        return None, "a PDF that cannot be read"
+    if scanned:
+        return None, "a PDF with no text"
+    if read_pages < total:
+        return None, f"a PDF longer than the {read_pages} pages that are read"
+    return text.split("\n", 1)[1], ""  # without read_file's own heading line
 
 
 def attachments_changed(
@@ -550,6 +596,10 @@ def attachments_changed(
             snapshot = copies.get(attachment_name(entry))
             if snapshot is None or _hash_file(workspace, snapshot, f"the copy of {which}")[0] != entry["sha256"]:
                 return f"the copy of {which} changed"
+            if extracted := entry.get("extracted"):  # a PDF's text, frozen beside its copy
+                text, its = copies.get(extracted["name"]), f"the text of {which}"
+                if text is None or _hash_file(workspace, text, its)[0] != extracted["sha256"]:
+                    return f"{its} changed"
             if _hash_file(workspace, str(entry["path"]), which)[0] != entry["sha256"]:
                 return f"{which} changed"
     except NotReady as gone:
@@ -733,6 +783,7 @@ def item_rows(
     """The rows of the frozen files: an output (``deliverable``), or a copy of an attached file in ``attachments``
     (``attachment``, its original path the owner's file)."""
     originals = {attachment_name(a): str(a["path"]) for a in attachments}
+    originals |= {a["extracted"]["name"]: str(a["path"]) for a in attachments if a.get("extracted")}  # a PDF's text
     return [
         GoalReviewItem(
             agent_id=agent_id,

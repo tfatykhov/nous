@@ -12,13 +12,15 @@ from f099_support import env_factory, runner_env  # noqa: F401
 from goals_support import reset_goal_report_channel  # noqa: F401
 from sqlalchemy import select, text, update
 from test_goal_teams_assign import assign, tools, world
+from test_read_file_media import SENTENCE, _pdf
 from test_team_review_ready import SUMMARY, finish_runs, out_file, reviews, stale
 from test_team_review_ready_fixes import during_freeze
-from test_team_review_runs import SKILL_TEXT, TEXT, _context, _dispatcher, answer, turns
+from test_team_review_runs import SKILL_TEXT, TEXT, _context, _dispatcher, answer, cycle_now, turns
 
 from nous import team_task
 from nous.goals import attachments, review, review_flow, review_runs
 from nous.goals.quote import quote_ref
+from nous.goals.review_service import GoalReviewService
 from nous.goals.team_work import task_loader
 from nous.heart.schemas import ProcedureInput
 from nous.storage.migrator import _split_sql_statements
@@ -113,26 +115,114 @@ async def test_an_attached_spec_is_in_the_brief_and_read_as_text(runner_env, tmp
     assert [(t.role, t.state) for t in await turns(w)][:2] == [("reviewer", "done"), ("critic", "done")]
 
 
-@pytest.mark.parametrize("kind", ["pdf", "long text"])
-async def test_an_unreadable_spec_asks_for_a_readable_version(runner_env, tmp_path, monkeypatch, kind):  # noqa: F811
-    if kind == "pdf":  # ASCII only: it would decode as text, so the frozen flag decides, not the bytes
-        attached = ("spec.pdf", b"%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\n%%EOF\n")
-    else:
-        monkeypatch.setattr(review_flow, "ATTACHMENT_TEXT_MAX", 10)
-        attached = ("spec.md", SPEC.encode())
-    w = await built(runner_env, tmp_path, attached, skill=True)
-    name = frozen_name(w.files[0])
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+SCAN = _pdf("", "")  # a real PDF whose pages have no text, as a scan's
+DAMAGED = b"%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\n%%EOF\n"  # ASCII: the frozen flag decides, not a decode
+
+
+async def failed_reviews(w) -> int:
+    async with w.db.session() as s:
+        return await review_flow.failures(s, await review_flow.current_cycle(s, w.agent, w.goal.id))
+
+
+@pytest.mark.parametrize(
+    "attached, kind",
+    [
+        (("spec.pdf", SCAN), "a PDF with no text"),
+        (("spec.pdf", DAMAGED), "a PDF that cannot be read"),
+        (("chart.png", PNG), "an image"),
+        (("spec.md", SPEC.encode()), "a text file over 10 bytes"),
+    ],
+)
+async def test_an_unreadable_attachment_holds_before_any_role_runs(
+    runner_env,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+    attached,
+    kind,
+):
+    monkeypatch.setattr(review_flow, "ATTACHMENT_TEXT_MAX", 10 if attached[0] == "spec.md" else 2 * 1024 * 1024)
+    w = await built(runner_env, tmp_path, ("notes.md", b"# Notes\n"), attached, skill=True)
     [row] = await reviews(w)
-    assert row.request["attachments"][0]["text"] is False
+    assert row.request["attachments"][1]["unreadable"] == kind and row.request["attachments"][0]["text"] is True
+    assert await turns(w) == []  # no role ran
+    why = f"attachment 2 ({kind}) cannot be read: attach a readable version or remove it"
+    assert (row.state, row.verdict["why"]) == ("failed", why)
+    cycle = await cycle_now(w)
+    assert (cycle.state, cycle.hold_reason) == ("held", "reviewer_unavailable")  # the review's own means
+    assert await failed_reviews(w) == 0
+
+
+async def test_an_approved_and_agreed_review_of_an_unreadable_spec_never_passes(
+    runner_env,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+):
+    """Codex's replay: every requirement is in a PDF with no text; R1 approves and C1 agrees. Checked at every step,
+    the rule holds the review at the step that would pass it, and counts no failed review."""
+    checked = review_runs.unreadable_problem
+    monkeypatch.setattr(review_runs, "unreadable_problem", lambda row: None)  # as if R1 had started before the rule
+    w = await built(runner_env, tmp_path, ("requirements.pdf", SCAN), skill=True)
+    assert await answer(w, {"verdict": "approve"}) == "started the critic, exchange 1"
+    monkeypatch.setattr(review_runs, "unreadable_problem", checked)
+    assert await answer(w, {"verdicts": [{"id": "approval", "verdict": "AGREE"}]}) == "held: reviewer_unavailable"
+    [row] = await reviews(w)
+    assert row.state == "failed" and "attachment 1 (a PDF with no text) cannot be read" in row.verdict["why"]
+    assert (await cycle_now(w)).state == "held" and await failed_reviews(w) == 0
+
+
+async def test_a_pdf_with_text_is_read_through_its_frozen_text_and_can_pass(runner_env, tmp_path):  # noqa: F811
+    w = await built(runner_env, tmp_path, ("requirements.pdf", _pdf(SENTENCE, "Every price is in USD")), skill=True)
+    [row] = await reviews(w)
+    [entry] = row.request["attachments"]
+    pdf, text = frozen_name(w.files[0]), frozen_name(w.files[0]) + ".txt"
+    assert entry["text"] is True and entry["extracted"]["name"] == text and "unreadable" not in entry
     brief, r1 = await role_brief(w)
     owners = brief.split("## THE OWNER'S FILES", 1)[1].split("## WHAT WAS DONE", 1)[0]
-    assert "no text you can read" in owners and "do not approve" in owners and "readable version" in owners
-    said, error = await read_as_role(w, r1.run_id, name)
-    assert not error and "readable version" in said and "do not approve" in said and "1|" not in said, said
-    # Its lines are no text a finding may cite: a citation of it is malformed, the INTENT line is what is cited.
-    bad = {"id": "F1", "severity": "P1", "claim": "x", "file": name, "line": 1, "quote": "%PDF-1.4"}
-    await answer(w, {"verdict": "findings", "findings": [bad]})
-    assert (await turns(w))[0].state == "failed"
+    assert f"- {pdf}\n" in owners and f"its text, 2 lines, 1 page of read_goal_file is the file {text}" in owners
+    assert f"- {text}\n  (the text of that PDF" in owners
+    said, error = await read_as_role(w, r1.run_id, text)
+    assert not error and f"1| {SENTENCE}" in said and "2| Every price is in USD" in said, said
+    said, error = await read_as_role(w, r1.run_id, pdf)
+    assert not error and f"Its text is the file {text}" in said and "1|" not in said, said
+    async with w.db.session() as s:
+        query = select(GoalReviewItem.name, GoalReviewItem.role).where(GoalReviewItem.review_id == row.id)
+        roles = dict((await s.execute(query)).tuples().all())
+    assert roles[pdf] == roles[text] == "attachment"
+    assert await answer(w, {"verdict": "approve"}) == "started the critic, exchange 1"
+    assert await answer(w, {"verdicts": [{"id": "approval", "verdict": "AGREE"}]}) == "pass"
+
+
+async def test_a_changed_pdf_text_copy_makes_the_review_stale(runner_env, tmp_path, no_reviewer):  # noqa: F811
+    w = await built(runner_env, tmp_path, ("requirements.pdf", _pdf(SENTENCE, "Every price is in USD")))
+    [row] = await reviews(w)
+    text = row.request["attachments"][0]["extracted"]["name"]
+    async with w.db.session() as s:
+        copy = await s.scalar(
+            select(GoalReviewItem.snapshot_path).where(GoalReviewItem.review_id == row.id, GoalReviewItem.name == text)
+        )
+    assert await stale(w, row) is None
+    Path(w.env.settings.workspace_dir, copy).write_bytes(b"Nothing is asked.")
+    assert await stale(w, row) == "the text of the owner's attached file 1 changed"
+
+
+async def test_after_the_owner_removes_an_unreadable_file_restart_lets_the_review_pass(
+    runner_env,  # noqa: F811
+    tmp_path,
+):
+    w = await built(runner_env, tmp_path, ("chart.png", PNG), skill=True)
+    cycle = await cycle_now(w)
+    assert (cycle.state, cycle.hold_reason) == ("held", "reviewer_unavailable")
+    await attachments.remove(w.db, w.env.settings, w.goal.id, w.files[0]["id"])
+    got = await GoalReviewService(w.db, w.env.settings, w.store).restart_fixing(
+        w.agent, str(w.goal.id), n=cycle.n, version=cycle.version, actor="owner"
+    )
+    assert got == {"n": cycle.n + 1}
+    said, error = await tools(w).ready_for_review(summary=SUMMARY, outputs=[w.rel])
+    assert not error, said
+    assert await answer(w, {"verdict": "approve"}) == "started the critic, exchange 1"
+    assert await answer(w, {"verdicts": [{"id": "approval", "verdict": "AGREE"}]}) == "pass"
+    assert await failed_reviews(w) == 0
 
 
 async def test_a_changed_attachment_makes_the_review_stale(runner_env, tmp_path, no_reviewer):  # noqa: F811
