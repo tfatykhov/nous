@@ -38,9 +38,8 @@ from nous import team_task, worker_options
 from nous.api.tool_classes import READ_GOAL_FILE
 from nous.brain import continuation, intentions
 from nous.brain.intentions import AUTHORITY_INTERNAL, IntentionSpec
-from nous.cognitive.ledger_store import redact_output
 from nous.goals import owner_message, pacing, review, review_contract, review_flow, review_judge
-from nous.goals.quote import neutralize
+from nous.goals.review_service import lead_text
 from nous.goals.store import format_short_id
 from nous.storage.models import (
     Goal,
@@ -68,6 +67,8 @@ SO_FAR_WORDS = f"The file {SO_FAR} is the review so far: read all of it with rea
 INTENT_FILE, SUMMARY_FILE = review_judge.INTENT, "SUMMARY"  # the owner's words and the lead's summary, citable as files
 COMMITS_DIR = "COMMITS"  # the harness's check of each commit range, frozen beside the files (role "source")
 NAMES_SHOWN = 50  # of the frozen files, in a role's task text; read_goal_file with no path lists them all
+FILES_CHARS = 6_000  # of a role's task text, for its list of the files
+FINDING_CHARS = 600  # of one finding, as the lead and the owner are shown it
 BRIEF_CHARS = 19_000  # under team_tasks.brief's 20,000
 TERMINAL = ("completed", "failed", "cancelled")
 HOLD_WORDS = {
@@ -173,8 +174,8 @@ def read_frozen(
             if binary is not None:
                 kind = mimetypes.guess_type(name)[0] or "of an unknown type"
                 binary[name] = (
-                    f"{name[:200]}: a binary file, {kind}, {len(data):,} bytes, sha256 {sha}. It has no lines: judge "
-                    "only that it is there, never cite it."
+                    f"a binary file, {kind}, {len(data):,} bytes, sha256 {sha}. It has no lines: judge only that it "
+                    "is there, never cite it."
                 )
     return frozen
 
@@ -191,17 +192,6 @@ def texts(row: GoalReview) -> dict[str, list[str]]:
             "what was produced, never whether it was sent."
         )
     return {INTENT_FILE: lines, SUMMARY_FILE: str(row.request.get("summary") or "").splitlines()}
-
-
-def cut_notes(frozen: Mapping[str, Sequence[str]]) -> list[str]:
-    """One line for each commit check whose output was cut: the roles judge only what they saw. A line that starts
-    with "[TRUNCATED:" is the check's own (git's lines of a log, a stat or a diff never start so)."""
-    out = []
-    for name, lines in frozen.items():
-        cut = [line[1:].rstrip("]") for line in lines if line.startswith("[TRUNCATED:")]
-        if name.startswith(f"{COMMITS_DIR}/") and cut:
-            out.append(f"the check in {name} was cut ({'; '.join(cut)}): your verdict covers only what you saw.")
-    return out
 
 
 def evidence_names(commits: Sequence[Mapping[str, str]]) -> list[str]:
@@ -234,6 +224,23 @@ def _write_evidence(workspace_dir: str, row: GoalReview, texts: Sequence[str]) -
         review_flow.remove_folder(workspace, folder)
         raise
     return folder, items
+
+
+async def cut_notes(s: AsyncSession, row: GoalReview) -> list[str]:
+    """One line, in fixed words, for each commit check whose output was cut (``team_task.CommitCheck.cut``, kept by
+    ``collect``, never read from the text): the roles judge only what they saw."""
+    rows = await s.execute(
+        select(GoalReviewItem.name, GoalReviewItem.producer).where(
+            GoalReviewItem.agent_id == row.agent_id, GoalReviewItem.review_id == row.id, GoalReviewItem.role == "source"
+        )
+    )
+    cuts = {name: (producer or {}).get("cut") for name, producer in rows}
+    return [
+        f"the check in {name} was cut: {n:,} bytes of what git printed were left out, so your verdict covers only "
+        "what you saw."
+        for name, n in sorted(cuts.items())
+        if type(n) is int and n > 0
+    ]
 
 
 async def commit_checks(s: AsyncSession, row: GoalReview) -> dict[str, dict[str, str]]:
@@ -273,6 +280,15 @@ def harness_findings(
                 id=f"H{len(out) + 1}", severity="P1", file=name, line=at, quote=lines[at - 1] or name, claim=claim
             )
             out.append(finding)
+        if commit["base"] == commit["head"]:
+            lines = frozen.get(name) or [""]
+            at = next((i for i, line in enumerate(lines, 1) if line.startswith(f"Commit {commit['head']}: ")), 1)
+            claim = f"the range names no commits: its base and head are both {commit['head']}"
+            out.append(
+                review_judge.Finding.model_construct(
+                    id=f"H{len(out) + 1}", severity="P1", file=name, line=at, quote=lines[at - 1] or name, claim=claim
+                )
+            )
     return out
 
 
@@ -354,13 +370,27 @@ def brief(
     exchange: int,
     rejected: str | None = None,
     notes: Sequence[str] = (),
+    binary: Mapping[str, str] | None = None,
 ) -> str:
-    """The text of a role's task: INTENT, WHAT WAS DONE, its turn and the envelope it ends with. INTENT and the summary
-    are shown and are files to cite; when the text would be too long, they are only named."""
-    shown = "".join(f"\n- {name}" for name in names[:NAMES_SHOWN]) or "\n(none: the work is the summary)"
-    if len(names) > NAMES_SHOWN:
-        shown += f"\n...and {len(names) - NAMES_SHOWN} more: read_goal_file with no path lists them all."
-    shown += "".join(f"\nNote: {note}" for note in notes)  # binary files, a cut diff
+    """The text of a role's task: INTENT, WHAT WAS DONE, its turn and the envelope it ends with, within BRIEF_CHARS.
+    The files are listed, a binary one by what it is (``binary``), up to NAMES_SHOWN of them and FILES_CHARS, the rest
+    left to read_goal_file. INTENT and the summary are shown and are files to cite; when the text would be too long,
+    they are only named."""
+    shown = "".join(f"\nNote: {note}" for note in notes)  # a cut check of the commits
+    listed = 0
+    for name in names[:NAMES_SHOWN]:
+        what = (binary or {}).get(name)
+        line = f"\n- {name}" + (f"\n  ({what})" if what else "")  # the path alone on its line, to read it by
+        if len(shown) + len(line) > FILES_CHARS:
+            break
+        shown, listed = shown + line, listed + 1
+    if listed < len(names):
+        shown += (
+            f"\n{len(names) - listed} more files: list them with read_goal_file and no path; with a file's path it "
+            "reads the file, or says what a binary one is."
+        )
+    elif not names:
+        shown += "\n(none: the work is the summary)"
     turn = _ROLE_WORDS[(role, exchange == 1)] if role == "reviewer" else _ROLE_WORDS[("critic", True)]
     spec = review_judge.envelope_spec(role, exchange, str(row.digest))
     again = (
@@ -415,7 +445,8 @@ class Step:
     model: tuple[str, str] | None = None
     frozen: Mapping[str, Sequence[str]] | None = None
     names: tuple[str, ...] = ()
-    notes: tuple[str, ...] = ()  # what the brief adds about the files: each binary file, each cut diff
+    notes: tuple[str, ...] = ()  # what the brief adds about the files: each cut check of the commits
+    binary: Mapping[str, str] | None = None  # what a role is told of each binary file, by its name
 
 
 async def live_review(s: AsyncSession, agent_id: str, goal_id: uuid.UUID) -> GoalReview | None:
@@ -472,13 +503,13 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
             return None  # a run with no row is lost: it is read as a failed run below
         items = await frozen_items(s, row)
         checks = await commit_checks(s, row)
+        notes = tuple(await cut_notes(s, row))
     if _missing_evidence(row, items):
         return None  # ``collect`` checks the commits first
     step = Step(row.id, (row.state, running.run_id if running else None))
     try:
         binary: dict[str, str] = {}
         frozen = await asyncio.to_thread(read_frozen, settings.workspace_dir, items, binary)
-        notes = (*binary.values(), *cut_notes(frozen))
         frozen = {**frozen, **texts(row)}
         forced = harness_findings(row, checks, frozen)
         if row.skill_id is None:
@@ -494,7 +525,7 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
     except Held as held:
         return replace(step, held=held, turn=_failed_turn(running, str(held)))
     names = tuple(name for name, _, _ in items)
-    step = replace(step, persona=persona, model=model, frozen=frozen, names=names, notes=notes)
+    step = replace(step, persona=persona, model=model, frozen=frozen, names=names, notes=notes, binary=binary)
     state = review_judge.replay(_accepted(turns, row), frozen, forced)
     done = [(t.role, t.exchange) for t in turns if t.state == "done"]
     runs = len(turns)
@@ -665,7 +696,7 @@ async def collect(
             ):
                 return "checked the commits, for a review that went on meanwhile"
             for item, found in zip(review_flow.item_rows(settings.agent_id, row.id, items), texts, strict=True):
-                item.role, item.original_path, item.producer = "source", None, {"commits": found.shas}
+                item.role, item.original_path, item.producer = "source", None, {"commits": found.shas, "cut": found.cut}
                 s.add(item)
             if await _root_ended(s, settings.agent_id, locked[0]) or not review_flow.enabled(settings):
                 return "checked the commits, for a review that went on meanwhile"  # out of time or off: none kept
@@ -1035,7 +1066,7 @@ async def _start_role(
             f"{max(0, min(numbers.left, numbers.goal_left)):,} tokens left, {goal.task_token_cap:,} needed",
         )
     rejected = step.turn[2] if step.attempt > 1 and step.turn is not None else None
-    text = brief(row, step.names, role, exchange, rejected, step.notes)
+    text = brief(row, step.names, role, exchange, rejected, step.notes, step.binary or {})
     title = f"Review of candidate {row.generation}: {role}, exchange {exchange}"
     done_when = f"The summary you submit with submit_final_report ends with the {review_judge.MARKER} block."
     n = max((v.task.n for v in views), default=0) + 1
@@ -1145,8 +1176,7 @@ def _finding_lines(state: review_judge.State, ids: Sequence[str]) -> list[str]:
     for fid in ids:
         f = state.findings.get(fid)
         if f is not None:
-            # the reviewer's words, as a member's: a secret masked, no tag or delimiter of the lead's prompt
-            out.append(neutralize(redact_output(f"- {fid} ({f.severity}) {f.file}:{f.line}: {f.claim}")))
+            out.append(lead_text(f"- {fid} ({f.severity}) {f.file}:{f.line}: {f.claim}", FINDING_CHARS))
     return out
 
 
@@ -1202,7 +1232,7 @@ async def _outcome(
             row.state, hold = "unresolved", "unresolved"
         else:
             row.state, hold = "failed", detail.code
-            verdict["why"] = str(detail)[:2000]
+            verdict["why"] = lead_text(str(detail), 2000)
         body = (
             f"The review of candidate {generation} stopped: {HOLD_WORDS[hold]}. The goal waits for the owner. Do not "
             "claim done." + (f"\nWhy: {verdict['why']}" if verdict.get("why") else "")

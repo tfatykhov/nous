@@ -665,7 +665,7 @@ def register_goal_file_tool(dispatcher: Any, settings: Any, database: Database) 
             except review_runs.Held as e:
                 return error(f"{name[:120]!r} is not read: {e}.")
             if lines is None:  # what it is, never its bytes: no line of it can be cited
-                return {"content": [{"type": "text", "text": as_tool_data(binary[name])}]}
+                return {"content": [{"type": "text", "text": as_tool_data(f"{name[:200]}: {binary[name]}")}]}
         head, body, more = review_runs.page(name, lines, start, skip)
         return {"content": [{"type": "text", "text": f"{head}\n{as_tool_data(body)}" + (f"\n{more}" if more else "")}]}
 

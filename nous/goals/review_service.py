@@ -8,6 +8,7 @@ from typing import Any
 
 from sqlalchemy import func, select, update
 
+from nous.cognitive.ledger_store import redact_output
 from nous.goals import review_contract, review_flow
 from nous.goals.quote import neutralize
 from nous.goals.review_contract import CycleView, RestartResult, ReviewActionRefused, ReviewView
@@ -53,12 +54,18 @@ def restart_refusal(goal: Goal | None, cycle: GoalReviewCycle, used: bool) -> st
     return None
 
 
+def lead_text(text: str, limit: int) -> str:
+    """A role's words (a finding, a hold's reason) as the lead and the owner are shown them, on every path: a value
+    that looks like a secret masked, no tag or delimiter of a prompt, then cut to ``limit``."""
+    return clip(neutralize(redact_output(text)), limit)
+
+
 def _finding_texts(review: GoalReview | None) -> list[str]:
     """The findings a cycle shows: the upheld and the unresolved of its latest decided review."""
     verdict = review.verdict if review is not None and isinstance(review.verdict, dict) else {}
     found = [*verdict.get("upheld", []), *verdict.get("unresolved", [])]
     return [
-        f"{f.get('id')} ({f.get('severity')}) {f.get('file')}:{f.get('line')}: {f.get('claim')}"
+        lead_text(f"{f.get('id')} ({f.get('severity')}) {f.get('file')}:{f.get('line')}: {f.get('claim')}", 600)
         for f in found
         if isinstance(f, dict)
     ]
@@ -122,7 +129,7 @@ class GoalReviewService:
                 round=int(failed),
                 sched_date=cycle.sched_date.isoformat() if cycle.sched_date is not None else None,
                 held_reason=held,  # type: ignore[typeddict-item]
-                held_why=why if isinstance(why, str) and why else None,
+                held_why=lead_text(why, 2000) if isinstance(why, str) and why else None,
                 findings=[*carried, *_finding_texts(shown)],
                 checks=[],
                 can_restart=restart_refusal(goal, cycle, used) is None,
@@ -193,7 +200,7 @@ class GoalReviewService:
                 f"{len(carried)} finding(s) carried"
             )
             if carried:  # the reviewer's words: data for the lead, escaped as any member's report
-                found = "\n".join(f"- {clip(neutralize(str(text)), 600)}" for text in carried[:50])
+                found = "\n".join(f"- {lead_text(str(text), 600)}" for text in carried[:50])
                 said += f". Fix these, then call ready_for_review again:\n{found}"
             self._store.add_journal_row(s, gid, "state", clip(said, JOURNAL_MAX_CHARS), actor=actor)
             await s.commit()

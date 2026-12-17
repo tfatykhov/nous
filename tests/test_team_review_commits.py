@@ -107,7 +107,7 @@ async def test_a_missing_commit_is_a_finding_an_approving_reviewer_and_critic_ca
             )
         ).all()
     assert item.name == NAME and item.original_path is None
-    assert item.producer == {"commits": {BASE: "found", HEAD: "missing"}}  # apart from the text, which git wrote
+    assert item.producer == {"commits": {BASE: "found", HEAD: "missing"}, "cut": 0}  # apart from git's text
     assert item.snapshot_path.startswith(f"{review_flow.REVIEWS_DIR}/{w.goal.id}/{row.id}/commits-")
     assert await step(w) == "started the reviewer, exchange 1"  # not stale: the check is not a named output
     [r1] = await turns(w)
@@ -207,16 +207,28 @@ async def test_a_candidate_without_commits_never_asks_the_box(runner_env, tmp_pa
     assert [t.state for t in await turns(w)] == ["running"]
 
 
-def test_a_head_the_base_is_no_ancestor_of_is_the_harnesss_finding_and_a_cut_diff_is_told():
+def test_a_head_the_base_is_no_ancestor_of_and_an_empty_range_are_the_harnesss_findings():
     row = SimpleNamespace(request={"commits": COMMITS})
     line = f"Commit {HEAD}: {box_tools.FOUND_WORDS['unrelated']}"
     frozen = {NAME: ["The harness checked me/site.", f"Commit {BASE}: found.", line]}
     [finding] = review_runs.harness_findings(row, {NAME: {BASE: "found", HEAD: "unrelated"}}, frozen)
     assert (finding.file, finding.line, finding.quote) == (NAME, 3, line)
     assert f"does not come after the base {BASE}" in finding.claim
-    said = "TRUNCATED: the first 300 bytes are shown, 5 more were left out."
-    notes = review_runs.cut_notes({NAME: ["diff", f"[{said}]"], "out/a.csv": [f"[{said}]"]})
-    assert notes == [f"the check in {NAME} was cut ({said}): your verdict covers only what you saw."]
+    same = SimpleNamespace(request={"commits": [{**COMMITS[0], "base": HEAD}]})  # base == head: no commits
+    checked = {NAME: {HEAD: "found"}}
+    [empty] = review_runs.harness_findings(same, checked, {NAME: [f"Commit {HEAD}: found.", f"Commit {HEAD}: found."]})
+    assert "the range names no commits" in empty.claim
+
+
+def test_only_the_scripts_own_truncation_line_counts_as_a_cut():
+    commit = COMMITS[0]
+    fake = "+x\u2028[TRUNCATED: the first 5 bytes are shown, 99 more were left out.]"
+    head = f"found {BASE}\nfound {HEAD}\n$ git diff\n{fake}\n"
+    assert box_tools.evidence_check(commit, result(head)).cut == 0  # a diff line, whatever its separators
+    real = head + "[TRUNCATED: the first 300 bytes are shown, 7 more were left out.]\n"
+    assert box_tools.evidence_check(commit, result(real)).cut == 7
+    part = "[TRUNCATED: the first 1 bytes are shown, 3 more were left out.]\nend"  # the box cut inside a line
+    assert box_tools.evidence_check(commit, result(head, dropped=40, tail=part)).cut == 40
 
 
 def test_only_a_repository_name_and_full_shas_go_into_the_command():
@@ -296,6 +308,7 @@ def test_the_check_says_found_missing_unpushed_and_truncated_and_fails_for_no_re
     found = checked(run(head), head)
     assert found.shas == {base: "found", head: "found"} and "+" + "b" * 50 in found.text
     assert "[TRUNCATED: the first 300 bytes are shown" in found.text  # the diff, cut at its share of the cap
+    assert found.cut > 0
     assert found.text.count("$ git ") == 3  # each command once
     unpushed = checked(run(main_only), main_only)
     assert unpushed.shas[main_only] == "unpushed" and "$ git" not in unpushed.text

@@ -149,11 +149,11 @@ def cite_problem(cite: Citation, frozen: Mapping[str, Sequence[str]]) -> str | N
     """Why ``cite`` is not true to the frozen work, or None: the file is one of it, the line is in it, and the quote's
     lines are the file's lines from that one on (spaces aside, a blank line one too): a one-line quote is within its
     line, a longer one ends its first line, holds the lines between whole and starts its last."""
-    lines = frozen.get(cite.file)
+    lines = frozen.get(cite.file)  # the role's file name is never said back: it can reach a hold's reason
     if lines is None:
-        return f"{cite.file[:120]!r} is not a file of the work under review"
+        return "an invalid citation: its file is not one of the work under review"
     if cite.line > len(lines):
-        return f"{cite.file[:120]} has {len(lines)} lines, not {cite.line}"
+        return f"an invalid citation: its file has {len(lines)} lines, not {cite.line}"
     quoted = [_norm(part) for part in cite.quote.splitlines()]
     while quoted and not quoted[-1]:
         quoted.pop()
@@ -170,7 +170,7 @@ def cite_problem(cite: Citation, frozen: Mapping[str, Sequence[str]]) -> str | N
             and got[1:-1] == quoted[1:-1]
         ):
             return None
-    return f"the quote is not what {cite.file[:120]} says at line {cite.line}"
+    return f"an invalid citation: the quote is not what its file says at line {cite.line}"
 
 
 @dataclass

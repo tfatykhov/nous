@@ -430,8 +430,8 @@ async def test_a_binary_file_is_shown_by_what_it_is_and_never_holds_the_review(r
     [r1] = await turns(w)
     async with w.db.session() as s:
         task = await s.get(TeamTask, r1.task_id)
-    shown = "chart.png: a binary file, image/png, 10 bytes, sha256 "
-    assert shown in task.brief and "\x89PNG" not in task.brief
+    shown = "a binary file, image/png, 10 bytes, sha256 "
+    assert f"chart.png\n  ({shown}" in task.brief and "\x89PNG" not in task.brief
     team_task.set_task_loader(task_loader(w.db, w.agent, w.env.settings))
     try:
         name = next(line[2:] for line in task.brief.splitlines() if line.startswith("- ") and "chart.png" in line)
@@ -439,7 +439,7 @@ async def test_a_binary_file_is_shown_by_what_it_is_and_never_holds_the_review(r
         text, error = await _dispatcher(w).dispatch("read_goal_file", {"path": name}, context=role)
     finally:
         team_task.set_task_loader(None)
-    assert not error and shown in text and "1|" not in text, text
+    assert not error and f"chart.png: {shown}" in text and "1|" not in text, text
     await answer(w, {"verdict": "approve"})
     assert await answer(w, {"verdicts": [{"id": "approval", "verdict": "AGREE"}]}) == "pass"
     assert (await cycle_now(w)).hold_reason is None
@@ -812,3 +812,48 @@ async def test_past_the_roots_deadline_a_finished_critic_publishes_nothing(runne
     cycle = await cycle_now(w)
     assert (row.state, row.verdict["outcome"], len(await turns(w))) == ("invalid", "invalid", 2)
     assert (cycle.state, cycle.hold_reason, (await goal_now(w)).state) == ("open", None, "active")
+
+
+async def test_two_hundred_binary_files_keep_the_brief_within_its_limit(runner_env, tmp_path):  # noqa: F811
+    from nous.goals.team_work import task_loader
+
+    w = await world(runner_env, tmp_path)
+    w.env.settings._worker_models = ("claude-sonnet-5-5", "claude-opus-5-5", "claude-background")
+    await w.env.heart.store_procedure(
+        ProcedureInput(name=review_runs.SKILL, description=SKILL_TEXT, core_patterns=["Cite"], tags=["skill"])
+    )
+    said, error = await assign(w)
+    assert not error, said
+    csv = out_file(w, 1, "prices.csv", TEXT)
+    for i in range(199):
+        png = out_file(w, 1, f"charts/p{i:03}.png", "x")
+        Path(w.env.settings.workspace_dir, *png.split("/")).write_bytes(b"\x89PNG\r\n\x1a\n\xff\xfe")
+    await finish_runs(w)
+    said, error = await tools(w).ready_for_review(summary=SUMMARY, outputs=[csv, png.rsplit("/", 1)[0] + "/"])
+    assert not error and "cannot run" not in said, said
+    [r1] = await turns(w)  # the task went in
+    async with w.db.session() as s:
+        brief = (await s.get(TeamTask, r1.task_id)).brief
+    assert len(brief) <= 20_000 and w.goal.done_when.splitlines()[0] in brief  # INTENT still shown
+    assert "You are R, the reviewer" in brief and review_judge.MARKER in brief and "more files: list them" in brief
+    team_task.set_task_loader(task_loader(w.db, w.agent, w.env.settings))
+    try:
+        role = await _context(w, r1.run_id)
+        listed, error = await _dispatcher(w).dispatch("read_goal_file", {}, context=role)
+        assert not error and "charts/p198.png" in listed
+        last, error = await _dispatcher(w).dispatch("read_goal_file", {"path": png}, context=role)
+    finally:
+        team_task.set_task_loader(None)
+    assert not error and "p198.png: a binary file, image/png" in last, last
+
+
+async def test_a_citation_to_a_made_up_file_never_names_it_in_the_hold(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    finding = {"id": "F1", "severity": "P1", "claim": "c", **{**BUG, "file": "ghp_MADE-UP-NAME.txt"}}
+    await answer(w, {"verdict": "findings", "findings": [finding]})
+    assert await answer(w, {"verdict": "findings", "findings": [finding]}) == "held: reviewer_unavailable"
+    [row] = await reviews(w)
+    assert "MADE-UP" not in row.verdict["why"] and "an invalid citation" in row.verdict["why"], row.verdict
+    async with w.db.session() as s:
+        told = [r.body for r in await s.scalars(select(ResultInbox).where(ResultInbox.correlation_id == str(row.id)))]
+    assert told and not [b for b in told if "MADE-UP" in b], told

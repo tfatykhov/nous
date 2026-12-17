@@ -15,7 +15,7 @@ from test_team_review_runs import BUG, answer, cycle_now, goal_now, ready
 from nous.api.goal_routes import _review_shape_problem
 from nous.goals.review_contract import CycleView, ReviewActionRefused, ReviewView
 from nous.goals.review_service import GoalReviewService
-from nous.storage.models import Goal, GoalReviewCycle
+from nous.storage.models import Goal, GoalJournal, GoalReview, GoalReviewCycle
 
 pytestmark = pytest.mark.postgres_only
 
@@ -263,3 +263,19 @@ async def test_the_hold_notice_offers_restart_only_while_a_restart_is_allowed(ru
     assert "restart the fixing" not in (body := await notice(2)) and "confirm it done or cancel it" in body
     await _hold(w, 2, "reviewer_unavailable")  # its own means: free again
     assert "restart the fixing" in await notice(2)
+
+
+async def test_restart_never_shows_a_secret_a_finding_quoted(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    key = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+    finding = {"id": "F1", "severity": "P1", "file": w.rel, "line": 1, "claim": f"the token {key} is in the file"}
+    async with w.db.session() as s:  # the raw verdict, as stored
+        await s.execute(update(GoalReview).where(GoalReview.goal_id == w.goal.id).values(verdict={"upheld": [finding]}))
+        await s.commit()
+    held = await _hold(w, 1, "reviewer_unavailable")
+    assert key not in str(held["findings"]) and "[REDACTED_KEY]" in held["findings"][0]
+    await service(w).restart_fixing(w.agent, str(w.goal.id), n=1, version=held["version"], actor="owner")
+    async with w.db.session() as s:
+        said = list(await s.scalars(select(GoalJournal.text).where(GoalJournal.goal_id == w.goal.id)))
+    restarted = [t for t in said if t.startswith("The owner restarted the fixing")]
+    assert restarted and key not in restarted[0] and "[REDACTED_KEY]" in restarted[0], restarted
