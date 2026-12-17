@@ -568,3 +568,17 @@ async def test_a_text_file_that_is_not_read_as_text_holds_before_any_judgment(ru
     why = "attachment 1 (a file whose text was not read) cannot be read: attach it again"
     assert (row.state, row.verdict["why"]) == ("failed", why)
     assert (await cycle_now(w)).hold_reason == "reviewer_unavailable" and await failed_reviews(w) == 0
+
+
+async def test_an_approval_must_have_read_the_pdfs_text_but_not_the_pdf(runner_env, tmp_path):  # noqa: F811
+    w = await built(runner_env, tmp_path, ("requirements.pdf", _pdf(SENTENCE, "Every price is in USD")), skill=True)
+    pdf, text = frozen_name(w.files[0]), frozen_name(w.files[0]) + ".txt"
+    [r1] = await turns(w)
+    said, error = await read_as_role(w, r1.run_id, w.rel)  # the output, whole: the owner's file not yet
+    assert not error, said
+    assert await answer(w, {"verdict": "approve"}, read=False) == "started the reviewer, exchange 1"
+    first, again = await turns(w)
+    assert f"{text} lines 1-2" in first.block and w.rel not in first.block and f"{pdf} " not in first.block
+    said, error = await read_as_role(w, again.run_id, text)
+    assert not error, said
+    assert await answer(w, {"verdict": "approve"}, read=False) == "started the critic, exchange 1"

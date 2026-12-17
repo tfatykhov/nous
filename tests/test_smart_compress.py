@@ -1523,6 +1523,8 @@ class TestCacheRetrieveNeverCompressed:
         assert result.was_compressed is False
         assert result.text == text
         assert result.original_text is None
+        page = await smart_compress("read_goal_file", {"path": "a.txt"}, text, settings)  # a page a review counts
+        assert (page.was_compressed, page.text, page.original_text) == (False, text, None)
 
 
 class TestReadFileExempt:
