@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from f099_support import env_factory, runner_env, use  # noqa: F401
+from f099_support import env_factory, runner_env, say, use  # noqa: F401
 from goals_support import reset_goal_report_channel  # noqa: F401
 from sqlalchemy import select
 from team_support import team_world
@@ -151,6 +151,17 @@ async def test_a_review_run_at_a_limit_ends_for_a_fresh_run_with_no_closing_requ
     w, credited, _, ended = await _review_turn(runner_env, monkeypatch, [[use("list_tasks")]], USED, **limits)
     assert str(ended) == why and len(w.model.calls) == 1  # no closing request: a role not done reading is not forced
     assert credited == [len(w.model.calls[0]["messages"])]  # only what was sent counts; the last results never were
+
+
+@pytest.mark.postgres_only
+async def test_a_review_runs_request_after_words_is_weighed_and_counted_as_a_round(runner_env, monkeypatch):  # noqa: F811
+    """The request that tells a role's run its words were not delivered is a request like any other: weighed before it
+    goes, its usage and reading counted after, and a round of the run."""
+    steps = [[say("The work is fine.")], [use("list_tasks")]]
+    limits = {"token_cap": 10**9, "max_rounds": 2}
+    w, credited, weighed, ended = await _review_turn(runner_env, monkeypatch, steps, USED, **limits)
+    assert str(ended) == "the run reached its 2 rounds" and len(w.model.calls) == 2
+    assert len(weighed) == 2 and credited == [len(c["messages"]) for c in w.model.calls]
 
 
 @pytest.mark.postgres_only

@@ -1126,6 +1126,8 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
     why = (
         "its run is gone"
         if run is None
+        else "the run ended without calling submit_final_report: send your report with that tool"
+        if run.final_outcome == "incomplete_no_terminal"
         else f"the run ended {run.status}" + (f" ({run.final_outcome})" if run.final_outcome else "")
     )
     # an approval refused because the role was not shown every frozen file whole: here, or by its report's check in a

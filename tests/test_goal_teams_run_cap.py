@@ -16,7 +16,7 @@ from sqlalchemy import update
 from team_support import team_session, team_world
 
 from nous import team_task, worker_options
-from nous.api.runner import CLOSING_REPORT_NOTE
+from nous.api.runner import CLOSING_REPORT_NOTE, TEXT_END_NOTE
 from nous.handlers.subtask_executor import HardenedRunState, execute_hardened
 from nous.handlers.subtask_worker import SubtaskWorkerPool
 from nous.storage.models import Subtask
@@ -207,6 +207,39 @@ async def test_a_closing_call_with_no_report_fails_once_and_is_not_tried_again(r
     row = await w.env.heart.subtasks.get(run.id)
     assert result.outcome == "incomplete_no_terminal" and (row.status, row.attempts) == ("failed", 1)
     assert len(w.model.calls) == 2
+
+
+def nudges(call: dict) -> int:
+    return sum(m["role"] == "user" and m["content"] == TEXT_END_NOTE for m in call["messages"])
+
+
+async def test_a_run_that_ends_with_words_is_told_once_to_send_its_report_and_sends_it(runner_env):  # noqa: F811
+    w, root = await world(runner_env, [LOOK], [say("Here is what I found.")], [REPORT])
+    run = await run_of(w, root, cap=1_000_000)
+    text, result = await go(w, run)
+    assert result.ok and text == SUMMARY
+    calls = w.model.calls
+    assert [nudges(c) for c in calls] == [0, 0, 1] and calls[2]["messages"][-1]["content"] == TEXT_END_NOTE
+    assert calls[2]["messages"][-2] == {"role": "assistant", "content": [say("Here is what I found.")]}
+    assert names(calls[2]) == names(calls[0])  # the same tools: it may read on
+    row = await w.env.heart.subtasks.get(run.id)
+    assert (row.status, row.attempts, row.tokens_in + row.tokens_out) == ("completed", 1, 3 * COST)
+
+
+async def test_a_run_that_ends_with_words_again_fails_as_before(runner_env):  # noqa: F811
+    w, root = await world(runner_env, [LOOK], [say("Here is what I found.")], [say("As I said.")])
+    run = await run_of(w, root, cap=1_000_000)
+    _text, result = await go(w, run)
+    row = await w.env.heart.subtasks.get(run.id)
+    assert result.outcome == "incomplete_no_terminal" and (row.status, row.attempts) == ("failed", 1)
+    assert [nudges(c) for c in w.model.calls] == [0, 0, 1]
+
+
+async def test_another_task_that_ends_with_words_is_told_nothing(runner_env):  # noqa: F811
+    w, root = await world(runner_env, [LOOK], [say("Here is what I found.")], subtask_max_attempts=1)
+    _text, result = await go(w, await run_of(w, root, cap=None))
+    assert result.outcome == "incomplete_no_terminal" and len(w.model.calls) == 2
+    assert not any(nudges(c) for c in w.model.calls)
 
 
 @pytest.mark.parametrize("stamp", [5, {}, {"cap": "a lot"}, {"cap": True}, {"cap": -1}])

@@ -208,6 +208,11 @@ CLOSING_REPORT_NOTE = (
     "This is the last call of this task. Send your final report now with submit_final_report: what you found, each "
     "claim with its source, and what is left. Any other call does not run."
 )
+# What a team's run is told, once, when it ends its turn with words and no report (_tool_loop): only the tool delivers.
+TEXT_END_NOTE = (
+    "Your report was not sent: text alone is not delivered. Send it with submit_final_report now, or read on first if "
+    "you need to."
+)
 TASK_CAP = "task_cap"
 
 
@@ -5194,7 +5199,8 @@ class AgentRunner:
 
         ``token_cap`` (a team's run): once the turn has spent that many tokens, and where it would otherwise end for its
         rounds or its tool calls, it makes one closing call with the same tools, in which only its final report is
-        executed, and ends. ``stop_check`` is asked before each model call; a True ends the turn there. With neither
+        executed, and ends. Its first end with words and no tool call is answered once with TEXT_END_NOTE as a further
+        round. ``stop_check`` is asked before each model call; a True ends the turn there. With neither
         the loop's requests and its ends are as before.
 
         The loop:
@@ -5272,6 +5278,7 @@ class AgentRunner:
         # A review role's run: the prompt of its last call in tokens, how many messages it held (review_room), and the
         # results of the last batch that did not fit the model's context (review_fit).
         review_prompt, review_seen, review_full = 0, 0, 0
+        text_nudged = False  # a team's run was told TEXT_END_NOTE
 
         # F061: detect whether forced tool_choice is safe for this call. Forced
         # tool_choice is incompatible with extended thinking — Anthropic only
@@ -5580,6 +5587,13 @@ class AgentRunner:
             # calls -> turns=0, empty answer. Dispatch whenever tool_use blocks are present.
             has_tool_use = any(b.get("type") == "tool_use" for b in api_response.content)
             if not has_tool_use:
+                if token_cap is not None and not text_nudged and api_response.content:
+                    # a team's run delivers only through its report tool: told once, it goes on as any round does
+                    text_nudged = True
+                    messages.append({"role": "assistant", "content": api_response.content})
+                    messages.append({"role": "user", "content": TEXT_END_NOTE})
+                    turns += 1
+                    continue
                 response_text = self._extract_text(api_response.content)
                 logger.debug(
                     "tool-loop terminal: stop=%s blocks=%s text_len=%d thinking=%d turns=%d toolcalls=%d",

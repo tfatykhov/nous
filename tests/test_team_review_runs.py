@@ -446,6 +446,19 @@ async def test_a_retry_is_told_why_its_last_try_was_rejected(runner_env, tmp_pat
     assert "Your last try at this turn was rejected" in task.brief and review_judge.MARKER in task.brief
 
 
+async def test_a_retry_of_a_run_that_sent_no_report_is_told_to_send_it_with_the_tool(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    said = await answer(w, None, status="failed", outcome="incomplete_no_terminal")
+    assert said == "started the reviewer, exchange 1"
+    again = (await turns(w))[-1]
+    async with w.db.session() as s:
+        task = await s.get(TeamTask, again.task_id)
+    assert (
+        "Your last try at this turn was rejected: the run ended without calling submit_final_report: send your report "
+        "with that tool. Correct that" in task.brief
+    )
+
+
 async def test_an_omission_cites_intent_and_long_files_are_read_in_parts(runner_env, tmp_path):  # noqa: F811
     w = await ready(runner_env, tmp_path)
     lines = review_runs.texts((await reviews(w))[0])[review_runs.INTENT_FILE]
@@ -1111,6 +1124,9 @@ async def _role_loop(w, turn, responses, settings_over: dict | None = None, **lo
     runner._dispatcher.dispatch = dispatch
 
     def response(calls) -> ApiResponse:
+        if isinstance(calls, str):  # a response of words only
+            usage = {"input_tokens": 10, "output_tokens": 5}
+            return ApiResponse(content=[{"type": "text", "text": calls}], stop_reason="end_turn", usage=usage)
         blocks = [{"type": "tool_use", "id": f"t{n}", "name": name, "input": args} for n, name, args in calls]
         return ApiResponse(content=blocks, stop_reason="tool_use", usage={"input_tokens": 10, "output_tokens": 5})
 
@@ -1163,6 +1179,37 @@ async def test_a_last_page_read_and_an_approval_in_one_response_do_not_count(run
     async with w.db.session() as s:
         coverage = (await s.scalar(select(GoalReviewTurn).where(GoalReviewTurn.task_id == r1.task_id))).coverage
     assert coverage[review_runs.REFUSED] is True and coverage["staged"] == [] and coverage["read"][w.rel]
+
+
+async def test_a_review_run_that_ends_with_words_is_told_once_and_still_cannot_approve_unread_work(
+    runner_env,  # noqa: F811
+    tmp_path,
+):
+    """A role's run that ends its turn with words (G-26) is told once to send its report with the tool; its approval of
+    work it has not read is still refused, it reads, and its next approval is taken. Every request's usage counts."""
+    from nous.api.runner import TEXT_END_NOTE
+
+    w = await ready(runner_env, tmp_path)
+    [row] = await reviews(w)
+    [r1] = await turns(w)
+    approve = {"summary": _envelope(row, "reviewer", 1, verdict="approve")}
+    usage = {"input_tokens": 0, "output_tokens": 0, "tool_calls": 0}
+    responses = [
+        "I approve the work.",
+        [(1, "submit_final_report", approve)],
+        [(2, "read_goal_file", {"path": w.rel})],
+        [(3, "submit_final_report", approve)],
+    ]
+    said, collector, call = await _role_loop(w, r1, responses, token_cap=10**9, usage_out=usage)
+    assert said == "Report submitted." and call.await_count == 4 and collector.get() == approve
+    sent = [c.args[0]["messages"] for c in call.await_args_list]
+    said_then, told = sent[1][-2:]  # the API's form: the last user message carries a cache mark
+    assert said_then["role"] == "assistant" and "I approve the work." in str(said_then["content"])
+    assert told["role"] == "user" and TEXT_END_NOTE in str(told["content"])
+    assert sum(TEXT_END_NOTE in str(m["content"]) for m in sent[3]) == 1  # told once
+    refused = next(b for b in sent[2][-1]["content"] if isinstance(b, dict) and b.get("tool_use_id") == "t1")
+    assert refused["is_error"] and "Not yet seen" in str(refused["content"]), refused  # the reading gate holds
+    assert (usage["input_tokens"], usage["output_tokens"]) == (4 * 10, 4 * 5)
 
 
 # Real source, about four pages: SmartCompress cuts a page of it to about a quarter (pruning and compaction would cut
