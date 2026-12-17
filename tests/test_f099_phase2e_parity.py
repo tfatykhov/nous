@@ -101,6 +101,7 @@ async def test_a_new_intention_starts_with_no_failed_tokens(env_factory):  # noq
 
 def test_2e_added_one_migration_and_no_setting():  # PIN: changes when a later PR adds one on purpose
     migrations = sorted((Path(__file__).resolve().parents[1] / "sql" / "migrations").glob("*.sql"))
+    assert migrations.pop().name == "153_goal_review_attachments.sql"
     assert migrations.pop().name == "152_goal_review_flow.sql"
     assert migrations.pop().name == "151_team_task_difficulty.sql"
     assert migrations.pop().name == "150_goal_review_records.sql"

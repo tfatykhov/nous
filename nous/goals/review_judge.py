@@ -4,10 +4,10 @@ before it and the frozen work, and what comes next.
 One review is at most ``EXCHANGES`` exchanges of a reviewer turn (R) and a critic turn (C), in this order: R1, C1, R2,
 C2, R3, C3. R1 lists the findings, each citing ``file:line`` with the quoted text; a later R adds none, except in answer
 to a disputed approval. C gives one verdict per finding R put to it: AGREE upholds it, OUT_OF_SCOPE (citing the line of
-INTENT that shows it is not asked for) drops it, DISAGREE_EVIDENCE (with its own citation) and DISAGREE_CONCERN (a
-reason, no citation) send it back to R, who maintains it with a citation or withdraws it. A withdrawal after a mere
-concern needs a citation too: R may not give up a finding only because it was called speculative. When R approves (it
-holds no finding), C gives a verdict on the approval itself.
+INTENT, or of a text file the owner attached, that shows it is not asked for) drops it, DISAGREE_EVIDENCE (with its
+own citation) and DISAGREE_CONCERN (a reason, no citation) send it back to R, who maintains it with a citation or
+withdraws it. A withdrawal after a mere concern needs a citation too: R may not give up a finding only because it was
+called speculative. When R approves (it holds no finding), C gives a verdict on the approval itself.
 
 After a C turn: nothing left to argue and some finding upheld is FINDINGS; nothing upheld, nothing left and the
 approval agreed is PASS; anything left after C3 is UNRESOLVED, unless some finding was upheld, which is FINDINGS. An
@@ -32,6 +32,7 @@ from nous.goals.review import strict_loads
 EXCHANGES = 3
 MARKER = "REVIEW_ENVELOPE"
 INTENT = "INTENT"  # the file of the owner's words: what OUT_OF_SCOPE cites
+ATTACHMENTS = "ATTACHMENTS/"  # the frozen copies of the files the owner attached: owner text OUT_OF_SCOPE may cite too
 APPROVAL = "approval"
 FINDINGS_MAX = 20
 _ID = r"^F[1-9][0-9]?$"
@@ -284,8 +285,11 @@ def _critic(state: State, turn: CriticTurn, frozen: Mapping[str, Sequence[str]])
             _need_cite(v.cite, frozen, f"the evidence against {v.id}")
         elif v.verdict == "OUT_OF_SCOPE":
             _need_cite(v.cite, frozen, f"OUT_OF_SCOPE on {v.id}")
-            if v.cite is not None and v.cite.file != INTENT:
-                raise Malformed(f"OUT_OF_SCOPE on {v.id} cites {INTENT}, the owner's words, not another file")
+            if v.cite is not None and v.cite.file != INTENT and not v.cite.file.startswith(ATTACHMENTS):
+                raise Malformed(
+                    f"OUT_OF_SCOPE on {v.id} cites {INTENT} or a file under {ATTACHMENTS}, the owner's words, not "
+                    "another file"
+                )
         elif v.verdict == "DISAGREE_CONCERN" and v.cite is not None:
             raise Malformed(f"DISAGREE_CONCERN on {v.id} has no citation: with one, it is DISAGREE_EVIDENCE")
         else:

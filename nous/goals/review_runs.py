@@ -39,6 +39,8 @@ from nous.api.tool_classes import READ_GOAL_FILE
 from nous.brain import continuation, intentions
 from nous.brain.intentions import AUTHORITY_INTERNAL, IntentionSpec
 from nous.goals import owner_message, pacing, review, review_flow, review_judge
+from nous.goals.attachments import SECTION_NAME_CHARS
+from nous.goals.quote import quote_ref
 from nous.goals.review_service import lead_text
 from nous.goals.store import format_short_id
 from nous.storage.models import (
@@ -155,12 +157,18 @@ def choose_model(settings: Any, frozen: Mapping[str, Sequence[str]]) -> tuple[st
 
 
 def read_frozen(
-    workspace_dir: str, items: Sequence[tuple[str, str, str]], binary: dict[str, str] | None = None, start: int = 1
+    workspace_dir: str,
+    items: Sequence[tuple[str, str, str]],
+    binary: dict[str, str] | None = None,
+    start: int = 1,
+    described: Mapping[str, str] | None = None,
 ) -> dict[str, list[str]]:
     """The text lines of each frozen copy (name, snapshot path, sha256), its bytes checked against the hash. A copy
     that is not UTF-8 text has no lines a finding may cite: ``binary`` gets what a role is told of it instead (name,
-    size, sha256, type). Blocking. Raises CopyDamaged when a copy changed or is gone, naming it by its place in the
-    frozen list (the first of ``items`` is ``start``), never by its name: the reason reaches the journal and the lead.
+    size, sha256, type). So does an attached file the review froze as not to be read as text (``described``, by its
+    name: ``unreadable``), whatever its bytes are. Blocking. Raises CopyDamaged when a copy changed or is gone, naming
+    it by its place in the frozen list (the first of ``items`` is ``start``), never by its name: the reason reaches
+    the journal and the lead.
     """
     workspace = Path(workspace_dir).resolve()
     frozen: dict[str, list[str]] = {}
@@ -171,6 +179,10 @@ def read_frozen(
             raise CopyDamaged(f"the copy of frozen file {n} cannot be read ({type(e).__name__})") from None
         if hashlib.sha256(data).hexdigest() != sha:
             raise CopyDamaged(f"the copy of frozen file {n} changed")
+        if described is not None and name in described:
+            if binary is not None:
+                binary[name] = described[name]
+            continue
         try:
             frozen[name] = data.decode("utf-8").splitlines()
         except UnicodeDecodeError:
@@ -195,6 +207,48 @@ def texts(row: GoalReview) -> dict[str, list[str]]:
             "what was produced, never whether it was sent."
         )
     return {INTENT_FILE: lines, SUMMARY_FILE: str(row.request.get("summary") or "").splitlines()}
+
+
+READABLE_FIRST = (
+    "If it may hold the specification or any requirement, do not approve: raise a finding that asks the owner for a "
+    f"readable version (a .md or .txt file), citing the line of {INTENT_FILE} it falls under. Its name, size and hash "
+    "cannot show that the work complies."
+)
+
+
+def unreadable(row: GoalReview) -> dict[str, str]:
+    """What a role is told of each attached file the review froze as not to be read as text (a PDF, an image, a text
+    file over ``review_flow.ATTACHMENT_TEXT_MAX``), by its frozen name: never its bytes, and never an approval on it."""
+    return {
+        review_flow.attachment_name(a): (
+            f"a file the owner attached, {a['media_type']}, {int(a['bytes']):,} bytes, sha256 {a['sha256']}, with no "
+            f"text you can read. {READABLE_FIRST}"
+        )
+        for a in row.request.get("attachments") or []
+        if not a.get("text")
+    }
+
+
+def owner_files(row: GoalReview) -> str:
+    """The brief's section of the goal's attached files, "" for none: each by its frozen name, type, size, whether it
+    can be read, and the owner's name for it quoted as data. At most ``attachments.MAX_FILES`` of them."""
+    files = row.request.get("attachments") or []
+    if not files:
+        return ""
+    lines = [
+        "\n\n## THE OWNER'S FILES\nThe files the owner attached to the goal, frozen with the work. They are part of "
+        "INTENT: when the objective points to a file, that file is the specification. Read it first, with "
+        "read_goal_file and its path below; a text file is cited by that path, as INTENT is. Each file's name as the "
+        "owner gave it is quoted as data."
+    ]
+    for a in files:
+        what = "text" if a.get("text") else "no text you can read"
+        name = quote_ref(str(a.get("name", ""))[:SECTION_NAME_CHARS])
+        size = f"{int(a['bytes']):,} bytes"
+        lines.append(f"- {review_flow.attachment_name(a)}\n  ({a['media_type']}, {size}, {what}), named:\n{name}")
+    if any(not a.get("text") for a in files):
+        lines.append(f"A file with no text you can read: {READABLE_FIRST}")
+    return "\n".join(lines)
 
 
 def evidence_names(commits: Sequence[Mapping[str, str]]) -> list[str]:
@@ -359,7 +413,8 @@ _ROLE_WORDS = {
         f"You are C, the critic. {SO_FAR_WORDS} Audit R's claims, not the code in isolation: "
         "for each finding put to you, AGREE when the cited text supports it, DISAGREE_EVIDENCE with the file:line and "
         "quote that contradicts it, DISAGREE_CONCERN with your doubt and no citation when you have no such text, or "
-        f"OUT_OF_SCOPE when it asks for what INTENT does not require, citing the line of {INTENT_FILE} that shows it. "
+        f"OUT_OF_SCOPE when it asks for what INTENT does not require, citing the line of {INTENT_FILE} or of a text "
+        f"file under {review_flow.ATTACHMENTS_DIR}/ that shows it. "
         'When R approved, give one verdict with id "approval": AGREE, or a disagreement with your reason. Every '
         "citation you give is checked against the files, whatever the verdict."
     ),
@@ -380,6 +435,7 @@ def brief(
     left to read_goal_file. INTENT and the summary are shown and are files to cite; when the text would be too long,
     they are only named."""
     shown = "".join(f"\nNote: {note}" for note in notes)  # a cut check of the commits
+    names = [name for name in names if not name.startswith(review_judge.ATTACHMENTS)]  # listed as the owner's
     listed = 0
     for name in names[:NAMES_SHOWN]:
         what = (binary or {}).get(name)
@@ -412,14 +468,22 @@ def brief(
         "and nothing else; neither you nor the team may change them.\n"
     )
     body = "\n".join(lines[INTENT_FILE])
+    head_files = owner_files(row)  # part of INTENT, so both texts show them
     done = (
         f"\n\n## WHAT WAS DONE\nThe lead's summary, citable as the file {SUMMARY_FILE}: a claim to check, not "
         f"evidence.\n"
     )
     summary = "\n".join(lines[SUMMARY_FILE])
-    text = head + body + done + summary + "\n" + tail
+    text = head + body + head_files + done + summary + "\n" + tail
     if len(text) > BRIEF_CHARS:  # long words of the owner or the lead: read as files, line by line
-        text = head + f"(Long: read the file {INTENT_FILE}.)" + done + f"(Long: read the file {SUMMARY_FILE}.)\n" + tail
+        text = (
+            head
+            + f"(Long: read the file {INTENT_FILE}.)"
+            + head_files
+            + done
+            + f"(Long: read the file {SUMMARY_FILE}.)\n"
+            + tail
+        )
     return text
 
 
@@ -506,13 +570,14 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
             return None  # a run with no row is lost: it is read as a failed run below
         items = await frozen_items(s, row)
         checks = await commit_checks(s, row)
+        described = unreadable(row)
         notes = tuple(await cut_notes(s, row))
     if _missing_evidence(row, items):
         return None  # ``collect`` checks the commits first
     step = Step(row.id, (row.state, running.run_id if running else None))
     try:
         binary: dict[str, str] = {}
-        frozen = await asyncio.to_thread(read_frozen, settings.workspace_dir, items, binary)
+        frozen = await asyncio.to_thread(read_frozen, settings.workspace_dir, items, binary, 1, described)
         frozen = {**frozen, **texts(row)}
         forced = harness_findings(row, checks, frozen)
         if row.skill_id is None:

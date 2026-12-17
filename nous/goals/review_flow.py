@@ -466,6 +466,96 @@ def snapshot_dir(goal_id: uuid.UUID, review_id: uuid.UUID) -> str:
     return f"{REVIEWS_DIR}/{goal_id}/{review_id}"
 
 
+# ---- the owner's files -------------------------------------------------------------------------------------------
+
+ATTACHMENTS_DIR = "ATTACHMENTS"  # review_judge.ATTACHMENTS: the frozen copies of the goal's attached files
+ATTACHMENT_TEXT_MAX = 1024 * 1024  # a larger text file is shown by what it is, never read line by line
+_ATTACHED = re.compile(r"[0-9a-f]{16}\.(png|jpg|pdf|txt|md|csv|json)")  # attachments.add's names
+_TEXT_SUFFIXES = ("txt", "md", "csv", "json")  # attachments.TEXT_TYPES
+BOUND = ("id", "name", "media_type", "bytes", "path")  # what a review binds of each attached file, beside its hash
+
+
+def attachment_list(goal: Goal) -> list[dict[str, Any]]:
+    """The goal's attached files (``brain.goals.attachments``) as a review binds them, in their order: id, the owner's
+    name for it, type, size and path. The stored list is data: a file is taken only from the goal's own folder, by
+    the name ``attachments.add`` gives it. Raises NotReady for any other, by its place, never its name."""
+    folder = f"goals/{goal.id}/attachments/"
+    listed = []
+    for n, item in enumerate(goal.attachments or [], 1):
+        path, file_id = str(item.get("path", "")), str(item.get("id", ""))
+        leaf = path[len(folder) :] if path.startswith(folder) else ""
+        if not _ATTACHED.fullmatch(leaf) or leaf.split(".")[0] != file_id:
+            raise NotReady(
+                f"the owner's attached file {n} is not in the goal's own folder: the owner attaches it again"
+            )
+        listed.append(
+            {
+                "id": file_id,
+                "name": str(item.get("name", "")),
+                "media_type": str(item.get("media_type", "")),
+                "bytes": int(item.get("bytes", 0)),
+                "path": path,
+            }
+        )
+    return listed
+
+
+def attachment_name(entry: Mapping[str, Any]) -> str:
+    """The frozen name of an attached file: ``ATTACHMENTS/<id>.<ext>``, never the owner's name for it."""
+    return f"{ATTACHMENTS_DIR}/{str(entry['path']).rsplit('/', 1)[-1]}"
+
+
+def freeze_attachments(
+    workspace_dir: str, listed: Sequence[Mapping[str, Any]], goal_id: uuid.UUID, review_id: uuid.UUID, used: int
+) -> tuple[list[Item], list[dict[str, Any]]]:
+    """Copy each attached file (``attachment_list``) into the review's own folder as ``attachment_name``, hashing the
+    bytes copied, and return the items and the manifest that binds them: each file's ``BOUND`` fields, its sha256
+    and whether a role reads it as ``text`` (a text type of at most ATTACHMENT_TEXT_MAX; else it is shown by what it
+    is). ``used``: the bytes of the outputs frozen already; all of them together stay within BYTES_MAX. Blocking; the
+    caller drops the snapshot when it raises NotReady."""
+    if not listed:
+        return [], []
+    workspace = Path(workspace_dir).resolve()
+    folder = _plain_dir(workspace, [*snapshot_dir(goal_id, review_id).split("/"), ATTACHMENTS_DIR], make=True)
+    assert folder is not None
+    items, manifest = [], []
+    for n, entry in enumerate(listed, 1):
+        name = attachment_name(entry)
+        target = folder / name.rsplit("/", 1)[1]
+        with create_file(workspace, target) as sink:
+            sha, size = _hash_file(workspace, str(entry["path"]), f"the owner's attached file {n}", sink)
+        used += size
+        if used > BYTES_MAX:
+            raise NotReady(
+                f"the outputs and the owner's attached files hold more than {BYTES_MAX // (1024 * 1024)} MB together: "
+                "name fewer outputs"
+            )
+        items.append(Item(name, sha, size, target.relative_to(workspace).as_posix()))
+        text = name.rsplit(".", 1)[1] in _TEXT_SUFFIXES and size <= ATTACHMENT_TEXT_MAX
+        manifest.append({**{k: entry[k] for k in BOUND}, "sha256": sha, "text": text})
+    return items, manifest
+
+
+def attachments_changed(
+    workspace_dir: str, manifest: Sequence[Mapping[str, Any]], copies: Mapping[str, str]
+) -> str | None:
+    """Whether an attached file a review froze (``manifest``) changed since: its copy (``copies``: frozen name ->
+    snapshot path) is missing or not those bytes, or the owner's file is not. Blocking. A file is said by its place,
+    never by its name."""
+    workspace = Path(workspace_dir).resolve()
+    try:
+        for n, entry in enumerate(manifest, 1):
+            which = f"the owner's attached file {n}"
+            snapshot = copies.get(attachment_name(entry))
+            if snapshot is None or _hash_file(workspace, snapshot, f"the copy of {which}")[0] != entry["sha256"]:
+                return f"the copy of {which} changed"
+            if _hash_file(workspace, str(entry["path"]), which)[0] != entry["sha256"]:
+                return f"{which} changed"
+    except NotReady as gone:
+        return str(gone)
+    return None
+
+
 def _plain_dir(workspace: Path, parts: Sequence[str], *, make: bool) -> Path | None:
     """The folder ``parts`` below ``workspace``, each part a real folder and never a link (made, private, when
     ``make``). None when it is missing and not made. Raises NotReady for a link or a file on the way, or, where the
@@ -617,24 +707,38 @@ def files_changed(
 
 
 def candidate_digest(
-    items: Sequence[Item], summary: str, commits: list[dict[str, str]], criteria: str, outputs: Sequence[str]
+    items: Sequence[Item],
+    summary: str,
+    commits: list[dict[str, str]],
+    criteria: str,
+    outputs: Sequence[str],
+    attachments: Sequence[Mapping[str, Any]] = (),
 ) -> str:
-    """The candidate's identity: its files' hashes, the summary, the commits, the intent and what was selected."""
+    """The candidate's identity: its files' hashes, the summary, the commits, the intent and what was selected, and
+    the owner's attached files (``freeze_attachments``' manifest) when the goal has any: a candidate with none has
+    the identity it had before they were bound."""
     from nous.goals import review  # it imports the goal store
 
     rows = [{"role": "deliverable", "name": i.name, "sha256": i.sha256} for i in items]
-    selected = {"summary": summary, "commits": commits, "outputs": locators(outputs)}
+    selected: dict[str, Any] = {"summary": summary, "commits": commits, "outputs": locators(outputs)}
+    if attachments:
+        selected["attachments"] = list(attachments)
     return review.candidate_digest(rows, selected, [], criteria)
 
 
-def item_rows(agent_id: str, review_id: uuid.UUID, items: Sequence[Item]) -> list[GoalReviewItem]:
+def item_rows(
+    agent_id: str, review_id: uuid.UUID, items: Sequence[Item], attachments: Sequence[Mapping[str, Any]] = ()
+) -> list[GoalReviewItem]:
+    """The rows of the frozen files: an output (``deliverable``), or a copy of an attached file in ``attachments``
+    (``attachment``, its original path the owner's file)."""
+    originals = {attachment_name(a): str(a["path"]) for a in attachments}
     return [
         GoalReviewItem(
             agent_id=agent_id,
             review_id=review_id,
             name=i.name,
-            role="deliverable",
-            original_path=i.name,
+            role="attachment" if i.name in originals else "deliverable",
+            original_path=originals.get(i.name, i.name),
             snapshot_path=i.snapshot_path,
             sha256=i.sha256,
             size=i.size,
@@ -698,7 +802,8 @@ async def stale_reason(
 ) -> str | None:
     """Why ``review``'s frozen candidate is no longer the goal's work, or None: the cycle moved on, a task was given
     out after the freeze (``rev``), a task of the work ran again or ended otherwise, the goal's words changed, a named
-    output changed, appeared or went away, or a frozen copy changed. The one freshness check of a verdict, a claim,
+    output changed, appeared or went away, a frozen copy changed, or the goal's attached files changed (one added,
+    removed or edited, or its copy). The one freshness check of a verdict, a claim,
     a delivery and both finishes. Reads the files: keep the locks it runs under short."""
     if cycle is None or not cycle.current or cycle.n != review.cycle_n:
         return "the review cycle moved on"
@@ -721,9 +826,21 @@ async def stale_reason(
     items = {name: sha for name, sha, _ in named}
     copies = {name: snapshot for name, _, snapshot in named}
     outputs = review.request.get("outputs", [])
-    return await asyncio.to_thread(
+    manifest = review.request.get("attachments")  # None: frozen before the owner's files were bound, no such check
+    if manifest is not None:
+        try:
+            if attachment_list(goal) != [{k: a[k] for k in BOUND} for a in manifest]:
+                return "the goal's files changed after the work was frozen"
+        except NotReady as bad:
+            return str(bad)
+    if why := await asyncio.to_thread(
         files_changed, settings.workspace_dir, outputs, producers(tasks), items, copies, sources
-    )
+    ):
+        return why
+    if not manifest:
+        return None
+    attached = {name: snapshot for name, _, snapshot, role in found if role == "attachment"}
+    return await asyncio.to_thread(attachments_changed, settings.workspace_dir, manifest, attached)
 
 
 # ---- the finish gate -----------------------------------------------------------------------------------------------
