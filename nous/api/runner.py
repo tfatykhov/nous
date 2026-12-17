@@ -5285,6 +5285,37 @@ class AgentRunner:
         # which preserves the recovery benefit without unbounded retries.
         _force_fires_remaining = 2
 
+        def review_preflight(kwargs: dict[str, Any]) -> None:
+            """Before every request of a review role's run, whose history is never pruned: ReviewContextFull unless
+            it leaves room for the reply (team_task.review_room). From the last request's own count when there is
+            one, else the whole prompt; the model's window, NOUS_CONTEXT_WINDOW at most."""
+            if not ctx.review:
+                return
+            model = kwargs.get("model_override") or self._settings.model
+            own = self._settings._model_window(model)
+            limit = min(own, self._settings.context_window) if self._settings.context_window > 0 else own
+            notes = kwargs.get("tail_notes") or []
+            sent = (
+                [kwargs.get("messages", [])[review_seen:], notes]
+                if review_seen
+                else [kwargs.get("system_prompt"), kwargs.get("tools"), kwargs.get("messages"), notes]
+            )
+            size = len(json.dumps(sent, ensure_ascii=False, default=str).encode())
+            team_task.review_room(review_prompt if review_seen else 0, size, limit, self._settings.max_tokens)
+
+        async def request(kwargs: dict[str, Any], context: Any, tool_window: Any) -> Any:
+            """One model request of the loop. In a review role's run, the preflight first, and the model refusing it
+            as too long is ReviewContextFull, not a failure."""
+            review_preflight(kwargs)
+            try:
+                if tool_window is None:
+                    return await self._call_api(**kwargs, call_context=context)
+                return await self._call_tool_api(tool_window, kwargs, context)
+            except RuntimeError as e:
+                if ctx.review and team_task.TOO_LONG in str(e).lower():
+                    raise team_task.ReviewContextFull(f"the model refused the request as too long: {e}") from e
+                raise
+
         async def closing_report() -> str:
             """The closing call of a team's run: the same tools, the words to send the report now, and of its calls
             only the first accepted final report is executed. The text the turn ends with. Not made once the row was
@@ -5300,10 +5331,7 @@ class AgentRunner:
                 "is_background": is_background,
                 "tail_notes": [*sent_notes, (len(messages) - 1, CLOSING_REPORT_NOTE)],
             }
-            if window is None:
-                response = await self._call_api(**kwargs, call_context=loop_call_context)
-            else:
-                response = await self._call_tool_api(window, kwargs, loop_call_context)
+            response = await request(kwargs, loop_call_context, window)
             await self._review_credit(ctx, messages)  # before its report is checked
             if response.usage:
                 total_usage["input_tokens"] += billed_input(response.usage)
@@ -5379,13 +5407,6 @@ class AgentRunner:
             if token_cap is not None and total_usage["input_tokens"] + total_usage["output_tokens"] >= token_cap:
                 logger.info("A team's run reached its token cap (session=%s)", session_id)
                 return await closing_report(), all_tool_results, total_usage, all_thinking_blocks
-            if ctx.review and review_seen:  # nothing is pruned in it: stop before its history overflows the context
-                team_task.review_room(
-                    review_prompt,
-                    sum(len(str(m.get("content", ""))) for m in messages[review_seen:]),
-                    self._settings._get_context_window(model_override or self._settings.model),
-                    self._settings.max_tokens,
-                )
             # F064.1 ping site 1 — top of every iteration. Fires for both
             # tool-using and text-only turns. asyncio.shield prevents a
             # wait_for cancellation from killing an in-flight ping write.
@@ -5469,10 +5490,7 @@ class AgentRunner:
                 sent_notes.append((len(messages) - 1, note))
             if sent_notes:
                 _call_kwargs["tail_notes"] = list(sent_notes)
-            if window is None:
-                api_response = await self._call_api(**_call_kwargs, call_context=loop_call_context)
-            else:
-                api_response = await self._call_tool_api(window, _call_kwargs, loop_call_context)
+            api_response = await request(_call_kwargs, loop_call_context, window)
             await self._review_credit(ctx, messages)  # before any call of this response runs
 
             # F035.4: Update context log with response metadata
@@ -6033,14 +6051,17 @@ class AgentRunner:
                 logger.info("Subtask tool call limit reached (%d/%d)", total_tool_calls, max_tool_calls)
                 if token_cap is not None:
                     return await closing_report(), all_tool_results, total_usage, all_thinking_blocks
-                final = await self._call_api(
-                    system_prompt=system_prompt,
-                    messages=messages,
-                    tools=None,
-                    model_override=model_override,
-                    is_background=is_background,
-                    call_context=call_context,
-                    **({"tail_notes": list(sent_notes)} if sent_notes else {}),  # the lines sent, no new one
+                final = await request(
+                    {
+                        "system_prompt": system_prompt,
+                        "messages": messages,
+                        "tools": None,
+                        "model_override": model_override,
+                        "is_background": is_background,
+                        **({"tail_notes": list(sent_notes)} if sent_notes else {}),  # the lines sent, no new one
+                    },
+                    call_context,
+                    None,
                 )
                 if final.usage:
                     total_usage["input_tokens"] += billed_input(final.usage)
@@ -6074,14 +6095,17 @@ class AgentRunner:
             return await closing_report(), all_tool_results, total_usage, all_thinking_blocks
         # Make one final call without tools to get a text response
         try:
-            final_response = await self._call_api(
-                system_prompt=system_prompt,
-                messages=messages,
-                tools=None,
-                model_override=model_override,
-                is_background=is_background,
-                call_context=call_context,
-                **({"tail_notes": list(sent_notes)} if sent_notes else {}),  # the lines sent, no new one
+            final_response = await request(
+                {
+                    "system_prompt": system_prompt,
+                    "messages": messages,
+                    "tools": None,
+                    "model_override": model_override,
+                    "is_background": is_background,
+                    **({"tail_notes": list(sent_notes)} if sent_notes else {}),  # the lines sent, no new one
+                },
+                call_context,
+                None,
             )
             if final_response.usage:
                 total_usage["input_tokens"] += billed_input(final_response.usage)
@@ -6095,6 +6119,8 @@ class AgentRunner:
                 len(all_thinking_blocks),
             )
             return _rt, all_tool_results, total_usage, all_thinking_blocks
+        except team_task.ReviewContextFull:
+            raise  # a review role's run goes on in a fresh run
         except Exception:
             return (
                 "I reached the maximum number of tool iterations. Please try again.",

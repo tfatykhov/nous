@@ -58,23 +58,27 @@ SHARED_OUT_KEY = "team_shared_out"
 # routed to the lead, and the run is shown nothing but its two inputs. Its value is the review's id.
 REVIEW_KEY = "team_review"
 
-# What a review role's run keeps free of the model's context for its next call: the reply (``max_tokens``) and this
-# margin for what the character count of the new messages misses (a token is about 4 characters; 3 is counted).
+# What a review role's run keeps free of the model's context for its next request: the reply (``max_tokens``) and
+# this margin for what a request adds around its text (each message's and block's framing).
 REVIEW_CONTEXT_MARGIN = 20_000
+# How the model refuses a request over its context window (a 400 invalid_request_error), in the error the client raises.
+TOO_LONG = "prompt is too long"
 
 
 class ReviewContextFull(Exception):
-    """A review role's run stopped before its next call would not fit the model's context (``review_room``)."""
+    """A review role's run stopped before a request that would not fit the model's context (``review_room``), or the
+    model refused one as too long: not a failure, the run's role may go on in a fresh run."""
 
 
-def review_room(prompt: int, new_chars: int, window: int, reply: int) -> None:
-    """Raise ReviewContextFull when the next call of a review role's run would not leave room for its reply: the last
-    call's whole prompt in tokens, the messages added since (``new_chars``, counted 3 characters a token), the reply
-    and REVIEW_CONTEXT_MARGIN must fit the model's ``window``."""
-    needed = prompt + new_chars // 3 + reply + REVIEW_CONTEXT_MARGIN
+def review_room(prompt: int, new_bytes: int, window: int, reply: int) -> None:
+    """Raise ReviewContextFull unless the next request of a review role's run leaves room for its reply: the tokens
+    of the last request's whole prompt as the model counted them (0 when there is none), the UTF-8 bytes of all that
+    was added since (the whole prompt when there was no count; a token is at least a byte, so never too few), the
+    reply and REVIEW_CONTEXT_MARGIN must fit ``window``."""
+    needed = prompt + new_bytes + reply + REVIEW_CONTEXT_MARGIN
     if needed > window:
         raise ReviewContextFull(
-            f"the run's history needs about {needed:,} tokens with room for its reply, over the model's {window:,}"
+            f"the run's history needs up to {needed:,} tokens with room for its reply, over the model's {window:,}"
         )
 
 

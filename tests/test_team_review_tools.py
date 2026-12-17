@@ -18,6 +18,7 @@ from nous import team_task, worker_options
 from nous.api.execution_context import ExecutionContext
 from nous.api.tool_classes import BOX_TOOLS
 from nous.brain.intentions import AUTHORITY_INTERNAL
+from nous.config import Settings
 from nous.goals import review_runs
 from nous.goals.team_tools import side_of
 from nous.goals.team_work import task_loader
@@ -57,9 +58,122 @@ async def test_a_review_run_gets_a_sandbox_members_rounds_and_calls(runner_env, 
 def test_a_review_run_stops_before_its_next_call_would_not_leave_room_for_its_reply():
     window, reply = 200_000, 4_096
     room = window - reply - team_task.REVIEW_CONTEXT_MARGIN
-    team_task.review_room(room - 1_000, 3_000, window, reply)  # 1,000 new tokens fit exactly
+    team_task.review_room(room - 1_000, 1_000, window, reply)  # 1,000 new bytes, at most 1,000 tokens: fit exactly
     with pytest.raises(team_task.ReviewContextFull, match="200,000"):
-        team_task.review_room(room - 1_000, 3_003, window, reply)
+        team_task.review_room(room - 1_000, 1_001, window, reply)
+
+
+def test_the_review_models_windows_are_their_own():
+    for model in ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2", "claude-opus-5"):
+        assert Settings._model_window(model) == 1_000_000, model
+    assert Settings._model_window("claude-haiku-4-5") == Settings._model_window("unlisted") == 200_000
+
+
+async def _review_turn(runner_env, monkeypatch, steps, usage, room=None, full=True, **limits):  # noqa: F811
+    """A review role's run of ``steps`` with every model call reporting ``usage``, its ``limits`` (token_cap,
+    max_tool_calls, max_rounds) given to run_turn, ending in ReviewContextFull when ``full``: the world, how many
+    messages each credit saw, what each preflight weighed (prompt, bytes) and the exception."""
+    w = await team_world(runner_env, *steps)
+    w.env.settings.context_window = room or 0
+    w.model.usage = usage
+    runner = w.env.runner
+    runner._heart = SimpleNamespace(
+        learn=AsyncMock(), db=w.db, subtasks=SimpleNamespace(mark_team_private_read=AsyncMock())
+    )
+    credited, weighed = [], []
+
+    async def credit(_ctx, messages):
+        credited.append(len(messages))
+
+    real = team_task.review_room
+
+    def review_room(prompt, new_bytes, window, reply):
+        weighed.append((prompt, new_bytes))
+        real(prompt, new_bytes, window, reply)
+
+    monkeypatch.setattr(runner, "_review_credit", credit)
+    monkeypatch.setattr(team_task, "review_room", review_room)
+    root = uuid.uuid4()
+    context = ExecutionContext(
+        kind="subtask",
+        subtask_id=uuid.uuid4(),
+        team_task=team_task.TeamTask(uuid.uuid4(), root, 1, 1000),
+        review=True,
+        authority=AUTHORITY_INTERNAL,
+        intention_id=root,
+        root_intention_id=root,
+    )
+    report = {"type": "object", "properties": {}, "description": "d"}
+
+    async def done(**_kw):
+        return "ok", False
+
+    turn = runner.run_turn(
+        "s-review",
+        "go",
+        is_background=True,
+        skip_episode=True,
+        extra_tools={"submit_final_report": ({"name": "submit_final_report", "input_schema": report}, done)},
+        context=context,
+        **limits,
+    )
+    if not full:
+        await turn
+        return w, credited, weighed, None
+    with pytest.raises(team_task.ReviewContextFull) as raised:
+        await turn
+    return w, credited, weighed, raised.value
+
+
+FULL = {"input_tokens": 170_000, "cache_read_input_tokens": 10_000, "output_tokens": 10}  # 180,000 of 200,000: no room
+
+
+@pytest.mark.postgres_only
+@pytest.mark.parametrize(
+    "limits",
+    [
+        {"token_cap": 1_000},  # the token cap
+        {"token_cap": 10**9, "max_tool_calls": 1},  # the calls
+        {"token_cap": 10**9, "max_rounds": 1},  # the rounds
+        {"max_tool_calls": 1},  # with no token cap: the request without tools
+        {"max_rounds": 1},
+    ],
+)
+async def test_every_closing_request_of_a_review_run_is_checked_first(runner_env, monkeypatch, limits):  # noqa: F811
+    w, credited, weighed, _ = await _review_turn(runner_env, monkeypatch, [[use("list_tasks")]], FULL, **limits)
+    assert len(w.model.calls) == 1  # the closing request was never sent
+    assert credited == [len(w.model.calls[0]["messages"])]  # only what was sent counts; the tool result never did
+    assert weighed[0][0] == 0 and weighed[-1][0] == 180_000  # the first request by its bytes, the last by the count
+
+
+@pytest.mark.postgres_only
+async def test_a_review_runs_first_request_is_bounded_too(runner_env, monkeypatch):  # noqa: F811
+    w, credited, weighed, _ = await _review_turn(runner_env, monkeypatch, [], FULL, room=20_000, token_cap=10**9)
+    assert (len(w.model.calls), credited, [prompt for prompt, _ in weighed]) == (0, [], [0])
+
+
+@pytest.mark.postgres_only
+async def test_a_request_with_no_count_has_its_whole_prompt_weighed(runner_env, monkeypatch):  # noqa: F811
+    steps = [[use("list_tasks")], [use("submit_final_report")]]
+    w, _, weighed, _ = await _review_turn(runner_env, monkeypatch, steps, {}, full=False, token_cap=10**9, max_rounds=1)
+    [(first, sent), (second, again)] = weighed
+    assert (first, second) == (0, 0) and again > sent > 1_000  # the whole prompt each time, the tool result too
+    assert len(w.model.calls) == 2
+
+
+@pytest.mark.postgres_only
+async def test_a_larger_configured_window_never_raises_the_models_own(runner_env, monkeypatch):  # noqa: F811
+    w, _, weighed, _ = await _review_turn(
+        runner_env, monkeypatch, [[use("list_tasks")]], FULL, room=10**7, token_cap=1_000
+    )  # claude-main is not listed: its window is 200,000, not NOUS_CONTEXT_WINDOW's 10,000,000
+    assert len(w.model.calls) == 1 and weighed[-1][0] == 180_000
+
+
+@pytest.mark.postgres_only
+async def test_the_model_refusing_a_review_request_as_too_long_is_context_full(runner_env, monkeypatch):  # noqa: F811
+    refused = RuntimeError("Anthropic API error (400): invalid_request_error - prompt is too long: 1001 > 1000")
+    _, credited, _, full = await _review_turn(runner_env, monkeypatch, [refused], FULL, token_cap=10**9)
+    assert "refused the request as too long" in str(full) and credited == []
 
 
 async def _a_turn(runner_env, monkeypatch, review: bool, **settings):  # noqa: F811
