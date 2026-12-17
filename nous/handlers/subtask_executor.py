@@ -213,7 +213,7 @@ async def execute_hardened(
         "submit_final_report": (
             build_submit_final_report_schema(_payload_property_enabled),
             make_submit_final_report_executor(
-                collector, _report_check(heart, settings, ExecutionContext.for_subtask(subtask, session_id))
+                collector, _report_check(ExecutionContext.for_subtask(subtask, session_id))
             ),
         ),
     }
@@ -645,7 +645,7 @@ async def execute_hardened(
 
 
 
-def _report_check(heart: Any, settings: Any, context: ExecutionContext) -> Callable[[dict[str, Any]], Any] | None:
+def _report_check(context: ExecutionContext) -> Callable[[dict[str, Any]], Any] | None:
     """A review role's run: its report's check before it is locked (``review_runs.report_problem``); None otherwise."""
     task, hooks = context.team_task, team_task.review_hooks()
     if not context.review or hooks is None or task is None or not hasattr(task, "task_id"):

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 from f099_support import env_factory, runner_env  # noqa: F401
@@ -1047,9 +1048,10 @@ def _envelope(row, role: str, exchange: int, **body) -> str:
     )
 
 
-async def test_a_last_page_read_and_an_approval_in_one_response_do_not_count(runner_env, tmp_path):  # noqa: F811
-    """The runner runs every call of a response before the model sees a result: the page is counted only once a later
-    request carried it, so the approval in the same response is refused and the next one is taken."""
+async def _role_loop(w, turn, responses, **loop) -> tuple[str, Any, Any]:
+    """``turn``'s run through the real tool loop, the model answering ``responses`` (each a list of (id, tool, input))
+    in turn, with read_goal_file and the report's check as a review run has them: what the loop said, the report
+    collector, and the API mock."""
     import functools
     from unittest.mock import AsyncMock, MagicMock
 
@@ -1060,10 +1062,7 @@ async def test_a_last_page_read_and_an_approval_in_one_response_do_not_count(run
     from nous.config import Settings
     from nous.goals.team_work import task_loader
 
-    w = await ready(runner_env, tmp_path)
-    [row] = await reviews(w)
-    [r1] = await turns(w)
-    role, files = await _context(w, r1.run_id), _dispatcher(w)
+    role, files = await _context(w, turn.run_id), _dispatcher(w)
     settings = Settings(
         _env_file=None,
         agent_id=w.env.settings.agent_id,
@@ -1087,21 +1086,15 @@ async def test_a_last_page_read_and_an_approval_in_one_response_do_not_count(run
         return await files.dispatch(name, args, context=role)
 
     runner._dispatcher.dispatch = dispatch
-    approve = {"summary": _envelope(row, "reviewer", 1, verdict="approve")}
 
-    def response(*calls) -> ApiResponse:
+    def response(calls) -> ApiResponse:
         blocks = [{"type": "tool_use", "id": f"t{n}", "name": name, "input": args} for n, name, args in calls]
         return ApiResponse(content=blocks, stop_reason="tool_use", usage={"input_tokens": 10, "output_tokens": 5})
 
     runner._api = AsyncMock()
-    runner._api.call = AsyncMock(
-        side_effect=[
-            response((1, "read_goal_file", {"path": w.rel}), (2, "submit_final_report", approve)),
-            response((3, "submit_final_report", approve)),
-        ]
-    )
+    runner._api.call = AsyncMock(side_effect=[response(calls) for calls in responses])
     collector = SubtaskReportCollector()
-    check = functools.partial(review_runs.report_problem, w.db, w.env.settings, r1.task_id)
+    check = functools.partial(review_runs.report_problem, w.db, w.env.settings, turn.task_id)
     conversation = Conversation(session_id="s")
     conversation.messages.append(Message(role="user", content="review"))
     team_task.set_task_loader(task_loader(w.db, w.agent, w.env.settings))
@@ -1112,21 +1105,72 @@ async def test_a_last_page_read_and_an_approval_in_one_response_do_not_count(run
             conversation=conversation,
             frame_id="task",
             is_subtask=True,
-            max_tool_calls=10,
             extra_tools={"submit_final_report": (SUBMIT_FINAL_REPORT_SCHEMA, executor_of(collector, check))},
             context=role,
+            **{"max_tool_calls": 10, **loop},
         )
     finally:
         team_task.set_task_loader(None)
         team_task.set_review_hooks(None)
-    assert said == "Report submitted." and runner._api.call.await_count == 2
-    sent = runner._api.call.await_args_list[1].args[0]["messages"][-1]["content"]
+    return said, collector, runner._api.call
+
+
+async def test_a_last_page_read_and_an_approval_in_one_response_do_not_count(runner_env, tmp_path):  # noqa: F811
+    """The runner runs every call of a response before the model sees a result: the page is counted only once a later
+    request carried it, so the approval in the same response is refused and the next one is taken."""
+    w = await ready(runner_env, tmp_path)
+    [row] = await reviews(w)
+    [r1] = await turns(w)
+    approve = {"summary": _envelope(row, "reviewer", 1, verdict="approve")}
+    said, collector, call = await _role_loop(
+        w,
+        r1,
+        [
+            [(1, "read_goal_file", {"path": w.rel}), (2, "submit_final_report", approve)],
+            [(3, "submit_final_report", approve)],
+        ],
+    )
+    assert said == "Report submitted." and call.await_count == 2
+    sent = call.await_args_list[1].args[0]["messages"][-1]["content"]
     refused = next(b for b in sent if isinstance(b, dict) and b.get("tool_use_id") == "t2")
     assert refused["is_error"] and "Not yet seen" in str(refused["content"]), refused
     assert collector.get() == approve  # the approval of the next response, after the page was sent
     async with w.db.session() as s:
         coverage = (await s.scalar(select(GoalReviewTurn).where(GoalReviewTurn.task_id == r1.task_id))).coverage
     assert coverage[review_runs.REFUSED] is True and coverage["staged"] == [] and coverage["read"][w.rel]
+
+
+@pytest.mark.parametrize("read", [True, False])
+async def test_the_closing_call_takes_an_approval_only_on_what_was_sent(runner_env, tmp_path, read):  # noqa: F811
+    """At its call limit a team's run makes one closing call, which carries the last round's results: a page read in
+    that round counts there; with nothing read the approval is refused and the run ends with no report."""
+    w = await ready(runner_env, tmp_path)
+    [row] = await reviews(w)
+    [r1] = await turns(w)
+    approve = {"summary": _envelope(row, "reviewer", 1, verdict="approve")}
+    first = [(1, "read_goal_file", {"path": w.rel if read else ""})]  # the list counts nothing
+    said, collector, call = await _role_loop(
+        w, r1, [first, [(2, "submit_final_report", approve)]], max_tool_calls=1, token_cap=10**9
+    )
+    assert call.await_count == 2
+    assert collector.get() == (approve if read else None), said
+
+
+async def test_a_review_run_gets_the_report_check_only_with_the_hooks_bound(runner_env, tmp_path):  # noqa: F811
+    from nous.handlers.subtask_executor import _report_check
+
+    w = await ready(runner_env, tmp_path)
+    [r1] = await turns(w)
+    role = await _context(w, r1.run_id)
+    assert _report_check(role) is None  # goals off: no hooks
+    team_task.set_review_hooks(review_runs.hooks(w.db, w.env.settings))
+    try:
+        assert _report_check(role) is not None
+        async with w.db.session() as s:
+            builder = await s.scalar(select(TeamTask).where(TeamTask.goal_id == w.goal.id, TeamTask.n == 1))
+        assert _report_check(await _context(w, builder.run_id)) is None  # not a review run
+    finally:
+        team_task.set_review_hooks(None)
 
 
 async def test_a_report_refused_unread_at_the_last_role_run_holds_not_unresolved(runner_env, tmp_path):  # noqa: F811
@@ -1168,7 +1212,8 @@ async def test_a_review_role_reads_only_its_frozen_files_and_team_task_files(run
 
         text, error = await read("")
         assert not error and w.rel in text and "INTENT" in text and "cannot be cited" in text
-        for alias in (f"./{w.rel}", w.rel.upper(), w.rel.replace("/", "\\")):  # the live file by another spelling
+        absolute = str(Path(w.env.settings.workspace_dir, w.rel))
+        for alias in (f"./{w.rel}", w.rel.upper(), w.rel.replace("/", "\\"), absolute):  # the live file, respelled
             text, error = await read(alias)
             assert error and "not one of the files" in text, (alias, text)
         text, error = await read(w.rel, "99")

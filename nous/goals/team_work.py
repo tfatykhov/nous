@@ -195,8 +195,14 @@ def task_files(workspace_dir: Any, root_id: UUID, n: int) -> list[str]:
     return shown
 
 
-def _spelling(path: str) -> str:
-    """A path as the file it names, its slashes, dots and case left out: a frozen name's other spellings match it."""
+def _spelling(path: str, workspace_dir: str) -> str:
+    """A path as the file it names, relative to the workspace, its slashes, dots and case left out: a frozen name's
+    other spellings (an absolute one included) match it."""
+    given = Path(path)
+    for base in (Path(workspace_dir), Path(workspace_dir).resolve()):
+        if given.is_absolute() and given.is_relative_to(base):
+            path = given.relative_to(base).as_posix()
+            break
     return posixpath.normpath(path.replace("\\", "/")).lstrip("/").casefold()
 
 
@@ -688,7 +694,8 @@ def register_goal_file_tool(dispatcher: Any, settings: Any, database: Database) 
         if lines is None:
             found = next((item for item in items if item[0] == name), None)
             if found is None:
-                if checked and _spelling(name) not in {_spelling(n) for n in names}:
+                ws = settings.workspace_dir
+                if checked and _spelling(name, ws) not in {_spelling(n, ws) for n in names}:
                     return None
                 return error(f"{name[:120]!r} is not one of the files of the work under review.")
             binary: dict[str, str] = {}
