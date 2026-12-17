@@ -624,10 +624,11 @@ def register_goal_file_tool(dispatcher: Any, settings: Any, database: Database) 
 
     async def _frozen_of(
         task: team_task.TeamTask,
-    ) -> tuple[list[tuple[str, str, str]], dict[str, list[str]], dict[str, str]] | None:
+    ) -> tuple[list[tuple[str, str, str]], dict[str, list[str]], dict[str, str], UUID | None] | None:
         """The frozen copies (name, snapshot, sha256) of the review whose role runs as ``task``, its texts (INTENT,
-        SUMMARY, and once a turn was accepted the review so far) and what a role is told of each attached file it may
-        not read as text (``review_runs.unreadable``), None for a task that is not a review role's."""
+        SUMMARY, and once a turn was accepted the review so far), what a role is told of each attached file it may
+        not read as text (``review_runs.unreadable``) and the review's id, None for a task that is not a review
+        role's."""
         from nous.goals.review_runs import SO_FAR, frozen_items, so_far, texts, turns_of, unreadable
         from nous.storage.models import GoalReview, GoalReviewTurn
 
@@ -639,32 +640,42 @@ def register_goal_file_tool(dispatcher: Any, settings: Any, database: Database) 
             )
             if row is None:
                 purpose = await s.scalar(select(TeamTask.purpose).where(TeamTask.id == task.task_id))
-                return ([], {}, {}) if purpose == "review" else None
+                return ([], {}, {}, None) if purpose == "review" else None
             done = [t for t in await turns_of(s, row.id) if t.state == "done"]
             history = {SO_FAR: so_far(done).decode("utf-8").splitlines()} if done else {}
-            return await frozen_items(s, row), {**texts(row), **history}, unreadable(row)
+            return await frozen_items(s, row), {**texts(row), **history}, unreadable(row), row.id
 
     async def _read_frozen(
+        task: team_task.TeamTask,
         items: list[tuple[str, str, str]],
         cited: dict[str, list[str]],
         described: dict[str, str],
+        review_id: UUID | None,
         path: str,
         after: str,
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any] | None:
+        """A review role's read: the list of the review's files, or a page of one of them, each page of a frozen copy
+        recorded as served to the role's run (``review_runs.unread_problem``). None for a path that names none of
+        them: the role reads it as a member does, and cannot cite it."""
         from nous.goals import review_runs
 
         if not path:
             listed = "\n".join([*cited, *(name for name, _snapshot, _sha in items)])
-            return {"content": [{"type": "text", "text": f"The files of the review:\n{as_tool_data(listed)}"}]}
+            text = (
+                f"The files of the review:\n{as_tool_data(listed)}\nOther files of the team are read by their path, "
+                "but only the files above can be cited."
+            )
+            return {"content": [{"type": "text", "text": text}]}
         line, _, chars = str(after).partition(":")  # "12:20000": line 13 from its character 20,001 on
         start = int(line) if line.isdigit() else 0
         skip = int(chars) if chars.isdigit() else 0
         name = str(path).strip()
         lines = cited.get(name)
+        found = None
         if lines is None:
             found = next((item for item in items if item[0] == name), None)
             if found is None:
-                return error(f"{name[:120]!r} is not one of the files of the work under review.")
+                return None
             binary: dict[str, str] = {}
             try:
                 read = review_runs.read_frozen
@@ -676,6 +687,15 @@ def register_goal_file_tool(dispatcher: Any, settings: Any, database: Database) 
             if lines is None:  # what it is, never its bytes: no line of it can be cited
                 return {"content": [{"type": "text", "text": as_tool_data(f"{name[:200]}: {binary[name]}")}]}
         head, body, more = review_runs.page(name, lines, start, skip)
+        span = review_runs.served(lines, start, skip, more)
+        if found is not None and review_id is not None and span[1] > span[0]:
+            try:  # what is shown is what is recorded: a page that cannot be recorded is not shown
+                async with asyncio.timeout(RECORD_SECONDS), database.session() as s:
+                    await review_runs.record_served(s, settings.agent_id, review_id, task.task_id, name, span)
+                    await s.commit()
+            except Exception as e:
+                logger.warning("read_goal_file: a page served to a review was not recorded (%s)", type(e).__name__)
+                return error("the file cannot be read now.")
         return {"content": [{"type": "text", "text": f"{head}\n{as_tool_data(body)}" + (f"\n{more}" if more else "")}]}
 
     async def read_goal_file(
@@ -687,13 +707,15 @@ def register_goal_file_tool(dispatcher: Any, settings: Any, database: Database) 
     ) -> dict[str, Any]:
         if _task is None or _task == team_task.UNREADABLE:
             return error(f"'{READ_GOAL_FILE}' is not available in this turn.")
-        if _review:  # a review role's run (its run's stamp) reads the frozen copies of its review and nothing else
+        if _review:  # a review role's run (its run's stamp): the frozen copies of its review, any other path below
             try:
                 frozen = await _frozen_of(_task)
             except Exception as e:
                 logger.warning("read_goal_file: the review's files were not read (%s)", type(e).__name__)
                 return error("the file cannot be read now.")
-            return await _read_frozen(*(frozen or ([], {}, {})), path, after)
+            answer = await _read_frozen(_task, *(frozen or ([], {}, {}, None)), path, after)
+            if answer is not None:
+                return answer
         if not path:
             try:
                 return await _listed(_task, after, _boxed)

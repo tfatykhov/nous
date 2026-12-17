@@ -40,8 +40,17 @@ BUG = {"file": "", "line": 2, "quote": "teapot,19.50"}
 SKILL_TEXT = "Review with a reviewer and a critic. Every finding cites file:line and quotes it."
 
 
-async def ready(runner_env, tmp_path, *, skill: bool = True, model: str = "auto", **settings):  # noqa: F811
-    """A team goal whose one task finished with prices.csv, the skill in place, and the work declared ready."""
+async def ready(
+    runner_env,  # noqa: F811
+    tmp_path,
+    *,
+    skill: bool = True,
+    model: str = "auto",
+    text: str = TEXT,
+    **settings,
+):
+    """A team goal whose one task finished with prices.csv (``text``), the skill in place, and the work declared
+    ready."""
     w = await world(runner_env, tmp_path, **settings)
     w.env.settings._worker_models = ("claude-sonnet-5-5", "claude-opus-5-5", "claude-background")
     w.env.settings._goal_review_model = model
@@ -51,7 +60,7 @@ async def ready(runner_env, tmp_path, *, skill: bool = True, model: str = "auto"
         )
     said, error = await assign(w)
     assert not error, said
-    w.rel = out_file(w, 1, "prices.csv", TEXT)
+    w.rel = out_file(w, 1, "prices.csv", text)
     await finish_runs(w)
     w.said, error = await tools(w).ready_for_review(summary=SUMMARY, outputs=[w.rel])
     assert not error, w.said
@@ -64,10 +73,28 @@ async def turns(w) -> list[GoalReviewTurn]:
         return await review_runs.turns_of(s, row.id)
 
 
-async def answer(w, body: dict | None, *, status: str = "completed", outcome: str = "completed") -> str | None:
-    """The running role's run ends with ``body`` as its envelope; then one step of the review."""
+async def read_whole(w, turn: GoalReviewTurn) -> None:
+    """Record every frozen text file of the review as served whole to ``turn``'s run, as read_goal_file does."""
+    [row] = (await reviews(w))[-1:]
+    async with w.db.session() as s:
+        items = await review_runs.frozen_items(s, row)
+    files = review_runs.read_frozen(w.env.settings.workspace_dir, items, {}, 1, review_runs.unreadable(row))
+    async with w.db.session() as s:
+        for name, lines in files.items():
+            whole = (0, sum(len(line) + 1 for line in lines))
+            await review_runs.record_served(s, w.env.settings.agent_id, row.id, turn.task_id, name, whole)
+        await s.commit()
+
+
+async def answer(
+    w, body: dict | None, *, status: str = "completed", outcome: str = "completed", read: bool = True
+) -> str | None:
+    """The running role's run ends with ``body`` as its envelope, having read every frozen file whole unless not
+    ``read``; then one step of the review."""
     [row] = (await reviews(w))[-1:]
     running = next(t for t in await turns(w) if t.state == "running")
+    if read:
+        await read_whole(w, running)
     text = "My review." + (
         ""
         if body is None
@@ -316,8 +343,13 @@ async def test_a_review_run_reads_only_its_frozen_copies(runner_env, tmp_path): 
     got = await read(path=w.rel, _task=stamp, _review=True)
     text = got["content"][0]["text"]
     assert "teapot,19.50" in text and "changed after" not in text and "2| teapot" in text
-    other = await read(path=f"intentions/{w.root.id}/tasks/1/notes.md", _task=stamp, _review=True)
-    assert other.get("is_error") and "not one of the files of the work" in other["content"][0]["text"]
+    listed = (await read(_task=stamp, _review=True))["content"][0]["text"]
+    assert w.rel in listed and "INTENT" in listed and "only the files above can be cited" in listed
+    # Any other path is read as a member reads it: a private builder's file is refused, its own folder's read.
+    private = await read(path=out_file(w, 1, "notes.md", "a note\n"), _task=stamp, _review=True)
+    assert private.get("is_error") and "reads private things" in private["content"][0]["text"]
+    other = await read(path=out_file(w, task.n, "notes.md", "a note of its own\n"), _task=stamp, _review=True)
+    assert not other.get("is_error") and "a note of its own" in other["content"][0]["text"]
 
 
 async def test_each_role_run_passes_the_run_check_and_sees_only_its_inputs(runner_env, tmp_path):  # noqa: F811
@@ -642,7 +674,7 @@ async def test_a_copy_restored_after_the_plan_read_it_goes_stale_never_held(runn
 
     copy.write_bytes(b"kettle,0.01\n")
     monkeypatch.setattr(review_runs, "plan", restored)
-    said = await answer(w, {"verdict": "approve"})
+    said = await answer(w, {"verdict": "approve"}, read=False)  # a damaged copy is not read
     assert said.startswith("stale: ") and "changed" in said, said
     goal = await goal_now(w)
     assert (await reviews(w))[0].state == "stale" and (await cycle_now(w)).state == "open"
@@ -857,3 +889,124 @@ async def test_a_citation_to_a_made_up_file_never_names_it_in_the_hold(runner_en
     async with w.db.session() as s:
         told = [r.body for r in await s.scalars(select(ResultInbox).where(ResultInbox.correlation_id == str(row.id)))]
     assert told and not [b for b in told if "MADE-UP" in b], told
+
+
+# ---- an approval counts only after every frozen file was read whole ------------------------------------------------
+
+LONG = "\n".join(["x" * 25_000, *(f"row {i}," + "y" * 70 for i in range(1, 1001))]) + "\n"  # a long line, ~5 pages
+
+
+async def read_pages(w, run_id, path: str, after: str = "", pages: int = 100) -> str:
+    """Up to ``pages`` pages of ``path`` read by the role's run through the dispatcher, from ``after``, as it is told
+    to go on. The cursor the last page gave, "" at the end."""
+    from nous.goals.team_work import task_loader
+
+    team_task.set_task_loader(task_loader(w.db, w.agent, w.env.settings))
+    try:
+        role, dispatcher = await _context(w, run_id), _dispatcher(w)
+        for _ in range(pages):
+            text, error = await dispatcher.dispatch("read_goal_file", {"path": path, "after": after}, context=role)
+            assert not error, text
+            if "read_goal_file with after" not in text:
+                return ""
+            after = text.rsplit('after "', 1)[1].split('"', 1)[0]
+        return after
+    finally:
+        team_task.set_task_loader(None)
+
+
+async def test_an_approval_after_one_page_goes_back_naming_the_rest_and_counts_once_all_is_read(
+    runner_env,  # noqa: F811
+    tmp_path,
+):
+    w = await ready(runner_env, tmp_path, text=LONG)
+    [r1] = await turns(w)
+    rest = await read_pages(w, r1.run_id, w.rel, pages=1)
+    assert rest.startswith("0:")  # the first page ended inside the long line
+    assert await answer(w, {"verdict": "approve"}, read=False) == "started the reviewer, exchange 1"
+    first, again = await turns(w)
+    assert first.state == "failed" and "every frozen file in full" in first.block
+    assert f"{w.rel} lines 1-1001" in first.block, first.block  # the rest of line 1 and every line after it
+    async with w.db.session() as s:
+        brief = (await s.get(TeamTask, again.task_id)).brief
+    assert "Your last try at this turn was rejected" in brief and w.rel in brief
+
+    assert await read_pages(w, again.run_id, w.rel, after=rest) == ""  # the retry reads on from there: both count
+    assert await answer(w, {"verdict": "approve"}, read=False) == "started the critic, exchange 1"
+    assert await read_pages(w, (await turns(w))[-1].run_id, w.rel) == ""
+    assert await answer(w, {"verdicts": [{"id": "approval", "verdict": "AGREE"}]}, read=False) == "pass"
+
+
+async def test_a_critic_agreeing_with_an_approval_it_did_not_read_goes_back(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path, text=LONG)
+    assert await answer(w, {"verdict": "approve"}) == "started the critic, exchange 1"
+    agree = {"verdicts": [{"id": "approval", "verdict": "AGREE"}]}
+    assert await answer(w, agree, read=False) == "started the critic, exchange 1"  # what R read is not C's
+    assert "agreed with the approval" in (await turns(w))[-2].block
+    assert await read_pages(w, (await turns(w))[-1].run_id, w.rel) == ""
+    assert await answer(w, agree, read=False) == "pass"
+
+
+async def test_a_reader_that_jumps_with_after_is_still_refused(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path, text=LONG)
+    [r1] = await turns(w)
+    await read_pages(w, r1.run_id, w.rel, pages=2)  # the long line, and the first rows after it
+    assert await read_pages(w, r1.run_id, w.rel, after="900") == ""  # then from line 901 to the end
+    await answer(w, {"verdict": "approve"}, read=False)
+    first = (await turns(w))[0]
+    gap = first.block.split(f"{w.rel} lines ", 1)[1]
+    a, b = (int(x) for x in gap.split(";")[0].split("-"))
+    assert 2 < a < 900 and b == 900, first.block  # the rows it jumped over, and only those
+
+
+async def test_an_approval_never_read_holds_the_review_when_the_tries_are_used_up(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    assert await answer(w, {"verdict": "approve"}, read=False) == "started the reviewer, exchange 1"
+    assert await answer(w, {"verdict": "approve"}, read=False) == "held: reviewer_unavailable"
+    cycle = await cycle_now(w)
+    assert (cycle.state, cycle.hold_reason) == ("held", "reviewer_unavailable")  # the review's means, not the work
+    [row] = await reviews(w)
+    assert "before it had read every frozen file" in row.verdict["why"] and w.rel not in row.verdict["why"]
+
+
+async def test_an_agree_never_read_at_the_last_role_run_holds_not_unresolved(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    finding = {"id": "F1", "severity": "P1", "claim": "the teapot price is wrong", **{**BUG, "file": w.rel}}
+    keep = [{"id": "F1", "action": "maintain", "why": "it is wrong", "cite": {**BUG, "file": w.rel}}]
+    drop = [{"id": "F1", "action": "withdraw", "why": "it is right", "cite": {**BUG, "file": w.rel}}]
+    doubt = {"verdicts": [{"id": "F1", "verdict": "DISAGREE_CONCERN", "why": "I am not sure"}]}
+    assert await answer(w, {"verdict": "findings", "findings": [finding]}) == "started the critic, exchange 1"
+    assert await answer(w, doubt, read=False) == "started the reviewer, exchange 2"  # a doubt needs no reading
+    assert await answer(w, {"verdict": "findings", "responses": keep}) == "started the critic, exchange 2"
+    assert await answer(w, doubt, read=False) == "started the reviewer, exchange 3"
+    assert await answer(w, {"verdict": "approve", "responses": drop}) == "started the critic, exchange 3"
+    agree = {"verdicts": [{"id": "approval", "verdict": "AGREE"}]}
+    assert await answer(w, agree, read=False) == "held: reviewer_unavailable"  # the sixth run: no retry left
+    assert (await cycle_now(w)).hold_reason == "reviewer_unavailable"
+
+
+async def test_a_team_file_read_by_its_path_is_still_no_citation(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    [r1] = await turns(w)
+    async with w.db.session() as s:
+        n = (await s.get(TeamTask, r1.task_id)).n
+    note = out_file(w, n, "notes.md", "kettle,9.99\nteapot,19.50\n")  # in the role's own folder
+    assert await read_pages(w, r1.run_id, note) == ""  # readable: the fall-through to a member's reader
+    finding = {"id": "F1", "severity": "P1", "claim": "the teapot price is wrong", **{**BUG, "file": note}}
+    await answer(w, {"verdict": "findings", "findings": [finding]}, read=False)  # findings need no reading
+    first, again = await turns(w)
+    assert first.state == "failed" and "an invalid citation" in first.block and again.attempt == 2
+
+
+def test_served_and_unread_follow_the_pages_cursor():
+    lines = ["a" * 30_000, "short", ""]
+    total = 30_000 + 1 + 6 + 1
+    _head, _body, more = review_runs.page("f", lines, 0)
+    first = review_runs.served(lines, 0, 0, more)
+    assert first[0] == 0 and 19_000 < first[1] < 20_000  # the first part of line 1
+    _head, _body, end = review_runs.page("f", lines, 0, first[1])
+    assert review_runs.served(lines, 0, first[1], end) == (first[1], total) and end == ""
+    assert review_runs.unread({"f": lines}, [["f", *first]]) == {"f": [(1, 3)]}
+    assert review_runs.unread({"f": lines}, [["f", 0, total]]) == {}
+    assert review_runs.unread({"f": lines}, [["f", 0, total - 1], ["f", "x", 1]]) == {"f": [(3, 3)]}  # the empty line
+    assert review_runs.served(lines, 9, 0, "") == (total, total)  # past the end: nothing shown, nothing served
