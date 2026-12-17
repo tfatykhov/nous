@@ -5,6 +5,7 @@ a hold for the owner."""
 from __future__ import annotations
 
 import json
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -363,7 +364,7 @@ async def test_a_review_run_reads_only_its_frozen_copies(runner_env, tmp_path): 
     text = got["content"][0]["text"]
     assert "teapot,19.50" in text and "changed after" not in text and "2| teapot" in text
     listed = (await read(_task=stamp, _review=True))["content"][0]["text"]
-    assert w.rel in listed and "INTENT" in listed and "it cannot be cited" in listed
+    assert w.rel in listed and "INTENT" in listed and "may not cite" in listed
     # Any other path is read as a member reads it: a private builder's file is refused, its own folder's read.
     private = await read(path=out_file(w, 1, "notes.md", "a note\n"), _task=stamp, _review=True)
     assert private.get("is_error") and "reads private things" in private["content"][0]["text"]
@@ -1114,7 +1115,9 @@ async def _role_loop(w, turn, responses, settings_over: dict | None = None, **lo
         return ApiResponse(content=blocks, stop_reason="tool_use", usage={"input_tokens": 10, "output_tokens": 5})
 
     runner._api = AsyncMock()
-    runner._api.call = AsyncMock(side_effect=[response(calls) for calls in responses])
+    runner._api.call = AsyncMock(  # an exception in ``responses``: that request fails
+        side_effect=[calls if isinstance(calls, Exception) else response(calls) for calls in responses]
+    )
     collector = SubtaskReportCollector()
     check = functools.partial(review_runs.report_problem, w.db, w.env.settings, turn.task_id)
     conversation = Conversation(session_id="s")
@@ -1253,7 +1256,7 @@ async def test_a_report_refused_unread_at_the_last_role_run_holds_not_unresolved
     assert (await cycle_now(w)).hold_reason == "reviewer_unavailable"
 
 
-async def test_a_review_role_reads_only_its_frozen_files_and_team_task_files(runner_env, tmp_path):  # noqa: F811
+async def test_a_review_role_reads_only_its_frozen_files_and_team_task_files(runner_env, tmp_path, monkeypatch):  # noqa: F811
     w = await ready(runner_env, tmp_path)
     [r1] = await turns(w)
     from nous.goals.team_work import task_loader
@@ -1266,7 +1269,7 @@ async def test_a_review_role_reads_only_its_frozen_files_and_team_task_files(run
             return await dispatcher.dispatch("read_goal_file", {"path": path, "after": after}, context=role)
 
         text, error = await read("")
-        assert not error and w.rel in text and "INTENT" in text and "cannot be cited" in text
+        assert not error and w.rel in text and "INTENT" in text and "may not cite" in text
         absolute = str(Path(w.env.settings.workspace_dir, w.rel))
         for alias in (f"./{w.rel}", w.rel.upper(), w.rel.replace("/", "\\"), absolute):  # the live file, respelled
             text, error = await read(alias)
@@ -1281,6 +1284,19 @@ async def test_a_review_role_reads_only_its_frozen_files_and_team_task_files(run
             n = (await s.get(TeamTask, r1.task_id)).n
         text, error = await read(out_file(w, n, "notes.md", "mine\n"))
         assert not error and text.startswith("Context, cannot be cited: ") and "mine" in text
+        other = f"intentions/{uuid.uuid4()}/tasks/1/out/notes.md"  # a task of another goal's session
+        Path(w.env.settings.workspace_dir, *other.split("/")).parent.mkdir(parents=True)
+        Path(w.env.settings.workspace_dir, *other.split("/")).write_text("not this goal's\n")
+        text, error = await read(other)
+        assert error and "reads private things or stays offline" in text, text
+        shared = f"intentions/{role.team_task.root_id}/tasks/shared/out/notes.md"  # the online members' folder
+        Path(w.env.settings.workspace_dir, *shared.split("/")).parent.mkdir(parents=True)
+        Path(w.env.settings.workspace_dir, *shared.split("/")).write_text("shared\n")
+        text, error = await read(shared)
+        assert error, text  # only while the owner lets online members share it
+        monkeypatch.setattr(w.env.settings, "_team_online_shared_mode", "on")
+        text, error = await read(shared)
+        assert not error and text.startswith("Context, cannot be cited: ") and "shared" in text
         async with w.db.session() as s:  # a run its review no longer knows: nothing is read
             await s.execute(delete(GoalReviewTurn).where(GoalReviewTurn.task_id == r1.task_id))
             await s.commit()
@@ -1461,3 +1477,42 @@ def test_a_run_makes_progress_only_with_text_no_other_run_of_its_role_was_sent()
     now = turn("3", "reviewer", (150, 160))
     now.coverage["digest"] = "e" * 64  # bound to another candidate: counts nothing
     assert not review_runs.newly_credited(row, [first, now], now, bound)
+
+
+async def test_runs_that_read_on_use_no_role_run_and_end_at_the_reading_ceiling(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(review_runs, "READING_RUNS_MAX", review_runs.ROLE_RUNS_MAX + 1)
+    w = await ready(runner_env, tmp_path, text="a" * 200_000 + "\n")  # about ten pages
+    after = ""
+    for _ in range(review_runs.READING_RUNS_MAX):  # each reads one page more, then approves: sent back, read on
+        after = await read_pages(w, (await turns(w))[-1].run_id, w.rel, after=after, pages=1)
+        assert after
+        assert await answer(w, {"verdict": "approve"}, read=False) == "started the reviewer, exchange 1"
+    assert len(await turns(w)) > review_runs.ROLE_RUNS_MAX  # none of them was a role run
+    await read_pages(w, (await turns(w))[-1].run_id, w.rel, after=after, pages=1)
+    assert await answer(w, {"verdict": "approve"}, read=False) == "held: reviewer_unavailable"  # past the ceiling
+    assert f"in {review_runs.READING_RUNS_MAX} runs that read on" in (await reviews(w))[-1].verdict["why"]
+
+
+async def test_a_failed_model_request_leaves_its_pages_staged_and_uncounted(runner_env, tmp_path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    [r1] = await turns(w)
+    with pytest.raises(Exception, match="the model is down"):
+        await _role_loop(w, r1, [[(1, "read_goal_file", {"path": w.rel})], RuntimeError("the model is down")])
+    async with w.db.session() as s:
+        coverage = (await s.scalar(select(GoalReviewTurn).where(GoalReviewTurn.task_id == r1.task_id))).coverage
+    assert [e["file"] for e in coverage["staged"]] == [w.rel] and w.rel not in coverage["read"]
+    assert review_runs.INTENT_FILE in coverage["read"]  # its brief: the first request succeeded
+
+
+def test_a_late_runs_reading_counts_nothing():
+    from types import SimpleNamespace
+
+    row = SimpleNamespace(agent_id="a", id="r", digest="d" * 64)
+    bound = {"f": "h"}
+
+    def turn(run: str, state: str) -> SimpleNamespace:
+        coverage = {**review_runs.binding(row, "reviewer", run, bound), "staged": [], "read": {"f": [[0, 5]]}}
+        return SimpleNamespace(role="reviewer", run_id=run, state=state, coverage=coverage)
+
+    assert review_runs.credited(row, [turn("1", "late")], "reviewer", bound) == {}
+    assert review_runs.credited(row, [turn("1", "late"), turn("2", "done")], "reviewer", bound) == {"f": [(0, 5)]}

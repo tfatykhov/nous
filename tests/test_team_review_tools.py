@@ -179,22 +179,23 @@ async def test_a_role_run_out_of_context_that_read_nothing_new_holds_the_review(
 
 
 @pytest.mark.postgres_only
-async def test_continuations_end_at_the_reviews_role_runs(runner_env, tmp_path, monkeypatch):  # noqa: F811
+async def test_continuations_end_at_the_reading_ceiling_not_the_role_runs(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(review_runs, "READING_RUNS_MAX", review_runs.ROLE_RUNS_MAX + 1)
     w = await ready(runner_env, tmp_path)
-    for n in range(1, review_runs.ROLE_RUNS_MAX):
+    for n in range(1, review_runs.READING_RUNS_MAX + 1):
         assert await _out_of_context(w, monkeypatch, [[w.rel, 0, n]]) == "started the reviewer, exchange 1"
     assert await _out_of_context(w, monkeypatch, [[w.rel, 0, 99]]) == "held: reviewer_unavailable"
-    assert len(await turns(w)) == review_runs.ROLE_RUNS_MAX
+    assert len(await turns(w)) == review_runs.READING_RUNS_MAX + 1
 
 
 @pytest.mark.postgres_only
-async def test_role_runs_used_up_by_continuations_hold_an_approval_never_unresolved(runner_env, tmp_path, monkeypatch):  # noqa: F811
+async def test_continuations_use_no_role_run(runner_env, tmp_path, monkeypatch):  # noqa: F811
     w = await ready(runner_env, tmp_path)
     for n in range(1, review_runs.ROLE_RUNS_MAX):
         assert await _out_of_context(w, monkeypatch, [[w.rel, 0, n]]) == "started the reviewer, exchange 1"
-    assert await answer(w, {"verdict": "approve"}) == "held: reviewer_unavailable"  # read whole; no run for the critic
-    assert (await cycle_now(w)).hold_reason == "reviewer_unavailable"
-    assert (await turns(w))[-1].state == "done"
+    assert await answer(w, {"verdict": "approve"}) == "started the critic, exchange 1"  # the sixth run, read whole
+    agree = {"verdicts": [{"id": "approval", "verdict": "AGREE"}]}
+    assert await answer(w, agree) == "pass"
 
 
 async def task_of(w, turn) -> TeamTask:

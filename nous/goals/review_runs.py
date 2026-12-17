@@ -73,7 +73,8 @@ TOOLS = (READ_GOAL_FILE, READ_SKILL)
 assert TOOLS == tuple(sorted(TOOLS)) and worker_options.list_problem(TOOLS) is None
 assert not any(any(worker_options.reach(name)) for name in TOOLS)  # team_tools.side_of: "neither"
 SETTLE_PER_TICK = 50  # review intentions ``settle`` reads in one pass; the rest wait for the next tick
-ROLE_RUNS_MAX = 2 * review_judge.EXCHANGES  # a retry counts among them
+ROLE_RUNS_MAX = 2 * review_judge.EXCHANGES  # a retry counts among them; a run that read on does not
+READING_RUNS_MAX = 40  # runs that read on (``plan``): no size limit on the work, only this guard against a loop
 RETRIES = 1  # a role run that failed or wrote no valid envelope is run again once per review
 TASK_PURPOSE = "review"  # a role run's team task (brain.team_tasks.purpose, migration 152), not a model-call label
 SO_FAR = "the-review-so-far.json"  # read with read_goal_file, in parts: never one input of a worker's limit
@@ -772,11 +773,12 @@ async def credit(s: AsyncSession, task_id: uuid.UUID, texts: Sequence[str]) -> N
 
 
 def hooks(db: Any, settings: Any) -> team_task.ReviewHooks:
-    """A review role's run's hooks for ``team_task.set_review_hooks``: ``credit`` in a transaction of its own, and
-    ``report_problem``."""
+    """A review role's run's hooks for ``team_task.set_review_hooks``: ``credit`` in a transaction of its own, within
+    the time read_goal_file's ``stage`` has (its lock is the same row's), and ``report_problem``."""
+    from nous.goals.team_work import RECORD_SECONDS
 
     async def counted(task_id: uuid.UUID, texts: Sequence[str]) -> None:
-        async with db.session() as s:
+        async with asyncio.timeout(RECORD_SECONDS), db.session() as s:
             await credit(s, task_id, texts)
             await s.commit()
 
@@ -845,11 +847,16 @@ _FULL_READ = (
     "last page, then approve in a later response. Pages you received in your earlier runs of this review count too. "
     f"Read {INTENT_FILE} and {SUMMARY_FILE} as files only when this text does not show them whole."
 )
+# What else a role may read: what team_work.shares lets any member read, and the online members' common folder.
+TEAM_FILES = (
+    "besides them, read_goal_file reads by its path only a file of a team task that goes online and reads nothing "
+    "private, or of the online members' common folder, as context you may not cite"
+)
 _ROLE_WORDS = {
     ("reviewer", True): (
         "You are R, the reviewer. Review the work below against INTENT only. The frozen files listed below, those "
-        "under COMMITS/ too, are the work and the only text you may cite; other files of the team may be read by "
-        "their path, never cited. Read them with read_goal_file, by the path listed. List each defect as a finding "
+        "under COMMITS/ too, are the work and the only text you may cite; "
+        f"{TEAM_FILES}. Read them with read_goal_file, by the path listed. List each defect as a finding "
         "citing file:line with the exact quoted text; prefer one root-cause finding over several symptoms. A finding "
         f"needs only the lines it cites. {_FULL_READ} A text file you cannot read, or work INTENT asks for that is "
         "missing, is a finding; a binary file is shown by its name, size, sha256 and type only. A file under COMMITS/ "
@@ -867,7 +874,7 @@ _ROLE_WORDS = {
     ),
     ("critic", True): (
         f"You are C, the critic. {SO_FAR_WORDS} Only the frozen files listed below, those under COMMITS/ too, may be "
-        "cited; other files of the team may be read by their path, never cited. Audit R's claims, not the code in "
+        f"cited; {TEAM_FILES}. Audit R's claims, not the code in "
         "isolation: for each finding put to you, AGREE when the cited text supports it, DISAGREE_EVIDENCE with the "
         "file:line and quote that contradicts it, DISAGREE_CONCERN with your doubt and no citation when you have no "
         f"such text, or OUT_OF_SCOPE when it asks for what INTENT does not require, citing the line of {INTENT_FILE} "
@@ -1086,10 +1093,24 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
         )
 
     unread_held = Held("reviewer_unavailable", "an approval was given before every frozen file was read whole")
-    # Runs a role spent reading on (CONTINUED) or sent back unread (UNREAD) are no failed tries: when they used up the
-    # runs and the judge still wants one, that is the review's means, a hold, never the verdict _cap would give.
-    reading = any(t.state == "failed" and (t.block or "").startswith((CONTINUED, UNREAD)) for t in turns)
+    # A run that read on, out of context (CONTINUED) or sent back unread having been sent text no earlier run of its
+    # role was (UNREAD), reads the work and judges nothing: it counts toward READING_RUNS_MAX, never ROLE_RUNS_MAX, so
+    # no work is too long to review. A run sent back unread with nothing new read counts as a role run; when such runs
+    # used up the role runs and the judge still wants one, that is the review's means, a hold, never _cap's verdict.
+    reads = [
+        t
+        for at, t in enumerate(turns)
+        if t.state == "failed"
+        and (
+            (t.block or "").startswith(CONTINUED)
+            or (t.block or "").startswith(UNREAD)
+            and newly_credited(row, turns[: at + 1], t, bound)
+        )
+    ]
+    runs -= len(reads)
+    reading = any(t.state == "failed" and (t.block or "").startswith(UNREAD) and t not in reads for t in turns)
     read_out = Held("reviewer_unavailable", f"the review's {ROLE_RUNS_MAX} role runs were used up reading the work")
+    read_on = Held("reviewer_unavailable", f"the work was not read whole in {READING_RUNS_MAX} runs that read on")
     if running is None:  # nothing ran yet, or a turn to start after a crash between two steps
         nxt = review_judge.decide(state, done)
         if nxt.kind == "run" and runs >= ROLE_RUNS_MAX:
@@ -1139,18 +1160,22 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
     if run is not None and (run.error or "").startswith(f"{team_task.ReviewContextFull.__name__}:"):
         # Not a failure: a fresh run reads on from what this one received. One that received nothing new would loop.
         why = f"the {running.role}'s run ran out of the model's context: {run.error.split(':', 1)[1].strip()}"
-        if runs >= ROLE_RUNS_MAX or not newly_credited(row, turns, running, bound):
+        if len(reads) >= READING_RUNS_MAX or not newly_credited(row, turns, running, bound):
             return replace(step, turn=("failed", None, why[:2000]), held=Held("reviewer_unavailable", why[:2000]))
         again = review_judge.Next("run", running.role, running.exchange)
         turn = ("failed", None, (CONTINUED + why)[:2000])
         return replace(
             step, turn=turn, state=state, next=again, attempt=running.attempt + 1, notes=(*notes, *shown(again))
         )
-    # A run sent back unread is no failed try: the role reads on in its next run, bounded by the run cap only. Out of
+    # A run sent back unread is no failed try: the role reads on in its next run, bounded by the run caps only. Out of
     # runs it is a hold, the review's means, never a verdict; its reason names no file (it reaches the journal).
     why = f"{UNREAD}{why}" if unread else why
     tries = (CONTINUED, UNREAD)  # blocks of runs that are no failed try
     failed = sum(1 for t in turns if t.state == "failed" and not (t.block or "").startswith(tries)) + (not unread)
+    if unread and newly_credited(row, turns, running, bound):  # it read on: no role run
+        if len(reads) >= READING_RUNS_MAX:
+            return replace(step, turn=("failed", None, why[:2000]), held=read_on)
+        runs -= 1
     if runs >= ROLE_RUNS_MAX and unread:
         return replace(step, turn=("failed", None, why[:2000]), held=unread_held)
     if failed > RETRIES:
@@ -1657,8 +1682,8 @@ async def _start_role(
     from nous.judge.brief_judge import text_hash
 
     assert step.next is not None and step.persona is not None and step.model is not None and step.frozen is not None
-    if len(turns) >= ROLE_RUNS_MAX:  # every role run counts, a retry and a lost run's included
-        raise Held("unresolved", f"the review used its {ROLE_RUNS_MAX} role runs")
+    if len(turns) >= ROLE_RUNS_MAX + READING_RUNS_MAX:  # every run counts here: ``plan`` tells the two kinds apart
+        raise Held("unresolved", f"the review used its {ROLE_RUNS_MAX + READING_RUNS_MAX} runs")
     role, exchange, attempt = step.next.role, step.next.exchange, step.attempt
     model = step.model[0]
     ref = GoalSessionRef(goal.id, session.id, session.n, session.root_id, session.started_at, team=True)
