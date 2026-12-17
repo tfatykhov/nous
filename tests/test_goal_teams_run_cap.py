@@ -241,6 +241,7 @@ async def test_a_run_that_ends_with_words_again_is_asked_for_its_report_as_json_
     schema = calls[3]["output_format"]["schema"]
     assert calls[3]["output_format"]["type"] == "json_schema" and schema["additionalProperties"] is False
     assert "minLength" not in schema["properties"]["summary"] and "minimum" not in schema["properties"]["confidence"]
+    assert "default" not in schema["properties"]["findings"] and schema["required"] == ["summary"]
     assert names(calls[3]) == names(calls[0])  # the same tools: the cached prefix holds
     assert [nudges(c) for c in calls] == [0, 0, 1, 1] and calls[3]["messages"][-1]["content"] == REPORT_AS_JSON_NOTE
     row = await w.env.heart.subtasks.get(run.id)
@@ -260,6 +261,14 @@ async def test_a_report_as_json_that_cannot_be_taken_fails_as_before(runner_env,
     _text, result = await go(w, run)
     row = await w.env.heart.subtasks.get(run.id)
     assert result.outcome == outcome and (row.status, row.attempts) == ("failed", 1) and len(w.model.calls) == 4
+
+
+@pytest.mark.parametrize("limit", [{"max_turns": 3}, {"cap": 3 * COST}])
+async def test_a_run_told_to_give_its_report_as_json_at_its_limit_ends_as_before(runner_env, limit):  # noqa: F811
+    """Its rounds or tokens spent by the two words ends, it gets neither the JSON request nor a closing call."""
+    w, root = await world(runner_env, *WORDS, **{k: v for k, v in limit.items() if k != "cap"})
+    _text, result = await go(w, await run_of(w, root, cap=limit.get("cap", 1_000_000)))
+    assert result.outcome == "incomplete_no_terminal" and len(w.model.calls) == 3
 
 
 async def test_a_report_as_json_the_api_refuses_ends_the_run_as_before(runner_env):  # noqa: F811

@@ -1243,6 +1243,10 @@ async def test_a_review_runs_report_as_json_still_cannot_approve_unread_work(run
         coverage = (await s.scalar(select(GoalReviewTurn).where(GoalReviewTurn.task_id == r1.task_id))).coverage
     assert coverage[review_runs.REFUSED] is True  # the reading gate refused it
     assert (usage["input_tokens"], usage["output_tokens"]) == (3 * 10, 3 * 5)
+    await answer(w, None, status="failed", outcome="incomplete_no_terminal", read=False)
+    async with w.db.session() as s:
+        brief = (await s.get(TeamTask, (await turns(w))[-1].task_id)).brief
+    assert review_runs.UNREAD in brief and "without calling submit_final_report" not in brief  # it did send one
 
 
 # Real source, about four pages: SmartCompress cuts a page of it to about a quarter (pruning and compaction would cut

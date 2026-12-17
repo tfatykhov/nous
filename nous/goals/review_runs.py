@@ -1123,13 +1123,6 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
             return replace(step, held=unread_held)  # a pass on what was not read is no pass: checked on every step
         return replace(step, state=state, next=nxt, attempt=1, notes=(*notes, *shown(nxt)))
     ok = run is not None and run.status == "completed" and run.final_outcome == "completed"
-    why = (
-        "its run is gone"
-        if run is None
-        else "the run ended without calling submit_final_report: send your report with that tool"
-        if run.final_outcome == "incomplete_no_terminal"
-        else f"the run ended {run.status}" + (f" ({run.final_outcome})" if run.final_outcome else "")
-    )
     # an approval refused because the role was not shown every frozen file whole: here, or by its report's check in a
     # run that then ended with no report
     unread = (
@@ -1137,6 +1130,13 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
         and isinstance(running.coverage, dict)
         and running.coverage.get(REFUSED) is True
         and bool(owing(running.role)[1])
+    )
+    why = (
+        "its run is gone"
+        if run is None
+        else "the run ended without calling submit_final_report: send your report with that tool"
+        if run.final_outcome == "incomplete_no_terminal" and not unread  # one refused unread did send its report
+        else f"the run ended {run.status}" + (f" ({run.final_outcome})" if run.final_outcome else "")
     )
     if ok and run is not None:
         try:

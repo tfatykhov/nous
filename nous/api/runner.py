@@ -216,16 +216,15 @@ TEXT_END_NOTE = (
 # What it is told when it ends with words a second time: its last request asks for the report as JSON, no tool runs.
 REPORT_AS_JSON_NOTE = "Your report was still not sent. Give it now as JSON; nothing else runs."
 TASK_CAP = "task_cap"
-# Keywords a structured-output schema does not take: dropped (the report's own checks still apply).
-_FORMAT_DROPS = frozenset(
-    {"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "minLength", "maxLength"}
-)
+# The keywords a structured-output schema keeps (as the SDK's transform_schema does); the rest, limits and defaults,
+# are dropped: the report's own checks still apply. A schema with any of _FORMAT_REFUSED is not expressed at all.
+_FORMAT_KEEPS = frozenset({"type", "description", "title", "properties", "required", "items", "anyOf", "allOf", "enum"})
 _FORMAT_REFUSED = frozenset({"oneOf", "not", "$ref", "$defs", "definitions", "patternProperties", "if"})
 
 
 def report_format(schema: Any) -> dict[str, Any] | None:
     """``output_config.format`` for a tool's ``input_schema``: every object closed with additionalProperties false,
-    the numeric and length limits dropped. None when a part cannot be expressed: a list of types, an object with no
+    only the keywords of _FORMAT_KEEPS kept. None when a part cannot be expressed: a list of types, an object with no
     properties of its own, oneOf, references.
     shortcut: such a schema (the F062 ``payload`` property) gets no JSON request, its run ends as before; upgrade
     when a team run's report carries a payload."""
@@ -233,7 +232,7 @@ def report_format(schema: Any) -> dict[str, Any] | None:
     def strict(node: Any) -> dict[str, Any]:
         if not isinstance(node, dict) or isinstance(node.get("type"), list) or _FORMAT_REFUSED & node.keys():
             raise ValueError(node)
-        out = {key: value for key, value in node.items() if key not in _FORMAT_DROPS}
+        out = {key: value for key, value in node.items() if key in _FORMAT_KEEPS}
         if "properties" in node:
             out["properties"] = {name: strict(sub) for name, sub in node["properties"].items()}
         if "items" in node:
@@ -5491,6 +5490,8 @@ class AgentRunner:
                 logger.info("A team's run reached its token cap (session=%s)", session_id)
                 if ctx.review:  # no closing call: a role not done reading goes on in a fresh run
                     raise team_task.ReviewRunEnded("the run reached its token cap")
+                if text_ends == 2:  # told to give its report as JSON, it gets no closing call: it ends as before
+                    return ended_with, all_tool_results, total_usage, all_thinking_blocks
                 return await closing_report(), all_tool_results, total_usage, all_thinking_blocks
             # F064.1 ping site 1 — top of every iteration. Fires for both
             # tool-using and text-only turns. asyncio.shield prevents a
@@ -6219,6 +6220,8 @@ class AgentRunner:
         logger.warning("Tool loop reached max_turns=%d", max_turns)
         if ctx.review:  # no closing call: a role not done reading goes on in a fresh run
             raise team_task.ReviewRunEnded(f"the run reached its {max_turns} rounds")
+        if text_ends == 2:  # told to give its report as JSON, it gets no closing call: it ends as before
+            return ended_with, all_tool_results, total_usage, all_thinking_blocks
         if token_cap is not None:
             return await closing_report(), all_tool_results, total_usage, all_thinking_blocks
         # Make one final call without tools to get a text response
