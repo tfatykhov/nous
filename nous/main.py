@@ -656,6 +656,7 @@ def _build_goals(
     it (the driver reads ``nous.goals.pacing`` at each start)."""
     if not settings.goals_enabled or continuation_runner is None:
         return None
+    from nous.goals import review_runs
     from nous.goals.chain import GoalChain, report_channel
     from nous.goals.driver import GoalDriver
     from nous.goals.modes import ModeSweeper
@@ -679,6 +680,7 @@ def _build_goals(
     continuation.set_chain_limits(chain_limits)
     team_task.set_task_loader(task_loader(database, settings.agent_id, settings))
     team_task.set_outputs_loader(outputs_loader(database, settings.agent_id))
+    team_task.set_review_hooks(review_runs.hooks(database, settings))
     chain = GoalChain(database, settings, store, tool_grants=tool_grants, heart=heart, api_client=api_client)
     if runner is not None:
         runner.set_team_outward_check(chain.outward_refusal)
@@ -2765,6 +2767,7 @@ async def shutdown_components(components: dict) -> None:
     continuation.set_chain_limits(None)
     team_task.set_task_loader(None)
     team_task.set_outputs_loader(None)
+    team_task.set_review_hooks(None)
     team_task.set_relay_credentials(None)
     team_task.set_box_start(None)
     register_shared_settings(None)  # nothing reads it any more; a later probe in this process reads the env again

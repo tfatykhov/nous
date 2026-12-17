@@ -426,10 +426,8 @@ async def smart_compress(
         return passthrough
     if is_error:
         return passthrough
-    # Not configurable: cache_retrieve exists to return originals, and cutting one again would undo it. read_goal_file
-    # shows a page of at most 20,000 characters and says where the next starts, and a review records each page as read
-    # (review_runs.unread_problem): a cut page would be counted as read without being seen.
-    if tool_name in ("cache_retrieve", "read_goal_file"):
+    # Not configurable: cache_retrieve exists to return originals, and cutting one again would undo it.
+    if tool_name == "cache_retrieve":
         return passthrough
     # Per-tool exemption. Everything below this point ranks by original
     # position and by `_score_line` — neither of which can see a retrieval

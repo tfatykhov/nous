@@ -5089,6 +5089,34 @@ class AgentRunner:
             )
         return SingleCall(_with_alias_note(alias_note, dispatched.text), dispatched.is_error, dispatched.send_key)
 
+    async def _review_credit(self, ctx: ExecutionContext, messages: list[dict[str, Any]]) -> None:
+        """A review role's run, after a model request succeeded: the pages of the frozen work read_goal_file staged
+        that the request carried intact count as shown to the role (``review_runs.credit``). A fault is logged: the
+        pages stay staged, and a later request may count them."""
+        if not ctx.review or ctx.team_task is None or not hasattr(ctx.team_task, "task_id"):
+            return
+        from nous import team_task
+
+        if (hooks := team_task.review_hooks()) is None:
+            return
+        texts = [  # the tool results the request carried, an error's left out
+            text
+            for message in messages
+            if isinstance(message.get("content"), list)
+            for block in message["content"]
+            if isinstance(block, dict) and block.get("type") == "tool_result" and not block.get("is_error")
+            for text in (
+                [block.get("content")]
+                if isinstance(block.get("content"), str)
+                else [b.get("text") for b in block.get("content") or () if isinstance(b, dict)]
+            )
+            if isinstance(text, str)
+        ]
+        try:
+            await hooks[0](ctx.team_task.task_id, texts)
+        except Exception as e:
+            logger.warning("A review's pages read were not counted (%s)", type(e).__name__)
+
     def _status_note(
         self,
         ctx: ExecutionContext,
@@ -5276,6 +5304,7 @@ class AgentRunner:
                 response = await self._call_api(**kwargs, call_context=loop_call_context)
             else:
                 response = await self._call_tool_api(window, kwargs, loop_call_context)
+            await self._review_credit(ctx, messages)  # before its report is checked
             if response.usage:
                 total_usage["input_tokens"] += billed_input(response.usage)
                 total_usage["output_tokens"] += response.usage.get("output_tokens", 0)
@@ -5437,6 +5466,7 @@ class AgentRunner:
                 api_response = await self._call_api(**_call_kwargs, call_context=loop_call_context)
             else:
                 api_response = await self._call_tool_api(window, _call_kwargs, loop_call_context)
+            await self._review_credit(ctx, messages)  # before any call of this response runs
 
             # F035.4: Update context log with response metadata
             if self._context_logger and self._last_context_entry_id and api_response.usage:

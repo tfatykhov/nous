@@ -80,11 +80,17 @@ async def role_brief(w) -> tuple[str, object]:
 
 
 async def read_as_role(w, run_id, path: str) -> tuple[str, bool]:
+    """``path`` read by the role's run, and carried by its next model request (``review_runs.credit``)."""
     team_task.set_task_loader(task_loader(w.db, w.agent, w.env.settings))
     try:
-        return await _dispatcher(w).dispatch("read_goal_file", {"path": path}, context=await _context(w, run_id))
+        role = await _context(w, run_id)
+        said, error = await _dispatcher(w).dispatch("read_goal_file", {"path": path}, context=role)
     finally:
         team_task.set_task_loader(None)
+    async with w.db.session() as s:
+        await review_runs.credit(s, role.team_task.task_id, [said])
+        await s.commit()
+    return said, error
 
 
 async def test_an_attached_spec_is_in_the_brief_and_read_as_text(runner_env, tmp_path):  # noqa: F811
@@ -578,7 +584,8 @@ async def test_an_approval_must_have_read_the_pdfs_text_but_not_the_pdf(runner_e
     assert not error, said
     assert await answer(w, {"verdict": "approve"}, read=False) == "started the reviewer, exchange 1"
     first, again = await turns(w)
-    assert f"{text} lines 1-2" in first.block and w.rel not in first.block and f"{pdf} " not in first.block
+    assert f'{text} from after "0" (lines 1-2)' in first.block and w.rel not in first.block
+    assert f"{pdf} " not in first.block
     said, error = await read_as_role(w, again.run_id, text)
     assert not error, said
     assert await answer(w, {"verdict": "approve"}, read=False) == "started the critic, exchange 1"
