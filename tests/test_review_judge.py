@@ -91,8 +91,8 @@ def test_out_of_scope_drops_the_finding_and_r_must_still_approve():
     [
         ({"id": "F1", "verdict": "OUT_OF_SCOPE", "why": "not asked"}, "needs a citation"),  # an ungrounded dismissal
         ({"id": "F1", "verdict": "OUT_OF_SCOPE", "why": "not asked", "cite": GOOD}, "cites INTENT"),
-        ({"id": "F1", "verdict": "OUT_OF_SCOPE", "why": "not asked", "cite": {**SCOPE, "file": "nope"}}, "not a file"),
-        ({"id": "F1", "verdict": "AGREE", "cite": MADE_UP}, "AGREE on F1: the quote"),  # made up, though not needed
+        ({"id": "F1", "verdict": "OUT_OF_SCOPE", "why": "not asked", "cite": {**SCOPE, "file": "nope"}}, "is not one"),
+        ({"id": "F1", "verdict": "AGREE", "cite": MADE_UP}, "AGREE on F1: an invalid"),  # made up, though not needed
         ({"id": "F1", "verdict": "DISAGREE_CONCERN", "why": "doubt", "cite": GOOD}, "has no citation"),
     ],
 )
@@ -133,7 +133,7 @@ def test_a_harness_finding_blocks_a_pass_whatever_r_and_c_say():
             env("reviewer", 1, verdict="findings", findings=[finding(file="out/app.py", line=1, quote="return")]),
             "quote",
         ),
-        (env("reviewer", 1, verdict="findings", findings=[finding(file="out/x.py", line=1, quote="x")]), "not a file"),
+        (env("reviewer", 1, verdict="findings", findings=[finding(file="out/x.py", line=1, quote="x")]), "is not one"),
         (env("reviewer", 1, verdict="findings", findings=[finding(file="out/app.py", line=9, quote="x")]), "3 lines"),
         (env("reviewer", 1, verdict="approve", findings=[finding()]), "approve means"),
         (env("reviewer", 1, verdict="findings", findings=[finding(), finding()]), "twice"),
