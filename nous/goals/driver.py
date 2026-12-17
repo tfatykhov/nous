@@ -52,9 +52,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from nous import cancel_provenance
+from nous import cancel_provenance, team_task
 from nous.autonomy import sandbox_files, tool_guard
-from nous.box.client import BoxRefused
 from nous.brain import continuation, intentions
 from nous.cancellation import cancel_requested
 from nous.dag.store import TERMINAL_NODE_STATUSES
@@ -1831,7 +1830,7 @@ class GoalDriver:
                 except Exception as e:
                     if check_now:  # tried, failed or busy: the slot moves on, so one goal never starves the rest
                         checks, self._checked_last = checks - 1, review_id
-                    if isinstance(e, BoxRefused) and e.code == "busy":
+                    if isinstance(e, team_task.EvidenceBusy):
                         logger.info("The commits of review %s wait for the goal's box", review_id)
                         continue  # the next turn of the slot tries again; that is no failure
                     raise

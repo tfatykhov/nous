@@ -26,7 +26,6 @@ from test_team_review_runs import BUG, SKILL_TEXT, TEXT, answer, cycle_now, goal
 from nous import team_task
 from nous.api import box_tools
 from nous.box import protocol
-from nous.box.client import BoxRefused
 from nous.brain import continuation, intentions
 from nous.config import Settings
 from nous.goals import review_flow, review_runs
@@ -186,10 +185,10 @@ async def test_a_box_that_cannot_check_the_commits_holds_the_review(runner_env, 
 
 async def test_no_sandbox_holds_and_a_busy_box_waits_for_the_next_tick(runner_env, tmp_path, monkeypatch):  # noqa: F811
     async def busy(goal, commits):
-        raise BoxRefused("busy")
+        raise team_task.EvidenceBusy()
 
     w = await with_commits(runner_env, tmp_path, monkeypatch, busy)
-    with pytest.raises(BoxRefused):
+    with pytest.raises(team_task.EvidenceBusy):
         await collect(w)
     assert (await cycle_now(w)).state != "held"
     monkeypatch.setattr(team_task, "_commit_evidence", None)
@@ -421,7 +420,7 @@ async def test_a_busy_box_waits_through_ticks_and_is_never_a_failure(runner_env,
 
     async def busy(goal, commits):
         calls.append(1)
-        raise BoxRefused("busy")
+        raise team_task.EvidenceBusy()
 
     w = await with_commits(runner_env, tmp_path, monkeypatch, busy)
     for _ in range(4):
@@ -468,7 +467,7 @@ async def open_session(w) -> bool:
 
 async def test_a_queued_review_keeps_its_session_open_through_a_busy_box(runner_env, tmp_path, monkeypatch):  # noqa: F811
     async def busy(goal, commits):
-        raise BoxRefused("busy")
+        raise team_task.EvidenceBusy()
 
     w = await with_commits(runner_env, tmp_path, monkeypatch, busy)
     await settle_root(w)
@@ -524,7 +523,7 @@ async def test_stale_before_the_first_role_tells_the_lead_once_and_it_resubmits(
 
 async def test_a_task_given_out_before_the_first_role_tells_the_lead_once(runner_env, tmp_path, monkeypatch):  # noqa: F811
     async def busy(goal, commits):
-        raise BoxRefused("busy")
+        raise team_task.EvidenceBusy()
 
     w = await with_commits(runner_env, tmp_path, monkeypatch, busy)
     row = (await reviews(w))[-1]
@@ -582,7 +581,7 @@ async def test_one_busy_goal_never_starves_another(runner_env, tmp_path, monkeyp
     async def check(goal, commits):
         asked.append(goal.id)
         if goal.id == stuck:
-            raise BoxRefused("busy")
+            raise team_task.EvidenceBusy()
         return await found(goal, commits)
 
     monkeypatch.setattr(team_task, "_commit_evidence", check)
@@ -596,7 +595,7 @@ async def test_a_queued_review_past_its_roots_deadline_ends_with_its_session(run
 
     async def busy(goal, commits):
         asked.append(goal.id)
-        raise BoxRefused("busy")
+        raise team_task.EvidenceBusy()
 
     w = await with_commits(runner_env, tmp_path, monkeypatch, busy)
     await settle_root(w)
@@ -614,7 +613,7 @@ async def test_a_queued_review_past_its_roots_deadline_ends_with_its_session(run
 
 async def test_a_session_that_ends_under_a_queued_review_ends_it(runner_env, tmp_path, monkeypatch):  # noqa: F811
     async def busy(goal, commits):
-        raise BoxRefused("busy")
+        raise team_task.EvidenceBusy()
 
     w = await with_commits(runner_env, tmp_path, monkeypatch, busy)
     async with w.db.session() as s:  # the owner cancelled the session's root
@@ -633,7 +632,7 @@ async def test_a_failing_check_keeps_its_count_while_another_goal_waits_on_the_b
     async def check(goal, commits):
         tries.append(goal.id)
         if goal.id == busy:
-            raise BoxRefused("busy")
+            raise team_task.EvidenceBusy()
         raise RuntimeError("the check broke")
 
     monkeypatch.setattr(team_task, "_commit_evidence", check)
@@ -650,7 +649,7 @@ async def test_a_failing_check_keeps_its_count_while_another_goal_waits_on_the_b
 
 async def test_settle_never_wakes_a_candidate_replaced_while_it_was_read(runner_env, tmp_path, monkeypatch):  # noqa: F811
     async def busy(goal, commits):
-        raise BoxRefused("busy")
+        raise team_task.EvidenceBusy()
 
     w = await with_commits(runner_env, tmp_path, monkeypatch, busy)
     first = (await reviews(w))[-1]

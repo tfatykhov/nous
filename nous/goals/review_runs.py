@@ -664,7 +664,7 @@ async def collect(
     host does not have is written there as a fact for the reviewer. When the box cannot check them, that review is
     held (reviewer_unavailable, ``give_up``), never run without them. Called by the driver only: it waits on the box,
     outside every lock; ``check_now`` False: a review that needs the box waits for a later tick. Returns what it did
-    once it asked the box, else None. Raises BoxRefused ``busy``, for the driver's next tick."""
+    once it asked the box, else None. Raises team_task.EvidenceBusy, for the driver's next tick."""
     if not review_flow.enabled(settings):
         return None
     async with db.session() as s:

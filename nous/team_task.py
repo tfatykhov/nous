@@ -1102,6 +1102,10 @@ class EvidenceUnavailable(Exception):
     """The box could not check a candidate's commits: nothing was judged."""
 
 
+class EvidenceBusy(Exception):
+    """The goal's box is busy: the check of the commits waits for a later tick, and that is no failure."""
+
+
 def set_commit_evidence(fn: CommitEvidence | None) -> None:
     """Bind the check of a candidate's commits, or clear it. While None, a candidate that names commits is held."""
     global _commit_evidence

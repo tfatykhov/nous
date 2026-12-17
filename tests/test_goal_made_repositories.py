@@ -244,7 +244,8 @@ async def test_only_a_coordinators_goal_note_asks_it_to_name_its_own_choices(run
 
     w = await made_world(runner_env, tmp_path)
     schema = (await w.chain.turn_context(w.root.id)).tools["goal_note"][0]
-    assert schema["description"].endswith(goal_tools.TEAM_DONE_CHECK) and "rounding" in schema["description"]
+    assert goal_tools.TEAM_DONE_CHECK in schema["description"] and "rounding" in schema["description"]  # then the
+    # review's order, when the owner's team review is on
     assert goal_tools.TEAM_DONE_CHECK not in goal_tools.GOAL_NOTE_SCHEMA["description"]  # a goal without a team's
 
 

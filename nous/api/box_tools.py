@@ -573,7 +573,8 @@ class BoxTools:
 
     async def commit_evidence(self, goal: Goal, commits: Sequence[Mapping[str, str]]) -> list[team_task.CommitCheck]:
         """The harness's check of each commit range ``commits`` names, in ``goal``'s box: one each. Raises
-        team_task.EvidenceUnavailable when the box could not check them, and BoxRefused ``busy`` for a moment's wait."""
+        team_task.EvidenceUnavailable when the box could not check them, and team_task.EvidenceBusy for a moment's
+        wait."""
         if (why := sandbox.goal_refusal(self._settings, goal)) is not None:
             raise team_task.EvidenceUnavailable(why)
         name = sandbox.folder_name(sandbox.goal_ref(goal.short_id))
@@ -584,8 +585,8 @@ class BoxTools:
                 held = await self._places.held(name, str(goal.id))
                 result = await held.run(command, task=EVIDENCE_TASK, timeout=EVIDENCE_SECONDS, cwd=".")
             except BoxRefused as exc:
-                if exc.code == "busy":
-                    raise  # the driver's next tick tries again: busy is never a failure
+                if exc.code == "busy":  # the driver's next tick tries again: busy is never a failure
+                    raise team_task.EvidenceBusy() from None
                 why = _REFUSED.get(exc.code, exc.code)
                 raise team_task.EvidenceUnavailable(f"the sandbox refused the check: {why}") from None
             except (BoxDown, BoxLost):
