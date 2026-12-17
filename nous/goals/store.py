@@ -1931,7 +1931,7 @@ class GoalStore:
         if day is not None and pacing.session_day(self._settings, await _db_clock(s)) != day:
             raise FinishMoved("the day of this work is over; its review does not count for another day")
         if off and review_flow.enabled(self._settings):
-            raise FinishMoved("the owner switched the team review on meanwhile; the finish is checked again under it")
+            raise FinishMoved("the owner switched the team review on meanwhile")
 
     async def _commit_read(self, s: AsyncSession, goal: Goal) -> Goal:
         """Read ``goal`` back inside the changing transaction (its row lock still held, so the values read are the ones

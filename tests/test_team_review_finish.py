@@ -635,3 +635,72 @@ async def test_midnight_while_a_delivery_is_assigned_assigns_nothing(
     w.cross(False)
     said, error = await assign(w, on=tools(w, arrival_n=4), **deliver)
     assert not error and ("waits for task" in said) == waits, said
+
+
+@pytest.mark.parametrize("flip", [True, False])  # the owner switches the review on meanwhile, or leaves it off
+async def test_a_claim_made_with_the_review_off_is_not_committed_once_it_is_on(
+    runner_env,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+    flip,
+):
+    from nous.goals.tools import GoalTools
+
+    w = await built(runner_env, tmp_path)
+    w.env.settings._goal_review_enabled = False
+    wait = GoalTools._wait_for_owner
+
+    async def waits(self, *args, **kwargs):  # the claim's owner wait, its last step before the commit
+        got = await wait(self, *args, **kwargs)
+        w.env.settings._goal_review_enabled = flip
+        return got
+
+    monkeypatch.setattr(GoalTools, "_wait_for_owner", waits)
+    before = (await snapshot(w), len(await inbox(w)))
+    said, error = await note(w)(kind="done_claim", text="All done.")
+    if flip:
+        assert error and "switched the team review on meanwhile" in said and "nothing was claimed" in said, said
+        assert (await snapshot(w), len(await inbox(w))) == before  # no claim, no audit line, no wait, no message
+    else:
+        assert not error, said
+        assert (await goal_row(w, w.goal)).pause_reason == "waiting_for_owner"
+        assert any("was not reviewed" in r.text for r in await journal(w, w.goal, "state"))
+
+
+@pytest.mark.parametrize("flip", [True, False])
+@pytest.mark.parametrize("waits", [False, True])
+async def test_a_delivery_given_out_with_the_review_off_is_not_committed_once_it_is_on(
+    runner_env,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+    flip,
+    waits,
+):
+    from test_goal_teams_assign import rows, runs
+
+    from nous import team_task
+
+    w = await built(runner_env, tmp_path)
+    w.env.settings._goal_review_enabled = False
+    deliver = {"member": "Uploader", "title": "Upload it", "purpose": "delivery"}
+    if waits:  # a delivery that waits for another one still running: written with no run, started later
+        said, error = await assign(w, on=tools(w, arrival_n=2), **deliver)
+        assert not error, said
+        first = int(said.split()[1])  # "Task <n> was given to ..."
+        deliver = {**deliver, "member": "Checker", "title": "Check the upload", "after": [first]}
+    copy = team_task.write_copies
+
+    def copies(*args, **kwargs):  # the copy of its inputs, the assignment's last step before its commit
+        got = copy(*args, **kwargs)
+        w.env.settings._goal_review_enabled = flip
+        return got
+
+    monkeypatch.setattr(team_task, "write_copies", copies)
+    before = (await snapshot(w), [t.n for t in await rows(w)], [r.id for r in await runs(w)])
+    said, error = await assign(w, on=tools(w, arrival_n=3), **deliver)
+    if flip:
+        assert error and "deliver after the review passes: the owner switched the team review on" in said, said
+        assert (await snapshot(w), [t.n for t in await rows(w)], [r.id for r in await runs(w)]) == before
+    else:
+        assert not error and ("waits for task" in said) == waits, said
+        assert len(await rows(w)) == len(before[1]) + 1

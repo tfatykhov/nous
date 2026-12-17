@@ -386,6 +386,7 @@ class GoalTools:
             if kind == "done_claim" and row.team:
                 if not review_flow.enabled(self._settings):
                     unreviewed = True  # a late claim too: kept as before, never without its audit line
+                    self._store.publish_needs(s, off=True, day=None)  # not committed once the review is on
                 elif ended:  # a late call: a claim is made in an open session, under its work's PASS
                     raise _Refused(f"session {n} has ended, so it claims nothing; nothing was claimed")
                 else:

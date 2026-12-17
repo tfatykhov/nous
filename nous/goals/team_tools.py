@@ -1746,6 +1746,8 @@ class TeamTools:
                     task.check_rounds = round_n
                 if review_flow.enabled(settings):  # a new or redone task changes the work a review would see
                     await self._bind_cycle(s, row, goal, task)
+                elif task.purpose == "delivery":  # given out with the review off: not committed once it is on
+                    self._store.publish_needs(s, off=True, day=None)
                 dropped = await self._drop_held(s, row, goal, views, asked, task) if asked.retry is None else ""
                 _stopped, pending = waits_on(views, task.after)
                 budget = _handed_budget(goal, asked, files)
@@ -1858,7 +1860,8 @@ class TeamTools:
 
     async def _still_today(self, s: AsyncSession) -> None:
         """After an assignment's last read, before its commit: a delivery task bound to a PASS of a goal that runs
-        every day is refused, nothing written, once that day is over (``GoalStore.publish_check``)."""
+        every day is refused, nothing written, once that day is over, and one given out with the review off once it
+        is on (``GoalStore.publish_check``)."""
         try:
             await self._store.publish_check(s)
         except FinishMoved as moved:
