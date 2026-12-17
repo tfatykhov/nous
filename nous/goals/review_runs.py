@@ -534,6 +534,24 @@ def credited(
     return {name: merged(spans) for name, spans in got.items()}
 
 
+def newly_credited(
+    row: GoalReview, turns: Sequence[GoalReviewTurn], running: GoalReviewTurn, bound: Mapping[str, str]
+) -> bool:
+    """Whether ``running``'s run was shown and sent (``credited``) a character of the frozen texts that no other run of
+    its role of this review was: progress, for a run continued after its context filled."""
+    others = credited(row, [t for t in turns if t is not running], running.role, bound)
+    for name, spans in credited(row, [running], running.role, bound).items():
+        for a, b in spans:
+            at = a
+            for x, y in others.get(name, ()):
+                if x > at:
+                    break
+                at = max(at, y)
+            if at < b:
+                return True
+    return False
+
+
 def required(
     work: Mapping[str, Sequence[str]], cited: Mapping[str, Sequence[str]], briefs: Sequence[str]
 ) -> dict[str, Sequence[str]]:
@@ -601,6 +619,7 @@ async def briefs_of(s: AsyncSession, turns: Sequence[GoalReviewTurn], role: str)
     return list(await s.scalars(select(TeamTask.brief).where(TeamTask.id.in_(ids)))) if ids else []
 
 
+UNREAD = "Not read whole: "  # the block of a run sent back for an approval it had not read: no failed try
 REFUSED = "refused"  # in a run's coverage: its report's check sent an approval back unread (``report_problem``)
 
 
@@ -999,9 +1018,13 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
         if run is None
         else f"the run ended {run.status}" + (f" ({run.final_outcome})" if run.final_outcome else "")
     )
-    # an approval refused because the role was not shown every frozen file whole: here, or by its report's check
+    # an approval refused because the role was not shown every frozen file whole: here, or by its report's check in a
+    # run that then ended with no report
     unread = (
-        isinstance(running.coverage, dict) and running.coverage.get(REFUSED) is True and bool(owing(running.role)[1])
+        not ok
+        and isinstance(running.coverage, dict)
+        and running.coverage.get(REFUSED) is True
+        and bool(owing(running.role)[1])
     )
     if ok and run is not None:
         try:
@@ -1024,14 +1047,15 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
             return replace(
                 step, turn=("done", parsed.model_dump(), None), state=state, next=nxt, notes=(*notes, *shown(nxt))
             )
-    failed = sum(1 for t in turns if t.state == "failed") + 1
-    # Out of tries or runs, an approval made without reading is a hold: the review could not be run, never a verdict.
-    # Its reason names no file (it reaches the journal and the lead).
-    if failed > RETRIES:
-        held = Held("reviewer_unavailable", f"a second role run of this review failed, the {running.role}'s: {why}")
-        return replace(step, turn=("failed", None, why[:2000]), held=unread_held if unread else held)
+    # A run sent back unread is no failed try: the role reads on in its next run, bounded by the run cap only. Out of
+    # runs it is a hold, the review's means, never a verdict; its reason names no file (it reaches the journal).
+    why = f"{UNREAD}{why}" if unread else why
+    failed = sum(1 for t in turns if t.state == "failed" and not (t.block or "").startswith(UNREAD)) + (not unread)
     if runs >= ROLE_RUNS_MAX and unread:
         return replace(step, turn=("failed", None, why[:2000]), held=unread_held)
+    if failed > RETRIES:
+        held = Held("reviewer_unavailable", f"a second role run of this review failed, the {running.role}'s: {why}")
+        return replace(step, turn=("failed", None, why[:2000]), held=held)
     if runs >= ROLE_RUNS_MAX:
         return replace(step, turn=("failed", None, why[:2000]), state=state, next=_cap(state))
     again = review_judge.Next("run", running.role, running.exchange)

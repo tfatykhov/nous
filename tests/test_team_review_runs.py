@@ -978,10 +978,21 @@ async def test_a_reader_that_jumps_with_after_is_still_refused(runner_env, tmp_p
     assert 2 < a < 900 and b == 900, first.block  # the rows it jumped over, and only those
 
 
-async def test_an_approval_never_read_holds_the_review_when_the_tries_are_used_up(runner_env, tmp_path):  # noqa: F811
+async def test_an_approval_never_read_holds_the_review_when_the_runs_are_used_up(runner_env, tmp_path):  # noqa: F811
     w = await ready(runner_env, tmp_path)
-    assert await answer(w, {"verdict": "approve"}, read=False) == "started the reviewer, exchange 1"
-    assert await answer(w, {"verdict": "approve"}, read=False) == "held: reviewer_unavailable"
+    approve = {"verdict": "approve"}
+    assert await answer(w, approve, read=False) == "started the reviewer, exchange 1"
+    assert await answer(w, None, read=False) == "started the reviewer, exchange 1"  # the one retry: still there
+    for _ in range(review_runs.ROLE_RUNS_MAX - 3):
+        assert await answer(w, approve, read=False) == "started the reviewer, exchange 1"
+    assert [t.block.startswith(review_runs.UNREAD) for t in await turns(w) if t.state == "failed"] == [
+        True,
+        False,
+        True,
+        True,
+        True,
+    ]
+    assert await answer(w, approve, read=False) == "held: reviewer_unavailable"  # the sixth run: no run left
     cycle = await cycle_now(w)
     assert (cycle.state, cycle.hold_reason) == ("held", "reviewer_unavailable")  # the review's means, not the work
     [row] = await reviews(w)
@@ -1265,3 +1276,27 @@ async def test_reading_bound_to_another_candidate_counts_nothing(runner_env, tmp
         await s.commit()
     assert await answer(w, {"verdict": "approve"}, read=False) == "started the reviewer, exchange 1"
     assert "Not yet seen" in (await turns(w))[0].block
+
+
+def test_a_run_makes_progress_only_with_text_no_other_run_of_its_role_was_sent():
+    from types import SimpleNamespace
+
+    row = SimpleNamespace(agent_id="a", id="r", digest="d" * 64)
+    bound = {"f": "h"}
+
+    def turn(run: str, role: str, *spans) -> SimpleNamespace:
+        t = SimpleNamespace(role=role, run_id=run, state="done")
+        t.coverage = {
+            **review_runs.binding(row, role, run, bound),
+            "staged": [],
+            "read": {"f": [list(p) for p in spans]},
+        }
+        return t
+
+    first, critic = turn("1", "reviewer", (0, 100)), turn("2", "critic", (100, 200))
+    assert not review_runs.newly_credited(row, [first, critic, (now := turn("3", "reviewer", (20, 100)))], now, bound)
+    assert review_runs.newly_credited(row, [first, critic, (now := turn("3", "reviewer", (90, 101)))], now, bound)
+    assert not review_runs.newly_credited(row, [first, (now := turn("3", "reviewer"))], now, bound)  # nothing sent
+    now = turn("3", "reviewer", (150, 160))
+    now.coverage["digest"] = "e" * 64  # bound to another candidate: counts nothing
+    assert not review_runs.newly_credited(row, [first, now], now, bound)
