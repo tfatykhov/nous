@@ -57,7 +57,8 @@ SHARED_OUT_KEY = "team_shared_out"
 # The metadata key of a review role's run (``nous.goals.review_runs``): its result is the harness's to read, never
 # routed to the lead, and the run is shown nothing but its two inputs. Its value is the review's id.
 REVIEW_KEY = "team_review"
-# Of a review role's run whose review was frozen before the reading check: False, and the run is told the old reader.
+# Of a review role's run whose review checks reading: True. False, or no stamp (a run queued before the stamp), and the
+# run is told the old reader.
 REVIEW_CHECKED_KEY = "team_review_checked"
 
 # What a review role's run keeps free of the model's context for its next request: the reply (``max_tokens``) and
@@ -1386,7 +1387,7 @@ async def run_block(settings: Any, subtask: Any, task: TeamTask | None, images: 
     if record.purpose == "review":  # its two inputs and the review so far, nothing of the team's
         if REVIEW_KEY not in _metadata(subtask):
             raise TeamTaskError(CHANGED)
-        return review_block(files, checked=_metadata(subtask).get(REVIEW_CHECKED_KEY) is not False)
+        return review_block(files, checked=_metadata(subtask).get(REVIEW_CHECKED_KEY) is True)
     block = render_block(
         task,
         record.tools,

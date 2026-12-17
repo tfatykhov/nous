@@ -1331,6 +1331,31 @@ async def test_a_review_frozen_before_the_reading_check_keeps_its_reader(runner_
     assert "Nothing else can be read" in block and "cannot be cited" not in block
 
 
+@pytest.mark.parametrize("stamp", ["none", False, True])
+async def test_a_review_run_queued_before_the_stamp_is_told_the_old_reader(runner_env, tmp_path, stamp):  # noqa: F811
+    from nous.api.execution_context import ExecutionContext
+    from nous.goals.team_work import task_loader
+
+    w = await ready(runner_env, tmp_path)
+    [r1] = await turns(w)
+    async with w.db.session() as s:
+        run = await s.get(Subtask, r1.run_id)
+        meta = dict(run.metadata_)
+        meta.pop(team_task.REVIEW_CHECKED_KEY)  # queued by the code before the stamp
+        if stamp != "none":
+            meta[team_task.REVIEW_CHECKED_KEY] = stamp
+        run.metadata_ = meta
+        await s.commit()
+        run = await s.get(Subtask, r1.run_id)
+    team_task.set_task_loader(task_loader(w.db, w.agent, w.env.settings))
+    try:
+        block = await team_task.run_block(w.env.settings, run, ExecutionContext.for_subtask(run, "s").team_task)
+    finally:
+        team_task.set_task_loader(None)
+    assert ("Nothing else can be read" in block) is (stamp is not True)
+    assert ("An approval counts only once" in block) is (stamp is True)
+
+
 @pytest.mark.parametrize("value", [3, "2", True, None])
 async def test_a_review_frozen_under_an_unknown_reader_reads_nothing_and_holds(runner_env, tmp_path, value):  # noqa: F811
     w = await ready(runner_env, tmp_path)
