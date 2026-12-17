@@ -1207,7 +1207,8 @@ async def test_a_review_run_at_its_call_limit_ends_with_no_closing_call(runner_e
         await _role_loop(w, r1, [[(1, "read_goal_file", {"path": w.rel})]], max_tool_calls=1, token_cap=10**9)
     async with w.db.session() as s:
         coverage = (await s.scalar(select(GoalReviewTurn).where(GoalReviewTurn.task_id == r1.task_id))).coverage
-    assert not coverage.get("read")
+    assert w.rel not in coverage["read"] and [e["file"] for e in coverage["staged"]] == [w.rel]
+    assert review_runs.INTENT_FILE in coverage["read"]  # its brief: carried by the one request that went out
 
 
 async def test_a_review_run_gets_the_report_check_only_with_the_hooks_bound(runner_env, tmp_path):  # noqa: F811
