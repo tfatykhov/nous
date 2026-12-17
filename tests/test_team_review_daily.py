@@ -43,9 +43,7 @@ async def daily(runner_env, tmp_path, day: date):  # noqa: F811
 async def hold(w, reason: str = "reviewer_unavailable") -> None:
     async with w.db.session() as s:
         await s.execute(
-            update(GoalReviewCycle)
-            .where(GoalReviewCycle.goal_id == w.goal.id)
-            .values(state="held", hold_reason=reason)
+            update(GoalReviewCycle).where(GoalReviewCycle.goal_id == w.goal.id).values(state="held", hold_reason=reason)
         )
         await s.commit()
 
@@ -110,7 +108,8 @@ async def test_a_past_day_open_or_held_is_recorded_once_and_the_goal_runs_on(run
 
 
 async def test_a_held_day_whose_hold_was_told_gets_its_journal_line_and_no_second_message(
-    runner_env, tmp_path  # noqa: F811
+    runner_env,  # noqa: F811
+    tmp_path,
 ):
     yesterday = datetime.now(UTC).date() - timedelta(days=1)
     w = await daily(runner_env, tmp_path, yesterday)
@@ -274,7 +273,9 @@ async def waiting(w, day: date, *, ended: bool) -> None:
 
 @pytest.mark.parametrize("sweep_first", [False, True])
 async def test_an_unconfirmed_claimed_day_has_one_line_and_one_notice_whoever_closes_it(
-    runner_env, tmp_path, sweep_first  # noqa: F811
+    runner_env,  # noqa: F811
+    tmp_path,
+    sweep_first,
 ):
     yesterday = datetime.now(UTC).date() - timedelta(days=1)
     w = await daily(runner_env, tmp_path, yesterday)
@@ -292,7 +293,8 @@ async def test_an_unconfirmed_claimed_day_has_one_line_and_one_notice_whoever_cl
 
 
 async def test_the_next_days_cycle_made_before_the_sweep_ends_the_old_day_with_its_line_and_notice(
-    runner_env, tmp_path  # noqa: F811
+    runner_env,  # noqa: F811
+    tmp_path,
 ):
     today = datetime.now(UTC).date()
     yesterday = today - timedelta(days=1)
@@ -367,7 +369,8 @@ async def closed_day(w, day: date) -> None:
 
 
 async def test_a_hold_restarted_before_its_notice_is_left_and_the_next_notice_still_goes(
-    runner_env, tmp_path  # noqa: F811
+    runner_env,  # noqa: F811
+    tmp_path,
 ):
     w = await ready(runner_env, tmp_path)
     await give_up(w)
@@ -387,7 +390,8 @@ async def test_a_hold_restarted_before_its_notice_is_left_and_the_next_notice_st
 
 
 async def test_a_day_confirmed_before_its_hold_notice_is_left_and_the_next_notice_still_goes(
-    runner_env, tmp_path  # noqa: F811
+    runner_env,  # noqa: F811
+    tmp_path,
 ):
     today = datetime.now(UTC).date()
     w = await daily(runner_env, tmp_path, today)
@@ -447,7 +451,9 @@ async def test_one_notice_that_fails_never_stops_the_ones_after_it(runner_env, t
 
 @pytest.mark.parametrize("ended", [False, True])
 async def test_a_zone_change_keeps_the_stored_day_for_the_close_the_count_and_the_next_wake(
-    runner_env, tmp_path, ended  # noqa: F811
+    runner_env,  # noqa: F811
+    tmp_path,
+    ended,
 ):
     """Codex's restart: a session started at 01:00 UTC is New York's previous day; the zone is now UTC."""
     from test_goals_store import _zone_changed_start

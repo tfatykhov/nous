@@ -396,13 +396,15 @@ class GoalTools:
                     # The day the PASS was checked for, checked again with a fresh clock before the commit.
                     day = review_flow.applicable_day(self._settings, goal, row, row.started_at)
                     self._store.publish_needs(s, off=False, day=day)
-            claim = self._store.add_journal_row(
-                s, goal.id, kind, body, actor="chain", session_n=n, evidence=reviewed
-            )
+            claim = self._store.add_journal_row(s, goal.id, kind, body, actor="chain", session_n=n, evidence=reviewed)
             if unreviewed:
                 self._store.add_journal_row(
-                    s, goal.id, "state", "The owner has the team review off: this done claim was not reviewed.",
-                    actor="harness", session_n=n,
+                    s,
+                    goal.id,
+                    "state",
+                    "The owner has the team review off: this done claim was not reviewed.",
+                    actor="harness",
+                    session_n=n,
                 )
             waiting = told = checking = finished = False
             goal_id, session_id = goal.id, row.id

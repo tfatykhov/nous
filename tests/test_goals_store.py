@@ -1082,7 +1082,9 @@ async def test_a_day_kept_across_a_zone_change_closes_by_its_stored_day_and_skip
     stored = pacing.local_date(started, ZoneInfo("America/New_York"))  # the day the session was given
     goal, session = await _waiting_day(store)
     async with store._db.session() as s:
-        values = {"started_at": started, "sched_date": stored, **({"ended_at": started, "outcome": "no_step"} if ended else {})}
+        values = {"started_at": started, "sched_date": stored}
+        if ended:
+            values |= {"ended_at": started, "outcome": "no_step"}
         await s.execute(update(GoalSession).where(GoalSession.id == session.id).values(**values))
         await s.commit()
     await _claimed(store, goal)

@@ -677,7 +677,11 @@ async def test_settle_never_wakes_a_candidate_replaced_while_it_was_read(runner_
 @pytest.mark.parametrize("inbox_on", [True, False])
 @pytest.mark.parametrize("how", ["held before the reviewer", "passed by the critic"])
 async def test_a_restart_with_continuation_off_never_sends_the_leads_review_result_to_the_owner(
-    runner_env, tmp_path, monkeypatch, how, inbox_on  # noqa: F811
+    runner_env,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+    how,
+    inbox_on,
 ):
     w = await with_commits(runner_env, tmp_path, monkeypatch, found)
     if how == "held before the reviewer":
@@ -753,7 +757,10 @@ async def hold_the_goal(w, call):
 
 @pytest.mark.parametrize("how", ["collect", "advance", "give_up"])
 async def test_a_deadline_that_passes_while_a_step_waits_on_the_goal_publishes_nothing(
-    runner_env, tmp_path, monkeypatch, how  # noqa: F811
+    runner_env,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+    how,
 ):
     w = await with_commits(runner_env, tmp_path, monkeypatch, found)
     row = (await reviews(w))[-1]

@@ -9,7 +9,7 @@ import { get } from 'svelte/store';
 import { COMMANDS, COMMANDS_ON, OPTIONS, PACING, activityAnswer, awaitingProposal, awaitingQuestion, goalDetail, goalRow, goalToolsAnswer } from '../lib/testing/goalFixtures';
 import { goalSandbox } from '../lib/testing/sandboxFixtures';
 import { attentionOverride } from '../lib/stores/attention';
-import type { Action, GoalDetail } from '../lib/goals';
+import type { Action, GoalDetail, ReviewCycle } from '../lib/goals';
 
 // F114 goals PR 2: the Goals screen over the /goals routes. The fixtures have the shapes nous/api/goal_routes.py
 // answers with; every value is made up.
@@ -1176,10 +1176,10 @@ describe('Goals: a lost change of session settings', () => {
 });
 
 describe('Goals: the review of a team\'s work on its goal', () => {
-  const CYCLE = {
+  const CYCLE: ReviewCycle = {
     n: 1, version: 1, phase: 'reviewing', generation: 1, round: 0, sched_date: null, held_reason: null,
     findings: [], findings_total: 0, checks: [], checks_total: 0, can_restart: false,
-  } as const;
+  };
   const block = async (over: Partial<GoalDetail>) => {
     const goal = goalDetail({ id: 'r', ref: 'G-0005', title: 'Review me', team: true, ...over });
     install([goal]);

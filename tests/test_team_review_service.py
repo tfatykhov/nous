@@ -114,7 +114,8 @@ async def _hold(w, n: int, reason: str) -> dict:
 
 
 async def test_a_hold_of_the_reviews_own_means_restarts_again_without_using_the_one_restart(
-    runner_env, tmp_path  # noqa: F811
+    runner_env,  # noqa: F811
+    tmp_path,
 ):
     w = await ready(runner_env, tmp_path)
     for n, reason in ((1, "reviewer_unavailable"), (2, "no_capacity"), (3, "unresolved")):

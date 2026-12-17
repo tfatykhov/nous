@@ -71,7 +71,8 @@ async def test_a_claim_before_the_pass_is_refused_and_records_nothing(runner_env
 
 
 async def test_a_claim_after_the_pass_is_recorded_under_it_and_lets_the_harness_finish(
-    runner_env, tmp_path  # noqa: F811
+    runner_env,  # noqa: F811
+    tmp_path,
 ):
     w = await passed(runner_env, tmp_path)
     assert await problem(w) == "the lead has not claimed done since the review passed"
@@ -146,9 +147,7 @@ async def test_yesterdays_pass_is_no_pass_today(runner_env, tmp_path):  # noqa: 
     async with w.db.session() as s:  # the goal runs every day, and its cycle was yesterday's
         await s.execute(update(Goal).where(Goal.id == w.goal.id).values(daily_at_minute=9 * 60))
         await s.execute(
-            update(GoalReviewCycle)
-            .where(GoalReviewCycle.goal_id == w.goal.id)
-            .values(sched_date=date(2000, 1, 1))
+            update(GoalReviewCycle).where(GoalReviewCycle.goal_id == w.goal.id).values(sched_date=date(2000, 1, 1))
         )
         await s.commit()
     async with w.db.session() as s:
@@ -166,7 +165,6 @@ async def test_the_goal_note_tells_a_lead_the_order_only_while_the_review_is_on(
     w.env.settings._goal_review_enabled = False
     off = make_goal_tools(w.db, w.env.settings, w.store, ref)["goal_note"][0]["description"]
     assert "ready_for_review" not in off
-
 
 
 async def test_a_delivery_receipt_finishes_only_after_a_claim_under_the_pass(runner_env, tmp_path):  # noqa: F811
@@ -212,7 +210,9 @@ async def test_a_delivery_receipt_finishes_only_after_a_claim_under_the_pass(run
 
 
 async def test_the_drivers_tick_moves_a_review_and_tells_a_hold_after_a_restart(
-    runner_env, tmp_path, monkeypatch  # noqa: F811
+    runner_env,  # noqa: F811
+    tmp_path,
+    monkeypatch,
 ):
     """What a crash leaves (a role's run ended with nobody to read it, a hold whose notice was not written) the next
     tick after a boot heals: ``advance_reviews`` reads the run and writes the notice."""
@@ -242,7 +242,8 @@ async def test_the_drivers_tick_moves_a_review_and_tells_a_hold_after_a_restart(
 
 
 async def test_the_owner_confirming_a_held_goal_finishes_it_and_the_cycle_stays_held(
-    runner_env, tmp_path  # noqa: F811
+    runner_env,  # noqa: F811
+    tmp_path,
 ):
     w = await ready(runner_env, tmp_path)
     await give_up(w)
@@ -393,7 +394,8 @@ async def test_a_check_finishes_only_the_claim_it_confirmed_under_its_own_pass(r
 
 
 async def test_a_late_claim_after_the_session_ended_is_refused_on_audited_off_and_a_late_note_is_kept(
-    runner_env, tmp_path  # noqa: F811
+    runner_env,  # noqa: F811
+    tmp_path,
 ):
     from datetime import UTC, datetime
 
@@ -416,7 +418,9 @@ async def test_a_late_claim_after_the_session_ended_is_refused_on_audited_off_an
 
 
 async def test_a_one_off_made_daily_while_its_session_runs_keeps_work_given_out_while_off(
-    runner_env, tmp_path, monkeypatch  # noqa: F811
+    runner_env,  # noqa: F811
+    tmp_path,
+    monkeypatch,
 ):
     from datetime import UTC, datetime
 
@@ -480,7 +484,10 @@ async def snapshot(w) -> tuple:
 
 @pytest.mark.parametrize("finish", ["a check of the claim", "a receipt", "a receipt that closes its step only"])
 async def test_a_finish_made_with_the_review_off_is_not_committed_once_it_is_on(
-    runner_env, tmp_path, monkeypatch, finish  # noqa: F811
+    runner_env,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+    finish,
 ):
     w = await built(runner_env, tmp_path)
     w.env.settings._goal_review_enabled = False
@@ -503,6 +510,7 @@ async def test_a_finish_made_with_the_review_off_is_not_committed_once_it_is_on(
     before = await snapshot(w)
     with monkeypatch.context() as m:
         if finish == "a receipt that closes its step only":  # a member's work still runs: the step's own commit
+
             async def outstanding(*args):
                 w.env.settings._goal_review_enabled = True
                 return True
@@ -521,7 +529,10 @@ async def test_a_finish_made_with_the_review_off_is_not_committed_once_it_is_on(
 
 @pytest.mark.parametrize("zone", ["America/New_York", None])  # pacing on in New York, or off (UTC)
 async def test_midnight_while_a_receipt_is_checked_finishes_nothing(
-    runner_env, tmp_path, monkeypatch, zone  # noqa: F811
+    runner_env,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+    zone,
 ):
     from datetime import UTC, datetime, time, timedelta
     from zoneinfo import ZoneInfo
@@ -601,7 +612,11 @@ async def test_midnight_while_a_claim_is_checked_claims_nothing(runner_env, tmp_
 @pytest.mark.parametrize("zone", ["America/New_York", None])
 @pytest.mark.parametrize("waits", [False, True])
 async def test_midnight_while_a_delivery_is_assigned_assigns_nothing(
-    runner_env, tmp_path, monkeypatch, zone, waits  # noqa: F811
+    runner_env,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+    zone,
+    waits,
 ):
     from test_goal_teams_assign import rows, runs
 
