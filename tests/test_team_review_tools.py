@@ -153,8 +153,8 @@ async def test_a_role_run_out_of_context_that_read_more_is_continued_not_failed(
     assert await _out_of_context(w, monkeypatch, [[w.rel, 0, 100]]) == "started the reviewer, exchange 1"
     [first, second] = await turns(w)
     assert (first.state, second.attempt, second.state) == ("failed", 2, "running")
-    assert first.block.startswith(review_runs.CONTINUED + "the reviewer's run ran out of the model's context")
-    assert "ran out of the model's context; what it received counts" in (await task_of(w, second)).brief
+    assert first.block.startswith(review_runs.CONTINUED + "the reviewer's run ended before its report")
+    assert "ended before its report; what it received counts" in (await task_of(w, second)).brief
     # It read on past the first run: continued again. A continuation is not a failed try, so the retry is still there.
     assert await _out_of_context(w, monkeypatch, [[w.rel, 50, 200]]) == "started the reviewer, exchange 1"
     assert await answer(w, None) == "started the reviewer, exchange 1"  # malformed: retried once
@@ -174,7 +174,7 @@ async def test_a_role_run_out_of_context_that_read_nothing_new_holds_the_review(
     assert (await cycle_now(w)).hold_reason == "reviewer_unavailable"
     assert [(t.state, t.block) for t in await turns(w)][1] == (
         "failed",
-        "the reviewer's run ran out of the model's context: the run's history needs about 990,000 tokens",
+        "the reviewer's run ended before its report: the run's history needs about 990,000 tokens",
     )
 
 

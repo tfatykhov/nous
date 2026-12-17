@@ -458,7 +458,7 @@ def pages(lines: Sequence[str]) -> int:
     return n
 
 
-CONTINUED = "Continued: "  # a turn's block when its run ran out of context after reading more: not a failed try
+CONTINUED = "Continued: "  # a turn's block when its run ended before its report after reading more: no failed try
 
 # ---- what a role was shown (migration 154) -----------------------------------------------------------------------
 #
@@ -922,7 +922,7 @@ def brief(
     turn = words[(role, exchange == 1)] if role == "reviewer" else words[("critic", True)]
     spec = review_judge.envelope_spec(role, exchange, str(row.digest))
     again = (
-        "\n\nYour last run of this turn ran out of the model's context; what it received counts."
+        "\n\nYour last run of this turn ended before its report; what it received counts."
         if rejected and rejected.startswith(CONTINUED)
         else f"\n\nYour last try at this turn was rejected: {rejected[:500]}. Correct that; the rules are the same."
         if rejected
@@ -1093,10 +1093,11 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
         )
 
     unread_held = Held("reviewer_unavailable", "an approval was given before every frozen file was read whole")
-    # A run that read on, out of context (CONTINUED) or sent back unread having been sent text no earlier run of its
-    # role was (UNREAD), reads the work and judges nothing: it counts toward READING_RUNS_MAX, never ROLE_RUNS_MAX, so
-    # no work is too long to review. A run sent back unread with nothing new read counts as a role run; when such runs
-    # used up the role runs and the judge still wants one, that is the review's means, a hold, never _cap's verdict.
+    # A run that read on, ended before its report (CONTINUED) or sent back unread having been sent text no earlier run
+    # of its role was (UNREAD), reads the work and judges nothing: it counts toward READING_RUNS_MAX, never
+    # ROLE_RUNS_MAX, so no work is too long to review. A run sent back unread with nothing new read counts as a role
+    # run; when such runs used up the role runs and the judge still wants one, that is the review's means, a hold, never
+    # _cap's verdict.
     reads = [
         t
         for at, t in enumerate(turns)
@@ -1159,7 +1160,7 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
             )
     if run is not None and (run.error or "").startswith(f"{team_task.ReviewContextFull.__name__}:"):
         # Not a failure: a fresh run reads on from what this one received. One that received nothing new would loop.
-        why = f"the {running.role}'s run ran out of the model's context: {run.error.split(':', 1)[1].strip()}"
+        why = f"the {running.role}'s run ended before its report: {run.error.split(':', 1)[1].strip()}"
         if len(reads) >= READING_RUNS_MAX or not newly_credited(row, turns, running, bound):
             return replace(step, turn=("failed", None, why[:2000]), held=Held("reviewer_unavailable", why[:2000]))
         again = review_judge.Next("run", running.role, running.exchange)
