@@ -6,11 +6,13 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from nous.goals import review_contract, review_flow
+from nous.goals.quote import neutralize
 from nous.goals.review_contract import CycleView, RestartResult, ReviewActionRefused, ReviewView
-from nous.storage.models import Goal, GoalReview, GoalReviewCycle, GoalSession
+from nous.goals.store import JOURNAL_MAX_CHARS, clip
+from nous.storage.models import Goal, GoalReview, GoalReviewCycle, GoalSession, TeamTask
 
 TERMINAL_GOALS = ("done", "failed", "cancelled")
 RESTARTED = "restart"  # a cycle's opened_by when Restart fixing opened it
@@ -19,7 +21,7 @@ RESTARTED = "restart"  # a cycle's opened_by when Restart fixing opened it
 QUALITY_HOLDS = ("two_failed_reviews", "unresolved")
 
 
-async def _restart_used(s: Any, cycle: GoalReviewCycle) -> bool:
+async def restart_used(s: Any, cycle: GoalReviewCycle) -> bool:
     """Whether Restart fixing already released a quality hold of the goal (that cycle is ``superseded``)."""
     used = await s.scalar(
         select(GoalReviewCycle.n)
@@ -102,7 +104,7 @@ class GoalReviewService:
                 return ReviewView(enabled=enabled, model=model, cycle=None)
             latest = await review_flow.latest_review(s, cycle)
             failed = min(2, await review_flow.failures(s, cycle))
-            used = cycle.state == "held" and await _restart_used(s, cycle)
+            used = cycle.state == "held" and await restart_used(s, cycle)
             goal = await s.scalar(select(Goal).where(Goal.id == cycle.goal_id, Goal.agent_id == agent_id))
         phase = phase_of(cycle, latest)
         held = cycle.hold_reason if phase == "held" else None
@@ -127,8 +129,9 @@ class GoalReviewService:
 
     async def restart_fixing(self, agent_id: str, goal_id: str, *, n: int, version: int, actor: str) -> RestartResult:
         """Under the session's, the goal's and the cycle's locks: compare ``n`` and ``version``, check that the
-        cycle may restart (``restart_refusal``), carry its findings into cycle n+1 and resume the goal once, in one
-        transaction."""
+        cycle may restart (``restart_refusal``), carry its findings and its build tasks into cycle n+1 (the work stays
+        the work: its outputs, and its tasks that did not finish), tell the lead the findings in the journal and
+        resume the goal once, in one transaction."""
         gid = uuid.UUID(goal_id)
         async with self._db.session() as s:
             await s.execute(  # the order every writer takes: the open session, the goal, the cycle
@@ -145,7 +148,7 @@ class GoalReviewService:
             cycle = await review_flow.current_cycle(s, agent_id, gid)
             if goal is None or cycle is None or (cycle.n, cycle.version) != (n, version):
                 raise ReviewActionRefused("stale", "the review changed since it was shown: look again")
-            if (why := restart_refusal(goal, cycle, await _restart_used(s, cycle))) is not None:
+            if (why := restart_refusal(goal, cycle, await restart_used(s, cycle))) is not None:
                 raise ReviewActionRefused("ineligible", why)
             now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
             latest = await review_flow.latest_review(s, cycle)
@@ -169,15 +172,27 @@ class GoalReviewService:
                     carried=carried[:50],
                 )
             )
+            await s.flush()  # the new cycle exists before its tasks point at it
+            await s.execute(
+                update(TeamTask)
+                .where(
+                    TeamTask.agent_id == agent_id,
+                    TeamTask.goal_id == gid,
+                    TeamTask.cycle_n == cycle.n,
+                    TeamTask.purpose == "build",
+                )
+                .values(cycle_n=cycle.n + 1)
+                .execution_options(synchronize_session=False)
+            )
             if goal.state == "paused" and goal.pause_reason == "waiting_for_owner" and goal.pending_request is None:
                 goal.state, goal.pause_reason, goal.next_wake_at, goal.updated_at = "active", None, now, now
-            self._store.add_journal_row(
-                s,
-                gid,
-                "state",
+            said = (
                 f"The owner restarted the fixing: review cycle {cycle.n + 1} opened with "
-                f"{len(carried)} finding(s) carried",
-                actor=actor,
+                f"{len(carried)} finding(s) carried"
             )
+            if carried:  # the reviewer's words: data for the lead, escaped as any member's report
+                found = "\n".join(f"- {clip(neutralize(str(text)), 600)}" for text in carried[:50])
+                said += f". Fix these, then call ready_for_review again:\n{found}"
+            self._store.add_journal_row(s, gid, "state", clip(said, JOURNAL_MAX_CHARS), actor=actor)
             await s.commit()
         return RestartResult(n=cycle.n + 1)

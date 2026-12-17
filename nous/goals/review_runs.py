@@ -1250,13 +1250,16 @@ async def tell_hold(s: AsyncSession, settings: Any, goal: Goal, cycle: GoalRevie
     harness's fixed words: never the reviewer's text. ``notice_sent`` once it is written, or was already."""
     if cycle.state != "held" or cycle.notice_sent or cycle.notice_key is None:
         return
+    from nous.goals.review_service import restart_refusal, restart_used  # it imports this module's neighbours only
+
     ref = owner_message.label(goal)
     why = HOLD_WORDS.get(str(cycle.hold_reason), "its review stopped")
-    then = (
-        "it runs again on its next day; you can pause or finish it on the Goals screen"
-        if goal.daily_at_minute is not None
-        else "on the Goals screen, restart the fixing, confirm it done or cancel it"
-    )
+    if goal.daily_at_minute is not None:
+        then = "it runs again on its next day; you can pause or finish it on the Goals screen"
+    elif restart_refusal(goal, cycle, await restart_used(s, cycle)) is None:
+        then = "on the Goals screen, restart the fixing, confirm it done or cancel it"
+    else:  # the one restart of a quality hold is used
+        then = "on the Goals screen, confirm it done or cancel it"
     written = await owner_message.tell_owner(
         s,
         goal.agent_id,

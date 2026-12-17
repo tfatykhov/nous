@@ -9,7 +9,7 @@ import pytest
 from f099_support import env_factory, runner_env  # noqa: F401
 from goals_support import reset_goal_report_channel  # noqa: F401
 from review_contract_fixtures import phase_cycles
-from sqlalchemy import update
+from sqlalchemy import select, update
 from test_team_review_runs import BUG, answer, cycle_now, goal_now, ready
 
 from nous.api.goal_routes import _review_shape_problem
@@ -187,3 +187,79 @@ async def test_an_outage_restart_grants_no_fresh_round(runner_env, tmp_path):  #
     assert await answer(w, {"verdicts": [{"id": "F1", "verdict": "AGREE"}]}) == "findings"
     cycle = await cycle_now(w)
     assert (cycle.n, cycle.state, cycle.hold_reason) == (2, "held", "two_failed_reviews")
+
+
+async def restart(w) -> None:
+    held = (await view(w))["cycle"]
+    await service(w).restart_fixing(w.agent, str(w.goal.id), n=held["n"], version=held["version"], actor="owner")
+
+
+async def test_a_restart_keeps_the_work_so_the_same_files_go_to_review_again(runner_env, tmp_path):  # noqa: F811
+    from test_goal_teams_assign import tools
+    from test_team_review_finish import give_up
+    from test_team_review_ready import SUMMARY
+
+    w = await ready(runner_env, tmp_path)
+    await give_up(w)
+    await restart(w)
+    said, error = await tools(w, arrival_n=2).ready_for_review(summary=SUMMARY, outputs=[w.rel])
+    assert not error, said  # task 1's output is still the work's: no task redone
+    assert (await cycle_now(w)).n == 2
+
+
+async def test_a_task_that_failed_before_a_restart_still_holds_the_work_back(runner_env, tmp_path):  # noqa: F811
+    from test_goal_teams_assign import tools
+    from test_team_review_finish import give_up
+    from test_team_review_ready import SUMMARY
+
+    from nous.storage.models import Subtask, TeamTask
+
+    w = await ready(runner_env, tmp_path)
+    await give_up(w)
+    async with w.db.session() as s:
+        run = await s.scalar(
+            select(TeamTask.run_id).where(TeamTask.goal_id == w.goal.id, TeamTask.n == 1, TeamTask.purpose == "build")
+        )
+        await s.execute(update(Subtask).where(Subtask.id == run).values(status="failed", final_outcome="failed"))
+        await s.commit()
+    await restart(w)
+    said, error = await tools(w, arrival_n=2).ready_for_review(summary=SUMMARY, outputs=[])  # a summary alone
+    assert error and "task 1 is failed" in said, said
+
+
+async def test_the_findings_carried_by_a_restart_reach_the_lead_in_the_journal(runner_env, tmp_path):  # noqa: F811
+    from goals_support import journal
+
+    w = await ready(runner_env, tmp_path)
+    await fail_twice(w)
+    await restart(w)
+    [row] = [r for r in await journal(w, w.goal, "state") if r.text.startswith("The owner restarted the fixing")]
+    assert "Fix these, then call ready_for_review again" in row.text and "wrong price" in row.text
+
+
+async def test_the_hold_notice_offers_restart_only_while_a_restart_is_allowed(runner_env, tmp_path):  # noqa: F811
+    import uuid
+
+    from goals_support import inbox
+
+    from nous.goals import review_runs
+
+    w = await ready(runner_env, tmp_path)
+
+    async def notice(n: int) -> str:
+        key = uuid.uuid4()
+        async with w.db.session() as s:
+            where = (GoalReviewCycle.goal_id == w.goal.id, GoalReviewCycle.n == n)
+            await s.execute(update(GoalReviewCycle).where(*where).values(notice_key=key, notice_sent=False))
+            await s.commit()
+        await review_runs.send_notices(w.db, w.env.settings)
+        [message] = await inbox(w, source_id=key)
+        return message.body
+
+    await _hold(w, 1, "unresolved")
+    assert "restart the fixing" in await notice(1)
+    await restart(w)  # the one restart of a quality hold
+    await _hold(w, 2, "unresolved")
+    assert "restart the fixing" not in (body := await notice(2)) and "confirm it done or cancel it" in body
+    await _hold(w, 2, "reviewer_unavailable")  # its own means: free again
+    assert "restart the fixing" in await notice(2)
