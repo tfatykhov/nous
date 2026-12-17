@@ -4,7 +4,7 @@ All notable changes to Nous. Release notes for each version also live on the [Gi
 
 # v1.6.0 — The Reviewed Team
 
-**154 commits, 87 pull requests, 537 files changed since v1.5.0** (December 1 → December 17, 2026)
+**158 commits, 87 pull requests, 539 files changed since v1.5.0** (December 1 → December 17, 2026)
 
 v1.5.0 let Nous work as a team. v1.6.0 makes the owner able to trust what the team hands back: **before a team goal can be finished, its work is frozen and checked by a reviewer and a critic**, and only a pass lets the team claim done. Beside that, a team now builds in repositories it makes itself, picks each member's model by how hard the task is, sees the files earlier tasks kept, and hands off faster; and most of Nous's settings can be read and changed on a Settings screen.
 
@@ -12,7 +12,7 @@ v1.5.0 let Nous work as a team. v1.6.0 makes the owner able to trust what the te
 
 ## Highlights
 
-- **Team review.** Before a team goal is marked done, what the team made is frozen and checked against the goal's intent by two reserved team members, a reviewer and a critic, in at most 3 exchanges. A pass is needed before the team can claim done. Findings go back to the lead to fix. Two failed reviews hold the goal for the owner, who sees why. On by default; the owner can turn it off live on the Team tab.
+- **Team review.** Before a team goal is marked done, what the team made is frozen and checked against the goal's intent by two reserved team members, a reviewer and a critic, in at most 3 exchanges. A pass is needed before the team can claim done; the owner can still confirm a goal that waits for them. Findings go back to the lead to fix. Two failed reviews hold the goal for the owner, who sees why. On by default; the owner can turn it off live on the Team tab.
 - **The Settings screen.** Recall, storage, sleep, models, records and background-work settings can be read and changed from the dashboard, with where each value comes from, and apply live. Most need no restart.
 - **Teams that build code.** A goal's team can make its own private repositories, build in them, open and merge its own pull requests and deploy from them. Members see the files earlier tasks of their goal kept.
 - **A model for each task.** The lead rates a task simple, standard or hard, and the harness picks the member's model from the owner's list.
@@ -22,20 +22,20 @@ v1.5.0 let Nous work as a team. v1.6.0 makes the owner able to trust what the te
 
 ---
 
-## Team Review *(on by default, #TBD)*
+## Team Review *(on by default, #1091)*
 
 ### What happens
-- **The work is frozen.** When the lead says the work is ready, the harness freezes a copy of what the team made and the files it kept. A pass on one version never covers a later one: changed work is frozen and reviewed again. A binary file, such as an image or an archive, is shown to the reviewer by its name, size, type and checksum; it does not stop the review.
+- **The work is frozen.** When the lead says the work is ready, the harness freezes a copy of the outputs the team named and the commits it declared. A pass on one version never covers a later one: changed work is frozen and reviewed again. A binary file, such as an image or an archive, is shown to the reviewer by its name, size, type and checksum; it does not stop the review.
 - **A reviewer and a critic.** Two reserved team members use the `adversarial-review` skill, which must exist: without it the review cannot run and the goal is held with that reason. The reviewer checks the work against the goal's intent, not against how it is delivered, and the critic checks the review. At most 3 exchanges per review. The model is `auto` (Sonnet 5.5 for small work, Opus 5.5 for large) or a model of the owner's list.
-- **A pass comes before done.** The lead cannot hand out a delivery task or claim the goal done without a pass of the work as it is now; neither can a delivery receipt or a check finish the goal without one. Pull request, merge and deploy happen only after the pass. Work given out while the review was off is reviewed once it is on again. The review does not intercept sends.
+- **A pass comes before done.** The lead cannot hand out a delivery task or claim the goal done without a pass of the work as it is now; neither can a delivery receipt or a check finish the goal without one. The lead is told to open pull requests, merge and deploy only after the pass; the harness checks the delivery tasks it hands out, not actions taken outside them. Work given out while the review was off is reviewed once it is on again. The review does not intercept sends. The owner can still confirm a goal that waits for them.
 - **Findings go back.** What the review finds goes to the lead, who fixes it and asks again.
 - **Two failed reviews hold the goal.** The goal waits for the owner. A review that could not run, a reviewer and critic that could not agree, and too little budget left also hold the goal. Why it is held is shown in words, with the harness's own reason when the review could not run.
-- **Restart fixing** releases a held goal. The work the team made so far stays with the goal, and the lead is told the findings it carries into the next round. A hold for the reviewers' disagreement or two failed reviews can be restarted once; a hold because the review could not run or the budget ran out can be restarted again.
+- **Restart fixing** releases a held one-off goal. The work the team made so far stays with the goal, and the lead is told the findings it carries into the next round. A hold for the reviewers' disagreement or two failed reviews can be restarted once; a hold because the review could not run or the budget ran out can be restarted again.
 - **The harness checks the commits.** For code, the lead pushes a work branch before the review and the harness checks the team's pushed commits itself. The reviewer and the critic run no command, and the reviewer runs no tests in this release.
 - **Daily goals.** A pass counts for its own day only. A day that is not confirmed is closed with one journal line and one owner notice, and the goal runs again the next day. A held day the owner was told of gets no second message at midnight. A day the owner confirmed takes no new work or review until the next day.
 
 ### What the owner sees
-- **Goals screen:** a team goal's page shows a review block once it has a review: its phase in words (Work in progress, Waiting for review, Being reviewed, Fixes needed, Review passed, Held: needs you), its failed reviews out of 2, why it is held, the findings and checks as text, and a "Restart fixing" button, confirmed first, shown only when it can be used.
+- **Goals screen:** a team goal's page shows a review block once it has a review: its phase in words (Work in progress, Waiting for review, Being reviewed, Fixes needed, Review passed, Held: needs you), its failed reviews out of 2, why it is held, the findings as text, and a "Restart fixing" button, confirmed first, shown only when it can be used.
 - **Team tab:** the card "Review a team's work before its goal is marked done" has two settings, an on/off switch and the reviewer's model. Both apply live with no restart. Turning the switch off asks to be confirmed; a goal that is already held stays held, and a team's goal is then marked done without a review, as before, and its journal says so.
 
 ### Under it
