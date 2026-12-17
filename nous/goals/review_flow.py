@@ -1,9 +1,10 @@
 """The team review as a step before done (codex-tasks/TEAM-REVIEW-FLOW-BUILD-2026-12-16.md, decision 65de7f90).
 
 The lead of a team goal declares the finished work ready (``ready_for_review``). The harness freezes it: the goal's
-intent, the lead's summary, a hashed copy of every named output and the commits it names. A reviewer and a critic then
-review that frozen candidate. Findings go back to the team, and the lead declares the fixed work ready again. A done
-claim needs a current PASS. Sends are not gated, and solo goals are unchanged.
+intent, the lead's summary, a hashed copy of every named output and of each file the owner attached to the goal, and
+the commits it names. A reviewer and a critic then review that frozen candidate. Findings go back to the team, and
+the lead declares the fixed work ready again. A done claim needs a current PASS. Sends are not gated, and solo goals
+are unchanged.
 
 The cycle helpers run in the caller's transaction with the session and goal rows already locked (the goals code's
 order: session, then goal, then cycle). Nothing here commits. The switch and the model are read live, never cached.

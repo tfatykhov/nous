@@ -10,10 +10,11 @@ routed to the lead (``team_task.REVIEW_KEY``). An outcome is written into the la
 harness's words, which wakes the lead once.
 
 A role sees two inputs and nothing else: INTENT (the goal's title, objective and done-when verbatim, with the one span
-left out of scope) and WHAT WAS DONE (the lead's summary and the frozen files, by their original paths). It reads the
-frozen copies only (``read_frozen``). No team chat, memory, rules, guidance, shared folder or handed-on files, and no
-command: the commits a candidate names are checked by the harness before the first role starts (``collect``), and what
-git printed is frozen as one more file each, ``COMMITS/<n>-<owner>-<name>.txt``.
+left out of scope, and the files the owner attached to the goal, frozen as ``ATTACHMENTS/<id>.<ext>``) and WHAT WAS
+DONE (the lead's summary and the frozen files, by their original paths). It reads the frozen copies only
+(``read_frozen``). No team chat, memory, rules, guidance, shared folder or handed-on files, and no command: the commits
+a candidate names are checked by the harness before the first role starts (``collect``), and what git printed is
+frozen as one more file each, ``COMMITS/<n>-<owner>-<name>.txt``.
 """
 
 from __future__ import annotations
@@ -210,9 +211,9 @@ def texts(row: GoalReview) -> dict[str, list[str]]:
 
 
 READABLE_FIRST = (
-    "If it may hold the specification or any requirement, do not approve: raise a finding that asks the owner for a "
-    f"readable version (a .md or .txt file), citing the line of {INTENT_FILE} it falls under. Its name, size and hash "
-    "cannot show that the work complies."
+    "If INTENT points to this file, or it may hold the specification, do not approve: raise a finding that asks the "
+    f"owner for a readable version (a .md or .txt file), citing the line of {INTENT_FILE} it falls under. Its name, "
+    "size and hash cannot show that the work complies."
 )
 
 

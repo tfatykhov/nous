@@ -13,6 +13,7 @@ from goals_support import reset_goal_report_channel  # noqa: F401
 from sqlalchemy import select, text, update
 from test_goal_teams_assign import assign, tools, world
 from test_team_review_ready import SUMMARY, finish_runs, out_file, reviews, stale
+from test_team_review_ready_fixes import during_freeze
 from test_team_review_runs import SKILL_TEXT, TEXT, _context, _dispatcher, answer, turns
 
 from nous import team_task
@@ -86,6 +87,9 @@ async def test_an_attached_spec_is_in_the_brief_and_read_as_text(runner_env, tmp
         items = {i.name: i for i in await s.scalars(select(GoalReviewItem).where(GoalReviewItem.review_id == row.id))}
     assert (items[name].role, items[name].original_path) == ("attachment", spec["path"])
     assert items[w.rel].role == "deliverable"
+    selected = {"summary": SUMMARY, "commits": [], "outputs": review_flow.locators([w.rel])}
+    without = [{"role": "deliverable", "name": w.rel, "sha256": items[w.rel].sha256}]
+    assert row.digest != review.candidate_digest(without, selected, [], row.criteria_rev)  # the files are bound
 
     brief, r1 = await role_brief(w)
     intent, rest = brief.split("## THE OWNER'S FILES", 1)
@@ -160,6 +164,22 @@ async def test_a_changed_attachment_makes_the_review_stale(runner_env, tmp_path,
     assert await stale(w, row) is None
     await attachments.remove(w.db, w.env.settings, w.goal.id, spec["id"])
     assert await stale(w, row) == "the goal's files changed after the work was frozen"
+
+
+async def test_a_file_attached_during_the_freeze_refuses_it(runner_env, tmp_path, monkeypatch, no_reviewer):  # noqa: F811
+    w = await world(runner_env, tmp_path)
+    said, error = await assign(w)
+    assert not error, said
+    rel = out_file(w, 1, "prices.csv", TEXT)
+    await finish_runs(w)
+
+    async def attach():
+        await attachments.add(w.db, w.env.settings, w.goal.id, "spec.md", SPEC.encode())
+
+    during_freeze(monkeypatch, attach)
+    said, error = await tools(w).ready_for_review(summary=SUMMARY, outputs=[rel])
+    assert error and "the goal's files changed while the work was frozen" in said, said
+    assert await reviews(w) == []
 
 
 async def test_a_file_attached_after_a_freeze_with_none_makes_it_stale(runner_env, tmp_path, no_reviewer):  # noqa: F811
