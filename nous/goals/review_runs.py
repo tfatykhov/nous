@@ -423,6 +423,39 @@ def pages(lines: Sequence[str]) -> int:
     return n
 
 
+CONTINUED = "Continued: "  # a turn's block when its run ran out of context after reading more: not a failed try
+
+
+def read_more(row: GoalReview, turns: Sequence[GoalReviewTurn], running: GoalReviewTurn) -> bool:
+    """Whether read_goal_file served ``running``'s run a character of a frozen file that no other run of its role was
+    served (the review's ``served`` record, [name, start, end] by run task)."""
+    record = row.request.get("served")
+    record = record if isinstance(record, dict) else {}
+
+    def spans(task_id: Any) -> list[tuple[str, int, int]]:
+        got = record.get(str(task_id))
+        return [
+            (iv[0], iv[1], iv[2])
+            for iv in (got if isinstance(got, list) else [])
+            if isinstance(iv, list) and len(iv) == 3 and isinstance(iv[0], str) and all(type(x) is int for x in iv[1:])
+        ]
+
+    before: dict[str, list[tuple[int, int]]] = {}
+    for t in turns:
+        if t.role == running.role and t.task_id != running.task_id:
+            for name, a, b in spans(t.task_id):
+                before.setdefault(name, []).append((a, b))
+    for name, a, b in spans(running.task_id):
+        at = a
+        for x, y in sorted(before.get(name, [])):
+            if x > at:
+                break
+            at = max(at, y)
+        if at < b:
+            return True
+    return False
+
+
 def read_size(lines: Sequence[str]) -> str:
     """A text's lines and the read_goal_file calls that read it, as a role's brief says them."""
     n = pages(lines)
@@ -521,7 +554,10 @@ def brief(
     turn = _ROLE_WORDS[(role, exchange == 1)] if role == "reviewer" else _ROLE_WORDS[("critic", True)]
     spec = review_judge.envelope_spec(role, exchange, str(row.digest))
     again = (
-        f"\n\nYour last try at this turn was rejected: {rejected[:500]}. Correct that; the rules are the same."
+        "\n\nYour last run of this turn ran out of the model's context; what it read counts. Read on where it "
+        "stopped, then finish the turn."
+        if rejected and rejected.startswith(CONTINUED)
+        else f"\n\nYour last try at this turn was rejected: {rejected[:500]}. Correct that; the rules are the same."
         if rejected
         else ""
     )
@@ -696,10 +732,14 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
                 nxt = _cap(state)
             return replace(step, turn=("done", parsed.model_dump(), None), state=state, next=nxt)
     if run is not None and (run.error or "").startswith(f"{team_task.ReviewContextFull.__name__}:"):
-        # The same run again would fill the same context: held at once, the reason the run's own.
+        # Not a failure: a fresh run reads on from what this one read. One that read nothing new would loop: held.
         why = f"the {running.role}'s run ran out of the model's context: {run.error.split(':', 1)[1].strip()}"
-        return replace(step, turn=("failed", None, why[:2000]), held=Held("reviewer_unavailable", why[:2000]))
-    failed = sum(1 for t in turns if t.state == "failed") + 1
+        if runs >= ROLE_RUNS_MAX or not read_more(row, turns, running):
+            return replace(step, turn=("failed", None, why[:2000]), held=Held("reviewer_unavailable", why[:2000]))
+        again = review_judge.Next("run", running.role, running.exchange)
+        turn = ("failed", None, (CONTINUED + why)[:2000])
+        return replace(step, turn=turn, state=state, next=again, attempt=running.attempt + 1)
+    failed = sum(1 for t in turns if t.state == "failed" and not (t.block or "").startswith(CONTINUED)) + 1
     if failed > RETRIES:
         held = Held("reviewer_unavailable", f"a second role run of this review failed, the {running.role}'s: {why}")
         return replace(step, turn=("failed", None, why[:2000]), held=held)

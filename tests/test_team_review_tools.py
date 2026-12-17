@@ -11,8 +11,10 @@ from unittest.mock import AsyncMock
 import pytest
 from f099_support import env_factory, runner_env, use  # noqa: F401
 from goals_support import reset_goal_report_channel  # noqa: F401
+from sqlalchemy import update
 from team_support import team_world
-from test_team_review_runs import TOOLS, cycle_now, ready, step, turns
+from test_team_review_ready import reviews
+from test_team_review_runs import TOOLS, answer, cycle_now, ready, step, turns
 
 from nous import team_task, worker_options
 from nous.api.execution_context import ExecutionContext
@@ -22,7 +24,7 @@ from nous.goals import review_runs
 from nous.goals.team_tools import side_of
 from nous.goals.team_work import task_loader
 from nous.handlers.subtask_executor import execute_hardened
-from nous.storage.models import Subtask
+from nous.storage.models import GoalReview, Subtask, TeamTask
 
 
 def test_the_roles_get_a_members_tools_that_read_nothing_private_and_send_nothing_out():
@@ -125,12 +127,15 @@ async def test_a_review_run_with_no_room_left_stops_before_its_next_call(runner_
     await _a_turn(runner_env, monkeypatch, False, context_window=20_000)  # any other run: as before
 
 
-@pytest.mark.postgres_only
-async def test_a_role_run_that_ran_out_of_context_holds_the_review_at_once(runner_env, tmp_path, monkeypatch):  # noqa: F811
-    w = await ready(runner_env, tmp_path)
-    [turn] = await turns(w)
+async def _out_of_context(w, monkeypatch, served: list) -> str | None:  # noqa: F811
+    """The running role's run reads ``served`` ([name, start, end]), runs out of context; then one step."""
+    running = next(t for t in await turns(w) if t.state == "running")
+    [row] = (await reviews(w))[-1:]
     async with w.db.session() as s:
-        run = await s.get(Subtask, turn.run_id)
+        record = {**row.request, "served": {**row.request.get("served", {}), str(running.task_id): served}}
+        await s.execute(update(GoalReview).where(GoalReview.id == row.id).values(request=record))
+        await s.commit()
+        run = await s.get(Subtask, running.run_id)
 
     async def run_turn(**_kwargs):
         raise team_task.ReviewContextFull("the run's history needs about 990,000 tokens")
@@ -141,10 +146,69 @@ async def test_a_role_run_that_ran_out_of_context_holds_the_review_at_once(runne
         await execute_hardened(run, "subtask-review", runner=w.env.runner, heart=w.env.heart, settings=w.env.settings)
     finally:
         team_task.set_task_loader(None)
-    assert await step(w) == "held: reviewer_unavailable"  # no second run: it would fill the same context
+    return await step(w)
+
+
+@pytest.mark.postgres_only
+async def test_a_role_run_out_of_context_that_read_more_is_continued_not_failed(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    assert await _out_of_context(w, monkeypatch, [[w.rel, 0, 100]]) == "started the reviewer, exchange 1"
+    [first, second] = await turns(w)
+    assert (first.state, second.attempt, second.state) == ("failed", 2, "running")
+    assert first.block.startswith(review_runs.CONTINUED + "the reviewer's run ran out of the model's context")
+    assert "ran out of the model's context; what it read counts" in (await task_of(w, second)).brief
+    # It read on past the first run: continued again. A continuation is not a failed try, so the retry is still there.
+    assert await _out_of_context(w, monkeypatch, [[w.rel, 50, 200]]) == "started the reviewer, exchange 1"
+    assert await answer(w, None) == "started the reviewer, exchange 1"  # malformed: retried once
+    assert [(t.attempt, t.state) for t in await turns(w)] == [
+        (1, "failed"),
+        (2, "failed"),
+        (3, "failed"),
+        (4, "running"),
+    ]
+
+
+@pytest.mark.postgres_only
+async def test_a_role_run_out_of_context_that_read_nothing_new_holds_the_review(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    assert await _out_of_context(w, monkeypatch, [[w.rel, 0, 100]]) == "started the reviewer, exchange 1"
+    assert await _out_of_context(w, monkeypatch, [[w.rel, 10, 90]]) == "held: reviewer_unavailable"  # it would loop
     assert (await cycle_now(w)).hold_reason == "reviewer_unavailable"
-    [failed] = await turns(w)
-    assert (failed.state, failed.block) == (
+    assert [(t.state, t.block) for t in await turns(w)][1] == (
         "failed",
         "the reviewer's run ran out of the model's context: the run's history needs about 990,000 tokens",
     )
+
+
+@pytest.mark.postgres_only
+async def test_continuations_end_at_the_reviews_role_runs(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    for n in range(1, review_runs.ROLE_RUNS_MAX):
+        assert await _out_of_context(w, monkeypatch, [[w.rel, 0, n]]) == "started the reviewer, exchange 1"
+    assert await _out_of_context(w, monkeypatch, [[w.rel, 0, 99]]) == "held: reviewer_unavailable"
+    assert len(await turns(w)) == review_runs.ROLE_RUNS_MAX
+
+
+def test_read_more_counts_only_characters_no_other_run_of_the_role_was_served():
+    run = lambda n, role="reviewer": SimpleNamespace(task_id=n, role=role)  # noqa: E731
+    row = SimpleNamespace(
+        request={
+            "served": {
+                "1": [["a", 0, 50], ["a", 50, 100]],
+                "2": [["a", 0, 100]],
+                "3": [["a", 90, 101]],
+                "4": [["b", 0, 1]],
+                "5": [["a", 0, 300]],
+            }
+        }
+    )
+    assert not review_runs.read_more(row, [run(1), run(2)], run(2))  # adjacent spans join
+    assert review_runs.read_more(row, [run(1), run(3)], run(3))  # one character past
+    assert review_runs.read_more(row, [run(1), run(4)], run(4))  # another file
+    assert review_runs.read_more(row, [run(5, "critic"), run(2)], run(2))  # the critic's reading is not the reviewer's
+    assert not review_runs.read_more(row, [run(1), run(6)], run(6))  # nothing served
+
+
+async def task_of(w, turn) -> TeamTask:
+    async with w.db.session() as s:
+        return await s.get(TeamTask, turn.task_id)
