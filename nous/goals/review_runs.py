@@ -231,9 +231,10 @@ def unreadable(row: GoalReview) -> dict[str, str]:
     }
 
 
-def owner_files(row: GoalReview) -> str:
+def owner_files(row: GoalReview, frozen: Mapping[str, Sequence[str]] | None = None) -> str:
     """The brief's section of the goal's attached files, "" for none: each by its frozen name, type, size, whether it
-    can be read, and the owner's name for it quoted as data. At most ``attachments.MAX_FILES`` of them."""
+    can be read (a text one with its lines and read_goal_file calls, from ``frozen``), and the owner's name for it
+    quoted as data. At most ``attachments.MAX_FILES`` of them."""
     files = row.request.get("attachments") or []
     if not files:
         return ""
@@ -245,6 +246,8 @@ def owner_files(row: GoalReview) -> str:
     ]
     for a in files:
         what = "text" if a.get("text") else "no text you can read"
+        if a.get("text") and (text := (frozen or {}).get(review_flow.attachment_name(a))) is not None:
+            what = f"text, {read_size(text)}"
         name = quote_ref(str(a.get("name", ""))[:SECTION_NAME_CHARS])
         size = f"{int(a['bytes']):,} bytes"
         lines.append(f"- {review_flow.attachment_name(a)}\n  ({a['media_type']}, {size}, {what}), named:\n{name}")
@@ -390,6 +393,12 @@ def pages(lines: Sequence[str]) -> int:
     return n
 
 
+def read_size(lines: Sequence[str]) -> str:
+    """A text's lines and the read_goal_file calls that read it, as a role's brief says them."""
+    n = pages(lines)
+    return f"{len(lines):,} lines, {n} {'page' if n == 1 else 'pages'} of read_goal_file"
+
+
 def _read_copy(workspace: Path, snapshot: str) -> bytes:
     with team_task._opened_file(workspace, team_task._unlinked(workspace, snapshot.split("/"))) as source:
         return source.read(review_flow.BYTES_MAX + 1)
@@ -456,8 +465,7 @@ def brief(
     for name in names[:NAMES_SHOWN]:
         what = (binary or {}).get(name)
         if what is None and (lines := (frozen or {}).get(name)) is not None:
-            n = pages(lines)
-            what = f"{len(lines):,} lines, {n} {'page' if n == 1 else 'pages'} of read_goal_file"
+            what = read_size(lines)
         line = f"\n- {name}" + (f"\n  ({what})" if what else "")  # the path alone on its line, to read it by
         if len(shown) + len(line) > FILES_CHARS:
             break
@@ -487,7 +495,7 @@ def brief(
         "and nothing else; neither you nor the team may change them.\n"
     )
     body = "\n".join(lines[INTENT_FILE])
-    head_files = owner_files(row)  # part of INTENT, so both texts show them
+    head_files = owner_files(row, frozen)  # part of INTENT, so both texts show them
     done = (
         f"\n\n## WHAT WAS DONE\nThe lead's summary, citable as the file {SUMMARY_FILE}: a claim to check, not "
         f"evidence.\n"

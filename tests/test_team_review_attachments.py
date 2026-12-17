@@ -95,6 +95,7 @@ async def test_an_attached_spec_is_in_the_brief_and_read_as_text(runner_env, tmp
     intent, rest = brief.split("## THE OWNER'S FILES", 1)
     owners, done = rest.split("## WHAT WAS DONE", 1)
     assert "## INTENT" in intent and f"- {name}\n" in owners and "that file is the specification" in owners
+    assert "bytes, text, 3 lines, 1 page of read_goal_file)" in owners  # as an output's line counts its pages
     assert quote_ref(spec["name"]) in owners and owners.count("</file_ref>") == 1  # the owner's name, as data
     assert "ATTACHMENTS/" not in done  # the work's own list holds only the outputs
     assert f"- {w.rel}" in done
