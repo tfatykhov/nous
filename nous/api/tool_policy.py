@@ -107,7 +107,16 @@ INTERNAL_ONLY_SPAWN_TOOLS: frozenset[str] = frozenset({"spawn_task", "dag_create
 # Classified for the ledger, never in the allowed set. A name here is a per-turn extra tool: it is
 # appended after the narrowing and is never registered with a dispatcher.
 INTERNAL_ONLY_EXTRA_TOOLS: frozenset[str] = frozenset(
-    {"resolve_intention", "propose_action", "goal_note", "goal_plan", "task_assign", "team_status"}
+    {
+        "resolve_intention",
+        "propose_action",
+        "goal_note",
+        "goal_plan",
+        "task_assign",
+        "team_status",
+        "ready_for_review",
+        "task_drop",
+    }
 )
 # Per-call rules (path and lineage), evaluated at dispatch.
 INTERNAL_ONLY_CHECKED_TOOLS: frozenset[str] = frozenset({"write_file", "cancel_task"})

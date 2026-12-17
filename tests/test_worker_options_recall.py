@@ -446,3 +446,19 @@ async def test_a_chat_turn_is_built_as_before(stored):
     stored.cognitive.pre_turn = note
     await stored.runner.run_turn("chat-1", ASK)
     assert "without_memory" not in seen[0] and "kestrelfact" in str(stored.model.calls[0])
+
+
+async def test_a_review_role_run_has_no_memory_and_no_rules(stored):
+    run, root = uuid4(), uuid4()
+    row = SimpleNamespace(id=run, metadata_={
+        "intention": {"id": str(uuid4()), "root_id": str(root), "authority": "internal_only"},
+        **team_task.build_stamp(team_task.TeamTask(uuid4(), root, 3, 1000)),
+        team_task.REVIEW_KEY: str(uuid4()),
+        **worker_options.build_stamp(None, ("read_goal_file",)),
+    })
+    ctx = ExecutionContext.for_subtask(row, "subtask-9")
+    assert ctx.review and ctx.team_task is not None
+    sent = await _run(stored, ctx)
+    assert ASK in sent and "kestrel-character" in sent
+    for private in ("kestrelrule", "kestrelprofile", "kestrelfact", "kestrelskill", "kestrel-environment"):
+        assert private not in sent

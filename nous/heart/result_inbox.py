@@ -23,13 +23,14 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from sqlalchemy import and_, func, or_, select, tuple_, update
+from sqlalchemy import ColumnElement, and_, func, or_, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from nous.brain import continuation, intentions
 from nous.heart.job_runs import FIX_KEY
 from nous.storage.database import Database
 from nous.storage.models import ChannelSession, Intention, ResultInbox, ResultInboxState, Subtask
+from nous.team_task import REVIEW_KEY
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -136,6 +137,19 @@ def is_dag_node_subtask(subtask: Any) -> bool:
         return True
     meta = getattr(subtask, "metadata_", None)
     return isinstance(meta, dict) and bool(meta.get("dag_id"))
+
+
+def is_review_run(subtask: Any) -> bool:
+    """A review role's run (team_task.REVIEW_KEY): the review reads it and writes the one result the lead gets
+    (goals.review_runs). No inbox writer or repair routes it; its intention stays open meanwhile, which keeps the
+    team's session open. ``not_review_run`` is the same test in SQL."""
+    meta = getattr(subtask, "metadata_", None)
+    return isinstance(meta, dict) and REVIEW_KEY in meta
+
+
+def not_review_run() -> ColumnElement[bool]:
+    """``not is_review_run``, for a query on Subtask: put it in the WHERE, before any LIMIT."""
+    return or_(Subtask.metadata_.is_(None), ~Subtask.metadata_.has_key(REVIEW_KEY))
 
 
 class ResultInboxStore:
@@ -452,7 +466,7 @@ class ResultInboxStore:
                 )
             ).all()
         out: dict[str, Any] = {}
-        for kind in (SOURCE_SUBTASK, SOURCE_DAG, continuation.SOURCE_INTENTION_REPORT):
+        for kind in (SOURCE_SUBTASK, SOURCE_DAG, continuation.SOURCE_INTENTION_REPORT, intentions.SOURCE_REVIEW):
             mine = [r for r in rows if r[0] == kind]
             undeliverable = [r for r in mine if r[2] is not None and r[3] == continuation.ROLLBACK_UNDELIVERABLE_ID]
             closed = [r for r in mine if r[2] is not None and r[3] == continuation.SILENT_SESSION_ID]
@@ -636,6 +650,8 @@ async def record_subtask_result(store: ResultInboxStore, subtask: Any, settings:
         if subtask.status not in ("completed", "failed") or is_dag_node_subtask(subtask):
             return False
         meta = getattr(subtask, "metadata_", None)
+        if is_review_run(subtask):
+            return False
         if isinstance(meta, dict) and FIX_KEY in meta:
             # A check-and-fix run: the owner hears of it only through the fixer's stop report. Its own
             # intention still closes, with no inbox row.

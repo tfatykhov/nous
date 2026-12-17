@@ -18,6 +18,7 @@
     SERVER_MODEL_TEXT, SETS, SETS_TITLE, SET_NAME_HINT, SET_NAME_LABEL, TEAM_SUBTITLE, TEAM_TITLE, TOOL_SIDES,
     UNDONE_TEXT, UNDO_LABEL, TYPES, TYPES_TITLE, NEW_TYPE_LABEL, TYPE_NAME_HINT, ABOUT_LABEL, FROM_SET_LABEL, NO_ROLE_TEXT, ANY_MODEL_TEXT,
     SANDBOX_NEEDED_TEXT, BUILT_IN_TEXT, EDITED_TEXT, HIDDEN_TEXT, BACK_LABEL, SHOW_LABEL,
+    REVIEW, REVIEW_MODEL, reviewModelWords, reviewOnWords, unavailableModelWords,
     clashText, diffLines, modeText, modelsInUse, modelsMovedText, needsSandbox, readRole, readTeam, resetTeam, roleState, roleText, rolesSorted,
     saveTeam, setMovedText, setNameProblem, teamChangeLine, typeNameProblem, toolWords, undoChange, versionState,
     type MemberType, type MemberTypes, type RoleRow, type ToolChoice, type RoleText, type Roles, type TeamAnswer, type TeamRow, type TeamValue, type ToolSets,
@@ -74,6 +75,9 @@
   let autoFinish = $derived(entries.find((e) => e.key === AUTO_FINISH));
   let makeRepositories = $derived(entries.find((e) => e.key === MAKE_REPOSITORIES));
   let sharedOut = $derived(entries.find((e) => e.key === SHARED_OUT));
+  let review = $derived(entries.find((e) => e.key === REVIEW));
+  let reviewModel = $derived(entries.find((e) => e.key === REVIEW_MODEL));
+  let reviewModels = $derived([...new Set([...(reviewModel?.values ?? []), String(reviewModel?.value ?? '')])].filter(Boolean));
   /** What is typed in the add field of each list edited one name at a time, by its key. */
   let drafts = $state<Record<string, string>>({});
   let check = $derived(entries.find((e) => e.key === CHECK));
@@ -170,11 +174,11 @@
     busy = null;
     await tick();
     // The radio the owner clicked stays checked in the page even when the change was refused.
-    for (const [name, row] of [['mode', mode], ['coordinator', coordinator], ['formation', formation], ['resources', resources], ['check', check], ['auto-finish', autoFinish], ['shared-out', sharedOut], ['make-repositories', makeRepositories]] as const) {
+    for (const [name, row] of [['mode', mode], ['coordinator', coordinator], ['formation', formation], ['resources', resources], ['check', check], ['auto-finish', autoFinish], ['shared-out', sharedOut], ['make-repositories', makeRepositories], ['review', review]] as const) {
       const radio = document.getElementById(`team-${name}-${row?.value}`) as HTMLInputElement | null;
       if (radio) radio.checked = true;
     }
-    for (const [id, row] of [['team-check-model', checkModel], ['team-file-model', fileModel]] as const) {
+    for (const [id, row] of [['team-check-model', checkModel], ['team-file-model', fileModel], ['team-review-model', reviewModel]] as const) {
       const select = document.getElementById(id) as HTMLSelectElement | null;
       if (select && row) select.value = String(row.value);
     }
@@ -585,6 +589,43 @@
     </section>
   {/if}
   {#if autoFinish}{@render onOff(autoFinish, 'auto-finish')}{/if}
+  {#if review}
+    <section class="card" aria-labelledby="team-review">
+      <div class="switch">
+        <h2 id="team-review">{review.label}</h2>
+        <fieldset class="choice" disabled={busy !== null}>
+          <legend class="sr-only">{review.label}</legend>
+          {#each [false, true] as on (on)}
+            <label class="opt opt-{on ? 'on' : 'off'}" class:on={review.value === on}>
+              <input type="radio" id="team-review-{on}" name="team-review" checked={review.value === on}
+                aria-describedby="team-review-d" onchange={() => void save(REVIEW, REVIEW, on, SAVED_TEXT, 'Turn off')} />
+              <span>{reviewOnWords(on)}</span>
+            </label>
+          {/each}
+        </fieldset>
+      </div>
+      <p class="description" id="team-review-d">{review.description}</p>
+      <p class="line">{review.applies}</p>
+      {@render changed(review)}
+      {#if reviewModel}
+        <div class="part">
+          <div class="add">
+            <label class="label" for="team-review-model">{reviewModel.label}</label>
+            <select id="team-review-model" value={String(reviewModel.value)} disabled={busy !== null} aria-describedby="team-review-model-d"
+              onchange={(e) => void save(REVIEW_MODEL, REVIEW_MODEL, e.currentTarget.value, SAVED_TEXT)}>
+              {#each reviewModels as id (id)}
+                {#if reviewModel.values.includes(id)}<option value={id}>{reviewModelWords(id)}</option>
+                {:else}<option value={id} disabled>{unavailableModelWords(id)}</option>{/if}
+              {/each}
+            </select>
+          </div>
+          <p class="description" id="team-review-model-d">{reviewModel.description}</p>
+          <p class="line">{reviewModel.applies}</p>
+          {@render changed(reviewModel)}
+        </div>
+      {/if}
+    </section>
+  {/if}
   {#if sharedOut}{@render onOff(sharedOut, 'shared-out')}{/if}
   {#each NAME_LISTS as list (list.key)}
     {@const row = entries.find((e) => e.key === list.key)}

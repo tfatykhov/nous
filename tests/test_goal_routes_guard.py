@@ -27,6 +27,7 @@ POSTS = [
     "/goals/G-0001/note",
     "/goals/G-0001/contained",
     "/goals/G-0001/commands",
+    "/goals/G-0001/review/restart",
 ]
 READS = {
     "/goals": {"enabled": False, "goals": []},
@@ -57,6 +58,7 @@ GOAL_ROUTE_SET = {
     ("DELETE", "/goals/{ref}/tools/{tool}"),
     ("POST", "/goals/{ref}/attachments"),
     ("DELETE", "/goals/{ref}/attachments/{file}"),
+    ("POST", "/goals/{ref}/review/restart"),
     *{
         ("POST", f"/goals/{{ref}}/{name}")
         for name in (

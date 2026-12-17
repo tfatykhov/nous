@@ -79,7 +79,7 @@ async def test_request_runs_at_next_normal_boundary_and_rechecks_owner_settings(
     if new.team:
         turn = await w.chain.turn_context(sessions[-1].root_id)
         _, assign = turn.tools["task_assign"]
-        for role, title in (("Editor", "Draft a summary"), ("Reviewer", "Check the original notes")):
+        for role, title in (("Editor", "Draft a summary"), ("Checker", "Check the original notes")):
             text, error = await assign(
                 member=role,
                 title=title,
@@ -91,7 +91,7 @@ async def test_request_runs_at_next_normal_boundary_and_rechecks_owner_settings(
             assert not error, text
         entries = await journal(w, goal, "state")
         assert any("Assigned task 1 to Editor" in entry.text for entry in entries)
-        assert any("Assigned task 2 to Reviewer" in entry.text for entry in entries)
+        assert any("Assigned task 2 to Checker" in entry.text for entry in entries)
 
 
 @pytest.mark.parametrize(

@@ -9,7 +9,7 @@ import { get } from 'svelte/store';
 import { COMMANDS, COMMANDS_ON, OPTIONS, PACING, activityAnswer, awaitingProposal, awaitingQuestion, goalDetail, goalRow, goalToolsAnswer } from '../lib/testing/goalFixtures';
 import { goalSandbox } from '../lib/testing/sandboxFixtures';
 import { attentionOverride } from '../lib/stores/attention';
-import type { Action, GoalDetail } from '../lib/goals';
+import type { Action, GoalDetail, ReviewCycle } from '../lib/goals';
 
 // F114 goals PR 2: the Goals screen over the /goals routes. The fixtures have the shapes nous/api/goal_routes.py
 // answers with; every value is made up.
@@ -1172,6 +1172,32 @@ describe('Goals: a lost change of session settings', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     await vi.waitFor(() => expect(within(region).getByText('Changed. It applies from the next session.')).toBeTruthy());
     expect(within(region).queryByText('No answer came back. Check the goal before trying again.')).toBeNull();
+  });
+});
+
+describe('Goals: the review of a team\'s work on its goal', () => {
+  const CYCLE: ReviewCycle = {
+    n: 1, version: 1, phase: 'reviewing', generation: 1, round: 0, sched_date: null, held_reason: null,
+    findings: [], findings_total: 0, checks: [], checks_total: 0, can_restart: false,
+  };
+  const block = async (over: Partial<GoalDetail>) => {
+    const goal = goalDetail({ id: 'r', ref: 'G-0005', title: 'Review me', team: true, ...over });
+    install([goal]);
+    go(`#/goals/g/${goal.ref}`);
+    render(Goals);
+    return (await pane(goal.title)).querySelector('[data-section="goal-review"]');
+  };
+
+  it('is shown for a team goal with a cycle, with its phase in words', async () => {
+    const part = await block({ review: { enabled: true, model: 'auto', cycle: { ...CYCLE } } });
+    expect(part?.textContent).toContain('Being reviewed');
+  });
+
+  it.each([
+    ['no service', null],
+    ['no cycle yet', { enabled: true, model: 'auto', cycle: null }],
+  ] as const)('is not shown with %s', async (_what, review) => {
+    expect(await block({ review })).toBeNull();
   });
 });
 

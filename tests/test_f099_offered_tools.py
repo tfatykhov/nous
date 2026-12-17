@@ -28,7 +28,17 @@ OWNER_KINDS = [k for k in CONTEXT_KINDS if k not in ("continuation", "approved_a
 ALL_TOOLS = [
     name
     for name in TOOL_CLASSES
-    if name not in ("task_assign", "team_status", "box_run", "box_keep", "read_goal_file", "read_skill")
+    if name
+    not in (
+        "task_assign",
+        "team_status",
+        "ready_for_review",
+        "task_drop",
+        "box_run",
+        "box_keep",
+        "read_goal_file",
+        "read_skill",
+    )
 ]
 UNCLASSIFIED = "a_tool_nobody_classified"
 SUBMIT = {"name": "submit_final_report", "description": "d", "input_schema": {"type": "object"}}

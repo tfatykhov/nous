@@ -84,7 +84,7 @@ export interface MemberType { about: string; tools: string[]; role?: string; mod
 /** The owner's types and changes: a type under a built-in name replaces it, null hides it, no key keeps it as built. */
 export type MemberTypes = Record<string, MemberType | null>;
 /** What a team entry is saved as. */
-export type TeamValue = string | string[] | ToolSets | Roles | MemberTypes;
+export type TeamValue = boolean | string | string[] | ToolSets | Roles | MemberTypes;
 
 export const MODE = 'worker_options_mode';
 export const MODELS = 'worker_models';
@@ -136,6 +136,9 @@ export const NAME_LISTS: { key: string; id: string; add: string; hint: string; n
 ];
 /** Whether the team of a goal that says nothing of its own may make private repositories. */
 export const MAKE_REPOSITORIES = 'team_repositories_mode';
+/** The team review before a goal is marked done (nous/goals/review_contract.py): the switch, a boolean, and the reviewer's model. */
+export const REVIEW = 'goal_review_enabled';
+export const REVIEW_MODEL = 'goal_review_model';
 
 // ── Requests ────────────────────────────────────────────────────────────────
 
@@ -209,6 +212,14 @@ export const TOOL_SIDES = [
   { key: 'out', words: 'Sends things out', has: (t: ToolChoice) => t.sends_out },
   { key: 'neither', words: 'Neither', has: (t: ToolChoice) => !t.reads_private && !t.sends_out },
 ] as const;
+
+// The review card's words.
+export const MODEL_AUTO = 'auto';
+export const MODEL_AUTO_WORDS = 'Automatic';
+export const reviewModelWords = (id: string) => (id === MODEL_AUTO ? MODEL_AUTO_WORDS : id);
+/** A saved model that is no longer on the owner's list: shown as it is, never offered as a choice. */
+export const unavailableModelWords = (id: string) => `${id} (unavailable)`;
+export const reviewOnWords = (on: boolean) => (on ? 'On' : 'Off');
 
 export const modeText = (word: string) =>
   word === 'on' ? 'On. New tasks may be given a role, a model and a tool list.' : 'Off. Tasks run as before.';
@@ -315,6 +326,7 @@ const DEFAULT_WORDS: Record<string, string> = {
   [COORDINATOR]: 'Off', [FORMATION]: 'Off', [RESOURCES]: 'Off', [CHECK]: CHECK_WORDS.refuse, [CHECK_MODEL]: 'claude-haiku-5-5', [FILE_MODEL]: 'claude-haiku-5-5',
   [AUTO_FINISH]: 'On', [SHARED_OUT]: 'Off', [READ_ONLY]: 'none', [MAKE_REPOSITORIES]: 'On',
   [PRIVATE_SKILLS]: 'none', [PUBLIC_FACTS]: 'none', [SHAREABLE_FOLDERS]: 'none', [CLOSED_FOLDERS]: 'none',
+  [REVIEW]: 'On', [REVIEW_MODEL]: MODEL_AUTO_WORDS,
 };
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
@@ -333,6 +345,8 @@ function valueWords(key: string, value: unknown): string {
   if (key === MODE || key === COORDINATOR || key === FORMATION || key === RESOURCES || key === AUTO_FINISH || key === SHARED_OUT || key === MAKE_REPOSITORIES) return SWITCH_WORDS[String(value)] ?? String(value);
   if (NAME_LISTS.some((list) => list.key === key)) return Array.isArray(value) && value.length ? listWords(value.map(String)) : DEFAULT_WORDS[key];
   if (key === CHECK) return CHECK_WORDS[String(value)] ?? String(value);
+  if (key === REVIEW) return typeof value === 'boolean' ? reviewOnWords(value) : String(value);
+  if (key === REVIEW_MODEL) return reviewModelWords(String(value));
   if (key === MODELS) return Array.isArray(value) && value.length ? listWords(value.map(String)) : DEFAULT_WORDS[MODELS];
   const size = typeof value === 'object' ? Object.keys(value as object).length : 0;
   if (key === SETS) return count(size, 'set', 'sets');

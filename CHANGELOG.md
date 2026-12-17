@@ -2,6 +2,156 @@
 
 All notable changes to Nous. Release notes for each version also live on the [GitHub releases page](https://github.com/tfatykhov/nous/releases).
 
+# v1.6.0 — The Reviewed Team
+
+**158 commits, 87 pull requests, 539 files changed since v1.5.0** (December 1 → December 17, 2026)
+
+v1.5.0 let Nous work as a team. v1.6.0 makes the owner able to trust what the team hands back: **before a team goal can be finished, its work is frozen and checked by a reviewer and a critic**, and only a pass lets the team claim done. Beside that, a team now builds in repositories it makes itself, picks each member's model by how hard the task is, sees the files earlier tasks kept, and hands off faster; and most of Nous's settings can be read and changed on a Settings screen.
+
+---
+
+## Highlights
+
+- **Team review.** Before a team goal is marked done, what the team made is frozen and checked against the goal's intent by two reserved team members, a reviewer and a critic, in at most 3 exchanges. A pass is needed before the team can claim done; the owner can still confirm a goal that waits for them. Findings go back to the lead to fix. Two failed reviews hold the goal for the owner, who sees why. On by default; the owner can turn it off live on the Team tab.
+- **The Settings screen.** Recall, storage, sleep, models, records and background-work settings can be read and changed from the dashboard, with where each value comes from, and apply live. Most need no restart.
+- **Teams that build code.** A goal's team can make its own private repositories, build in them, open and merge its own pull requests and deploy from them. Members see the files earlier tasks of their goal kept.
+- **A model for each task.** The lead rates a task simple, standard or hard, and the harness picks the member's model from the owner's list.
+- **Files on a goal.** The owner can attach files to a goal; its sessions see them and team members are given them.
+- **Promises lead to action.** A promise Nous makes can wake it up later and is closed when kept (F111).
+- **Recall switches.** New recall options and exact-day date handling, all off until the owner switches them on.
+
+---
+
+## Team Review *(on by default, #1091)*
+
+### What happens
+- **The work is frozen.** When the lead says the work is ready, the harness freezes a copy of the outputs the team named and the commits it declared. A pass on one version never covers a later one: changed work is frozen and reviewed again. A binary file, such as an image or an archive, is shown to the reviewer by its name, size, type and checksum; it does not stop the review.
+- **A reviewer and a critic.** Two reserved team members use the `adversarial-review` skill, which must exist: without it the review cannot run and the goal is held with that reason. The reviewer checks the work against the goal's intent, not against how it is delivered, and the critic checks the review. At most 3 exchanges per review. The model is `auto` (Sonnet 5.5 for small work, Opus 5.5 for large) or a model of the owner's list.
+- **A pass comes before done.** The lead cannot hand out a delivery task or claim the goal done without a pass of the work as it is now; neither can a delivery receipt or a check finish the goal without one. The lead is told to open pull requests, merge and deploy only after the pass; the harness checks the delivery tasks it hands out, not actions taken outside them. Work given out while the review was off is reviewed once it is on again. The review does not intercept sends. The owner can still confirm a goal that waits for them.
+- **Findings go back.** What the review finds goes to the lead, who fixes it and asks again.
+- **Two failed reviews hold the goal.** The goal waits for the owner. A review that could not run, a reviewer and critic that could not agree, and too little budget left also hold the goal. Why it is held is shown in words, with the harness's own reason when the review could not run.
+- **Restart fixing** releases a held one-off goal. The work the team made so far stays with the goal, and the lead is told the findings it carries into the next round. A hold for the reviewers' disagreement or two failed reviews can be restarted once; a hold because the review could not run or the budget ran out can be restarted again.
+- **The harness checks the commits.** For code, the lead pushes a work branch before the review and the harness checks the team's pushed commits itself. The reviewer and the critic run no command, and the reviewer runs no tests in this release.
+- **Daily goals.** A pass counts for its own day only. A day that is not confirmed is closed with one journal line and one owner notice, and the goal runs again the next day. A held day the owner was told of gets no second message at midnight. A day the owner confirmed takes no new work or review until the next day.
+
+### What the owner sees
+- **Goals screen:** a team goal's page shows a review block once it has a review: its phase in words (Work in progress, Waiting for review, Being reviewed, Fixes needed, Review passed, Held: needs you), its failed reviews out of 2, why it is held, the findings as text, and a "Restart fixing" button, confirmed first, shown only when it can be used.
+- **Team tab:** the card "Review a team's work before its goal is marked done" has two settings, an on/off switch and the reviewer's model. Both apply live with no restart. Turning the switch off asks to be confirmed; a goal that is already held stays held, and a team's goal is then marked done without a review, as before, and its journal says so.
+
+### Under it
+- **Migrations 150 and 152** add the review's records (cycles, reviews, findings, observations, sends) and the review flow. Tables: 89 in v1.5.0, 102 now.
+
+---
+
+## Goals with a Team (F124)
+
+### Building and delivering code
+- **A team makes its own repositories:** `goal_plan new_repository` reserves a private repository for the goal, and the team builds, opens and merges its pull requests there and deploys from it (#1050, #1036, #1088, migration 148)
+- **A deploy member sends a build member's files** through any connected service (#1037)
+- **Hand-off of outputs** between tasks, built-in member types, and a goal that finishes on its own when its team confirms it (#1033)
+- **Tasks can wait on earlier tasks and start by themselves** (#1030); a team waits for its dependencies and closes confirmed goals (#1009)
+- **Members see what earlier tasks kept:** files kept by earlier tasks of the goal are listed with where they came from and their checksum, so a member no longer retypes them (#1086, migration 149)
+- **Faster hand-off:** a team session no longer waits 20 seconds between hand-offs, the planning pass that was done twice is now a fixed step with no model call, and the done check keeps a one-line summary per member run (#1087)
+
+### Models, permissions and briefs
+- **A model by difficulty:** the lead rates each task `simple`, `standard` or `hard`; the harness picks the member's model from the owner's list: the lead's named model first, then the member type's, then by difficulty (#1089, migration 151)
+- **Fewer refusals:** for names, sizes, shared folders and read-only calls (#1049); skills for members, files for members that can go online (#1051)
+- **Briefs:** a brief may name a variable, a commit hash or a digest (#1026); only standing findings on private details count (#1005, #1033)
+- **Plain wording:** the Team tab says "Needs a goal with the sandbox." where it read like a warning, and the lead says which choices it made itself (#1088)
+
+### Goals and files
+- **Files attached to a goal:** the goal's sessions see them, team members are given them (#1046, migration 146)
+- **Held tasks are dropped** when their member gets new work; an answer to a spent goal session starts a fresh one; blocked closes reach the owner (#1048, migration 147)
+- **A goal that works every day** closes the day when the owner confirms it, and Finish goal ends it (#1031)
+- **Telegram:** goals can finish on a verified Telegram delivery, including a video (#1017, #1019); larger kept files are streamed for delivery (#1018)
+- **Provider jobs:** a goal can form a team and resume assigned provider jobs (#1020)
+
+---
+
+## The Separate Box (F125)
+
+- **Two boxes, several goals:** a goal gets its own user, folder, network and snapshots (#1003)
+- **Services and credentials:** the owner can list services with credentials for sandbox tasks, including revocable provider credentials for CLI tasks, and allow goals file operations and same-origin GET and other HTTP methods through the relay (#1012 to #1016, #1021, #1022, migrations 129 to 133)
+- **Members get more tools:** notes, the team's online files, ffmpeg and tesseract, and an hour of prompt cache (#1029, #1035)
+- **A provider's refusal** reaches the sandbox command through the relay (#1027)
+- **Standing resources:** an owner goal can use the sandbox and background resources that stand (#1023, migration 139)
+
+---
+
+## The Settings Screen
+
+- **A Settings page** in the System group of the dashboard lists settings with their label, help text, range and unit, where the value comes from ("Default", "Set on the server" or "Set here"), and a button to go back to the server's value. Changes apply live. A saved value that is not in use says why (#1052 to #1055).
+- **Cards:** What Nous recalls (#1059), What Nous stores (#1060), Sleep and memory upkeep (#1061), Models, turns and tools and Records and server (#1062), Background work and goals (#1063), and more heartbeat rows (#1057, #1063)
+- **Commands the agent runs** inherit an allowed list of environment variables only, and the read-only database login is passed to them when it is set (#1056)
+
+---
+
+## Memory and Recall
+
+- **Said-date:** a fact with no date of its own shows the day it was said (#1045). Off by default.
+- **Memory review fixes:** duplicate spans, zero confidence, stale scans, the profile card and recall order (#1066)
+- **Graph history links** are kept, and recall stops counting an edge twice (#1073, #1074, #1075). Off by default.
+- **Recall switches:** decision grouping, relevance, correction labels and live type floors (#1068, #1072). Off by default.
+- **Exact-day dates:** an exact day, point corrections, moves and sleep guards, in several rounds of fixes (#1067, #1070, #1077 to #1083). Off by default.
+- **Sleep verdict calls** get room for the model's thinking, and a skipped pair is logged (#1076)
+- **Access counting** locks rows in id order and waits at most a second (#1084)
+- **Promises (F111):** a promise can wake Nous and be closed when kept (#1039, migration 145)
+- **Outside judge (F118):** evidence fixes, owner switches for reports and decisions, and a check of the grades follow-up tasks get (#1040, #1065)
+- **Files:** `read_file` reads workspace images and PDFs (#1042); `send_email` reads its body from a workspace file (#1024)
+
+---
+
+## Fixes
+
+- Cache writes count in a run's tokens, spend and caps (#1025)
+- Team members read files of earlier sessions of the same goal (#1043) and a service's reply to a call that carried a team file (#1044)
+- One cache break detector per session (#1085)
+- A kept sandbox output is not lost when a team task ends (#1008); censor refusals are finalized and brief matching is faster (#1010)
+- Granted resource links stay out of member diagnostics (#1011) and come back to members that need them (#1006)
+
+---
+
+## Tests, CI and Docs
+
+- CI installs `pypdf`, and one test reads a real PDF (#1047)
+- A test of the cancelled-judging case waits for the judge's first record, not for busy (#1034)
+- The served eval saves candidates that were not shown and duplicate emissions (#1069)
+- The README covers goals, teams, the sandbox, code delivery and connected services (#1038)
+- Team review is covered by tests for the freeze, the commit check, the finish gates across midnight, and the owner's notices
+
+---
+
+## By the Numbers
+
+| | v1.5.0 | v1.6.0 |
+|---|---|---|
+| Migrations (highest number) | 127 | 152 |
+| Tables | 89 | 102 |
+| Pull requests since the previous release | 30 | 87 |
+
+---
+
+## Upgrade Notes
+
+- **Migrations 128 to 152** run at startup.
+- **On a deployment that ran `scripts/ops/db_roles.sql`,** run it again after the application has applied the migrations, then `scripts/ops/verify_db_roles.sql`, which now reports `127 checks passed` (120 in v1.5.0). The new review and keep tables are for the application only; the `db_query` reader gets no grant on them.
+- **Team review is on by default.** A team's goal now needs a pass before it is marked done. To go back to the earlier behaviour, turn "Review a team's work before its goal is marked done" off on the Team tab; no restart is needed. A goal already held stays held.
+- **Changed defaults:** `NOUS_TEAM_SIZE_DEFAULT` is now `5` (was `3`), `NOUS_TEAM_SESSION_BUDGET_DEFAULT` is `2000000` (was `1000000`), `NOUS_TEAM_TASK_CAP_DEFAULT` is `300000` (was `150000`), `NOUS_CONTINUATION_MAX_TOKENS_PER_ROOT` is `1000000` (was `400000`), `NOUS_PROMISE_GATE_DEFAULT_DUE_MINUTES` is `1440` (was `60`) and `NOUS_HEARTBEAT_DAILY_TOKEN_BUDGET` is `500000` (was `50000`).
+- **New settings (28):**
+  - Goals and files: `NOUS_GOAL_ATTACHMENT_MAX_MB` (`10`), `NOUS_GOAL_ATTACHMENTS_TOTAL_MB` (`25`), `NOUS_EMAIL_MAX_BODY_FILE_MB` (`2`), `NOUS_PROMISE_WAKE_MAX_PER_DAY` (`5`).
+  - The Settings screen: `NOUS_SETTINGS_OVERRIDES_IGNORED` (`false`); `true` starts Nous without the values saved on the screen.
+  - Outside judge: `NOUS_OUTSIDE_JUDGE_LINEAGE_GRADES_ENABLED` (`true`).
+  - Recall, all off or neutral by default: `NOUS_RECALL_DEEP_MIN_FACTS`, `NOUS_RECALL_DEEP_MIN_CHUNKS`, `NOUS_RECALL_DEEP_MIN_DECISIONS`, `NOUS_RECALL_DEEP_MIN_EPISODES` (each `0`); `NOUS_RECALL_DEEP_CHUNK_PER_EPISODE_ENABLED` (`false`), `NOUS_RECALL_DEEP_CHUNK_REPEAT_THRESHOLD` (`0.9`), `NOUS_RECALL_DEEP_CHUNK_PER_EPISODE_MAX` (`5`); `NOUS_RECALL_DEEP_SOURCE_DATES_ENABLED` (`false`); `NOUS_RECALL_DEEP_CORRECTION_LABELS_ENABLED` (`false`), `NOUS_RECALL_DEEP_CORRECTION_LABEL_MIN_SIMILARITY` (`0.6`); `NOUS_RECALL_DEEP_DECISION_GROUPING_ENABLED` (`false`), `NOUS_RECALL_DEEP_DECISION_GROUPING_THRESHOLD` (`0.9`); `NOUS_RECALL_DEEP_LINKED_DECISION_RELEVANCE_ENABLED` (`false`), `NOUS_RECALL_DEEP_LINKED_DECISION_MIN_SIMILARITY` (`0.0`); `NOUS_KEYED_FACT_LEG_RARE_FIRST_ENABLED` (`false`), `NOUS_KEYED_FACT_LEG_COMMON_KEY_LIMIT` (`25`).
+  - Graph and dates, all off by default: `NOUS_GRAPH_SKIP_INACTIVE_WALK_ENABLED`, `NOUS_GRAPH_PRUNE_KEEP_HISTORY_ENABLED`, `NOUS_GRAPH_ADJACENCY_MAX_PER_PAIR_ENABLED`, `NOUS_GRAPH_CONTRADICTION_VETO_ENABLED`, `NOUS_TEMPORAL_EXACT_DAY_DATES_ENABLED`, `NOUS_TEMPORAL_SAID_DATE_ENABLED`.
+  - The review's two settings and the other team switches live on the Team tab and have no environment variable.
+- **Removed settings:** 22 settings that nothing read any more were removed (#1052, #1066). A line for one of them in a compose or `.env` file is ignored.
+- **Compose:** this release's `docker-compose.yml` lists the new settings with their defaults. A deployment with its own compose file needs a line for each. The sandbox now runs two boxes, `nous-box1` and `nous-box2`, in place of one, still behind the compose profile `box`, and the `nous` service mounts the sockets and status folders of both under new paths (`/run/nous-boxes...`) in place of the one box's: a deployment with its own compose file copies those lines. A server that ran the profile of v1.5.0 should read the upgrade step in `docs/reference/sandbox.md`.
+- **Behaviour that changes without a flag:** the review above; members choose their model by difficulty; commands the agent runs see only an allowed list of environment variables; a team session hands off at once.
+- **Everything marked off** stays off until its setting or switch is changed.
+- `pyproject.toml` and `nous.__version__` now read `1.6.0`.
+
+---
+
 # v1.5.0 — The Agent Team
 
 **30 commits, 30 pull requests, 336 files changed since v1.4.0** (November 24 → December 1, 2026)

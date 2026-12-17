@@ -2457,11 +2457,15 @@ class AgentRunner:
                 **({"context_kind": _ctx.kind} if _ctx.kind == "continuation" else {}),
                 **self._entity_profile_kwargs(_ctx, session_id),  # F119 PR 3
                 # F123: a task whose tool list holds a tool that sends things out; passed only then.
-                **({"without_memory": True} if worker_options.sends_out(_ctx.worker_tools) else {}),
+                **(
+                    {"without_memory": True}
+                    if worker_options.sends_out(_ctx.worker_tools) or _ctx.review
+                    else {}
+                ),
                 # F124: such a run of a team's member is not shown the list of rules either; passed only then.
                 **(
                     {"without_rules": True}
-                    if _ctx.solo_box is not None or (
+                    if _ctx.solo_box is not None or _ctx.review or (
                         _ctx.team_task is not None and worker_options.sends_out(_ctx.worker_tools)
                     )
                     else {}

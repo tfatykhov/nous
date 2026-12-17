@@ -536,9 +536,11 @@ NO_MODE = {
     "add_journal_row",
     "stop_schedules",
     "close_unconfirmed_days",
+    "publish_needs",  # a write's gate, noted on the session; publish_check reads it again before the commit
+    "publish_check",
 }
 _WRITES = re.compile(
-    r"CONTAINED_VALUES|_ending\(|_finish_locked\(|self\.verify_delivery\(|self\.check_after_delivery_change\("
+    r"CONTAINED_VALUES|_ending\(|_finish_locked\(|self\._?verify_delivery\(|self\.check_after_delivery_change\("
     r"|\"mode_until\"|\"mode\":|mode_hours|MODE_COMMANDS"
 )
 

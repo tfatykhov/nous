@@ -609,6 +609,37 @@ def _claude_models(settings: Any) -> dict[str, str]:
     return {name: note for name, note in worker_options.model_choices(settings).items() if name.startswith("claude-")}
 
 
+# The team review's two settings, as named in nous/goals/review_contract.py: copied, not imported, so only the goal
+# routes import the goal package (tests/test_goals_roots.py); tests/test_team_review_owner.py pins them equal.
+_REVIEW_KEY, _REVIEW_DEFAULT = "goal_review_enabled", True
+_REVIEW_MODEL_KEY, _REVIEW_AUTO = "goal_review_model", "auto"
+_REVIEW_MODEL_DEFAULT = _REVIEW_AUTO
+_REVIEW_LABEL = "Review a team's work before its goal is marked done"
+_REVIEW_MODEL_LABEL = "Model of the review"
+_REVIEW_AUTO_NOTE = "Picked for each review: Sonnet 5.5 for small work, Opus 5.5 for large work."
+
+
+def _review_problem(value: Any) -> str | None:
+    return None if isinstance(value, bool) else f"{_REVIEW_LABEL} must be on or off."
+
+
+def _review_loosens(old: Any, new: Any) -> str | None:
+    if old is True and new is False:
+        return "A team's goal may then be marked done without a reviewer passing its work first."
+    return None
+
+
+def _review_model_problem(value: Any) -> str | None:
+    ok = value == _REVIEW_AUTO or (isinstance(value, str) and value.startswith("claude-") and len(value) <= 80)
+    return None if ok else f"{_REVIEW_MODEL_LABEL} must be automatic or a Claude model."
+
+
+def _review_models(settings: Any) -> dict[str, str]:
+    """Automatic, then the Claude models of the owner's list (``worker_options.model_list``)."""
+    listed = [model for model in worker_options.model_list(settings) if model.startswith("claude-")]
+    return {_REVIEW_AUTO: _REVIEW_AUTO_NOTE, **{model: worker_options.MODEL_NOTES.get(model, "") for model in listed}}
+
+
 ENTRIES: tuple[Entry, ...] = (
     Entry(
         "owner_sends_mode",
@@ -930,6 +961,33 @@ ENTRIES: tuple[Entry, ...] = (
         _auto_finish_loosens,
         values=_SWITCH,
         card=TEAM,
+    ),
+    Entry(
+        _REVIEW_KEY,
+        _REVIEW_LABEL,
+        "A reviewer that did not do the work checks what a team made against what the goal asks for, before the "
+        "team's lead delivers it and says the goal is done. How it is delivered is not part of the review, and "
+        "nothing the goal sends is held by it. What the reviewer finds goes back to the team to fix, and the lead "
+        "asks for the review again. Two failed reviews hold the goal for you, with what was found. Off: a team's "
+        "goal is marked done without a review, as before, and its journal says so.",
+        "switch",
+        _REVIEW_DEFAULT,
+        "At once, from the next time a team's goal is about to be marked done. A goal held for you stays held.",
+        _review_problem,
+        _review_loosens,
+        card=TEAM,
+    ),
+    Entry(
+        _REVIEW_MODEL_KEY,
+        _REVIEW_MODEL_LABEL,
+        "The model that reviews a team's work: automatic, or one Claude model of your list.",
+        "switch",
+        _REVIEW_MODEL_DEFAULT,
+        "At once, for the next review that starts.",
+        _review_model_problem,
+        _loosens_nothing,
+        card=TEAM,
+        choices=_review_models,
     ),
     Entry(
         sandbox.MAKE_KEY,

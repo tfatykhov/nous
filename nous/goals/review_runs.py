@@ -1,0 +1,1523 @@
+"""The review of a frozen candidate, run by the harness: the reviewer (R) and the critic (C) of the owner's skill
+``adversarial-review``, each turn a member run of its own (rules: ``review_judge``).
+
+``advance`` is the one step, idempotent, called after ``ready_for_review`` and on each driver tick. It reads the last
+turn without locks, checks it against the turns before it and the frozen copies, then takes the session's, the goal's
+and the cycle's locks (that order), checks that nothing moved, and publishes: the turn, and the next role's task and
+run, or the outcome. A role's run is a team task (``purpose`` review, member ``reviewer`` or ``critic``) with a
+``continue`` intention under the session's root, so the session stays open while the review runs; its result is never
+routed to the lead (``team_task.REVIEW_KEY``). An outcome is written into the last run's intention as one result in the
+harness's words, which wakes the lead once.
+
+A role sees two inputs and nothing else: INTENT (the goal's title, objective and done-when verbatim, with the one span
+left out of scope) and WHAT WAS DONE (the lead's summary and the frozen files, by their original paths). It reads the
+frozen copies only (``read_frozen``). No team chat, memory, rules, guidance, shared folder or handed-on files, and no
+command: the commits a candidate names are checked by the harness before the first role starts (``collect``), and what
+git printed is frozen as one more file each, ``COMMITS/<n>-<owner>-<name>.txt``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import mimetypes
+import uuid
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import Text, and_, cast, exists, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
+
+from nous import team_task, worker_options
+from nous.api.tool_classes import READ_GOAL_FILE
+from nous.brain import continuation, intentions
+from nous.brain.intentions import AUTHORITY_INTERNAL, IntentionSpec
+from nous.goals import owner_message, pacing, review, review_flow, review_judge
+from nous.goals.review_service import lead_text
+from nous.goals.store import format_short_id
+from nous.storage.models import (
+    Goal,
+    GoalJournal,
+    GoalReview,
+    GoalReviewCycle,
+    GoalReviewItem,
+    GoalReviewTurn,
+    GoalSession,
+    Intention,
+    Subtask,
+    TeamTask,
+)
+
+logger = logging.getLogger(__name__)
+
+SKILL = "adversarial-review"
+ROLES = ("reviewer", "critic")  # reserved: the lead may not name a member or a type so
+TOOLS = (READ_GOAL_FILE,)
+SETTLE_PER_TICK = 50  # review intentions ``settle`` reads in one pass; the rest wait for the next tick
+ROLE_RUNS_MAX = 2 * review_judge.EXCHANGES  # a retry counts among them
+RETRIES = 1  # a role run that failed or wrote no valid envelope is run again once per review
+TASK_PURPOSE = "review"  # a role run's team task (brain.team_tasks.purpose, migration 152), not a model-call label
+SO_FAR = "the-review-so-far.json"  # read with read_goal_file, in parts: never one input of a worker's limit
+SO_FAR_WORDS = f"The file {SO_FAR} is the review so far: read all of it with read_goal_file first."
+INTENT_FILE, SUMMARY_FILE = review_judge.INTENT, "SUMMARY"  # the owner's words and the lead's summary, citable as files
+COMMITS_DIR = "COMMITS"  # the harness's check of each commit range, frozen beside the files (role "source")
+NAMES_SHOWN = 50  # of the frozen files, in a role's task text; read_goal_file with no path lists them all
+FILES_CHARS = 6_000  # of a role's task text, for its list of the files
+FINDING_CHARS = 600  # of one finding, as the lead and the owner are shown it
+BRIEF_CHARS = 19_000  # under team_tasks.brief's 20,000
+TERMINAL = ("completed", "failed", "cancelled")
+HOLD_WORDS = {
+    "two_failed_reviews": "the work failed its review twice",
+    "unresolved": "the reviewer and the critic did not settle the review in three exchanges",
+    "reviewer_unavailable": "the review could not be run",
+    "no_capacity": "the goal has no budget left for the review",
+}
+
+
+class SwitchedOff(Exception):
+    """The owner switched the review off while a step was on its way: it publishes nothing (``retire`` ends it)."""
+
+
+class Held(Exception):
+    """The review cannot go on: the cycle is held for ``code`` (``HOLD_WORDS``); ``why`` says what happened."""
+
+    def __init__(self, code: str, why: str) -> None:
+        super().__init__(why)
+        self.code = code
+
+
+class CopyDamaged(Held):
+    """A frozen copy changed or is gone: the candidate's own bytes, so the review goes stale, never held."""
+
+    def __init__(self, why: str) -> None:
+        super().__init__("reviewer_unavailable", why)
+
+
+# ---- the skill, the model and the frozen copies -----------------------------------------------------------------
+
+
+def _hash(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+async def pin_skill(heart: Any, settings: Any) -> worker_options.Persona:
+    """The owner's skill ``SKILL`` as it is now: the review row records its id, version and text hash. The switch
+    being on is the owner's approval, so no ``worker_personas`` entry is asked for. Raises Held."""
+    from nous.autonomy.team import private_skill
+
+    try:
+        procedure = await heart.get_procedure_by_name(SKILL)
+        if procedure is None or private_skill(procedure.name, settings.team_private_skills):
+            raise Held("reviewer_unavailable", f"there is no active skill named {SKILL}")
+        persona = await worker_options.load_persona(heart, procedure.id, procedure.version)
+    except worker_options.WorkerOptionsError as e:
+        raise Held("reviewer_unavailable", str(e)) from None
+    if (problem := worker_options.body_problem(persona.body)) is not None:
+        raise Held("reviewer_unavailable", f"the skill {SKILL} {problem}")
+    return persona
+
+
+async def pinned_skill(heart: Any, settings: Any, row: GoalReview) -> worker_options.Persona:
+    """The version the review pinned, while it is still the owner's skill with the same text. Raises Held."""
+    from nous.autonomy.team import private_skill
+
+    try:
+        persona = await worker_options.load_persona(heart, row.skill_id, row.skill_version)
+    except worker_options.WorkerOptionsError as e:
+        raise Held("reviewer_unavailable", str(e)) from None
+    if private_skill(persona.name, settings.team_private_skills) or _hash(persona.body) != row.skill_hash:
+        raise Held("reviewer_unavailable", f"the skill {SKILL} pinned for this review changed")
+    return persona
+
+
+def choose_model(settings: Any, frozen: Mapping[str, Sequence[str]]) -> tuple[str, str]:
+    """The model of both roles and why: the owner's explicit choice, or for ``auto`` the review model by the size of
+    the work. Never a substitute: a model off the owner's list holds the review. Raises Held."""
+    if not worker_options.usable(settings):
+        raise Held("reviewer_unavailable", worker_options.off_reason())
+    chosen = str(settings.goal_review_model or review.REVIEW_MODEL_AUTO)
+    if chosen != review.REVIEW_MODEL_AUTO:
+        if (problem := worker_options.model_problem(settings, chosen)) is not None:
+            raise Held("reviewer_unavailable", problem)
+        return chosen, "the owner's review model"
+    try:
+        return review.review_model(
+            settings, requirements=0, names=list(frozen), lines=sum(len(lines) for lines in frozen.values())
+        )
+    except review.ReviewRefused as e:
+        raise Held("reviewer_unavailable", str(e)) from None
+
+
+def read_frozen(
+    workspace_dir: str, items: Sequence[tuple[str, str, str]], binary: dict[str, str] | None = None, start: int = 1
+) -> dict[str, list[str]]:
+    """The text lines of each frozen copy (name, snapshot path, sha256), its bytes checked against the hash. A copy
+    that is not UTF-8 text has no lines a finding may cite: ``binary`` gets what a role is told of it instead (name,
+    size, sha256, type). Blocking. Raises CopyDamaged when a copy changed or is gone, naming it by its place in the
+    frozen list (the first of ``items`` is ``start``), never by its name: the reason reaches the journal and the lead.
+    """
+    workspace = Path(workspace_dir).resolve()
+    frozen: dict[str, list[str]] = {}
+    for n, (name, snapshot, sha) in enumerate(items, start):
+        try:
+            data = _read_copy(workspace, snapshot)
+        except (OSError, team_task.PathRefused) as e:
+            raise CopyDamaged(f"the copy of frozen file {n} cannot be read ({type(e).__name__})") from None
+        if hashlib.sha256(data).hexdigest() != sha:
+            raise CopyDamaged(f"the copy of frozen file {n} changed")
+        try:
+            frozen[name] = data.decode("utf-8").splitlines()
+        except UnicodeDecodeError:
+            if binary is not None:
+                kind = mimetypes.guess_type(name)[0] or "of an unknown type"
+                binary[name] = (
+                    f"a binary file, {kind}, {len(data):,} bytes, sha256 {sha}. It has no lines: judge only that it "
+                    "is there, never cite it."
+                )
+    return frozen
+
+
+def texts(row: GoalReview) -> dict[str, list[str]]:
+    """INTENT and the lead's summary as lines a finding may cite, beside the frozen files: an omission cites the
+    clause of INTENT it leaves unmet."""
+    intent = row.request.get("intent") or {}
+    lines = [f"Title: {intent.get('title', '')}", "Objective:", *str(intent.get("objective") or "").splitlines()]
+    lines += ["Done when:", *str(intent.get("done_when") or "").splitlines()]
+    for e in intent.get("excluded", []):
+        lines.append(
+            f"Out of scope, only this action: {e.get('action') or e.get('step_id')}. What it sends is in scope: judge "
+            "what was produced, never whether it was sent."
+        )
+    return {INTENT_FILE: lines, SUMMARY_FILE: str(row.request.get("summary") or "").splitlines()}
+
+
+def evidence_names(commits: Sequence[Mapping[str, str]]) -> list[str]:
+    """The frozen file of each commit range a candidate names, in its order."""
+    return [f"{COMMITS_DIR}/{n}-{c['repo'].replace('/', '-')}.txt" for n, c in enumerate(commits, 1)]
+
+
+def _missing_evidence(row: GoalReview, items: Sequence[tuple[str, str, str]]) -> bool:
+    return not set(evidence_names(row.request.get("commits") or [])) <= {name for name, _, _ in items}
+
+
+def _write_evidence(workspace_dir: str, row: GoalReview, texts: Sequence[str]) -> tuple[Path, list[review_flow.Item]]:
+    """Each text as a file of the review's own folder, in a folder of this try's own, made and written through
+    folder handles (``review_flow.create_file``). Blocking. Returns that folder and the items; a try that fails
+    removes its own folder only. Raises NotReady for a link on the way."""
+    workspace = Path(workspace_dir).resolve()
+    parts = [*review_flow.snapshot_dir(row.goal_id, row.id).split("/"), f"commits-{uuid.uuid4().hex}"]
+    folder = review_flow._plain_dir(workspace, parts, make=True)
+    assert folder is not None
+    items = []
+    try:
+        for name, text in zip(evidence_names(row.request["commits"]), texts, strict=True):
+            data = text.encode("utf-8", "replace")
+            target = folder / name.rsplit("/", 1)[1]
+            with review_flow.create_file(workspace, target) as sink:  # never through a link, never over a file
+                sink.write(data)
+            rel = target.relative_to(workspace).as_posix()
+            items.append(review_flow.Item(name, hashlib.sha256(data).hexdigest(), len(data), rel))
+    except BaseException:
+        review_flow.remove_folder(workspace, folder)
+        raise
+    return folder, items
+
+
+async def cut_notes(s: AsyncSession, row: GoalReview) -> list[str]:
+    """One line, in fixed words, for each commit check whose output was cut (``team_task.CommitCheck.cut``, kept by
+    ``collect``, never read from the text): the roles judge only what they saw."""
+    rows = await s.execute(
+        select(GoalReviewItem.name, GoalReviewItem.producer).where(
+            GoalReviewItem.agent_id == row.agent_id, GoalReviewItem.review_id == row.id, GoalReviewItem.role == "source"
+        )
+    )
+    cuts = {name: (producer or {}).get("cut") for name, producer in rows}
+    return [
+        f"the check in {name} was cut: {n:,} bytes of what git printed were left out, so your verdict covers only "
+        "what you saw."
+        for name, n in sorted(cuts.items())
+        if type(n) is int and n > 0
+    ]
+
+
+async def commit_checks(s: AsyncSession, row: GoalReview) -> dict[str, dict[str, str]]:
+    """What ``collect`` stored beside each commit range's frozen text (``team_task.CommitCheck.shas``), by its name."""
+    rows = await s.execute(
+        select(GoalReviewItem.name, GoalReviewItem.producer).where(
+            GoalReviewItem.agent_id == row.agent_id, GoalReviewItem.review_id == row.id, GoalReviewItem.role == "source"
+        )
+    )
+    return {name: dict((producer or {}).get("commits") or {}) for name, producer in rows}
+
+
+def harness_findings(
+    row: GoalReview, checks: Mapping[str, Mapping[str, str]], frozen: Mapping[str, Sequence[str]]
+) -> list[review_judge.Finding]:
+    """A finding of the harness's own for each commit its check did not find where it must be, from what it stored
+    (``commit_checks``), never from the text, citing the line of the frozen check that says so: upheld whatever the
+    reviewer and the critic say (``review_judge.State.forced``). Raises Held when what it found of a SHA was not kept:
+    the review never runs blind to it."""
+    commits = row.request.get("commits") or []
+    out = []
+    for name, commit in zip(evidence_names(commits), commits, strict=True):
+        found = checks.get(name) or {}
+        for sha in (commit["base"], commit["head"]):
+            if sha not in found:
+                raise Held("reviewer_unavailable", f"what the check of the commits found of {sha} was not kept")
+            if found[sha] == "found":
+                continue
+            lines = frozen.get(name) or [""]
+            at = next((i for i, line in enumerate(lines, 1) if line.startswith(f"Commit {sha}: ")), 1)
+            claim = (
+                f"commit {sha} does not come after the base {commit['base']}: the range named is not the work"
+                if found[sha] == "unrelated"
+                else f"commit {sha} is {found[sha]}: the work is reviewed only on a pushed nous-box/ work branch"
+            )
+            finding = review_judge.Finding.model_construct(
+                id=f"H{len(out) + 1}", severity="P1", file=name, line=at, quote=lines[at - 1] or name, claim=claim
+            )
+            out.append(finding)
+        if commit["base"] == commit["head"]:
+            lines = frozen.get(name) or [""]
+            at = next((i for i, line in enumerate(lines, 1) if line.startswith(f"Commit {commit['head']}: ")), 1)
+            claim = f"the range names no commits: its base and head are both {commit['head']}"
+            out.append(
+                review_judge.Finding.model_construct(
+                    id=f"H{len(out) + 1}", severity="P1", file=name, line=at, quote=lines[at - 1] or name, claim=claim
+                )
+            )
+    return out
+
+
+def page(name: str, lines: Sequence[str], after: int, skip: int = 0) -> tuple[str, str, str]:
+    """Lines of a frozen text after line ``after`` (the first of them from its character ``skip`` on), numbered, as
+    many as READ_CHARS_MAX holds: its heading, the lines, and where to go on ("" at the end). A line longer than that
+    is shown in parts, each telling where the next starts."""
+    width = len(str(len(lines)))
+    shown: list[str] = []
+    room, last, more = team_task.READ_CHARS_MAX, after, ""
+    for n in range(after + 1, len(lines) + 1):
+        start = skip if n == after + 1 else 0
+        prefix, rest = f"{n:>{width}}| ", lines[n - 1][start:]
+        if len(prefix) + len(rest) < room:
+            shown.append(prefix + rest)
+            room -= len(prefix) + len(rest) + 1
+            last = n
+            continue
+        if not shown:  # longer than a page: its first part, then the rest from the character it stops at
+            cut = room - len(prefix) - 1
+            shown.append(prefix + rest[:cut])
+            more = f'[Line {n} goes on: read_goal_file with after "{n - 1}:{start + cut}" shows the rest of it.]'
+        break
+    if not more and last < len(lines):
+        more = f'[Lines {after + 1}-{last}; read_goal_file with after "{last}" goes on.]'
+    head = f"{name} ({len(lines)} lines" + (f", line {after + 1} from its character {skip + 1})" if skip else ")")
+    return head, "\n".join(shown), more
+
+
+def _read_copy(workspace: Path, snapshot: str) -> bytes:
+    with team_task._opened_file(workspace, team_task._unlinked(workspace, snapshot.split("/"))) as source:
+        return source.read(review_flow.BYTES_MAX + 1)
+
+
+async def frozen_items(s: AsyncSession, row: GoalReview) -> list[tuple[str, str, str]]:
+    rows = await s.execute(
+        select(GoalReviewItem.name, GoalReviewItem.snapshot_path, GoalReviewItem.sha256)
+        .where(GoalReviewItem.agent_id == row.agent_id, GoalReviewItem.review_id == row.id)
+        .order_by(GoalReviewItem.name)
+    )
+    return [tuple(r) for r in rows]  # type: ignore[misc]
+
+
+# ---- what a role is told -----------------------------------------------------------------------------------------
+
+_ROLE_WORDS = {
+    ("reviewer", True): (
+        "You are R, the reviewer. Review the work below against INTENT only. Read every file with read_goal_file, by "
+        "the path listed; it shows line numbers. List each defect as a finding citing file:line with the exact quoted "
+        "text; prefer one root-cause finding over several symptoms. A text file you cannot read, or work INTENT asks "
+        "for that is missing, is a finding; a binary file is shown by its name, size, sha256 and type only. A file "
+        "under COMMITS/ is the harness's check of a commit range the lead names: "
+        "read the diff there as the work; a commit it did not find is already the harness's own finding. Approve only "
+        "when you find nothing."
+    ),
+    ("reviewer", False): (
+        f"You are R, the reviewer. {SO_FAR_WORDS} Answer each critic verdict that is not AGREE "
+        "and not OUT_OF_SCOPE: maintain the finding with code that survives the objection, or withdraw it. You may not "
+        "add a finding, and you may not withdraw one only because the critic called it speculative: a withdrawal "
+        "after DISAGREE_CONCERN cites the text that refutes it. If the critic disputed your approval, approve again "
+        "with a citation that grounds it, or withdraw it and raise, each cited, the findings you now see: only then "
+        "may you add findings."
+    ),
+    ("critic", True): (
+        f"You are C, the critic. {SO_FAR_WORDS} Audit R's claims, not the code in isolation: "
+        "for each finding put to you, AGREE when the cited text supports it, DISAGREE_EVIDENCE with the file:line and "
+        "quote that contradicts it, DISAGREE_CONCERN with your doubt and no citation when you have no such text, or "
+        f"OUT_OF_SCOPE when it asks for what INTENT does not require, citing the line of {INTENT_FILE} that shows it. "
+        'When R approved, give one verdict with id "approval": AGREE, or a disagreement with your reason. Every '
+        "citation you give is checked against the files, whatever the verdict."
+    ),
+}
+
+
+def brief(
+    row: GoalReview,
+    names: Sequence[str],
+    role: str,
+    exchange: int,
+    rejected: str | None = None,
+    notes: Sequence[str] = (),
+    binary: Mapping[str, str] | None = None,
+) -> str:
+    """The text of a role's task: INTENT, WHAT WAS DONE, its turn and the envelope it ends with, within BRIEF_CHARS.
+    The files are listed, a binary one by what it is (``binary``), up to NAMES_SHOWN of them and FILES_CHARS, the rest
+    left to read_goal_file. INTENT and the summary are shown and are files to cite; when the text would be too long,
+    they are only named."""
+    shown = "".join(f"\nNote: {note}" for note in notes)  # a cut check of the commits
+    listed = 0
+    for name in names[:NAMES_SHOWN]:
+        what = (binary or {}).get(name)
+        line = f"\n- {name}" + (f"\n  ({what})" if what else "")  # the path alone on its line, to read it by
+        if len(shown) + len(line) > FILES_CHARS:
+            break
+        shown, listed = shown + line, listed + 1
+    if listed < len(names):
+        shown += (
+            f"\n{len(names) - listed} more files: list them with read_goal_file and no path; with a file's path it "
+            "reads the file, or says what a binary one is."
+        )
+    elif not names:
+        shown += "\n(none: the work is the summary)"
+    turn = _ROLE_WORDS[(role, exchange == 1)] if role == "reviewer" else _ROLE_WORDS[("critic", True)]
+    spec = review_judge.envelope_spec(role, exchange, str(row.digest))
+    again = (
+        f"\n\nYour last try at this turn was rejected: {rejected[:500]}. Correct that; the rules are the same."
+        if rejected
+        else ""
+    )
+    tail = (
+        f"\nThe frozen files of the work, by their paths:{shown}\n\n## YOUR TURN (exchange {exchange} of "
+        f"{review_judge.EXCHANGES})\n{turn} The three exchanges of this task and the envelope below replace the round "
+        f"count and the output format of the skill you follow.{again}\n\n{spec}"
+    )
+    lines = texts(row)
+    head = (
+        f"## INTENT\nThe owner's words, verbatim, citable as the file {INTENT_FILE}. The work is judged against them "
+        "and nothing else; neither you nor the team may change them.\n"
+    )
+    body = "\n".join(lines[INTENT_FILE])
+    done = (
+        f"\n\n## WHAT WAS DONE\nThe lead's summary, citable as the file {SUMMARY_FILE}: a claim to check, not "
+        f"evidence.\n"
+    )
+    summary = "\n".join(lines[SUMMARY_FILE])
+    text = head + body + done + summary + "\n" + tail
+    if len(text) > BRIEF_CHARS:  # long words of the owner or the lead: read as files, line by line
+        text = head + f"(Long: read the file {INTENT_FILE}.)" + done + f"(Long: read the file {SUMMARY_FILE}.)\n" + tail
+    return text
+
+
+def so_far(turns: Sequence[GoalReviewTurn]) -> bytes:
+    """The review so far, which a turn after the first reads (``SO_FAR``): the accepted envelopes, in order."""
+    done = [{"role": t.role, "exchange": t.exchange, "envelope": t.envelope} for t in turns if t.state == "done"]
+    return json.dumps(done, ensure_ascii=False, indent=1).encode("utf-8")
+
+
+# ---- one step ----------------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Step:
+    """What the unlocked read decided. ``turn``: the running turn it consumed, with its new state, envelope and
+    block; ``next``: what comes after; ``held``: a hold instead."""
+
+    review_id: uuid.UUID
+    expect: tuple[str, uuid.UUID | None]  # the review's state and the run of its running turn, as read
+    turn: tuple[str, dict | None, str | None] | None = None
+    next: review_judge.Next | None = None
+    attempt: int = 1
+    held: Held | None = None
+    state: review_judge.State | None = None
+    persona: worker_options.Persona | None = None
+    model: tuple[str, str] | None = None
+    frozen: Mapping[str, Sequence[str]] | None = None
+    names: tuple[str, ...] = ()
+    notes: tuple[str, ...] = ()  # what the brief adds about the files: each cut check of the commits
+    binary: Mapping[str, str] | None = None  # what a role is told of each binary file, by its name
+
+
+async def live_review(s: AsyncSession, agent_id: str, goal_id: uuid.UUID) -> GoalReview | None:
+    return await s.scalar(
+        select(GoalReview)
+        .where(GoalReview.agent_id == agent_id, GoalReview.goal_id == goal_id)
+        .where(GoalReview.state.in_(review_flow.LIVE))
+        .execution_options(populate_existing=True)
+    )
+
+
+async def turns_of(s: AsyncSession, review_id: uuid.UUID) -> list[GoalReviewTurn]:
+    order = {"reviewer": 0, "critic": 1}
+    rows = list(
+        await s.scalars(
+            select(GoalReviewTurn)
+            .where(GoalReviewTurn.review_id == review_id)
+            .execution_options(populate_existing=True)
+        )
+    )
+    return sorted(rows, key=lambda t: (t.loop, t.exchange, order[t.role], t.attempt))
+
+
+def _report_text(run: Subtask) -> str:
+    report = run.report_jsonb if isinstance(run.report_jsonb, dict) else {}
+    return str(report.get("summary") or run.result or "")
+
+
+def _accepted(turns: Sequence[GoalReviewTurn], row: GoalReview) -> list[review_judge.Turn]:
+    return [
+        review_judge.parse(
+            review_judge.MARKER + "\n" + json.dumps(t.envelope),
+            role=t.role,
+            exchange=t.exchange,
+            digest=str(row.digest),
+        )
+        for t in turns
+        if t.state == "done"
+    ]
+
+
+async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step | None:
+    """The unlocked read: the goal's live review and what its next step is, or None when there is nothing to do now
+    (no live review, a turn still running)."""
+    agent_id = settings.agent_id
+    async with db.session() as s:
+        row = await live_review(s, agent_id, goal_id)
+        if row is None:
+            return None
+        turns = await turns_of(s, row.id)
+        running = next((t for t in turns if t.state == "running"), None)
+        run = await s.get(Subtask, running.run_id) if running is not None and running.run_id else None
+        if running is not None and run is not None and run.status not in TERMINAL:
+            return None  # a run with no row is lost: it is read as a failed run below
+        items = await frozen_items(s, row)
+        checks = await commit_checks(s, row)
+        notes = tuple(await cut_notes(s, row))
+    if _missing_evidence(row, items):
+        return None  # ``collect`` checks the commits first
+    step = Step(row.id, (row.state, running.run_id if running else None))
+    try:
+        binary: dict[str, str] = {}
+        frozen = await asyncio.to_thread(read_frozen, settings.workspace_dir, items, binary)
+        frozen = {**frozen, **texts(row)}
+        forced = harness_findings(row, checks, frozen)
+        if row.skill_id is None:
+            persona = await pin_skill(heart, settings)
+            model = choose_model(settings, frozen)
+        else:
+            persona = await pinned_skill(heart, settings, row)
+            model = (str(row.model), str(row.model_reason or ""))
+            if (problem := worker_options.model_problem(settings, model[0])) is not None or not worker_options.usable(
+                settings
+            ):
+                raise Held("reviewer_unavailable", problem or worker_options.off_reason())
+    except Held as held:
+        return replace(step, held=held, turn=_failed_turn(running, str(held)))
+    names = tuple(name for name, _, _ in items)
+    step = replace(step, persona=persona, model=model, frozen=frozen, names=names, notes=notes, binary=binary)
+    state = review_judge.replay(_accepted(turns, row), frozen, forced)
+    done = [(t.role, t.exchange) for t in turns if t.state == "done"]
+    runs = len(turns)
+    if running is None:  # nothing ran yet, or a turn to start after a crash between two steps
+        nxt = review_judge.decide(state, done)
+        if nxt.kind == "run" and runs >= ROLE_RUNS_MAX:
+            nxt = _cap(state)
+        return replace(step, state=state, next=nxt, attempt=1)
+    ok = run is not None and run.status == "completed" and run.final_outcome == "completed"
+    why = (
+        "its run is gone"
+        if run is None
+        else f"the run ended {run.status}" + (f" ({run.final_outcome})" if run.final_outcome else "")
+    )
+    if ok and run is not None:
+        try:
+            parsed = review_judge.parse(
+                _report_text(run), role=running.role, exchange=running.exchange, digest=str(row.digest)
+            )
+            review_judge.apply(state, parsed, frozen)
+        except review_judge.Malformed as e:
+            ok, why = False, str(e)
+        else:
+            done.append((running.role, running.exchange))
+            nxt = review_judge.decide(state, done)
+            if nxt.kind == "run" and runs >= ROLE_RUNS_MAX:
+                nxt = _cap(state)
+            return replace(step, turn=("done", parsed.model_dump(), None), state=state, next=nxt)
+    failed = sum(1 for t in turns if t.state == "failed") + 1
+    if failed > RETRIES:
+        held = Held("reviewer_unavailable", f"a second role run of this review failed, the {running.role}'s: {why}")
+        return replace(step, turn=("failed", None, why[:2000]), held=held)
+    if runs >= ROLE_RUNS_MAX:
+        return replace(step, turn=("failed", None, why[:2000]), state=state, next=_cap(state))
+    again = review_judge.Next("run", running.role, running.exchange)
+    return replace(step, turn=("failed", None, why[:2000]), state=state, next=again, attempt=running.attempt + 1)
+
+
+def _cap(state: review_judge.State) -> review_judge.Next:
+    """The outcome when the role runs are used up: as ``review_judge.decide`` at C3, findings if any is upheld (by the
+    critic or the harness), else unresolved."""
+    return review_judge.Next("findings" if state.upheld or state.forced else "unresolved")
+
+
+def _failed_turn(running: GoalReviewTurn | None, why: str) -> tuple[str, None, str] | None:
+    return None if running is None else ("failed", None, why[:2000])
+
+
+async def advance(db: Any, settings: Any, heart: Any, store: Any, goal_id: uuid.UUID) -> str | None:
+    """One step of the goal's live review. Returns what it did, or None for nothing. Never runs while the switch is
+    off, the goal is not active or has an owner request, or no session of the goal is open: it waits."""
+    if not review_flow.enabled(settings):
+        return None
+    step = await plan(db, settings, heart, goal_id)
+    if step is None:
+        return None
+    started: uuid.UUID | None = None
+    woke: continuation.ResultRecorded | None = None
+    cancel: uuid.UUID | None = None
+    async with db.session() as s:
+        locked = await _lock(s, settings.agent_id, goal_id, step.review_id)
+        if locked is None:
+            return None
+        session, goal, cycle, row = locked
+        turns = await turns_of(s, row.id)
+        running = next((t for t in turns if t.state == "running"), None)
+        if (row.state, running.run_id if running else None) != step.expect:
+            return None  # another step published meanwhile
+        if goal.state != "active" or goal.pending_request is not None:
+            return None
+        now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
+        stale = await review_flow.stale_reason(s, settings, row, goal, cycle)
+        if not review_flow.enabled(settings):  # read again after every await before this step publishes
+            return None
+        if stale is None and isinstance(step.held, CopyDamaged):
+            stale = str(step.held)  # restored since the plan read it, but this step read damaged bytes: never a hold
+        if stale is not None:
+            woke, cancel = await _go_stale(s, settings, store, session, row, running, stale, now)
+            said = f"stale: {stale}"
+        else:
+            if running is not None and step.turn is not None:
+                running.state, running.envelope, running.block = step.turn
+                running.updated_at = now
+            if row.skill_id is None and step.persona is not None and step.model is not None:
+                row.skill_id, row.skill_version = step.persona.id, step.persona.version
+                row.skill_hash = _hash(step.persona.body)
+                row.model, row.model_reason = step.model
+            last = running.run_id if running is not None else None
+            if step.held is not None:
+                woke = await _outcome(s, settings, store, goal, cycle, row, session, last, "held", step.held, now)
+                said = f"held: {step.held.code}"
+            elif step.next is not None and step.next.kind == "run":
+                try:
+                    started = await _start_role(db, s, settings, heart, store, goal, row, session, step, turns)
+                except SwitchedOff:
+                    return None  # nothing of it is committed
+                except Held as held:
+                    woke = await _outcome(s, settings, store, goal, cycle, row, session, last, "held", held, now)
+                    said = f"held: {held.code}"
+                else:
+                    if row.state == "queued":
+                        row.state = "running"
+                    row.updated_at = now
+                    if last is not None:
+                        await _close_quietly(s, settings, last)
+                    said = f"started the {step.next.role}, exchange {step.next.exchange}"
+            elif step.next is not None:
+                woke = await _outcome(s, settings, store, goal, cycle, row, session, last, step.next.kind, step, now)
+                said = step.next.kind
+            else:
+                return None
+        # Out of time while it waited, or switched off while the step was made (the switch read after the last await):
+        # none of it is committed, and the close ends an ended root's review.
+        if await _root_ended(s, settings.agent_id, session) or not review_flow.enabled(settings):
+            return None
+        await s.commit()
+    if cancel is not None:
+        try:
+            await heart.subtasks.cancel(cancel)
+        except Exception:
+            logger.warning("review: the stale run %s was not cancelled", cancel, exc_info=True)
+    if woke is not None:
+        await heart.result_inbox._emit_result_ready(woke)
+    logger.info("review %s: %s%s", step.review_id, said, f" (run {started})" if started else "")
+    return said
+
+
+async def collect(
+    db: Any, settings: Any, heart: Any, store: Any, goal_id: uuid.UUID, *, check_now: bool = True
+) -> str | None:
+    """Before the first role of a live review whose candidate names commits: the harness checks them in the goal's box
+    (``team_task.commit_evidence``) and freezes what git printed, so a role reads it and runs nothing. A SHA the code
+    host does not have is written there as a fact for the reviewer. When the box cannot check them, that review is
+    held (reviewer_unavailable, ``give_up``), never run without them. Called by the driver only: it waits on the box,
+    outside every lock; ``check_now`` False: a review that needs the box waits for a later tick. Returns what it did
+    once it asked the box, else None. Raises team_task.EvidenceBusy, for the driver's next tick."""
+    if not review_flow.enabled(settings):
+        return None
+    async with db.session() as s:
+        row = await live_review(s, settings.agent_id, goal_id)
+        if row is None or not _missing_evidence(row, await frozen_items(s, row)):
+            return None
+        goal = await s.get(Goal, goal_id)
+        if goal is None or goal.state != "active" or goal.pending_request is not None:
+            return None
+    if not check_now:
+        return None
+    check = team_task.commit_evidence()
+    try:
+        if check is None:
+            raise team_task.EvidenceUnavailable("this server has no sandbox")
+        texts = await check(goal, row.request["commits"])
+    except team_task.EvidenceUnavailable as e:
+        why = f"its commits could not be checked: {e}"
+        said = await give_up(db, settings, heart, store, goal_id, why, review_id=row.id, run_id=None)
+        return said or "the check of the commits failed, for a review that went on meanwhile"
+    folder, items = await asyncio.to_thread(_write_evidence, settings.workspace_dir, row, [c.text for c in texts])
+    kept = False
+    try:
+        async with db.session() as s:
+            locked = await _lock(s, settings.agent_id, goal_id, row.id)
+            if (
+                locked is None
+                or not review_flow.enabled(settings)  # read again after the box and the write
+                or locked[1].state != "active"
+                or locked[1].pending_request is not None
+                or not _missing_evidence(locked[3], await frozen_items(s, row))
+            ):
+                return "checked the commits, for a review that went on meanwhile"
+            for item, found in zip(review_flow.item_rows(settings.agent_id, row.id, items), texts, strict=True):
+                item.role, item.original_path, item.producer = "source", None, {"commits": found.shas, "cut": found.cut}
+                s.add(item)
+            if await _root_ended(s, settings.agent_id, locked[0]) or not review_flow.enabled(settings):
+                return "checked the commits, for a review that went on meanwhile"  # out of time or off: none kept
+            await s.commit()
+            kept = True
+    finally:
+        if not kept:
+            await asyncio.to_thread(review_flow.remove_folder, Path(settings.workspace_dir).resolve(), folder)
+    logger.info("review %s: checked %d commit range(s)", row.id, len(items))
+    return "checked the commits"
+
+
+async def give_up(
+    db: Any,
+    settings: Any,
+    heart: Any,
+    store: Any,
+    goal_id: uuid.UUID,
+    why: str,
+    *,
+    review_id: uuid.UUID,
+    run_id: uuid.UUID | None,
+) -> str | None:
+    """The review ``review_id`` whose step kept failing for a reason no step names: held as reviewer_unavailable, the
+    lead told, its running role cancelled. Only that candidate, while its running role is still ``run_id`` (None: it
+    has none), the switch is on and the goal is active with no owner request; when its work changed meanwhile it goes
+    stale instead, never held. Returns what it did ("held: reviewer_unavailable" or "stale: ..."), or None."""
+    cancel: uuid.UUID | None = None
+    async with db.session() as s:
+        locked = await _lock(s, settings.agent_id, goal_id, review_id)
+        if locked is None:
+            return None
+        session, goal, cycle, row = locked
+        running = next((t for t in await turns_of(s, row.id) if t.state == "running"), None)
+        if (running.run_id if running is not None else None) != run_id:
+            return None  # a step moved it on meanwhile
+        if goal.state != "active" or goal.pending_request is not None:
+            return None
+        now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
+        stale = await review_flow.stale_reason(s, settings, row, goal, cycle)
+        if not review_flow.enabled(settings):
+            return None
+        if stale is not None:
+            woke, cancel = await _go_stale(s, settings, store, session, row, running, stale, now)
+            said = f"stale: {stale}"
+        else:
+            if running is not None:
+                running.state, running.block, running.updated_at = "failed", why[:2000], now
+                cancel = running.run_id
+            woke = await _outcome(
+                s, settings, store, goal, cycle, row, session, cancel, "held", Held("reviewer_unavailable", why), now
+            )
+            said = "held: reviewer_unavailable"
+        if await _root_ended(s, settings.agent_id, session) or not review_flow.enabled(settings):
+            return None  # out of time or switched off meanwhile (read after the last await): nothing held or paused
+        await s.commit()
+    if cancel is not None:
+        try:
+            await heart.subtasks.cancel(cancel)
+        except Exception:
+            logger.warning("review: the run %s was not cancelled", cancel, exc_info=True)
+    if woke is not None:
+        await heart.result_inbox._emit_result_ready(woke)
+    return said
+
+
+async def _go_stale(
+    s: AsyncSession,
+    settings: Any,
+    store: Any,
+    session: GoalSession,
+    row: GoalReview,
+    running: GoalReviewTurn | None,
+    why: str,
+    now: datetime,
+) -> tuple[continuation.ResultRecorded | None, uuid.UUID | None]:
+    """The review stopped unjudged, its work changed under it (never a failure): its running turn is late, the journal
+    says so, and the lead is told. Returns the result to emit and the run to cancel after the commit."""
+    row.state, row.updated_at = "stale", now
+    store.add_journal_row(
+        s,
+        row.goal_id,
+        "state",
+        f"Review of candidate {row.generation}: stale, {why}"[:500],
+        actor="chain",
+        session_n=session.n,
+        evidence=[f"review:{row.id}"],
+    )
+    cancel = None
+    if running is not None:
+        running.state, running.block, running.updated_at = "late", why[:2000], now
+        cancel = running.run_id
+    woke = await _wake(
+        s,
+        settings,
+        cancel,
+        f"Review of candidate {row.generation}: stale",
+        f"The review of candidate {row.generation} stopped unjudged: {why}. Call ready_for_review again when the work "
+        "is ready.",
+        row.id,
+    )
+    return woke, cancel
+
+
+async def retire(db: Any, settings: Any) -> int:
+    """With the switch off, or for a goal that ended, a live review ends ``invalid``: no new role runs, late replies
+    count for nothing, and no PASS is made. Returns how many."""
+    ended = select(Goal.id).where(Goal.agent_id == settings.agent_id, Goal.state.in_(("done", "failed", "cancelled")))
+    async with db.session() as s:
+        live = select(GoalReview).where(
+            GoalReview.agent_id == settings.agent_id, GoalReview.state.in_(review_flow.LIVE)
+        )
+        if review_flow.enabled(settings):
+            live = live.where(GoalReview.goal_id.in_(ended))
+        rows = list(await s.scalars(live.with_for_update(skip_locked=True)))
+        now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
+        for row in rows:
+            row.state, row.updated_at = "invalid", now
+            row.verdict = {
+                "outcome": "invalid",
+                "why": "switched off" if not review_flow.enabled(settings) else "ended",
+            }
+        await s.commit()
+    return len(rows)
+
+
+async def end_with_session(s: AsyncSession, settings: Any, goal_id: uuid.UUID, now: datetime, *, why: str) -> int:
+    """The goal's session ended (cancelled, expired), or ran past its root's deadline, while its review was live: the
+    review ends ``invalid``, in the close's transaction (the session and goal rows are locked first), never live with
+    no session. ``sweep_late`` settles a running role. Returns how many."""
+    rows = list(
+        await s.scalars(
+            select(GoalReview)
+            .where(GoalReview.agent_id == settings.agent_id, GoalReview.goal_id == goal_id)
+            .where(GoalReview.state.in_(review_flow.LIVE))
+            .with_for_update()
+        )
+    )
+    for row in rows:
+        row.state, row.updated_at = "invalid", now
+        row.verdict = {"outcome": "invalid", "why": why}
+        await _unwatch(s, settings, row.id)  # ended with no one to tell: never holds a root open
+    return len(rows)
+
+
+async def sweep_late(db: Any, settings: Any, heart: Any) -> int:
+    """The role runs still running for a review that is no longer live (its work changed, the switch went off, the
+    goal ended): each turn marked late, the lead told once in its run's intention (or the intention closed when its
+    session ended), its run cancelled. Returns how many."""
+    async with db.session() as s:
+        late = list(
+            await s.scalars(
+                select(GoalReviewTurn)
+                .join(GoalReview, GoalReview.id == GoalReviewTurn.review_id)
+                .where(
+                    GoalReviewTurn.agent_id == settings.agent_id,
+                    GoalReviewTurn.state == "running",
+                    GoalReview.state.notin_(review_flow.LIVE),
+                )
+                .with_for_update(of=GoalReviewTurn, skip_locked=True)
+            )
+        )
+        now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
+        woke = []
+        for turn in late:
+            turn.state, turn.block, turn.updated_at = "late", "the review ended before this turn did", now
+            recorded = await _wake(
+                s,
+                settings,
+                turn.run_id,
+                "Review: ended",
+                "The review ended before its result (the work changed, the review was switched off, or the goal "
+                "ended). Nothing passed. Call ready_for_review again when the work is ready.",
+                turn.review_id,
+            )
+            woke += [recorded] if recorded is not None else []
+        await s.commit()
+    for recorded in woke:
+        await heart.result_inbox._emit_result_ready(recorded)
+    for turn in late:
+        try:
+            await heart.subtasks.cancel(turn.run_id)
+        except Exception:
+            logger.warning("review: the late run %s was not cancelled", turn.run_id, exc_info=True)
+    return len(late)
+
+
+async def _root_ended(s: AsyncSession, agent_id: str, session: GoalSession) -> bool:
+    """Whether the session's root is cancelled, expired or past its deadline by the database's clock, marker or not.
+    Read on entry (``_lock``) and again just before a step commits, so a deadline that passed while it waited on a lock
+    publishes nothing. shortcut: no root lock, a cancel can still land between that read and the commit; the deadline
+    is a time budget and a verdict on unchanged frozen work is not unsafe (owner ruling, Codex round 4)."""
+    ended = or_(
+        Intention.root_cancelled_at.is_not(None),
+        Intention.root_expired_at.is_not(None),
+        Intention.deadline <= func.clock_timestamp(),
+    )
+    return bool(
+        await s.scalar(select(exists().where(Intention.agent_id == agent_id, Intention.id == session.root_id, ended)))
+    )
+
+
+async def _lock(
+    s: AsyncSession, agent_id: str, goal_id: uuid.UUID, review_id: uuid.UUID, *, live: bool = True
+) -> tuple[GoalSession, Goal, GoalReviewCycle, GoalReview] | None:
+    """The goal's open session, the goal, its current cycle and the review (``live``: a live one), each FOR UPDATE, in
+    that order. None as well when the session's root is cancelled, expired or past its deadline, marker or not: no
+    step of its review publishes then, and the session's close ends it (driver ``_close``)."""
+    session = await s.scalar(
+        select(GoalSession)
+        .where(GoalSession.agent_id == agent_id, GoalSession.goal_id == goal_id, GoalSession.ended_at.is_(None))
+        .order_by(GoalSession.started_at.desc())
+        .limit(1)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if session is None or session.root_id is None:
+        return None
+    if await _root_ended(s, agent_id, session):
+        return None
+    goal = await s.scalar(
+        select(Goal)
+        .where(Goal.id == goal_id, Goal.agent_id == agent_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    cycle = await review_flow.current_cycle(s, agent_id, goal_id)
+    row = await s.scalar(
+        select(GoalReview)
+        .where(GoalReview.id == review_id, GoalReview.agent_id == agent_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if goal is None or cycle is None or row is None or row.cycle_n != cycle.n:
+        return None
+    if live and row.state not in review_flow.LIVE:
+        return None
+    return session, goal, cycle, row
+
+
+async def watch(s: AsyncSession, settings: Any, goal: Goal, session: GoalSession, review_id: uuid.UUID) -> None:
+    """At the freeze, in its transaction: the review's own pending intention under the session's root, so the root
+    stays open and a stale or held outcome before the first role run reaches the lead (``_wake``), once. Handed over
+    to the first role run's intention when that starts (``_start_role``); ``settle`` closes one left behind."""
+    spec = intentions.with_bounds(
+        IntentionSpec(
+            intent=intentions.intent_line(f"Goal {format_short_id(goal.short_id)}, review of the work"),
+            origin_kind="continuation",
+            parent_id=session.root_id,
+            origin_session_id=f"{continuation.INTENT_SESSION_PREFIX}{session.root_id}",
+            origin_channel=goal.origin_channel,
+            origin_authority=AUTHORITY_INTERNAL,
+        ),
+        settings,
+    )
+    if spec is None or session.root_id is None:
+        return
+    prepared = await intentions.prepare_intention(s, settings.agent_id, replace(spec, limits=None))
+    await intentions.insert_prepared(
+        s, settings.agent_id, prepared, source_kind=intentions.SOURCE_REVIEW, source_id=review_id
+    )
+
+
+async def _unwatch(s: AsyncSession, settings: Any, review_id: uuid.UUID) -> None:
+    await intentions.close_for_source(
+        s,
+        settings.agent_id,
+        intentions.SOURCE_REVIEW,
+        review_id,
+        reason=continuation.close_reason_for(settings),
+        with_result=False,
+    )
+
+
+async def settle(db: Any, settings: Any, heart: Any, store: Any) -> int:
+    """The review intentions still pending for a review that is no longer live and was ended by no step of its own
+    (a task given out, the switch off, the session ended): a stale one with no role run, the newest of its goal, tells
+    the lead once (``_wake``); any other is closed quietly, so it never holds its root open. Each is decided under the
+    writers' locks (``_lock``), so a candidate frozen meanwhile is seen. Returns how many."""
+    newer = aliased(GoalReview)
+    watched = and_(
+        Intention.agent_id == settings.agent_id,
+        Intention.source_kind == intentions.SOURCE_REVIEW,
+        Intention.source_id == cast(GoalReview.id, Text),
+        Intention.state == continuation.STATE_PENDING,
+    )
+    async with db.session() as s:
+        found = (
+            await s.execute(
+                select(GoalReview.goal_id, GoalReview.id)
+                .join(Intention, watched)
+                .where(GoalReview.agent_id == settings.agent_id, GoalReview.state.notin_(review_flow.LIVE))
+                .order_by(GoalReview.frozen_at)
+                .limit(SETTLE_PER_TICK)
+            )
+        ).all()
+    woke = []
+    for goal_id, review_id in found:
+        async with db.session() as s:
+            locked = await _lock(s, settings.agent_id, goal_id, review_id, live=False)
+            row = await s.scalar(
+                select(GoalReview).join(Intention, watched).where(GoalReview.id == review_id).with_for_update()
+            )
+            if row is None or row.state in review_flow.LIVE:
+                continue  # settled, or not ended, meanwhile
+            ran = await s.scalar(select(exists().where(GoalReviewTurn.review_id == row.id)))
+            later = await s.scalar(
+                select(exists().where(newer.goal_id == row.goal_id, newer.frozen_at > row.frozen_at))
+            )
+            if locked is not None and row.state == "stale" and not ran and not later:
+                body = (
+                    f"The review of candidate {row.generation} stopped unjudged: the work changed after it was frozen. "
+                    "Call ready_for_review again when the work is ready."
+                )
+                store.add_journal_row(
+                    s, row.goal_id, "state", body, actor="chain", session_n=locked[0].n, evidence=[f"review:{row.id}"]
+                )
+                recorded = await _wake(s, settings, None, f"Review of candidate {row.generation}: stale", body, row.id)
+                woke += [recorded] if recorded is not None else []
+            else:
+                await _unwatch(s, settings, row.id)
+            await s.commit()
+    for recorded in woke:
+        await heart.result_inbox._emit_result_ready(recorded)
+    return len(found)
+
+
+async def _close_quietly(s: AsyncSession, settings: Any, run_id: uuid.UUID | None) -> None:
+    if run_id is not None:
+        await intentions.close_for_source(
+            s, settings.agent_id, intentions.SOURCE_SUBTASK, run_id, reason=continuation.close_reason_for(settings)
+        )
+
+
+async def _start_role(
+    db: Any,
+    s: AsyncSession,
+    settings: Any,
+    heart: Any,
+    store: Any,
+    goal: Goal,
+    row: GoalReview,
+    session: GoalSession,
+    step: Step,
+    turns: Sequence[GoalReviewTurn],
+) -> uuid.UUID:
+    """The next role's task, its run and its turn, in the caller's transaction. Raises Held, or SwitchedOff."""
+    from nous.goals.team_tools import TeamTools
+    from nous.goals.team_work import task_text, tasks_of
+    from nous.goals.tools import GoalSessionRef
+    from nous.judge.brief_judge import text_hash
+
+    assert step.next is not None and step.persona is not None and step.model is not None and step.frozen is not None
+    if len(turns) >= ROLE_RUNS_MAX:  # every role run counts, a retry and a lost run's included
+        raise Held("unresolved", f"the review used its {ROLE_RUNS_MAX} role runs")
+    role, exchange, attempt = step.next.role, step.next.exchange, step.attempt
+    model = step.model[0]
+    ref = GoalSessionRef(goal.id, session.id, session.n, session.root_id, session.started_at, team=True)
+    tools = TeamTools(db, settings, heart, store, ref, arrival_n=0, deadline=0.0)
+    views = await tasks_of(s, settings.agent_id, session.id)
+    numbers = await tools._numbers(s, session, goal, views)
+    if not review_flow.enabled(settings):  # read after the budget: switched off, no role and no no_capacity hold
+        raise SwitchedOff()
+    if min(numbers.left, numbers.goal_left) < int(goal.task_token_cap):
+        raise Held(
+            "no_capacity",
+            f"{max(0, min(numbers.left, numbers.goal_left)):,} tokens left, {goal.task_token_cap:,} needed",
+        )
+    rejected = step.turn[2] if step.attempt > 1 and step.turn is not None else None
+    text = brief(row, step.names, role, exchange, rejected, step.notes, step.binary or {})
+    title = f"Review of candidate {row.generation}: {role}, exchange {exchange}"
+    done_when = f"The summary you submit with submit_final_report ends with the {review_judge.MARKER} block."
+    n = max((v.task.n for v in views), default=0) + 1
+    digest = text_hash(
+        goal_title=goal.title,
+        goal_done_when=goal.done_when,
+        brief=text,
+        title=title,
+        done_when=done_when,
+        member=role,
+        tools=TOOLS,
+        role_id=str(step.persona.id),
+        role_version=step.persona.version,
+        model=model,
+        input_digests=[],
+    )
+    task = TeamTask(
+        id=uuid.uuid4(),
+        purpose=TASK_PURPOSE,
+        agent_id=settings.agent_id,
+        goal_id=goal.id,
+        session_id=session.id,
+        root_id=session.root_id,
+        n=n,
+        assign_key=f"review:{row.id}:{exchange}:{role}:{attempt}",
+        member=role,
+        side="neither",
+        title=title,
+        brief=text,
+        done_when=done_when,
+        persona_id=step.persona.id,
+        persona_name=step.persona.name,
+        persona_version=step.persona.version,
+        model=model,
+        tools=list(TOOLS),
+        inputs=[],
+        after=[],
+        token_cap=int(goal.task_token_cap),
+        text_hash=digest,
+        cycle_n=row.cycle_n,
+    )
+    stamp = team_task.build_stamp(team_task.TeamTask(task.id, session.root_id, n, task.token_cap))
+    spec = intentions.with_bounds(
+        IntentionSpec(
+            intent=intentions.intent_line(f"Goal {format_short_id(goal.short_id)}, review, {role} {exchange}"),
+            origin_kind="continuation",
+            parent_id=session.root_id,
+            origin_session_id=f"{continuation.INTENT_SESSION_PREFIX}{session.root_id}",
+            origin_channel=goal.origin_channel,
+            origin_authority=AUTHORITY_INTERNAL,
+        ),
+        settings,
+    )
+    run = await heart.subtasks.create(
+        task=task_text(member=role, title=title, brief=text, done_when=done_when),
+        priority="low",
+        timeout=min(settings.subtask_default_timeout, settings.subtask_max_timeout),
+        notify=False,
+        model=model,
+        metadata={
+            **worker_options.build_stamp(step.persona, TOOLS),
+            **stamp,
+            team_task.REVIEW_KEY: str(row.id),
+            "max_attempts": 1,
+        },
+        intention=replace(spec, limits=None) if spec is not None else None,
+        session=s,
+    )
+    await _unwatch(s, settings, row.id)  # handed over: the role's run now holds the root open and carries the result
+    task.run_id = run.id
+    s.add(task)
+    await s.flush()
+    if (task.purpose, task.run_id, task.goal_id, task.cycle_n) != ("review", run.id, row.goal_id, row.cycle_n):
+        raise RuntimeError("a review turn binds only its own review task and run")  # never: the rows were made here
+    s.add(
+        GoalReviewTurn(
+            agent_id=settings.agent_id,
+            review_id=row.id,
+            goal_id=row.goal_id,
+            cycle_n=row.cycle_n,
+            loop=1,
+            exchange=exchange,
+            role=role,
+            attempt=attempt,
+            task_id=task.id,
+            run_id=run.id,
+            state="running",
+        )
+    )
+    store.add_journal_row(
+        s,
+        goal.id,
+        "state",
+        f"Review of candidate {row.generation}: the {role} started, exchange {exchange}",
+        actor="chain",
+        session_n=session.n,
+        evidence=[f"subtask:{run.id}"],
+    )
+    return run.id
+
+
+# ---- the outcome -------------------------------------------------------------------------------------------------
+
+
+def _finding_lines(state: review_judge.State, ids: Sequence[str]) -> list[str]:
+    out = []
+    for fid in ids:
+        f = state.findings.get(fid)
+        if f is not None:
+            out.append(lead_text(f"- {fid} ({f.severity}) {f.file}:{f.line}: {f.claim}", FINDING_CHARS))
+    return out
+
+
+async def _outcome(
+    s: AsyncSession,
+    settings: Any,
+    store: Any,
+    goal: Goal,
+    cycle: GoalReviewCycle,
+    row: GoalReview,
+    session: GoalSession,
+    last_run: uuid.UUID | None,
+    kind: str,
+    detail: Any,
+    now: datetime,
+) -> continuation.ResultRecorded | None:
+    """Write the outcome: the review's state and verdict, a hold when there is one, the journal, and the lead's one
+    result in the harness's words (into the last run's intention)."""
+    state: review_judge.State | None = getattr(detail, "state", None)
+    upheld = [*state.forced, *state.upheld] if state else []
+    disputed = [fid for fid in (state.disputed if state else {}) if fid != review_judge.APPROVAL]
+    verdict = {
+        "outcome": kind,
+        "upheld": [state.findings[f].model_dump() for f in upheld] if state else [],
+        "unresolved": [state.findings[f].model_dump() for f in disputed] if state else [],
+        "dropped": list(state.dropped) if state else [],
+    }
+    hold: str | None = None
+    generation = row.generation
+    if kind == "pass":
+        row.state = "pass"
+        body = (
+            f"The review of candidate {generation} passed: the reviewer approved and the critic agreed. Deliver as the "
+            'goal asks (task_assign with purpose "delivery"), then claim done with goal_note kind "done_claim".'
+        )
+    elif kind == "findings":
+        failed = await review_flow.failures(s, cycle) + 1  # read before this review is one of them
+        row.state = "findings"
+        lines = "\n".join(_finding_lines(state, upheld)) if state else ""
+        if failed >= 2:
+            hold = "two_failed_reviews"
+        body = (
+            f"The review of candidate {generation} upheld {len(upheld)} finding(s), quality review {failed} of 2:\n"
+            f"{lines}\n"
+            + (
+                "Assign tasks that fix them, then call ready_for_review again."
+                if hold is None
+                else "That was the second failed review: the goal waits for the owner. Do not claim done."
+            )
+        )
+    else:
+        if kind == "unresolved":
+            row.state, hold = "unresolved", "unresolved"
+        else:
+            row.state, hold = "failed", detail.code
+            verdict["why"] = lead_text(str(detail), 2000)
+        body = (
+            f"The review of candidate {generation} stopped: {HOLD_WORDS[hold]}. The goal waits for the owner. Do not "
+            "claim done." + (f"\nWhy: {verdict['why']}" if verdict.get("why") else "")
+        )
+    row.verdict, row.decided_at, row.updated_at = verdict, now, now
+    cycle.version += 1
+    cycle.updated_at = now
+    if hold is not None:
+        _hold(goal, cycle, hold, now)
+        await tell_hold(s, settings, goal, cycle)
+    store.add_journal_row(
+        s,
+        goal.id,
+        "state",
+        body.split("\n", 1)[0][:500],
+        actor="chain",
+        session_n=session.n,
+        evidence=[f"review:{row.id}"],
+    )
+    return await _wake(s, settings, last_run, f"Review of candidate {generation}: {kind}", body, row.id)
+
+
+async def _wake(
+    s: AsyncSession, settings: Any, run_id: uuid.UUID | None, title: str, body: str, review_id: uuid.UUID
+) -> continuation.ResultRecorded | None:
+    """The lead's one result in the harness's words, written into the pending intention of a role's run (before the
+    first, the review's own) while its session is open; otherwise that intention is closed quietly (the lead reads the
+    outcome at its next session). Once: a second write of the same source is a no-op (the inbox key)."""
+    # Before the first role run: the review's own intention (``watch``), made at the freeze.
+    kind, source = (intentions.SOURCE_SUBTASK, run_id) if run_id is not None else (intentions.SOURCE_REVIEW, review_id)
+    intention = await s.scalar(
+        select(Intention).where(
+            Intention.agent_id == settings.agent_id,
+            Intention.source_kind == kind,
+            Intention.source_id == str(source),
+        )
+    )
+    if intention is None or intention.state != continuation.STATE_PENDING:
+        return None
+    open_session = await s.scalar(
+        select(GoalSession.id).where(
+            GoalSession.agent_id == settings.agent_id,
+            GoalSession.root_id == intention.root_id,
+            GoalSession.ended_at.is_(None),
+        )
+    )
+    if intention.wake_policy != intentions.WAKE_CONTINUE or open_session is None:
+        await _close_quietly(s, settings, run_id) if run_id is not None else await _unwatch(s, settings, review_id)
+        return None
+    return await continuation.record_result(
+        s,
+        settings.agent_id,
+        intention_id=intention.id,
+        source_kind=kind,
+        source_id=source,
+        msg_type="INFORM",
+        title=title,
+        body=body,
+        correlation_id=str(review_id),
+        settings=settings,
+    )
+
+
+async def tell_hold(s: AsyncSession, settings: Any, goal: Goal, cycle: GoalReviewCycle) -> None:
+    """The owner's one notice of a held cycle (keyed by its ``notice_key``), in the caller's transaction, in the
+    harness's fixed words: never the reviewer's text. ``notice_sent`` once it is written, or was already."""
+    if cycle.state != "held" or cycle.notice_sent or cycle.notice_key is None:
+        return
+    from nous.goals.review_service import restart_refusal, restart_used  # it imports this module's neighbours only
+
+    ref = owner_message.label(goal)
+    why = HOLD_WORDS.get(str(cycle.hold_reason), "its review stopped")
+    if goal.daily_at_minute is not None:
+        then = "it runs again on its next day; you can pause or finish it on the Goals screen"
+    elif restart_refusal(goal, cycle, await restart_used(s, cycle)) is None:
+        then = "on the Goals screen, restart the fixing, confirm it done or cancel it"
+    else:  # the one restart of a quality hold is used
+        then = "on the Goals screen, confirm it done or cancel it"
+    written = await owner_message.tell_owner(
+        s,
+        goal.agent_id,
+        settings,
+        goal=goal,
+        source_id=cycle.notice_key,
+        title=f"Goal {ref} is held after its review",
+        body=f"Goal {ref} {owner_message.quoted_title(goal)} is held: {why}. Nothing more is done until you act: "
+        f"{then}.",
+    )
+    # False is also "written already" (a retry): then the row is there. None of these: no channel, try next tick.
+    if written or continuation.owner_channel(settings, goal.origin_channel) is not None:
+        cycle.notice_sent = True
+
+
+async def send_notices(db: Any, settings: Any) -> int:
+    """The driver's: each held cycle whose notice was not written, and each day closed whose day notice was not
+    (no channel then, or a crash), is told again, under the goal's lock and the cycle's. What was chosen is read
+    again under them: a cycle the owner acted on meanwhile (restarted, its day confirmed) or told already is left.
+    One item that fails is logged and left for the next tick: never the notices after it, nor the day's close.
+    Returns how many were written."""
+    async with db.session() as s:
+        pending = (
+            await s.execute(
+                select(GoalReviewCycle.goal_id, GoalReviewCycle.n)
+                .where(
+                    GoalReviewCycle.agent_id == settings.agent_id,
+                    GoalReviewCycle.notice_sent.is_(False),
+                    or_(
+                        GoalReviewCycle.state == "held",
+                        # every closed day: ``close_day``. shortcut: a goal with no channel is retried every tick
+                        # with no bound (one cheap read each); bound it if such goals pile up.
+                        and_(GoalReviewCycle.state == "closed", GoalReviewCycle.sched_date.is_not(None)),
+                    ),
+                )
+                .order_by(GoalReviewCycle.goal_id, GoalReviewCycle.n)
+            )
+        ).all()
+    sent = 0
+    for goal_id, n in pending:
+        try:
+            sent += await _send_notice(db, settings, goal_id, n)
+        except Exception:
+            logger.exception(
+                "review: the notice of goal %s cycle %s was not sent; it is tried again next tick", goal_id, n
+            )
+    return sent
+
+
+async def _send_notice(db: Any, settings: Any, goal_id: uuid.UUID, n: int) -> int:
+    """``send_notices``'s one item, in its own transaction: 1 when its notice is written now."""
+    async with db.session() as s:
+        goal = await s.scalar(
+            select(Goal).where(Goal.id == goal_id, Goal.agent_id == settings.agent_id).with_for_update()
+        )
+        cycle = await s.scalar(
+            select(GoalReviewCycle)
+            .where(
+                GoalReviewCycle.agent_id == settings.agent_id,
+                GoalReviewCycle.goal_id == goal_id,
+                GoalReviewCycle.n == n,
+            )
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if goal is None or cycle is None or cycle.notice_sent:
+            return 0
+        if cycle.state == "held":
+            await tell_hold(s, settings, goal, cycle)
+        elif cycle.state == "closed" and cycle.sched_date is not None:
+            line = await s.scalar(
+                select(GoalJournal.text)
+                .where(
+                    GoalJournal.agent_id == goal.agent_id,
+                    GoalJournal.goal_id == goal.id,
+                    GoalJournal.evidence.contains([f"{DAY_REF}{cycle.n}"]),
+                )
+                .order_by(GoalJournal.seq.desc())
+                .limit(1)
+            )
+            await tell_day(s, settings, goal, cycle, line or f"Day {cycle.sched_date:%Y-%m-%d} was not confirmed.")
+        else:  # restarted (superseded), its day confirmed (cleared) meanwhile: nothing to tell any more
+            return 0
+        told = int(bool(cycle.notice_sent))
+        await s.commit()
+        return told
+
+
+DAY_WORDS = {  # an open cycle at its day's end, by its latest review (``review_service.phase_of``)
+    "building": "the work was not declared ready for its review, or its fixes were not",
+    "ready": "its review did not finish",
+    "reviewing": "its review did not finish",
+    "findings": "the review's findings were not fixed",
+    "passed": "the review passed, but the day was not confirmed",
+}
+DAY_REF = "review-day:"  # the journal line of a day's end: the evidence of its cycle number
+
+
+def day_key(goal: Goal, n: int) -> uuid.UUID:
+    """The owner notice of the end of cycle ``n``'s day: one per goal and cycle."""
+    return uuid.uuid5(uuid.NAMESPACE_URL, f"nous:review-day:{goal.agent_id}:{goal.id}:{n}")
+
+
+async def tell_day(s: AsyncSession, settings: Any, goal: Goal, cycle: GoalReviewCycle, line: str) -> None:
+    """The owner's one notice of a day that ended unconfirmed (``line``: its journal line), keyed by goal and cycle,
+    in the caller's transaction. ``notice_sent`` once it is written, or was already; else ``send_notices`` retries."""
+    if cycle.notice_sent:
+        return
+    ref, day = owner_message.label(goal), f"{cycle.sched_date:%Y-%m-%d}"
+    written = await owner_message.tell_owner(
+        s,
+        goal.agent_id,
+        settings,
+        goal=goal,
+        source_id=day_key(goal, cycle.n),
+        title=f"Goal {ref}: day {day} was not confirmed",
+        body=f"Goal {ref} {owner_message.quoted_title(goal)}: {line} The next day runs as scheduled.",
+    )
+    if written or continuation.owner_channel(settings, goal.origin_channel) is not None:
+        cycle.notice_sent = True
+
+
+async def close_day(
+    s: AsyncSession, settings: Any, store: Any, goal: Goal, cycle: GoalReviewCycle, now: datetime
+) -> bool:
+    """The one end of a day of a goal that runs every day while its cycle is open or held (the driver's sweep, the
+    store's close of an unconfirmed day and the next day's cycle all end it here), under the goal's lock and the
+    cycle's: the cycle is closed and not current, with one journal line and one owner notice in the harness's
+    words (none for a held day whose hold notice was sent: one message a day; a notice not written is retried by
+    ``send_notices``). False, and nothing done, for a cycle of no day or one already ended."""
+    from nous.goals.review_service import phase_of  # it imports this module's neighbours only; kept local
+
+    if cycle.sched_date is None or cycle.state not in ("open", "held"):
+        return False
+    told = cycle.state == "held" and cycle.notice_sent  # the owner has the hold's notice: one message a day
+    if cycle.state == "held":
+        why = HOLD_WORDS.get(str(cycle.hold_reason), "its review stopped")
+    else:
+        why = DAY_WORDS[phase_of(cycle, await review_flow.latest_review(s, cycle))]
+    cycle.state, cycle.current = "closed", False
+    cycle.version += 1
+    cycle.updated_at = now
+    await review_flow.stale_live(s, cycle)
+    line = f"Day {cycle.sched_date:%Y-%m-%d} was not confirmed: {why}."
+    store.add_journal_row(s, goal.id, "state", line, actor="harness", evidence=[f"{DAY_REF}{cycle.n}"])
+    if not told:
+        cycle.notice_key, cycle.notice_sent = day_key(goal, cycle.n), False
+        await tell_day(s, settings, goal, cycle, line)
+    return True
+
+
+async def close_past_days(db: Any, settings: Any, store: Any) -> int:
+    """The driver's, each tick: the open or held cycle of a day before today of a goal that runs every day (whose
+    day's session has ended) is ended (``close_day``). The next day runs as scheduled; no pause is cleared, and
+    yesterday's PASS is no PASS today. Returns the days closed."""
+    async with db.session() as s:
+        now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
+        today = pacing.session_day(settings, now)
+        past = (
+            await s.execute(
+                select(GoalReviewCycle.goal_id, GoalReviewCycle.n).where(
+                    GoalReviewCycle.agent_id == settings.agent_id,
+                    GoalReviewCycle.current.is_(True),
+                    GoalReviewCycle.sched_date < today,
+                    GoalReviewCycle.state.in_(("open", "held")),
+                )
+            )
+        ).all()
+    closed = 0
+    for goal_id, n in past:
+        async with db.session() as s:
+            open_day = await s.scalar(  # the order every writer takes: the open session, the goal, the cycle
+                select(review_flow.session_day(settings))
+                .where(
+                    GoalSession.agent_id == settings.agent_id,
+                    GoalSession.goal_id == goal_id,
+                    GoalSession.ended_at.is_(None),
+                )
+                .with_for_update()
+            )
+            goal = await s.scalar(
+                select(Goal).where(Goal.id == goal_id, Goal.agent_id == settings.agent_id).with_for_update()
+            )
+            cycle = await review_flow.current_cycle(s, settings.agent_id, goal_id)
+            if (
+                goal is None
+                or cycle is None
+                or cycle.n != n
+                or open_day == cycle.sched_date  # its day's session still runs: it closes first
+            ):
+                continue
+            now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
+            if await close_day(s, settings, store, goal, cycle, now):
+                await s.commit()
+                closed += 1
+    return closed
+
+
+def _hold(goal: Goal, cycle: GoalReviewCycle, reason: str, now: datetime) -> None:
+    """The cycle held for ``reason`` with one owner notice staged; a one-off goal that is active with no owner
+    request is paused for the owner (an owner's own pause or request is kept; a daily goal is never paused)."""
+    if cycle.state != "open":
+        return
+    cycle.state, cycle.hold_reason = "held", reason
+    cycle.notice_key, cycle.notice_sent = uuid.uuid4(), False
+    if goal.daily_at_minute is None and goal.state == "active" and goal.pending_request is None:
+        goal.state, goal.pause_reason, goal.next_wake_at, goal.updated_at = "paused", "waiting_for_owner", None, now

@@ -176,6 +176,8 @@ def test_none_is_read_when_the_app_is_built():
         "brief_checks_per_day",
         "file_analysis_model",
         "goal_auto_finish_mode",
+        "goal_review_enabled",
+        "goal_review_model",
         "team_online_shared_mode",
         "team_read_only_tools",
         "team_private_skills",

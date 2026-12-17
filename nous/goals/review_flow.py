@@ -1,0 +1,871 @@
+"""The team review as a step before done (codex-tasks/TEAM-REVIEW-FLOW-BUILD-2026-12-16.md, decision 65de7f90).
+
+The lead of a team goal declares the finished work ready (``ready_for_review``). The harness freezes it: the goal's
+intent, the lead's summary, a hashed copy of every named output and the commits it names. A reviewer and a critic then
+review that frozen candidate. Findings go back to the team, and the lead declares the fixed work ready again. A done
+claim needs a current PASS. Sends are not gated, and solo goals are unchanged.
+
+The cycle helpers run in the caller's transaction with the session and goal rows already locked (the goals code's
+order: session, then goal, then cycle). Nothing here commits. The switch and the model are read live, never cached.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import errno
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import uuid
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import date, datetime
+from pathlib import Path
+from typing import Any, BinaryIO
+
+from sqlalchemy import Date, cast, func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from nous import team_task
+from nous.goals import pacing
+from nous.goals.team_work import BLOCKED, CANCELLED, COULD_NOT, DONE, DROPPED, FAILED, WAITING, TaskView
+from nous.storage.models import (
+    Goal,
+    GoalJournal,
+    GoalReview,
+    GoalReviewCycle,
+    GoalReviewItem,
+    GoalSession,
+    Subtask,
+    TeamTask,
+)
+
+LIVE = ("queued", "frozen", "running")
+# workspace/.nous-reviews/<goal>/<review>/: the frozen copies. A hidden name, so no turn held to its folders writes or
+# reads there (write_file, the lineage shell, the owner's extra folders, a member's folder, a task's inputs).
+# shortcut: bash with a goal's "run any command" grant, and the owner's chat, run as this user and can still write
+# here; a copy they change fails its hash (stale, never read), until H1 step B runs bash as another user.
+REVIEWS_DIR = ".nous-reviews"
+OUTPUTS_MAX = 40  # locators one call may name
+FILES_MAX = 200  # files of a candidate, folders expanded
+BYTES_MAX = 64 * 1024 * 1024  # bytes of a candidate, all files together
+COMMITS_MAX = 5
+_SHA = re.compile(r"[0-9a-f]{40}")
+_REPO = re.compile(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}")
+EXCLUDED_WHY = "the owner's designated delivery: it is judged by its receipt, not by the review"
+NAME_MAX = 255  # brain.goal_review_items.name
+_TASK_N = re.compile(r"[1-9][0-9]{0,8}")
+ENDED_RUNS = frozenset({FAILED, CANCELLED, COULD_NOT})  # a run that will not go on by itself
+_DIR_OPEN = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+_CREATE = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+
+
+def enabled(settings: Any) -> bool:
+    """The owner's switch, read now (``Settings.goal_review_enabled``, live)."""
+    return bool(settings.goal_review_enabled)
+
+
+# ---- cycles ------------------------------------------------------------------------------------------------------
+
+
+def applicable_day(settings: Any, goal: Goal, row: GoalSession | None, now: datetime) -> date | None:
+    """The day a goal's work belongs to: None for a one-off goal; for a daily goal the session's day
+    (``session_day``), with no session today's."""
+    if goal.daily_at_minute is None:
+        return None
+    if row is not None:
+        return row.sched_date or pacing.session_day(settings, row.started_at)
+    return pacing.session_day(settings, now)
+
+
+def session_day(settings: Any) -> Any:
+    """A session's day in SQL, as ``applicable_day`` reads one: its stored day, else (a session started while the goal
+    ran once, or before migration 150) the date it started in the pacing zone, in UTC with pacing off. The one rule of
+    which sessions a daily cycle takes in, checks and ends."""
+    tz = pacing.zone(settings)
+    started = func.timezone("UTC" if tz is None else tz.key, GoalSession.started_at)
+    return func.coalesce(GoalSession.sched_date, cast(started, Date))
+
+
+async def current_cycle(s: AsyncSession, agent_id: str, goal_id: uuid.UUID) -> GoalReviewCycle | None:
+    """The goal's current cycle, locked."""
+    return await s.scalar(
+        select(GoalReviewCycle)
+        .where(
+            GoalReviewCycle.agent_id == agent_id,
+            GoalReviewCycle.goal_id == goal_id,
+            GoalReviewCycle.current.is_(True),
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+
+
+async def stale_live(s: AsyncSession, cycle: GoalReviewCycle) -> None:
+    """A queued, frozen or running review of ``cycle`` is stale: its candidate changed under it. Never a failure."""
+    await s.execute(
+        update(GoalReview)
+        .where(
+            GoalReview.agent_id == cycle.agent_id,
+            GoalReview.goal_id == cycle.goal_id,
+            GoalReview.cycle_n == cycle.n,
+            GoalReview.state.in_(LIVE),
+        )
+        .values(state="stale", updated_at=func.now())
+        .execution_options(synchronize_session=False)
+    )
+
+
+async def bump_rev(s: AsyncSession, cycle: GoalReviewCycle, now: datetime) -> None:
+    """The cycle's work changed: ``rev`` and ``version`` up, and a live review is stale."""
+    cycle.rev += 1
+    cycle.version += 1
+    cycle.updated_at = now
+    await stale_live(s, cycle)
+
+
+async def ensure_cycle(
+    s: AsyncSession, settings: Any, store: Any, goal: Goal, row: GoalSession, *, opened_by: str, now: datetime
+) -> GoalReviewCycle | None:
+    """The applicable cycle of ``goal`` (session and goal locked by the caller), locked, created when it has none:
+    cycle 1 of a one-off goal, or the cycle of the session's day for a daily goal. A day that has a cycle is never
+    reopened: that cycle is returned whatever its state. None for a day before the current cycle's day. A past day's
+    open or held cycle is ended by ``review_runs.close_day`` (``store`` writes its journal line). The build
+    tasks no cycle holds yet (given out while the review was off, or before it existed) of every session of the goal
+    (of a daily goal: of the cycle's day) join the current cycle, which changes its work once (``bump_rev``)."""
+    agent_id = goal.agent_id
+    day = applicable_day(settings, goal, row, now)
+    cur = await current_cycle(s, agent_id, goal.id)
+    cycle = cur if cur is not None and cur.sched_date == day else None
+    if cycle is None and day is not None:
+        cycle = await day_cycle(s, agent_id, goal.id, day)
+        if cycle is None and cur is not None and cur.sched_date is not None and day < cur.sched_date:
+            return None
+    if cycle is None:
+        if cur is not None:  # the day is over, or the goal changed between one-off and daily
+            from nous.goals import review_runs  # it imports this module: kept local
+
+            # A day's open or held cycle ends as every day does: its journal line and its owner notice.
+            if not await review_runs.close_day(s, settings, store, goal, cur, now):
+                cur.current = False
+                if cur.state in ("open", "held"):
+                    cur.state = "closed"
+                    await stale_live(s, cur)
+                cur.version += 1
+                cur.updated_at = now
+            await s.flush()  # the current flag is cleared before the next row (partial unique index)
+        n = await s.scalar(
+            select(func.coalesce(func.max(GoalReviewCycle.n), 0) + 1).where(
+                GoalReviewCycle.agent_id == agent_id, GoalReviewCycle.goal_id == goal.id
+            )
+        )
+        cycle = GoalReviewCycle(
+            agent_id=agent_id,
+            goal_id=goal.id,
+            n=n,
+            current=True,
+            version=0,
+            rev=0,
+            state="open",
+            sched_date=day,
+            producer_session_id=row.id,
+            activated_at=now,
+            opened_by=opened_by,
+            carried=[],
+        )
+        s.add(cycle)
+        await s.flush()
+    if cycle.current:
+        sessions = select(GoalSession.id).where(GoalSession.agent_id == agent_id, GoalSession.goal_id == goal.id)
+        if cycle.sched_date is not None:
+            sessions = sessions.where(session_day(settings) == cycle.sched_date)
+        joined = await s.execute(
+            update(TeamTask)
+            .where(
+                TeamTask.agent_id == agent_id,
+                TeamTask.goal_id == goal.id,
+                TeamTask.session_id.in_(sessions),
+                TeamTask.cycle_n.is_(None),
+                TeamTask.purpose == "build",
+            )
+            .values(cycle_n=cycle.n)
+            .execution_options(synchronize_session=False)
+        )
+        if joined.rowcount:
+            await bump_rev(s, cycle, now)
+    return cycle
+
+
+async def cycle_tasks(s: AsyncSession, cycle: GoalReviewCycle) -> list[tuple[int, TaskView]]:
+    """The build tasks of ``cycle``, across its sessions, each with its session's number, in order."""
+    rows = await s.execute(
+        select(GoalSession.n, TeamTask, Subtask)
+        .join(GoalSession, GoalSession.id == TeamTask.session_id)
+        .outerjoin(Subtask, Subtask.id == TeamTask.run_id)
+        .where(
+            TeamTask.agent_id == cycle.agent_id,
+            TeamTask.goal_id == cycle.goal_id,
+            TeamTask.cycle_n == cycle.n,
+            TeamTask.purpose == "build",
+        )
+        .order_by(GoalSession.n, TeamTask.n)
+        .execution_options(populate_existing=True)
+    )
+    return [(n, TaskView(task, run)) for n, task, run in rows]
+
+
+def _replaced(tasks: Sequence[tuple[int, TaskView]]) -> set[tuple[int, int]]:
+    """The tasks (session n, task n) that ended without their work and are settled by a later replacement chain: a
+    task that continues them and is done, or is itself so settled. Only an edge to an earlier task counts (an older
+    row may hold another), so the chains have no cycles; ``seen`` guards anyway."""
+    by_key = {(n, v.task.n): v for n, v in tasks}
+    redone: dict[tuple[int, int], list[tuple[int, int]]] = {}
+    for n, v in tasks:
+        if v.task.continues_n is not None and v.task.continues_n < v.task.n and v.task.not_started != DROPPED:
+            redone.setdefault((n, v.task.continues_n), []).append((n, v.task.n))
+
+    def settled(key: tuple[int, int], seen: frozenset[tuple[int, int]]) -> bool:
+        view = by_key[key]
+        if view.state == DONE:
+            return True
+        if view.task.dropped_at is not None or not (view.state in ENDED_RUNS or view.task.not_started == BLOCKED):
+            return False  # active or retryable work is never settled by a replacement
+        return any(later not in seen and settled(later, seen | {later}) for later in redone.get(key, []))
+
+    return {key for key in by_key if by_key[key].state != DONE and settled(key, frozenset({key}))}
+
+
+def unready(tasks: Sequence[tuple[int, TaskView]], session_n: int) -> list[str]:
+    """Why the cycle's work is not ready for review, one line per task, [] when it is. Queued, working, waiting work
+    and work the check stopped always count, whatever replaced it. A task that ended without its work (failed,
+    cancelled, unfinished, never started) counts unless a later chain of tasks that continue it (of its session) ends
+    done, or the lead dropped it (``task_drop``). A task the harness dropped never counts."""
+    settled = _replaced(tasks)
+    problems = []
+    for n, view in tasks:
+        task = view.task
+        if task.not_started == DROPPED or task.dropped_at is not None or (n, task.n) in settled or view.state == DONE:
+            continue
+        here = n == session_n
+        name = f"task {task.n}" if here else f"task {task.n} of session {n}"
+        redo = (
+            f"redo it with continues, or drop it with task_drop(task={task.n}, why=...)"
+            if here
+            else f"drop it with task_drop(session={n}, task={task.n}, why=...) and give its work out again"
+        )
+        if task.not_started == WAITING:
+            problems.append(f"{name} is waiting for the tasks it comes after")
+        elif task.not_started == BLOCKED:
+            problems.append(f"{name} was never started, as a task it came after did not finish: {redo}")
+        elif task.not_started is not None:
+            problems.append(f"{name} was not started: the check stopped it")
+        elif view.state in ENDED_RUNS:
+            problems.append(f"{name} is {view.state}: {redo}")
+        else:
+            problems.append(f"{name} is {view.state}")
+    return problems
+
+
+def work_hash(tasks: Sequence[tuple[int, TaskView]]) -> str:
+    """The identity of the cycle's build work: each task's run, how it ended and the hash of its result. A task
+    joined, run again or ended otherwise changes it, though ``rev`` may not move."""
+    return _sha(
+        [
+            [
+                n,
+                v.task.n,
+                str(v.task.run_id),
+                v.task.not_started,
+                v.task.lost_runs,
+                None if v.run is None else [v.run.status, v.run.final_outcome, _sha(v.run.result or "")],
+            ]
+            for n, v in tasks
+        ]
+    )
+
+
+def work_keys(tasks: Sequence[tuple[int, TaskView]]) -> list[list[int]]:
+    """The tasks of the work as (session n, task n): which ones ``work_hash`` was taken over."""
+    return [[n, v.task.n] for n, v in tasks]
+
+
+def producers(tasks: Sequence[tuple[int, TaskView]]) -> set[tuple[str, str]]:
+    """(root, task number) of each build task of the work that ran: the task folders an output may be in."""
+    return {(str(v.task.root_id), str(v.task.n)) for _n, v in tasks if v.task.run_id is not None}
+
+
+# ---- the candidate -----------------------------------------------------------------------------------------------
+
+
+def _canonical(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def _sha(value: Any) -> str:
+    return hashlib.sha256(_canonical(value).encode("utf-8")).hexdigest()
+
+
+def intent(goal: Goal) -> dict[str, Any]:
+    """What the review judges against: the owner's title, objective and done-when verbatim, and the one action left
+    out of scope, the handoff of the owner's designated delivery that its receipt confirms. Only that action: the text
+    of its plan step (which the lead may write), what the step makes and its prerequisites stay work to review. The
+    lead cannot change it."""
+    excluded = []
+    rule = goal.delivery_rule
+    if rule:
+        action = f"sending the kept file {rule.get('artifact_path', '')} to the owner's Telegram chat"
+        excluded.append({"step_id": rule.get("step_id"), "action": action, "why": EXCLUDED_WHY})
+    return {"title": goal.title, "objective": goal.objective, "done_when": goal.done_when, "excluded": excluded}
+
+
+def intent_hash(goal: Goal) -> str:
+    return _sha(intent(goal))
+
+
+class NotReady(ValueError):
+    """A candidate the harness will not freeze; the text says why, in words the lead can act on."""
+
+
+def commits_of(raw: Any, goal: Goal) -> list[dict[str, str]]:
+    """The commits a candidate names, each {repo, base, head} with full SHAs, of a repository of the goal. A SHA names
+    fixed content, so it is never resolved again; it is the lead's word until the harness checks it on the code host
+    when the review starts (``review_runs.collect``)."""
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or len(raw) > COMMITS_MAX:
+        raise NotReady(f"commits must be a list of at most {COMMITS_MAX} objects")
+    repos = {str(r).lower() for r in [*(goal.sandbox_repositories or []), *(goal.sandbox_made or [])]}
+    commits = []
+    for item in raw:
+        if not isinstance(item, Mapping) or set(item) != {"repo", "base", "head"}:
+            raise NotReady("each commit is {repo, base, head}")
+        repo, base, head = (item[k] for k in ("repo", "base", "head"))
+        if not isinstance(repo, str) or not _REPO.fullmatch(repo) or repo.lower() not in repos:
+            raise NotReady(f"{str(repo)[:100]!r} is not a repository of this goal")
+        if not all(isinstance(x, str) and _SHA.fullmatch(x) for x in (base, head)):
+            raise NotReady("base and head must be full 40-character commit SHAs, lower case")
+        commits.append({"repo": repo, "base": base, "head": head})
+    return commits
+
+
+def _goal_folder(path: str, made_by: set[tuple[str, str]], which: str) -> tuple[str, ...]:
+    """``path`` as its parts, when it is under the folder of a build task of this work that ran
+    (intentions/<root>/tasks/<n>/), not in its inputs. The shared folder and other folders are not a task's work.
+    ``which`` names it in a refusal ("output 2"): a path is never said back, a name in it may hold a secret."""
+    parts = tuple(p for p in path.split("/") if p)
+    if (
+        len(parts) < 4
+        or parts[0] != team_task.ROOTS_DIR
+        or parts[2] != team_task.TASKS_DIR
+        or not _TASK_N.fullmatch(parts[3])
+        or (parts[1], parts[3]) not in made_by
+    ):
+        raise NotReady(f"{which}: an output must be under intentions/<root>/tasks/<n>/ of a task of this work that ran")
+    if len(parts) > 4 and parts[4].casefold() == team_task.INPUTS_DIR:
+        raise NotReady(f"{which}: a task's inputs/ are what it was given, not what it made")
+    for part in parts:
+        team_task._check_path_part(part)
+    return parts
+
+
+def _scan_error(error: OSError) -> None:
+    raise NotReady(f"a folder of the outputs cannot be read ({type(error).__name__})")
+
+
+def _listed(workspace: Path, outputs: Sequence[str], made_by: set[tuple[str, str]]) -> list[str]:
+    """The files ``outputs`` name, folders (ending in /) expanded, hidden names and links left out, in a stable
+    order. Raises NotReady for a path outside the work, a missing file, an empty or unreadable folder, a name too long
+    or two names that differ only in case."""
+    files: list[str] = []
+    for n, path in enumerate(outputs, 1):
+        parts = _goal_folder(path, made_by, f"output {n}")
+        try:
+            target = team_task._unlinked(workspace, parts)
+        except team_task.PathRefused as refused:
+            raise NotReady(f"output {n}: {refused}") from None
+        if not path.endswith("/"):
+            if not target.is_file():
+                raise NotReady(f"output {n}: there is no such file")
+            files.append("/".join(parts))
+            continue
+        found = []
+        for at, folders, names in os.walk(target, onerror=_scan_error):  # a link to a folder is not followed
+            folders[:] = [
+                f
+                for f in folders
+                if team_task._plain_name(f)
+                and not (Path(at) == target and len(parts) == 4 and f.casefold() == team_task.INPUTS_DIR)
+            ]
+            found += [
+                Path(at, name).relative_to(workspace).as_posix()
+                for name in names
+                if team_task._plain_name(name) and not os.path.islink(os.path.join(at, name))
+            ]
+        if not found:
+            raise NotReady(f"output {n}: the folder has no files")
+        files += sorted(found)
+    files = list(dict.fromkeys(files))
+    if len(files) > FILES_MAX:
+        raise NotReady(f"the outputs are {len(files)} files, more than {FILES_MAX}: name fewer")
+    check_names(files)
+    return files
+
+
+def check_names(files: Sequence[str]) -> None:
+    """Raises NotReady for a name longer than an item's name may be, or two that differ only in case, naming them by
+    their place in ``files``, never by their names."""
+    if long := next((n for n, f in enumerate(files, 1) if len(f) > NAME_MAX), None):
+        raise NotReady(f"file {long} of the outputs: its path is longer than {NAME_MAX} characters")
+    folded: dict[str, int] = {}
+    for n, name in enumerate(files, 1):
+        if (other := folded.setdefault(name.casefold(), n)) != n:
+            raise NotReady(f"files {other} and {n} of the outputs differ only in case: rename one")
+
+
+def locators(outputs: Sequence[str]) -> list[dict[str, str]]:
+    """The outputs as named, typed and normalized, sorted: what the lead selected is part of the candidate."""
+    return sorted(
+        (
+            {"kind": "folder" if o.endswith("/") else "file", "path": "/".join(p for p in o.split("/") if p)}
+            for o in outputs
+        ),
+        key=lambda loc: (loc["path"], loc["kind"]),
+    )
+
+
+def _hash_file(workspace: Path, name: str, which: str, sink: Any = None) -> tuple[str, int]:
+    digest, size = hashlib.sha256(), 0
+    try:
+        target = team_task._unlinked(workspace, name.split("/"))
+        with team_task._opened_file(workspace, target, single=True) as source:  # a hard link is not the task's own
+            while chunk := source.read(256 * 1024):
+                size += len(chunk)
+                if size > BYTES_MAX:
+                    raise NotReady(f"the outputs hold more than {BYTES_MAX // (1024 * 1024)} MB: name fewer")
+                digest.update(chunk)
+                if sink is not None:
+                    sink.write(chunk)
+    except team_task.PathRefused as refused:
+        raise NotReady(f"{which}: {refused}") from None
+    return digest.hexdigest(), size
+
+
+@dataclass(frozen=True)
+class Item:
+    name: str
+    sha256: str
+    size: int
+    snapshot_path: str
+
+
+def snapshot_dir(goal_id: uuid.UUID, review_id: uuid.UUID) -> str:
+    return f"{REVIEWS_DIR}/{goal_id}/{review_id}"
+
+
+def _plain_dir(workspace: Path, parts: Sequence[str], *, make: bool) -> Path | None:
+    """The folder ``parts`` below ``workspace``, each part a real folder and never a link (made, private, when
+    ``make``). None when it is missing and not made. Raises NotReady for a link or a file on the way, or, where the
+    platform has owners, for a folder not this process's own or that others may write in. Each part is made and
+    opened from its parent's handle, never followed through a link, and checked as opened (``fstat``); what is
+    written or removed in it later goes through ``_beneath`` again.
+    shortcut: by path where the platform has no dir_fd (Windows), so a swap there is not caught."""
+    from nous.api.builtin_tools import _DIR_FD
+
+    at = workspace
+    fd = os.open(workspace, _DIR_OPEN) if _DIR_FD else None
+    try:
+        for part in parts:
+            at = at / part
+            if make:
+                try:
+                    os.mkdir(part if fd is not None else at, 0o700, dir_fd=fd)
+                except FileExistsError:
+                    pass
+            try:
+                if fd is None:
+                    info = os.lstat(at)
+                else:
+                    opened = os.open(part, _DIR_OPEN, dir_fd=fd)
+                    os.close(fd)
+                    fd = opened
+                    info = os.fstat(fd)
+            except FileNotFoundError:
+                return None
+            except OSError as e:
+                if e.errno in (errno.ELOOP, errno.ENOTDIR):
+                    raise NotReady("the review's own folder is a link or not a folder") from None
+                raise
+            if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+                raise NotReady("the review's own folder is a link or not a folder")
+            if hasattr(os, "getuid") and (info.st_uid != os.getuid() or info.st_mode & 0o022):
+                raise NotReady("the review's own folder is not private")
+    finally:
+        if fd is not None:
+            os.close(fd)
+    return at
+
+
+@contextmanager
+def _beneath(workspace: Path, target: Path) -> Iterator[tuple[int | None, str]]:
+    """(folder handle, name) of ``target``, its folder reached from ``workspace`` without following a link, so a
+    folder swapped for a link after ``_plain_dir`` looked at it fails closed. Raises NotReady.
+    shortcut: by path where the platform has no dir_fd (Windows), so a swap there is not caught; the root is hidden,
+    which every restricted write refuses."""
+    from nous.api.builtin_tools import PreconditionFailed, _parent_dir, _ParentMissing
+
+    try:
+        with _parent_dir(target, workspace) as opened:
+            yield opened
+    except (PreconditionFailed, _ParentMissing):
+        raise NotReady("the review's own folder is a link or not a folder") from None
+
+
+def create_file(workspace: Path, target: Path) -> BinaryIO:
+    """``target`` made new and opened for writing through its folder's handle (``_beneath``): never through a link,
+    never over a name that is there already. Raises NotReady for a link on the way."""
+    with _beneath(workspace, target) as (folder_fd, leaf):
+        fd = os.open(leaf, _CREATE, 0o600, dir_fd=folder_fd)
+    return os.fdopen(fd, "wb")
+
+
+def remove_folder(workspace: Path, target: Path) -> None:
+    """The folder ``target`` removed through its parent's handle (``_beneath``): a link on the way stops it, and a
+    link in it is removed, never what it names. Never raises for a link or a missing folder."""
+    try:
+        with _beneath(workspace, target) as (folder_fd, leaf):
+            shutil.rmtree(leaf, ignore_errors=True, dir_fd=folder_fd)
+    except NotReady:
+        return
+
+
+def freeze(
+    workspace_dir: str, outputs: Sequence[str], made_by: set[tuple[str, str]], goal_id: uuid.UUID, review_id: uuid.UUID
+) -> list[Item]:
+    """Copy each file ``outputs`` name into the review's own folder, hashing the bytes copied: the reviewer reads the
+    copy, so a file changed during the review does not change what it reads. Blocking: run it in a thread, outside
+    every lock. Raises NotReady."""
+    workspace = Path(workspace_dir).resolve()
+    items, total = [], 0
+    try:
+        names = _listed(workspace, outputs, made_by)
+        base_parts = snapshot_dir(goal_id, review_id).split("/")
+        for n, name in enumerate(names, 1):
+            parts = name.split("/")
+            folder = _plain_dir(workspace, [*base_parts, *parts[:-1]], make=True)
+            assert folder is not None
+            target = folder / parts[-1]
+            with create_file(workspace, target) as sink:
+                sha, size = _hash_file(workspace, name, f"file {n} of the outputs", sink)
+            total += size
+            if total > BYTES_MAX:
+                raise NotReady(f"the outputs hold more than {BYTES_MAX // (1024 * 1024)} MB: name fewer")
+            items.append(Item(name, sha, size, target.relative_to(workspace).as_posix()))
+    except BaseException:
+        drop_snapshot(workspace_dir, goal_id, review_id)
+        raise
+    return items
+
+
+def drop_snapshot(workspace_dir: str, goal_id: uuid.UUID, review_id: uuid.UUID) -> None:
+    """Remove a review's copies; never through a link on the way to them."""
+    try:
+        base = _plain_dir(Path(workspace_dir).resolve(), snapshot_dir(goal_id, review_id).split("/"), make=False)
+    except NotReady:
+        return
+    if base is not None:
+        remove_folder(Path(workspace_dir).resolve(), base)
+
+
+def files_changed(
+    workspace_dir: str,
+    outputs: Sequence[str],
+    made_by: set[tuple[str, str]],
+    items: Mapping[str, str],
+    copies: Mapping[str, str] | None = None,
+    sources: Sequence[tuple[str, str, str]] = (),
+) -> str | None:
+    """Whether the files ``outputs`` name now differ from ``items`` (name -> sha256): one changed, added or removed;
+    or a frozen copy (``copies``: name -> snapshot path) no longer has those bytes; or a copy of the harness's evidence
+    (``sources``: name, snapshot path, sha256), which no output names, changed or went away. Blocking: run it in a
+    thread. A file is said by its place in the frozen list (sorted by name, as a role is shown it), never by its name:
+    the reason reaches the journal and the lead, and a name may hold a secret."""
+    workspace = Path(workspace_dir).resolve()
+    place = {name: n for n, name in enumerate(sorted(items), 1)}
+    try:
+        for name, snapshot in (copies or {}).items():
+            which = f"the copy of frozen file {place.get(name, 0)}"
+            if _hash_file(workspace, snapshot, which)[0] != items.get(name):
+                return f"{which} changed"
+        for n, (_name, snapshot, sha) in enumerate(sorted(sources), 1):
+            which = f"the frozen check of commit range {n}"
+            if _hash_file(workspace, snapshot, which)[0] != sha:
+                return f"{which} changed"
+        names = _listed(workspace, outputs, made_by)
+        if set(names) != set(items):
+            return "the named outputs gained or lost a file"
+        for name in names:
+            which = f"frozen file {place[name]}"
+            if _hash_file(workspace, name, which)[0] != items[name]:
+                return f"{which} changed"
+    except NotReady as gone:
+        return str(gone)
+    return None
+
+
+def candidate_digest(
+    items: Sequence[Item], summary: str, commits: list[dict[str, str]], criteria: str, outputs: Sequence[str]
+) -> str:
+    """The candidate's identity: its files' hashes, the summary, the commits, the intent and what was selected."""
+    from nous.goals import review  # it imports the goal store
+
+    rows = [{"role": "deliverable", "name": i.name, "sha256": i.sha256} for i in items]
+    selected = {"summary": summary, "commits": commits, "outputs": locators(outputs)}
+    return review.candidate_digest(rows, selected, [], criteria)
+
+
+def item_rows(agent_id: str, review_id: uuid.UUID, items: Sequence[Item]) -> list[GoalReviewItem]:
+    return [
+        GoalReviewItem(
+            agent_id=agent_id,
+            review_id=review_id,
+            name=i.name,
+            role="deliverable",
+            original_path=i.name,
+            snapshot_path=i.snapshot_path,
+            sha256=i.sha256,
+            size=i.size,
+        )
+        for i in items
+    ]
+
+
+INFRA_HOLDS = ("reviewer_unavailable", "no_capacity")  # holds of the review's own means, not of the work
+
+
+async def failures(s: AsyncSession, cycle: GoalReviewCycle) -> int:
+    """The failed quality reviews of ``cycle``, across its candidates: an edit never resets them. A cycle that Restart
+    fixing opened after a hold of the review's own means carries the failures of the cycle it replaced (and so on
+    back), so an outage grants no fresh round; a restart after a quality hold starts from none."""
+    earlier = (
+        await s.execute(
+            select(GoalReviewCycle.n, GoalReviewCycle.state, GoalReviewCycle.hold_reason)
+            .where(
+                GoalReviewCycle.agent_id == cycle.agent_id,
+                GoalReviewCycle.goal_id == cycle.goal_id,
+                GoalReviewCycle.n < cycle.n,
+            )
+            .order_by(GoalReviewCycle.n.desc())
+        )
+    ).all()
+    counted = [cycle.n]
+    for n, state, reason in earlier:
+        if n != counted[-1] - 1 or state != "superseded" or reason not in INFRA_HOLDS:
+            break
+        counted.append(n)
+    return int(
+        await s.scalar(
+            select(func.count()).where(
+                GoalReview.agent_id == cycle.agent_id,
+                GoalReview.goal_id == cycle.goal_id,
+                GoalReview.cycle_n.in_(counted),
+                GoalReview.state == "findings",
+            )
+        )
+        or 0
+    )
+
+
+async def latest_review(s: AsyncSession, cycle: GoalReviewCycle) -> GoalReview | None:
+    return await s.scalar(
+        select(GoalReview)
+        .where(
+            GoalReview.agent_id == cycle.agent_id,
+            GoalReview.goal_id == cycle.goal_id,
+            GoalReview.cycle_n == cycle.n,
+        )
+        .order_by(GoalReview.generation.desc())
+        .limit(1)
+        .execution_options(populate_existing=True)
+    )
+
+
+async def stale_reason(
+    s: AsyncSession, settings: Any, review: GoalReview, goal: Goal, cycle: GoalReviewCycle | None, *, rev: bool = True
+) -> str | None:
+    """Why ``review``'s frozen candidate is no longer the goal's work, or None: the cycle moved on, a task was given
+    out after the freeze (``rev``), a task of the work ran again or ended otherwise, the goal's words changed, a named
+    output changed, appeared or went away, or a frozen copy changed. The one freshness check of a verdict, a claim,
+    a delivery and both finishes. Reads the files: keep the locks it runs under short."""
+    if cycle is None or not cycle.current or cycle.n != review.cycle_n:
+        return "the review cycle moved on"
+    if rev and cycle.rev != review.rev:
+        return "the team's work changed after it was frozen"
+    if intent_hash(goal) != review.criteria_rev:
+        return "the goal's words changed after the work was frozen"
+    tasks = await cycle_tasks(s, cycle)
+    frozen = {tuple(key) for key in review.request.get("work_keys", [])}
+    if work_hash([(n, v) for n, v in tasks if (n, v.task.n) in frozen]) != review.request.get("work"):
+        return "a task of the work ran again or ended otherwise after it was frozen"
+    rows = await s.execute(
+        select(GoalReviewItem.name, GoalReviewItem.sha256, GoalReviewItem.snapshot_path, GoalReviewItem.role).where(
+            GoalReviewItem.agent_id == review.agent_id, GoalReviewItem.review_id == review.id
+        )
+    )
+    found = rows.all()
+    named = [(name, sha, snapshot) for name, sha, snapshot, role in found if role == "deliverable"]  # the outputs
+    sources = [(name, snapshot, sha) for name, sha, snapshot, role in found if role == "source"]  # the commits' check
+    items = {name: sha for name, sha, _ in named}
+    copies = {name: snapshot for name, _, snapshot in named}
+    outputs = review.request.get("outputs", [])
+    return await asyncio.to_thread(
+        files_changed, settings.workspace_dir, outputs, producers(tasks), items, copies, sources
+    )
+
+
+# ---- the finish gate -----------------------------------------------------------------------------------------------
+
+REVIEW_REF = "review:"  # a done claim's evidence: the review whose PASS it was made under
+NOT_REVIEWED = "the team's work has not passed its review: call ready_for_review with the finished work first"
+
+
+UNREVIEWED_WORK = (
+    "work was given out while the owner's review was off and has not been reviewed: call ready_for_review with the "
+    "finished work"
+)
+
+
+async def unbound_work(s: AsyncSession, settings: Any, goal: Goal, day: date | None) -> bool:
+    """Whether a build task of the goal's work (of ``day``'s sessions for a goal that runs every day) belongs to no
+    review cycle: given out while the review was off. The next ``ensure_cycle`` takes it in, which needs a new
+    review."""
+    sessions = select(GoalSession.id).where(GoalSession.agent_id == goal.agent_id, GoalSession.goal_id == goal.id)
+    if day is not None:
+        sessions = sessions.where(session_day(settings) == day)
+    found = await s.scalar(
+        select(TeamTask.id)
+        .where(
+            TeamTask.agent_id == goal.agent_id,
+            TeamTask.goal_id == goal.id,
+            TeamTask.session_id.in_(sessions),
+            TeamTask.cycle_n.is_(None),
+            TeamTask.purpose == "build",
+        )
+        .limit(1)
+    )
+    return found is not None
+
+
+async def current_pass(
+    s: AsyncSession, settings: Any, goal: Goal, row: GoalSession | None
+) -> tuple[GoalReview | None, str | None]:
+    """The PASS a team goal's work has now, or why it has none: the current cycle is open and is the work's (for a
+    daily goal, of the session's day, which is also today's scheduling day: yesterday's verdict is no PASS after
+    midnight, whatever session is still open), no build task of the work is outside every cycle (``unbound_work``),
+    its latest review passed, and that candidate is still the work (``stale_reason``). Under the session's and the
+    goal's locks; the cycle's is taken here. Reads only: no cycle is made. The one rule of a done claim, both
+    automatic finishes and a delivery task."""
+    cycle = await current_cycle(s, goal.agent_id, goal.id)
+    now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
+    day = applicable_day(settings, goal, row, now)
+    if cycle is None or cycle.sched_date != day:
+        return None, NOT_REVIEWED
+    if day is not None and day != pacing.session_day(settings, now):
+        return None, "the day of this work is over; its review does not count for another day"
+    if cycle.state == "held":
+        return None, "the review is held for the owner; do not claim done"
+    if cycle.state != "open":  # cleared (the day was confirmed) or closed: no PASS for more work
+        return None, NOT_REVIEWED
+    if await unbound_work(s, settings, goal, day):
+        return None, UNREVIEWED_WORK
+    latest = await latest_review(s, cycle)
+    if latest is None or latest.state != "pass":
+        return None, NOT_REVIEWED
+    if (why := await stale_reason(s, settings, latest, goal, cycle)) is not None:
+        return None, f"the work that passed its review changed ({why}): call ready_for_review again"
+    return latest, None
+
+
+async def finish_problem(
+    s: AsyncSession, settings: Any, goal: Goal, row: GoalSession | None, *, claim_seq: int | None = None
+) -> str | None:
+    """Why the harness may not finish a team goal (or close its day) now, or None: with the review on, its work has
+    a current PASS (``current_pass``) and the goal's latest done claim was made under that PASS (its evidence names
+    the review). ``claim_seq``: the claim a check confirmed, which must be that latest claim. Off, or a solo goal:
+    None, today's rule. Under the session's and the goal's locks."""
+    if not goal.team or not enabled(settings):
+        return None
+    latest, why = await current_pass(s, settings, goal, row)
+    if latest is None:
+        return why
+    claim = (
+        await s.execute(
+            select(GoalJournal.seq, GoalJournal.evidence)
+            .where(
+                GoalJournal.agent_id == goal.agent_id,
+                GoalJournal.goal_id == goal.id,
+                GoalJournal.kind == "done_claim",
+            )
+            .order_by(GoalJournal.seq.desc())
+            .limit(1)
+        )
+    ).first()
+    if claim is None or f"{REVIEW_REF}{latest.id}" not in (claim.evidence or []):
+        return "the lead has not claimed done since the review passed"
+    if claim_seq is not None and claim.seq != claim_seq:
+        return "a newer done claim was made after the one the check confirmed"
+    return None
+
+
+# ---- a goal that runs every day ------------------------------------------------------------------------------------
+
+
+async def fixing_today(s: AsyncSession, settings: Any, goal: Goal, day: date | None) -> bool:
+    """Whether a team's work of ``day`` still goes on: the owner's review is on and the goal's cycle of that day is
+    open with no current PASS (``current_pass``, the finish gate's own rule: a PASS whose work changed or grew since
+    is none). Its sessions then carry across the day; a held cycle waits for the owner. Reads only (the cycle is
+    locked by ``current_pass``)."""
+    if not goal.team or goal.daily_at_minute is None or day is None or not enabled(settings):
+        return False
+    cycle = await s.scalar(
+        select(GoalReviewCycle).where(
+            GoalReviewCycle.agent_id == goal.agent_id,
+            GoalReviewCycle.goal_id == goal.id,
+            GoalReviewCycle.current.is_(True),
+            GoalReviewCycle.sched_date == day,
+        )
+    )
+    if cycle is None or cycle.state != "open":
+        return False
+    passed, _ = await current_pass(s, settings, goal, None)  # today's day, as the driver schedules
+    return passed is None
+
+
+async def day_cycle(s: AsyncSession, agent_id: str, goal_id: uuid.UUID, day: date) -> GoalReviewCycle | None:
+    """The goal's cycle of ``day``, locked."""
+    return await s.scalar(
+        select(GoalReviewCycle)
+        .where(
+            GoalReviewCycle.agent_id == agent_id,
+            GoalReviewCycle.goal_id == goal_id,
+            GoalReviewCycle.sched_date == day,
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+
+
+async def clear_day(s: AsyncSession, goal: Goal, day: date, now: datetime) -> None:
+    """``day`` of a goal that runs every day was confirmed (by the owner, or by its verified delivery after a claim
+    under a PASS): its open or held cycle is ``cleared``, so midnight does not record it as unconfirmed. Only that
+    day's cycle: a late confirm of an earlier day never clears today's. Under the goal's lock; the cycle's is taken
+    here."""
+    cycle = await current_cycle(s, goal.agent_id, goal.id)
+    if cycle is not None and cycle.sched_date == day and cycle.state in ("open", "held"):
+        cycle.state = "cleared"
+        cycle.version += 1
+        cycle.updated_at = now
+        await stale_live(s, cycle)

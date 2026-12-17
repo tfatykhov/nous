@@ -5,7 +5,7 @@ import { initRouter } from '../../lib/router';
 import { change, limitRow, limitsAnswer } from '../../lib/testing/autonomyFixtures';
 import { TEAM_LIMIT_KEYS, TEAM_LIMITS_HINT, TEAM_LIMITS_TITLE } from '../../lib/autonomy_settings';
 import {
-  BUILTIN_TYPES, CRITIC, MODELS, READER, SCOUT, STARTING_SETS, TOOLS, typesRow, checkModelRow, readOnlyRow, listRow, checkRow, fileModelRow, coordinatorRow, modeRow, modelsRow, role, roleText, rolesRow, setsRow, teamAnswer,
+  BUILTIN_TYPES, CRITIC, MODELS, READER, SCOUT, STARTING_SETS, TOOLS, reviewModelRow, reviewRow, typesRow, checkModelRow, readOnlyRow, listRow, checkRow, fileModelRow, coordinatorRow, modeRow, modelsRow, role, roleText, rolesRow, setsRow, teamAnswer,
 } from '../../lib/testing/teamFixtures';
 import {
   TOOL_USE_TITLE, checksText, clashText, diffLines, modelsInUse, roleText as roleWords, rolesSorted, setNameProblem, teamChangeLine,
@@ -1214,5 +1214,68 @@ describe('goals with a team', () => {
     expect(line('coordinator_mode', null, 'on')).toContain('L: Off to On');
     expect(line('brief_check_mode', null, 'check')).toContain('L: Do not start it to Check its brief');
     expect(line('brief_check_model', null, 'claude-opus-5-5')).toContain('L: claude-haiku-5-5 to claude-opus-5-5');
+  });
+});
+
+describe('Team: the review of a team\'s work', () => {
+  const OFF_ASK = 'A team\'s goal may then be marked done without a reviewer passing its work first.';
+  const TITLE = "Review a team's work before its goal is marked done";
+  const entries = (over: Partial<TeamRow> = {}) => [modeRow(), modelsRow(), setsRow(), rolesRow(), reviewRow(over), reviewModelRow()];
+  beforeEach(() => {
+    handlers['PUT /autonomy/entries/goal_review_model'] = save('goal_review_model');
+    handlers['PUT /autonomy/entries/goal_review_enabled'] = (body) => {
+      const { value, confirm } = body as { value: boolean; confirm: boolean };
+      if (value === false && !confirm) return [409, { error: OFF_ASK, needs_confirm: true }];
+      return save('goal_review_enabled')(body);
+    };
+  });
+
+  it('is on by default with its words; turning it off asks first, and sends a boolean', async () => {
+    await show({ entries: entries() });
+    const section = await card(TITLE);
+    expect((document.getElementById('team-review-true') as HTMLInputElement).checked).toBe(true);
+    expect(within(section).getByText('On')).toBeTruthy();
+    await fireEvent.click(document.getElementById('team-review-false') as HTMLElement);
+    expect(await within(section).findByText(OFF_ASK)).toBeTruthy();
+    await waitFor(() => expect((document.getElementById('team-review-true') as HTMLInputElement).checked).toBe(true));
+    await fireEvent.click(button(section, 'Turn off'));
+    await waitFor(() => expect(sent('PUT').at(-1)).toEqual(
+      ['/autonomy/entries/goal_review_enabled', { value: false, confirm: true, expected: null }]));
+    await waitFor(() => expect((document.getElementById('team-review-false') as HTMLInputElement).checked).toBe(true));
+  });
+
+  it('sits right of its heading, with no activation or status of its own', async () => {
+    await show({ entries: entries() });
+    const section = await card(TITLE);
+    expect(section.querySelector('.switch h2')?.textContent).toBe(TITLE);
+    expect(section.querySelector('.switch fieldset')).toBeTruthy();
+    expect(within(section).queryByRole('button', { name: 'Activate review' })).toBeNull();
+    expect(calls.some((c) => c.url.startsWith('/goals/'))).toBe(false);
+  });
+
+  it('the model is picked from automatic and the owner\'s Claude models, applied in one act', async () => {
+    await show({ entries: entries() });
+    const section = await card(TITLE);
+    const select = within(section).getByLabelText('Model of the review') as HTMLSelectElement;
+    expect([...select.options].map((o) => [o.value, o.textContent])).toEqual([['auto', 'Automatic'], ['claude-opus-5-5', 'claude-opus-5-5']]);
+    await fireEvent.change(select, { target: { value: 'claude-opus-5-5' } });
+    await waitFor(() => expect(sent('PUT').at(-1)).toEqual(
+      ['/autonomy/entries/goal_review_model', { value: 'claude-opus-5-5', confirm: false, expected: null }]));
+  });
+
+  it('a saved model no longer on the list is shown as unavailable and cannot be picked again', async () => {
+    await show({ entries: [modeRow(), modelsRow(), setsRow(), rolesRow(), reviewRow(), reviewModelRow({ value: 'claude-gone-1' })] });
+    const section = await card(TITLE);
+    const select = within(section).getByLabelText('Model of the review') as HTMLSelectElement;
+    expect([...select.options].map((o) => [o.value, o.textContent?.trim(), o.disabled])).toEqual([
+      ['auto', 'Automatic', false], ['claude-opus-5-5', 'claude-opus-5-5', false], ['claude-gone-1', 'claude-gone-1 (unavailable)', true],
+    ]);
+    expect(select.value).toBe('claude-gone-1');
+  });
+
+  it('a change of either is said in words', () => {
+    const line = (key: string, old: unknown, now: unknown) => teamChangeLine(change({ id: 1, key, label: 'L', old, new: now }), []);
+    expect(line('goal_review_enabled', null, false)).toContain('L: On to Off');
+    expect(line('goal_review_model', 'auto', 'claude-opus-5-5')).toContain('L: Automatic to claude-opus-5-5');
   });
 });

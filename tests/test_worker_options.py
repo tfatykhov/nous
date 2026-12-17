@@ -176,6 +176,8 @@ RUNS_OR_STARTS = {
     "goal_note",
     "goal_plan",
     "task_assign",  # a task of a team
+    "ready_for_review",  # a team's finished work, frozen for review
+    "task_drop",  # the lead drops a team task that ended without its work
 }
 NEITHER = {
     "box_keep",  # a file of the sandbox, into the task's own folder
@@ -587,7 +589,7 @@ def test_no_setting_of_the_team_is_read_in_a_constructor_or_in_start_up_wiring()
         "coordinator_mode", "team_formation_mode", "goal_resource_mode", "brief_check_mode", "brief_check_model",
         "file_analysis_model", "goal_auto_finish_mode", "team_online_shared_mode", "team_read_only_tools",
         "team_private_skills", "team_public_facts", "team_shareable_folders", "team_closed_folders",
-        "team_repositories_mode",
+        "team_repositories_mode", "goal_review_enabled", "goal_review_model",
     }
     assert {entry.key for entry in ENTRIES if entry.card == TEAM} == set(KEYS) | teams
     readers = {*KEYS, "usable", "model_list", "model_choices"}

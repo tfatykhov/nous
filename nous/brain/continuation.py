@@ -36,6 +36,7 @@ from nous.storage.models import (
     ChannelSession,
     Decision,
     ExecutionDAG,
+    GoalReviewTurn,
     Intention,
     IntentionArrival,
     IntentionProposal,
@@ -2649,6 +2650,28 @@ async def rollback_at_startup(
             ).scalars()
             for row in rows:
                 stuck[row.intention_id].append(row)
+            # A team review's result is the lead's, never the owner's: its outcome is already on the goal's journal
+            # (and a hold has its own owner notice), so the rollback neither pushes nor re-routes it.
+            # A role's result is one of a review turn's run: its source is that run and its correlation that review.
+            subtask = intentions.SOURCE_SUBTASK
+            runs = {r.source_id for found in stuck.values() for r in found if r.source_kind == subtask}
+            turns = set(
+                (
+                    await session.execute(
+                        select(cast(GoalReviewTurn.review_id, Text), GoalReviewTurn.run_id).where(
+                            GoalReviewTurn.agent_id == agent_id, GoalReviewTurn.run_id.in_(runs)
+                        )
+                    )
+                ).tuples()
+            )
+            internal = [
+                r.id
+                for found in stuck.values()
+                for r in found
+                if r.source_kind == intentions.SOURCE_REVIEW
+                or (r.source_kind == subtask and (r.correlation_id, r.source_id) in turns)
+            ]
+            stuck = {key: [r for r in found if r.id not in internal] for key, found in stuck.items()}
 
     pushed_ids: list[UUID] = []
     undeliverable_ids: list[UUID] = []
@@ -2672,6 +2695,8 @@ async def rollback_at_startup(
                     else:
                         keep_open.add(it.id)
 
+    if open_rows:
+        undeliverable_ids += internal  # read by no one here: stamped, kept as the record
     now = datetime.now(UTC)
     closing = [it for it in open_rows if it.id not in keep_open]
     close_ids = [it.id for it in closing]

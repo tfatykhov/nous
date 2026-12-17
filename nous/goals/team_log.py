@@ -129,6 +129,21 @@ def _report_line(run: Subtask | None, sender: str, body_max: int, task: TeamTask
     return Line(f"report:{run.id}", run.completed_at, "report", sender, COORDINATOR, body, task)
 
 
+def _review_line(view: TaskView) -> Line | None:
+    """An ended turn of the review's reviewer or critic: who ran it, as what, on which model and at what cost, never
+    what it said (the review reads that; the coordinator hears the outcome from the harness)."""
+    task, run = view.task, view.run
+    if run is None or run.completed_at is None:
+        return None
+    ended = "Ended its turn." if run.status == "completed" else _ending(run)
+    spent = "no tokens reported" if view.spent is None else f"{view.spent:,} tokens"
+    body = (
+        f"The {task.member} of the review ({task.persona_name}, model {task.model}, {spent}). {ended} What it said is "
+        "the review's own: the outcome reaches the coordinator from the harness."
+    )
+    return Line(f"report:{run.id}", run.completed_at, "report", task.member, COORDINATOR, body, task)
+
+
 def refusal_text(error: str) -> str:
     """A refused assignment as the owner reads it: the reason, with the tools by their labels."""
     reason = error.removeprefix("Error: ").removeprefix("only_tools: ").removesuffix(" Nothing was started.")
@@ -255,7 +270,10 @@ async def lines_of(
     add("the start", lambda: [_goal_line(goal, row)])
     for view in views:
         add(f"task {view.task.n}", lambda v=view: task_lines(v.task))
-        add(f"task {view.task.n}'s run", lambda v=view: [_report_line(v.run, v.task.member, body_max, v.task)])
+        if view.task.purpose == "review":
+            add(f"task {view.task.n}'s run", lambda v=view: [_review_line(v)])
+        else:
+            add(f"task {view.task.n}'s run", lambda v=view: [_report_line(v.run, v.task.member, body_max, v.task)])
     query = select(Subtask).where(Subtask.agent_id == agent_id, Subtask.id == row.first_subtask_id)
     first = (await s.execute(query)).scalar_one_or_none()
     add("the first task", lambda: [_report_line(first, FIRST_TASK, body_max, None)])

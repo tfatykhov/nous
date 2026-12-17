@@ -32,7 +32,7 @@ TEAMS = (
     "coordinator_mode", "goal_resource_mode", "team_formation_mode", "brief_check_mode", "brief_check_model",
     "team_online_shared_mode", "team_read_only_tools", "team_private_skills", "team_public_facts",
     "team_shareable_folders", "team_closed_folders", "file_analysis_model", "goal_auto_finish_mode",
-    "team_repositories_mode",
+    "goal_review_enabled", "goal_review_model", "team_repositories_mode",
 )
 HAIKU = "claude-haiku-5-5"
 

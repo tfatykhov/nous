@@ -28,7 +28,7 @@ import logging
 import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -52,12 +52,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from nous import cancel_provenance
+from nous import cancel_provenance, team_task
 from nous.autonomy import sandbox_files, tool_guard
 from nous.brain import continuation, intentions
 from nous.cancellation import cancel_requested
 from nous.dag.store import TERMINAL_NODE_STATUSES
-from nous.goals import charter, default_prompt, owner_message, pacing, roots, spend
+from nous.goals import charter, default_prompt, owner_message, pacing, review_flow, review_runs, roots, spend
 from nous.goals import commands as goal_commands
 from nous.goals import team as goal_team
 from nous.goals.store import (
@@ -88,6 +88,8 @@ from nous.storage.models import (
     ExecutionDAG,
     Goal,
     GoalJournal,
+    GoalReview,
+    GoalReviewTurn,
     GoalSession,
     Intention,
     IntentionArrival,
@@ -108,6 +110,8 @@ QUEUE_FULL_DELAY_SECONDS = 60  # the subtask queue refused the first subtask: tr
 FAILED_START_DELAY_SECONDS = 300  # any other failed start
 OPEN_WORK_DELAY_SECONDS = 60  # a root of an earlier session has open work again (a late result reopened it)
 FAILED_STARTS_BEFORE_PAUSE = 3  # the third failed start in a row pauses the goal (``error``)
+REVIEW_ERRORS_MAX = 3  # a review whose step raised this many ticks in a row is held (reviewer_unavailable)
+COLLECTS_PER_TICK = 1  # commit checks a tick waits on (each up to five box runs); the others wait for a later tick
 UNCREATED_AFTER_SECONDS = 120  # a session whose first subtask does not exist after this long never got one
 SUMMARY_MAX = 1000  # a session's summary: its claimed report, else its newest arrival's note
 # How long before a session's close a question or an answer may have been written and still be journalled after
@@ -333,6 +337,8 @@ class GoalDriver:
         self._settings = settings
         self._heart = heart
         self._store = store
+        self._review_errors: dict[uuid.UUID, int] = {}  # review id: the ticks in a row its step raised
+        self._checked_last: uuid.UUID | None = None  # the review whose commits were tried last: the next goes first
         self._runner = runner
         self._agent_id = store.agent_id
         # F115 per-goal tools: the runner's view of the goals' tool grants (main.py, with the flag on), read again at
@@ -421,6 +427,7 @@ class GoalDriver:
             stopped = await self.handle_requests()
             await self._store.reconcile_deliveries()
             await self._store.close_unconfirmed_days()  # before the starts, so pacing can start today's session
+            await self.advance_reviews()  # before the closes: see its docstring
             closed = await self.close_finished()
             await self._settle_lost_runs()
             stopped += await self.catch_stuck()
@@ -963,13 +970,11 @@ class GoalDriver:
             if tz is not None:
                 # Goal pacing (the rule of nous/goals/pacing.py): one session a local day, not before its time unless
                 # the previous day is owed; sessions_per_day is not read.
-                since = pacing.day_start(now, tz)
-                started = await spend.sessions_started_today(s, self._agent_id, goal.id, now=now, since=since)
+                local = pacing.local_date(now, tz)
+                started = await self._sessions_from(s, goal.id, local)
                 owed = False
                 if started == 0 and pacing.before_todays_time(now, tz, goal.daily_at_minute):
-                    since_previous = await spend.sessions_started_today(
-                        s, self._agent_id, goal.id, now=now, since=pacing.previous_day_start(now, tz)
-                    )
+                    since_previous = await self._sessions_from(s, goal.id, local - timedelta(days=1))
                     owed = pacing.owed(
                         now,
                         tz,
@@ -978,6 +983,10 @@ class GoalDriver:
                         active_since=await self._active_since(s, goal),
                     )
                 held = pacing.hold(now, tz, goal.daily_at_minute, started, owed=owed)
+                if held == pacing.DAY_SESSIONS and await review_flow.fixing_today(
+                    s, self._settings, goal, pacing.session_day(self._settings, now)
+                ):
+                    held = None  # the team's work of today goes on in another session (its cycle is open, no PASS)
                 if held is not None:
                     return held
             else:
@@ -1049,6 +1058,15 @@ class GoalDriver:
             )
         )
         return goal.approved_at if resumed is None else max(goal.approved_at, resumed)
+
+    async def _sessions_from(self, s: AsyncSession, goal_id: UUID, first: date) -> int:
+        """How many of a paced goal's sessions belong to ``first`` or a later day: their stored day
+        (``review_flow.session_day``), so a change of the zone neither recounts a day nor skips one."""
+        days = review_flow.session_day(self._settings)
+        query = select(func.count()).where(
+            GoalSession.agent_id == self._agent_id, GoalSession.goal_id == goal_id, days >= first
+        )
+        return int(await s.scalar(query) or 0)
 
     def _pace_zone(self, goal: Goal) -> ZoneInfo | None:
         """The zone of a goal paced once a day (goal pacing on and its time set), else None."""
@@ -1746,6 +1764,103 @@ class GoalDriver:
 
     # ---- closing a session ---------------------------------------------------------------------------------
 
+    async def advance_reviews(self) -> int:
+        """One step of each live review (``review_runs.advance``). Before the closes: a role's run keeps its session
+        open until the step that reads it starts the next role, or writes the outcome the lead wakes to, in the same
+        transaction. Returns how many moved. Never raises."""
+        if self._heart is None:
+            return 0
+        db, settings, heart, store = self._db, self._settings, self._heart, self._store
+        for chore in (  # each on its own: one that fails never skips the rest; all are tried again next tick
+            lambda: review_runs.retire(db, settings),
+            lambda: review_runs.sweep_late(db, settings, heart),
+            lambda: review_runs.settle(db, settings, heart, store),
+            lambda: review_runs.send_notices(db, settings),
+            lambda: review_runs.close_past_days(db, settings, store),  # before the day's starts
+        ):
+            try:
+                await chore()
+            except Exception:
+                logger.exception("A review chore of this tick failed; it is tried again next tick")
+        if not review_flow.enabled(self._settings):
+            return 0
+        running, session, root = aliased(GoalReviewTurn), aliased(GoalSession), aliased(Intention)
+        try:
+            async with self._db.session() as s:
+                live = (
+                    await s.execute(
+                        select(
+                            GoalReview.goal_id,
+                            GoalReview.id,
+                            running.run_id,
+                            and_(root.deadline.is_not(None), root.deadline <= func.clock_timestamp()),
+                        )
+                        .outerjoin(running, and_(running.review_id == GoalReview.id, running.state == "running"))
+                        .outerjoin(
+                            session,
+                            and_(
+                                session.agent_id == self._agent_id,
+                                session.goal_id == GoalReview.goal_id,
+                                session.ended_at.is_(None),
+                            ),
+                        )
+                        .outerjoin(root, and_(root.agent_id == self._agent_id, root.id == session.root_id))
+                        .where(GoalReview.agent_id == self._agent_id, GoalReview.state.in_(review_flow.LIVE))
+                        .order_by(GoalReview.id)
+                    )
+                ).all()
+        except Exception:
+            logger.exception("The live reviews could not be read; they are tried again next tick")
+            return 0
+        moved, checks = 0, COLLECTS_PER_TICK
+        # The streak is the review's, as it was read: a failure never holds a candidate that came after it.
+        self._review_errors = {r: n for r, n in self._review_errors.items() if r in {row[1] for row in live}}
+        # The one commit check of a tick goes round: the reviews after the one tried last come first.
+        after = self._checked_last
+        live.sort(key=lambda row: after is not None and row[1] <= after)
+        for goal_id, review_id, run_id, overdue in live:
+            if overdue:
+                continue  # past its root's deadline: no step at all, it ends with its session (``_close``)
+            check_now = checks > 0
+            try:
+                try:
+                    said = await review_runs.collect(
+                        self._db, self._settings, self._heart, self._store, goal_id, check_now=check_now
+                    )
+                except Exception as e:
+                    if check_now:  # tried, failed or busy: the slot moves on, so one goal never starves the rest
+                        checks, self._checked_last = checks - 1, review_id
+                    if isinstance(e, team_task.EvidenceBusy):
+                        logger.info("The commits of review %s wait for the goal's box", review_id)
+                        continue  # the next turn of the slot tries again; that is no failure
+                    raise
+                if said:  # only a step that did something ends a streak: a turn that waited keeps it
+                    checks, moved, self._checked_last = checks - 1, moved + 1, review_id
+                    self._review_errors.pop(review_id, None)
+                if await review_runs.advance(self._db, self._settings, self._heart, self._store, goal_id):
+                    moved += 1
+                    self._review_errors.pop(review_id, None)
+            except Exception as e:
+                n = self._review_errors[review_id] = self._review_errors.get(review_id, 0) + 1
+                logger.exception("The review %s of goal %s did not move (%d in a row)", review_id, goal_id, n)
+                if n >= REVIEW_ERRORS_MAX:  # shortcut: counted in memory, so a restart starts the count again
+                    try:
+                        why = f"its step failed {n} times in a row ({type(e).__name__})"
+                        await review_runs.give_up(
+                            self._db,
+                            self._settings,
+                            self._heart,
+                            self._store,
+                            goal_id,
+                            why,
+                            review_id=review_id,
+                            run_id=run_id,
+                        )
+                        self._review_errors.pop(review_id, None)
+                    except Exception:
+                        logger.exception("The review %s could not be held", review_id)
+        return moved
+
     async def close_finished(self) -> int:
         """Close every open session whose chain has ended. Returns how many were closed."""
         closed = 0
@@ -1793,13 +1908,27 @@ class GoalDriver:
                     root.root_cancelled_at.is_not(None),
                     root.root_expired_at.is_not(None),
                     # also a root whose row is missing: nothing has its id as root_id
-                    ~continuation.root_has_open_work(self._agent_id, root.id),
+                    and_(~continuation.root_has_open_work(self._agent_id, root.id), ~self._live_review()),
+                    # a live review past its root's deadline, whatever the expiry marker says, ends in ``_close``
+                    and_(self._live_review(), root.deadline.is_not(None), root.deadline <= func.clock_timestamp()),
                 ),
             )
             .order_by(GoalSession.started_at, GoalSession.id)
         )
         async with self._db.session() as s:
             return list((await s.execute(query)).scalars())
+
+    def _live_review(self) -> ColumnElement[bool]:
+        """Whether the session's goal has a live review (switch on): open work of the session, from the candidate's
+        freeze through the commit check and the box's busy retries to its first role run, whose intention then holds
+        the root open."""
+        if not review_flow.enabled(self._settings):
+            return false()
+        return exists().where(
+            GoalReview.agent_id == self._agent_id,
+            GoalReview.goal_id == GoalSession.goal_id,
+            GoalReview.state.in_(review_flow.LIVE),
+        )
 
     async def _close(self, session_id: UUID) -> bool:
         """Close one session if its chain has ended, in one transaction holding the session row ``FOR UPDATE``.
@@ -1864,8 +1993,15 @@ class GoalDriver:
                 if not await self._set_root(s, row.id, root_id):  # cannot fail under this lock; checked all the same
                     return False
                 row.root_id = root_id
-            state = await self._root_state(s, row.root_id)
-            if state.found and not state.marked and state.open_work:
+            reviewing = bool(await s.scalar(select(self._live_review()).where(GoalSession.id == row.id)))
+            deadline = await s.scalar(
+                select(Intention.deadline).where(Intention.agent_id == self._agent_id, Intention.id == row.root_id)
+            )
+            if reviewing and deadline is not None and deadline <= now:  # never waits past its root's deadline
+                await review_runs.end_with_session(s, self._settings, goal.id, now, why="its session ran out of time")
+                reviewing = False
+            state = await self._root_state(s, row.root_id)  # after: an ended review's intention no longer counts
+            if state.found and not state.marked and (state.open_work or reviewing):
                 await s.commit()  # keeps a repaired root id
                 return False
             # Never lower than what an earlier read stored: the row lock is held, so row.spent is what is stored.
@@ -1901,6 +2037,8 @@ class GoalDriver:
             )
             if not ended:
                 return False
+            # cancelled or expired under a live review: it ends with the session
+            await review_runs.end_with_session(s, self._settings, goal.id, now, why="its session ended")
             # The reason the chain ended decides, not what it closed before: a step closed earlier pushes all the same.
             blocked = None if by_owner else await self._blocked(s, row, state)
             if blocked is not None:
@@ -2363,8 +2501,16 @@ class GoalDriver:
             interval = timedelta(seconds=goal.min_interval_seconds * (1 if outcome == "step_closed" else 2))
             wake = now + interval
             tz = self._pace_zone(goal)
-            if tz is not None:  # a goal paced once a day: not before the time of the day after the session started
-                wake = max(wake, pacing.wake_after_close(row.started_at, tz, goal.daily_at_minute))
+            # A goal paced once a day: not before the time of the day after the session's day, unless its team's
+            # work of the day still goes on (fixing, no PASS yet): then again today, at the interval, before midnight.
+            day = review_flow.applicable_day(self._settings, goal, row, now)  # the stored day, whatever the zone now
+            if tz is not None and day is not None:
+                after = day + timedelta(days=1)
+                today_goes_on = wake < pacing.slot(after, 0, tz) and await review_flow.fixing_today(
+                    s, self._settings, goal, day
+                )
+                if not today_goes_on:
+                    wake = max(wake, pacing.slot(after, goal.daily_at_minute, tz))
             await s.execute(
                 update(Goal)
                 .where(*active)

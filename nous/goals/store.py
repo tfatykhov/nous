@@ -23,7 +23,7 @@ import re
 from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import asdict, replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -40,7 +40,7 @@ from nous.brain import continuation, intentions
 from nous.brain.continuation import owner_channel
 from nous.config import DEFAULT_GITHUB_REPO, owner_sends_on
 from nous.goals import commands as goal_commands
-from nous.goals import pacing, spend
+from nous.goals import pacing, review_flow, spend
 from nous.goals import team as goal_team
 from nous.goals.commands import CONTAINED_VALUES, MODE_COMMANDS, MODE_CONTAINED, CommandsRequest, mode_refs
 from nous.goals.delivery_rule import DeliveryRule, configured_chat
@@ -169,6 +169,16 @@ class GoalRefused(ValueError):
 
 class SandboxAsks(GoalRefused):
     """A change of a goal's sandbox that the owner has to confirm: the text says what it allows."""
+
+
+class FinishMoved(Exception):
+    """A write made under the review's PASS (or with the review off) whose ground moved before it committed
+    (``GoalStore.publish_check``): rolled back."""
+
+
+async def _db_clock(s: AsyncSession) -> datetime:
+    """The database's clock now (a fresh read, not the transaction's start)."""
+    return (await s.execute(select(func.clock_timestamp()))).scalar_one()
 
 
 def _via(proof: str | None) -> list[str]:
@@ -868,10 +878,14 @@ class GoalStore:
                 summary=f"The owner confirmed the {what} done and closed this session and its outstanding requests.",
             )
 
-    async def finish_confirmed(self, goal_id: UUID, session_id: UUID, *, note: str) -> bool:
+    async def finish_confirmed(
+        self, goal_id: UUID, session_id: UUID, *, note: str, claim_seq: int | None = None
+    ) -> bool:
         """A team's one-off goal that waits for the owner after a done claim of session ``session_id``, finished by the
         harness because the check confirmed the claim. False, and nothing written, when anything changed since the
-        claim: another state, another open session, a request of the owner's, or outstanding work."""
+        claim: another state, another open session, a request of the owner's, or outstanding work; or, with the team
+        review on, its work has no current PASS, or ``claim_seq`` (the claim the check confirmed) is not the goal's
+        latest claim made under it (``review_flow.finish_problem``)."""
         async with self._db.session() as s:
             # The driver and goal_plan also lock the session first, then its goal.
             row = await s.scalar(
@@ -896,8 +910,16 @@ class GoalStore:
                 or await self._outstanding(s, goal_id)
             ):
                 return False
+            off = goal.team and not review_flow.enabled(self._settings)  # the gate's own read: no await between
+            if await review_flow.finish_problem(s, self._settings, goal, row, claim_seq=claim_seq) is not None:
+                return False
+            self.publish_needs(s, off=off, day=None)
             summary = "A check confirmed the done claim; the harness closed this session and finished the goal."
-            await self._finish_locked(s, goal, row, actor="harness", note=note, summary=summary)
+            try:
+                await self._finish_locked(s, goal, row, actor="harness", note=note, summary=summary)
+            except FinishMoved:
+                await s.rollback()
+                return False
             return True
 
     async def finish_goal(self, ref: GoalRef, *, actor: str) -> Goal:
@@ -1002,23 +1024,36 @@ class GoalStore:
         how: str = "confirmed",
     ) -> Goal:
         """A day of a goal that runs every day is over: the goal is ``active`` again, its mode and grants kept, woken at
-        its time on the day after the day's session started (``pacing.wake_after_close``), or after its shortest gap
-        with pacing off. Its receipts are used and the owner's delivery steps open again (``open_next_day``)."""
-        started = row.started_at if row is not None else await s.scalar(
-            select(func.max(GoalSession.started_at)).where(
-                GoalSession.agent_id == self.agent_id, GoalSession.goal_id == goal.id
-            )
+        its time on the day after its session's stored day (``review_flow.applicable_day``), or after its shortest gap
+        with pacing off. Its receipts are used and the owner's delivery steps open again (``open_next_day``). A
+        confirmed day's review cycle is cleared (``review_flow.clear_day``); an unconfirmed one is ended by
+        ``review_runs.close_day``, whichever writer comes first, with the day's one journal line and notice."""
+        newest = row or await s.scalar(
+            select(GoalSession)
+            .where(GoalSession.agent_id == self.agent_id, GoalSession.goal_id == goal.id)
+            .order_by(GoalSession.started_at.desc())
+            .limit(1)
         )
-        day = started or now
+        # The session's stored day (``review_flow.applicable_day``), not its start read in today's zone: a change of
+        # the zone neither moves the day nor skips the next one.
+        date = review_flow.applicable_day(self._settings, goal, newest, now) or pacing.session_day(self._settings, now)
         tz = pacing.zone(self._settings)
         if tz is not None:
-            wake = max(now, pacing.wake_after_close(day, tz, goal.daily_at_minute))
-            date, when = pacing.local_date(day, tz), f"{wake.astimezone(tz):%Y-%m-%d %H:%M} ({tz.key})"
+            wake = max(now, pacing.slot(date + timedelta(days=1), goal.daily_at_minute, tz))
+            when = f"{wake.astimezone(tz):%Y-%m-%d %H:%M} ({tz.key})"
         else:
             wake = now + timedelta(seconds=goal.min_interval_seconds)
-            date, when = day.date(), f"{wake:%Y-%m-%d %H:%M} UTC"
-        values = {"state": "active", "pause_reason": None, "next_wake_at": wake, **_NO_REQUEST}
+            when = f"{wake:%Y-%m-%d %H:%M} UTC"
         note = f"Day {date:%Y-%m-%d} {how}. The goal runs again at {when}."
+        if how == "confirmed":  # the day's own cycle, never another day's that is current now
+            await review_flow.clear_day(s, goal, date, now)
+        elif (cycle := await review_flow.day_cycle(s, self.agent_id, goal.id, date)) is not None:
+            from nous.goals import review_runs  # it imports this module: kept local
+
+            # The day's review cycle has its one "not confirmed" line and notice (``close_day``), now or before.
+            if await review_runs.close_day(s, self._settings, self, goal, cycle, now) or cycle.state == "closed":
+                note = f"The next day came: the goal runs again at {when}."
+        values = {"state": "active", "pause_reason": None, "next_wake_at": wake, **_NO_REQUEST}
         if opened := await open_next_day(s, self.agent_id, goal, unknown_too=actor in OWNER_ACTORS):
             note += f" Delivery steps {', '.join(opened)} are open again."
         return await self._apply(
@@ -1027,16 +1062,18 @@ class GoalStore:
 
     async def close_unconfirmed_days(self) -> int:
         """The driver's, each tick with goal pacing on: a goal that runs every day and still waits for the owner's
-        confirmation of a day before today (its newest session started before local midnight) has that day closed
+        confirmation of a day before today (its newest session's stored day is before today's) has that day closed
         unconfirmed and runs again, so an unanswered day does not stop the next one. Returns the days closed."""
         from nous.storage.models import TelegramDelivery
 
         tz = pacing.zone(self._settings)
         if tz is None:
             return 0
-        newest = (
-            select(func.max(GoalSession.started_at))
+        newest_day = (  # the stored day of the newest session (``review_flow.session_day``)
+            select(review_flow.session_day(self._settings))
             .where(GoalSession.agent_id == self.agent_id, GoalSession.goal_id == Goal.id)
+            .order_by(GoalSession.started_at.desc())
+            .limit(1)
             .scalar_subquery()
         )
         newest_n = (
@@ -1067,7 +1104,8 @@ class GoalStore:
         )
         async with self._db.session() as s:
             now = await s.scalar(select(func.clock_timestamp()))
-            query = select(Goal.id).where(Goal.agent_id == self.agent_id, *waiting, newest < pacing.day_start(now, tz))
+            past = newest_day < pacing.local_date(now, tz)
+            query = select(Goal.id).where(Goal.agent_id == self.agent_id, *waiting, past)
             ids = list(await s.scalars(query))
         closed = 0
         for goal_id in ids:
@@ -1086,7 +1124,7 @@ class GoalStore:
                     goal = await self._find(s, goal_id, lock=True)
                     now = await s.scalar(select(func.clock_timestamp()))
                     still = await s.scalar(
-                        select(Goal.id).where(Goal.id == goal_id, *waiting, newest < pacing.day_start(now, tz))
+                        select(Goal.id).where(Goal.id == goal_id, *waiting, newest_day < pacing.local_date(now, tz))
                     )
                     if goal is None or still is None or await self._open_session(s, goal_id) is not row:
                         continue
@@ -1131,7 +1169,14 @@ class GoalStore:
             logger.exception("Could not reconcile Telegram delivery for goal %s", goal_id)
 
     async def verify_delivery(self, goal_id: UUID) -> str:
-        """Evaluate persisted evidence; lock session before goal, as for plan writes and owner confirmation."""
+        """Evaluate persisted evidence; lock session before goal, as for plan writes and owner confirmation. A write
+        whose gate's ground moved before its commit (``publish_check``) is rolled back whole and said so."""
+        try:
+            return await self._verify_delivery(goal_id)
+        except FinishMoved as moved:  # the session's close rolled the write back
+            return f"The delivery is recorded, but the goal does not finish yet: {moved}."
+
+    async def _verify_delivery(self, goal_id: UUID) -> str:
         from nous.storage.models import TelegramDelivery
 
         async with self._db.session() as s:
@@ -1220,6 +1265,14 @@ class GoalStore:
                 return "The designated delivery step is missing or inactive."
             if any(steps.get(dep, {}).get("status") != "closed" for dep in rule["required_steps"]):
                 return "A required delivery check is still outstanding."
+            off = goal.team and not review_flow.enabled(self._settings)  # the gate's own read: no await between
+            if (why := await review_flow.finish_problem(s, self._settings, goal, row)) is not None:
+                return f"The delivery is recorded, but the goal does not finish yet: {why}."
+            day = None
+            if goal.team and not off and _is_recurring(goal):  # the day of the PASS, its cycle locked by the gate
+                cycle = await review_flow.current_cycle(s, self.agent_id, goal.id)
+                day = cycle.sched_date if cycle is not None else None
+            self.publish_needs(s, off=off, day=day)
             evidence = [f"telegram:{receipt.chat_id}/{receipt.message_id}", f"sha256:{receipt.sha256}"]
             if delivery["status"] == "open":
                 closed = dict(delivery, status="closed", evidence=evidence, closed_session=produced_in)
@@ -1236,9 +1289,11 @@ class GoalStore:
             elif delivery.get("evidence") != evidence:
                 return "The closed delivery step does not cite the recorded receipt."
             if any(item.get("status") == "open" for item in goal.plan):
+                await self.publish_check(s)
                 await s.commit()
                 return "Delivery confirmed. Other plan steps remain open."
             if await self._outstanding(s, goal_id):
+                await self.publish_check(s)
                 await s.commit()
                 return "Delivery confirmed. A member or owner decision is still outstanding."
             note = "Completed automatically from the owner-authorized Telegram delivery receipt."
@@ -1858,11 +1913,32 @@ class GoalStore:
             return {}, []
         return dict(CONTAINED_VALUES), [(actor, goal_commands.ENDED[why], mode_refs("off", why=why))]
 
+    @staticmethod
+    def publish_needs(s: AsyncSession, *, off: bool, day: date | None) -> None:
+        """What a write's gate relied on (an automatic finish, a done claim, a delivery task), checked again just
+        before its commit (``publish_check``): ``off``, the team review was off; ``day``, the day of the PASS of a goal
+        that runs every day."""
+        s.info["finish_needs"] = (off, day)
+
+    async def publish_check(self, s: AsyncSession) -> None:
+        """Before a write of ``publish_needs`` commits, after its last read: the day of its PASS is still today (a fresh
+        clock), and a finish made with the review off is not committed once it is on (read after the last await). Raises
+        FinishMoved; the caller rolls back, and the next try runs under the rule in force then."""
+        needs = s.info.pop("finish_needs", None)
+        if needs is None:
+            return
+        off, day = needs
+        if day is not None and pacing.session_day(self._settings, await _db_clock(s)) != day:
+            raise FinishMoved("the day of this work is over; its review does not count for another day")
+        if off and review_flow.enabled(self._settings):
+            raise FinishMoved("the owner switched the team review on meanwhile")
+
     async def _commit_read(self, s: AsyncSession, goal: Goal) -> Goal:
         """Read ``goal`` back inside the changing transaction (its row lock still held, so the values read are the ones
         committed), then commit, and return it. Nothing is read after the commit, so a read that fails rolls the
         change back with it instead of answering a change that was made with an error."""
         await s.refresh(goal)
+        await self.publish_check(s)
         await s.commit()
         sandbox_files.goals_changed()  # F125: its network closes and opens with it
         return goal

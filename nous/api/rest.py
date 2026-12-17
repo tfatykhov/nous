@@ -77,6 +77,7 @@ from nous.cognitive import CognitiveLayer
 from nous.cognitive.context import PROFILE_CORE_TAG, TIER1_FACT_CATEGORIES
 from nous.config import Settings
 from nous.events import Event, EventBus
+from nous.goals.review_service import GoalReviewService
 from nous.goals.store import GoalStore
 from nous.heart import Heart
 from nous.heart.facts import StaleFactError
@@ -4689,6 +4690,8 @@ def create_app(
             driver=goal_driver,
             dispatcher=dispatcher,
             grants=goal_tool_grants,
+            # The team review's owner side: its view on a goal's detail and Restart fixing of a held cycle.
+            review=GoalReviewService(database, settings, goal_store) if goal_store is not None else None,
         )
     )
     # F115: the owner's limits of background work and the tool guard. Always mounted: with

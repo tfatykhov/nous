@@ -37,6 +37,7 @@ from nous.heart.result_inbox import (
     close_intention_quietly,
     dag_msg_type,
     is_dag_node_subtask,
+    not_review_run,
     record_dag_result,
     route_result,
     subtask_envelope,
@@ -117,6 +118,7 @@ class InboxSubtaskPass:
                         .where(or_(Subtask.worker_id.is_(None), Subtask.worker_id != INLINE_WORKER_ID))
                         .where(Subtask.dag_node_id.is_(None))
                         .where(Subtask.delivered.is_(False))
+                        .where(not_review_run())  # the review writes its result
                         .where(Subtask.report_jsonb["guard_skipped"].astext.is_distinct_from("true"))
                         .where(routable)
                         .where(~has_row)
@@ -449,6 +451,7 @@ async def _repair_subtask_results(
                     # or a metadata dag_id left after the link was nulled (ON DELETE SET NULL).
                     Subtask.dag_node_id.is_(None),
                     func.coalesce(Subtask.metadata_["dag_id"].astext, "") == "",
+                    not_review_run(),  # the review writes its result
                     Subtask.completed_at.is_not(None),
                     Subtask.completed_at > since,
                 )

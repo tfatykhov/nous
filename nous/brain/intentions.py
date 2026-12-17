@@ -48,6 +48,7 @@ AUTHORITIES: tuple[str, ...] = (AUTHORITY_OWNER, AUTHORITY_INTERNAL)
 SOURCE_SUBTASK = "subtask"
 SOURCE_DAG = "dag"
 SOURCE_SCHEDULE = "schedule"
+SOURCE_REVIEW = "review"  # a team review from its freeze to its first role run (goals/review_runs.py)
 
 STATE_PENDING = "pending"
 STATE_CLOSED = "closed"

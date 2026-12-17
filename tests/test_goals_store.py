@@ -1061,6 +1061,39 @@ async def _started(store: GoalStore, session: GoalSession, at: datetime) -> None
         await s.commit()
 
 
+
+def _zone_changed_start() -> tuple[datetime, datetime]:
+    """Codex's restart: a session started at 01:00 UTC today, New York's previous day, then the zone became UTC."""
+    now = datetime.now(UTC)
+    started = datetime.combine(now.date(), datetime.min.time(), UTC) + timedelta(hours=1)
+    if now < started + timedelta(minutes=5):
+        pytest.skip("too early in the UTC day for a session started at 01:00")
+    return now, started
+
+
+@pytest.mark.parametrize("ended", [False, True])
+async def test_a_day_kept_across_a_zone_change_closes_by_its_stored_day_and_skips_no_day(db, ended):
+    from zoneinfo import ZoneInfo
+
+    from nous.goals import pacing
+
+    store = _store(db, **{**PACED, "goals_timezone": "UTC"})
+    now, started = _zone_changed_start()
+    stored = pacing.local_date(started, ZoneInfo("America/New_York"))  # the day the session was given
+    goal, session = await _waiting_day(store)
+    async with store._db.session() as s:
+        values = {"started_at": started, "sched_date": stored}
+        if ended:
+            values |= {"ended_at": started, "outcome": "no_step"}
+        await s.execute(update(GoalSession).where(GoalSession.id == session.id).values(**values))
+        await s.commit()
+    await _claimed(store, goal)
+    assert await store.close_unconfirmed_days() == 1  # its stored day is over, whatever today's zone says
+    goal = await store.get(goal.id)
+    assert (goal.state, goal.pause_reason) == ("active", None)
+    assert goal.next_wake_at < pacing.slot(now.date() + timedelta(days=1), 540, UTC)  # today's time: no day skipped
+    assert f"Day {stored:%Y-%m-%d} not confirmed" in (await _journal(store, goal))[-1].text
+
 async def test_a_day_left_unconfirmed_is_closed_when_the_next_day_comes_and_the_goal_runs_again(db):
     from nous.goals import pacing
 

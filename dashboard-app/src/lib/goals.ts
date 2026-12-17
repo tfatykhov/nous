@@ -163,7 +163,78 @@ export interface GoalDetail extends GoalRow {
   spend_note: string;
   /** What its sessions wait on you for, oldest first; null when the server could not read it. */
   awaiting: Awaiting | null;
+  /** The team review of this goal before it is marked done; null with no review service (absent from an older server). */
+  review?: GoalReview | null;
 }
+
+// ── The review of a team's work before its goal is marked done (nous/goals/review_contract.py) ─────────────
+// Findings, check ids and evidence refs are the reviewer's text: untrusted, already bounded by the
+// server, and shown as text nodes only.
+
+export type ReviewPhase = 'building' | 'ready' | 'reviewing' | 'findings' | 'passed' | 'held';
+export type HeldReason = 'two_failed_reviews' | 'unresolved' | 'reviewer_unavailable' | 'no_capacity';
+export interface ReviewCheck { id: string; result: 'pass' | 'fail' | 'not_run'; refs: string[] }
+export interface ReviewCycle {
+  n: number;
+  version: number;
+  phase: ReviewPhase;
+  generation: number;
+  round: number;
+  sched_date: string | null;
+  held_reason: HeldReason | null;
+  /** The harness's words for a hold of its own (why the reviewer could not run); the server always sends it. */
+  held_why?: string | null;
+  findings: string[];
+  findings_total: number;
+  checks: ReviewCheck[];
+  checks_total: number;
+  can_restart: boolean;
+}
+export interface GoalReview { enabled: boolean; model: string; cycle: ReviewCycle | null }
+
+export const restartFixing = (ref: string, cycle: Pick<ReviewCycle, 'n' | 'version'>) =>
+  timed((signal) => apiRequest<{ n: number }>(`${goalPath(ref)}/review/restart`, 'POST', { n: cycle.n, version: cycle.version }, signal));
+
+export const REVIEW_TITLE = "Review of the team's work";
+/** The policy in force, one of the two: review on, or off. */
+export const REVIEW_ON_TEXT =
+  "Review is on: before the lead delivers the team's work and says the goal is done, a reviewer that did not do the work checks what the team made against the goal. What the goal sends is not held by the review.";
+export const REVIEW_OFF_TEXT =
+  "Review is off (Limits and tools, Team): the team's work is not reviewed, and the goal can be marked done without it. Turning review off does not release a goal that is already held.";
+/** Where the cycle's review stands, in words, with the tone of its pill. */
+export function phaseWords(cycle: Pick<ReviewCycle, 'phase'>): { text: string; tone: Tone } {
+  switch (cycle.phase) {
+    case 'building': return { text: 'Work in progress', tone: 'neutral' };
+    case 'ready': return { text: 'Waiting for review', tone: 'info' };
+    case 'reviewing': return { text: 'Being reviewed', tone: 'info' };
+    case 'findings': return { text: 'Fixes needed', tone: 'warn' };
+    case 'passed': return { text: 'Review passed', tone: 'ok' };
+    case 'held': return { text: 'Held: needs you', tone: 'warn' };
+    default: return { text: String(cycle.phase), tone: 'neutral' };
+  }
+}
+/** Why a cycle is held, in words. */
+export const HELD_REASON_WORDS: Record<HeldReason, string> = {
+  two_failed_reviews: 'Failed review twice',
+  unresolved: 'Reviewer and critic could not agree',
+  reviewer_unavailable: 'The reviewer could not run',
+  no_capacity: 'Not enough budget left to review',
+};
+export const CHECK_RESULT_WORDS: Record<ReviewCheck['result'], string> = { pass: 'Passed', fail: 'Failed', not_run: 'Not run' };
+export const REVIEW_FINDINGS_TITLE = 'What the reviewer found';
+export const REVIEW_CHECKS_TITLE = 'Checks';
+export const REVIEW_UNTRUSTED_TEXT = "The reviewer's own words, shown as written.";
+export const RESTART_LABEL = 'Restart fixing';
+export const RESTART_CONFIRM_LABEL = 'Yes, restart';
+/** With review off, a restart starts no review: the text says only what it does. */
+export const RESTART_OFF_TEXT = 'Starts a new cycle and carries over any findings. The team can spend tokens again.';
+export const RESTART_TEXT =
+  'Starts a new cycle: the team fixes what was found, with any findings carried over, and its work is reviewed again. It lets the goal spend tokens.';
+export const restartedText = (n: number) => `Cycle ${n} started. The team works on the fixes.`;
+/** The cycle, its day, and its failed quality reviews out of the two that hold it. */
+export const cycleLine = (cycle: Pick<ReviewCycle, 'n' | 'sched_date' | 'round'>) =>
+  `Cycle ${cycle.n}${cycle.sched_date ? ` for ${cycle.sched_date}` : ''}. Failed reviews: ${cycle.round} of 2.`;
+export const shownOfText = (shown: number, total: number) => (total > shown ? `Showing ${shown} of ${total}.` : null);
 
 /** The words of a request that is no call of a tool: a team's task the check stopped twice. */
 export interface AskWords { lead: string; why: string; call: string; yes: string; no: string }

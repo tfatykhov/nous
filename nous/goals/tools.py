@@ -44,7 +44,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from nous.autonomy import sandbox, sandbox_files
 from nous.brain import continuation
 from nous.cognitive.ledger_store import redact_output
-from nous.goals import evidence, owner_message, team_work
+from nous.goals import evidence, owner_message, review_flow, team_work
 from nous.goals import evidence as goal_evidence
 from nous.goals import team as goal_team
 from nous.goals.quote import STEP_EVIDENCE_MAX, STEP_EVIDENCE_REF_MAX, STEP_TEXT_MAX, _visible, neutralize
@@ -54,6 +54,7 @@ from nous.goals.store import (
     MOVED_REF,
     MOVED_TEXT,
     WAITING_REF,
+    FinishMoved,
     GoalRefused,
     GoalStore,
     clip,
@@ -113,6 +114,12 @@ TEAM_DONE_CHECK = (
     "Before a done_claim, compare what was delivered with what members kept, and name in the claim the choices you "
     "made that the goal did not set (such as rounding, defaults or supported runtime versions), or ship them with "
     "the deliverable."
+)
+# With the owner's team review on: the order of a team's finish (decision 65de7f90).
+TEAM_REVIEW_ORDER = (
+    "The order: when the work is finished (code pushed to a work branch, not merged), call ready_for_review; fix what "
+    "the review finds and call it again; after it passes, deliver where the goal asks, then claim done. A done_claim "
+    "before a current pass is refused and changes nothing."
 )
 # The claim the report judge grades: that the done-when is met, so "supported" is about completion, not only about
 # whether the coordinator's words match what was done.
@@ -374,7 +381,32 @@ class GoalTools:
                     raise _Refused(
                         "a member task is still open or waits for other tasks; wait for its result before claiming done"
                     )
-            claim = self._store.add_journal_row(s, goal.id, kind, body, actor="chain", session_n=n)
+            reviewed: list[str] = []  # the PASS the claim is made under, which both automatic finishes look for
+            unreviewed = False
+            if kind == "done_claim" and row.team:
+                if not review_flow.enabled(self._settings):
+                    unreviewed = True  # a late claim too: kept as before, never without its audit line
+                    self._store.publish_needs(s, off=True, day=None)  # not committed once the review is on
+                elif ended:  # a late call: a claim is made in an open session, under its work's PASS
+                    raise _Refused(f"session {n} has ended, so it claims nothing; nothing was claimed")
+                else:
+                    passed, why = await review_flow.current_pass(s, self._settings, goal, row)
+                    if passed is None:
+                        raise _Refused(f"{why}; nothing was claimed")
+                    reviewed = [f"{review_flow.REVIEW_REF}{passed.id}"]
+                    # The day the PASS was checked for, checked again with a fresh clock before the commit.
+                    day = review_flow.applicable_day(self._settings, goal, row, row.started_at)
+                    self._store.publish_needs(s, off=False, day=day)
+            claim = self._store.add_journal_row(s, goal.id, kind, body, actor="chain", session_n=n, evidence=reviewed)
+            if unreviewed:
+                self._store.add_journal_row(
+                    s,
+                    goal.id,
+                    "state",
+                    "The owner has the team review off: this done claim was not reviewed.",
+                    actor="harness",
+                    session_n=n,
+                )
             waiting = told = checking = finished = False
             goal_id, session_id = goal.id, row.id
             verify_delivery = kind == "done_claim" and state == "active" and not ended and bool(goal.delivery_rule)
@@ -383,6 +415,10 @@ class GoalTools:
                 claim_seq, checking = claim.seq, self._may_check(row, goal)
                 # A claim to be checked is told to the owner after the check, which runs with no lock held.
                 waiting, told = await self._wait_for_owner(s, goal, row, claim_seq=claim_seq, tell=not checking)
+            try:
+                await self._store.publish_check(s)
+            except FinishMoved as moved:
+                raise _Refused(f"{moved}; nothing was claimed") from None
             await s.commit()
         if verify_delivery:
             result = await self._store.verify_delivery(goal_id)
@@ -481,7 +517,7 @@ class GoalTools:
                 if verdict.reason:
                     note += f" Its reason: {_reason(verdict.reason)}"
                 try:
-                    finished = await self._store.finish_confirmed(goal_id, session_id, note=note)
+                    finished = await self._store.finish_confirmed(goal_id, session_id, note=note, claim_seq=claim_seq)
                 except Exception as exc:
                     logger.warning("Goal %s: a confirmed claim was not finished (%s)", goal_id, type(exc).__name__)
                 why = "the goal changed while it was checked"
@@ -1201,7 +1237,8 @@ def make_goal_tools(
         }
     note_schema = GOAL_NOTE_SCHEMA
     if ref.team:
-        note_schema = {**GOAL_NOTE_SCHEMA, "description": f"{GOAL_NOTE_SCHEMA['description']} {TEAM_DONE_CHECK}"}
+        check = f"{TEAM_DONE_CHECK} {TEAM_REVIEW_ORDER}" if review_flow.enabled(settings) else TEAM_DONE_CHECK
+        note_schema = {**GOAL_NOTE_SCHEMA, "description": f"{GOAL_NOTE_SCHEMA['description']} {check}"}
         plan_schema = deepcopy(GOAL_PLAN_SCHEMA)
         plan_schema["input_schema"]["properties"]["steps"]["items"]["properties"]["waits_for"] = {
             "type": "array",

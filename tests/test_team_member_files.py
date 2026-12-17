@@ -212,7 +212,7 @@ async def test_read_goal_file_reads_earlier_sessions_of_its_goal_only(runner_env
     assert not error and f"text of task {own.n}" in text, text
     # The reader's own row gone: its goal is not known, so no other task's folder is read.
     async with w.db.session() as s:
-        await s.execute(update(TeamTask).where(TeamTask.id == own.id).values(agent_id="someone-else"))
+        await s.execute(update(TeamTask).where(TeamTask.id == own.id).values(agent_id="someone-else", cycle_n=None))
         await s.commit()
     text, error = await _read(dispatcher, ctx, f"{TASKS.format(root=earlier.root_id)}/2/notes/a.md")
     assert error and "text of" not in text, text

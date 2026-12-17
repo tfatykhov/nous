@@ -149,6 +149,8 @@ def test_every_reader_of_an_entry_reads_it_from_settings_when_it_uses_it():
         for path in (ROOT / "nous").rglob("*.py"):
             if path.parent.name == "autonomy" or (path.name == "config.py" and path.parent.name == "nous"):
                 continue
+            if path.name == "review_contract.py":  # the team review's contract names its two keys, it reads neither
+                continue
             for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
                 if not word.search(line) or line.lstrip().startswith("#"):
                     continue

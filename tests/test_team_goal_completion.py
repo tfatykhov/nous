@@ -16,8 +16,15 @@ from test_goals_done import _turn
 from nous import team_task
 from nous.api.execution_context import DeliveryRefused, ExecutionContext
 from nous.brain import continuation
-from nous.goals import tools
+from nous.goals import review_flow, tools
 from nous.storage.models import Goal, GoalSession, Intention, IntentionProposal
+
+
+@pytest.fixture(autouse=True)
+def _review_off(monkeypatch):
+    """These are the finishes and deliveries with the owner's team review off (tests/test_team_review_finish.py has
+    them on)."""
+    monkeypatch.setattr(review_flow, "enabled", lambda _settings: False)
 
 
 def test_plan_dependencies_survive_validation():
