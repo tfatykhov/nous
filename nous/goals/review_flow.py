@@ -31,7 +31,7 @@ from sqlalchemy import Date, cast, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from nous import team_task
-from nous.goals import pacing, review_contract
+from nous.goals import pacing
 from nous.goals.team_work import BLOCKED, CANCELLED, COULD_NOT, DONE, DROPPED, FAILED, WAITING, TaskView
 from nous.storage.models import (
     Goal,
@@ -65,8 +65,8 @@ _CREATE = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | 
 
 
 def enabled(settings: Any) -> bool:
-    """The owner's switch, read now. shortcut: getattr until review-c's ``goal_review_enabled`` setting is merged."""
-    return bool(getattr(settings, review_contract.ENABLED_SETTING, review_contract.ENABLED_DEFAULT))
+    """The owner's switch, read now (``Settings.goal_review_enabled``, live)."""
+    return bool(settings.goal_review_enabled)
 
 
 # ---- cycles ------------------------------------------------------------------------------------------------------

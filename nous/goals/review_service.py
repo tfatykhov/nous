@@ -97,8 +97,8 @@ class GoalReviewService:
 
     async def view(self, agent_id: str, goal_id: str) -> ReviewView:
         settings = self._settings
-        enabled = getattr(settings, review_contract.ENABLED_SETTING, review_contract.ENABLED_DEFAULT) is True
-        model = str(getattr(settings, review_contract.MODEL_SETTING, review_contract.MODEL_DEFAULT) or "auto")
+        enabled = settings.goal_review_enabled is True
+        model = str(settings.goal_review_model or review_contract.MODEL_DEFAULT)
         async with self._db.session() as s:
             cycle = await s.scalar(
                 select(GoalReviewCycle).where(

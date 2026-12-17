@@ -38,7 +38,7 @@ from nous import team_task, worker_options
 from nous.api.tool_classes import READ_GOAL_FILE
 from nous.brain import continuation, intentions
 from nous.brain.intentions import AUTHORITY_INTERNAL, IntentionSpec
-from nous.goals import owner_message, pacing, review, review_contract, review_flow, review_judge
+from nous.goals import owner_message, pacing, review, review_flow, review_judge
 from nous.goals.review_service import lead_text
 from nous.goals.store import format_short_id
 from nous.storage.models import (
@@ -62,6 +62,7 @@ TOOLS = (READ_GOAL_FILE,)
 SETTLE_PER_TICK = 50  # review intentions ``settle`` reads in one pass; the rest wait for the next tick
 ROLE_RUNS_MAX = 2 * review_judge.EXCHANGES  # a retry counts among them
 RETRIES = 1  # a role run that failed or wrote no valid envelope is run again once per review
+TASK_PURPOSE = "review"  # a role run's team task (brain.team_tasks.purpose, migration 152), not a model-call label
 SO_FAR = "the-review-so-far.json"  # read with read_goal_file, in parts: never one input of a worker's limit
 SO_FAR_WORDS = f"The file {SO_FAR} is the review so far: read all of it with read_goal_file first."
 INTENT_FILE, SUMMARY_FILE = review_judge.INTENT, "SUMMARY"  # the owner's words and the lead's summary, citable as files
@@ -140,7 +141,7 @@ def choose_model(settings: Any, frozen: Mapping[str, Sequence[str]]) -> tuple[st
     the work. Never a substitute: a model off the owner's list holds the review. Raises Held."""
     if not worker_options.usable(settings):
         raise Held("reviewer_unavailable", worker_options.off_reason())
-    chosen = str(getattr(settings, review_contract.MODEL_SETTING, review.REVIEW_MODEL_AUTO) or review.REVIEW_MODEL_AUTO)
+    chosen = str(settings.goal_review_model or review.REVIEW_MODEL_AUTO)
     if chosen != review.REVIEW_MODEL_AUTO:
         if (problem := worker_options.model_problem(settings, chosen)) is not None:
             raise Held("reviewer_unavailable", problem)
@@ -1087,7 +1088,7 @@ async def _start_role(
     )
     task = TeamTask(
         id=uuid.uuid4(),
-        purpose="review",
+        purpose=TASK_PURPOSE,
         agent_id=settings.agent_id,
         goal_id=goal.id,
         session_id=session.id,
