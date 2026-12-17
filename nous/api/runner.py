@@ -213,7 +213,44 @@ TEXT_END_NOTE = (
     "Your report was not sent: text alone is not delivered. Send it with submit_final_report now, or read on first if "
     "you need to."
 )
+# What it is told when it ends with words a second time: its last request asks for the report as JSON, no tool runs.
+REPORT_AS_JSON_NOTE = "Your report was still not sent. Give it now as JSON; nothing else runs."
 TASK_CAP = "task_cap"
+# Keywords a structured-output schema does not take: dropped (the report's own checks still apply).
+_FORMAT_DROPS = frozenset(
+    {"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "minLength", "maxLength"}
+)
+_FORMAT_REFUSED = frozenset({"oneOf", "not", "$ref", "$defs", "definitions", "patternProperties", "if"})
+
+
+def report_format(schema: Any) -> dict[str, Any] | None:
+    """``output_config.format`` for a tool's ``input_schema``: every object closed with additionalProperties false,
+    the numeric and length limits dropped. None when a part cannot be expressed: a list of types, an object with no
+    properties of its own, oneOf, references.
+    shortcut: such a schema (the F062 ``payload`` property) gets no JSON request, its run ends as before; upgrade
+    when a team run's report carries a payload."""
+
+    def strict(node: Any) -> dict[str, Any]:
+        if not isinstance(node, dict) or isinstance(node.get("type"), list) or _FORMAT_REFUSED & node.keys():
+            raise ValueError(node)
+        out = {key: value for key, value in node.items() if key not in _FORMAT_DROPS}
+        if "properties" in node:
+            out["properties"] = {name: strict(sub) for name, sub in node["properties"].items()}
+        if "items" in node:
+            out["items"] = strict(node["items"])
+        for key in ("anyOf", "allOf"):
+            if key in node:
+                out[key] = [strict(sub) for sub in node[key]]
+        if node.get("type") == "object":
+            if not node.get("properties"):
+                raise ValueError(node)
+            out["additionalProperties"] = False
+        return out
+
+    try:
+        return {"type": "json_schema", "schema": strict(schema)}
+    except (ValueError, AttributeError):
+        return None
 
 
 def _close_status(is_error: bool, uncertain: bool) -> str:
@@ -3029,6 +3066,7 @@ class AgentRunner:
         tool_choice: dict[str, Any] | None = None,
         call_context: CallContext | None = None,
         tail_notes: Sequence[tuple[int, str]] | None = None,
+        output_format: dict[str, Any] | None = None,
     ) -> tuple[dict[str, Any], CallContext | None]:
         """Build Anthropic Messages API request payload, and ``call_context`` with this call's context estimate.
 
@@ -3210,6 +3248,8 @@ class AgentRunner:
             self._settings.effort == "high" and default_effort(effective_model) == "high"
         ):
             payload["output_config"] = {"effort": self._settings.effort}
+        if output_format is not None:  # a team run's report as JSON (_tool_loop): beside the effort, never instead
+            payload["output_config"] = {**payload.get("output_config", {}), "format": output_format}
 
         # F108: system block 0 (the Claude Code preamble) is sent too, so the estimate counts it. Any other block 0
         # would be in flat_system_prompt already (payload_preamble gives ""), so it is never counted twice.
@@ -3487,6 +3527,7 @@ class AgentRunner:
         tool_choice: dict[str, Any] | None = None,
         call_context: CallContext | None = None,
         tail_notes: Sequence[tuple[int, str]] | None = None,
+        output_format: dict[str, Any] | None = None,
     ) -> ApiResponse:
         """Call Anthropic Messages API via configured backend.
 
@@ -3514,6 +3555,7 @@ class AgentRunner:
             tool_choice=tool_choice,
             call_context=call_context,
             tail_notes=tail_notes,
+            output_format=output_format,
         )
         if is_background:
             if self._settings.api_background_streaming_enabled:
@@ -5199,9 +5241,10 @@ class AgentRunner:
 
         ``token_cap`` (a team's run): once the turn has spent that many tokens, and where it would otherwise end for its
         rounds or its tool calls, it makes one closing call with the same tools, in which only its final report is
-        executed, and ends. Its first end with words and no tool call is answered once with TEXT_END_NOTE as a further
-        round. ``stop_check`` is asked before each model call; a True ends the turn there. With neither
-        the loop's requests and its ends are as before.
+        executed, and ends. Its first end with words and no tool call is answered with TEXT_END_NOTE as a further round,
+        its second with REPORT_AS_JSON_NOTE and one more round that asks for its report as JSON with no tool to call;
+        that JSON runs as its report's call would, and anything else ends the turn as before. ``stop_check`` is asked
+        before each model call; a True ends the turn there. With neither the loop's requests and its ends are as before.
 
         The loop:
         1. Build messages array from conversation
@@ -5278,7 +5321,12 @@ class AgentRunner:
         # A review role's run: the prompt of its last call in tokens, how many messages it held (review_room), and the
         # results of the last batch that did not fit the model's context (review_fit).
         review_prompt, review_seen, review_full = 0, 0, 0
-        text_nudged = False  # a team's run was told TEXT_END_NOTE
+        # A team's run that ends its turn with words: told TEXT_END_NOTE the first time (1), asked for its report as
+        # JSON the second (2), when its report's schema can be expressed (report_shape).
+        team_report = token_cap is not None and worker_options.FINAL_REPORT in (extra_tools or {})
+        report_tool = extra_tools[worker_options.FINAL_REPORT][0] if team_report and extra_tools else {}
+        report_shape = report_format(report_tool.get("input_schema")) if team_report else None
+        text_ends, ended_with = 0, ""
 
         # F061: detect whether forced tool_choice is safe for this call. Forced
         # tool_choice is incompatible with extended thinking — Anthropic only
@@ -5511,6 +5559,9 @@ class AgentRunner:
             }
             if tool_choice_arg is not None:
                 _call_kwargs["tool_choice"] = tool_choice_arg
+            if text_ends == 2:  # its report as JSON: no tool runs (a forced tool choice is a 400 on newer models)
+                _call_kwargs["tool_choice"] = {"type": "none"}
+                _call_kwargs["output_format"] = report_shape
             # Status line: this round's line goes after the last message (the newest user message), the earlier
             # ones stay where they were sent. Passed only when there is one, as tool_choice above.
             note = self._status_note(
@@ -5527,7 +5578,13 @@ class AgentRunner:
                 sent_notes.append((len(messages) - 1, note))
             if sent_notes:
                 _call_kwargs["tail_notes"] = list(sent_notes)
-            api_response = await request(_call_kwargs, loop_call_context, window)
+            try:
+                api_response = await request(_call_kwargs, loop_call_context, window)
+            except RuntimeError:
+                if text_ends != 2:
+                    raise
+                logger.warning("A team's run: its report as JSON was refused (session=%s)", session_id, exc_info=True)
+                return ended_with, all_tool_results, total_usage, all_thinking_blocks
 
             # F035.4: Update context log with response metadata
             if self._context_logger and self._last_context_entry_id and api_response.usage:
@@ -5585,13 +5642,26 @@ class AgentRunner:
             # reporting stop_reason='end_turn' (the message ends with a thinking block AFTER
             # the tool_use). Gating on stop_reason=='tool_use' silently dropped those tool
             # calls -> turns=0, empty answer. Dispatch whenever tool_use blocks are present.
+            if text_ends == 2:  # the report as JSON runs as the call it stands for, by the same path; else as before
+                ended_with = self._extract_text(api_response.content)
+                try:
+                    report = json.loads(ended_with)
+                except ValueError:
+                    report = None
+                if not isinstance(report, dict):
+                    return ended_with, all_tool_results, total_usage, all_thinking_blocks
+                call = {"type": "tool_use", "id": f"toolu_json_{uuid4().hex[:12]}", "name": worker_options.FINAL_REPORT}
+                kept = [b for b in api_response.content if b.get("type") not in ("text", "tool_use")]
+                api_response = dataclasses.replace(api_response, content=[*kept, {**call, "input": report}])
             has_tool_use = any(b.get("type") == "tool_use" for b in api_response.content)
             if not has_tool_use:
-                if token_cap is not None and not text_nudged and api_response.content:
-                    # a team's run delivers only through its report tool: told once, it goes on as any round does
-                    text_nudged = True
+                if team_report and api_response.content and (text_ends == 0 or (text_ends == 1 and report_shape)):
+                    # a team's run delivers only through its report tool: told so, it goes on as any round does
+                    text_ends += 1
+                    ended_with = self._extract_text(api_response.content)
                     messages.append({"role": "assistant", "content": api_response.content})
-                    messages.append({"role": "user", "content": TEXT_END_NOTE})
+                    told = TEXT_END_NOTE if text_ends == 1 else REPORT_AS_JSON_NOTE
+                    messages.append({"role": "user", "content": told})
                     turns += 1
                     continue
                 response_text = self._extract_text(api_response.content)
@@ -6097,6 +6167,8 @@ class AgentRunner:
                     total_usage,
                     all_thinking_blocks,
                 )
+            if text_ends == 2:  # its report as JSON was refused: the run ends as before, with the refusal on record
+                return ended_with, all_tool_results, total_usage, all_thinking_blocks
 
             # 012.2: Enforce subtask tool call limit
             if max_tool_calls and total_tool_calls >= max_tool_calls:

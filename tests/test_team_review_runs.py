@@ -1212,6 +1212,39 @@ async def test_a_review_run_that_ends_with_words_is_told_once_and_still_cannot_a
     assert (usage["input_tokens"], usage["output_tokens"]) == (4 * 10, 4 * 5)
 
 
+async def test_a_review_runs_report_as_json_still_cannot_approve_unread_work(runner_env, tmp_path):  # noqa: F811
+    """A role's run that ends with words twice is asked for its report as JSON (no tool can run, the effort kept beside
+    the format); that report goes through the report's own check, so an approval of work not read is refused, and the
+    run ends without a report as before. Every request's usage counts."""
+    from nous.api.runner import REPORT_AS_JSON_NOTE
+
+    w = await ready(runner_env, tmp_path)
+    [row] = await reviews(w)
+    [r1] = await turns(w)
+    approve = {"summary": _envelope(row, "reviewer", 1, verdict="approve")}
+    usage = {"input_tokens": 0, "output_tokens": 0, "tool_calls": 0}
+    sonnet = {"model": "claude-sonnet-5-5", "background_model": "claude-sonnet-5-5", "effort": "medium"}
+    said, collector, call = await _role_loop(
+        w,
+        r1,
+        ["The work is fine.", "I approve it.", json.dumps(approve)],
+        settings_over=sonnet,
+        token_cap=10**9,
+        usage_out=usage,
+    )
+    assert said == json.dumps(approve) and call.await_count == 3 and collector.get() is None
+    payloads = [c.args[0] for c in call.await_args_list]
+    assert [p.get("tool_choice") for p in payloads] == [None, None, {"type": "none"}]
+    assert [p["output_config"].get("format") is not None for p in payloads] == [False, False, True]
+    assert {p["output_config"]["effort"] for p in payloads} == {"medium"}  # the format is added, the effort kept
+    assert [t["name"] for t in payloads[2]["tools"]] == [t["name"] for t in payloads[0]["tools"]]
+    assert REPORT_AS_JSON_NOTE in str(payloads[2]["messages"][-1]["content"])
+    async with w.db.session() as s:
+        coverage = (await s.scalar(select(GoalReviewTurn).where(GoalReviewTurn.task_id == r1.task_id))).coverage
+    assert coverage[review_runs.REFUSED] is True  # the reading gate refused it
+    assert (usage["input_tokens"], usage["output_tokens"]) == (3 * 10, 3 * 5)
+
+
 # Real source, about four pages: SmartCompress cuts a page of it to about a quarter (pruning and compaction would cut
 # more), so only the review's bypass lets its pages reach the model whole.
 SOURCE = (Path(review_runs.__file__).read_text(encoding="utf-8") * 2)[:75_000]

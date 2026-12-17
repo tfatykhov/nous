@@ -5,6 +5,7 @@ run that dies still says what it spent. Any other task's requests and ends are a
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from dataclasses import replace
 from unittest.mock import AsyncMock
@@ -16,7 +17,7 @@ from sqlalchemy import update
 from team_support import team_session, team_world
 
 from nous import team_task, worker_options
-from nous.api.runner import CLOSING_REPORT_NOTE, TEXT_END_NOTE
+from nous.api.runner import CLOSING_REPORT_NOTE, REPORT_AS_JSON_NOTE, TEXT_END_NOTE
 from nous.handlers.subtask_executor import HardenedRunState, execute_hardened
 from nous.handlers.subtask_worker import SubtaskWorkerPool
 from nous.storage.models import Subtask
@@ -226,20 +227,53 @@ async def test_a_run_that_ends_with_words_is_told_once_to_send_its_report_and_se
     assert (row.status, row.attempts, row.tokens_in + row.tokens_out) == ("completed", 1, 3 * COST)
 
 
-async def test_a_run_that_ends_with_words_again_fails_as_before(runner_env):  # noqa: F811
-    w, root = await world(runner_env, [LOOK], [say("Here is what I found.")], [say("As I said.")])
+WORDS = [LOOK], [say("Here is what I found.")], [say("As I said.")]
+
+
+async def test_a_run_that_ends_with_words_again_is_asked_for_its_report_as_json_and_it_runs(runner_env):  # noqa: F811
+    w, root = await world(runner_env, *WORDS, [say(json.dumps({"summary": SUMMARY, "confidence": 0.8}))])
+    run = await run_of(w, root, cap=1_000_000)
+    text, result = await go(w, run)
+    assert result.ok and text == SUMMARY
+    calls = w.model.calls
+    assert [c.get("tool_choice") for c in calls] == [None, None, None, {"type": "none"}]
+    assert [c.get("output_format") for c in calls[:3]] == [None] * 3
+    schema = calls[3]["output_format"]["schema"]
+    assert calls[3]["output_format"]["type"] == "json_schema" and schema["additionalProperties"] is False
+    assert "minLength" not in schema["properties"]["summary"] and "minimum" not in schema["properties"]["confidence"]
+    assert names(calls[3]) == names(calls[0])  # the same tools: the cached prefix holds
+    assert [nudges(c) for c in calls] == [0, 0, 1, 1] and calls[3]["messages"][-1]["content"] == REPORT_AS_JSON_NOTE
+    row = await w.env.heart.subtasks.get(run.id)
+    assert (row.status, row.attempts, row.tokens_in + row.tokens_out) == ("completed", 1, 4 * COST)
+
+
+@pytest.mark.parametrize(
+    ("words", "outcome"),
+    [
+        ("As I said, all is done.", "incomplete_no_terminal"),  # no JSON: as before
+        (json.dumps({"summary": "Done."}), "validation_failed"),  # a report the run's checks refuse
+    ],
+)
+async def test_a_report_as_json_that_cannot_be_taken_fails_as_before(runner_env, words, outcome):  # noqa: F811
+    w, root = await world(runner_env, *WORDS, [say(words)])
     run = await run_of(w, root, cap=1_000_000)
     _text, result = await go(w, run)
     row = await w.env.heart.subtasks.get(run.id)
-    assert result.outcome == "incomplete_no_terminal" and (row.status, row.attempts) == ("failed", 1)
-    assert [nudges(c) for c in w.model.calls] == [0, 0, 1]
+    assert result.outcome == outcome and (row.status, row.attempts) == ("failed", 1) and len(w.model.calls) == 4
+
+
+async def test_a_report_as_json_the_api_refuses_ends_the_run_as_before(runner_env):  # noqa: F811
+    w, root = await world(runner_env, *WORDS, RuntimeError("Anthropic API error (400): output_config.format"))
+    run = await run_of(w, root, cap=1_000_000)
+    _text, result = await go(w, run)
+    assert result.outcome == "incomplete_no_terminal" and len(w.model.calls) == 4
 
 
 async def test_another_task_that_ends_with_words_is_told_nothing(runner_env):  # noqa: F811
     w, root = await world(runner_env, [LOOK], [say("Here is what I found.")], subtask_max_attempts=1)
     _text, result = await go(w, await run_of(w, root, cap=None))
     assert result.outcome == "incomplete_no_terminal" and len(w.model.calls) == 2
-    assert not any(nudges(c) for c in w.model.calls)
+    assert not any(nudges(c) or "tool_choice" in c or "output_format" in c for c in w.model.calls)
 
 
 @pytest.mark.parametrize("stamp", [5, {}, {"cap": "a lot"}, {"cap": True}, {"cap": -1}])
