@@ -61,13 +61,22 @@ REVIEW_KEY = "team_review"
 # What a review role's run keeps free of the model's context for its next request: the reply (``max_tokens``) and
 # this margin for what a request adds around its text (each message's and block's framing).
 REVIEW_CONTEXT_MARGIN = 20_000
+# What a batch of tool results leaves free besides, for the lines the next request adds (the status line, notes).
+REVIEW_FIT_SLACK = 4_000
+# A tool result of a review role's run that did not fit the model's context: sent in its place, as an error.
+REVIEW_NOT_SENT = "Not sent: the model's context is full. Read it in your next run of this review; what you read counts."
 # How the model refuses a request over its context window (a 400 invalid_request_error), in the error the client raises.
 TOO_LONG = "prompt is too long"
 
 
-class ReviewContextFull(Exception):
-    """A review role's run stopped before a request that would not fit the model's context (``review_room``), or the
-    model refused one as too long: not a failure, the run's role may go on in a fresh run."""
+class ReviewRunEnded(Exception):
+    """A review role's run ended before its report, and not as a failure: a request would not fit the model's context
+    (``review_room``) or the model refused one as too long, a batch of results did not all fit, or the run reached its
+    token cap, tool calls or rounds. Its role may go on in a fresh run when this one received reading no earlier run of
+    the role did (``review_runs.plan``)."""
+
+
+ReviewContextFull = ReviewRunEnded  # shortcut: the name plan() checks today; drop it once plan() names ReviewRunEnded
 
 
 def review_room(prompt: int, new_bytes: int, window: int, reply: int) -> None:
@@ -77,7 +86,7 @@ def review_room(prompt: int, new_bytes: int, window: int, reply: int) -> None:
     reply and REVIEW_CONTEXT_MARGIN must fit ``window``."""
     needed = prompt + new_bytes + reply + REVIEW_CONTEXT_MARGIN
     if needed > window:
-        raise ReviewContextFull(
+        raise ReviewRunEnded(
             f"the run's history needs up to {needed:,} tokens with room for its reply, over the model's {window:,}"
         )
 

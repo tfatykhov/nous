@@ -1196,20 +1196,16 @@ async def test_a_long_source_file_read_page_by_page_is_counted_whole_with_compre
     assert coverage["read"][w.rel] == [[0, review_runs.ends_of(lines)[-1]]] and coverage["staged"] == []
 
 
-@pytest.mark.parametrize("read", [True, False])
-async def test_the_closing_call_takes_an_approval_only_on_what_was_sent(runner_env, tmp_path, read):  # noqa: F811
-    """At its call limit a team's run makes one closing call, which carries the last round's results: a page read in
-    that round counts there; with nothing read the approval is refused and the run ends with no report."""
+async def test_a_review_run_at_its_call_limit_ends_with_no_closing_call(runner_env, tmp_path):  # noqa: F811
+    """At its call limit a review role's run makes no closing call (a role not done reading is not forced to report):
+    it ends for a fresh run, and the last round's page, never sent, does not count."""
     w = await ready(runner_env, tmp_path)
-    [row] = await reviews(w)
     [r1] = await turns(w)
-    approve = {"summary": _envelope(row, "reviewer", 1, verdict="approve")}
-    first = [(1, "read_goal_file", {"path": w.rel if read else ""})]  # the list counts nothing
-    said, collector, call = await _role_loop(
-        w, r1, [first, [(2, "submit_final_report", approve)]], max_tool_calls=1, token_cap=10**9
-    )
-    assert call.await_count == 2
-    assert collector.get() == (approve if read else None), said
+    with pytest.raises(team_task.ReviewRunEnded, match="1 tool calls"):
+        await _role_loop(w, r1, [[(1, "read_goal_file", {"path": w.rel})]], max_tool_calls=1, token_cap=10**9)
+    async with w.db.session() as s:
+        coverage = (await s.scalar(select(GoalReviewTurn).where(GoalReviewTurn.task_id == r1.task_id))).coverage
+    assert not coverage.get("read")
 
 
 async def test_a_review_run_gets_the_report_check_only_with_the_hooks_bound(runner_env, tmp_path):  # noqa: F811
