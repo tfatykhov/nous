@@ -20,6 +20,7 @@ Contract:
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import time
 from collections.abc import Awaitable, Callable
@@ -211,7 +212,9 @@ async def execute_hardened(
     extra_tools: dict[str, tuple[dict, Callable]] = {
         "submit_final_report": (
             build_submit_final_report_schema(_payload_property_enabled),
-            make_submit_final_report_executor(collector),
+            make_submit_final_report_executor(
+                collector, _report_check(ExecutionContext.for_subtask(subtask, session_id))
+            ),
         ),
     }
     output_format = subtask.output_format
@@ -313,6 +316,7 @@ async def execute_hardened(
         started = subtask.started_at or datetime.now(UTC)
         limit = min(subtask.timeout_seconds or settings.subtask_default_timeout, settings.subtask_max_timeout)
         context = replace(context, box_warn_at=started.timestamp() + limit - 600)
+    if context.box is not None or context.review:  # a review role reads the whole work: a box member's rounds and calls
         max_tool_calls = max(max_tool_calls, team_task.BOX_CALLS)
         team_run["max_rounds"] = max(settings.max_turns, team_task.BOX_ROUNDS)
     spent: dict[str, int] = {}
@@ -640,6 +644,14 @@ async def execute_hardened(
 
     return final_text, last_result
 
+
+
+def _report_check(context: ExecutionContext) -> Callable[[dict[str, Any]], Any] | None:
+    """A review role's run: its report's check before it is locked (``review_runs.report_problem``); None otherwise."""
+    task, hooks = context.team_task, team_task.review_hooks()
+    if not context.review or hooks is None or task is None or not hasattr(task, "task_id"):
+        return None
+    return functools.partial(hooks[1], task.task_id)
 
 def _team_run(subtask, heart, task: team_task.TeamTask | None) -> dict[str, Any]:
     """What ``run_turn`` is given for a run of the team task ``task``: its token cap, and whether its row says it was

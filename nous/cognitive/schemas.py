@@ -22,6 +22,13 @@ MODEL_CONTEXT_WINDOWS: dict[str, int] = {
     "claude-opus-4-5": 200_000,
     "claude-haiku-4-5": 200_000,
     "claude-haiku-5-5": 1_000_000,
+    # Each 1M (Claude models table, 2026-11). A key matches as a part of the model id, the longest first.
+    "claude-opus-5": 1_000_000,
+    "claude-sonnet-5": 1_000_000,
+    "claude-fable-5": 1_000_000,
+    "claude-mythos-5": 1_000_000,
+    "claude-opus-4-8": 1_000_000,
+    "claude-opus-4-7": 1_000_000,
     "gpt-4o": 128_000,
     "gpt-4-turbo": 128_000,
 }

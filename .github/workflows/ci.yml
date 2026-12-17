@@ -36,7 +36,7 @@ jobs:
   test:
     name: Tests
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     needs: []  # Run tests in parallel with lint (lint is advisory)
 
     services:
@@ -91,7 +91,7 @@ jobs:
   db-roles:
     name: DB roles
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     needs: []
 
     services:

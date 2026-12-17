@@ -1255,6 +1255,8 @@ class GoalReviewTurn(Base):
     state: Mapped[str] = mapped_column(Text, nullable=False, default="running", server_default="running")
     envelope: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     block: Mapped[str | None] = mapped_column(Text)
+    # Migration 154: what the run was shown of the frozen work (review_runs.coverage_of), written by the harness only.
+    coverage: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 

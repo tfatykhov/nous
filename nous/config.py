@@ -5703,6 +5703,11 @@ class Settings(BaseSettings):
     def _get_context_window(self, model: str) -> int:
         if self.context_window > 0:
             return self.context_window
+        return self._model_window(model)
+
+    @staticmethod
+    def _model_window(model: str) -> int:
+        """The context window of ``model`` itself (MODEL_CONTEXT_WINDOWS), 200,000 for one not listed."""
         from nous.cognitive.schemas import MODEL_CONTEXT_WINDOWS
 
         for key in sorted(MODEL_CONTEXT_WINDOWS, key=len, reverse=True):

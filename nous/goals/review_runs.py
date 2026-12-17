@@ -11,16 +11,20 @@ harness's words, which wakes the lead once.
 
 A role sees two inputs and nothing else: INTENT (the goal's title, objective and done-when verbatim, with the one span
 left out of scope, and the files the owner attached to the goal, frozen as ``ATTACHMENTS/<id>.<ext>``) and WHAT WAS
-DONE (the lead's summary and the frozen files, by their original paths). It reads the frozen copies only
-(``read_frozen``). No team chat, memory, rules, guidance, shared folder or handed-on files, and no command: the commits
-a candidate names are checked by the harness before the first role starts (``collect``), and what git printed is
-frozen as one more file each, ``COMMITS/<n>-<owner>-<name>.txt``.
+DONE (the lead's summary and the frozen files, by their original paths). It cites the frozen copies only
+(``read_frozen``); read_goal_file reads a file of a team task by its path, as for a member, as context it cannot cite,
+and an approval counts only once every frozen text was shown to the role whole and sent (``READER``). No team chat,
+memory, rules,
+guidance or handed-on files, and no command: the commits a candidate names are checked by the harness before the first
+role starts (``collect``), and what git printed is frozen as one more file each, ``COMMITS/<n>-<owner>-<name>.txt``.
 """
 
 from __future__ import annotations
 
 import asyncio
+import bisect
 import hashlib
+import itertools
 import json
 import logging
 import mimetypes
@@ -37,7 +41,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from nous import team_task, worker_options
-from nous.api.tool_classes import READ_GOAL_FILE
+from nous.api.tool_classes import READ_GOAL_FILE, READ_SKILL
 from nous.brain import continuation, intentions
 from nous.brain.intentions import AUTHORITY_INTERNAL, IntentionSpec
 from nous.goals import owner_message, pacing, review, review_flow, review_judge
@@ -62,9 +66,15 @@ logger = logging.getLogger(__name__)
 
 SKILL = "adversarial-review"
 ROLES = ("reviewer", "critic")  # reserved: the lead may not name a member or a type so
-TOOLS = (READ_GOAL_FILE,)
+# A member's tools that neither read private things nor reach out (worker_options.TEAM_TOOLS), sorted as
+# resolve_tools sorts a list: no web, no sandbox (box_run can push and merge), no memory, and no write_file (a task of
+# neither side may write the shared private folder) or cache_retrieve (none of these tools caches an original).
+TOOLS = (READ_GOAL_FILE, READ_SKILL)
+assert TOOLS == tuple(sorted(TOOLS)) and worker_options.list_problem(TOOLS) is None
+assert not any(any(worker_options.reach(name)) for name in TOOLS)  # team_tools.side_of: "neither"
 SETTLE_PER_TICK = 50  # review intentions ``settle`` reads in one pass; the rest wait for the next tick
-ROLE_RUNS_MAX = 2 * review_judge.EXCHANGES  # a retry counts among them
+ROLE_RUNS_MAX = 2 * review_judge.EXCHANGES  # a retry counts among them; a run that read on does not
+READING_RUNS_MAX = 40  # runs that read on (``plan``): no size limit on the work, only this guard against a loop
 RETRIES = 1  # a role run that failed or wrote no valid envelope is run again once per review
 TASK_PURPOSE = "review"  # a role run's team task (brain.team_tasks.purpose, migration 152), not a model-call label
 SO_FAR = "the-review-so-far.json"  # read with read_goal_file, in parts: never one input of a worker's limit
@@ -385,26 +395,56 @@ def page(name: str, lines: Sequence[str], after: int, skip: int = 0) -> tuple[st
     """Lines of a frozen text after line ``after`` (the first of them from its character ``skip`` on), numbered, as
     many as READ_CHARS_MAX holds: its heading, the lines, and where to go on ("" at the end). A line longer than that
     is shown in parts, each telling where the next starts."""
+    return page_span(name, lines, after, skip)[:3]
+
+
+def ends_of(lines: Sequence[str]) -> list[int]:
+    """Where each line starts in the text the lines make, each with its newline, and last the text's length."""
+    return list(itertools.accumulate((len(line) + 1 for line in lines), initial=0))
+
+
+def page_span(
+    name: str, lines: Sequence[str], after: int, skip: int = 0, ends: Sequence[int] | None = None
+) -> tuple[str, str, str, tuple[int, int]]:
+    """``page``, and the characters of the text it showed, [start, end) over ``ends_of`` (``ends``, if the caller has
+    them): its numbers, heading and hint are not the text. A whole line shown counts with its newline."""
+    ends = ends_of(lines) if ends is None else ends
     width = len(str(len(lines)))
     shown: list[str] = []
     room, last, more = team_task.READ_CHARS_MAX, after, ""
+    begin = end = ends[min(after, len(lines))] + (min(skip, len(lines[after])) if after < len(lines) else 0)
     for n in range(after + 1, len(lines) + 1):
         start = skip if n == after + 1 else 0
         prefix, rest = f"{n:>{width}}| ", lines[n - 1][start:]
         if len(prefix) + len(rest) < room:
             shown.append(prefix + rest)
             room -= len(prefix) + len(rest) + 1
-            last = n
+            last, end = n, ends[n]
             continue
         if not shown:  # longer than a page: its first part, then the rest from the character it stops at
             cut = room - len(prefix) - 1
             shown.append(prefix + rest[:cut])
+            end = ends[n - 1] + start + cut
             more = f'[Line {n} goes on: read_goal_file with after "{n - 1}:{start + cut}" shows the rest of it.]'
         break
     if not more and last < len(lines):
         more = f'[Lines {after + 1}-{last}; read_goal_file with after "{last}" goes on.]'
     head = f"{name} ({len(lines)} lines" + (f", line {after + 1} from its character {skip + 1})" if skip else ")")
-    return head, "\n".join(shown), more
+    return head, "\n".join(shown), more, (begin, end)
+
+
+def place(lines: Sequence[str], after: str) -> tuple[int, int] | None:
+    """The line and character a read starts after, from read_goal_file's ``after`` ("" the start, "12" line 13,
+    "12:300" line 13 from its character 301); None for one that is no place in ``lines``."""
+    if not after:
+        return 0, 0
+    line, colon, chars = after.partition(":")
+    if not line.isdigit() or colon and not chars.isdigit() or len(line) > 9 or len(chars) > 9:
+        return None
+    at, skip = int(line), int(chars or 0)
+    if at >= len(lines) or skip > len(lines[at]):
+        return (0, 0) if at == 0 == len(lines) and not skip else None
+    return at, skip
 
 
 _GOES_ON = re.compile(r'with after "(\d+)(?::(\d+))?"')  # where ``page`` says the next page starts
@@ -412,10 +452,340 @@ _GOES_ON = re.compile(r'with after "(\d+)(?::(\d+))?"')  # where ``page`` says t
 
 def pages(lines: Sequence[str]) -> int:
     """How many calls of read_goal_file read ``lines`` to the end: ``page`` itself, from the start to its last page."""
-    n, after, skip = 1, 0, 0
-    while (at := _GOES_ON.search(page("", lines, after, skip)[2])) is not None:
+    n, after, skip, ends = 1, 0, 0, ends_of(lines)
+    while (at := _GOES_ON.search(page_span("", lines, after, skip, ends)[2])) is not None:
         n, after, skip = n + 1, int(at[1]), int(at[2] or 0)
     return n
+
+
+CONTINUED = "Continued: "  # a turn's block when its run ended before its report after reading more: no failed try
+
+# ---- what a role was shown (migration 154) -----------------------------------------------------------------------
+#
+# A review frozen under this reader (``READER`` in its request) counts a reviewer's approval, and a critic's AGREE with
+# it, only once that role's runs were shown every frozen text whole: each output read as text, each COMMITS/ check, the
+# text of each attached file (a PDF's once, through its .txt), INTENT and SUMMARY. read_goal_file stages each page of
+# them it serves (``stage``): the characters it showed of the text and the hash of the result. A page counts once a
+# later model request of the run carried that result intact (``credit``), so a read and an approval in the same
+# response never count together; INTENT and SUMMARY shown whole in a run's brief count once a request of it succeeded.
+# Each run's record is bound to its review, role, run, candidate digest and the files' names and hashes; one that is
+# not, or is malformed, counts nothing.
+
+READER = 2  # goal_reviews.request["reader"]: frozen under this reader
+LEGACY = 1  # the reader of a review whose request names none: frozen before the check, it reads frozen files only
+COVERAGE = 1  # goal_review_turns.coverage["v"]
+STAGED_MAX = 400  # pages staged and not yet sent: a run makes fewer calls than this
+OWED_CHARS = 450  # of what an approval is told it has not read: a retry's brief shows 500 of its reason
+LONG = "(Long: read the file {}.)"  # what a brief says in place of INTENT's or SUMMARY's text
+
+
+def reader(row: GoalReview) -> int | None:
+    """The reader ``row`` was frozen under: LEGACY when its request names none, None for one this harness does not
+    know (``plan`` holds such a review, and read_goal_file reads none of its files)."""
+    value = row.request.get("reader", LEGACY)
+    return value if type(value) is int and value in (LEGACY, READER) else None
+
+
+def reading_checked(row: GoalReview) -> bool:
+    return reader(row) == READER
+
+
+def manifest(items: Sequence[tuple[str, str, str]], cited: Mapping[str, Sequence[str]]) -> dict[str, str]:
+    """What a run's record is bound to: each frozen copy's sha256 by its name, INTENT's and SUMMARY's of their text."""
+    bound = {name: sha for name, _snapshot, sha in items}
+    for name in (INTENT_FILE, SUMMARY_FILE):
+        bound[name] = hashlib.sha256("\n".join(cited[name]).encode()).hexdigest()
+    return bound
+
+
+def binding(row: GoalReview, role: str, run_id: uuid.UUID | None, bound: Mapping[str, str]) -> dict[str, Any]:
+    return {
+        "v": COVERAGE,
+        "agent": row.agent_id,
+        "review": str(row.id),
+        "role": role,
+        "run": str(run_id),
+        "digest": row.digest,
+        "manifest": dict(bound),
+    }
+
+
+def _bound(coverage: Any, expected: Mapping[str, Any]) -> bool:
+    return isinstance(coverage, dict) and all(coverage.get(k) == v for k, v in expected.items())
+
+
+def _spans(value: Any) -> list[tuple[int, int]]:
+    """The valid [start, end) pairs of ``value``; anything else is left out."""
+    if not isinstance(value, list):
+        return []
+    return [
+        (a, b)
+        for pair in value
+        if isinstance(pair, list) and len(pair) == 2 and all(type(x) is int for x in pair)
+        for a, b in [pair]
+        if 0 <= a < b
+    ]
+
+
+def merged(spans: Sequence[tuple[int, int]]) -> list[tuple[int, int]]:
+    out: list[tuple[int, int]] = []
+    for a, b in sorted(spans):
+        if out and a <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], b))
+        else:
+            out.append((a, b))
+    return out
+
+
+def credited(
+    row: GoalReview, turns: Sequence[GoalReviewTurn], role: str, bound: Mapping[str, str]
+) -> dict[str, list[tuple[int, int]]]:
+    """What the role's runs of the review were shown and sent, by file: a late run's record, or one bound to anything
+    else than this review, role, run, digest and files, counts nothing."""
+    got: dict[str, list[tuple[int, int]]] = {}
+    for t in turns:
+        if t.role != role or t.state == "late" or not _bound(t.coverage, binding(row, role, t.run_id, bound)):
+            continue
+        read = t.coverage.get("read")
+        for name, spans in (read if isinstance(read, dict) else {}).items():
+            if name in bound:
+                got.setdefault(name, []).extend(_spans(spans))
+    return {name: merged(spans) for name, spans in got.items()}
+
+
+def newly_credited(
+    row: GoalReview, turns: Sequence[GoalReviewTurn], running: GoalReviewTurn, bound: Mapping[str, str]
+) -> bool:
+    """Whether ``running``'s run was shown and sent (``credited``) a character of the frozen texts that no other run of
+    its role of this review was: progress, for a run continued after its context filled."""
+    others = credited(row, [t for t in turns if t is not running], running.role, bound)
+    for name, spans in credited(row, [running], running.role, bound).items():
+        for a, b in spans:
+            at = a
+            for x, y in others.get(name, ()):
+                if x > at:
+                    break
+                at = max(at, y)
+            if at < b:
+                return True
+    return False
+
+
+def required(work: Mapping[str, Sequence[str]], cited: Mapping[str, Sequence[str]]) -> dict[str, Sequence[str]]:
+    """The texts an approval must have been shown: the frozen text files, INTENT and SUMMARY. A brief that held INTENT
+    and SUMMARY whole shows them once a request of its run succeeded (``brief_staged``)."""
+    return {**work, INTENT_FILE: cited[INTENT_FILE], SUMMARY_FILE: cited[SUMMARY_FILE]}
+
+
+def owed(files: Mapping[str, Sequence[str]], read: Mapping[str, Sequence[tuple[int, int]]]) -> dict[str, list]:
+    """Of each of ``files``, the [start, end) ranges of its text no read covered; a file read whole (or empty) has
+    none and is left out. A read that ends past the text is of no text of it: it covers nothing."""
+    missing: dict[str, list[tuple[int, int]]] = {}
+    for name, lines in files.items():
+        gaps, at, total = [], 0, ends_of(lines)[-1]
+        for a, b in merged([(a, b) for a, b in read.get(name, ()) if b <= total]):
+            if a > at:
+                gaps.append((at, min(a, total)))
+            at = max(at, b)
+        if at < total:
+            gaps.append((at, total))
+        if gaps := [(a, b) for a, b in gaps if a < b]:
+            missing[name] = gaps
+    return missing
+
+
+def approves(turn: review_judge.Turn) -> str | None:
+    """What ``turn`` approves, or None: R's approve (also one that withdraws its last finding), C's AGREE with it."""
+    if isinstance(turn, review_judge.ReviewerTurn):
+        return "approved" if turn.verdict == "approve" else None
+    if any(v.id == review_judge.APPROVAL and v.verdict == "AGREE" for v in turn.verdicts):
+        return "agreed with the approval"
+    return None
+
+
+def owed_words(files: Mapping[str, Sequence[str]], missing: Mapping[str, Sequence[tuple[int, int]]]) -> str:
+    """Where each unread part starts, as read_goal_file's ``after``, and its lines, within OWED_CHARS."""
+    parts = []
+    for name, gaps in missing.items():
+        ends = ends_of(files[name])
+        for a, b in gaps:
+            line = bisect.bisect_right(ends, a) - 1
+            at = f"{line}" if a == ends[line] else f"{line}:{a - ends[line]}"
+            parts.append(f'{name} from after "{at}" (lines {line + 1}-{bisect.bisect_right(ends, b - 1)})')
+    said = ""
+    for n, part in enumerate(parts):
+        if len(said) + len(part) + 2 > OWED_CHARS:
+            return f"{said}; and {len(parts) - n} more"
+        said = f"{said}; {part}" if said else part
+    return said
+
+
+def owed_problem(what: str, files: Mapping[str, Sequence[str]], missing: Mapping[str, Sequence]) -> str:
+    return (
+        f"you {what} before read_goal_file had shown you every frozen file whole and you had seen it. Not yet seen: "
+        f"{owed_words(files, missing)}. Read them, then decide"
+    )
+
+
+UNREAD = "Not read whole: "  # the block of a run sent back for an approval it had not read: no failed try
+REFUSED = "refused"  # in a run's coverage: its report's check sent an approval back unread (``report_problem``)
+
+
+async def report_problem(db: Any, settings: Any, task_id: uuid.UUID, report: Mapping[str, Any]) -> str | None:
+    """The check of a review role's final report before it is locked: an approval (``approves``) of a review frozen
+    under this reader is refused, naming what the role's runs have not been shown and sent, and the refusal is kept
+    on the run's coverage for ``plan``. None to accept; anything else ``plan`` judges."""
+    try:
+        async with db.session() as s:
+            turn = await s.scalar(select(GoalReviewTurn).where(GoalReviewTurn.task_id == task_id))
+            row = await s.get(GoalReview, turn.review_id) if turn is not None else None
+            if turn is None or row is None or row.agent_id != settings.agent_id or not reading_checked(row):
+                return None
+            try:
+                parsed = review_judge.parse(
+                    str(report.get("summary") or ""), role=turn.role, exchange=turn.exchange, digest=str(row.digest)
+                )
+            except review_judge.Malformed:
+                return None
+            if (what := approves(parsed)) is None:
+                return None
+            items = await frozen_items(s, row)
+            turns = await turns_of(s, row.id)
+            work = await asyncio.to_thread(read_frozen, settings.workspace_dir, items, {}, 1, unreadable(row))
+            cited = texts(row)
+            files = required(work, cited)
+            bound = manifest(items, cited)
+            if not (missing := owed(files, credited(row, turns, turn.role, bound))):
+                return None
+            locked = await _turn_for_update(s, task_id)
+            if locked is not None:
+                expected = binding(row, locked.role, locked.run_id, bound)
+                coverage = (
+                    locked.coverage if _bound(locked.coverage, expected) else {**expected, "staged": [], "read": {}}
+                )
+                locked.coverage = {**coverage, REFUSED: True}
+                await s.commit()
+            return owed_problem(what, files, missing)
+    except Held:
+        return None  # a damaged copy: ``plan`` takes the review stale
+    except Exception as e:
+        logger.warning("review: a role's report was not checked (%s)", type(e).__name__)
+        return "your report could not be checked now: send it again"
+
+
+async def _turn_for_update(s: AsyncSession, task_id: uuid.UUID) -> GoalReviewTurn | None:
+    return await s.scalar(
+        select(GoalReviewTurn)
+        .where(GoalReviewTurn.task_id == task_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+
+
+async def stage(
+    s: AsyncSession,
+    row: GoalReview,
+    task_id: uuid.UUID,
+    bound: Mapping[str, str],
+    name: str,
+    span: tuple[int, int],
+    result: str,
+) -> None:
+    """Record that read_goal_file showed the run of ``task_id`` the characters ``span`` of ``name`` in ``result``, to
+    count once a later request carried it (``credit``). The caller commits."""
+    turn = await _turn_for_update(s, task_id)
+    if turn is None or turn.review_id != row.id:
+        raise LookupError("the review turn of this run is not there")
+    expected = binding(row, turn.role, turn.run_id, bound)
+    coverage = turn.coverage if _bound(turn.coverage, expected) else {**expected, "staged": [], "read": {}}
+    staged = coverage.get("staged") if isinstance(coverage.get("staged"), list) else []
+    entry = {"file": name, "span": list(span), "sha": hashlib.sha256(result.encode()).hexdigest(), "size": len(result)}
+    turn.coverage = {**coverage, "staged": [*staged, entry][-STAGED_MAX:]}
+
+
+def brief_staged(row: GoalReview, text: str) -> list[dict[str, Any]]:
+    """What a run's brief ``text`` shows of INTENT and SUMMARY whole, staged as read_goal_file stages a page: it counts
+    once a model request of the run succeeded (``credit``), as every request carries the run's task. A brief that only
+    names them (LONG) shows nothing of them; the run reads them as files."""
+    lines = texts(row)
+    return [
+        {"file": name, "span": [0, total], "brief": True}
+        for name in (INTENT_FILE, SUMMARY_FILE)
+        if LONG.format(name) not in text and (total := ends_of(lines[name])[-1]) > 0
+    ]
+
+
+def _sent(texts: Sequence[str]) -> Any:
+    """Whether a staged page (its result's sha256 and size) is one of ``texts`` (the tool results a request carried)
+    whole, after at most lines the harness put before it, or is of the run's brief (``brief_staged``), which every
+    request carries. Each text is hashed once per size asked."""
+    seen: dict[int, set[str]] = {}
+
+    def sent(entry: Any) -> bool:
+        if isinstance(entry, dict) and entry.get("brief") is True:
+            return True
+        if not isinstance(entry, dict) or type(entry.get("size")) is not int or not isinstance(entry.get("sha"), str):
+            return False
+        size = entry["size"]
+        if size not in seen:
+            seen[size] = {
+                hashlib.sha256(t[len(t) - size :].encode()).hexdigest()
+                for t in texts
+                if len(t) == size or len(t) > size and t[-size - 1] == "\n"
+            }
+        return entry["sha"] in seen[size]
+
+    return sent
+
+
+async def credit(s: AsyncSession, task_id: uuid.UUID, texts: Sequence[str]) -> None:
+    """Count each page staged for the run of ``task_id`` that a model request carried intact (``texts``: its tool
+    results' texts), after the request succeeded. The texts are scanned before the turn is locked: a page staged in
+    between stays staged, for a later request. The caller commits."""
+
+    def staged_of(turn: GoalReviewTurn | None) -> list:
+        coverage = turn.coverage if turn is not None else None
+        return coverage["staged"] if isinstance(coverage, dict) and isinstance(coverage.get("staged"), list) else []
+
+    looked = await s.scalar(
+        select(GoalReviewTurn).where(GoalReviewTurn.task_id == task_id).execution_options(populate_existing=True)
+    )
+    sent = _sent(texts)
+    hits = [entry for entry in staged_of(looked) if sent(entry)]
+    if not hits:
+        return
+    turn = await _turn_for_update(s, task_id)
+    if turn is None or not (staged := staged_of(turn)):
+        return
+    coverage = turn.coverage
+    read = coverage.get("read") if isinstance(coverage.get("read"), dict) else {}
+    kept, counted = [], {name: _spans(spans) for name, spans in read.items()}
+    for entry in staged:
+        if entry not in hits:
+            kept.append(entry)
+            continue
+        span = _spans([entry.get("span")])
+        if isinstance(entry.get("file"), str) and span:
+            counted.setdefault(entry["file"], []).extend(span)
+    if len(kept) < len(staged):
+        read = {name: [list(p) for p in merged(spans)] for name, spans in counted.items()}
+        turn.coverage = {**coverage, "staged": kept, "read": read}
+
+
+def hooks(db: Any, settings: Any) -> team_task.ReviewHooks:
+    """A review role's run's hooks for ``team_task.set_review_hooks``: ``credit`` in a transaction of its own, within
+    the time read_goal_file's ``stage`` has (its lock is the same row's), and ``report_problem``."""
+    from nous.goals.team_work import RECORD_SECONDS
+
+    async def counted(task_id: uuid.UUID, texts: Sequence[str]) -> None:
+        async with asyncio.timeout(RECORD_SECONDS), db.session() as s:
+            await credit(s, task_id, texts)
+            await s.commit()
+
+    async def checked(task_id: uuid.UUID, report: Mapping[str, Any]) -> str | None:
+        return await report_problem(db, settings, task_id, report)
+
+    return counted, checked
 
 
 def read_size(lines: Sequence[str]) -> str:
@@ -440,7 +810,7 @@ async def frozen_items(s: AsyncSession, row: GoalReview) -> list[tuple[str, str,
 
 # ---- what a role is told -----------------------------------------------------------------------------------------
 
-_ROLE_WORDS = {
+_LEGACY_WORDS = {  # a review frozen before the reading check (LEGACY): as it was told then
     ("reviewer", True): (
         "You are R, the reviewer. Review the work below against INTENT only. Read every file with read_goal_file, by "
         "the path listed; it shows line numbers. List each defect as a finding citing file:line with the exact quoted "
@@ -466,6 +836,53 @@ _ROLE_WORDS = {
         f"file under {review_flow.ATTACHMENTS_DIR}/ that shows it. "
         'When R approved, give one verdict with id "approval": AGREE, or a disagreement with your reason. Every '
         "citation you give is checked against the files, whatever the verdict."
+    ),
+}
+
+# Read in full: every page of every frozen file, credited only once the role received it, so a page read in the
+# response that approves does not count. Only an approval needs it: a finding needs the lines it cites.
+_FULL_READ = (
+    "An approval needs every frozen file read in full first, all the pages its list shows; the harness credits a page "
+    "only once you have received it, so a page read in the same response as the approval does not count: read the "
+    "last page, then approve in a later response. Pages you received in your earlier runs of this review count too. "
+    f"Read {INTENT_FILE} and {SUMMARY_FILE} as files only when this text does not show them whole."
+)
+# What else a role may read: what team_work.shares lets any member read, and the online members' common folder.
+TEAM_FILES = (
+    "besides them, read_goal_file reads by its path only a file of a team task that goes online and reads nothing "
+    "private, or of the online members' common folder while the owner's switch for it is on, as context you may "
+    "not cite"
+)
+_ROLE_WORDS = {
+    ("reviewer", True): (
+        "You are R, the reviewer. Review the work below against INTENT only. The frozen files listed below, those "
+        "under COMMITS/ too, are the work and the only text you may cite; "
+        f"{TEAM_FILES}. Read them with read_goal_file, by the path listed. List each defect as a finding "
+        "citing file:line with the exact quoted text; prefer one root-cause finding over several symptoms. A finding "
+        f"needs only the lines it cites. {_FULL_READ} A text file you cannot read, or work INTENT asks for that is "
+        "missing, is a finding; a binary file is shown by its name, size, sha256 and type only. A file under COMMITS/ "
+        "is the harness's check of a commit range the lead names: read the diff there as the work; a commit it did "
+        "not find is already the harness's own finding. Approve only when you find nothing."
+    ),
+    ("reviewer", False): (
+        f"You are R, the reviewer. {SO_FAR_WORDS} Answer each critic verdict that is not AGREE "
+        "and not OUT_OF_SCOPE: maintain the finding with code that survives the objection, or withdraw it. You may not "
+        "add a finding, and you may not withdraw one only because the critic called it speculative: a withdrawal "
+        "after DISAGREE_CONCERN cites the text that refutes it. If the critic disputed your approval, approve again "
+        "with a citation that grounds it, or withdraw it and raise, each cited, the findings you now see: only then "
+        "may you add findings. Approving again, or withdrawing your last finding, is an approval: "
+        f"{_FULL_READ[0].lower()}{_FULL_READ[1:]}"
+    ),
+    ("critic", True): (
+        f"You are C, the critic. {SO_FAR_WORDS} Only the frozen files listed below, those under COMMITS/ too, may be "
+        f"cited; {TEAM_FILES}. Audit R's claims, not the code in "
+        "isolation: for each finding put to you, AGREE when the cited text supports it, DISAGREE_EVIDENCE with the "
+        "file:line and quote that contradicts it, DISAGREE_CONCERN with your doubt and no citation when you have no "
+        f"such text, or OUT_OF_SCOPE when it asks for what INTENT does not require, citing the line of {INTENT_FILE} "
+        f"or of a text file under {review_flow.ATTACHMENTS_DIR}/ that shows it. A verdict on a finding needs only the "
+        'lines it cites. When R approved, give one verdict with id "approval": AGREE, or a disagreement with your '
+        f"reason. AGREE on the approval is an approval: {_FULL_READ[0].lower()}{_FULL_READ[1:]} Every citation you "
+        "give is checked against the files, whatever the verdict."
     ),
 }
 
@@ -502,15 +919,19 @@ def brief(
         )
     elif not names:
         shown += "\n(none: the work is the summary)"
-    turn = _ROLE_WORDS[(role, exchange == 1)] if role == "reviewer" else _ROLE_WORDS[("critic", True)]
+    words = _ROLE_WORDS if reading_checked(row) else _LEGACY_WORDS
+    turn = words[(role, exchange == 1)] if role == "reviewer" else words[("critic", True)]
     spec = review_judge.envelope_spec(role, exchange, str(row.digest))
     again = (
-        f"\n\nYour last try at this turn was rejected: {rejected[:500]}. Correct that; the rules are the same."
+        "\n\nYour last run of this turn ended before its report; what it received counts."
+        if rejected and rejected.startswith(CONTINUED)
+        else f"\n\nYour last try at this turn was rejected: {rejected[:500]}. Correct that; the rules are the same."
         if rejected
         else ""
     )
     tail = (
-        f"\nThe frozen files of the work, by their paths:{shown}\n\n## YOUR TURN (exchange {exchange} of "
+        f"\nThe frozen files of the work, by their paths, each with the pages of read_goal_file that read it all:"
+        f"{shown}\n\n## YOUR TURN (exchange {exchange} of "
         f"{review_judge.EXCHANGES})\n{turn} The three exchanges of this task and the envelope below replace the round "
         f"count and the output format of the skill you follow.{again}\n\n{spec}"
     )
@@ -528,14 +949,7 @@ def brief(
     summary = "\n".join(lines[SUMMARY_FILE])
     text = head + body + head_files + done + summary + "\n" + tail
     if len(text) > BRIEF_CHARS:  # long words of the owner or the lead: read as files, line by line
-        text = (
-            head
-            + f"(Long: read the file {INTENT_FILE}.)"
-            + head_files
-            + done
-            + f"(Long: read the file {SUMMARY_FILE}.)\n"
-            + tail
-        )
+        text = head + LONG.format(INTENT_FILE) + head_files + done + LONG.format(SUMMARY_FILE) + "\n" + tail
     return text
 
 
@@ -566,6 +980,7 @@ class Step:
     names: tuple[str, ...] = ()
     notes: tuple[str, ...] = ()  # what the brief adds about the files: each cut check of the commits
     binary: Mapping[str, str] | None = None  # what a role is told of each binary file, by its name
+    bound: Mapping[str, str] | None = None  # what a run's reading record is bound to (``manifest``)
 
 
 async def live_review(s: AsyncSession, agent_id: str, goal_id: uuid.UUID) -> GoalReview | None:
@@ -628,12 +1043,15 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
         return None  # ``collect`` checks the commits first
     step = Step(row.id, (row.state, running.run_id if running else None))
     try:
+        if reader(row) is None:  # a reader this harness does not know: never judged by another's rules
+            raise Held("reviewer_unavailable", "the review was frozen under a reader this harness does not know")
         if (problem := unreadable_problem(row)) is not None:  # checked at every step: never a pass on it
             raise Held("reviewer_unavailable", problem)
         binary: dict[str, str] = {}
         frozen = await asyncio.to_thread(read_frozen, settings.workspace_dir, items, binary, 1, described)
         if (problem := unreadable_problem(row, frozen)) is not None:  # every file frozen as text was read as text
             raise Held("reviewer_unavailable", problem)
+        work, bound = frozen, manifest(items, texts(row))  # the frozen text files: what an approval must have read
         frozen = {**frozen, **texts(row)}
         forced = harness_findings(row, checks, frozen)
         if row.skill_id is None:
@@ -649,26 +1067,83 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
     except Held as held:
         return replace(step, held=held, turn=_failed_turn(running, str(held)))
     names = tuple(name for name, _, _ in items)
-    step = replace(step, persona=persona, model=model, frozen=frozen, names=names, notes=notes, binary=binary)
+    step = replace(
+        step, persona=persona, model=model, frozen=frozen, names=names, notes=notes, binary=binary, bound=bound
+    )
     state = review_judge.replay(_accepted(turns, row), frozen, forced)
     done = [(t.role, t.exchange) for t in turns if t.state == "done"]
     runs = len(turns)
+
+    def owing(role: str) -> tuple[dict[str, Sequence[str]], dict[str, list]]:
+        """What ``role`` must have been shown and has not been (nothing for a review frozen before this check)."""
+        if not reading_checked(row):
+            return {}, {}
+        files = required(work, texts(row))
+        return files, owed(files, credited(row, turns, role, bound))
+
+    def shown(nxt: review_judge.Next) -> tuple[str, ...]:
+        """For the brief of the role run next: what its earlier runs of this review were already shown, which counts."""
+        if nxt.kind != "run" or not reading_checked(row) or not credited(row, turns, nxt.role, bound):
+            return ()
+        files, missing = owing(nxt.role)
+        if not missing:
+            return ("your earlier runs of this review were shown every frozen file whole: that reading counts.",)
+        return (
+            "your earlier runs of this review were shown part of the frozen files; not yet: "
+            f"{owed_words(files, missing)}.",
+        )
+
+    unread_held = Held("reviewer_unavailable", "an approval was given before every frozen file was read whole")
+    # A run that read on, ended before its report (CONTINUED) or sent back unread having been sent text no earlier run
+    # of its role was (UNREAD), reads the work and judges nothing: it counts toward READING_RUNS_MAX, never
+    # ROLE_RUNS_MAX, so no work is too long to review. A run sent back unread with nothing new read counts as a role
+    # run; when such runs used up the role runs and the judge still wants one, that is the review's means, a hold, never
+    # _cap's verdict.
+    reads = [
+        t
+        for at, t in enumerate(turns)
+        if t.state == "failed"
+        and (
+            (t.block or "").startswith(CONTINUED)
+            or (t.block or "").startswith(UNREAD)
+            and newly_credited(row, turns[: at + 1], t, bound)
+        )
+    ]
+    runs -= len(reads)
+    reading = any(t.state == "failed" and (t.block or "").startswith(UNREAD) and t not in reads for t in turns)
+    read_out = Held("reviewer_unavailable", f"the review's {ROLE_RUNS_MAX} role runs were used up reading the work")
+    read_on = Held("reviewer_unavailable", f"the work was not read whole in {READING_RUNS_MAX} runs that read on")
     if running is None:  # nothing ran yet, or a turn to start after a crash between two steps
         nxt = review_judge.decide(state, done)
         if nxt.kind == "run" and runs >= ROLE_RUNS_MAX:
+            if reading:
+                return replace(step, held=read_out)
             nxt = _cap(state)
-        return replace(step, state=state, next=nxt, attempt=1)
+        if nxt.kind == "pass" and any(owing(role)[1] for role in ("reviewer", "critic")):
+            return replace(step, held=unread_held)  # a pass on what was not read is no pass: checked on every step
+        return replace(step, state=state, next=nxt, attempt=1, notes=(*notes, *shown(nxt)))
     ok = run is not None and run.status == "completed" and run.final_outcome == "completed"
     why = (
         "its run is gone"
         if run is None
         else f"the run ended {run.status}" + (f" ({run.final_outcome})" if run.final_outcome else "")
     )
+    # an approval refused because the role was not shown every frozen file whole: here, or by its report's check in a
+    # run that then ended with no report
+    unread = (
+        not ok
+        and isinstance(running.coverage, dict)
+        and running.coverage.get(REFUSED) is True
+        and bool(owing(running.role)[1])
+    )
     if ok and run is not None:
         try:
             parsed = review_judge.parse(
                 _report_text(run), role=running.role, exchange=running.exchange, digest=str(row.digest)
             )
+            if (what := approves(parsed)) is not None and (owe := owing(running.role))[1]:
+                unread = True
+                raise review_judge.Malformed(owed_problem(what, *owe))
             review_judge.apply(state, parsed, frozen)
         except review_judge.Malformed as e:
             ok, why = False, str(e)
@@ -676,16 +1151,51 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
             done.append((running.role, running.exchange))
             nxt = review_judge.decide(state, done)
             if nxt.kind == "run" and runs >= ROLE_RUNS_MAX:
+                if reading:
+                    return replace(step, turn=("done", parsed.model_dump(), None), held=read_out)
                 nxt = _cap(state)
-            return replace(step, turn=("done", parsed.model_dump(), None), state=state, next=nxt)
-    failed = sum(1 for t in turns if t.state == "failed") + 1
+            if nxt.kind == "pass" and any(owing(role)[1] for role in ("reviewer", "critic")):
+                return replace(step, turn=("failed", None, str(unread_held)[:2000]), held=unread_held)
+            return replace(
+                step, turn=("done", parsed.model_dump(), None), state=state, next=nxt, notes=(*notes, *shown(nxt))
+            )
+    if run is not None and (run.error or "").startswith(f"{team_task.ReviewRunEnded.__name__}:"):
+        # Not a failure: a fresh run reads on from what this one received. One that received nothing new would loop.
+        why = f"the {running.role}'s run ended before its report: {run.error.split(':', 1)[1].strip()}"
+        if len(reads) >= READING_RUNS_MAX or not newly_credited(row, turns, running, bound):
+            return replace(step, turn=("failed", None, why[:2000]), held=Held("reviewer_unavailable", why[:2000]))
+        again = review_judge.Next("run", running.role, running.exchange)
+        turn = ("failed", None, (CONTINUED + why)[:2000])
+        return replace(
+            step, turn=turn, state=state, next=again, attempt=running.attempt + 1, notes=(*notes, *shown(again))
+        )
+    # A run sent back unread is no failed try: the role reads on in its next run, bounded by the run caps only. Out of
+    # runs it is a hold, the review's means, never a verdict; its reason names no file (it reaches the journal).
+    why = f"{UNREAD}{why}" if unread else why
+    tries = (CONTINUED, UNREAD)  # blocks of runs that are no failed try
+    failed = sum(1 for t in turns if t.state == "failed" and not (t.block or "").startswith(tries)) + (not unread)
+    if unread and newly_credited(row, turns, running, bound):  # it read on: no role run
+        if len(reads) >= READING_RUNS_MAX:
+            return replace(step, turn=("failed", None, why[:2000]), held=read_on)
+        runs -= 1
+    if runs >= ROLE_RUNS_MAX and unread:
+        return replace(step, turn=("failed", None, why[:2000]), held=unread_held)
     if failed > RETRIES:
         held = Held("reviewer_unavailable", f"a second role run of this review failed, the {running.role}'s: {why}")
         return replace(step, turn=("failed", None, why[:2000]), held=held)
     if runs >= ROLE_RUNS_MAX:
+        if reading:
+            return replace(step, turn=("failed", None, why[:2000]), held=read_out)
         return replace(step, turn=("failed", None, why[:2000]), state=state, next=_cap(state))
     again = review_judge.Next("run", running.role, running.exchange)
-    return replace(step, turn=("failed", None, why[:2000]), state=state, next=again, attempt=running.attempt + 1)
+    return replace(
+        step,
+        turn=("failed", None, why[:2000]),
+        state=state,
+        next=again,
+        attempt=running.attempt + 1,
+        notes=(*notes, *shown(again)),
+    )
 
 
 def _cap(state: review_judge.State) -> review_judge.Next:
@@ -1174,8 +1684,8 @@ async def _start_role(
     from nous.judge.brief_judge import text_hash
 
     assert step.next is not None and step.persona is not None and step.model is not None and step.frozen is not None
-    if len(turns) >= ROLE_RUNS_MAX:  # every role run counts, a retry and a lost run's included
-        raise Held("unresolved", f"the review used its {ROLE_RUNS_MAX} role runs")
+    if len(turns) >= ROLE_RUNS_MAX + READING_RUNS_MAX:  # every run counts here: ``plan`` tells the two kinds apart
+        raise Held("unresolved", f"the review used its {ROLE_RUNS_MAX + READING_RUNS_MAX} runs")
     role, exchange, attempt = step.next.role, step.next.exchange, step.attempt
     model = step.model[0]
     ref = GoalSessionRef(goal.id, session.id, session.n, session.root_id, session.started_at, team=True)
@@ -1247,13 +1757,14 @@ async def _start_role(
     run = await heart.subtasks.create(
         task=task_text(member=role, title=title, brief=text, done_when=done_when),
         priority="low",
-        timeout=min(settings.subtask_default_timeout, settings.subtask_max_timeout),
+        timeout=min(team_task.BOX_SECONDS, settings.subtask_max_timeout),  # a box member's time: it reads all the work
         notify=False,
         model=model,
         metadata={
             **worker_options.build_stamp(step.persona, TOOLS),
             **stamp,
             team_task.REVIEW_KEY: str(row.id),
+            team_task.REVIEW_CHECKED_KEY: reading_checked(row),
             "max_attempts": 1,
         },
         intention=replace(spec, limits=None) if spec is not None else None,
@@ -1278,6 +1789,11 @@ async def _start_role(
             task_id=task.id,
             run_id=run.id,
             state="running",
+            coverage=(  # what its brief shows of INTENT and SUMMARY: counted once a request of the run succeeds
+                {**binding(row, role, run.id, step.bound), "staged": brief_staged(row, text), "read": {}}
+                if reading_checked(row) and step.bound is not None
+                else None
+            ),
         )
     )
     store.add_journal_row(
