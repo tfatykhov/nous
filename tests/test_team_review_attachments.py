@@ -129,6 +129,41 @@ async def test_an_attached_spec_is_in_the_brief_and_read_as_text(runner_env, tmp
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
 SCAN = _pdf("", "")  # a real PDF whose pages have no text, as a scan's
 DAMAGED = b"%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\n%%EOF\n"  # ASCII: the frozen flag decides, not a decode
+COVER = SENTENCE + " for every kettle the shop sells"  # past the 100 characters a PDF's text must reach
+
+
+def paged_pdf(*pages: str) -> bytes:
+    """A PDF of ``pages``: "blank" draws nothing, "image" only an image, "drawing" only lines, any other its words."""
+    objs = [b"<< /Type /Catalog /Pages 2 0 R >>", b"", b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    objs.append(
+        b"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 "
+        b"/Length 1 >>\nstream\n\x80\nendstream"
+    )
+    kids = []
+    for words in pages:
+        stream = {
+            "blank": b"",
+            "image": b"q 600 0 0 700 0 0 cm /Im1 Do Q",
+            "drawing": b"20 20 m 500 700 l S",
+        }.get(words, f"BT /F1 10 Tf 20 700 Td ({words}) Tj ET".encode())
+        kids.append(f"{len(objs) + 1} 0 R")
+        objs.append(
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> "
+            f"{'/XObject << /Im1 4 0 R >> ' if words == 'image' else ''}>> /Contents {len(objs) + 2} 0 R >>".encode()
+        )
+        objs.append(b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream")
+    objs[1] = f"<< /Type /Pages /Kids [{' '.join(kids)}] /Count {len(pages)} >>".encode()
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for number, body in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n" % number + body + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1)
+    for offset in offsets:
+        out += b"%010d 00000 n \n" % offset
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, xref)
+    return bytes(out)
 
 
 async def failed_reviews(w) -> int:
@@ -143,6 +178,8 @@ async def failed_reviews(w) -> int:
         (("spec.pdf", DAMAGED), "a PDF that cannot be read"),
         (("chart.png", PNG), "an image"),
         (("spec.md", SPEC.encode()), "a text file over 10 bytes"),
+        (("spec.pdf", paged_pdf(COVER, "image")), "a PDF; page 2 has no text"),  # the requirements as a picture
+        (("spec.pdf", paged_pdf(COVER, "drawing", COVER)), "a PDF; page 2 has no text"),
     ],
 )
 async def test_an_unreadable_attachment_holds_before_any_role_runs(
@@ -172,7 +209,9 @@ async def test_an_approved_and_agreed_review_of_an_unreadable_spec_never_passes(
     """Codex's replay: every requirement is in a PDF with no text; R1 approves and C1 agrees. Checked at every step,
     the rule holds the review at the step that would pass it, and counts no failed review."""
     checked = review_runs.unreadable_problem
-    monkeypatch.setattr(review_runs, "unreadable_problem", lambda row: None)  # as if R1 had started before the rule
+    monkeypatch.setattr(
+        review_runs, "unreadable_problem", lambda row, frozen=None: None
+    )  # as if R1 had started before the rule
     w = await built(runner_env, tmp_path, ("requirements.pdf", SCAN), skill=True)
     assert await answer(w, {"verdict": "approve"}) == "started the critic, exchange 1"
     monkeypatch.setattr(review_runs, "unreadable_problem", checked)
@@ -350,6 +389,7 @@ async def test_files_past_the_owners_limit_hold_the_review_for_the_owner(runner_
         (SPEC.encode() + b"more", True, True),  # another size
         (SPEC.upper().encode(), True, True),  # the same size, other bytes: the hash kept since attach tells
         (SPEC.upper().encode(), False, False),  # a row attached before the hash was kept: its size only
+        (b"\xff" * len(SPEC), False, True),  # the same size, not UTF-8: the upload's own check tells
     ],
 )
 async def test_an_attached_file_changed_on_disk_before_the_freeze_holds_the_review(
@@ -475,3 +515,30 @@ def test_ten_attached_files_and_two_hundred_outputs_keep_the_brief_within_its_li
         said = review_runs.brief(row, [*names, *map(frozen_name, files)], role, exchange, "r" * 600, (), binary)
         assert len(said) <= review_runs.BRIEF_CHARS and said.count("## THE OWNER'S FILES") == 1
         assert all(frozen_name(f) in said for f in files)
+
+
+def test_a_blank_page_is_not_a_missing_one(tmp_path):
+    copy = tmp_path / "spec.pdf"
+    copy.write_bytes(paged_pdf(COVER, "blank", COVER))
+    text, why = review_flow._pdf_text(copy)
+    assert (text, why) == (f"{COVER}\n\n{COVER}", "")
+
+
+async def test_a_text_file_that_is_not_read_as_text_holds_before_any_judgment(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    """Codex's replay: an old row (no hash) whose markdown became same-size bytes that are not UTF-8. Were the freeze
+    to take it as text, the read that finds no text holds the review: never a pass with no readable file."""
+    w = await attached(runner_env, tmp_path, ("spec.md", SPEC.encode()), skill=True)
+    [spec] = w.files
+    async with w.db.session() as s:
+        old = [{k: v for k, v in spec.items() if k != "sha256"}]
+        await s.execute(update(Goal).where(Goal.id == w.goal.id).values(attachments=old))
+        await s.commit()
+    Path(w.env.settings.workspace_dir, spec["path"]).write_bytes(b"\xff" * len(SPEC))
+    monkeypatch.setattr(attachments, "sniff", lambda name, raw: ("text/markdown", ".md"))  # the freeze misses it
+    await ready(w)
+    [row] = await reviews(w)
+    assert row.request["attachments"][0]["text"] is True
+    assert await turns(w) == []
+    why = "attachment 1 (a file whose text was not read) cannot be read: attach it again"
+    assert (row.state, row.verdict["why"]) == ("failed", why)
+    assert (await cycle_now(w)).hold_reason == "reviewer_unavailable" and await failed_reviews(w) == 0

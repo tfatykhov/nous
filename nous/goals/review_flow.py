@@ -521,14 +521,16 @@ def freeze_attachments(
     """Copy each attached file (``attachment_list``) into the review's own folder as ``attachment_name``, hashing the
     bytes copied, and return the items and the manifest that binds them: each file's ``BOUND`` fields, its sha256
     and whether a role can read its ``text``: a text type of at most ATTACHMENT_TEXT_MAX, or a PDF whose every page
-    gives text, which is frozen beside it as one more item (``extracted``: its name and sha256). A file a role cannot
-    judge by says what it is (``unreadable``), and holds the review (``review_runs.unreadable_problem``): one with no
-    text a role can read, or, with the owner's ``problem`` to fix, one whose bytes are not those attached (its size, or
-    the sha256 a row since attachments.add keeps) or one past ``limit`` bytes of the goal's files together (the owner's
-    ``goal_attachments_total_mb``; the outputs have BYTES_MAX of their own). Blocking; the caller drops the snapshot
-    when it raises NotReady."""
+    gives text or is blank, which is frozen beside it as one more item (``extracted``: its name and sha256). A file a
+    role cannot judge by says what it is (``unreadable``), and holds the review (``review_runs.unreadable_problem``):
+    one with no text a role can read, or, with the owner's ``problem`` to fix, one whose bytes are not those attached
+    (its size, the sha256 a row since attachments.add keeps, or a text file the upload would refuse) or one past
+    ``limit`` bytes of the goal's files together (the owner's ``goal_attachments_total_mb``; the outputs have
+    BYTES_MAX of their own). Blocking; the caller drops the snapshot when it raises NotReady."""
     if not listed:
         return [], []
+    from nous.goals.attachments import sniff  # here: attachments imports the store, which imports this module
+
     workspace = Path(workspace_dir).resolve()
     folder = _plain_dir(workspace, [*snapshot_dir(goal_id, review_id).split("/"), ATTACHMENTS_DIR], make=True)
     assert folder is not None
@@ -559,6 +561,12 @@ def freeze_attachments(
             bound["text"] = size <= ATTACHMENT_TEXT_MAX
             if not bound["text"]:
                 bound["unreadable"] = f"a text file over {ATTACHMENT_TEXT_MAX:,} bytes"
+            elif sniff(target.name, target.read_bytes()) != (entry["media_type"], f".{ext}"):  # as the upload checks it
+                bound.update(
+                    text=False,
+                    unreadable="a file changed since it was attached",
+                    problem=f"the owner's attached file {n} changed since it was attached: attach it again",
+                )
         elif ext == "pdf":
             text, why = _pdf_text(target)
             if text is None:
@@ -578,19 +586,43 @@ def freeze_attachments(
 
 
 def _pdf_text(copy: Path) -> tuple[str | None, str]:
-    """The text of a frozen PDF as read_file reads it, or None and what kind of PDF it is when a role could not read
-    all of it: one with no text (scanned), one longer than read_file reads, or one that is not a readable PDF."""
-    from nous.api.builtin_tools import _pdf_text as read  # here: read_file's own reader and its limits
+    """The text of a frozen PDF, read page by page with read_file's limits, or None and what kind of PDF it is when a
+    role could not read all of it: one with a page that has no text and is not blank (a scan, a drawing: its
+    requirements would be missing from the text), one with no text, one longer than read_file reads, or one that is
+    not a readable PDF. A page is blank only when it draws nothing and has no image."""
+    from nous.api import builtin_tools as tools  # here: read_file's own limits and its bound on PDF reads
+    from nous.api.attachment_store import MIN_PDF_TEXT_CHARS
 
     try:
-        text, scanned, total, read_pages = read(copy)
-    except ValueError:
+        from pypdf import PdfReader
+
+        with tools._PDF_READS:
+            pages = PdfReader(copy).pages
+            if len(pages) > tools._READ_FILE_PDF_MAX_PAGES:
+                return None, f"a PDF longer than the {tools._READ_FILE_PDF_MAX_PAGES} pages that are read"
+            texts = []
+            for n, page in enumerate(pages, 1):
+                text = page.extract_text() or ""
+                if not text.strip() and not _blank(page):
+                    return None, f"a PDF; page {n} has no text"
+                texts.append(text)
+    except Exception:  # pypdf raises many kinds: damaged, encrypted, unsupported
         return None, "a PDF that cannot be read"
-    if scanned:
+    text = "\n".join(texts).strip()
+    if len(text) < MIN_PDF_TEXT_CHARS:
         return None, "a PDF with no text"
-    if read_pages < total:
-        return None, f"a PDF longer than the {read_pages} pages that are read"
-    return text.split("\n", 1)[1], ""  # without read_file's own heading line
+    if len(text) > tools._READ_FILE_PDF_MAX_CHARS:
+        return None, f"a PDF with more than the {tools._READ_FILE_PDF_MAX_CHARS:,} characters that are read"
+    return text, ""
+
+
+def _blank(page: Any) -> bool:
+    """Whether a PDF page draws nothing: no content, or only white space, and no image among its resources."""
+    contents = page.get_contents()
+    if contents is not None and contents.get_data().strip():
+        return False
+    images = (page.get("/Resources") or {}).get("/XObject") or {}
+    return not any(images[k].get_object().get("/Subtype") == "/Image" for k in images)
 
 
 def attachments_changed(

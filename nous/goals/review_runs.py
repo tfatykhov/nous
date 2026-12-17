@@ -233,13 +233,17 @@ def unreadable(row: GoalReview) -> dict[str, str]:
     return told
 
 
-def unreadable_problem(row: GoalReview) -> str | None:
+def unreadable_problem(row: GoalReview, frozen: Mapping[str, Sequence[str]] | None = None) -> str | None:
     """Why the review cannot judge the work, or None: an attached file it froze has no text a role can read (an image,
     a PDF with no text or longer than is read, a text file over the limit), or is not the file the owner attached, or
     is past the goal's limit (its ``problem``). Its name, size and hash cannot show that the work does what that file
     asks, so the review is held for the owner before any role runs, or before its pass: a hold of the review's own
-    means, never a failed review. Says the file by its place and kind, never its name."""
+    means, never a failed review. Says the file by its place and kind, never its name. With the text read from the
+    frozen copies (``frozen``), a file frozen as text, or a PDF's frozen text, that is not among them holds it too."""
     for n, a in enumerate(row.request.get("attachments") or [], 1):
+        read = (a.get("extracted") or {}).get("name") or review_flow.attachment_name(a)
+        if a.get("text") and frozen is not None and read not in frozen:
+            return f"attachment {n} (a file whose text was not read) cannot be read: attach it again"
         if not a.get("text"):
             kind = a.get("unreadable") or "a file with no text"
             return a.get("problem") or f"attachment {n} ({kind}) cannot be read: attach a readable version or remove it"
@@ -628,6 +632,8 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
             raise Held("reviewer_unavailable", problem)
         binary: dict[str, str] = {}
         frozen = await asyncio.to_thread(read_frozen, settings.workspace_dir, items, binary, 1, described)
+        if (problem := unreadable_problem(row, frozen)) is not None:  # every file frozen as text was read as text
+            raise Held("reviewer_unavailable", problem)
         frozen = {**frozen, **texts(row)}
         forced = harness_findings(row, checks, frozen)
         if row.skill_id is None:
