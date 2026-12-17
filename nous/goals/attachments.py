@@ -15,6 +15,7 @@ when the row cannot be written."""
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import os
 import uuid
@@ -144,6 +145,7 @@ async def add(database: Any, settings: Any, goal_id: UUID, name: str, raw: bytes
             "name": display_name(name),
             "media_type": media_type,
             "bytes": len(raw),
+            "sha256": hashlib.sha256(raw).hexdigest(),  # what a review freezes is checked against it
             "path": f"goals/{goal_id}/attachments/{file_id}{ext}",
             "added_at": datetime.now(UTC).isoformat(),
         }

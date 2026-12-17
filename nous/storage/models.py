@@ -1166,7 +1166,9 @@ class GoalReviewItem(Base):
             ["brain.goal_reviews.id", "brain.goal_reviews.agent_id"],
             name="fk_goal_review_items_review",
         ),
-        CheckConstraint("role IN ('deliverable', 'report', 'source')", name="goal_review_items_role_check"),
+        CheckConstraint(
+            "role IN ('deliverable', 'report', 'source', 'attachment')", name="goal_review_items_role_check"
+        ),
         {"schema": "brain"},
     )
 

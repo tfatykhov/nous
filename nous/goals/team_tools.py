@@ -2013,18 +2013,23 @@ class TeamTools:
             n, rev, version, criteria = cycle.n, cycle.rev, cycle.version, review_flow.intent_hash(goal)
             work, keys = review_flow.work_hash(tasks), review_flow.work_keys(tasks)
             made_by = review_flow.producers(tasks)
+            listed = review_flow.attachment_list(goal)  # the owner's files: part of what the review judges against
             await s.commit()  # a new cycle and the tasks it took in
         review_id, goal_id = uuid.uuid4(), self._ref.goal_id
         try:
             items = await asyncio.to_thread(
                 review_flow.freeze, settings.workspace_dir, outputs, made_by, goal_id, review_id
             )
+            limit = int(settings.goal_attachments_total_mb) * 1024 * 1024  # the owner's own, not the outputs' 64 MB
+            attached_items, attached = await asyncio.to_thread(
+                review_flow.freeze_attachments, settings.workspace_dir, listed, goal_id, review_id, limit
+            )
             hashes = {i.name: i.sha256 for i in items}
             manifest = (settings.workspace_dir, outputs, made_by)
             moved = await asyncio.to_thread(review_flow.files_changed, *manifest, hashes)
             if moved is not None:  # written to while it was copied
                 raise _Refused(f"the work changed while it was frozen ({moved}): call ready_for_review again")
-            digest = review_flow.candidate_digest(items, summary, commits, criteria, outputs)
+            digest = review_flow.candidate_digest(items, summary, commits, criteria, outputs, attached)
             async with self._db.session() as s:
                 row, goal = await self._locked(s)
                 cycle = await review_flow.current_cycle(s, self._agent_id, goal_id)
@@ -2041,6 +2046,8 @@ class TeamTools:
                     raise _Refused("the work changed while it was frozen: call ready_for_review again")
                 self._still_ready(settings, row, goal, cycle, criteria)
                 review_flow.commits_of(kwargs.get("commits"), goal)  # its repositories are still the goal's
+                if review_flow.attachment_list(goal) != listed:
+                    raise _Refused("the goal's files changed while the work was frozen: call ready_for_review again")
                 assert cycle is not None
                 tasks = await review_flow.cycle_tasks(s, cycle)
                 self._unready(tasks, row.n)
@@ -2064,6 +2071,14 @@ class TeamTools:
                 copies = {i.name: i.snapshot_path for i in items}
                 if (moved := await asyncio.to_thread(review_flow.files_changed, *manifest, hashes, copies)) is not None:
                     raise _Refused(f"the work changed while it was frozen ({moved}): call ready_for_review again")
+                copied = {i.name: i.snapshot_path for i in attached_items}
+                moved = await asyncio.to_thread(
+                    review_flow.attachments_changed, settings.workspace_dir, attached, copied
+                )
+                if moved is not None:
+                    raise _Refused(
+                        f"the goal's files changed while they were frozen ({moved}): call ready_for_review again"
+                    )
                 failed = await review_flow.failures(s, cycle)
                 if failed >= 2:
                     raise _Refused("this work failed two reviews and waits for the owner")
@@ -2078,6 +2093,7 @@ class TeamTools:
                     "session_n": row.n,
                     "work": work,
                     "work_keys": keys,
+                    "attachments": attached,  # [] too: a file attached later makes this candidate stale
                 }
                 s.add(
                     GoalReview(
@@ -2100,7 +2116,7 @@ class TeamTools:
                 )
                 await s.flush()
                 await review_runs.watch(s, settings, goal, row, review_id)
-                s.add_all(review_flow.item_rows(self._agent_id, review_id, items))
+                s.add_all(review_flow.item_rows(self._agent_id, review_id, [*items, *attached_items], attached))
                 cycle.version += 1
                 cycle.updated_at = now
                 self._store.add_journal_row(

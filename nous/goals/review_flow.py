@@ -1,9 +1,10 @@
 """The team review as a step before done (codex-tasks/TEAM-REVIEW-FLOW-BUILD-2026-12-16.md, decision 65de7f90).
 
 The lead of a team goal declares the finished work ready (``ready_for_review``). The harness freezes it: the goal's
-intent, the lead's summary, a hashed copy of every named output and the commits it names. A reviewer and a critic then
-review that frozen candidate. Findings go back to the team, and the lead declares the fixed work ready again. A done
-claim needs a current PASS. Sends are not gated, and solo goals are unchanged.
+intent, the lead's summary, a hashed copy of every named output and of each file the owner attached to the goal, and
+the commits it names. A reviewer and a critic then review that frozen candidate. Findings go back to the team, and
+the lead declares the fixed work ready again. A done claim needs a current PASS. Sends are not gated, and solo goals
+are unchanged.
 
 The cycle helpers run in the caller's transaction with the session and goal rows already locked (the goals code's
 order: session, then goal, then cycle). Nothing here commits. The switch and the model are read live, never cached.
@@ -437,18 +438,23 @@ def locators(outputs: Sequence[str]) -> list[dict[str, str]]:
     )
 
 
-def _hash_file(workspace: Path, name: str, which: str, sink: Any = None) -> tuple[str, int]:
+def _hash_file(workspace: Path, name: str, which: str, sink: Any = None, cap: int | None = None) -> tuple[str, int]:
+    """The sha256 and size of a file read with no link, copied into ``sink``. An output past BYTES_MAX is refused; with
+    ``cap`` (an owner's file: the size it was attached with) the read stops at the first chunk past it, which the hash
+    and size still take in, so a file that grew never matches."""
     digest, size = hashlib.sha256(), 0
     try:
         target = team_task._unlinked(workspace, name.split("/"))
         with team_task._opened_file(workspace, target, single=True) as source:  # a hard link is not the task's own
             while chunk := source.read(256 * 1024):
                 size += len(chunk)
-                if size > BYTES_MAX:
+                if size > BYTES_MAX and cap is None:
                     raise NotReady(f"the outputs hold more than {BYTES_MAX // (1024 * 1024)} MB: name fewer")
                 digest.update(chunk)
                 if sink is not None:
                     sink.write(chunk)
+                if cap is not None and size > cap:
+                    break
     except team_task.PathRefused as refused:
         raise NotReady(f"{which}: {refused}") from None
     return digest.hexdigest(), size
@@ -464,6 +470,194 @@ class Item:
 
 def snapshot_dir(goal_id: uuid.UUID, review_id: uuid.UUID) -> str:
     return f"{REVIEWS_DIR}/{goal_id}/{review_id}"
+
+
+# ---- the owner's files -------------------------------------------------------------------------------------------
+
+ATTACHMENTS_DIR = "ATTACHMENTS"  # review_judge.ATTACHMENTS: the frozen copies of the goal's attached files
+# A text file larger than this is not read: about 100 read_goal_file pages of 20,000 characters. Above the 1 MB an
+# upload may be (read_file's limit), so every text file the owner can attach today is read.
+ATTACHMENT_TEXT_MAX = 2 * 1024 * 1024
+EXTRACTED = ".txt"  # a PDF's text, frozen beside it as ATTACHMENTS/<id>.pdf.txt
+_ATTACHED = re.compile(r"[0-9a-f]{16}\.(png|jpg|pdf|txt|md|csv|json)")  # attachments.add's names
+_TEXT_SUFFIXES = ("txt", "md", "csv", "json")  # attachments.TEXT_TYPES
+BOUND = ("id", "name", "media_type", "bytes", "path")  # what a review binds of each attached file, beside its hash
+
+
+def attachment_list(goal: Goal) -> list[dict[str, Any]]:
+    """The goal's attached files (``brain.goals.attachments``) as a review binds them, in their order: id, the owner's
+    name for it, type, size and path. The stored list is data: a file is taken only from the goal's own folder, by
+    the name ``attachments.add`` gives it. Raises NotReady for any other, by its place, never its name."""
+    folder = f"goals/{goal.id}/attachments/"
+    listed = []
+    for n, item in enumerate(goal.attachments or [], 1):
+        path, file_id = str(item.get("path", "")), str(item.get("id", ""))
+        leaf = path[len(folder) :] if path.startswith(folder) else ""
+        if not _ATTACHED.fullmatch(leaf) or leaf.split(".")[0] != file_id:
+            raise NotReady(
+                f"the owner's attached file {n} is not in the goal's own folder: the owner attaches it again"
+            )
+        listed.append(
+            {
+                "id": file_id,
+                "name": str(item.get("name", "")),
+                "media_type": str(item.get("media_type", "")),
+                "bytes": int(item.get("bytes", 0)),
+                "path": path,
+                "added_sha256": item.get("sha256"),  # None for a file attached before it was kept
+            }
+        )
+    return listed
+
+
+def attachment_name(entry: Mapping[str, Any]) -> str:
+    """The frozen name of an attached file: ``ATTACHMENTS/<id>.<ext>``, never the owner's name for it."""
+    return f"{ATTACHMENTS_DIR}/{str(entry['path']).rsplit('/', 1)[-1]}"
+
+
+def freeze_attachments(
+    workspace_dir: str, listed: Sequence[Mapping[str, Any]], goal_id: uuid.UUID, review_id: uuid.UUID, limit: int
+) -> tuple[list[Item], list[dict[str, Any]]]:
+    """Copy each attached file (``attachment_list``) into the review's own folder as ``attachment_name``, hashing the
+    bytes copied, and return the items and the manifest that binds them: each file's ``BOUND`` fields, its sha256
+    and whether a role can read its ``text``: a text type of at most ATTACHMENT_TEXT_MAX, or a PDF whose every page
+    gives text or is blank, which is frozen beside it as one more item (``extracted``: its name and sha256). A file a
+    role cannot judge by says what it is (``unreadable``), and holds the review (``review_runs.unreadable_problem``):
+    one with no text a role can read, or, with the owner's ``problem`` to fix, one whose bytes are not those attached
+    (its size, the sha256 a row since attachments.add keeps, or a text file the upload would refuse) or one past
+    ``limit`` bytes of the goal's files together (the owner's ``goal_attachments_total_mb``; the outputs have
+    BYTES_MAX of their own). Blocking; the caller drops the snapshot when it raises NotReady."""
+    if not listed:
+        return [], []
+    from nous.goals.attachments import sniff  # here: attachments imports the store, which imports this module
+
+    workspace = Path(workspace_dir).resolve()
+    folder = _plain_dir(workspace, [*snapshot_dir(goal_id, review_id).split("/"), ATTACHMENTS_DIR], make=True)
+    assert folder is not None
+    items, manifest, total = [], [], 0
+    for n, entry in enumerate(listed, 1):
+        name = attachment_name(entry)
+        target = folder / name.rsplit("/", 1)[1]
+        with create_file(workspace, target) as sink:
+            sha, size = _hash_file(
+                workspace, str(entry["path"]), f"the owner's attached file {n}", sink, entry["bytes"]
+            )
+        total += size
+        items.append(Item(name, sha, size, target.relative_to(workspace).as_posix()))
+        bound: dict[str, Any] = {**{k: entry[k] for k in BOUND}, "sha256": sha, "text": False}
+        ext = name.rsplit(".", 1)[1]
+        if size != entry["bytes"] or entry.get("added_sha256") not in (None, sha):
+            bound.update(
+                unreadable="a file changed since it was attached",
+                problem=f"the owner's attached file {n} changed since it was attached: attach it again",
+            )
+        elif total > limit:
+            mb = limit // (1024 * 1024)
+            bound.update(
+                unreadable=f"past the goal's {mb} MB of attached files",
+                problem=f"the owner's attached files hold more than the goal's {mb} MB: remove one",
+            )
+        elif ext in _TEXT_SUFFIXES:
+            bound["text"] = size <= ATTACHMENT_TEXT_MAX
+            if not bound["text"]:
+                bound["unreadable"] = f"a text file over {ATTACHMENT_TEXT_MAX:,} bytes"
+            elif sniff(target.name, target.read_bytes()) != (entry["media_type"], f".{ext}"):  # as the upload checks it
+                bound.update(
+                    text=False,
+                    unreadable="a file changed since it was attached",
+                    problem=f"the owner's attached file {n} changed since it was attached: attach it again",
+                )
+        elif ext == "pdf":
+            text, why = _pdf_text(target)
+            if text is None:
+                bound["unreadable"] = why
+            else:  # at most read_file's 400,000 characters
+                data = text.encode("utf-8")
+                extracted = folder / (target.name + EXTRACTED)
+                with create_file(workspace, extracted) as sink:
+                    sink.write(data)
+                digest = hashlib.sha256(data).hexdigest()
+                items.append(Item(name + EXTRACTED, digest, len(data), extracted.relative_to(workspace).as_posix()))
+                bound.update(text=True, extracted={"name": name + EXTRACTED, "sha256": digest})
+        else:
+            bound["unreadable"] = "an image"
+        manifest.append(bound)
+    return items, manifest
+
+
+def _pdf_text(copy: Path) -> tuple[str | None, str]:
+    """The text of a frozen PDF, read page by page with read_file's limits, or None and what kind of PDF it is when a
+    role could not read all of it: one with a page that has no text and is not blank (a scan, a drawing: its
+    requirements would be missing from the text), one with no text, one longer than read_file reads, or one that is
+    not a readable PDF. A page is blank only when it draws nothing and has no image."""
+    from nous.api import builtin_tools as tools  # here: read_file's own limits and its bound on PDF reads
+    from nous.api.attachment_store import MIN_PDF_TEXT_CHARS
+
+    try:
+        from pypdf import PdfReader
+
+        with tools._PDF_READS:
+            pages = PdfReader(copy).pages
+            if len(pages) > tools._READ_FILE_PDF_MAX_PAGES:
+                return None, f"a PDF longer than the {tools._READ_FILE_PDF_MAX_PAGES} pages that are read"
+            texts = []
+            for n, page in enumerate(pages, 1):
+                text = page.extract_text() or ""
+                if not text.strip() and not _blank(page):
+                    return None, f"a PDF; page {n} has no text"
+                texts.append(text)
+    except Exception:  # pypdf raises many kinds: damaged, encrypted, unsupported
+        return None, "a PDF that cannot be read"
+    text = "\n".join(texts).strip()
+    if len(text) < MIN_PDF_TEXT_CHARS:
+        return None, "a PDF with no text"
+    if len(text) > tools._READ_FILE_PDF_MAX_CHARS:
+        return None, f"a PDF with more than the {tools._READ_FILE_PDF_MAX_CHARS:,} characters that are read"
+    return text, ""
+
+
+def _blank(page: Any) -> bool:
+    """Whether a PDF page draws nothing: no content, or only white space, no annotation (a note shows its own text),
+    and no image among its resources."""
+    contents = page.get_contents()
+    if contents is not None and contents.get_data().strip():
+        return False
+    if "/Annots" in page:
+        try:
+            annots = page["/Annots"]
+        except Exception:  # a reference that does not resolve: it may show anything
+            return False
+        if not isinstance(annots, list) or annots:
+            return False
+    images = (page.get("/Resources") or {}).get("/XObject") or {}
+    return not any(images[k].get_object().get("/Subtype") == "/Image" for k in images)
+
+
+def attachments_changed(
+    workspace_dir: str, manifest: Sequence[Mapping[str, Any]], copies: Mapping[str, str]
+) -> str | None:
+    """Whether an attached file a review froze (``manifest``) changed since: its copy (``copies``: frozen name ->
+    snapshot path) is missing or not those bytes, or the owner's file is not. Blocking. A file is said by its place,
+    never by its name."""
+    workspace = Path(workspace_dir).resolve()
+    try:
+        for n, entry in enumerate(manifest, 1):
+            which, cap = f"the owner's attached file {n}", entry["bytes"]
+            snapshot = copies.get(attachment_name(entry))
+            if (
+                snapshot is None
+                or _hash_file(workspace, snapshot, f"the copy of {which}", None, cap)[0] != entry["sha256"]
+            ):
+                return f"the copy of {which} changed"
+            if extracted := entry.get("extracted"):  # a PDF's text, frozen beside its copy
+                text, its = copies.get(extracted["name"]), f"the text of {which}"
+                if text is None or _hash_file(workspace, text, its)[0] != extracted["sha256"]:
+                    return f"{its} changed"
+            if _hash_file(workspace, str(entry["path"]), which, None, cap)[0] != entry["sha256"]:
+                return f"{which} changed"
+    except NotReady as gone:
+        return str(gone)
+    return None
 
 
 def _plain_dir(workspace: Path, parts: Sequence[str], *, make: bool) -> Path | None:
@@ -617,24 +811,39 @@ def files_changed(
 
 
 def candidate_digest(
-    items: Sequence[Item], summary: str, commits: list[dict[str, str]], criteria: str, outputs: Sequence[str]
+    items: Sequence[Item],
+    summary: str,
+    commits: list[dict[str, str]],
+    criteria: str,
+    outputs: Sequence[str],
+    attachments: Sequence[Mapping[str, Any]] = (),
 ) -> str:
-    """The candidate's identity: its files' hashes, the summary, the commits, the intent and what was selected."""
+    """The candidate's identity: its files' hashes, the summary, the commits, the intent and what was selected, and
+    the owner's attached files (``freeze_attachments``' manifest) when the goal has any: a candidate with none has
+    the identity it had before they were bound."""
     from nous.goals import review  # it imports the goal store
 
     rows = [{"role": "deliverable", "name": i.name, "sha256": i.sha256} for i in items]
-    selected = {"summary": summary, "commits": commits, "outputs": locators(outputs)}
+    selected: dict[str, Any] = {"summary": summary, "commits": commits, "outputs": locators(outputs)}
+    if attachments:
+        selected["attachments"] = list(attachments)
     return review.candidate_digest(rows, selected, [], criteria)
 
 
-def item_rows(agent_id: str, review_id: uuid.UUID, items: Sequence[Item]) -> list[GoalReviewItem]:
+def item_rows(
+    agent_id: str, review_id: uuid.UUID, items: Sequence[Item], attachments: Sequence[Mapping[str, Any]] = ()
+) -> list[GoalReviewItem]:
+    """The rows of the frozen files: an output (``deliverable``), or a copy of an attached file in ``attachments``
+    (``attachment``, its original path the owner's file)."""
+    originals = {attachment_name(a): str(a["path"]) for a in attachments}
+    originals |= {a["extracted"]["name"]: str(a["path"]) for a in attachments if a.get("extracted")}  # a PDF's text
     return [
         GoalReviewItem(
             agent_id=agent_id,
             review_id=review_id,
             name=i.name,
-            role="deliverable",
-            original_path=i.name,
+            role="attachment" if i.name in originals else "deliverable",
+            original_path=originals.get(i.name, i.name),
             snapshot_path=i.snapshot_path,
             sha256=i.sha256,
             size=i.size,
@@ -698,7 +907,8 @@ async def stale_reason(
 ) -> str | None:
     """Why ``review``'s frozen candidate is no longer the goal's work, or None: the cycle moved on, a task was given
     out after the freeze (``rev``), a task of the work ran again or ended otherwise, the goal's words changed, a named
-    output changed, appeared or went away, or a frozen copy changed. The one freshness check of a verdict, a claim,
+    output changed, appeared or went away, a frozen copy changed, or the goal's attached files changed (one added,
+    removed or edited, or its copy). The one freshness check of a verdict, a claim,
     a delivery and both finishes. Reads the files: keep the locks it runs under short."""
     if cycle is None or not cycle.current or cycle.n != review.cycle_n:
         return "the review cycle moved on"
@@ -721,9 +931,22 @@ async def stale_reason(
     items = {name: sha for name, sha, _ in named}
     copies = {name: snapshot for name, _, snapshot in named}
     outputs = review.request.get("outputs", [])
-    return await asyncio.to_thread(
+    manifest = review.request.get("attachments")  # None: frozen before the owner's files were bound, no such check
+    if manifest is not None:
+        try:
+            current = [{k: a[k] for k in BOUND} for a in attachment_list(goal)]
+            if current != [{k: a[k] for k in BOUND} for a in manifest]:
+                return "the goal's files changed after the work was frozen"
+        except NotReady as bad:
+            return str(bad)
+    if why := await asyncio.to_thread(
         files_changed, settings.workspace_dir, outputs, producers(tasks), items, copies, sources
-    )
+    ):
+        return why
+    if not manifest:
+        return None
+    attached = {name: snapshot for name, _, snapshot, role in found if role == "attachment"}
+    return await asyncio.to_thread(attachments_changed, settings.workspace_dir, manifest, attached)
 
 
 # ---- the finish gate -----------------------------------------------------------------------------------------------

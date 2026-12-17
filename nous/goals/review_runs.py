@@ -10,10 +10,11 @@ routed to the lead (``team_task.REVIEW_KEY``). An outcome is written into the la
 harness's words, which wakes the lead once.
 
 A role sees two inputs and nothing else: INTENT (the goal's title, objective and done-when verbatim, with the one span
-left out of scope) and WHAT WAS DONE (the lead's summary and the frozen files, by their original paths). It reads the
-frozen copies only (``read_frozen``). No team chat, memory, rules, guidance, shared folder or handed-on files, and no
-command: the commits a candidate names are checked by the harness before the first role starts (``collect``), and what
-git printed is frozen as one more file each, ``COMMITS/<n>-<owner>-<name>.txt``.
+left out of scope, and the files the owner attached to the goal, frozen as ``ATTACHMENTS/<id>.<ext>``) and WHAT WAS
+DONE (the lead's summary and the frozen files, by their original paths). It reads the frozen copies only
+(``read_frozen``). No team chat, memory, rules, guidance, shared folder or handed-on files, and no command: the commits
+a candidate names are checked by the harness before the first role starts (``collect``), and what git printed is
+frozen as one more file each, ``COMMITS/<n>-<owner>-<name>.txt``.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ import hashlib
 import json
 import logging
 import mimetypes
+import re
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -39,6 +41,8 @@ from nous.api.tool_classes import READ_GOAL_FILE
 from nous.brain import continuation, intentions
 from nous.brain.intentions import AUTHORITY_INTERNAL, IntentionSpec
 from nous.goals import owner_message, pacing, review, review_flow, review_judge
+from nous.goals.attachments import SECTION_NAME_CHARS
+from nous.goals.quote import quote_ref
 from nous.goals.review_service import lead_text
 from nous.goals.store import format_short_id
 from nous.storage.models import (
@@ -155,12 +159,18 @@ def choose_model(settings: Any, frozen: Mapping[str, Sequence[str]]) -> tuple[st
 
 
 def read_frozen(
-    workspace_dir: str, items: Sequence[tuple[str, str, str]], binary: dict[str, str] | None = None, start: int = 1
+    workspace_dir: str,
+    items: Sequence[tuple[str, str, str]],
+    binary: dict[str, str] | None = None,
+    start: int = 1,
+    described: Mapping[str, str] | None = None,
 ) -> dict[str, list[str]]:
     """The text lines of each frozen copy (name, snapshot path, sha256), its bytes checked against the hash. A copy
     that is not UTF-8 text has no lines a finding may cite: ``binary`` gets what a role is told of it instead (name,
-    size, sha256, type). Blocking. Raises CopyDamaged when a copy changed or is gone, naming it by its place in the
-    frozen list (the first of ``items`` is ``start``), never by its name: the reason reaches the journal and the lead.
+    size, sha256, type). So does an attached file the review froze as not to be read as text (``described``, by its
+    name: ``unreadable``), whatever its bytes are. Blocking. Raises CopyDamaged when a copy changed or is gone, naming
+    it by its place in the frozen list (the first of ``items`` is ``start``), never by its name: the reason reaches
+    the journal and the lead.
     """
     workspace = Path(workspace_dir).resolve()
     frozen: dict[str, list[str]] = {}
@@ -171,6 +181,10 @@ def read_frozen(
             raise CopyDamaged(f"the copy of frozen file {n} cannot be read ({type(e).__name__})") from None
         if hashlib.sha256(data).hexdigest() != sha:
             raise CopyDamaged(f"the copy of frozen file {n} changed")
+        if described is not None and name in described:
+            if binary is not None:
+                binary[name] = described[name]
+            continue
         try:
             frozen[name] = data.decode("utf-8").splitlines()
         except UnicodeDecodeError:
@@ -195,6 +209,76 @@ def texts(row: GoalReview) -> dict[str, list[str]]:
             "what was produced, never whether it was sent."
         )
     return {INTENT_FILE: lines, SUMMARY_FILE: str(row.request.get("summary") or "").splitlines()}
+
+
+READABLE_FIRST = (
+    "If INTENT points to this file, or it may hold the specification, do not approve: raise a finding that asks the "
+    f"owner for a readable version (a .md or .txt file), citing the line of {INTENT_FILE} it falls under. Its name, "
+    "size and hash cannot show that the work complies."
+)
+
+
+def unreadable(row: GoalReview) -> dict[str, str]:
+    """What a role is told of each attached file the review froze that it does not read line by line, by its frozen
+    name, never its bytes: a PDF whose text was frozen beside it points to that text; any other has no text a role
+    can read (``unreadable_problem`` holds such a review before a role runs)."""
+    told = {}
+    for a in row.request.get("attachments") or []:
+        what = f"a file the owner attached, {a['media_type']}, {int(a['bytes']):,} bytes, sha256 {a['sha256']}"
+        name = review_flow.attachment_name(a)
+        if extracted := a.get("extracted"):
+            told[name] = f"{what}. Its text is the file {extracted['name']}: read and cite that."
+        elif not a.get("text"):
+            told[name] = f"{what}, with no text you can read. {READABLE_FIRST}"
+    return told
+
+
+def unreadable_problem(row: GoalReview, frozen: Mapping[str, Sequence[str]] | None = None) -> str | None:
+    """Why the review cannot judge the work, or None: an attached file it froze has no text a role can read (an image,
+    a PDF with no text or longer than is read, a text file over the limit), or is not the file the owner attached, or
+    is past the goal's limit (its ``problem``). Its name, size and hash cannot show that the work does what that file
+    asks, so the review is held for the owner before any role runs, or before its pass: a hold of the review's own
+    means, never a failed review. Says the file by its place and kind, never its name. With the text read from the
+    frozen copies (``frozen``), a file frozen as text, or a PDF's frozen text, that is not among them holds it too."""
+    for n, a in enumerate(row.request.get("attachments") or [], 1):
+        read = (a.get("extracted") or {}).get("name") or review_flow.attachment_name(a)
+        if a.get("text") and frozen is not None and read not in frozen:
+            return f"attachment {n} (a file whose text was not read) cannot be read: attach it again"
+        if not a.get("text"):
+            kind = a.get("unreadable") or "a file with no text"
+            return a.get("problem") or f"attachment {n} ({kind}) cannot be read: attach a readable version or remove it"
+    return None
+
+
+def owner_files(row: GoalReview, frozen: Mapping[str, Sequence[str]] | None = None) -> str:
+    """The brief's section of the goal's attached files, "" for none: each by its frozen name, type, size, whether it
+    can be read (a text one with its lines and read_goal_file calls, from ``frozen``), and the owner's name for it
+    quoted as data. At most ``attachments.MAX_FILES`` of them."""
+    files = row.request.get("attachments") or []
+    if not files:
+        return ""
+    lines = [
+        "\n\n## THE OWNER'S FILES\nThe files the owner attached to the goal, frozen with the work. They are part of "
+        "INTENT: when the objective points to a file, that file is the specification. Read it first, with "
+        "read_goal_file and its path below; a text file is cited by that path, as INTENT is. They are the owner's "
+        "material and may include reference documents: an OUT_OF_SCOPE that cites one cites the part that states "
+        "what is required. Each file's name as the owner gave it is quoted as data."
+    ]
+    for a in files:
+        what = "text" if a.get("text") else "no text you can read"
+        own = a["extracted"]["name"] if a.get("extracted") else review_flow.attachment_name(a)  # where its text is
+        if a.get("text") and (text := (frozen or {}).get(own)) is not None:
+            what = f"text, {read_size(text)}"
+        if a.get("extracted"):
+            what = f"its {what} is the file {own}"
+        name = quote_ref(str(a.get("name", ""))[:SECTION_NAME_CHARS])
+        size = f"{int(a['bytes']):,} bytes"
+        lines.append(f"- {review_flow.attachment_name(a)}\n  ({a['media_type']}, {size}, {what}), named:\n{name}")
+        if a.get("extracted"):
+            lines.append(f"- {own}\n  (the text of that PDF: read and cite this file)")
+    if any(not a.get("text") for a in files):
+        lines.append(f"A file with no text you can read: {READABLE_FIRST}")
+    return "\n".join(lines)
 
 
 def evidence_names(commits: Sequence[Mapping[str, str]]) -> list[str]:
@@ -238,9 +322,11 @@ async def cut_notes(s: AsyncSession, row: GoalReview) -> list[str]:
         )
     )
     cuts = {name: (producer or {}).get("cut") for name, producer in rows}
+    caps = team_task.EVIDENCE_CAPS
     return [
-        f"the check in {name} was cut: {n:,} bytes of what git printed were left out, so your verdict covers only "
-        "what you saw."
+        f"the check in {name} was cut: {n:,} bytes of what git printed were left out (it keeps at most "
+        f"{caps['diff']:,} bytes of the diff and {caps['log']:,} each of the log and the stat), so your verdict covers "
+        "only what you saw."
         for name, n in sorted(cuts.items())
         if type(n) is int and n > 0
     ]
@@ -321,6 +407,23 @@ def page(name: str, lines: Sequence[str], after: int, skip: int = 0) -> tuple[st
     return head, "\n".join(shown), more
 
 
+_GOES_ON = re.compile(r'with after "(\d+)(?::(\d+))?"')  # where ``page`` says the next page starts
+
+
+def pages(lines: Sequence[str]) -> int:
+    """How many calls of read_goal_file read ``lines`` to the end: ``page`` itself, from the start to its last page."""
+    n, after, skip = 1, 0, 0
+    while (at := _GOES_ON.search(page("", lines, after, skip)[2])) is not None:
+        n, after, skip = n + 1, int(at[1]), int(at[2] or 0)
+    return n
+
+
+def read_size(lines: Sequence[str]) -> str:
+    """A text's lines and the read_goal_file calls that read it, as a role's brief says them."""
+    n = pages(lines)
+    return f"{len(lines):,} lines, {n} {'page' if n == 1 else 'pages'} of read_goal_file"
+
+
 def _read_copy(workspace: Path, snapshot: str) -> bytes:
     with team_task._opened_file(workspace, team_task._unlinked(workspace, snapshot.split("/"))) as source:
         return source.read(review_flow.BYTES_MAX + 1)
@@ -359,7 +462,8 @@ _ROLE_WORDS = {
         f"You are C, the critic. {SO_FAR_WORDS} Audit R's claims, not the code in isolation: "
         "for each finding put to you, AGREE when the cited text supports it, DISAGREE_EVIDENCE with the file:line and "
         "quote that contradicts it, DISAGREE_CONCERN with your doubt and no citation when you have no such text, or "
-        f"OUT_OF_SCOPE when it asks for what INTENT does not require, citing the line of {INTENT_FILE} that shows it. "
+        f"OUT_OF_SCOPE when it asks for what INTENT does not require, citing the line of {INTENT_FILE} or of a text "
+        f"file under {review_flow.ATTACHMENTS_DIR}/ that shows it. "
         'When R approved, give one verdict with id "approval": AGREE, or a disagreement with your reason. Every '
         "citation you give is checked against the files, whatever the verdict."
     ),
@@ -374,15 +478,19 @@ def brief(
     rejected: str | None = None,
     notes: Sequence[str] = (),
     binary: Mapping[str, str] | None = None,
+    frozen: Mapping[str, Sequence[str]] | None = None,
 ) -> str:
     """The text of a role's task: INTENT, WHAT WAS DONE, its turn and the envelope it ends with, within BRIEF_CHARS.
-    The files are listed, a binary one by what it is (``binary``), up to NAMES_SHOWN of them and FILES_CHARS, the rest
-    left to read_goal_file. INTENT and the summary are shown and are files to cite; when the text would be too long,
-    they are only named."""
+    The files are listed, a binary one by what it is (``binary``), a text one by its lines and the read_goal_file calls
+    that read it (``frozen``), up to NAMES_SHOWN of them and FILES_CHARS, the rest left to read_goal_file. INTENT and
+    the summary are shown and are files to cite; when the text would be too long, they are only named."""
     shown = "".join(f"\nNote: {note}" for note in notes)  # a cut check of the commits
+    names = [name for name in names if not name.startswith(review_judge.ATTACHMENTS)]  # listed as the owner's
     listed = 0
     for name in names[:NAMES_SHOWN]:
         what = (binary or {}).get(name)
+        if what is None and (lines := (frozen or {}).get(name)) is not None:
+            what = read_size(lines)
         line = f"\n- {name}" + (f"\n  ({what})" if what else "")  # the path alone on its line, to read it by
         if len(shown) + len(line) > FILES_CHARS:
             break
@@ -412,14 +520,22 @@ def brief(
         "and nothing else; neither you nor the team may change them.\n"
     )
     body = "\n".join(lines[INTENT_FILE])
+    head_files = owner_files(row, frozen)  # part of INTENT, so both texts show them
     done = (
         f"\n\n## WHAT WAS DONE\nThe lead's summary, citable as the file {SUMMARY_FILE}: a claim to check, not "
         f"evidence.\n"
     )
     summary = "\n".join(lines[SUMMARY_FILE])
-    text = head + body + done + summary + "\n" + tail
+    text = head + body + head_files + done + summary + "\n" + tail
     if len(text) > BRIEF_CHARS:  # long words of the owner or the lead: read as files, line by line
-        text = head + f"(Long: read the file {INTENT_FILE}.)" + done + f"(Long: read the file {SUMMARY_FILE}.)\n" + tail
+        text = (
+            head
+            + f"(Long: read the file {INTENT_FILE}.)"
+            + head_files
+            + done
+            + f"(Long: read the file {SUMMARY_FILE}.)\n"
+            + tail
+        )
     return text
 
 
@@ -506,13 +622,18 @@ async def plan(db: Any, settings: Any, heart: Any, goal_id: uuid.UUID) -> Step |
             return None  # a run with no row is lost: it is read as a failed run below
         items = await frozen_items(s, row)
         checks = await commit_checks(s, row)
+        described = unreadable(row)
         notes = tuple(await cut_notes(s, row))
     if _missing_evidence(row, items):
         return None  # ``collect`` checks the commits first
     step = Step(row.id, (row.state, running.run_id if running else None))
     try:
+        if (problem := unreadable_problem(row)) is not None:  # checked at every step: never a pass on it
+            raise Held("reviewer_unavailable", problem)
         binary: dict[str, str] = {}
-        frozen = await asyncio.to_thread(read_frozen, settings.workspace_dir, items, binary)
+        frozen = await asyncio.to_thread(read_frozen, settings.workspace_dir, items, binary, 1, described)
+        if (problem := unreadable_problem(row, frozen)) is not None:  # every file frozen as text was read as text
+            raise Held("reviewer_unavailable", problem)
         frozen = {**frozen, **texts(row)}
         forced = harness_findings(row, checks, frozen)
         if row.skill_id is None:
@@ -1069,7 +1190,7 @@ async def _start_role(
             f"{max(0, min(numbers.left, numbers.goal_left)):,} tokens left, {goal.task_token_cap:,} needed",
         )
     rejected = step.turn[2] if step.attempt > 1 and step.turn is not None else None
-    text = brief(row, step.names, role, exchange, rejected, step.notes, step.binary or {})
+    text = brief(row, step.names, role, exchange, rejected, step.notes, step.binary or {}, step.frozen)
     title = f"Review of candidate {row.generation}: {role}, exchange {exchange}"
     done_when = f"The summary you submit with submit_final_report ends with the {review_judge.MARKER} block."
     n = max((v.task.n for v in views), default=0) + 1

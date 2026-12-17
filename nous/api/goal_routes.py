@@ -776,7 +776,7 @@ def goal_detail(
         "finished_at": _iso(goal.finished_at),
         "created_at": _iso(goal.created_at),
         "plan": _plan_steps(goal.plan),
-        # The files the owner attached (nous.goals.attachments): id, name, media_type, bytes, path, added_at.
+        # The files the owner attached (nous.goals.attachments): id, name, media_type, bytes, sha256, path, added_at.
         "attachments": list(goal.attachments or []),
         "sessions": [
             {
