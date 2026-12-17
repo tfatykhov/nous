@@ -617,10 +617,18 @@ def _pdf_text(copy: Path) -> tuple[str | None, str]:
 
 
 def _blank(page: Any) -> bool:
-    """Whether a PDF page draws nothing: no content, or only white space, and no image among its resources."""
+    """Whether a PDF page draws nothing: no content, or only white space, no annotation (a note shows its own text),
+    and no image among its resources."""
     contents = page.get_contents()
     if contents is not None and contents.get_data().strip():
         return False
+    if "/Annots" in page:
+        try:
+            annots = page["/Annots"]
+        except Exception:  # a reference that does not resolve: it may show anything
+            return False
+        if not isinstance(annots, list) or annots:
+            return False
     images = (page.get("/Resources") or {}).get("/XObject") or {}
     return not any(images[k].get_object().get("/Subtype") == "/Image" for k in images)
 

@@ -133,23 +133,40 @@ COVER = SENTENCE + " for every kettle the shop sells"  # past the 100 characters
 
 
 def paged_pdf(*pages: str) -> bytes:
-    """A PDF of ``pages``: "blank" draws nothing, "image" only an image, "drawing" only lines, any other its words."""
+    """A PDF of ``pages``: "blank" draws nothing, "no notes" nothing with an empty list of annotations, "image" only an
+    image, "drawing" only lines, "note" only a visible FreeText annotation, "lost note" only an annotation list that
+    does not resolve, any other its words."""
     objs = [b"<< /Type /Catalog /Pages 2 0 R >>", b"", b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
     objs.append(
         b"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 "
         b"/Length 1 >>\nstream\n\x80\nendstream"
     )
+    shown = b"BT /F1 10 Tf 5 50 Td (All prices must be in EUR) Tj ET"
+    objs.append(
+        b"<< /Type /XObject /Subtype /Form /BBox [0 0 480 100] /Resources << /Font << /F1 3 0 R >> >> "
+        b"/Length %d >>\nstream\n" % len(shown) + shown + b"\nendstream"
+    )
+    notes = {
+        "no notes": "/Annots [] ",
+        "note": "/Annots [<< /Type /Annot /Subtype /FreeText /Rect [20 600 500 700] /F 4 "
+        "/Contents (All prices must be in EUR) /DA (/F1 10 Tf) /AP << /N 5 0 R >> >>] ",
+        "lost note": "/Annots 99 0 R ",
+    }
     kids = []
     for words in pages:
         stream = {
             "blank": b"",
+            "no notes": b"",
+            "note": b"",
+            "lost note": b"",
             "image": b"q 600 0 0 700 0 0 cm /Im1 Do Q",
             "drawing": b"20 20 m 500 700 l S",
         }.get(words, f"BT /F1 10 Tf 20 700 Td ({words}) Tj ET".encode())
         kids.append(f"{len(objs) + 1} 0 R")
         objs.append(
             f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> "
-            f"{'/XObject << /Im1 4 0 R >> ' if words == 'image' else ''}>> /Contents {len(objs) + 2} 0 R >>".encode()
+            f"{'/XObject << /Im1 4 0 R >> ' if words == 'image' else ''}>> {notes.get(words, '')}"
+            f"/Contents {len(objs) + 2} 0 R >>".encode()
         )
         objs.append(b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream")
     objs[1] = f"<< /Type /Pages /Kids [{' '.join(kids)}] /Count {len(pages)} >>".encode()
@@ -180,6 +197,7 @@ async def failed_reviews(w) -> int:
         (("spec.md", SPEC.encode()), "a text file over 10 bytes"),
         (("spec.pdf", paged_pdf(COVER, "image")), "a PDF; page 2 has no text"),  # the requirements as a picture
         (("spec.pdf", paged_pdf(COVER, "drawing", COVER)), "a PDF; page 2 has no text"),
+        (("spec.pdf", paged_pdf(COVER, "note")), "a PDF; page 2 has no text"),  # a requirement in a note
     ],
 )
 async def test_an_unreadable_attachment_holds_before_any_role_runs(
@@ -517,11 +535,19 @@ def test_ten_attached_files_and_two_hundred_outputs_keep_the_brief_within_its_li
         assert all(frozen_name(f) in said for f in files)
 
 
-def test_a_blank_page_is_not_a_missing_one(tmp_path):
+@pytest.mark.parametrize("empty", ["blank", "no notes"])
+def test_a_blank_page_is_not_a_missing_one(tmp_path, empty):
     copy = tmp_path / "spec.pdf"
-    copy.write_bytes(paged_pdf(COVER, "blank", COVER))
+    copy.write_bytes(paged_pdf(COVER, empty, COVER))
     text, why = review_flow._pdf_text(copy)
     assert (text, why) == (f"{COVER}\n\n{COVER}", "")
+
+
+@pytest.mark.parametrize("page", ["note", "lost note"])
+def test_a_page_with_only_an_annotation_is_not_blank(tmp_path, page):
+    copy = tmp_path / "spec.pdf"
+    copy.write_bytes(paged_pdf(COVER, page, COVER))
+    assert review_flow._pdf_text(copy) == (None, "a PDF; page 2 has no text")
 
 
 async def test_a_text_file_that_is_not_read_as_text_holds_before_any_judgment(runner_env, tmp_path, monkeypatch):  # noqa: F811
