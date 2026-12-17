@@ -300,10 +300,12 @@ _SECTIONS = {  # the git command of each part of the file, in its order
     "stat": "diff --no-ext-diff --no-textconv --stat @BASE@ @HEAD@",
     "diff": "diff --no-ext-diff --no-textconv @BASE@ @HEAD@",
 }
-# A folder of a check is removed only when it is one: its exact name, not a link, and its mark holding its id. Only
-# its file and its mark are removed, then the folder only if that left it empty; anything else in it stays.
+# A folder of a check is removed only when it is one: its exact name, not a link, and its mark a plain file (no link)
+# holding its id, of which at most 64 bytes are read. Only its file and its mark are removed, then the folder only if
+# that left it empty; anything else in it stays, and so does a folder with no such mark.
 _DROP = """drop() {
-  [ -d "$1" ] && [ ! -L "$1" ] && [ "$(cat "$1/@MARK@" 2>/dev/null)" = "${1##*-}" ] || return 0
+  [ -d "$1" ] && [ ! -L "$1" ] && [ -f "$1/@MARK@" ] && [ ! -L "$1/@MARK@" ] || return 0
+  [ "$(head -c 64 "$1/@MARK@" 2>/dev/null)" = "${1##*-}" ] || return 0
   rm -f -- "$1/evidence" "$1/@MARK@"; rmdir -- "$1" 2>/dev/null; return 0
 }
 """
@@ -311,16 +313,20 @@ _EVIDENCE = """set -u
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 GIT_NO_REPLACE_OBJECTS=1 \\
   GIT_TERMINAL_PROMPT=0 GIT_PAGER=cat
 g() { git --no-pager -c core.hooksPath=/dev/null -c core.attributesFile=/dev/null "$@"; }
-@DROP@for x in ./@DIR@*; do
+@DROP@# old: the path, of the find type given, unchanged for SWEEP minutes; a path whose stat fails is never old.
+old() { [ "$(find "$1" -maxdepth 0 -type "$2" -mmin +@SWEEP@ 2>/dev/null)" = "$1" ]; }
+for x in ./@DIR@*; do
   n=${x#./@DIR@}
   case $n in *[!0-9a-f]*) continue ;; esac
-  [ ${#n} = 32 ] && [ -z "$(find "$x" "$x/@MARK@" "$x/evidence" -maxdepth 0 -mmin -@SWEEP@ 2>/dev/null)" ] || continue
-  drop "$x"; rmdir -- "$x" 2>/dev/null
+  [ ${#n} = 32 ] && old "$x" d && old "$x/@MARK@" f || continue
+  if [ -e "$x/evidence" ] || [ -L "$x/evidence" ]; then old "$x/evidence" f || continue; fi
+  drop "$x"
 done
 s="$PWD/@DIR@@ID@" ok=0 d=
 mkdir "$s" || exit 90
 trap 'rm -rf "$d"; [ "$ok" = 1 ] || drop "$s"' EXIT
 echo @ID@ >"$s/@MARK@" || exit 90
+echo "created @ID@"
 d=$(mktemp -d) || exit 90
 mkdir "$d/home" "$d/config" && export HOME="$d/home" XDG_CONFIG_HOME="$d/config" || exit 90
 cd "$d" && g init -q && g remote add origin '@URL@' || exit 90
@@ -391,17 +397,24 @@ class EvidenceLost(Exception):
     """The check's file did not arrive whole or as the check wrote it: the check runs again."""
 
 
-def evidence_manifest(commit: Mapping[str, str], result: protocol.RunResult) -> Manifest:
-    """What the check of ``commit`` printed, every line in its fixed form. Raises team_task.EvidenceUnavailable when it
-    did not run to its end or printed anything else."""
+def created(result: protocol.RunResult | None, folder: str) -> bool:
+    """Whether the check said it made its folder EVIDENCE_DIR + ``folder`` itself (its first line): only then may the
+    harness remove it at once; a folder that was there before, or a check that said nothing, is left to the sweep."""
+    return result is not None and result.out.head.startswith(f"created {folder}\n")
+
+
+def evidence_manifest(commit: Mapping[str, str], result: protocol.RunResult, folder: str) -> Manifest:
+    """What the check of ``commit`` in its folder ``folder`` printed, every line in its fixed form. Raises
+    team_task.EvidenceUnavailable when it did not run to its end or printed anything else."""
     if result.exit != 0:
         why = _UNAVAILABLE.get(result.exit or 0, "the check of the commits did not run to its end")
         raise team_task.EvidenceUnavailable(why.format(repo=commit["repo"]))
     said = team_task.EvidenceUnavailable("the check of the commits did not say what it found")
     out = result.out
     lines = out.head.split("\n")
-    if out.dropped or out.tail or lines.pop() != "":
+    if out.dropped or out.tail or lines.pop() != "" or not created(result, folder):
         raise said
+    del lines[0]
     found = [_FOUND.fullmatch(line) for line in lines[:2]]
     if len(lines) < 2 or not all(found) or [m[2] for m in found if m] != [commit["base"], commit["head"]]:
         raise said
@@ -710,9 +723,10 @@ class BoxTools:
         folder = uuid4().hex
         command = evidence_command(commit["repo"], commit["base"], commit["head"], folder)
         held = await self._places.held(name, str(goal.id))
+        result = None
         try:
             result = await held.run(command, task=EVIDENCE_TASK, timeout=min(EVIDENCE_SECONDS, left), cwd=".")
-            found = evidence_manifest(commit, result)
+            found = evidence_manifest(commit, result, folder)
             data = b""
             if found.sections:
                 try:
@@ -725,11 +739,11 @@ class BoxTools:
                     raise
             return evidence_check(commit, found, data)
         finally:
-            # Also after a timeout's kill, which skips the check's own removal; past the time bound (or cancelled) it is
-            # left to a later check's sweep.
+            # Only a folder this try made (its first line says so): also after a timeout's kill, which skips the check's
+            # own removal. Without that proof, past the time bound or cancelled, it is left to a later check's sweep.
             left = int(until - time.monotonic())
             task = asyncio.current_task()
-            if left >= 1 and not (task is not None and task.cancelling()):
+            if created(result, folder) and left >= 1 and not (task is not None and task.cancelling()):
                 try:
                     await held.run(drop_command(folder), task=EVIDENCE_TASK, timeout=min(30, left), cwd=".")
                 except Exception as exc:

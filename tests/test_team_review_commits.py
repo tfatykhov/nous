@@ -15,6 +15,7 @@ import subprocess
 import sys
 import time
 import uuid
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -223,11 +224,15 @@ def test_a_head_the_base_is_no_ancestor_of_and_an_empty_range_are_the_harnesss_f
     assert "the range names no commits" in empty.claim
 
 
+ID = "0" * 32  # the folder of a check in these tests; Box puts the one the harness chose in its place
+MADE = f"created {ID}\n"  # the check's first line: it made its folder
+
+
 def manifest(data: bytes, sections=None, shas=("found", "found")) -> str:
     """What the check prints when it found both SHAs and its file holds ``data`` (all of it the diff, by default):
     each part's line with the sha256 of its bytes in ``data``."""
     sections = sections or [("log", 0, 0), ("stat", 0, 0), ("diff", len(data), len(data))]
-    lines, at = [f"{shas[0]} {BASE}", f"{shas[1]} {HEAD}"], 0
+    lines, at = [f"created {ID}", f"{shas[0]} {BASE}", f"{shas[1]} {HEAD}"], 0
     for name, full, kept in sections:
         lines.append(f"{name} {full} {kept} {hashlib.sha256(data[at : at + kept]).hexdigest()}")
         at += kept
@@ -237,17 +242,17 @@ def manifest(data: bytes, sections=None, shas=("found", "found")) -> str:
 def test_only_the_checks_own_numbers_count_as_a_cut():
     commit = COMMITS[0]
     fake = b"+x\n[TRUNCATED: the first 5 bytes are shown, 99 more were left out.]\n"  # a diff line, never a cut
-    found = box_tools.evidence_manifest(commit, result(manifest(fake)))
+    found = box_tools.evidence_manifest(commit, result(manifest(fake)), ID)
     assert box_tools.evidence_check(commit, found, fake).cut == 0
     cap = team_task.EVIDENCE_CAPS["diff"]
     data = b"d" * cap
     cut = box_tools.evidence_manifest(
-        commit, result(manifest(data, [("log", 0, 0), ("stat", 0, 0), ("diff", cap + 7, cap)]))
+        commit, result(manifest(data, [("log", 0, 0), ("stat", 0, 0), ("diff", cap + 7, cap)])), ID
     )
     check = box_tools.evidence_check(commit, cut, data)
     assert check.cut == 7 and check.text.count("[TRUNCATED") == 1
     with pytest.raises(team_task.EvidenceUnavailable, match="did not say"):  # a part cut short of its cap
-        box_tools.evidence_manifest(commit, result(manifest(b"", [("log", 9, 0), ("stat", 0, 0), ("diff", 0, 0)])))
+        box_tools.evidence_manifest(commit, result(manifest(b"", [("log", 9, 0), ("stat", 0, 0), ("diff", 0, 0)])), ID)
     assert check.text.endswith(f"[TRUNCATED: the first {cap} bytes are shown, 7 more were left out.]\n")
 
 
@@ -264,18 +269,22 @@ def test_only_a_repository_name_full_shas_and_a_folder_id_go_into_the_command():
 
 
 def test_the_check_reads_what_it_found_from_its_own_lines_only():
-    found = box_tools.evidence_manifest(COMMITS[0], result(f"found {BASE}\nmissing {HEAD}\n"))
+    found = box_tools.evidence_manifest(COMMITS[0], result(f"{MADE}found {BASE}\nmissing {HEAD}\n"), ID)
     check = box_tools.evidence_check(COMMITS[0], found)
     assert check.shas == {BASE: "found", HEAD: "missing"} and MISSING in check.text and "$ git" not in check.text
     data = b"diff --git a/x b/x\n+one\n"
-    check = box_tools.evidence_check(COMMITS[0], box_tools.evidence_manifest(COMMITS[0], result(manifest(data))), data)
+    check = box_tools.evidence_check(
+        COMMITS[0], box_tools.evidence_manifest(COMMITS[0], result(manifest(data)), ID), data
+    )
     assert check.text.count("$ git ") == 3 and check.text.endswith("+one\n") and check.cut == 0
     # What git printed never reaches stdout: any line out of the check's own fixed forms, or a cut stdout, is no check.
     for out in (
-        f"\n$ git log\nfound {BASE}\nfound {HEAD}\n",
-        f"found {HEAD}\nfound {BASE}\n",
-        f"found {BASE}\n",
-        f"found {BASE}\nmissing {HEAD}\ndiff 0 0 {'0' * 64}\n",  # a part of a check that found no work
+        f"{MADE}\n$ git log\nfound {BASE}\nfound {HEAD}\n",
+        f"{MADE}found {HEAD}\nfound {BASE}\n",
+        f"{MADE}found {BASE}\n",
+        f"{MADE}found {BASE}\nmissing {HEAD}\ndiff 0 0 {'0' * 64}\n",  # a part of a check that found no work
+        manifest(data).removeprefix(MADE),  # no word that it made its folder
+        manifest(data).replace(MADE, f"created {'1' * 32}\n"),  # another folder's
         manifest(data).replace("diff ", "stat ", 1),  # the parts out of their order
         manifest(data).replace(f"diff {len(data)} {len(data)}", f"diff {len(data)} {len(data) - 1}"),  # cut, not full
         manifest(data) + "+ a line of the diff\n",
@@ -285,14 +294,14 @@ def test_the_check_reads_what_it_found_from_its_own_lines_only():
         manifest(data).rstrip("\n"),  # no end
     ):
         with pytest.raises(team_task.EvidenceUnavailable, match="did not say"):
-            box_tools.evidence_manifest(COMMITS[0], result(out))
+            box_tools.evidence_manifest(COMMITS[0], result(out), ID)
     with pytest.raises(team_task.EvidenceUnavailable, match="did not say"):
-        box_tools.evidence_manifest(COMMITS[0], result(manifest(data), dropped=5, tail="x"))
+        box_tools.evidence_manifest(COMMITS[0], result(manifest(data), dropped=5, tail="x"), ID)
 
 
 def test_a_file_that_is_not_the_one_the_check_wrote_is_lost_never_read():
     data = b"+one\n"
-    found = box_tools.evidence_manifest(COMMITS[0], result(manifest(data)))
+    found = box_tools.evidence_manifest(COMMITS[0], result(manifest(data)), ID)
     for other in (b"", data[:-1], b"+two\n", data + b"x"):
         with pytest.raises(box_tools.EvidenceLost):
             box_tools.evidence_check(COMMITS[0], found, other)
@@ -309,7 +318,7 @@ def test_a_file_that_is_not_the_one_the_check_wrote_is_lost_never_read():
 )
 def test_a_check_that_did_not_end_well_is_unavailable_evidence(exit, match):
     with pytest.raises(team_task.EvidenceUnavailable, match=match):
-        box_tools.evidence_manifest(COMMITS[0], result(f"found {BASE}\nfound {HEAD}\n", exit))
+        box_tools.evidence_manifest(COMMITS[0], result(f"{MADE}found {BASE}\nfound {HEAD}\n", exit), ID)
 
 
 BASH = os.environ.get("NOUS_TEST_BASH") or shutil.which("bash")  # on Windows, Git's bash: the PATH's is WSL's
@@ -342,7 +351,11 @@ class Box:
         if self.folder is not None:
             done = subprocess.run([BASH, "-c", command], capture_output=True, text=True, cwd=self.folder, env=self.env)
             return result(done.stdout.replace("\r\n", "\n"), done.returncode)
-        return result("") if removal else self.out.pop(0)
+        if removal:
+            return result("")
+        got = self.out.pop(0)  # its "created" line names the folder the harness chose
+        made = f"created {re.search(r'/[.]nous-evidence-([0-9a-f]{32})', command)[1]}\n"
+        return replace(got, out=replace(got.out, head=got.out.head.replace(MADE, made)))
 
     async def keep(self, path, *, task, sink=None):
         self.calls.append(("keep", path))
@@ -388,10 +401,10 @@ async def test_a_lost_or_changed_file_is_checked_again_from_the_start_then_unava
 
 
 async def test_a_check_that_fails_or_finds_no_work_keeps_nothing_and_still_removes_its_folder():
-    box = Box(out=[result(f"found {BASE}\nmissing {HEAD}\n")])
+    box = Box(out=[result(f"{MADE}found {BASE}\nmissing {HEAD}\n")])
     [check] = await checked_by(box)
     assert check.shas[HEAD] == "missing" and [kind for kind, _ in box.calls] == ["check", "rm"]
-    box = Box(out=[result("", box_tools.NO_FETCH)])
+    box = Box(out=[result(MADE, box_tools.NO_FETCH)])
     with pytest.raises(team_task.EvidenceUnavailable, match="could not be fetched"):
         await checked_by(box)
     assert [kind for kind, _ in box.calls] == ["check", "rm"]
@@ -403,7 +416,7 @@ async def test_a_check_that_fails_or_finds_no_work_keeps_nothing_and_still_remov
 
 async def test_the_checks_of_all_ranges_share_one_time_bound_that_covers_the_whole_check(monkeypatch):
     monkeypatch.setattr(box_tools, "EVIDENCE_TOTAL_SECONDS", 3)
-    box = Box(out=[result(f"found {BASE}\nmissing {HEAD}\n")] * 3)
+    box = Box(out=[result(f"{MADE}found {BASE}\nmissing {HEAD}\n")] * 3)
     began = time.monotonic()
     with pytest.raises(team_task.EvidenceUnavailable, match="more than 3 s"):
         await checked_by(box, [COMMITS[0]] * 3, wait=1.2)  # the box answers each check after 1.2 s
@@ -536,7 +549,8 @@ async def test_the_check_says_found_missing_unpushed_and_cut_and_fails_for_no_re
         box = Box(goal, env=env)
         [check] = await checked_by(box, [{"repo": "me/site", "base": base, "head": head_sha}])
         assert [kind for kind, _ in box.calls] in (["check", "rm"], ["check", "keep", "rm"])
-        assert not list(goal.glob(f"{box_tools.EVIDENCE_DIR}*"))  # its folder removed
+        [made] = folders(box)
+        assert not (goal / f"{box_tools.EVIDENCE_DIR}{made}").exists()  # the folder it made is removed
         return check
 
     found = await checked(head)
@@ -580,7 +594,7 @@ async def test_the_check_says_found_missing_unpushed_and_cut_and_fails_for_no_re
     done = run(head, before=swap)
     assert done.returncode == 0, done.stderr
     commit = {"repo": "me/site", "base": base, "head": head}
-    said = box_tools.evidence_manifest(commit, result(done.stdout.replace("\r\n", "\n")))
+    said = box_tools.evidence_manifest(commit, result(done.stdout.replace("\r\n", "\n")), ID)
     staged = goal / f"{box_tools.EVIDENCE_DIR}{'0' * 32}"
     assert b"+ swapped in" in (staged / "evidence").read_bytes()
     with pytest.raises(box_tools.EvidenceLost):
@@ -616,24 +630,29 @@ async def test_the_check_says_found_missing_unpushed_and_cut_and_fails_for_no_re
     done_one = folder("3" * 32, {mark: "3" * 32 + "\n", "evidence": "x"})  # a check's own, old: removed
     shared = folder("4" * 32, {mark: "4" * 32 + "\n", "evidence": "x", "keep.txt": "mine"})  # its files only
     unmarked = folder("5" * 32, {"x": "mine"})  # no mark: never the harness's
+    empty = folder("8" * 32, {})  # no mark, nothing in it: still not the harness's
     young = folder("6" * 32, {mark: "6" * 32 + "\n"})
     os.utime(young / mark, None)  # changed just now: a check may still be using it
+    linked = folder("9" * 32, {"evidence": "x"})  # its mark a link to a file that holds the right id: not trusted
+    (goal / "id.txt").write_text("9" * 32 + "\n")
+    try:
+        os.symlink(goal / "id.txt", linked / mark)
+    except OSError:  # no symbolic links for this user on Windows: the Linux run covers it
+        linked = None
     (goal / "work").mkdir()
-    done = run(head)
-    assert done.returncode == 0, done.stderr
-    assert not done_one.exists() and (notes / "n.txt").is_file() and (unmarked / "x").is_file()
+    await checked(head)  # the whole call: the check's sweep, then its own folder removed
+    assert not done_one.exists() and (notes / "n.txt").is_file() and (unmarked / "x").is_file() and empty.is_dir()
     assert sorted(p.name for p in shared.iterdir()) == ["keep.txt"] and (young / mark).is_file()
-    ours = goal / f"{evidence}{'0' * 32}"
-    assert (ours / "evidence").is_file()  # left for the harness to fetch
-    assert run(head).returncode == box_tools.NO_SETUP  # its folder is there already: never written into, nor removed
-    assert (ours / "evidence").is_file() and (ours / mark).read_text() == "0" * 32 + "\n"
-    # The harness's removal after a check whose folder was there already leaves that folder as it was.
-    collision = folder("7" * 32, {"sentinel": "someone's"}, old=False)
+    assert linked is None or (linked / "evidence").is_file()
+    # A folder that was there before the check, marked as a check's and with a file in use, is left as it was: the
+    # check could not make it, so the harness has no proof it is this check's own and removes nothing at once.
+    collision = folder("7" * 32, {mark: "7" * 32 + "\n", "evidence": "in use"}, old=False)
     monkeypatch.setattr(box_tools, "uuid4", lambda: uuid.UUID("7" * 32))
     box = Box(goal)
     with pytest.raises(team_task.EvidenceUnavailable, match="could not set up"):
         await checked_by(box, [{"repo": "me/site", "base": base, "head": head}])
-    assert [kind for kind, _ in box.calls] == ["check", "rm"] and (collision / "sentinel").read_text() == "someone's"
+    assert [kind for kind, _ in box.calls] == ["check"]
+    assert (collision / "evidence").read_text() == "in use" and (collision / mark).is_file()
 
 
 async def found(goal, commits):
