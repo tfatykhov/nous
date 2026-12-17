@@ -240,7 +240,7 @@ def test_files_changed_sees_an_edit_an_addition_and_a_removal(tmp_path):
     assert said == "the named outputs gained or lost a file"
     Path(folder, "b.txt").unlink()
     Path(folder, "a.txt").write_bytes(b"A")
-    assert "a.txt changed" in review_flow.files_changed(str(tmp_path), outputs, made_by, items)
+    assert review_flow.files_changed(str(tmp_path), outputs, made_by, items) == "frozen file 1 changed"
     Path(folder, "a.txt").unlink()
     assert review_flow.files_changed(str(tmp_path), outputs, made_by, items) is not None
 
@@ -280,7 +280,7 @@ async def test_the_frozen_candidate_goes_stale_on_an_edit_a_task_or_new_goal_wor
     [review] = await reviews(w)
     assert await stale(w, review) is None
     out_file(w, 1, "prices.csv", "kettle,1.00\n")
-    assert "prices.csv changed" in await stale(w, review)
+    assert await stale(w, review) == "frozen file 1 changed"
     out_file(w, 1, "prices.csv", "kettle,9.99\n")  # changed back: the same bytes are the same candidate
     assert await stale(w, review) is None
     await assign(w, on=tools(w, arrival_n=2), member="Reader 2", title="Deploy")

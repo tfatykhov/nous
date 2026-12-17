@@ -360,7 +360,7 @@ async def test_an_altered_copy_makes_the_candidate_stale(runner_env, tmp_path): 
     async with w.db.session() as s:
         item = await s.scalar(select(GoalReviewItem).where(GoalReviewItem.review_id == review.id))
     Path(tmp_path, *item.snapshot_path.split("/")).write_bytes(b"kettle,0.01\n")
-    assert await stale(w, review) == f"the frozen copy of {rel} changed"
+    assert await stale(w, review) == "the copy of frozen file 1 changed"
 
 
 def test_names_too_long_or_differing_only_in_case_are_refused():
@@ -580,7 +580,7 @@ async def test_an_edit_while_the_call_waits_for_its_locks_refuses_it(runner_env,
 
     monkeypatch.setattr(review_flow, "candidate_digest", digest)
     said, error = await tools(w).ready_for_review(summary=SUMMARY, outputs=[rel])
-    assert error and "changed while it was frozen" in said and "prices.csv changed" in said, said
+    assert error and "changed while it was frozen (frozen file 1 changed)" in said, said
     assert await reviews(w) == []
 
 
@@ -711,7 +711,7 @@ def test_a_tampered_copy_is_never_read(tmp_path):
         review_runs.read_frozen(str(tmp_path), [row])
     copies = {item.name: item.snapshot_path}
     said = review_flow.files_changed(str(tmp_path), [item.name], {("r", "1")}, {item.name: item.sha256}, copies)
-    assert said == f"the frozen copy of {item.name} changed"  # the candidate is stale: its verdict counts for nothing
+    assert said == "the copy of frozen file 1 changed"  # the candidate is stale: its verdict counts for nothing
 
 
 def test_the_cleanup_never_follows_a_link(tmp_path, monkeypatch):

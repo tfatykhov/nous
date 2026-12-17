@@ -661,7 +661,8 @@ def register_goal_file_tool(dispatcher: Any, settings: Any, database: Database) 
             binary: dict[str, str] = {}
             try:
                 read = review_runs.read_frozen
-                lines = (await asyncio.to_thread(read, settings.workspace_dir, [found], binary)).get(name)
+                place = items.index(found) + 1  # as the review's reasons count the frozen files
+                lines = (await asyncio.to_thread(read, settings.workspace_dir, [found], binary, place)).get(name)
             except review_runs.Held as e:
                 return error(f"{name[:120]!r} is not read: {e}.")
             if lines is None:  # what it is, never its bytes: no line of it can be cited

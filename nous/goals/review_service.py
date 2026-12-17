@@ -117,7 +117,7 @@ class GoalReviewService:
         held = cycle.hold_reason if phase == "held" else None
         shown = latest if phase in ("findings", "held") else None
         why = shown.verdict.get("why") if held and shown is not None and isinstance(shown.verdict, dict) else None
-        carried = [str(text) for text in cycle.carried or [] if isinstance(text, str)]
+        carried = [lead_text(text, 600) for text in cycle.carried or [] if isinstance(text, str)]  # masked again
         return ReviewView(
             enabled=enabled,
             model=model,
@@ -161,7 +161,8 @@ class GoalReviewService:
                 raise ReviewActionRefused("ineligible", why)
             now = (await s.execute(select(func.clock_timestamp()))).scalar_one()
             latest = await review_flow.latest_review(s, cycle)
-            carried = [*(cycle.carried or []), *_finding_texts(latest)]
+            kept = [lead_text(text, 600) for text in cycle.carried or [] if isinstance(text, str)]  # masked again
+            carried = [*kept, *_finding_texts(latest)]
             cycle.current, cycle.state = False, "superseded"
             cycle.version += 1
             cycle.updated_at = now

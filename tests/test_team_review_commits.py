@@ -362,7 +362,7 @@ async def test_damaged_evidence_makes_the_review_stale_never_held(
     assert await collect(w) == "checked the commits"
     harm(await evidence_copy(w), how)
     said = await step(w)
-    assert said.startswith("stale: ") and "1-me-site.txt" in said, said
+    assert said.startswith("stale: ") and "the frozen check of commit range 1" in said, said
     assert (await reviews(w))[-1].state == "stale" and (await cycle_now(w)).state == "open"
 
 

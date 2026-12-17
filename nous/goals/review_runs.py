@@ -154,20 +154,22 @@ def choose_model(settings: Any, frozen: Mapping[str, Sequence[str]]) -> tuple[st
 
 
 def read_frozen(
-    workspace_dir: str, items: Sequence[tuple[str, str, str]], binary: dict[str, str] | None = None
+    workspace_dir: str, items: Sequence[tuple[str, str, str]], binary: dict[str, str] | None = None, start: int = 1
 ) -> dict[str, list[str]]:
     """The text lines of each frozen copy (name, snapshot path, sha256), its bytes checked against the hash. A copy
     that is not UTF-8 text has no lines a finding may cite: ``binary`` gets what a role is told of it instead (name,
-    size, sha256, type). Blocking. Raises CopyDamaged when a copy changed or is gone."""
+    size, sha256, type). Blocking. Raises CopyDamaged when a copy changed or is gone, naming it by its place in the
+    frozen list (the first of ``items`` is ``start``), never by its name: the reason reaches the journal and the lead.
+    """
     workspace = Path(workspace_dir).resolve()
     frozen: dict[str, list[str]] = {}
-    for name, snapshot, sha in items:
+    for n, (name, snapshot, sha) in enumerate(items, start):
         try:
             data = _read_copy(workspace, snapshot)
         except (OSError, team_task.PathRefused) as e:
-            raise CopyDamaged(f"the frozen copy of {name[:200]} cannot be read ({type(e).__name__})") from None
+            raise CopyDamaged(f"the copy of frozen file {n} cannot be read ({type(e).__name__})") from None
         if hashlib.sha256(data).hexdigest() != sha:
-            raise CopyDamaged(f"the frozen copy of {name[:200]} changed")
+            raise CopyDamaged(f"the copy of frozen file {n} changed")
         try:
             frozen[name] = data.decode("utf-8").splitlines()
         except UnicodeDecodeError:

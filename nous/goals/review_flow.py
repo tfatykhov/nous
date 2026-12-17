@@ -352,9 +352,10 @@ def commits_of(raw: Any, goal: Goal) -> list[dict[str, str]]:
     return commits
 
 
-def _goal_folder(path: str, made_by: set[tuple[str, str]]) -> tuple[str, ...]:
+def _goal_folder(path: str, made_by: set[tuple[str, str]], which: str) -> tuple[str, ...]:
     """``path`` as its parts, when it is under the folder of a build task of this work that ran
-    (intentions/<root>/tasks/<n>/), not in its inputs. The shared folder and other folders are not a task's work."""
+    (intentions/<root>/tasks/<n>/), not in its inputs. The shared folder and other folders are not a task's work.
+    ``which`` names it in a refusal ("output 2"): a path is never said back, a name in it may hold a secret."""
     parts = tuple(p for p in path.split("/") if p)
     if (
         len(parts) < 4
@@ -363,11 +364,9 @@ def _goal_folder(path: str, made_by: set[tuple[str, str]]) -> tuple[str, ...]:
         or not _TASK_N.fullmatch(parts[3])
         or (parts[1], parts[3]) not in made_by
     ):
-        raise NotReady(
-            f"{path[:200]}: an output must be under intentions/<root>/tasks/<n>/ of a task of this work that ran"
-        )
+        raise NotReady(f"{which}: an output must be under intentions/<root>/tasks/<n>/ of a task of this work that ran")
     if len(parts) > 4 and parts[4].casefold() == team_task.INPUTS_DIR:
-        raise NotReady(f"{path[:200]}: a task's inputs/ are what it was given, not what it made")
+        raise NotReady(f"{which}: a task's inputs/ are what it was given, not what it made")
     for part in parts:
         team_task._check_path_part(part)
     return parts
@@ -382,15 +381,15 @@ def _listed(workspace: Path, outputs: Sequence[str], made_by: set[tuple[str, str
     order. Raises NotReady for a path outside the work, a missing file, an empty or unreadable folder, a name too long
     or two names that differ only in case."""
     files: list[str] = []
-    for path in outputs:
-        parts = _goal_folder(path, made_by)
+    for n, path in enumerate(outputs, 1):
+        parts = _goal_folder(path, made_by, f"output {n}")
         try:
             target = team_task._unlinked(workspace, parts)
         except team_task.PathRefused as refused:
-            raise NotReady(f"{path[:200]}: {refused}") from None
+            raise NotReady(f"output {n}: {refused}") from None
         if not path.endswith("/"):
             if not target.is_file():
-                raise NotReady(f"{path[:200]}: there is no such file")
+                raise NotReady(f"output {n}: there is no such file")
             files.append("/".join(parts))
             continue
         found = []
@@ -407,7 +406,7 @@ def _listed(workspace: Path, outputs: Sequence[str], made_by: set[tuple[str, str
                 if team_task._plain_name(name) and not os.path.islink(os.path.join(at, name))
             ]
         if not found:
-            raise NotReady(f"{path[:200]}: the folder has no files")
+            raise NotReady(f"output {n}: the folder has no files")
         files += sorted(found)
     files = list(dict.fromkeys(files))
     if len(files) > FILES_MAX:
@@ -417,13 +416,14 @@ def _listed(workspace: Path, outputs: Sequence[str], made_by: set[tuple[str, str
 
 
 def check_names(files: Sequence[str]) -> None:
-    """Raises NotReady for a name longer than an item's name may be, or two that differ only in case."""
-    if long := next((f for f in files if len(f) > NAME_MAX), None):
-        raise NotReady(f"{long[:200]}...: a path of the outputs is longer than {NAME_MAX} characters")
-    folded: dict[str, str] = {}
-    for name in files:
-        if (other := folded.setdefault(name.casefold(), name)) != name:
-            raise NotReady(f"{other[:200]} and {name[:200]} differ only in case: rename one")
+    """Raises NotReady for a name longer than an item's name may be, or two that differ only in case, naming them by
+    their place in ``files``, never by their names."""
+    if long := next((n for n, f in enumerate(files, 1) if len(f) > NAME_MAX), None):
+        raise NotReady(f"file {long} of the outputs: its path is longer than {NAME_MAX} characters")
+    folded: dict[str, int] = {}
+    for n, name in enumerate(files, 1):
+        if (other := folded.setdefault(name.casefold(), n)) != n:
+            raise NotReady(f"files {other} and {n} of the outputs differ only in case: rename one")
 
 
 def locators(outputs: Sequence[str]) -> list[dict[str, str]]:
@@ -437,7 +437,7 @@ def locators(outputs: Sequence[str]) -> list[dict[str, str]]:
     )
 
 
-def _hash_file(workspace: Path, name: str, sink: Any = None) -> tuple[str, int]:
+def _hash_file(workspace: Path, name: str, which: str, sink: Any = None) -> tuple[str, int]:
     digest, size = hashlib.sha256(), 0
     try:
         target = team_task._unlinked(workspace, name.split("/"))
@@ -450,7 +450,7 @@ def _hash_file(workspace: Path, name: str, sink: Any = None) -> tuple[str, int]:
                 if sink is not None:
                     sink.write(chunk)
     except team_task.PathRefused as refused:
-        raise NotReady(f"{name[:200]}: {refused}") from None
+        raise NotReady(f"{which}: {refused}") from None
     return digest.hexdigest(), size
 
 
@@ -553,13 +553,13 @@ def freeze(
     try:
         names = _listed(workspace, outputs, made_by)
         base_parts = snapshot_dir(goal_id, review_id).split("/")
-        for name in names:
+        for n, name in enumerate(names, 1):
             parts = name.split("/")
             folder = _plain_dir(workspace, [*base_parts, *parts[:-1]], make=True)
             assert folder is not None
             target = folder / parts[-1]
             with create_file(workspace, target) as sink:
-                sha, size = _hash_file(workspace, name, sink)
+                sha, size = _hash_file(workspace, name, f"file {n} of the outputs", sink)
             total += size
             if total > BYTES_MAX:
                 raise NotReady(f"the outputs hold more than {BYTES_MAX // (1024 * 1024)} MB: name fewer")
@@ -591,19 +591,26 @@ def files_changed(
     """Whether the files ``outputs`` name now differ from ``items`` (name -> sha256): one changed, added or removed;
     or a frozen copy (``copies``: name -> snapshot path) no longer has those bytes; or a copy of the harness's evidence
     (``sources``: name, snapshot path, sha256), which no output names, changed or went away. Blocking: run it in a
-    thread."""
+    thread. A file is said by its place in the frozen list (sorted by name, as a role is shown it), never by its name:
+    the reason reaches the journal and the lead, and a name may hold a secret."""
     workspace = Path(workspace_dir).resolve()
+    place = {name: n for n, name in enumerate(sorted(items), 1)}
     try:
-        frozen = [(name, snapshot, items.get(name)) for name, snapshot in (copies or {}).items()]
-        for name, snapshot, sha in [*frozen, *sources]:
-            if _hash_file(workspace, snapshot)[0] != sha:
-                return f"the frozen copy of {name[:200]} changed"
+        for name, snapshot in (copies or {}).items():
+            which = f"the copy of frozen file {place.get(name, 0)}"
+            if _hash_file(workspace, snapshot, which)[0] != items.get(name):
+                return f"{which} changed"
+        for n, (_name, snapshot, sha) in enumerate(sorted(sources), 1):
+            which = f"the frozen check of commit range {n}"
+            if _hash_file(workspace, snapshot, which)[0] != sha:
+                return f"{which} changed"
         names = _listed(workspace, outputs, made_by)
         if set(names) != set(items):
             return "the named outputs gained or lost a file"
         for name in names:
-            if _hash_file(workspace, name)[0] != items[name]:
-                return f"{name[:200]} changed"
+            which = f"frozen file {place[name]}"
+            if _hash_file(workspace, name, which)[0] != items[name]:
+                return f"{which} changed"
     except NotReady as gone:
         return str(gone)
     return None

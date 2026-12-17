@@ -7,16 +7,17 @@ from __future__ import annotations
 import pytest
 from f099_support import env_factory, runner_env  # noqa: F401
 from goals_support import goal_row, inbox, journal, reset_goal_report_channel  # noqa: F401
-from sqlalchemy import delete, update
+from sqlalchemy import delete, select, update
 from test_goal_teams_assign import assign, tools, world
 from test_team_review_ready import SUMMARY, finish_runs, out_file
-from test_team_review_runs import TEXT, answer, cycle_now, ready, reviews, turns
+from test_team_review_runs import SKILL_TEXT, TEXT, answer, cycle_now, ready, reviews, turns
 
 from nous.goals import review_flow, review_runs
 from nous.goals.review_contract import ReviewActionRefused
 from nous.goals.review_service import GoalReviewService
 from nous.goals.tools import GoalSessionRef, make_goal_tools
-from nous.storage.models import Goal, GoalReviewCycle, GoalSession, ResultInbox
+from nous.heart.schemas import ProcedureInput
+from nous.storage.models import Goal, GoalJournal, GoalReviewCycle, GoalSession, ResultInbox
 
 pytestmark = pytest.mark.postgres_only
 
@@ -704,3 +705,52 @@ async def test_a_delivery_given_out_with_the_review_off_is_not_committed_once_it
     else:
         assert not error and ("waits for task" in said) == waits, said
         assert len(await rows(w)) == len(before[1]) + 1
+
+
+SECRET = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+
+
+async def secret_named(runner_env, tmp_path):  # noqa: F811
+    """A team goal whose candidate is a folder with prices.csv and a file whose name holds a key, crossing the 200th
+    character of its path, declared ready."""
+    w = await world(runner_env, tmp_path)
+    w.env.settings._worker_models = ("claude-sonnet-5-5", "claude-opus-5-5", "claude-background")
+    await w.env.heart.store_procedure(
+        ProcedureInput(name=review_runs.SKILL, description=SKILL_TEXT, core_patterns=["Cite"], tags=["skill"])
+    )
+    said, error = await assign(w)
+    assert not error, said
+    w.rel = out_file(w, 1, "data/prices.csv", TEXT)
+    folder = w.rel.rsplit("/", 1)[0] + "/"
+    w.leaky = out_file(w, 1, "data/" + "f" * (189 - len(folder)) + "-" + SECRET + ".csv", "a,1\n")
+    assert w.leaky.index(SECRET) < 200 < w.leaky.index(SECRET) + len(SECRET)
+    await finish_runs(w)
+    said, error = await tools(w).ready_for_review(summary=SUMMARY, outputs=[folder])
+    assert not error, said
+    return w
+
+
+async def told(w) -> list[str]:
+    """Everything the owner (the goal's journal) and the lead (its results) were told."""
+    async with w.db.session() as s:
+        said = list(await s.scalars(select(GoalJournal.text).where(GoalJournal.goal_id == w.goal.id)))
+        return said + list(await s.scalars(select(ResultInbox.body).where(ResultInbox.agent_id == w.agent)))
+
+
+async def test_a_changed_file_is_never_named_when_the_review_goes_stale(runner_env, tmp_path):  # noqa: F811
+    w = await secret_named(runner_env, tmp_path)
+    out_file(w, 1, w.leaky.split("/out/", 1)[1], "a,2\n")
+    assert (await answer(w, APPROVE) or "").startswith("stale")
+    shown = await told(w)
+    assert [t for t in shown if "frozen file 1 changed" in t], shown
+    assert not [t for t in shown if SECRET[:8] in t], shown
+
+
+async def test_a_changed_file_is_never_named_when_the_claim_is_refused(runner_env, tmp_path):  # noqa: F811
+    w = await secret_named(runner_env, tmp_path)
+    await answer(w, APPROVE)
+    assert await answer(w, AGREE) == "pass"
+    out_file(w, 1, w.leaky.split("/out/", 1)[1], "a,2\n")
+    said, error = await note(w)(kind="done_claim", text="All done.")
+    assert error and "frozen file 1 changed" in said and SECRET[:8] not in said, said
+    assert not [t for t in await told(w) if SECRET[:8] in t]
