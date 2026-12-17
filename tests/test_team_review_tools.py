@@ -187,6 +187,16 @@ async def test_continuations_end_at_the_reviews_role_runs(runner_env, tmp_path, 
     assert len(await turns(w)) == review_runs.ROLE_RUNS_MAX
 
 
+@pytest.mark.postgres_only
+async def test_role_runs_used_up_by_continuations_hold_an_approval_never_unresolved(runner_env, tmp_path, monkeypatch):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    for n in range(1, review_runs.ROLE_RUNS_MAX):
+        assert await _out_of_context(w, monkeypatch, [[w.rel, 0, n]]) == "started the reviewer, exchange 1"
+    assert await answer(w, {"verdict": "approve"}) == "held: reviewer_unavailable"  # read whole; no run for the critic
+    assert (await cycle_now(w)).hold_reason == "reviewer_unavailable"
+    assert (await turns(w))[-1].state == "done"
+
+
 async def task_of(w, turn) -> TeamTask:
     async with w.db.session() as s:
         return await s.get(TeamTask, turn.task_id)

@@ -681,6 +681,8 @@ def register_goal_file_tool(dispatcher: Any, settings: Any, database: Database) 
         only."""
         from nous.goals import review_runs
 
+        if review_runs.reader(row) is None:  # frozen under a reader this harness does not know: nothing is read
+            return error("the file cannot be read now.")
         checked = review_runs.reading_checked(row)
         names = [*cited, *(name for name, _snapshot, _sha in items)]
         if not path:

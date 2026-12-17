@@ -1055,11 +1055,10 @@ def test_what_a_page_shows_is_counted_by_the_text_it_holds():
     for bad in ("3", "0:30001", "x", "-1", "1:", "1:x", "1.0"):  # past the end, or no place
         assert review_runs.place(lines, bad) is None, bad
     assert review_runs.place([], "") == (0, 0) and review_runs.place([], "1") is None
-    long_brief = f"... {review_runs.LONG.format(review_runs.INTENT_FILE)} ..."
     cited = {review_runs.INTENT_FILE: ["Title: t"], review_runs.SUMMARY_FILE: ["done"]}
-    assert set(review_runs.required({"f": lines}, cited, [long_brief])) == {"f", review_runs.INTENT_FILE}
-    assert set(review_runs.required({"f": lines}, cited, ["inline", long_brief])) == {"f"}  # one brief held them
-    assert set(review_runs.required({}, cited, [])) == set(cited)  # no brief: not known to be shown
+    assert set(review_runs.required({"f": lines}, cited)) == {"f", *cited}  # a brief's are counted as received
+    assert review_runs.owed({"f": lines}, {"f": [(0, total + 1)]}) == {"f": [(0, total)]}  # past the end: no read
+    assert review_runs.pages(lines) == 2 and review_runs.read_size([]) == "0 lines, 1 page of read_goal_file"
 
 
 def _envelope(row, role: str, exchange: int, **body) -> str:
@@ -1303,12 +1302,129 @@ async def test_a_review_frozen_before_the_reading_check_keeps_its_reader(runner_
     assert await read_pages(w, r1.run_id, w.rel) == ""
     async with w.db.session() as s:
         turn = await s.scalar(select(GoalReviewTurn).where(GoalReviewTurn.task_id == r1.task_id))
-        assert turn.coverage is None  # nothing staged
+    coverage = turn.coverage or {}  # its brief was staged when it started, under the reader that checks
+    assert w.rel not in coverage.get("read", {}) and all(e["file"] != w.rel for e in coverage.get("staged", []))
     assert await answer(w, {"verdict": "approve"}, read=False) == "started the critic, exchange 1"  # no check
+    c1 = (await turns(w))[-1]
     text_, error = await _dispatcher(w).dispatch(
-        "read_goal_file", {"path": "notes.md"}, context=await _context(w, (await turns(w))[-1].run_id)
+        "read_goal_file", {"path": "notes.md"}, context=await _context(w, c1.run_id)
     )
     assert error and "not one of the files" in text_
+    async with w.db.session() as s:
+        said = (await s.get(TeamTask, c1.task_id)).brief
+        meta = (await s.get(Subtask, c1.run_id)).metadata_
+    assert "Audit R's claims, not the code in isolation" in said and "Only the frozen files" not in said  # as told then
+    block = team_task.review_block([], checked=meta[team_task.REVIEW_CHECKED_KEY])
+    assert "Nothing else can be read" in block and "cannot be cited" not in block
+
+
+@pytest.mark.parametrize("value", [3, "2", True, None])
+async def test_a_review_frozen_under_an_unknown_reader_reads_nothing_and_holds(runner_env, tmp_path, value):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    [row] = await reviews(w)
+    async with w.db.session() as s:
+        await s.execute(
+            text(
+                "UPDATE brain.goal_reviews SET request = request || jsonb_build_object('reader', CAST(:v AS jsonb)) "
+                "WHERE id = :id"
+            ),
+            {"id": row.id, "v": json.dumps(value)},
+        )
+        await s.commit()
+    [r1] = await turns(w)
+    text_, error = await _dispatcher(w).dispatch(
+        "read_goal_file", {"path": w.rel}, context=await _context(w, r1.run_id)
+    )
+    assert error and "cannot be read now" in text_
+    assert await answer(w, {"verdict": "approve"}) == "held: reviewer_unavailable"
+    assert "a reader this harness does not know" in (await reviews(w))[-1].verdict["why"]
+
+
+async def _brief_of(w, turn) -> str:
+    async with w.db.session() as s:
+        return (await s.get(TeamTask, turn.task_id)).brief
+
+
+async def _done(w, turn, body: dict) -> None:
+    """``turn`` accepted with ``body`` as its envelope, as a step before a crash wrote it: the next step replays it."""
+    [row] = (await reviews(w))[-1:]
+    parsed = review_judge.parse(
+        _envelope(row, turn.role, turn.exchange, **body), role=turn.role, exchange=turn.exchange, digest=str(row.digest)
+    )
+    async with w.db.session() as s:
+        await s.execute(
+            update(GoalReviewTurn)
+            .where(GoalReviewTurn.task_id == turn.task_id)
+            .values(state="done", envelope=parsed.model_dump(mode="json"))
+        )
+        await s.commit()
+
+
+@pytest.mark.parametrize("first", ["its request failed", "lost before it was sent", "its brief was delivered"])
+@pytest.mark.parametrize("path", ["live", "replay"])
+async def test_intent_and_summary_shown_in_a_brief_count_only_once_a_request_delivered_it(
+    runner_env,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+    first,
+    path,
+):
+    w = await ready(runner_env, tmp_path)
+    [r1] = await turns(w)
+    assert review_runs.LONG.format(review_runs.INTENT_FILE) not in await _brief_of(w, r1)  # shown whole
+    delivered = first == "its brief was delivered"
+    if delivered:  # its first request succeeded, its run then failed
+        async with w.db.session() as s:
+            await review_runs.credit(s, r1.task_id, [])
+            await s.commit()
+    monkeypatch.setattr(review_runs, "BRIEF_CHARS", 100)  # the retry's reason makes its brief too long to show them
+    if first == "lost before it was sent":
+        async with w.db.session() as s:
+            await s.execute(delete(Subtask).where(Subtask.id == r1.run_id))
+            await s.commit()
+        assert await step(w) == "started the reviewer, exchange 1"
+    else:
+        assert (
+            await answer(w, None, status="failed", outcome="errored", read=False) == "started the reviewer, exchange 1"
+        )
+    _first, r2 = await turns(w)
+    assert review_runs.LONG.format(review_runs.INTENT_FILE) in await _brief_of(w, r2)  # only named: read as a file
+    assert await read_pages(w, r2.run_id, w.rel) == ""  # the work only, never INTENT or SUMMARY
+    agree = {"verdicts": [{"id": "approval", "verdict": "AGREE"}]}
+    if path == "replay":  # both accepted before a crash: the next step replays them
+        await _done(w, r2, {"verdict": "approve"})
+        assert await step(w) == "started the critic, exchange 1"
+        c1 = (await turns(w))[-1]
+        await read_whole(w, c1)
+        await _done(w, c1, agree)
+        assert await step(w) == ("pass" if delivered else "held: reviewer_unavailable")
+        return
+    if not delivered:
+        assert await answer(w, {"verdict": "approve"}, read=False) == "started the reviewer, exchange 1"
+        refused = (await turns(w))[1]
+        assert refused.block.startswith(review_runs.UNREAD) and review_runs.INTENT_FILE in refused.block
+        r3 = (await turns(w))[-1]
+        for name in (review_runs.INTENT_FILE, review_runs.SUMMARY_FILE):
+            assert await read_pages(w, r3.run_id, name) == ""
+    assert await answer(w, {"verdict": "approve"}, read=False) == "started the critic, exchange 1"
+    assert await answer(w, agree) == "pass"
+
+
+@pytest.mark.parametrize("path", ["live", "replay"])
+async def test_role_runs_used_up_by_approvals_sent_back_unread_hold_never_unresolved(runner_env, tmp_path, path):  # noqa: F811
+    w = await ready(runner_env, tmp_path)
+    for _ in range(review_runs.ROLE_RUNS_MAX - 1):
+        assert await answer(w, {"verdict": "approve"}, read=False) == "started the reviewer, exchange 1"
+    assert all(t.block.startswith(review_runs.UNREAD) for t in await turns(w) if t.state == "failed")
+    if path == "live":  # the sixth run reads it all and approves: the critic has no run left
+        assert await answer(w, {"verdict": "approve"}) == "held: reviewer_unavailable"
+    else:
+        last = (await turns(w))[-1]
+        await read_whole(w, last)
+        await _done(w, last, {"verdict": "approve"})
+        assert await step(w) == "held: reviewer_unavailable"
+    assert (await cycle_now(w)).hold_reason == "reviewer_unavailable"
+    assert "role runs were used up reading the work" in (await reviews(w))[-1].verdict["why"]
 
 
 async def test_reading_bound_to_another_candidate_counts_nothing(runner_env, tmp_path):  # noqa: F811
